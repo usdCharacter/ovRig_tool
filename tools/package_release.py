@@ -53,14 +53,17 @@ SHARED = (".dll",) if WINDOWS else ((".dylib",) if MACOS else (".so",))
 SKIP_DIRS = {"include", "cmake", "pkgconfig", "share", "src", "build", "__pycache__"}
 SKIP_SUFFIXES = {".a", ".lib", ".pdb", ".exp", ".ilk", ".h", ".hpp", ".cmake"}
 
+# RigExec's USD plugin folders, as bin/env.sh lists them. The SDK always has
+# the first two; operator plugins are only there when usdRig built some.
 RIGEXEC_PLUGINS = [
     "lib/usd/rigExecSchema/resources",
     "lib/usd/rigExecImaging/resources",
-    "lib/usd/rigExecOpPlugins",
 ]
+RIGEXEC_OPTIONAL_PLUGINS = ["lib/usd/rigExecOpPlugins"]
 TUTORIAL = "usdRig/docs/examples/tutorial_rolling_ball.usda"
 
-UNIX_LAUNCHER = f"""#!/bin/sh
+def unix_launcher(plugin_dirs: list[str]) -> str:
+    return f"""#!/bin/sh
 # ovRig launcher: points the loader and OpenUSD at the libraries and plugins
 # in this folder, then runs bin/ovrig with your arguments. With none it opens
 # the rolling-ball tutorial in the animate workspace.
@@ -70,7 +73,7 @@ case "$(uname -s)" in
     Darwin) DYLD_LIBRARY_PATH="$libs${{DYLD_LIBRARY_PATH:+:$DYLD_LIBRARY_PATH}}"; export DYLD_LIBRARY_PATH ;;
     *)      LD_LIBRARY_PATH="$libs${{LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}}"; export LD_LIBRARY_PATH ;;
 esac
-plugins="{':'.join('$here/rigexec/' + p for p in RIGEXEC_PLUGINS)}"
+plugins="{':'.join('$here/rigexec/' + p for p in plugin_dirs)}"
 PXR_PLUGINPATH_NAME="$plugins${{PXR_PLUGINPATH_NAME:+:$PXR_PLUGINPATH_NAME}}"
 export PXR_PLUGINPATH_NAME
 if [ $# -eq 0 ]; then
@@ -79,25 +82,28 @@ fi
 exec "$here/bin/ovrig" "$@"
 """
 
-WINDOWS_LAUNCHER = "\r\n".join([
-    "@echo off",
-    "rem ovRig launcher: points Windows and OpenUSD at the libraries and plugins",
-    "rem in this folder, then runs bin\\ovrig.exe with your arguments. With none",
-    "rem it opens the rolling-ball tutorial in the animate workspace.",
-    "setlocal",
-    'set "HERE=%~dp0"',
-    'set "PATH=%HERE%bin;%HERE%lib;%HERE%rigexec\\lib;%HERE%rigexec\\bin;%HERE%usd\\lib;%HERE%usd\\bin;%PATH%"',
-    'set "PXR_PLUGINPATH_NAME=' + ";".join(
-        "%HERE%rigexec\\" + p.replace("/", "\\") for p in RIGEXEC_PLUGINS) + ';%PXR_PLUGINPATH_NAME%"',
-    'if "%~1"=="" (',
-    '    "%HERE%bin\\ovrig.exe" --layer "%HERE%' + TUTORIAL.replace("/", "\\")
-    + '" --workspace animate --size 1600x900',
-    ") else (",
-    '    "%HERE%bin\\ovrig.exe" %*',
-    ")",
-    "exit /b %ERRORLEVEL%",
-    "",
-])
+
+def windows_launcher(plugin_dirs: list[str]) -> str:
+    return "\r\n".join([
+        "@echo off",
+        "rem ovRig launcher: points Windows and OpenUSD at the libraries and plugins",
+        "rem in this folder, then runs bin\\ovrig.exe with your arguments. With none",
+        "rem it opens the rolling-ball tutorial in the animate workspace.",
+        "setlocal",
+        'set "HERE=%~dp0"',
+        'set "PATH=%HERE%bin;%HERE%lib;%HERE%rigexec\\lib;%HERE%rigexec\\bin;%HERE%usd\\lib;%HERE%usd\\bin;%PATH%"',
+        'set "PXR_PLUGINPATH_NAME=' + ";".join(
+            "%HERE%rigexec\\" + p.replace("/", "\\") for p in plugin_dirs) + ';%PXR_PLUGINPATH_NAME%"',
+        'if "%~1"=="" (',
+        '    "%HERE%bin\\ovrig.exe" --layer "%HERE%' + TUTORIAL.replace("/", "\\")
+        + '" --workspace animate --size 1600x900',
+        ") else (",
+        '    "%HERE%bin\\ovrig.exe" %*',
+        ")",
+        "exit /b %ERRORLEVEL%",
+        "",
+    ])
+
 
 README = """ovRig {version} for {platform}
 {rule}
@@ -296,6 +302,7 @@ def main() -> int:
     for plugin in RIGEXEC_PLUGINS:
         if not (sdk / plugin).is_dir():
             raise SystemExit(f"package_release: the RigExec SDK has no {plugin}")
+    plugin_dirs = RIGEXEC_PLUGINS + [p for p in RIGEXEC_OPTIONAL_PLUGINS if (sdk / p).is_dir()]
 
     out = Path(args.out).resolve()
     name = f"ovrig-{args.version}-{args.platform}"
@@ -354,11 +361,11 @@ def main() -> int:
     # Launcher and readme.
     system = args.platform.split("-")[0]
     if WINDOWS:
-        (stage / "ovrig.cmd").write_text(WINDOWS_LAUNCHER, newline="")
+        (stage / "ovrig.cmd").write_text(windows_launcher(plugin_dirs), newline="")
         launcher, sep = "ovrig.cmd", "\\"
     else:
         script = stage / "ovrig"
-        script.write_text(UNIX_LAUNCHER)
+        script.write_text(unix_launcher(plugin_dirs))
         script.chmod(script.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
         launcher, sep = "./ovrig", "/"
     title = f"ovRig {args.version} for {args.platform}"
