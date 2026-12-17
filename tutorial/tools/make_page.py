@@ -12,34 +12,18 @@ import html
 import json
 import os
 
-MAP = [
-    ("Select an object", "Click a control's wire in the viewport", "You animate a rig's controls, not objects."),
-    ("I: insert keyframe", "S: set a key on the selected controls", "No auto keying yet: press S after each pose."),
-    ("G, R, S or the gizmo to move", "W move, E rotate, R scale gizmo", "Q goes back to plain selecting."),
-    ("Drag in the timeline to scrub", "Drag along the timeline's top row", ""),
-    ("Space: play and stop", "Space", ""),
-    ("Left and Right: step a frame", "Left and Right", "The same keys."),
-    ("Shift+Left and Shift+Right: range ends", "Home and End", ""),
-    ("Up and Down: jump to keyframes", "Comma and full stop", ""),
-    ("Start and End frame fields", "Drag the range bar's handles", "Within the shot's own frame range."),
-    ("G in the timeline or Dope Sheet: move keys", "Shift-drag a span, then middle-drag it; Shift copies", "The key lane plays the Dope Sheet's part."),
-    ("Graph Editor", "G opens it over the viewport; A frames all", "It can also dock on the timeline."),
-    ("T: interpolation, V: handle type", "T steps auto, spline, linear, flat, step; B breaks or unifies", "Drag a handle's end to shape the curve."),
-    ("Cycles modifier", "Right-click, After last key: Cycle or Oscillate", ""),
-    ("Motion paths", "Motion trail, with a draggable dot a frame", ""),
-    ("Ctrl+Z, Ctrl+Shift+Z", "Ctrl+Z, Ctrl+Shift+Z", ""),
-]
 MISSING = [
-    ("Add > Mesh > Cube", "ovRig animates rig controls. There is no plain object to add and key, so the course uses the arm rig's cube-shaped hand control."),
-    ("Auto keying", "Not in ovRig yet. Set each key with S."),
-    ("Render > Render Animation", "Not in ovRig yet. Playblast is planned for a later milestone; this course's videos were captured with ovRig's own script runner."),
-    ("Insert a key on one channel from its field", "Not covered: S keys the selected controls."),
+    ("Auto keying", "Set each key with S, after every pose you want to keep."),
+    ("Keying one channel", "S always keys all nine channels. To add a key to one curve, press I in the graph editor."),
+    ("Selecting every key at once", "The graph editor has no select-all for keys yet, so tangents are set one key at a time."),
+    ("Typing a control's values", "There's no panel for typing values yet. Move, turn and scale with the gizmo."),
+    ("Materials, cameras and rendering", "ovRig animates rigs: it has no material editor, no camera you can key and no render to a video file yet. Playblast is planned."),
 ]
 KEYS = [("S", "Set a key"), ("W / E / R", "Move, rotate, scale"), ("Space", "Play and stop"),
         ("Left / Right", "Step a frame"), ("Home / End", "First and last frame"),
         (", / .", "Previous and next key"), ("G", "Graph editor"), ("A", "Frame every curve"),
-        ("T", "Next tangent type"), ("B", "Break or unify"), ("I", "Insert key at the playhead"),
-        ("F", "Frame the selection"), ("Alt + drag", "Orbit, pan, zoom"), ("Ctrl+Z", "Undo")]
+        ("T", "Auto or spline tangent"), ("B", "Break or unify"), ("I", "Insert key on a curve"),
+        ("L", "Gizmo orientation"), ("F", "Frame the shot"), ("Alt + drag", "Orbit, pan, zoom"), ("Ctrl+Z", "Undo")]
 
 
 def esc(s):
@@ -60,7 +44,7 @@ def lesson_html(lesson, video):
   <h2>{esc(lesson.get('title', lesson['id']))}</h2>
   <p class="sum">{esc(lesson.get('summary', ''))}</p>
   <div class="two">
-    <div class="media">{media}<p class="blender"><b>In Blender:</b> {esc(lesson.get('blender', ''))}</p></div>
+    <div class="media">{media}</div>
     <div><h3>Narration</h3><ol class="say">{cues}</ol></div>
   </div>
 </section>"""
@@ -78,7 +62,6 @@ def main():
         videos = {v["id"]: v for v in json.load(open(vpath, encoding="utf-8"))}
     draft = len(videos) < len(lessons)
     nav = "".join(f'<a href="#{esc(l["id"])}">{esc(l.get("title", l["id"]).split(":")[0])}</a>' for l in lessons)
-    rows = "".join(f"<tr><td>{esc(b)}</td><td>{esc(o)}</td><td>{esc(n)}</td></tr>" for b, o, n in MAP)
     missing = "".join(f"<li><b>{esc(b)}.</b> {esc(n)}</li>" for b, n in MISSING)
     keys = "".join(f"<div><kbd>{esc(k)}</kbd><span>{esc(v)}</span></div>" for k, v in KEYS)
     body = "".join(lesson_html(l, videos.get(l["id"])) for l in lessons)
@@ -90,7 +73,7 @@ def main():
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Animate in ovRig: a beginner's course</title>
-<meta name="claude:search" content="A beginner's animation course for ovRig, a standalone USD animation and rigging app, modelled on a well-known Blender course for complete beginners. Narrated lessons cover keyframes, the timeline and the graph editor, with a Blender to ovRig shortcut map and a list of what ovRig does not do yet.">
+<meta name="claude:search" content="A beginner's animation course for ovRig, a standalone USD animation and rigging app. Narrated lessons cover keyframes, the timeline and the graph editor, with a list of keys and a list of what ovRig does not do yet.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600&family=Inter:wght@400;600&display=swap" rel="stylesheet">
 <style>
@@ -116,7 +99,6 @@ section{{padding:44px 0;border-bottom:1px solid var(--line)}}
 video{{width:100%;border-radius:10px;background:#000;display:block}}
 .len{{color:var(--soft);font-size:14px;margin:.4em 0}}
 .todo{{aspect-ratio:16/9;border:2px dashed var(--line);border-radius:10px;display:grid;place-content:center;text-align:center;padding:20px;background:var(--card)}}
-.blender{{background:var(--card);border-left:4px solid var(--hot);padding:10px 14px;border-radius:6px}}
 ol.say{{padding-left:1.3em;margin:0}}ol.say li{{margin:0 0 .7em}}
 table{{width:100%;border-collapse:collapse;background:var(--card);border-radius:10px;overflow:hidden}}
 th,td{{text-align:left;padding:10px 12px;border-bottom:1px solid var(--line);vertical-align:top}}
@@ -130,8 +112,8 @@ footer{{padding:28px 20px 48px;color:var(--soft);font-size:14px}}
 </style></head><body>
 <header><div class="hero">
  <div><h1>Animate in ovRig: a beginner's course</h1>
- <p>The 80.lv pick of Blender's best course for complete beginners, redone for ovRig: keyframes, the timeline and the graph editor, in {length}.</p>
- <p>You'll animate the arm rig's cube-shaped hand control, the way the Blender course animates a cube.</p>{note}</div>
+ <p>Your first animation in ovRig, step by step: keyframes, the timeline, the graph editor and squash and stretch, in {length}.</p>
+ <p>You'll animate a little cube character, and squash and stretch it by scaling it. It's a cube rig with one control, Cube, with nine channels (location, rotation and scale on X, Y and Z) and its pivot at its base.</p>{note}</div>
  <svg class="tl" viewBox="0 0 520 300" role="img" aria-label="A curve through three keys over a timeline">
   <rect x="0" y="0" width="520" height="300" rx="14" fill="#0c3242"/>
   <g stroke="#174a5e">{''.join(f'<line x1="{30+i*46}" y1="30" x2="{30+i*46}" y2="230"/>' for i in range(11))}</g>
@@ -141,23 +123,23 @@ footer{{padding:28px 20px 48px;color:var(--soft);font-size:14px}}
   <rect x="0" y="244" width="520" height="56" fill="#06222e"/>
   <g fill="#ff2e7e">{''.join(f'<rect x="{x-6}" y="262" width="12" height="12" transform="rotate(45 {x} 268)"/>' for x in (30,240,490))}</g>
   <rect x="330" y="248" width="3" height="48" fill="#dff1f7"/>
-  <text x="30" y="292" fill="#9fbac4" font-size="13" font-family="Inter,sans-serif">1001</text>
-  <text x="460" y="292" fill="#9fbac4" font-size="13" font-family="Inter,sans-serif">1048</text>
+  <text x="30" y="292" fill="#9fbac4" font-size="13" font-family="Inter,sans-serif">1</text>
+  <text x="460" y="292" fill="#9fbac4" font-size="13" font-family="Inter,sans-serif">100</text>
  </svg>
 </div></header>
-<nav><div class="scroll"><a href="#setup">Setup</a>{nav}<a href="#map">Blender to ovRig</a><a href="#keys">Keys</a><a href="#missing">Not yet in ovRig</a></div></nav>
+<nav><div class="scroll"><a href="#setup">Setup</a>{nav}<a href="#keys">Keys</a><a href="#missing">Not yet in ovRig</a></div></nav>
 <main>
-<section id="setup"><h2>Set up the starter shot</h2>
-<p>The course uses an empty shot of the arm rig that ships with usdRig. From the root of a usdRig checkout of the <code>ovrig/tutorial-kit</code> branch, open it in ovRig's Animate workspace:</p>
-<p><code>ovrig --layer ovrig/tutorial/starter/ArmFirstShot.usda --workspace animate</code></p>
-<p>The shot runs from frame 1001 to 1048 at 24 frames a second, and its IK is switched on, so the hand control leads the arm.</p></section>
+<section id="setup"><h2>Open the cube shot</h2>
+<p>The course comes with a cube rig and two shots, in the <code>ovrig/tutorial-kit</code> branch of usdRig. From the root of that checkout, open the first shot in ovRig's Animate workspace:</p>
+<p><code>ovrig --layer ovrig/tutorial/starter/CubeFirstShot.usda --workspace animate</code></p>
+<p>It holds the cube on a floor, with a wall for lesson 3, and runs from frame 1 to 250 at 24 frames a second. The exercise has its own shot, an open floor for the cube's hops, frames 0 to 110:</p>
+<p><code>ovrig --layer ovrig/tutorial/starter/CubeJumpShot.usda --workspace animate</code></p>
+<p>The cube rig is <code>CubeRig.usda</code>: a red 2 by 2 by 2 cube with bevelled edges and two big oval eyes on its front. Its one control, Cube, carries the body and the eyes. Its pivot is the middle of the cube's base, so it turns about its feet and squashes and stretches from the floor when you scale it.</p></section>
 {body}
-<section id="map"><h2>Blender to ovRig</h2>
-<table class="stack"><thead><tr><th>In Blender</th><th>In ovRig</th><th>Note</th></tr></thead><tbody>{rows}</tbody></table></section>
 <section id="keys"><h2>The keys you used</h2><div class="keys">{keys}</div></section>
 <section id="missing"><h2>Not yet in ovRig</h2><ul class="miss">{missing}</ul></section>
 </main>
-<footer>Based on ovRig's ovrig/app-icon branch (stack tip on 11 December 2026). Blender lessons as listed in 80.lv's article on Ryan King Art's beginner tutorial.</footer>
+<footer>Based on ovRig's ovrig/app-icon branch (stack tip on 11 December 2026).</footer>
 </body></html>"""
     os.makedirs(a.out, exist_ok=True)
     with open(os.path.join(a.out, "index.html"), "w", encoding="utf-8") as f:

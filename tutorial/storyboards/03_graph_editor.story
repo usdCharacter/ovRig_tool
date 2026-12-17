@@ -1,48 +1,64 @@
 title: Lesson 3: The graph editor
-blender: Blender's Graph Editor shows each channel as a curve; you change interpolation with T and handle types with V.
-summary: Open the graph editor, read the curves, change tangents for ease in and out, and edit handles.
-# Setup, not recorded: the course records in one run, so the keys from lesson 1 are still here.
-select HandIK
+summary: Open the graph editor, read the cube's curves, step through the tangent types, give the cube a hard stop at the wall, and delete a key.
+# Setup, not recorded: the course records in one run, so the keys from lessons 1 and 2 are still here.
+select Cube
 wait 5
 rec on
-hold 15
-say: The timeline shows when your keys are. The graph editor shows how the motion gets from one key to the next. Press G to open it over the viewport.
-key g
-hold 20
-say: Press A to frame every curve. Each curve is one channel of the hand: how far it has moved sideways, up and down, or forward and back. Time runs across the editor, and the value runs up it.
-key a
-hold 30
-say: Click a key to select it. The bar along the top of the editor now shows its tangent type, with a button for each type.
-click $GE_KEY
-hold 25
-say: Tangents decide how the curve leaves and enters a key. Press 1 to 5 to pick a type: auto, spline, linear, flat and step. This is Blender's interpolation and handle type menus on five keys.
-key 2
-hold 20
-key 3
-hold 20
-key 4
-hold 20
-key 5
-hold 20
-key 1
-hold 20
-say: Flat tangents make the hand ease in and ease out, so it slows down gently at each key. That alone makes motion feel far more natural.
-command graph_editor.tangent.flat
-caption: Right-click > Tangents > Flat
-hold 30
-say: Drag the end of a handle to shape the curve yourself. Press T to break the handle, so each side moves on its own, and T again to join them.
-dragby $GE_HANDLE 0.0 0.08 25
-hold 15
-key t
-hold 15
-dragby $GE_HANDLE_MOVED 0.0 0.06 25
-hold 15
-key t
-hold 20
-say: Right-click anywhere in the graph editor for the rest: insert or delete keys, buffer curves to compare before and after, and the options. Press G again to close it.
-menu $GE_EMPTY
-hold 40
-key escape
 hold 10
+say: The timeline shows when your keys happen. The graph editor shows how the cube gets from one key to the next. ^Press G to open it.
 key g
+hold 12
+say: ^Press A to frame every curve. Each curve is one of the cube's channels.
+key a
+hold 12
+say: ^Time runs across the editor,
+glide 0.12 0.80 10
+glide 0.80 0.80 30
+say: and the ^value runs up it.
+glide 0.12 0.20 25
+hold 6
+say: ^Click the key where the cube's sideways curve reaches the wall, on frame 100.
+click $GE_TX_KEY
+hold 12
+say: Tangents decide how a curve leaves and enters a key. These ^buttons set them: auto, spline, linear, flat and step.
+glide gebar auto 12
+hold 4
+glide gebar spline 8
+hold 4
+glide gebar linear 8
+hold 4
+glide gebar flat 8
+hold 4
+glide gebar step 8
+hold 6
+say: ^Press 2, and the key turns spline; 1 makes it auto again. Watch the curve change.
+key 2
+hold 15
+key 1
+hold 15
+say: Right now the cube slows down just before it touches the wall. For a hard stop, it should hit at full speed. So ^click Linear.
+click $GE_LINEAR
+caption: Linear
+hold 12
+say: See how the ^curve now runs straight into the key? The cube hits the wall and stops dead.
+glide $GE_TX_KEY 18
+hold 12
+say: ^Press Delete to remove the selected key.
+key delete
+hold 15
+say: And ^Control Z brings it right back.
+key ctrl+z
+hold 15
+say: ^Right-click anywhere in here for everything else: inserting keys, buffer curves to compare before and after, and the options.
+menu $GE_EMPTY
+hold 30
+key escape
+hold 8
+say: ^Press G again to close the graph editor.
+key g
+hold 10
+say: Let's play it back, and ^watch the cube smack into that wall.
+key home
+hold 5
+play 119
 hold 20

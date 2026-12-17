@@ -6,8 +6,8 @@
 
 Needs Pillow and ffmpeg on PATH. For each lesson it draws the pointer, a ring
 while a button is down and the key captions onto the frames, plays them at 30
-frames a second, holds the last frame before each narration cue until the
-cue before it has finished, and lays the cues' audio at their frames.
+frames a second, fits the steps after each narration cue to its words (see
+lesson()), and lays the cues' audio at their frames.
 Writes OUT/<lesson>.mp4, OUT/<lesson>.jpg (a poster) and OUT/lessons.json.
 """
 import argparse
@@ -24,6 +24,8 @@ from PIL import Image, ImageDraw, ImageFont
 FPS = 30
 RATE = 48000
 GAP = 0.45            # seconds of quiet after each cue
+MAX_SLOW = 2.0        # how much slower than recorded a cue's steps may play
+LEAD = 0.5            # share of a cue's spare time spent before its steps
 TIMELINE_HEIGHT = 96  # ovrig-app's TIMELINE_HEIGHT
 
 
@@ -82,6 +84,7 @@ def lesson(seg, frames, meta, a):
     title = meta.get("title", seg)
     durations = [1.0 / FPS] * len(frames)
     # Narration: where each cue starts, and how long it is.
+    marks = {c["id"]: c.get("at") for c in meta.get("cues", [])}
     cues = []
     for i, rec in enumerate(frames):
         for cue in rec.get("cues", []):
@@ -89,16 +92,47 @@ def lesson(seg, frames, meta, a):
             if not os.path.exists(src):
                 sys.exit(f"missing narration {src}: run narrate.py first")
             pcm = to_pcm(src, os.path.join(work, cue + ".pcm.wav"))
-            cues.append([i, pcm])
-    # Hold the frame before the next cue (or the last) until this one is done.
-    for n, (at, pcm) in enumerate(cues):
+            cues.append([i, pcm, marks.get(cue)])
+    # Cues on one frame (two say: lines with nothing between) play one after
+    # the other, so treat them as one. A cue's mark (its ^, see expand.py)
+    # becomes the seconds into the voice at which its steps should start.
+    merged = []
+    for at, pcm, mark in cues:
+        if merged and merged[-1][0] == at:
+            merged[-1][1].extend(array.array("h", bytes(2 * int(GAP * RATE))))
+            offset = len(merged[-1][1]) / RATE
+            merged[-1][1].extend(pcm)
+        else:
+            merged.append([at, array.array("h", pcm), None])
+            offset = 0.0
+        if mark is not None and merged[-1][2] is None:
+            merged[-1][2] = offset + mark * len(pcm) / RATE
+    cues = merged
+    # Fit the steps after each cue to its words, so the screen shows what the
+    # voice says while it says it. A cue's steps run until the next cue.
+    # When the words take longer than the steps, first slow the steps (up to
+    # MAX_SLOW times, which keeps a drag readable), then start them a little
+    # after the voice (LEAD of the spare time, so "press W" is heard as W is
+    # pressed), and hold the last frame for the rest.
+    leads = [0.0] * len(cues)
+    for n, (at, pcm, mark) in enumerate(cues):
         end = cues[n + 1][0] if n + 1 < len(cues) else len(frames)
-        need = len(pcm) / RATE + GAP
+        speech = len(pcm) / RATE
+        need = speech + GAP
         have = sum(durations[at:end])
-        if end == at:  # two cues on one frame: hold that frame
-            end = at + 1
-        if have < need:
-            durations[end - 1] += need - have
+        slow = min(MAX_SLOW, need / have) if have < need else 1.0
+        for i in range(at, end):
+            durations[i] *= slow
+        spare = max(0.0, need - have * slow)
+        if at > 0:
+            if mark is not None:
+                # The steps start on the marked word: the voice starts that
+                # much sooner, and any time that was spare is used up first.
+                leads[n] = mark
+            else:
+                leads[n] = min(LEAD * spare, 0.4 * speech)
+            durations[at - 1] += leads[n]
+        durations[end - 1] += max(0.0, spare - leads[n])
     # Frames, drawn.
     listing = []
     for i, rec in enumerate(frames):
@@ -113,8 +147,8 @@ def lesson(seg, frames, meta, a):
     # Audio, laid at the cue times.
     total = sum(durations) + 0.5
     track = array.array("h", bytes(2 * int(total * RATE)))
-    for at, pcm in cues:
-        start = int(sum(durations[:at]) * RATE)
+    for n, (at, pcm, _) in enumerate(cues):
+        start = int((sum(durations[:at]) - leads[n]) * RATE)
         for k, s in enumerate(pcm):
             if start + k < len(track):
                 track[start + k] = s
@@ -135,7 +169,7 @@ def lesson(seg, frames, meta, a):
     size = os.path.getsize(out) / 1e6
     print(f"{out}: {total:.1f} s, {size:.1f} MB")
     return {"id": seg, "video": seg + ".mp4", "poster": seg + ".jpg",
-            "seconds": round(total, 1), **{k: meta.get(k, "") for k in ("title", "blender", "summary")},
+            "seconds": round(total, 1), **{k: meta.get(k, "") for k in ("title", "summary")},
             "cues": meta["cues"]}
 
 
@@ -158,7 +192,13 @@ def main():
         if a.only and seg != a.only:
             continue
         done.append(lesson(seg, frames, metas[seg], a))
-    json.dump(done, open(os.path.join(a.out, "lessons.json"), "w", encoding="utf-8"), indent=1)
+    # With --only, keep the other lessons already listed.
+    listed = os.path.join(a.out, "lessons.json")
+    if a.only and os.path.exists(listed):
+        redone = {d["id"]: d for d in done}
+        done = [redone.pop(d["id"], d) for d in json.load(open(listed, encoding="utf-8"))]
+        done += list(redone.values())
+    json.dump(done, open(listed, "w", encoding="utf-8"), indent=1)
 
 
 if __name__ == "__main__":

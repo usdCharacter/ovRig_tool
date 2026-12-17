@@ -1,40 +1,68 @@
 title: Lesson 1: Your first keyframes
-blender: In Blender you select the cube, press I and choose Location to insert a keyframe, change frame, move the cube and press I again.
-summary: Select the hand control, move it with the gizmo and press S to set a key on three frames.
+summary: Open the cube shot and turn to the front view, then select the cube, key it on frame 1, slide and turn it on frame 100, key it again, and play it back.
+# Opening: the shot, the cube's control and the front view.
+run: course
+view: -6 0 -3 6 4 3
+range: 1 250
+cube: 0 0
+# Setup, not recorded: let the shot load. ovRig frames the whole shot when it opens.
 wait 40
-key f
-wait 10
 rec on
-hold 15
-say: A keyframe stores where a control is at one moment in time. Give the computer a few of them, and it works out every frame in between.
-say: First, select the hand. Click right on its cube-shaped wire. The control turns highlighted, and its channels appear in the little panel beside it.
-click $HAND
+hold 10
+say: Hey, and welcome! Today we're making your very first animation in ovRig, and all it takes is getting this little cube to move.
 hold 20
-say: Press W for the move tool. Arrows appear on the control, one for each direction.
+say: ^This big area is the viewport. It's where you see the shot and pose things.
+glide 0.45 0.40 16
+hold 6
+say: And ^this strip along the bottom is the timeline.
+glide ruler 125 16
+hold 6
+say: See the ^wire box around the cube? That's its control. Grab it, and you've got the whole cube, eyes and all.
+glide cube 20
+hold 8
+say: To look around, hold Alt and drag. ^Let's swing round until we're looking at the cube straight from the front. Animating is way easier from here.
+orbitfront
+hold 10
+say: If you ever get lost, just ^tap F to frame the whole shot again.
+key f
+hold 15
+
+# Keyframes: recording is already on.
+say: Okay, keyframes. A keyframe stores where the cube is at one moment. Give ovRig a couple, and it fills in every frame in between.
+hold 25
+say: First, ^click the cube's wire box to select it. Its outline lights up.
+clickcube
+hold 10
+say: We're on frame 1. ^Press S to set a key, and it keys all nine channels at once: where the cube is, how it's turned, and how big it is.
+key s
+hold 6
+say: See that ^little mark on the timeline? That's your key.
+glide key 1 16
+hold 8
+say: Now ^click frame 100 on the timeline.
+frame 100
+hold 8
+say: ^Press W for the move tool.
 key w
-hold 20
-say: We're on the first frame, 1001. Press S to set a key. A mark appears in the key lane on the timeline. That's your first keyframe. In Blender this is the I key.
+hold 6
+say: See the ^little square in the middle of the arrows? That's the cube's pivot, right at the middle of its base.
+glide pivot 16
+hold 6
+say: ^Drag it up a bit and over toward the wall.
+moveto 3 1
+hold 8
+say: Now ^press E to rotate.
+key e
+hold 6
+say: ^Grab the blue ring, the one facing you, and tip the cube a quarter turn onto its side, like it just rolled there.
+turn -90
+hold 8
+say: ^Press S to key that new pose.
 key s
-hold 30
-say: Now click on the timeline at frame 1024, halfway through the shot.
-click 0.4895 1.012
 hold 15
-say: Drag the up arrow to lift the hand, then press S again.
-dragby $GY_REST 0.0 -0.18 30
-hold 10
-key s
-hold 25
-say: Go to the last frame, 1048. Drag the sideways arrow to swing the hand across, and press S one more time.
-click 0.9925 1.012
-hold 15
-dragby $GX_UP -0.15 0.0 30
-hold 10
-key s
-hold 25
-say: Press Home to jump back to the start, then step through the shot with the right arrow key. ovRig fills in every frame between your three keys.
+say: ^Press Home to jump back to frame 1.
 key home
-hold 10
-step 47
-hold 20
-say: One difference from Blender: ovRig has no auto keying yet, so press S after every pose you want to keep.
+hold 6
+say: Now ^play it. Look at that! ovRig fills in every frame between your two keys.
+play 99
 hold 20
