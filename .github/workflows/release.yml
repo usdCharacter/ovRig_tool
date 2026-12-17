@@ -86,9 +86,6 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 355
     env:
-      USD: ${{ github.workspace }}/../usd-install
-      USDRIG_SDK: ${{ github.workspace }}/../usdrig-sdk
-      USDRIG_BUILD: ${{ github.workspace }}/../usdrig-build
       JOBS: ${{ matrix.jobs }}
       CCACHE_SLOPPINESS: pch_defines,time_macros,include_file_mtime,include_file_ctime
       # The oldest macOS the Mac build runs on (MetalFX needs 13).
@@ -97,6 +94,16 @@ jobs:
       - uses: actions/checkout@v4
         with:
           submodules: true
+
+      # actions/cache refuses a path with "..", so the dependency prefixes
+      # beside the checkout are written out in full.
+      - name: Dependency locations
+        shell: pwsh
+        run: |
+          $parent = Split-Path -Parent $env:GITHUB_WORKSPACE
+          "USD=$(Join-Path $parent 'usd-install')" >> $env:GITHUB_ENV
+          "USDRIG_SDK=$(Join-Path $parent 'usdrig-sdk')" >> $env:GITHUB_ENV
+          "USDRIG_BUILD=$(Join-Path $parent 'usdrig-build')" >> $env:GITHUB_ENV
 
       - name: Install build dependencies (Linux)
         if: runner.os == 'Linux'
