@@ -2505,14 +2505,22 @@ mod tests {
         // The frame that asks for the save draws; the next ones show the
         // last picture while the scene is away.
         let mut away = false;
+        let t0 = std::time::Instant::now();
+        let mut last = String::new();
+        let mut frames = 0;
         for frame in 0..20_000 {
+            frames = frame;
             app.frame(frame as f64, 0.0).unwrap();
             away = away || app.busy();
+            let d = app.host.describe("file").unwrap_or_default();
+            if d != last { eprintln!("DBG frame {frame} t={:?} busy={} notice={:?} {d}", t0.elapsed(), app.busy(), app.notice()); last = d; }
             if app.notice() == Some("Saved 1 layer") {
                 break;
             }
             std::thread::yield_now();
         }
+        eprintln!("DBG end frames={frames} t={:?} dir={}", t0.elapsed(), dir.display());
+        for e in std::fs::read_dir(&dir).unwrap() { let e = e.unwrap(); let m = e.metadata().unwrap(); eprintln!("DBG file {:?} len={} mtime={:?}", e.file_name(), m.len(), m.modified()); }
         assert!(away, "the scene left the thread that draws to save");
         assert_eq!(app.notice(), Some("Saved 1 layer"));
         assert!(app.scene.file_layers().iter().all(|l| !l.dirty));
