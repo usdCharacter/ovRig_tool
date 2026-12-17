@@ -1925,10 +1925,19 @@ mod tests {
             layout.rows(),
             list.prims.len()
         );
-        // Generous for an unoptimised test build; a release frame takes a
-        // fraction of a millisecond.
-        assert!(first.as_millis() < 3000, "opening took {first:?}");
-        assert!(each.as_millis() < 100, "an edit and a frame took {each:?}");
+        // A release frame takes a fraction of a millisecond. An unoptimised
+        // test build on a shared CI runner takes about 120 ms, so its bound
+        // is generous; either is far below an edit that walks the file.
+        let (open_limit, frame_limit) = if cfg!(debug_assertions) {
+            (10_000, 500)
+        } else {
+            (1_000, 20)
+        };
+        assert!(first.as_millis() < open_limit, "opening took {first:?}");
+        assert!(
+            each.as_millis() < frame_limit,
+            "an edit and a frame took {each:?}"
+        );
         assert!(editor.line(49_000).contains("xxxx"));
     }
 

@@ -2460,6 +2460,18 @@ mod tests {
 
     /// A directory of the test's own, with a rig workspace's app over
     /// stand-in layers kept in it.
+    /// How long a test lets the scene's own thread finish what it was sent.
+    /// Bounded by time, not by a count of frames: a frame of the null app
+    /// takes microseconds, so on a busy machine any fixed count can run out
+    /// before that thread is scheduled at all.
+    const SETTLE: std::time::Duration = std::time::Duration::from_secs(20);
+
+    /// Frame numbers from 0 until `limit` has passed.
+    fn frames_for(limit: std::time::Duration) -> impl Iterator<Item = u32> {
+        let deadline = std::time::Instant::now() + limit;
+        (0..).take_while(move |_| std::time::Instant::now() < deadline)
+    }
+
     fn file_app(name: &str) -> (App, std::path::PathBuf) {
         let dir = std::env::temp_dir().join(format!("ovrig_app_{name}_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -2477,7 +2489,7 @@ mod tests {
     /// a native ovrigStorage built without the ovstorage SDK serves the
     /// same local files and says why.
     fn until_file(app: &mut App, words: &str) {
-        for frame in 0..20_000 {
+        for frame in frames_for(SETTLE) {
             app.wait_for_stage().unwrap();
             app.frame(frame as f64 / 60.0, 1.0 / 60.0).unwrap();
             let line = app.host.describe("file").unwrap();
@@ -2505,7 +2517,7 @@ mod tests {
         // The frame that asks for the save draws; the next ones show the
         // last picture while the scene is away.
         let mut away = false;
-        for frame in 0..20_000 {
+        for frame in frames_for(SETTLE) {
             app.frame(frame as f64, 0.0).unwrap();
             away = away || app.busy();
             if app.notice() == Some("Saved 1 layer") {
@@ -2530,7 +2542,7 @@ mod tests {
             app.session.stage_reply = None;
             app.session.stage_request = Some(request);
             let mut away = false;
-            for frame in 0..20_000 {
+            for frame in frames_for(SETTLE) {
                 app.frame(frame as f64, 0.0).unwrap();
                 away = away || app.busy();
                 if app.session.stage_reply.is_some() {

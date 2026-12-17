@@ -13,8 +13,10 @@ on:
   pull_request:
   workflow_dispatch:
 
+# A new push to a pull request replaces its older run. Every push to main
+# runs to the end, so a long OpenUSD build is never thrown away.
 concurrency:
-  group: ovrig-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: ovrig-${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: true
 
 jobs:
