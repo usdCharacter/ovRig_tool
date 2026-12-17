@@ -4,8 +4,8 @@
 # carrying the window by its grip back onto its place. No panel has an
 # Undock or a Dock button.
 #
-#   ovrig --layer ovrig/checks/text_shot.usda --size 1600x900 \
-#         --script ovrig/checks/undock_panels.script
+#   ovrig --layer checks/text_shot.usda --size 1600x900 \
+#         --script checks/undock_panels.script
 #
 # Every such panel has a grip across its top, docked or not, the same in
 # both. A press on a docked panel's grip that does not move does nothing;

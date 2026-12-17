@@ -1,8 +1,8 @@
 # A key the gizmo sets is a spline key whose trail handles are the curve's
 # own tangents, and a drag on one starts from the slope it shows.
 #
-#   ovrig --layer docs/examples/tutorial_rolling_ball.usda --size 1600x900 \
-#         --script ovrig/checks/trail_tangents_gizmo_key.script
+#   ovrig --layer extern/usdRig/docs/examples/tutorial_rolling_ball.usda --size 1600x900 \
+#         --script checks/trail_tangents_gizmo_key.script
 #
 # Move's tx runs straight from 0 at 1001 to 8 at 1049. A gizmo drag at
 # 1025 keys 5.36 there: the straight segment becomes a curve through the

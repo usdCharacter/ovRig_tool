@@ -1,7 +1,7 @@
 # Animation layers: adding, keying, reordering and removing layers.
 #
-#   ovrig --layer ovrig/checks/anim_layers_arm.usda --size 1600x900 \
-#         --script ovrig/checks/anim_layer_authoring.script
+#   ovrig --layer checks/anim_layers_arm.usda --size 1600x900 \
+#         --script checks/anim_layer_authoring.script
 #
 # The stack is Wave (combine, adds 40 to the elbow's rz), Lift (combine,
 # half of 60 on the shoulder) and Base (replace, holds the elbow at 20), so

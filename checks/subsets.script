@@ -1,7 +1,7 @@
 # Subsets: a mesh's GeomSubsets, listed, drawn on the mesh and tagged.
 #
-#   ovrig --layer docs/examples/skin_mover.usda --size 1600x900 \
-#         --script ovrig/checks/subsets.script
+#   ovrig --layer extern/usdRig/docs/examples/skin_mover.usda --size 1600x900 \
+#         --script checks/subsets.script
 #
 # Everything is a tap or a drag on the marking menu, the subsets panel and
 # the viewport, and text typed into the panel's field. The stage it edits
@@ -14,7 +14,7 @@
 D = $TMP/ovrig_subsets
 scratch $D
 scratch $D_shots
-copy docs/examples/skin_mover.usda $D/subsets_copy.usda
+copy extern/usdRig/docs/examples/skin_mover.usda $D/subsets_copy.usda
 
 wait 10
 

@@ -1,6 +1,6 @@
 # The graph editor on the active animation layer.
 #
-#   ovrig --layer ovrig/checks/anim_layers_arm.usda --script ovrig/checks/graph_layer.script
+#   ovrig --layer checks/anim_layers_arm.usda --script checks/graph_layer.script
 #
 # ElbowFK avars:rz is driven by the layer stack: Base holds it at 20 and
 # Wave, the active layer, adds 40. The blended channel has no curve of its

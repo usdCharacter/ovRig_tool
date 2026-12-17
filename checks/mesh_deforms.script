@@ -1,7 +1,7 @@
 # The mesh the renderer is given follows a control drag and playback.
 #
-#   ovrig --layer examples/biped/Biped_walk_anim.usda --size 1600x900 \
-#         --script ovrig/checks/mesh_deforms.script
+#   ovrig --layer extern/usdRig/examples/biped/Biped_walk_anim.usda --size 1600x900 \
+#         --script checks/mesh_deforms.script
 #
 # The other checks ask where a joint is; this one compares the points
 # published for every mesh, so a rig that poses its joints and leaves the

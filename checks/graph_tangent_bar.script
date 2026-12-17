@@ -1,7 +1,7 @@
 # The graph editor's tangent bar and its keys change a key's tangents.
 #
-#   ovrig --layer examples/ArmShotAnim.usda --size 1600x900 \
-#         --script ovrig/checks/graph_tangent_bar.script
+#   ovrig --layer extern/usdRig/examples/ArmShotAnim.usda --size 1600x900 \
+#         --script checks/graph_tangent_bar.script
 #
 # Heights are a share of the 804 px viewport. The bar is in the plot's top
 # right corner: Auto, Spline, Linear, Flat, Step, the side, Break or Unify.

@@ -1,6 +1,6 @@
 # The graph editor's typed fields and dual-valued keys.
 #
-#   ovrig --layer examples/ArmShotAnim.usda --script ovrig/checks/graph_fields.script
+#   ovrig --layer extern/usdRig/examples/ArmShotAnim.usda --script checks/graph_fields.script
 #
 # The fields sit along the editor's top right: Frame, Value, Pre. See
 # graph_tangents.script for where keys fall; HandIK tx, ty and tz are each

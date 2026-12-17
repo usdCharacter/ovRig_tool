@@ -6,7 +6,7 @@
 def Xform "Shot"
 {
     def Xform "Hand" (
-        prepend references = @../../../examples/arcTestAsset.usda@
+        prepend references = @../../extern/usdRig/examples/arcTestAsset.usda@
     )
     {
     }

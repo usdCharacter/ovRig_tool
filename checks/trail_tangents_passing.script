@@ -1,8 +1,8 @@
 # A key on one channel has trail handles along the whole motion, and a drag
 # on one takes it where the pointer goes.
 #
-#   ovrig --layer docs/examples/tutorial_rolling_ball.usda --size 1600x900 \
-#         --script ovrig/checks/trail_tangents_passing.script
+#   ovrig --layer extern/usdRig/docs/examples/tutorial_rolling_ball.usda --size 1600x900 \
+#         --script checks/trail_tangents_passing.script
 #
 # Move's tx runs straight from 0 at 1001 to 8 at 1049. The gizmo's up arrow
 # at the knot on 1033 keys ty alone there, flat. The handles lie along the

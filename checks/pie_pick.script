@@ -1,7 +1,7 @@
 # The pie menu is about the control a click at the same place selects.
 #
-#   ovrig --layer examples/biped/Biped_stack.usda --size 1600x900 \
-#         --script ovrig/checks/pie_pick.script
+#   ovrig --layer extern/usdRig/examples/biped/Biped_stack.usda --size 1600x900 \
+#         --script checks/pie_pick.script
 #
 # Along the biped's left forearm and hand, as the stage opens. Each place is
 # clicked, then cleared, then the menu is opened there: both pick the control

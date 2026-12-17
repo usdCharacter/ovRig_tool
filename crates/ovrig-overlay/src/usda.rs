@@ -1019,7 +1019,7 @@ def Xform "Shot" (
 
     /// The example layers, read from the repository.
     fn examples() -> Vec<(String, String)> {
-        let directory = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../examples");
+        let directory = concat!(env!("CARGO_MANIFEST_DIR"), "/../../extern/usdRig/examples");
         let mut out = Vec::new();
         let mut walk = vec![std::path::PathBuf::from(directory)];
         while let Some(at) = walk.pop() {

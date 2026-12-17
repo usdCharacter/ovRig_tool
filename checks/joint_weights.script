@@ -1,7 +1,7 @@
 # Joint weights: a skin mover's influences, painted one at a time.
 #
-#   ovrig --layer docs/examples/skin_mover.usda --size 1600x900 \
-#         --script ovrig/checks/joint_weights.script
+#   ovrig --layer extern/usdRig/docs/examples/skin_mover.usda --size 1600x900 \
+#         --script checks/joint_weights.script
 #
 # Everything is a tap or a drag on the marking menu and the weights panel.
 # The stage it edits is a copy under the system's temporary directory,
@@ -16,7 +16,7 @@
 D = $TMP/ovrig_joint_weights
 scratch $D
 scratch $D_shots
-copy docs/examples/skin_mover.usda $D/skin_copy.usda
+copy extern/usdRig/docs/examples/skin_mover.usda $D/skin_copy.usda
 
 wait 10
 workspace rig.rig

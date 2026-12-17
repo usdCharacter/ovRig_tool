@@ -1,8 +1,8 @@
 # The biped's eyes are drawn by the MDL port of the Squarebit Eye, and the
 # iris follows the rig.
 #
-#   ovrig --layer examples/biped/Biped_stack.usda --size 1600x900 \
-#         --script ovrig/checks/eye_material.script
+#   ovrig --layer extern/usdRig/examples/biped/Biped_stack.usda --size 1600x900 \
+#         --script checks/eye_material.script
 #
 # A material the renderer cannot run is one flat colour, so the pupil, the
 # iris and the white differing is the shader running. The places are the

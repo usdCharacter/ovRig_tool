@@ -1,7 +1,7 @@
 # The graph editor shows a channel's keys on every animation layer.
 #
-#   ovrig --layer examples/ArmShotAnim.usda --size 1600x900 \
-#         --script ovrig/checks/graph_layer_curves.script
+#   ovrig --layer extern/usdRig/examples/ArmShotAnim.usda --size 1600x900 \
+#         --script checks/graph_layer_curves.script
 #
 # HandIK's translates are keyed at 1001, 1024 and 1048 on the avars: three
 # curves, nine keys. A new layer and a scrub of ty in the avar HUD key ty

@@ -1,5 +1,5 @@
 // The Metal backend (macOS): ovRig's own renderer behind the render
-// library's contract. See ovrig/docs/architecture.md, "Metal backend".
+// library's contract. See docs/architecture.md, "Metal backend".
 //
 // Shape: three scene stores (sceneData.h), read through OpenUSD: the stage
 // itself, the onion skin's ghost layer at /OvRig/Ghosts and the weight heat

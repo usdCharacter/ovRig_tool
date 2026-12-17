@@ -1,7 +1,7 @@
 # The frames around the playhead warm on background workers.
 #
-#   ovrig --layer examples/ArmShotAnim.usda --size 1600x900 \
-#         --script ovrig/checks/frame_cache.script
+#   ovrig --layer extern/usdRig/examples/ArmShotAnim.usda --size 1600x900 \
+#         --script checks/frame_cache.script
 #
 # The shot is 48 frames. Shortly after it opens every frame is ready, 47 of
 # them from the workers and one from being shown. A key set on the hand

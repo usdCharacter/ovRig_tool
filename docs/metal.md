@@ -14,7 +14,7 @@ selection outlines and maps points for GPU writers. The app above
   mode falls back to a rasteriser with a shadow-mapped key light, and
   `ovrig_render_set_mode` refuses the path-traced mode with
   `OVRIG_UNAVAILABLE`.
-- OpenUSD, the build the rest of the tree uses (`RIGEXEC_WITH_USD`). The
+- OpenUSD, the build the RigExec SDK uses (`OVRIG_WITH_USD`). The
   backend reads the stage with it. Without OpenUSD the library builds a
   stub, and `ovrig_render_create` with `OVRIG_RENDER_METAL` answers
   `OVRIG_UNAVAILABLE` and says why.
@@ -26,15 +26,12 @@ Metal toolchain step.
 
 ## Building and running
 
-The ordinary build has it on a Mac:
+The ordinary build has it on a Mac ([building.md](building.md)):
 
 ```sh
-bin/build_rigexec.sh --no-test
-. bin/_env.sh
-export OVRIG_NATIVE_LIB_DIR=$PWD/build/ovrig/lib
-export DYLD_LIBRARY_PATH=$OVRIG_NATIVE_LIB_DIR:$DYLD_LIBRARY_PATH
-cargo run --release --manifest-path ovrig/Cargo.toml -p ovrig-app \
-    --features native-scene -- --layer examples/ArmShotAnim.usda --workspace animate
+bin/build_usdrig.sh
+bin/build_ovrig.sh --no-test
+bin/run_ovrig.sh --layer extern/usdRig/examples/ArmShotAnim.usda --workspace animate
 ```
 
 `--backend metal` is the default on macOS. The window presents on the GPU

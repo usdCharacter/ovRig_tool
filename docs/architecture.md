@@ -33,27 +33,27 @@ OpenUSD, RigExec, a GPU API or a vendored C++ codebase. Rust crates own the
 application: session state, input, the in-viewport UI, tools and workspaces.
 
 Every C++ library publishes exactly one C header under
-`ovrig/libs/<lib>/include/ovrig/<name>.h`. The header is C11, holds opaque
+`libs/<lib>/include/ovrig/<name>.h`. The header is C11, holds opaque
 handles, plain structs and status codes, includes only C standard headers and
 `ovrig/abi.h`, and names no OpenUSD, RigExec, ovrtx, CUDA or Metal type. No C++
 library includes another C++ library's headers: the application wires them
 together through the shared plain types in `ovrig/abi.h`.
-`ovrig/tools/check_layers.py` enforces the header rule, the library links,
+`tools/check_layers.py` enforces the header rule, the library links,
 the Rust crate graph below and where `unsafe` may appear, all from
-`ovrig/layers.json`.
+`layers.json`.
 
-### C++ libraries (`ovrig/libs/`)
+### C++ libraries (`libs/`)
 
 | Library | Public header | Owns | Links |
 |---|---|---|---|
 | `ovrigAbi` | `ovrig/abi.h` | The shared plain types: status, string and buffer views, path ids, ordinals, pose packets, camera, overlay draw lists, pointer samples. Header-only. | nothing |
-| `ovrigScene` | `ovrig/scene.h` | The USD stage, RigExec evaluators and the background frame scheduler, the path table, rig and mover discovery with each mover's rigExec space, pose packets for the renderer, interactive overrides, and every authored edit (transactions, undo and redo, edit target, layer muting). The only ovRig library that writes to a USD layer. Built only with `RIGEXEC_WITH_USD`. | `rigExec`, `rigExecScene` (private) |
+| `ovrigScene` | `ovrig/scene.h` | The USD stage, RigExec evaluators and the background frame scheduler, the path table, rig and mover discovery with each mover's rigExec space, pose packets for the renderer, interactive overrides, and every authored edit (transactions, undo and redo, edit target, layer muting). The only ovRig library that writes to a USD layer. Built only with `OVRIG_WITH_USD`. | `rigExec`, `rigExecScene` (private) |
 | `ovrigRender` | `ovrig/render.h` | The renderer API and its backends: `ovrtx` (Windows, Linux), `metal` (macOS) and `null` (tests, headless). Camera, pose publication, the overlay composite pass, picking, selection outlines and mapped point buffers for GPU writers. | the backend SDK, private |
 | `ovrigDeform` | `ovrig/deform.h` | Display-only GPU previews written straight into renderer-mapped buffers: weight and falloff heat maps, brush previews, shape-delta previews before commit, onion tints. Warp kernels compiled ahead of time to CUBIN and launched through the CUDA driver API; no Python at run time. | Warp's native runtime, CUDA driver, private |
 | `ovrigGraph` | `ovrig/graph.h` | The node-graph model, automatic layout and hit testing for graph authoring, built on the GL-free core of the noodles fork that usdNoodles used. | the vendored noodles core, private |
 | `ovrigLive` | `ovrig/live.h` | Live sessions: the connection to a Live Edit service, the sessions of a stage, joining and leaving, and who is there. Knows nothing of OpenUSD; the session's layer is `ovrigScene`'s. | `ovrigAbi`; the ovlive client, private |
 
-### Rust crates (`ovrig/crates/`)
+### Rust crates (`crates/`)
 
 Each crate may depend only on the crates listed beside it; `check_layers.py`
 reads every `Cargo.toml` and fails on any other edge.
@@ -1670,11 +1670,14 @@ scene's own range, and sound, come with milestone 3.
 ## Folder layout
 
 ```
-ovrig/
-  CMakeLists.txt          C++ libraries and their tests (added from the root CMakeLists)
+ovRig_tool/
+  CMakeLists.txt          C++ libraries and their tests; finds the RigExec SDK with find_package(rigExec)
   Cargo.toml              Rust workspace
-  docs/                   this plan and the parity map
+  extern/usdRig/          usdRig, pinned as a submodule: the engine, its schemas and example rigs
+  bin/                    build_usdrig, build_ovrig, run_ovrig and env scripts (.sh and .bat)
+  docs/                   this plan, the parity map and building.md
   checks/                 `--script` checks run on real rigs, and the layered arm they use
+  tutorial/               the cube course
   libs/
     ovrigAbi/include/ovrig/abi.h
     ovrigScene/           include/ovrig/scene.h, src/
@@ -1687,19 +1690,27 @@ ovrig/
     ovrig-types  ovrig-sys  ovrig-core  ovrig-input  ovrig-overlay
     ovrig-scene  ovrig-render  ovrig-deform  ovrig-graph  ovrig-live
     ovrig-viewport  ovrig-timeline  ovrig-tools  ovrig-workspace  ovrig-app
-  tools/check_layers.py   the boundary check (run by bin/lint and CI)
+  tools/check_layers.py   the boundary check (run by CI)
   layers.json             the allowed crate edges, unsafe files, header includes and library links
 ```
 
 ## Building
 
-C++: the root `CMakeLists.txt` adds `ovrig/` when `RIGEXEC_BUILD_OVRIG` is on
-(the default). `ovrigAbi`, `ovrigRender` (null backend), `ovrigDeform` and
-`ovrigGraph` build in the USD-free configuration too; `ovrigScene` needs
-`RIGEXEC_WITH_USD`. `OVRIG_WITH_OVLIVE=ON` with `OVLIVE_ROOT` enables live sessions
+[building.md](building.md) has the step-by-step build. In short:
+
+C++: ovRig is its own CMake project. With `OVRIG_WITH_USD=ON` (the default)
+it finds the RigExec SDK that usdRig installs, with
+`find_package(rigExec 0.2 CONFIG)`, and through it OpenUSD. `ovrigScene`
+links `rigExec::rigExec` and `rigExec::rigExecScene` and also compiles one
+usdRig source, `libs/rigExecImaging/touchPoseMesh.cpp`, from the usdRig
+checkout named by `USDRIG_SOURCE_DIR` (default `extern/usdRig`), so that it
+does not pull in Hydra. `ovrigAbi`, `ovrigRender` (null backend),
+`ovrigDeform`, `ovrigGraph`, `ovrigStorage` and `ovrigLive` build with
+`OVRIG_WITH_USD=OFF` too, with no OpenUSD or usdRig at all.
+`OVRIG_WITH_OVLIVE=ON` with `OVLIVE_ROOT` enables live sessions
 (Live sessions, above). `OVRIG_WITH_OVRTX=ON` with `OVRTX_ROOT` and `OVSTAGE_ROOT`
 enables the ovrtx backend ([ovrtx.md](ovrtx.md)), `OVRIG_WITH_WARP=ON` with `WARP_ROOT` the preview kernels; the Metal
-backend builds on macOS with `RIGEXEC_WITH_USD` and links OpenUSD and the
+backend builds on macOS with `OVRIG_WITH_USD` and links OpenUSD and the
 system's Metal, QuartzCore and AppKit frameworks privately
 ([metal.md](metal.md)); elsewhere a stub reports it unavailable. On Windows `ovrigRender` links `d3d12`,
 `dxgi` and `d3dcompiler` for the D3D12 presenter.
@@ -1708,26 +1719,25 @@ Vulkan headers and `glslc`, which compiles its two shaders at build time,
 and opens the loader at run time.
 
 The noodles core builds as `ovrigNoodles`, a static, position-independent
-archive linked privately into `ovrigGraph`; it carries the vendored marker so
-the repository's own lint rules skip it.
+archive linked privately into `ovrigGraph`.
 
-Rust: `cargo test --manifest-path ovrig/Cargo.toml` builds and tests every
-crate with the null backends. Two features switch to the C++ libraries:
-`native` links `ovrigRender`, `ovrigGraph`, `ovrigDeform`, `ovrigStorage` and
-`ovrigLive`, and
+Rust: `cargo test` builds and tests every crate with the null backends. Two
+features switch to the C++ libraries: `native` links `ovrigRender`,
+`ovrigGraph`, `ovrigDeform`, `ovrigStorage` and `ovrigLive`, and
 `native-scene` adds `ovrigScene` (an OpenUSD build). Both read the libraries
 from `OVRIG_NATIVE_LIB_DIR`, normally `<build>/ovrig/lib`. A Cargo build
 script's run path does not reach the crates that depend on it, so running a
 native build needs that directory on the loader path too: `LD_LIBRARY_PATH`
-on Linux, `PATH` on Windows, `DYLD_LIBRARY_PATH` on macOS.
+on Linux, `PATH` on Windows, `DYLD_LIBRARY_PATH` on macOS. `bin/env.sh` and
+`bin\env.bat` set all of this.
 
 ```
-cmake -S . -B build -G Ninja -DRIGEXEC_WITH_USD=OFF
-cmake --build build --target testOvrigHeaders testOvrigGraph testOvrigRenderNull
+cmake -S . -B build -G Ninja -DOVRIG_WITH_USD=OFF
+cmake --build build
 export OVRIG_NATIVE_LIB_DIR=$PWD/build/ovrig/lib LD_LIBRARY_PATH=$PWD/build/ovrig/lib
-cargo test --manifest-path ovrig/Cargo.toml --features ovrig-app/native
-cargo run --manifest-path ovrig/Cargo.toml -p ovrig-app -- --workspace rig.graph
-cargo run --manifest-path ovrig/Cargo.toml -p ovrig-app -- --workspace rig.graph --frames 24
+cargo test --features ovrig-app/native
+cargo run -p ovrig-app -- --workspace rig.graph
+cargo run -p ovrig-app -- --workspace rig.graph --frames 24
 ```
 
 `ovrig` opens a window. `--headless`, or `--frames N`, runs without one: it

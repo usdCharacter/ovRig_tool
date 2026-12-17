@@ -1,6 +1,6 @@
 # The graph editor docked as a lane on the timeline.
 #
-#   ovrig --layer examples/ArmShotAnim.usda --script ovrig/checks/graph_dock.script
+#   ovrig --layer extern/usdRig/examples/ArmShotAnim.usda --script checks/graph_dock.script
 #
 # Floating, the editor covers the viewport and dims the scene. Docked, it
 # is a 240 px lane along the viewport's bottom, on the timeline's own frame

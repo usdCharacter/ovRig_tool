@@ -1,7 +1,7 @@
 # A gizmo handle that lies over a motion trail takes the drag.
 #
-#   ovrig --layer docs/examples/tutorial_rolling_ball.usda --size 1600x900 \
-#         --script ovrig/checks/trail_gizmo_priority.script
+#   ovrig --layer extern/usdRig/docs/examples/tutorial_rolling_ball.usda --size 1600x900 \
+#         --script checks/trail_gizmo_priority.script
 #
 # The ball's Move control rolls along x, so its trail runs under the
 # gizmo's x arrow: with the playhead on 1025 the gizmo is at 800,434 and the

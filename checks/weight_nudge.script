@@ -1,8 +1,8 @@
 # Weight nudge: points taken on the mesh, a falloff from them, and their
 # weights raised and lowered by a drag of the middle button.
 #
-#   ovrig --layer docs/examples/skin_mover.usda --size 1600x900 \
-#         --script ovrig/checks/weight_nudge.script
+#   ovrig --layer extern/usdRig/docs/examples/skin_mover.usda --size 1600x900 \
+#         --script checks/weight_nudge.script
 #
 # Everything is a tap or a drag on the marking menu, the weights panel and
 # the viewport. The stage it edits is a copy under the system's temporary
@@ -15,7 +15,7 @@
 D = $TMP/ovrig_weight_nudge
 scratch $D
 scratch $D_shots
-copy docs/examples/skin_mover.usda $D/nudge_copy.usda
+copy extern/usdRig/docs/examples/skin_mover.usda $D/nudge_copy.usda
 
 wait 10
 workspace rig.rig

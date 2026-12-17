@@ -1,7 +1,7 @@
 # The arm's mesh follows playback and a control drag.
 #
-#   ovrig --layer examples/ArmShotAnim.usda --size 1600x900 \
-#         --script ovrig/checks/mesh_deforms_arm.script
+#   ovrig --layer extern/usdRig/examples/ArmShotAnim.usda --size 1600x900 \
+#         --script checks/mesh_deforms_arm.script
 #
 # mesh_deforms.script on the arm example: the points published for the
 # arm's meshes, not where a joint is. The drag is on the IK hand's

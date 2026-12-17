@@ -1,7 +1,7 @@
 # File: open, save and save as, from the marking menu and the file browser.
 #
-#   ovrig --layer examples/simple_rig_anim.usd --size 1600x900 \
-#         --script ovrig/checks/file_menu.script
+#   ovrig --layer extern/usdRig/examples/simple_rig_anim.usd --size 1600x900 \
+#         --script checks/file_menu.script
 #
 # Everything is a tap: the File wedge, its ring, and the browser's rows and
 # buttons, which `tap file <what>` finds by name. The only typing is a
@@ -19,8 +19,8 @@ D = $TMP/ovrig_file_menu
 scratch $D
 scratch $D/out
 scratch $D_shots
-copy examples/ArmShotAnim.usda $D/ArmShotAnim.usda
-copy examples/ArmRig.usda $D/ArmRig.usda
+copy extern/usdRig/examples/ArmShotAnim.usda $D/ArmShotAnim.usda
+copy extern/usdRig/examples/ArmRig.usda $D/ArmRig.usda
 
 wait 10
 
@@ -137,7 +137,7 @@ expect value HandIK avars:ty 16.6
 
 # Someone else writes the file. Undo leaves the layer unsaved, and Save
 # asks before it replaces what is there now; Cancel saves nothing.
-copy examples/ArmShotAnim.usda $D/out/edited.usda
+copy extern/usdRig/examples/ArmShotAnim.usda $D/out/edited.usda
 key ctrl+z
 until tool file dirty=1
 menu 0.15 0.5

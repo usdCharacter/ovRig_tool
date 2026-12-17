@@ -1,7 +1,7 @@
 # Ghosts and trails follow an edit while it is dragged.
 #
-#   ovrig --layer examples/biped/Biped_walk_anim.usda --size 1600x900 \
-#         --script ovrig/checks/onion_drag.script
+#   ovrig --layer extern/usdRig/examples/biped/Biped_walk_anim.usda --size 1600x900 \
+#         --script checks/onion_drag.script
 #
 # The left foot's trail and four ghosts around frame 49. A drag on the
 # trail's dot at 44 previews a key there with the playhead still on 49, and

@@ -1,7 +1,7 @@
 # Onion skin draws the character at the frames around the current one.
 #
-#   ovrig --layer examples/biped/Biped_walk_anim.usda --size 1600x900 \
-#         --script ovrig/checks/onion_skin.script
+#   ovrig --layer extern/usdRig/examples/biped/Biped_walk_anim.usda --size 1600x900 \
+#         --script checks/onion_skin.script
 #
 # The biped walks toward the viewer, so the frames before are behind it and
 # the frames after in front. The sampled place is clear background beside

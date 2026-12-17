@@ -10,7 +10,7 @@ Inputs: OpenUSD's usdviewq directory (its fonts/ holds the bundled Roboto)
 and the output path. Needs PySide6.
 
     python build_labels.py <OpenUSD>/pxr/usdImaging/usdviewq \\
-        ovrig/crates/ovrig-viewport/src/view_cube/labels.rs
+        crates/ovrig-viewport/src/view_cube/labels.rs
 
 It prints, per label, the largest grey-level difference between Qt drawing
 the text and filling the written outlines, both at 4x on a slight

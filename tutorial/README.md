@@ -50,7 +50,7 @@ can be overridden in `calib.txt`.
    ovrtx backend, set up the way
    `D:\work\usdRig\ovrtx-smoke-wt\run_ovrig_biped.bat` sets up the biped run.
 2. **Check the layout.** All commands from the checkout root, with `KIT`
-   standing for `ovrig/tutorial`. Keep `build/`, `site/` and the frames out
+   standing for `tutorial`. Keep `build/`, `site/` and the frames out
    of git:
    ```
    python KIT/tools/expand.py --calib KIT/calib.txt --frames D:/ovrig_frames --out D:/ovrig_calib KIT/storyboards/calibrate.story.txt

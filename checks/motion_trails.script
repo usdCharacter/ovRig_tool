@@ -1,7 +1,7 @@
 # Motion trails draw a selected control's path, and its dots edit it.
 #
-#   ovrig --layer examples/biped/Biped_walk_anim.usda --size 1600x900 \
-#         --script ovrig/checks/motion_trails.script
+#   ovrig --layer extern/usdRig/examples/biped/Biped_walk_anim.usda --size 1600x900 \
+#         --script checks/motion_trails.script
 #
 # The left foot's trail at frame 49, twelve frames each way: a dot a frame.
 # The places are the dots of frames 40 and 44, where the foot swings.

@@ -1,8 +1,10 @@
-# ovRig native libraries. Each library's public surface is one C header under
-# include/ovrig/; everything else in a library directory is private to it.
-# The Rust app (ovrig/Cargo.toml) links these through ovrig-sys.
+# ovRig: usdRig's standalone animation and rigging app.
 #
-# Dependency rules (checked by ovrig/tools/check_layers.py):
+# The native libraries. Each library's public surface is one C header under
+# include/ovrig/; everything else in a library directory is private to it.
+# The Rust app (Cargo.toml) links these through ovrig-sys.
+#
+# Dependency rules (checked by tools/check_layers.py):
 #   ovrigAbi     -> nothing
 #   ovrigRender  -> ovrigAbi (+ ovrtx SDK or Metal, privately)
 #   ovrigDeform  -> ovrigAbi (+ CUDA driver and Warp AOT modules, privately)
@@ -11,6 +13,69 @@
 #                   host API, privately)
 #   ovrigLive    -> ovrigAbi (+ the ovlive client's C ABI, privately)
 # No ovRig library links another ovRig library except ovrigAbi.
+#
+# usdRig is the dependency. ovrigScene links the RigExec SDK that usdRig
+# installs (find_package(rigExec)), and reads a usdRig checkout of the same
+# commit (USDRIG_SOURCE_DIR, the extern/usdRig submodule by default) for the
+# one RigExec source it compiles in and for the example rigs its tests open.
+# Every other library builds with neither. docs/building.md has the steps.
+cmake_minimum_required(VERSION 3.26)
+project(ovRig VERSION 0.1.0 LANGUAGES C CXX)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
+option(OVRIG_WITH_USD
+       "Build ovrigScene against usdRig's RigExec SDK and OpenUSD" ON)
+option(OVRIG_BUILD_TESTS "Build and register the native library tests" ON)
+set(USDRIG_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/extern/usdRig"
+    CACHE PATH "usdRig checkout at the commit the RigExec SDK was built from")
+
+if (OVRIG_BUILD_TESTS)
+    enable_testing()
+endif()
+
+if (OVRIG_WITH_USD)
+    # A superbuild that already added usdRig has its targets; otherwise the
+    # installed SDK is found through CMAKE_PREFIX_PATH or rigExec_DIR.
+    if (NOT TARGET rigExec::rigExec)
+        # garch's exported link interface names OpenGL::GL, so that imported
+        # target must exist before RigExec's package finds pxr.
+        if (NOT CMAKE_CROSSCOMPILING)
+            find_package(OpenGL REQUIRED)
+        endif()
+        find_package(rigExec 0.2 CONFIG REQUIRED)
+        if (NOT rigExec_WITH_USD)
+            message(FATAL_ERROR
+                "OVRIG_WITH_USD needs a RigExec SDK built with OVRIG_WITH_USD "
+                "(${rigExec_DIR} was not)")
+        endif()
+        set(OVRIG_RIGEXEC_SCHEMA_RESOURCE_DIR
+            "${rigExec_PLUGIN_DIR}/rigExecSchema/resources")
+    else()
+        set(OVRIG_RIGEXEC_SCHEMA_RESOURCE_DIR
+            "${rigExec_BINARY_DIR}/usd/rigExecSchema/resources")
+    endif()
+    if (NOT EXISTS "${USDRIG_SOURCE_DIR}/libs/rigExecImaging/touchPoseMesh.cpp")
+        message(FATAL_ERROR
+            "No usdRig checkout at USDRIG_SOURCE_DIR (${USDRIG_SOURCE_DIR}). "
+            "Run `git submodule update --init` or point USDRIG_SOURCE_DIR at "
+            "the usdRig commit the RigExec SDK was built from.")
+    endif()
+    # The checkout and the SDK must be one usdRig: compare their versions.
+    file(STRINGS "${USDRIG_SOURCE_DIR}/CMakeLists.txt" _ovrig_usdrig_project
+        REGEX "^project\\(rigExec VERSION [0-9.]+" LIMIT_COUNT 1)
+    string(REGEX MATCH "[0-9]+\\.[0-9]+\\.[0-9]+" _ovrig_usdrig_version
+        "${_ovrig_usdrig_project}")
+    if (DEFINED rigExec_VERSION AND _ovrig_usdrig_version
+            AND NOT _ovrig_usdrig_version VERSION_EQUAL rigExec_VERSION)
+        message(FATAL_ERROR
+            "The usdRig checkout is ${_ovrig_usdrig_version} but the RigExec "
+            "SDK is ${rigExec_VERSION}; build them from one commit")
+    endif()
+    message(STATUS "ovRig: RigExec ${rigExec_VERSION} from ${rigExec_DIR}, "
+                   "usdRig sources at ${USDRIG_SOURCE_DIR}")
+endif()
 
 option(OVRIG_WITH_OVRTX "Build the ovrtx render backend (needs OVRTX_ROOT and OVSTAGE_ROOT)" OFF)
 set(OVRTX_ROOT "" CACHE PATH "Unpacked ovrtx SDK package (lib/cmake/ovrtx)")
@@ -49,9 +114,9 @@ set(_ovrig_render_sources
     libs/ovrigRender/backends/ovrtx/ovrtxBackend.cpp
     libs/ovrigRender/backends/metal/metalBackend.cpp)
 # The Metal backend reads the stage through OpenUSD, so it builds on macOS
-# with RIGEXEC_WITH_USD; anywhere else the stub (metalBackend.cpp) reports it
+# with OVRIG_WITH_USD; anywhere else the stub (metalBackend.cpp) reports it
 # unavailable.
-if (APPLE AND RIGEXEC_WITH_USD)
+if (APPLE AND OVRIG_WITH_USD)
     enable_language(OBJCXX)
     list(REMOVE_ITEM _ovrig_render_sources
         libs/ovrigRender/backends/metal/metalBackend.cpp)
@@ -72,10 +137,11 @@ if (NOT WIN32 AND NOT APPLE)
     target_link_libraries(ovrigRender PRIVATE ${CMAKE_DL_LIBS})
 endif()
 # The Vulkan presenter: the default on Linux once it has run on a Linux GPU;
-# off for now. Needs the Vulkan headers and glslc (the root project's
-# find_package(Vulkan)); the loader is opened at run time.
+# off for now. Needs the Vulkan headers and glslc; the loader is opened at
+# run time.
 option(OVRIG_WITH_VULKAN_PRESENTER "Build ovrigRender's Vulkan presenter" OFF)
 if (OVRIG_WITH_VULKAN_PRESENTER)
+    find_package(Vulkan COMPONENTS glslc)
     if (NOT TARGET Vulkan::Headers OR NOT TARGET Vulkan::glslc)
         message(FATAL_ERROR
             "OVRIG_WITH_VULKAN_PRESENTER needs the Vulkan headers and glslc")
@@ -167,8 +233,7 @@ add_library(ovrigNoodles STATIC
     ${_noodles}/spatial/SpatialIndex.cpp)
 target_include_directories(ovrigNoodles PUBLIC ${_noodles})
 target_compile_definitions(ovrigNoodles PUBLIC NOODLES_STATIC)
-set_target_properties(ovrigNoodles PROPERTIES POSITION_INDEPENDENT_CODE ON
-    RIGEXEC_VENDORED TRUE)
+set_target_properties(ovrigNoodles PROPERTIES POSITION_INDEPENDENT_CODE ON)
 ovrig_library(ovrigGraph libs/ovrigGraph/src/graph.cpp)
 target_link_libraries(ovrigGraph PRIVATE ovrigNoodles)
 
@@ -208,14 +273,14 @@ if (OVRIG_WITH_OVSTORAGE)
     endif()
     target_compile_definitions(ovrigStorage PRIVATE OVRIG_HAVE_OVSTORAGE
         OVRIG_OVSTORAGE_PLUGIN_DIR="${OVSTORAGE_ROOT}/plugins")
-    if (RIGEXEC_BUILD_TESTS)
+    if (OVRIG_BUILD_TESTS)
         # Local files only, in a scratch directory under the build tree;
         # OVRIG_STORAGE_TEST_NETWORK=1 adds one anonymous https read.
         add_executable(testOvrigStorage libs/tests/testOvrigStorage.cpp)
         target_link_libraries(testOvrigStorage PRIVATE ovrigStorage)
         set_target_properties(testOvrigStorage PROPERTIES
             RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/ovrig/lib)
-        rigexec_add_test(NAME testOvrigStorage COMMAND testOvrigStorage
+        add_test(NAME testOvrigStorage COMMAND testOvrigStorage
             "${CMAKE_CURRENT_BINARY_DIR}/testOvrigStorage")
     endif()
 endif()
@@ -259,7 +324,7 @@ endfunction()
 if (OVRIG_WITH_OVLIVE)
     ovrig_use_ovlive(ovrigLive)
 endif()
-if (RIGEXEC_BUILD_TESTS)
+if (OVRIG_BUILD_TESTS)
     # The stub's answers without the option. With it: the runtime starting
     # and stopping, an endpoint, and a connect to a closed loopback port. No
     # service is needed; OVRIG_LIVE_TEST_ENDPOINT=host:port (with
@@ -268,14 +333,14 @@ if (RIGEXEC_BUILD_TESTS)
     target_link_libraries(testOvrigLive PRIVATE ovrigLive)
     set_target_properties(testOvrigLive PROPERTIES
         RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/ovrig/lib)
-    rigexec_add_test(NAME testOvrigLive COMMAND testOvrigLive)
+    add_test(NAME testOvrigLive COMMAND testOvrigLive)
 endif()
 
 # ---- ovrigScene (needs OpenUSD) -------------------------------------------
-if (RIGEXEC_WITH_USD)
+if (OVRIG_WITH_USD)
     # TouchPose's posed-mesh picking is RigExec's own geometry, compiled in
     # alone: the rest of rigExecImaging is Hydra, which ovRig does not use.
-    set(_ovrig_touch_mesh ${rigExec_SOURCE_DIR}/libs/rigExecImaging/touchPoseMesh.cpp)
+    set(_ovrig_touch_mesh ${USDRIG_SOURCE_DIR}/libs/rigExecImaging/touchPoseMesh.cpp)
     ovrig_library(ovrigScene
         libs/ovrigScene/src/scene.cpp
         libs/ovrigScene/src/animLayers.cpp
@@ -294,7 +359,7 @@ if (RIGEXEC_WITH_USD)
         ${_ovrig_touch_mesh})
     # rigExecScene's interface source registers the USD scene translation in
     # this library, so RigExec evaluates stage rigs here.
-    target_link_libraries(ovrigScene PRIVATE rigExec rigExecScene work)
+    target_link_libraries(ovrigScene PRIVATE rigExec::rigExec rigExec::rigExecScene work)
     # VtValue tells held types apart by their type_info. With hidden
     # visibility, macOS gives this library its own type_info for OpenUSD's
     # templates and enums (SdfListOp<SdfReference>, SdfSpecifier), so the
@@ -311,7 +376,7 @@ if (RIGEXEC_WITH_USD)
     endif()
     # A build-tree run registers RigExec's schema from here.
     target_compile_definitions(ovrigScene PRIVATE
-        RIGEXEC_SCHEMA_RESOURCE_DIR="${rigExec_BINARY_DIR}/usd/rigExecSchema/resources")
+        RIGEXEC_SCHEMA_RESOURCE_DIR="${OVRIG_RIGEXEC_SCHEMA_RESOURCE_DIR}")
     # A session's live layer is opened and composed here, through ovlive's
     # C++ host API; without the option a join answers OVRIG_UNAVAILABLE and
     # only the stand-in layer of the tests can be joined.
@@ -321,10 +386,10 @@ if (RIGEXEC_WITH_USD)
 endif()
 
 # ---- Tests ----------------------------------------------------------------
-if (RIGEXEC_BUILD_TESTS)
+if (OVRIG_BUILD_TESTS)
     add_executable(testOvrigHeaders libs/tests/testOvrigHeaders.c)
     target_link_libraries(testOvrigHeaders PRIVATE ovrigRender ovrigDeform ovrigGraph ovrigLive)
-    if (RIGEXEC_WITH_USD)
+    if (OVRIG_WITH_USD)
         target_link_libraries(testOvrigHeaders PRIVATE ovrigScene)
     else()
         # The header still compiles without the library; the test calls
@@ -333,15 +398,15 @@ if (RIGEXEC_BUILD_TESTS)
     endif()
     set_target_properties(testOvrigHeaders PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON
         C_EXTENSIONS OFF)
-    rigexec_add_test(NAME testOvrigHeaders COMMAND testOvrigHeaders)
+    add_test(NAME testOvrigHeaders COMMAND testOvrigHeaders)
 
     add_executable(testOvrigGraph libs/tests/testOvrigGraph.cpp)
     target_link_libraries(testOvrigGraph PRIVATE ovrigGraph)
-    rigexec_add_test(NAME testOvrigGraph COMMAND testOvrigGraph)
+    add_test(NAME testOvrigGraph COMMAND testOvrigGraph)
 
     add_executable(testOvrigRenderNull libs/tests/testOvrigRenderNull.cpp)
     target_link_libraries(testOvrigRenderNull PRIVATE ovrigRender)
-    rigexec_add_test(NAME testOvrigRenderNull COMMAND testOvrigRenderNull)
+    add_test(NAME testOvrigRenderNull COMMAND testOvrigRenderNull)
 
     # Windows finds a DLL beside the executable, so the tests sit with the
     # libraries.
@@ -358,7 +423,7 @@ if (RIGEXEC_BUILD_TESTS)
             "-framework AppKit")
         set_target_properties(smokeOvrigRenderMetal PROPERTIES
             RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/ovrig/lib)
-        rigexec_add_test(NAME smokeOvrigRenderMetal COMMAND smokeOvrigRenderMetal
+        add_test(NAME smokeOvrigRenderMetal COMMAND smokeOvrigRenderMetal
             "${CMAKE_CURRENT_BINARY_DIR}/smokeOvrigRenderMetal")
     endif()
 
@@ -371,7 +436,7 @@ if (RIGEXEC_BUILD_TESTS)
             RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/ovrig/lib)
     endif()
 
-    if (RIGEXEC_WITH_USD)
+    if (OVRIG_WITH_USD)
         # Drives ovrigScene through its C header only, on the arm example, the
         # picker example, the biped's IK/FK limbs, the space switch example
         # and a small shot for composition arcs.
@@ -379,16 +444,16 @@ if (RIGEXEC_BUILD_TESTS)
         target_link_libraries(testOvrigScene PRIVATE ovrigScene)
         set_target_properties(testOvrigScene PROPERTIES
             RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/ovrig/lib)
-        rigexec_add_test(NAME testOvrigScene COMMAND testOvrigScene
-            "${rigExec_SOURCE_DIR}/examples/ArmRig.usda"
-            "${rigExec_SOURCE_DIR}/docs/examples/picker.usda"
-            "${rigExec_SOURCE_DIR}/examples/biped/Biped_stack.usda"
-            "${rigExec_SOURCE_DIR}/docs/examples/space_switch.usda"
+        add_test(NAME testOvrigScene COMMAND testOvrigScene
+            "${USDRIG_SOURCE_DIR}/examples/ArmRig.usda"
+            "${USDRIG_SOURCE_DIR}/docs/examples/picker.usda"
+            "${USDRIG_SOURCE_DIR}/examples/biped/Biped_stack.usda"
+            "${USDRIG_SOURCE_DIR}/docs/examples/space_switch.usda"
             "${CMAKE_CURRENT_SOURCE_DIR}/libs/tests/arcs.usda"
             "${CMAKE_CURRENT_SOURCE_DIR}/libs/tests/touch.usda"
-            "${rigExec_SOURCE_DIR}/tests/fixtures/anim_layers.usda"
-            "${rigExec_SOURCE_DIR}/docs/examples/pose_interpolator.usda"
-            "${rigExec_SOURCE_DIR}/examples/ArmShotAnim.usda"
+            "${USDRIG_SOURCE_DIR}/tests/fixtures/anim_layers.usda"
+            "${USDRIG_SOURCE_DIR}/docs/examples/pose_interpolator.usda"
+            "${USDRIG_SOURCE_DIR}/examples/ArmShotAnim.usda"
             "${CMAKE_CURRENT_BINARY_DIR}/testOvrigSceneFiles")
         # The one test that reads what the scene library authored back
         # through OpenUSD's own UsdGeomSubset, and the other way about.
@@ -396,7 +461,7 @@ if (RIGEXEC_BUILD_TESTS)
         target_link_libraries(testOvrigSubsets PRIVATE ovrigScene tf vt sdf usd usdGeom)
         set_target_properties(testOvrigSubsets PROPERTIES
             RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/ovrig/lib)
-        rigexec_add_test(NAME testOvrigSubsets COMMAND testOvrigSubsets
+        add_test(NAME testOvrigSubsets COMMAND testOvrigSubsets
             "${CMAKE_CURRENT_BINARY_DIR}/testOvrigSubsetsFiles")
         if (OVRIG_WITH_OVLIVE)
             # One participant of a real session, for a run by hand against
@@ -409,6 +474,4 @@ if (RIGEXEC_BUILD_TESTS)
         endif()
     endif()
 
-    # The root's labelling pass sees only its own directory's tests.
-    rigexec_label_tests()
 endif()

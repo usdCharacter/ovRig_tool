@@ -1,7 +1,7 @@
 # File > Live session, with no Live Edit service to answer.
 #
-#   ovrig --layer examples/simple_rig_anim.usd --size 1600x900 \
-#         --script ovrig/checks/live_session.script
+#   ovrig --layer extern/usdRig/examples/simple_rig_anim.usd --size 1600x900 \
+#         --script checks/live_session.script
 #
 # Needs a build with OVRIG_WITH_OVLIVE; a build without it shows the panel
 # with `client=none`, and the first `require` ends the script there.

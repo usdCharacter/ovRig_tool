@@ -1,7 +1,7 @@
 # The timeline's key lane and key drags keep to the active animation layer.
 #
-#   ovrig --layer ovrig/checks/anim_layers_arm.usda --size 1600x900 \
-#         --script ovrig/checks/timeline_layer.script
+#   ovrig --layer checks/anim_layers_arm.usda --size 1600x900 \
+#         --script checks/timeline_layer.script
 #
 # The arm's stack is Wave, Lift and Base from the top, with Wave active.
 # No layer is keyed. A key set with one layer active shows in the lane

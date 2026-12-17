@@ -1,7 +1,7 @@
 # The prim outliner in the Rig: Prim and Layer workspace.
 #
-#   ovrig --layer examples/biped/Biped_stack.usda --size 1600x900 \
-#         --script ovrig/checks/outliner.script
+#   ovrig --layer extern/usdRig/examples/biped/Biped_stack.usda --size 1600x900 \
+#         --script checks/outliner.script
 #
 # The tree opens on the stage's root prim, which holds the rig and so is
 # drawn as an axolotl. A selection made elsewhere is opened to, with the

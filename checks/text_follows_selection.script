@@ -2,8 +2,8 @@
 # or overs the selected prim in the layer on show, and when that layer has
 # none, the editor moves to the strongest layer that does.
 #
-#   ovrig --layer ovrig/checks/text_shot.usda --size 1600x900 \
-#         --script ovrig/checks/text_follows_selection.script
+#   ovrig --layer checks/text_shot.usda --size 1600x900 \
+#         --script checks/text_follows_selection.script
 #
 # text_shot.usda overs ElbowFK; only its sublayer text_anim.usda overs
 # WristFK. Nothing is edited.

@@ -1,8 +1,8 @@
 # The usdview plugin's hotkeys: handle size, world and local axes, the held
 # snap keys, redo three ways and the trail knot's tangent keys.
 #
-#   ovrig --layer docs/examples/tutorial_rolling_ball.usda --size 1600x900 \
-#         --script ovrig/checks/hotkeys.script
+#   ovrig --layer extern/usdRig/docs/examples/tutorial_rolling_ball.usda --size 1600x900 \
+#         --script checks/hotkeys.script
 #
 # The ball's Move control rolls along x, a sixth of a unit a frame from
 # 1001, so at 1033 it is at 5.33: off the world grid.

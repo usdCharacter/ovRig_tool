@@ -1,7 +1,7 @@
 # A trail handle turns a channel that has a single key somewhere else.
 #
-#   ovrig --layer docs/examples/tutorial_rolling_ball.usda --size 1600x900 \
-#         --script ovrig/checks/trail_tangents_one_key.script
+#   ovrig --layer extern/usdRig/docs/examples/tutorial_rolling_ball.usda --size 1600x900 \
+#         --script checks/trail_tangents_one_key.script
 #
 # The gizmo's up arrow at the playhead, 1025, gives ty its only key. Its
 # right arrow at the knot on 1037 then keys tx there and not ty. The

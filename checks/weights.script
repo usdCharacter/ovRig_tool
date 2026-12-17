@@ -1,7 +1,7 @@
 # Weights: a mover's weight composite, listed, drawn on the mesh and edited.
 #
-#   ovrig --layer examples/11_VolumeWeights.usda --size 1600x900 \
-#         --script ovrig/checks/weights.script
+#   ovrig --layer extern/usdRig/examples/11_VolumeWeights.usda --size 1600x900 \
+#         --script checks/weights.script
 #
 # Everything is a tap or a drag: the marking menu's rows, found by name
 # with `tap menu`, and the panel's rows, buttons and number fields, found
@@ -16,7 +16,7 @@
 D = $TMP/ovrig_weights
 scratch $D
 scratch $D_shots
-copy examples/11_VolumeWeights.usda $D/weights_copy.usda
+copy extern/usdRig/examples/11_VolumeWeights.usda $D/weights_copy.usda
 
 wait 10
 

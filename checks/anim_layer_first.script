@@ -1,7 +1,7 @@
 # Animation layers: a rig's first layer, and the key that fills it.
 #
-#   ovrig --layer examples/ArmShotAnim.usda --size 1600x900 \
-#         --script ovrig/checks/anim_layer_first.script
+#   ovrig --layer extern/usdRig/examples/ArmShotAnim.usda --size 1600x900 \
+#         --script checks/anim_layer_first.script
 #
 # The arm has no layers, so the stack panel is its header alone, at the
 # bottom left. HandIK ty is keyed 0, 3, 1 at 1001, 1024, 1048 on the avar

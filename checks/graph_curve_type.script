@@ -1,8 +1,8 @@
 # The graph editor switches a curve between Bezier and Hermite, and a double
 # click on a curve keys it there.
 #
-#   ovrig --layer examples/ArmShotAnim.usda --size 1600x900 \
-#         --script ovrig/checks/graph_curve_type.script
+#   ovrig --layer extern/usdRig/examples/ArmShotAnim.usda --size 1600x900 \
+#         --script checks/graph_curve_type.script
 #
 # Heights are a share of the 804 px viewport. The curve type is the first
 # button of the bar in the plot's top right corner.

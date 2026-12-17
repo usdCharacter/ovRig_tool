@@ -1,0 +1,4 @@
+# The vendored noodles fork stays in upstream's format.
+libs/ovrigGraph/thirdparty/noodles/**
+build*/**
+extern/**

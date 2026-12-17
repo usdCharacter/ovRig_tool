@@ -1,8 +1,8 @@
 # Touch Pose lights regions as usdview did: a tint on the skin, hover over
 # lead over selected, nothing at rest and no outlines.
 #
-#   ovrig --layer examples/biped/Biped_stack.usda --size 1600x900 \
-#         --script ovrig/checks/touch_pose_look.script
+#   ovrig --layer extern/usdRig/examples/biped/Biped_stack.usda --size 1600x900 \
+#         --script checks/touch_pose_look.script
 #
 # Heights are a share of the 804 px viewport. The places are on the 4090
 # at the startup framing: the right upper arm (left on screen), the right

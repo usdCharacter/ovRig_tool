@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""Hold ovRig's library boundaries to ovrig/layers.json.
+"""Hold ovRig's library boundaries to layers.json.
 
-Four rules, each stated in ovrig/docs/architecture.md:
+Four rules, each stated in docs/architecture.md:
 
 * A Rust crate depends only on the crates layers.json lists for it, and every
-  crate under ovrig/crates/ is listed (normal, dev and build dependencies all
+  crate under crates/ is listed (normal, dev and build dependencies all
   count).
 * Only ovrig-sys and each crate's native.rs may say `unsafe`.
-* A public C header under ovrig/libs/*/include/ includes only ovrig/abi.h and
+* A public C header under libs/*/include/ includes only ovrig/abi.h and
   the C standard headers layers.json names, so no OpenUSD, RigExec, ovrtx,
   CUDA or Metal type leaks across the ABI.
 * An ovRig C++ library links only the ovRig and RigExec targets layers.json

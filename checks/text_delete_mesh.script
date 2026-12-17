@@ -2,8 +2,8 @@
 # renderer that keeps its own copy of the stage (ovrtx), and an undo puts
 # it back. It needs a renderer that draws meshes: ovrtx, not --backend null.
 #
-#   ovrig --layer ovrig/checks/text_delete_mesh.usda --size 1600x900 \
-#         --script ovrig/checks/text_delete_mesh.script
+#   ovrig --layer checks/text_delete_mesh.usda --size 1600x900 \
+#         --script checks/text_delete_mesh.script
 #
 # The edit is applied to the open stage and never saved.
 

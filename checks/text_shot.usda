@@ -26,7 +26,7 @@
 def Xform "Shot"
 {
     def Xform "HeroArm" (
-        prepend references = @../../examples/ArmRig.usda@</ArmAsset>
+        prepend references = @../extern/usdRig/examples/ArmRig.usda@</ArmAsset>
         variants = {
             string rigComplexity = "animation"
         }

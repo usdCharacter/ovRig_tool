@@ -1,8 +1,8 @@
 # A motion trail knot is picked and edited where it is, away from the
 # playhead.
 #
-#   ovrig --layer docs/examples/tutorial_rolling_ball.usda --size 1600x900 \
-#         --script ovrig/checks/trail_knot_gizmo.script
+#   ovrig --layer extern/usdRig/docs/examples/tutorial_rolling_ball.usda --size 1600x900 \
+#         --script checks/trail_knot_gizmo.script
 #
 # The ball's Move control rolls along x from 1001 to 1049 on two keys; ty
 # and tz are not animated. With the playhead on 1025, a tap on the trail's

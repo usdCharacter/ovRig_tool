@@ -1,7 +1,7 @@
 # File > Opinions: every opinion on the selected prim, strongest first.
 #
-#   ovrig --layer examples/simple_rig_anim.usd --size 1600x900 \
-#         --script ovrig/checks/opinions.script
+#   ovrig --layer extern/usdRig/examples/simple_rig_anim.usd --size 1600x900 \
+#         --script checks/opinions.script
 #
 # The stage is a copy of text_shot.usda under the system's temporary
 # directory, opened through File > Open; nothing in the repository is
@@ -19,11 +19,11 @@ D = $TMP/ovrig_opinions
 scratch $D
 scratch $D/examples
 scratch $D/ovrig
-scratch $D/ovrig/checks
+scratch $D/checks
 scratch $D_shots
-copy examples/ArmRig.usda $D/examples/ArmRig.usda
-copy ovrig/checks/text_shot.usda $D/ovrig/checks/text_shot.usda
-copy ovrig/checks/text_anim.usda $D/ovrig/checks/text_anim.usda
+copy extern/usdRig/examples/ArmRig.usda $D/examples/ArmRig.usda
+copy checks/text_shot.usda $D/checks/text_shot.usda
+copy checks/text_anim.usda $D/checks/text_anim.usda
 
 wait 10
 
@@ -40,7 +40,7 @@ command file.open
 until tool file panel=open listing=ready
 tap file address
 wait 2
-type $D/ovrig/checks
+type $D/checks
 until tool file at=checks listing=ready rows=2
 tap file row:text_shot.usda
 require tool file doc=text_shot.usda job=none panel=closed

@@ -131,9 +131,9 @@ footer{{padding:28px 20px 48px;color:var(--soft);font-size:14px}}
 <main>
 <section id="setup"><h2>Open the cube shot</h2>
 <p>The course comes with a cube rig and two shots, in the <code>ovrig/tutorial-kit</code> branch of usdRig. From the root of that checkout, open the first shot in ovRig's Animate workspace:</p>
-<p><code>ovrig --layer ovrig/tutorial/starter/CubeFirstShot.usda --workspace animate</code></p>
+<p><code>ovrig --layer tutorial/starter/CubeFirstShot.usda --workspace animate</code></p>
 <p>It holds the cube on a floor, with a wall for lesson 3, and runs from frame 1 to 250 at 24 frames a second. The exercise has its own shot, an open floor for the cube's hops, frames 0 to 110:</p>
-<p><code>ovrig --layer ovrig/tutorial/starter/CubeJumpShot.usda --workspace animate</code></p>
+<p><code>ovrig --layer tutorial/starter/CubeJumpShot.usda --workspace animate</code></p>
 <p>The cube rig is <code>CubeRig.usda</code>: a red 2 by 2 by 2 cube with bevelled edges and two big oval eyes on its front. Its one control, Cube, carries the body and the eyes. Its pivot is the middle of the cube's base, so it turns about its feet and squashes and stretches from the floor when you scale it.</p></section>
 {body}
 <section id="keys"><h2>The keys you used</h2><div class="keys">{keys}</div></section>

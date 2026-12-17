@@ -1,7 +1,7 @@
 # Animation layers: renaming, recolouring, duplicating and merging down.
 #
-#   ovrig --layer ovrig/checks/anim_layers_arm.usda --size 1600x900 \
-#         --script ovrig/checks/anim_layer_manage.script
+#   ovrig --layer checks/anim_layers_arm.usda --size 1600x900 \
+#         --script checks/anim_layer_manage.script
 #
 # The stack is Wave (active, adds 40 to the elbow's rz), Lift and Base
 # (holds the elbow at 20), so the elbow shows 60.

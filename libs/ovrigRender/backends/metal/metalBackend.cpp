@@ -1,7 +1,7 @@
 // The Metal backend where it cannot be built: on Windows and Linux, and on a
 // macOS build without OpenUSD (RIGEXEC_WITH_USD), which the backend reads the
 // stage with. The backend itself is metalBackend.mm; see
-// ovrig/docs/architecture.md, "Metal backend".
+// docs/architecture.md, "Metal backend".
 #include "backend.h"
 #include "presenter.h"
 

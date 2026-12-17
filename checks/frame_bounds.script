@@ -1,9 +1,9 @@
 # F with nothing selected frames what is drawn, from outside it.
 #
-#   ovrig --layer examples/simple_rig_anim.usd --size 1600x900 \
-#         --script ovrig/checks/frame_bounds.script
+#   ovrig --layer extern/usdRig/examples/simple_rig_anim.usd --size 1600x900 \
+#         --script checks/frame_bounds.script
 #
-# Run it on examples/04_BlendShapeFace.usda and examples/06_LatticeBulge.usda
+# Run it on extern/usdRig/examples/04_BlendShapeFace.usda and extern/usdRig/examples/06_LatticeBulge.usda
 # too: in all three the controls and joints sit inside the mesh, so a camera
 # aimed at their origins ends up inside it.
 

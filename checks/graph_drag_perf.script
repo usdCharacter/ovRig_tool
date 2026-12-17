@@ -1,6 +1,6 @@
 # Dragging keys in the graph editor keeps up with the pen.
 #
-#   ovrig --layer examples/biped/Biped_stack_anim.usda --script ovrig/checks/graph_drag_perf.script
+#   ovrig --layer extern/usdRig/examples/biped/Biped_stack_anim.usda --script checks/graph_drag_perf.script
 #
 # Six controls of the biped: 13 curves and 2600 keys. On an RTX 4090 at
 # 1600x900 a frame of this drag took 142 ms before the editor stopped

@@ -1,7 +1,7 @@
 # The rigging tutorial (docs/rigging-tutorial.md), done as it is written.
 #
-#   ovrig --layer examples/simple_rig_anim.usd --size 1600x900 \
-#         --script ovrig/checks/rigging_tutorial.script
+#   ovrig --layer extern/usdRig/examples/simple_rig_anim.usd --size 1600x900 \
+#         --script checks/rigging_tutorial.script
 #
 # Every step is a hand's: a wedge of the marking menu, a row of its list,
 # a tap or a drag on a panel, the timeline or the viewport, the undo and
@@ -18,11 +18,11 @@
 D = $TMP/ovrig_rigging_tutorial
 scratch $D
 scratch $D_shots
-copy docs/examples/skin_mover.usda $D/skin_mover.usda
-copy examples/11_VolumeWeights.usda $D/11_VolumeWeights.usda
-copy examples/04_BlendShapeFace.usda $D/04_BlendShapeFace.usda
-copy examples/ArmShotAnim.usda $D/ArmShotAnim.usda
-copy examples/ArmRig.usda $D/ArmRig.usda
+copy extern/usdRig/docs/examples/skin_mover.usda $D/skin_mover.usda
+copy extern/usdRig/examples/11_VolumeWeights.usda $D/11_VolumeWeights.usda
+copy extern/usdRig/examples/04_BlendShapeFace.usda $D/04_BlendShapeFace.usda
+copy extern/usdRig/examples/ArmShotAnim.usda $D/ArmShotAnim.usda
+copy extern/usdRig/examples/ArmRig.usda $D/ArmRig.usda
 
 wait 10
 

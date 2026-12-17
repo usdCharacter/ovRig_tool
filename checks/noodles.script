@@ -1,8 +1,8 @@
 # The node graph of Rig: Graph pans, zooms, makes a node from Tab and
 # authors a node's place, each edit one undo step.
 #
-#   ovrig --layer examples/ArmShotAnim.usda --size 1600x900 \
-#         --script ovrig/checks/noodles.script
+#   ovrig --layer extern/usdRig/examples/ArmShotAnim.usda --size 1600x900 \
+#         --script checks/noodles.script
 #
 # Heights are a share of the 804 px viewport. The graph has the pane left
 # of the outliner; the places are in its lower left, clear of the nodes.

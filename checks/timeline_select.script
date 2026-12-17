@@ -1,7 +1,7 @@
 # The timeline's frame selection and key drags, as rigExec's usdview has them.
 #
-#   ovrig --layer examples/ArmShotAnim.usda --size 1600x900 \
-#         --script ovrig/checks/timeline_select.script
+#   ovrig --layer extern/usdRig/examples/ArmShotAnim.usda --size 1600x900 \
+#         --script checks/timeline_select.script
 #
 # HandIK is keyed at 1001, 1024 and 1048. Shift and a drag select frames,
 # a middle drag in the selection moves its keys, a middle drag on a key

@@ -8,7 +8,7 @@ that assemble.py needs.
 
 Writes build/course.script, build/track.json and build/narration.json.
 
-Storyboard lines are ovRig script commands (see ovrig/crates/ovrig-app/src/
+Storyboard lines are ovRig script commands (see crates/ovrig-app/src/
 script.rs) plus these directives:
 
     title: / summary:              lesson metadata for the page

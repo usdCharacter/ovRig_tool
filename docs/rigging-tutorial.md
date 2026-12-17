@@ -7,7 +7,7 @@ used only to type: a folder's address, a name, a value.
 
 Each step says where to press and what you should see. The same steps, in
 the same order, are played into the real window by
-`ovrig/checks/rigging_tutorial.script`, so when a step here stops being
+`checks/rigging_tutorial.script`, so when a step here stops being
 true that check fails.
 
 It takes about half an hour. Section 15, live sessions, is optional and

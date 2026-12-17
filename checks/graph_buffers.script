@@ -1,7 +1,7 @@
 # Buffer curves: the graph editor keeps a curve as it was before its first
 # edit, shows it grey beneath the curve, and swaps the two.
 #
-#   ovrig --layer examples/ArmShotAnim.usda --script ovrig/checks/graph_buffers.script
+#   ovrig --layer extern/usdRig/examples/ArmShotAnim.usda --script checks/graph_buffers.script
 #
 # See graph_tangents.script for where keys fall. HandIK ty runs straight
 # from 0 at 1001 to 3 at 1024, through 1012.5, 1.5 at 0.2955 0.3483.

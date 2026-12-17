@@ -1,8 +1,8 @@
 # Clicking a control's wire in Animate selects the control, and the
 # character hides the wires behind it.
 #
-#   ovrig --layer examples/biped/Biped_stack.usda --size 1600x900 \
-#         --script ovrig/checks/control_wires.script
+#   ovrig --layer extern/usdRig/examples/biped/Biped_stack.usda --size 1600x900 \
+#         --script checks/control_wires.script
 #
 # Heights are a share of the 804 px viewport. The places are on the 4090
 # at the startup framing: the front of the Main circle below the feet, and

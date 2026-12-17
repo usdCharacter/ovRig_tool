@@ -2,8 +2,8 @@
 # translate curve gives the key's trail dot an in and an out handle, and a
 # drag on a handle's end sets those slopes on the curves, one undo step.
 #
-#   ovrig --layer examples/ArmShotAnim.usda --size 1600x900 \
-#         --script ovrig/checks/trail_tangents.script
+#   ovrig --layer extern/usdRig/examples/ArmShotAnim.usda --size 1600x900 \
+#         --script checks/trail_tangents.script
 #
 # HandIK ty is keyed 0, 3, 1 at 1001, 1024, 1048 on straight segments; the
 # graph editor's auto tangents make the key at 1024 a curve both ways (see

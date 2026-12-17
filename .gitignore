@@ -1,0 +1,20 @@
+# Builds
+build/
+build-*/
+target/
+# GPU code the NVIDIA driver dumps where ovrtx runs
+ucode.elf
+*.obj
+*.o
+*.pdb
+*.ilk
+*.exp
+*.lib
+*.dll
+*.exe
+*.ppm
+# Local tools, assistant state and caches
+.claude/
+.vscode/
+.idea/
+__pycache__/

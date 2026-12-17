@@ -1,7 +1,7 @@
 # The rigging marking menu is about the mesh it is opened on.
 #
-#   ovrig --layer examples/biped/Biped_stack.usda --size 1600x900 \
-#         --script ovrig/checks/rig_menu.script
+#   ovrig --layer extern/usdRig/examples/biped/Biped_stack.usda --size 1600x900 \
+#         --script checks/rig_menu.script
 #
 # The menu is opened on the biped's chest, at 0.5 0.40 of the viewport,
 # where its list has room under the wheel for ten lines. `tap menu` finds a

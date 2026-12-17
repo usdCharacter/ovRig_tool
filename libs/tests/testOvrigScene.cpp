@@ -1924,7 +1924,7 @@ CheckArcs(const char *layer)
         Check(false, "the shot opens for its arcs");
         return;
     }
-    const char *asset = "../../../examples/arcTestAsset.usda";
+    const char *asset = "../../extern/usdRig/examples/arcTestAsset.usda";
     std::vector<ovrig_arc_t> arcs;
     auto read = [&](const char *path) {
         const ovrig_path_id_t prim = Id(scene, path);

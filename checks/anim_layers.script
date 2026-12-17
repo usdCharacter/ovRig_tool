@@ -1,7 +1,7 @@
 # Animation layers: mute, solo, lock and influence on a layered arm.
 #
-#   ovrig --layer ovrig/checks/anim_layers_arm.usda --size 1600x900 \
-#         --script ovrig/checks/anim_layers.script
+#   ovrig --layer checks/anim_layers_arm.usda --size 1600x900 \
+#         --script checks/anim_layers.script
 #
 # The stack is drawn at the bottom left of the Animate workspace, top layer
 # first: Wave, Lift, Base. The positions below are its switches and bars in

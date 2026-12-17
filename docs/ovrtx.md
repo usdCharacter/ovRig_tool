@@ -101,7 +101,7 @@ it needs no OpenUSD build of ours, so it is quick to build:
 
 ```bat
 cmake -S . -B build-ovrtx -G Ninja -DCMAKE_BUILD_TYPE=Release ^
-    -DRIGEXEC_WITH_USD=OFF -DOVRIG_WITH_OVRTX=ON ^
+    -DOVRIG_WITH_USD=OFF -DOVRIG_WITH_OVRTX=ON ^
     -DOVRTX_ROOT=C:\path\to\ovrtx -DOVSTAGE_ROOT=C:\path\to\ovstage
 cmake --build build-ovrtx --target smokeOvrigRenderOvrtx
 build-ovrtx\ovrig\lib\smokeOvrigRenderOvrtx.exe build-ovrtx
@@ -139,17 +139,17 @@ takes about two minutes; later starts take a few seconds.
 
 ## Running the app
 
-With `RIGEXEC_WITH_USD` on as well, the app renders a stage end to end:
+With OpenUSD and the RigExec SDK as well ([building.md](building.md)), the
+app renders a stage end to end. From a Visual Studio x64 developer prompt:
 
 ```bat
-cmake --build build --target ovrigScene ovrigRender ovrigGraph ovrigDeform
-set OVRIG_NATIVE_LIB_DIR=%CD%\build\ovrig\lib
-set PATH=%OVRIG_NATIVE_LIB_DIR%;%PATH%
-cargo run --manifest-path ovrig\Cargo.toml -p ovrig-app --features native-scene -- ^
-    --layer examples\ArmShotAnim.usda --workspace animate
+bin\build_usdrig.bat
+bin\build_ovrig.bat -DOVRIG_WITH_OVRTX=ON -DOVRTX_ROOT=C:\path\to\ovrtx -DOVSTAGE_ROOT=C:\path\to\ovstage
+bin\run_ovrig.bat --layer extern\usdRig\examples\ArmShotAnim.usda --workspace animate
 ```
 
-Call `bin\_env.bat` first so OpenUSD and the RigExec plugins are found.
+`bin\env.bat` sets the paths so OpenUSD, the RigExec plugins and the native
+libraries are found; the build and run scripts call it.
 `--frames N --save frame.ppm` plays N frames headless and saves the window.
 The window presents on the GPU; `--present cpu` uses the CPU copy and
 softbuffer instead (see "Presenting to the window").

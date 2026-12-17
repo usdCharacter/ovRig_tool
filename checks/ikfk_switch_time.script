@@ -1,7 +1,7 @@
 # Switching a limb that is already keyed does not rebuild the rig.
 #
-#   ovrig --layer examples/biped/Biped_stack.usda --size 1600x900 \
-#         --script ovrig/checks/ikfk_switch_time.script
+#   ovrig --layer extern/usdRig/examples/biped/Biped_stack.usda --size 1600x900 \
+#         --script checks/ikfk_switch_time.script
 #
 # The places are ikfk_touch.script's. The first switch each way keys the
 # arm's switch avars for the first time, which makes them animated and is a

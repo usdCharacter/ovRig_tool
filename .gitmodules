@@ -1,0 +1,5 @@
+[submodule "extern/usdRig"]
+	path = extern/usdRig
+	url = https://github.com/usdCharacter/usdRig.git
+	branch = ovRig
+	shallow = true

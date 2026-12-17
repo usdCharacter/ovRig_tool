@@ -7,7 +7,7 @@
  * samples. No library includes another library's header; the application
  * moves these values between them.
  *
- * Rules for this header (checked by ovrig/tools/check_layers.py):
+ * Rules for this header (checked by tools/check_layers.py):
  *   - C11, no C++ in the public surface; plain structs and enums only.
  *   - No OpenUSD, RigExec, ovrtx, CUDA, Metal or Vulkan type.
  *   - Views borrow; ownership stays with the library that produced the value

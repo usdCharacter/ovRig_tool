@@ -1,7 +1,7 @@
 # IK/FK switching keeps a posed arm where it is, both ways.
 #
-#   ovrig --layer examples/biped/Biped_stack.usda --size 1600x900 \
-#         --script ovrig/checks/ikfk_match.script
+#   ovrig --layer extern/usdRig/examples/biped/Biped_stack.usda --size 1600x900 \
+#         --script checks/ikfk_match.script
 #
 # The biped's left arm opens in FK (L_Arm avars:ikfk 0; IK is 1). The pose is
 # typed into the avar HUD, whose value cells are at these places in a

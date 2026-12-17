@@ -1,7 +1,7 @@
 # Tangent handles in the graph editor: a drag on a handle's end turns the
 # tangent and, weighted, sets its length.
 #
-#   ovrig --layer examples/ArmShotAnim.usda --script ovrig/checks/graph_tangents.script
+#   ovrig --layer extern/usdRig/examples/ArmShotAnim.usda --script checks/graph_tangents.script
 #
 # HandIK ty is keyed 0, 3, 1 at 1001, 1024, 1048. The editor frames 998.18
 # to 1050.82 across 1532 px and -2.5 to 3.5 down 750 px, so a pixel is

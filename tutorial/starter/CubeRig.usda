@@ -55,7 +55,7 @@ def Xform "CubeAsset"
                 double3 guide:offset = (0, 1, 0)
                 uniform token guide:shape = "cube"
                 matrix4d rest:space = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1) )
-                uniform asset ui:nodegraph:node:icon = @../../../icons/control.png@
+                uniform asset ui:nodegraph:node:icon = @../../extern/usdRig/icons/control.png@
             }
         }
 
@@ -70,7 +70,7 @@ def Xform "CubeAsset"
                 rel rigExec:transform = </CubeAsset/Rig/Controls/Cube> (
                     rigExecReadPhase = "final"
                 )
-                uniform asset ui:nodegraph:node:icon = @../../../icons/matrix_mover.png@
+                uniform asset ui:nodegraph:node:icon = @../../extern/usdRig/icons/matrix_mover.png@
             }
 
             def RigExecMatrixMover "EyeWhitesFollow" (
@@ -82,7 +82,7 @@ def Xform "CubeAsset"
                 rel rigExec:transform = </CubeAsset/Rig/Controls/Cube> (
                     rigExecReadPhase = "final"
                 )
-                uniform asset ui:nodegraph:node:icon = @../../../icons/matrix_mover.png@
+                uniform asset ui:nodegraph:node:icon = @../../extern/usdRig/icons/matrix_mover.png@
             }
 
             def RigExecMatrixMover "PupilsFollow" (
@@ -94,7 +94,7 @@ def Xform "CubeAsset"
                 rel rigExec:transform = </CubeAsset/Rig/Controls/Cube> (
                     rigExecReadPhase = "final"
                 )
-                uniform asset ui:nodegraph:node:icon = @../../../icons/matrix_mover.png@
+                uniform asset ui:nodegraph:node:icon = @../../extern/usdRig/icons/matrix_mover.png@
             }
         }
     }

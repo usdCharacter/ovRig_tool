@@ -1,7 +1,7 @@
 # The rotate gizmo turns a control freely from inside its rings.
 #
-#   ovrig --layer examples/biped/Biped_stack.usda --size 1600x900 \
-#         --script ovrig/checks/gizmo_free_rotate.script
+#   ovrig --layer extern/usdRig/examples/biped/Biped_stack.usda --size 1600x900 \
+#         --script checks/gizmo_free_rotate.script
 #
 # With L_UpArm selected the handles are centred at 858, 273 px of the
 # 1600x804 viewport (0.5363 0.3396) and the rings are 90 px in radius, the

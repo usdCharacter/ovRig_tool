@@ -1,6 +1,7 @@
 # ovRig
 
-ovRig is usdRig's standalone animation and rigging app. It renders with NVIDIA
+ovRig is the standalone animation and rigging app for
+[usdRig](https://github.com/usdCharacter/usdRig). It renders with NVIDIA
 ovrtx on Windows and Linux and with its own Metal backend on macOS, evaluates
 rigs with RigExec, and keeps every tool inside the viewport and the timeline:
 marking menus, HUDs and full-viewport editor overlays, with pen and touch as
@@ -20,13 +21,48 @@ the architecture document.
   a rigger, from opening a file to a saved rig change, by the marking menu,
   its panels and the viewport alone.
 
+## Getting the code
+
+usdRig is a git submodule at `extern/usdRig`, pinned to the commit ovRig is
+built and tested against. Clone with it:
+
+```
+git clone --recurse-submodules https://github.com/usdCharacter/ovRig_tool
+```
+
+or run `git submodule update --init` in an existing clone.
+
 ## Try it
 
+Without OpenUSD, on the null backends:
+
 ```
-cargo test --manifest-path ovrig/Cargo.toml
-cargo run --manifest-path ovrig/Cargo.toml -p ovrig-app -- --workspace animate
-cargo run --manifest-path ovrig/Cargo.toml -p ovrig-app -- --workspace rig.graph --frames 24
-python3 ovrig/tools/check_layers.py
+cargo test
+cargo run -p ovrig-app -- --workspace animate
+cargo run -p ovrig-app -- --workspace rig.graph --frames 24
+python3 tools/check_layers.py
 ```
 
-The architecture document's Building section shows the native build.
+With a rig on stage, build OpenUSD, the RigExec SDK from usdRig, then ovRig:
+
+```
+bin/build_usdrig.sh
+bin/build_ovrig.sh
+bin/run_ovrig.sh --layer extern/usdRig/examples/ArmShotAnim.usda --workspace animate
+```
+
+[docs/building.md](docs/building.md) has the details, the Windows scripts and
+the options for the ovrtx, Metal and Vulkan backends.
+
+## History
+
+ovRig grew inside usdRig, under `ovrig/` on its `ovRig` branch. This
+repository was split from that branch at usdRig commit `e75f59e1` with its
+history kept; the pull request numbers in older commit messages refer to
+usdRig.
+
+## License
+
+MIT, as usdRig. [NOTICE](NOTICE) and
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) list the bundled code and
+fonts.

@@ -1,8 +1,8 @@
 # The node graph lists a prim's pins as UsdNoodles does: every property a
 # row, grouped under its namespace, relationships leaving the right edge.
 #
-#   ovrig --layer examples/ArmShotAnim.usda --size 1600x900 \
-#         --script ovrig/checks/noodles_pins.script
+#   ovrig --layer extern/usdRig/examples/ArmShotAnim.usda --size 1600x900 \
+#         --script checks/noodles_pins.script
 #
 # IKFKBlend's inputA and inputB relationships point at the FK and IK prims:
 # wires from its rows onto the tops of those nodes, which the layout puts

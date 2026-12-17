@@ -1,7 +1,7 @@
 # Tangent handles on motion trails read the active animation layer.
 #
-#   ovrig --layer examples/ArmShotAnim.usda --size 1600x900 \
-#         --script ovrig/checks/trail_tangents_layer.script
+#   ovrig --layer extern/usdRig/examples/ArmShotAnim.usda --size 1600x900 \
+#         --script checks/trail_tangents_layer.script
 #
 # A new layer and a scrub of ty in the avar HUD key HandIK's ty on the
 # layer (see graph_layer_curves.script). With the playhead on one of those

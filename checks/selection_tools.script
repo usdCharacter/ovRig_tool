@@ -2,8 +2,8 @@
 # taken in the weights panel and for the faces, edges and points tagged
 # in the subsets panel.
 #
-#   ovrig --layer docs/examples/skin_mover.usda --size 1600x900 \
-#         --script ovrig/checks/selection_tools.script
+#   ovrig --layer extern/usdRig/docs/examples/skin_mover.usda --size 1600x900 \
+#         --script checks/selection_tools.script
 #
 # Everything is a tap on the marking menu or a panel, a drag in the
 # viewport, text typed into a panel's field, and Escape. The stage it
@@ -20,7 +20,7 @@
 D = $TMP/ovrig_selection_tools
 scratch $D
 scratch $D_shots
-copy docs/examples/skin_mover.usda $D/select_copy.usda
+copy extern/usdRig/docs/examples/skin_mover.usda $D/select_copy.usda
 
 wait 10
 workspace rig.rig

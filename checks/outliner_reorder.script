@@ -1,7 +1,7 @@
 # A prim dragged by its row in the outliner moves among its siblings.
 #
-#   ovrig --layer examples/biped/Biped_stack.usda --size 1600x900 \
-#         --script ovrig/checks/outliner_reorder.script
+#   ovrig --layer extern/usdRig/examples/biped/Biped_stack.usda --size 1600x900 \
+#         --script checks/outliner_reorder.script
 #
 # Rows are 22 pixels from 102 down the pane, under the grip. With the rig open and Movers
 # selected the rows are the root, the rig, Movers, its three properties and

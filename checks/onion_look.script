@@ -2,8 +2,8 @@
 # nearer the eye than the character tints it, and the ghosts show beside
 # it.
 #
-#   ovrig --layer examples/biped/Biped_walk_anim.usda --size 1600x900 \
-#         --script ovrig/checks/onion_look.script
+#   ovrig --layer extern/usdRig/examples/biped/Biped_walk_anim.usda --size 1600x900 \
+#         --script checks/onion_look.script
 #
 # At frame 49, framed, the walk's next ghosts are between the eye and the
 # chest (0.494 0.348); beside the character (0.44 0.6) is the backdrop.

@@ -1,9 +1,9 @@
 // The ovrtx backend (Windows, Linux): NVIDIA Omniverse RTX through its C API,
-// with ovstage as the runtime scene store. See ovrig/docs/architecture.md,
-// "ovrtx backend", for the call mapping and ovrig/docs/ovrtx.md for building.
+// with ovstage as the runtime scene store. See docs/architecture.md,
+// "ovrtx backend", for the call mapping and docs/ovrtx.md for building.
 //
 // This translation unit builds everywhere and reports the backend unavailable
-// until OVRIG_HAVE_OVRTX is defined, which ovrig/CMakeLists.txt does when
+// until OVRIG_HAVE_OVRTX is defined, which CMakeLists.txt does when
 // OVRIG_WITH_OVRTX finds the SDK. The SDK is NVIDIA-licensed and is never
 // vendored: the build points at packages the developer unpacked.
 //

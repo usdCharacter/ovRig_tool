@@ -7,11 +7,11 @@ RGB8 rows (top row first), and a Rust table of metrics.
 
 Needs Pillow. Run from the repository root:
 
-    python ovrig/crates/ovrig-render/assets/fonts/build_atlas.py \\
+    python crates/ovrig-render/assets/fonts/build_atlas.py \\
         <noodles>/assets/fonts/Poppins-Medium \\
-        ovrig/crates/ovrig-render/assets/fonts/poppins_medium_msdf.rgb \\
-        ovrig/crates/ovrig-render/src/font_data.rs \\
-        ovrig/crates/ovrig-types/src/font_advances.rs
+        crates/ovrig-render/assets/fonts/poppins_medium_msdf.rgb \\
+        crates/ovrig-render/src/font_data.rs \\
+        crates/ovrig-types/src/font_advances.rs
 
 then `cargo fmt --all` in ovrig/.
 """

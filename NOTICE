@@ -1,0 +1,38 @@
+ovRig
+Copyright (c) 2026 Nick Burkard
+
+This project is licensed under the MIT License. See the LICENSE file.
+
+ovRig is the tooling side of usdRig (https://github.com/usdCharacter/usdRig),
+moved into its own repository. usdRig is a dependency, checked out at
+extern/usdRig as a git submodule; it keeps its own license and notices.
+
+This distribution includes third-party material. The notices below are
+informational and do not change those components' own licenses.
+
+facebookexperimental/noodles
+----------------------------
+License: MIT
+Repository: https://github.com/facebookexperimental/noodles
+Pinned commit: ff5d473f10e8c37ceaf0da11ea7cb80805bc8314
+License text:
+https://github.com/facebookexperimental/noodles/blob/ff5d473f10e8c37ceaf0da11ea7cb80805bc8314/LICENSE.txt
+
+The noodles C++ layout, spatial index and link geometry sources (core/,
+spatial/ and render/LinkGeometry) are vendored from that commit under
+libs/ovrigGraph/thirdparty/noodles as this project's fork of the library,
+with the upstream LICENSE.txt and THIRD_PARTY_LICENSES.txt beside them.
+Local changes to those sources keep the Meta MIT header and terms, and none
+of that third-party code is relicensed under the project MIT license.
+
+Poppins
+-------
+License: SIL Open Font License 1.1
+Copyright 2020 The Poppins Project Authors
+crates/ovrig-render/assets/fonts/ (text: OFL.txt beside the atlas)
+
+Roboto
+------
+License: Apache License 2.0
+Copyright 2011 Google Inc.
+crates/ovrig-viewport/src/view_cube/ (text: ROBOTO_LICENSE.txt beside it)

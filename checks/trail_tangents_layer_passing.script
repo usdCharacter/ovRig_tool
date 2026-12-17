@@ -1,8 +1,8 @@
 # On an animation layer, a trail handle lies along the motion under the
 # layer and turns channels the layer does not hold yet.
 #
-#   ovrig --layer docs/examples/tutorial_rolling_ball.usda --size 1600x900 \
-#         --script ovrig/checks/trail_tangents_layer_passing.script
+#   ovrig --layer extern/usdRig/docs/examples/tutorial_rolling_ball.usda --size 1600x900 \
+#         --script checks/trail_tangents_layer_passing.script
 #
 # Move's tx runs straight from 0 at 1001 to 8 at 1049, on the avar. On a
 # new layer the gizmo's up arrow keys ty at the playhead, 1025, and at the

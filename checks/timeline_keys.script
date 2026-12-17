@@ -1,6 +1,6 @@
 # The timeline's key lane shows the keys of the selected controls.
 #
-#   ovrig --layer examples/ArmShotAnim.usda --script ovrig/checks/timeline_keys.script
+#   ovrig --layer extern/usdRig/examples/ArmShotAnim.usda --script checks/timeline_keys.script
 #
 # HandIK is keyed at 1001, 1024 and 1048: the first and the last frame of
 # the scene, and one in between. All three must be in the lane and drawn:

@@ -1,8 +1,8 @@
 # Edit as text: startTimeCode and endTimeCode changed in the root layer's
 # text move the timeline with them, and an undo moves it back.
 #
-#   ovrig --layer ovrig/checks/text_shot.usda --size 1600x900 \
-#         --script ovrig/checks/text_time_range.script
+#   ovrig --layer checks/text_shot.usda --size 1600x900 \
+#         --script checks/text_time_range.script
 #
 # text_shot.usda runs from frame 1 to 24. The edits are applied to the
 # open stage and never saved, so nothing in the repository is written.
