@@ -1,0 +1,349 @@
+# ovRig releases for Linux, Windows and macOS.
+#
+# Every push to main runs the version job, which reads the workspace version
+# in Cargo.toml (tools/release_version.py). When that version's major.minor
+# series has no release yet (0.1.x -> 0.2.0, not 0.2.0 -> 0.2.1), the app is
+# built against OpenUSD and the RigExec SDK on each platform, packed by
+# tools/package_release.py, unpacked and run on a clean runner of each kind,
+# and published as the GitHub release v<version>. Other pushes stop after
+# the version job.
+#
+# A manual run (Actions > release > Run workflow) builds the current version
+# and publishes it when its tag is new, which is how a patch is released by
+# hand; with "dry run" it builds and checks without publishing.
+#
+# OpenUSD and the RigExec SDK are cached by the commits they were built from,
+# with the same keys and paths as ci.yml on Linux. GitHub drops a cache that
+# goes unused for a week, so a Windows or macOS release after a quiet spell
+# rebuilds OpenUSD first (two to three hours).
+#
+# Not done here: code signing, Apple notarization, the ovrtx backend (its
+# SDK is NVIDIA's and never shipped), Intel Macs and Linux on ARM.
+
+name: release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Build and check the packages without publishing a release
+        type: boolean
+        default: false
+
+# Releases run one at a time per branch and are never cancelled, so a long
+# OpenUSD build always finishes and is cached.
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  OPENUSD_TAG: v26.08
+
+jobs:
+  version:
+    name: version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.decide.outputs.version }}
+      tag: ${{ steps.decide.outputs.tag }}
+      build: ${{ steps.decide.outputs.build }}
+      publish: ${{ steps.decide.outputs.publish }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Does this version release?
+        id: decide
+        env:
+          EVENT: ${{ github.event_name }}
+          DRY_RUN: ${{ inputs.dry_run && '--dry-run' || '' }}
+        run: |
+          python3 tools/release_version.py --self-test
+          python3 tools/release_version.py --event "$EVENT" $DRY_RUN | tee -a "$GITHUB_OUTPUT"
+
+  build:
+    name: package (${{ matrix.platform }})
+    needs: version
+    if: needs.version.outputs.build == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            platform: linux-x86_64
+            jobs: 4
+          - os: windows-2022
+            platform: windows-x86_64
+            jobs: 4
+          - os: macos-15
+            platform: macos-arm64
+            jobs: 2
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 355
+    env:
+      USD: ${{ github.workspace }}/../usd-install
+      USDRIG_SDK: ${{ github.workspace }}/../usdrig-sdk
+      USDRIG_BUILD: ${{ github.workspace }}/../usdrig-build
+      JOBS: ${{ matrix.jobs }}
+      CCACHE_SLOPPINESS: pch_defines,time_macros,include_file_mtime,include_file_ctime
+      # The oldest macOS the Mac build runs on (MetalFX needs 13).
+      MACOSX_DEPLOYMENT_TARGET: '13.0'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+
+      - name: Install build dependencies (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends \
+            python3-dev python3-setuptools ninja-build ccache \
+            libglew-dev libxrandr-dev libxcursor-dev libxinerama-dev libxi-dev \
+            libgl1-mesa-dev xorg-dev
+
+      - name: Set up Python (Windows, macOS)
+        if: runner.os != 'Linux'
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install build tools (Windows, macOS)
+        if: runner.os != 'Linux'
+        run: python -m pip install "cmake>=3.26,<4" ninja
+
+      - name: Visual Studio environment (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}/Microsoft Visual Studio/Installer/vswhere.exe"
+          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          cmd /c "`"$vs\VC\Auxiliary\Build\vcvars64.bat`" && set" | ForEach-Object {
+            if ($_ -match '^([^=]+)=(.*)$') { "$($matches[1])=$($matches[2])" >> $env:GITHUB_ENV }
+          }
+
+      - name: Pinned commits (cache keys)
+        id: pins
+        shell: bash
+        run: |
+          echo "usdrig=$(git -C extern/usdRig rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          echo "openusd=$(git ls-remote https://github.com/PixarAnimationStudios/OpenUSD "refs/tags/$OPENUSD_TAG" | cut -f1)" >> "$GITHUB_OUTPUT"
+          # macOS builds carry their deployment target; Linux keys match ci.yml's.
+          if [ "$RUNNER_OS" = macOS ]; then echo "flavour=-macos$MACOSX_DEPLOYMENT_TARGET" >> "$GITHUB_OUTPUT"; fi
+
+      - name: Restore OpenUSD
+        id: usd-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.USD }}
+          key: openusd-${{ runner.os }}-${{ runner.arch }}-${{ steps.pins.outputs.openusd }}${{ steps.pins.outputs.flavour }}-exec-usdimg-gl-nopy-v1
+
+      - name: Build OpenUSD (Linux, macOS)
+        if: runner.os != 'Windows' && steps.usd-cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          git clone --depth 1 --branch "$OPENUSD_TAG" https://github.com/PixarAnimationStudios/OpenUSD "$RUNNER_TEMP/OpenUSD"
+          PY=python3; command -v "$PY" >/dev/null || PY=python
+          "$PY" "$RUNNER_TEMP/OpenUSD/build_scripts/build_usd.py" "$USD" \
+            --build "$RUNNER_TEMP/usd-build" --src "$RUNNER_TEMP/usd-src" \
+            --generator Ninja --build-variant release --jobs "$JOBS" \
+            --usd-imaging --no-usdview --no-python \
+            --no-tests --no-examples --no-tutorials --no-docs --no-materialx \
+            --build-args USD,"-DPXR_BUILD_EXEC=ON"
+          rm -rf "$RUNNER_TEMP/usd-build" "$RUNNER_TEMP/usd-src"
+
+      - name: Build OpenUSD (Windows)
+        if: runner.os == 'Windows' && steps.usd-cache.outputs.cache-hit != 'true'
+        shell: cmd
+        run: |
+          git clone --depth 1 --branch %OPENUSD_TAG% https://github.com/PixarAnimationStudios/OpenUSD "%RUNNER_TEMP%\OpenUSD"
+          if errorlevel 1 exit /b 1
+          python "%RUNNER_TEMP%\OpenUSD\build_scripts\build_usd.py" "%USD%" --build "%RUNNER_TEMP%\usd-build" --src "%RUNNER_TEMP%\usd-src" --generator Ninja --build-variant release --jobs %JOBS% --usd-imaging --no-usdview --no-python --no-tests --no-examples --no-tutorials --no-docs --no-materialx --build-args USD,"-DPXR_BUILD_EXEC=ON"
+          if errorlevel 1 exit /b 1
+          rmdir /s /q "%RUNNER_TEMP%\usd-build" "%RUNNER_TEMP%\usd-src"
+
+      - name: Save OpenUSD
+        if: steps.usd-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.USD }}
+          key: openusd-${{ runner.os }}-${{ runner.arch }}-${{ steps.pins.outputs.openusd }}${{ steps.pins.outputs.flavour }}-exec-usdimg-gl-nopy-v1
+
+      - name: Restore the RigExec SDK
+        id: sdk-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.USDRIG_SDK }}
+          key: rigexec-sdk-${{ runner.os }}-${{ runner.arch }}-${{ steps.pins.outputs.usdrig }}-${{ steps.pins.outputs.openusd }}${{ steps.pins.outputs.flavour }}-v1
+
+      - name: Build the RigExec SDK (Linux, macOS)
+        if: runner.os != 'Windows' && steps.sdk-cache.outputs.cache-hit != 'true'
+        run: bin/build_usdrig.sh
+
+      - name: Build the RigExec SDK (Windows)
+        if: runner.os == 'Windows' && steps.sdk-cache.outputs.cache-hit != 'true'
+        shell: cmd
+        run: call bin\build_usdrig.bat
+
+      - name: Save the RigExec SDK
+        if: steps.sdk-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.USDRIG_SDK }}
+          key: rigexec-sdk-${{ runner.os }}-${{ runner.arch }}-${{ steps.pins.outputs.usdrig }}-${{ steps.pins.outputs.openusd }}${{ steps.pins.outputs.flavour }}-v1
+
+      - name: Build and test ovRig (Linux, macOS)
+        if: runner.os != 'Windows'
+        run: bin/build_ovrig.sh
+
+      - name: Build and test ovRig (Windows)
+        if: runner.os == 'Windows'
+        shell: cmd
+        run: call bin\build_ovrig.bat
+
+      - name: Package
+        shell: bash
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          PY=python3; [ "$RUNNER_OS" != Windows ] || PY=python
+          "$PY" tools/package_release.py --version "$VERSION" --platform "$PLATFORM" \
+            --openusd-tag "$OPENUSD_TAG" --out dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ovrig-${{ matrix.platform }}
+          path: dist/ovrig-*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+
+      - name: Upload build logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: logs-${{ matrix.platform }}
+          path: |
+            ${{ runner.temp }}/usd-build/**/log.txt
+            build/ovrig/Testing/Temporary/
+            build/ovrig/CMakeFiles/CMakeConfigureLog.yaml
+          if-no-files-found: ignore
+          retention-days: 7
+
+  # Each package unpacked on a runner that never built anything, so a
+  # library or plugin the archive forgot cannot be found in a build tree.
+  verify:
+    name: run the package (${{ matrix.platform }})
+    needs: [version, build]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            platform: linux-x86_64
+          - os: windows-2022
+            platform: windows-x86_64
+          - os: macos-15
+            platform: macos-arm64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: ovrig-${{ matrix.platform }}
+          path: dist
+
+      - name: Open the example rigs headless (Linux, macOS)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir unpacked && tar -xzf dist/ovrig-*.tar.gz -C unpacked
+          cd unpacked/ovrig-*
+          test -x ovrig && test -f README.txt && test -d licenses/OpenUSD
+          ./ovrig --layer usdRig/examples/ArmShotAnim.usda --workspace animate --frames 24 | tee run-arm.txt
+          ./ovrig --layer usdRig/docs/examples/tutorial_rolling_ball.usda --workspace animate \
+            --frames 24 --save "$RUNNER_TEMP/tutorial.ppm" | tee run-tutorial.txt
+          grep -q 'workspace animate, 24 frames' run-arm.txt
+          test -s "$RUNNER_TEMP/tutorial.ppm"
+          # A broken stage must fail, so the runs above really read USD.
+          printf '#usda 1.0\nnot usd\n' > "$RUNNER_TEMP/broken.usda"
+          if ./ovrig --layer "$RUNNER_TEMP/broken.usda" --frames 2; then
+            echo "a broken layer opened: is the app reading USD at all?"; exit 1
+          fi
+
+      - name: Open the example rigs headless (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Expand-Archive -Path (Get-ChildItem dist/ovrig-*.zip).FullName -DestinationPath unpacked
+          Set-Location (Get-ChildItem unpacked -Directory | Select-Object -First 1).FullName
+          if (-not (Test-Path ovrig.cmd) -or -not (Test-Path licenses/OpenUSD)) { throw "package incomplete" }
+          & cmd /c "ovrig.cmd --layer usdRig\examples\ArmShotAnim.usda --workspace animate --frames 24" | Tee-Object run-arm.txt
+          if ($LASTEXITCODE -ne 0) { throw "ArmShotAnim failed: $LASTEXITCODE" }
+          & cmd /c "ovrig.cmd --layer usdRig\docs\examples\tutorial_rolling_ball.usda --workspace animate --frames 24 --save $env:RUNNER_TEMP\tutorial.ppm"
+          if ($LASTEXITCODE -ne 0) { throw "tutorial failed: $LASTEXITCODE" }
+          if (-not (Select-String -Path run-arm.txt -Pattern 'workspace animate, 24 frames' -Quiet)) { throw "no summary line" }
+          if ((Get-Item "$env:RUNNER_TEMP\tutorial.ppm").Length -eq 0) { throw "empty frame" }
+          Set-Content -Path "$env:RUNNER_TEMP\broken.usda" -Value "#usda 1.0`nnot usd"
+          & cmd /c "ovrig.cmd --layer $env:RUNNER_TEMP\broken.usda --frames 2"
+          if ($LASTEXITCODE -eq 0) { throw "a broken layer opened: is the app reading USD at all?" }
+          exit 0
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: frame-${{ matrix.platform }}
+          path: ${{ runner.temp }}/tutorial.ppm
+          if-no-files-found: ignore
+          retention-days: 7
+
+  publish:
+    name: publish ${{ needs.version.outputs.tag }}
+    needs: [version, verify]
+    if: needs.version.outputs.publish == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: ovrig-*
+          path: dist
+          merge-multiple: true
+
+      - name: Checksums
+        run: cd dist && sha256sum ovrig-* | tee SHA256SUMS.txt
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.version.outputs.tag }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          usdrig="$(git -C extern/usdRig rev-parse --short=8 HEAD)"
+          cat > notes.md <<EOF
+          ovRig $VERSION for Linux (x86_64), Windows (x86_64) and macOS (Apple silicon).
+
+          Unpack the archive for your platform and run \`./ovrig\` (Windows: \`ovrig.cmd\`) in its folder; with no arguments it opens the rolling-ball tutorial. README.txt inside lists the options and what each platform needs.
+
+          - The Linux and Windows viewports are drawn on the CPU: the ovrtx (RTX) backend needs NVIDIA's SDK, which is not shipped. The Mac build draws with ovRig's Metal backend.
+          - Nothing is signed or notarized. On macOS run \`xattr -dr com.apple.quarantine .\` in the unpacked folder once; on Windows SmartScreen may ask before the first run.
+          - Linux needs glibc 2.39 or newer (Ubuntu 24.04 or later); macOS 13 or later.
+
+          Built from ${GITHUB_SHA::8} with usdRig \`$usdrig\` and OpenUSD $OPENUSD_TAG. SHA256SUMS.txt has the archives' checksums.
+          EOF
+          gh release create "$TAG" dist/* --target "$GITHUB_SHA" \
+            --title "ovRig $VERSION" --notes-file notes.md --generate-notes

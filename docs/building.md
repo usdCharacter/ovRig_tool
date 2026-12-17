@@ -121,3 +121,6 @@ workspace without OpenUSD on Linux, Windows and macOS; and on Linux the full
 build against usdRig, with OpenUSD and the RigExec SDK cached by the commits
 they were built from. The GPU backends need hardware and SDKs the hosted
 runners lack, so there they report unavailable and fall back to null.
+
+`.github/workflows/release.yml` packages and publishes the app for Linux,
+Windows and macOS on each new minor version; see [releasing.md](releasing.md).

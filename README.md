@@ -21,6 +21,13 @@ the architecture document.
   a rigger, from opening a file to a saved rig change, by the marking menu,
   its panels and the viewport alone.
 
+## Download
+
+Each minor version is released for Linux, Windows and macOS on the
+[releases page](https://github.com/usdCharacter/ovRig_tool/releases): unpack
+the archive and run `./ovrig` (`ovrig.cmd` on Windows) to open the tutorial.
+[docs/releasing.md](docs/releasing.md) says how releases are made.
+
 ## Getting the code
 
 usdRig is a git submodule at `extern/usdRig`, pinned to the commit ovRig is
