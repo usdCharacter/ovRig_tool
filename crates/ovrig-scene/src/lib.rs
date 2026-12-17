@@ -300,6 +300,14 @@ pub trait Scene {
         None
     }
 
+    /// The avar an edit of `attribute` lands on: a proxy avar's source (the
+    /// control avar at the end of its one-connection chain), else the
+    /// attribute itself. Edits, previews and reads of a proxy already go to
+    /// its source; tools use this to write each source once.
+    fn avar_source(&mut self, attribute: PathId) -> PathId {
+        attribute
+    }
+
     /// The stage's control pickers (`RigExecPicker` prims), in tab order.
     fn pickers(&mut self) -> Vec<Picker> {
         Vec::new()
@@ -565,6 +573,17 @@ pub trait Scene {
         ))
     }
 
+    /// The composed stage flattened into one layer, as usda text, with its
+    /// asset paths anchored: for a renderer that reads the stage with a USD
+    /// of its own and cannot see the edits held in memory here. It takes as
+    /// long as composing the stage again.
+    fn flattened_text(&mut self) -> Result<String> {
+        Err(Error::new(
+            Status::Unavailable,
+            "a flattened stage arrives with ovrigScene over RigExec",
+        ))
+    }
+
     /// Makes a layer's content that of `text`, as one undo step named
     /// `label` that touches only the specs that differ, and returns how
     /// many those are; none is no undo step. Text that does not parse
@@ -674,7 +693,8 @@ pub trait Scene {
     }
 
     /// The touch mesh face a world ray meets first, either side of the
-    /// surface; `None` when it meets no touch mesh.
+    /// surface; `None` when it meets no touch mesh, or a drawn mesh without
+    /// touch regions (a prop in front of the skin) first.
     fn touch_cast(&mut self, origin: math::Vec3, direction: math::Vec3) -> Option<TouchHit> {
         let _ = (origin, direction);
         None
@@ -1561,6 +1581,7 @@ struct Snapshot {
     skins: HashMap<PathId, DemoSkin>,
     subsets: Vec<DemoSubset>,
     family_types: Vec<(PathId, String, String)>,
+    range: (f64, f64),
 }
 
 /// A subset's indices as the scene authors them: sorted with none twice,
@@ -2494,6 +2515,7 @@ impl NullScene {
             skins: self.skins.clone(),
             subsets: self.subsets.clone(),
             family_types: self.family_types.clone(),
+            range: (self.range.start, self.range.end),
         }
     }
 
@@ -2520,6 +2542,8 @@ impl NullScene {
         self.skins = snapshot.skins;
         self.subsets = snapshot.subsets;
         self.family_types = snapshot.family_types;
+        (self.range.start, self.range.end) = snapshot.range;
+        self.time = self.range.clamp(self.time);
         self.pending = true;
         self.invalidate();
         self.changes.push(Change {
@@ -2742,6 +2766,53 @@ impl NullScene {
             }
             _ => Err(missing()),
         }
+    }
+
+    /// Removes a demo layer's spec for a prim: every opinion it holds on
+    /// the prim's attributes. The rig layer's specs define the demo rig,
+    /// which stays.
+    fn remove_prim_spec(&mut self, layer: u32, prim: PathId) -> Result<()> {
+        let index = layer as usize;
+        if index >= DEMO_LAYERS.len() {
+            return Err(Error::new(Status::NotFound, format!("no layer {layer}")));
+        }
+        if !self.layer_on(index) {
+            return Err(Error::new(
+                Status::InvalidArgument,
+                format!("{} is muted", DEMO_LAYERS[index].0),
+            ));
+        }
+        let path = self.path_text(prim)?;
+        if index == RIG_LAYER {
+            return Err(Error::new(
+                Status::InvalidArgument,
+                format!("the demo's {} keeps its rig", DEMO_LAYERS[index].0),
+            ));
+        }
+        let under = format!("{path}.");
+        let attributes: Vec<PathId> = self
+            .value_layers
+            .iter()
+            .filter(|(id, l)| {
+                **l == layer
+                    && self
+                        .paths
+                        .get(id.0 as usize - 1)
+                        .is_some_and(|p| p.starts_with(&under))
+            })
+            .map(|(id, _)| *id)
+            .collect();
+        if attributes.is_empty() {
+            return Err(Error::new(
+                Status::NotFound,
+                format!("{} has no spec for {path}", DEMO_LAYERS[index].0),
+            ));
+        }
+        for attribute in attributes {
+            self.values.retain(|(id, _), _| *id != attribute);
+            self.value_layers.remove(&attribute);
+        }
+        Ok(())
     }
 
     /// The attributes a demo layer holds a default for, by path, sorted.
@@ -3113,6 +3184,16 @@ impl Scene for NullScene {
                         return Err(error);
                     }
                 },
+                Command::RemovePrimSpec { layer, prim } => {
+                    if let Err(error) = self.remove_prim_spec(*layer, *prim) {
+                        self.restore_silently(before);
+                        return Err(error);
+                    }
+                    changes.push(Change {
+                        kind: ChangeKind::Structure,
+                        prim: *prim,
+                    });
+                }
                 Command::AddArc { prim, arc } => {
                     if let Err(error) = self.add_arc(*prim, arc) {
                         self.restore_silently(before);
@@ -3267,6 +3348,22 @@ impl Scene for NullScene {
                     changes.push(Change {
                         kind: ChangeKind::Structure,
                         prim: *prim,
+                    });
+                }
+                Command::SetTimeRange { start, end } => {
+                    if !(start.is_finite() && end.is_finite() && start <= end) {
+                        self.restore_silently(before);
+                        return Err(Error::new(
+                            Status::InvalidArgument,
+                            "the start must be a frame no later than the end",
+                        ));
+                    }
+                    self.range.start = *start;
+                    self.range.end = *end;
+                    self.time = self.range.clamp(self.time);
+                    changes.push(Change {
+                        kind: ChangeKind::Values,
+                        prim: PathId::INVALID,
                     });
                 }
                 Command::SetActive { prim, active } => {
@@ -4762,6 +4859,7 @@ impl NullScene {
         self.deformers = snapshot.deformers;
         self.weights = snapshot.weights;
         self.skins = snapshot.skins;
+        (self.range.start, self.range.end) = snapshot.range;
     }
 
     /// A skin's joint weights: what an edit left, or the demo's own, where

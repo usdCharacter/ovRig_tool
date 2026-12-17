@@ -108,6 +108,21 @@ OVRIG_API ovrig_status_t ovrig_render_notify_edits(
     ovrig_renderer_t *renderer, const ovrig_str_t *prim_paths, uint32_t count,
     bool structural);
 
+/* Replaces what the renderer draws of the stage with `usda`, the
+ * application's stage flattened into one layer (ovrig_scene_flattened_text).
+ * For a backend with a USD of its own (ovrtx's ovstage), which reads the
+ * stage's files from disk and cannot see edits held in the application's
+ * memory: a prim deleted in a layer's text, say. Its view, lights and the
+ * layers set beside the stage (ghosts, heat) are kept. A backend that reads
+ * the application's own stage returns OVRIG_UNAVAILABLE and needs no copy;
+ * check with ovrig_render_reads_own_stage before flattening one. */
+OVRIG_API ovrig_status_t ovrig_render_reload_stage(ovrig_renderer_t *renderer,
+                                                   ovrig_str_t usda);
+/* Whether the renderer reads the stage with a USD of its own, so edits held
+ * in the application's memory reach it only through
+ * ovrig_render_reload_stage. */
+OVRIG_API bool ovrig_render_reads_own_stage(const ovrig_renderer_t *renderer);
+
 /* The in-viewport UI, composited over the scene in the next frame. The list
  * is copied; the caller keeps ownership. */
 OVRIG_API ovrig_status_t ovrig_render_set_overlay(
@@ -184,13 +199,16 @@ OVRIG_API ovrig_status_t ovrig_render_unmap_points(ovrig_renderer_t *renderer,
  * through CPU memory: the backend's colour stays on the GPU (ovrtx: a CUDA
  * array) and is copied into an image shared with the window's graphics API,
  * which composites the overlay layer over it and presents. Only one
- * presenter per renderer; destroy it before the renderer. ovrtx only. */
+ * presenter per renderer; destroy it before the renderer. The null backend
+ * has none; the metal backend renders on the presenter's queue, so its
+ * colour is a texture the window samples directly. */
 typedef struct ovrig_presenter ovrig_presenter_t;
 
 typedef enum ovrig_present_api {
-    OVRIG_PRESENT_AUTO = 0, /* D3D12 on Windows, Vulkan elsewhere */
+    OVRIG_PRESENT_AUTO = 0, /* D3D12 on Windows, Metal on macOS, else Vulkan */
     OVRIG_PRESENT_D3D12 = 1,
-    OVRIG_PRESENT_VULKAN = 2
+    OVRIG_PRESENT_VULKAN = 2,
+    OVRIG_PRESENT_METAL = 3 /* the metal backend only */
 } ovrig_present_api_t;
 
 typedef enum ovrig_window_kind {
@@ -198,7 +216,8 @@ typedef enum ovrig_window_kind {
     OVRIG_WINDOW_XLIB = 2,  /* display: Display *; window: Window */
     OVRIG_WINDOW_XCB =
         3, /* display: xcb_connection_t *; window: xcb_window_t */
-    OVRIG_WINDOW_WAYLAND = 4 /* display: wl_display *; window: wl_surface * */
+    OVRIG_WINDOW_WAYLAND = 4, /* display: wl_display *; window: wl_surface * */
+    OVRIG_WINDOW_APPKIT = 5   /* display: NULL; window: NSView * */
 } ovrig_window_kind_t;
 
 typedef struct ovrig_native_window {
@@ -245,6 +264,20 @@ OVRIG_API ovrig_status_t ovrig_presenter_resize(ovrig_presenter_t *presenter,
  * scene darkened by `dim` inside the scene's rectangle and black outside. */
 OVRIG_API ovrig_status_t ovrig_presenter_set_layer(ovrig_presenter_t *presenter,
                                                    const uint8_t *rgba,
+                                                   uint32_t width,
+                                                   uint32_t height);
+/* Glass under the layer: where the map's alpha is above zero, base is the
+ * scene seen through a lens, by that much. `rgba` holds 8-bit rows, top row
+ * first, `width` by `height`, its top-left at `x`, `y` in the window. Each
+ * pixel says where the scene is read, shifted by (r - 128) / 4 and
+ * (g - 128) / 4 pixels; how frosted it is there, b / 255 (a soft blur about
+ * 6 pixels wide, mixed with the sharp scene, whose red is read 8% further
+ * along the shift and blue 8% less); and how much of it is glass, a / 255.
+ * The lensed scene is darkened by `dim` like the rest. Copied; uploaded by
+ * the next present. A width or height of zero removes the glass. */
+OVRIG_API ovrig_status_t ovrig_presenter_set_glass(ovrig_presenter_t *presenter,
+                                                   const uint8_t *rgba,
+                                                   int32_t x, int32_t y,
                                                    uint32_t width,
                                                    uint32_t height);
 /* Shows the newest frame (or the last one again when ovrig_render_frame

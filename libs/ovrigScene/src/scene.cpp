@@ -81,6 +81,7 @@
 #include "pxr/usd/sdf/variantSetSpec.h"
 #include "pxr/usd/sdf/variantSpec.h"
 #include "pxr/usd/usd/attribute.h"
+#include "pxr/usd/usd/attributeQuery.h"
 #include "pxr/base/plug/registry.h"
 #include "pxr/usd/usd/editContext.h"
 #include "pxr/usd/usd/editTarget.h"
@@ -280,6 +281,7 @@ struct PendingOp {
         MoveChild,
         Clear,
         ClearOpinion,
+        RemoveSpec, // path: the prim; layer: the layer its spec goes from
         AddArc,
         RemoveArc,
         MoveArc,
@@ -293,7 +295,9 @@ struct PendingOp {
         SkinWeights,
         // path: the mesh; text: the subset or family named; index: the
         // ovrig::SubsetOp; asset: its text; indices: its indices
-        Subset
+        Subset,
+        // field: startTimeCode or endTimeCode; values: the frame
+        TimeCode
     } kind = Doubles;
     SdfPath path;
     TfToken field; // Clear, ClearOpinion: the field it erases
@@ -929,6 +933,8 @@ struct ovrig_scene : public TfWeakBase {
     std::string layerTextOf;
     bool layerTextScanned = false;
     std::map<SdfPath, ovrig::TextPlace> layerTextSpecs;
+    // The last ovrig_scene_flattened_text answer.
+    std::string flattenedText;
     std::string textMessage; // ovrig_text_result_t::message
     // The last ovrig_scene_opinion_stacks answer and its strings.
     struct StackRecord {
@@ -1660,11 +1666,54 @@ struct ovrig_scene : public TfWeakBase {
         return SdfPath();
     }
 
-    // An attribute a switch may write: it exists, reads no connection and
-    // no mover writes it. Its id, or 0.
-    ovrig_path_id_t WritableChannel(const SdfPath &path,
+    // The avar a proxy avar stands for: a control's avar whose one
+    // connection leads, through more control avars with one each, to the
+    // avar that holds the animation, the one the evaluator reads. Empty
+    // when `path` is no control's avar, is not connected, has several
+    // connections, or the chain loops or leaves the controls' avars (an
+    // operator's output, a joint's avar: the rig's own wiring).
+    SdfPath ProxySource(const SdfPath &path) const
+    {
+        const auto avar = [](const UsdAttribute &attr) {
+            return attr &&
+                   TfStringStartsWith(attr.GetName().GetString(), "avars:") &&
+                   attr.GetPrim().GetTypeName() ==
+                       rigExec::SchemaType::RigExecControl;
+        };
+        UsdAttribute source = stage->GetAttributeAtPath(path);
+        if (!avar(source)) {
+            return SdfPath();
+        }
+        std::set<SdfPath> visited;
+        while (source.HasAuthoredConnections()) {
+            SdfPathVector connections;
+            source.GetConnections(&connections);
+            if (connections.size() != 1 ||
+                !visited.insert(source.GetPath()).second) {
+                return SdfPath();
+            }
+            source = stage->GetAttributeAtPath(connections.front());
+            if (!avar(source)) {
+                return SdfPath();
+            }
+        }
+        return visited.empty() ? SdfPath() : source.GetPath();
+    }
+
+    // Where an edit or a read of an avar belongs: a proxy's source, else
+    // the avar itself.
+    SdfPath Authoritative(const SdfPath &path) const
+    {
+        const SdfPath source = ProxySource(path);
+        return source.IsEmpty() ? path : source;
+    }
+
+    // An attribute a switch may write: it exists (a proxy stands for its
+    // source), reads no connection and no mover writes it. Its id, or 0.
+    ovrig_path_id_t WritableChannel(const SdfPath &proxy,
                                     const std::set<SdfPath> &written)
     {
+        const SdfPath path = Authoritative(proxy);
         if (path.IsEmpty() || written.count(path)) {
             return OVRIG_INVALID_PATH_ID;
         }
@@ -1706,7 +1755,7 @@ struct ovrig_scene : public TfWeakBase {
             limb.match = InternPath(prim.GetPath());
             limb.rig_root = InternPath(RigRootAbove(prim));
             limb.switch_control = InternPath(control.GetPrimPath());
-            limb.switch_attribute = InternPath(control);
+            limb.switch_attribute = InternPath(Authoritative(control));
             limb.ik_value = 1.0;
             std::vector<double> ikValue;
             VtValue value;
@@ -2648,6 +2697,21 @@ ApplyCreateAttribute(ovrig_scene &scene, const PendingOp &op,
     return OVRIG_OK;
 }
 
+// A stage's frame range lives in its root layer's pseudo-root.
+ovrig_status_t
+ApplyTimeCode(ovrig_scene &scene, const PendingOp &op, Change *out)
+{
+    const SdfLayerHandle root = scene.stage->GetRootLayer();
+    if (!root) {
+        return Fail(OVRIG_ERROR, "edit: the stage has no root layer");
+    }
+    out->field = FieldOpinion{root, SdfPath::AbsoluteRootPath(), op.field};
+    out->before = out->field.Read();
+    out->field.Write(VtValue(op.values.at(0)));
+    out->after = out->field.Read();
+    return OVRIG_OK;
+}
+
 ovrig_status_t
 ApplySetActive(ovrig_scene &scene, const PendingOp &op,
                const SdfLayerHandle &layer, const SdfPath &spec, Change *out)
@@ -2772,6 +2836,36 @@ ApplyClearOpinion(ovrig_scene &scene, const PendingOp &op, Change *out)
         op.layer->EraseField(spec, op.field);
     }
     out->after = out->field.Read();
+    return OVRIG_OK;
+}
+
+// Removes the prim's spec, everything under it too, from one layer of the
+// tree, wherever the edit target is: the spec the prim's composition finds
+// there. Undone, the spec comes back whole.
+ovrig_status_t
+ApplyRemoveSpec(ovrig_scene &scene, const PendingOp &op, Change *out)
+{
+    SdfPath spec;
+    if (const UsdPrim prim = scene.stage->GetPrimAtPath(op.path)) {
+        for (const SdfPrimSpecHandle &s : prim.GetPrimStack()) {
+            if (s->GetLayer() == op.layer) {
+                spec = s->GetPath();
+                break;
+            }
+        }
+    }
+    if (spec.IsEmpty() || !spec.IsPrimPath()) {
+        const std::string where = op.layer ? op.layer->GetDisplayName() : "?";
+        return Fail(OVRIG_NOT_FOUND, "edit: " + where + " has no spec for " +
+                                         op.path.GetString());
+    }
+    out->prim = true;
+    out->layer = op.layer;
+    out->primPath = spec;
+    out->primBefore = PrimSnapshot::Take(op.layer, spec);
+    // A snapshot of nothing, put back, takes the spec away.
+    PrimSnapshot().Restore(op.layer, spec);
+    out->primAfter = PrimSnapshot::Take(op.layer, spec);
     return OVRIG_OK;
 }
 
@@ -3215,10 +3309,35 @@ ApplyCurve(ovrig_scene &scene, const PendingOp &op, const SdfLayerHandle &layer,
     }
     TsSpline spline = ovrig::CurveSpline(attr);
     const double fallback = ovrig::AttributeNumber(attr, op.curve.time);
+    // What the channel shows now, before any key goes.
+    const double shown = ovrig::AttributeNumber(attr, scene.time);
     std::string why;
     if (const ovrig_status_t status =
             ovrig::ApplyCurveOp(&spline, sampled, op.curve, fallback, &why)) {
         return Fail(status, "edit: " + op.path.GetString() + " " + why);
+    }
+    // Every key gone from a curve another layer animates: clearing the
+    // edit target's animation would change nothing. Under a weaker layer's
+    // curve the channel is left unanimated at the value it shows, authored
+    // as the edit target's default, which outranks that curve; under a
+    // stronger layer's nothing the edit target holds can.
+    bool hold = false;
+    if (op.curve.kind == OVRIG_CURVE_DELETE_KEYS && spline.IsEmpty()) {
+        const SdfAttributeSpecHandle own = layer->GetAttributeAtPath(spec);
+        const bool animates = (own && own->HasSpline()) ||
+                              !layer->ListTimeSamplesForPath(spec).empty();
+        if (!animates) {
+            const UsdResolveTarget stronger =
+                attr.GetPrim().MakeResolveTargetStrongerThanEditTarget(
+                    scene.stage->GetEditTarget());
+            if (UsdAttributeQuery(attr, stronger).HasAuthoredValue() ||
+                !std::isfinite(shown)) {
+                return Fail(OVRIG_NOT_FOUND,
+                            "Nothing deleted: those keys come from another "
+                            "layer, not the edit target.");
+            }
+            hold = true;
+        }
     }
     SdfPath root = spec.GetPrimPath();
     while (!layer->GetPrimAtPath(root) &&
@@ -3231,6 +3350,18 @@ ApplyCurve(ovrig_scene &scene, const PendingOp &op, const SdfLayerHandle &layer,
     out->layer = layer;
     out->primPath = root;
     out->primBefore = PrimSnapshot::Take(layer, root);
+    if (hold) {
+        VtValue value;
+        UsdAttribute writable = attr;
+        if (!ToValue(attr.GetTypeName(), &shown, 1, &value) ||
+            !writable.Set(value)) {
+            return Fail(OVRIG_ERROR, "edit: could not hold the value of " +
+                                         op.path.GetString() + " in " +
+                                         layer->GetDisplayName());
+        }
+        out->primAfter = PrimSnapshot::Take(layer, root);
+        return OVRIG_OK;
+    }
     if (!ovrig::WriteCurve(attr, sampled, spline)) {
         return Fail(OVRIG_ERROR, "edit: could not write the curve of " +
                                      op.path.GetString() + " in " +
@@ -3245,6 +3376,12 @@ Apply(ovrig_scene &scene, const PendingOp &op, Change *out)
 {
     if (op.kind == PendingOp::ClearOpinion) {
         return ApplyClearOpinion(scene, op, out);
+    }
+    if (op.kind == PendingOp::RemoveSpec) {
+        return ApplyRemoveSpec(scene, op, out);
+    }
+    if (op.kind == PendingOp::TimeCode) {
+        return ApplyTimeCode(scene, op, out);
     }
     if (op.kind == PendingOp::RemoveArc || op.kind == PendingOp::MoveArc) {
         return ApplyArcItem(scene, op, out);
@@ -3291,8 +3428,10 @@ Apply(ovrig_scene &scene, const PendingOp &op, Change *out)
     case PendingOp::Subset:
         return ApplySubset(scene, op, layer, out);
     case PendingOp::ClearOpinion:
+    case PendingOp::RemoveSpec:
     case PendingOp::RemoveArc:
     case PendingOp::MoveArc:
+    case PendingOp::TimeCode:
         break; // handled above: each names its own layer
     }
     return Fail(OVRIG_INVALID_ARGUMENT, "edit: unknown operation");
@@ -4751,6 +4890,8 @@ ovrig_scene_set_overrides_keyed(ovrig_scene_t *scene,
             return Fail(OVRIG_INVALID_ARGUMENT,
                         "ovrig_scene_set_overrides: count without values");
         }
+        // A proxy avar is previewed at its source, which the rig reads.
+        path = scene->Authoritative(path);
         next[path].assign(overrides[i].values,
                           overrides[i].values + overrides[i].value_count);
     }
@@ -4988,6 +5129,8 @@ ovrig_scene_attribute_value(ovrig_scene_t *scene, ovrig_path_id_t attribute,
             NeedPath(scene, attribute, &path, "ovrig_scene_attribute_value")) {
         return s;
     }
+    // A proxy avar reads its source's value, the one the rig reads.
+    path = scene->Authoritative(path);
     if ((capacity && !out_values) || !out_count) {
         return Fail(OVRIG_INVALID_ARGUMENT,
                     "ovrig_scene_attribute_value: null");
@@ -5041,6 +5184,23 @@ NeedAttribute(ovrig_scene_t *scene, ovrig_path_id_t attribute,
 } // namespace
 
 ovrig_status_t
+ovrig_scene_avar_source(ovrig_scene_t *scene, ovrig_path_id_t attribute,
+                        ovrig_path_id_t *out_source)
+{
+    SdfPath path;
+    if (const ovrig_status_t s =
+            NeedPath(scene, attribute, &path, "ovrig_scene_avar_source")) {
+        return s;
+    }
+    if (!out_source) {
+        return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_scene_avar_source: null");
+    }
+    const SdfPath source = scene->ProxySource(path);
+    *out_source = source.IsEmpty() ? attribute : scene->InternPath(source);
+    return OVRIG_OK;
+}
+
+ovrig_status_t
 ovrig_scene_curve(ovrig_scene_t *scene, ovrig_path_id_t attribute,
                   ovrig_curve_info_t *out_info)
 {
@@ -5049,6 +5209,9 @@ ovrig_scene_curve(ovrig_scene_t *scene, ovrig_path_id_t attribute,
             NeedAttribute(scene, attribute, &attr, "ovrig_scene_curve")) {
         return s;
     }
+    // A proxy avar shows its source's curve.
+    attr =
+        scene->stage->GetAttributeAtPath(scene->Authoritative(attr.GetPath()));
     if (!out_info) {
         return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_scene_curve: null");
     }
@@ -5066,6 +5229,9 @@ ovrig_scene_curve_keys(ovrig_scene_t *scene, ovrig_path_id_t attribute,
             NeedAttribute(scene, attribute, &attr, "ovrig_scene_curve_keys")) {
         return s;
     }
+    // A proxy avar shows its source's curve.
+    attr =
+        scene->stage->GetAttributeAtPath(scene->Authoritative(attr.GetPath()));
     if ((capacity && !out_keys) || !out_count) {
         return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_scene_curve_keys: null");
     }
@@ -5809,8 +5975,12 @@ ovrig_scene_touch_cast(ovrig_scene_t *scene, const double origin[3],
     size_t mesh = 0;
     int region = -1;
     double distance = 0.0;
+    // Every drawn mesh takes part, so a prop, hair or a hand held up in
+    // front of the skin hides it: a ray whose first mesh has no touch
+    // regions touches nothing.
     if (!touch.Cast(GfVec3d(origin[0], origin[1], origin[2]), d, &mesh, &region,
-                    &distance)) {
+                    &distance, /*drawn=*/true) ||
+        !touch.Meshes()[mesh]->touched) {
         return OVRIG_NOT_FOUND;
     }
     *out_hit = ovrig_touch_hit_t{};
@@ -7129,6 +7299,8 @@ ovrig_edit_set_doubles(ovrig_edit_t *edit, ovrig_path_id_t attribute,
         return Fail(OVRIG_INVALID_ARGUMENT,
                     "ovrig_edit_set_doubles: not an attribute");
     }
+    // A proxy avar is edited, keyed and cleared at its source.
+    op.path = edit->scene->Authoritative(op.path);
     op.kind = PendingOp::Doubles;
     op.time = time;
     op.values.assign(values, values + count);
@@ -7146,6 +7318,8 @@ ovrig_edit_curve(ovrig_edit_t *edit, ovrig_path_id_t attribute,
         return Fail(OVRIG_INVALID_ARGUMENT,
                     "ovrig_edit_curve: not an attribute");
     }
+    // A proxy avar is edited, keyed and cleared at its source.
+    op.path = edit->scene->Authoritative(op.path);
     if (!ovrig::ReadCurveOp(curve, &op.curve)) {
         return Fail(OVRIG_INVALID_ARGUMENT,
                     "ovrig_edit_curve: names no curve edit");
@@ -7242,6 +7416,8 @@ ovrig_edit_clear(ovrig_edit_t *edit, ovrig_path_id_t attribute)
         return Fail(OVRIG_INVALID_ARGUMENT,
                     "ovrig_edit_clear: not an attribute");
     }
+    // A proxy avar is edited, keyed and cleared at its source.
+    op.path = edit->scene->Authoritative(op.path);
     // Two opinions, each undone on its own: the default and the samples.
     op.kind = PendingOp::Clear;
     op.field = SdfFieldKeys->Default;
@@ -7381,6 +7557,32 @@ ovrig_edit_remove_prim(ovrig_edit_t *edit, ovrig_path_id_t prim)
 }
 
 ovrig_status_t
+ovrig_edit_remove_prim_spec(ovrig_edit_t *edit, uint32_t layer_index,
+                            ovrig_path_id_t prim)
+{
+    PendingOp op;
+    if (!edit || !edit->scene->Path(prim, &op.path) || !op.path.IsPrimPath()) {
+        return Fail(OVRIG_INVALID_ARGUMENT,
+                    "ovrig_edit_remove_prim_spec: not a prim");
+    }
+    ovrig_scene &scene = *edit->scene;
+    scene.RefreshLayers();
+    const auto *entry = scene.LayerAt(layer_index);
+    if (!entry) {
+        return Fail(OVRIG_NOT_FOUND, "ovrig_edit_remove_prim_spec: no layer");
+    }
+    if (entry->info.muted || entry->info.hidden || entry->info.missing) {
+        return Fail(OVRIG_INVALID_ARGUMENT,
+                    "ovrig_edit_remove_prim_spec: " + entry->name +
+                        " is muted or missing");
+    }
+    op.kind = PendingOp::RemoveSpec;
+    op.layer = entry->layer;
+    edit->ops.push_back(std::move(op));
+    return OVRIG_OK;
+}
+
+ovrig_status_t
 ovrig_edit_create_attribute(ovrig_edit_t *edit, ovrig_path_id_t prim,
                             ovrig_str_t name, ovrig_str_t type_name)
 {
@@ -7496,6 +7698,27 @@ ovrig_edit_subset(ovrig_edit_t *edit, ovrig_path_id_t mesh, ovrig_str_t name,
         pending.index = uint32_t(ovrig::SubsetDelete);
     }
     edit->ops.push_back(std::move(pending));
+    return OVRIG_OK;
+}
+
+ovrig_status_t
+ovrig_edit_set_time_range(ovrig_edit_t *edit, double start, double end)
+{
+    if (!edit || !std::isfinite(start) || !std::isfinite(end) || start > end) {
+        return Fail(OVRIG_INVALID_ARGUMENT,
+                    "ovrig_edit_set_time_range: the start must be a frame "
+                    "no later than the end");
+    }
+    for (const auto &[field, frame] :
+         {std::pair{SdfFieldKeys->StartTimeCode, start},
+          std::pair{SdfFieldKeys->EndTimeCode, end}}) {
+        PendingOp op;
+        op.kind = PendingOp::TimeCode;
+        op.path = SdfPath::AbsoluteRootPath();
+        op.field = field;
+        op.values = {frame};
+        edit->ops.push_back(std::move(op));
+    }
     return OVRIG_OK;
 }
 
@@ -8623,6 +8846,23 @@ ovrig_scene_layer_text(ovrig_scene_t *scene, ovrig_str_t identifier,
     if (out_revision) {
         *out_revision = scene->layerRevisions[id];
     }
+    return OVRIG_OK;
+}
+
+ovrig_status_t
+ovrig_scene_flattened_text(ovrig_scene_t *scene, ovrig_str_t *out_text)
+{
+    if (!scene || !out_text) {
+        return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_scene_flattened_text: null");
+    }
+    const SdfLayerRefPtr flat = scene->stage->Flatten(false);
+    std::string text;
+    if (!flat || !flat->ExportToString(&text)) {
+        return Fail(OVRIG_ERROR,
+                    "ovrig_scene_flattened_text: could not flatten the stage");
+    }
+    scene->flattenedText = std::move(text);
+    *out_text = View(scene->flattenedText);
     return OVRIG_OK;
 }
 

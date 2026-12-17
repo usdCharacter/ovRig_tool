@@ -35,6 +35,19 @@ public:
                                        const PathTable &paths) = 0;
     virtual ovrig_status_t
     NotifyEdits(const std::vector<std::string> &primPaths, bool structural) = 0;
+    // The application's stage flattened, for a backend with a USD of its
+    // own (ovrig_render_reload_stage). The defaults are for a backend that
+    // reads the application's stage itself.
+    virtual bool ReadsOwnStage() const
+    {
+        return false;
+    }
+    virtual ovrig_status_t ReloadStage(const std::string &usda)
+    {
+        (void)usda;
+        SetLastError("this backend reads the application's stage");
+        return OVRIG_UNAVAILABLE;
+    }
     // The onion skin's ghost layer (empty removes it), and points for bound
     // prims outside a pose. The defaults are for a backend that draws no
     // ghosts.
@@ -103,7 +116,9 @@ public:
         return OVRIG_UNAVAILABLE;
     }
     struct DeviceColor {
-        void *array = nullptr; // CUarray, 8-bit RGBA, top row first
+        // A CUarray or, from the metal backend, an id<MTLTexture>; 8-bit
+        // RGBA, top row first
+        void *array = nullptr;
         uint32_t width = 0;
         uint32_t height = 0;
     };
@@ -118,6 +133,18 @@ public:
     virtual void ReleaseDeviceColor(void *stream)
     {
         (void)stream;
+    }
+    // The Metal backend's device and command queue (id<MTLDevice>,
+    // id<MTLCommandQueue>, not retained), for a presenter that draws with
+    // them; its DeviceColor::array is then an id<MTLTexture>. Null for the
+    // other backends.
+    virtual void *MetalDevice()
+    {
+        return nullptr;
+    }
+    virtual void *MetalCommandQueue()
+    {
+        return nullptr;
     }
     virtual ovrig_status_t EnqueuePick(float left, float top, float right,
                                        float bottom, uint32_t ticket) = 0;

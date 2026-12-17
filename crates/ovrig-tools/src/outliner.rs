@@ -9,24 +9,33 @@
 //! properties, one a row: the value at the current time, where the value
 //! comes from (fallback, default, keyed, spline, connected) and the value
 //! type. A tap on a number's value opens a field to type a new one, written
-//! to the edit target as one undo step. Every prim type has a picture; a rig
-//! and a model are an axolotl.
+//! to the edit target as one undo step. An edit is keyed at the current
+//! time when the value is animated and written as the default otherwise; a
+//! tap on the Set Type column switches a property between the two, and it
+//! then says `key` or `default`. A double tap on a property keys the value
+//! it shows at the current time. Every prim type has a picture; a rig
+//! and a model are an axolotl. A grip runs across the panel's top: dragged
+//! off the panel's place it takes the panel to an OS window of its own,
+//! which it fills and the panels beside its dock spread into; that
+//! window's grip carried back onto the place, or closing the window, puts
+//! it back.
 //!
 //! Replaces: usdview's prim browser and property browser, as the rig
 //! workspaces used them.
 
 use crate::{Tool, ToolContext, ToolInfo};
-use ovrig_core::{Command, SelectMode, Session, Transaction};
+use ovrig_core::{Command, Panel, SelectMode, Session, Transaction};
 use ovrig_input::{Gesture, TextInput};
 use ovrig_overlay::text::{TextField, TextOutcome};
-use ovrig_overlay::{layers, theme};
+use ovrig_overlay::{grip, layers, theme};
 use ovrig_scene::Scene;
 use ovrig_types::draw::DrawList;
 use ovrig_types::{
     font, PathId, PointerDevice, PrimInfo, PropertyInfo, Rect, Result, Rgba, ValueSource, Vec2,
 };
 use ovrig_viewport::Viewport;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::time::Instant;
 
 /// The tool's catalogue entry.
 pub const INFO: ToolInfo = ToolInfo {
@@ -220,19 +229,20 @@ pub enum Hit {
     Attributes(usize),
     /// A property's value.
     Value(usize),
+    /// A property's Set Type: whether its edits are keys or its default.
+    SetType(usize),
     /// Anywhere else on a row.
     Row(usize),
     /// The header, or the space under the last row.
     Panel,
 }
 
-/// What a point lands on, for `rows` drawn from row `top`.
-pub fn hit(pane: Rect, rows: &[Row], top: usize, point: Vec2) -> Option<Hit> {
-    let panel = panel_rect(pane);
+/// What a point lands on, for `rows` drawn from row `top` in `panel`.
+pub fn hit(panel: Rect, rows: &[Row], top: usize, point: Vec2) -> Option<Hit> {
     if !panel.contains(point) {
         return None;
     }
-    let (value, set, _) = columns(panel);
+    let (value, set, kind) = columns(panel);
     for line in 0..room(panel) {
         let index = top + line;
         let Some(row) = rows.get(index) else {
@@ -255,6 +265,7 @@ pub fn hit(pane: Rect, rows: &[Row], top: usize, point: Vec2) -> Option<Hit> {
                 }
             }
             Row::Property { .. } if point.x >= value && point.x < set => Hit::Value(index),
+            Row::Property { .. } if point.x >= set && point.x < kind => Hit::SetType(index),
             Row::Property { .. } => Hit::Row(index),
         });
     }
@@ -680,14 +691,13 @@ pub fn format_values(values: &[f64]) -> String {
     }
 }
 
-/// When an edit of a property is written: a key at the current time when
-/// the value is animated, the default otherwise.
-fn edit_time(source: &ValueSource, session: &Session) -> f64 {
-    if matches!(source, ValueSource::Samples | ValueSource::Spline) {
-        session.time()
-    } else {
-        f64::NAN
-    }
+/// The longest between two taps on a property that key it, in seconds.
+const DOUBLE_TAP: f64 = 0.4;
+
+/// Whether a property's edits are written as keys or as its default, when
+/// nothing was chosen for it: keys when the value is animated.
+fn keys_by_default(source: &ValueSource) -> bool {
+    matches!(source, ValueSource::Samples | ValueSource::Spline)
 }
 
 /// A value being scrubbed.
@@ -726,14 +736,13 @@ fn parent_row(rows: &[Row], index: usize) -> Option<usize> {
 /// beside the sibling under it, before it from the row's upper half and
 /// after it from the lower.
 fn drop_place(
-    pane: Rect,
+    panel: Rect,
     rows: &[Row],
     top: usize,
     from: usize,
     moved: &[PathId],
     point: Vec2,
 ) -> Option<(PathId, String, bool)> {
-    let panel = panel_rect(pane);
     if !panel.contains(point) {
         return None;
     }
@@ -783,9 +792,86 @@ struct Outliner {
     /// Prims whose attributes were closed by their toggle; a selected prim
     /// shows its attributes unless it is here.
     hidden: HashSet<PathId>,
+    /// In a window of its own, which it fills, and not docked down the
+    /// right of the viewport.
+    undocked: bool,
+    /// That window's client area, as last seen.
+    window: Rect,
+    /// The pointer is on the docked panel's grip, or holds it.
+    grip_hot: bool,
+    /// Properties whose edits were switched by their Set Type, from keys
+    /// to the default or back: true for keys.
+    keyed: HashMap<PathId, bool>,
+    /// The last tap on a property, and when, for a double tap.
+    last_tap: Option<(PathId, Instant)>,
 }
 
 impl Outliner {
+    /// Whether an edit of `property` is written as a key: as its Set Type
+    /// was switched, else when it is animated.
+    fn keys(&self, property: &PropertyInfo) -> bool {
+        self.keyed
+            .get(&property.path)
+            .copied()
+            .unwrap_or_else(|| keys_by_default(&property.source))
+    }
+
+    /// When an edit of `property` is written: at the current time as a
+    /// key, or NaN for the default.
+    fn edit_time(&self, property: &PropertyInfo, session: &Session) -> f64 {
+        if self.keys(property) {
+            session.time()
+        } else {
+            f64::NAN
+        }
+    }
+
+    /// Switches a property's edits between keys and its default.
+    fn switch_edits(&mut self, property: &PropertyInfo) {
+        let keys = !self.keys(property);
+        if keys == keys_by_default(&property.source) {
+            self.keyed.remove(&property.path);
+        } else {
+            self.keyed.insert(property.path, keys);
+        }
+    }
+
+    /// Keys a number property at the current time with the value it shows,
+    /// as one undo step. Returns whether it could.
+    fn key_property(&mut self, ctx: &mut ToolContext<'_>, property: &PropertyInfo) -> Result<bool> {
+        if !scrubbable(property) {
+            return Ok(false);
+        }
+        let Ok(values) = parse_numbers(&property.value, property.components) else {
+            return Ok(false);
+        };
+        let label = format!("Key {}", property.name);
+        ctx.scene.apply(&Transaction {
+            label: label.clone(),
+            commands: vec![Command::SetValues {
+                attribute: property.path,
+                time: ctx.session.time(),
+                values,
+            }],
+        })?;
+        ctx.session.history.record(label);
+        // Keyed, its edits are keys.
+        self.keyed.remove(&property.path);
+        self.stamp = None;
+        Ok(true)
+    }
+
+    /// The panel's room in `pane`: all of it in the panel's own window,
+    /// whose grip the window shell draws, else its place down the right
+    /// under the grip.
+    fn panel(&self, pane: Rect) -> Rect {
+        if self.undocked {
+            pane
+        } else {
+            grip::split(panel_rect(pane)).1
+        }
+    }
+
     fn refresh(&mut self, scene: &mut dyn Scene, session: &Session, pane: Rect) {
         let lead = session.selection.lead();
         if lead != self.revealed {
@@ -795,7 +881,7 @@ impl Outliner {
             }
             self.read(scene, session);
             if let Some(at) = lead.and_then(|prim| self.row_of(prim)) {
-                let room = room(panel_rect(pane));
+                let room = room(self.panel(pane));
                 if at < self.top || at >= self.top + room {
                     self.top = at.saturating_sub(room / 3);
                 }
@@ -805,7 +891,7 @@ impl Outliner {
         if self.stamp != Some(stamp) || scene.overriding() {
             self.read(scene, session);
         }
-        let last = self.rows.len().saturating_sub(room(panel_rect(pane)));
+        let last = self.rows.len().saturating_sub(room(self.panel(pane)));
         self.top = self.top.min(last);
     }
 
@@ -880,7 +966,7 @@ impl Outliner {
         let Ok(start) = parse_numbers(&property.value, property.components) else {
             return false;
         };
-        let (value, set, _) = columns(panel_rect(pane));
+        let (value, set, _) = columns(self.panel(pane));
         let share = ((x - value) / (set - value)).clamp(0.0, 0.999);
         self.scrub = Some(Scrub {
             property: property.clone(),
@@ -921,7 +1007,7 @@ impl Outliner {
                 _ => Ok(()),
             };
         }
-        let time = edit_time(&scrub.property.source, ctx.session);
+        let time = self.edit_time(&scrub.property, ctx.session);
         ctx.session.commit(
             Transaction {
                 label: format!("Set {}", scrub.property.name),
@@ -945,7 +1031,7 @@ impl Outliner {
     }
 
     fn scroll_by(&mut self, pane: Rect, by: i64) {
-        let last = self.rows.len().saturating_sub(room(panel_rect(pane))) as i64;
+        let last = self.rows.len().saturating_sub(room(self.panel(pane))) as i64;
         self.top = (self.top as i64 + by).clamp(0, last.max(0)) as usize;
     }
 
@@ -1041,8 +1127,8 @@ impl Outliner {
         Ok(())
     }
 
-    fn field_origin(pane: Rect, line: usize) -> Vec2 {
-        let panel = panel_rect(pane);
+    fn field_origin(&self, pane: Rect, line: usize) -> Vec2 {
+        let panel = self.panel(pane);
         let (value, _, _) = columns(panel);
         let row = row_rect(panel, line);
         Vec2::new(value - 8.0, (row.max.y).min(pane.max.y - 90.0))
@@ -1056,10 +1142,10 @@ impl Outliner {
             Err(why) => typing.note = Some(why),
             Ok(values) => {
                 let label = format!("Set {}", typing.property.name);
-                let typing_source = typing.property.source;
-                let attribute = typing.property.path;
+                let property = typing.property.clone();
+                let attribute = property.path;
                 self.typing = None;
-                let time = edit_time(&typing_source, ctx.session);
+                let time = self.edit_time(&property, ctx.session);
                 ctx.scene.apply(&Transaction {
                     label: label.clone(),
                     commands: vec![Command::SetValues {
@@ -1076,11 +1162,23 @@ impl Outliner {
     }
 
     fn draw_panel(&self, list: &mut DrawList, pane: Rect, selection: &[PathId]) {
-        let panel = panel_rect(pane);
+        let panel = self.panel(pane);
         let (value, set, kind) = columns(panel);
-        list.rect(panel, 6.0, FILL, theme::LINE, LAYER);
+        if self.undocked {
+            list.rect(panel, 0.0, FILL, theme::LINE, LAYER);
+        } else {
+            // Docked, the grip is across the top of its place.
+            let place = panel_rect(pane);
+            list.rect(place, 6.0, FILL, theme::LINE, LAYER);
+            let look = grip::Look {
+                title: Panel::Outliner.title(),
+                hot: self.grip_hot,
+                lift: 0.0,
+            };
+            grip::draw(list, grip::split(place).0, 6.0, &look, LAYER + 1);
+        }
         let header = Rect::from_xywh(panel.min.x, panel.min.y, panel.width(), ROW + 2.0);
-        list.rect(header, 6.0, HEADER, theme::NONE, LAYER + 1);
+        list.rect(header, 0.0, HEADER, theme::NONE, LAYER + 1);
         for (x, title) in [
             (panel.min.x + CHECK + 6.0, "Name"),
             (value + 6.0, "Value"),
@@ -1256,13 +1354,17 @@ impl Outliner {
                     );
                 }
             }
-            list.text(
-                Vec2::new(set + 6.0, y),
-                SIZE,
-                text(DIM),
-                set_type(row),
-                LAYER + 2,
-            );
+            // A property whose edits were switched says where they go.
+            let switched = match row {
+                Row::Property { property, .. } => self.keyed.get(&property.path),
+                Row::Prim { .. } => None,
+            };
+            let (label, colour) = match switched {
+                Some(true) => ("key", theme::ACTIVE),
+                Some(false) => ("default", theme::ACTIVE),
+                None => (set_type(row), text(DIM)),
+            };
+            list.text(Vec2::new(set + 6.0, y), SIZE, colour, label, LAYER + 2);
         }
         let bottom = panel.max.y - 2.0;
         for x in [panel.min.x + CHECK, value, set, kind] {
@@ -1316,13 +1418,182 @@ impl Tool for Outliner {
     }
 
     fn on_gesture(&mut self, ctx: &mut ToolContext<'_>, gesture: &Gesture) -> Result<bool> {
-        if !shows(ctx.session.workspace) {
+        if !shows(ctx.session.workspace) || self.undocked {
             return Ok(false);
         }
+        self.gesture(ctx, gesture)
+    }
+
+    fn draw(&mut self, ctx: &mut ToolContext<'_>, viewport: &mut Viewport) -> Result<()> {
+        let undocked = ctx.session.undocked.contains(Panel::Outliner);
+        if undocked && !self.undocked {
+            // Pulled out by its grip: its window is its place's size.
+            if let Some(from) = ctx.session.undocked.from(Panel::Outliner) {
+                let room = grip::split(from).1;
+                self.window = Rect::from_xywh(0.0, 0.0, room.width(), room.height());
+            }
+        }
+        self.undocked = undocked;
+        self.grip_hot = ctx.session.undocked.hot == Some(Panel::Outliner);
+        if !shows(ctx.session.workspace) {
+            self.stamp = None;
+            self.rows.clear();
+            self.typing = None;
+            self.drag = None;
+            self.reorder = None;
+            self.revealed = None;
+            return Ok(());
+        }
+        // The rows follow the stage and the selection wherever the panel is.
+        let pane = if self.undocked {
+            self.window
+        } else {
+            viewport.rect
+        };
+        self.refresh(ctx.scene, ctx.session, pane);
+        if self.undocked {
+            return Ok(());
+        }
+        let mut list = std::mem::take(&mut viewport.editor_overlay);
+        self.draw_rows(&mut list, pane, ctx.session.selection.items());
+        viewport.editor_overlay = list;
+        let place = panel_rect(pane);
+        viewport.claims.push(place);
+        ctx.session
+            .undocked
+            .show_docked(Panel::Outliner, place, place);
+        Ok(())
+    }
+
+    fn wants_text(&self) -> bool {
+        self.typing.is_some() && !self.undocked
+    }
+
+    fn on_text(&mut self, ctx: &mut ToolContext<'_>, input: &TextInput) -> Result<bool> {
+        self.typed(ctx, input)
+    }
+
+    fn target(&mut self, pane: Rect, what: &str) -> Option<Vec2> {
+        if self.undocked {
+            return None;
+        }
+        self.find(pane, what)
+    }
+
+    fn windows(&self) -> &'static [Panel] {
+        &[Panel::Outliner]
+    }
+
+    fn window_shown(&self, session: &Session, panel: Panel) -> bool {
+        panel == Panel::Outliner && shows(session.workspace)
+    }
+
+    fn draw_window(
+        &mut self,
+        ctx: &mut ToolContext<'_>,
+        panel: Panel,
+        list: &mut DrawList,
+    ) -> Result<()> {
+        if panel != Panel::Outliner || !self.undocked {
+            return Ok(());
+        }
         let pane = ctx.view.rect;
+        if pane != self.window {
+            // The window was sized: the list keeps its rows in view.
+            self.window = pane;
+            let last = self.rows.len().saturating_sub(room(pane));
+            self.top = self.top.min(last);
+        }
+        self.draw_rows(list, pane, ctx.session.selection.items());
+        Ok(())
+    }
+
+    fn window_gesture(
+        &mut self,
+        ctx: &mut ToolContext<'_>,
+        panel: Panel,
+        gesture: &Gesture,
+    ) -> Result<bool> {
+        if panel != Panel::Outliner || !self.undocked || !shows(ctx.session.workspace) {
+            return Ok(false);
+        }
+        self.window = ctx.view.rect;
+        self.gesture(ctx, gesture)
+    }
+
+    fn window_wants_text(&self, panel: Panel) -> bool {
+        panel == Panel::Outliner && self.undocked && self.typing.is_some()
+    }
+
+    fn window_text(
+        &mut self,
+        ctx: &mut ToolContext<'_>,
+        panel: Panel,
+        input: &TextInput,
+    ) -> Result<bool> {
+        if panel != Panel::Outliner || !self.undocked {
+            return Ok(false);
+        }
+        self.typed(ctx, input)
+    }
+
+    fn window_target(&mut self, panel: Panel, rect: Rect, what: &str) -> Option<Vec2> {
+        if panel != Panel::Outliner || !self.undocked {
+            return None;
+        }
+        self.find(rect, what)
+    }
+
+    fn describe(&self) -> Option<String> {
+        self.describe_rows()
+    }
+}
+
+impl Outliner {
+    /// What the keyboard typed into the open value field.
+    fn typed(&mut self, ctx: &mut ToolContext<'_>, input: &TextInput) -> Result<bool> {
+        let Some(typing) = self.typing.as_mut() else {
+            return Ok(false);
+        };
+        match typing.field.apply(input) {
+            TextOutcome::Editing => typing.note = None,
+            TextOutcome::Submitted(_) => self.submit(ctx)?,
+            TextOutcome::Cancelled => self.typing = None,
+        }
+        Ok(true)
+    }
+
+    /// Where something on the panel laid out in `pane` is: `grip`, the
+    /// docked panel's grip, or `row:NAME` for a prim's row on show.
+    fn find(&mut self, pane: Rect, what: &str) -> Option<Vec2> {
+        let panel = self.panel(pane);
+        if what == "grip" {
+            return (!self.undocked).then(|| grip::pill(panel_rect(pane)));
+        }
+        let name = what.strip_prefix("row:")?;
+        let index = self
+            .rows
+            .iter()
+            .position(|row| matches!(row, Row::Prim { prim, .. } if prim.name == name))?;
+        let room = room(panel);
+        if index < self.top || index >= self.top + room {
+            self.top = index.saturating_sub(room / 3);
+        }
+        let row = row_rect(panel, index - self.top);
+        Some(Vec2::new(
+            columns(panel).0 - 60.0,
+            (row.min.y + row.max.y) / 2.0,
+        ))
+    }
+
+    /// A gesture on the panel, laid out in `ctx.view.rect`: the viewport,
+    /// or its own window.
+    fn gesture(&mut self, ctx: &mut ToolContext<'_>, gesture: &Gesture) -> Result<bool> {
+        let pane = ctx.view.rect;
+        let panel = self.panel(pane);
         match gesture {
             Gesture::Scroll { position, lines } => {
-                if !panel_rect(pane).contains(*position) {
+                if !panel.contains(*position) {
                     return Ok(false);
                 }
                 self.refresh(ctx.scene, ctx.session, pane);
@@ -1335,11 +1606,11 @@ impl Tool for Outliner {
                 modifiers,
                 ..
             } => {
-                if !panel_rect(pane).contains(point.position) {
+                if !panel.contains(point.position) {
                     return Ok(false);
                 }
                 self.refresh(ctx.scene, ctx.session, pane);
-                match hit(pane, &self.rows, self.top, point.position) {
+                match hit(panel, &self.rows, self.top, point.position) {
                     Some(Hit::Value(row)) => {
                         self.typing = None;
                         if self.begin_scrub(row, point.position.x, modifiers.shift, pane) {
@@ -1365,7 +1636,7 @@ impl Tool for Outliner {
                     reorder.drop = (reorder.from < self.rows.len())
                         .then(|| {
                             drop_place(
-                                pane,
+                                panel,
                                 &self.rows,
                                 self.top,
                                 reorder.from,
@@ -1427,16 +1698,51 @@ impl Tool for Outliner {
                         .map_or(0, |at| at.saturating_sub(self.top));
                     let layout = typing
                         .field
-                        .layout(Self::field_origin(pane, line), VALUE + SET);
+                        .layout(self.field_origin(pane, line), VALUE + SET);
                     if layout.panel.contains(*position) {
                         return Ok(true);
                     }
                     self.typing = None;
                 }
-                let Some(found) = hit(pane, &self.rows, self.top, *position) else {
+                let Some(found) = hit(panel, &self.rows, self.top, *position) else {
                     return Ok(false);
                 };
+                // A second tap on a property soon after the first keys it.
+                let tapped = match found {
+                    Hit::Value(i) | Hit::SetType(i) | Hit::Row(i) => match self.rows.get(i) {
+                        Some(Row::Property { property, .. }) => Some(property.clone()),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                if let Some(property) = &tapped {
+                    let now = Instant::now();
+                    let again = self.last_tap.is_some_and(|(path, at)| {
+                        path == property.path && now.duration_since(at).as_secs_f64() <= DOUBLE_TAP
+                    });
+                    if again {
+                        self.last_tap = None;
+                        self.typing = None;
+                        // The first tap's switch is undone: the key
+                        // makes the edits keys.
+                        if matches!(found, Hit::SetType(_)) {
+                            self.switch_edits(property);
+                        }
+                        self.key_property(ctx, property)?;
+                        return Ok(true);
+                    }
+                    self.last_tap = Some((property.path, now));
+                } else {
+                    self.last_tap = None;
+                }
                 match found {
+                    Hit::SetType(i) => {
+                        if let Some(Row::Property { property, .. }) = self.rows.get(i).cloned() {
+                            if scrubbable(&property) {
+                                self.switch_edits(&property);
+                            }
+                        }
+                    }
                     Hit::Panel => {}
                     Hit::Check(i) => {
                         if let Some(Row::Prim { prim, .. }) = self.rows.get(i).cloned() {
@@ -1491,20 +1797,10 @@ impl Tool for Outliner {
         }
     }
 
-    fn draw(&mut self, ctx: &mut ToolContext<'_>, viewport: &mut Viewport) -> Result<()> {
-        if !shows(ctx.session.workspace) {
-            self.stamp = None;
-            self.rows.clear();
-            self.typing = None;
-            self.drag = None;
-            self.reorder = None;
-            self.revealed = None;
-            return Ok(());
-        }
-        let pane = viewport.rect;
-        self.refresh(ctx.scene, ctx.session, pane);
-        let mut list = std::mem::take(&mut viewport.editor_overlay);
-        self.draw_panel(&mut list, pane, ctx.session.selection.items());
+    /// Draws the panel laid out in `pane`, with the value field when one
+    /// is open.
+    fn draw_rows(&self, list: &mut DrawList, pane: Rect, selection: &[PathId]) {
+        self.draw_panel(list, pane, selection);
         if let Some(typing) = &self.typing {
             let line = self
                 .rows
@@ -1516,8 +1812,8 @@ impl Tool for Outliner {
                 .map_or(0, |at| at.saturating_sub(self.top));
             let layout = typing
                 .field
-                .layout(Self::field_origin(pane, line), VALUE + SET);
-            typing.field.draw(&mut list, &layout, LAYER + 5);
+                .layout(self.field_origin(pane, line), VALUE + SET);
+            typing.field.draw(list, &layout, LAYER + 5);
             if let Some(note) = &typing.note {
                 list.text(
                     Vec2::new(layout.panel.min.x + 8.0, layout.panel.max.y + 4.0),
@@ -1528,28 +1824,9 @@ impl Tool for Outliner {
                 );
             }
         }
-        viewport.editor_overlay = list;
-        viewport.claims.push(panel_rect(pane));
-        Ok(())
     }
 
-    fn wants_text(&self) -> bool {
-        self.typing.is_some()
-    }
-
-    fn on_text(&mut self, ctx: &mut ToolContext<'_>, input: &TextInput) -> Result<bool> {
-        let Some(typing) = self.typing.as_mut() else {
-            return Ok(false);
-        };
-        match typing.field.apply(input) {
-            TextOutcome::Editing => typing.note = None,
-            TextOutcome::Submitted(_) => self.submit(ctx)?,
-            TextOutcome::Cancelled => self.typing = None,
-        }
-        Ok(true)
-    }
-
-    fn describe(&self) -> Option<String> {
+    fn describe_rows(&self) -> Option<String> {
         self.stamp?;
         let prims = self
             .rows
@@ -1627,9 +1904,16 @@ impl Tool for Outliner {
             if !set.is_empty() {
                 words.push(format!("{}:{set}", property.name));
             }
+            if let Some(keys) = self.keyed.get(&property.path) {
+                let to = if *keys { "key" } else { "default" };
+                words.push(format!("{}:edits={to}", property.name));
+            }
         }
         if self.typing.is_some() {
             words.push("typing".to_string());
+        }
+        if self.undocked {
+            words.push("window=on".to_string());
         }
         if let Some(scrub) = &self.scrub {
             words.push(format!(
@@ -1796,7 +2080,7 @@ mod tests {
             .unwrap();
         let mut tool = tool();
         draw(&mut tool, &mut scene, &mut session);
-        let panel = panel_rect(pane());
+        let panel = grip::split(panel_rect(pane())).1;
         let at = |line: usize, x: f32| Vec2::new(x, row_rect(panel, line).min.y + ROW * 0.5);
         let view = view();
 
@@ -1860,6 +2144,98 @@ mod tests {
             .unwrap());
     }
 
+    #[test]
+    fn set_type_switches_keys_and_default_and_a_double_tap_keys() {
+        let (mut scene, mut session) = setup();
+        let root = scene.path_id("/Rig/Root_ctl").unwrap();
+        let tx = scene.path_id("/Rig/Root_ctl.avars:tx").unwrap();
+        scene
+            .apply(&Transaction {
+                label: "Set".into(),
+                commands: vec![Command::SetValues {
+                    attribute: tx,
+                    time: f64::NAN,
+                    values: vec![1.0],
+                }],
+            })
+            .unwrap();
+        let mut tool = Outliner::default();
+        let mut viewport = Viewport::new(Box::new(NullRenderer::new(1600, 900)), 1600, 900);
+        // Selected, the control is opened to and its properties are under it.
+        for select in [false, true] {
+            if select {
+                session.selection.apply(SelectMode::Replace, &[root]);
+            }
+            tool.draw(
+                &mut ToolContext {
+                    session: &mut session,
+                    scene: &mut scene,
+                    view: &view(),
+                },
+                &mut viewport,
+            )
+            .unwrap();
+        }
+        let panel = grip::split(panel_rect(pane())).1;
+        let line = |tool: &Outliner| {
+            tool.rows
+                .iter()
+                .position(
+                    |row| matches!(row, Row::Property { property, .. } if property.path == tx),
+                )
+                .unwrap()
+                - tool.top
+        };
+        let at = |line: usize, x: f32| Vec2::new(x, row_rect(panel, line).min.y + ROW * 0.5);
+        let (value, set, _) = columns(panel);
+        let view = view();
+        let row = line(&tool);
+
+        // A tap on Set Type: edits of the default become keys, and back.
+        let mut ctx = ToolContext {
+            session: &mut session,
+            scene: &mut scene,
+            view: &view,
+        };
+        assert!(tool
+            .on_gesture(&mut ctx, &tap(at(row, set + 20.0)))
+            .unwrap());
+        assert!(tool.describe().unwrap().contains("avars:tx:edits=key"));
+        let property = match &tool.rows[tool.top + row] {
+            Row::Property { property, .. } => property.clone(),
+            Row::Prim { .. } => unreachable!(),
+        };
+        assert_eq!(tool.edit_time(&property, &session), session.time());
+        tool.last_tap = None;
+        let mut ctx = ToolContext {
+            session: &mut session,
+            scene: &mut scene,
+            view: &view,
+        };
+        assert!(tool
+            .on_gesture(&mut ctx, &tap(at(row, set + 20.0)))
+            .unwrap());
+        assert!(!tool.describe().unwrap().contains("edits="));
+        assert!(tool.edit_time(&property, &session).is_nan());
+        tool.last_tap = None;
+
+        // A double tap on the value keys it, and opens no field.
+        let mut ctx = ToolContext {
+            session: &mut session,
+            scene: &mut scene,
+            view: &view,
+        };
+        assert!(tool
+            .on_gesture(&mut ctx, &tap(at(row, value + 20.0)))
+            .unwrap());
+        assert!(tool.wants_text());
+        assert!(tool
+            .on_gesture(&mut ctx, &tap(at(row, value + 20.0)))
+            .unwrap());
+        assert!(!tool.wants_text());
+        assert_eq!(session.history.undo(), Some("Key avars:tx"));
+    }
+
     fn stroke(kind: u8, at: Vec2) -> Gesture {
         let point = ovrig_input::StrokePoint {
             position: at,
@@ -1894,7 +2270,7 @@ mod tests {
         let (mut scene, mut session) = setup();
         let mut tool = tool();
         draw(&mut tool, &mut scene, &mut session);
-        let panel = panel_rect(pane());
+        let panel = grip::split(panel_rect(pane())).1;
         let x = panel.min.x + 200.0;
         let view = view();
         // The rig's arrow opens it.
@@ -1989,7 +2365,7 @@ mod tests {
         session.selection.apply(SelectMode::Replace, &[root]);
         let mut tool = tool();
         draw(&mut tool, &mut scene, &mut session);
-        let panel = panel_rect(pane());
+        let panel = grip::split(panel_rect(pane())).1;
         let at = |line: usize, x: f32| Vec2::new(x, row_rect(panel, line).min.y + ROW * 0.5);
         let view = view();
         let said = tool.describe().unwrap();

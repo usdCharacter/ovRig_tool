@@ -357,6 +357,22 @@ ovrig_render_notify_edits(ovrig_renderer_t *renderer,
 }
 
 ovrig_status_t
+ovrig_render_reload_stage(ovrig_renderer_t *renderer, ovrig_str_t usda)
+{
+    if (!renderer || (usda.size && !usda.data)) {
+        return OVRIG_INVALID_ARGUMENT;
+    }
+    return renderer->backend->ReloadStage(
+        usda.size ? std::string(usda.data, usda.size) : std::string());
+}
+
+bool
+ovrig_render_reads_own_stage(const ovrig_renderer_t *renderer)
+{
+    return renderer && renderer->backend->ReadsOwnStage();
+}
+
+ovrig_status_t
 ovrig_render_set_overlay(ovrig_renderer_t *renderer,
                          const ovrig_overlay_draw_list_t *overlay)
 {
@@ -530,15 +546,26 @@ ovrig_presenter_create(ovrig_renderer_t *renderer,
     if (api == OVRIG_PRESENT_AUTO) {
 #if defined(_WIN32)
         api = OVRIG_PRESENT_D3D12;
+#elif defined(__APPLE__)
+        api = OVRIG_PRESENT_METAL;
 #else
         api = OVRIG_PRESENT_VULKAN;
 #endif
+    }
+    // The Metal backend's colour is a texture only its own presenter reads.
+    if ((renderer->backend->Kind() == OVRIG_RENDER_METAL) !=
+        (api == OVRIG_PRESENT_METAL)) {
+        SetLastError("ovrig_presenter_create: the metal backend presents "
+                     "with OVRIG_PRESENT_METAL, and only it does");
+        return OVRIG_UNAVAILABLE;
     }
     std::unique_ptr<Presenter> impl;
     if (api == OVRIG_PRESENT_D3D12) {
         impl = CreateD3D12Presenter(*renderer->backend, *desc);
     } else if (api == OVRIG_PRESENT_VULKAN) {
         impl = CreateVulkanPresenter(*renderer->backend, *desc);
+    } else if (api == OVRIG_PRESENT_METAL) {
+        impl = CreateMetalPresenter(*renderer->backend, *desc);
     } else {
         SetLastError("ovrig_presenter_create: unknown API");
         return OVRIG_INVALID_ARGUMENT;
@@ -609,6 +636,25 @@ ovrig_presenter_set_layer(ovrig_presenter_t *presenter, const uint8_t *rgba,
     impl->layerWidth = rgba ? width : 0;
     impl->layerHeight = rgba ? height : 0;
     impl->layerDirty = true;
+    return OVRIG_OK;
+}
+
+ovrig_status_t
+ovrig_presenter_set_glass(ovrig_presenter_t *presenter, const uint8_t *rgba,
+                          int32_t x, int32_t y, uint32_t width, uint32_t height)
+{
+    Presenter *impl = Live(presenter, "ovrig_presenter_set_glass");
+    if (!impl || (!rgba && width && height)) {
+        return OVRIG_INVALID_ARGUMENT;
+    }
+    const bool some = rgba && width && height;
+    const size_t bytes = some ? size_t(width) * height * 4 : 0;
+    impl->glass.assign(rgba, rgba + bytes);
+    impl->glassX = x;
+    impl->glassY = y;
+    impl->glassWidth = some ? width : 0;
+    impl->glassHeight = some ? height : 0;
+    impl->glassDirty = true;
     return OVRIG_OK;
 }
 

@@ -200,6 +200,16 @@ OVRIG_API ovrig_status_t ovrig_scene_attribute_value(ovrig_scene_t *scene,
                                                      uint32_t capacity,
                                                      uint32_t *out_count);
 
+/* The avar an edit of `attribute` lands on: for a proxy avar (a control's
+ * avar connected, one connection at a time, to another control's avar) the
+ * avar at the end of the chain, which holds the animation; any other
+ * attribute is its own. Edits, keys, overrides and value and curve reads
+ * of a proxy already go to its source; this tells a tool which avars share
+ * one, so it writes each source once. */
+OVRIG_API ovrig_status_t ovrig_scene_avar_source(ovrig_scene_t *scene,
+                                                 ovrig_path_id_t attribute,
+                                                 ovrig_path_id_t *out_source);
+
 /* ---- Control pickers --------------------------------------------------- */
 
 /* RigExecPicker prims on the stage, read as plain records. A picker is scene
@@ -574,7 +584,8 @@ typedef struct ovrig_touch_hit {
 } ovrig_touch_hit_t;
 
 /* The nearest touch mesh face along a world ray, either side of the
- * surface. OVRIG_NOT_FOUND when the ray meets no touch mesh. */
+ * surface. OVRIG_NOT_FOUND when the ray meets no touch mesh, or meets a
+ * drawn mesh without touch regions first (a prop in front of the skin). */
 OVRIG_API ovrig_status_t ovrig_scene_touch_cast(ovrig_scene_t *scene,
                                                 const double origin[3],
                                                 const double direction[3],
@@ -1250,6 +1261,15 @@ OVRIG_API ovrig_status_t ovrig_scene_layer_text(ovrig_scene_t *scene,
                                                 ovrig_str_t *out_text,
                                                 uint64_t *out_revision);
 
+/* The composed stage flattened into one layer, as usda text: references,
+ * payloads, sublayers and the selected variants folded in, asset paths
+ * anchored, deactivated prims left out. For a renderer that reads its own
+ * copy of the stage with a USD of its own, which cannot see the edits this
+ * stage holds in memory. It can be megabytes and takes as long as composing
+ * the stage again. It stays valid until the next call to this function. */
+OVRIG_API ovrig_status_t ovrig_scene_flattened_text(ovrig_scene_t *scene,
+                                                    ovrig_str_t *out_text);
+
 /* Where a spec starts in the text ovrig_scene_layer_text last returned,
  * which must have been for this layer: the line and the byte column, both
  * from 1. A prim is at its specifier, a property at the first statement
@@ -1732,6 +1752,15 @@ OVRIG_API ovrig_status_t ovrig_edit_define_prim(ovrig_edit_t *edit,
                                                 ovrig_str_t type_name);
 OVRIG_API ovrig_status_t ovrig_edit_remove_prim(ovrig_edit_t *edit,
                                                 ovrig_path_id_t prim);
+/* Removes the prim's spec, with everything under it, from the layer of the
+ * tree at layer_index (as ovrig_scene_layers lists it), whatever the edit
+ * target: the spec the prim's composition finds in that layer. The prim
+ * stays wherever other layers still say something of it. One undo step
+ * puts the spec back as it was. A muted or missing layer, or one with no
+ * spec for the prim, is refused. */
+OVRIG_API ovrig_status_t ovrig_edit_remove_prim_spec(ovrig_edit_t *edit,
+                                                     uint32_t layer_index,
+                                                     ovrig_path_id_t prim);
 /* Defines a point mover of type_name at path in the edit target, with the
  * mover API applied and rigExec:moves naming mesh's points, and everything
  * else at its schema default. `after` is the mover it is to run right
@@ -1752,6 +1781,11 @@ OVRIG_API ovrig_status_t ovrig_edit_create_attribute(ovrig_edit_t *edit,
                                                      ovrig_str_t name,
                                                      ovrig_str_t type_name);
 /* Activates or deactivates a prim in the edit target. */
+/* Sets the stage's frame range, its startTimeCode and endTimeCode, in the
+ * root layer whatever the edit target: a stage reads its range from there
+ * alone. start must not be after end (OVRIG_INVALID_ARGUMENT otherwise). */
+OVRIG_API ovrig_status_t ovrig_edit_set_time_range(ovrig_edit_t *edit,
+                                                   double start, double end);
 OVRIG_API ovrig_status_t ovrig_edit_set_active(ovrig_edit_t *edit,
                                                ovrig_path_id_t prim,
                                                bool active);
@@ -1955,7 +1989,10 @@ typedef enum ovrig_curve_op_kind {
      * when it is not animated. A key already there stays as it is. */
     OVRIG_CURVE_INSERT_KEY = 2,
     /* Removes the keys at `times`. Removing the last key clears the edit
-     * target's animation, so a weaker layer's shows again. */
+     * target's animation, so a weaker layer's shows again. When every key
+     * is a weaker layer's, the channel is left unanimated at the value it
+     * shows at the scene's time, authored as the edit target's default;
+     * when they are a stronger layer's, OVRIG_NOT_FOUND. */
     OVRIG_CURVE_DELETE_KEYS = 3,
     /* Puts `tangent` on the `side` of the keys at `times`. Splines only. */
     OVRIG_CURVE_TANGENTS = 4,

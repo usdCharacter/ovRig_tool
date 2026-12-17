@@ -62,7 +62,7 @@ impl Backend {
 pub enum Mode {
     /// Interactive frame rate.
     Interactive,
-    /// Progressive path tracing (ovrtx), for look checks and playblasts.
+    /// Progressive path tracing, for look checks and playblasts.
     PathTraced,
 }
 
@@ -108,18 +108,25 @@ pub enum NativeWindow {
         /// The surface.
         surface: usize,
     },
+    /// An AppKit `NSView *` (macOS).
+    AppKit {
+        /// The view.
+        view: usize,
+    },
 }
 
 /// The graphics API a presenter draws the window with.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum PresentApi {
-    /// D3D12 on Windows, Vulkan elsewhere.
+    /// D3D12 on Windows, Metal on macOS, Vulkan elsewhere.
     #[default]
     Auto,
     /// Direct3D 12 (Windows).
     D3D12,
     /// Vulkan (built with `OVRIG_WITH_VULKAN_PRESENTER`).
     Vulkan,
+    /// Metal (macOS, the Metal backend).
+    Metal,
 }
 
 /// How a renderer presents into a window.
@@ -160,6 +167,17 @@ pub trait Renderer {
     fn backend(&self) -> Backend;
     /// The viewport size changed.
     fn resize(&mut self, width: u32, height: u32) -> Result<()>;
+    /// How many pixels a point takes: the app lays everything out in
+    /// points, and the scene, the overlay and the window's chrome are drawn
+    /// that many times as large, so a display with dense pixels shows
+    /// them at a size to read. 1 by default, and where a renderer cannot.
+    fn set_ui_scale(&mut self, _scale: f32) -> Result<()> {
+        Ok(())
+    }
+    /// What [`Renderer::set_ui_scale`] set.
+    fn ui_scale(&self) -> f32 {
+        1.0
+    }
     /// Interactive or path traced.
     fn set_mode(&mut self, mode: Mode) -> Result<()>;
     /// The view.
@@ -197,6 +215,22 @@ pub trait Renderer {
     }
     /// Authored prims changed; reload them.
     fn notify_edits(&mut self, prim_paths: &[String], structural: bool) -> Result<()>;
+    /// Whether the renderer reads the stage with a USD of its own (ovrtx's
+    /// ovstage), from the files on disk, so the edits the app holds in
+    /// memory reach it only through [`Renderer::reload_stage`].
+    fn reads_own_stage(&self) -> bool {
+        false
+    }
+    /// Replaces what the renderer draws of the stage with `usda`, the app's
+    /// stage flattened into one layer. For a renderer that
+    /// [reads its own stage](Renderer::reads_own_stage); the others need no
+    /// copy and refuse it with `Unavailable`.
+    fn reload_stage(&mut self, _usda: &str) -> Result<()> {
+        Err(Error::new(
+            Status::Unavailable,
+            "this renderer reads the app's stage",
+        ))
+    }
     /// The in-viewport UI for the next frame.
     fn set_overlay(&mut self, overlay: &DrawList) -> Result<()>;
     /// Selection outline group (0 clears).

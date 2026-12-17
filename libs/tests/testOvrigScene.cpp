@@ -232,6 +232,49 @@ CurveOp(ovrig_curve_op_kind_t kind, const double *times = nullptr,
 // The graph editor's edits on examples/ArmRig.usda: a spline made from
 // nothing and keyed, moved, shaped and cleared; time samples that stay
 // samples.
+// The stage's frame range is typed on the timeline: authored in the root
+// layer whatever the edit target, one undo step.
+void
+CheckTimeRange(const char *layer)
+{
+    ovrig_scene_desc_t desc;
+    std::memset(&desc, 0, sizeof(desc));
+    desc.abi_version = OVRIG_ABI_VERSION;
+    desc.root_layer = Str(layer);
+    ovrig_scene_t *scene = nullptr;
+    if (ovrig_scene_open(&desc, &scene) != OVRIG_OK || !scene) {
+        Check(false, "the arm rig opens for its range");
+        return;
+    }
+    auto range = [&] {
+        ovrig_time_range_t out{};
+        ovrig_scene_time_range(scene, &out);
+        return std::pair{out.start, out.end};
+    };
+    auto set = [&](double start, double end) {
+        ovrig_edit_t *edit = nullptr;
+        if (ovrig_scene_begin_edit(scene, Str("Frame range"), &edit) !=
+            OVRIG_OK) {
+            return OVRIG_ERROR;
+        }
+        const ovrig_status_t queued =
+            ovrig_edit_set_time_range(edit, start, end);
+        if (queued != OVRIG_OK) {
+            ovrig_edit_cancel(edit);
+            return queued;
+        }
+        return ovrig_edit_commit(edit);
+    };
+    const auto before = range();
+    Check(set(5.0, 150.0) == OVRIG_OK && range() == std::pair{5.0, 150.0},
+          "the range is authored");
+    Check(ovrig_scene_undo(scene) == OVRIG_OK && range() == before,
+          "the range undoes as one step");
+    Check(set(20.0, 10.0) == OVRIG_INVALID_ARGUMENT && range() == before,
+          "a start after the end is refused");
+    ovrig_scene_close(scene);
+}
+
 void
 CheckCurves(const char *layer)
 {
@@ -1175,6 +1218,148 @@ CheckLayers(const char *layer)
     ovrig_scene_close(scene);
 }
 
+// libs/tests/proxy_avars.usda: Arm's avars:rz and avars:ikfk are proxies of
+// Main's, Relay's avars:rz a proxy of Arm's, and Driven's avars:tx reads a
+// math output, which is rig wiring and no proxy.
+void
+CheckProxyAvars(const std::string &layer)
+{
+    ovrig_scene_desc_t desc;
+    std::memset(&desc, 0, sizeof(desc));
+    desc.abi_version = OVRIG_ABI_VERSION;
+    desc.root_layer = Str(layer.c_str());
+    ovrig_scene_t *scene = nullptr;
+    if (ovrig_scene_open(&desc, &scene) != OVRIG_OK || !scene) {
+        Check(false, "the proxy avar rig opens");
+        return;
+    }
+    const std::string controls = "/ProxyAsset/Rig/Controls/";
+    const auto id = [&](const char *path) {
+        return Id(scene, (controls + path).c_str());
+    };
+    const ovrig_path_id_t mainRz = id("Main.avars:rz");
+    const ovrig_path_id_t armRz = id("Arm.avars:rz");
+    const ovrig_path_id_t relayRz = id("Relay.avars:rz");
+    const ovrig_path_id_t drivenTx = id("Driven.avars:tx");
+    const auto source = [&](ovrig_path_id_t attribute) {
+        ovrig_path_id_t out = OVRIG_INVALID_PATH_ID;
+        ovrig_scene_avar_source(scene, attribute, &out);
+        return out;
+    };
+    Check(
+        source(armRz) == mainRz && source(relayRz) == mainRz,
+        "a proxy, and a proxy of a proxy, name the avar that holds the value");
+    Check(source(mainRz) == mainRz && source(drivenTx) == drivenTx,
+          "the source and an avar wired to an operator are their own");
+    const auto value = [&](ovrig_path_id_t attribute) {
+        double v = -1.0;
+        uint32_t n = 0;
+        ovrig_scene_attribute_value(scene, attribute, &v, 1, &n);
+        return n == 1 ? v : -1.0;
+    };
+    ovrig_edit_t *edit = nullptr;
+    const double turned = 30.0;
+    Check(ovrig_scene_begin_edit(scene, Str("Turn"), &edit) == OVRIG_OK &&
+              ovrig_edit_set_doubles(edit, armRz, std::nan(""), &turned, 1) ==
+                  OVRIG_OK &&
+              ovrig_edit_commit(edit) == OVRIG_OK,
+          "a value set on the proxy commits");
+    Check(value(mainRz) == 30.0 && value(armRz) == 30.0 &&
+              value(relayRz) == 30.0,
+          "it lands on the source, and every proxy shows it");
+    Check(ovrig_scene_begin_edit(scene, Str("Reset"), &edit) == OVRIG_OK &&
+              ovrig_edit_clear(edit, armRz) == OVRIG_OK &&
+              ovrig_edit_commit(edit) == OVRIG_OK && value(mainRz) == 0.0 &&
+              value(armRz) == 0.0,
+          "clearing the proxy clears the source");
+    const double at = 5.0;
+    const double keyed = 12.0;
+    Check(ovrig_scene_begin_edit(scene, Str("Key"), &edit) == OVRIG_OK &&
+              ovrig_edit_set_doubles(edit, relayRz, at, &keyed, 1) ==
+                  OVRIG_OK &&
+              ovrig_edit_commit(edit) == OVRIG_OK &&
+              CurveKeys(scene, mainRz).size() == 1 &&
+              CurveKeys(scene, relayRz).size() == 1,
+          "a key on a proxy of a proxy keys the source, and the proxy shows "
+          "its curve");
+    ovrig_scene_close(scene);
+}
+
+// Deleting every key of a curve another layer animates (the graph editor):
+// under a weaker layer's curve the channel holds the value it shows; under
+// a stronger layer's nothing is deleted.
+void
+CheckWeakerKeys(const char *scratchArg)
+{
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::u8path(scratchArg) / "weaker_keys";
+    std::error_code ignored;
+    fs::create_directories(dir, ignored);
+    const auto write = [](const fs::path &path, const char *text) {
+        std::ofstream(path) << text;
+    };
+    write(dir / "strong.usda",
+          "#usda 1.0\n"
+          "over \"A\"\n{\n"
+          "    double avars:ty.timeSamples = {1: 0, 10: 9}\n"
+          "}\n");
+    write(dir / "weak.usda", "#usda 1.0\n"
+                             "def Xform \"A\"\n{\n"
+                             "    double avars:tx.timeSamples = {1: 0, 10: 9}\n"
+                             "    double avars:ty = 0\n"
+                             "}\n");
+    write(dir / "root.usda",
+          "#usda 1.0\n"
+          "(\n    subLayers = [@strong.usda@, @weak.usda@]\n)\n");
+    ovrig_scene_desc_t desc;
+    std::memset(&desc, 0, sizeof(desc));
+    desc.abi_version = OVRIG_ABI_VERSION;
+    const std::string root = (dir / "root.usda").u8string();
+    desc.root_layer = Str(root.c_str());
+    ovrig_scene_t *scene = nullptr;
+    if (ovrig_scene_open(&desc, &scene) != OVRIG_OK || !scene) {
+        Check(false, "the layered stage opens");
+        return;
+    }
+    const ovrig_path_id_t tx = Id(scene, "/A.avars:tx");
+    const ovrig_path_id_t ty = Id(scene, "/A.avars:ty");
+    const auto value = [&](ovrig_path_id_t attribute) {
+        double v = -1.0;
+        uint32_t n = 0;
+        ovrig_scene_attribute_value(scene, attribute, &v, 1, &n);
+        return n == 1 ? v : -1.0;
+    };
+    const double both[2] = {1.0, 10.0};
+    ovrig_scene_set_time(scene, 5.0);
+    Check(EditCurve(scene, tx, CurveOp(OVRIG_CURVE_DELETE_KEYS, both, 2)) ==
+                  OVRIG_OK &&
+              CurveKeys(scene, tx).empty() && value(tx) == 4.0,
+          "every key of a weaker layer's curve deleted leaves the channel "
+          "unanimated at the value it showed");
+    ovrig_scene_set_time(scene, 9.0);
+    Check(value(tx) == 4.0, "and it holds there at every time");
+    Check(ovrig_scene_undo(scene) == OVRIG_OK &&
+              CurveKeys(scene, tx).size() == 2 && value(tx) == 8.0,
+          "one undo brings the weaker curve back");
+
+    uint32_t count = 0;
+    ovrig_scene_layers(scene, nullptr, 0, &count);
+    std::vector<ovrig_layer_info_t> layers(count);
+    ovrig_scene_layers(scene, layers.data(), count, &count);
+    uint32_t weak = UINT32_MAX;
+    for (uint32_t i = 0; i < count; ++i) {
+        weak = Of(layers[i].name) == "weak.usda" ? i : weak;
+    }
+    Check(weak != UINT32_MAX &&
+              ovrig_scene_set_edit_target(scene, weak) == OVRIG_OK,
+          "edits go to the weak layer");
+    Check(EditCurve(scene, ty, CurveOp(OVRIG_CURVE_DELETE_KEYS, both, 2)) ==
+                  OVRIG_NOT_FOUND &&
+              CurveKeys(scene, ty).size() == 2,
+          "a stronger layer's keys are not deleted from a weaker one");
+    ovrig_scene_close(scene);
+}
+
 // examples/biped/Biped_stack.usda: the root layer hides the solvers with an
 // over, and Biped_body_center.usda, two sublayers down, defines them.
 void
@@ -1589,6 +1774,29 @@ CheckWarming(const char *layer)
               againMid.xforms == warmMid.xforms &&
               againLast.points == warmLast.points,
           "undone, the warmed frames are what they were");
+    ovrig_scene_close(scene);
+
+    // Playing forward, every frame asked for is ahead of the playhead.
+    scene = nullptr;
+    if (ovrig_scene_open(&desc, &scene) != OVRIG_OK || !scene) {
+        Check(false, "the arm shot opens to play");
+        return;
+    }
+    size_t asked = 0, behind = 0;
+    for (int f = 0; f < 32 && asked == 0; ++f) {
+        const double now = first + f;
+        Shown(scene, now);
+        ovrig_scene_warm(scene, range.start, range.end, 4.0, &warmed);
+        ovrig_scene_frame_states(scene, range.start, 1.0, states.data(), count);
+        for (uint32_t i = 0; i < count; ++i) {
+            if (states[i] == OVRIG_FRAME_WARMING) {
+                ++asked;
+                behind += range.start + i < now ? 1 : 0;
+            }
+        }
+    }
+    Check(asked > 0 && behind == 0,
+          "playing forward, the frames ahead are warmed first");
     ovrig_scene_close(scene);
 
     // With no workers every frame is evaluated when it is shown.
@@ -3190,6 +3398,17 @@ CheckTouch(const char *layer)
     const double up[3] = {0, 0, 1};
     Check(ovrig_scene_touch_cast(scene, above, up, &hit) == OVRIG_NOT_FOUND,
           "a ray away from the cube meets nothing");
+    const double behind[3] = {9.4, -0.6, 5};
+    Check(ovrig_scene_touch_cast(scene, behind, down, &hit) == OVRIG_NOT_FOUND,
+          "a prop in front of the skin hides it from a touch");
+    ovrig_mesh_hit_t prop;
+    Check(ovrig_scene_mesh_cast(scene, behind, down, &prop) == OVRIG_OK &&
+              prop.mesh == Id(scene, "/Touch/Props/visor"),
+          "the ray meets the prop");
+    const double beside[3] = {9.4, 0.6, 5};
+    Check(ovrig_scene_touch_cast(scene, beside, down, &hit) == OVRIG_OK &&
+              hit.mesh == box && hit.region == top,
+          "beside the prop the top is touched");
 
     // The drawn mesh under a ray, touch scope or none: its face, and the
     // vertex of that face nearest the hit.
@@ -5689,6 +5908,7 @@ main(int argc, char **argv)
     CheckDeformers(argv[1]);
     CheckOperators(argv[1]);
     CheckCurves(argv[1]);
+    CheckTimeRange(argv[1]);
     if (argc >= 4) {
         CheckLimbs(argv[3]);
         CheckLayers(argv[3]);
@@ -5703,6 +5923,12 @@ main(int argc, char **argv)
     }
     if (argc >= 7) {
         CheckTouch(argv[6]);
+        std::string proxies = argv[6];
+        const size_t slash = proxies.find_last_of("/\\");
+        proxies = (slash == std::string::npos ? std::string(".")
+                                              : proxies.substr(0, slash)) +
+                  "/proxy_avars.usda";
+        CheckProxyAvars(proxies);
     }
     if (argc >= 8) {
         CheckAnimLayers(argv[7]);
@@ -5721,6 +5947,7 @@ main(int argc, char **argv)
     }
     if (argc >= 11) {
         CheckLive(argv[10]);
+        CheckWeakerKeys(argv[10]);
     }
     {
         const std::string arm = argv[1];

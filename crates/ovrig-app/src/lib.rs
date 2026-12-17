@@ -19,7 +19,16 @@ use ovrig_types::{Error, PointerSample, Rect, Result, Status};
 use ovrig_viewport::Viewport;
 use ovrig_workspace::Host;
 
+pub use ovrig_core::Panel;
+pub use panels::{PanelInput, PanelWindow, Pulled};
+
+#[cfg(feature = "window")]
+mod chrome;
 pub mod icon;
+#[cfg(feature = "window")]
+#[allow(unsafe_code)]
+mod native;
+mod panels;
 pub mod script;
 #[cfg(feature = "window")]
 pub mod shell;
@@ -46,6 +55,10 @@ pub struct Options {
     pub check_present: bool,
     /// Input to play into the window after the warm-up ([`script`]).
     pub script: Option<String>,
+    /// How many pixels a point takes in the window (`--ui-scale`); by
+    /// by default as many as the system gives its own points (2 on a Retina
+    /// display).
+    pub ui_scale: Option<f32>,
 }
 
 /// How the window shows the viewport.
@@ -70,14 +83,15 @@ impl Default for Options {
             window_frames: None,
             check_present: false,
             script: None,
+            ui_scale: None,
         }
     }
 }
 
 impl Options {
     /// Parses `--layer`, `--backend`, `--size WxH`, `--workspace`,
-    /// `--present gpu|d3d12|vulkan|cpu`, `--no-vsync`, `--window-frames N` and
-    /// `--check-present` and `--script FILE`.
+    /// `--present gpu|d3d12|vulkan|metal|cpu`, `--no-vsync`, `--window-frames N` and
+    /// `--check-present`, `--script FILE` and `--ui-scale N`.
     pub fn parse(args: impl IntoIterator<Item = String>) -> std::result::Result<Options, String> {
         let mut options = Options::default();
         let mut args = args.into_iter();
@@ -107,6 +121,7 @@ impl Options {
                         "gpu" => Present::Gpu(PresentApi::Auto),
                         "d3d12" => Present::Gpu(PresentApi::D3D12),
                         "vulkan" => Present::Gpu(PresentApi::Vulkan),
+                        "metal" => Present::Gpu(PresentApi::Metal),
                         "cpu" => Present::Cpu,
                         other => return Err(format!("unknown present mode {other}")),
                     }
@@ -117,6 +132,13 @@ impl Options {
                 }
                 "--check-present" => options.check_present = true,
                 "--script" => options.script = Some(value()?),
+                "--ui-scale" => {
+                    let scale: f32 = value()?.parse().map_err(|_| "bad ui scale")?;
+                    if !(scale.is_finite() && (0.5..=4.0).contains(&scale)) {
+                        return Err("the ui scale is between 0.5 and 4".into());
+                    }
+                    options.ui_scale = Some(scale);
+                }
                 other => return Err(format!("unknown argument {other}")),
             }
         }
@@ -169,6 +191,7 @@ enum Held {
     Text(TextInput),
     Scroll(f32),
     Command(String),
+    Panel(Panel, PanelInput),
 }
 
 /// What has become of the commits tools left on the session's outbox.
@@ -259,14 +282,31 @@ pub struct App {
     input_map: InputMap,
     /// Why the requested renderer was not used, for the status corner.
     pub renderer_note: Option<String>,
+    /// Pixels to a point in the window ([`App::set_ui_scale`]).
+    ui_scale: f32,
+    /// The app's room: the window under the strip.
     size: (u32, u32),
     view_image: Image,
     timeline_list: DrawList,
+    /// The strip the shell draws across the window's top, over the app's
+    /// room, in window pixels, and how high it is: none, headless.
+    strip: DrawList,
+    strip_height: u32,
+    /// What is drawn over the window: the strip, and the timeline moved
+    /// under it.
+    chrome_list: DrawList,
     /// The last input the app declined and when the note about it goes.
     notice: Option<(String, f64)>,
     /// The note is a tool's word on what it did, not a refusal.
     notice_calm: bool,
     clock: f64,
+    /// The panels in windows of their own, as the app keeps them.
+    panels: std::collections::BTreeMap<Panel, panels::PanelView>,
+    /// A panel's window carried over the main one: where the panel would
+    /// dock, and how strongly to show it.
+    dock_hint: Option<(Panel, f32)>,
+    /// A docked panel's grip the pointer holds in the main window.
+    grip: Option<panels::GripHold>,
 }
 
 fn timeline_rect(width: u32, height: u32) -> Rect {
@@ -336,12 +376,19 @@ impl App {
             pointer_at: ovrig_types::Vec2::new(0.0, 0.0),
             input_map: InputMap::default(),
             renderer_note,
+            ui_scale: 1.0,
             size: (width, height),
             view_image: Image::default(),
             timeline_list: DrawList::default(),
+            strip: DrawList::default(),
+            strip_height: 0,
+            chrome_list: DrawList::default(),
             notice: None,
             notice_calm: false,
             clock: 0.0,
+            panels: Default::default(),
+            dock_hint: None,
+            grip: None,
         })
     }
 
@@ -460,6 +507,7 @@ impl App {
                 Held::Text(input) => self.text(&input).map(|_| ()),
                 Held::Scroll(lines) => self.scroll(lines),
                 Held::Command(id) => self.command(&id),
+                Held::Panel(panel, input) => self.panel_input(panel, input).map(|_| ()),
             };
             self.declined(played);
         }
@@ -564,12 +612,15 @@ impl App {
         self.viewport = Viewport::new(renderer, width, view_height);
         self.viewport.frame_first_pose = true;
         if let Some((window, options)) = self.window {
+            let (width, height) = self.window_size();
             let attached = self
                 .viewport
                 .renderer_mut()
                 .attach_window(window, width, height, options);
             if let Err(error) = attached {
                 eprintln!("ovrig: presenting on the CPU: {error}");
+            } else if let Err(error) = self.viewport.renderer_mut().set_ui_scale(self.ui_scale) {
+                eprintln!("ovrig: scaling the window: {error}");
             }
         }
         self.authored_before = self.authored_here();
@@ -590,6 +641,8 @@ impl App {
         self.key_lane = Default::default();
         self.recognizer = GestureRecognizer::default();
         self.held.clear();
+        // The new session has every panel docked.
+        self.panels.clear();
         self.warmed = 0;
         // The time the renderer took is no time a note about the new
         // stage was on show.
@@ -748,7 +801,7 @@ impl App {
         self.reopen()
     }
 
-    /// The viewport's size in pixels: the window above the timeline.
+    /// The viewport's size in pixels: the app's room above the timeline.
     pub fn view_size(&self) -> (u32, u32) {
         (self.size.0, view_height(self.size.1))
     }
@@ -811,20 +864,61 @@ impl App {
         ))
     }
 
-    /// The window size the panes are laid out in.
+    /// The size the panes are laid out in: the window under its strip.
+    /// Pointer samples are in these pixels, from its top-left.
     pub fn size(&self) -> (u32, u32) {
         self.size
     }
 
-    /// Lays the panes out for a new window size: the viewport above, the
-    /// timeline in the bottom strip.
+    /// The whole window's size: the app's room and the strip over it.
+    pub fn window_size(&self) -> (u32, u32) {
+        (self.size.0, self.size.1 + self.strip_height)
+    }
+
+    /// Lays the panes out for a new window size: under the strip, the
+    /// viewport above and the timeline across the bottom.
     pub fn resize(&mut self, width: u32, height: u32) -> Result<()> {
-        let (width, height) = (width.max(1), height.max(1));
-        self.viewport.resize(width, view_height(height))?;
-        self.viewport.renderer_mut().resize_window(width, height)?;
-        self.timeline.rect = timeline_rect(width, height);
-        self.size = (width, height);
+        let width = width.max(1);
+        let room = height.saturating_sub(self.strip_height).max(1);
+        self.viewport.resize(width, view_height(room))?;
+        self.viewport
+            .renderer_mut()
+            .resize_window(width, room + self.strip_height)?;
+        self.timeline.rect = timeline_rect(width, room);
+        self.size = (width, room);
         Ok(())
+    }
+
+    /// The strip the shell draws across the main window's top, `height`
+    /// pixels high, over the app's room: drawn with the window, the
+    /// viewport and the timeline under it. A new height lays the panes out
+    /// again in the same window.
+    pub fn set_strip(&mut self, height: u32, list: &DrawList) -> Result<()> {
+        if height != self.strip_height {
+            let (width, window) = self.window_size();
+            self.strip_height = height;
+            self.resize(width, window)?;
+        }
+        if self.strip != *list {
+            self.strip.clone_from(list);
+        }
+        Ok(())
+    }
+
+    /// How high the strip over the app's room is.
+    pub fn strip_height(&self) -> u32 {
+        self.strip_height
+    }
+
+    /// The strip and the timeline under it, in window pixels.
+    fn draw_chrome(&mut self) {
+        self.timeline_list.clear();
+        self.timeline.draw(&self.session, &mut self.timeline_list);
+        self.chrome_list.clear();
+        let top = ovrig_types::Vec2::new(0.0, self.strip_height as f32);
+        self.chrome_list
+            .append(&self.strip, ovrig_types::Vec2::new(0.0, 0.0));
+        self.chrome_list.append(&self.timeline_list, top);
     }
 
     /// Feeds one key press from the shell. Returns whether it was bound.
@@ -918,7 +1012,7 @@ impl App {
     /// keyboard and the input method to [`App::text`] instead of
     /// [`App::key`].
     pub fn wants_text(&self) -> bool {
-        self.host.wants_text(&self.session)
+        self.timeline.editing_range() || self.host.wants_text(&self.session)
     }
 
     /// Whether a tool's editor is focused and takes every key. The shell
@@ -932,6 +1026,11 @@ impl App {
     pub fn text(&mut self, input: &TextInput) -> Result<bool> {
         if self.away() {
             self.held.push(Held::Text(input.clone()));
+            return Ok(true);
+        }
+        // An end of the timeline's range being typed takes the keyboard.
+        if self.timeline.text(input, &mut self.session) {
+            self.launch()?;
             return Ok(true);
         }
         let taken = self.host.text(
@@ -975,32 +1074,47 @@ impl App {
         Ok(())
     }
 
-    /// Composes the window's pixels: the viewport's frame above, the
-    /// timeline below. A backend that presents to its own surface leaves the
-    /// viewport area as the backdrop; its own swapchain covers it.
+    /// Composes the window's pixels: the strip across the top, and under
+    /// it the viewport's frame above the timeline. A backend that presents
+    /// to its own surface leaves the viewport area as the backdrop; its own
+    /// swapchain covers it.
     pub fn present(&mut self, window: &mut Image) -> Result<()> {
-        let (width, height) = self.size;
+        let (width, height) = self.window_size();
         if window.width != width || window.height != height {
             window.resize(width, height);
         }
         match self.viewport.read_color(&mut self.view_image) {
-            Ok(()) => raster::blit(window, &self.view_image, 0, 0),
+            Ok(()) => raster::blit(window, &self.view_image, 0, self.strip_height),
             Err(error) if error.status == ovrig_types::Status::Unavailable => {
                 raster::backdrop(window)
             }
             Err(error) => return Err(error),
         }
-        self.timeline_list.clear();
-        self.timeline.draw(&self.session, &mut self.timeline_list);
-        raster::draw(window, &self.timeline_list);
+        self.draw_chrome();
+        raster::draw(window, &self.chrome_list);
         Ok(())
+    }
+
+    /// How many of the window's pixels a point takes: the app lays out in
+    /// points and the renderer draws the viewport, its overlay and the
+    /// chrome that many times as large. Lay the window out again
+    /// ([`App::resize`]) at its size in points after.
+    pub fn set_ui_scale(&mut self, scale: f32) -> Result<()> {
+        self.viewport.renderer_mut().set_ui_scale(scale)?;
+        self.ui_scale = self.viewport.renderer_mut().ui_scale();
+        Ok(())
+    }
+
+    /// What [`App::set_ui_scale`] set: 1 until a window presents.
+    pub fn ui_scale(&self) -> f32 {
+        self.ui_scale
     }
 
     /// Hands the shell's window to the renderer's GPU presenter. Fails with
     /// `Unavailable` when the renderer has none; the shell then presents
     /// [`App::present`]'s pixels instead.
     pub fn attach_window(&mut self, window: NativeWindow, options: PresentOptions) -> Result<()> {
-        let (width, height) = self.size;
+        let (width, height) = self.window_size();
         self.viewport
             .renderer_mut()
             .attach_window(window, width, height, options)?;
@@ -1031,15 +1145,17 @@ impl App {
         self.viewport.renderer().presents_window()
     }
 
-    /// Presents the viewport's frame and the timeline into the attached
-    /// window on the GPU: the same picture as [`App::present`]. With
-    /// `read_back`, keeps a copy for [`App::read_presented`].
+    /// Presents the strip, the viewport's frame under it and the timeline
+    /// into the attached window on the GPU: the same picture as
+    /// [`App::present`]. With `read_back`, keeps a copy for
+    /// [`App::read_presented`].
     pub fn present_window(&mut self, read_back: bool) -> Result<()> {
-        self.timeline_list.clear();
-        self.timeline.draw(&self.session, &mut self.timeline_list);
-        self.viewport
-            .renderer_mut()
-            .present_window((0, 0), &self.timeline_list, read_back)
+        self.draw_chrome();
+        self.viewport.renderer_mut().present_window(
+            (0, self.strip_height),
+            &self.chrome_list,
+            read_back,
+        )
     }
 
     /// The frames in the timeline's key lane, or none when the workspace
@@ -1168,9 +1284,14 @@ impl App {
             }
             Action::FrameSelection => {
                 // The graph editor frames its selected keys while it is
-                // open, and the node graph its selected nodes.
+                // open, the node graph its selected nodes and the subsets
+                // panel what its active subset holds.
                 let mut taken = false;
-                for command in ["graph_editor.frame_selected", "noodles.frame_selected"] {
+                for command in [
+                    "graph_editor.frame_selected",
+                    "noodles.frame_selected",
+                    "subsets.frame_selected",
+                ] {
                     taken = taken
                         || self.host.command(
                             command,
@@ -1225,6 +1346,10 @@ impl App {
             return Ok(());
         }
         self.pointer_at = sample.position;
+        // A docked panel's grip takes the pointer before anything else.
+        if self.grip_pointer(sample) {
+            return Ok(());
+        }
         let gestures = self.recognizer.feed(sample);
         self.route(gestures)?;
         self.launch()
@@ -1466,16 +1591,23 @@ impl App {
         }
         self.viewport.clock = now;
         self.pump_live();
+        // The text editor, an undo or a live participant can move the
+        // stage's startTimeCode or endTimeCode; the timeline follows.
+        self.session.set_range(self.scene.time_range().working());
         let held = self.recognizer.tick(now);
         self.route(held)?;
         self.session.advance(dt);
         self.timeline.observe(now, &self.session);
+        // The docked panels say where they are, and their grips, as they
+        // draw.
+        self.session.undocked.docked.clear();
         self.host
             .draw(&mut self.session, self.scene.as_mut(), &mut self.viewport)?;
         if let Some(text) = self.session.said.take() {
             self.say(&text);
         }
         self.draw_notice();
+        self.draw_dock_hint();
         let events = self
             .viewport
             .frame(self.scene.as_mut(), &mut self.session)?;
@@ -2028,10 +2160,10 @@ mod tests {
         let menu = app.viewport.describe_menu();
         assert!(menu.starts_with("open title=Scene "), "{menu}");
         assert!(menu.contains(" rows=0 "), "{menu}");
-        assert!(
-            !menu.contains("file") && !menu.contains("operators"),
-            "{menu}"
-        );
+        // The scene's ring in Animate: File saves there too, and no
+        // rigging tool's wedge is on it.
+        assert!(menu.contains(",file,"), "{menu}");
+        assert!(!menu.contains("operators"), "{menu}");
     }
 
     #[test]
@@ -2209,6 +2341,38 @@ mod tests {
         assert_eq!(window.pixels.len(), 320 * 240);
         // The viewport's backdrop and the timeline's panel differ.
         assert_ne!(window.at(160, 10), window.at(160, 239));
+    }
+
+    #[test]
+    fn the_strip_goes_over_the_apps_room_in_the_same_window() {
+        let shown = |strip: Option<&DrawList>| {
+            let mut app = null_app("animate");
+            if let Some(strip) = strip {
+                app.set_strip(20, strip).unwrap();
+            }
+            app.resize(320, 240).unwrap();
+            app.frame(0.0, 0.0).unwrap();
+            let mut window = Image::default();
+            app.present(&mut window).unwrap();
+            (app, window)
+        };
+        let (_, bare) = shown(None);
+        let mut strip = DrawList::default();
+        let red = ovrig_types::Rgba::new(1.0, 0.0, 0.0, 1.0);
+        let none = ovrig_types::Rgba::new(0.0, 0.0, 0.0, 0.0);
+        strip.rect(Rect::from_xywh(0.0, 0.0, 320.0, 20.0), 0.0, red, none, 0);
+        let (app, window) = shown(Some(&strip));
+        // The window is as big as it was; the app's room is under the strip.
+        assert_eq!(app.window_size(), (320, 240));
+        assert_eq!(app.size(), (320, 220));
+        assert_eq!(app.view_size(), (320, 220 - TIMELINE_HEIGHT));
+        assert_eq!(app.timeline.rect.min.y, (220 - TIMELINE_HEIGHT) as f32);
+        assert_eq!((window.width, window.height), (320, 240));
+        assert_eq!(window.at(160, 5), 0x00ff_0000, "the strip");
+        // The timeline is as it was across the window's bottom, moved down
+        // from the app's room under the strip.
+        let rows = (240 - TIMELINE_HEIGHT) as usize * 320..;
+        assert!(window.pixels[rows.clone()] == bare.pixels[rows]);
     }
 
     #[test]
@@ -2440,26 +2604,28 @@ mod tests {
     }
 
     #[test]
-    fn escape_puts_the_file_panel_away_and_animate_has_none() {
+    fn escape_puts_the_file_panel_away_in_every_workspace() {
         let mut app = null_app("rig.rig");
         app.frame(0.0, 0.0).unwrap();
         app.command("file.save_as").unwrap();
         assert!(app.host.modal(&app.session));
         assert!(app.key(&KeyChord::plain("escape")).unwrap());
         assert!(!app.host.modal(&app.session));
+        // Animate has the File wedge too, to save the animation, without
+        // the opinion debugger's Opinions.
         let mut app = null_app("animate");
         app.frame(0.0, 0.0).unwrap();
-        let _ = app.command("file.open");
-        assert!(!app.host.modal(&app.session));
-        let line = app.host.describe("file").unwrap();
-        assert!(line.contains("storage=off") && line.contains("panel=closed"));
-        let wedges: Vec<String> = app
-            .host
-            .menu(&app.session)
+        let wedges = app.host.menu(&app.session);
+        let file = wedges
             .iter()
-            .map(|i| i.id.clone())
-            .collect();
-        assert!(!wedges.contains(&"file".to_string()));
+            .find(|i| i.id == "file")
+            .expect("a File wedge");
+        assert!(file.children.iter().any(|i| i.id == "file.save"));
+        assert!(!file.children.iter().any(|i| i.id == "file.opinions"));
+        app.command("file.save_as").unwrap();
+        assert!(app.host.modal(&app.session));
+        assert!(app.key(&KeyChord::plain("escape")).unwrap());
+        assert!(!app.host.modal(&app.session));
     }
 
     #[test]
@@ -2545,12 +2711,13 @@ mod tests {
         until_file(&mut app, "editor=open unapplied=0 note=");
         assert!(app.host.describe("file").unwrap().contains("keys=none"));
 
-        // Animate hides the panel and keeps it for the way back.
+        // Every workspace has the File tool: the panel stays open in
+        // Animate and on the way back.
         app.host.switch(&mut app.session, "animate").unwrap();
         app.frame(1.0, 0.0).unwrap();
         assert!(!app.wants_keys());
         let panel = ovrig_tools::file::text_editor::TextPanel::new().rect(app.viewport.view().rect);
-        assert!(!app.viewport.claims.contains(&panel));
+        assert!(app.viewport.claims.contains(&panel));
         app.host.switch(&mut app.session, "rig.rig").unwrap();
         app.frame(1.1, 0.0).unwrap();
         assert!(app.viewport.claims.contains(&panel));
