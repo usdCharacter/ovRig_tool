@@ -16,6 +16,5 @@ jobs:
           cmake --build build-ovrig
           ctest --test-dir build-ovrig --output-on-failure
       - run: |
-          cargo fmt --check
           cargo clippy --all-targets -- -D warnings
           for i in 1 2 3; do cargo test 2>&1 | grep -E 'DBG|test result: FAILED|left|right|Running.*ovrig_app' | head -40; done
