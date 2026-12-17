@@ -70,6 +70,8 @@ jobs:
       - name: Rust workspace (null backends)
         shell: bash
         run: |
+          # Git Bash's /usr/bin/link would shadow MSVC's link.exe for rustc.
+          if [ "$RUNNER_OS" = Windows ]; then export PATH="$(dirname "$(command -v cl)"):$PATH"; fi
           cargo fmt --check
           cargo clippy --all-targets -- -D warnings
           cargo test
@@ -78,6 +80,8 @@ jobs:
       - name: Rust workspace (native libraries)
         shell: bash
         run: |
+          # Git Bash's /usr/bin/link would shadow MSVC's link.exe for rustc.
+          if [ "$RUNNER_OS" = Windows ]; then export PATH="$(dirname "$(command -v cl)"):$PATH"; fi
           export OVRIG_NATIVE_LIB_DIR="$GITHUB_WORKSPACE/build-ovrig/ovrig/lib"
           export LD_LIBRARY_PATH="$OVRIG_NATIVE_LIB_DIR" DYLD_LIBRARY_PATH="$OVRIG_NATIVE_LIB_DIR"
           export PATH="$OVRIG_NATIVE_LIB_DIR:$PATH"
