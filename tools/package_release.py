@@ -291,6 +291,8 @@ def main() -> int:
     parser.add_argument("--openusd-tag", default="v26.08")
     parser.add_argument("--no-download", action="store_true")
     args = parser.parse_args()
+    if not args.platform or not args.version:
+        parser.error("--version and --platform must not be empty")
 
     usd = location("USD", ROOT.parent / "usd-install")
     usdrig_source = location("USDRIG_SOURCE", ROOT / "extern/usdRig")
