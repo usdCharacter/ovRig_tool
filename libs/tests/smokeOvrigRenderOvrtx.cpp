@@ -639,6 +639,19 @@ main(int argc, char **argv)
                 Check(ovrig_render_read_color(renderer, nullptr, 0, &w, &h) ==
                           OVRIG_UNAVAILABLE,
                       "read_color is unavailable without the CPU copy");
+                ovrig_render_request_color(renderer);
+                Check(ovrig_render_read_color(renderer, nullptr, 0, &w, &h) ==
+                          OVRIG_PENDING,
+                      "a requested colour is pending before its frame");
+                ovrig_render_frame(renderer);
+                Check(ovrig_render_read_color(renderer, nullptr, 0, &w, &h) ==
+                              OVRIG_INVALID_ARGUMENT &&
+                          w > 0 && h > 0,
+                      "a requested colour is there after its frame");
+                ovrig_render_frame(renderer);
+                Check(ovrig_render_read_color(renderer, nullptr, 0, &w, &h) ==
+                          OVRIG_UNAVAILABLE,
+                      "a requested colour lasts one frame");
                 ovrig_presenter_set_layer(presenter, layer.data(), width,
                                           height);
                 const auto start = std::chrono::steady_clock::now();

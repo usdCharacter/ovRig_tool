@@ -71,7 +71,7 @@ use winit::event::{
     ElementState, Force, Ime, MouseButton, MouseScrollDelta, Touch, TouchPhase, WindowEvent,
 };
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
-use winit::keyboard::{Key, ModifiersState, NamedKey};
+use winit::keyboard::{Key, KeyCode, ModifiersState, NamedKey, PhysicalKey};
 use winit::raw_window_handle::{
     HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle,
 };
@@ -604,6 +604,8 @@ impl Shell {
                 None
             }
         };
+        let served = self.app.serve();
+        self.app.declined(served);
         let started = Instant::now();
         let authored = self.app.authored_here();
         if let Err(error) = self.app.frame(now, dt) {
@@ -2500,6 +2502,22 @@ impl ApplicationHandler for Shell {
                         self.app.key_up(&name);
                     }
                     return;
+                }
+                // The console's key by its place, under Escape, whatever it
+                // types: on many layouts ~ is elsewhere or a dead key.
+                if !event.repeat
+                    && event.physical_key == PhysicalKey::Code(KeyCode::Backquote)
+                    && self.held == ModifiersState::SHIFT
+                {
+                    let result = self.app.key(&KeyChord {
+                        shift: true,
+                        ..KeyChord::plain("~")
+                    });
+                    let taken = *result.as_ref().unwrap_or(&true);
+                    self.app.declined(result);
+                    if taken {
+                        return;
+                    }
                 }
                 // A focused editor takes every key, repeats too; what
                 // it leaves is a character to type.

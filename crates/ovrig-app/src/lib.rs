@@ -242,6 +242,9 @@ fn notice_text(error: &str) -> String {
     text
 }
 
+/// The command that drops the assistant's console and puts it away.
+const CONSOLE: &str = "assistant.toggle";
+
 /// The running app.
 pub struct App {
     /// The scene. While a commit has it this is a stand-in that knows
@@ -634,9 +637,17 @@ impl App {
         let mut host = Host::new(self.scene.as_ref())?;
         host.switch(&mut session, self.session.workspace)?;
         host.keep_tool(&mut self.host, "file");
+        host.keep_tool(&mut self.host, "assistant");
         session.stage_reply = Some(Ok(()));
         self.session = session;
         self.host = host;
+        // A reply about the last stage must not act on this one.
+        self.host.command(
+            "assistant.stage_changed",
+            &mut self.session,
+            self.scene.as_mut(),
+            self.viewport.view(),
+        )?;
         self.timeline = Timeline::new(timeline_rect(width, height));
         self.key_lane = Default::default();
         self.recognizer = GestureRecognizer::default();
@@ -923,6 +934,14 @@ impl App {
 
     /// Feeds one key press from the shell. Returns whether it was bound.
     pub fn key(&mut self, chord: &KeyChord) -> Result<bool> {
+        // The assistant's console has one key to drop it and put it away,
+        // so it works with the console typing. Another open field or editor
+        // gets the character instead.
+        if self.input_map.action_for_key(chord)
+            == Some(&ovrig_input::Action::Tool(CONSOLE.to_string()))
+        {
+            return self.console_key(chord);
+        }
         // A focused editor takes every key. One that types a character
         // is left for the shell to send as text.
         if self.host.wants_keys(&self.session) {
@@ -981,6 +1000,20 @@ impl App {
         // Nothing to undo is not an error worth stopping the frame.
         let _ = self.run_action(&action);
         self.launch()?;
+        Ok(true)
+    }
+
+    fn console_key(&mut self, chord: &KeyChord) -> Result<bool> {
+        let typing = self.wants_text() && !self.host.typing_in(&self.session, "assistant");
+        if typing {
+            return Ok(false);
+        }
+        if self.away() {
+            self.held.push(Held::Key(chord.clone()));
+        } else if !self.host.modal(&self.session) {
+            self.viewport.close_menu();
+            self.command(CONSOLE)?;
+        }
         Ok(true)
     }
 
@@ -1633,6 +1666,16 @@ impl App {
         self.launch_stage()
     }
 
+    /// Lets the tools do what waits on no input (the assistant's edits):
+    /// between frames, so a frame itself never writes to the stage.
+    pub fn serve(&mut self) -> Result<()> {
+        if self.away() {
+            return Ok(());
+        }
+        self.host
+            .serve(&mut self.session, self.scene.as_mut(), &mut self.viewport)
+    }
+
     /// How many frames the scene's background workers have warmed.
     pub fn warmed(&self) -> u64 {
         self.warmed
@@ -1644,6 +1687,7 @@ impl App {
         self.session.playing = true;
         for i in 0..frames {
             self.wait_for_commits()?;
+            self.serve()?;
             self.frame(i as f64 * dt, dt)?;
         }
         Ok(())
@@ -1654,6 +1698,24 @@ impl App {
 mod tests {
     use super::*;
     use ovrig_types::{PointerDevice, PointerPhase};
+
+    #[test]
+    fn shift_tilde_drops_the_console_and_puts_it_away() {
+        let mut app = App::new(&Options::default()).unwrap();
+        for key in ["~", "`"] {
+            let chord = KeyChord {
+                shift: true,
+                ..KeyChord::plain(key)
+            };
+            assert!(app.key(&chord).unwrap());
+            assert!(app.wants_keys() && app.wants_text());
+            // Its keys are its own: no hotkey runs under it.
+            assert!(!app.key(&KeyChord::plain("space")).unwrap());
+            assert!(!app.session.playing);
+            assert!(app.key(&chord).unwrap());
+            assert!(!app.wants_keys());
+        }
+    }
 
     #[test]
     fn a_notice_is_the_reason_without_the_plumbing() {

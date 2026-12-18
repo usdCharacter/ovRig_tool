@@ -113,6 +113,12 @@ pub trait Tool {
         false
     }
 
+    /// Does what waits on no input, between two frames: it may change the
+    /// stage, which drawing a frame may not.
+    fn serve(&mut self, _ctx: &mut ToolContext<'_>, _viewport: &mut Viewport) -> Result<()> {
+        Ok(())
+    }
+
     /// Draws HUDs and overlays for this frame.
     fn draw(&mut self, _ctx: &mut ToolContext<'_>, _viewport: &mut Viewport) -> Result<()> {
         Ok(())

@@ -672,6 +672,19 @@ impl Viewport {
         self.renderer.read_color(image)
     }
 
+    /// Asks for a picture of the scene in the next frame, for
+    /// [`Viewport::read_scene`].
+    pub fn want_scene(&mut self) -> Result<()> {
+        self.renderer.want_scene()
+    }
+
+    /// Reads the scene of the last frame without what is drawn over it.
+    /// `Pending` until the frame [`Viewport::want_scene`] asked for is
+    /// rendered.
+    pub fn read_scene(&mut self, image: &mut ovrig_render::Image) -> Result<()> {
+        self.renderer.read_scene(image)
+    }
+
     /// True while a marking menu is open.
     pub fn menu_open(&self) -> bool {
         self.menu.is_some()

@@ -435,6 +435,16 @@ ovrig_render_read_color(ovrig_renderer_t *renderer, uint8_t *out_pixels,
 }
 
 ovrig_status_t
+ovrig_render_request_color(ovrig_renderer_t *renderer)
+{
+    if (!renderer) {
+        return OVRIG_INVALID_ARGUMENT;
+    }
+    renderer->backend->RequestColor();
+    return OVRIG_OK;
+}
+
+ovrig_status_t
 ovrig_render_enqueue_pick(ovrig_renderer_t *renderer, float left, float top,
                           float right, float bottom, uint32_t *out_ticket)
 {

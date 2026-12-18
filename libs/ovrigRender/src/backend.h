@@ -103,6 +103,11 @@ public:
         (void)height;
         return OVRIG_UNAVAILABLE;
     }
+    // The next Frame keeps its colour for ReadColor, though a presenter
+    // takes it on the GPU; ReadColor is pending until then.
+    virtual void RequestColor()
+    {
+    }
     // Device colour for a presenter (presenter.h). With a stream attached
     // (a CUstream in CUDA device 0's primary context), Frame leaves its
     // colour on the GPU, ready on that stream, until ReleaseDeviceColor.

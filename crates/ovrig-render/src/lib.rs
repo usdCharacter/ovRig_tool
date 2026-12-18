@@ -251,6 +251,17 @@ pub trait Renderer {
             "this backend presents to its own surface",
         ))
     }
+    /// Asks for the next frame's picture: [`Renderer::read_scene`] answers
+    /// `Pending` until that frame is rendered, and then with it, though a
+    /// window takes the frames on the GPU.
+    fn want_scene(&mut self) -> Result<()> {
+        Ok(())
+    }
+    /// The last frame's scene alone, without the overlay: no controls, no
+    /// handles, no panels. Ask for it with [`Renderer::want_scene`] first.
+    fn read_scene(&mut self, image: &mut Image) -> Result<()> {
+        self.read_color(image)
+    }
     /// Presents into `window` from now on, keeping each frame on the GPU.
     /// `Unavailable` when this renderer cannot; the host then presents
     /// [`Renderer::read_color`]'s pixels itself.
@@ -482,6 +493,12 @@ impl Renderer for NullRenderer {
         }
         raster::composite(&mut self.image, &self.camera, &self.last_overlay);
         image.clone_from(&self.image);
+        Ok(())
+    }
+
+    fn read_scene(&mut self, image: &mut Image) -> Result<()> {
+        image.resize(self.size.0, self.size.1);
+        raster::composite(image, &self.camera, &DrawList::default());
         Ok(())
     }
 }

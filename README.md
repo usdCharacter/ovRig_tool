@@ -61,6 +61,29 @@ bin/run_ovrig.sh --layer extern/usdRig/examples/ArmShotAnim.usda --workspace ani
 [docs/building.md](docs/building.md) has the details, the Windows scripts and
 the options for the ovrtx, Metal and Vulkan backends.
 
+## The assistant
+
+Shift+~ drops a console from the top of the viewport; the tab there does the
+same for a pen. Ask about the stage or the rig, or ask for a change: it works on
+the scene directly, each change one undo step, and never saves. The Edits
+button makes it look only. `/help` lists its commands.
+
+It runs [Claude Code](https://claude.com/claude-code), which has to be
+installed and signed in; `OVRIG_CLAUDE` names the program when it is not on
+the path. Nothing is sent until you ask something. Then your question, the
+chat and what the assistant reads of the stage, pictures included, go to
+Anthropic under that sign in.
+
+To ask through a gateway such as
+[Switchyard](https://github.com/NVIDIA-NeMo/Switchyard), start it and type
+`/server http://127.0.0.1:4000 switchyard`: its address, then the name of its
+route. Or set `ANTHROPIC_BASE_URL`, `ANTHROPIC_MODEL` and, if the gateway wants
+a key, `ANTHROPIC_AUTH_TOKEN` before starting ovRig. Without a key of its own
+the gateway is shown your Claude sign in, as Claude Code does with any gateway,
+so use one you trust.
+
+Drawover notes are [designed](docs/drawover.md), not built yet.
+
 ## History
 
 ovRig grew inside usdRig, under `ovrig/` on its `ovRig` branch. This

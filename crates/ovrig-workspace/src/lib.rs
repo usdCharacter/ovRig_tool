@@ -651,6 +651,15 @@ impl Host {
             .any(|t| active.tools.contains(&t.info().id) && t.wants_keys())
     }
 
+    /// Whether the active tool `id` has the keyboard.
+    pub fn typing_in(&self, session: &Session, id: &str) -> bool {
+        self.active(session).tools.contains(&id)
+            && self
+                .tools
+                .iter()
+                .any(|t| t.info().id == id && (t.wants_text() || t.wants_keys()))
+    }
+
     /// Sends a key press to the active tool whose editor is focused.
     pub fn key(
         &mut self,
@@ -863,6 +872,30 @@ impl Host {
         what: &str,
     ) -> Option<ovrig_types::Vec2> {
         self.owner(session, panel)?.window_target(panel, rect, what)
+    }
+
+    /// Lets the active tools do what waits on no input, between frames.
+    pub fn serve(
+        &mut self,
+        session: &mut Session,
+        scene: &mut dyn Scene,
+        viewport: &mut Viewport,
+    ) -> Result<()> {
+        let active = self.active(session).clone();
+        let view = viewport.view().clone();
+        let mut ctx = ToolContext {
+            session,
+            scene,
+            view: &view,
+        };
+        for tool in self
+            .tools
+            .iter_mut()
+            .filter(|t| active.tools.contains(&t.info().id))
+        {
+            tool.serve(&mut ctx, viewport)?;
+        }
+        Ok(())
     }
 
     /// Lets the active tools draw.

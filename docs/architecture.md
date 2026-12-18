@@ -474,7 +474,7 @@ other hosts; ovRig does not link it.
 | `ovrig_render_write_points` / `write_xforms` | the two halves of `publish_pose` on their own: points and world matrices for prims outside the pose packet, which is how the ghosts are posed and set back from the eye |
 | `ovrig_render_map_points` / `unmap_points` | map: `ovstage_read_attributes` seeds a buffer of ours with the prim's points, in host memory or a CUDA allocation (driver API, loaded at run time); unmap: `ovstage_write_attribute` from that buffer, synced on the caller's CUDA stream. ovstage 0.4 maps arrays only on the host (`map_attribute_on_device` answers `OVSTAGE_ERROR_NOT_SUPPORTED` for them), so a mapping is ours, not ovstage's. Mapping seals pending writes first, since reads see sealed data only |
 | `ovrig_render_frame` | `ovstage_advance_write_floor` to the newest ordinal, `ovrtx_update_from_stage`, `ovrtx_step_with_stage`, `ovrtx_fetch_results`, then `LdrColor` mapped to the CPU for `read_color` (skipped while a presenter takes the colour without `keep_cpu_color`) |
-| `ovrig_render_read_color` | the last frame's `LdrColor` as 8-bit RGBA rows; `OVRIG_UNAVAILABLE` while a presenter takes the colour without `keep_cpu_color` |
+| `ovrig_render_read_color` | the last frame's `LdrColor` as 8-bit RGBA rows; `OVRIG_UNAVAILABLE` while a presenter takes the colour without `keep_cpu_color`, unless `ovrig_render_request_color` asked for that one frame |
 | `ovrig_presenter_create` / `present` | with a presenter attached, `frame` also maps `LdrColor` as `OVRTX_MAP_DEVICE_TYPE_CUDA_ARRAY` with the presenter's CUDA stream as `sync_stream`; the presenter copies it into its shared image (`cuMemcpy2DAsync`), signals the imported fence or timeline semaphore, and the mapping is unmapped with that stream as `before_destroy_cuda_sync` |
 | `ovrig_render_enqueue_pick` / `fetch_pick` | `ovrtx_enqueue_pick_query` with an NDC rectangle, then the `OVRTX_RENDER_VAR_PICK_HIT` output |
 | `ovrig_render_set_selection` | `ovrtx_set_selection_outline_group_strings`, `ovrtx_set_selection_group_styles` |
@@ -1764,3 +1764,18 @@ which renderer it used and why, which is how CI runs it. Building with
    interactive and path-traced modes and a GPU presenter. What it does not
    draw yet is listed in [metal.md](metal.md).
 6. **Assistant.** The AI Assistant's local MCP server, hosted by the app.
+
+   A console that drops from the viewport's top on Shift+~, or by the tab
+   there. `assistant/claude.rs` runs the user's own Claude Code headless, one
+   process a reply, with every built-in tool off; `assistant/server.rs` is
+   an MCP server on 127.0.0.1 that lives as long as the reply and takes a key
+   made for it; `assistant/toolbox.rs` is what it may do. The calls run in
+   `Tool::serve`, between two frames on the app's thread, and wait while a
+   drag holds the stage. An edit needs the Edits switch, on at each start,
+   and is one undo step: `set_value` for one value, which is what a small model gets
+   right, `edit_stage` for many values, keys, connections and
+   prims, checked whole before anything is written, and `edit_usda` for
+   everything else, through the same call as the text editor. Without a
+   gateway the API keys in the environment are taken out, so the sign in is
+   used; with one (`/server`, or ANTHROPIC_BASE_URL) they are the gateway's
+   and stay. The system prompt is kept to three short paragraphs.

@@ -154,6 +154,12 @@ OVRIG_API ovrig_status_t ovrig_render_read_color(ovrig_renderer_t *renderer,
                                                  uint32_t *out_width,
                                                  uint32_t *out_height);
 
+/* Keeps a CPU copy of the next frame's colour, for one ovrig_render_read_color
+ * while a presenter takes the colour without keep_cpu_color: read_color then
+ * answers OVRIG_PENDING until that frame is rendered, and with its pixels
+ * until the one after it. */
+OVRIG_API ovrig_status_t ovrig_render_request_color(ovrig_renderer_t *renderer);
+
 /* Queues a pick for the next frame over an NDC rectangle (-1..1, y up). */
 OVRIG_API ovrig_status_t ovrig_render_enqueue_pick(ovrig_renderer_t *renderer,
                                                    float left, float top,

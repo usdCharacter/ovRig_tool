@@ -867,7 +867,12 @@ public:
     ovrig_status_t ReadColor(std::vector<uint8_t> *rgba, uint32_t *width,
                              uint32_t *height) override
     {
-        if (_presentStream && !_keepCpuColor) {
+        if (_colorWanted) {
+            SetLastError("ovrtx backend: the colour asked for is not "
+                         "rendered yet");
+            return OVRIG_PENDING;
+        }
+        if (_presentStream && !_keepCpuColor && !_colorKept) {
             SetLastError("ovrtx backend: a presenter takes the colour on the "
                          "GPU and no CPU copy was asked for");
             return OVRIG_UNAVAILABLE;
@@ -882,6 +887,11 @@ public:
         return OVRIG_OK;
     }
 
+    void RequestColor() override
+    {
+        _colorWanted = true;
+    }
+
     ovrig_status_t AttachDeviceColor(void *stream, bool keepCpuColor) override
     {
         if (!stream) {
@@ -889,6 +899,7 @@ public:
         }
         _presentStream = stream;
         _keepCpuColor = !stream || keepCpuColor;
+        _colorKept = false;
         return OVRIG_OK;
     }
 
@@ -1630,8 +1641,10 @@ private:
                 const std::string source = FromOvx(var.source_name);
                 ovrig_status_t status = OVRIG_OK;
                 if (path == kColorVarPath) {
-                    if (_keepCpuColor) {
+                    _colorKept = _keepCpuColor || _colorWanted;
+                    if (_colorKept) {
                         status = ReadColorVar(var.output_handle);
+                        _colorWanted = false;
                     }
                     if (status == OVRIG_OK && _presentStream) {
                         status = MapDeviceColor(var.output_handle);
@@ -1889,6 +1902,9 @@ private:
     uint64_t _nextMapping = 1;
     void *_presentStream = nullptr;
     bool _keepCpuColor = true;
+    // One frame's colour was asked for; the last frame's was kept.
+    bool _colorWanted = false;
+    bool _colorKept = false;
     bool _deviceColorHeld = false;
     DeviceColor _deviceColor;
     ovrtx_render_var_output_map_handle_t _deviceColorMap{};

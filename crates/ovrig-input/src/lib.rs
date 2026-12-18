@@ -601,6 +601,17 @@ impl Default for InputMap {
             },
             Action::Tool("view.cube".into()),
         );
+        // Shift+~ drops the assistant's console, as Quake's. A keyboard
+        // names the key by what it types or by what it types unshifted.
+        for key in ["~", "`"] {
+            keys.insert(
+                KeyChord {
+                    shift: true,
+                    ..KeyChord::plain(key)
+                },
+                Action::Tool("assistant.toggle".into()),
+            );
+        }
         // The subsets panel's, as Maya grows and shrinks a selection: >
         // and <, which a keyboard sends as Shift with . and , or as
         // themselves.

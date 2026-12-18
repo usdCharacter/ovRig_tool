@@ -508,7 +508,21 @@ impl Renderer for NativeRenderer {
         check(unsafe { sys::ovrig_render_frame(self.raw) }, "frame")
     }
 
+    fn want_scene(&mut self) -> Result<()> {
+        // SAFETY: value call on a live renderer.
+        check(
+            unsafe { sys::ovrig_render_request_color(self.raw) },
+            "request_color",
+        )
+    }
+
     fn read_color(&mut self, image: &mut Image) -> Result<()> {
+        self.read_scene(image)?;
+        raster::over_scene(image, &self.overlay);
+        Ok(())
+    }
+
+    fn read_scene(&mut self, image: &mut Image) -> Result<()> {
         let (mut width, mut height) = (0u32, 0u32);
         // SAFETY: a size query; null pixels with zero capacity are allowed.
         let status = unsafe {
@@ -533,7 +547,6 @@ impl Renderer for NativeRenderer {
             "read_color",
         )?;
         raster::from_rgba8(image, width, height, &self.rgba);
-        raster::over_scene(image, &self.overlay);
         Ok(())
     }
 
