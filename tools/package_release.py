@@ -14,8 +14,9 @@ same default). The archive unpacks to one folder:
     rigexec/           the RigExec SDK's runtime: libraries and USD plugins
     usd/               OpenUSD's runtime: libraries, plugins, TBB, OpenSubdiv
     usdRig/            the tutorial and example rigs and their icons
-    ovrtx/, ovstage/   Windows and Linux, when built with ovrtx: the runtime
-                       bin/ folders of NVIDIA's ovrtx and ovstage
+    get-ovrtx.ps1      Windows, when built with ovrtx: downloads NVIDIA's
+                       ovrtx and ovstage on the first start
+    ovrtx/, ovstage/   only with --ovrtx-root: their runtime bin/ folders
     licenses/          ovRig, usdRig, OpenUSD, oneTBB, OpenSubdiv, Rust crates
                        (and ovrtx, ovstage when shipped)
     README.txt
@@ -31,12 +32,15 @@ Usage:
 --no-download skips fetching OpenUSD's, oneTBB's and OpenSubdiv's license
 texts (for a local trial; a release needs them).
 
---ovrtx-root and --ovstage-root (or OVRTX_ROOT and OVSTAGE_ROOT) name the
-unpacked SDKs ovRig was built against (docs/ovrtx.md). Their bin/ folders
-ship next to the app and the launcher points ovrigRender at them, so the
-viewport renders with ovrtx. They are required when the build has
-OVRIG_WITH_OVRTX on, since the paths it baked in only exist on the build
-machine. macOS draws with Metal and takes neither.
+A Windows build with OVRIG_WITH_OVRTX on ships none of NVIDIA's files: its
+launcher offers to download ovrtx from NVIDIA on the first start, at the
+versions tools/ovrtx-sdk.json pins.
+
+--ovrtx-root and --ovstage-root name the unpacked SDKs ovRig was built against
+(docs/ovrtx.md) and bundle their bin/ folders instead. That redistributes
+NVIDIA's software, so only do it under a license that allows it; the release
+workflow never does. A Linux build with ovrtx needs them. macOS draws with
+Metal and takes neither.
 """
 from __future__ import annotations
 
@@ -103,11 +107,48 @@ exec "$here/bin/ovrig" "$@"
 """
 
 
-def windows_launcher(plugin_dirs: list[str], ovrtx: bool = False) -> str:
-    sdk = [
-        'set "OVRIG_OVRTX_BIN=%HERE%ovrtx\\bin"',
-        'set "OVRIG_OVSTAGE_BIN=%HERE%ovstage\\bin"',
-    ] if ovrtx else []
+def windows_launcher(plugin_dirs: list[str], ovrtx: bool = False, pins: dict | None = None) -> str:
+    """`ovrtx`: the SDK is bundled. `pins`: the first start offers to download it."""
+    sdk, tail = [], []
+    if ovrtx:
+        sdk = [
+            'set "OVRIG_OVRTX_BIN=%HERE%ovrtx\\bin"',
+            'set "OVRIG_OVSTAGE_BIN=%HERE%ovstage\\bin"',
+        ]
+    elif pins:
+        get = ('"%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -NoProfile '
+               '-ExecutionPolicy Bypass -File "%HERE%get-ovrtx.ps1"')
+        sdk = [
+            "rem NVIDIA ovrtx, which draws the viewport, is downloaded from NVIDIA once",
+            "rem and shared by every ovRig version that uses the same release of it.",
+            'if not defined OVRIG_SDK_DIR set "OVRIG_SDK_DIR=%LOCALAPPDATA%\\ovRig\\sdk"',
+            'if /i "%~1"=="--get-ovrtx" goto get_ovrtx',
+            "if defined OVRIG_OVRTX_BIN goto run",
+            f'set "OVRIG_OVRTX_BIN=%OVRIG_SDK_DIR%\\ovrtx-{pins["ovrtx"]["version"]}\\bin"',
+            f'set "OVRIG_OVSTAGE_BIN=%OVRIG_SDK_DIR%\\ovstage-{pins["ovstage"]["version"]}\\bin"',
+            f'if not exist "%OVRIG_OVRTX_BIN%\\{pins["ovrtx"]["dll"]}" goto offer',
+            f'if exist "%OVRIG_OVSTAGE_BIN%\\{pins["ovstage"]["dll"]}" goto run',
+            ":offer",
+            'set "OVRIG_ASK=1"',
+            "call :scan %*",
+            f"if defined OVRIG_ASK {get} -FirstRun",
+            ":run",
+        ]
+        tail = [
+            "",
+            ":get_ovrtx",
+            get,
+            "exit /b %ERRORLEVEL%",
+            "",
+            "rem Scripted runs are never asked anything.",
+            ":scan",
+            'if "%~1"=="" exit /b 0',
+            "for %%A in (--headless --frames --window-frames --script --backend) do "
+            'if /i "%~1"=="%%A" set "OVRIG_ASK="',
+            "shift",
+            "goto scan",
+            "",
+        ]
     return "\r\n".join([
         "@echo off",
         "rem ovRig launcher: points Windows and OpenUSD at the libraries and plugins",
@@ -126,7 +167,7 @@ def windows_launcher(plugin_dirs: list[str], ovrtx: bool = False) -> str:
         '    "%HERE%bin\\ovrig.exe" %*',
         ")",
         "exit /b %ERRORLEVEL%",
-        "",
+        *(tail or [""]),
     ])
 
 
@@ -164,6 +205,15 @@ OVRTX_VIEWPORT = (
     "status line and falls back to a blank viewport. The first start can take a\n"
     "minute or two while ovrtx prepares its shaders. ovrtx sends NVIDIA one\n"
     "anonymous startup report per run (licenses{sep}ovrtx{sep}TELEMETRY.md).\n"
+)
+DOWNLOAD_VIEWPORT = (
+    "The viewport renders with NVIDIA ovrtx {ovrtx}, which is not in this folder: the\n"
+    "first start offers to download it from NVIDIA (1.4 GB, 2.4 GB installed in\n"
+    "%LOCALAPPDATA%\\ovRig\\sdk) once you accept NVIDIA's license. \"ovrig.cmd\n"
+    "--get-ovrtx\" does it at any other time. It needs an RTX GPU and a current\n"
+    "NVIDIA driver; without it the viewport shows the controls but not the models.\n"
+    "The first start with ovrtx can take a minute or two. ovrtx sends NVIDIA one\n"
+    "anonymous startup report per run.\n"
 )
 
 NOTES = {
@@ -295,6 +345,17 @@ def built_with_ovrtx(ovrig_build: Path) -> bool:
                      cache.read_text(errors="replace"), re.M | re.I) is not None
 
 
+def check_pins(ovrig_build: Path, pins: dict) -> None:
+    """The release users download must be the one ovRig was compiled against."""
+    cache = (ovrig_build / "CMakeCache.txt").read_text(errors="replace")
+    for name, pin in pins.items():
+        match = re.search(rf"^{name.upper()}_ROOT:\w+=(.+)$", cache, re.M)
+        built = sdk_version(Path(match.group(1).strip())) if match else "unknown"
+        if built != pin["version"]:
+            raise SystemExit(f"package_release: ovRig was built with {name} {built}, but "
+                             f"tools/ovrtx-sdk.json downloads {pin['version']}")
+
+
 def sdk_version(root: Path) -> str:
     version = root / "VERSION.md"
     return version.read_text().strip() if version.is_file() else "unknown"
@@ -399,10 +460,9 @@ def main() -> int:
     parser.add_argument("--no-download", action="store_true")
     parser.add_argument("--no-archive", action="store_true",
                         help="leave the folder in OUT/stage/ (macOS: to sign it) and make no archive")
-    parser.add_argument("--ovrtx-root", default=os.environ.get("OVRTX_ROOT"),
-                        help="the unpacked ovrtx SDK the build used (Windows, Linux)")
-    parser.add_argument("--ovstage-root", default=os.environ.get("OVSTAGE_ROOT"),
-                        help="the unpacked ovstage SDK the build used (Windows, Linux)")
+    # Never from the environment: bundling NVIDIA's files is a licensing choice.
+    parser.add_argument("--ovrtx-root", help="bundle this unpacked ovrtx SDK (Windows, Linux)")
+    parser.add_argument("--ovstage-root", help="bundle this unpacked ovstage SDK (Windows, Linux)")
     args = parser.parse_args()
     if not args.platform or not args.version:
         parser.error("--version and --platform must not be empty")
@@ -424,11 +484,15 @@ def main() -> int:
             raise SystemExit(f"package_release: the RigExec SDK has no {plugin}")
     plugin_dirs = RIGEXEC_PLUGINS + [p for p in RIGEXEC_OPTIONAL_PLUGINS if (sdk / p).is_dir()]
 
-    # ovrtx ships when the build has it; a build with it and no SDK to ship
-    # would look for ovrtx at the build machine's paths and draw nothing.
+    # A build with ovrtx needs a way to find it: the launcher's download on
+    # Windows, or the bundled SDK. The paths baked in are the build machine's.
     ovrtx = bool(args.ovrtx_root)
     with_ovrtx = built_with_ovrtx(ovrig_build)
-    if with_ovrtx and not ovrtx:
+    pins = None
+    if with_ovrtx and not ovrtx and WINDOWS:
+        pins = json.loads((ROOT / "tools" / "ovrtx-sdk.json").read_text())
+        check_pins(ovrig_build, pins)
+    elif with_ovrtx and not ovrtx:
         raise SystemExit("package_release: ovRig was built with OVRIG_WITH_OVRTX; "
                          "pass --ovrtx-root and --ovstage-root so the SDK ships with it")
     if ovrtx and not with_ovrtx:
@@ -504,7 +568,10 @@ def main() -> int:
     # Launcher and readme.
     system = args.platform.split("-")[0]
     if WINDOWS:
-        (stage / "ovrig.cmd").write_text(windows_launcher(plugin_dirs, ovrtx), newline="")
+        (stage / "ovrig.cmd").write_text(windows_launcher(plugin_dirs, ovrtx, pins), newline="")
+        if pins:
+            for name in ("get-ovrtx.ps1", "ovrtx-sdk.json"):
+                shutil.copy2(ROOT / "tools" / name, stage / name)
         launcher, sep = "ovrig.cmd", "\\"
     elif MACOS:
         launcher, sep = "./ovrig", "/"
@@ -517,6 +584,8 @@ def main() -> int:
     if ovrtx:
         notes = notes.replace(CPU_VIEWPORT, OVRTX_VIEWPORT.format(
             ovrtx=sdk_version(ovrtx_root), ovstage=sdk_version(ovstage_root), sep=sep))
+    elif pins:
+        notes = notes.replace(CPU_VIEWPORT, DOWNLOAD_VIEWPORT.format(ovrtx=pins["ovrtx"]["version"]))
     title = f"ovRig {args.version} for {args.platform}"
     (stage / "README.txt").write_text(README.format(
         version=args.version, platform=args.platform, rule="=" * len(title),

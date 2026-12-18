@@ -31,20 +31,39 @@ The build bakes each package's `bin/` path into `ovrigRender`. For an install
 that moves, set `OVRIG_OVRTX_BIN` and `OVRIG_OVSTAGE_BIN` to the new `bin/`
 folders before starting ovRig.
 
-## Packaging
+On Windows `ovrigRender` delay-loads NVIDIA's `ovrtx-dynamic.dll` and
+`ovstage-dynamic.dll` from those folders by full path, so it holds none of the
+SDK and starts without it; the backend then answers `OVRIG_UNAVAILABLE`. On
+Linux it links the static libraries.
 
-`tools/package_release.py --ovrtx-root DIR --ovstage-root DIR` (or
-`OVRTX_ROOT` and `OVSTAGE_ROOT`) ships both packages' `bin/` folders as
-`ovrtx/bin` and `ovstage/bin` beside the app, with NVIDIA's license, notices
-and telemetry note in `licenses/`, and the launcher sets `OVRIG_OVRTX_BIN`
-and `OVRIG_OVSTAGE_BIN` to them. Logs and crash dumps a run left in `bin/`
-are dropped; NVIDIA's prebuilt shader cache (`bin/cache`) ships. Pass the
-packages as unpacked from NVIDIA's archives, not ones you have run from. A
-build with `OVRIG_WITH_OVRTX` on refuses to package without them, since its
-baked-in paths exist only on the build machine. The two packages add about
-2 GB unpacked. Shipping them is redistribution under NVIDIA's license: check
-that yours grants it (a developer-program license does not) before you
-publish a package. macOS draws with Metal and takes neither option.
+## Releases: the first-start download
+
+The Windows release is built with ovrtx and ships none of NVIDIA's files. When
+ovrtx is missing, `ovrig.cmd` runs `get-ovrtx.ps1`, which shows the license
+links, the size and the telemetry note, and downloads both packages from
+NVIDIA's GitHub releases only if the user accepts.
+
+- They go to `%LOCALAPPDATA%\ovRig\sdk`, or `OVRIG_SDK_DIR`, in one folder per
+  version that later ovRig releases reuse.
+- `tools/ovrtx-sdk.json` pins the URLs, sizes and SHA-256 sums. An archive that
+  does not match is deleted. An interrupted download continues next time.
+- It is not offered without an NVIDIA RTX GPU, after "do not ask again", or in
+  scripted runs (`--headless`, `--frames`, `--window-frames`, `--script`,
+  `--backend`, or redirected input).
+- User folders with accents work because `ovrig.exe` declares UTF-8 as its code
+  page (`crates/ovrig-app/ovrig.manifest`); ovrtx's loader fails on them otherwise.
+- `ovrig.cmd --get-ovrtx` installs it at any time. Setting `OVRIG_OVRTX_BIN`
+  and `OVRIG_OVSTAGE_BIN` uses packages you unpacked yourself.
+
+To move to a new ovrtx, update `tools/ovrtx-sdk.json` (GitHub lists each
+asset's size and digest) and the table above. Packaging stops when the build
+used another version than the file pins.
+
+`tools/package_release.py --ovrtx-root DIR --ovstage-root DIR` bundles both
+packages' `bin/` folders and license texts instead, about 2 GB unpacked. That
+is redistribution under NVIDIA's license: check that yours grants it (a
+developer-program license does not) before you publish such a package. The
+release workflow never does this. macOS draws with Metal and uses none of it.
 
 ## Running
 

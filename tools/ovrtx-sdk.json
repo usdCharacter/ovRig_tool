@@ -1,0 +1,18 @@
+{
+  "ovrtx": {
+    "version": "0.7.0",
+    "url": "https://github.com/NVIDIA-Omniverse/ovrtx/releases/download/v0.7.0/ovrtx%400.7.0.1794596436.0f2886e1.windows-x86_64.zip",
+    "sha256": "6e8eac1e216907a9498e34956ecec0285dde04be1c01167ce4102f65c8c94086",
+    "size": 1463209829,
+    "dll": "ovrtx-dynamic.dll",
+    "texts": ["LICENSE", "THIRD-PARTY-NOTICES.txt", "TELEMETRY.md", "VERSION.md"]
+  },
+  "ovstage": {
+    "version": "0.4.0",
+    "url": "https://github.com/NVIDIA-Omniverse/ovstage/releases/download/v0.4.0/ovstage%400.4.0.1794520352.987892c3.windows-x86_64.zip",
+    "sha256": "aef6b5c24fe220e888cf0021638d5e7ba9947f3fc09cde8ca5bb2e0dc11fc707",
+    "size": 37802044,
+    "dll": "ovstage-dynamic.dll",
+    "texts": ["LICENSE", "THIRD-PARTY-NOTICES.txt", "VERSION.md"]
+  }
+}

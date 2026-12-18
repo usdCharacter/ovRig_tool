@@ -99,9 +99,12 @@ Windows and Linux files are not signed.
 
 ## Limits
 
-- The released Linux and Windows viewports show the controls and the interface
-  but not the scene's geometry: that needs the ovrtx backend and NVIDIA's SDK,
-  which the release runners do not have. macOS uses the Metal backend.
+- The Windows package has no ovrtx in it; the first start offers to download
+  it from NVIDIA ([ovrtx.md](ovrtx.md#releases-the-first-start-download)). The
+  runners have no RTX GPU, so before publishing run the package from a dry run
+  on a PC with one, accept the download and look at the tutorial ball.
+- The released Linux viewport shows the controls and the interface but not the
+  scene's geometry: that needs a build with ovrtx. macOS uses the Metal backend.
 - Only the macOS app is signed; Windows SmartScreen may ask before the
   first run.
 - The Linux build needs glibc 2.39 (Ubuntu 24.04 or later); the Mac build

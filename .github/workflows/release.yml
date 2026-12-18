@@ -17,8 +17,13 @@
 # goes unused for a week, so a Windows or macOS release after a quiet spell
 # rebuilds OpenUSD first (two to three hours).
 #
-# Not done here: code signing, Apple notarization, the ovrtx backend (its
-# SDK is NVIDIA's and never shipped), Intel Macs and Linux on ARM.
+# The Windows app is built against NVIDIA's ovrtx SDK but ships none of it:
+# ovrig.cmd offers to download it from NVIDIA on the first start
+# (docs/ovrtx.md). The runners have no RTX GPU, so nothing here renders with
+# it; check that by hand before a release (docs/releasing.md).
+#
+# Not done here: signing the Windows and Linux files, ovrtx on Linux, Intel
+# Macs and Linux on ARM.
 
 name: release
 
@@ -210,8 +215,14 @@ jobs:
 
       - name: Build and test ovRig (Windows)
         if: runner.os == 'Windows'
-        shell: cmd
-        run: call bin\build_ovrig.bat
+        shell: pwsh
+        run: |
+          $sdk = "$env:RUNNER_TEMP/ovrtx-sdk" -replace '\\', '/'
+          powershell -NoProfile -ExecutionPolicy Bypass -File tools/get-ovrtx.ps1 -AcceptLicense -ForBuild -Dir $sdk
+          if ($LASTEXITCODE -ne 0) { throw "no ovrtx SDK" }
+          $pins = Get-Content tools/ovrtx-sdk.json -Raw | ConvertFrom-Json
+          cmd /c "bin\build_ovrig.bat -DOVRIG_WITH_OVRTX=ON -DOVRTX_ROOT=$sdk/ovrtx-$($pins.ovrtx.version) -DOVSTAGE_ROOT=$sdk/ovstage-$($pins.ovstage.version)"
+          if ($LASTEXITCODE -ne 0) { throw "build failed: $LASTEXITCODE" }
 
       - name: Package (Linux, Windows)
         if: runner.os != 'macOS'
@@ -380,6 +391,10 @@ jobs:
           Expand-Archive -Path (Get-ChildItem dist/ovrig-*.zip).FullName -DestinationPath unpacked
           Set-Location (Get-ChildItem unpacked -Directory | Select-Object -First 1).FullName
           if (-not (Test-Path ovrig.cmd) -or -not (Test-Path licenses/OpenUSD)) { throw "package incomplete" }
+          if (-not (Test-Path get-ovrtx.ps1) -or -not (Test-Path ovrtx-sdk.json)) { throw "no ovrtx download" }
+          # ovrtx is NVIDIA's to distribute; none of it may be in the package.
+          $nvidia = Get-ChildItem -Recurse -File | Where-Object { $_.Name -match '^(ovrtx|ovstage).*\.(dll|lib)$' }
+          if ($nvidia) { throw "NVIDIA files in the package: $nvidia" }
           & cmd /c "ovrig.cmd --layer usdRig\examples\ArmShotAnim.usda --workspace animate --frames 24" | Tee-Object run-arm.txt
           if ($LASTEXITCODE -ne 0) { throw "ArmShotAnim failed: $LASTEXITCODE" }
           & cmd /c "ovrig.cmd --layer usdRig\docs\examples\tutorial_rolling_ball.usda --workspace animate --frames 24 --save $env:RUNNER_TEMP\tutorial.ppm"
@@ -433,7 +448,8 @@ jobs:
 
           Unpack the archive for your platform. On macOS open ovRig.app; on Linux run \`./ovrig\` and on Windows \`ovrig.cmd\` in its folder. With no arguments it opens the rolling-ball tutorial. README.txt inside lists the options and what each platform needs.
 
-          - The Linux and Windows viewports show the controls and the interface but not the scene's geometry: that needs the ovrtx (RTX) backend and NVIDIA's SDK, which is not shipped. The Mac build draws with ovRig's Metal backend.
+          - On Windows the viewport renders with NVIDIA ovrtx, which needs an RTX GPU. It is not in the zip: the first start offers to download it from NVIDIA (1.4 GB) once you accept NVIDIA's license. Without it the viewport shows the controls but not the models.
+          - The Linux viewport shows the controls and the interface but not the scene's geometry: that needs a build from source with ovrtx. The Mac build draws with ovRig's Metal backend.
           - The Mac app is signed with a Developer ID and notarized by Apple. The Windows files are not signed, so SmartScreen may ask before the first run.
           - Linux needs glibc 2.39 or newer (Ubuntu 24.04 or later); macOS 13 or later.
 

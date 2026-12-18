@@ -188,7 +188,17 @@ if (OVRIG_WITH_OVRTX)
         PATHS "${OVSTAGE_ROOT}/lib/cmake/ovstage" NO_DEFAULT_PATH)
     find_package(ovrtx CONFIG REQUIRED
         PATHS "${OVRTX_ROOT}/lib/cmake/ovrtx" NO_DEFAULT_PATH)
-    target_link_libraries(ovrigRender PRIVATE ovrtx::ovrtx_static ovstage::ovstage_static)
+    if (WIN32)
+        # NVIDIA's DLLs, delay-loaded: ovrigRender carries none of the SDK and
+        # loads without it, so a release can ship before the user has fetched
+        # ovrtx (tools/get-ovrtx.ps1). The backend loads both by full path
+        # before its first call.
+        target_link_libraries(ovrigRender PRIVATE ovrtx::ovrtx ovstage::ovstage delayimp)
+        target_link_options(ovrigRender PRIVATE
+            /DELAYLOAD:ovrtx-dynamic.dll /DELAYLOAD:ovstage-dynamic.dll)
+    else()
+        target_link_libraries(ovrigRender PRIVATE ovrtx::ovrtx_static ovstage::ovstage_static)
+    endif()
     # The packages' bin/ directories hold the runtime plugins; the backend
     # passes them to ovstage and ovrtx. OVRIG_OVRTX_BIN and OVRIG_OVSTAGE_BIN
     # override them at run time for a moved install.

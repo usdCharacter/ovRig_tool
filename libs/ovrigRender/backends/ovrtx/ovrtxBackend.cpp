@@ -37,6 +37,11 @@
 #include <utility>
 #include <vector>
 
+#if defined(_WIN32)
+#include <windows.h>
+
+#include <delayimp.h>
+#endif
 #endif
 
 namespace ovrig::render {
@@ -63,12 +68,74 @@ constexpr const char *kPickVarName = OVRTX_RENDER_VAR_PICK_HIT;
 constexpr double kVerticalAperture = 24.0;
 constexpr double kPi = 3.14159265358979323846;
 
+#if defined(_WIN32)
+std::wstring
+Wide(const std::string &text)
+{
+    const int size = MultiByteToWideChar(CP_UTF8, 0, text.data(),
+                                         int(text.size()), nullptr, 0);
+    std::wstring wide(size_t(size), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, text.data(), int(text.size()), wide.data(),
+                        size);
+    return wide;
+}
+
+// The environment as UTF-8, which ovrtx and ovstage take: the SDK may sit
+// under a user folder whose name is not in the ANSI code page.
+std::string
+EnvOr(const char *name, const char *fallback)
+{
+    const wchar_t *value = _wgetenv(Wide(name).c_str());
+    if (!value || !*value) {
+        return fallback;
+    }
+    const int size = WideCharToMultiByte(CP_UTF8, 0, value, -1, nullptr, 0,
+                                         nullptr, nullptr);
+    std::string text(size_t(size), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, value, -1, text.data(), size, nullptr,
+                        nullptr);
+    text.resize(size_t(size) - 1); // the terminator
+    return text;
+}
+
+// Loads one of the SDK's delay-loaded DLLs from its package's bin/ by full
+// path, never from the search path, and binds every call this file makes to
+// it. A missing or wrong DLL is then an error here, not a crash later.
+bool
+LoadSdkDll(const std::string &bin, const char *dll, std::string *error)
+{
+    static const char *const kHint =
+        "; in a release, run ovrig.cmd --get-ovrtx to download it";
+    std::wstring path = Wide(bin + "\\" + dll);
+    std::replace(path.begin(), path.end(), L'/', L'\\');
+    if (bin.empty() ||
+        GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES) {
+        *error = "ovrtx backend: ovrtx is not installed (no " + bin + "\\" +
+                 dll + ")" + kHint;
+        return false;
+    }
+    if (!LoadLibraryExW(path.c_str(), nullptr,
+                        LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR |
+                            LOAD_LIBRARY_SEARCH_DEFAULT_DIRS)) {
+        *error = "ovrtx backend: cannot load " + bin + "\\" + dll +
+                 " (Windows error " + std::to_string(GetLastError()) + ")";
+        return false;
+    }
+    if (FAILED(__HrLoadAllImportsForDll(dll))) {
+        *error = "ovrtx backend: " + bin + "\\" + dll +
+                 " is not the version ovRig was built with";
+        return false;
+    }
+    return true;
+}
+#else
 std::string
 EnvOr(const char *name, const char *fallback)
 {
     const char *value = std::getenv(name);
     return (value && *value) ? std::string(value) : std::string(fallback);
 }
+#endif
 
 ovx_string_t
 Ovx(const std::string &text)
@@ -204,6 +271,14 @@ public:
         }
         const std::string ovstageBin =
             EnvOr("OVRIG_OVSTAGE_BIN", OVRIG_OVSTAGE_BIN_DIR);
+        const std::string ovrtxBin =
+            EnvOr("OVRIG_OVRTX_BIN", OVRIG_OVRTX_BIN_DIR);
+#if defined(_WIN32)
+        if (!LoadSdkDll(ovstageBin, "ovstage-dynamic.dll", error) ||
+            !LoadSdkDll(ovrtxBin, "ovrtx-dynamic.dll", error)) {
+            return false;
+        }
+#endif
         std::vector<ovstage_config_entry_t> stageEntries;
         if (!ovstageBin.empty()) {
             stageEntries.push_back(
@@ -216,8 +291,6 @@ public:
             return false;
         }
 
-        const std::string ovrtxBin =
-            EnvOr("OVRIG_OVRTX_BIN", OVRIG_OVRTX_BIN_DIR);
         const std::vector<ovrtx_config_entry_t> entries =
             RendererEntries(ovrtxBin);
         const ovrtx_config_t config{entries.data(), entries.size()};
