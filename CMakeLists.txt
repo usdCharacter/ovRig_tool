@@ -24,6 +24,13 @@ project(ovRig VERSION 0.1.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
+if (WIN32)
+    # windows.h, pulled in by TBB and some sources, defines min and max as
+    # macros, which break OpenUSD's own headers (pxrTslRobinMap). Targets
+    # that link the RigExec SDK got this from it; a target that uses OpenUSD
+    # alone, like testOvrigSubsets, did not.
+    add_compile_definitions(NOMINMAX)
+endif()
 
 option(OVRIG_WITH_USD
        "Build ovrigScene against usdRig's RigExec SDK and OpenUSD" ON)
