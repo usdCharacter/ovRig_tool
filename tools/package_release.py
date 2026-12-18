@@ -271,7 +271,8 @@ def msvc_runtime(bin_dir: Path) -> None:
 def archive(folder: Path, out: Path) -> Path:
     if WINDOWS:
         path = out / f"{folder.name}.zip"
-        with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
+        with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED, compresslevel=9,
+                             strict_timestamps=False) as zf:
             for file in sorted(folder.rglob("*")):
                 if file.is_file():
                     zf.write(file, file.relative_to(folder.parent).as_posix())
