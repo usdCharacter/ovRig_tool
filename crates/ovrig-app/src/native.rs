@@ -22,8 +22,27 @@ mod win32 {
         pub y: i32,
     }
 
+    /// POINTER_INFO, as far as it is read and to its full size after.
+    #[repr(C)]
+    pub struct PointerInfo {
+        pub kind: u32,
+        pub id: u32,
+        pub frame: u32,
+        pub flags: u32,
+        pub device: isize,
+        pub target: isize,
+        pub at: Point,
+        pub rest: [u64; 7],
+    }
+
+    /// PT_PEN.
+    pub const PEN: u32 = 3;
+    /// POINTER_FLAG_INCONTACT.
+    pub const IN_CONTACT: u32 = 0x4;
+
     #[link(name = "user32")]
     extern "system" {
+        pub fn GetPointerInfo(id: u32, info: *mut PointerInfo) -> i32;
         pub fn GetCursorPos(point: *mut Point) -> i32;
         pub fn SetWindowPos(
             hwnd: isize,
@@ -52,6 +71,50 @@ mod win32 {
     pub const DWMWA_BORDER_COLOR: u32 = 34;
     pub const DWMWCP_ROUND: u32 = 2;
     pub const DWMWA_COLOR_NONE: u32 = 0xFFFF_FFFE;
+}
+
+/// What the system says of a pen's or a finger's contact while its event is
+/// handled.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Stylus {
+    /// It is a pen, which winit does not say: it gives a pen's pressure just
+    /// as a finger's.
+    pub pen: bool,
+    /// It touches the surface, where a pen may only hover.
+    pub down: bool,
+    /// Where it is on the desktop, in physical pixels. A window that moves
+    /// under it does not move this.
+    pub at: (f64, f64),
+}
+
+/// What contact `id` is, by winit's id for it.
+#[cfg(target_os = "windows")]
+pub fn stylus(id: u64) -> Option<Stylus> {
+    let mut info = win32::PointerInfo {
+        kind: 0,
+        id: 0,
+        frame: 0,
+        flags: 0,
+        device: 0,
+        target: 0,
+        at: win32::Point { x: 0, y: 0 },
+        rest: [0; 7],
+    };
+    let id = u32::try_from(id).ok()?;
+    // SAFETY: GetPointerInfo writes one POINTER_INFO through a valid
+    // pointer to one of at least its size; an id that is gone returns 0.
+    let ok = unsafe { win32::GetPointerInfo(id, &mut info) };
+    (ok != 0).then(|| Stylus {
+        pen: info.kind == win32::PEN,
+        down: info.flags & win32::IN_CONTACT != 0,
+        at: (f64::from(info.at.x), f64::from(info.at.y)),
+    })
+}
+
+/// What a contact is: winit says enough here.
+#[cfg(not(target_os = "windows"))]
+pub fn stylus(_id: u64) -> Option<Stylus> {
+    None
 }
 
 /// Where the pointer is on the desktop, in physical pixels. `factor` is

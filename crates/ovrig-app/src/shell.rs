@@ -62,6 +62,7 @@ use ovrig_input::{KeyChord, TextInput};
 use ovrig_render::{raster, Image, NativeWindow, PresentOptions};
 use ovrig_types::draw::DrawList;
 use ovrig_types::{Buttons, Modifiers, PointerDevice, PointerPhase, PointerSample, Vec2};
+use std::collections::BTreeSet;
 use std::num::NonZeroU32;
 use std::rc::Rc;
 use std::time::Instant;
@@ -263,16 +264,23 @@ impl MouseState {
 }
 
 /// A touch event as a sample. A contact that reports an altitude angle is a
-/// pen (Apple Pencil, Windows Ink through winit's touch path); one with a
-/// calibrated force and no angle is a pressure-sensing finger.
+/// pen (Apple Pencil), as is one the system calls a `pen` (Windows Ink, whose
+/// pressure winit gives as it does a finger's); one with a force and neither
+/// is a pressure-sensing finger.
 pub fn touch_sample(
     phase: TouchPhase,
     id: u64,
     position: Vec2,
     force: Option<Force>,
+    pen: bool,
     time: f64,
     held: Modifiers,
 ) -> PointerSample {
+    let flat = if pen {
+        PointerDevice::Pen
+    } else {
+        PointerDevice::Touch
+    };
     let (device, pressure, tilt) = match force {
         Some(Force::Calibrated {
             force,
@@ -286,12 +294,8 @@ pub fn touch_sample(
                 Vec2::new(lean, 0.0),
             )
         }
-        Some(other) => (
-            PointerDevice::Touch,
-            other.normalized() as f32,
-            Vec2::default(),
-        ),
-        None => (PointerDevice::Touch, 1.0, Vec2::default()),
+        Some(other) => (flat, other.normalized() as f32, Vec2::default()),
+        None => (flat, 1.0, Vec2::default()),
     };
     let phase = match phase {
         TouchPhase::Started => PointerPhase::Down,
@@ -418,6 +422,8 @@ struct PanelWin {
     flight: Option<(Place, Place, f64)>,
     /// The pointer is on the grip.
     hot: bool,
+    /// The pointer is on the x.
+    close_hot: bool,
     /// Where the pointer last was in the window.
     pointer: Vec2,
     /// The pointer's shape over the window, as last set.
@@ -438,6 +444,9 @@ struct Carry {
     /// It was pulled out of the main window by the docked panel's grip:
     /// the main window has the pointer, and its moves carry the window.
     main: bool,
+    /// The pen or finger that carries it, by winit's id. The system's mouse
+    /// buttons and pointer say nothing of one: its own events do.
+    contact: Option<u64>,
 }
 
 struct Shell {
@@ -487,6 +496,10 @@ struct Shell {
     window_pointer: Vec2,
     // Touches that began on the strip, which the app never sees.
     strip_touches: Vec<u64>,
+    // The pen or finger that went down first on the main window.
+    contact: Option<u64>,
+    // The contacts that are pens: one leaves before its last event is read.
+    pens: BTreeSet<u64>,
     // The strip's close button was pressed: the app ends.
     closing: bool,
     // How many of the window's pixels a point takes: the app lays out in
@@ -514,11 +527,68 @@ impl Shell {
         event_loop.exit();
     }
 
+    /// Whether a contact is a pen, asked of the system as it arrives.
+    fn is_pen(&mut self, id: u64, phase: TouchPhase) -> bool {
+        match os::stylus(id) {
+            Some(stylus) if stylus.pen => self.pens.insert(id),
+            Some(_) => self.pens.remove(&id),
+            None => false,
+        };
+        let pen = self.pens.contains(&id);
+        if matches!(phase, TouchPhase::Ended | TouchPhase::Cancelled) {
+            self.pens.remove(&id);
+        }
+        pen
+    }
+
+    /// Whether a pen or a finger on a panel's window carries the window, as
+    /// the mouse does by the grip: pressed there it takes the window up, and
+    /// until it is lifted the window goes with it.
+    fn contact_carries(&mut self, index: usize, id: u64, phase: TouchPhase, at: Vec2) -> bool {
+        let panel = self.panels[index].panel;
+        let anchor = os::stylus(id).map_or_else(
+            || {
+                let origin = self.panels[index].window.inner_position();
+                let origin = origin.unwrap_or(PhysicalPosition::new(0, 0));
+                (
+                    f64::from(origin.x) + f64::from(at.x),
+                    f64::from(origin.y) + f64::from(at.y),
+                )
+            },
+            |stylus| stylus.at,
+        );
+        let carry = self.carry.filter(|c| c.panel == panel && !c.scripted);
+        if let Some(carry) = carry {
+            if carry.contact == Some(id) {
+                match phase {
+                    TouchPhase::Ended | TouchPhase::Cancelled => self.let_go(index),
+                    _ => self.carry_to(index, anchor),
+                }
+            }
+            // Another finger on a window in the hand does nothing.
+            return true;
+        }
+        let size = self.panels[index].window.inner_size();
+        let zone = chrome::zone(at, (size.width, size.height), panel.closes());
+        if phase != TouchPhase::Started || zone != Zone::Grip {
+            return false;
+        }
+        let grab = (f64::from(at.x), f64::from(at.y));
+        self.take_up(index, grab, anchor, false);
+        if let Some(carry) = self.carry.as_mut() {
+            carry.contact = Some(id);
+        }
+        true
+    }
+
     fn pointer(&mut self, sample: PointerSample) {
         // A panel pulled out by its grip goes with the main window's
         // pointer until it is let go.
         if let Some(carry) = self.carry.filter(|c| c.main) {
             if let Some(index) = self.panel_index(carry.panel) {
+                if carry.contact.is_some() && sample.device == PointerDevice::Mouse {
+                    return;
+                }
                 if let Some(main) = self.main_place() {
                     let scale = f64::from(self.scale);
                     let anchor = (
@@ -567,6 +637,7 @@ impl Shell {
         self.take_up(index, grab, anchor, self.script.is_some());
         if let Some(carry) = self.carry.as_mut() {
             carry.main = true;
+            carry.contact = self.contact;
         }
         self.carry_to(index, anchor);
         if !pulled.held {
@@ -1308,6 +1379,7 @@ impl Shell {
             anchor: (0.0, 0.0),
             flight: None,
             hot: false,
+            close_hot: false,
             pointer: Vec2::new(0.0, 0.0),
             cursor: CursorIcon::Default,
         });
@@ -1375,6 +1447,15 @@ impl Shell {
         let Some(carry) = self.carry.filter(|c| !c.scripted) else {
             return;
         };
+        if let Some(id) = carry.contact {
+            // Its own events carry the window; only a lift that reached
+            // neither window is seen to here.
+            let lifted = os::stylus(id).is_some_and(|stylus| !stylus.down);
+            if let Some(index) = self.panel_index(carry.panel).filter(|_| lifted) {
+                self.let_go(index);
+            }
+            return;
+        }
         let (Some(index), Some(down)) = (self.panel_index(carry.panel), os::mouse_buttons()) else {
             return;
         };
@@ -1469,6 +1550,7 @@ impl Shell {
             title: win.panel.title(),
             lift: lift.clamp(0.0, 1.0),
             hot: win.hot,
+            close: win.panel.closes().then_some(win.close_hot),
         };
         if look != win.grip_look || win.grip.width != full.0 {
             chrome::draw_grip(&mut win.grip, &mut win.grip_list, &look);
@@ -1649,6 +1731,7 @@ impl Shell {
             over: false,
             scripted,
             main: false,
+            contact: None,
         });
         self.present_panel(index, true);
     }
@@ -1795,7 +1878,7 @@ impl Shell {
             .is_some_and(|c| c.panel == self.panels[index].panel);
         let icon = match zone {
             _ if carried => CursorIcon::Grabbing,
-            Zone::Panel => CursorIcon::Default,
+            Zone::Panel | Zone::Close => CursorIcon::Default,
             Zone::Grip => CursorIcon::Grab,
             Zone::Edge { .. } => edge_cursor(zone),
         };
@@ -1805,8 +1888,9 @@ impl Shell {
             win.window.set_cursor(icon);
         }
         let hot = zone == Zone::Grip || carried;
-        if win.hot != hot {
-            win.hot = hot;
+        let close = zone == Zone::Close && !carried;
+        if (win.hot, win.close_hot) != (hot, close) {
+            (win.hot, win.close_hot) = (hot, close);
             self.present_panel(index, true);
         }
     }
@@ -1820,9 +1904,20 @@ impl Shell {
             .carry
             .filter(|c| c.panel == panel && !c.scripted)
             .is_some();
-        // The panel's pixels are below the grip.
+        // The panel's pixels are below the grip. Its x is the panel's too,
+        // as big as the grip at any scale.
         let scale = self.scale;
-        let below = |p: Vec2| Vec2::new(p.x / scale, (p.y - GRIP as f32) / scale);
+        let size = self.panels[index].window.inner_size();
+        let below = |p: Vec2| {
+            let y = p.y - GRIP as f32;
+            match chrome::zone(p, (size.width, size.height), panel.closes()) {
+                Zone::Close => {
+                    let wide = size.width as f32;
+                    Vec2::new(wide / scale - (wide - p.x), y)
+                }
+                _ => Vec2::new(p.x / scale, y / scale),
+            }
+        };
         match event {
             WindowEvent::CloseRequested => self.close_panel(index),
             WindowEvent::Resized(size) => {
@@ -1846,7 +1941,9 @@ impl Shell {
                 // unless the system still has the button down: a panel
                 // just pulled out of the main window opens unfocused under
                 // the press that carries it.
-                let held = os::mouse_buttons().is_some_and(|down| down[0]);
+                // So does one a pen pulled out, until the pen is lifted.
+                let held = os::mouse_buttons().is_some_and(|down| down[0])
+                    || self.carry.is_some_and(|c| c.contact.is_some());
                 if !focused && carried && !held {
                     self.let_go(index);
                 }
@@ -1881,20 +1978,26 @@ impl Shell {
             WindowEvent::CursorMoved { position, .. } => {
                 let p = Vec2::new(position.x as f32, position.y as f32);
                 self.panels[index].pointer = p;
+                if self.carry.is_some_and(|c| c.contact.is_some()) {
+                    // The window moves under the mouse, not the mouse.
+                    return;
+                }
                 if carried {
                     let anchor = self.desktop_point(index, p);
                     return self.carry_to(index, anchor);
                 }
                 if !self.panels[index].mouse.any() {
                     let size = self.panels[index].window.inner_size();
-                    self.panel_cursor(index, chrome::zone(p, (size.width, size.height)));
+                    let zone = chrome::zone(p, (size.width, size.height), panel.closes());
+                    self.panel_cursor(index, zone);
                 }
                 let sample = self.panels[index].mouse.moved(below(p), time, held);
                 self.panel_input(index, PanelInput::Pointer(sample));
             }
             WindowEvent::CursorLeft { .. } => {
-                if !carried && self.panels[index].hot {
-                    self.panels[index].hot = false;
+                let win = &mut self.panels[index];
+                if !carried && (win.hot || win.close_hot) {
+                    (win.hot, win.close_hot) = (false, false);
                     self.present_panel(index, true);
                 }
             }
@@ -1911,7 +2014,7 @@ impl Shell {
                 {
                     let at = win.pointer;
                     let size = win.window.inner_size();
-                    match chrome::zone(at, (size.width, size.height)) {
+                    match chrome::zone(at, (size.width, size.height), panel.closes()) {
                         Zone::Grip => {
                             let anchor = self.desktop_point(index, at);
                             let grab = (f64::from(at.x), f64::from(at.y));
@@ -1923,7 +2026,7 @@ impl Shell {
                             }
                             return;
                         }
-                        Zone::Panel => {}
+                        Zone::Panel | Zone::Close => {}
                     }
                 }
                 let sample = self.panels[index].mouse.button(button, state, time, held);
@@ -1942,7 +2045,12 @@ impl Shell {
                 ..
             }) => {
                 let p = Vec2::new(location.x as f32, location.y as f32);
-                let sample = touch_sample(phase, id, below(p), force, time, held);
+                let pen = self.is_pen(id, phase);
+                trace!("touch {id} {phase:?} at {p:?} {:?}", os::stylus(id));
+                if self.contact_carries(index, id, phase, p) {
+                    return;
+                }
+                let sample = touch_sample(phase, id, below(p), force, pen, time, held);
                 self.panel_input(index, PanelInput::Pointer(sample));
             }
             WindowEvent::RedrawRequested => self.present_panel(index, true),
@@ -2638,6 +2746,8 @@ impl ApplicationHandler for Shell {
                 ..
             }) => {
                 let p = self.to_points(Vec2::new(location.x as f32, location.y as f32));
+                let pen = self.is_pen(id, phase);
+                trace!("main touch {id} {phase:?} at {p:?} {:?}", os::stylus(id));
                 // A touch that begins on the strip is not the app's.
                 if phase == TouchPhase::Started && self.on_chrome(p) {
                     self.strip_touches.push(id);
@@ -2648,8 +2758,16 @@ impl ApplicationHandler for Shell {
                     }
                     return;
                 }
-                let sample = touch_sample(phase, id, self.in_room(p), force, time, held);
+                if phase == TouchPhase::Started {
+                    self.contact.get_or_insert(id);
+                }
+                let sample = touch_sample(phase, id, self.in_room(p), force, pen, time, held);
                 self.pointer(sample);
+                if matches!(phase, TouchPhase::Ended | TouchPhase::Cancelled)
+                    && self.contact == Some(id)
+                {
+                    self.contact = None;
+                }
             }
             WindowEvent::RedrawRequested => self.redraw(event_loop),
             _ => {}
@@ -2727,6 +2845,8 @@ pub fn run(app: App, options: &Options) -> Result<(), String> {
         title_click: f64::NEG_INFINITY,
         window_pointer: Vec2::new(0.0, 0.0),
         strip_touches: Vec::new(),
+        contact: None,
+        pens: BTreeSet::new(),
         closing: false,
         scale: 1.0,
     };
@@ -2885,6 +3005,7 @@ mod tests {
             7,
             Vec2::new(1.0, 2.0),
             Some(force),
+            false,
             0.0,
             NONE,
         );
@@ -2897,7 +3018,15 @@ mod tests {
 
     #[test]
     fn a_finger_is_touch() {
-        let s = touch_sample(TouchPhase::Moved, 0, Vec2::default(), None, 0.0, NONE);
+        let s = touch_sample(
+            TouchPhase::Moved,
+            0,
+            Vec2::default(),
+            None,
+            false,
+            0.0,
+            NONE,
+        );
         assert_eq!(s.device, PointerDevice::Touch);
         assert_eq!(s.phase, PointerPhase::Move);
         assert_eq!(s.pressure, 1.0);
@@ -2907,11 +3036,29 @@ mod tests {
             0,
             Vec2::default(),
             Some(Force::Normalized(0.25)),
+            false,
             0.0,
             NONE,
         );
         assert_eq!(s.phase, PointerPhase::Cancel);
         assert!((s.pressure - 0.25).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_windows_pen_is_a_pen_though_its_pressure_comes_as_a_fingers() {
+        for (force, pressure) in [(Some(Force::Normalized(0.25)), 0.25), (None, 1.0)] {
+            let s = touch_sample(
+                TouchPhase::Started,
+                7,
+                Vec2::default(),
+                force,
+                true,
+                0.0,
+                NONE,
+            );
+            assert_eq!(s.device, PointerDevice::Pen);
+            assert_eq!(s.pressure, pressure);
+        }
     }
 
     #[test]

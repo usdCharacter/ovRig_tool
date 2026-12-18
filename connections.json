@@ -1,0 +1,7 @@
+{
+  "about": "Interactions the assistant and its panels are kept from on purpose, each with the reason. tools/check_connected.py holds every other one to a connection.",
+  "exempt": {
+    "assistant.stop": "The user's way to stop the assistant: it does not work its own console.",
+    "assistant.stage_changed": "The app's word to the assistant that another stage is open, which no user gives."
+  }
+}

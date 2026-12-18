@@ -1174,6 +1174,7 @@ impl Outliner {
                 title: Panel::Outliner.title(),
                 hot: self.grip_hot,
                 lift: 0.0,
+                close: None,
             };
             grip::draw(list, grip::split(place).0, 6.0, &look, LAYER + 1);
         }

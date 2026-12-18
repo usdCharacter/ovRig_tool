@@ -277,6 +277,8 @@ struct LayerOpinions {
     outliner_out: bool,
     /// The pointer is on the docked panel's grip, or holds it.
     grip_hot: bool,
+    /// The pointer is on its x.
+    close_hot: bool,
 }
 
 impl LayerOpinions {
@@ -415,15 +417,6 @@ impl LayerOpinions {
             .collect()
     }
 
-    fn close_rect(panel: Rect) -> Rect {
-        Rect::from_xywh(
-            panel.max.x - 2.0 - BUTTON,
-            panel.min.y + 2.0,
-            BUTTON,
-            BUTTON,
-        )
-    }
-
     /// The x in front of the prim's name in the header: it removes the
     /// prim's spec from the edit target.
     fn prim_x_rect(panel: Rect) -> Rect {
@@ -526,7 +519,7 @@ impl LayerOpinions {
     }
 
     fn tap(&mut self, ctx: &mut ToolContext<'_>, panel: Rect, at: Vec2) -> Result<()> {
-        if Self::close_rect(panel).contains(at) {
+        if grip::close_over(panel).contains(at) {
             self.shown = Some(false);
             return Ok(());
         }
@@ -661,6 +654,7 @@ impl LayerOpinions {
                     title: Panel::Opinions.title(),
                     hot: self.grip_hot,
                     lift: 0.0,
+                    close: Some(self.close_hot),
                 };
                 grip::draw(list, grip::split(place).0, 8.0, &look, LAYER + 1);
             }
@@ -675,9 +669,8 @@ impl LayerOpinions {
             draw_x(list, prim_x, self.target_spec().is_ok(), LAYER + 3);
         }
         let name_x = prim_x.max.x + 8.0;
-        let close = Self::close_rect(panel);
         let short = self.name.rsplit('/').next().unwrap_or("");
-        let room = close.min.x - 8.0 - name_x;
+        let room = panel.max.x - 14.0 - name_x;
         let name = if self.prim.is_none() {
             "Nothing selected".to_string()
         } else if font::width(&self.name, 13.0) <= room {
@@ -690,13 +683,6 @@ impl LayerOpinions {
             13.0,
             theme::TEXT,
             &name,
-            LAYER + 3,
-        );
-        list.text(
-            Vec2::new(close.min.x + 15.0, close.min.y + 12.0),
-            14.0,
-            DIM,
-            "x",
             LAYER + 3,
         );
         let (top, bottom) = (panel.min.y + HEADER, panel.max.y - PAD);
@@ -760,8 +746,12 @@ impl LayerOpinions {
     /// or its own window.
     fn gesture(&mut self, ctx: &mut ToolContext<'_>, gesture: &Gesture) -> Result<bool> {
         let panel = self.panel(ctx.view.rect, ctx.session.workspace);
+        // The x is on the grip's line, over the panel.
+        let close = grip::close_over(panel);
         match gesture {
-            Gesture::Tap { position, .. } if panel.contains(*position) => {
+            Gesture::Tap { position, .. }
+                if panel.contains(*position) || close.contains(*position) =>
+            {
                 self.tap(ctx, panel, *position)?;
                 Ok(true)
             }
@@ -770,6 +760,7 @@ impl LayerOpinions {
                 self.scroll = (self.scroll - lines * KEY).clamp(0.0, most);
                 Ok(true)
             }
+            Gesture::DragBegin { point, .. } if close.contains(point.position) => Ok(true),
             Gesture::DragBegin { point, .. } if panel.contains(point.position) => {
                 self.drag = Some(point.position.y);
                 Ok(true)
@@ -921,6 +912,7 @@ impl Tool for LayerOpinions {
         }
         self.undocked = undocked;
         self.grip_hot = ctx.session.undocked.hot == Some(Panel::Opinions);
+        self.close_hot = ctx.session.undocked.close_hot == Some(Panel::Opinions);
         self.outliner_out = ctx.session.undocked.contains(Panel::Outliner);
         if !self.showing(ctx.session) {
             self.prim = None;
@@ -989,7 +981,7 @@ impl LayerOpinions {
         let panel = self.panel(pane, self.workspace);
         let middle = |r: Rect| Vec2::new((r.min.x + r.max.x) / 2.0, (r.min.y + r.max.y) / 2.0);
         if what == "close" {
-            return Some(middle(Self::close_rect(panel)));
+            return Some(middle(grip::close_over(panel)));
         }
         if what == "grip" {
             let place = self.docked(pane, self.workspace);
@@ -1529,6 +1521,10 @@ mod tests {
         let panel = viewport.claims[0];
         assert!(panel.max.y <= pane().max.y - 72.0);
         for prim in &viewport.editor_overlay.prims {
+            // The grip's x: lines have no bounds.
+            if prim.kind == ovrig_types::draw::PrimKind::Polyline {
+                continue;
+            }
             assert!(
                 prim.bounds[1] >= panel.min.y - 0.5
                     && prim.bounds[1] + prim.bounds[3] <= panel.max.y + 0.5,

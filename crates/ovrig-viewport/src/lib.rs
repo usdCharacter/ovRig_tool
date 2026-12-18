@@ -313,6 +313,8 @@ pub struct Viewport {
     pub cube: ViewCube,
     /// The host's clock in seconds, which times the cube's orbits.
     pub clock: f64,
+    /// All that was drawn over the scene in the last frame.
+    shown: DrawList,
 }
 
 fn select_mode(device: PointerDevice, modifiers: Modifiers) -> SelectMode {
@@ -354,6 +356,7 @@ impl Viewport {
             frame_first_pose: false,
             cube: ViewCube::default(),
             clock: 0.0,
+            shown: DrawList::default(),
         }
     }
 
@@ -683,6 +686,16 @@ impl Viewport {
     /// rendered.
     pub fn read_scene(&mut self, image: &mut ovrig_render::Image) -> Result<()> {
         self.renderer.read_scene(image)
+    }
+
+    /// All that the last frame drew over the scene, in the pane's pixels.
+    pub fn shown(&self) -> &DrawList {
+        &self.shown
+    }
+
+    /// Whether a pick is still on its way to the selection.
+    pub fn picking(&self) -> bool {
+        !self.picks.is_empty()
     }
 
     /// True while a marking menu is open.
@@ -1156,6 +1169,7 @@ impl Viewport {
             menu.draw(&mut overlay, layers::MENU);
         }
         self.renderer.set_overlay(&overlay)?;
+        self.shown = overlay;
         self.huds.clear();
         self.renderer.frame()?;
 
@@ -1165,7 +1179,15 @@ impl Viewport {
             match self.renderer.fetch_pick(ticket) {
                 Ok(hits) => {
                     let mut prims = Vec::new();
-                    for hit in hits {
+                    // A ghost is a picture of another frame and not a thing
+                    // on the stage. A renderer that can leaves them out, so
+                    // the pick is of what is behind.
+                    let ghost = |hit: &ovrig_render::PickHit| {
+                        hit.prim_path
+                            .strip_prefix(ovrig_render::GHOSTS_ROOT)
+                            .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+                    };
+                    for hit in hits.iter().filter(|hit| !ghost(hit)) {
                         prims.push(scene.path_id(&hit.prim_path)?);
                     }
                     session.selection.apply(mode, &prims);
@@ -1222,6 +1244,29 @@ mod tests {
             }]
         );
         assert_eq!(session.selection.lead(), Some(hand));
+    }
+
+    #[test]
+    fn an_onion_skin_ghost_is_not_selected() {
+        let mut scene = NullScene::new();
+        let mut session = Session::new(scene.time_range());
+        let mut renderer = NullRenderer::new(800, 450);
+        renderer.scripted_hits = ["/OvRig/Ghosts/g0/m1", "/Rig/Arm_L/hand_ctl"]
+            .map(|path| PickHit {
+                prim_path: path.into(),
+                world_position: [0.0; 3],
+            })
+            .into();
+        let mut viewport = Viewport::new(Box::new(renderer), 800, 450);
+        let tap = Gesture::Tap {
+            device: PointerDevice::Pen,
+            position: Vec2::new(100.0, 100.0),
+            modifiers: Modifiers::default(),
+        };
+        viewport.handle(&tap, &session, &menu).unwrap();
+        viewport.frame(&mut scene, &mut session).unwrap();
+        let hand = scene.path_id("/Rig/Arm_L/hand_ctl").unwrap();
+        assert_eq!(session.selection.items(), [hand], "what is behind it is");
     }
 
     #[test]

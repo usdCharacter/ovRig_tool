@@ -9,6 +9,7 @@
 use super::json::{obj, Json};
 use super::png;
 use super::server::Answer;
+use crate::hand::Dial;
 use crate::ToolContext;
 use ovrig_core::{Command, SelectMode, Transaction};
 use ovrig_render::raster::Image;
@@ -30,6 +31,29 @@ const USDA_LINES: usize = 160;
 const USDA_WIDTH: usize = 240;
 /// How wide a picture of the viewport is, at most.
 const PICTURE: u32 = 1024;
+
+/// Commands the assistant leaves to the user: a save writes their files.
+pub const NEVER_RUN: [&str; 1] = ["file.save"];
+
+/// Whether a command only changes what is shown, so that it may run with
+/// Edits off.
+pub fn only_shows(id: &str) -> bool {
+    let (tool, rest) = id.split_once('.').unwrap_or((id, ""));
+    match tool {
+        "workspace" | "view" | "picker" | "exec_stack" | "profiler" | "gizmo" | "shape_editor"
+        | "weights" => true,
+        "playback" => rest != "key",
+        "onion_skin" => !rest.starts_with("tangent") && !rest.starts_with("break"),
+        "avar" => rest != "reset",
+        "anim_layers" => rest == "toggle",
+        "deformer_toggles" => rest == "panel",
+        "graph_editor" => rest == "toggle" || rest == "dock" || rest.starts_with("frame"),
+        "noodles" => ["layout", "frame", "frame_selected", "up", "enter"].contains(&rest),
+        "subsets" => !["grow", "shrink"].contains(&rest),
+        "file" => ["edit_text", "opinions"].contains(&rest),
+        _ => false,
+    }
+}
 
 /// What a step in the chat is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -55,7 +79,7 @@ pub struct Done {
     pub step: String,
 }
 
-type Outcome = Result<(Answer, Kind, String), String>;
+pub(super) type Outcome = Result<(Answer, Kind, String), String>;
 
 fn looked(text: String, step: impl Into<String>) -> Outcome {
     let text = if text.len() > MOST_TEXT {
@@ -101,7 +125,11 @@ pub fn describe() -> Json {
         ])
     };
     let op = ["set", "clear", "connect", "define", "remove", "active"];
-    let op: Vec<Json> = op.map(Json::from).into();
+    let op: Vec<Json> = op
+        .into_iter()
+        .chain(super::ops::OPS.iter().map(|(name, _)| *name))
+        .map(Json::from)
+        .collect();
     let edit = obj([
         ("op", obj([("type", "string".into()), ("enum", op.into())])),
         (
@@ -220,7 +248,7 @@ pub fn describe() -> Json {
         ),
         tool(
             "edit_stage",
-            "Changes many things at once: values, keys, connections and prims, as one undo step. Nothing is changed if any edit is wrong. For anything else use edit_usda.",
+            "Changes many things at once: values, keys, connections, prims, and with the other ops all that the app's tools edit, as one undo step. Nothing is changed if any edit is wrong. Send one of the other ops alone, such as {op: curve}, to be told its fields. For anything else use edit_usda.",
             vec![
                 ("label", field("string", "A few words for the undo step, such as Raise the left arm")),
                 ("edits", edits),
@@ -247,8 +275,222 @@ pub fn describe() -> Json {
             ],
             &["label", "old", "new"],
         ),
+        tool(
+            "list_ui",
+            "What the user can do in the app right now: workspaces, tools and their state, every command with its place in the menu, hotkeys, and the panels you built. Use it to explain the app or to find a command to run.",
+            vec![(
+                "filter",
+                field("string", "Only lines holding this, such as onion or graph; everything without it"),
+            )],
+            &[],
+        ),
+        tool(
+            "run_command",
+            "Runs one of the app's commands by its id from list_ui: switch workspace, open or close a tool's panel, change a setting, play. Some need a workspace or a selection first.",
+            vec![("command", field("string", "The id, such as workspace.rig.graph or graph_editor.toggle"))],
+            &["command"],
+        ),
+        tool(
+            "show_panel",
+            "Builds the user a small panel of their own over the viewport: controls for values, the camera and the time, buttons that select prims, run commands, edit the stage or work the app's own UI, and fields to pick a prim in the viewport with. A panel with the same title is replaced, so give all of its items each time.",
+            vec![("title", field("string", "Its title")), ("items", items())],
+            &["title", "items"],
+        ),
+        tool(
+            "look_ui",
+            "What is on the user's screen in the app now: every label with where it is, for use_ui. Look before you press.",
+            vec![
+                ("filter", field("string", "Only lines holding this")),
+                ("picture", field("boolean", "A picture of the window instead, panels and all")),
+                ("window", window()),
+            ],
+            &[],
+        ),
+        tool(
+            "use_ui",
+            "Works any control in the app as the user's own hand does: press, drag, scroll or type on panels, the timeline, the marking menu and the viewport, and press hotkeys. Prefer run_command, select_prims and edit_stage where they do it. Says what came of it.",
+            hand_fields(),
+            &["action"],
+        ),
+        tool(
+            "set_app",
+            "Sets the user's camera or the time: view.yaw, view.pitch, view.distance, view.fov, view.x, view.y, view.z (the point looked at), time.frame, time.start, time.end (what plays). Without a value says what they all are.",
+            vec![
+                ("name", field("string", "Such as view.yaw")),
+                ("value", field("number", "The number")),
+            ],
+            &[],
+        ),
+        tool(
+            "close_panel",
+            "Closes a panel you built.",
+            vec![("title", field("string", "Its title"))],
+            &["title"],
+        ),
     ]
     .into()
+}
+
+fn window() -> Json {
+    field(
+        "string",
+        "A panel in a window of its own: text, opinions or outliner; the main window without it",
+    )
+}
+
+/// What `use_ui` takes.
+fn hand_fields() -> Vec<(&'static str, Json)> {
+    let acts = [
+        "click",
+        "double_click",
+        "menu",
+        "drag",
+        "middle_drag",
+        "hover",
+        "scroll",
+        "type",
+        "key",
+        "dock",
+    ];
+    let acts: Vec<Json> = acts.map(Json::from).into();
+    vec![
+        (
+            "action",
+            obj([
+                ("type", "string".into()),
+                ("enum", acts.into()),
+                (
+                    "description",
+                    "menu opens the marking menu there; dock puts a panel's window back".into(),
+                ),
+            ]),
+        ),
+        (
+            "on",
+            field(
+                "string",
+                "Where: a label on the screen, or a prim's path for its place in the viewport",
+            ),
+        ),
+        ("x", field("number", "Or where, 0 to 1, from look_ui")),
+        ("y", field("number", "0 to 1")),
+        ("to", field("string", "drag: where to, as on")),
+        ("to_x", field("number", "drag: or where to, 0 to 1")),
+        ("to_y", field("number", "0 to 1")),
+        ("lines", field("number", "scroll: below 0 is down")),
+        (
+            "text",
+            field("string", "type: the text, into the open field"),
+        ),
+        ("enter", field("boolean", "type: enter it; true without it")),
+        ("key", field("string", "key: such as space, f or ctrl+z")),
+        (
+            "with",
+            field(
+                "string",
+                "Held meanwhile: shift, ctrl, alt, step or grid, joined with +",
+            ),
+        ),
+        ("window", window()),
+    ]
+}
+
+/// What `show_panel` takes for the things on a panel.
+fn items() -> Json {
+    let kinds = ["slider", "switch", "button", "pick", "text"].map(Json::from);
+    let path = || {
+        let about = "The control or prim; or selected, for the one the user has selected at the time; or pick:LABEL, for the one a pick item holds; or app, for a name of set_app";
+        ("path", field("string", about))
+    };
+    let name = || ("name", field("string", "The avar or attribute, such as ty"));
+    let set = obj([path(), name(), ("value", field("number", "The number"))]);
+    let set = obj([("type", "object".into()), ("properties", set)]);
+    let item = obj([
+        (
+            "kind",
+            obj([("type", "string".into()), ("enum", Vec::from(kinds).into())]),
+        ),
+        ("label", field("string", "What it says")),
+        path(),
+        name(),
+        ("min", field("number", "slider: its low end; pick a range that suits the size of the scene, not the widest allowed. Leave min and max out with app")),
+        ("max", field("number", "slider: its high end")),
+        (
+            "off",
+            field("number", "switch: the value when off; 0 without it"),
+        ),
+        (
+            "on",
+            field("number", "switch: the value when on; 1 without it"),
+        ),
+        (
+            "command",
+            field("string", "button: a command id from list_ui"),
+        ),
+        (
+            "select",
+            obj([
+                ("type", "array".into()),
+                ("items", obj([("type", "string".into())])),
+                ("description", "button: the prims it selects in the viewport, each as in path; empty to clear the selection".into()),
+            ]),
+        ),
+        (
+            "mode",
+            field("string", "select: replace, add, toggle or remove; replace without it"),
+        ),
+        ("sets", obj([("type", "array".into()), ("items", set)])),
+        (
+            "edits",
+            obj([
+                ("type", "array".into()),
+                ("items", obj([("type", "object".into())])),
+                ("description", "button: edits as edit_stage takes them; a path in them may start with selected or pick:LABEL, such as selected.avars:tx".into()),
+            ]),
+        ),
+        (
+            "do",
+            obj([
+                ("type", "array".into()),
+                ("items", obj([("type", "object".into())])),
+                ("description", "button: what it does in the app's own UI, one after another, each as use_ui takes it".into()),
+            ]),
+        ),
+    ]);
+    let item = obj([
+        ("type", "object".into()),
+        ("properties", item),
+        ("required", vec!["kind".into(), "label".into()].into()),
+    ]);
+    let about = "Top to bottom. slider and switch have a path and a name; text with a path and a name shows the value. button has one of command, sets: the values it sets, edits, do, or select: the prims it selects, with a command to run after if you like. pick is a field the user presses before clicking a prim in the viewport, which it then holds.";
+    obj([
+        ("type", "array".into()),
+        ("description", about.into()),
+        ("items", item),
+    ])
+}
+
+/// The lines of `text` that hold `filter`, each under its heading.
+pub fn sift(text: &str, filter: &str) -> String {
+    let filter = filter.trim().to_lowercase();
+    if filter.is_empty() {
+        return text.to_string();
+    }
+    let (mut out, mut heading) = (String::new(), None);
+    for line in text.lines() {
+        if line.ends_with(':') {
+            heading = Some(line);
+        } else if line.to_lowercase().contains(&filter) {
+            if let Some(heading) = heading.take() {
+                out += &format!("{heading}\n");
+            }
+            out += &format!("{line}\n");
+        }
+    }
+    if out.is_empty() {
+        out = format!("Nothing holds {filter:?}. Without a filter everything is listed.");
+    }
+    out
 }
 
 /// Runs a tool.
@@ -270,6 +512,7 @@ pub fn call(
         "view_picture" => view_picture(viewport),
         "select_prims" => select_prims(ctx, arguments),
         "set_frame" => set_frame(ctx, arguments),
+        "set_app" => set_app(ctx, viewport, arguments),
         "set_value" | "edit_stage" | "edit_usda" if !may_edit => Err(
             "Editing is off. Tell the user what you would change, and that the Edits switch on the console (or /edits on) lets you."
                 .into(),
@@ -303,7 +546,7 @@ fn names(scene: &dyn Scene, ids: &[PathId]) -> String {
     paths.join(", ")
 }
 
-fn prim_at(scene: &mut dyn Scene, path: &str) -> Result<PrimInfo, String> {
+pub(crate) fn prim_at(scene: &mut dyn Scene, path: &str) -> Result<PrimInfo, String> {
     scene
         .path_id(path)
         .ok()
@@ -574,17 +817,25 @@ fn view_picture(viewport: &mut Viewport) -> Outcome {
     viewport
         .read_scene(&mut image)
         .map_err(|e| format!("The viewport cannot be pictured: {e}"))?;
-    let data = png::base64(&png::encode(&png::shrink(&image, PICTURE)));
+    Ok((
+        pictured(&image),
+        Kind::Looked,
+        "Looked at the viewport".into(),
+    ))
+}
+
+/// An answer that is a picture.
+pub(super) fn pictured(image: &Image) -> Answer {
+    let data = png::base64(&png::encode(&png::shrink(image, PICTURE)));
     let picture = obj([
         ("type", "image".into()),
         ("data", data.into()),
         ("mimeType", "image/png".into()),
     ]);
-    let answer = Answer {
+    Answer {
         content: vec![picture],
         failed: false,
-    };
-    Ok((answer, Kind::Looked, "Looked at the viewport".into()))
+    }
 }
 
 fn select_prims(ctx: &mut ToolContext<'_>, arguments: &Json) -> Outcome {
@@ -615,8 +866,32 @@ fn set_frame(ctx: &mut ToolContext<'_>, arguments: &Json) -> Outcome {
     ))
 }
 
+fn set_app(ctx: &mut ToolContext<'_>, viewport: &mut Viewport, arguments: &Json) -> Outcome {
+    let name = arguments.get("name").str().filter(|n| !n.is_empty());
+    let value = arguments.get("value");
+    let value = value.num().or_else(|| value.str()?.trim().parse().ok());
+    let step = match (name, value) {
+        (Some(name), Some(value)) => {
+            Dial::named(name)?.set(value, ctx.session, viewport);
+            Some(format!("Set {name} to {value}"))
+        }
+        (Some(name), None) => {
+            Dial::named(name)?;
+            None
+        }
+        (None, Some(_)) => return Err("name is missing, such as view.yaw.".into()),
+        (None, None) => None,
+    };
+    let all = Dial::ALL.map(|(n, dial)| format!("{n} = {:.4}", dial.get(ctx.session, viewport)));
+    let text = all.join("\n");
+    match step {
+        Some(step) => Ok((Answer::text(text), Kind::Showed, step)),
+        None => looked(text, "Looked at the camera and the time"),
+    }
+}
+
 /// The attribute a `set` writes, once it is sure the write would show.
-fn settable(scene: &mut dyn Scene, path: &str, count: usize) -> Result<PathId, String> {
+pub(super) fn settable(scene: &mut dyn Scene, path: &str, count: usize) -> Result<PathId, String> {
     let (prim_path, name) = path
         .split_once('.')
         .ok_or_else(|| format!("{path:?} is no attribute path, such as /Rig/Hand.avars:tx."))?;
@@ -673,7 +948,7 @@ fn settable(scene: &mut dyn Scene, path: &str, count: usize) -> Result<PathId, S
 
 /// The numbers a set gives. Small models write one number, a number in
 /// quotes or `value` where a list is asked for; what is meant is plain.
-fn numbers(edit: &Json) -> Option<Vec<f64>> {
+pub(super) fn numbers(edit: &Json) -> Option<Vec<f64>> {
     let number = |v: &Json| {
         v.num()
             .or_else(|| v.str()?.trim().parse().ok())
@@ -697,7 +972,12 @@ fn numbers(edit: &Json) -> Option<Vec<f64>> {
     all.filter(|v| !v.is_empty())
 }
 
-fn command(scene: &mut dyn Scene, edit: &Json, notes: &mut Vec<String>) -> Result<Command, String> {
+/// The command an edit asks for, once it is sure it makes sense.
+pub(super) fn command(
+    scene: &mut dyn Scene,
+    edit: &Json,
+    notes: &mut Vec<String>,
+) -> Result<Command, String> {
     let word = |key: &str| {
         edit.get(key)
             .str()
@@ -776,7 +1056,7 @@ fn command(scene: &mut dyn Scene, edit: &Json, notes: &mut Vec<String>) -> Resul
             prim: prim_at(scene, word("path")?)?.path,
             active: edit.get("active").bool().ok_or("active is missing.")?,
         }),
-        other => Err(format!("There is no op {other:?}.")),
+        other => super::ops::read(scene, other, edit),
     }
 }
 
@@ -813,7 +1093,7 @@ fn set_value(ctx: &mut ToolContext<'_>, arguments: &Json) -> Outcome {
     edit_stage(ctx, &obj([("label", label.into()), ("edits", edits)]))
 }
 
-fn edit_stage(ctx: &mut ToolContext<'_>, arguments: &Json) -> Outcome {
+pub(super) fn edit_stage(ctx: &mut ToolContext<'_>, arguments: &Json) -> Outcome {
     let label = arguments.get("label").str().unwrap_or("Assistant").trim();
     let label: String = label.chars().take(60).collect();
     let edits = arguments.get("edits").items();
@@ -1148,6 +1428,66 @@ mod tests {
     }
 
     #[test]
+    fn every_op_is_read_and_says_what_it_takes() {
+        let mut bench = Bench::new();
+        let control = bench.control();
+        for (op, takes) in super::super::ops::OPS {
+            let edit = format!(r#"{{"label":"x","edits":[{{"op":"{op}"}}]}}"#);
+            let (said, kind) = bench.call(true, "edit_stage", &edit);
+            assert_eq!(kind, Kind::Failed, "{op}");
+            assert!(said.contains(takes), "{op}: {said}");
+        }
+        let mut read = |text: &str| {
+            let edit = Json::parse(&text.replace("CTRL", &control)).unwrap();
+            command(&mut bench.scene, &edit, &mut Vec::new()).unwrap()
+        };
+        assert!(matches!(
+            read(
+                r#"{"op":"curve","attribute":"CTRL.avars:tx","edit":"move","times":[1,5],"dt":2}"#
+            ),
+            Command::EditCurve { .. }
+        ));
+        assert!(matches!(
+            read(r#"{"op":"curve","attribute":"CTRL.avars:tx","edit":"replace","keys":[[9,1],[1,0]]}"#),
+            Command::EditCurve { edit: ovrig_types::CurveEdit::Replace { keys, .. }, .. } if keys[0].time == 1.0
+        ));
+        assert!(matches!(
+            read(r#"{"op":"add_arc","path":"CTRL","kind":"reference","asset":"a.usda"}"#),
+            Command::AddArc { arc, .. } if arc.scale == 1.0 && arc.asset == "a.usda"
+        ));
+        assert!(matches!(
+            read(r#"{"op":"weight","path":"CTRL","edit":"values","points":[[3,0.5]]}"#),
+            Command::Weight {
+                edit: ovrig_types::WeightEdit::Sparse { .. },
+                ..
+            }
+        ));
+        assert!(matches!(
+            read(r#"{"op":"subset","mesh":"CTRL","name":"a","edit":"create","values":[1,2]}"#),
+            Command::Subset { .. }
+        ));
+        assert_eq!(
+            read(r#"{"op":"time_range","start":1,"end":"48"}"#),
+            Command::SetTimeRange {
+                start: 1.0,
+                end: 48.0
+            }
+        );
+    }
+
+    #[test]
+    fn the_camera_and_the_time_are_set_and_said() {
+        let mut bench = Bench::new();
+        let (said, kind) = bench.call(false, "set_app", r#"{"name":"view.yaw","value":"90"}"#);
+        assert_eq!(kind, Kind::Showed);
+        assert!(said.contains("view.yaw = 90.0000"), "{said}");
+        assert_eq!(bench.viewport.camera.yaw, 90.0);
+        assert_eq!(bench.call(false, "set_app", "{}").1, Kind::Looked);
+        let (_, kind) = bench.call(false, "set_app", r#"{"name":"view.roll","value":1}"#);
+        assert_eq!(kind, Kind::Failed);
+    }
+
+    #[test]
     fn showing_selects_and_moves_the_time() {
         let mut bench = Bench::new();
         let control = bench.control();
@@ -1169,6 +1509,9 @@ mod tests {
         let mut bench = Bench::new();
         for tool in describe().items() {
             let name = tool.get("name").str().unwrap();
+            if super::super::ANSWERS.contains(&name) {
+                continue;
+            }
             let (said, _) = bench.call(true, name, "{}");
             assert!(!said.contains("There is no tool"), "{name}");
         }

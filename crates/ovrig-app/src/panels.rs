@@ -127,6 +127,10 @@ fn types(chord: &KeyChord) -> bool {
     !chord.ctrl && !chord.alt && (chord.key == "space" || chord.key.chars().count() == 1)
 }
 
+fn on_close(docked: &ovrig_core::Docked, at: Vec2) -> bool {
+    docked.panel.closes() && grip::close(grip::split(docked.place).0).contains(at)
+}
+
 impl App {
     /// The panels that should have windows of their own, in the order they
     /// left the main window.
@@ -156,6 +160,11 @@ impl App {
             view.size = size;
             view.fresh = true;
         }
+    }
+
+    /// What a panel's window showed last.
+    pub(crate) fn panel_list(&self, panel: Panel) -> Option<&DrawList> {
+        self.panels.get(&panel).map(|v| &v.list)
     }
 
     /// The size the app has for a panel's window, if it has one.
@@ -210,6 +219,7 @@ impl App {
             }
             PointerPhase::Hover => {
                 self.session.undocked.hot = self.grip_under(at);
+                self.session.undocked.close_hot = self.close_under(at);
                 false
             }
             _ => false,
@@ -221,7 +231,18 @@ impl App {
         if self.viewport.menu_open() || self.host.modal(&self.session) {
             return None;
         }
-        self.session.undocked.grip_at(at, grip::HEIGHT)
+        let docked = self.session.undocked.grip_at(at, grip::HEIGHT)?;
+        // The x on it is the panel's own.
+        (!on_close(&docked, at)).then_some(docked)
+    }
+
+    /// The docked panel whose x is under `at`, when nothing is over it.
+    fn close_under(&self, at: Vec2) -> Option<Panel> {
+        if self.viewport.menu_open() || self.host.modal(&self.session) {
+            return None;
+        }
+        let docked = self.session.undocked.grip_at(at, grip::HEIGHT)?;
+        on_close(&docked, at).then_some(docked.panel)
     }
 
     fn grip_under(&self, at: Vec2) -> Option<Panel> {

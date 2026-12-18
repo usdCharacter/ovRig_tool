@@ -13,7 +13,7 @@ stay in the viewport, and a pen is enough for all of it.
 
 ## The workflow
 
-1. **Capture.** N, or Note on the pull tab at the viewport's top. Playback
+1. **Capture.** N, or Note on the marking menu. Playback
    stops and the frame is taken clean, without controls, handles or panels.
    The app's HUDs go away, a red frame shows that the pen now draws, and the
    first stroke can follow at once: there is no dialog. N on a frame that

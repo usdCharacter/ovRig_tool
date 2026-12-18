@@ -19,6 +19,14 @@ use std::sync::{Arc, Mutex};
 
 /// Names another `claude` to run.
 pub const PROGRAM_VAR: &str = "OVRIG_CLAUDE";
+/// Names a gateway to ask through from the start, as `/server` does.
+pub const SERVER_VAR: &str = "OVRIG_ASSISTANT_SERVER";
+/// Names the model to ask for from the start, as `/model` does.
+pub const MODEL_VAR: &str = "OVRIG_ASSISTANT_MODEL";
+/// Names the effort to ask for from the start, as `/effort` does.
+pub const EFFORT_VAR: &str = "OVRIG_ASSISTANT_EFFORT";
+/// The efforts Claude Code takes, least first.
+pub const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 /// Rounds of tool use in one reply.
 const MOST_TURNS: &str = "40";
 
@@ -31,6 +39,8 @@ pub struct Question {
     pub system: String,
     /// The model, by Claude Code's name for it; its own default when none.
     pub model: Option<String>,
+    /// How hard to think, one of [`EFFORTS`]; the model's own when none.
+    pub effort: Option<String>,
     /// The tools, as MCP describes them.
     pub tools: Json,
     /// A gateway to ask through, such as Switchyard, in place of the one
@@ -41,6 +51,8 @@ pub struct Question {
 /// Something that happened to a reply.
 #[derive(Debug)]
 pub enum Event {
+    /// The model that answers, by its full name.
+    Model(String),
     /// More of the answer.
     Text(String),
     /// A tool to run; its answer goes back through the call.
@@ -121,12 +133,30 @@ fn host(address: &str) -> &str {
     rest.split(':').next().unwrap_or_default()
 }
 
-/// Whether a gateway may be asked at `text`. Claude Code shows a gateway
-/// its sign in or a key, so one on another machine has to be https.
+/// Whether a gateway may be asked at `text`.
 pub fn is_address(text: &str) -> bool {
-    let here = ["localhost", "127.0.0.1", "[::1]"].contains(&host(text));
-    let plain = text.starts_with("http://") && here;
-    (plain || text.starts_with("https://")) && !host(text).is_empty() && !text.contains('@')
+    let schemed = text.starts_with("http://") || text.starts_with("https://");
+    schemed && !host(text).is_empty() && !text.contains('@')
+}
+
+/// Whether what is sent to an address can be read on the way there: plain
+/// http to another machine.
+pub fn is_open(address: &str) -> bool {
+    let here = ["localhost", "127.0.0.1", "[::1]"].contains(&host(address));
+    !address.starts_with("https://") && !here
+}
+
+/// The gateway a question goes to, if any: the one the console has, else the
+/// one Claude Code's environment names.
+pub fn gateway(server: Option<&str>) -> Option<String> {
+    gateway_in(server, |name| std::env::var(name).ok())
+}
+
+fn gateway_in(server: Option<&str>, set: impl Fn(&str) -> Option<String>) -> Option<String> {
+    server
+        .map(str::to_string)
+        .or_else(|| set("ANTHROPIC_BASE_URL").filter(|v| !v.is_empty()))
+        .filter(|address| !is_anthropic(address))
 }
 
 /// Whether an address is Anthropic's own and not a gateway's.
@@ -140,18 +170,31 @@ fn is_anthropic(address: &str) -> bool {
 /// would bill them and not the sign in.
 fn route(command: &mut Command, question: &Question, set: impl Fn(&str) -> Option<String>) {
     let given = |name: &str| set(name).filter(|v| !v.is_empty());
-    let gateway = question
-        .server
-        .clone()
-        .or_else(|| given("ANTHROPIC_BASE_URL"))
-        .filter(|address| !is_anthropic(address));
-    let Some(gateway) = gateway else {
+    let Some(gateway) = gateway_in(question.server.as_deref(), &set) else {
         command
             .env_remove("ANTHROPIC_API_KEY")
             .env_remove("ANTHROPIC_AUTH_TOKEN");
         return;
     };
-    command.env("ANTHROPIC_BASE_URL", gateway);
+    let keyed = ["ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY"]
+        .iter()
+        .any(|name| given(name).is_some());
+    if is_open(&gateway) && !keyed {
+        // Claude Code shows a gateway without a key its own sign in, which
+        // has no business on an open wire. A token of no worth goes there
+        // in its place, and what else could sign in is taken out.
+        command.env("ANTHROPIC_AUTH_TOKEN", "ovrig");
+        for (name, _) in std::env::vars_os() {
+            if name.to_string_lossy().starts_with("CLAUDE_CODE_") {
+                command.env_remove(name);
+            }
+        }
+    }
+    command
+        .env("ANTHROPIC_BASE_URL", gateway)
+        // No calls on the side, such as for a title nobody sees.
+        .env("CLAUDE_CODE_DISABLE_TERMINAL_TITLE", "1")
+        .env("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1");
     let model = question.model.clone().or_else(|| given("ANTHROPIC_MODEL"));
     if let Some(model) = model {
         // A gateway knows its own routes alone, so what Claude Code asks
@@ -270,6 +313,9 @@ fn run(question: &Question, running: &Running, send: &Sender<Event>) -> Result<(
     if let Some(model) = &question.model {
         command.args(["--model", model]);
     }
+    if let Some(effort) = &question.effort {
+        command.args(["--effort", effort]);
+    }
     route(&mut command, question, |name| std::env::var(name).ok());
     command
         .current_dir(&scratch.0)
@@ -299,7 +345,11 @@ fn run(question: &Question, running: &Running, send: &Sender<Event>) -> Result<(
     let mut lines = Lines::default();
     for line in BufReader::new(stdout.ok_or("Claude Code has no output")?).lines() {
         let Ok(line) = line else { break };
-        if let Some(text) = lines.read(&line) {
+        let text = lines.read(&line);
+        if let Some(model) = lines.model.take() {
+            let _ = send.send(Event::Model(model));
+        }
+        if let Some(text) = text {
             let _ = send.send(Event::Text(text));
         }
         if lines.over.is_some() {
@@ -328,6 +378,8 @@ struct Lines {
     spoke: bool,
     /// The next text follows a tool, so it starts a paragraph.
     gap: bool,
+    /// The model that answers, once it is known.
+    model: Option<String>,
     /// How it ended, once it has.
     over: Option<Result<(), String>>,
 }
@@ -337,6 +389,10 @@ impl Lines {
     fn read(&mut self, line: &str) -> Option<String> {
         let data = Json::parse(line).ok()?;
         match data.get("type").str()? {
+            "system" if data.get("subtype").str() == Some("init") => {
+                self.model = data.get("model").str().map(str::to_string);
+                None
+            }
             "stream_event" => {
                 let event = data.get("event");
                 match event.get("type").str()? {
@@ -418,21 +474,21 @@ mod tests {
         let haiku = &set["ANTHROPIC_DEFAULT_HAIKU_MODEL"];
         assert_eq!(haiku.as_deref(), Some("switchyard"));
         assert!(!is_anthropic("http://anthropic.com.example:1/"));
-        for good in [
-            "http://[::1]:4000",
-            "http://localhost:4000",
-            "https://gate.example/v",
-        ] {
-            assert!(is_address(good), "{good}");
-        }
-        for bad in [
-            "http://gate.example",
-            "http://localhost.example",
-            "http://localhost@gate.example",
-            "https://",
-            "gate",
-        ] {
+        for bad in ["http://localhost@gate.example", "https://", "gate"] {
             assert!(!is_address(bad), "{bad}");
+        }
+        // The sign in goes to a gateway here or over https, and to no other.
+        for (address, open) in [
+            ("http://[::1]:4000", false),
+            ("http://localhost:4000", false),
+            ("https://gate.example/v", false),
+            ("http://192.168.0.5:4000", true),
+            ("http://localhost.example", true),
+        ] {
+            assert!(is_address(address), "{address}");
+            let token = keys(&plain, address).get("ANTHROPIC_AUTH_TOKEN").cloned();
+            let want = open.then(|| Some("ovrig".to_string()));
+            assert_eq!(token, want, "{address}");
         }
     }
 
@@ -446,6 +502,9 @@ mod tests {
     fn text_comes_as_it_is_said_and_a_tool_parts_paragraphs() {
         let start = r#"{"type":"stream_event","event":{"type":"message_start"}}"#;
         let mut lines = Lines::default();
+        let init = r#"{"type":"system","subtype":"init","model":"claude-x"}"#;
+        assert_eq!(lines.read(init), None);
+        assert_eq!(lines.model.as_deref(), Some("claude-x"));
         assert_eq!(lines.read(start), None);
         assert_eq!(lines.read(&delta("Look")), Some("Look".into()));
         assert_eq!(lines.read(&delta("ing")), Some("ing".into()));

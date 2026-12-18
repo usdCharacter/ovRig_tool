@@ -1,4 +1,4 @@
-# The assistant's console: dropped and put away by Shift+~ and by its tab,
+# The assistant's console: dropped and put away by Shift+~,
 # its keyboard, its commands and its switch. Nothing is asked, so it needs
 # no Claude Code and no network.
 #
@@ -16,9 +16,9 @@ key shift+~
 wait 20
 expect tool assistant closed keys=no
 
-# The tab does for a pen. A tap on the scene gives the keyboard back and
+# A tap on the scene gives the keyboard back and
 # leaves the console down.
-tap assistant tab
+key shift+~
 wait 20
 expect tool assistant open keys=yes
 click 0.2 0.9
@@ -39,6 +39,10 @@ expect tool assistant edits=on
 type /help
 wait 5
 expect tool assistant asked=0 errors=0
+write /effort low
+key enter
+wait 5
+expect tool assistant effort=low asked=0 panels=0
 
 # Typed keys are the console's: space does not play.
 write two words

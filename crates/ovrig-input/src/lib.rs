@@ -202,6 +202,11 @@ impl GestureRecognizer {
             .collect()
     }
 
+    /// Whether a button, a pen or a finger is down.
+    pub fn touching(&self) -> bool {
+        !self.contacts.is_empty()
+    }
+
     /// Feeds one sample.
     pub fn feed(&mut self, sample: &PointerSample) -> Vec<Gesture> {
         let mut out = Vec::new();
@@ -672,6 +677,11 @@ impl InputMap {
     /// Binds a chord, replacing any earlier binding.
     pub fn bind(&mut self, chord: KeyChord, action: Action) {
         self.keys.insert(chord, action);
+    }
+
+    /// Every binding: the keys to press and what they do.
+    pub fn bindings(&self) -> impl Iterator<Item = (&KeyChord, &Action)> {
+        self.keys.iter()
     }
 
     /// The action for a gesture that is a command by itself.

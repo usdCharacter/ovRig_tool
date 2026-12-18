@@ -24,6 +24,7 @@ pub use panels::{PanelInput, PanelWindow, Pulled};
 
 #[cfg(feature = "window")]
 mod chrome;
+mod hand;
 pub mod icon;
 #[cfg(feature = "window")]
 #[allow(unsafe_code)]
@@ -310,6 +311,8 @@ pub struct App {
     dock_hint: Option<(Panel, f32)>,
     /// A docked panel's grip the pointer holds in the main window.
     grip: Option<panels::GripHold>,
+    /// What the assistant asked of the app, while it is done.
+    turn: Option<hand::Turn>,
 }
 
 fn timeline_rect(width: u32, height: u32) -> Rect {
@@ -392,6 +395,7 @@ impl App {
             panels: Default::default(),
             dock_hint: None,
             grip: None,
+            turn: None,
         })
     }
 
@@ -1673,7 +1677,8 @@ impl App {
             return Ok(());
         }
         self.host
-            .serve(&mut self.session, self.scene.as_mut(), &mut self.viewport)
+            .serve(&mut self.session, self.scene.as_mut(), &mut self.viewport)?;
+        self.serve_hand()
     }
 
     /// How many frames the scene's background workers have warmed.
@@ -1698,6 +1703,38 @@ impl App {
 mod tests {
     use super::*;
     use ovrig_types::{PointerDevice, PointerPhase};
+
+    #[test]
+    fn the_app_tells_what_it_can_do_and_runs_it() {
+        let mut scene = ovrig_scene::NullScene::new();
+        let mut host = Host::new(&scene).unwrap();
+        let mut session = Session::new(ovrig_scene::Scene::time_range(&scene));
+        let renderer = Box::new(ovrig_render::NullRenderer::new(800, 450));
+        let mut viewport = Viewport::new(renderer, 800, 450);
+        let view = viewport.view().clone();
+        let told = host.survey(&mut session, &mut scene, &view);
+        for line in [
+            "workspace.animate - Animate [now]",
+            "onion_skin.toggle - ",
+            "Shift+v - view.cube",
+            "view.frame - ",
+        ] {
+            assert!(told.contains(line), "{line} in {told}");
+        }
+        assert!(!told.contains("assistant.stop"));
+        let mut run =
+            |id: &str, session: &mut Session| host.run(id, session, &mut scene, &mut viewport);
+        let said = run("onion_skin.toggle", &mut session).unwrap();
+        assert!(said.contains("is now"), "{said}");
+        assert!(session.onion.enabled);
+        run("view.frame", &mut session).unwrap();
+        run("workspace.rig.graph", &mut session).unwrap();
+        assert_eq!(session.workspace, "rig.graph");
+        for unknown in ["onion_skin.toggle", "assistant.toggle", "rm -rf", ""] {
+            let why = run(unknown, &mut session).unwrap_err();
+            assert!(why.contains("no command"), "{why}");
+        }
+    }
 
     #[test]
     fn shift_tilde_drops_the_console_and_puts_it_away() {

@@ -30,6 +30,10 @@ jobs:
         run: |
           python3 tools/check_layers.py --self-test
           python3 tools/check_layers.py
+      - name: Check that every interaction is connected
+        run: |
+          python3 tools/check_connected.py --self-test
+          python3 tools/check_connected.py
 
   no-usd:
     name: libraries and Rust without OpenUSD (${{ matrix.os }})

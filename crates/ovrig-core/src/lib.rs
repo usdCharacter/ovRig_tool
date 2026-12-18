@@ -519,6 +519,12 @@ impl Panel {
         Panel::ALL.into_iter().find(|p| p.name() == name)
     }
 
+    /// Whether its grip has an x that closes it. The outliner is part of
+    /// its workspace and is always open.
+    pub fn closes(self) -> bool {
+        self != Panel::Outliner
+    }
+
     /// The title of its window.
     pub fn title(self) -> &'static str {
         match self {
@@ -548,6 +554,8 @@ pub struct Undocked {
     /// The docked panel whose grip the pointer is on or holds: its pill is
     /// lit.
     pub hot: Option<Panel>,
+    /// The docked panel whose x the pointer is on.
+    pub close_hot: Option<Panel>,
 }
 
 /// A panel docked in the main window, as drawn this frame.

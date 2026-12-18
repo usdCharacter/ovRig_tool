@@ -48,6 +48,7 @@ cargo test
 cargo run -p ovrig-app -- --workspace animate
 cargo run -p ovrig-app -- --workspace rig.graph --frames 24
 python3 tools/check_layers.py
+python3 tools/check_connected.py
 ```
 
 With a rig on stage, build OpenUSD, the RigExec SDK from usdRig, then ovRig:
@@ -63,10 +64,25 @@ the options for the ovrtx, Metal and Vulkan backends.
 
 ## The assistant
 
-Shift+~ drops a console from the top of the viewport; the tab there does the
-same for a pen. Ask about the stage or the rig, or ask for a change: it works on
-the scene directly, each change one undo step, and never saves. The Edits
-button makes it look only. `/help` lists its commands.
+Shift+~ drops a console from the top of the viewport. Ask about the stage or
+the rig, or ask for a change: it works on the scene directly, each change one
+undo step, and never saves. The Edits button makes it look only. `/help` lists
+its commands.
+
+It knows the app's commands and hotkeys and can run them, so you can ask how to
+do something, or to have an editor opened. Ask for a panel and it builds one
+over the viewport, with sliders, switches and buttons on the controls you name
+or on whatever is selected. Its buttons can select prims too, and it can have a
+field that takes the prim you click next in the viewport.
+A panel lasts until you close it or the app.
+
+Whatever you can do in the app, it can do or put on a panel: every edit of the
+stage, every command, the camera and the time, and for the rest it presses,
+drags and types on the app's own UI as you would. Opening, saving and sharing
+files and the clipboard stay yours.
+
+The Effort button, or `/effort low` up to `max`, sets how hard the model thinks.
+`/model` changes the model, and the console's first line says which one answers.
 
 It runs [Claude Code](https://claude.com/claude-code), which has to be
 installed and signed in; `OVRIG_CLAUDE` names the program when it is not on
@@ -78,9 +94,12 @@ To ask through a gateway such as
 [Switchyard](https://github.com/NVIDIA-NeMo/Switchyard), start it and type
 `/server http://127.0.0.1:4000 switchyard`: its address, then the name of its
 route. Or set `ANTHROPIC_BASE_URL`, `ANTHROPIC_MODEL` and, if the gateway wants
-a key, `ANTHROPIC_AUTH_TOKEN` before starting ovRig. Without a key of its own
-the gateway is shown your Claude sign in, as Claude Code does with any gateway,
-so use one you trust.
+a key, `ANTHROPIC_AUTH_TOKEN` before starting ovRig. `OVRIG_ASSISTANT_SERVER`
+and `OVRIG_ASSISTANT_MODEL` set the same for ovRig alone and leave your other
+Claude Code as it is; `OVRIG_ASSISTANT_EFFORT` sets the effort it starts with. A
+gateway with no key set is shown your Claude sign in, as Claude Code does with any gateway, unless it is
+on another machine over plain http: that one never sees it, but what you ask
+still crosses the network unencrypted.
 
 Drawover notes are [designed](docs/drawover.md), not built yet.
 

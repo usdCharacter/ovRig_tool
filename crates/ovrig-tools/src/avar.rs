@@ -223,7 +223,7 @@ pub fn scrubbed(channel: &Channel, start: f64, dx: f32, scale: f64) -> f64 {
 
 /// The time an edit is written at: rest values in the rig workspaces, a
 /// key at the current time when animating.
-fn write_time(session: &Session) -> f64 {
+pub(crate) fn write_time(session: &Session) -> f64 {
     if session.workspace.starts_with("rig") {
         f64::NAN
     } else {
@@ -233,7 +233,7 @@ fn write_time(session: &Session) -> f64 {
 
 /// A backend without interactive overrides still commits on release; the
 /// preview just does not show until then.
-fn tolerate_unavailable(result: Result<()>) -> Result<()> {
+pub(crate) fn tolerate_unavailable(result: Result<()>) -> Result<()> {
     match result {
         Err(e) if e.status == Status::Unavailable => Ok(()),
         other => other,

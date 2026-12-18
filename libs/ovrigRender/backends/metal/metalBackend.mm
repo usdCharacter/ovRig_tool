@@ -2362,8 +2362,17 @@ private:
         [encoder setFragmentBytes:&u length:sizeof(u) atIndex:0];
         [encoder setFragmentBuffer:_materials offset:0 atIndex:1];
         [encoder setFragmentBuffer:_geomTable offset:0 atIndex:3];
-        DrawGeoms(encoder, opaque, true);
-        DrawGeoms(encoder, translucent, true);
+        // A ghost is not a thing to pick: the pick is of what is behind.
+        const auto things = [this](std::vector<uint32_t> order) {
+            order.erase(std::remove_if(order.begin(), order.end(),
+                                       [this](uint32_t d) {
+                                           return _draws[d].store == &_ghosts;
+                                       }),
+                        order.end());
+            return order;
+        };
+        DrawGeoms(encoder, things(opaque), true);
+        DrawGeoms(encoder, things(translucent), true);
         [encoder endEncoding];
     }
 

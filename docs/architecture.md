@@ -1691,7 +1691,9 @@ ovRig_tool/
     ovrig-scene  ovrig-render  ovrig-deform  ovrig-graph  ovrig-live
     ovrig-viewport  ovrig-timeline  ovrig-tools  ovrig-workspace  ovrig-app
   tools/check_layers.py   the boundary check (run by CI)
+  tools/check_connected.py  every interaction reaches the assistant (run by CI)
   layers.json             the allowed crate edges, unsafe files, header includes and library links
+  connections.json        the interactions left out on purpose, with the reason
 ```
 
 ## Building
@@ -1765,17 +1767,47 @@ which renderer it used and why, which is how CI runs it. Building with
    draw yet is listed in [metal.md](metal.md).
 6. **Assistant.** The AI Assistant's local MCP server, hosted by the app.
 
-   A console that drops from the viewport's top on Shift+~, or by the tab
-   there. `assistant/claude.rs` runs the user's own Claude Code headless, one
+   A console that drops from the viewport's top on Shift+~.
+   `assistant/claude.rs` runs the user's own Claude Code headless, one
    process a reply, with every built-in tool off; `assistant/server.rs` is
    an MCP server on 127.0.0.1 that lives as long as the reply and takes a key
    made for it; `assistant/toolbox.rs` is what it may do. The calls run in
    `Tool::serve`, between two frames on the app's thread, and wait while a
    drag holds the stage. An edit needs the Edits switch, on at each start,
-   and is one undo step: `set_value` for one value, which is what a small model gets
-   right, `edit_stage` for many values, keys, connections and
+   and is one undo step: `set_value` for one value, which is what a small
+   model gets right, `edit_stage` for many values, keys, connections and
    prims, checked whole before anything is written, and `edit_usda` for
    everything else, through the same call as the text editor. Without a
    gateway the API keys in the environment are taken out, so the sign in is
    used; with one (`/server`, or ANTHROPIC_BASE_URL) they are the gateway's
    and stay. The system prompt is kept to three short paragraphs.
+
+   What the app can do is asked for rather than told: `list_ui` searches
+   the menus, hotkeys and tools as they are at that moment and `run_command`
+   runs one, through `Tool::asks_app` and `Host::run`, and answers with the
+   menu label before and after, which is how the model sees a switch's
+   state. It cannot save. `show_panel` builds a panel of sliders, switches
+   and buttons (`assistant/panel.rs`) that edits as any tool does: a preview
+   while dragged and one undo step when let go. Items can be on a fixed prim,
+   on the selection's lead or on what a pick item holds; `Panels::follow`
+   finds their attributes again when that changes. Panels are not saved.
+
+   Every interaction is connected to it, and `tools/check_connected.py`
+   fails when one is not:
+   - Every edit of the stage. Each variant of `Command` and of the `*Edit`
+     enums has an op of `edit_stage` (`assistant/ops.rs`), which a panel's
+     button takes too. An op sent alone answers with its fields, so the tool's
+     description stays short.
+   - All input. `use_ui` is a `hand::Hand`, which `ovrig-app/src/hand.rs`
+     plays through the entry points the shell feeds (`App::pointer`, `key`,
+     `text`, `scroll`, `panel_input`), so a new panel is reached with nothing
+     written for it. It finds its way by the text in the overlay's draw list
+     (`look_ui`). The assistant's own console is not there for it, and it waits
+     while the user drags.
+   - Every command. What no menu and no hotkey names is in `UNLISTED`.
+
+   What is left out is in `connections.json` with its reason. Refused as it
+   runs: saving, the clipboard, and what `Tool::users_own` claims, the file
+   browser and the live panel. The camera and the time are `set_app`, or
+   `path: "app"` on a panel. The check reads source: it sees that an edit or
+   an input is used there, and the tests see that it works.
