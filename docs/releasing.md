@@ -86,6 +86,11 @@ runtime is still exercised; such a build cannot be notarized. When Apple
 rejects a submission, the job prints its report; `notarization-log.yml`
 fetches it again later from the submission ID.
 
+To test the secrets without signing anything, run Actions > signing check:
+it lists which of the six are set, signs in to Apple's notary service with
+the App Store Connect key, and checks that the certificate imports and holds
+`MACOS_SIGNING_IDENTITY`.
+
 `tools/test_sign_macos.py` checks the script's gate and order with mocked
 tools on macOS; the release workflow runs it before signing.
 
