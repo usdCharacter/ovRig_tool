@@ -115,7 +115,7 @@ Run it with the launcher in this folder, which sets the library and OpenUSD
 plugin paths the app needs:
 
   {launcher}
-  {launcher} --layer usdRig{sep}examples{sep}ArmShotAnim.usda --workspace animate
+  {launcher} --layer {examples}{sep}ArmShotAnim.usda --workspace animate
   {launcher} --layer FILE.usda --workspace rig.graph
 
 With no arguments it opens the rolling-ball tutorial. An unknown argument
@@ -141,10 +141,11 @@ NOTES = {
         "ask before the first run.\n"
     ),
     "macos": (
-        "The viewport draws with ovRig's Metal backend. Apple silicon, macOS 13\n"
-        "or later. The app is not signed or notarized: after unpacking, run\n"
-        "  xattr -dr com.apple.quarantine .\n"
-        "in this folder once, or macOS will refuse to open the libraries.\n"
+        "Open ovRig.app, or run ./ovrig from Terminal (it runs the app's launcher,\n"
+        "ovRig.app/Contents/MacOS/ovRig). The example rigs are inside the app, in\n"
+        "ovRig.app/Contents/Resources/usdRig. The viewport draws with ovRig's Metal\n"
+        "backend. Apple silicon, macOS 13 or later. Published releases are signed\n"
+        "with a Developer ID and notarized by Apple.\n"
     ),
 }
 
@@ -268,6 +269,42 @@ def msvc_runtime(bin_dir: Path) -> None:
         shutil.copy2(dll, bin_dir / dll.name)
 
 
+INFO_PLIST = """<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" \\
+"http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleExecutable</key><string>ovRig</string>
+  <key>CFBundleIdentifier</key><string>org.usdrig.ovRig</string>
+  <key>CFBundleName</key><string>ovRig</string>
+  <key>CFBundleDisplayName</key><string>ovRig</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleShortVersionString</key><string>{version}</string>
+  <key>CFBundleVersion</key><string>{version}</string>
+  <key>LSMinimumSystemVersion</key><string>13.0</string>
+  <key>NSHighResolutionCapable</key><true/>
+</dict>
+</plist>
+"""
+
+
+def macos_app(stage: Path, version: str, plugin_dirs: list[str]) -> Path:
+    """ovRig.app: the compiled launcher in Contents/MacOS, the payload in
+    Contents/Resources, so the whole app signs and notarizes as one unit
+    (the layout of usdRig's usdRigView.app). Returns Contents/Resources."""
+    contents = stage / "ovRig.app" / "Contents"
+    (contents / "MacOS").mkdir(parents=True)
+    (contents / "Info.plist").write_text(INFO_PLIST.format(version=version))
+    subprocess.run(
+        ["clang", "-O2", "-Wall", "-Werror", "-mmacosx-version-min=13.0",
+         f"-DOVRIG_PLUGIN_DIRS=\"{':'.join(plugin_dirs)}\"",
+         "-o", str(contents / "MacOS" / "ovRig"), str(ROOT / "tools" / "macos_launcher.c")],
+        check=True)
+    # For Terminal: ./ovrig runs the launcher, as on Linux.
+    (stage / "ovrig").symlink_to("ovRig.app/Contents/MacOS/ovRig")
+    return contents / "Resources"
+
+
 def archive(folder: Path, out: Path) -> Path:
     if WINDOWS:
         path = out / f"{folder.name}.zip"
@@ -290,6 +327,8 @@ def main() -> int:
     parser.add_argument("--out", default="dist")
     parser.add_argument("--openusd-tag", default="v26.08")
     parser.add_argument("--no-download", action="store_true")
+    parser.add_argument("--no-archive", action="store_true",
+                        help="leave the folder in OUT/stage/ (macOS: to sign it) and make no archive")
     args = parser.parse_args()
     if not args.platform or not args.version:
         parser.error("--version and --platform must not be empty")
@@ -313,31 +352,36 @@ def main() -> int:
     if stage.parent.exists():
         shutil.rmtree(stage.parent)
     out.mkdir(parents=True, exist_ok=True)
+    stage.mkdir(parents=True)
+
+    # Where the app, libraries and examples go: the folder itself, or on
+    # macOS the app bundle's Resources.
+    payload = macos_app(stage, args.version, plugin_dirs) if MACOS else stage
 
     # The app and ovRig's own libraries.
-    (stage / "bin").mkdir(parents=True)
-    shutil.copy2(exe, stage / "bin" / exe.name)
-    (stage / "lib").mkdir()
+    (payload / "bin").mkdir(parents=True)
+    shutil.copy2(exe, payload / "bin" / exe.name)
+    (payload / "lib").mkdir()
     native = [p for p in (ovrig_build / "ovrig" / "lib").iterdir()
               if p.name.removeprefix("lib").startswith("ovrig") and any(s in p.name for s in SHARED)]
     if not any("ovrigScene" in p.name for p in native):
         raise SystemExit("package_release: no ovrigScene library; was ovRig built with OpenUSD?")
     for lib in native:
         if lib.is_symlink():
-            os.symlink(os.readlink(lib), stage / "lib" / lib.name)
+            os.symlink(os.readlink(lib), payload / "lib" / lib.name)
         else:
-            shutil.copy2(lib, stage / "lib" / lib.name)
+            shutil.copy2(lib, payload / "lib" / lib.name)
     if WINDOWS:
-        msvc_runtime(stage / "bin")
+        msvc_runtime(payload / "bin")
 
     # The RigExec SDK and OpenUSD runtimes, in their install layout: OpenUSD
     # and RigExec find their plugins relative to their own libraries.
-    copy_tree(sdk, stage / "rigexec")
-    copy_tree(usd, stage / "usd")
+    copy_tree(sdk, payload / "rigexec")
+    copy_tree(usd, payload / "usd")
 
     # The tutorial and example rigs, at the same relative paths as in usdRig
     # so their icon and texture references resolve.
-    rig = stage / "usdRig"
+    rig = payload / "usdRig"
     copy_tree(usdrig_source / "docs" / "examples", rig / "docs" / "examples")
     copy_tree(usdrig_source / "icons", rig / "icons")
     (rig / "examples").mkdir(parents=True)
@@ -366,6 +410,8 @@ def main() -> int:
     if WINDOWS:
         (stage / "ovrig.cmd").write_text(windows_launcher(plugin_dirs), newline="")
         launcher, sep = "ovrig.cmd", "\\"
+    elif MACOS:
+        launcher, sep = "./ovrig", "/"
     else:
         script = stage / "ovrig"
         script.write_text(unix_launcher(plugin_dirs))
@@ -375,8 +421,12 @@ def main() -> int:
     (stage / "README.txt").write_text(README.format(
         version=args.version, platform=args.platform, rule="=" * len(title),
         launcher=launcher, sep=sep, notes=NOTES.get(system, ""),
+        examples=sep.join(([*payload.relative_to(stage).parts] if MACOS else []) + ["usdRig", "examples"]),
         commit=git_head(ROOT), usdrig=git_head(usdrig_source), openusd=args.openusd_tag))
 
+    if args.no_archive:
+        print(f"package_release: {stage} (not archived)")
+        return 0
     path = archive(stage, out)
     shutil.rmtree(stage.parent)
     size = path.stat().st_size / (1 << 20)

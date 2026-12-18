@@ -25,7 +25,9 @@ weeks.
 2. **package**, on each platform: builds OpenUSD v26.08 and the RigExec SDK
    from `extern/usdRig` (each cached by the commit it was built from, with
    the same keys as `ci.yml` on Linux), runs `bin/build_ovrig` with its
-   ctest, then `tools/package_release.py`.
+   ctest, then `tools/package_release.py`. On macOS the folder holds
+   `ovRig.app`, which is signed, notarized and stapled before it is archived
+   (see Signing).
 3. **run the package**: unpacks each archive on a runner that built nothing
    and opens `ArmShotAnim.usda` and the rolling-ball tutorial headless
    through the launcher, and checks that a broken layer fails.
@@ -43,17 +45,57 @@ takes two to three hours.
 with the `ovrig` launcher (`ovrig.cmd` on Windows), the app in `bin/`,
 ovRig's libraries in `lib/`, the RigExec SDK and OpenUSD runtimes in
 `rigexec/` and `usd/` in their install layout, the tutorial and example rigs
-in `usdRig/`, and every license in `licenses/`. `README.txt` inside says how
+in `usdRig/`, and every license in `licenses/`. On macOS everything but the
+readme and licenses is inside `ovRig.app/Contents/Resources`, with a small
+compiled launcher (`tools/macos_launcher.c`) as `Contents/MacOS/ovRig`, and
+`ovrig` beside the app is a link to that launcher for Terminal use. `README.txt` inside says how
 to run it on that platform. To try the packaging locally after a full build:
 
 ```
 python3 tools/package_release.py --version 0.1.0 --out dist
 ```
 
+## Signing
+
+macOS follows usdRig's process (its `.github/workflows/release.yml` and
+`packaging/sign-macos.sh`) and uses the same repository secrets, so their
+values can be copied from usdRig (Settings > Secrets and variables >
+Actions), or set once as organization secrets for both repositories:
+
+| Secret | What it holds |
+|---|---|
+| `MACOS_SIGNING_IDENTITY` | The certificate's name, `Developer ID Application: Name (TEAMID)` |
+| `MACOS_CERTIFICATE_BASE64` | The Developer ID Application certificate and its private key, exported as `.p12` and base64-encoded |
+| `MACOS_CERTIFICATE_PASSWORD` | The password the `.p12` was exported with |
+| `AC_API_KEY_ID` | App Store Connect API key ID, for notarization |
+| `AC_API_ISSUER_ID` | App Store Connect issuer ID |
+| `AC_API_KEY_BASE64` | The key's `AuthKey_<id>.p8`, base64-encoded |
+
+`tools/sign-macos.sh` signs every Mach-O in `ovRig.app` with the hardened
+runtime, innermost first, then the app with `tools/ovRig.entitlements`
+(dyld variables and library loading stay allowed, for the launcher's paths
+and OpenUSD's plugins), notarizes a zip of the app with `notarytool`,
+staples the ticket and checks it with `spctl`. The workflow then runs the
+signed app headless before archiving it, and the verify job checks the
+signature and the ticket again after unpacking.
+
+A published release must be signed and notarized: without the secrets, or
+with a rejected notarization, the macOS job fails and nothing is published.
+A dry run without the secrets signs the app ad hoc instead, so the hardened
+runtime is still exercised; such a build cannot be notarized. When Apple
+rejects a submission, the job prints its report; `notarization-log.yml`
+fetches it again later from the submission ID.
+
+`tools/test_sign_macos.py` checks the script's gate and order with mocked
+tools on macOS; the release workflow runs it before signing.
+
+Windows and Linux files are not signed.
+
 ## Limits
 
 - Linux and Windows draw the viewport on the CPU: the ovrtx backend needs
   NVIDIA's SDK, which is never shipped. macOS uses the Metal backend.
-- Nothing is signed or notarized.
+- Only the macOS app is signed; Windows SmartScreen may ask before the
+  first run.
 - The Linux build needs glibc 2.39 (Ubuntu 24.04 or later); the Mac build
   needs macOS 13 on Apple silicon.

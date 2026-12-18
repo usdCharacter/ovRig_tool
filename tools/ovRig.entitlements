@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <!-- ovRig under the hardened runtime: the launcher hands bin/ovrig its
+       library and OpenUSD plugin paths in DYLD_LIBRARY_PATH, and the app
+       dlopens OpenUSD and RigExec plugin libraries, so the dyld variables
+       and library loading must stay permitted after notarization. The two
+       usdRig entitlements for CPython's JIT are left out: ovRig runs no
+       Python. -->
+  <key>com.apple.security.cs.disable-library-validation</key><true/>
+  <key>com.apple.security.cs.allow-dyld-environment-variables</key><true/>
+</dict>
+</plist>

@@ -213,7 +213,8 @@ jobs:
         shell: cmd
         run: call bin\build_ovrig.bat
 
-      - name: Package
+      - name: Package (Linux, Windows)
+        if: runner.os != 'macOS'
         shell: bash
         env:
           VERSION: ${{ needs.version.outputs.version }}
@@ -222,6 +223,81 @@ jobs:
           PY=python3; [ "$RUNNER_OS" != Windows ] || PY=python
           "$PY" tools/package_release.py --version "$VERSION" --platform "$RELEASE_PLATFORM" \
             --openusd-tag "$OPENUSD_TAG" --out dist
+
+      # usdRig's process (its release.yml and packaging/sign-macos.sh), with
+      # the same secrets: ovRig.app is signed with the hardened runtime,
+      # notarized and stapled before it is archived.
+      - name: Package, sign and notarize ovRig.app (macOS)
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+          RELEASE_PLATFORM: ${{ matrix.platform }}
+          MACOS_SIGNING_IDENTITY: ${{ secrets.MACOS_SIGNING_IDENTITY }}
+          MACOS_CERTIFICATE_BASE64: ${{ secrets.MACOS_CERTIFICATE_BASE64 }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          AC_API_KEY_ID: ${{ secrets.AC_API_KEY_ID }}
+          AC_API_ISSUER_ID: ${{ secrets.AC_API_ISSUER_ID }}
+          AC_API_KEY_BASE64: ${{ secrets.AC_API_KEY_BASE64 }}
+          # Published releases must ship signed + notarized: the signing
+          # script fails instead of warn-skipping when this is 1. Test runs
+          # (dry runs, or a version that is not published) may stay unsigned.
+          OVRIG_REQUIRE_NOTARIZATION: ${{ needs.version.outputs.publish == 'true' && '1' || '0' }}
+        run: |
+          set -euo pipefail
+          # Signing material never outlives this step, even on failure.
+          cleanup_signing() {
+            rm -f "${AC_API_KEY_PATH:-}" "$RUNNER_TEMP/certificate.p12"
+            if [ -f "$RUNNER_TEMP/signing.keychain-db" ]; then
+              security delete-keychain "$RUNNER_TEMP/signing.keychain-db" || true
+            fi
+          }
+          trap cleanup_signing EXIT
+          python3 tools/test_sign_macos.py
+          python3 tools/package_release.py --version "$VERSION" --platform "$RELEASE_PLATFORM" \
+            --openusd-tag "$OPENUSD_TAG" --out dist --no-archive
+          name="ovrig-$VERSION-$RELEASE_PLATFORM"
+          bundle="dist/stage/$name"
+          if [ -n "${MACOS_CERTIFICATE_BASE64:-}" ]; then
+            keychain="$RUNNER_TEMP/signing.keychain-db"
+            p12="$RUNNER_TEMP/certificate.p12"
+            echo "$MACOS_CERTIFICATE_BASE64" | base64 --decode > "$p12"
+            security create-keychain -p actions "$keychain"
+            security set-keychain-settings -lut 21600 "$keychain"
+            security unlock-keychain -p actions "$keychain"
+            # Only codesign may use the imported private key.
+            security import "$p12" -P "$MACOS_CERTIFICATE_PASSWORD" \
+              -T /usr/bin/codesign -t cert -f pkcs12 -k "$keychain"
+            security set-key-partition-list \
+              -S apple-tool:,apple:,codesign: -s -k actions "$keychain"
+            # codesign only searches keychains on the search list, and
+            # create-keychain does not add the new one to it.
+            security list-keychains -d user -s "$keychain" \
+              "$HOME/Library/Keychains/login.keychain-db"
+            rm -f "$p12"
+            if [ -n "${MACOS_SIGNING_IDENTITY:-}" ]; then
+              security find-identity -v -p codesigning "$keychain" | \
+                grep -F "$MACOS_SIGNING_IDENTITY"
+            fi
+          fi
+          if [ -n "${AC_API_KEY_BASE64:-}" ]; then
+            export AC_API_KEY_PATH="$RUNNER_TEMP/AuthKey.p8"
+            echo "$AC_API_KEY_BASE64" | base64 --decode > "$AC_API_KEY_PATH"
+          fi
+          if [ -z "${MACOS_SIGNING_IDENTITY:-}" ] && [ "$OVRIG_REQUIRE_NOTARIZATION" != 1 ]; then
+            # A test run without the certificate still runs the hardened
+            # runtime and its entitlements, signed ad hoc.
+            MACOS_SIGNING_IDENTITY=- bash tools/sign-macos.sh "$bundle"
+          else
+            bash tools/sign-macos.sh "$bundle"
+          fi
+          # Check the signed app still starts and reads USD under the
+          # hardened runtime.
+          "$bundle/ovrig" --layer "$bundle/ovRig.app/Contents/Resources/usdRig/examples/ArmShotAnim.usda" \
+            --workspace animate --frames 4 | tee "$RUNNER_TEMP/signed-run.txt"
+          grep -q 'workspace animate, 4 frames' "$RUNNER_TEMP/signed-run.txt"
+          tar -C dist/stage -czf "dist/$name.tar.gz" "$name"
+          rm -rf dist/stage
 
       - uses: actions/upload-artifact@v4
         with:
@@ -271,11 +347,22 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          mkdir unpacked && tar -xzf dist/ovrig-*.tar.gz -C unpacked
-          cd unpacked/ovrig-*
+          # Unpacked at a path with a space, as a user's Downloads folder may be.
+          mkdir "unpacked dir" && tar -xzf dist/ovrig-*.tar.gz -C "unpacked dir"
+          cd "unpacked dir"/ovrig-*
           test -x ovrig && test -f README.txt && test -d licenses/OpenUSD
-          ./ovrig --layer usdRig/examples/ArmShotAnim.usda --workspace animate --frames 24 | tee run-arm.txt
-          ./ovrig --layer usdRig/docs/examples/tutorial_rolling_ball.usda --workspace animate \
+          rig=usdRig
+          if [ "$RUNNER_OS" = macOS ]; then
+            rig=ovRig.app/Contents/Resources/usdRig
+            codesign --verify --deep --strict --verbose=2 ovRig.app
+            codesign -dvv ovRig.app 2>&1 | grep -E '^(Authority|TeamIdentifier|Signature)=' || true
+            if codesign -dvv ovRig.app 2>&1 | grep -q '^Authority=Developer ID Application'; then
+              xcrun stapler validate ovRig.app
+              spctl -a -t exec -vvv ovRig.app
+            fi
+          fi
+          ./ovrig --layer $rig/examples/ArmShotAnim.usda --workspace animate --frames 24 | tee run-arm.txt
+          ./ovrig --layer $rig/docs/examples/tutorial_rolling_ball.usda --workspace animate \
             --frames 24 --save "$RUNNER_TEMP/tutorial.ppm" | tee run-tutorial.txt
           grep -q 'workspace animate, 24 frames' run-arm.txt
           test -s "$RUNNER_TEMP/tutorial.ppm"
@@ -344,10 +431,10 @@ jobs:
           cat > notes.md <<EOF
           ovRig $VERSION for Linux (x86_64), Windows (x86_64) and macOS (Apple silicon).
 
-          Unpack the archive for your platform and run \`./ovrig\` (Windows: \`ovrig.cmd\`) in its folder; with no arguments it opens the rolling-ball tutorial. README.txt inside lists the options and what each platform needs.
+          Unpack the archive for your platform. On macOS open ovRig.app; on Linux run \`./ovrig\` and on Windows \`ovrig.cmd\` in its folder. With no arguments it opens the rolling-ball tutorial. README.txt inside lists the options and what each platform needs.
 
           - The Linux and Windows viewports are drawn on the CPU: the ovrtx (RTX) backend needs NVIDIA's SDK, which is not shipped. The Mac build draws with ovRig's Metal backend.
-          - Nothing is signed or notarized. On macOS run \`xattr -dr com.apple.quarantine .\` in the unpacked folder once; on Windows SmartScreen may ask before the first run.
+          - The Mac app is signed with a Developer ID and notarized by Apple. The Windows files are not signed, so SmartScreen may ask before the first run.
           - Linux needs glibc 2.39 or newer (Ubuntu 24.04 or later); macOS 13 or later.
 
           Built from ${GITHUB_SHA::8} with usdRig \`$usdrig\` and OpenUSD $OPENUSD_TAG. SHA256SUMS.txt has the archives' checksums.
