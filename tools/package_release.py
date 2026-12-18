@@ -14,7 +14,10 @@ same default). The archive unpacks to one folder:
     rigexec/           the RigExec SDK's runtime: libraries and USD plugins
     usd/               OpenUSD's runtime: libraries, plugins, TBB, OpenSubdiv
     usdRig/            the tutorial and example rigs and their icons
+    ovrtx/, ovstage/   Windows and Linux, when built with ovrtx: the runtime
+                       bin/ folders of NVIDIA's ovrtx and ovstage
     licenses/          ovRig, usdRig, OpenUSD, oneTBB, OpenSubdiv, Rust crates
+                       (and ovrtx, ovstage when shipped)
     README.txt
 
 Headers, CMake files, static and import libraries and debug symbols are
@@ -23,9 +26,17 @@ left out. Linux and macOS get a .tar.gz (symlinks kept), Windows a .zip.
 Usage:
   package_release.py --version 0.1.0 [--platform linux-x86_64] [--out dist]
                      [--openusd-tag v26.08] [--no-download]
+                     [--ovrtx-root DIR --ovstage-root DIR]
 
 --no-download skips fetching OpenUSD's, oneTBB's and OpenSubdiv's license
 texts (for a local trial; a release needs them).
+
+--ovrtx-root and --ovstage-root (or OVRTX_ROOT and OVSTAGE_ROOT) name the
+unpacked SDKs ovRig was built against (docs/ovrtx.md). Their bin/ folders
+ship next to the app and the launcher points ovrigRender at them, so the
+viewport renders with ovrtx. They are required when the build has
+OVRIG_WITH_OVRTX on, since the paths it baked in only exist on the build
+machine. macOS draws with Metal and takes neither.
 """
 from __future__ import annotations
 
@@ -62,7 +73,16 @@ RIGEXEC_PLUGINS = [
 RIGEXEC_OPTIONAL_PLUGINS = ["lib/usd/rigExecOpPlugins"]
 TUTORIAL = "usdRig/docs/examples/tutorial_rolling_ball.usda"
 
-def unix_launcher(plugin_dirs: list[str]) -> str:
+# What a run leaves in an ovrtx or ovstage bin/ folder: logs and crash dumps.
+# (bin/cache is NVIDIA's prebuilt shader cache and ships.)
+SDK_RUNTIME_SUFFIXES = {".log", ".dmp"}
+
+
+def unix_launcher(plugin_dirs: list[str], ovrtx: bool = False) -> str:
+    sdk = ""
+    if ovrtx:
+        sdk = ('OVRIG_OVRTX_BIN="$here/ovrtx/bin"; OVRIG_OVSTAGE_BIN="$here/ovstage/bin"\n'
+               "export OVRIG_OVRTX_BIN OVRIG_OVSTAGE_BIN\n")
     return f"""#!/bin/sh
 # ovRig launcher: points the loader and OpenUSD at the libraries and plugins
 # in this folder, then runs bin/ovrig with your arguments. With none it opens
@@ -76,14 +96,18 @@ esac
 plugins="{':'.join('$here/rigexec/' + p for p in plugin_dirs)}"
 PXR_PLUGINPATH_NAME="$plugins${{PXR_PLUGINPATH_NAME:+:$PXR_PLUGINPATH_NAME}}"
 export PXR_PLUGINPATH_NAME
-if [ $# -eq 0 ]; then
+{sdk}if [ $# -eq 0 ]; then
     set -- --layer "$here/{TUTORIAL}" --workspace animate --size 1600x900
 fi
 exec "$here/bin/ovrig" "$@"
 """
 
 
-def windows_launcher(plugin_dirs: list[str]) -> str:
+def windows_launcher(plugin_dirs: list[str], ovrtx: bool = False) -> str:
+    sdk = [
+        'set "OVRIG_OVRTX_BIN=%HERE%ovrtx\\bin"',
+        'set "OVRIG_OVSTAGE_BIN=%HERE%ovstage\\bin"',
+    ] if ovrtx else []
     return "\r\n".join([
         "@echo off",
         "rem ovRig launcher: points Windows and OpenUSD at the libraries and plugins",
@@ -94,6 +118,7 @@ def windows_launcher(plugin_dirs: list[str]) -> str:
         'set "PATH=%HERE%bin;%HERE%lib;%HERE%rigexec\\lib;%HERE%rigexec\\bin;%HERE%usd\\lib;%HERE%usd\\bin;%PATH%"',
         'set "PXR_PLUGINPATH_NAME=' + ";".join(
             "%HERE%rigexec\\" + p.replace("/", "\\") for p in plugin_dirs) + ';%PXR_PLUGINPATH_NAME%"',
+        *sdk,
         'if "%~1"=="" (',
         '    "%HERE%bin\\ovrig.exe" --layer "%HERE%' + TUTORIAL.replace("/", "\\")
         + '" --workspace animate --size 1600x900',
@@ -127,16 +152,27 @@ Built from ovRig_tool {commit} with usdRig {usdrig}, OpenUSD {openusd}
 everything inside.
 """
 
+CPU_VIEWPORT = (
+    "The viewport is drawn on the CPU: the RTX (ovrtx) backend needs NVIDIA's\n"
+    "SDK, which is not shipped; build from source with it (docs/ovrtx.md).\n"
+)
+OVRTX_VIEWPORT = (
+    "The viewport renders with NVIDIA ovrtx {ovrtx} (ovstage {ovstage}), shipped in\n"
+    "ovrtx{sep} and ovstage{sep} under NVIDIA's license (licenses{sep}ovrtx). It needs an\n"
+    "RTX GPU and a current NVIDIA driver; without one the app says why in its\n"
+    "status line and falls back to a blank viewport. The first start can take a\n"
+    "minute or two while ovrtx prepares its shaders. ovrtx sends NVIDIA one\n"
+    "anonymous startup report per run (licenses{sep}ovrtx{sep}TELEMETRY.md).\n"
+)
+
 NOTES = {
     "linux": (
-        "The viewport is drawn on the CPU: the RTX (ovrtx) backend needs NVIDIA's\n"
-        "SDK, which is not shipped; build from source with it (docs/ovrtx.md).\n"
+        CPU_VIEWPORT +
         "Needs glibc 2.39 or newer (Ubuntu 24.04, Fedora 40 or later), X11 or\n"
         "Wayland, and OpenGL.\n"
     ),
     "windows": (
-        "The viewport is drawn on the CPU: the RTX (ovrtx) backend needs NVIDIA's\n"
-        "SDK, which is not shipped; build from source with it (docs/ovrtx.md).\n"
+        CPU_VIEWPORT +
         "Windows 10 or 11, 64-bit. The files are not signed, so SmartScreen may\n"
         "ask before the first run.\n"
     ),
@@ -249,6 +285,39 @@ def rust_licenses(dest: Path) -> None:
     (dest / "CRATES.txt").write_text("\n".join(lines) + "\n")
 
 
+def built_with_ovrtx(ovrig_build: Path) -> bool:
+    """Whether the CMake build turned the ovrtx backend on."""
+    cache = ovrig_build / "CMakeCache.txt"
+    if not cache.is_file():
+        return False
+    return re.search(r"^OVRIG_WITH_OVRTX:BOOL=(ON|TRUE|1|YES)\s*$",
+                     cache.read_text(errors="replace"), re.M | re.I) is not None
+
+
+def sdk_version(root: Path) -> str:
+    version = root / "VERSION.md"
+    return version.read_text().strip() if version.is_file() else "unknown"
+
+
+def copy_sdk(name: str, root: Path, payload: Path, licenses: Path) -> None:
+    """An ovrtx or ovstage package's bin/ folder, as NVIDIA ships it, and its
+    license texts. Not the logs and dumps a run leaves there."""
+    src = root / "bin"
+    if not src.is_dir():
+        raise SystemExit(f"package_release: no {src}; unpack the {name} archive whole")
+
+    def ignore(dirpath: str, names: list[str]) -> set[str]:
+        return {entry for entry in names if Path(entry).suffix.lower() in SDK_RUNTIME_SUFFIXES}
+
+    shutil.copytree(src, payload / name / "bin", symlinks=True, ignore=ignore)
+    if not (root / "LICENSE").is_file():
+        raise SystemExit(f"package_release: {root} has no LICENSE; it must ship with {name}")
+    (licenses / name).mkdir(parents=True)
+    for text in ("LICENSE", "THIRD-PARTY-NOTICES.txt", "TELEMETRY.md", "VERSION.md"):
+        if (root / text).is_file():
+            shutil.copy2(root / text, licenses / name / text)
+
+
 def git_head(path: Path) -> str:
     try:
         return subprocess.run(["git", "-C", str(path), "rev-parse", "--short=8", "HEAD"],
@@ -329,9 +398,17 @@ def main() -> int:
     parser.add_argument("--no-download", action="store_true")
     parser.add_argument("--no-archive", action="store_true",
                         help="leave the folder in OUT/stage/ (macOS: to sign it) and make no archive")
+    parser.add_argument("--ovrtx-root", default=os.environ.get("OVRTX_ROOT"),
+                        help="the unpacked ovrtx SDK the build used (Windows, Linux)")
+    parser.add_argument("--ovstage-root", default=os.environ.get("OVSTAGE_ROOT"),
+                        help="the unpacked ovstage SDK the build used (Windows, Linux)")
     args = parser.parse_args()
     if not args.platform or not args.version:
         parser.error("--version and --platform must not be empty")
+    if MACOS and (args.ovrtx_root or args.ovstage_root):
+        parser.error("macOS draws with Metal; --ovrtx-root and --ovstage-root are for Windows and Linux")
+    if bool(args.ovrtx_root) != bool(args.ovstage_root):
+        parser.error("--ovrtx-root and --ovstage-root go together")
 
     usd = location("USD", ROOT.parent / "usd-install")
     usdrig_source = location("USDRIG_SOURCE", ROOT / "extern/usdRig")
@@ -345,6 +422,19 @@ def main() -> int:
         if not (sdk / plugin).is_dir():
             raise SystemExit(f"package_release: the RigExec SDK has no {plugin}")
     plugin_dirs = RIGEXEC_PLUGINS + [p for p in RIGEXEC_OPTIONAL_PLUGINS if (sdk / p).is_dir()]
+
+    # ovrtx ships when the build has it; a build with it and no SDK to ship
+    # would look for ovrtx at the build machine's paths and draw nothing.
+    ovrtx = bool(args.ovrtx_root)
+    with_ovrtx = built_with_ovrtx(ovrig_build)
+    if with_ovrtx and not ovrtx:
+        raise SystemExit("package_release: ovRig was built with OVRIG_WITH_OVRTX; "
+                         "pass --ovrtx-root and --ovstage-root so the SDK ships with it")
+    if ovrtx and not with_ovrtx:
+        raise SystemExit(f"package_release: --ovrtx-root given but {ovrig_build} was built "
+                         "without OVRIG_WITH_OVRTX; rebuild with it (docs/ovrtx.md)")
+    ovrtx_root = Path(args.ovrtx_root).resolve() if ovrtx else None
+    ovstage_root = Path(args.ovstage_root).resolve() if ovrtx else None
 
     out = Path(args.out).resolve()
     name = f"ovrig-{args.version}-{args.platform}"
@@ -405,22 +495,31 @@ def main() -> int:
         third_party_licenses(licenses, args.openusd_tag)
     rust_licenses(licenses / "rust-crates")
 
+    # NVIDIA's renderer, for the Windows and Linux viewport.
+    if ovrtx:
+        copy_sdk("ovrtx", ovrtx_root, payload, licenses)
+        copy_sdk("ovstage", ovstage_root, payload, licenses)
+
     # Launcher and readme.
     system = args.platform.split("-")[0]
     if WINDOWS:
-        (stage / "ovrig.cmd").write_text(windows_launcher(plugin_dirs), newline="")
+        (stage / "ovrig.cmd").write_text(windows_launcher(plugin_dirs, ovrtx), newline="")
         launcher, sep = "ovrig.cmd", "\\"
     elif MACOS:
         launcher, sep = "./ovrig", "/"
     else:
         script = stage / "ovrig"
-        script.write_text(unix_launcher(plugin_dirs))
+        script.write_text(unix_launcher(plugin_dirs, ovrtx))
         script.chmod(script.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
         launcher, sep = "./ovrig", "/"
+    notes = NOTES.get(system, "")
+    if ovrtx:
+        notes = notes.replace(CPU_VIEWPORT, OVRTX_VIEWPORT.format(
+            ovrtx=sdk_version(ovrtx_root), ovstage=sdk_version(ovstage_root), sep=sep))
     title = f"ovRig {args.version} for {args.platform}"
     (stage / "README.txt").write_text(README.format(
         version=args.version, platform=args.platform, rule="=" * len(title),
-        launcher=launcher, sep=sep, notes=NOTES.get(system, ""),
+        launcher=launcher, sep=sep, notes=notes,
         examples=sep.join(([*payload.relative_to(stage).parts] if MACOS else []) + ["usdRig", "examples"]),
         commit=git_head(ROOT), usdrig=git_head(usdrig_source), openusd=args.openusd_tag))
 

@@ -31,6 +31,21 @@ The build bakes each package's `bin/` path into `ovrigRender`. For an install
 that moves, set `OVRIG_OVRTX_BIN` and `OVRIG_OVSTAGE_BIN` to the new `bin/`
 folders before starting ovRig.
 
+## Packaging
+
+`tools/package_release.py --ovrtx-root DIR --ovstage-root DIR` (or
+`OVRTX_ROOT` and `OVSTAGE_ROOT`) ships both packages' `bin/` folders as
+`ovrtx/bin` and `ovstage/bin` beside the app, with NVIDIA's license, notices
+and telemetry note in `licenses/`, and the launcher sets `OVRIG_OVRTX_BIN`
+and `OVRIG_OVSTAGE_BIN` to them. Logs and crash dumps a run left in `bin/`
+are dropped; NVIDIA's prebuilt shader cache (`bin/cache`) ships. Pass the
+packages as unpacked from NVIDIA's archives, not ones you have run from. A
+build with `OVRIG_WITH_OVRTX` on refuses to package without them, since its
+baked-in paths exist only on the build machine. The two packages add about
+2 GB unpacked. Shipping them is redistribution under NVIDIA's license: check
+that yours grants it (a developer-program license does not) before you
+publish a package. macOS draws with Metal and takes neither option.
+
 ## Running
 
 ovrtx needs an RTX-capable GPU and NVIDIA's driver, including its EGL library
