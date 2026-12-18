@@ -1,0 +1,80 @@
+# Says which of the macOS signing secrets (the same ones usdRig uses) this
+# repository has, without printing them, and checks each part that is
+# present: the App Store Connect key signs in to Apple's notary service, and
+# the certificate imports and holds MACOS_SIGNING_IDENTITY. Nothing is
+# signed or submitted.
+name: signing check
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - name: Check the signing secrets
+        env:
+          MACOS_SIGNING_IDENTITY: ${{ secrets.MACOS_SIGNING_IDENTITY }}
+          MACOS_CERTIFICATE_BASE64: ${{ secrets.MACOS_CERTIFICATE_BASE64 }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          AC_API_KEY_ID: ${{ secrets.AC_API_KEY_ID }}
+          AC_API_ISSUER_ID: ${{ secrets.AC_API_ISSUER_ID }}
+          AC_API_KEY_BASE64: ${{ secrets.AC_API_KEY_BASE64 }}
+        run: |
+          set -uo pipefail
+          key="$RUNNER_TEMP/AuthKey.p8"
+          keychain="$RUNNER_TEMP/check.keychain-db"
+          p12="$RUNNER_TEMP/certificate.p12"
+          cleanup() {
+            rm -f "$key" "$p12"
+            [ -f "$keychain" ] && security delete-keychain "$keychain" || true
+          }
+          trap cleanup EXIT
+          status=0
+          for name in MACOS_SIGNING_IDENTITY MACOS_CERTIFICATE_BASE64 MACOS_CERTIFICATE_PASSWORD \
+                      AC_API_KEY_ID AC_API_ISSUER_ID AC_API_KEY_BASE64; do
+            if [ -n "${!name}" ]; then echo "set:     $name"; else echo "MISSING: $name"; fi
+          done
+
+          if [ -n "$AC_API_KEY_ID" ] && [ -n "$AC_API_ISSUER_ID" ] && [ -n "$AC_API_KEY_BASE64" ]; then
+            if ! printf '%s' "$AC_API_KEY_BASE64" | base64 --decode > "$key" 2>/dev/null; then
+              echo "::error::AC_API_KEY_BASE64 is not valid base64"; status=1
+            elif ! grep -q 'BEGIN PRIVATE KEY' "$key"; then
+              echo "::error::AC_API_KEY_BASE64 does not decode to a .p8 private key"; status=1
+            elif xcrun notarytool history --key "$key" --key-id "$AC_API_KEY_ID" \
+                   --issuer "$AC_API_ISSUER_ID" > "$RUNNER_TEMP/history.txt" 2>&1; then
+              echo "OK: the App Store Connect key signs in to Apple's notary service"
+              grep -c 'id:' "$RUNNER_TEMP/history.txt" | sed 's/^/earlier submissions on this team: /' || true
+            else
+              cat "$RUNNER_TEMP/history.txt"
+              echo "::error::Apple refused the App Store Connect key (key ID, issuer ID or .p8)"; status=1
+            fi
+          else
+            echo "skipped: notary sign-in (App Store Connect key incomplete)"
+          fi
+
+          if [ -n "$MACOS_CERTIFICATE_BASE64" ]; then
+            security create-keychain -p check "$keychain"
+            security unlock-keychain -p check "$keychain"
+            if ! printf '%s' "$MACOS_CERTIFICATE_BASE64" | base64 --decode > "$p12" 2>/dev/null; then
+              echo "::error::MACOS_CERTIFICATE_BASE64 is not valid base64"; status=1
+            elif ! security import "$p12" -P "$MACOS_CERTIFICATE_PASSWORD" -f pkcs12 -k "$keychain" >/dev/null; then
+              echo "::error::the certificate did not import: wrong MACOS_CERTIFICATE_PASSWORD, or not a .p12"; status=1
+            else
+              echo "identities in the certificate:"
+              security find-identity -v -p codesigning "$keychain" | sed 's/^ *[0-9]*) [0-9A-F]* /  /'
+              if [ -n "$MACOS_SIGNING_IDENTITY" ] && \
+                 security find-identity -v -p codesigning "$keychain" | grep -qF "\"$MACOS_SIGNING_IDENTITY\""; then
+                echo "OK: MACOS_SIGNING_IDENTITY is in the certificate"
+              else
+                echo "::error::MACOS_SIGNING_IDENTITY is missing or does not match an identity above"; status=1
+              fi
+            fi
+          else
+            echo "skipped: certificate check (MACOS_CERTIFICATE_BASE64 missing)"
+          fi
+          exit $status
