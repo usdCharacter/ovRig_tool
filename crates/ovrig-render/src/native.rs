@@ -123,9 +123,15 @@ impl NativeRenderer {
 }
 
 impl NativeRenderer {
-    /// A length in points, in the pixels it is drawn at.
+    /// A size in points, in the pixels it is drawn at: one at least.
     fn to_pixels(&self, points: u32) -> u32 {
-        ((points as f32 * self.scale).round() as u32).max(1)
+        self.place_to_pixels(points).max(1)
+    }
+
+    /// A position in points, in the pixels it is drawn at. Zero stays zero,
+    /// where [`NativeRenderer::to_pixels`] would move it by one.
+    fn place_to_pixels(&self, points: u32) -> u32 {
+        (points as f32 * self.scale).round() as u32
     }
 }
 
@@ -606,7 +612,10 @@ impl Renderer for NativeRenderer {
         chrome: &DrawList,
         read_back: bool,
     ) -> Result<()> {
-        let origin = (self.to_pixels(origin.0), self.to_pixels(origin.1));
+        let origin = (
+            self.place_to_pixels(origin.0),
+            self.place_to_pixels(origin.1),
+        );
         let Some(window) = self.window.as_mut() else {
             return Err(Error::new(Status::Unavailable, "no window is attached"));
         };
@@ -781,6 +790,20 @@ mod tests {
             r.read_color(&mut image).unwrap_err().status,
             Status::Unavailable
         );
+    }
+
+    #[test]
+    fn a_place_at_zero_stays_there_and_a_size_is_one_at_least() {
+        let mut r = NativeRenderer::create(Backend::Null, 320, 200, "shot.usda")
+            .expect("the C null backend");
+        for scale in [1.0, 1.25, 2.0] {
+            r.set_ui_scale(scale).unwrap();
+            // The viewport's origin in the window: its left edge is the
+            // window's.
+            assert_eq!(r.place_to_pixels(0), 0);
+            assert_eq!(r.place_to_pixels(16), (16.0 * scale) as u32);
+            assert_eq!(r.to_pixels(0), 1);
+        }
     }
 
     #[test]
