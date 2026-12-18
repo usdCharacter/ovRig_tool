@@ -153,8 +153,9 @@ everything inside.
 """
 
 CPU_VIEWPORT = (
-    "The viewport is drawn on the CPU: the RTX (ovrtx) backend needs NVIDIA's\n"
-    "SDK, which is not shipped; build from source with it (docs/ovrtx.md).\n"
+    "The viewport shows the controls and the interface but not the scene's\n"
+    "geometry: that needs the RTX (ovrtx) backend and NVIDIA's SDK, which is not\n"
+    "shipped; build from source with it (docs/ovrtx.md).\n"
 )
 OVRTX_VIEWPORT = (
     "The viewport renders with NVIDIA ovrtx {ovrtx} (ovstage {ovstage}), shipped in\n"
@@ -171,7 +172,7 @@ NOTES = {
         "Needs glibc 2.39 or newer (Ubuntu 24.04, Fedora 40 or later), X11 or\n"
         "Wayland, and OpenGL.\n"
     ),
-    "windows": (
+    "win": (
         CPU_VIEWPORT +
         "Windows 10 or 11, 64-bit. The files are not signed, so SmartScreen may\n"
         "ask before the first run.\n"
@@ -189,7 +190,7 @@ NOTES = {
 def default_platform() -> str:
     machine = platform.machine().lower()
     arch = {"amd64": "x86_64", "x86_64": "x86_64", "arm64": "arm64", "aarch64": "arm64"}.get(machine, machine)
-    system = "windows" if WINDOWS else ("macos" if MACOS else "linux")
+    system = "win" if WINDOWS else ("macos" if MACOS else "linux")
     return f"{system}-{arch}"
 
 

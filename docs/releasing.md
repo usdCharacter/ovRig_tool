@@ -41,7 +41,8 @@ takes two to three hours.
 
 ## What is in an archive
 
-`ovrig-<version>-<platform>.tar.gz` (`.zip` on Windows) unpacks to one folder
+`ovrig-<version>-<platform>.tar.gz` (`.zip` on Windows), where the platform is
+`linux-x86_64`, `win-x86_64` or `macos-arm64`, unpacks to one folder
 with the `ovrig` launcher (`ovrig.cmd` on Windows), the app in `bin/`,
 ovRig's libraries in `lib/`, the RigExec SDK and OpenUSD runtimes in
 `rigexec/` and `usd/` in their install layout, the tutorial and example rigs
@@ -98,8 +99,9 @@ Windows and Linux files are not signed.
 
 ## Limits
 
-- Linux and Windows draw the viewport on the CPU: the ovrtx backend needs
-  NVIDIA's SDK, which is never shipped. macOS uses the Metal backend.
+- The released Linux and Windows viewports show the controls and the interface
+  but not the scene's geometry: that needs the ovrtx backend and NVIDIA's SDK,
+  which the release runners do not have. macOS uses the Metal backend.
 - Only the macOS app is signed; Windows SmartScreen may ask before the
   first run.
 - The Linux build needs glibc 2.39 (Ubuntu 24.04 or later); the Mac build

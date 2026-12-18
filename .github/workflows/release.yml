@@ -78,7 +78,7 @@ jobs:
             platform: linux-x86_64
             jobs: 4
           - os: windows-2022
-            platform: windows-x86_64
+            platform: win-x86_64
             jobs: 4
           - os: macos-15
             platform: macos-arm64
@@ -331,7 +331,7 @@ jobs:
           - os: ubuntu-24.04
             platform: linux-x86_64
           - os: windows-2022
-            platform: windows-x86_64
+            platform: win-x86_64
           - os: macos-15
             platform: macos-arm64
     runs-on: ${{ matrix.os }}
@@ -433,7 +433,7 @@ jobs:
 
           Unpack the archive for your platform. On macOS open ovRig.app; on Linux run \`./ovrig\` and on Windows \`ovrig.cmd\` in its folder. With no arguments it opens the rolling-ball tutorial. README.txt inside lists the options and what each platform needs.
 
-          - The Linux and Windows viewports are drawn on the CPU: the ovrtx (RTX) backend needs NVIDIA's SDK, which is not shipped. The Mac build draws with ovRig's Metal backend.
+          - The Linux and Windows viewports show the controls and the interface but not the scene's geometry: that needs the ovrtx (RTX) backend and NVIDIA's SDK, which is not shipped. The Mac build draws with ovRig's Metal backend.
           - The Mac app is signed with a Developer ID and notarized by Apple. The Windows files are not signed, so SmartScreen may ask before the first run.
           - Linux needs glibc 2.39 or newer (Ubuntu 24.04 or later); macOS 13 or later.
 
