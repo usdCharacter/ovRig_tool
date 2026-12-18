@@ -957,7 +957,7 @@ dependencies = [
 
 [[package]]
 name = "ovrig-app"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ovrig-core",
  "ovrig-deform",
@@ -977,14 +977,14 @@ dependencies = [
 
 [[package]]
 name = "ovrig-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ovrig-types",
 ]
 
 [[package]]
 name = "ovrig-deform"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ovrig-sys",
  "ovrig-types",
@@ -992,7 +992,7 @@ dependencies = [
 
 [[package]]
 name = "ovrig-graph"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ovrig-sys",
  "ovrig-types",
@@ -1000,14 +1000,14 @@ dependencies = [
 
 [[package]]
 name = "ovrig-input"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ovrig-types",
 ]
 
 [[package]]
 name = "ovrig-live"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ovrig-sys",
  "ovrig-types",
@@ -1015,7 +1015,7 @@ dependencies = [
 
 [[package]]
 name = "ovrig-overlay"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ovrig-input",
  "ovrig-types",
@@ -1023,7 +1023,7 @@ dependencies = [
 
 [[package]]
 name = "ovrig-render"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ovrig-sys",
  "ovrig-types",
@@ -1031,7 +1031,7 @@ dependencies = [
 
 [[package]]
 name = "ovrig-scene"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ovrig-core",
  "ovrig-sys",
@@ -1040,7 +1040,7 @@ dependencies = [
 
 [[package]]
 name = "ovrig-storage"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ovrig-sys",
  "ovrig-types",
@@ -1048,14 +1048,14 @@ dependencies = [
 
 [[package]]
 name = "ovrig-sys"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ovrig-types",
 ]
 
 [[package]]
 name = "ovrig-timeline"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ovrig-core",
  "ovrig-input",
@@ -1065,7 +1065,7 @@ dependencies = [
 
 [[package]]
 name = "ovrig-tools"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ovrig-core",
  "ovrig-deform",
@@ -1083,11 +1083,11 @@ dependencies = [
 
 [[package]]
 name = "ovrig-types"
-version = "0.1.0"
+version = "0.1.1"
 
 [[package]]
 name = "ovrig-viewport"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ovrig-core",
  "ovrig-input",
@@ -1099,7 +1099,7 @@ dependencies = [
 
 [[package]]
 name = "ovrig-workspace"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ovrig-core",
  "ovrig-input",
