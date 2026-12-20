@@ -1,0 +1,210 @@
+[
+ {
+  "name": "Core",
+  "material": "BlackRubber",
+  "start": "Socket",
+  "end": "Shoulder",
+  "length": 1.509,
+  "width": 0.0646,
+  "rows": 76,
+  "first_point": 0,
+  "last_row_first_point": 225,
+  "faces": [
+   0,
+   149
+  ],
+  "cord": "/CyborgArm/Socket/Cord_Core"
+ },
+ {
+  "name": "DataRed",
+  "material": "CableRed",
+  "start": "Socket",
+  "end": "Shoulder",
+  "length": 0.817,
+  "width": 0.012,
+  "rows": 42,
+  "first_point": 228,
+  "last_row_first_point": 351,
+  "faces": [
+   150,
+   231
+  ],
+  "cord": "/CyborgArm/Socket/Cord_DataRed"
+ },
+ {
+  "name": "ElbowBridge",
+  "material": "CableRed",
+  "start": "Shoulder",
+  "end": "Elbow",
+  "length": 0.439,
+  "width": 0.0136,
+  "rows": 23,
+  "first_point": 354,
+  "last_row_first_point": 420,
+  "faces": [
+   232,
+   275
+  ],
+  "cord": "/CyborgArm/Socket/Shoulder/Cord_ElbowBridge"
+ },
+ {
+  "name": "ElbowLoop",
+  "material": "BlackRubber",
+  "start": "Elbow",
+  "end": "Shoulder",
+  "length": 0.52,
+  "width": 0.038,
+  "rows": 27,
+  "first_point": 423,
+  "last_row_first_point": 501,
+  "faces": [
+   276,
+   327
+  ],
+  "cord": "/CyborgArm/Socket/Shoulder/Elbow/Cord_ElbowLoop"
+ },
+ {
+  "name": "NeuralFiber",
+  "material": "FiberOptic",
+  "start": "Socket",
+  "end": "Shoulder",
+  "length": 0.657,
+  "width": 0.0132,
+  "rows": 34,
+  "first_point": 504,
+  "last_row_first_point": 603,
+  "faces": [
+   328,
+   393
+  ],
+  "cord": "/CyborgArm/Socket/Cord_NeuralFiber"
+ },
+ {
+  "name": "PowerMain",
+  "material": "CableOrange",
+  "start": "Socket",
+  "end": "Wrist",
+  "length": 1.5,
+  "width": 0.0264,
+  "rows": 76,
+  "first_point": 606,
+  "last_row_first_point": 831,
+  "faces": [
+   394,
+   543
+  ],
+  "cord": "/CyborgArm/Socket/Cord_PowerMain"
+ },
+ {
+  "name": "SpineBus",
+  "material": "BlackRubber",
+  "start": "Socket",
+  "end": "Shoulder",
+  "length": 1.751,
+  "width": 0.064,
+  "rows": 89,
+  "first_point": 834,
+  "last_row_first_point": 1098,
+  "faces": [
+   544,
+   719
+  ],
+  "cord": "/CyborgArm/Socket/Cord_SpineBus"
+ },
+ {
+  "name": "TealBus",
+  "material": "CableTeal",
+  "start": "Socket",
+  "end": "Elbow",
+  "length": 1.092,
+  "width": 0.0352,
+  "rows": 56,
+  "first_point": 1101,
+  "last_row_first_point": 1266,
+  "faces": [
+   720,
+   829
+  ],
+  "cord": "/CyborgArm/Socket/Cord_TealBus"
+ },
+ {
+  "name": "UpperLink",
+  "material": "CableYellow",
+  "start": "Shoulder",
+  "end": "Elbow",
+  "length": 0.368,
+  "width": 0.021,
+  "rows": 19,
+  "first_point": 1269,
+  "last_row_first_point": 1323,
+  "faces": [
+   830,
+   865
+  ],
+  "cord": "/CyborgArm/Socket/Shoulder/Cord_UpperLink"
+ },
+ {
+  "name": "VioletHand",
+  "material": "CableViolet",
+  "start": "Socket",
+  "end": "Elbow",
+  "length": 1.246,
+  "width": 0.012,
+  "rows": 63,
+  "first_point": 1326,
+  "last_row_first_point": 1512,
+  "faces": [
+   866,
+   989
+  ],
+  "cord": "/CyborgArm/Socket/Cord_VioletHand"
+ },
+ {
+  "name": "WhiteSheath",
+  "material": "CableWhite",
+  "start": "Socket",
+  "end": "Elbow",
+  "length": 1.652,
+  "width": 0.012,
+  "rows": 84,
+  "first_point": 1515,
+  "last_row_first_point": 1764,
+  "faces": [
+   990,
+   1155
+  ],
+  "cord": "/CyborgArm/Socket/Cord_WhiteSheath"
+ },
+ {
+  "name": "WristFiber",
+  "material": "FiberOptic",
+  "start": "Elbow",
+  "end": "Wrist",
+  "length": 0.355,
+  "width": 0.012,
+  "rows": 19,
+  "first_point": 1767,
+  "last_row_first_point": 1821,
+  "faces": [
+   1156,
+   1191
+  ],
+  "cord": "/CyborgArm/Socket/Shoulder/Elbow/Cord_WristFiber"
+ },
+ {
+  "name": "YellowJack",
+  "material": "CableYellow",
+  "start": "Socket",
+  "end": "Shoulder",
+  "length": 0.737,
+  "width": 0.0126,
+  "rows": 38,
+  "first_point": 1824,
+  "last_row_first_point": 1935,
+  "faces": [
+   1192,
+   1265
+  ],
+  "cord": "/CyborgArm/Socket/Cord_YellowJack"
+ }
+]

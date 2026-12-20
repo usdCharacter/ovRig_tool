@@ -1,0 +1,56 @@
+# Calibration for the rigging storyboards, in a 1600x900 window.
+#
+# Points are fractions of the viewport (0..1 from its top left). In Rig:
+# Graph the node graph fills the left of the viewport, about x 0 to 0.55;
+# the outliner is docked on the right.
+#
+# The lessons find nearly everything by name: nodes, pins, breadcrumbs,
+# outliner rows and values, menu wedges, the Subsets panel and points on
+# the arm (`world X,Y,Z`). Only the empty spots where a new node goes, or a
+# marking menu opens, are measured here. All of these are first guesses:
+# run the lessons once without recording and move any spot that lands on a
+# node or a panel. A spot only has to be empty when its step runs.
+
+# Inside a folder with a single chain (lesson 1, and lesson 2 below the
+# finger knuckles): a control, its constraint, its joint, and the rig root.
+NODE_A = 0.10 0.30      # new control
+NODE_B = 0.27 0.30      # its parent constraint
+NODE_C = 0.27 0.60      # the joint brought in
+NODE_D = 0.10 0.60      # the rig root, inside CyborgArm
+
+# Inside WristCtrl (lesson 2): one row for each finger, in the order
+# index, middle, ring, pinky, thumb. A is the control, B its constraint,
+# C the knuckle joint brought in.
+F1_A = 0.08 0.12
+F1_B = 0.24 0.12
+F1_C = 0.40 0.12
+F2_A = 0.08 0.30
+F2_B = 0.24 0.30
+F2_C = 0.40 0.30
+F3_A = 0.08 0.48
+F3_B = 0.24 0.48
+F3_C = 0.40 0.48
+F4_A = 0.08 0.66
+F4_B = 0.24 0.66
+F4_C = 0.40 0.66
+F5_A = 0.08 0.84
+F5_B = 0.24 0.84
+F5_C = 0.40 0.84
+
+# Empty space: in the graph (marking menus that switch workspace) and in
+# Rig: Rig's sky, away from the arm and the cords.
+GRAPH_EMPTY = 0.46 0.90
+VIEW_EMPTY = 0.15 0.10
+
+# Lesson 4, inside Rig after Frame all with the first matrix mover added:
+# where ElbowCtrl and WristCtrl are brought in as guests.
+GUEST_1 = 0.46 0.20
+GUEST_2 = 0.46 0.45
+
+# The Subsets panel's radius: each of six drags pulls this far across
+# (fractions of the viewport). One pixel is the scene's diagonal x 0.0005,
+# so for a 2 m scene 0.0045 is about 7 px, and six of them make a radius
+# near 4.5 cm. Lesson 3 wants a radius that takes the last two or three
+# rows of a cord's end (rows are 2 cm apart) and no other cord: read the
+# panel's radius in the calibration run and scale this to make it 0.045.
+RADIUS_STEP = 0.0045 0

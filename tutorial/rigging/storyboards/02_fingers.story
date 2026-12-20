@@ -1,0 +1,627 @@
+title: Lesson 2: Controls for the fingers
+summary: Inside the wrist control, build a chain of three controls for each finger and the thumb, each with its parent constraint and joint, shrink their circles and curl a fist.
+# Lesson 1 left the app in Rig: Rig.
+rec on
+hold 8
+say: Welcome back! The arm bends at the shoulder, the elbow and the wrist. Now let's rig the fingers.
+hold 15
+say: The node graph lives in the Rig Graph workspace, so ^right-click empty space and switch back to it.
+glide $VIEW_EMPTY
+menu $VIEW_EMPTY
+tap menu wedge:workspace
+tap menu wedge:workspace.rig.graph
+hold 10
+say: The finger controls go inside the wrist control, so they move with the hand. ^Find WristCtrl in the outliner and select it. The graph jumps to it.
+tap outliner row:WristCtrl 14
+hold 8
+say: ^Now step inside it.
+tap noodles node:WristCtrl
+menuon noodles node:WristCtrl
+tap menu wedge:noodles.node
+tap menu wedge:noodles.enter
+hold 6
+say: Let's start with the index finger. Its first knuckle gets a control called IndexProxCtrl, Prox for proximal. ^Tab, Control, IndexProxCtrl.
+glide $F1_A
+key tab
+typeslow Control IndexProxCtrl
+key enter
+hold 4
+tap outliner attrs:IndexProxCtrl 12
+hold 3
+say: From the wrist, it rests ^0.029 across, 0.094 along the hand, and turned minus 5 degrees, so the knuckles fan out a little.
+tap outliner value:IndexProxCtrl.rest:tx
+erase 1
+typeslow 0.029
+key enter
+hold 3
+tap outliner value:IndexProxCtrl.rest:tz
+erase 1
+typeslow 0.094
+key enter
+hold 3
+tap outliner value:IndexProxCtrl.rest:ry
+erase 1
+typeslow -5
+key enter
+hold 3
+say: ^Its constraint, IndexProxParent, wired to the control,
+glide $F1_B
+key tab
+typeslow ParentConstraint IndexProxParent
+key enter
+hold 4
+wire noodles out:IndexProxParent.rigExec:sources node:IndexProxCtrl
+hold 4
+say: ^and the knuckle's joint, Index_Proximal, brought in and wired to moves.
+glide $F1_C
+menu $F1_C
+tap menu wedge:noodles.bring
+typeslow Index_Proximal
+key enter
+hold 4
+wire noodles out:IndexProxParent.rigExec:moves node:Index_Proximal
+hold 4
+say: The middle knuckle's control goes inside this one, just like the elbow went inside the shoulder. ^Step into IndexProxCtrl,
+tap noodles node:IndexProxCtrl
+menuon noodles node:IndexProxCtrl
+tap menu wedge:noodles.node
+tap menu wedge:noodles.enter
+hold 6
+say: ^and make IndexMidCtrl, resting 0.042 further along, with IndexMidParent and the Index_Middle joint.
+glide $NODE_A
+key tab
+typeslow Control IndexMidCtrl
+key enter
+hold 4
+tap outliner attrs:IndexMidCtrl 12
+hold 3
+tap outliner value:IndexMidCtrl.rest:tz
+erase 1
+typeslow 0.042
+key enter
+hold 3
+glide $NODE_B
+key tab
+typeslow ParentConstraint IndexMidParent
+key enter
+hold 4
+wire noodles out:IndexMidParent.rigExec:sources node:IndexMidCtrl
+hold 4
+glide $NODE_C
+menu $NODE_C
+tap menu wedge:noodles.bring
+typeslow Index_Middle
+key enter
+hold 4
+wire noodles out:IndexMidParent.rigExec:moves node:Index_Middle
+hold 4
+say: ^One more level for the fingertip. IndexTipCtrl, 0.026 along, its constraint, and Index_Distal.
+tap noodles node:IndexMidCtrl
+menuon noodles node:IndexMidCtrl
+tap menu wedge:noodles.node
+tap menu wedge:noodles.enter
+hold 6
+glide $NODE_A
+key tab
+typeslow Control IndexTipCtrl
+key enter
+hold 4
+tap outliner attrs:IndexTipCtrl 12
+hold 3
+tap outliner value:IndexTipCtrl.rest:tz
+erase 1
+typeslow 0.026
+key enter
+hold 3
+glide $NODE_B
+key tab
+typeslow ParentConstraint IndexTipParent
+key enter
+hold 4
+wire noodles out:IndexTipParent.rigExec:sources node:IndexTipCtrl
+hold 4
+glide $NODE_C
+menu $NODE_C
+tap menu wedge:noodles.bring
+typeslow Index_Distal
+key enter
+hold 4
+wire noodles out:IndexTipParent.rigExec:moves node:Index_Distal
+hold 4
+say: That's one whole finger. ^Tap WristCtrl in the breadcrumbs to climb back up to the hand.
+tap noodles crumb:WristCtrl 12
+hold 8
+say: The other fingers work exactly the same way, just with their own numbers, so let's speed through them.
+hold 20
+speed 6
+say: ^The middle finger,
+glide $F2_A
+key tab
+typeslow Control MiddleProxCtrl
+key enter
+hold 4
+tap outliner attrs:MiddleProxCtrl 12
+hold 3
+tap outliner value:MiddleProxCtrl.rest:tx
+erase 1
+typeslow 0.0095
+key enter
+hold 3
+tap outliner value:MiddleProxCtrl.rest:tz
+erase 1
+typeslow 0.098
+key enter
+hold 3
+glide $F2_B
+key tab
+typeslow ParentConstraint MiddleProxParent
+key enter
+hold 4
+wire noodles out:MiddleProxParent.rigExec:sources node:MiddleProxCtrl
+hold 4
+glide $F2_C
+menu $F2_C
+tap menu wedge:noodles.bring
+typeslow Middle_Proximal
+key enter
+hold 4
+wire noodles out:MiddleProxParent.rigExec:moves node:Middle_Proximal
+hold 4
+tap noodles node:MiddleProxCtrl
+menuon noodles node:MiddleProxCtrl
+tap menu wedge:noodles.node
+tap menu wedge:noodles.enter
+hold 6
+glide $NODE_A
+key tab
+typeslow Control MiddleMidCtrl
+key enter
+hold 4
+tap outliner attrs:MiddleMidCtrl 12
+hold 3
+tap outliner value:MiddleMidCtrl.rest:tz
+erase 1
+typeslow 0.046
+key enter
+hold 3
+glide $NODE_B
+key tab
+typeslow ParentConstraint MiddleMidParent
+key enter
+hold 4
+wire noodles out:MiddleMidParent.rigExec:sources node:MiddleMidCtrl
+hold 4
+glide $NODE_C
+menu $NODE_C
+tap menu wedge:noodles.bring
+typeslow Middle_Middle
+key enter
+hold 4
+wire noodles out:MiddleMidParent.rigExec:moves node:Middle_Middle
+hold 4
+tap noodles node:MiddleMidCtrl
+menuon noodles node:MiddleMidCtrl
+tap menu wedge:noodles.node
+tap menu wedge:noodles.enter
+hold 6
+glide $NODE_A
+key tab
+typeslow Control MiddleTipCtrl
+key enter
+hold 4
+tap outliner attrs:MiddleTipCtrl 12
+hold 3
+tap outliner value:MiddleTipCtrl.rest:tz
+erase 1
+typeslow 0.03
+key enter
+hold 3
+glide $NODE_B
+key tab
+typeslow ParentConstraint MiddleTipParent
+key enter
+hold 4
+wire noodles out:MiddleTipParent.rigExec:sources node:MiddleTipCtrl
+hold 4
+glide $NODE_C
+menu $NODE_C
+tap menu wedge:noodles.bring
+typeslow Middle_Distal
+key enter
+hold 4
+wire noodles out:MiddleTipParent.rigExec:moves node:Middle_Distal
+hold 4
+tap noodles crumb:WristCtrl 12
+hold 8
+say: ^the ring finger,
+glide $F3_A
+key tab
+typeslow Control RingProxCtrl
+key enter
+hold 4
+tap outliner attrs:RingProxCtrl 12
+hold 3
+tap outliner value:RingProxCtrl.rest:tx
+erase 1
+typeslow -0.0105
+key enter
+hold 3
+tap outliner value:RingProxCtrl.rest:tz
+erase 1
+typeslow 0.095
+key enter
+hold 3
+tap outliner value:RingProxCtrl.rest:ry
+erase 1
+typeslow 4
+key enter
+hold 3
+glide $F3_B
+key tab
+typeslow ParentConstraint RingProxParent
+key enter
+hold 4
+wire noodles out:RingProxParent.rigExec:sources node:RingProxCtrl
+hold 4
+glide $F3_C
+menu $F3_C
+tap menu wedge:noodles.bring
+typeslow Ring_Proximal
+key enter
+hold 4
+wire noodles out:RingProxParent.rigExec:moves node:Ring_Proximal
+hold 4
+tap noodles node:RingProxCtrl
+menuon noodles node:RingProxCtrl
+tap menu wedge:noodles.node
+tap menu wedge:noodles.enter
+hold 6
+glide $NODE_A
+key tab
+typeslow Control RingMidCtrl
+key enter
+hold 4
+tap outliner attrs:RingMidCtrl 12
+hold 3
+tap outliner value:RingMidCtrl.rest:tz
+erase 1
+typeslow 0.043
+key enter
+hold 3
+glide $NODE_B
+key tab
+typeslow ParentConstraint RingMidParent
+key enter
+hold 4
+wire noodles out:RingMidParent.rigExec:sources node:RingMidCtrl
+hold 4
+glide $NODE_C
+menu $NODE_C
+tap menu wedge:noodles.bring
+typeslow Ring_Middle
+key enter
+hold 4
+wire noodles out:RingMidParent.rigExec:moves node:Ring_Middle
+hold 4
+tap noodles node:RingMidCtrl
+menuon noodles node:RingMidCtrl
+tap menu wedge:noodles.node
+tap menu wedge:noodles.enter
+hold 6
+glide $NODE_A
+key tab
+typeslow Control RingTipCtrl
+key enter
+hold 4
+tap outliner attrs:RingTipCtrl 12
+hold 3
+tap outliner value:RingTipCtrl.rest:tz
+erase 1
+typeslow 0.028
+key enter
+hold 3
+glide $NODE_B
+key tab
+typeslow ParentConstraint RingTipParent
+key enter
+hold 4
+wire noodles out:RingTipParent.rigExec:sources node:RingTipCtrl
+hold 4
+glide $NODE_C
+menu $NODE_C
+tap menu wedge:noodles.bring
+typeslow Ring_Distal
+key enter
+hold 4
+wire noodles out:RingTipParent.rigExec:moves node:Ring_Distal
+hold 4
+tap noodles crumb:WristCtrl 12
+hold 8
+say: ^and the pinky.
+glide $F4_A
+key tab
+typeslow Control PinkyProxCtrl
+key enter
+hold 4
+tap outliner attrs:PinkyProxCtrl 12
+hold 3
+tap outliner value:PinkyProxCtrl.rest:tx
+erase 1
+typeslow -0.0295
+key enter
+hold 3
+tap outliner value:PinkyProxCtrl.rest:tz
+erase 1
+typeslow 0.087
+key enter
+hold 3
+tap outliner value:PinkyProxCtrl.rest:ry
+erase 1
+typeslow 9
+key enter
+hold 3
+glide $F4_B
+key tab
+typeslow ParentConstraint PinkyProxParent
+key enter
+hold 4
+wire noodles out:PinkyProxParent.rigExec:sources node:PinkyProxCtrl
+hold 4
+glide $F4_C
+menu $F4_C
+tap menu wedge:noodles.bring
+typeslow Pinky_Proximal
+key enter
+hold 4
+wire noodles out:PinkyProxParent.rigExec:moves node:Pinky_Proximal
+hold 4
+tap noodles node:PinkyProxCtrl
+menuon noodles node:PinkyProxCtrl
+tap menu wedge:noodles.node
+tap menu wedge:noodles.enter
+hold 6
+glide $NODE_A
+key tab
+typeslow Control PinkyMidCtrl
+key enter
+hold 4
+tap outliner attrs:PinkyMidCtrl 12
+hold 3
+tap outliner value:PinkyMidCtrl.rest:tz
+erase 1
+typeslow 0.034
+key enter
+hold 3
+glide $NODE_B
+key tab
+typeslow ParentConstraint PinkyMidParent
+key enter
+hold 4
+wire noodles out:PinkyMidParent.rigExec:sources node:PinkyMidCtrl
+hold 4
+glide $NODE_C
+menu $NODE_C
+tap menu wedge:noodles.bring
+typeslow Pinky_Middle
+key enter
+hold 4
+wire noodles out:PinkyMidParent.rigExec:moves node:Pinky_Middle
+hold 4
+tap noodles node:PinkyMidCtrl
+menuon noodles node:PinkyMidCtrl
+tap menu wedge:noodles.node
+tap menu wedge:noodles.enter
+hold 6
+glide $NODE_A
+key tab
+typeslow Control PinkyTipCtrl
+key enter
+hold 4
+tap outliner attrs:PinkyTipCtrl 12
+hold 3
+tap outliner value:PinkyTipCtrl.rest:tz
+erase 1
+typeslow 0.021
+key enter
+hold 3
+glide $NODE_B
+key tab
+typeslow ParentConstraint PinkyTipParent
+key enter
+hold 4
+wire noodles out:PinkyTipParent.rigExec:sources node:PinkyTipCtrl
+hold 4
+glide $NODE_C
+menu $NODE_C
+tap menu wedge:noodles.bring
+typeslow Pinky_Distal
+key enter
+hold 4
+wire noodles out:PinkyTipParent.rigExec:moves node:Pinky_Distal
+hold 4
+tap noodles crumb:WristCtrl 12
+hold 8
+say: ^The thumb is the same chain of three, ThumbBaseCtrl, ThumbMidCtrl and ThumbTipCtrl. Its base sits at an angle, so it takes all six rest values.
+glide $F5_A
+key tab
+typeslow Control ThumbBaseCtrl
+key enter
+hold 4
+tap outliner attrs:ThumbBaseCtrl 12
+hold 3
+tap outliner value:ThumbBaseCtrl.rest:tx
+erase 1
+typeslow 0.03
+key enter
+hold 3
+tap outliner value:ThumbBaseCtrl.rest:ty
+erase 1
+typeslow -0.006
+key enter
+hold 3
+tap outliner value:ThumbBaseCtrl.rest:tz
+erase 1
+typeslow 0.022
+key enter
+hold 3
+tap outliner value:ThumbBaseCtrl.rest:rx
+erase 1
+typeslow -26.9609
+key enter
+hold 3
+tap outliner value:ThumbBaseCtrl.rest:ry
+erase 1
+typeslow 26.1681
+key enter
+hold 3
+tap outliner value:ThumbBaseCtrl.rest:rz
+erase 1
+typeslow -72.6498
+key enter
+hold 3
+glide $F5_B
+key tab
+typeslow ParentConstraint ThumbBaseParent
+key enter
+hold 4
+wire noodles out:ThumbBaseParent.rigExec:sources node:ThumbBaseCtrl
+hold 4
+glide $F5_C
+menu $F5_C
+tap menu wedge:noodles.bring
+typeslow Thumb_Metacarpal
+key enter
+hold 4
+wire noodles out:ThumbBaseParent.rigExec:moves node:Thumb_Metacarpal
+hold 4
+tap noodles node:ThumbBaseCtrl
+menuon noodles node:ThumbBaseCtrl
+tap menu wedge:noodles.node
+tap menu wedge:noodles.enter
+hold 6
+glide $NODE_A
+key tab
+typeslow Control ThumbMidCtrl
+key enter
+hold 4
+tap outliner attrs:ThumbMidCtrl 12
+hold 3
+tap outliner value:ThumbMidCtrl.rest:tz
+erase 1
+typeslow 0.04
+key enter
+hold 3
+glide $NODE_B
+key tab
+typeslow ParentConstraint ThumbMidParent
+key enter
+hold 4
+wire noodles out:ThumbMidParent.rigExec:sources node:ThumbMidCtrl
+hold 4
+glide $NODE_C
+menu $NODE_C
+tap menu wedge:noodles.bring
+typeslow Thumb_Proximal
+key enter
+hold 4
+wire noodles out:ThumbMidParent.rigExec:moves node:Thumb_Proximal
+hold 4
+tap noodles node:ThumbMidCtrl
+menuon noodles node:ThumbMidCtrl
+tap menu wedge:noodles.node
+tap menu wedge:noodles.enter
+hold 6
+glide $NODE_A
+key tab
+typeslow Control ThumbTipCtrl
+key enter
+hold 4
+tap outliner attrs:ThumbTipCtrl 12
+hold 3
+tap outliner value:ThumbTipCtrl.rest:tz
+erase 1
+typeslow 0.032
+key enter
+hold 3
+glide $NODE_B
+key tab
+typeslow ParentConstraint ThumbTipParent
+key enter
+hold 4
+wire noodles out:ThumbTipParent.rigExec:sources node:ThumbTipCtrl
+hold 4
+glide $NODE_C
+menu $NODE_C
+tap menu wedge:noodles.bring
+typeslow Thumb_Distal
+key enter
+hold 4
+wire noodles out:ThumbTipParent.rigExec:moves node:Thumb_Distal
+hold 4
+tap noodles crumb:WristCtrl 12
+hold 8
+speed 1
+hold 10
+# Smaller circles for all fifteen finger controls.
+say: That's all fifteen. Their circles need shrinking too, so ^select IndexProxCtrl, then Shift-tap every other finger control to add it.
+tap outliner row:IndexProxCtrl 12
+speed 2
+tap outliner row:IndexMidCtrl 6 shift
+tap outliner row:IndexTipCtrl 6 shift
+tap outliner row:MiddleProxCtrl 6 shift
+tap outliner row:MiddleMidCtrl 6 shift
+tap outliner row:MiddleTipCtrl 6 shift
+tap outliner row:RingProxCtrl 6 shift
+tap outliner row:RingMidCtrl 6 shift
+tap outliner row:RingTipCtrl 6 shift
+tap outliner row:PinkyProxCtrl 6 shift
+tap outliner row:PinkyMidCtrl 6 shift
+tap outliner row:PinkyTipCtrl 6 shift
+tap outliner row:ThumbBaseCtrl 6 shift
+tap outliner row:ThumbMidCtrl 6 shift
+tap outliner row:ThumbTipCtrl 6 shift
+speed 1
+hold 6
+say: ^Guide scale X, Y and Z, 0.015 each.
+tap outliner value:IndexProxCtrl.guide:scaleX
+erase 1
+typeslow 0.015
+key enter
+hold 3
+tap outliner value:IndexProxCtrl.guide:scaleY
+erase 1
+typeslow 0.015
+key enter
+hold 3
+tap outliner value:IndexProxCtrl.guide:scaleZ
+erase 1
+typeslow 0.015
+key enter
+hold 3
+hold 8
+# A fist: the four fingers curl about their own x.
+say: Now for a fist. The thumb bends its own way, so ^Ctrl-tap its three controls to take them out of the selection.
+tap outliner row:ThumbBaseCtrl 10 ctrl
+tap outliner row:ThumbMidCtrl 6 ctrl
+tap outliner row:ThumbTipCtrl 6 ctrl
+hold 6
+say: ^Avars rx is a knuckle's curl. 40 on all twelve at once.
+tap outliner value:IndexProxCtrl.avars:rx
+erase 1
+typeslow 40
+key enter
+hold 3
+say: ^Switch to the Rig workspace to see it,
+glide $GRAPH_EMPTY
+menu $GRAPH_EMPTY
+tap menu wedge:workspace
+tap menu wedge:workspace.rig.rig
+hold 10
+say: ^and press F to frame the hand.
+key f
+hold 10
+say: Look at that, a proper fist! Every knuckle curls, and each fingertip follows the knuckle before it.
+hold 40
+say: ^Undo opens the hand again. Next up, getting those cords ready for cloth.
+tap view undo 14
+hold 30

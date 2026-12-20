@@ -1,0 +1,99 @@
+title: Lesson 3: Subsets for the cord ends
+summary: Open Subsets on the cord strips, make a point subset for the cord ends plugged into the socket, the upper arm, the forearm and the hand, with Through on to reach ends inside their jacks, then pour all four into one pins subset.
+# Lesson 2 left the app in Rig: Rig, framed on the hand.
+rec on
+hold 8
+say: Welcome back! The arm and the hand are rigged. Now it's the cords' turn.
+hold 15
+say: ^Tap empty space to clear the selection, and press F to frame the whole arm again.
+glide $VIEW_EMPTY
+click $VIEW_EMPTY
+key f
+hold 10
+say: Each of these hanging cords is a thin ribbon, a cloth strip, all in one mesh called CordStrips. ^In the next lesson a cloth mover will make them swing.
+glide world -0.008,0.061,0.348 16
+hold 10
+say: But first, ovRig needs to know which points are plugged in, the ends that sit in a jack. We mark those with geom subsets, named groups of points on a mesh. ^Right-click a cord and open Subsets.
+menuon world -0.008,0.061,0.348
+tap menu row:Subsets 10
+hold 10
+say: The subsets already here are the cords' materials. ^Tap Add point subset and call it socket_ends.
+tap subsets add:point 12
+typeslow socket_ends
+key enter
+hold 6
+say: A lot of these ends are tucked inside their jacks, behind the arm's shell. ^Turn on Through, so a tap reaches the nearest cord point even when something's in front of it.
+tap subsets through 12
+hold 6
+say: ^Then drag the radius out a few centimetres, so one tap takes the last few rows of a cord's end.
+glide subsets field:radius 12
+pull subsets field:radius $RADIUS_STEP 4
+pull subsets field:radius $RADIUS_STEP 4
+pull subsets field:radius $RADIUS_STEP 4
+pull subsets field:radius $RADIUS_STEP 4
+pull subsets field:radius $RADIUS_STEP 4
+pull subsets field:radius $RADIUS_STEP 4
+hold 6
+say: Now ^tap each cord end plugged into the shoulder socket. There are nine of them.
+tap world 0.155,0.000,0.987 6
+tap world 0.152,-0.043,0.974 6
+tap world 0.152,-0.046,1.010 6
+tap world 0.149,0.026,0.949 6
+tap world 0.149,-0.018,0.945 6
+tap world 0.150,0.048,1.010 6
+tap world 0.151,-0.035,1.029 6
+tap world 0.153,0.027,1.032 6
+tap world 0.152,0.043,0.978 6
+hold 12
+say: Next, ^a subset called upper_arm_ends, for the eight ends plugged into the upper arm.
+tap subsets add:point 12
+typeslow upper_arm_ends
+key enter
+hold 4
+tap world -0.214,0.101,0.960 6
+tap world -0.154,-0.091,0.934 6
+tap world -0.214,0.051,0.920 6
+tap world -0.266,0.081,1.046 6
+tap world -0.144,-0.117,0.997 6
+tap world -0.274,0.021,0.901 6
+tap world -0.213,0.043,1.075 6
+tap world -0.184,-0.109,0.963 6
+hold 10
+say: ^Then forearm_ends, seven of them around the forearm,
+tap subsets add:point 12
+typeslow forearm_ends
+key enter
+hold 4
+tap world -0.451,0.050,0.931 6
+tap world -0.502,0.075,1.035 6
+tap world -0.466,0.063,0.929 6
+tap world -0.477,-0.026,1.091 6
+tap world -0.567,0.000,0.914 6
+tap world -0.514,0.002,0.913 6
+tap world -0.574,0.057,1.001 6
+hold 8
+say: ^and hand_ends, just the two at the back of the hand.
+tap subsets add:point 12
+typeslow hand_ends
+key enter
+hold 4
+tap world -0.602,0.079,1.001 6
+tap world -0.641,-0.021,1.067 6
+hold 12
+say: The cloth wants one subset of every point it should hold still, so ^add one more, called pins.
+tap subsets add:point 12
+typeslow pins
+key enter
+hold 6
+say: Dragging one subset onto another pours its points in. ^Drag each of the four onto pins.
+wire subsets row:socket_ends row:pins 14
+hold 4
+wire subsets row:upper_arm_ends row:pins 14
+hold 4
+wire subsets row:forearm_ends row:pins 14
+hold 4
+wire subsets row:hand_ends row:pins 14
+hold 4
+hold 10
+say: And that's every plugged-in end, all in one place. Next time, we make these cords move.
+hold 30
