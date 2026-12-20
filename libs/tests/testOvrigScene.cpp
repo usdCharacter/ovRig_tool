@@ -5891,6 +5891,40 @@ main(int argc, char **argv)
               ovrig_scene_undo(scene) == OVRIG_OK,
           "both prim edits undo");
 
+    // A constraint defined on its own carries the mover API, so it has a
+    // rigExec:moves to wire; a scope has none.
+    {
+        auto declares = [&](ovrig_path_id_t prim, ovrig_path_id_t property) {
+            std::vector<ovrig_path_id_t> declared(256);
+            uint32_t count = 0;
+            const bool ok =
+                ovrig_scene_schema_properties(scene, prim, declared.data(),
+                                              uint32_t(declared.size()),
+                                              &count) == OVRIG_OK &&
+                count <= declared.size();
+            declared.resize(ok ? count : 0);
+            return std::find(declared.begin(), declared.end(), property) !=
+                   declared.end();
+        };
+        edit = nullptr;
+        ovrig_scene_begin_edit(scene, Str("Add a constraint"), &edit);
+        Check(ovrig_edit_define_prim(edit, Str("/ArmAsset/Rig/ExtraParent"),
+                                     Str("RigExecParentConstraint")) ==
+                      OVRIG_OK &&
+                  ovrig_edit_define_prim(edit, Str("/ArmAsset/Rig/ExtraScope"),
+                                         Str("Scope")) == OVRIG_OK &&
+                  ovrig_edit_commit(edit) == OVRIG_OK,
+              "a constraint and a scope are defined");
+        Check(declares(Id(scene, "/ArmAsset/Rig/ExtraParent"),
+                       Id(scene, "/ArmAsset/Rig/ExtraParent.rigExec:moves")),
+              "the defined constraint declares rigExec:moves");
+        Check(!declares(Id(scene, "/ArmAsset/Rig/ExtraScope"),
+                        Id(scene, "/ArmAsset/Rig/ExtraScope.rigExec:moves")),
+              "the defined scope does not");
+        Check(ovrig_scene_undo(scene) == OVRIG_OK,
+              "the constraint and the scope undo");
+    }
+
     // Layers.
     uint32_t layers = 0;
     Check(ovrig_scene_layer_count(scene, &layers) == OVRIG_OK && layers >= 1,

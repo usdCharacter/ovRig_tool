@@ -2618,7 +2618,20 @@ ApplyPrim(ovrig_scene &scene, const PendingOp &op, const SdfLayerHandle &layer,
     out->primPath = spec;
     out->primBefore = PrimSnapshot::Take(layer, spec);
     if (op.kind == PendingOp::Define) {
-        if (!scene.stage->DefinePrim(op.path, op.typeName)) {
+        const UsdPrim prim = scene.stage->DefinePrim(op.path, op.typeName);
+        if (!prim) {
+            return Fail(OVRIG_ERROR,
+                        "edit: could not define " + op.path.GetString());
+        }
+        // A mover or a constraint is one by carrying the mover API: without
+        // it the prim has no rigExec:moves to say what it changes, so the
+        // graph would show nothing to wire it to.
+        const bool moves =
+            rigExec::RigExecFindMoverHandler(op.typeName) ||
+            rigExec::RigExecRigEvaluator::IsConstraintOperatorType(op.typeName);
+        if (moves &&
+            !prim.AddAppliedSchema(rigExec::SchemaType::RigExecMoverAPI)) {
+            out->primBefore.Restore(layer, spec);
             return Fail(OVRIG_ERROR,
                         "edit: could not define " + op.path.GetString());
         }

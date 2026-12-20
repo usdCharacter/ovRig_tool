@@ -315,6 +315,10 @@ pub struct Node {
     pub at: Vec2,
     /// Whether the place is authored rather than laid out.
     pub placed: bool,
+    /// Brought into this container's view from somewhere else in the
+    /// stage, so its wires can be drawn here; its place is kept for the
+    /// session and never authored.
+    pub guest: bool,
 }
 
 impl Node {
@@ -364,11 +368,22 @@ impl Node {
         (row < self.rows.len()).then_some(row)
     }
 
+    /// The line under the title: the schema type, and for a guest where
+    /// on the stage it lives.
+    fn subtitle(&self) -> String {
+        if self.guest {
+            let home = self.path.rsplit_once('/').map_or("", |(home, _)| home);
+            format!("{} in {}", self.prim.type_name, short(home))
+        } else {
+            self.prim.type_name.clone()
+        }
+    }
+
     fn measure(&mut self) {
         let decor = TITLE_FONT * 2.0;
         let mut title = font::width(&self.prim.name, TITLE_FONT) + decor;
         if !self.prim.type_name.is_empty() {
-            title = title.max(font::width(&self.prim.type_name, TITLE_FONT * 0.65) + decor);
+            title = title.max(font::width(&self.subtitle(), TITLE_FONT * 0.65) + decor);
         }
         let (mut left, mut right) = (0.0_f32, 0.0_f32);
         for row in &self.rows {
@@ -458,6 +473,19 @@ struct Creating {
     place: Vec2,
     /// Where the field is drawn.
     origin: Vec2,
+    /// The field names a prim to bring in rather than a type to create.
+    bring: bool,
+}
+
+impl Creating {
+    /// How wide the field is drawn: a path wants more room than a type.
+    fn width(&self) -> f32 {
+        if self.bring {
+            420.0
+        } else {
+            280.0
+        }
+    }
 }
 
 /// What is under a point.
@@ -504,6 +532,10 @@ pub struct Noodles {
     shown: bool,
     /// The container the layout last ran for.
     laid_for: Option<Option<PathId>>,
+    /// Prims brought into each container's view, in the order they came.
+    guests: HashMap<Option<PathId>, Vec<PathId>>,
+    /// Where a brought-in prim sits in a container's view.
+    guest_places: HashMap<(Option<PathId>, PathId), Vec2>,
 }
 
 fn add(a: Vec2, b: Vec2) -> Vec2 {
@@ -684,6 +716,8 @@ impl Noodles {
             followed: None,
             area: Rect::from_xywh(0.0, 0.0, 0.0, 0.0),
             shown: false,
+            guests: HashMap::new(),
+            guest_places: HashMap::new(),
         }
     }
 
@@ -781,15 +815,42 @@ impl Noodles {
         self.stubs.clear();
         let mut nodes: Vec<Node> = Vec::new();
         let mut links = Vec::new();
-        for prim in scene.prim_children(self.container) {
+        let mut prims: Vec<(PrimInfo, bool)> = scene
+            .prim_children(self.container)
+            .into_iter()
+            .map(|prim| (prim, false))
+            .collect();
+        // Prims brought in from elsewhere follow the container's own, once
+        // each, while they are still on the stage.
+        for guest in self
+            .guests
+            .get(&self.container)
+            .cloned()
+            .unwrap_or_default()
+        {
+            if prims.iter().all(|(prim, _)| prim.path != guest) {
+                if let Some(prim) = scene.prim_info(guest) {
+                    prims.push((prim, true));
+                }
+            }
+        }
+        for (prim, guest) in prims {
             let path = scene.path_text(prim.path)?;
             let schema = scene.schema_properties(prim.path);
             let listed = in_schema_order(scene.properties(prim.path), &schema);
-            let mut place = None;
+            // A guest's authored place is for the graph of its own
+            // container; here it sits where it was put this session.
+            let mut place = if guest {
+                self.guest_places.get(&(self.container, prim.path)).copied()
+            } else {
+                None
+            };
             let mut closed = false;
             for property in &listed {
                 if property.name == POSITION {
-                    place = parse_place(&property.value);
+                    if !guest {
+                        place = parse_place(&property.value);
+                    }
                 } else if property.name == EXPANSION {
                     closed =
                         property.value.contains("closed") || property.value.contains("minimized");
@@ -819,6 +880,7 @@ impl Noodles {
                 width: MIN_WIDTH,
                 at: place.unwrap_or(Vec2::new(0.0, 0.0)),
                 placed: place.is_some(),
+                guest,
             });
         }
         for (node, owner, relationship, hint, targets) in links {
@@ -829,12 +891,19 @@ impl Noodles {
                     Some((prim, property)) => (prim, Some(property)),
                     None => (text.as_str(), None),
                 };
-                let found = nodes.iter().position(|other| {
-                    prim == other.path
-                        || prim
-                            .strip_prefix(other.path.as_str())
-                            .is_some_and(|rest| rest.starts_with('/'))
-                });
+                // The deepest node that holds the target takes it, so a prim
+                // brought in from under another node gets its own wires.
+                let found = nodes
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, other)| {
+                        prim == other.path
+                            || prim
+                                .strip_prefix(other.path.as_str())
+                                .is_some_and(|rest| rest.starts_with('/'))
+                    })
+                    .max_by_key(|(_, other)| other.path.len())
+                    .map(|(index, _)| index);
                 let Some(other) = found.filter(|other| *other != node) else {
                     // Several targets elsewhere share one stub.
                     let again = self
@@ -1328,7 +1397,14 @@ impl Noodles {
         let selected = ctx.session.selection.items().to_vec();
         let mut commands = Vec::new();
         for node in &self.nodes {
-            if all || selected.contains(&node.prim.path) {
+            if !(all || selected.contains(&node.prim.path)) {
+                continue;
+            }
+            if node.guest {
+                // A guest's place belongs to this view, not to its prim.
+                self.guest_places
+                    .insert((self.container, node.prim.path), node.at);
+            } else {
                 commands.extend(Self::place_commands(
                     ctx.scene,
                     node.prim.path,
@@ -1338,7 +1414,11 @@ impl Noodles {
                 )?);
             }
         }
-        self.apply(ctx, label.to_string(), commands);
+        if commands.is_empty() {
+            self.stamp = None;
+        } else {
+            self.apply(ctx, label.to_string(), commands);
+        }
         Ok(())
     }
 
@@ -1458,9 +1538,30 @@ impl Noodles {
             self.disconnect(ctx, wire.owner, wire.target);
             return true;
         }
-        let chosen = self.selected_nodes(ctx.session);
+        let mut chosen = self.selected_nodes(ctx.session);
         if chosen.is_empty() {
             return false;
+        }
+        // A guest only leaves this view: its prim is not this graph's.
+        let gone: Vec<PathId> = chosen
+            .iter()
+            .filter(|i| self.nodes[**i].guest)
+            .map(|i| self.nodes[*i].prim.path)
+            .collect();
+        if !gone.is_empty() {
+            if let Some(guests) = self.guests.get_mut(&self.container) {
+                guests.retain(|guest| !gone.contains(guest));
+            }
+            for guest in &gone {
+                self.guest_places.remove(&(self.container, *guest));
+            }
+            ctx.session.selection.apply(SelectMode::Remove, &gone);
+            self.followed = ctx.session.selection.lead();
+            self.stamp = None;
+            chosen.retain(|i| !self.nodes[*i].guest);
+            if chosen.is_empty() {
+                return true;
+            }
         }
         let commands = chosen
             .iter()
@@ -1479,6 +1580,36 @@ impl Noodles {
     }
 
     fn open_create(&mut self, ctx: &mut ToolContext<'_>, at: Vec2) {
+        let types = ctx.scene.prim_types();
+        self.open_field(at, "Create", types, false);
+    }
+
+    /// Opens the field that brings a prim from anywhere on the stage into
+    /// this view, offering every prim not already shown, shallow ones
+    /// first so a joint comes before the parts under it.
+    fn open_bring(&mut self, ctx: &mut ToolContext<'_>, at: Vec2) {
+        let shown: HashSet<PathId> = self.nodes.iter().map(|node| node.prim.path).collect();
+        let mut found = Vec::new();
+        let mut open: Vec<Option<PathId>> = vec![None];
+        while let Some(parent) = open.pop() {
+            for prim in ctx.scene.prim_children(parent) {
+                open.push(Some(prim.path));
+                if Some(prim.path) == self.container || shown.contains(&prim.path) {
+                    continue;
+                }
+                if let Ok(path) = ctx.scene.path_text(prim.path) {
+                    found.push(path);
+                }
+            }
+        }
+        found.sort_by(|a, b| {
+            let depth = |p: &String| p.matches('/').count();
+            depth(a).cmp(&depth(b)).then_with(|| a.cmp(b))
+        });
+        self.open_field(at, "Bring in", found, true);
+    }
+
+    fn open_field(&mut self, at: Vec2, label: &str, completions: Vec<String>, bring: bool) {
         let at = if self.area.contains(at) {
             at
         } else {
@@ -1487,18 +1618,78 @@ impl Noodles {
                 self.area.min.y + self.area.height() * 0.3,
             )
         };
-        let mut field = TextField::new("Create", "");
-        field.set_completions(ctx.scene.prim_types());
-        self.creating = Some(Creating {
+        let mut field = TextField::new(label, "");
+        field.set_completions(completions);
+        let creating = Creating {
+            bring,
             field,
             place: self.to_graph(at),
+            origin: at,
+        };
+        let room = creating.width() + 20.0;
+        self.creating = Some(Creating {
             origin: Vec2::new(
-                at.x.min(self.area.max.x - 300.0).max(self.area.min.x + 8.0),
+                at.x.min(self.area.max.x - room).max(self.area.min.x + 8.0),
                 at.y.min(self.area.max.y - 260.0)
                     .max(self.area.min.y + 44.0),
             ),
+            ..creating
         });
         self.note = None;
+    }
+
+    /// What the open field was asked to do with the text typed in it.
+    fn finish(&mut self, ctx: &mut ToolContext<'_>, typed: &str) -> Result<()> {
+        if self.creating.as_ref().is_some_and(|c| c.bring) {
+            self.bring(ctx, typed)
+        } else {
+            self.create(ctx, typed)
+        }
+    }
+
+    /// Shows the prim the field names in this view as a guest, where the
+    /// field was opened, and selects it. Nothing is authored: the guest is
+    /// there so a wire can reach it.
+    fn bring(&mut self, ctx: &mut ToolContext<'_>, typed: &str) -> Result<()> {
+        let Some(creating) = self.creating.as_ref() else {
+            return Ok(());
+        };
+        let paths = creating.field.completions();
+        let wanted = typed.trim();
+        let path = paths
+            .iter()
+            .find(|p| p.as_str() == wanted)
+            .or_else(|| {
+                creating
+                    .field
+                    .suggestions()
+                    .first()
+                    .and_then(|index| paths.get(*index))
+            })
+            .cloned();
+        let Some(path) = path.filter(|_| !wanted.is_empty()) else {
+            self.note = Some(format!("no prim like '{wanted}'"));
+            return Ok(());
+        };
+        let mut place = creating.place;
+        self.creating = None;
+        // A second guest brought in at the same spot goes under the first.
+        for _ in 0..self.nodes.len() {
+            match self.nodes.iter().find(|node| node.rect().contains(place)) {
+                Some(node) => place.y = node.rect().max.y + ROW_GAP,
+                None => break,
+            }
+        }
+        let prim = ctx.scene.path_id(&path)?;
+        let guests = self.guests.entry(self.container).or_default();
+        if !guests.contains(&prim) {
+            guests.push(prim);
+        }
+        self.guest_places.insert((self.container, prim), place);
+        ctx.session.selection.apply(SelectMode::Replace, &[prim]);
+        self.followed = Some(prim);
+        self.stamp = None;
+        Ok(())
     }
 
     fn create(&mut self, ctx: &mut ToolContext<'_>, typed: &str) -> Result<()> {
@@ -1786,12 +1977,9 @@ impl Noodles {
                     &name,
                     LAYER + 3,
                 );
-                // The schema type, under the title on the right.
-                let kind = font::fit(
-                    &node.prim.type_name,
-                    head.width() - 2.0 * margin,
-                    size * 0.65,
-                );
+                // The schema type, under the title on the right; a guest
+                // says where on the stage it lives.
+                let kind = font::fit(&node.subtitle(), head.width() - 2.0 * margin, size * 0.65);
                 if !kind.is_empty() && size * 0.65 >= 6.0 {
                     list.text(
                         Vec2::new(
@@ -2299,11 +2487,19 @@ impl Tool for Noodles {
     fn menu_items(&self, session: &Session) -> Vec<MenuItem> {
         let mut items = vec![
             MenuItem::new("noodles.create", "Create node"),
+            MenuItem::new("noodles.bring", "Bring in"),
             MenuItem::new("noodles.frame", "Frame all"),
             MenuItem::new("noodles.layout", "Layout"),
             MenuItem::new("noodles.up", "Up"),
         ];
-        if !self.selected_nodes(session).is_empty() {
+        let chosen = self.selected_nodes(session);
+        if !chosen.is_empty() {
+            // Guests only leave the view; anything else is deactivated.
+            let off = if chosen.iter().all(|i| self.nodes[*i].guest) {
+                "Remove from view"
+            } else {
+                "Deactivate"
+            };
             // One wedge for the selected nodes keeps the ring at eight.
             items.push(MenuItem::submenu(
                 "noodles.node",
@@ -2311,7 +2507,7 @@ impl Tool for Noodles {
                 vec![
                     MenuItem::new("noodles.enter", "Enter"),
                     MenuItem::new("noodles.collapse", "Collapse"),
-                    MenuItem::new("noodles.delete", "Deactivate"),
+                    MenuItem::new("noodles.delete", off),
                 ],
             ));
         } else if self.wire_selected.is_some() {
@@ -2386,6 +2582,10 @@ impl Tool for Noodles {
                 self.open_create(ctx, self.pointer);
                 Ok(true)
             }
+            "noodles.bring" => {
+                self.open_bring(ctx, self.pointer);
+                Ok(true)
+            }
             _ => Ok(false),
         }
     }
@@ -2397,12 +2597,12 @@ impl Tool for Noodles {
         let area = self.area;
         if let Some(creating) = &mut self.creating {
             if let Gesture::Tap { position, .. } = gesture {
-                let layout = creating.field.layout(creating.origin, 280.0);
+                let layout = creating.field.layout(creating.origin, creating.width());
                 match TextField::hit(&layout, *position) {
                     Some(FieldHit::Suggestion(index)) => {
                         creating.field.pick(index);
                         let typed = creating.field.text().to_string();
-                        self.create(ctx, &typed)?;
+                        self.finish(ctx, &typed)?;
                     }
                     Some(_) => {}
                     None => self.creating = None,
@@ -2535,7 +2735,7 @@ impl Tool for Noodles {
         let mut list = std::mem::take(&mut viewport.editor_overlay);
         self.draw_graph(&mut list, ctx.session.selection.items());
         if let Some(creating) = &self.creating {
-            let layout = creating.field.layout(creating.origin, 280.0);
+            let layout = creating.field.layout(creating.origin, creating.width());
             creating.field.draw(&mut list, &layout, LAYER + 8);
         }
         viewport.editor_overlay = list;
@@ -2553,7 +2753,7 @@ impl Tool for Noodles {
         };
         match creating.field.apply(input) {
             TextOutcome::Editing => self.note = None,
-            TextOutcome::Submitted(typed) => self.create(ctx, &typed)?,
+            TextOutcome::Submitted(typed) => self.finish(ctx, &typed)?,
             TextOutcome::Cancelled => self.creating = None,
         }
         Ok(true)
@@ -2584,8 +2784,10 @@ impl Tool for Noodles {
             format!("zoom={:.0}", self.scale * 100.0),
             format!("pan={:.0},{:.0}", self.pan.x, self.pan.y),
         ];
-        if self.creating.is_some() {
-            words.push("creating".to_string());
+        match &self.creating {
+            Some(creating) if creating.bring => words.push("bringing".to_string()),
+            Some(_) => words.push("creating".to_string()),
+            None => {}
         }
         if self.wire_selected.is_some() {
             words.push("wire".to_string());
@@ -2600,6 +2802,9 @@ impl Tool for Noodles {
             ));
             if !node.prim.active {
                 words.push(format!("off:{}", node.prim.name));
+            }
+            if node.guest {
+                words.push(format!("guest:{}", node.prim.name));
             }
         }
         for node in &self.nodes {
@@ -2918,6 +3123,108 @@ mod tests {
         assert_eq!(rig.tool.container(), Some(root));
         assert!(rig.command("noodles.up"));
         assert_eq!(rig.tool.container(), None);
+    }
+
+    #[test]
+    fn bring_in_shows_a_prim_from_elsewhere_so_a_wire_can_reach_it() {
+        let mut rig = Rig::new();
+        let root = rig.scene.path_id("/Rig").unwrap();
+        let hand = rig.scene.path_id("/Rig/Arm_L/hand_ctl").unwrap();
+        let pole = rig.scene.path_id("/Rig/Arm_L/pole_ctl").unwrap();
+        let sources = rig.scene.path_id("/Rig/Root_ctl.rigExec:sources").unwrap();
+        rig.scene
+            .apply(&Transaction {
+                label: "wire".into(),
+                commands: vec![Command::SetTargets {
+                    relationship: sources,
+                    targets: vec![hand],
+                }],
+            })
+            .unwrap();
+        rig.draw();
+        // From the rig's own children the hand is out of reach, inside Arm_L.
+        let said = rig.tool.describe().unwrap();
+        assert!(
+            said.contains("Root_ctl.rigExec:sources>Arm_L.(prim)"),
+            "{said}"
+        );
+
+        let bring = |rig: &mut Rig, typed: &str| {
+            assert!(rig.command("noodles.bring"));
+            assert!(rig.tool.describe().unwrap().contains("bringing"));
+            for input in [TextInput::Insert(typed.into()), TextInput::Submit] {
+                let mut ctx = ToolContext {
+                    session: &mut rig.session,
+                    scene: &mut rig.scene,
+                    view: &view(),
+                };
+                rig.tool.on_text(&mut ctx, &input).unwrap();
+            }
+            rig.draw();
+        };
+        let authored = rig.scene.authored();
+        bring(&mut rig, "hand_ctl");
+        assert!(!rig.tool.wants_text());
+        assert_eq!(
+            rig.tool.container(),
+            Some(root),
+            "the graph stays where it is"
+        );
+        assert!(rig.node("hand_ctl").guest);
+        assert_eq!(rig.session.selection.lead(), Some(hand));
+        let said = rig.tool.describe().unwrap();
+        assert!(said.contains("guest:hand_ctl"), "{said}");
+        assert!(
+            said.contains("Root_ctl.rigExec:sources>hand_ctl.(prim)"),
+            "{said}"
+        );
+
+        // A guest moves in this view only: nothing is authored on its prim.
+        let before = rig.node("hand_ctl").at;
+        let from = rig.centre("hand_ctl");
+        rig.drag(from, Vec2::new(from.x + 60.0, from.y + 40.0));
+        assert!(rig.node("hand_ctl").at.x > before.x);
+        assert_eq!(rig.scene.authored(), authored);
+        assert!(rig
+            .scene
+            .properties(hand)
+            .iter()
+            .all(|p| p.name != POSITION));
+
+        // A relationship let go over a guest points at it.
+        bring(&mut rig, "/Rig/Arm_L/pole_ctl");
+        assert!(rig.node("pole_ctl").guest);
+        let (hand_box, pole_box) = (rig.node("hand_ctl").rect(), rig.node("pole_ctl").rect());
+        let overlap = hand_box.min.x < pole_box.max.x
+            && hand_box.max.x > pole_box.min.x
+            && hand_box.min.y < pole_box.max.y
+            && hand_box.max.y > pole_box.min.y;
+        assert!(!overlap, "the second guest does not cover the first");
+        rig.command("noodles.frame");
+        let from = rig.pin("Root_ctl", false, "rigExec:sources");
+        rig.drag(from, rig.centre("pole_ctl"));
+        assert_eq!(rig.scene.property_links(sources), vec![hand, pole]);
+
+        // Taken out of the view, a guest's prim stays as it was.
+        rig.tap(rig.centre("hand_ctl"));
+        let ring = rig.tool.menu_items(&rig.session);
+        let node = ring.iter().find(|item| item.id == "noodles.node").unwrap();
+        assert!(node
+            .children
+            .iter()
+            .any(|item| item.label == "Remove from view"));
+        assert!(rig.command("noodles.delete"));
+        assert!(rig.tool.nodes().iter().all(|n| n.prim.path != hand));
+        assert!(rig.scene.prim_info(hand).unwrap().active);
+        assert_eq!(rig.scene.property_links(sources), vec![hand, pole]);
+
+        // Guests belong to their container's view and come back with it.
+        assert!(rig.command("noodles.up"));
+        assert!(rig.tool.nodes().iter().all(|n| n.prim.path != pole));
+        rig.session.selection.apply(SelectMode::Replace, &[root]);
+        rig.draw();
+        assert!(rig.command("noodles.enter"));
+        assert!(rig.node("pole_ctl").guest);
     }
 
     #[test]

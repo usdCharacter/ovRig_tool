@@ -634,8 +634,9 @@ In Rig: Rig the wheel on a mesh is Add operator, Shapes, Inspect (the exec
 stack and the profiler), Deformers, Gizmo, File, Playback and Workspace:
 eight wedges, so none is folded under More. Rig: Prim and Layer has Layers,
 Opinions, Arcs, File, Playback and Workspace; Rig: Graph has Create node,
-Frame all, Layout, Up, Node (enter, collapse or deactivate the selected
-nodes), File, Playback and Workspace. The File wedge (`file`) is on every
+Bring in, Frame all, Layout, Up, Node (enter, collapse or deactivate the
+selected nodes, or remove brought-in ones from the view), File, Playback and
+Workspace. The File wedge (`file`) is on every
 workspace's menu: Open, Save, Save as, Edit as text, Opinions and Live
 session (Animate's without Opinions), as `file.open`, `file.save`, `file.save_as`, `file.edit_text`,
 `file.opinions` and `file.live`. The first four are the File tool's (see
