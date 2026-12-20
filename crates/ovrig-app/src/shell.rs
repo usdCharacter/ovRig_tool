@@ -965,6 +965,19 @@ impl Shell {
                     self.ledger.failed += 1;
                 }
             },
+            Step::MenuOn(tool, what, phase) => match self.app.target(&tool, &what) {
+                Some(at) => {
+                    let mut sample =
+                        PointerSample::new(PointerDevice::Mouse, phase, 0, now, at.x, at.y);
+                    sample.buttons.primary = false;
+                    sample.buttons.secondary = phase != PointerPhase::Up;
+                    self.pointer(sample);
+                }
+                None => {
+                    println!("ovrig: FAILED: {tool} has no {what} to open the menu on");
+                    self.ledger.failed += 1;
+                }
+            },
             Step::Toward {
                 tool,
                 what,
@@ -2045,7 +2058,7 @@ impl Shell {
             Step::Text(input) => {
                 self.panel_input(index, PanelInput::Text(input.clone()));
             }
-            Step::Toward { tool, what, .. } => {
+            Step::Toward { tool, what, .. } | Step::MenuOn(tool, what, _) => {
                 println!(
                     "ovrig: FAILED: going toward {tool}'s {what} plays in the main window, not the {} window",
                     panel.name()

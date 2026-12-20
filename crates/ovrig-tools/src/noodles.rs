@@ -689,12 +689,30 @@ fn type_for(types: &[String], word: &str) -> Option<String> {
         return None;
     }
     let lowered: Vec<String> = types.iter().map(|t| t.to_lowercase()).collect();
+    // usdRig's types all start RigExec, so the word a rigger says is the
+    // rest: `Control`, `ParentConstraint`, `Root`.
+    let bare = |t: &String| t.strip_prefix("rigexec").unwrap_or(t).to_string();
     let found = lowered
         .iter()
         .position(|t| *t == word)
+        .or_else(|| lowered.iter().position(|t| bare(t) == word))
         .or_else(|| lowered.iter().position(|t| t.starts_with(&word)))
+        .or_else(|| lowered.iter().position(|t| bare(t).starts_with(&word)))
         .or_else(|| lowered.iter().position(|t| t.contains(&word)))?;
     Some(types[found].clone())
+}
+
+/// The path that a typed name brings in: the whole path, or else the prim
+/// whose own name it is, nearest the root, so `Elbow` is the joint and not
+/// a prim under it.
+fn named<'a>(paths: &'a [String], wanted: &str) -> Option<&'a String> {
+    let leaf = |p: &String| p.rsplit('/').next().unwrap_or("").to_lowercase();
+    paths.iter().find(|p| p.as_str() == wanted).or_else(|| {
+        paths
+            .iter()
+            .filter(|p| leaf(p) == wanted.to_lowercase())
+            .min_by_key(|p| p.matches('/').count())
+    })
 }
 
 /// Whether a name can be a prim's: a letter or `_`, then letters, digits
@@ -1683,9 +1701,7 @@ impl Noodles {
         };
         let paths = creating.field.completions();
         let wanted = typed.trim();
-        let path = paths
-            .iter()
-            .find(|p| p.as_str() == wanted)
+        let path = named(paths, wanted)
             .or_else(|| {
                 creating
                     .field
@@ -3303,6 +3319,54 @@ mod tests {
         assert_eq!(rig.tool.container(), Some(root));
         assert!(rig.command("noodles.up"));
         assert_eq!(rig.tool.container(), None);
+    }
+
+    #[test]
+    fn a_type_is_found_without_rigexec_and_a_prim_by_its_own_name() {
+        let types: Vec<String> = [
+            "RigExecControlRig",
+            "RigExecControl",
+            "RigExecParentConstraint",
+            "RigExecRoot",
+            "Xform",
+        ]
+        .iter()
+        .map(|t| t.to_string())
+        .collect();
+        assert_eq!(
+            type_for(&types, "Control").as_deref(),
+            Some("RigExecControl")
+        );
+        assert_eq!(
+            type_for(&types, "control").as_deref(),
+            Some("RigExecControl")
+        );
+        assert_eq!(
+            type_for(&types, "Parent").as_deref(),
+            Some("RigExecParentConstraint")
+        );
+        assert_eq!(type_for(&types, "Root").as_deref(), Some("RigExecRoot"));
+        assert_eq!(type_for(&types, "xform").as_deref(), Some("Xform"));
+        assert_eq!(type_for(&types, "Bone"), None);
+
+        let paths: Vec<String> = [
+            "/CyborgArm/Socket/Shoulder/Elbow/Elbow_Plate",
+            "/CyborgArm/Socket/Shoulder/Elbow",
+            "/CyborgArm/Rig/ElbowCtrl",
+            "/CyborgArm/Socket/Shoulder/Elbow/Wrist/Elbow",
+        ]
+        .iter()
+        .map(|p| p.to_string())
+        .collect();
+        assert_eq!(
+            named(&paths, "Elbow").map(String::as_str),
+            Some("/CyborgArm/Socket/Shoulder/Elbow")
+        );
+        assert_eq!(
+            named(&paths, "/CyborgArm/Rig/ElbowCtrl").map(String::as_str),
+            Some("/CyborgArm/Rig/ElbowCtrl")
+        );
+        assert_eq!(named(&paths, "Elb"), None, "a part is left to the field");
     }
 
     #[test]

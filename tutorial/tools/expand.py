@@ -21,6 +21,9 @@ script.rs) plus these directives:
     hold N                         N recorded frames with no input
     dragby P DX DY [N] [mods]      a drag from point P by DX, DY (fractions)
     step N                         N frames forward with the right arrow, no caption
+    speed N                        from here every Nth recorded frame is
+                                   saved, so the video runs N times as fast,
+                                   with "Nx speed" on screen; speed 1 ends it
     play N                         shows "Space" and steps N frames: playback
                                    runs on the wall clock, which saving every
                                    frame would make uneven, so it is stepped
@@ -84,7 +87,11 @@ assemble.py.
                                    eased as glide is: `glide noodles
                                    node:ElbowCtrl`, `glide outliner
                                    value:ElbowCtrl.rest:tz`
-    tap TOOL WHAT                  presses and lets go on it, a frame each
+    tap TOOL WHAT [N]              comes to it over N frames (default 8, 0
+                                   for none), then presses and lets go
+    menuon TOOL WHAT [N]           comes to it over N frames (default 14)
+                                   and opens the marking menu on it, pinned:
+                                   `menuon world -0.3,0,1` on a mesh
     wire TOOL FROM TO [N]          glides to FROM, presses, drags to TO over
                                    N frames (default 18) and lets go: a wire
                                    in the node graph, `wire noodles
@@ -93,8 +100,9 @@ assemble.py.
                                    spaces and all, without Enter
 
 A glide to X Y after one of these goes there from wherever the app has
-the pointer. TOOL is at (a point: `at X,Y`), file, layer_opinions, menu,
-noodles, outliner, subsets, view or weights. hoverto, dragto, presson,
+the pointer. TOOL is at (a point: `at X,Y`), world (a point of the scene
+where the camera shows it: `world X,Y,Z`, or a control's path), file,
+layer_opinions, menu, noodles, outliner, subsets, view or weights. hoverto, dragto, presson,
 releaseon, pull, write, until and require pass through as they are.
 """
 import math
@@ -118,7 +126,7 @@ KEY_LABELS = {
 MODS = {"shift", "ctrl", "alt", "middle"}
 # Tools whose panels name things for a script (Tool::target), and `at`.
 TARGET_TOOLS = {"at", "file", "layer_opinions", "menu", "noodles", "outliner",
-                "subsets", "view", "weights"}
+                "subsets", "view", "weights", "world"}
 # The cursor when the app, not this file, knows where the pointer is.
 APP = "app"
 KEY_LABELS.update({"tab": "Tab", "enter": "Enter", "backspace": "Backspace"})
@@ -172,6 +180,7 @@ class Course:
         self.missing = set()
         self.seg = None
         self.rec = False
+        self.speed, self.sped = 1, 0
         self.cursor = None
         self.down = False
         self.mods = []
@@ -285,7 +294,12 @@ class Course:
     def emit(self, line, recorded=True):
         """One step of the app, then a saved frame when recording."""
         self.lines.append(line)
-        if not (self.rec and recorded):
+        skipped = False
+        if self.rec and recorded and self.speed > 1:
+            # Sped up: the steps all run, and every speed-th one is saved.
+            self.sped += 1
+            skipped = self.sped % self.speed != 0
+        if not (self.rec and recorded) or skipped:
             if self.caption_left > 0:
                 self.caption_left -= 1
             return
@@ -660,8 +674,28 @@ class Course:
             self.toward("hoverto", "at", f"{x:.4f},{y:.4f}", count)
             self.cursor = [x, y]
         elif head == "tap":
+            # A hand comes to the thing before it presses: N frames (8 by
+            # default, 0 for none) from wherever the pointer is.
+            count = int(words[3]) if len(words) > 3 else 8
+            if count and self.cursor is not None:
+                self.toward("hoverto", words[1], words[2], count)
             self.tap_on(words[1], words[2])
             self.emit("wait 1")
+        elif head == "menuon":
+            tool, what = words[1], words[2]
+            count = int(words[3]) if len(words) > 3 else 14
+            if count:
+                self.toward("hoverto", tool, what, count)
+            self.set_caption("Right-click: marking menu")
+            self.cursor, self.mods, self.down = APP, [], True
+            self.emit(f"menuon {tool} {what}")
+            self.down = False
+        elif head == "speed":
+            self.speed, self.sped = max(1, int(words[1])), 0
+            if self.speed > 1:
+                self.caption, self.caption_left = f"{self.speed}x speed", 10 ** 9
+            else:
+                self.caption_left = 0
         elif head == "wire":
             tool, start, end = words[1], words[2], words[3]
             count = int(words[4]) if len(words) > 4 else 18
@@ -699,6 +733,7 @@ class Course:
         self.track[self.seg] = []
         self.rec = False
         self.cursor = None
+        self.speed, self.sped = 1, 0
         meta = {"id": self.seg, "cues": []}
         header_done = False
         for raw in open(path, encoding="utf-8"):

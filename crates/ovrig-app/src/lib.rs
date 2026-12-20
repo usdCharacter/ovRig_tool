@@ -1134,6 +1134,27 @@ impl App {
                 y.trim().parse::<f32>().ok()? * height as f32,
             ));
         }
+        if tool == "world" {
+            // A point of the scene where it is on screen now: `X,Y,Z` in
+            // world units, or a control's or joint's path for where its
+            // posed frame is.
+            let point = if what.starts_with('/') {
+                let prim = self.scene.path_id(what).ok()?;
+                ovrig_types::math::translation(self.viewport.view().world.get(&prim)?)
+            } else {
+                let mut parts = what.split(',').map(|p| p.trim().parse::<f64>());
+                let point = [
+                    parts.next()?.ok()?,
+                    parts.next()?.ok()?,
+                    parts.next()?.ok()?,
+                ];
+                if parts.next().is_some() {
+                    return None;
+                }
+                point
+            };
+            return self.viewport.view().project(point);
+        }
         if tool == "menu" {
             return self.viewport.menu_target(what);
         }
@@ -1706,6 +1727,33 @@ mod tests {
         );
         assert_eq!(app.target("at", "0.5"), None);
         assert_eq!(app.target("at", "half,0.25"), None);
+    }
+
+    #[test]
+    fn a_world_point_is_named_where_the_camera_shows_it() {
+        let mut app = null_app("animate");
+        app.frame(0.0, 1.0 / 60.0).unwrap();
+        let view = app.viewport.view().clone();
+        let centre = ovrig_types::Vec2::new(
+            (view.rect.min.x + view.rect.max.x) * 0.5,
+            (view.rect.min.y + view.rect.max.y) * 0.5,
+        );
+        let (from, ahead) = view.ray(centre);
+        let point = [
+            from[0] + ahead[0] * 5.0,
+            from[1] + ahead[1] * 5.0,
+            from[2] + ahead[2] * 5.0,
+        ];
+        let at = app
+            .target("world", &format!("{},{},{}", point[0], point[1], point[2]))
+            .expect("a point ahead of the camera is on screen");
+        assert!(
+            (at.x - centre.x).abs() < 1.0 && (at.y - centre.y).abs() < 1.0,
+            "{at:?}"
+        );
+        assert_eq!(app.target("world", "1,2"), None);
+        assert_eq!(app.target("world", "1,2,3,4"), None);
+        assert_eq!(app.target("world", "/No/Such/Prim"), None);
     }
 
     #[test]

@@ -72,6 +72,10 @@
 //!                         # the way with no part)
 //! dragto noodles node:ElbowCtrl 0.5  # ... moving with the button held
 //! hoverto at 0.4,0.25 0.5 # ... toward a point, by fractions of the viewport
+//! hoverto world -0.3,0,1 # ... toward a point of the scene where the camera
+//!                         # shows it, or a control's or joint's path
+//! menuon world -0.3,0,1   # the marking menu opened on a named thing and
+//!                         # pinned, as `menu X Y` does at a point
 //! presson noodles out:ElbowParent.rigExec:moves  # the button goes down
 //! releaseon noodles node:Elbow  # ... and comes up, on named things; so
 //!                         # a drag is drawn a frame at a time
@@ -744,6 +748,9 @@ pub enum Step {
     /// A mouse sample on something a tool's panel names: the tool's id,
     /// the tool's name for it, and down or up.
     TapOn(String, String, PointerPhase),
+    /// A right-button sample on something a tool names, which opens the
+    /// marking menu there: the tool's id, its name for it, and down or up.
+    MenuOn(String, String, PointerPhase),
     /// A mouse sample part of the way from where the pointer is to
     /// something a tool's panel names: the tool's id, its name for the
     /// thing, the phase, and how far along, 1 landing on it.
@@ -1083,6 +1090,17 @@ fn parse_line(line: &str, steps: &mut Vec<Step>) -> Result<(), String> {
                 by,
             });
         }
+        "menuon" => match words[1..] {
+            // The menu opened and let go on the spot, which pins it, on a
+            // named thing: a mesh's point (`world`) or a graph node.
+            [tool, what] => {
+                steps.push(Step::MenuOn(tool.into(), what.into(), PointerPhase::Down));
+                steps.push(Step::Wait);
+                steps.push(Step::MenuOn(tool.into(), what.into(), PointerPhase::Up));
+                steps.push(Step::Wait);
+            }
+            _ => return Err("menuon needs a tool and what on it".into()),
+        },
         "presson" | "releaseon" => match words[1..] {
             [tool, what] => {
                 if words[0] == "presson" {
@@ -1547,6 +1565,21 @@ mod tests {
         );
         assert!(parse("pull weights field:strength").is_err());
         assert!(parse("pull weights field:strength 0.1 0 many").is_err());
+    }
+
+    #[test]
+    fn a_menu_opens_on_a_named_thing_and_stays_pinned() {
+        let steps = parse("menuon world -0.3,0,1").unwrap();
+        assert_eq!(
+            steps,
+            vec![
+                Step::MenuOn("world".into(), "-0.3,0,1".into(), PointerPhase::Down),
+                Step::Wait,
+                Step::MenuOn("world".into(), "-0.3,0,1".into(), PointerPhase::Up),
+                Step::Wait,
+            ]
+        );
+        assert!(parse("menuon world").is_err());
     }
 
     #[test]
