@@ -73,6 +73,29 @@ Cube and timeline commands, worked out from view:, range: and calib.txt:
 
 $NAME stands for a point from the calibration file (NAME = x y); a single
 number is read the same way (NAME = x).
+
+Commands on things a panel names (Tool::target): the app finds them, so
+nothing here has to know where they are. A frame they record is marked
+"app" in track.json and gets its cursor from the run's log (the pointer a
+`save` line prints): run tools/pointer_track.py on the log before
+assemble.py.
+
+    glide TOOL WHAT [N]            hovers to it over N frames (default 14),
+                                   eased as glide is: `glide noodles
+                                   node:ElbowCtrl`, `glide outliner
+                                   value:ElbowCtrl.rest:tz`
+    tap TOOL WHAT                  presses and lets go on it, a frame each
+    wire TOOL FROM TO [N]          glides to FROM, presses, drags to TO over
+                                   N frames (default 18) and lets go: a wire
+                                   in the node graph, `wire noodles
+                                   out:ElbowParent.rigExec:moves node:Elbow`
+    typeslow TEXT                  types TEXT a couple of letters a frame,
+                                   spaces and all, without Enter
+
+A glide to X Y after one of these goes there from wherever the app has
+the pointer. TOOL is at (a point: `at X,Y`), file, layer_opinions, menu,
+noodles, outliner, subsets, view or weights. hoverto, dragto, presson,
+releaseon, pull, write, until and require pass through as they are.
 """
 import math
 import argparse
@@ -93,6 +116,12 @@ KEY_LABELS = {
     "i": "I (insert key)", "l": "L (gizmo orientation)",
 }
 MODS = {"shift", "ctrl", "alt", "middle"}
+# Tools whose panels name things for a script (Tool::target), and `at`.
+TARGET_TOOLS = {"at", "file", "layer_opinions", "menu", "noodles", "outliner",
+                "subsets", "view", "weights"}
+# The cursor when the app, not this file, knows where the pointer is.
+APP = "app"
+KEY_LABELS.update({"tab": "Tab", "enter": "Enter", "backspace": "Backspace"})
 
 # Layout numbers read from the ovRig source; calib.txt can override any of
 # them once they have been measured on the real window.
@@ -265,11 +294,13 @@ class Course:
         self.lines.append(f"save {name}")
         record = {
             "file": f"{self.seg}/f{len(frames):05d}.ppm",
-            "cursor": self.cursor,
+            "cursor": None if self.cursor == APP else self.cursor,
             "down": self.down,
             "mods": list(self.mods),
             "caption": self.caption if self.caption_left > 0 else None,
         }
+        if self.cursor == APP:
+            record["app"] = True
         if self.pending_cues:
             record["cues"] = self.pending_cues
             self.pending_cues = []
@@ -419,6 +450,44 @@ class Course:
             (x, y), rest = self.numbers(words, 2)
         count = int(rest[0]) if rest and rest[0].isdigit() else 14
         return x, y, count
+
+    # -- things the app finds ------------------------------------------
+    @staticmethod
+    def shares(count, eased=True):
+        """Each frame's share of what is left of the way: a pointer that
+        goes its share each frame follows the eased (or straight) path from
+        wherever it started, which only the app knows."""
+        out, done = [], 0.0
+        for i in range(1, count + 1):
+            t = i / count
+            if eased:
+                t = t * t * (3 - 2 * t)
+            out.append(1.0 if i == count else (t - done) / (1.0 - done))
+            done = t
+        return out
+
+    def toward(self, step, tool, what, count, eased=True):
+        for by in self.shares(count, eased):
+            self.cursor = APP
+            self.emit(f"{step} {tool} {what} {by:.4f}")
+
+    def tap_on(self, tool, what):
+        self.cursor, self.mods, self.down = APP, [], True
+        self.emit(f"presson {tool} {what}")
+        self.emit(f"releaseon {tool} {what}")
+        self.down = False
+
+    def type_slowly(self, text):
+        """`write` keeps no space at either end, so a space goes in the
+        middle of a chunk."""
+        text = text.strip()
+        i = 0
+        while i < len(text):
+            j = min(i + 2, len(text))
+            while j < len(text) and (text[j - 1] == " " or text[j] == " "):
+                j += 1
+            self.emit(f"write {text[i:j]}")
+            i = j
 
     # -- commands ------------------------------------------------------
     def pointer(self, phase, x, y, mods):
@@ -583,6 +652,33 @@ class Course:
             end = self.range_end if self.range_end is not None else self.frames[1]
             self.drag(self.frame_x(end), y, self.frame_x(n), y, 30, [])
             self.range_end = n
+        elif head == "glide" and len(words) > 2 and words[1] in TARGET_TOOLS:
+            count = int(words[3]) if len(words) > 3 else 14
+            self.toward("hoverto", words[1], words[2], count)
+        elif head == "glide" and self.cursor == APP:
+            x, y, count = self.glide_target(words[1:])
+            self.toward("hoverto", "at", f"{x:.4f},{y:.4f}", count)
+            self.cursor = [x, y]
+        elif head == "tap":
+            self.tap_on(words[1], words[2])
+            self.emit("wait 1")
+        elif head == "wire":
+            tool, start, end = words[1], words[2], words[3]
+            count = int(words[4]) if len(words) > 4 else 18
+            self.toward("hoverto", tool, start, 14)
+            self.down, self.mods = True, []
+            self.emit(f"presson {tool} {start}")
+            self.toward("dragto", tool, end, count)
+            self.emit(f"releaseon {tool} {end}")
+            self.down = False
+            self.emit("wait 1")
+        elif head == "typeslow":
+            self.type_slowly(line.split(None, 1)[1])
+        elif head in ("hoverto", "dragto", "presson", "releaseon", "pull"):
+            self.cursor = APP
+            self.emit(line)
+        elif head in ("write", "until", "require"):
+            self.emit(line)
         elif head == "glide":
             x, y, count = self.glide_target(words[1:])
             x0, y0 = self.cursor if self.cursor else (0.5, 0.5)

@@ -71,6 +71,7 @@
 //!                         # where the pointer is to a named thing (all
 //!                         # the way with no part)
 //! dragto noodles node:ElbowCtrl 0.5  # ... moving with the button held
+//! hoverto at 0.4,0.25 0.5 # ... toward a point, by fractions of the viewport
 //! presson noodles out:ElbowParent.rigExec:moves  # the button goes down
 //! releaseon noodles node:Elbow  # ... and comes up, on named things; so
 //!                         # a drag is drawn a frame at a time

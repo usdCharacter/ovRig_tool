@@ -1123,8 +1123,17 @@ impl App {
     }
 
     /// Where something on a tool's panel is, for a script to tap there
-    /// ([`ovrig_tools::Tool::target`]).
+    /// ([`ovrig_tools::Tool::target`]); `at` names a point by its fractions
+    /// of the viewport (`at 0.4,0.25`), for a step that goes toward one.
     pub fn target(&mut self, tool: &str, what: &str) -> Option<ovrig_types::Vec2> {
+        if tool == "at" {
+            let (x, y) = what.split_once(',')?;
+            let (width, height) = self.view_size();
+            return Some(ovrig_types::Vec2::new(
+                x.trim().parse::<f32>().ok()? * width as f32,
+                y.trim().parse::<f32>().ok()? * height as f32,
+            ));
+        }
         if tool == "menu" {
             return self.viewport.menu_target(what);
         }
@@ -1682,6 +1691,21 @@ mod tests {
             ..Options::default()
         };
         App::new(&options).unwrap()
+    }
+
+    #[test]
+    fn a_point_is_named_by_its_fractions_of_the_viewport() {
+        let mut app = null_app("animate");
+        let (width, height) = app.view_size();
+        assert_eq!(
+            app.target("at", "0.5,0.25"),
+            Some(ovrig_types::Vec2::new(
+                width as f32 * 0.5,
+                height as f32 * 0.25
+            ))
+        );
+        assert_eq!(app.target("at", "0.5"), None);
+        assert_eq!(app.target("at", "half,0.25"), None);
     }
 
     #[test]
