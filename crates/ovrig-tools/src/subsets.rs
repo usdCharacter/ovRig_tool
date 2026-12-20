@@ -76,7 +76,7 @@ use ovrig_types::draw::DrawList;
 use ovrig_types::math;
 use ovrig_types::{
     font, MeshHit, MeshTopology, Modifiers, PathId, PointerDevice, Rect, Result, Rgba, Subset,
-    SubsetEdit, SubsetElement, Vec2,
+    SubsetEdit, SubsetElement, Vec2, WeightEdit, WeightKind,
 };
 use ovrig_viewport::Viewport;
 use std::collections::BTreeSet;
@@ -114,6 +114,8 @@ const WIRE: Rgba = Rgba::new(0.0, 0.0, 0.0, 0.55);
 const AXES: [&str; 3] = ["X", "Y", "Z"];
 /// The mover whose pin weights a subset can author.
 const CLOTH: &str = "RigExecClothMover";
+/// The mover whose painted weight a subset can author.
+const MATRIX: &str = "RigExecMatrixMover";
 /// How many subsets the list shows at once.
 const LIST_ROWS: usize = 8;
 const LAYER: u32 = layers::EDITOR;
@@ -325,6 +327,9 @@ enum What {
     /// The cloth mover of [`Subsets::cloths`] at this place, pinned to
     /// what the subset holds.
     Pin(usize),
+    /// The matrix mover of [`Subsets::matrices`] at this place, weighted
+    /// 1 on what the subset holds and 0 elsewhere.
+    Weigh(usize),
 }
 
 #[derive(Clone, Debug)]
@@ -396,6 +401,10 @@ struct Stroke {
     remove: bool,
     last: Vec2,
 }
+
+/// A matrix mover's weighting by a subset: the mover, each point and
+/// its weight, and the step's name.
+type Weighing = (PathId, Vec<(u32, f32)>, String);
 
 /// The tool.
 #[derive(Default)]
@@ -473,6 +482,11 @@ struct Subsets {
     /// The paths of the cloth movers that move the mesh, which a subset
     /// can pin.
     cloths: Vec<String>,
+    /// The paths of the matrix movers that move the mesh, which a subset
+    /// can weight.
+    matrices: Vec<String>,
+    /// A weighting waiting for the painted weight it asked for.
+    weighing: Option<Weighing>,
 }
 
 impl Subsets {
@@ -584,13 +598,19 @@ impl Subsets {
         };
         self.faces = Faces::new(topology);
         self.links = None;
-        self.cloths = ctx
-            .scene
-            .deformers()
-            .into_iter()
-            .filter(|d| d.mesh == mesh && d.type_name == CLOTH)
-            .filter_map(|d| ctx.scene.path_text(d.mover).ok())
-            .collect();
+        let movers = ctx.scene.deformers();
+        let of = |kind: &str| -> Vec<String> {
+            movers
+                .iter()
+                .filter(|d| d.mesh == mesh && d.type_name == kind)
+                .filter_map(|d| ctx.scene.path_text(d.mover).ok())
+                .collect()
+        };
+        self.cloths = of(CLOTH);
+        self.matrices = of(MATRIX);
+        if let Some((mover, points, label)) = self.weighing.take() {
+            self.weigh_now(ctx, mover, points, label);
+        }
         self.edges = (0..self.faces.count())
             .flat_map(|face| self.faces.edges(face))
             .collect::<BTreeSet<Key>>()
@@ -846,33 +866,9 @@ impl Subsets {
         ) else {
             return;
         };
-        let mut points: BTreeSet<i32> = BTreeSet::new();
-        for key in &entry.keys {
-            match entry.subset.element {
-                SubsetElement::Point => {
-                    points.insert(key[0]);
-                }
-                SubsetElement::Edge => {
-                    points.extend(*key);
-                }
-                SubsetElement::Face if key[0] >= 0 => {
-                    let corners = self.faces.corners(key[0] as usize);
-                    points.extend(corners.iter().map(|c| *c as i32));
-                }
-                _ => {}
-            }
-        }
+        let points = self.held_points(&entry);
         // As many weights as the mesh has points, or the cloth refuses them.
-        let count = match ctx.scene.mesh_points(mesh).len() {
-            0 => self
-                .faces
-                .topology
-                .indices
-                .iter()
-                .max()
-                .map_or(0, |i| *i as usize + 1),
-            n => n,
-        };
+        let count = self.point_count(ctx, mesh);
         let weights: Vec<f64> = (0..count)
             .map(|p| f64::from(u8::from(points.contains(&(p as i32)))))
             .collect();
@@ -900,6 +896,128 @@ impl Subsets {
                 values: weights,
             }],
         );
+    }
+
+    /// The points of the mesh a subset holds: those it names, the ends of
+    /// its edges, the corners of its faces.
+    fn held_points(&self, entry: &Entry) -> BTreeSet<i32> {
+        let mut points: BTreeSet<i32> = BTreeSet::new();
+        for key in &entry.keys {
+            match entry.subset.element {
+                SubsetElement::Point => {
+                    points.insert(key[0]);
+                }
+                SubsetElement::Edge => {
+                    points.extend(*key);
+                }
+                SubsetElement::Face if key[0] >= 0 => {
+                    let corners = self.faces.corners(key[0] as usize);
+                    points.extend(corners.iter().map(|c| *c as i32));
+                }
+                _ => {}
+            }
+        }
+        points
+    }
+
+    /// How many points the mesh has.
+    fn point_count(&self, ctx: &mut ToolContext<'_>, mesh: PathId) -> usize {
+        match ctx.scene.mesh_points(mesh).len() {
+            0 => self
+                .faces
+                .topology
+                .indices
+                .iter()
+                .max()
+                .map_or(0, |i| *i as usize + 1),
+            n => n,
+        }
+    }
+
+    /// Weights a matrix mover of the mesh by what the active subset holds:
+    /// 1 on the points it holds, the corners of its faces and the ends of
+    /// its edges, and 0 elsewhere, so the mover moves those points alone.
+    /// A mover with a painted weight of its own has it set, as one step. A
+    /// mover with no weight is given a painted one first, a step of its
+    /// own, and then set. A mover whose weight is more than one painted
+    /// weight is left to the Weights panel.
+    fn weigh(&mut self, ctx: &mut ToolContext<'_>, matrix: usize) {
+        let (Some(mesh), Some(entry), Some(path)) = (
+            self.mesh,
+            self.active_entry().cloned(),
+            self.matrices.get(matrix).cloned(),
+        ) else {
+            return;
+        };
+        let count = self.point_count(ctx, mesh);
+        let points: Vec<(u32, f32)> = self
+            .held_points(&entry)
+            .into_iter()
+            .filter(|p| *p >= 0 && (*p as usize) < count)
+            .map(|p| (p as u32, 1.0))
+            .collect();
+        let name = entry.subset.name;
+        if points.is_empty() {
+            self.said = format!("{name} holds no point of the mesh to weight");
+            return;
+        }
+        let Ok(mover) = ctx.scene.path_id(&path) else {
+            return;
+        };
+        let label = format!(
+            "Weight {} by {name}, {}",
+            leaf(&path),
+            counted(SubsetElement::Point, points.len())
+        );
+        if ctx.scene.weight_tree(mover).is_empty() {
+            self.commit(
+                ctx,
+                format!("Add a painted weight to {}", leaf(&path)),
+                vec![Command::Weight {
+                    mover,
+                    node: None,
+                    edit: WeightEdit::Add("painted".into()),
+                }],
+            );
+            self.weighing = Some((mover, points, label));
+            return;
+        }
+        self.weigh_now(ctx, mover, points, label);
+    }
+
+    /// Sets a mover's one painted weight to the points given and 0
+    /// elsewhere, or says why it cannot.
+    fn weigh_now(
+        &mut self,
+        ctx: &mut ToolContext<'_>,
+        mover: PathId,
+        points: Vec<(u32, f32)>,
+        label: String,
+    ) {
+        let tree = ctx.scene.weight_tree(mover);
+        let name = ctx
+            .scene
+            .path_text(mover)
+            .map(|p| leaf(&p).to_string())
+            .unwrap_or_default();
+        match tree.as_slice() {
+            [only] if only.kind == WeightKind::Static && only.editable => {
+                let node = only.prim;
+                self.commit(
+                    ctx,
+                    label,
+                    vec![Command::Weight {
+                        mover,
+                        node: Some(node),
+                        edit: WeightEdit::Sparse { points, rest: 0.0 },
+                    }],
+                );
+            }
+            [] => self.said = format!("{name} has no weight to set"),
+            _ => {
+                self.said = format!("{name} has more than one painted weight: set it in Weights");
+            }
+        }
     }
 
     fn commit(&mut self, ctx: &mut ToolContext<'_>, label: String, commands: Vec<Command>) {
@@ -1469,6 +1587,7 @@ impl Subsets {
             What::Mirror(add) => self.mirror(ctx, add),
             What::Axis(axis) => self.axis = axis.min(2),
             What::Pin(cloth) => self.pin(ctx, cloth),
+            What::Weigh(matrix) => self.weigh(ctx, matrix),
             What::Header | What::Label | What::Wrong | What::Radius => {}
         }
     }
@@ -1675,6 +1794,14 @@ impl Subsets {
                             .collect(),
                     );
                 }
+                // One a line: a mover's name is long.
+                for (i, matrix) in self.matrices.iter().enumerate() {
+                    b.line(vec![cell(
+                        What::Weigh(i),
+                        &format!("Weight {}", leaf(matrix)),
+                        false,
+                    )]);
+                }
                 if subset.element != SubsetElement::Edge {
                     let reach = if self.radius > 0.0 {
                         format!("{:.3}", self.radius)
@@ -1752,6 +1879,7 @@ impl Subsets {
             What::Type(token) => format!("type:{token}"),
             What::Delete => "delete".into(),
             What::Pin(i) => format!("pin:{}", self.cloths.get(*i).map_or("", |c| leaf(c))),
+            What::Weigh(i) => format!("weight:{}", self.matrices.get(*i).map_or("", |m| leaf(m))),
         }
     }
 
@@ -3739,6 +3867,80 @@ mod tests {
         assert_eq!(r.scene.value(weights, f64::NAN), Some(&[1.0; 8][..]));
         r.undo();
         assert_eq!(r.scene.value(weights, f64::NAN), Some(&expected[..]));
+    }
+
+    #[test]
+    fn weight_sets_a_matrix_movers_painted_weight_from_what_the_subset_holds() {
+        let mut r = Rig::new();
+        let body = r.scene.path_id(BODY).unwrap();
+        let mover = r
+            .scene
+            .add_mover("/Rig/Deform/Body_matrix", "RigExecMatrixMover", body);
+        assert!(r.command("subsets.open"));
+        r.frame();
+        r.add("face", "cap");
+        // An empty subset weights nothing, and says so.
+        let steps = r.steps();
+        r.tap("weight:Body_matrix");
+        assert_eq!(r.steps(), steps);
+        assert!(r.says("said=cap_holds_no_point_of_the_mesh_to_weight"));
+        r.aim_face(1);
+        r.click(false);
+        let corners: Vec<u32> = {
+            let topology = r.scene.mesh_topology(body).unwrap();
+            let start: usize = topology.counts[..1].iter().map(|c| *c as usize).sum();
+            topology.indices[start..start + topology.counts[1] as usize].to_vec()
+        };
+        let expected: Vec<f32> = (0..8u32)
+            .map(|p| if corners.contains(&p) { 1.0 } else { 0.0 })
+            .collect();
+        // A mover with no weight is given a painted one, then it is set:
+        // a step each.
+        assert!(r.scene.weight_tree(mover).is_empty());
+        let steps = r.steps();
+        r.tap("weight:Body_matrix");
+        r.frame();
+        assert_eq!(r.steps(), steps + 2);
+        assert_eq!(
+            r.last(),
+            format!("Weight Body_matrix by cap, {} points", corners.len())
+        );
+        let tree = r.scene.weight_tree(mover);
+        assert_eq!(tree.len(), 1);
+        let node = tree[0].prim;
+        assert_eq!(
+            r.scene.weight_field(mover, Some(node)),
+            Some(expected.clone())
+        );
+        // With the weight there, another subset sets it as one step, and
+        // an undo puts it back.
+        r.add("point", "ends");
+        r.tap("invert");
+        let steps = r.steps();
+        r.tap("weight:Body_matrix");
+        r.frame();
+        assert_eq!(r.steps(), steps + 1);
+        assert_eq!(r.scene.weight_field(mover, Some(node)), Some(vec![1.0; 8]));
+        r.undo();
+        assert_eq!(r.scene.weight_field(mover, Some(node)), Some(expected));
+        // A weight of more than one painted weight is left to the Weights
+        // panel.
+        r.scene
+            .apply(&Transaction {
+                label: "Add sphere".into(),
+                commands: vec![Command::Weight {
+                    mover,
+                    node: Some(node),
+                    edit: WeightEdit::Add("sphere".into()),
+                }],
+            })
+            .unwrap();
+        r.frame();
+        let steps = r.steps();
+        r.tap("weight:Body_matrix");
+        r.frame();
+        assert_eq!(r.steps(), steps);
+        assert!(r.says("said=Body_matrix_has_more_than_one_painted_weight:_set_it_in_Weights"));
     }
 
     impl Rig {
