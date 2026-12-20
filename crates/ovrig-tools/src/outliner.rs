@@ -1606,8 +1606,9 @@ impl Outliner {
     /// docked panel's grip; `row:NAME` for a prim's row on show,
     /// `arrow:NAME` for the arrow that opens it and `attrs:NAME` for the
     /// toggle that shows its properties; `value:NAME.PROPERTY` for the
-    /// value of a property shown under that prim's row. The row is
-    /// scrolled into view first.
+    /// value of a property shown under that prim's row and
+    /// `settype:NAME.PROPERTY` for its Set Type, which switches its edits
+    /// between keys and the default. The row is scrolled into view first.
     fn find(&mut self, pane: Rect, what: &str) -> Option<Vec2> {
         let panel = self.panel(pane);
         if what == "grip" {
@@ -1615,7 +1616,7 @@ impl Outliner {
         }
         let (kind, rest) = what.split_once(':')?;
         let (name, property) = match kind {
-            "value" => {
+            "value" | "settype" => {
                 let (name, property) = rest.split_once('.')?;
                 (name, Some(property))
             }
@@ -1645,7 +1646,7 @@ impl Outliner {
         }
         let row = row_rect(panel, index - self.top);
         let y = (row.min.y + row.max.y) / 2.0;
-        let (value, _, _) = columns(panel);
+        let (value, set, set_end) = columns(panel);
         let x = match (kind, &self.rows[index]) {
             ("arrow", Row::Prim { depth, prim, .. }) if prim.children > 0 => {
                 arrow_x(panel, *depth) + 6.0
@@ -1653,6 +1654,7 @@ impl Outliner {
             ("arrow", _) => return None,
             ("attrs", _) => toggle_x(panel) + TOGGLE / 2.0,
             ("value", _) => value + VALUE / 2.0,
+            ("settype", _) => (set + set_end) / 2.0,
             _ => value - 60.0,
         };
         Some(Vec2::new(x, y))
@@ -2355,6 +2357,12 @@ mod tests {
             assert!(tool.on_text(&mut ctx, &input).unwrap());
         }
         assert_eq!(scene.attribute_value(tx), Some(vec![-0.25]));
+        // The Set Type column of a shown property, for a tap that switches
+        // its edits between keys and the default.
+        let (_, set, set_end) = columns(panel);
+        let switch = tool.target(pane(), "settype:Root_ctl.avars:tx").unwrap();
+        assert_eq!(switch, Vec2::new((set + set_end) / 2.0, field.y));
+        assert_eq!(tool.target(pane(), "settype:Root_ctl"), None);
         assert_eq!(tool.target(pane(), "value:Root_ctl.nothing"), None);
         assert_eq!(tool.target(pane(), "row:Nothing"), None);
         assert_eq!(tool.target(pane(), "nothing:Rig"), None);

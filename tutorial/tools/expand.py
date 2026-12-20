@@ -101,12 +101,19 @@ assemble.py.
                                    out:ElbowParent.rigExec:moves node:Elbow`
     typeslow TEXT                  types TEXT a couple of letters a frame,
                                    spaces and all, without Enter
+    erase N                        presses Backspace N times, a frame each,
+                                   under one "Backspace" caption: a tapped
+                                   value opens with its old text, which
+                                   goes before the new is typed
 
 A glide to X Y after one of these goes there from wherever the app has
 the pointer. TOOL is at (a point: `at X,Y`), world (a point of the scene
 where the camera shows it: `world X,Y,Z`, or a control's path), file,
 layer_opinions, menu, noodles, outliner, subsets, view or weights. hoverto, dragto, presson,
-releaseon, pull, write, until and require pass through as they are.
+releaseon, pull, write, until and require pass through as they are, but
+for a $NAME word, which becomes its numbers from the calibration file
+(`pull subsets field:radius $RADIUS_DX 0`). Checks (expect, keep, probe,
+report, value) run with no frame saved for them, as they move nothing.
 """
 import math
 import argparse
@@ -279,6 +286,17 @@ class Course:
                 return (0.5, 0.5)
             return self.points[name]
         return None
+
+    def substitute(self, words):
+        """The line with each $NAME word as its calibrated numbers."""
+        out = []
+        for word in words:
+            point = self.point(word)
+            if point is None:
+                out.append(word)
+            else:
+                out.extend(f"{v:.4f}" for v in (point if isinstance(point, tuple) else (point,)))
+        return " ".join(out)
 
     def numbers(self, words, count):
         """Reads `count` numbers, letting a $POINT stand for two."""
@@ -720,9 +738,13 @@ class Course:
             self.emit("wait 1")
         elif head == "typeslow":
             self.type_slowly(line.split(None, 1)[1])
+        elif head == "erase":
+            self.set_caption(KEY_LABELS["backspace"])
+            for _ in range(int(words[1])):
+                self.emit("key backspace")
         elif head in ("hoverto", "dragto", "presson", "releaseon", "pull"):
             self.cursor = APP
-            self.emit(line)
+            self.emit(self.substitute(words))
         elif head in ("write", "until", "require"):
             self.emit(line)
         elif head == "glide":
@@ -735,8 +757,10 @@ class Course:
                 self.emit(f"hover {self.fmt(*self.cursor)}")
         elif head == "cubeat":
             self.set_cube(*[float(w) for w in words[1:7]])
-        elif head in ("command", "select", "workspace", "type", "report", "probe", "value", "expect", "keep", "resize"):
+        elif head in ("command", "select", "workspace", "type", "resize"):
             self.emit(line)
+        elif head in ("report", "probe", "value", "expect", "keep"):
+            self.emit(line, recorded=False)
         else:
             raise ValueError(f"unknown storyboard command '{head}'")
 
