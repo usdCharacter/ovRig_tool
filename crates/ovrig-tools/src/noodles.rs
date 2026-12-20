@@ -680,6 +680,33 @@ fn near_line(points: &[Vec2], point: Vec2, within: f32) -> bool {
     })
 }
 
+/// The prim type a word asks for: the one it names, ignoring case, else
+/// the first that starts with it, else the first that holds it, as the
+/// type-ahead suggests them.
+fn type_for(types: &[String], word: &str) -> Option<String> {
+    let word = word.to_lowercase();
+    if word.is_empty() {
+        return None;
+    }
+    let lowered: Vec<String> = types.iter().map(|t| t.to_lowercase()).collect();
+    let found = lowered
+        .iter()
+        .position(|t| *t == word)
+        .or_else(|| lowered.iter().position(|t| t.starts_with(&word)))
+        .or_else(|| lowered.iter().position(|t| t.contains(&word)))?;
+    Some(types[found].clone())
+}
+
+/// Whether a name can be a prim's: a letter or `_`, then letters, digits
+/// and `_`.
+fn prim_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
 fn short(path: &str) -> String {
     let mut parts: Vec<&str> = path.rsplitn(3, '/').collect();
     parts.truncate(2);
@@ -1692,41 +1719,59 @@ impl Noodles {
         Ok(())
     }
 
+    /// Defines a prim of the type the field names, as a child of the
+    /// container where the field was opened, and selects it. A word after
+    /// the type is its name (`ParentConstraint ElbowParent`); with none
+    /// it is named for its type and a number.
     fn create(&mut self, ctx: &mut ToolContext<'_>, typed: &str) -> Result<()> {
         let Some(creating) = self.creating.as_ref() else {
             return Ok(());
         };
-        let types = creating.field.completions();
-        let type_name = types
-            .iter()
-            .find(|t| t.eq_ignore_ascii_case(typed.trim()))
-            .or_else(|| {
-                creating
-                    .field
-                    .suggestions()
-                    .first()
-                    .and_then(|index| types.get(*index))
-            })
-            .cloned();
-        let Some(type_name) = type_name.filter(|_| !typed.trim().is_empty()) else {
-            self.note = Some(format!("no prim type like '{}'", typed.trim()));
+        let typed = typed.trim();
+        let (word, named) = match typed.split_once(char::is_whitespace) {
+            Some((word, named)) => (word, Some(named.trim())),
+            None => (typed, None),
+        };
+        let Some(type_name) = type_for(creating.field.completions(), word) else {
+            self.note = Some(format!("no prim type like '{word}'"));
             return Ok(());
+        };
+        let taken: HashSet<String> = ctx
+            .scene
+            .prim_children(self.container)
+            .into_iter()
+            .map(|prim| prim.name)
+            .collect();
+        let name = match named {
+            Some(name) if !prim_name(name) => {
+                self.note = Some(format!(
+                    "'{name}' can't name a prim: letters, digits and _, not starting with a digit"
+                ));
+                return Ok(());
+            }
+            Some(name) if taken.contains(name) => {
+                self.note = Some(format!("there is already a {name} here"));
+                return Ok(());
+            }
+            Some(name) => name.to_string(),
+            None => {
+                let base = type_name
+                    .strip_prefix("RigExec")
+                    .filter(|rest| !rest.is_empty())
+                    .unwrap_or(&type_name)
+                    .to_string();
+                (1..)
+                    .map(|n| format!("{base}{n}"))
+                    .find(|name| !taken.contains(name))
+                    .unwrap_or(base)
+            }
         };
         let place = creating.place;
         self.creating = None;
-        let base = type_name
-            .strip_prefix("RigExec")
-            .filter(|rest| !rest.is_empty())
-            .unwrap_or(&type_name)
-            .to_string();
         let parent = match self.container {
             Some(container) => ctx.scene.path_text(container)?,
             None => String::new(),
         };
-        let name = (1..)
-            .map(|n| format!("{base}{n}"))
-            .find(|name| self.nodes.iter().all(|node| node.prim.name != *name))
-            .unwrap_or(base);
         let path = format!("{parent}/{name}");
         let prim = ctx.scene.path_id(&path)?;
         let mut commands = vec![Command::DefinePrim {
@@ -1740,6 +1785,76 @@ impl Noodles {
             self.followed = Some(prim);
         }
         Ok(())
+    }
+
+    /// Where something in the graph is, for a script to tap or pull:
+    /// `node:NAME` for a node's title, `in:NAME.PIN` and `out:NAME.PIN`
+    /// for the left and right ports of its row of that pin's name
+    /// (`out:ElbowParent.rigExec:sources`, `in:Blend.sourceWeights`), or
+    /// the folded header the row is under, and `crumb:NAME` for a
+    /// breadcrumb. A node out of view is brought into it first.
+    fn find(&mut self, what: &str) -> Option<Vec2> {
+        if let Some(name) = what.strip_prefix("crumb:") {
+            let index = self.crumbs.iter().position(|(crumb, _)| crumb == name)?;
+            let rect = *self.crumb_rects().get(index)?;
+            return Some(Vec2::new(
+                (rect.min.x + rect.max.x) * 0.5,
+                (rect.min.y + rect.max.y) * 0.5,
+            ));
+        }
+        let (kind, rest) = what.split_once(':')?;
+        let (name, pin) = match kind {
+            "node" => (rest, None),
+            "in" | "out" => {
+                let (name, pin) = rest.split_once('.')?;
+                (name, Some(pin))
+            }
+            _ => return None,
+        };
+        let node = self.nodes.iter().find(|node| node.prim.name == name)?;
+        let g = match pin {
+            None => Vec2::new(node.at.x + node.width * 0.5, node.at.y + 12.0),
+            Some(pin) => {
+                let input = kind == "in";
+                let row = node
+                    .rows
+                    .iter()
+                    .position(|row| row.name == pin && row.kind != RowKind::Unfolded)
+                    .or_else(|| {
+                        node.rows.iter().position(|row| {
+                            row.kind == RowKind::Folded
+                                && pin
+                                    .strip_prefix(row.name.as_str())
+                                    .is_some_and(|rest| rest.starts_with(':'))
+                        })
+                    })?;
+                if node.collapsed || (input && node.rows[row].relationship) {
+                    return None;
+                }
+                node.port(input, Some(row))
+            }
+        };
+        Some(self.shown_at(g))
+    }
+
+    /// Where a graph point is on screen, the view moved first to centre it
+    /// when it would be outside the pane, under the breadcrumbs or under
+    /// the minimap.
+    fn shown_at(&mut self, g: Vec2) -> Vec2 {
+        let at = self.to_screen(g);
+        let clear = Rect::from_xywh(
+            self.area.min.x + 30.0,
+            self.area.min.y + 56.0,
+            (self.area.width() - 60.0).max(1.0),
+            (self.area.height() - 86.0).max(1.0),
+        );
+        if !clear.contains(at) || self.map_rect().contains(at) {
+            self.pan = Vec2::new(
+                g.x - self.area.width() / self.scale * 0.5,
+                g.y - self.area.height() / self.scale * 0.45,
+            );
+        }
+        self.to_screen(g)
     }
 
     /// Goes to the container of a prim selected somewhere else, so the
@@ -2747,6 +2862,13 @@ impl Tool for Noodles {
         self.creating.is_some()
     }
 
+    fn target(&mut self, _pane: Rect, what: &str) -> Option<Vec2> {
+        if !self.shown {
+            return None;
+        }
+        self.find(what)
+    }
+
     fn on_text(&mut self, ctx: &mut ToolContext<'_>, input: &TextInput) -> Result<bool> {
         let Some(creating) = self.creating.as_mut() else {
             return Ok(false);
@@ -3109,6 +3231,64 @@ mod tests {
             .nodes()
             .iter()
             .any(|n| n.prim.path == made && n.placed));
+    }
+
+    #[test]
+    fn a_name_after_the_type_names_the_prim_and_scripts_find_its_parts() {
+        let mut rig = Rig::new();
+        let count = rig.tool.node_count();
+        let make = |rig: &mut Rig, typed: &str| {
+            assert!(rig.command("noodles.create"));
+            for input in [TextInput::Insert(typed.into()), TextInput::Submit] {
+                let mut ctx = ToolContext {
+                    session: &mut rig.session,
+                    scene: &mut rig.scene,
+                    view: &view(),
+                };
+                rig.tool.on_text(&mut ctx, &input).unwrap();
+            }
+            rig.draw();
+        };
+        // Part of a type's name, then the prim's own.
+        make(&mut rig, "control Elbow_Ctrl");
+        assert!(!rig.tool.wants_text());
+        assert_eq!(rig.tool.node_count(), count + 1);
+        assert_eq!(rig.node("Elbow_Ctrl").prim.type_name, "RigExecControl");
+        let made = rig.session.selection.lead().unwrap();
+        assert_eq!(rig.scene.path_text(made).unwrap(), "/Rig/Elbow_Ctrl");
+        // A name that is taken, or that can't be a prim's, makes nothing
+        // and leaves the field open to fix it.
+        for typed in ["Xform Elbow_Ctrl", "Xform 2nd", "Xform has-dash"] {
+            make(&mut rig, typed);
+            assert!(rig.tool.wants_text(), "{typed}");
+            assert_eq!(rig.tool.node_count(), count + 1, "{typed}");
+            rig.tool.creating = None;
+        }
+        // With no name the type and a number name it, past those taken.
+        make(&mut rig, "control");
+        assert!(rig.tool.nodes().iter().any(|n| n.prim.name == "Control1"));
+
+        // A script finds a node's title and its ports by name.
+        let pane = view().rect;
+        let name = rig.tool.nodes()[0].prim.name.clone();
+        let path = rig.tool.nodes()[0].path.clone();
+        rig.declare(&path, "outputs:value");
+        rig.draw();
+        rig.command("noodles.frame");
+        let centre = rig.centre(&name);
+        assert_eq!(rig.tool.target(pane, &format!("node:{name}")), Some(centre));
+        let port = rig.pin(&name, false, "outputs:value");
+        assert_eq!(
+            rig.tool.target(pane, &format!("out:{name}.value")),
+            Some(port)
+        );
+        assert_eq!(rig.tool.target(pane, "node:Nothing"), None);
+        assert_eq!(rig.tool.target(pane, &format!("out:{name}.nothing")), None);
+        // A node out of view is brought into it.
+        rig.tool.pan = Vec2::new(-50_000.0, -50_000.0);
+        let at = rig.tool.target(pane, &format!("node:{name}")).unwrap();
+        assert!(rig.tool.area.contains(at), "{at:?}");
+        assert_eq!(at, rig.centre(&name));
     }
 
     #[test]

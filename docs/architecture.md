@@ -644,6 +644,16 @@ File), Opinions opens the opinion debugger (see Layer opinions), and Live
 session answers that it is not built yet. Neither panel is a workspace of
 its own or on the Shift+Tab ring.
 
+Create node in Rig: Graph takes a prim type and, after a space, the new
+prim's name (`ParentConstraint ElbowParent`): a name that is taken or
+that can't be a prim's is refused in the field; with none the prim is
+named for its type and a number. A script taps the graph by name:
+`node:NAME` for a node's title, `in:NAME.PIN` and `out:NAME.PIN` for the
+ports of its row of that pin (`out:ElbowParent.rigExec:sources`), and
+`crumb:NAME` for a breadcrumb; a node out of view is brought into it.
+`pull noodles out:ElbowParent.rigExec:moves to node:Elbow` draws a wire
+between two of them.
+
 The list under a rigging wheel begins with what is the mesh's own: one
 row, Subsets, with how many it has, in Rig: Rig and Rig: Prim and Layer
 (see Subsets). Under it in Rig: Rig are the mesh's operators and nothing
@@ -876,6 +886,11 @@ prim where it was the edit is refused and the layer left as it was.
 The scene side is `prim_children`, `prim_info`, `properties`,
 `property_links` and `prim_types` on the `Scene` trait, backed by
 `ovrig_scene_prim_children` and its siblings in `ovrig/scene.h`.
+A script taps the panel by name: `row:NAME`, `arrow:NAME` and
+`attrs:NAME` for a prim's row, the arrow that opens it and the toggle that
+shows its properties, and `value:NAME.PROPERTY` for the value of a
+property shown under its prim (`tap outliner value:ElbowCtrl.rest:tz`),
+the row scrolled into view first.
 
 ## Layer opinions
 

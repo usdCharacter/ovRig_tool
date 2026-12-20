@@ -1564,26 +1564,59 @@ impl Outliner {
     }
 
     /// Where something on the panel laid out in `pane` is: `grip`, the
-    /// docked panel's grip, or `row:NAME` for a prim's row on show.
+    /// docked panel's grip; `row:NAME` for a prim's row on show,
+    /// `arrow:NAME` for the arrow that opens it and `attrs:NAME` for the
+    /// toggle that shows its properties; `value:NAME.PROPERTY` for the
+    /// value of a property shown under that prim's row. The row is
+    /// scrolled into view first.
     fn find(&mut self, pane: Rect, what: &str) -> Option<Vec2> {
         let panel = self.panel(pane);
         if what == "grip" {
             return (!self.undocked).then(|| grip::pill(panel_rect(pane)));
         }
-        let name = what.strip_prefix("row:")?;
-        let index = self
+        let (kind, rest) = what.split_once(':')?;
+        let (name, property) = match kind {
+            "value" => {
+                let (name, property) = rest.split_once('.')?;
+                (name, Some(property))
+            }
+            "row" | "arrow" | "attrs" => (rest, None),
+            _ => return None,
+        };
+        let prim = self
             .rows
             .iter()
             .position(|row| matches!(row, Row::Prim { prim, .. } if prim.name == name))?;
+        let index = match property {
+            None => prim,
+            Some(property) => {
+                // A prim's shown properties come right under its row.
+                self.rows[prim + 1..]
+                    .iter()
+                    .take_while(|row| matches!(row, Row::Property { .. }))
+                    .position(|row| {
+                        matches!(row, Row::Property { property: p, .. } if p.name == property)
+                    })
+                    .map(|offset| prim + 1 + offset)?
+            }
+        };
         let room = room(panel);
         if index < self.top || index >= self.top + room {
             self.top = index.saturating_sub(room / 3);
         }
         let row = row_rect(panel, index - self.top);
-        Some(Vec2::new(
-            columns(panel).0 - 60.0,
-            (row.min.y + row.max.y) / 2.0,
-        ))
+        let y = (row.min.y + row.max.y) / 2.0;
+        let (value, _, _) = columns(panel);
+        let x = match (kind, &self.rows[index]) {
+            ("arrow", Row::Prim { depth, prim, .. }) if prim.children > 0 => {
+                arrow_x(panel, *depth) + 6.0
+            }
+            ("arrow", _) => return None,
+            ("attrs", _) => toggle_x(panel) + TOGGLE / 2.0,
+            ("value", _) => value + VALUE / 2.0,
+            _ => value - 60.0,
+        };
+        Some(Vec2::new(x, y))
     }
 
     /// A gesture on the panel, laid out in `ctx.view.rect`: the viewport,
@@ -2142,6 +2175,73 @@ mod tests {
         assert!(!tool
             .on_gesture(&mut ctx, &tap(Vec2::new(100.0, 400.0)))
             .unwrap());
+    }
+
+    #[test]
+    fn scripts_find_a_prims_arrow_toggle_and_a_propertys_value_by_name() {
+        let (mut scene, mut session) = setup();
+        let tx = scene.path_id("/Rig/Root_ctl.avars:tx").unwrap();
+        scene
+            .apply(&Transaction {
+                label: "Set".into(),
+                commands: vec![Command::SetValues {
+                    attribute: tx,
+                    time: f64::NAN,
+                    values: vec![0.0],
+                }],
+            })
+            .unwrap();
+        let mut tool = tool();
+        draw(&mut tool, &mut scene, &mut session);
+        let panel = grip::split(panel_rect(pane())).1;
+        let at = |line: usize, x: f32| Vec2::new(x, row_rect(panel, line).min.y + ROW * 0.5);
+        let view = view();
+        let (value, _, _) = columns(panel);
+
+        assert_eq!(
+            tool.target(pane(), "arrow:Rig"),
+            Some(at(0, arrow_x(panel, 0) + 6.0))
+        );
+        let arrow = tool.target(pane(), "arrow:Rig").unwrap();
+        let mut ctx = ToolContext {
+            session: &mut session,
+            scene: &mut scene,
+            view: &view,
+        };
+        assert!(tool.on_gesture(&mut ctx, &tap(arrow)).unwrap());
+        draw(&mut tool, &mut scene, &mut session);
+        // A prim with nothing under it has no arrow to find.
+        assert_eq!(tool.target(pane(), "arrow:Root_ctl"), None);
+        assert_eq!(tool.target(pane(), "value:Root_ctl.avars:tx"), None);
+        let toggle = tool.target(pane(), "attrs:Root_ctl").unwrap();
+        assert_eq!(toggle, at(1, toggle_x(panel) + TOGGLE / 2.0));
+        let mut ctx = ToolContext {
+            session: &mut session,
+            scene: &mut scene,
+            view: &view,
+        };
+        assert!(tool.on_gesture(&mut ctx, &tap(toggle)).unwrap());
+        draw(&mut tool, &mut scene, &mut session);
+        let field = tool.target(pane(), "value:Root_ctl.avars:tx").unwrap();
+        assert_eq!(field.x, value + VALUE / 2.0);
+        let mut ctx = ToolContext {
+            session: &mut session,
+            scene: &mut scene,
+            view: &view,
+        };
+        assert!(tool.on_gesture(&mut ctx, &tap(field)).unwrap());
+        assert!(tool.wants_text());
+        for input in [
+            TextInput::Backspace,
+            TextInput::Insert("-0.25".into()),
+            TextInput::Submit,
+        ] {
+            assert!(tool.on_text(&mut ctx, &input).unwrap());
+        }
+        assert_eq!(scene.attribute_value(tx), Some(vec![-0.25]));
+        assert_eq!(tool.target(pane(), "value:Root_ctl.nothing"), None);
+        assert_eq!(tool.target(pane(), "row:Nothing"), None);
+        assert_eq!(tool.target(pane(), "nothing:Rig"), None);
     }
 
     #[test]

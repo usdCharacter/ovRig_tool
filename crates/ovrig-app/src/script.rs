@@ -40,10 +40,19 @@
 //! probe L_Hand            # print a mover's world position
 //! value L_Arm avars:ikfk  # print an attribute of a mover, or of a prim by path
 //! select L_Hand R_Hand    # set the selection by mover name (setup, not input)
-//! save shot.ppm           # save the window as the presenter shows it
+//! save shot.ppm           # save the window as the presenter shows it;
+//!                         # the line it prints ends with where the pointer
+//!                         # was, as fractions, and whether a button held
 //! tap file row:shot.usda  # press and release on something a tool's panel
 //!                         # names: the file browser's rows, `up`, `places`,
 //!                         # `address`, `name`, `save`, `close`, `answer:0`
+//! tap outliner value:Elbow.rest:tz  # ... the outliner's `row:`, `arrow:`
+//!                         # and `attrs:` of a prim by name, and the value
+//!                         # of a property shown under it
+//! tap noodles node:ElbowCtrl  # ... the graph's node titles, the ports of
+//!                         # a row by pin name (`in:Blend.sourceWeights`,
+//!                         # `out:ElbowParent.rigExec:moves`) and
+//!                         # breadcrumbs (`crumb:Rig`)
 //! tap menu wedge:file     # ... or the open marking menu: a wedge of its
 //!                         # ring by id, `row:Label` in its list and
 //!                         # `dot:Label` for that row's dot
@@ -55,6 +64,16 @@
 //! pull weights field:strength -0.05 0  # a drag from something a panel
 //!                         # names, by fractions of the viewport
 //! pull weights field:strength -0.05 0 30  # ... in 30 steps
+//! pull noodles out:ElbowParent.rigExec:sources to node:ElbowCtrl 20
+//!                         # ... or from one named thing to another, in
+//!                         # 20 steps (12 with no count)
+//! hoverto noodles node:ElbowCtrl 0.25  # hover a quarter of the way from
+//!                         # where the pointer is to a named thing (all
+//!                         # the way with no part)
+//! dragto noodles node:ElbowCtrl 0.5  # ... moving with the button held
+//! presson noodles out:ElbowParent.rigExec:moves  # the button goes down
+//! releaseon noodles node:Elbow  # ... and comes up, on named things; so
+//!                         # a drag is drawn a frame at a time
 //! scratch $TMP/ovrig_x    # make an empty directory, under the system's
 //!                         # temporary directory and nowhere else
 //! copy a.usda $TMP/ovrig_x/a.usda  # copy a file into such a directory
@@ -724,6 +743,19 @@ pub enum Step {
     /// A mouse sample on something a tool's panel names: the tool's id,
     /// the tool's name for it, and down or up.
     TapOn(String, String, PointerPhase),
+    /// A mouse sample part of the way from where the pointer is to
+    /// something a tool's panel names: the tool's id, its name for the
+    /// thing, the phase, and how far along, 1 landing on it.
+    Toward {
+        /// The tool's id.
+        tool: String,
+        /// The tool's name for what the pointer goes toward.
+        what: String,
+        /// Hover, or a move with the button held.
+        phase: PointerPhase,
+        /// The part of the way to go, from 0 to 1.
+        by: f32,
+    },
     /// A mouse sample of a drag that began on something a tool's panel
     /// names: this far from where it began, as fractions of the viewport.
     PullOn {
@@ -1024,6 +1056,77 @@ fn parse_line(line: &str, steps: &mut Vec<Step>) -> Result<(), String> {
             }
             _ => return Err("tap needs a tool and what to tap on it".into()),
         },
+        "hoverto" | "dragto" => {
+            let (Some(tool), Some(what)) = (words.get(1), words.get(2)) else {
+                return Err(format!(
+                    "{} needs a tool and what to go toward on it",
+                    words[0]
+                ));
+            };
+            let by = match words.get(3) {
+                Some(word) => word
+                    .parse::<f32>()
+                    .ok()
+                    .filter(|by| (0.0..=1.0).contains(by))
+                    .ok_or_else(|| format!("not a part of the way, from 0 to 1: {word}"))?,
+                None => 1.0,
+            };
+            steps.push(Step::Toward {
+                tool: tool.to_string(),
+                what: what.to_string(),
+                phase: if words[0] == "hoverto" {
+                    PointerPhase::Hover
+                } else {
+                    PointerPhase::Move
+                },
+                by,
+            });
+        }
+        "presson" | "releaseon" => match words[1..] {
+            [tool, what] => {
+                if words[0] == "presson" {
+                    steps.push(Step::TapOn(tool.into(), what.into(), PointerPhase::Down));
+                } else {
+                    steps.push(Step::TapOn(tool.into(), what.into(), PointerPhase::Up));
+                    steps.push(Step::Wait);
+                }
+            }
+            _ => return Err(format!("{} needs a tool and what on it", words[0])),
+        },
+        "pull" if words.get(3) == Some(&"to") => {
+            let (Some(tool), Some(what), Some(to)) = (words.get(1), words.get(2), words.get(4))
+            else {
+                return Err("pull ... to needs a tool, where to begin and where to end".into());
+            };
+            let count = match words.get(5) {
+                Some(word) => word
+                    .parse::<u32>()
+                    .map_err(|_| format!("not a count of steps: {word}"))?
+                    .max(1),
+                None => DRAG_STEPS,
+            };
+            steps.push(Step::TapOn(
+                tool.to_string(),
+                what.to_string(),
+                PointerPhase::Down,
+            ));
+            // Each move goes its share of what is left, so the drag runs
+            // straight and lands on the end even as the pointer goes.
+            for i in 0..count {
+                steps.push(Step::Toward {
+                    tool: tool.to_string(),
+                    what: to.to_string(),
+                    phase: PointerPhase::Move,
+                    by: 1.0 / (count - i) as f32,
+                });
+            }
+            steps.push(Step::TapOn(
+                tool.to_string(),
+                to.to_string(),
+                PointerPhase::Up,
+            ));
+            steps.push(Step::Wait);
+        }
         "pull" => {
             let (Some(tool), Some(what)) = (words.get(1), words.get(2)) else {
                 return Err("pull needs a tool, what to pull on it and how far".into());
@@ -1443,6 +1546,44 @@ mod tests {
         );
         assert!(parse("pull weights field:strength").is_err());
         assert!(parse("pull weights field:strength 0.1 0 many").is_err());
+    }
+
+    #[test]
+    fn a_drag_between_named_things_goes_its_share_of_the_way_each_frame() {
+        let tap = |what: &str, phase| Step::TapOn("noodles".into(), what.into(), phase);
+        let toward = |phase, by: f32| Step::Toward {
+            tool: "noodles".into(),
+            what: "node:Elbow".into(),
+            phase,
+            by,
+        };
+        assert_eq!(
+            parse("pull noodles out:Aim.rigExec:moves to node:Elbow 3").unwrap(),
+            vec![
+                tap("out:Aim.rigExec:moves", PointerPhase::Down),
+                toward(PointerPhase::Move, 1.0 / 3.0),
+                toward(PointerPhase::Move, 0.5),
+                toward(PointerPhase::Move, 1.0),
+                tap("node:Elbow", PointerPhase::Up),
+                Step::Wait,
+            ]
+        );
+        assert_eq!(
+            parse("hoverto noodles node:Elbow 0.25\ndragto noodles node:Elbow\npresson noodles node:Elbow\nreleaseon noodles node:Elbow")
+                .unwrap(),
+            vec![
+                toward(PointerPhase::Hover, 0.25),
+                toward(PointerPhase::Move, 1.0),
+                tap("node:Elbow", PointerPhase::Down),
+                tap("node:Elbow", PointerPhase::Up),
+                Step::Wait,
+            ]
+        );
+        assert!(parse("hoverto noodles").is_err());
+        assert!(parse("hoverto noodles node:Elbow 2").is_err());
+        assert!(parse("presson noodles").is_err());
+        assert!(parse("pull noodles node:A to").is_err());
+        assert!(parse("pull noodles node:A to node:B many").is_err());
     }
 
     #[test]

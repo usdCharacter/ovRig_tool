@@ -466,6 +466,9 @@ struct Shell {
     until: Option<f64>,
     // Where the `pull` being played began.
     pull: Option<ovrig_types::Vec2>,
+    // Where the main window's pointer was last put, in view pixels, and
+    // whether a button held there.
+    pointed: Option<(ovrig_types::Vec2, bool)>,
     // The undocked panels' windows.
     panels: Vec<PanelWin>,
     // The panel's window the script's steps go to, or the main one.
@@ -534,6 +537,10 @@ impl Shell {
             }
             self.carry = None;
         }
+        self.pointed = Some((
+            sample.position,
+            matches!(sample.phase, PointerPhase::Down | PointerPhase::Move),
+        ));
         let result = self.app.pointer(&sample);
         self.app.declined(result);
     }
@@ -958,6 +965,33 @@ impl Shell {
                     self.ledger.failed += 1;
                 }
             },
+            Step::Toward {
+                tool,
+                what,
+                phase,
+                by,
+            } => match self.app.target(&tool, &what) {
+                Some(at) => {
+                    let from = self.pointed.map_or(at, |(from, _)| from);
+                    let sample = PointerSample::new(
+                        PointerDevice::Mouse,
+                        phase,
+                        0,
+                        now,
+                        from.x + (at.x - from.x) * by,
+                        from.y + (at.y - from.y) * by,
+                    );
+                    let authored = self.app.authored_here();
+                    self.pointer(sample);
+                    if phase == PointerPhase::Move {
+                        self.unauthored(authored, "a pointer move");
+                    }
+                }
+                None => {
+                    println!("ovrig: FAILED: {tool} has no {what} to go toward");
+                    self.ledger.failed += 1;
+                }
+            },
             Step::PullOn {
                 tool,
                 what,
@@ -1091,7 +1125,19 @@ impl Shell {
         match shot {
             Shot::Save(path) => {
                 write_ppm(&shown, path).map_err(|e| e.to_string())?;
-                println!("ovrig: saved {path}");
+                // Where the pointer was, so a recording can draw it.
+                match self.pointed.filter(|_| panel.is_none()) {
+                    Some((at, held)) => {
+                        let (width, height) = self.app.view_size();
+                        println!(
+                            "ovrig: saved {path} pointer {:.4} {:.4} {}",
+                            at.x / width.max(1) as f32,
+                            at.y / height.max(1) as f32,
+                            if held { "down" } else { "up" }
+                        );
+                    }
+                    None => println!("ovrig: saved {path}"),
+                }
             }
             Shot::Sample(name, x, y) => {
                 let found = colour(*x, *y)?;
@@ -1999,6 +2045,13 @@ impl Shell {
             Step::Text(input) => {
                 self.panel_input(index, PanelInput::Text(input.clone()));
             }
+            Step::Toward { tool, what, .. } => {
+                println!(
+                    "ovrig: FAILED: going toward {tool}'s {what} plays in the main window, not the {} window",
+                    panel.name()
+                );
+                self.ledger.failed += 1;
+            }
             Step::TapOn(tool, what, phase) => match self.app.panel_target(panel, what) {
                 Some(at) => {
                     self.panel_input(index, PanelInput::Pointer(mouse(*phase, at)));
@@ -2698,6 +2751,7 @@ pub fn run(app: App, options: &Options) -> Result<(), String> {
         live: false,
         until: None,
         pull: None,
+        pointed: None,
         panels: Vec::new(),
         target: None,
         latencies: Vec::new(),
