@@ -1134,6 +1134,38 @@ impl Outliner {
         Vec2::new(value - 8.0, (row.max.y).min(pane.max.y - 90.0))
     }
 
+    /// The attributes a value typed into `property` goes to: its own, and,
+    /// when its prim is one of several selected, the attribute of the same
+    /// name and size on each of the others, so a value is set on many
+    /// prims at once, as one undo step.
+    fn alike(ctx: &mut ToolContext<'_>, property: &PropertyInfo) -> Vec<PathId> {
+        let mut attributes = vec![property.path];
+        let selected = ctx.session.selection.items().to_vec();
+        let owner = ctx
+            .scene
+            .path_text(property.path)
+            .ok()
+            .and_then(|text| text.split('.').next().map(str::to_string))
+            .and_then(|prim| ctx.scene.path_id(&prim).ok());
+        let Some(owner) = owner else {
+            return attributes;
+        };
+        if selected.len() < 2 || !selected.contains(&owner) {
+            return attributes;
+        }
+        for prim in selected.into_iter().filter(|prim| *prim != owner) {
+            let same = ctx.scene.properties(prim).into_iter().find(|other| {
+                other.name == property.name
+                    && other.components == property.components
+                    && !other.relationship
+            });
+            if let Some(same) = same {
+                attributes.push(same.path);
+            }
+        }
+        attributes
+    }
+
     fn submit(&mut self, ctx: &mut ToolContext<'_>) -> Result<()> {
         let Some(typing) = self.typing.as_mut() else {
             return Ok(());
@@ -1141,18 +1173,25 @@ impl Outliner {
         match parse_numbers(typing.field.text(), typing.property.components) {
             Err(why) => typing.note = Some(why),
             Ok(values) => {
-                let label = format!("Set {}", typing.property.name);
                 let property = typing.property.clone();
-                let attribute = property.path;
                 self.typing = None;
                 let time = self.edit_time(&property, ctx.session);
+                let attributes = Self::alike(ctx, &property);
+                let label = if attributes.len() > 1 {
+                    format!("Set {} on {} prims", property.name, attributes.len())
+                } else {
+                    format!("Set {}", property.name)
+                };
                 ctx.scene.apply(&Transaction {
                     label: label.clone(),
-                    commands: vec![Command::SetValues {
-                        attribute,
-                        time,
-                        values,
-                    }],
+                    commands: attributes
+                        .into_iter()
+                        .map(|attribute| Command::SetValues {
+                            attribute,
+                            time,
+                            values: values.clone(),
+                        })
+                        .collect(),
                 })?;
                 ctx.session.history.record(label);
                 self.stamp = None;
@@ -2175,6 +2214,83 @@ mod tests {
         assert!(!tool
             .on_gesture(&mut ctx, &tap(Vec2::new(100.0, 400.0)))
             .unwrap());
+    }
+
+    #[test]
+    fn a_value_typed_with_several_prims_selected_goes_to_each_of_them() {
+        let (mut scene, mut session) = setup();
+        let root = scene.path_id("/Rig/Root_ctl").unwrap();
+        let spine = scene.path_id("/Rig/Spine_ctl").unwrap();
+        let ids = [
+            scene.path_id("/Rig/Root_ctl.avars:tx").unwrap(),
+            scene.path_id("/Rig/Spine_ctl.avars:tx").unwrap(),
+        ];
+        scene
+            .apply(&Transaction {
+                label: "Set".into(),
+                commands: ids
+                    .iter()
+                    .map(|attribute| Command::SetValues {
+                        attribute: *attribute,
+                        time: f64::NAN,
+                        values: vec![0.0],
+                    })
+                    .collect(),
+            })
+            .unwrap();
+        let view = view();
+        // Opens the rig and Root_ctl's properties in a new panel, then
+        // types `text` into Root_ctl's avars:tx.
+        let type_into = |scene: &mut NullScene, session: &mut Session, text: &str| {
+            let mut tool = tool();
+            draw(&mut tool, scene, session);
+            // A selected prim is shown, its properties with it; open
+            // whatever is still shut.
+            for what in ["arrow:Rig", "attrs:Root_ctl", "value:Root_ctl.avars:tx"] {
+                let field = tool.target(pane(), "value:Root_ctl.avars:tx");
+                if field.is_some() && what != "value:Root_ctl.avars:tx" {
+                    continue;
+                }
+                if what == "arrow:Rig" && tool.target(pane(), "attrs:Root_ctl").is_some() {
+                    continue;
+                }
+                let at = tool.target(pane(), what).unwrap();
+                let mut ctx = ToolContext {
+                    session: &mut *session,
+                    scene: &mut *scene,
+                    view: &view,
+                };
+                assert!(tool.on_gesture(&mut ctx, &tap(at)).unwrap());
+                draw(&mut tool, scene, session);
+            }
+            let mut ctx = ToolContext {
+                session: &mut *session,
+                scene: &mut *scene,
+                view: &view,
+            };
+            assert!(tool.wants_text(), "typing {text}");
+            for input in [
+                TextInput::Backspace,
+                TextInput::Insert(text.into()),
+                TextInput::Submit,
+            ] {
+                assert!(tool.on_text(&mut ctx, &input).unwrap());
+            }
+        };
+
+        // With its prim alone selected, the value goes to it alone.
+        session.selection.apply(SelectMode::Replace, &[root]);
+        type_into(&mut scene, &mut session, "2");
+        assert_eq!(scene.attribute_value(ids[0]), Some(vec![2.0]));
+        assert_eq!(scene.attribute_value(ids[1]), Some(vec![0.0]));
+        assert_eq!(session.history.undo(), Some("Set avars:tx"));
+
+        // With both controls selected, it goes to both, as one step.
+        session.selection.apply(SelectMode::Replace, &[root, spine]);
+        type_into(&mut scene, &mut session, "5");
+        assert_eq!(scene.attribute_value(ids[0]), Some(vec![5.0]));
+        assert_eq!(scene.attribute_value(ids[1]), Some(vec![5.0]));
+        assert_eq!(session.history.undo(), Some("Set avars:tx on 2 prims"));
     }
 
     #[test]
