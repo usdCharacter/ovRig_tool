@@ -965,6 +965,18 @@ impl Shell {
                     self.ledger.failed += 1;
                 }
             },
+            Step::TapWith(tool, what, phase, held) => match self.app.target(&tool, &what) {
+                Some(at) => {
+                    let mut sample =
+                        PointerSample::new(PointerDevice::Mouse, phase, 0, now, at.x, at.y);
+                    sample.modifiers = held;
+                    self.pointer(sample);
+                }
+                None => {
+                    println!("ovrig: FAILED: {tool} has no {what} to tap");
+                    self.ledger.failed += 1;
+                }
+            },
             Step::MenuOn(tool, what, phase) => match self.app.target(&tool, &what) {
                 Some(at) => {
                     let mut sample =
@@ -2065,18 +2077,24 @@ impl Shell {
                 );
                 self.ledger.failed += 1;
             }
-            Step::TapOn(tool, what, phase) => match self.app.panel_target(panel, what) {
-                Some(at) => {
-                    self.panel_input(index, PanelInput::Pointer(mouse(*phase, at)));
+            Step::TapOn(tool, what, phase) | Step::TapWith(tool, what, phase, _) => {
+                match self.app.panel_target(panel, what) {
+                    Some(at) => {
+                        let mut sample = mouse(*phase, at);
+                        if let Step::TapWith(.., held) = step {
+                            sample.modifiers = *held;
+                        }
+                        self.panel_input(index, PanelInput::Pointer(sample));
+                    }
+                    None => {
+                        println!(
+                            "ovrig: FAILED: {tool} has no {what} to tap in the {} window",
+                            panel.name()
+                        );
+                        self.ledger.failed += 1;
+                    }
                 }
-                None => {
-                    println!(
-                        "ovrig: FAILED: {tool} has no {what} to tap in the {} window",
-                        panel.name()
-                    );
-                    self.ledger.failed += 1;
-                }
-            },
+            }
             Step::PullOn {
                 tool,
                 what,

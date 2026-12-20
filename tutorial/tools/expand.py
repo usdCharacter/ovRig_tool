@@ -87,8 +87,11 @@ assemble.py.
                                    eased as glide is: `glide noodles
                                    node:ElbowCtrl`, `glide outliner
                                    value:ElbowCtrl.rest:tz`
-    tap TOOL WHAT [N]              comes to it over N frames (default 8, 0
-                                   for none), then presses and lets go
+    tap TOOL WHAT [N] [shift|ctrl] comes to it over N frames (default 8, 0
+                                   for none), then presses and lets go,
+                                   with those keys held: `tap outliner
+                                   row:ElbowCtrl shift` adds the row to
+                                   the selection
     menuon TOOL WHAT [N]           comes to it over N frames (default 14)
                                    and opens the marking menu on it, pinned:
                                    `menuon world -0.3,0,1` on a mesh
@@ -676,10 +679,19 @@ class Course:
         elif head == "tap":
             # A hand comes to the thing before it presses: N frames (8 by
             # default, 0 for none) from wherever the pointer is.
-            count = int(words[3]) if len(words) > 3 else 8
+            extra = words[3:]
+            mods = [w for w in extra if w in ("shift", "ctrl", "alt")]
+            numbers = [w for w in extra if w not in mods]
+            count = int(numbers[0]) if numbers else 8
             if count and self.cursor is not None:
                 self.toward("hoverto", words[1], words[2], count)
-            self.tap_on(words[1], words[2])
+            if mods:
+                # Keys held: the app's tap takes them in one step.
+                self.cursor, self.mods, self.down = APP, mods, True
+                self.emit(f"tap {words[1]} {words[2]} {' '.join(mods)}")
+                self.down, self.mods = False, []
+            else:
+                self.tap_on(words[1], words[2])
             self.emit("wait 1")
         elif head == "menuon":
             tool, what = words[1], words[2]

@@ -49,6 +49,8 @@
 //! tap outliner value:Elbow.rest:tz  # ... the outliner's `row:`, `arrow:`
 //!                         # and `attrs:` of a prim by name, and the value
 //!                         # of a property shown under it
+//! tap outliner row:Wrist shift  # ... with keys held (shift, ctrl, alt):
+//!                         # Shift adds the row to the selection
 //! tap noodles node:ElbowCtrl  # ... the graph's node titles, the ports of
 //!                         # a row by pin name (`in:Blend.sourceWeights`,
 //!                         # `out:ElbowParent.rigExec:moves`) and
@@ -748,6 +750,9 @@ pub enum Step {
     /// A mouse sample on something a tool's panel names: the tool's id,
     /// the tool's name for it, and down or up.
     TapOn(String, String, PointerPhase),
+    /// [`Step::TapOn`] with keys held: Shift adds a row to the selection,
+    /// Ctrl toggles it.
+    TapWith(String, String, PointerPhase, Modifiers),
     /// A right-button sample on something a tool names, which opens the
     /// marking menu there: the tool's id, its name for it, and down or up.
     MenuOn(String, String, PointerPhase),
@@ -1059,6 +1064,13 @@ fn parse_line(line: &str, steps: &mut Vec<Step>) -> Result<(), String> {
             [tool, what] => {
                 for phase in [PointerPhase::Down, PointerPhase::Up] {
                     steps.push(Step::TapOn(tool.into(), what.into(), phase));
+                }
+                steps.push(Step::Wait);
+            }
+            [tool, what, ..] => {
+                let held = modifiers(3)?;
+                for phase in [PointerPhase::Down, PointerPhase::Up] {
+                    steps.push(Step::TapWith(tool.into(), what.into(), phase, held));
                 }
                 steps.push(Step::Wait);
             }
@@ -1580,6 +1592,20 @@ mod tests {
             ]
         );
         assert!(parse("menuon world").is_err());
+    }
+
+    #[test]
+    fn a_named_tap_can_hold_keys() {
+        let shift = Modifiers {
+            shift: true,
+            ..Modifiers::default()
+        };
+        let tap = |phase| Step::TapWith("outliner".into(), "row:Wrist".into(), phase, shift);
+        assert_eq!(
+            parse("tap outliner row:Wrist shift").unwrap(),
+            vec![tap(PointerPhase::Down), tap(PointerPhase::Up), Step::Wait]
+        );
+        assert!(parse("tap outliner row:Wrist sideways").is_err());
     }
 
     #[test]
