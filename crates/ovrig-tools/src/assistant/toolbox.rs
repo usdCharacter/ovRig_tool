@@ -292,8 +292,12 @@ pub fn describe() -> Json {
         ),
         tool(
             "show_panel",
-            "Builds the user a small panel of their own over the viewport: controls for values, the camera and the time, buttons that select prims, run commands, edit the stage or work the app's own UI, and fields to pick a prim in the viewport with. A panel with the same title is replaced, so give all of its items each time.",
-            vec![("title", field("string", "Its title")), ("items", items())],
+            "Builds the user a small panel of their own over the viewport: controls for values, the camera and the time, buttons that select prims, run commands, edit the stage or work the app's own UI, and fields to pick a prim in the viewport with. Not to copy what the app has, such as its timeline: move that with change_ui. A panel with the same title is replaced, so give all of its items each time.",
+            vec![
+                ("title", field("string", "Its title")),
+                ("side", field("string", "left, right, top or bottom: puts it all along that side of the viewport. Without it the panel floats")),
+                ("items", items()),
+            ],
             &["title", "items"],
         ),
         tool(
@@ -311,6 +315,26 @@ pub fn describe() -> Json {
             "Works any control in the app as the user's own hand does: press, drag, scroll or type on panels, the timeline, the marking menu and the viewport, and press hotkeys. Prefer run_command, select_prims and edit_stage where they do it. Says what came of it.",
             hand_fields(),
             &["action"],
+        ),
+        tool(
+            "change_ui",
+            "Changes the app's own UI while it runs: takes away, moves, sizes, renames, recolours and adds. What is moved keeps all it does. Without a target says what there is to change. Lasts until the app closes.",
+            vec![
+                ("target", field("string", "A panel such as outliner, or the title of one you built; a control on it as file/Apply; view/undo; timeline; menu/ID; key/ctrl+d; theme/accent")),
+                ("hide", field("boolean", "true takes it away, false puts it back")),
+                ("label", field("string", "What it says instead")),
+                ("color", field("string", "#rrggbb")),
+                ("x", field("number", "Its left edge, 0 to 1 of the window, as look_ui gives them")),
+                ("y", field("number", "Its top edge, 0 to 1")),
+                ("side", field("string", "left, right, top or bottom, rather than x and y. The timeline docks there; at left or right its frames run top to bottom")),
+                ("scale", field("number", "How many times its own size, 0.5 to 3")),
+                ("under", field("string", "menu: the id of the ring to put it on, or top")),
+                ("place", field("integer", "menu: its place on the ring, from 0")),
+                ("command", field("string", "key, or a new menu item: the command it runs")),
+                ("reset", field("boolean", "Puts the target back as it was, or everything without one")),
+                ("filter", field("string", "Without a target: only lines holding this")),
+            ],
+            &[],
         ),
         tool(
             "set_app",
@@ -415,6 +439,7 @@ fn items() -> Json {
         name(),
         ("min", field("number", "slider: its low end; pick a range that suits the size of the scene, not the widest allowed. Leave min and max out with app")),
         ("max", field("number", "slider: its high end")),
+        ("vertical", field("boolean", "slider: goes up and down, as suits a panel at the left or right side")),
         (
             "off",
             field("number", "switch: the value when off; 0 without it"),

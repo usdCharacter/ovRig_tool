@@ -39,6 +39,7 @@ pub mod outliner;
 pub mod picker;
 pub mod playblast;
 pub mod profiler;
+pub mod remodel;
 pub mod shape_editor;
 pub mod space_switch;
 pub mod subsets;
@@ -77,6 +78,8 @@ pub enum AppRequest {
     Picture(Option<Panel>),
     /// Press, drag, type or scroll in the app, as the user's own hand does.
     Hand(hand::Hand),
+    /// Change the app's own UI while it runs, or say what there is of it.
+    Remodel(remodel::Order),
 }
 
 /// What the app answers an [`AppRequest`] with.

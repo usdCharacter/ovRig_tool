@@ -16,6 +16,7 @@ pub use ovrig_types::draw::{DrawList, Prim, PrimKind};
 pub mod code;
 pub mod grip;
 pub mod icons;
+pub mod remodel;
 pub mod text;
 pub mod usda;
 pub use icons::Icon;

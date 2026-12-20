@@ -569,6 +569,8 @@ pub struct Docked {
     /// taller where the panel wants more room in a window than its dock
     /// gives it.
     pub opens: ovrig_types::Rect,
+    /// How many times its own size it is drawn.
+    pub scale: f32,
 }
 
 impl Undocked {
@@ -585,6 +587,7 @@ impl Undocked {
             panel,
             place,
             opens,
+            scale: 1.0,
         });
     }
 
@@ -593,7 +596,7 @@ impl Undocked {
         // Drawn last is on top.
         self.docked.iter().rev().copied().find(|d| {
             let p = d.place;
-            at.x >= p.min.x && at.x < p.max.x && at.y >= p.min.y && at.y < p.min.y + grip
+            at.x >= p.min.x && at.x < p.max.x && at.y >= p.min.y && at.y < p.min.y + grip * d.scale
         })
     }
 

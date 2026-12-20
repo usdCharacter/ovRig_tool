@@ -1805,6 +1805,27 @@ which renderer it used and why, which is how CI runs it. Building with
      (`look_ui`). The assistant's own console is not there for it, and it waits
      while the user drags.
    - Every command. What no menu and no hotkey names is in `UNLISTED`.
+   - The app's own UI. `change_ui` hides, moves, sizes, renames, recolours and
+     adds to what is there: panels by tool id, a control by `tool/label`, the
+     viewport's buttons and cube, the timeline, the menu, the hotkeys and the
+     theme. The changes are a `Remodel` (`ovrig-overlay/src/remodel.rs`) the
+     host holds. `Host::draw` applies it to the prims and claims a tool just
+     appended and maps the pointer back through the resulting `Fit`, so a tool
+     knows nothing of it and a new panel can be changed with nothing written
+     for it. A control is found by its text; one that shows only an icon
+     cannot be. The timeline docks along any side of the window
+     (`Change::side`): the app lays the viewport out in the rest
+     (`App::view_origin`), and pointer samples, the hand's places and the
+     presenter all start from the viewport's top-left, so the timeline down
+     the left is at negative x. Down a side it is `Timeline::upright`: it
+     works out everything on itself laid flat and turns it, so scrubbing,
+     keys, the range bar and its typed ends are the same code; only text
+     still lies level, which a wider ruler and range bar make room for.
+
+   A `Remodel` outlives the stage and not the app. The assistant's console,
+   its key and Escape cannot be changed, nor a modal panel, and `/ui reset`
+   undoes it all. `users_own` is asked through the same map, so a Save that
+   was moved or renamed is still the user's.
 
    What is left out is in `connections.json` with its reason. Refused as it
    runs: saving, the clipboard, and what `Tool::users_own` claims, the file

@@ -679,6 +679,11 @@ impl InputMap {
         self.keys.insert(chord, action);
     }
 
+    /// Takes a chord's binding away.
+    pub fn unbind(&mut self, chord: &KeyChord) {
+        self.keys.remove(chord);
+    }
+
     /// Every binding: the keys to press and what they do.
     pub fn bindings(&self) -> impl Iterator<Item = (&KeyChord, &Action)> {
         self.keys.iter()

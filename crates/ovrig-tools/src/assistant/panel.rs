@@ -19,6 +19,7 @@ use super::toolbox::{self, numbers, prim_at, settable, NEVER_RUN};
 use super::{ops, Said};
 use crate::avar::{tolerate_unavailable, write_time};
 use crate::hand::{self, Dial};
+use crate::remodel::{Order, Side};
 use crate::{AppRequest, ToolContext};
 use ovrig_core::{Command, SelectMode, Session, Transaction};
 use ovrig_input::Gesture;
@@ -32,6 +33,13 @@ use ovrig_viewport::Viewport;
 const MOST_PANELS: usize = 4;
 const MOST_ITEMS: usize = 14;
 const WIDTH: f32 = 264.0;
+/// How wide a slider that goes up and down is, and how high with no more
+/// room to fill.
+const COLUMN: f32 = 72.0;
+const UPRIGHT: f32 = 180.0;
+/// What a panel at a side leaves free of the pane above and under it: the
+/// viewport's buttons are there.
+const ENDS: (f32, f32) = (12.0, 60.0);
 const HEAD: f32 = 28.0;
 const PAD: f32 = 10.0;
 const SIZE: f32 = 13.0;
@@ -71,6 +79,8 @@ enum What {
         attribute: Avar,
         low: f64,
         high: f64,
+        /// It goes up and down.
+        upright: bool,
     },
     Switch {
         attribute: Avar,
@@ -107,6 +117,7 @@ impl Item {
     fn height(&self) -> f32 {
         match self.what {
             What::Text | What::Value(_) => 20.0,
+            What::Slider { upright: true, .. } => UPRIGHT,
             What::Slider { .. } => 38.0,
             What::Switch { .. } => 28.0,
             _ => 34.0,
@@ -115,6 +126,10 @@ impl Item {
 }
 
 impl Item {
+    fn upright(&self) -> bool {
+        matches!(self.what, What::Slider { upright: true, .. })
+    }
+
     /// The picks it is on, by label.
     fn picks(&self) -> Vec<&str> {
         let all: Vec<&Whose> = match &self.what {
@@ -219,6 +234,8 @@ struct Panel {
     at: Vec2,
     /// The user has put it somewhere.
     moved: bool,
+    /// The side of the viewport it is at.
+    side: Option<Side>,
 }
 
 impl Panel {
@@ -235,32 +252,128 @@ impl Panel {
         held(&self.picks(), label)
     }
 
-    fn height(&self) -> f32 {
-        HEAD + self.items.iter().map(Item::height).sum::<f32>() + PAD
+    /// A panel with sliders that go up and down is no wider than they and a
+    /// short line need.
+    fn width(&self) -> f32 {
+        let most = self
+            .groups()
+            .iter()
+            .filter(|g| g[0].upright())
+            .map(|g| g.len())
+            .max();
+        let Some(most) = most else {
+            return WIDTH;
+        };
+        let rest = !self.items.iter().all(Item::upright);
+        (COLUMN * most as f32).max(if rest { COLUMN * 2.0 } else { 0.0 }) + 2.0 * PAD
     }
 
-    /// Where it is, kept under `top` until the user moves it, and always
-    /// within reach.
+    fn height(&self) -> f32 {
+        let groups = self.groups();
+        HEAD + groups.iter().map(|g| g[0].height()).sum::<f32>() + PAD
+    }
+
+    /// The items by row: sliders that go up and down are next to each other.
+    fn groups(&self) -> Vec<&[Item]> {
+        self.items
+            .chunk_by(|a, b| a.upright() && b.upright())
+            .collect()
+    }
+
+    /// Where it is, in words.
+    fn whereabouts(&self) -> String {
+        let side = self.side.map(|s| format!(", at the {} side", s.name()));
+        side.unwrap_or_default()
+    }
+
+    /// Its place in the pane: under the console while that is down, until
+    /// it has been moved.
     fn rect(&self, pane: Rect, top: f32) -> Rect {
-        let height = self.height();
+        let (width, height) = (self.width(), self.height());
         let y = if self.moved {
             self.at.y
         } else {
             self.at.y.max(top + 12.0)
         };
-        let x = self.at.x.min(pane.max.x - WIDTH).max(pane.min.x);
+        let x = self.at.x.min(pane.max.x - width).max(pane.min.x);
         let y = y.min(pane.max.y - height).max(pane.min.y);
-        Rect::from_xywh(x, y, WIDTH, height)
+        Rect::from_xywh(x, y, width, height)
     }
 
-    fn rows(&self, rect: Rect) -> impl Iterator<Item = (&Item, Rect)> {
-        let mut y = rect.min.y + HEAD;
-        self.items.iter().map(move |item| {
-            let row = Rect::from_xywh(rect.min.x + PAD, y, WIDTH - 2.0 * PAD, item.height());
-            y = row.max.y;
-            (item, row)
-        })
+    /// Its place at a side, `used` of which others have: all along it, so a
+    /// slider there is as long as the side is.
+    fn beside(&self, side: Side, pane: Rect, top: f32, used: f32) -> Rect {
+        let top = top.max(pane.min.y);
+        match side {
+            Side::Left | Side::Right => {
+                let width = self.width().min(pane.width());
+                let y = top + ENDS.0;
+                let room = pane.max.y - ENDS.1 - y;
+                let height = match self.items.iter().any(Item::upright) {
+                    true => room.max(self.height()),
+                    false => self.height(),
+                };
+                let x = match side {
+                    Side::Left => (pane.min.x + used).min(pane.max.x - width),
+                    _ => (pane.max.x - used - width).max(pane.min.x),
+                };
+                let y = y.min(pane.max.y - height).max(pane.min.y);
+                Rect::from_xywh(x, y, width, height)
+            }
+            Side::Top | Side::Bottom => {
+                let height = self.height();
+                let y = match side {
+                    Side::Top => top + used,
+                    _ => pane.max.y - used - height,
+                };
+                let y = y.min(pane.max.y - height).max(pane.min.y);
+                Rect::from_xywh(pane.min.x, y, pane.width(), height)
+            }
+        }
     }
+
+    /// The items, each with its place. Sliders that go up and down share
+    /// what height is left over.
+    fn rows(&self, rect: Rect) -> Vec<(&Item, Rect)> {
+        let groups = self.groups();
+        let tall = groups.iter().filter(|g| g[0].upright()).count().max(1);
+        let spare = (rect.height() - self.height()).max(0.0) / tall as f32;
+        let (wide, mut y) = (rect.width() - 2.0 * PAD, rect.min.y + HEAD);
+        let mut out = Vec::new();
+        for group in groups {
+            let grow = if group[0].upright() { spare } else { 0.0 };
+            let height = group[0].height() + grow;
+            let each = wide / group.len() as f32;
+            for (i, item) in group.iter().enumerate() {
+                let x = rect.min.x + PAD + each * i as f32;
+                out.push((item, Rect::from_xywh(x, y, each, height)));
+            }
+            y += height;
+        }
+        out
+    }
+}
+
+/// The bar of a slider.
+fn bar(row: Rect, upright: bool) -> Rect {
+    match upright {
+        true => Rect::from_xywh(
+            (row.min.x + row.max.x) / 2.0 - 2.0,
+            row.min.y + 30.0,
+            4.0,
+            row.height() - 62.0,
+        ),
+        false => Rect::from_xywh(row.min.x, row.min.y + 26.0, row.width(), 4.0),
+    }
+}
+
+/// Whether a slider that goes up and down has its least at the top: time
+/// runs down as a page does, and all else grows upwards.
+fn falls(avar: &Avar) -> bool {
+    matches!(
+        avar.whose,
+        Whose::App(Dial::Frame | Dial::Start | Dial::End)
+    )
 }
 
 fn close_box(rect: Rect) -> Rect {
@@ -425,10 +538,13 @@ fn read(ctx: &mut ToolContext<'_>, item: &Json) -> Said<Item> {
             if low >= high {
                 return Err(format!("min {low} is not under max {high}."));
             }
+            let given = item.get("vertical");
+            let upright = given.bool().unwrap_or(given.str() == Some("true"));
             What::Slider {
                 attribute,
                 low,
                 high,
+                upright,
             }
         }
         "switch" | "toggle" => What::Switch {
@@ -556,6 +672,10 @@ impl Panels {
             }
         }
         let count = items.len();
+        let side = match word(arguments, "side") {
+            Some(side) => Some(Side::named(side)?),
+            None => None,
+        };
         self.held = None;
         self.found = None;
         if let Some(old) = self.open.iter_mut().find(|p| p.title == title) {
@@ -566,7 +686,9 @@ impl Panels {
                 }
             }
             old.items = items;
-            return Ok(format!("Changed the panel {title} ({count} items)"));
+            old.side = side.or(old.side);
+            let place = old.whereabouts();
+            return Ok(format!("Changed the panel {title} ({count} items){place}"));
         }
         if self.open.len() >= MOST_PANELS {
             return Err(format!(
@@ -574,15 +696,20 @@ impl Panels {
                 self.titles()
             ));
         }
-        let step = format!("Built the panel {title} ({count} items)");
         let across = (WIDTH + 12.0) * self.open.len() as f32;
         self.open.push(Panel {
             title,
             items,
             at: Vec2::new(16.0 + across, 48.0),
             moved: false,
+            side,
         });
-        Ok(step)
+        let panel = &self.open[self.open.len() - 1];
+        Ok(format!(
+            "Built the panel {} ({count} items){}",
+            panel.title,
+            panel.whereabouts()
+        ))
     }
 
     /// Keeps up with the selection: a pick that waits takes its lead, and
@@ -683,7 +810,7 @@ impl Panels {
         };
         let mut out = String::new();
         for panel in &self.open {
-            out += &format!("Panel {}:\n", panel.title);
+            out += &format!("Panel {}{}:\n", panel.title, panel.whereabouts());
             for Item { label, what } in &panel.items {
                 out += &match what {
                     What::Text => format!("  text {label}\n"),
@@ -694,6 +821,7 @@ impl Panels {
                         attribute,
                         low,
                         high,
+                        ..
                     } => format!("  slider {label}: {} {low} to {high}\n", name(attribute)),
                     What::Switch { attribute, off, on } => {
                         format!("  switch {label}: {} {off} or {on}\n", name(attribute))
@@ -718,11 +846,89 @@ impl Panels {
         self.under(pane, at).is_some()
     }
 
+    /// Where each panel is. Those at one side are next to each other.
+    fn rects(&self, pane: Rect) -> Vec<Rect> {
+        let mut taken = [0.0f32; 4];
+        let place = |panel: &Panel| {
+            let Some(side) = panel.side else {
+                return panel.rect(pane, self.top);
+            };
+            let used = &mut taken[side as usize];
+            let rect = panel.beside(side, pane, self.top, *used);
+            *used += 6.0
+                + match side {
+                    Side::Left | Side::Right => rect.width(),
+                    Side::Top | Side::Bottom => rect.height(),
+                };
+            rect
+        };
+        self.open.iter().map(place).collect()
+    }
+
+    fn rect(&self, pane: Rect, panel: usize) -> Rect {
+        self.rects(pane)[panel]
+    }
+
+    /// Whether `target` is one of these panels, or something on one.
+    pub fn has(&self, target: &str) -> bool {
+        let name = target.split('/').next().unwrap_or(target).trim();
+        self.open.iter().any(|p| p.title.eq_ignore_ascii_case(name))
+    }
+
+    /// Changes one of these panels as `change_ui` is asked to, when `target`
+    /// names one.
+    pub fn change(&mut self, pane: Rect, target: &str, given: &Order) -> Option<Said<String>> {
+        let name = target.split('/').next().unwrap_or(target);
+        let index = self
+            .open
+            .iter()
+            .position(|p| p.title.eq_ignore_ascii_case(name.trim()))?;
+        if target.contains('/') {
+            return Some(Err(format!(
+                "{name} is a panel you built: show_panel with its title and all of its items changes what is on it."
+            )));
+        }
+        let rect = self.rect(pane, index);
+        let panel = &mut self.open[index];
+        let given = match given {
+            Order::Set(_, given) => given,
+            _ => {
+                (panel.side, panel.moved) = (None, false);
+                return Some(Ok(format!("{name} is at the top left again.")));
+            }
+        };
+        if given.hide.is_some() || given.color.is_some() || given.scale.is_some() {
+            return Some(Err(format!(
+                "{name} is a panel you built. It takes side, x, y and label; close_panel takes it away."
+            )));
+        }
+        if let Some(label) = &given.label {
+            panel.title = super::plain(label).chars().take(40).collect();
+        }
+        if given.side.is_some() {
+            panel.side = given.side;
+        } else if given.x.is_some() || given.y.is_some() {
+            let along =
+                |v: Option<f32>, lo: f32, size: f32, now: f32| v.map_or(now, |v| lo + v * size);
+            panel.at = Vec2::new(
+                along(given.x, pane.min.x, pane.width(), rect.min.x),
+                along(given.y, pane.min.y, pane.height(), rect.min.y),
+            );
+            (panel.side, panel.moved) = (None, true);
+        }
+        self.held = None;
+        let panel = &self.open[index];
+        Some(Ok(format!(
+            "Changed the panel {}{}",
+            panel.title,
+            panel.whereabouts()
+        )))
+    }
+
     fn under(&self, pane: Rect, at: Vec2) -> Option<usize> {
+        let rects = self.rects(pane);
         // The last drawn is in front.
-        (0..self.open.len())
-            .rev()
-            .find(|i| self.open[*i].rect(pane, self.top).contains(at))
+        (0..self.open.len()).rev().find(|i| rects[*i].contains(at))
     }
 
     /// Sets avars as one undo step, and the app's dials, which have none.
@@ -780,21 +986,33 @@ impl Panels {
     }
 
     /// The slider held, and its value with the pointer at `x`.
-    fn slid(&self, pane: Rect, panel: usize, item: usize, x: f32) -> Option<(String, Avar, f64)> {
+    fn slid(&self, pane: Rect, panel: usize, item: usize, at: Vec2) -> Option<(String, Avar, f64)> {
+        let rect = self.rects(pane).get(panel).copied()?;
         let panel = self.open.get(panel)?;
-        let (item, row) = panel.rows(panel.rect(pane, self.top)).nth(item)?;
+        let (item, row) = panel.rows(rect).into_iter().nth(item)?;
         let What::Slider {
             attribute,
             low,
             high,
+            upright,
         } = &item.what
         else {
             return None;
         };
         let (low, high) = (*low, *high);
-        let t = f64::from(((x - row.min.x) / row.width()).clamp(0.0, 1.0));
+        let bar = bar(row, *upright);
+        let (t, long) = match upright {
+            true => ((at.y - bar.min.y) / bar.height(), bar.height()),
+            false => ((at.x - bar.min.x) / bar.width(), bar.width()),
+        };
+        let t = f64::from(t.clamp(0.0, 1.0));
+        let t = if *upright && !falls(attribute) {
+            1.0 - t
+        } else {
+            t
+        };
         // As fine as a pixel of the bar, and no finer.
-        let step = 10f64.powf(((high - low) / f64::from(row.width())).log10().floor());
+        let step = 10f64.powf(((high - low) / f64::from(long)).log10().floor());
         let value = ((low + t * (high - low)) / step).round() * step;
         Some((
             item.label.clone(),
@@ -833,11 +1051,12 @@ impl Panels {
                 Held::Title { panel, grip } => {
                     if let Some(panel) = self.open.get_mut(panel) {
                         panel.moved = true;
+                        panel.side = None;
                         panel.at = Vec2::new(at.x - grip.x, at.y - grip.y);
                     }
                 }
                 Held::Slider { panel, item } => {
-                    if let Some((label, attribute, value)) = self.slid(pane, panel, item, at.x) {
+                    if let Some((label, attribute, value)) = self.slid(pane, panel, item, at) {
                         let sets = [(attribute.id, vec![value])];
                         if let Whose::App(dial) = attribute.whose {
                             self.turned.push((dial, value));
@@ -872,7 +1091,7 @@ impl Panels {
         };
         let tap = matches!(gesture, Gesture::Tap { .. });
         let panel = &self.open[index];
-        let rect = panel.rect(pane, self.top);
+        let rect = self.rect(pane, index);
         if close_box(rect).contains(at) {
             if tap {
                 self.open.remove(index);
@@ -882,6 +1101,7 @@ impl Panels {
         }
         let hit = panel
             .rows(rect)
+            .into_iter()
             .enumerate()
             .find(|(_, (_, row))| row.contains(at))
             .map(|(i, (item, _))| (i, item.clone()));
@@ -889,7 +1109,11 @@ impl Panels {
             self.held = Some(match hit {
                 _ if at.y < rect.min.y + HEAD => Held::Title {
                     panel: index,
-                    grip: Vec2::new(at.x - rect.min.x, at.y - rect.min.y),
+                    // It may be less wide once it is off its side.
+                    grip: Vec2::new(
+                        (at.x - rect.min.x).min(panel.width() - HEAD - 4.0),
+                        at.y - rect.min.y,
+                    ),
                 },
                 Some((
                     item,
@@ -908,7 +1132,7 @@ impl Panels {
         match what {
             What::Text | What::Value(_) => {}
             What::Slider { .. } => {
-                if let Some((_, attribute, value)) = self.slid(pane, index, place, at.x) {
+                if let Some((_, attribute, value)) = self.slid(pane, index, place, at) {
                     self.put(ctx, format!("Set {label}"), &[(attribute, vec![value])]);
                 }
             }
@@ -982,17 +1206,19 @@ impl Panels {
     /// Where something is, for a script: `item:LABEL`, or `close:TITLE`.
     pub fn target(&self, pane: Rect, what: &str) -> Option<Rect> {
         let (kind, name) = what.split_once(':')?;
-        self.open.iter().find_map(|panel| {
-            let rect = panel.rect(pane, self.top);
-            match kind {
+        let rects = self.rects(pane);
+        self.open
+            .iter()
+            .zip(rects)
+            .find_map(|(panel, rect)| match kind {
                 "close" => (panel.title == name).then(|| close_box(rect)),
                 "item" => panel
                     .rows(rect)
+                    .into_iter()
                     .find(|(item, _)| item.label == name)
                     .map(|(_, row)| row),
                 _ => None,
-            }
-        })
+            })
     }
 
     /// Draws them and returns where they are. `top` is the bottom of the
@@ -1007,11 +1233,10 @@ impl Panels {
     ) -> Vec<Rect> {
         self.top = top;
         let mut rects = Vec::new();
-        for panel in &self.open {
-            let rect = panel.rect(pane, top);
+        for (panel, rect) in self.open.iter().zip(self.rects(pane)) {
             rects.push(rect);
             list.rect(rect, 8.0, BACK, theme::LINE, layer);
-            let title = font::fit(&panel.title, WIDTH - HEAD - PAD, SIZE);
+            let title = font::fit(&panel.title, rect.width() - HEAD - PAD, SIZE);
             let at = Vec2::new(rect.min.x + PAD, rect.min.y + 6.0);
             list.text(at, SIZE, theme::ACTIVE, &title, layer);
             let close = close_box(rect);
@@ -1056,6 +1281,7 @@ fn draw_item(
             attribute,
             low,
             high,
+            upright,
         } => {
             let value = now(attribute);
             // Its prim may be gone by now.
@@ -1064,6 +1290,26 @@ fn draw_item(
                 format!("{v:.digits$}")
             });
             let wide = font::width(&shown, SIZE);
+            let bar = bar(row, *upright);
+            let t = value.map(|v| ((v - low) / (high - low)).clamp(0.0, 1.0) as f32);
+            if *upright {
+                let middle = (row.min.x + row.max.x) / 2.0;
+                let label = fitted(row.width() - 4.0);
+                let x = middle - font::width(&label, SIZE) / 2.0;
+                text(list, x, theme::TEXT, &label);
+                let at = Vec2::new(middle - wide / 2.0, row.max.y - 20.0);
+                list.text(at, SIZE, theme::TEXT, &shown, layer);
+                list.rect(bar, 2.0, BOX, theme::NONE, layer);
+                if let Some(t) = t {
+                    let falls = falls(attribute);
+                    let y = bar.min.y + bar.height() * if falls { t } else { 1.0 - t };
+                    let from = if falls { bar.min.y } else { y };
+                    let done = Rect::from_xywh(bar.min.x, from, 4.0, t * bar.height());
+                    list.rect(done, 2.0, theme::ACTIVE, theme::NONE, layer);
+                    list.disc(Vec2::new(middle, y), 6.0, theme::ACTIVE, layer);
+                }
+                return;
+            }
             text(
                 list,
                 row.min.x,
@@ -1071,10 +1317,8 @@ fn draw_item(
                 &fitted(row.width() - wide - 8.0),
             );
             text(list, row.max.x - wide, theme::TEXT, &shown);
-            let bar = Rect::from_xywh(row.min.x, row.min.y + 26.0, row.width(), 4.0);
             list.rect(bar, 2.0, BOX, theme::NONE, layer);
-            if let Some(value) = value {
-                let t = ((value - low) / (high - low)).clamp(0.0, 1.0) as f32;
+            if let Some(t) = t {
                 let knob = Vec2::new(bar.min.x + t * bar.width(), bar.min.y + 2.0);
                 let done = Rect::from_xywh(bar.min.x, bar.min.y, t * bar.width(), 4.0);
                 list.rect(done, 2.0, theme::ACTIVE, theme::NONE, layer);
@@ -1360,6 +1604,69 @@ mod tests {
         bench.tap("item:Back");
         assert!(bench.session.selection.lead().is_some());
         assert!(bench.panels.describe(&bench.scene).contains(&path));
+    }
+
+    #[test]
+    fn panels_at_a_side_are_next_to_each_other_and_as_long_as_it_is() {
+        let pane = Rect::from_xywh(0.0, 30.0, 1000.0, 700.0);
+        let slider = |whose: Whose| Item {
+            label: "Frame".into(),
+            what: What::Slider {
+                attribute: Avar {
+                    whose,
+                    name: "x".into(),
+                    id: PathId::INVALID,
+                },
+                low: 0.0,
+                high: 100.0,
+                upright: true,
+            },
+        };
+        let panel = |side: Option<Side>, items: Vec<Item>| Panel {
+            title: "Time".into(),
+            items,
+            at: Vec2::new(16.0, 48.0),
+            moved: false,
+            side,
+        };
+        let time = || slider(Whose::App(Dial::Frame));
+        let mut panels = Panels {
+            open: vec![
+                panel(Some(Side::Left), vec![time()]),
+                panel(Some(Side::Left), vec![time(), slider(Whose::Selected)]),
+                panel(Some(Side::Right), vec![time()]),
+                panel(Some(Side::Bottom), vec![time()]),
+            ],
+            ..Panels::default()
+        };
+        let rects = panels.rects(pane);
+        assert_eq!((rects[0].min.x, rects[2].max.x), (0.0, 1000.0));
+        assert!(rects[0].height() > 600.0, "{:?}", rects[0]);
+        assert!(rects[1].min.x >= rects[0].max.x, "next to it");
+        assert_eq!((rects[3].width(), rects[3].max.y), (1000.0, 730.0));
+        // Time starts at the top; what is measured grows upwards.
+        let at = |panels: &Panels, panel: usize, item: usize, end: bool| {
+            let row = panels.open[panel].rows(panels.rect(pane, panel))[item].1;
+            let bar = bar(row, true);
+            let y = if end { bar.max.y } else { bar.min.y };
+            let at = Vec2::new(bar.min.x, y);
+            panels.slid(pane, panel, item, at).unwrap().2
+        };
+        assert_eq!(at(&panels, 0, 0, false), 0.0);
+        assert_eq!(at(&panels, 0, 0, true), 100.0);
+        assert_eq!(at(&panels, 1, 1, false), 100.0);
+
+        let order = |text: &str| crate::remodel::read(&Json::parse(text).unwrap()).unwrap();
+        let mut change = |text: &str| panels.change(pane, "time", &order(text));
+        let moved = change(r#"{"target":"Time","side":"right"}"#);
+        assert!(moved.unwrap().unwrap().contains("right"));
+        assert!(change(r#"{"target":"Time","hide":true}"#).unwrap().is_err());
+        change(r#"{"target":"Time","x":0.5,"y":0.1}"#)
+            .unwrap()
+            .unwrap();
+        assert_eq!(panels.rect(pane, 0).min, Vec2::new(500.0, 100.0));
+        let other = panels.change(pane, "outliner", &order("{}"));
+        assert!(other.is_none(), "one of the app's own");
     }
 
     #[test]

@@ -128,7 +128,10 @@ fn types(chord: &KeyChord) -> bool {
 }
 
 fn on_close(docked: &ovrig_core::Docked, at: Vec2) -> bool {
-    docked.panel.closes() && grip::close(grip::split(docked.place).0).contains(at)
+    let (place, scale) = (docked.place, docked.scale);
+    let laid = Rect::from_xywh(0.0, 0.0, place.width() / scale, place.height() / scale);
+    let at = Vec2::new((at.x - place.min.x) / scale, (at.y - place.min.y) / scale);
+    docked.panel.closes() && grip::close(grip::split(laid).0).contains(at)
 }
 
 impl App {

@@ -74,7 +74,15 @@ do something, or to have an editor opened. Ask for a panel and it builds one
 over the viewport, with sliders, switches and buttons on the controls you name
 or on whatever is selected. Its buttons can select prims too, and it can have a
 field that takes the prim you click next in the viewport.
-A panel lasts until you close it or the app.
+A panel can float or fill a side of the viewport, and its sliders can go up and
+down. It lasts until you close it or the app.
+
+It can change the app's own UI while it runs: take away, move, resize, rename
+or recolour a panel, a button or the timeline, put your own items on the marking
+menu and change the hotkeys. Ask for it in words. Something it moves keeps
+everything it does: the timeline can go down the left or the right of the
+window, with its frames running top to bottom. That lasts until the app
+closes, and `/ui reset` puts everything back.
 
 Whatever you can do in the app, it can do or put on a panel: every edit of the
 stage, every command, the camera and the time, and for the rest it presses,

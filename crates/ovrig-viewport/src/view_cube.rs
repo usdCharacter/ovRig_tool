@@ -464,6 +464,8 @@ pub struct ViewCube {
     pub(crate) covered: bool,
     /// How far left of the pane's corner the panels there push the cube.
     shift: f32,
+    /// Where it was moved to.
+    pub(crate) at: Option<Vec2>,
     pointer: Option<Vec2>,
     drag: Option<Vec2>,
     orbit: Option<Orbit>,
@@ -477,6 +479,7 @@ impl Default for ViewCube {
             shown: true,
             covered: false,
             shift: 0.0,
+            at: None,
             pointer: None,
             drag: None,
             orbit: None,
@@ -488,6 +491,15 @@ impl Default for ViewCube {
 impl ViewCube {
     /// The widget's square in a pane.
     pub fn rect(&self, pane: Rect) -> Rect {
+        if let Some(at) = self.at {
+            let inside = |v: f32, lo: f32, hi: f32| v.clamp(lo, (hi - SIZE).max(lo));
+            return Rect::from_xywh(
+                inside(at.x, pane.min.x, pane.max.x),
+                inside(at.y, pane.min.y, pane.max.y),
+                SIZE,
+                SIZE,
+            );
+        }
         Rect::from_xywh(
             pane.max.x - MARGIN - SIZE - self.shift,
             pane.min.y + MARGIN,
@@ -511,7 +523,7 @@ impl ViewCube {
             right = edge - MARGIN;
         }
         self.shift = pane.max.x - MARGIN - right;
-        right - SIZE >= pane.min.x
+        self.at.is_some() || right - SIZE >= pane.min.x
     }
 
     /// The left edge of a card `width` wide along the pane's top: in the

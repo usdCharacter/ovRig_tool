@@ -1144,17 +1144,22 @@ impl Shell {
         // A viewport fraction, as the pointer steps take it: in the main
         // window the viewport is under the strip.
         let ((width, height), top) = match panel {
-            Some(_) => ((shown.width, shown.height), 0),
+            Some(_) => ((shown.width, shown.height), (0, 0)),
             None => {
                 let (width, height) = self.app.view_size();
+                let (x, y) = self.app.view_origin();
                 (
                     (self.pixels(width), self.pixels(height)),
-                    self.pixels(self.app.strip_height()),
+                    (self.place(x), self.pixels(self.app.strip_height() + y)),
                 )
             }
         };
+        let (left, top) = top;
         let colour = |x: f32, y: f32| -> Result<[u8; 3], String> {
-            let (px, py) = ((x * width as f32) as u32, (y * height as f32) as u32 + top);
+            let (px, py) = (
+                (x * width as f32) as u32 + left,
+                (y * height as f32) as u32 + top,
+            );
             if px >= shown.width || py >= shown.height {
                 return Err(format!("{x} {y} is outside the window"));
             }
@@ -1489,6 +1494,11 @@ impl Shell {
         ((points as f32 * self.scale).round() as u32).max(1)
     }
 
+    /// A place in points, in pixels: at 0 it stays there.
+    fn place(&self, points: u32) -> u32 {
+        (points as f32 * self.scale).round() as u32
+    }
+
     /// A length in pixels, in points.
     fn points(&self, pixels: u32) -> u32 {
         ((pixels as f32 / self.scale).round() as u32).max(1)
@@ -1646,18 +1656,19 @@ impl Shell {
         }
     }
 
-    /// The app's room in the main window, under its strip, on the
-    /// desktop: where the app's pixels are.
+    /// The viewport in the main window, under its strip and beside the
+    /// timeline, on the desktop: where the app's pixels start.
     fn main_place(&self) -> Option<Place> {
         let window = self.window.as_ref()?;
         let at = window.inner_position().ok()?;
-        let size = window.inner_size();
-        let top = self.pixels(self.app.strip_height());
+        let (x, y) = self.app.view_origin();
+        let (width, height) = self.app.view_size();
+        let top = self.pixels(self.app.strip_height() + y);
         Some((
-            at.x,
+            at.x + self.place(x) as i32,
             at.y + top as i32,
-            size.width,
-            size.height.saturating_sub(top),
+            self.pixels(width),
+            self.pixels(height),
         ))
     }
 
@@ -2394,10 +2405,12 @@ impl Shell {
         self.zone(window, at) != MainZone::Room
     }
 
-    /// A pointer sample in the main window's pixels, in the app's: under
-    /// the strip.
+    /// A pointer sample in the main window's pixels, in the app's: from
+    /// the viewport's top-left, under the strip and beside the timeline.
     fn in_room(&self, at: Vec2) -> Vec2 {
-        Vec2::new(at.x, at.y - self.app.strip_height() as f32)
+        let (x, y) = self.app.view_origin();
+        let top = (self.app.strip_height() + y) as f32;
+        Vec2::new(at.x - x as f32, at.y - top)
     }
 }
 

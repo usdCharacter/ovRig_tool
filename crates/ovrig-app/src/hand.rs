@@ -72,6 +72,14 @@ fn middle(rect: Rect) -> Vec2 {
 /// The text a draw list shows and the small things beside it that have
 /// none: what is under something solid, off the window or on another layer
 /// than `on` is left out.
+/// Where a point is in a window's room, 0 to 1 across and down it.
+fn fraction(room: Rect, at: Vec2) -> (f32, f32) {
+    (
+        (at.x - room.min.x) / room.width(),
+        (at.y - room.min.y) / room.height(),
+    )
+}
+
 fn read_list(list: &DrawList, window: Rect, on: &dyn Fn(u32) -> bool) -> (Vec<Label>, Vec<Rect>) {
     let bounds = |b: [f32; 4]| Rect::from_xywh(b[0], b[1], b[2], b[3]);
     let shown: Vec<_> = list.prims.iter().enumerate().collect();
@@ -207,20 +215,30 @@ impl App {
                 }
             }
             // The host's.
-            AppRequest::Survey | AppRequest::Run(_) => {}
+            AppRequest::Survey | AppRequest::Run(_) | AppRequest::Remodel(_) => {}
         }
         Ok(())
     }
 
     /// The window a hand is in: its size, from (0, 0).
+    /// A window's room, in the pixels its pointer works in: the main
+    /// window's from the viewport's top-left, which the timeline along the
+    /// left or the top puts in from the room's.
     fn room(&self, window: Option<Panel>) -> Said<Rect> {
-        let (width, height) = match window {
-            None => self.size(),
-            Some(panel) => self
-                .panel_size(panel)
-                .ok_or_else(|| format!("{} is not in a window of its own.", panel.title()))?,
+        let ((width, height), (x, y)) = match window {
+            None => (self.size(), self.view_origin()),
+            Some(panel) => (
+                self.panel_size(panel)
+                    .ok_or_else(|| format!("{} is not in a window of its own.", panel.title()))?,
+                (0, 0),
+            ),
         };
-        Ok(Rect::from_xywh(0.0, 0.0, width as f32, height as f32))
+        Ok(Rect::from_xywh(
+            -(x as f32),
+            -(y as f32),
+            width as f32,
+            height as f32,
+        ))
     }
 
     /// The pane the tools lay a window out in.
@@ -263,7 +281,9 @@ impl App {
         let (mut labels, mut marks) = read_list(self.viewport.shown(), room, &on);
         if !menu {
             let mut list = DrawList::default();
-            self.timeline.draw(&self.session, &mut list);
+            if self.timeline_height > 0 {
+                self.timeline.draw(&self.session, &mut list);
+            }
             let (more, dots) = read_list(&list, room, &|_| true);
             labels.extend(more);
             marks.extend(dots);
@@ -281,7 +301,10 @@ impl App {
                 .partial_cmp(&(row(b.rect), b.rect.min.x))
                 .unwrap_or(std::cmp::Ordering::Equal)
         });
-        let place = |at: Vec2| format!("{:.3} {:.3}", at.x / room.width(), at.y / room.height());
+        let place = |at: Vec2| {
+            let (x, y) = fraction(room, at);
+            format!("{x:.3} {y:.3}")
+        };
         let name = window.map_or("main", Panel::name);
         let mut out = format!("Labels in the {name} window, each with x and y for use_ui:\n");
         for label in labels.iter().take(LABELS) {
@@ -341,8 +364,8 @@ impl App {
         let name = match spot {
             Spot::At(at) => {
                 return Ok(Vec2::new(
-                    (at.x * room.width()).min(room.width() - 1.0),
-                    (at.y * room.height()).min(room.height() - 1.0),
+                    room.min.x + (at.x * room.width()).min(room.width() - 1.0),
+                    room.min.y + (at.y * room.height()).min(room.height() - 1.0),
                 ))
             }
             Spot::Prim(prim) => return self.prim_spot(*prim),
@@ -378,8 +401,7 @@ impl App {
                     .iter()
                     .take(8)
                     .map(|l| {
-                        let at = middle(l.rect);
-                        let (x, y) = (at.x / room.width(), at.y / room.height());
+                        let (x, y) = fraction(room, middle(l.rect));
                         format!("{} at {x:.3} {y:.3}", l.text)
                     })
                     .collect();
@@ -636,8 +658,7 @@ impl App {
                 .filter(|l| !turn.labels.contains(&l.text))
                 .take(NEWS)
                 .map(|l| {
-                    let at = middle(l.rect);
-                    let (x, y) = (at.x / room.width(), at.y / room.height());
+                    let (x, y) = fraction(room, middle(l.rect));
                     format!("{x:.3} {y:.3} {}", l.text)
                 })
                 .collect();
@@ -710,6 +731,242 @@ mod tests {
         assert!(!bench.app.session.playing);
         bench.work(r#"{"on":"Play"}"#).unwrap();
         assert!(bench.app.session.playing);
+    }
+
+    /// Asks for a change of the UI, as the assistant's `change_ui` does.
+    fn change(bench: &mut Bench, given: &str) -> Said<String> {
+        let order = ovrig_tools::remodel::read(&Json::parse(given).unwrap())?;
+        let app = &mut bench.app;
+        let done = app.host.order(&order, &app.session, &app.viewport);
+        app.viewport.remodel.clone_from(app.host.remodel());
+        bench.frames(3);
+        done
+    }
+
+    fn sees(bench: &mut Bench, label: &str) -> bool {
+        let seen = bench.app.look(None).unwrap();
+        seen.lines().any(|l| l.ends_with(&format!(" {label}")))
+    }
+
+    #[test]
+    fn a_built_in_panel_is_moved_worked_there_and_taken_away() {
+        let mut bench = Bench::new();
+        bench.app.command("file.edit_text").unwrap();
+        bench.frames(3);
+        assert!(sees(&mut bench, "Apply"));
+        let was = bench.app.target("file", "text:close").unwrap();
+        change(
+            &mut bench,
+            r#"{"target":"file","x":0.45,"y":0.2,"scale":0.8}"#,
+        )
+        .unwrap();
+        let now = bench.app.target("file", "text:close").unwrap();
+        assert!(now.distance(was) > 50.0, "{was:?} {now:?}");
+        // One of the two alone leaves the other.
+        change(&mut bench, r#"{"target":"file","x":0.3}"#).unwrap();
+        let along = bench.app.target("file", "text:close").unwrap();
+        assert!((along.y - now.y).abs() < 1.0 && now.x - along.x > 100.0);
+        // Its controls are renamed, and pressed where they are now.
+        change(
+            &mut bench,
+            r##"{"target":"file/Apply","label":"Go","color":"#ff8800"}"##,
+        )
+        .unwrap();
+        assert!(sees(&mut bench, "Go") && !sees(&mut bench, "Apply"));
+        // What is the user's to press stays so, wherever it went.
+        let moved = r#"{"target":"file/Save to file","label":"Harmless","x":0.5,"y":0.6}"#;
+        if change(&mut bench, moved).is_ok() {
+            let said = bench.work(r#"{"on":"Harmless"}"#).unwrap_err();
+            assert!(said.contains("only for the user"), "{said}");
+        }
+        change(&mut bench, r#"{"target":"file/Go","hide":true}"#).unwrap();
+        assert!(!sees(&mut bench, "Go"));
+        // The x is pressed where it went.
+        let at = bench.app.target("file", "text:close").unwrap();
+        let press = format!(r#"{{"x":{},"y":{}}}"#, at.x / 1280.0, at.y / 720.0);
+        bench.work(&press).unwrap();
+        assert!(bench.app.target("file", "text:close").is_none(), "shut");
+
+        bench.app.command("file.edit_text").unwrap();
+        change(&mut bench, r#"{"target":"file","hide":true}"#).unwrap();
+        assert!(bench.app.target("file", "text:close").is_none());
+        assert!(
+            !bench.app.wants_keys(),
+            "nothing types in what is not there"
+        );
+        change(&mut bench, r#"{"reset":true}"#).unwrap();
+        assert_eq!(bench.app.target("file", "text:close"), Some(was));
+        assert!(sees(&mut bench, "Apply"));
+    }
+
+    #[test]
+    fn the_menu_the_hotkeys_and_the_viewport_are_changed() {
+        let mut bench = Bench::new();
+        for given in [
+            r#"{"target":"key/k","command":"playback.play"}"#,
+            r#"{"target":"key/space","hide":true}"#,
+            r#"{"target":"menu/mine","label":"Roll it","place":0,"command":"playback.play"}"#,
+            r#"{"target":"view/undo","hide":true}"#,
+            r#"{"target":"view/cube","x":0.1,"y":0.5}"#,
+            r##"{"target":"theme/accent","color":"#22cc66"}"##,
+        ] {
+            change(&mut bench, given).unwrap();
+        }
+        let press = |bench: &mut Bench, key: &str| {
+            let _ = bench.work(&format!(r#"{{"action":"key","key":"{key}"}}"#));
+            bench.app.session.playing
+        };
+        assert!(!press(&mut bench, "space"), "it does nothing now");
+        assert!(press(&mut bench, "k"));
+        bench.work(r#"{"action":"menu","x":0.4,"y":0.5}"#).unwrap();
+        bench.work(r#"{"on":"Roll it"}"#).unwrap();
+        assert!(!bench.app.session.playing);
+        assert_eq!(bench.app.viewport.history_pucks().len(), 1);
+        let told = change(&mut bench, "{}").unwrap();
+        for line in ["view/undo: hidden", "key/space does nothing", "menu/mine"] {
+            assert!(told.contains(line), "{line} in {told}");
+        }
+        change(&mut bench, r#"{"target":"key/space","reset":true}"#).unwrap();
+        assert!(press(&mut bench, "space"));
+        // A saving key or item of its own is not the way round.
+        change(&mut bench, r#"{"target":"key/j","command":"file.save"}"#).unwrap();
+        bench.work(r#"{"action":"key","key":"j"}"#).ok();
+        assert!(bench
+            .app
+            .notice()
+            .unwrap_or_default()
+            .contains("Saving is for you"));
+    }
+
+    #[test]
+    fn an_editor_opened_from_the_console_leaves_it_the_keyboard() {
+        let mut bench = Bench::new();
+        bench.app.command("assistant.toggle").unwrap();
+        bench.frames(5);
+        bench.app.command("file.edit_text").unwrap();
+        bench.frames(3);
+        assert!(bench.says("file", "editor=open"));
+        bench.app.text(&TextInput::Insert("hi".into())).unwrap();
+        assert!(bench.says("file", "unapplied=0"), "it went to the console");
+        bench.app.key(&KeyChord::plain("escape")).unwrap();
+        bench.frames(5);
+        assert!(bench.says("assistant", "closed"));
+        assert!(bench.says("file", "editor=open"));
+        // Put away, the console has it no more.
+        bench.app.key(&KeyChord::plain("escape")).unwrap();
+        assert!(bench.says("file", "editor=closed"));
+    }
+
+    #[test]
+    fn a_panel_in_a_window_of_its_own_is_changed_there() {
+        let mut bench = Bench::new();
+        bench.app.command("file.edit_text").unwrap();
+        let from = Rect::from_xywh(0.0, 0.0, 600.0, 500.0);
+        bench.app.session.undocked.undock(Panel::Text, from);
+        bench.app.panel_resize(Panel::Text, 600, 500);
+        bench.frames(3);
+        bench.app.panel_draw(Panel::Text).unwrap();
+        for given in [
+            r#"{"target":"text/Find","label":"Seek"}"#,
+            r#"{"target":"text/Apply","hide":true}"#,
+            r#"{"target":"text/Save","label":"Harmless"}"#,
+        ] {
+            change(&mut bench, given).unwrap();
+        }
+        bench.app.panel_draw(Panel::Text).unwrap();
+        let seen = bench.app.look(Some(Panel::Text)).unwrap();
+        assert!(seen.contains(" Seek") && !seen.contains(" Apply"), "{seen}");
+        bench.work(r#"{"on":"Seek","window":"text"}"#).unwrap();
+        assert!(bench.says("file", "found=0/0") || !bench.says("file", "found=off"));
+        let said = bench.work(r#"{"on":"Harmless","window":"text"}"#);
+        assert!(said.unwrap_err().contains("only for the user"));
+    }
+
+    #[test]
+    fn the_timeline_gives_its_room_to_the_viewport() {
+        let mut bench = Bench::new();
+        let was = bench.app.viewport.rect.height();
+        change(&mut bench, r#"{"target":"timeline","hide":true}"#).unwrap();
+        assert_eq!(bench.app.viewport.rect.height(), 720.0);
+        assert!(bench.work(r#"{"x":0.5,"y":0.95}"#).is_ok());
+        change(&mut bench, r#"{"target":"timeline","reset":true}"#).unwrap();
+        assert_eq!(bench.app.viewport.rect.height(), was);
+    }
+
+    #[test]
+    fn the_timeline_moves_to_the_left_and_runs_down_it_doing_all_it_did() {
+        let mut bench = Bench::new();
+        let said = change(&mut bench, r#"{"target":"timeline","side":"left"}"#).unwrap();
+        assert!(said.contains("down the left"), "{said}");
+        let app = &bench.app;
+        assert!(app.timeline.upright);
+        let deep = crate::TIMELINE_WIDTH;
+        assert_eq!(app.view_origin(), (deep, 0));
+        assert_eq!(app.view_size(), (1280 - deep, 720));
+        assert_eq!(app.viewport.rect.width(), (1280 - deep) as f32);
+        assert_eq!(app.viewport.rect.height(), 720.0);
+        let lane = app.timeline.rect;
+        assert_eq!(
+            lane,
+            Rect::from_xywh(-(deep as f32), 0.0, deep as f32, 720.0)
+        );
+        // Its lanes are the same ones.
+        assert!(!app.timeline.lanes.is_empty());
+        // The hand drags down it, as look_ui places things in the window:
+        // the first frame is at the top.
+        bench.work(r#"{"action":"key","key":"home"}"#).unwrap();
+        let first = bench.app.session.time();
+        let x = (lane.min.x + lane.width() * 0.5 + deep as f32) / 1280.0;
+        let drag = format!(r#"{{"action":"drag","x":{x},"y":0.05,"to_x":{x},"to_y":0.6}}"#);
+        bench.work(&drag).unwrap();
+        let mid = bench.app.session.time();
+        assert!(mid > first, "it scrubbed down from {first} to {mid}");
+        // look_ui names its frames where they are.
+        let seen = bench.app.look(None).unwrap();
+        let numbers = seen
+            .lines()
+            .filter_map(|l| l.split(' ').collect::<Vec<_>>().get(..3).map(<[_]>::to_vec))
+            .filter(|w| w[2].parse::<f64>().is_ok() && w[0].parse::<f32>().is_ok_and(|x| x < 0.1))
+            .count();
+        assert!(numbers >= 3, "{seen}");
+        // The window shows it down the left: the viewport's frame starts
+        // past it.
+        let mut window = Image::default();
+        bench.app.present(&mut window).unwrap();
+        assert_eq!(window.width, 1280);
+        let (column, view) = (window.at(deep / 2, 700), window.at(deep + 200, 700));
+        assert_ne!(column, view);
+        assert_eq!(column, window.at(deep / 2, 360));
+        // Across the bottom, and back as it was.
+        change(&mut bench, r#"{"target":"timeline","side":"bottom"}"#).unwrap();
+        assert!(!bench.app.timeline.upright);
+        assert_eq!(bench.app.view_origin(), (0, 0));
+        assert_eq!(bench.app.timeline.rect.width(), 1280.0);
+        assert!(bench.app.host.remodel().is_empty());
+        change(&mut bench, r#"{"target":"timeline","side":"top"}"#).unwrap();
+        assert_eq!(bench.app.view_origin(), (0, crate::TIMELINE_HEIGHT));
+        change(&mut bench, r#"{"target":"timeline","reset":true}"#).unwrap();
+        assert_eq!(bench.app.view_origin(), (0, 0));
+        // x and y are not how it moves.
+        assert!(change(&mut bench, r#"{"target":"timeline","x":0.1,"y":0.1}"#).is_err());
+    }
+
+    #[test]
+    fn the_way_back_is_not_changed() {
+        let mut bench = Bench::new();
+        for given in [
+            r#"{"target":"assistant","hide":true}"#,
+            r#"{"target":"assistant/Send","hide":true}"#,
+            r#"{"target":"key/shift+~","hide":true}"#,
+            r#"{"target":"key/escape","hide":true}"#,
+            r#"{"target":"nothing","hide":true}"#,
+            r#"{"target":"outliner","label":"x"}"#,
+            r#"{"target":"key/k","command":"rm.rf"}"#,
+            r#"{"target":"menu/nothing","hide":true}"#,
+        ] {
+            assert!(change(&mut bench, given).is_err(), "{given}");
+        }
+        assert!(bench.app.host.remodel().is_empty());
     }
 
     #[test]
