@@ -112,6 +112,8 @@ const FILL: f32 = 0.5;
 const WIRE: Rgba = Rgba::new(0.0, 0.0, 0.0, 0.55);
 /// The axes a subset is mirrored across, as the panel names them.
 const AXES: [&str; 3] = ["X", "Y", "Z"];
+/// The mover whose pin weights a subset can author.
+const CLOTH: &str = "RigExecClothMover";
 /// How many subsets the list shows at once.
 const LIST_ROWS: usize = 8;
 const LAYER: u32 = layers::EDITOR;
@@ -320,6 +322,9 @@ enum What {
     Family,
     Type(&'static str),
     Delete,
+    /// The cloth mover of [`Subsets::cloths`] at this place, pinned to
+    /// what the subset holds.
+    Pin(usize),
 }
 
 #[derive(Clone, Debug)]
@@ -465,6 +470,9 @@ struct Subsets {
     framed: usize,
     /// The last tap on a row: when, and whose.
     row_tapped: Option<(std::time::Instant, String)>,
+    /// The paths of the cloth movers that move the mesh, which a subset
+    /// can pin.
+    cloths: Vec<String>,
 }
 
 impl Subsets {
@@ -576,6 +584,13 @@ impl Subsets {
         };
         self.faces = Faces::new(topology);
         self.links = None;
+        self.cloths = ctx
+            .scene
+            .deformers()
+            .into_iter()
+            .filter(|d| d.mesh == mesh && d.type_name == CLOTH)
+            .filter_map(|d| ctx.scene.path_text(d.mover).ok())
+            .collect();
         self.edges = (0..self.faces.count())
             .flat_map(|face| self.faces.edges(face))
             .collect::<BTreeSet<Key>>()
@@ -818,6 +833,73 @@ impl Subsets {
             _ => format!("Retag {name}{how}"),
         };
         self.commit(ctx, label, commands);
+    }
+
+    /// Pins a cloth mover of the mesh to what the active subset holds, as
+    /// one step: its pin weights, one a point, are 1 where the subset holds
+    /// the point, an edge or a face it is a corner of, and 0 elsewhere.
+    fn pin(&mut self, ctx: &mut ToolContext<'_>, cloth: usize) {
+        let (Some(mesh), Some(entry), Some(path)) = (
+            self.mesh,
+            self.active_entry().cloned(),
+            self.cloths.get(cloth).cloned(),
+        ) else {
+            return;
+        };
+        let mut points: BTreeSet<i32> = BTreeSet::new();
+        for key in &entry.keys {
+            match entry.subset.element {
+                SubsetElement::Point => {
+                    points.insert(key[0]);
+                }
+                SubsetElement::Edge => {
+                    points.extend(*key);
+                }
+                SubsetElement::Face if key[0] >= 0 => {
+                    let corners = self.faces.corners(key[0] as usize);
+                    points.extend(corners.iter().map(|c| *c as i32));
+                }
+                _ => {}
+            }
+        }
+        // As many weights as the mesh has points, or the cloth refuses them.
+        let count = match ctx.scene.mesh_points(mesh).len() {
+            0 => self
+                .faces
+                .topology
+                .indices
+                .iter()
+                .max()
+                .map_or(0, |i| *i as usize + 1),
+            n => n,
+        };
+        let weights: Vec<f64> = (0..count)
+            .map(|p| f64::from(u8::from(points.contains(&(p as i32)))))
+            .collect();
+        let pinned = weights.iter().filter(|w| **w > 0.0).count();
+        let name = entry.subset.name;
+        if pinned == 0 {
+            self.said = format!("{name} holds no point of the mesh to pin");
+            return;
+        }
+        let Ok(attribute) = ctx.scene.path_id(&format!("{path}.rigExec:pinWeights")) else {
+            self.said = format!("{} has no pin weights", leaf(&path));
+            return;
+        };
+        let label = format!(
+            "Pin {} to {name}, {}",
+            leaf(&path),
+            counted(SubsetElement::Point, pinned)
+        );
+        self.commit(
+            ctx,
+            label,
+            vec![Command::SetValues {
+                attribute,
+                time: f64::NAN,
+                values: weights,
+            }],
+        );
     }
 
     fn commit(&mut self, ctx: &mut ToolContext<'_>, label: String, commands: Vec<Command>) {
@@ -1386,6 +1468,7 @@ impl Subsets {
             What::Ring(shrink) => self.ring(ctx, shrink),
             What::Mirror(add) => self.mirror(ctx, add),
             What::Axis(axis) => self.axis = axis.min(2),
+            What::Pin(cloth) => self.pin(ctx, cloth),
             What::Header | What::Label | What::Wrong | What::Radius => {}
         }
     }
@@ -1581,6 +1664,17 @@ impl Subsets {
                         cell(What::Axis(axis), AXES[axis as usize], self.axis == axis)
                     }));
                 b.line(mirrors);
+                if !self.cloths.is_empty() {
+                    b.line(
+                        self.cloths
+                            .iter()
+                            .enumerate()
+                            .map(|(i, cloth)| {
+                                cell(What::Pin(i), &format!("Pin {}", leaf(cloth)), false)
+                            })
+                            .collect(),
+                    );
+                }
                 if subset.element != SubsetElement::Edge {
                     let reach = if self.radius > 0.0 {
                         format!("{:.3}", self.radius)
@@ -1657,6 +1751,7 @@ impl Subsets {
             What::Family => "family".into(),
             What::Type(token) => format!("type:{token}"),
             What::Delete => "delete".into(),
+            What::Pin(i) => format!("pin:{}", self.cloths.get(*i).map_or("", |c| leaf(c))),
         }
     }
 
@@ -3595,6 +3690,55 @@ mod tests {
         // Thirteen edges, less the one.
         assert_eq!(r.indices("seam").len(), 24);
         assert!(!r.indices("seam").chunks(2).any(|e| e == [1, 3]));
+    }
+
+    #[test]
+    fn pin_sets_the_cloths_pin_weights_from_what_the_subset_holds_as_one_step() {
+        // With no cloth on the mesh there is nothing to pin.
+        let mut r = Rig::open();
+        r.add("face", "cap");
+        assert!(!r.has("pin:Body_cloth"));
+        let mut r = Rig::new();
+        let body = r.scene.path_id(BODY).unwrap();
+        r.scene
+            .add_mover("/Rig/Deform/Body_cloth", "RigExecClothMover", body);
+        assert!(r.command("subsets.open"));
+        r.frame();
+        r.add("face", "cap");
+        // An empty subset pins nothing, and says so.
+        let steps = r.steps();
+        r.tap("pin:Body_cloth");
+        assert_eq!(r.steps(), steps);
+        assert!(r.says("said=cap_holds_no_point_of_the_mesh_to_pin"));
+        r.aim_face(1);
+        r.click(false);
+        let corners: Vec<u32> = {
+            let topology = r.scene.mesh_topology(body).unwrap();
+            let start: usize = topology.counts[..1].iter().map(|c| *c as usize).sum();
+            topology.indices[start..start + topology.counts[1] as usize].to_vec()
+        };
+        let steps = r.steps();
+        r.tap("pin:Body_cloth");
+        assert_eq!(r.steps(), steps + 1);
+        assert_eq!(
+            r.last(),
+            format!("Pin Body_cloth to cap, {} points", corners.len())
+        );
+        let weights = r
+            .scene
+            .path_id("/Rig/Deform/Body_cloth.rigExec:pinWeights")
+            .unwrap();
+        let expected: Vec<f64> = (0..8)
+            .map(|p| if corners.contains(&p) { 1.0 } else { 0.0 })
+            .collect();
+        assert_eq!(r.scene.value(weights, f64::NAN), Some(&expected[..]));
+        // Points and edges pin the points they name.
+        r.add("point", "ends");
+        r.tap("invert");
+        r.tap("pin:Body_cloth");
+        assert_eq!(r.scene.value(weights, f64::NAN), Some(&[1.0; 8][..]));
+        r.undo();
+        assert_eq!(r.scene.value(weights, f64::NAN), Some(&expected[..]));
     }
 
     impl Rig {

@@ -2166,6 +2166,23 @@ impl NullScene {
         self.unmirrored = points.to_vec();
     }
 
+    /// Puts a mover of a type the demo does not offer, such as cloth, on
+    /// `mesh`, running after every other there, for a test of what reads
+    /// one.
+    pub fn add_mover(&mut self, path: &str, type_name: &str, mesh: PathId) -> PathId {
+        let mover = self.intern(path);
+        let ordinal = self.deformers.iter().map(|d| d.ordinal).max().unwrap_or(-1) + 1;
+        self.deformers.push(Deformer {
+            mover,
+            mesh,
+            type_name: type_name.to_string(),
+            enabled: true,
+            ordinal,
+            ..Deformer::default()
+        });
+        mover
+    }
+
     /// Adds a deformer of `type_name` on `mesh`, running after every other
     /// on it, as the native scene's add does.
     fn add_operator(&mut self, path: &str, type_name: &str, mesh: PathId) -> Result<()> {

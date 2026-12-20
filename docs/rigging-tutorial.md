@@ -317,7 +317,10 @@ Subsets are tagged where the ribbon lies flat: menu on the background,
 9. Close the panel with its **x**.
 
 Each of these is one undo step. **Rename** and **Delete** work on the
-active row.
+active row. On a mesh that a **Simulate** > **Cloth** operator moves, the
+panel also shows **Pin** with the cloth's name: it pins the cloth to the
+points the active subset holds, so a subset of the ends keeps them still
+while the rest falls.
 
 ## 9. Edit as text
 

@@ -1357,7 +1357,15 @@ edge by it; a face's is the row of four-sided faces across the edge
 nearest the pointer, or across the edge it shares with the face tapped
 before it when the two are side by side. Clear empties the subset and
 Invert puts what it does not hold in place of what it does ("by
-inverting"). A row dragged onto another row pours its subset into that
+inverting"). Under the tools, a mesh that a cloth mover moves has a
+"Pin" button for each such mover (script target `pin:<mover leaf>`): it
+authors the mover's `rigExec:pinWeights` at the default time, one weight
+for each point of the mesh, 1 for a point the active subset holds or that
+is a corner of one of its faces or edges and 0 for the rest, as one step
+("Pin Body_cloth to cap, 3 points"), and says so when the subset
+holds no point. The cloth mover reads its pins from that array and never
+from a subset, so the weights follow the subset only when Pin is tapped
+again. A row dragged onto another row pours its subset into that
 one ("Tag 5 faces in brim from cap"), which becomes the active one, when
 the two hold the same kind of element and are in the same family or both
 in none, and says why not otherwise; in a family that keeps its members
