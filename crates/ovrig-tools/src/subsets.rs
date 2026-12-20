@@ -23,7 +23,10 @@
 //! the mesh or off it or over a control: letting go tags, or with Remove
 //! untags, the faces and edges any part of which is inside it on screen
 //! ([`lasso::touched`]), or the points, leaving out what the mesh hides
-//! unless Through is on.
+//! unless Through is on. With Through on, a tap or a stroke that meets
+//! no face of the mesh, as where another mesh stands in front of it,
+//! takes the mesh's point nearest the pointer on screen, hidden or not,
+//! when one is within a few pixels of it.
 //! Escape drops an outline under way; the lasso stays armed until its
 //! button is tapped again.
 //!
@@ -112,6 +115,9 @@ const FILL: f32 = 0.5;
 const WIRE: Rgba = Rgba::new(0.0, 0.0, 0.0, 0.55);
 /// The axes a subset is mirrored across, as the panel names them.
 const AXES: [&str; 3] = ["X", "Y", "Z"];
+/// How near the pointer, in pixels, a point hidden from the eye is taken
+/// with Through on.
+const THROUGH_REACH: f32 = 10.0;
 /// The mover whose pin weights a subset can author.
 const CLOTH: &str = "RigExecClothMover";
 /// The mover whose painted weight a subset can author.
@@ -745,10 +751,15 @@ impl Subsets {
         let mesh = self.mesh?;
         let element = self.active_entry()?.subset.element;
         let (origin, direction) = ctx.view.ray(at);
-        let hit = ctx
+        let cast = ctx
             .scene
             .mesh_cast(origin, direction)
-            .filter(|hit| hit.mesh == mesh)?;
+            .filter(|hit| hit.mesh == mesh);
+        let hit = match cast {
+            Some(hit) => hit,
+            None if self.through => self.nearest_point(ctx, mesh, at)?,
+            None => return None,
+        };
         self.hover = Some((hit, at));
         let reached: Vec<u32> = if self.radius > 0.0 && element != SubsetElement::Edge {
             ctx.scene
@@ -782,6 +793,52 @@ impl Subsets {
                 }
                 keys
             }
+        })
+    }
+
+    /// The mesh's point nearest `at` on screen, within [`THROUGH_REACH`],
+    /// whether the scene hides it or not, as a hit on a face it is a corner
+    /// of: of points as near, the one nearest the eye.
+    fn nearest_point(
+        &mut self,
+        ctx: &mut ToolContext<'_>,
+        mesh: PathId,
+        at: Vec2,
+    ) -> Option<MeshHit> {
+        self.marks.refresh(ctx, mesh);
+        let projector = ctx.view.projector();
+        let origin = ctx.view.rect.min;
+        let eye = ctx.view.eye();
+        let far = |p: math::Vec3| {
+            let d = [p[0] - eye[0], p[1] - eye[1], p[2] - eye[2]];
+            (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
+        };
+        // Within a pixel or so of each other on screen, points are as near.
+        let (point, _, _) = self
+            .marks
+            .points
+            .iter()
+            .enumerate()
+            .filter_map(|(i, p)| {
+                let q = projector.project(*p)?;
+                let on = Vec2::new(q[0] as f32 + origin.x, q[1] as f32 + origin.y);
+                let gap = ((on.x - at.x).powi(2) + (on.y - at.y).powi(2)).sqrt();
+                (gap <= THROUGH_REACH).then(|| (i, gap.round(), far(*p)))
+            })
+            .min_by(|a, b| a.1.total_cmp(&b.1).then(a.2.total_cmp(&b.2)))?;
+        let face =
+            (0..self.faces.count()).find(|f| self.faces.corners(*f).contains(&(point as u32)))?;
+        let corners = self.faces.corners(face);
+        let at_corner = corners.iter().position(|c| *c as usize == point)?;
+        let next = corners[(at_corner + 1) % corners.len()];
+        let position = self.marks.points[point];
+        Some(MeshHit {
+            mesh,
+            face: face as u32,
+            point: point as u32,
+            edge: [(point as u32).min(next), (point as u32).max(next)],
+            position,
+            distance: far(position),
         })
     }
 
@@ -3555,6 +3612,41 @@ mod tests {
         assert!(r.says("through=on"));
         assert!(r.trace(&r.around(-0.5, 7.5), false));
         assert_eq!(r.indices("pins").len(), 8);
+    }
+
+    #[test]
+    fn with_through_on_a_tap_takes_the_point_nearest_it_though_hidden() {
+        let mut r = Rig::open();
+        r.add("point", "ends");
+        // Back where the rig's boxes stand between the eye and the ribbon.
+        r.scene.set_time(0.0).unwrap();
+        r.view.camera.world_from_camera[12..15].copy_from_slice(&[3.5, 0.0, 60.0]);
+        r.frame();
+        let places: Vec<math::Vec3> = (0..8).map(|i| [f64::from(i), 0.0, 0.0]).collect();
+        let hidden = r.scene.touch_occluded(r.view.eye(), &places);
+        let point = hidden.iter().position(|h| *h).expect("one is hidden");
+        let at = r.view.project(places[point]).unwrap();
+        let tap = |r: &mut Rig, position: Vec2| {
+            r.gesture(Gesture::Tap {
+                device: PointerDevice::Mouse,
+                position,
+                modifiers: Modifiers::default(),
+            });
+            r.frame();
+        };
+        // The ray meets no face of the mesh: with Through off, nothing.
+        assert!(r.scene.mesh_cast([0.0; 3], [0.0, 0.0, -1.0]).is_none());
+        tap(&mut r, at);
+        assert!(r.indices("ends").is_empty());
+        // With it on, the point there, hidden as it is.
+        r.tap("through");
+        tap(&mut r, Vec2::new(at.x + 4.0, at.y - 3.0));
+        assert_eq!(r.indices("ends"), vec![point as i32]);
+        assert_eq!(r.last(), "Tag 1 point in ends");
+        // Far from every point, still nothing.
+        let steps = r.steps();
+        tap(&mut r, Vec2::new(at.x, at.y + 80.0));
+        assert_eq!(r.steps(), steps);
     }
 
     #[test]
