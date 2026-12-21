@@ -55,6 +55,10 @@ typedef struct ovrig_time_range {
 
 OVRIG_API ovrig_status_t ovrig_scene_time_range(ovrig_scene_t *scene,
                                                 ovrig_time_range_t *out_range);
+/* The stage's up axis, 'Y' or 'Z': its upAxis metadata, or the fallback
+ * when it has none. */
+OVRIG_API ovrig_status_t ovrig_scene_up_axis(ovrig_scene_t *scene,
+                                             char *out_axis);
 /* Requests the displayed time. The background scheduler warms around it. */
 OVRIG_API ovrig_status_t ovrig_scene_set_time(ovrig_scene_t *scene,
                                               double time);

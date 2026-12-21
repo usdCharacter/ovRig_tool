@@ -16,10 +16,12 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <initializer_list>
 #include <limits>
 #include <sstream>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 // The Rust mirror in ovrig-sys asserts the same sizes.
@@ -5923,6 +5925,151 @@ main(int argc, char **argv)
               "the defined scope does not");
         Check(ovrig_scene_undo(scene) == OVRIG_OK,
               "the constraint and the scope undo");
+    }
+
+    // A root defined in the app is a rig from then on, its control one of
+    // its movers; undone, it is not a rig any more.
+    {
+        uint32_t before = 0, after = 0, undone = 0, movers = 0;
+        Check(ovrig_scene_rig_count(scene, &before) == OVRIG_OK,
+              "the rigs are counted");
+        edit = nullptr;
+        ovrig_scene_begin_edit(scene, Str("Add a rig"), &edit);
+        Check(ovrig_edit_define_prim(edit, Str("/ArmAsset/NewRig"),
+                                     Str("RigExecRoot")) == OVRIG_OK &&
+                  ovrig_edit_define_prim(edit, Str("/ArmAsset/NewRig/NewCtrl"),
+                                         Str("RigExecControl")) == OVRIG_OK &&
+                  ovrig_edit_commit(edit) == OVRIG_OK,
+              "a root and a control in it are defined");
+        Check(ovrig_scene_rig_count(scene, &after) == OVRIG_OK &&
+                  after == before + 1,
+              "the defined root is a rig");
+        bool listed = false;
+        for (uint32_t i = 0; i < after; ++i) {
+            ovrig_path_id_t root = OVRIG_INVALID_PATH_ID;
+            listed |= ovrig_scene_rig_root(scene, i, &root) == OVRIG_OK &&
+                      root == Id(scene, "/ArmAsset/NewRig");
+        }
+        Check(listed, "the new rig's root is listed");
+        Check(ovrig_scene_mover_count(scene, Id(scene, "/ArmAsset/NewRig"),
+                                      &movers) == OVRIG_OK &&
+                  movers >= 1,
+              "the new rig's control is one of its movers");
+        Check(ovrig_scene_undo(scene) == OVRIG_OK &&
+                  ovrig_scene_rig_count(scene, &undone) == OVRIG_OK &&
+                  undone == before,
+              "undone, the root is no longer a rig");
+    }
+
+    // A constraint that moves a plain Xform gives it, and what is under it,
+    // its control's frame in the pose; an Xform under it that a nested
+    // control's constraint moves takes that control's frame, once. Undone,
+    // they go back to their own.
+    {
+        // Each packet is taken once: a second take finds nothing newer.
+        const auto translations =
+            [&](std::initializer_list<std::pair<ovrig_path_id_t, double *>>
+                    wanted) {
+                ovrig_pose_packet_t packet{};
+                if (ovrig_scene_acquire_pose(scene, &packet) != OVRIG_OK) {
+                    return false;
+                }
+                size_t found = 0;
+                for (const auto &[prim, out] : wanted) {
+                    for (uint32_t i = 0; i < packet.xform_count; ++i) {
+                        if (packet.xform_prims[i] == prim) {
+                            std::copy_n(packet.xform_matrices + 16 * i + 12, 3,
+                                        out);
+                            ++found;
+                            break;
+                        }
+                    }
+                }
+                ovrig_scene_release_pose(scene, &packet);
+                return found == wanted.size();
+            };
+        edit = nullptr;
+        ovrig_scene_begin_edit(scene, Str("Add a driven xform"), &edit);
+        Check(ovrig_edit_define_prim(edit, Str("/ArmAsset/XRig"),
+                                     Str("RigExecRoot")) == OVRIG_OK &&
+                  ovrig_edit_define_prim(edit, Str("/ArmAsset/XRig/XCtrl"),
+                                         Str("RigExecControl")) == OVRIG_OK &&
+                  ovrig_edit_define_prim(edit, Str("/ArmAsset/XRig/XParent"),
+                                         Str("RigExecParentConstraint")) ==
+                      OVRIG_OK &&
+                  ovrig_edit_define_prim(edit, Str("/ArmAsset/XJoint"),
+                                         Str("Xform")) == OVRIG_OK &&
+                  ovrig_edit_define_prim(edit, Str("/ArmAsset/XJoint/XPart"),
+                                         Str("Xform")) == OVRIG_OK &&
+                  ovrig_edit_define_prim(edit,
+                                         Str("/ArmAsset/XRig/XCtrl/XInnerCtrl"),
+                                         Str("RigExecControl")) == OVRIG_OK &&
+                  ovrig_edit_define_prim(
+                      edit, Str("/ArmAsset/XRig/XCtrl/XInnerParent"),
+                      Str("RigExecParentConstraint")) == OVRIG_OK &&
+                  ovrig_edit_define_prim(edit, Str("/ArmAsset/XJoint/XInner"),
+                                         Str("Xform")) == OVRIG_OK &&
+                  ovrig_edit_commit(edit) == OVRIG_OK,
+              "a rig, constraints and nested Xforms are defined");
+        const double tx = 0.25, tz = 0.5;
+        const ovrig_path_id_t ctrl = Id(scene, "/ArmAsset/XRig/XCtrl");
+        const ovrig_path_id_t joint = Id(scene, "/ArmAsset/XJoint");
+        const ovrig_path_id_t part = Id(scene, "/ArmAsset/XJoint/XPart");
+        const ovrig_path_id_t innerCtrl =
+            Id(scene, "/ArmAsset/XRig/XCtrl/XInnerCtrl");
+        const ovrig_path_id_t inner = Id(scene, "/ArmAsset/XJoint/XInner");
+        const double ry = 90, innerTz = 0.2;
+        edit = nullptr;
+        ovrig_scene_begin_edit(scene, Str("Place and wire"), &edit);
+        Check(ovrig_edit_set_doubles(edit,
+                                     Id(scene, "/ArmAsset/XRig/XCtrl.rest:tx"),
+                                     NAN, &tx, 1) == OVRIG_OK &&
+                  ovrig_edit_set_doubles(
+                      edit, Id(scene, "/ArmAsset/XRig/XCtrl.rest:tz"), NAN,
+                      &tz, 1) == OVRIG_OK &&
+                  ovrig_edit_set_targets(
+                      edit, Id(scene, "/ArmAsset/XRig/XParent.rigExec:sources"),
+                      &ctrl, 1) == OVRIG_OK &&
+                  ovrig_edit_set_targets(
+                      edit, Id(scene, "/ArmAsset/XRig/XParent.rigExec:moves"),
+                      &joint, 1) == OVRIG_OK &&
+                  ovrig_edit_set_doubles(
+                      edit, Id(scene, "/ArmAsset/XRig/XCtrl.avars:ry"), NAN,
+                      &ry, 1) == OVRIG_OK &&
+                  ovrig_edit_set_doubles(
+                      edit,
+                      Id(scene, "/ArmAsset/XRig/XCtrl/XInnerCtrl.rest:tz"),
+                      NAN, &innerTz, 1) == OVRIG_OK &&
+                  ovrig_edit_set_targets(
+                      edit,
+                      Id(scene,
+                         "/ArmAsset/XRig/XCtrl/XInnerParent.rigExec:sources"),
+                      &innerCtrl, 1) == OVRIG_OK &&
+                  ovrig_edit_set_targets(
+                      edit,
+                      Id(scene,
+                         "/ArmAsset/XRig/XCtrl/XInnerParent.rigExec:moves"),
+                      &inner, 1) == OVRIG_OK &&
+                  ovrig_edit_commit(edit) == OVRIG_OK,
+              "the control is placed and the constraint wired");
+        double c[3] = {}, j[3] = {}, p[3] = {}, ic[3] = {}, in[3] = {};
+        Check(translations({{ctrl, c}, {joint, j}, {part, p}, {innerCtrl, ic},
+                            {inner, in}}),
+              "the pose places the controls and the Xforms");
+        Check(std::abs(c[0] - j[0]) < 1e-6 && std::abs(c[2] - j[2]) < 1e-6 &&
+                  std::abs(j[0] - p[0]) < 1e-6 && std::abs(j[2] - p[2]) < 1e-6,
+              "the Xform and its child take the control's frame");
+        Check(std::abs(ic[0] - c[0]) + std::abs(ic[2] - c[2]) > 0.1 &&
+                  std::abs(in[0] - ic[0]) < 1e-6 &&
+                  std::abs(in[1] - ic[1]) < 1e-6 &&
+                  std::abs(in[2] - ic[2]) < 1e-6,
+              "the inner Xform takes the turned inner control's frame once");
+        Check(ovrig_scene_undo(scene) == OVRIG_OK,
+              "the placing and wiring undo");
+        double back[3] = {1, 1, 1};
+        Check(translations({{joint, back}}) && std::abs(back[0] - c[0]) > 1e-3,
+              "unwired, the Xform goes back to its own frame");
+        Check(ovrig_scene_undo(scene) == OVRIG_OK, "the prims undo");
     }
 
     // Layers.

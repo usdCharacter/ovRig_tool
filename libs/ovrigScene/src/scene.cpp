@@ -104,6 +104,7 @@
 #include "pxr/usd/usdGeom/pointBased.h"
 #include "pxr/usd/usdGeom/tokens.h"
 #include "pxr/usd/usdGeom/xformCache.h"
+#include "pxr/usd/usdGeom/xformable.h"
 
 #include <algorithm>
 #include <array>
@@ -964,9 +965,15 @@ struct ovrig_scene : public TfWeakBase {
     };
     std::vector<OperatorTypeRow> operatorTypes;
     TfNotice::Key noticeKey;
+    // An edit may have added or removed a RigExecRoot: SyncRigs finds the
+    // rigs again before they are next used.
+    bool rigsStale = false;
     std::vector<Picker> pickers;
     bool pickersStale = true;
     std::set<SdfPath> driven;
+    // The Xformables the last packet moved for a constraint (see
+    // PublishDrivenXforms).
+    std::set<SdfPath> drivenXforms;
     std::string displayName;   // ovrig_scene_display_name's last answer
     std::set<SdfPath> layered; // avars an animation layer's mover moves
     bool drivenStale = true;
@@ -1070,6 +1077,12 @@ struct ovrig_scene : public TfWeakBase {
             drivenStale = true;
             touchStale = true;
             Rig *rig = RigOf(path);
+            // Outside every rig, or on a rig's root: a root may have come
+            // or gone (defined in the app, undone, a layer muted), so the
+            // rigs are found again before they are next used.
+            if (!rig || rig->path == path) {
+                rigsStale = true;
+            }
             if (rig) {
                 rig->moversBuilt = false;
             }
@@ -1110,11 +1123,60 @@ struct ovrig_scene : public TfWeakBase {
                 rigs.push_back(std::move(rig));
             }
         }
+        rigsStale = false;
+    }
+
+    // Finds the rigs again after an edit that may have added or removed a
+    // root: a rig authored in the app (a Root defined in the node graph)
+    // is evaluated from then on, and one undone is no longer. A rig whose
+    // root is still there keeps its evaluator. Called where the rigs are
+    // next used, never from the change notice itself.
+    void SyncRigs()
+    {
+        if (!rigsStale) {
+            return;
+        }
+        rigsStale = false;
+        std::vector<Rig> found;
+        for (const UsdPrim &prim : stage->Traverse()) {
+            if (prim.GetTypeName() != rigExec::SchemaType::RigExecRoot) {
+                continue;
+            }
+            const SdfPath path = prim.GetPath();
+            auto kept = std::find_if(rigs.begin(), rigs.end(),
+                                     [&path](const Rig &rig) {
+                                         return rig.path == path &&
+                                                rig.evaluator;
+                                     });
+            if (kept != rigs.end()) {
+                found.push_back(std::move(*kept));
+                continue;
+            }
+            Rig rig;
+            rig.path = path;
+            rig.evaluator =
+                std::make_unique<rigExec::RigExecRigEvaluator>(stage, path);
+            found.push_back(std::move(rig));
+        }
+        const bool same =
+            found.size() == rigs.size() &&
+            std::equal(found.begin(), found.end(), rigs.begin(),
+                       [](const Rig &a, const Rig &b) {
+                           return a.path == b.path && !b.evaluator;
+                       });
+        rigs = std::move(found);
+        if (!same) {
+            // The warmer's frames are kept by rig index.
+            MarkStale();
+            pickersStale = guidesStale = limbsStale = true;
+            spaceSwitchesStale = drivenStale = touchStale = true;
+        }
     }
 
     // Evaluates every rig at the displayed time and refills the packet.
     void Evaluate()
     {
+        SyncRigs();
         xformPrims.clear();
         xformMatrices.clear();
         pointArrays.clear();
@@ -1215,6 +1277,7 @@ struct ovrig_scene : public TfWeakBase {
                 }
             }
         }
+        PublishDrivenXforms(xforms);
         // The arrays have stopped moving; the spans can point into them.
         for (size_t i = 0; i < pointSpans.size(); ++i) {
             pointSpans[i].points =
@@ -1232,6 +1295,106 @@ struct ovrig_scene : public TfWeakBase {
         if (!problems.empty()) {
             tLastError = "a rig did not evaluate: " + problems;
         }
+    }
+
+    // A plain Xformable a constraint moves (a joint that is an Xform, with
+    // the meshes under it) comes out of a rig as a revised matrix and the
+    // base it was revised from, the revision already holding what the
+    // constraints above it did. The packet gives it the world transform
+    // revised * base^-1 * worldOld, and every Xformable under it rides on
+    // its nearest driven ancestor. A prim that was driven and no longer is
+    // goes back to its stage transform once, so the renderer doesn't keep
+    // the last pose.
+    void PublishDrivenXforms(UsdGeomXformCache &xforms)
+    {
+        std::set<SdfPath> published;
+        for (const ovrig_path_id_t id : xformPrims) {
+            SdfPath path;
+            if (Path(id, &path)) {
+                published.insert(path);
+            }
+        }
+        // A driven prim's stage world transform and its posed one.
+        std::map<SdfPath, std::pair<GfMatrix4d, GfMatrix4d>> posed;
+        for (const Rig &rig : rigs) {
+            if (!rig.frame) {
+                continue;
+            }
+            const auto revisedDomain =
+                rigExec::RigExecFrameDomain::ProviderTransform;
+            const size_t count = rig.frame->GetCount(revisedDomain);
+            for (size_t i = 0; i < count; ++i) {
+                const SdfPath &path = rig.frame->GetPath(revisedDomain, i);
+                GfMatrix4d base;
+                if (published.count(path) ||
+                    !rig.frame->FindMatrix(
+                        rigExec::RigExecFrameDomain::ProviderBaseTransform,
+                        path, &base)) {
+                    continue;
+                }
+                const UsdPrim prim = stage->GetPrimAtPath(path);
+                if (!prim || !UsdGeomXformable(prim)) {
+                    continue;
+                }
+                const GfMatrix4d worldOld = xforms.GetLocalToWorldTransform(prim);
+                const GfMatrix4d revised = rig.frame->GetMatrix(revisedDomain, i);
+                if (std::abs(worldOld.GetDeterminant()) < 1e-12 ||
+                    std::abs(base.GetDeterminant()) < 1e-12) {
+                    continue;
+                }
+                posed[path] = {worldOld, revised * base.GetInverse() * worldOld};
+            }
+        }
+        std::set<SdfPath> driven;
+        for (const auto &entry : posed) {
+            const SdfPath &root = entry.first;
+            // A driven prim under another is reached from the outer one.
+            bool inner = false;
+            for (SdfPath p = root.GetParentPath();
+                 !p.IsEmpty() && p != SdfPath::AbsoluteRootPath();
+                 p = p.GetParentPath()) {
+                inner = inner || posed.count(p) != 0;
+            }
+            if (inner) {
+                continue;
+            }
+            for (const UsdPrim &prim :
+                 UsdPrimRange(stage->GetPrimAtPath(root))) {
+                const SdfPath &path = prim.GetPath();
+                if (!UsdGeomXformable(prim) || published.count(path)) {
+                    continue;
+                }
+                auto it = posed.find(path);
+                for (SdfPath p = path; it == posed.end();) {
+                    p = p.GetParentPath();
+                    it = posed.find(p);
+                }
+                const auto &[worldOld, worldNew] = it->second;
+                const GfMatrix4d world =
+                    it->first == path
+                        ? worldNew
+                        : xforms.GetLocalToWorldTransform(prim) *
+                              worldOld.GetInverse() * worldNew;
+                driven.insert(path);
+                xformPrims.push_back(InternPath(path));
+                const size_t at = xformMatrices.size();
+                xformMatrices.resize(at + 16);
+                StoreMatrix(world, &xformMatrices[at]);
+            }
+        }
+        for (const SdfPath &path : drivenXforms) {
+            const UsdPrim prim = stage->GetPrimAtPath(path);
+            if (driven.count(path) || published.count(path) || !prim ||
+                !UsdGeomXformable(prim)) {
+                continue;
+            }
+            xformPrims.push_back(InternPath(path));
+            const size_t at = xformMatrices.size();
+            xformMatrices.resize(at + 16);
+            StoreMatrix(xforms.GetLocalToWorldTransform(prim),
+                        &xformMatrices[at]);
+        }
+        drivenXforms = std::move(driven);
     }
 
     // The touch index, built and posed for the newest packet.
@@ -3470,6 +3633,7 @@ NeedRig(ovrig_scene_t *scene, ovrig_path_id_t root, const char *call)
     if (NeedPath(scene, root, &path, call) != OVRIG_OK) {
         return nullptr;
     }
+    scene->SyncRigs();
     Rig *rig = scene->RigOf(path);
     if (!rig || rig->path != path) {
         Fail(OVRIG_NOT_FOUND, std::string(call) + ": not a rig root");
@@ -3842,6 +4006,17 @@ ovrig_scene_time_range(ovrig_scene_t *scene, ovrig_time_range_t *out_range)
     out_range->start = authored ? stage->GetStartTimeCode() : 1.0;
     out_range->end = authored ? stage->GetEndTimeCode() : 1.0;
     out_range->frames_per_second = stage->GetTimeCodesPerSecond();
+    return OVRIG_OK;
+}
+
+ovrig_status_t
+ovrig_scene_up_axis(ovrig_scene_t *scene, char *out_axis)
+{
+    if (!scene || !out_axis) {
+        return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_scene_up_axis: null");
+    }
+    *out_axis = UsdGeomGetStageUpAxis(scene->stage) == UsdGeomTokens->z ? 'Z'
+                                                                        : 'Y';
     return OVRIG_OK;
 }
 
@@ -6586,6 +6761,7 @@ ovrig_scene_rig_count(ovrig_scene_t *scene, uint32_t *out_count)
     if (!scene || !out_count) {
         return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_scene_rig_count: null");
     }
+    scene->SyncRigs();
     *out_count = uint32_t(scene->rigs.size());
     return OVRIG_OK;
 }
@@ -6597,6 +6773,7 @@ ovrig_scene_rig_root(ovrig_scene_t *scene, uint32_t index,
     if (!scene || !out_root) {
         return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_scene_rig_root: null");
     }
+    scene->SyncRigs();
     if (index >= scene->rigs.size()) {
         return Fail(OVRIG_NOT_FOUND, "ovrig_scene_rig_root: no such rig");
     }
