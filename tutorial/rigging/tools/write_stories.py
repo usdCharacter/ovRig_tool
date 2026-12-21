@@ -20,16 +20,8 @@ LOW = "world -0.011,0.060,0.243"   # the Core cord's lowest point, on its strip 
 TUBE_LOW = "world -0.019,0.050,0.254"   # the Core cord's tube as it hangs, the upper half
 # of its front: lower down, the strip's front edge pokes out and takes the tap
 
-SOCKET = ["0.155,0.000,0.987", "0.152,-0.043,0.974", "0.152,-0.046,1.010",
-          "0.149,0.026,0.949", "0.149,-0.018,0.945", "0.150,0.048,1.010",
-          "0.151,-0.035,1.029", "0.153,0.027,1.032", "0.152,0.043,0.978"]
-UPPER = ["-0.214,0.101,0.960", "-0.154,-0.091,0.934", "-0.214,0.051,0.920",
-         "-0.266,0.081,1.046", "-0.144,-0.117,0.997", "-0.274,0.021,0.901",
-         "-0.213,0.043,1.075", "-0.184,-0.109,0.963"]
-FORE = ["-0.451,0.050,0.931", "-0.502,0.075,1.035", "-0.466,0.063,0.929",
-        "-0.477,-0.026,1.091", "-0.567,0.000,0.914", "-0.514,0.002,0.913",
-        "-0.574,0.057,1.001"]
-HAND = ["-0.602,0.079,1.001", "-0.641,-0.021,1.067"]
+# Lesson 3's tap spots, one for each cord end; taps.py checks that each lands on its end.
+from taps import FORE, HAND, SOCKET, UPPER  # noqa: E402
 
 
 class Story:
@@ -345,21 +337,24 @@ s.say("Now ^I tap each end plugged into the shoulder socket. There are nine of t
 for p in SOCKET:
     s.add(f"tap world {p} 6")
 s.add("hold 12")
-s.say("Next, ^a subset called upper_arm_ends, for the eight ends plugged into the upper arm.")
+s.say("Up close, the brush can leave the odd point out right at a cord's tip. ^So I tap Grow, which adds a ring of points around the subset, ^then Shrink, which takes a ring away again. The ends come back the same size, with those gaps filled in.")
+s.add("tap subsets grow 10", "hold 8")
+s.add("tap subsets shrink 10", "hold 12")
+s.say("Next, ^a subset called upper_arm_ends, for the eight ends plugged into the upper arm. Every new subset gets the same Grow and Shrink once its ends are in.")
 s.add("tap subsets add:point 12", "typeslow upper_arm_ends", "key enter", "hold 4")
 for p in UPPER:
     s.add(f"tap world {p} 6")
-s.add("hold 10")
+s.add("tap subsets grow 10", "tap subsets shrink 10", "hold 10")
 s.say("^Then forearm_ends, seven of them around the forearm,")
 s.add("tap subsets add:point 12", "typeslow forearm_ends", "key enter", "hold 4")
 for p in FORE:
     s.add(f"tap world {p} 6")
-s.add("hold 8")
+s.add("tap subsets grow 10", "tap subsets shrink 10", "hold 8")
 s.say("^and hand_ends, just the two at the back of the hand.")
 s.add("tap subsets add:point 12", "typeslow hand_ends", "key enter", "hold 4")
 for p in HAND:
     s.add(f"tap world {p} 6")
-s.add("hold 12")
+s.add("tap subsets grow 10", "tap subsets shrink 10", "hold 12")
 s.say("The cloth wants a single subset of every point it should hold still, so ^I add one more, called pins.")
 s.add("tap subsets add:point 12", "typeslow pins", "key enter", "hold 6")
 s.say("Neat trick: dragging one subset onto another pours its points in. ^So each of the four goes onto pins.")

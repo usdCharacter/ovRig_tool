@@ -30,7 +30,8 @@ before they're pinned) are met as discoveries.
 | `storyboards/0*.story` | The six lessons, one run (`run: rig`) |
 | `tools/write_stories.py` | Writes the six storyboards; the lessons repeat the same few moves for every joint |
 | `tools/add_tubes.py` | Gathers the 13 tube cords into `CordTubes` in the starter (needs OpenUSD's Python module); run again after the arm's cords change, then `hang_cords.py` |
-| `tools/hang_cords.py`, `tools/hang_cords.cpp` | Hangs `CordStrips` where the cloth mover settles them, with usdRig's own cloth solver, the pins lesson 3 paints and lesson 5's tether slack (0.2), writes the straight rest shape into `primvars:rest` and carries `CordTubes` along: `python3 R/tools/hang_cords.py R/starter/CyborgArm_start.usda` (needs OpenUSD's Python module and a C++17 compiler). It prints how far a still arm moves the strips over 144 frames, which should be near 0. Why straight: the cloth's tethers tie each free point to its nearest pinned point by a straight line in the rest shape. In the modelled shape that line cut across loops and bends, so the elbow cords were tied to both of their ends at once and tore and jittered as the elbow bent; laid out straight, each point is tied along its own strip to its nearer end |
+| `tools/hang_cords.py`, `tools/hang_cords.cpp` | Hangs `CordStrips` where the cloth mover settles them, with usdRig's own cloth solver, exactly the pins lesson 3's taps paint (from `taps.py`) and lesson 5's tether slack (0.2), writes the straight rest shape into `primvars:rest` and carries `CordTubes` along: `python3 R/tools/hang_cords.py R/starter/CyborgArm_start.usda` (needs OpenUSD's Python module, numpy and a C++17 compiler). It prints how far a still arm moves the strips over 144 frames, which should be near 0. Why straight: the cloth's tethers tie each free point to its nearest pinned point by a straight line in the rest shape. In the modelled shape that line cut across loops and bends, so the elbow cords were tied to both of their ends at once and tore and jittered as the elbow bent; laid out straight, each point is tied along its own strip to its nearer end |
+| `tools/taps.py` | Lesson 3's tap spots for the 26 cord ends (`write_stories.py` and `hang_cords.py` take them from here), and a check of what ovRig makes of each tap: `python3 R/tools/taps.py R/starter/CyborgArm_start.usda [--suggest]`. A tap takes the first face its ray meets if that face is a strip, else, with Through, the strips point nearest on screen, then the brush's 4.5 cm along the strip, then Grow and Shrink. The check taps every spot in windows 600 to 1080 pixels tall and with the camera moved a little, and fails if a tap lands on another cord or more than four rows from its end, if an end is left loose, or if the pins change with the window size; `--suggest` prints a spot that holds up for each end that fails. Run it after `hang_cords.py`. Why: a tap aimed at an end tucked behind another cord or the shell can land on the cord in front instead; four did, so four cords hung from one end, below the floor, and PowerMain whipped with the wrist |
 | `calib.txt` | The empty spots where new nodes go and where menus open, the guest spots in lesson 4 and the radius drag |
 | `tools/make_page.py` | The course page, with videos once they exist |
 
@@ -56,8 +57,11 @@ The kit uses the animation course's tools as they are:
    outliner (the box on `CordTubes`' row) so the strips can be worked on.
    Subsets on `CordStrips`: point subsets
    `socket_ends` (9 ends), `upper_arm_ends` (8), `forearm_ends` (7) and
-   `hand_ends` (2), tapped with Through on and a radius of about 4.5 cm, then
-   all four poured into `pins`.
+   `hand_ends` (2), tapped with Through on and a radius of about 4.5 cm,
+   each then grown and shrunk by a ring (Grow, Shrink), which fills in a
+   point the brush left out at a strip's tip, then all four poured into
+   `pins`. They should come to 125, 115, 102 and 28 points, and `pins` to
+   370, every strip held at both ends; the subsets report shows the counts.
 4. **Cord ends that follow the arm.** Three matrix movers on `CordStrips`
    (`CordStrips_matrix`, `_matrix2`, `_matrix3`) wired to `ShoulderCtrl`,
    `ElbowCtrl` and `WristCtrl`. Each is tried as it goes on: its control is
@@ -132,12 +136,14 @@ and the frames out of git.
 ## First run notes
 
 All six lessons have run in ovRig. Since then the starter's strips keep a
-straight rest shape and hang where the cloth settles them with tether
-slack 0.2, which lesson 5 now sets, and the cords hang a few centimetres
-lower than before, so run all six again from a fresh copy of the starter.
-Lesson 5's lines changed, so narrate its lines with the same deep voice
-into an empty folder (`narrate.py` keeps WAVs that are already there);
-the other lessons' lines are unchanged.
+straight rest shape, lesson 5 sets tether slack 0.2, lesson 3 taps the cord
+ends at new spots and grows and shrinks each subset (four of the old taps
+landed on a cord in front of the end they aimed at), and the strips hang
+where the cloth settles them with exactly those pins. So run all six again
+from a fresh copy of the starter. Lessons 3 and 5's lines changed, so
+narrate their lines with the same deep voice into an empty folder
+(`narrate.py` keeps WAVs that are already there); the other lessons' lines
+are unchanged.
 Check:
 
 - **Each switch back to Rig: Rig** opens the workspace ring on a node by
@@ -159,8 +165,9 @@ Check:
   move nothing. If
   they sag or creep instead, the cloth has no rest shape (this branch's
   scene library adds it) or the starter's strips weren't hung with the
-  same pins: check the Subsets radius read near 0.045 in lesson 3 and run
-  `hang_cords.py` on a fresh starter. The outliner should show
+  same pins: check the Subsets radius read near 0.045 in lesson 3 and the
+  subsets came to 125, 115, 102 and 28 points (`pins` 370), and run
+  `hang_cords.py`, then `taps.py`, on a fresh starter. The outliner should show
   `rigExec:windowFrames` 144 on `CordStrips_cloth` (the `expect` line
   checks it); 16, the engine's default, means the scene library is older
   than this branch, and the cords would jump from frame 17 on, each frame
@@ -169,7 +176,8 @@ Check:
   from the one before and no shiver: no point of a strip or a tube should
   wobble back and forth from frame to frame (in the lab, with ovRig's
   kernel, the largest such wobble, a fourth difference over 16, is under
-  0.5 mm on the strips and the wrapped tubes), and no strip
+  0.5 mm on the strips in lessons 5 and 6 and on the wrapped tubes in
+  lesson 5, and 0.7 mm on the tubes in lesson 6's faster moves), and no strip
   should stretch more than a fifth past its rest length; with damping 0.5 still sway at frame 120; with 8 be
   still by about frame 75. Each frame solves the whole shot up to it, so
   the cloth takes a moment to draw.

@@ -22,20 +22,20 @@ the starter:
   CordTubes primvars:rest, and the strips' in the starter's _strips.json,
   so the script can run again).
 
-The cord ends are held still by the pins lesson 3 paints: the brush taps
-each strip end's third row and reaches 0.045 along the surface. The script
-paints the same points on the hanging shape and settles again until the
-pins agree, so what lesson 3 pins is what the strips were hung with. The
-tethers get lesson 5's slack, 0.2.
+The cord ends are held still by the pins lesson 3 paints. taps.py works out
+what its taps take, as ovRig picks a tap and reaches 0.045 along the strip
+from it; the script paints those points on the hanging shape and settles
+again until the pins agree, so what lesson 3 pins is what the strips were
+hung with, and the cords don't drop when the cloth goes on. The tethers get
+lesson 5's slack, 0.2.
 
 Run it after add_tubes.py, and again whenever the tubes or strips are
-rebuilt. Needs OpenUSD's Python module and a C++17 compiler ($CXX or c++).
+rebuilt, then check the taps with taps.py. Needs OpenUSD's Python module,
+numpy and a C++17 compiler ($CXX or c++).
 
     python3 hang_cords.py starter/CyborgArm_start.usda
 """
-import heapq
 import json
-import math
 import os
 import subprocess
 import sys
@@ -43,10 +43,11 @@ import tempfile
 
 from pxr import Gf, Sdf, Usd, UsdGeom, Vt
 
+import taps
+
 START = sys.argv[1]
 STRIPS = "/CyborgArm/CordStrips"
 TUBES = "/CyborgArm/CordTubes"
-BRUSH = 0.045  # lesson 3's pin brush, along the surface
 SETTLE = 800  # still frames to settle over
 SETTLE_DAMPING = 4.0  # a little more than the lesson's 2, to settle sooner
 CHECK = 144  # the cloth's window: the 120 frame shot and a second more
@@ -122,26 +123,8 @@ rest = straight(modelled)
 
 
 def pins_on(points):
-    """Lesson 3's pins on these points: each end's third-row centre, out to BRUSH."""
-    pinned = [0] * n
-    for strip in table:
-        w = row_width(strip)
-        for centre in (strip["first_point"] + 2 * w + w // 2,
-                       strip["last_row_first_point"] - 2 * w + w // 2):
-            reach = {centre: 0.0}
-            heap = [(0.0, centre)]
-            while heap:
-                d, a = heapq.heappop(heap)
-                if d > reach[a]:
-                    continue
-                for b in neighbours[a]:
-                    nd = d + (points[a] - points[b]).GetLength()
-                    if nd <= BRUSH and nd < reach.get(b, math.inf):
-                        reach[b] = nd
-                        heapq.heappush(heap, (nd, b))
-            for i in reach:
-                pinned[i] = 1
-    return pinned
+    """Lesson 3's pins on these points: what its taps paint (taps.py)."""
+    return [int(part >= 0) for part in taps.Scene(stage, points).pins()]
 
 
 work = tempfile.mkdtemp(prefix="hang_cords_")
@@ -166,13 +149,13 @@ def settle(start, pinned):
     return [Gf.Vec3f(*map(float, values[3 * i:3 * i + 3])) for i in range(n)], run.stdout
 
 
-# Settle with the pins painted on the modelled shape, then repaint on the
-# hanging shape and settle again until the pinned points stop changing. A
-# point or two right at the brush's edge can flip back and forth; the cloth
-# hangs the same either way.
+# Settle with the pins the taps paint on the strips as the starter has them
+# (the modelled shape, the first time), then repaint on the hanging shape and
+# settle again until the pinned points stop changing. A point or two right at
+# the brush's edge can flip back and forth; the cloth hangs the same either way.
 hanging, pinned, report = modelled, None, ""
 for round_ in range(3):
-    again = pins_on(hanging)
+    again = pins_on(strips.GetPointsAttr().Get() if round_ == 0 else hanging)
     if again == pinned:
         break
     pinned = again
