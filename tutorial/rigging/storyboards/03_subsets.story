@@ -1,31 +1,60 @@
 title: Lesson 3: Subsets for the cord ends
-summary: Open Subsets on the cord strips, make a point subset for the cord ends plugged into the socket, the upper arm, the forearm and the hand, with Through on to reach ends inside their jacks, then pour all four into one pins subset.
+summary: Switch off the round tube cords while the strips are worked on, open Subsets on the cord strips, make a point subset for the cord ends plugged into the socket, the upper arm, the forearm and the hand, with Through on to reach ends inside their jacks, then pour all four into one pins subset.
 # Lesson 2 left the app in Rig: Rig, framed on the hand.
 rec on
 hold 8
-say: Welcome back! The arm and the hand are rigged. Now it's the cords' turn.
+say: Welcome back! The arm and the hand are rigged. Now for the cords, and honestly, I had a lot to learn here.
 hold 15
-say: ^Tap empty space to clear the selection, and press F to frame the whole arm again.
+say: ^I tap empty space to clear the selection, and press F to frame the whole arm.
 glide $VIEW_EMPTY
 click $VIEW_EMPTY
 key f
 hold 10
-say: Each of these hanging cords is a thin ribbon, a cloth strip, all in one mesh called CordStrips. ^In the next lesson a cloth mover will make them swing.
+# Two meshes per cord: CordTubes, the round cords seen in the end, and
+# CordStrips, a flat ribbon inside each tube for the cloth to simulate.
+say: Here's something I didn't get at first. Each cord is really two pieces. ^There's the round tube you see, and tucked inside it, a flat ribbon called a strip.
+glide world 0.001,0.064,0.333 16
+hold 10
+say: Simulating thick round tubes would be slow, so the cloth works on the simple strips. At the end, the tubes get glued back on top of them.
+hold 15
+say: For now the tubes just get in the way. ^Over in the graph's outliner, I untick CordTubes to switch them off for a while.
+glide $VIEW_EMPTY
+menu $VIEW_EMPTY
+tap menu wedge:workspace
+tap menu wedge:workspace.rig.graph
+hold 10
+select CordTubes
+glide outliner row:CordTubes 12
+hold 4
+tap outliner check:CordTubes 10
+hold 6
+say: ^Back to the Rig workspace.
+glide $GRAPH_EMPTY
+menu $GRAPH_EMPTY
+tap menu wedge:more
+tap menu wedge:workspace
+tap menu wedge:workspace.rig.rig
+hold 10
+glide $VIEW_EMPTY
+click $VIEW_EMPTY
+key f
+hold 8
+say: And there are the strips, all in one mesh called CordStrips. ^Later on, a cloth mover will make them swing.
 glide world -0.008,0.061,0.348 16
 hold 10
-say: But first, ovRig needs to know which points are plugged in, the ends that sit in a jack. We mark those with geom subsets, named groups of points on a mesh. ^Right-click a cord and open Subsets.
+say: But first, ovRig needs to know which points are plugged in, the ends that sit in a jack. You mark those with geom subsets, which turned out to be just named groups of points on a mesh. ^I right-click a strip and open Subsets.
 menuon world -0.008,0.061,0.348
 tap menu row:Subsets 10
 hold 10
-say: The subsets already here are the cords' materials. ^Tap Add point subset and call it socket_ends.
+say: The subsets already here are the strips' materials. ^I tap Add point subset and call it socket_ends.
 tap subsets add:point 12
 typeslow socket_ends
 key enter
 hold 6
-say: A lot of these ends are tucked inside their jacks, behind the arm's shell. ^Turn on Through, so a tap reaches the nearest cord point even when something's in front of it.
+say: A lot of these ends are tucked inside their jacks, behind the arm's shell, so at first I couldn't tap them. ^Turning on Through fixes that. A tap reaches the nearest strip point even when something's in front of it.
 tap subsets through 12
 hold 6
-say: ^Then drag the radius out a few centimetres, so one tap takes the last few rows of a cord's end.
+say: ^Then I drag the radius out a few centimetres, so one tap grabs the last few rows of a strip's end.
 glide subsets field:radius 12
 pull subsets field:radius $RADIUS_STEP 4
 pull subsets field:radius $RADIUS_STEP 4
@@ -34,7 +63,7 @@ pull subsets field:radius $RADIUS_STEP 4
 pull subsets field:radius $RADIUS_STEP 4
 pull subsets field:radius $RADIUS_STEP 4
 hold 6
-say: Now ^tap each cord end plugged into the shoulder socket. There are nine of them.
+say: Now ^I tap each end plugged into the shoulder socket. There are nine of them.
 tap world 0.155,0.000,0.987 6
 tap world 0.152,-0.043,0.974 6
 tap world 0.152,-0.046,1.010 6
@@ -80,12 +109,12 @@ hold 4
 tap world -0.602,0.079,1.001 6
 tap world -0.641,-0.021,1.067 6
 hold 12
-say: The cloth wants one subset of every point it should hold still, so ^add one more, called pins.
+say: The cloth wants a single subset of every point it should hold still, so ^I add one more, called pins.
 tap subsets add:point 12
 typeslow pins
 key enter
 hold 6
-say: Dragging one subset onto another pours its points in. ^Drag each of the four onto pins.
+say: Neat trick: dragging one subset onto another pours its points in. ^So each of the four goes onto pins.
 wire subsets row:socket_ends row:pins 14
 hold 4
 wire subsets row:upper_arm_ends row:pins 14
@@ -95,5 +124,5 @@ hold 4
 wire subsets row:hand_ends row:pins 14
 hold 4
 hold 10
-say: And that's every plugged-in end, all in one place. Next time, we make these cords move.
+say: And that's every plugged-in end, all in one place. Next time, I'll get these strips moving.
 hold 30

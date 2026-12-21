@@ -6,33 +6,33 @@ run: rig
 wait 40
 rec on
 hold 10
-say: Hey, and welcome! Today we're rigging this cyborg arm in ovRig, and we're building every bit of it with ovRig's own tools.
+say: Hey! I'm pretty new to rigging, and I'm learning ovRig as I go. So come along while I rig this cyborg arm, using nothing but ovRig's own tools.
 hold 20
-say: ^On the left is the node graph. That's where the rig gets built, one node at a time.
+say: First, a quick look around. ^On the left is the node graph. From what I've figured out so far, that's where a rig gets built, one node at a time.
 glide 0.27 0.45 16
 hold 6
-say: And ^over on the right is the outliner. It lists everything in the scene, and it's where we'll type in our numbers.
+say: ^And on the right is the outliner. It lists everything in the scene, and it's where I'll type in my numbers.
 glide outliner row:CyborgArm 16
 hold 8
-say: Right now the graph shows the top of the scene, and the whole arm is one node. ^Select it, right-click, and pick Node, then Enter, to step inside.
+say: Right now the graph shows the top of the scene, and the whole arm is just one node. To look inside, ^I select it, right-click, and pick Node, then Enter.
 tap noodles node:CyborgArm
 menuon noodles node:CyborgArm
 tap menu wedge:noodles.node
 tap menu wedge:noodles.enter
 hold 6
 hold 6
-say: Inside are the arm's parts: the socket with its chain of joints, the stand, and the cords. ^Up here, the breadcrumbs show where we are. Tap one any time to climb back out.
+say: Inside are the arm's parts: the socket with its chain of joints, the stand, and the cords. ^Up here, the breadcrumbs show where I am. Tapping one climbs back out, which is great when I get lost.
 glide noodles crumb:CyborgArm 16
 hold 15
 # The rig root.
-say: Every rig starts with a root, a node that holds all of its controls. ^Point at an empty spot, press Tab, and type what kind of node you want and its name. Root, then Rig.
+say: Every rig starts with a root. I think of it as a folder that holds all the controls. ^To make a node, I point at an empty spot, press Tab, and type the kind of node and its name. Root, then Rig.
 glide $NODE_D
 key tab
 typeslow Root Rig
 key enter
 hold 4
 hold 6
-say: There's our root. ^Let's step inside it too.
+say: There's my root. ^I'll step inside it too.
 tap noodles node:Rig
 menuon noodles node:Rig
 tap menu wedge:noodles.node
@@ -40,17 +40,17 @@ tap menu wedge:noodles.enter
 hold 6
 hold 6
 # The shoulder.
-say: Now the shoulder's control. ^Same move. Tab, then Control, and we'll call it ShoulderCtrl.
+say: Now the shoulder. A control is the handle an animator grabs to pose a joint. ^Same move as before: Tab, then Control, and I'll call it ShoulderCtrl.
 glide $NODE_A
 key tab
 typeslow Control ShoulderCtrl
 key enter
 hold 4
 hold 4
-say: A new control sits at the origin until we tell it where to rest. ^And look, the outliner already lists its properties right under it.
+say: A new control sits at the origin until you tell it where to rest. ^And look, the outliner already lists its properties right under it.
 glide outliner value:ShoulderCtrl.rest:tx 12
 hold 8
-say: The rest values put it right on the shoulder joint. ^Rest tx is minus 0.046,
+say: Rest values are where a control sits when nothing's posed, and these put it right on the shoulder joint. ^Rest tx is minus 0.046,
 tap outliner value:ShoulderCtrl.rest:tx
 erase 1
 typeslow -0.046
@@ -69,29 +69,29 @@ typeslow -90
 key enter
 hold 3
 hold 8
-say: A control on its own doesn't move anything. To make the joint follow it, we add a parent constraint. ^Tab, ParentConstraint, and name it ShoulderParent.
+say: This surprised me at first: a control on its own doesn't move anything. To make the joint follow it, you add a parent constraint. ^Tab, ParentConstraint, and I'll name it ShoulderParent.
 glide $NODE_B
 key tab
 typeslow ParentConstraint ShoulderParent
 key enter
 hold 4
-say: ^Drag from its sources pin onto the control. Now the constraint copies whatever the control does.
+say: ^I drag from its sources pin onto the control. Now the constraint copies whatever the control does.
 wire noodles out:ShoulderParent.rigExec:sources node:ShoulderCtrl
 hold 4
 hold 4
-say: Next it needs the joint to move. The joint lives over in the arm's chain, so ^right-click an empty spot, pick Bring in, and type Shoulder.
+say: Next, it needs a joint to move. The joint lives over in the arm's chain, so ^I right-click an empty spot, pick Bring in, and type Shoulder.
 glide $NODE_C
 menu $NODE_C
 tap menu wedge:noodles.bring
 typeslow Shoulder
 key enter
 hold 4
-say: That's the shoulder joint, brought in as a guest so we can wire to it from here. ^Drag the constraint's moves pin onto it.
+say: That brings the shoulder joint in as a guest, so I can wire to it from here. ^Then the constraint's moves pin goes onto it.
 wire noodles out:ShoulderParent.rigExec:moves node:Shoulder
 hold 4
 hold 12
 # The elbow, inside the shoulder's control.
-say: The elbow's control goes inside the shoulder's, so it rides along whenever the shoulder turns. ^Step into ShoulderCtrl.
+say: Here's the trick for a chain: the elbow's control goes inside the shoulder's, so it rides along whenever the shoulder turns. ^So I step into ShoulderCtrl.
 tap noodles node:ShoulderCtrl
 menuon noodles node:ShoulderCtrl
 tap menu wedge:noodles.node
@@ -104,7 +104,7 @@ typeslow Control ElbowCtrl
 key enter
 hold 4
 hold 4
-say: Its rest values are measured from the shoulder's control now, so all it needs is ^rest tz of 0.3, the length of the upper arm.
+say: Because it's inside, its rest values are measured from the shoulder's control. So all it needs is ^rest tz of 0.3, the length of the upper arm.
 tap outliner value:ElbowCtrl.rest:tz
 erase 1
 typeslow 0.3
@@ -129,7 +129,7 @@ wire noodles out:ElbowParent.rigExec:moves node:Elbow
 hold 4
 hold 10
 # The wrist, inside the elbow's control.
-say: Same again for the wrist, one level deeper. ^Into ElbowCtrl,
+say: Same again for the wrist, one level deeper. I'm starting to get the hang of this. ^Into ElbowCtrl,
 tap noodles node:ElbowCtrl
 menuon noodles node:ElbowCtrl
 tap menu wedge:noodles.node
@@ -173,12 +173,12 @@ wire noodles out:WristParent.rigExec:moves node:Wrist
 hold 4
 hold 12
 # Smaller circles: the guide is a circle of radius 1, a metre across the arm.
-say: A control's circle starts out a metre across, which is way too big for this arm. ^Select ShoulderCtrl in the outliner, then Shift-tap ElbowCtrl and WristCtrl to add them.
+say: One thing I noticed: a control's circle starts out a metre across, way too big for this arm. ^I select ShoulderCtrl in the outliner, then Shift-tap ElbowCtrl and WristCtrl to add them.
 tap outliner row:ShoulderCtrl 12
 tap outliner row:ElbowCtrl 8 shift
 tap outliner row:WristCtrl 8 shift
 hold 6
-say: With all three selected, a value we type goes to every one of them. ^Set guide scale X, Y and Z to 0.08.
+say: Handy tip: with all three selected, a value I type goes to every one of them. ^Guide scale X, Y and Z, 0.08.
 tap outliner value:ShoulderCtrl.guide:scaleX
 erase 1
 typeslow 0.08
@@ -196,22 +196,22 @@ key enter
 hold 3
 hold 8
 # A test bend.
-say: Let's see if it works. ^Select ElbowCtrl and type 45 into avars ry, the elbow's bend.
+say: Now the moment of truth. Avars are the values an animator actually keys. ^I select ElbowCtrl and type 45 into avars ry, the elbow's bend.
 tap outliner row:ElbowCtrl 12
 tap outliner value:ElbowCtrl.avars:ry
 erase 1
 typeslow 45
 key enter
 hold 3
-say: To see the arm itself, ^right-click empty space in the graph, and under More, switch to the Rig workspace.
+say: To see the arm itself, ^I right-click empty space in the graph, and under More, switch to the Rig workspace.
 glide $GRAPH_EMPTY
 menu $GRAPH_EMPTY
 tap menu wedge:more
 tap menu wedge:workspace
 tap menu wedge:workspace.rig.rig
 hold 10
-say: There it is. The forearm lifts at the elbow, and the hand comes along for the ride.
+say: It works! The forearm lifts at the elbow, and the hand comes along for the ride.
 hold 40
-say: ^Undo puts it back to rest. Next time, we give that hand some fingers.
+say: ^Undo puts it back to rest. Next time, I'll give that hand some fingers.
 tap view undo 14
 hold 30

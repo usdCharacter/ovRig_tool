@@ -1,5 +1,5 @@
 title: Lesson 5: Cloth that hangs, swings and settles
-summary: Add a cloth mover after the matrix movers, pin it with the pins subset, give it gravity for an arm in metres with Z up, key a bend of the elbow, then tune damping and bend compliance while the cords swing and settle.
+summary: Add a cloth mover after the matrix movers, pin it with the pins subset, give it gravity for an arm in metres with Z up, key a bend of the elbow, then tune damping and bend compliance while the cords swing and settle. Then switch the round tube cords back on and wrap them to the strips, so they ride on the cloth.
 # Lesson 4 left the shoulder, the elbow and the wrist posed in Rig: Rig.
 # Setup, not recorded: put them back at rest. With both selected, one
 # value goes to the shoulder's and the elbow's avars ry.
@@ -34,10 +34,10 @@ hold 10
 wait 10
 rec on
 hold 8
-say: Welcome back! The cord ends follow the arm now. This time, a cloth mover makes the rest of each cord hang and swing, and we'll tune how it settles.
+say: Welcome back! The cord ends follow the arm now. Today I'm trying a cloth mover, to make the rest of each strip hang and swing, and then I'll tune how it settles.
 hold 15
 # The cloth mover.
-say: ^Right-click a cord, open Add operator, then Simulate, and pick Cloth.
+say: ^I right-click a strip, open Add operator, then Simulate, and pick Cloth.
 menuon world -0.008,0.061,0.348
 tap menu wedge:operators.add
 tap menu wedge:operators.family.simulate
@@ -45,23 +45,23 @@ tap menu wedge:operators.add.RigExecClothMover
 hold 10
 say: It goes on after the matrix movers, so the cloth starts from wherever they've carried the ends.
 hold 8
-say: And whoa, the cords just dropped right out of the shot! Nothing's holding them yet, so they fall.
+say: And whoa, the strips just dropped right out of the shot! Nothing's holding them yet, so they fall.
 hold 12
-say: Subsets is still open. ^Select pins, and tap Pin on the cloth. Every plugged-in end now holds its cord.
+say: This is what the pins subset is for. ^I select pins, and tap Pin on the cloth. Every plugged-in end now holds its strip.
 tap subsets row:pins 12
 tap subsets pin:CordStrips_cloth 12
 hold 12
-say: Better, but they still aren't hanging down. They're all yanked off the same way, way too hard. That's gravity.
+say: Better, but they still aren't hanging down. They're all yanked off sideways, way too hard. It took me a minute to work out that's gravity.
 hold 20
 # Gravity: the scene is in metres, Z up.
-say: The cloth's settings live in the outliner, so ^switch to the graph and select CordStrips_cloth.
+say: The cloth's settings live in the outliner, so ^I switch to the graph and select CordStrips_cloth.
 glide $VIEW_EMPTY
 menu $VIEW_EMPTY
 tap menu wedge:workspace
 tap menu wedge:workspace.rig.graph
 hold 10
 tap outliner row:CordStrips_cloth 14
-say: Here are the cloth's dials: ^gravity, damping, how easily the cords bend, and a few more.
+say: Here are the cloth's dials: ^gravity, damping, how easily the strips bend, and a few more.
 glide outliner value:CordStrips_cloth.inputs:gravity 12
 hold 4
 glide outliner value:CordStrips_cloth.inputs:damping 10
@@ -80,10 +80,10 @@ tap menu wedge:more
 tap menu wedge:workspace
 tap menu wedge:workspace.rig.rig
 hold 10
-say: There we go. Now the cords hang straight down, like real cables.
+say: There we go. Now they hang straight down, like real cables.
 hold 30
 # Key the elbow so the cords have something to swing from.
-say: To see them swing, the arm has to move. ^In the graph, select ElbowCtrl, and tap the Set Type next to avars ry, so what we type becomes a key.
+say: To see them swing, the arm has to move. ^In the graph, I select ElbowCtrl, and tap the Set Type next to avars ry, so what I type becomes a key.
 glide $VIEW_EMPTY
 menu $VIEW_EMPTY
 tap menu wedge:workspace
@@ -129,12 +129,12 @@ key home
 hold 4
 play 90
 hold 8
-say: ^Watch it again. They're still swinging when the arm stops, then suddenly snap still.
+say: ^Wait, watch that again. They're still swinging when the arm stops, then suddenly snap still.
 key home
 hold 4
 play 119
 hold 40
-say: ^That's the window. Each frame is worked out from the sixteen before it, so a swing older than that gets dropped.
+say: ^Here's what's going on. Each frame is worked out from the sixteen before it, so a swing older than that gets dropped.
 key home
 hold 4
 play 110
@@ -144,7 +144,7 @@ hold 4
 play 110
 hold 8
 # Damping 30: far too much.
-say: More damping drains the swing faster. Let's try way too much first. ^In the graph, select the cloth, and set damping to 30.
+say: More damping should drain the swing faster. I'll try way too much first, just to see. ^In the graph, I select the cloth, and set damping to 30.
 glide $VIEW_EMPTY
 menu $VIEW_EMPTY
 tap menu wedge:workspace
@@ -173,7 +173,7 @@ hold 4
 play 110
 hold 20
 # Damping 8: settles inside the window.
-say: The sweet spot is in between. ^Damping 8.
+say: So the sweet spot is somewhere in between. ^Damping 8.
 glide $VIEW_EMPTY
 menu $VIEW_EMPTY
 tap menu wedge:workspace
@@ -186,7 +186,7 @@ typeslow 8
 key enter
 hold 3
 expect value CordStrips_cloth inputs:damping 8 0.01
-say: ^Home, and play. Keep an eye on the cords after the arm stops.
+say: ^Home, and play. I'm watching the strips after the arm stops.
 menuon noodles node:CordStrips_cloth
 tap menu wedge:more
 tap menu wedge:workspace
@@ -206,7 +206,7 @@ hold 4
 play 110
 hold 12
 # Bend compliance: softer, then undo.
-say: One more dial. Bend compliance sets how easily a cord bends. ^Back in the graph, raise it from 0.001 to 0.05.
+say: One more dial I wanted to understand. Bend compliance sets how easily a strip bends. ^Back in the graph, I raise it from 0.001 to 0.05.
 glide $VIEW_EMPTY
 menu $VIEW_EMPTY
 tap menu wedge:workspace
@@ -228,7 +228,7 @@ key home
 hold 4
 play 90
 hold 8
-say: ^Softer cords curl and flop around a lot more as they swing.
+say: ^Softer strips curl and flop around a lot more as they swing.
 key home
 hold 4
 play 110
@@ -237,10 +237,70 @@ say: Great for loose wires, but these are chunky cables. ^So undo puts the stiff
 tap view undo 14
 hold 10
 expect value CordStrips_cloth inputs:bendCompliance 0.001 0.0001
-say: ^And that's the cloth tuned. Damping is your main dial for how it settles.
+say: ^And that's the cloth tuned. Damping turned out to be the main dial for how it settles.
 key home
 hold 4
 play 119
 hold 60
-say: Next time, we put the whole arm through its paces.
+# The round tubes back on, wrapped to the strips.
+say: Now for the part I was waiting for: getting the round tubes back. ^In the graph's outliner, I tick CordTubes to switch them on again.
+glide $VIEW_EMPTY
+menu $VIEW_EMPTY
+tap menu wedge:workspace
+tap menu wedge:workspace.rig.graph
+hold 10
+tap outliner check:CordTubes 12
+hold 6
+say: ^Back in the Rig workspace, there they are. But watch. Home, and play.
+glide $GRAPH_EMPTY
+menu $GRAPH_EMPTY
+tap menu wedge:more
+tap menu wedge:workspace
+tap menu wedge:workspace.rig.rig
+hold 10
+key home
+hold 4
+play 90
+hold 8
+say: ^The tubes just sit at rest while the strips swing around underneath them.
+key home
+hold 4
+play 110
+hold 12
+say: I'm done with Subsets for now, ^so I close it to make some room.
+tap subsets close 10
+hold 6
+say: Gluing one mesh onto another is what Wrap is for. ^I right-click a tube and pick Wrap.
+key home
+hold 4
+menuon world 0.001,0.064,0.333
+tap menu row:Wrap 10
+hold 10
+say: The panel lists the meshes nearby that the tubes could follow, nearest first. ^CordStrips is the one I want.
+tap wrap row:CordStrips 12
+hold 8
+say: ^Each piece is on, and that matters here. Every separate bit of the tubes follows its own nearest strip, instead of all of them grabbing one.
+glide wrap pieces 12
+hold 20
+say: ^Then Bind.
+tap wrap bind 12
+hold 10
+report
+say: And the tubes land right on the strips! Each tube point is tied to a spot on a strip's triangles, so it rides wherever the strip goes.
+hold 25
+say: The strips just do the work behind the scenes now, so ^the eye button hides them.
+tap wrap eye:driver 12
+hold 10
+say: ^Home, and play. Watch the round cords this time.
+key home
+hold 4
+play 119
+hold 12
+say: ^They swing and settle just like the strips did, because they're riding on them.
+key home
+hold 4
+play 119
+hold 30
+say: ^I close Wrap. And that's the cords done! Next time, I'll put the whole arm through its paces.
+tap wrap close 10
 hold 30

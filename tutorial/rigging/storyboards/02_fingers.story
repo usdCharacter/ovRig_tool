@@ -3,24 +3,24 @@ summary: Inside the wrist control, build a chain of three controls for each fing
 # Lesson 1 left the app in Rig: Rig.
 rec on
 hold 8
-say: Welcome back! The arm bends at the shoulder, the elbow and the wrist. Now let's rig the fingers.
+say: Welcome back! My arm bends at the shoulder, the elbow and the wrist. Now I want to rig the fingers.
 hold 15
-say: The node graph lives in the Rig Graph workspace, so ^right-click empty space and switch back to it.
+say: The node graph lives in the Rig Graph workspace, so ^I right-click empty space and switch back to it.
 glide $VIEW_EMPTY
 menu $VIEW_EMPTY
 tap menu wedge:workspace
 tap menu wedge:workspace.rig.graph
 hold 10
-say: The finger controls go inside the wrist control, so they move with the hand. ^Find WristCtrl in the outliner and select it. The graph jumps to it.
+say: Last time I learned that a control inside another rides along with it. So the fingers go inside the wrist control. ^Selecting WristCtrl in the outliner makes the graph jump right to it.
 tap outliner row:WristCtrl 14
 hold 8
-say: ^Now step inside it.
+say: ^And in I go.
 tap noodles node:WristCtrl
 menuon noodles node:WristCtrl
 tap menu wedge:noodles.node
 tap menu wedge:noodles.enter
 hold 6
-say: Let's start with the index finger. Its first knuckle gets a control called IndexProxCtrl, Prox for proximal. ^Tab, Control, IndexProxCtrl.
+say: I'll start with the index finger. Its first knuckle gets a control called IndexProxCtrl. Prox is short for proximal, which just means the knuckle nearest the hand. ^Tab, Control, IndexProxCtrl.
 glide $F1_A
 key tab
 typeslow Control IndexProxCtrl
@@ -60,7 +60,7 @@ key enter
 hold 4
 wire noodles out:IndexProxParent.rigExec:moves node:Index_Proximal
 hold 4
-say: The middle knuckle's control goes inside this one, just like the elbow went inside the shoulder. ^Step into IndexProxCtrl,
+say: The middle knuckle's control goes inside this one, just like the elbow went inside the shoulder. ^Into IndexProxCtrl,
 tap noodles node:IndexProxCtrl
 menuon noodles node:IndexProxCtrl
 tap menu wedge:noodles.node
@@ -125,10 +125,10 @@ key enter
 hold 4
 wire noodles out:IndexTipParent.rigExec:moves node:Index_Distal
 hold 4
-say: That's one whole finger. ^Tap WristCtrl in the breadcrumbs to climb back up to the hand.
+say: That's one whole finger! ^I tap WristCtrl in the breadcrumbs to climb back up to the hand.
 tap noodles crumb:WristCtrl 12
 hold 8
-say: The other fingers work exactly the same way, just with their own numbers, so let's speed through them.
+say: The other fingers work exactly the same way, just with their own numbers, so I'll speed through them.
 hold 20
 speed 6
 say: ^The middle finger,
@@ -429,7 +429,7 @@ wire noodles out:PinkyTipParent.rigExec:moves node:Pinky_Distal
 hold 4
 tap noodles crumb:WristCtrl 12
 hold 8
-say: ^The thumb is the same chain of three, ThumbBaseCtrl, ThumbMidCtrl and ThumbTipCtrl. Its base sits at an angle, so it takes all six rest values.
+say: ^The thumb is the same chain of three. Its base sits at an angle, so it needs all six rest values.
 glide $F5_A
 key tab
 typeslow Control ThumbBaseCtrl
@@ -548,7 +548,7 @@ hold 8
 speed 1
 hold 10
 # Smaller circles for all fifteen finger controls.
-say: That's all fifteen. Their circles need shrinking too, so ^select IndexProxCtrl, then Shift-tap every other finger control to add it.
+say: That's all fifteen. Their circles need shrinking too, so ^I select IndexProxCtrl, then Shift-tap every other finger control to add it.
 tap outliner row:IndexProxCtrl 12
 speed 2
 tap outliner row:IndexMidCtrl 6 shift
@@ -585,7 +585,7 @@ key enter
 hold 3
 hold 8
 # A fist: the four fingers curl about their own x.
-say: Now for a fist. The thumb bends its own way, so ^Ctrl-tap its three controls to take them out of the selection.
+say: Now let's try a fist. The thumb bends its own way, so ^I Ctrl-tap its three controls to take them out of the selection.
 tap outliner row:ThumbBaseCtrl 10 ctrl
 tap outliner row:ThumbMidCtrl 6 ctrl
 tap outliner row:ThumbTipCtrl 6 ctrl
@@ -606,8 +606,8 @@ hold 10
 say: ^and press F to frame the hand.
 key f
 hold 10
-say: Look at that, a proper fist! Every knuckle curls, and each fingertip follows the knuckle before it.
+say: Look at that, a proper fist! Every knuckle curls, and each fingertip follows the knuckle before it. All that nesting really pays off.
 hold 40
-say: ^Undo opens the hand again. Next up, getting those cords ready for cloth.
+say: ^Undo opens the hand again. Next up is the part I was most curious about: the cords.
 tap view undo 14
 hold 30

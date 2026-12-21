@@ -1,13 +1,12 @@
 title: Lesson 6: The cyborg arm in motion
-summary: The finished rig at work: a short move keyed on the shoulder, the elbow, the wrist and the fingers, played from two angles while the cords swing and settle.
-# Lesson 5 left the app in Rig: Rig on frame 111, the cloth selected and
-# Subsets open. Setup, not recorded: close Subsets and key the move in
+summary: The finished rig at work: a short move keyed on the shoulder, the elbow, the wrist and the fingers, played from two angles while the round cords swing and settle on their strips.
+# Lesson 5 left the app in Rig: Rig at the end of a play, with Subsets
+# and Wrap closed and the strips hidden. Setup, not recorded: key the move in
 # the graph. Keys go in by time, so the value a field shows before
 # typing is the last key's, held. ElbowCtrl's avars ry has keys from
 # lesson 5 (1, 30 and 60), so it keys without its Set Type; tapping
 # that would switch it back to the default.
 wait 4
-tap subsets close 8
 key home
 hold 4
 glide $VIEW_EMPTY
@@ -15,6 +14,16 @@ menu $VIEW_EMPTY
 tap menu wedge:workspace
 tap menu wedge:workspace.rig.graph
 hold 10
+select WristCtrl
+wait 2
+select IndexTipCtrl
+wait 2
+select MiddleTipCtrl
+wait 2
+select RingTipCtrl
+wait 2
+select PinkyTipCtrl
+wait 2
 tap outliner row:ShoulderCtrl 8
 tap outliner settype:ShoulderCtrl.avars:ry 8
 hold 6
@@ -183,9 +192,9 @@ key f quiet
 wait 10
 rec on
 hold 8
-say: Welcome to the last lesson! The rig is done, so let's put it to work.
+say: Welcome to the last lesson! My rig is done, so let's put it to work.
 hold 12
-say: I've keyed a short move on the shoulder, the elbow, the wrist and the fingers, the same way we keyed the elbow last time.
+say: I keyed a short move on the shoulder, the elbow, the wrist and the fingers, the same way I keyed the elbow last time.
 hold 20
 say: ^Here it is. Watch the cords.
 key home
@@ -210,5 +219,5 @@ key home
 hold 4
 play 119
 hold 20
-say: And that's the cyborg arm, fully rigged in ovRig: controls for the arm and every finger, subsets for the cord ends, matrix movers to carry them, and cloth to bring the cords to life. Thanks for watching, and have fun rigging!
+say: And that's my cyborg arm, fully rigged in ovRig: controls for the arm and every finger, subsets for the cord ends, matrix movers to carry them, cloth to swing the strips, and a wrap so the round cords ride along. Not bad for a beginner! Thanks for learning along with me.
 hold 40

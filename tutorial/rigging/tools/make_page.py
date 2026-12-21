@@ -14,7 +14,7 @@ import json
 import os
 
 MISSING = [
-    ("Modelling", "ovRig rigs and animates; it doesn't build geometry. The cord ribbons the cloth runs on come with the starter file, one flat strip for each cable."),
+    ("Modelling", "ovRig rigs and animates; it doesn't build geometry. Both kinds of cord come with the starter file: the round tubes you see, and one flat strip inside each for the cloth to simulate. Wrap ties the tubes to the strips."),
     ("Wiring across folders", "The node graph wires the nodes inside one folder. To wire to something that lives elsewhere, bring it in as a guest, as the lessons do with every joint."),
     ("Copying a chain", "The node graph has no copy and paste yet, so each finger's chain is built by hand."),
 ]
@@ -90,7 +90,7 @@ def main():
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Rig a cyborg arm in ovRig</title>
-<meta name="claude:search" content="A narrated rigging course for ovRig, a standalone USD animation and rigging app. Six lessons rig a cyborg arm with controls and parent constraints in the node graph, mark the cord ends with geom subsets, try each matrix mover as it goes on, tune a cloth mover until the cords settle, and finish with the arm in motion.">
+<meta name="claude:search" content="A narrated rigging course for ovRig, a standalone USD animation and rigging app. Six lessons rig a cyborg arm with controls and parent constraints in the node graph, mark the cord ends with geom subsets, try each matrix mover as it goes on, tune a cloth mover until the cords settle, wrap the round cords onto the cloth strips, and finish with the arm in motion.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600&family=Inter:wght@400;600&display=swap" rel="stylesheet">
 <style>
@@ -129,8 +129,8 @@ footer{{padding:28px 20px 48px;color:var(--soft);font-size:14px}}
 </style></head><body>
 <header><div class="hero">
  <div><h1>Rig a cyborg arm in ovRig</h1>
- <p>Build a whole rig in ovRig, step by step: controls and parent constraints for the arm and every finger, geom subsets for the cord ends, a demo of each mover as it goes on, cloth cords tuned until they settle, and the finished arm in motion, in {length}.</p>
- <p>Everything is made with ovRig's own tools: the node graph, the outliner, Subsets and the operators. The arm and its cord ribbons come in the starter file; nothing in it is rigged.</p>{note}</div>
+ <p>Build a whole rig in ovRig, step by step: controls and parent constraints for the arm and every finger, geom subsets for the cord ends, a demo of each mover as it goes on, cloth strips tuned until they settle, round cords wrapped onto them, and the finished arm in motion, in {length}. It's told by a rigger new to ovRig, learning it as they go.</p>
+ <p>Everything is made with ovRig's own tools: the node graph, the outliner, Subsets, Wrap and the operators. The arm, its round cords and their flat strips come in the starter file; nothing in it is rigged.</p>{note}</div>
  {hero()}
 </div></header>
 <nav><div class="scroll"><a href="#setup">Setup</a>{nav}<a href="#keys">Keys</a><a href="#missing">Not yet in ovRig</a></div></nav>
@@ -138,7 +138,7 @@ footer{{padding:28px 20px 48px;color:var(--soft);font-size:14px}}
 <section id="setup"><h2>Open the cyborg arm</h2>
 <p>The course comes with a starter file in the <code>ovrig/rigging-tutorial-kit</code> branch of ovRig. Copy <code>tutorial/rigging/starter</code> somewhere to work in, so the starter stays clean, and open the copy in ovRig's Rig: Graph workspace:</p>
 <p><code>ovrig --layer CyborgArm_start.usda --workspace rig.graph</code></p>
-<p>The arm points along minus X with its palm down, in a neutral pose, in metres with Z up, and the shot runs from frame 1 to 120 at 24 frames a second. Its joints run from the socket through the shoulder, elbow and wrist to three knuckles on each finger and the thumb. The cords are one mesh, CordStrips: thirteen flat ribbons, one for each cable, ready for cloth.</p></section>
+<p>The arm points along minus X with its palm down, in a neutral pose, in metres with Z up, and the shot runs from frame 1 to 120 at 24 frames a second. Its joints run from the socket through the shoulder, elbow and wrist to three knuckles on each finger and the thumb. The thirteen round cords are one mesh, CordTubes, and inside them is a second mesh, CordStrips: thirteen flat ribbons, one along each cable, ready for cloth.</p></section>
 {body}
 <section id="keys"><h2>The keys you used</h2><div class="keys">{keys}</div></section>
 <section id="missing"><h2>Not yet in ovRig</h2><ul class="miss">{missing}</ul></section>

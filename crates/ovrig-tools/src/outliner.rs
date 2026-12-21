@@ -1620,7 +1620,7 @@ impl Outliner {
                 let (name, property) = rest.split_once('.')?;
                 (name, Some(property))
             }
-            "row" | "arrow" | "attrs" => (rest, None),
+            "row" | "arrow" | "attrs" | "check" => (rest, None),
             _ => return None,
         };
         let prim = self
@@ -1653,6 +1653,8 @@ impl Outliner {
             }
             ("arrow", _) => return None,
             ("attrs", _) => toggle_x(panel) + TOGGLE / 2.0,
+            // The box that switches the prim on and off.
+            ("check", _) => panel.min.x + CHECK / 2.0,
             ("value", _) => value + VALUE / 2.0,
             ("settype", _) => (set + set_end) / 2.0,
             _ => value - 60.0,
@@ -2363,6 +2365,16 @@ mod tests {
         let switch = tool.target(pane(), "settype:Root_ctl.avars:tx").unwrap();
         assert_eq!(switch, Vec2::new((set + set_end) / 2.0, field.y));
         assert_eq!(tool.target(pane(), "settype:Root_ctl"), None);
+        // The box at the front of a prim's row switches it off and on.
+        let check = tool.target(pane(), "check:Root_ctl").unwrap();
+        assert_eq!(check, at(1, panel.min.x + CHECK / 2.0));
+        let mut ctx = ToolContext {
+            session: &mut session,
+            scene: &mut scene,
+            view: &view,
+        };
+        assert!(tool.on_gesture(&mut ctx, &tap(check)).unwrap());
+        assert_eq!(session.history.undo(), Some("Deactivate Root_ctl"));
         assert_eq!(tool.target(pane(), "value:Root_ctl.nothing"), None);
         assert_eq!(tool.target(pane(), "row:Nothing"), None);
         assert_eq!(tool.target(pane(), "nothing:Rig"), None);

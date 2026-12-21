@@ -109,7 +109,7 @@ assemble.py.
 A glide to X Y after one of these goes there from wherever the app has
 the pointer. TOOL is at (a point: `at X,Y`), world (a point of the scene
 where the camera shows it: `world X,Y,Z`, or a control's path), file,
-layer_opinions, menu, noodles, outliner, subsets, view or weights. hoverto, dragto, presson,
+layer_opinions, menu, noodles, outliner, subsets, view, weights or wrap. hoverto, dragto, presson,
 releaseon, pull, write, until and require pass through as they are, but
 for a $NAME word, which becomes its numbers from the calibration file
 (`pull subsets field:radius $RADIUS_DX 0`). Checks (expect, keep, probe,
@@ -135,7 +135,7 @@ KEY_LABELS = {
 }
 MODS = {"shift", "ctrl", "alt", "middle"}
 # Tools whose panels name things for a script (Tool::target), and `at`.
-TARGET_TOOLS = {"at", "file", "layer_opinions", "menu", "noodles", "outliner",
+TARGET_TOOLS = {"at", "file", "layer_opinions", "menu", "noodles", "outliner", "wrap",
                 "subsets", "view", "weights", "world"}
 # The cursor when the app, not this file, knows where the pointer is.
 APP = "app"
