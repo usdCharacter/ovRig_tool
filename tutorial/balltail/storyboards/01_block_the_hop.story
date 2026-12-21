@@ -32,6 +32,7 @@ glide world /Shot/BallTail/Rig/Controls/Ball/Tail1/Tail2/Tail3/Tail4+0,0.5,0 8
 hold 8
 say: Let's start with the hop. ^I click the big circle to select the ball.
 tap world /Shot/BallTail/Rig/Controls/Ball+1.2,1,0 10
+expect selected Ball
 select Ball
 hold 4
 hold 4

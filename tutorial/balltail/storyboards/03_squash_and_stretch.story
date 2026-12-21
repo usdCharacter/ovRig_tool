@@ -6,6 +6,7 @@ say: Welcome back! The timing's good now, but the ball is stiff as a rock. A rub
 hold 12
 say: That's the little diamond's job. ^I click it to select the squash control.
 tap world /Shot/BallTail/Rig/Controls/Ball/Squash+0.18,2.6,0 10
+expect selected Squash
 select Squash
 hold 4
 hold 4

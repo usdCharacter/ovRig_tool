@@ -80,8 +80,13 @@ class Story:
     def say(self, text):
         self.lines.append(f"say: {text}")
 
-    def pick(self, point, name, shift=False, frames=10):
+    def pick(self, point, name, shift=False, frames=10, picked=None):
+        """Clicks a control's guide. The check says what the click picked
+        (a miss shows as a failure); the select after a plain click makes
+        sure of it for the rest of the run. PICKED is the selection a
+        shift-click should leave, in order."""
         self.add(f"tap {point} {frames}" + (" shift" if shift else ""))
+        self.add("expect selected " + " ".join(picked or [name]))
         if not shift:
             self.add(f"select {name}")
         self.add("hold 4")
@@ -269,9 +274,9 @@ s.add("key home", "hold 4", f"play {LAST - 1} 2")
 s.say("A tail is loose, so it should drag behind whatever the ball does. I want to bend all four pieces at once. ^I click the circle at the root,")
 s.pick(TAIL_PTS[0], "Tail1")
 s.say("^then hold Shift and click the other three, working out to the tip.")
-s.pick(TAIL_PTS[1], "Tail2", shift=True, frames=8)
-s.pick(TAIL_PTS[2], "Tail3", shift=True, frames=8)
-s.pick(TAIL_PTS[3], "Tail4", shift=True, frames=8)
+s.pick(TAIL_PTS[1], "Tail2", shift=True, frames=8, picked=["Tail1", "Tail2"])
+s.pick(TAIL_PTS[2], "Tail3", shift=True, frames=8, picked=["Tail1", "Tail2", "Tail3"])
+s.pick(TAIL_PTS[3], "Tail4", shift=True, frames=8, picked=["Tail1", "Tail2", "Tail3", "Tail4"])
 s.add("select Tail1 Tail2 Tail3 Tail4", "hold 6")
 s.say("^E switches the gizmo to rotate.")
 s.add("key e", "hold 6", "expect tool gizmo mode=rotate")
@@ -335,6 +340,10 @@ s.add("# Not recorded: the tip's second-last key is 6 frames later now.",
       f"frame {TAIL_KEYS[-2][0] + 6}",
       f"expect value Tail4 avars:rz {TAIL_KEYS[-2][1]} 0.5",
       f"expect value Tail1 avars:rz {TAIL_KEYS[-1][1]} 0.5",
+      "# The tip's avar panel would sit over the ball for the loop; the",
+      "# ball's own panel sits clear of it, as in lessons 1 to 3.",
+      "select Ball",
+      "expect selected Ball",
       "rec on")
 s.say(f"Now the tip's last key is on frame {LOOP_END}, and by then everything is back where it started. So the hop can loop. ^I drag the end of the playback range back from {LAST} to {LOOP_END}.")
 s.add(f"rangeend {LOOP_END}", "hold 8", f"expect range 1 {LAST} 1 {LOOP_END}")

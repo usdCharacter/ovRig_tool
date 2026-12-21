@@ -9,6 +9,7 @@ key q
 hold 6
 say: ^I click the second circle, so it's the only one selected,
 tap world /Shot/BallTail/Rig/Controls/Ball/Tail1/Tail2+0,0.75,0 10
+expect selected Tail2
 select Tail2
 hold 4
 say: ^G opens the graph editor, and A fits its curve.
@@ -31,6 +32,7 @@ key g
 hold 6
 say: Same again for the third piece. ^Click it, G, A, box the keys, and Frame 5.
 tap world /Shot/BallTail/Rig/Controls/Ball/Tail1/Tail2/Tail3+0,0.65,0 10
+expect selected Tail3
 select Tail3
 hold 4
 key g
@@ -48,6 +50,7 @@ key g
 hold 6
 say: ^And the tip, starting on frame 7.
 tap world /Shot/BallTail/Rig/Controls/Ball/Tail1/Tail2/Tail3/Tail4+0,0.5,0 10
+expect selected Tail4
 select Tail4
 hold 4
 key g
@@ -68,6 +71,10 @@ rec off
 frame 42
 expect value Tail4 avars:rz -5 0.5
 expect value Tail1 avars:rz 3 0.5
+# The tip's avar panel would sit over the ball for the loop; the
+# ball's own panel sits clear of it, as in lessons 1 to 3.
+select Ball
+expect selected Ball
 rec on
 say: Now the tip's last key is on frame 47, and by then everything is back where it started. So the hop can loop. ^I drag the end of the playback range back from 49 to 47.
 rangeend 47
