@@ -1075,11 +1075,48 @@ impl Noodles {
                 node.at = *at;
             }
         }
+        if !kept.is_empty() {
+            self.clear_new_nodes(&kept);
+        }
         self.laid_for = Some(self.container);
         if self.wire_selected.is_some_and(|w| w >= self.wires.len()) {
             self.wire_selected = None;
         }
         Ok(())
+    }
+
+    /// The layout placed a new node as if every node moved, but the kept
+    /// ones went back where they were: a new node that lands on one of them
+    /// moves down until it covers none, so each can be seen and wired.
+    fn clear_new_nodes(&mut self, kept: &HashMap<PathId, Vec2>) {
+        let overlaps = |a: &Rect, b: &Rect| {
+            a.min.x < b.max.x && b.min.x < a.max.x && a.min.y < b.max.y && b.min.y < a.max.y
+        };
+        let mut settled: Vec<Rect> = self
+            .nodes
+            .iter()
+            .filter(|node| node.placed || kept.contains_key(&node.prim.path))
+            .map(Node::rect)
+            .collect();
+        for index in 0..self.nodes.len() {
+            let node = &self.nodes[index];
+            if node.placed || kept.contains_key(&node.prim.path) {
+                continue;
+            }
+            let mut rect = node.rect();
+            while let Some(below) = settled
+                .iter()
+                .filter(|other| overlaps(&rect, other))
+                .map(|other| other.max.y)
+                .reduce(f32::max)
+            {
+                let down = below + ROW_GAP - rect.min.y;
+                rect.min.y += down;
+                rect.max.y += down;
+            }
+            self.nodes[index].at = rect.min;
+            settled.push(rect);
+        }
     }
 
     /// Places the nodes that have no authored place: columns from the
@@ -3209,6 +3246,36 @@ mod tests {
                 .unwrap();
             let path = format!("{}.{name}", self.scene.path_text(prim).unwrap());
             self.scene.path_id(&path).unwrap()
+        }
+    }
+
+    #[test]
+    fn nodes_added_one_by_one_never_land_on_each_other() {
+        // Operators added to a mesh one after another have no authored
+        // place: each is laid out fresh while the others keep theirs.
+        let mut rig = Rig::new();
+        for index in 1..=4 {
+            rig.scene
+                .apply(&Transaction {
+                    label: "add".into(),
+                    commands: vec![Command::DefinePrim {
+                        path: format!("/Rig/Mover{index}"),
+                        type_name: "RigExecMatrixMover".into(),
+                    }],
+                })
+                .unwrap();
+            rig.draw();
+            let nodes = rig.tool.nodes();
+            for (i, a) in nodes.iter().enumerate() {
+                for b in &nodes[i + 1..] {
+                    let (a_box, b_box) = (a.rect(), b.rect());
+                    let overlap = a_box.min.x < b_box.max.x
+                        && b_box.min.x < a_box.max.x
+                        && a_box.min.y < b_box.max.y
+                        && b_box.min.y < a_box.max.y;
+                    assert!(!overlap, "{} covers {}", b.prim.name, a.prim.name);
+                }
+            }
         }
     }
 
