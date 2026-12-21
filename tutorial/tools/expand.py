@@ -100,7 +100,10 @@ assemble.py.
     wire TOOL FROM TO [N]          glides to FROM, presses, drags to TO over
                                    N frames (default 18) and lets go: a wire
                                    in the node graph, `wire noodles
-                                   out:ElbowParent.rigExec:moves node:Elbow`
+                                   out:ElbowParent.rigExec:moves node:Elbow`;
+                                   `... via WHAT` drags through WHAT on the
+                                   way, so a short turn still moves past
+                                   the tap slop
     typeslow TEXT                  types TEXT a couple of letters a frame,
                                    spaces and all, without Enter
     erase N                        presses Backspace N times, a frame each,
@@ -745,10 +748,18 @@ class Course:
                 self.caption_left = 0
         elif head == "wire":
             tool, start, end = words[1], words[2], words[3]
-            count = int(words[4]) if len(words) > 4 else 18
+            rest = words[4:]
+            via = None
+            if "via" in rest:
+                at = rest.index("via")
+                via, rest = rest[at + 1], rest[:at] + rest[at + 2:]
+            count = int(rest[0]) if rest else 18
             self.toward("hoverto", tool, start, 14)
             self.down, self.mods = True, []
             self.emit(f"presson {tool} {start}")
+            if via is not None:
+                self.toward("dragto", tool, via, count // 2)
+                count -= count // 2
             self.toward("dragto", tool, end, count)
             self.emit(f"releaseon {tool} {end}")
             self.down = False

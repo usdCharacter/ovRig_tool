@@ -103,7 +103,7 @@ pub enum GroupPivot {
     /// The centre of the selected origins.
     #[default]
     Center,
-    /// The lead (last selected) control.
+    /// The lead control: the selection's lead, the first selected.
     Lead,
     /// Each control about its own origin.
     Individual,
@@ -409,6 +409,17 @@ fn selected_frames(scene: &dyn Scene, session: &Session) -> Vec<(PathId, Control
 
 fn frames_only(frames: Vec<(PathId, ControlFrame)>) -> Vec<ControlFrame> {
     frames.into_iter().map(|(_, f)| f).collect()
+}
+
+/// The frames in the order the handles are placed from: the selection's
+/// lead, its first selected (the control the avar panel and every other
+/// tool follow), last.
+fn lead_last(mut frames: Vec<(PathId, ControlFrame)>, lead: Option<PathId>) -> Vec<ControlFrame> {
+    if let Some(at) = frames.iter().position(|(id, _)| Some(*id) == lead) {
+        let led = frames.remove(at);
+        frames.push(led);
+    }
+    frames_only(frames)
 }
 
 /// Places the handles for `frames` (lead last).
@@ -831,7 +842,7 @@ impl Gizmo {
         session: &Session,
         view: &ViewState,
     ) -> Option<GizmoFrame> {
-        let frames = frames_only(self.frames(scene, session));
+        let frames = lead_last(self.frames(scene, session), session.selection.lead());
         gizmo_frame(&frames, &self.settings, view)
     }
 
@@ -1655,6 +1666,37 @@ mod tests {
         let far = Vec2::new(centre.x + 300.0, centre.y + 200.0);
         assert_eq!(handle_at(Mode::Translate, &g, &r.view, far), None);
         assert_eq!(handle_at(Mode::Select, &g, &r.view, centre), None);
+    }
+
+    #[test]
+    fn the_lead_pivot_is_the_first_selected_as_for_every_tool() {
+        let at = |x: f64| ControlFrame {
+            world: math::translate([x, 0.0, 0.0]),
+            channel_space: IDENTITY,
+            avars: Avars::default(),
+        };
+        // Selected root first, as the avar panel's lead is, then three more.
+        let ids = [PathId(11), PathId(12), PathId(13), PathId(14)];
+        let frames: Vec<_> = ids
+            .iter()
+            .zip([0.0, -1.0, -2.0, -3.0])
+            .map(|(id, x)| (*id, at(x)))
+            .collect();
+        let placed = lead_last(frames.clone(), Some(ids[0]));
+        assert_eq!(placed.last(), Some(&at(0.0)));
+        assert_eq!(placed.len(), 4);
+        let r = rig();
+        for pivot in [GroupPivot::Lead, GroupPivot::Individual] {
+            let settings = Settings {
+                pivot,
+                ..Settings::default()
+            };
+            let g = gizmo_frame(&placed, &settings, &r.view).unwrap();
+            assert_eq!(g.pivot, [0.0, 0.0, 0.0]);
+        }
+        // A lead with no frame leaves the order as it was.
+        let placed = lead_last(frames, Some(PathId(99)));
+        assert_eq!(placed.last(), Some(&at(-3.0)));
     }
 
     #[test]

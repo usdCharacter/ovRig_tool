@@ -49,8 +49,8 @@ branch adds those names to the app.
 3. **Squash and stretch.** `Squash` selected, sx and sy keyed: 1.2, 0.75 on
    9; 1, 1 on 1; 0.85, 1.3 on 13; 1, 1 on 19; 0.85, 1.25 on 27; 1.3, 0.65
    on 29; 0.92, 1.1 on 32; 1, 1 on 35.
-4. **Make the tail drag.** The tail played stiff, then `Tail4` to `Tail1`
-   selected tip first (so `Tail1`, whose root stays put, leads), E, Shift+P
+4. **Make the tail drag.** The tail played stiff, then `Tail1` to `Tail4`
+   selected root first (the first clicked leads, so `Tail1`, whose root stays put, leads and the avar panel sits clear of the gizmo), E, Shift+P
    twice for the Individual pivot, and rz keyed on all four by dragging the
    gizmo's Z ring: 3, -4, 2, 14, 0, -12, -15, 6, -5, 3 on frames 1, 9, 13,
    16, 21, 25, 29, 32, 36, 41 (+rz turns a piece's tip down).

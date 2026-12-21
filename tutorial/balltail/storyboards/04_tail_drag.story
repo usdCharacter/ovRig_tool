@@ -8,18 +8,18 @@ say: ^Right now it just sticks straight out, like a stick glued on.
 key home
 hold 4
 play 48 2
-say: A tail is loose, so it should drag behind whatever the ball does. I want to bend all four pieces at once. ^I click the circle at the tip,
-tap world /Shot/BallTail/Rig/Controls/Ball/Tail1/Tail2/Tail3/Tail4+0,0.22,0 10
-select Tail4
+say: A tail is loose, so it should drag behind whatever the ball does. I want to bend all four pieces at once. ^I click the circle at the root,
+tap world /Shot/BallTail/Rig/Controls/Ball/Tail1+-0.241,0.344,0 10
+select Tail1
 hold 4
-say: ^then hold Shift and click the other three, working back to the root.
-tap world /Shot/BallTail/Rig/Controls/Ball/Tail1/Tail2/Tail3+0,0.28,0 8 shift
-hold 4
+say: ^then hold Shift and click the other three, working out to the tip.
 tap world /Shot/BallTail/Rig/Controls/Ball/Tail1/Tail2+0,0.34,0 8 shift
 hold 4
-tap world /Shot/BallTail/Rig/Controls/Ball/Tail1+-0.241,0.344,0 8 shift
+tap world /Shot/BallTail/Rig/Controls/Ball/Tail1/Tail2/Tail3+0,0.28,0 8 shift
 hold 4
-select Tail4 Tail3 Tail2 Tail1
+tap world /Shot/BallTail/Rig/Controls/Ball/Tail1/Tail2/Tail3/Tail4+0,0.22,0 8 shift
+hold 4
+select Tail1 Tail2 Tail3 Tail4
 hold 6
 say: ^E switches the gizmo to rotate.
 key e
@@ -37,7 +37,7 @@ hold 10
 say: ^On frame 1 it droops a touch, 3 degrees. I drag counterclockwise on the blue ring, the one facing us, and the tail turns down.
 frame 1
 hold 3
-wire gizmo ring:43.5 ring:46.5 18
+wire gizmo ring:43.5 ring:46.5 18 via ring:56.5
 hold 4
 expect value Tail1 avars:rz 3 0.5
 expect value Tail4 avars:rz 3 0.5
@@ -45,14 +45,14 @@ hold 6
 say: ^Frame 9, the ball crouches down, so the tail flicks up.
 frame 9
 hold 3
-wire gizmo ring:48.5 ring:41.5 18
+wire gizmo ring:48.5 ring:41.5 18 via ring:31.5
 hold 4
 expect value Tail1 avars:rz -4 0.5
 expect value Tail4 avars:rz -4 0.5
 say: ^Frame 13, it launches, and the tail starts to lag.
 frame 13
 hold 3
-wire gizmo ring:42 ring:48 18
+wire gizmo ring:42 ring:48 18 via ring:58
 hold 4
 expect value Tail1 avars:rz 2 0.5
 expect value Tail4 avars:rz 2 0.5
@@ -80,7 +80,7 @@ expect value Tail4 avars:rz -12 0.5
 say: ^Frame 29, it lands, and the tail is still up there.
 frame 29
 hold 3
-wire gizmo ring:46.5 ring:43.5 18
+wire gizmo ring:46.5 ring:43.5 18 via ring:33.5
 hold 4
 expect value Tail1 avars:rz -15 0.5
 expect value Tail4 avars:rz -15 0.5

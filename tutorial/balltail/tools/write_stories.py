@@ -96,7 +96,12 @@ class Story:
     def turn(self, degrees, value):
         """Drags round the gizmo's Z ring by DEGREES; the tail reads VALUE after."""
         a0, a1 = 45.0 - degrees / 2.0, 45.0 + degrees / 2.0
-        self.add(f"wire gizmo ring:{a0:g} ring:{a1:g} 18", "hold 4",
+        # A turn of a few degrees is only a few pixels round the ring, under
+        # the tap slop: it swings out 10 degrees past its end and back.
+        via = ""
+        if abs(degrees) < 8.0:
+            via = f" via ring:{a1 + math.copysign(10.0, degrees):g}"
+        self.add(f"wire gizmo ring:{a0:g} ring:{a1:g} 18{via}", "hold 4",
                  f"expect value Tail1 avars:rz {value} 0.5",
                  f"expect value Tail4 avars:rz {value} 0.5")
 
@@ -258,13 +263,15 @@ s.say("Now for my favorite part, the tail.")
 s.add("hold 8")
 s.say("^Right now it just sticks straight out, like a stick glued on.")
 s.add("key home", "hold 4", f"play {LAST - 1} 2")
-s.say("A tail is loose, so it should drag behind whatever the ball does. I want to bend all four pieces at once. ^I click the circle at the tip,")
-s.pick(TAIL_PTS[3], "Tail4")
-s.say("^then hold Shift and click the other three, working back to the root.")
-s.pick(TAIL_PTS[2], "Tail3", shift=True, frames=8)
+# The first control clicked leads: the avar panel sits beside it, and
+# beside Tail4 it covered the gizmo's ring. Tail1, at the root, leads.
+s.say("A tail is loose, so it should drag behind whatever the ball does. I want to bend all four pieces at once. ^I click the circle at the root,")
+s.pick(TAIL_PTS[0], "Tail1")
+s.say("^then hold Shift and click the other three, working out to the tip.")
 s.pick(TAIL_PTS[1], "Tail2", shift=True, frames=8)
-s.pick(TAIL_PTS[0], "Tail1", shift=True, frames=8)
-s.add("select Tail4 Tail3 Tail2 Tail1", "hold 6")
+s.pick(TAIL_PTS[2], "Tail3", shift=True, frames=8)
+s.pick(TAIL_PTS[3], "Tail4", shift=True, frames=8)
+s.add("select Tail1 Tail2 Tail3 Tail4", "hold 6")
 s.say("^E switches the gizmo to rotate.")
 s.add("key e", "hold 6", "expect tool gizmo mode=rotate")
 s.say("With several controls picked, the gizmo turns them all around their middle, like one stiff piece. I want each piece to bend at its own root, so the tail curls. ^Shift+P steps the pivot from Centre to Lead,")
