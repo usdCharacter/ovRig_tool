@@ -1789,12 +1789,15 @@ OVRIG_API ovrig_status_t ovrig_edit_remove_prim_spec(ovrig_edit_t *edit,
  * mover API applied and rigExec:moves naming mesh's points, and everything
  * else at its schema default. A cloth mover's rigExec:restShape names mesh's
  * primvars:rest when the mesh keeps one there, three floats for each of its
- * points: the modelled shape of a mesh authored hanging where it settles. `after` is the mover it is to run right
- * after, a sibling of path: the new prim is ordered just above it, since
- * the lower sibling runs first. With OVRIG_INVALID_PATH_ID the order is
- * left to where path puts it. The commit fails with OVRIG_INVALID_ARGUMENT
- * when the type is no registered point mover or mesh has no points, and
- * with OVRIG_ERROR when a prim is already at path. */
+ * points: the modelled shape of a mesh authored hanging where it settles.
+ * Its rigExec:windowFrames covers the stage's frame range and one second
+ * more (16 to 1024 frames), so every frame's solve starts before the shot
+ * and carries on the motion of the frames before it. `after` is the mover
+ * it is to run right after, a sibling of path: the new prim is ordered just
+ * above it, since the lower sibling runs first. With OVRIG_INVALID_PATH_ID
+ * the order is left to where path puts it. The commit fails with
+ * OVRIG_INVALID_ARGUMENT when the type is no registered point mover or mesh
+ * has no points, and with OVRIG_ERROR when a prim is already at path. */
 OVRIG_API ovrig_status_t ovrig_edit_add_operator(ovrig_edit_t *edit,
                                                  ovrig_str_t path,
                                                  ovrig_str_t type_name,

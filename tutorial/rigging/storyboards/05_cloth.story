@@ -1,5 +1,5 @@
 title: Lesson 5: Cloth that hangs, swings and settles
-summary: Add a cloth mover after the matrix movers, pin it with the pins subset, and give it gravity for an arm in metres with Z up, so the cords hang still in their starting shape. Key a bend of the elbow, then lengthen the cloth's window to the whole shot and tune damping while the cords swing and settle. Then switch the round tube cords back on and wrap them to the strips, so they ride on the cloth.
+summary: Add a cloth mover after the matrix movers, pin it with the pins subset, and give it gravity for an arm in metres with Z up, so the cords hang still in their starting shape. Key a bend of the elbow, see how the cloth's window keeps each frame's swing going, and tune damping while the cords swing and settle. Then switch the round tube cords back on and wrap them to the strips, so they ride on the cloth.
 # Lesson 4 left the shoulder, the elbow and the wrist posed in Rig: Rig.
 # Setup, not recorded: put them back at rest. With both selected, one
 # value goes to the shoulder's and the elbow's avars ry.
@@ -146,8 +146,9 @@ hold 8
 # Plays: assemble.py slows a cue's steps when its words outlast them, so
 # a line said over a play is kept short, or gets a second play, to keep
 # the cloth at its recorded speed.
-# Window 16, the default: the swing pops while the elbow moves and
-# snaps back to rest soon after it stops.
+# The window: ovRig gave the cloth the whole shot and a second more,
+# 144 frames, so every frame's solve starts before the shot and carries
+# on the swing of the frames before it.
 say: ^Back to the Rig workspace, home, and play.
 glide $GRAPH_EMPTY
 menu $GRAPH_EMPTY
@@ -157,46 +158,9 @@ tap menu wedge:workspace.rig.rig
 hold 10
 key home
 hold 4
-play 90
-hold 8
-say: ^Hmm, that's not right. Watch them jump while the elbow moves,
-key home
-hold 4
-play 90
-hold 8
-say: ^and then snap back into place soon after it stops.
-key home
-hold 4
-play 119
-hold 30
-# Window frames: 120, the whole shot.
-say: Here's what's going on. The cloth works out each frame by replaying only the sixteen frames before it, so it keeps forgetting how it was already moving. ^In the graph, that's the cloth's window frames.
-glide $VIEW_EMPTY
-menu $VIEW_EMPTY
-tap menu wedge:workspace
-tap menu wedge:workspace.rig.graph
-hold 10
-tap outliner row:CordStrips_cloth 14
-glide outliner value:CordStrips_cloth.rigExec:windowFrames 12
-hold 8
-say: I'll give it the whole shot. ^Window frames 120.
-tap outliner value:CordStrips_cloth.rigExec:windowFrames
-erase 3
-typeslow 120
-key enter
-hold 3
-expect value CordStrips_cloth rigExec:windowFrames 120 0.5
-say: ^Back to Rig, home, and play.
-menuon noodles node:CordStrips_cloth
-tap menu wedge:more
-tap menu wedge:workspace
-tap menu wedge:workspace.rig.rig
-hold 10
-key home
-hold 4
 play 119
 hold 8
-say: ^Now that's smooth. They swing up with the elbow, trail behind as it comes down,
+say: ^Look at that. They swing up with the elbow, trail behind as it comes down,
 key home
 hold 4
 play 119
@@ -206,14 +170,22 @@ key home
 hold 4
 play 119
 hold 30
-# Damping 0.5: the cords sway on long after the elbow stops.
-say: Next, damping, which sets how quickly the swing dies away. It's at 2. ^In the graph, I try 0.5.
+say: I wondered how the cloth keeps the swing going from one frame to the next. ^In the graph, that's the cloth's window frames.
 glide $VIEW_EMPTY
 menu $VIEW_EMPTY
 tap menu wedge:workspace
 tap menu wedge:workspace.rig.graph
 hold 10
 tap outliner row:CordStrips_cloth 14
+glide outliner value:CordStrips_cloth.rigExec:windowFrames 12
+hold 8
+expect value CordStrips_cloth rigExec:windowFrames 144 0.5
+say: It's 144: the whole 120 frame shot, plus a second to settle. ovRig set that when I added the cloth, so every frame picks up the swing right where the one before left it.
+hold 15
+# Damping 0.5: the cords sway on long after the elbow stops.
+say: Next, damping, which sets how quickly the swing dies away. It's at 2. ^I try 0.5.
+glide outliner value:CordStrips_cloth.inputs:damping 10
+hold 4
 tap outliner value:CordStrips_cloth.inputs:damping
 erase 3
 typeslow 0.5

@@ -73,11 +73,12 @@ The kit uses the animation course's tools as they are:
    still where the starter has them: ovRig points the cloth's
    `rigExec:restShape` at the strips' `primvars:rest`, which the outliner
    shows, and a play with the arm still moves nothing. Keys on ElbowCtrl
-   avars ry at frames 1, 30 and 60 (0, 70, 0), then plays with the default
-   16-frame window (the cords jump while the elbow moves and snap back to
-   rest soon after it stops), with `rigExec:windowFrames` 120, the whole
-   shot (smooth: they swing, trail and ease to a stop), and with damping
-   0.5 (they sway on), 8 (calmer) and back to 2. Then `CordTubes` is
+   avars ry at frames 1, 30 and 60 (0, 70, 0), then plays (smooth: the
+   cords swing, trail and ease to a stop). The outliner shows the
+   `rigExec:windowFrames` ovRig gave the cloth when it was added, 144: the
+   whole 120-frame shot and one second more, so every frame's solve starts
+   before the shot and carries on the swing of the frames before it. Then
+   plays with damping 0.5 (they sway on), 8 (calmer) and back to 2. Then `CordTubes` is
    switched back on, and a play shows it sitting still while the strips
    swing. Subsets closes, and Wrap, from the menu on a tube, binds
    `CordTubes` to `CordStrips` with Each piece on (each tube, cap and plug
@@ -130,10 +131,11 @@ and the frames out of git.
 
 All six lessons have run in ovRig. Since then the starter's cords hang
 where the cloth settles them, with their modelled shape as the cloth's
-rest shape, and lesson 5's tuning shows the cloth's window and damping, so
-rebuild the scene library and run all six again from a fresh copy of the
-starter. Lesson 5's lines are new, so narrate into an empty voice folder
-with the same deep voice: `narrate.py` keeps WAVs that are already there.
+rest shape, and a cloth mover ovRig adds takes the whole shot and a
+second as its window, so rebuild the scene library and run all six again
+from a fresh copy of the starter. Lesson 5's lines are new, so narrate
+into an empty voice folder with the same deep voice: `narrate.py` keeps
+WAVs that are already there.
 Check:
 
 - **Each switch back to Rig: Rig** opens the workspace ring on a node by
@@ -154,12 +156,15 @@ Check:
   they sag or creep instead, the cloth has no rest shape (this branch's
   scene library adds it) or the starter's strips weren't hung with the
   same pins: check the Subsets radius read near 0.045 in lesson 3 and run
-  `hang_cords.py` on a fresh starter. With the 16-frame window the cords
-  should jump while the elbow moves and snap back to rest about 15 frames
-  after it stops at frame 60; with 120 swing smoothly and ease to a stop
-  by about frame 100; with damping 0.5 still sway at frame 120; with 8 be
-  still by about frame 75. Expect the cloth to take longer to draw with
-  the longer window: each frame solves the whole shot up to it.
+  `hang_cords.py` on a fresh starter. The outliner should show
+  `rigExec:windowFrames` 144 on `CordStrips_cloth` (the `expect` line
+  checks it); 16, the engine's default, means the scene library is older
+  than this branch, and the cords would jump from frame 17 on, each frame
+  starting over from the unsimulated shape. With 144 they should swing
+  smoothly and ease to a stop by about frame 100, with no frame jumping
+  from the one before; with damping 0.5 still sway at frame 120; with 8 be
+  still by about frame 75. Each frame solves the whole shot up to it, so
+  the cloth takes a moment to draw.
 - **The tubes and the wrap.** Lesson 3 switches `CordTubes` off with its
   outliner box (`tap outliner check:CordTubes`); check it goes off and
   that the menus on the strips then open on `CordStrips`. In lesson 5,

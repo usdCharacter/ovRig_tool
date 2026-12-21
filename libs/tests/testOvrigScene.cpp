@@ -1289,8 +1289,9 @@ CheckProxyAvars(const std::string &layer)
 
 // A cloth mover added to a mesh that keeps its modelled shape in
 // primvars:rest rests on that shape; on a mesh without one, or with one that
-// does not match its points, it rests on the mesh's points as before. One
-// undo takes the mover and its rest shape away together.
+// does not match its points, it rests on the mesh's points as before. Its
+// window covers the stage's 100 frames and one second more. One undo takes
+// the mover and its rest shape away together.
 void
 CheckClothRest(const char *scratchArg)
 {
@@ -1300,6 +1301,8 @@ CheckClothRest(const char *scratchArg)
     fs::create_directories(dir, ignored);
     std::ofstream(dir / "cloth.usda", std::ios::binary)
         << "#usda 1.0\n"
+           "(\n    startTimeCode = 1\n    endTimeCode = 100\n"
+           "    timeCodesPerSecond = 24\n)\n"
            "def Xform \"Cloth\"\n{\n"
            "    def Mesh \"Hung\"\n    {\n"
            "        int[] faceVertexCounts = [4]\n"
@@ -1354,6 +1357,13 @@ CheckClothRest(const char *scratchArg)
     Check(add("/Cloth/Rig/plain", "/Cloth/Plain") &&
               rest("/Cloth/Rig/plain").empty(),
           "a rest primvar that is not a point for each point is passed over");
+    double window = 0.0;
+    uint32_t count = 0;
+    Check(ovrig_scene_attribute_value(
+              scene, Id(scene, "/Cloth/Rig/hung.rigExec:windowFrames"), &window,
+              1, &count) == OVRIG_OK &&
+              count == 1 && window == 124.0,
+          "a cloth's window is the whole shot and one second more");
     ovrig_prim_info_t info;
     Check(ovrig_scene_undo(scene) == OVRIG_OK &&
               ovrig_scene_undo(scene) == OVRIG_OK &&

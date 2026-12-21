@@ -2906,13 +2906,37 @@ ClothRestOf(const UsdPrim &mesh)
     return rest;
 }
 
+// The rigExec:windowFrames a cloth mover added to stage takes: every frame
+// of the stage's range and one second more. A cloth's solve at a frame is
+// simulated afresh over the window before it, so a window shorter than the
+// shot starts each later frame over from the unsimulated shape, and the
+// cloth jumps from frame to frame once the window runs out. One reaching
+// back past the first frame starts every frame's solve in the still pose
+// before the shot, so each frame carries on the motion of the frames before
+// it. At least rigExec's default of 16, at most its 1024-frame limit
+// (RigExecClothMaxWindowFrames).
+int
+ClothWindowOf(const UsdStageRefPtr &stage)
+{
+    constexpr double kLeast = 16.0, kMost = 1024.0;
+    const bool ranged = stage->HasAuthoredTimeCodeRange();
+    const double start = ranged ? stage->GetStartTimeCode() : 1.0;
+    const double end = ranged ? stage->GetEndTimeCode() : 1.0;
+    const double second = stage->GetTimeCodesPerSecond();
+    const double frames = std::floor(std::max(0.0, end - start)) + 1.0 +
+                          std::ceil(second > 0.0 ? second : 24.0);
+    return std::isfinite(frames) ? int(std::clamp(frames, kLeast, kMost))
+                                 : int(kLeast);
+}
+
 // Defines op.path as a point mover of op.typeName on the mesh op.targets
 // names, as RigExecRigBuilder's mover chain does: the typed prim, the mover
 // and node-graph APIs, and rigExec:moves on the mesh's points. A cloth mover
 // also takes the mesh's primvars:rest, when it keeps one point for each of
 // its points, as its rest shape: a mesh authored hanging where the cloth
 // settles keeps its modelled shape there, and a cloth resting on the hanging
-// points would sag again. Everything else stays at its schema default.
+// points would sag again. A cloth's window covers the whole shot
+// (ClothWindowOf). Everything else stays at its schema default.
 ovrig_status_t
 ApplyAddOperator(ovrig_scene &scene, const PendingOp &op,
                  const SdfLayerHandle &layer, const SdfPath &spec, Change *out)
@@ -2947,7 +2971,12 @@ ApplyAddOperator(ovrig_scene &scene, const PendingOp &op,
     const bool rests =
         !made || !rest ||
         prim.CreateRelationship(kRestShape, false).SetTargets({rest.GetPath()});
-    if (!made || !rests) {
+    static const TfToken kWindow(rigExec::SchemaAttrText::rigExecWindowFrames);
+    const bool windowed =
+        !made || op.typeName != rigExec::SchemaType::RigExecClothMover ||
+        prim.CreateAttribute(kWindow, SdfValueTypeNames->Int, false)
+            .Set(ClothWindowOf(scene.stage));
+    if (!made || !rests || !windowed) {
         out->primBefore.Restore(layer, spec);
         return Fail(OVRIG_ERROR,
                     "edit: could not define " + op.path.GetString());
