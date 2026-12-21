@@ -13,7 +13,7 @@ hold 10
 # Two meshes per cord: CordTubes, the round cords seen in the end, and
 # CordStrips, a flat ribbon inside each tube for the cloth to simulate.
 say: Here's something I didn't get at first. Each cord is really two pieces. ^There's the round tube you see, and tucked inside it, a flat ribbon called a strip.
-glide world 0.001,0.064,0.333 16
+glide world 0.000,0.044,0.357 16
 hold 10
 say: Simulating thick round tubes would be slow, so the cloth works on the simple strips. At the end, the tubes get glued back on top of them.
 hold 15
@@ -31,7 +31,6 @@ hold 6
 say: ^Back to the Rig workspace.
 glide $GRAPH_EMPTY
 menu $GRAPH_EMPTY
-tap menu wedge:more
 tap menu wedge:workspace
 tap menu wedge:workspace.rig.rig
 hold 10
