@@ -3,14 +3,15 @@
 // sit where the cloth would settle them and stand still when the cloth is
 // added. hang_cords.py writes the input and reads the output; see there.
 //
-//   hang_cords IN OUT TICKS DAMPING CHECK_WINDOW
+//   hang_cords IN OUT TICKS DAMPING CHECK_WINDOW TETHER_SLACK
 //
 // IN holds "n faces corners", the rest points (n lines of x y z), the face
 // vertex counts, the face vertex indices, a pin weight per point (1 pinned,
 // 0 free) and the points to start from (n lines). The cloth settles over
 // TICKS still frames at 24 frames a second, with the solver's defaults
-// (bend compliance 0.001, stretch 0) and gravity -9.81 m/s/s along Z. OUT
-// gets the settled points, n lines.
+// (bend compliance 0.001, stretch 0, tethers on) but the lesson's tether
+// slack, and gravity -9.81 m/s/s along Z. OUT gets the settled points, n
+// lines.
 //
 // The check then solves CHECK_WINDOW frames from the settled points at the
 // lesson's damping of 2, as a still arm plays, and prints how far the strips
@@ -71,13 +72,14 @@ double Farthest(const std::vector<float> &a, const std::vector<float> &b)
 
 int main(int argc, char **argv)
 {
-    if (argc != 6) {
-        std::fprintf(stderr, "usage: hang_cords IN OUT TICKS DAMPING CHECK_WINDOW\n");
+    if (argc != 7) {
+        std::fprintf(stderr, "usage: hang_cords IN OUT TICKS DAMPING CHECK_WINDOW TETHER_SLACK\n");
         return 2;
     }
     const int ticks = std::atoi(argv[3]);
     const float damping = static_cast<float>(std::atof(argv[4]));
     const int window = std::atoi(argv[5]);
+    const float slack = static_cast<float>(std::atof(argv[6]));
 
     std::ifstream in(argv[1]);
     size_t n = 0, faces = 0, corners = 0;
@@ -96,7 +98,8 @@ int main(int argc, char **argv)
 
     // The window settings only choose where a playing cloth's history
     // starts; each solve here is handed its whole history.
-    const RigExecClothSettings settings;
+    RigExecClothSettings settings;
+    settings.tetherSlack = slack;
     RigExecClothMesh mesh;
     std::string why;
     if (!RigExecBuildClothMesh(n, counts.data(), faces, indices.data(), corners, false, rest.data(),

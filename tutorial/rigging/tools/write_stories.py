@@ -16,8 +16,8 @@ import sys
 OUT = sys.argv[1]
 os.makedirs(OUT, exist_ok=True)
 
-LOW = "world -0.037,0.035,0.317"   # the Core cord's lowest point, on its strip as it hangs
-TUBE_LOW = "world -0.032,0.018,0.332"   # the Core cord's tube as it hangs, the upper half
+LOW = "world -0.011,0.060,0.243"   # the Core cord's lowest point, on its strip as it hangs
+TUBE_LOW = "world -0.019,0.050,0.254"   # the Core cord's tube as it hangs, the upper half
 # of its front: lower down, the strip's front edge pokes out and takes the tap
 
 SOCKET = ["0.155,0.000,0.987", "0.152,-0.043,0.974", "0.152,-0.046,1.010",
@@ -492,7 +492,7 @@ s.write("04_cord_ends.story")
 # ---------------------------------------------------------------- lesson 5
 s = Story()
 s.add("title: Lesson 5: Cloth that hangs, swings and settles",
-      "summary: Add a cloth mover after the matrix movers, pin it with the pins subset, and give it gravity for an arm in metres with Z up, so the cords hang still in their starting shape. Key a bend of the elbow, see how the cloth's window keeps each frame's swing going, and tune damping while the cords swing and settle. Then switch the round tube cords back on and wrap them to the strips, so they ride on the cloth.",
+      "summary: Add a cloth mover after the matrix movers, pin it with the pins subset, and give it gravity for an arm in metres with Z up, so the cords hang still in their starting shape. See the straight rest shape the strips keep and give the tethers some slack. Key a bend of the elbow, see how the cloth's window keeps each frame's swing going, and tune damping while the cords swing and settle. Then switch the round tube cords back on and wrap them to the strips, so they ride on the cloth.",
       "# Lesson 4 left the shoulder, the elbow and the wrist posed in Rig: Rig.",
       "# Setup, not recorded: put them back at rest. With both selected, one",
       "# value goes to the shoulder's and the elbow's avars ry.",
@@ -537,11 +537,19 @@ s.say("^Back to the Rig workspace.")
 to_rig(s, "CordStrips_cloth")
 s.say("There we go. Now they hang straight down, like real cables. And they're sitting exactly where they were before I added the cloth.")
 s.add("hold 20")
-s.add("# The rest shape: ovRig points the cloth at the strips' primvars:rest.")
-s.say("That's because the starter file has the cords already hanging, and it keeps their modelled shape too. ^Back in the graph, the cloth's rest shape points at it, so the cloth knows how long each strip really is.")
+s.add("# The rest shape: ovRig points the cloth at the strips' primvars:rest, where the")
+s.add("# starter keeps each strip laid out flat and straight at its own length.")
+s.say("That's because the starter file has the cords already hanging. ^Back in the graph, the cloth's rest shape points at the strips' rest primvar, where the starter keeps every strip laid out flat and straight, at its real length. So the cloth knows how long each strip is, and that a cable on its own wants to lie straight.")
 to_graph(s)
 pick(s, "CordStrips_cloth", 14)
 s.add("glide outliner value:CordStrips_cloth.rigExec:restShape 12", "hold 20")
+s.add("# Tether slack: a tether keeps each point within reach of its strip's nearer")
+s.add("# pinned end. 0.2 leaves these long cords room to swing.")
+s.say("One more dial before anything moves: ^tether slack. Tethers are a safety line from each point of a strip back to its nearest pinned end, so a cord can't stretch like a rubber band.")
+s.add("glide outliner value:CordStrips_cloth.rigExec:tetherSlack 12", "hold 6")
+s.say("It starts at 0.05, which holds the cords on a short leash. These are long, heavy cables that need room to swing, ^so I give it 0.2. Now a strip can stretch a fifth past its length before its tether catches it.")
+s.value("CordStrips_cloth", "rigExec:tetherSlack", "0.2", old=8)
+s.add("expect value CordStrips_cloth rigExec:tetherSlack 0.2 0.01", "hold 8")
 s.say("^So with the arm still, the cords stay put. Home, and play.")
 to_rig(s, "CordStrips_cloth")
 play(s, 60, 12)
@@ -614,7 +622,7 @@ to_graph(s)
 pick(s, "CordStrips_cloth", 14)
 s.value("CordStrips_cloth", "inputs:damping", "2", old=4)
 s.add("expect value CordStrips_cloth inputs:damping 2 0.01")
-s.say("^And that's the cloth tuned: the whole shot as its window, and damping 2, so the cords swing, sway a little, and settle.")
+s.say("^And that's the cloth tuned: the whole shot as its window, tether slack 0.2, and damping 2, so the cords swing, sway a little, and settle.")
 to_rig(s, "CordStrips_cloth")
 play(s, 119, 60)
 s.add("# The round tubes back on, wrapped to the strips.")

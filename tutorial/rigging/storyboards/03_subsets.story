@@ -13,7 +13,7 @@ hold 10
 # Two meshes per cord: CordTubes, the round cords seen in the end, and
 # CordStrips, a flat ribbon inside each tube for the cloth to simulate.
 say: Here's something I didn't get at first. Each cord is really two pieces. ^There's the round tube you see, and tucked inside it, a flat ribbon called a strip.
-glide world -0.032,0.018,0.332 16
+glide world -0.019,0.050,0.254 16
 hold 10
 say: Simulating thick round tubes would be slow, so the cloth works on the simple strips. At the end, the tubes get glued back on top of them.
 hold 15
@@ -39,10 +39,10 @@ click $VIEW_EMPTY
 key f
 hold 8
 say: And there are the strips, all in one mesh called CordStrips. ^Later on, a cloth mover will make them swing.
-glide world -0.037,0.035,0.317 16
+glide world -0.011,0.060,0.243 16
 hold 10
 say: But first, ovRig needs to know which points are plugged in, the ends that sit in a jack. You mark those with geom subsets, which turned out to be just named groups of points on a mesh. ^I right-click a strip and open Subsets.
-menuon world -0.037,0.035,0.317
+menuon world -0.011,0.060,0.243
 tap menu row:Subsets 10
 hold 10
 say: The subsets already here are the strips' materials. ^I tap Add point subset and call it socket_ends.

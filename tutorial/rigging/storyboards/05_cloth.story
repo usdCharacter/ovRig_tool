@@ -1,5 +1,5 @@
 title: Lesson 5: Cloth that hangs, swings and settles
-summary: Add a cloth mover after the matrix movers, pin it with the pins subset, and give it gravity for an arm in metres with Z up, so the cords hang still in their starting shape. Key a bend of the elbow, see how the cloth's window keeps each frame's swing going, and tune damping while the cords swing and settle. Then switch the round tube cords back on and wrap them to the strips, so they ride on the cloth.
+summary: Add a cloth mover after the matrix movers, pin it with the pins subset, and give it gravity for an arm in metres with Z up, so the cords hang still in their starting shape. See the straight rest shape the strips keep and give the tethers some slack. Key a bend of the elbow, see how the cloth's window keeps each frame's swing going, and tune damping while the cords swing and settle. Then switch the round tube cords back on and wrap them to the strips, so they ride on the cloth.
 # Lesson 4 left the shoulder, the elbow and the wrist posed in Rig: Rig.
 # Setup, not recorded: put them back at rest. With both selected, one
 # value goes to the shoulder's and the elbow's avars ry.
@@ -38,7 +38,7 @@ say: Welcome back! The cord ends follow the arm now. Today I'm trying a cloth mo
 hold 15
 # The cloth mover.
 say: ^I right-click a strip, open Add operator, then Simulate, and pick Cloth.
-menuon world -0.037,0.035,0.317
+menuon world -0.011,0.060,0.243
 tap menu wedge:operators.add
 tap menu wedge:operators.family.simulate
 tap menu wedge:operators.add.RigExecClothMover
@@ -82,8 +82,9 @@ tap menu wedge:workspace.rig.rig
 hold 10
 say: There we go. Now they hang straight down, like real cables. And they're sitting exactly where they were before I added the cloth.
 hold 20
-# The rest shape: ovRig points the cloth at the strips' primvars:rest.
-say: That's because the starter file has the cords already hanging, and it keeps their modelled shape too. ^Back in the graph, the cloth's rest shape points at it, so the cloth knows how long each strip really is.
+# The rest shape: ovRig points the cloth at the strips' primvars:rest, where the
+# starter keeps each strip laid out flat and straight at its own length.
+say: That's because the starter file has the cords already hanging. ^Back in the graph, the cloth's rest shape points at the strips' rest primvar, where the starter keeps every strip laid out flat and straight, at its real length. So the cloth knows how long each strip is, and that a cable on its own wants to lie straight.
 glide $VIEW_EMPTY
 menu $VIEW_EMPTY
 tap menu wedge:workspace
@@ -92,6 +93,19 @@ hold 10
 tap outliner row:CordStrips_cloth 14
 glide outliner value:CordStrips_cloth.rigExec:restShape 12
 hold 20
+# Tether slack: a tether keeps each point within reach of its strip's nearer
+# pinned end. 0.2 leaves these long cords room to swing.
+say: One more dial before anything moves: ^tether slack. Tethers are a safety line from each point of a strip back to its nearest pinned end, so a cord can't stretch like a rubber band.
+glide outliner value:CordStrips_cloth.rigExec:tetherSlack 12
+hold 6
+say: It starts at 0.05, which holds the cords on a short leash. These are long, heavy cables that need room to swing, ^so I give it 0.2. Now a strip can stretch a fifth past its length before its tether catches it.
+tap outliner value:CordStrips_cloth.rigExec:tetherSlack
+erase 8
+typeslow 0.2
+key enter
+hold 3
+expect value CordStrips_cloth rigExec:tetherSlack 0.2 0.01
+hold 8
 say: ^So with the arm still, the cords stay put. Home, and play.
 menuon noodles node:CordStrips_cloth
 tap menu wedge:more
@@ -255,7 +269,7 @@ typeslow 2
 key enter
 hold 3
 expect value CordStrips_cloth inputs:damping 2 0.01
-say: ^And that's the cloth tuned: the whole shot as its window, and damping 2, so the cords swing, sway a little, and settle.
+say: ^And that's the cloth tuned: the whole shot as its window, tether slack 0.2, and damping 2, so the cords swing, sway a little, and settle.
 menuon noodles node:CordStrips_cloth
 tap menu wedge:more
 tap menu wedge:workspace
@@ -296,7 +310,7 @@ hold 6
 say: Gluing one mesh onto another is what Wrap is for. ^I right-click a tube and pick Wrap.
 key home
 hold 4
-menuon world -0.032,0.018,0.332
+menuon world -0.019,0.050,0.254
 tap menu row:Wrap 10
 hold 10
 say: The panel lists the meshes nearby that the tubes could follow, nearest first. ^CordStrips is the one I want.

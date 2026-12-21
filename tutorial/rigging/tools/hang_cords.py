@@ -10,16 +10,23 @@ mover) on the strips with the lesson's settings and writes the result into
 the starter:
 
 * CordStrips points: the strips hanging at rest.
-* CordStrips primvars:rest: the modelled shape, which ovRig hands the cloth
-  mover as its rest shape so the cloth keeps the cords' lengths and bends.
+* CordStrips primvars:rest: each strip laid out flat and straight, at its
+  modelled length and width, the strips 2 m apart. ovRig hands the cloth
+  mover this as its rest shape. A cable's own shape is straight, and the
+  cloth's tethers measure straight lines in the rest shape: laid out
+  straight, a strip's tether runs along the strip to its own nearer end, not
+  across a loop or to a neighbouring cord, so a cord swings freely and
+  never gets torn between its two ends.
 * CordTubes points: the tubes carried along with their strips, so the wrap
   in lesson 5 binds them where they hang (their modelled points are kept in
-  CordTubes primvars:rest, so the script can run again).
+  CordTubes primvars:rest, and the strips' in the starter's _strips.json,
+  so the script can run again).
 
 The cord ends are held still by the pins lesson 3 paints: the brush taps
 each strip end's third row and reaches 0.045 along the surface. The script
 paints the same points on the hanging shape and settles again until the
-pins agree, so what lesson 3 pins is what the strips were hung with.
+pins agree, so what lesson 3 pins is what the strips were hung with. The
+tethers get lesson 5's slack, 0.2.
 
 Run it after add_tubes.py, and again whenever the tubes or strips are
 rebuilt. Needs OpenUSD's Python module and a C++17 compiler ($CXX or c++).
@@ -42,7 +49,9 @@ TUBES = "/CyborgArm/CordTubes"
 BRUSH = 0.045  # lesson 3's pin brush, along the surface
 SETTLE = 800  # still frames to settle over
 SETTLE_DAMPING = 4.0  # a little more than the lesson's 2, to settle sooner
-CHECK = 120  # the lesson's cloth window
+CHECK = 144  # the cloth's window: the 120 frame shot and a second more
+TETHER_SLACK = 0.2  # lesson 5's tether slack
+SPACING = 2.0  # metres between the straight strips of the rest shape
 HERE = os.path.dirname(os.path.abspath(__file__))
 KERNEL = os.path.normpath(os.path.join(HERE, "..", "..", "..", "extern", "usdRig", "libs"))
 
@@ -50,7 +59,8 @@ stage = Usd.Stage.Open(START)
 layer = stage.GetRootLayer()
 strips = UsdGeom.Mesh(stage.GetPrimAtPath(STRIPS))
 tubes = UsdGeom.Mesh(stage.GetPrimAtPath(TUBES))
-table = json.load(open(os.path.splitext(START)[0] + "_strips.json"))
+TABLE = os.path.splitext(START)[0] + "_strips.json"
+table = json.load(open(TABLE))
 
 
 def rest_of(mesh):
@@ -60,7 +70,17 @@ def rest_of(mesh):
     return [Gf.Vec3f(p) for p in (value if value else mesh.GetPointsAttr().Get())]
 
 
-modelled = rest_of(strips)
+def modelled_strips():
+    """The strips as modelled: kept in the table once this has run; before
+    that, in primvars:rest (where earlier runs kept it) or the points."""
+    points = rest_of(strips)
+    for strip in table:
+        for k, p in enumerate(strip.get("modelled", [])):
+            points[strip["first_point"] + k] = Gf.Vec3f(*p)
+    return points
+
+
+modelled = modelled_strips()
 counts = list(strips.GetFaceVertexCountsAttr().Get())
 indices = list(strips.GetFaceVertexIndicesAttr().Get())
 n = len(modelled)
@@ -77,6 +97,28 @@ for count in counts:
 
 def row_width(strip):
     return (strip["last_row_first_point"] - strip["first_point"]) // (strip["rows"] - 1)
+
+
+def straight(points):
+    """Each strip laid out flat along +Y: a row at its centre line's length
+    from the first row, its points at their distances from the centre, the
+    k-th strip at x = k * SPACING."""
+    out = list(points)
+    for k, strip in enumerate(table):
+        w, first, rows = row_width(strip), strip["first_point"], strip["rows"]
+        along = 0.0
+        for r in range(rows):
+            centre = points[first + r * w + w // 2]
+            if r:
+                along += (centre - points[first + (r - 1) * w + w // 2]).GetLength()
+            for j in range(w):
+                side = (points[first + r * w + j] - centre).GetLength()
+                side = side if j > w // 2 else -side
+                out[first + r * w + j] = Gf.Vec3f(k * SPACING + side, along, 0)
+    return out
+
+
+rest = straight(modelled)
 
 
 def pins_on(points):
@@ -112,12 +154,13 @@ def settle(start, pinned):
     src, out = os.path.join(work, "in.txt"), os.path.join(work, "out.txt")
     with open(src, "w") as f:
         f.write(f"{n} {len(counts)} {len(indices)}\n")
-        f.writelines(f"{p[0]!r} {p[1]!r} {p[2]!r}\n" for p in modelled)
+        f.writelines(f"{p[0]!r} {p[1]!r} {p[2]!r}\n" for p in rest)
         f.write(" ".join(map(str, counts)) + "\n")
         f.write(" ".join(map(str, indices)) + "\n")
         f.write(" ".join(map(str, pinned)) + "\n")
         f.writelines(f"{p[0]!r} {p[1]!r} {p[2]!r}\n" for p in start)
-    run = subprocess.run([tool, src, out, str(SETTLE), str(SETTLE_DAMPING), str(CHECK)],
+    run = subprocess.run([tool, src, out, str(SETTLE), str(SETTLE_DAMPING), str(CHECK),
+                          str(TETHER_SLACK)],
                          check=True, capture_output=True, text=True)
     values = open(out).read().split()
     return [Gf.Vec3f(*map(float, values[3 * i:3 * i + 3])) for i in range(n)], run.stdout
@@ -190,12 +233,24 @@ for name in sorted(sizes):  # add_tubes.py gathers the cords in name order
     base += sizes[name]
 assert base == len(tube_modelled), "CordTubes does not match the arm's cords; run add_tubes.py"
 
-for mesh, rest, points in ((strips, modelled, hanging), (tubes, tube_modelled, tube_hanging)):
+for mesh, kept, points in ((strips, rest, hanging), (tubes, tube_modelled, tube_hanging)):
     mesh.GetPointsAttr().Set(Vt.Vec3fArray(points))
     mesh.GetExtentAttr().Set(UsdGeom.PointBased.ComputeExtent(Vt.Vec3fArray(points)))
     UsdGeom.PrimvarsAPI(mesh.GetPrim()).CreatePrimvar(
         "rest", Sdf.ValueTypeNames.Point3fArray, UsdGeom.Tokens.vertex
-    ).Set(Vt.Vec3fArray(rest))
+    ).Set(Vt.Vec3fArray(kept))
 layer.Save()
+# The table keeps each strip's modelled points, one point to a line.
+shapes = {}
+for strip in table:
+    first, count = strip["first_point"], strip["rows"] * row_width(strip)
+    shapes[strip["name"]] = ",\n  ".join(
+        json.dumps([round(float(v), 7) for v in modelled[i]]) for i in range(first, first + count))
+    strip["modelled"] = "@" + strip["name"]
+text = json.dumps(table, indent=1)
+for name, shape in shapes.items():
+    text = text.replace(f'"@{name}"', f"[\n  {shape}\n ]")
+with open(TABLE, "w") as f:
+    f.write(text + "\n")
 sag = max((a - b).GetLength() for a, b in zip(hanging, modelled))
 print(f"CordStrips hung: cords sag up to {sag * 1000:.0f} mm from their modelled shape")

@@ -9,7 +9,7 @@ say: That's a job for a matrix mover. As I understand it, it moves points exactl
 hold 20
 # Matrix mover one: the upper arm.
 say: ^I right-click a strip, open Add operator, then Bind, and pick Matrix.
-menuon world -0.037,0.035,0.317
+menuon world -0.011,0.060,0.243
 tap menu wedge:operators.add
 tap menu wedge:operators.family.bind
 tap menu wedge:operators.add.RigExecMatrixMover
@@ -46,11 +46,11 @@ tap subsets weight:CordStrips_matrix 12
 hold 8
 expect points moved 0.05
 say: That's more like it. Only the eight ends plugged into the upper arm ride along. ^The rest of each strip stays put, and just stretches to reach them.
-glide world -0.037,0.035,0.317 16
+glide world -0.011,0.060,0.243 16
 hold 30
 # Matrix mover two: the forearm. The shoulder stays raised.
 say: Next, the forearm. ^I right-click a strip and add another matrix mover the same way.
-menuon world -0.037,0.035,0.317
+menuon world -0.011,0.060,0.243
 tap menu wedge:operators.add
 tap menu wedge:operators.family.bind
 tap menu wedge:operators.add.RigExecMatrixMover
@@ -93,7 +93,7 @@ say: Now the forearm's seven ends follow the forearm, and the upper arm's ends s
 hold 30
 # Matrix mover three: the hand. The shoulder and the elbow stay posed.
 say: ^And one more, for the hand.
-menuon world -0.037,0.035,0.317
+menuon world -0.011,0.060,0.243
 tap menu wedge:operators.add
 tap menu wedge:operators.family.bind
 tap menu wedge:operators.add.RigExecMatrixMover
@@ -135,5 +135,5 @@ say: And the socket's ends don't need a mover at all, which took me a second to 
 glide world 0.155,0.000,0.987 16
 hold 12
 say: So now every plugged-in end rides with its own part of the arm. ^But the rest of each strip is left where it started, stretched out to reach its ends. Making them hang and swing is the cloth mover's job, and that's next time.
-glide world -0.037,0.035,0.317 16
+glide world -0.011,0.060,0.243 16
 hold 40
