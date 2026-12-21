@@ -47,15 +47,16 @@ TAILS = [f"{BALL}/Tail1", f"{BALL}/Tail1/Tail2", f"{BALL}/Tail1/Tail2/Tail3",
 # Points on each guide, in the control's own frame (make_starter.py has the
 # guides' sizes). The ball's circle (radius 1.2 round the body's middle,
 # 1 up) on its right; the squash diamond (0.18, 2.6 up) at its right
-# corner; the tail circles at their tops, but Tail1's, which is inside the
-# body there, up and back at 125 degrees, outside the body.
+# corner; the tail circles at their tops, but Tail1's (radius 0.85), whose
+# top is on the body, up and back at 115 degrees, clear of the body, the
+# ball's circle and the fur.
 BALL_PT = f"world {BALL}+1.2,1,0"
 SQUASH_PT = f"world {SQUASH}+0.18,2.6,0"
-T1_A = math.radians(125.0)
-TAIL_PTS = [f"world {TAILS[0]}+{0.42 * math.cos(T1_A):.3f},{0.42 * math.sin(T1_A):.3f},0",
-            f"world {TAILS[1]}+0,0.48,0",
-            f"world {TAILS[2]}+0,0.62,0",
-            f"world {TAILS[3]}+0,0.68,0"]
+T1_A = math.radians(115.0)
+TAIL_PTS = [f"world {TAILS[0]}+{0.85 * math.cos(T1_A):.3f},{0.85 * math.sin(T1_A):.3f},0",
+            f"world {TAILS[1]}+0,0.75,0",
+            f"world {TAILS[2]}+0,0.65,0",
+            f"world {TAILS[3]}+0,0.5,0"]
 
 # The tail's keys, the same rz on all four pieces. Each turn is a drag on
 # the gizmo's Z ring, the one facing the camera in the front view, centred

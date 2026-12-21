@@ -27,8 +27,8 @@ The controls, nested as an animator wants them:
 
 Each tail piece is a rigid clump of fur tufts round a soft core, carried by
 its own matrix mover; the cream tufts at the tip ride on Tail4 with a mover
-of their own. The tail is narrow where it leaves the ball, bushiest two
-thirds of the way out and tapers to a soft point. Each piece's fluff reaches
+of their own. The tail is broad where it leaves the ball, over half the
+ball's width, and tapers to a point about one and a half ball widths out. Each piece's fluff reaches
 a little over the next piece's root, so a bend shows no gap. Each tail
 control's circle is drawn bigger than the fluff, so it can be clicked above
 it. +rz on a tail control turns its piece's tip down.
@@ -57,15 +57,15 @@ CENTRE = (0.0, 1.0, 0.0)
 # click them at their tops (write_stories.py's TAIL_PTS).
 TAIL = [
     # name,   root,              length, circle
-    ("Tail1", (-0.85, 0.9, 0.0), 0.80, 0.42),
-    ("Tail2", (-0.80, 0.0, 0.0), 0.75, 0.48),
-    ("Tail3", (-0.75, 0.0, 0.0), 0.70, 0.62),
-    ("Tail4", (-0.70, 0.0, 0.0), 0.65, 0.68),
+    ("Tail1", (-0.85, 0.9, 0.0), 0.80, 0.85),
+    ("Tail2", (-0.80, 0.0, 0.0), 0.75, 0.75),
+    ("Tail3", (-0.75, 0.0, 0.0), 0.70, 0.65),
+    ("Tail4", (-0.70, 0.0, 0.0), 0.65, 0.5),
 ]
 # The fluff's outline: its radius along the tail, from Tail1's root (0) to
 # the tip, as (distance, radius); tufts of fur sit on it.
-FLUFF = [(0.0, 0.2), (0.4, 0.32), (0.8, 0.42), (1.3, 0.52), (1.8, 0.56),
-         (2.2, 0.52), (2.55, 0.4), (2.9, 0.16)]
+FLUFF = [(0.0, 0.58), (0.35, 0.62), (0.8, 0.58), (1.3, 0.5), (1.8, 0.4),
+         (2.3, 0.27), (2.65, 0.15), (2.9, 0.05)]
 TUFTS = 8            # tufts round the tail at each step along it
 TUFT_STEP = 0.13     # between those steps
 OVERLAP = 0.12       # how far a piece's fluff reaches past the next root
