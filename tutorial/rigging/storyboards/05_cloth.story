@@ -1,0 +1,246 @@
+title: Lesson 5: Cloth that hangs, swings and settles
+summary: Add a cloth mover after the matrix movers, pin it with the pins subset, give it gravity for an arm in metres with Z up, key a bend of the elbow, then tune damping and bend compliance while the cords swing and settle.
+# Lesson 4 left the shoulder, the elbow and the wrist posed in Rig: Rig.
+# Setup, not recorded: put them back at rest. With both selected, one
+# value goes to the shoulder's and the elbow's avars ry.
+wait 4
+glide $VIEW_EMPTY
+menu $VIEW_EMPTY
+tap menu wedge:workspace
+tap menu wedge:workspace.rig.graph
+hold 10
+tap outliner row:ShoulderCtrl 8
+tap outliner row:ElbowCtrl 8 shift
+tap outliner value:ShoulderCtrl.avars:ry
+erase 3
+typeslow 0
+key enter
+hold 3
+tap outliner row:WristCtrl 8
+tap outliner value:WristCtrl.avars:rx
+erase 3
+typeslow 0
+key enter
+hold 3
+expect value ShoulderCtrl avars:ry 0 0.01
+expect value ElbowCtrl avars:ry 0 0.01
+expect value WristCtrl avars:rx 0 0.01
+glide $GRAPH_EMPTY
+menu $GRAPH_EMPTY
+tap menu wedge:more
+tap menu wedge:workspace
+tap menu wedge:workspace.rig.rig
+hold 10
+wait 10
+rec on
+hold 8
+say: Welcome back! The cord ends follow the arm now. This time, a cloth mover makes the rest of each cord hang and swing, and we'll tune how it settles.
+hold 15
+# The cloth mover.
+say: ^Right-click a cord, open Add operator, then Simulate, and pick Cloth.
+menuon world -0.008,0.061,0.348
+tap menu wedge:operators.add
+tap menu wedge:operators.family.simulate
+tap menu wedge:operators.add.RigExecClothMover
+hold 10
+say: It goes on after the matrix movers, so the cloth starts from wherever they've carried the ends.
+hold 8
+say: And whoa, the cords just dropped right out of the shot! Nothing's holding them yet, so they fall.
+hold 12
+say: Subsets is still open. ^Select pins, and tap Pin on the cloth. Every plugged-in end now holds its cord.
+tap subsets row:pins 12
+tap subsets pin:CordStrips_cloth 12
+hold 12
+say: Better, but they still aren't hanging down. They're all yanked off the same way, way too hard. That's gravity.
+hold 20
+# Gravity: the scene is in metres, Z up.
+say: The cloth's settings live in the outliner, so ^switch to the graph and select CordStrips_cloth.
+glide $VIEW_EMPTY
+menu $VIEW_EMPTY
+tap menu wedge:workspace
+tap menu wedge:workspace.rig.graph
+hold 10
+tap outliner row:CordStrips_cloth 14
+say: Here are the cloth's dials: ^gravity, damping, how easily the cords bend, and a few more.
+glide outliner value:CordStrips_cloth.inputs:gravity 12
+hold 4
+glide outliner value:CordStrips_cloth.inputs:damping 10
+hold 4
+glide outliner value:CordStrips_cloth.inputs:bendCompliance 10
+hold 8
+say: Out of the box, gravity pulls along Y, in centimetres. This arm is in metres, with Z pointing up, so ^gravity becomes 0, 0, minus 9.81.
+tap outliner value:CordStrips_cloth.inputs:gravity
+erase 12
+typeslow (0, 0, -9.81)
+key enter
+hold 3
+say: ^Back to the Rig workspace.
+menuon noodles node:CordStrips_cloth
+tap menu wedge:more
+tap menu wedge:workspace
+tap menu wedge:workspace.rig.rig
+hold 10
+say: There we go. Now the cords hang straight down, like real cables.
+hold 30
+# Key the elbow so the cords have something to swing from.
+say: To see them swing, the arm has to move. ^In the graph, select ElbowCtrl, and tap the Set Type next to avars ry, so what we type becomes a key.
+glide $VIEW_EMPTY
+menu $VIEW_EMPTY
+tap menu wedge:workspace
+tap menu wedge:workspace.rig.graph
+hold 10
+tap outliner row:ElbowCtrl 14
+tap outliner settype:ElbowCtrl.avars:ry 10
+hold 6
+say: ^Frame 1, a key at 0.
+tap outliner value:ElbowCtrl.avars:ry
+erase 3
+typeslow 0
+key enter
+hold 3
+say: ^Thirty frames on, bend it up to 70,
+step 29
+tap outliner value:ElbowCtrl.avars:ry
+erase 3
+typeslow 70
+key enter
+hold 3
+say: ^and thirty frames after that, back down to 0.
+step 30
+tap outliner value:ElbowCtrl.avars:ry
+erase 3
+typeslow 0
+key enter
+hold 3
+hold 8
+# Plays: assemble.py slows a cue's steps when its words outlast them, so
+# a line said over a play is kept short, or gets a second play, to keep
+# the cloth at its recorded speed.
+# Damping 2, its default: the swing outlasts the 16-frame window.
+say: ^Back to the Rig workspace. Damping is still at its default, 2.
+glide $GRAPH_EMPTY
+menu $GRAPH_EMPTY
+tap menu wedge:more
+tap menu wedge:workspace
+tap menu wedge:workspace.rig.rig
+hold 10
+say: ^Home, and play.
+key home
+hold 4
+play 90
+hold 8
+say: ^Watch it again. They're still swinging when the arm stops, then suddenly snap still.
+key home
+hold 4
+play 119
+hold 40
+say: ^That's the window. Each frame is worked out from the sixteen before it, so a swing older than that gets dropped.
+key home
+hold 4
+play 110
+hold 8
+key home
+hold 4
+play 110
+hold 8
+# Damping 30: far too much.
+say: More damping drains the swing faster. Let's try way too much first. ^In the graph, select the cloth, and set damping to 30.
+glide $VIEW_EMPTY
+menu $VIEW_EMPTY
+tap menu wedge:workspace
+tap menu wedge:workspace.rig.graph
+hold 10
+tap outliner row:CordStrips_cloth 14
+tap outliner value:CordStrips_cloth.inputs:damping
+erase 3
+typeslow 30
+key enter
+hold 3
+expect value CordStrips_cloth inputs:damping 30 0.01
+say: ^Back to Rig, home, and play.
+menuon noodles node:CordStrips_cloth
+tap menu wedge:more
+tap menu wedge:workspace
+tap menu wedge:workspace.rig.rig
+hold 10
+key home
+hold 4
+play 90
+hold 8
+say: ^Now they barely swing at all, like they're moving through honey.
+key home
+hold 4
+play 110
+hold 20
+# Damping 8: settles inside the window.
+say: The sweet spot is in between. ^Damping 8.
+glide $VIEW_EMPTY
+menu $VIEW_EMPTY
+tap menu wedge:workspace
+tap menu wedge:workspace.rig.graph
+hold 10
+tap outliner row:CordStrips_cloth 14
+tap outliner value:CordStrips_cloth.inputs:damping
+erase 3
+typeslow 8
+key enter
+hold 3
+expect value CordStrips_cloth inputs:damping 8 0.01
+say: ^Home, and play. Keep an eye on the cords after the arm stops.
+menuon noodles node:CordStrips_cloth
+tap menu wedge:more
+tap menu wedge:workspace
+tap menu wedge:workspace.rig.rig
+hold 10
+key home
+hold 4
+play 110
+hold 8
+say: ^That's the one. They swing with the elbow, trail behind as it drops, then come to rest well inside the window.
+key home
+hold 4
+play 110
+hold 8
+key home
+hold 4
+play 110
+hold 12
+# Bend compliance: softer, then undo.
+say: One more dial. Bend compliance sets how easily a cord bends. ^Back in the graph, raise it from 0.001 to 0.05.
+glide $VIEW_EMPTY
+menu $VIEW_EMPTY
+tap menu wedge:workspace
+tap menu wedge:workspace.rig.graph
+hold 10
+tap outliner row:CordStrips_cloth 14
+tap outliner value:CordStrips_cloth.inputs:bendCompliance
+erase 7
+typeslow 0.05
+key enter
+hold 3
+say: ^Rig workspace, home, and play.
+menuon noodles node:CordStrips_cloth
+tap menu wedge:more
+tap menu wedge:workspace
+tap menu wedge:workspace.rig.rig
+hold 10
+key home
+hold 4
+play 90
+hold 8
+say: ^Softer cords curl and flop around a lot more as they swing.
+key home
+hold 4
+play 110
+hold 20
+say: Great for loose wires, but these are chunky cables. ^So undo puts the stiffness back.
+tap view undo 14
+hold 10
+expect value CordStrips_cloth inputs:bendCompliance 0.001 0.0001
+say: ^And that's the cloth tuned. Damping is your main dial for how it settles.
+key home
+hold 4
+play 119
+hold 60
+say: Next time, we put the whole arm through its paces.
+hold 30

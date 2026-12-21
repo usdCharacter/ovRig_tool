@@ -83,14 +83,14 @@ def main():
     keys = "".join(f"<div><kbd>{esc(k)}</kbd><span>{esc(v)}</span></div>" for k, v in KEYS)
     body = "".join(lesson_html(l, videos.get(l["id"])) for l in lessons)
     total = sum(v["seconds"] for v in videos.values())
-    length = f"{round(total / 60)} minutes of narrated video" if videos else "four narrated lessons"
+    length = f"{round(total / 60)} minutes of narrated video" if videos else "six narrated lessons"
     note = ('<p class="note">Draft: the written course is complete; the lesson videos are recorded next, '
             'on the RTX PC that runs ovRig.</p>' if draft else "")
     page = f"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Rig a cyborg arm in ovRig</title>
-<meta name="claude:search" content="A narrated rigging course for ovRig, a standalone USD animation and rigging app. Four lessons rig a cyborg arm with controls and parent constraints in the node graph, mark the cord ends with geom subsets, and make the cords swing with matrix movers and a cloth mover.">
+<meta name="claude:search" content="A narrated rigging course for ovRig, a standalone USD animation and rigging app. Six lessons rig a cyborg arm with controls and parent constraints in the node graph, mark the cord ends with geom subsets, try each matrix mover as it goes on, tune a cloth mover until the cords settle, and finish with the arm in motion.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600&family=Inter:wght@400;600&display=swap" rel="stylesheet">
 <style>
@@ -129,7 +129,7 @@ footer{{padding:28px 20px 48px;color:var(--soft);font-size:14px}}
 </style></head><body>
 <header><div class="hero">
  <div><h1>Rig a cyborg arm in ovRig</h1>
- <p>Build a whole rig in ovRig, step by step: controls and parent constraints for the arm and every finger, geom subsets for the cord ends, and cords that swing with cloth, in {length}.</p>
+ <p>Build a whole rig in ovRig, step by step: controls and parent constraints for the arm and every finger, geom subsets for the cord ends, a demo of each mover as it goes on, cloth cords tuned until they settle, and the finished arm in motion, in {length}.</p>
  <p>Everything is made with ovRig's own tools: the node graph, the outliner, Subsets and the operators. The arm and its cord ribbons come in the starter file; nothing in it is rigged.</p>{note}</div>
  {hero()}
 </div></header>

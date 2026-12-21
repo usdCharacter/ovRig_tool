@@ -20,8 +20,8 @@ runs on are part of the starter file.
 | `starter/CyborgArm_start.usda` | The cyborg arm, nothing rigged: it references `cyborg_arm.usdc` (the arm in its neutral pose, palm down along minus X, metres, Z up), switches the tube cords off and adds `CordStrips`, one mesh of 13 flat ribbons, one per cord, with their ends in the cords' jacks. Frames 1 to 120 at 24 fps |
 | `starter/cyborg_arm.usdc` | The arm itself: socket, shoulder, elbow, wrist, three knuckles on each finger and the thumb, and the stand |
 | `starter/CyborgArm_start_strips.json` | Which ribbon is which cord, its rows and its points, for checking |
-| `storyboards/0*.story` | The four lessons, one run (`run: rig`) |
-| `tools/write_stories.py` | Writes the four storyboards; the lessons repeat the same few moves for every joint |
+| `storyboards/0*.story` | The six lessons, one run (`run: rig`) |
+| `tools/write_stories.py` | Writes the six storyboards; the lessons repeat the same few moves for every joint |
 | `calib.txt` | The empty spots where new nodes go and where menus open, the guest spots in lesson 4 and the radius drag |
 | `tools/make_page.py` | The course page, with videos once they exist |
 
@@ -47,12 +47,28 @@ The kit uses the animation course's tools as they are:
    `socket_ends` (9 ends), `upper_arm_ends` (8), `forearm_ends` (7) and
    `hand_ends` (2), tapped with Through on and a radius of about 4.5 cm, then
    all four poured into `pins`.
-4. **Cords that swing with cloth.** Three matrix movers on `CordStrips`
+4. **Cord ends that follow the arm.** Three matrix movers on `CordStrips`
    (`CordStrips_matrix`, `_matrix2`, `_matrix3`) wired to `ShoulderCtrl`,
-   `ElbowCtrl` and `WristCtrl`, weighted from the subsets with Subsets'
-   Weight cell; a cloth mover (`CordStrips_cloth`) after them, pinned by
-   `pins`, with gravity (0, 0, -9.81) and damping 8; keys on ElbowCtrl
-   avars ry at frames 1, 30 and 60 (0, 70, 0); then play.
+   `ElbowCtrl` and `WristCtrl`. Each is tried as it goes on: its control is
+   turned in the outliner (shoulder avars ry 30, elbow ry 50, wrist rx 30,
+   left posed), the Rig workspace shows the unweighted mover carrying the
+   whole mesh, then Subsets' Weight cell gives it its subset
+   (`upper_arm_ends`, `forearm_ends`, `hand_ends`) and only those ends
+   ride along.
+5. **Cloth that hangs, swings and settles.** Setup, not recorded, puts the
+   three controls back at rest. A cloth mover (`CordStrips_cloth`) after the
+   matrix movers, pinned by `pins`; its default gravity pulls the cords
+   along Y too hard, so gravity becomes (0, 0, -9.81). Keys on ElbowCtrl
+   avars ry at frames 1, 30 and 60 (0, 70, 0), then plays to compare
+   damping 2 (the swing outlasts the 16-frame window and snaps still),
+   30 (barely swings) and 8 (settles inside the window), and bend
+   compliance 0.05 (softer), undone back to 0.001.
+6. **The cyborg arm in motion.** Setup, not recorded, closes Subsets and
+   keys a move in the graph: shoulder avars ry 0, 30, 10, 0 at 1, 40, 90,
+   120; elbow adds 45 at 90 and 0 at 120 to lesson 5's keys; wrist avars rx
+   0, -25, 20, -20, 0 at 1, 30, 60, 90, 120; the twelve curling finger
+   controls avars rx 0, 0, 45, 0 at 1, 50, 70, 100. Then it plays twice,
+   orbits with Alt-drag and plays twice more.
 
 ## Steps
 
@@ -69,10 +85,10 @@ and the frames out of git.
 3. **Expand and run once to check the spots.**
    ```
    python T/expand.py --calib R/calib.txt --frames D:/ovrig_rig_frames --out R/build R/storyboards/0*.story
-   for %s in (01_arm_controls 02_fingers 03_subsets 04_cords) do mkdir D:\ovrig_rig_frames\%s
+   for %s in (01_arm_controls 02_fingers 03_subsets 04_cord_ends 05_cloth 06_finale) do mkdir D:\ovrig_rig_frames\%s
    ovrig --layer D:/ovrig_rig_work/CyborgArm_start.usda --size 1600x900 --workspace rig.graph --script R/build/rig.script > D:/ovrig_rig_frames/run.log
    ```
-   About 5,500 frames. Look through the stills and the log (`ovrig:
+   About 8,600 frames. Look through the stills and the log (`ovrig:
    FAILED:` lines, and any step that found nothing to tap). Move any
    `calib.txt` spot that landed on a node or a panel, set `RADIUS_STEP` so
    the Subsets panel reads a radius near 0.045, then expand again, start
@@ -88,37 +104,36 @@ and the frames out of git.
    publish `index.html` with every `*.mp4` and `*.jpg` in `R/site` as a new
    draft page. It is not the animation course's page.
 
-## Not yet run in the real app
+## First run notes
 
-None of these lessons has run in ovRig yet, so the first run is also the
-test. Check:
+Lessons 1 to 3 have run in ovRig and were recorded. Lessons 4 to 6 were
+written after that run, so their first run is also their test. Narration
+for lessons 1 to 3 is unchanged, and `narrate.py` keeps WAVs that are
+already there. Check:
 
-- **Building and the C++ change.** The constraint's `rigExec:moves` and its
-  test, and that a parent constraint gives its joint the control's frame
-  exactly (FBX style, no offsets). The controls' rest values are the joints'
-  own frames, worked out from `cyborg_arm.usdc`, so a joint should not jump
-  when its constraint is wired.
-- **Nested controls.** `ElbowCtrl` lives inside `ShoulderCtrl` and the
-  finger controls inside `WristCtrl`; check that their rest values are taken
-  from the parent control and that the constraints inside them evaluate.
-- **The graph.** That the marking menu on a node has Node, Enter and Frame
-  all, and on empty graph space Bring in and Workspace; that Tab makes the
-  node at the pointer; the breadcrumb row with six folders deep
-  (`crumb:WristCtrl`); and the empty spots in `calib.txt`, above all the
-  fifteen inside `WristCtrl` and `GUEST_1`, `GUEST_2` after Frame all.
-- **The outliner.** That a control's `rest:*`, `avars:*` and
-  `guide:scale*` show under it, and that a value typed with several
-  controls selected goes to all of them as one undo step (the fist's undo).
-- **Lesson 3's taps.** That each `tap world` with Through on takes the end
-  of the cord it aims at, and not a cord passing in front; the points are
-  two rows in from each plugged-in end. That `pull ... field:radius`
-  grows the radius by the expected amount.
-- **Lesson 4.** That adding a matrix mover switches to the graph with it
-  selected, its transform pin name (`rigExec:transform`), the Weight and
-  Pin cells, the typed gravity `(0, 0, -9.81)`, that the Set Type tap
-  makes the typed values keys at the current frame, and that the cloth
-  stays steady while stepping through 90 frames. If it jitters, raise
-  damping or substeps.
+- **Each switch back to Rig: Rig** opens the workspace ring on a node by
+  name (the control just posed, or `CordStrips_cloth`), so it never lands
+  on a node by accident. Lesson 5's setup and the keys before lesson 6 use
+  `$VIEW_EMPTY` with the arm posed; check it is still empty sky.
+- **Lesson 4's demos.** That an unweighted matrix mover carries the whole
+  `CordStrips` mesh (its default weight is 1), that Weight brings all but
+  the subset's ends back, and that the narration matches what the frames
+  show. The wrist's bend is taken to be avars rx, like the fingers' curl;
+  if it rolls the hand instead, use the axis that bends it and change the
+  lines that name it.
+- **Lesson 5's cloth.** The line after Pin says the cords are pulled off
+  one way, too hard: check that is what shows. With damping 2 the cords
+  should still be swinging when the elbow stops at frame 60 and snap still
+  about 16 frames later; with 30 barely swing; with 8 settle smoothly. If
+  bend compliance 0.05 looks no different from 0.001, try a larger value
+  and say it in the line. Undo must take back only the bend compliance.
+- **Lesson 6's move.** The keys are checked at frames 40, 70 and 90
+  (`expect value`). Check that the hand stays in the shot at the top of
+  the move (dolly out before the first play if not) and that the orbit
+  shows the arm from a new side.
+- **Plays at their recorded speed.** `assemble.py` slows a cue's steps when
+  its words outlast them, so each line said over a play is short or has a
+  second play. If a take comes out longer, add a play or trim the words.
 - **Playback.** As in the animation course, play is shown by stepping
   frames, so the cloth is solved frame by frame as it would be when
   scrubbing.

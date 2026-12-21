@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Writes the four rigging storyboards into DIR:
+"""Writes the six rigging storyboards into DIR:
 
     python tutorial/rigging/tools/write_stories.py tutorial/rigging/storyboards
 
@@ -354,95 +354,320 @@ s.say("And that's every plugged-in end, all in one place. Next time, we make the
 s.add("hold 30")
 s.write("03_subsets.story")
 
+# ---------------------------------------------------------------- lessons 4 to 6
+# The movers are tried as they go on: a control is turned in the outliner
+# (Rig: Graph), and what the mover does is seen in Rig: Rig, which has the
+# viewport but no outliner. The workspace ring opens on a node by name, so
+# a switch from the graph opens it on a node that is in view.
+FINGER_CTRLS = [c for spec in FINGERS[:4] for c in spec[2]]   # the twelve that curl
+
+
+def add_mover(s, family, op):
+    s.add(f"menuon {LOW}", "tap menu wedge:operators.add",
+          f"tap menu wedge:operators.family.{family}",
+          f"tap menu wedge:operators.add.{op}", "hold 10")
+
+
+def frame_all(s, node):
+    s.add(f"menuon noodles node:{node}", "tap menu wedge:noodles.frame", "hold 8")
+
+
+def to_graph(s):
+    # From the viewport's empty sky: the ring has no Node wedge there.
+    s.workspace("$VIEW_EMPTY", "rig.graph", more=False)
+
+
+def to_rig(s, node):
+    s.workspace(f"noodles node:{node}", "rig.rig")
+
+
+def pick(s, ctrl, glide=12):
+    s.add(f"tap outliner row:{ctrl} {glide}")
+
+
+def pick_fingers(s, glide=8):
+    s.add(f"tap outliner row:{FINGER_CTRLS[0]} {glide}")
+    for ctrl in FINGER_CTRLS[1:]:
+        s.add(f"tap outliner row:{ctrl} 4 shift")
+
+
+def play(s, frames, after=10):
+    s.add("key home", "hold 4", f"play {frames}", f"hold {after}")
+
+
 # ---------------------------------------------------------------- lesson 4
 s = Story()
-s.add("title: Lesson 4: Cords that swing with cloth",
-      "summary: Add three matrix movers so the plugged-in cord ends follow the shoulder, elbow and wrist controls, weight each one from its subset, add a cloth mover pinned by the pins subset, set its gravity and damping, then key the elbow and watch the cords swing.",
+s.add("title: Lesson 4: Cord ends that follow the arm",
+      "summary: Add a matrix mover for the shoulder, the elbow and the wrist. Wire each one to its control, turn that control to see what the mover does, then weight it from its subset so only its own cord ends ride along.",
       "# Lesson 3 left the app in Rig: Rig with Subsets open.",
       "rec on",
       "hold 8")
-s.say("Welcome back! Last lesson we marked where every cord is plugged in. Now let's make them move.")
+s.say("Welcome back! Last time we marked where every cord plugs in. Now let's make those ends follow the arm.")
 s.add("hold 15")
-s.say("This takes two kinds of mover. Matrix movers carry the plugged-in ends along with the arm, and a cloth mover lets the rest of each cord hang and swing.")
+s.say("That's the job of a matrix mover. It takes the points you give it and moves them exactly the way a control moves. We'll add one for each part of the arm, and try each one out as we go.")
 s.add("hold 20")
 s.add("# Matrix mover one: the upper arm.")
 s.say("^Right-click a cord, open Add operator, then Bind, and pick Matrix.")
-s.add(f"menuon {LOW}", "tap menu wedge:operators.add", "tap menu wedge:operators.family.bind",
-      "tap menu wedge:operators.add.RigExecMatrixMover", "hold 10")
+add_mover(s, "bind", "RigExecMatrixMover")
 s.say("ovRig jumps to the graph with the new mover selected. ^Right-click it and pick Frame all, so we can see the rig's controls too.")
-s.add("menuon noodles node:CordStrips_matrix", "tap menu wedge:noodles.frame", "hold 8")
-s.say("^Drag its transform pin onto ShoulderCtrl. This one moves points with the upper arm.")
+frame_all(s, "CordStrips_matrix")
+s.say("^Drag its transform pin onto ShoulderCtrl. Now this mover copies whatever the shoulder does.")
 s.wire("CordStrips_matrix", "transform", "ShoulderCtrl")
 s.add("hold 6")
-s.add("# Matrix movers two and three: the forearm and the hand.")
-s.say("We need two more, for the forearm and the hand. ^Back to the Rig workspace,")
-s.workspace("noodles node:CordStrips_matrix", "rig.rig")
-s.say("^and add a second matrix mover the same way.")
-s.add(f"menuon {LOW}", "tap menu wedge:operators.add", "tap menu wedge:operators.family.bind",
-      "tap menu wedge:operators.add.RigExecMatrixMover", "hold 8")
-s.add("menuon noodles node:CordStrips_matrix2", "tap menu wedge:noodles.frame", "hold 6")
+s.say("Let's try it out. ^Select ShoulderCtrl in the outliner, and set avars ry to 30 to raise the shoulder.")
+pick(s, "ShoulderCtrl")
+s.value("ShoulderCtrl", "avars:ry", "30", old=2)
+s.add("expect value ShoulderCtrl avars:ry 30 0.01")
+s.say("^Now over to the Rig workspace to see it.")
+to_rig(s, "ShoulderCtrl")
+s.add("keep points")
+s.say("The arm lifts, and look, every single cord comes along with it, even the ones plugged into the socket. ^Their jacks are empty now! Until we weight it, a matrix mover moves every point on the mesh.")
+s.add(f"glide world {SOCKET[0]} 16", "hold 30")
+s.say("We only want the upper arm's ends. Subsets is still open, so ^select upper_arm_ends, and tap Weight with this mover.")
+s.add("tap subsets row:upper_arm_ends 12", "tap subsets weight:CordStrips_matrix 12", "hold 8")
+s.add("expect points moved 0.05")
+s.say("That's more like it. Only the eight ends plugged into the upper arm ride along with it. ^The rest of each cord stays where it was, and just stretches to reach them.")
+s.add(f"glide {LOW} 16", "hold 30")
+s.add("# Matrix mover two: the forearm. The shoulder stays raised.")
+s.say("Next up, the forearm. ^Right-click a cord and add another matrix mover the same way.")
+add_mover(s, "bind", "RigExecMatrixMover")
+frame_all(s, "CordStrips_matrix2")
 s.say("ElbowCtrl sits inside the shoulder's control, so ^bring it in as a guest,")
 s.bring("GUEST_1", "ElbowCtrl")
 s.say("^and drag this mover's transform pin onto it.")
 s.wire("CordStrips_matrix2", "transform", "ElbowCtrl")
 s.add("hold 6")
-s.say("^One more for the hand.")
-s.workspace("noodles node:CordStrips_matrix2", "rig.rig")
-s.add(f"menuon {LOW}", "tap menu wedge:operators.add", "tap menu wedge:operators.family.bind",
-      "tap menu wedge:operators.add.RigExecMatrixMover", "hold 8")
-s.add("menuon noodles node:CordStrips_matrix3", "tap menu wedge:noodles.frame", "hold 6")
+s.say("^Select ElbowCtrl, and bend the elbow to 50.")
+pick(s, "ElbowCtrl")
+s.value("ElbowCtrl", "avars:ry", "50", old=2)
+s.add("expect value ElbowCtrl avars:ry 50 0.01")
+s.say("^Back to the Rig workspace.")
+to_rig(s, "ElbowCtrl")
+s.say("Same story as before. Until it's weighted, the new mover swings the whole mesh along with the forearm.")
+s.add("hold 30")
+s.say("^Select forearm_ends, and tap Weight with the second mover.")
+s.add("tap subsets row:forearm_ends 12", "tap subsets weight:CordStrips_matrix2 12", "hold 8")
+s.say("Now the forearm's seven ends follow the forearm, and the upper arm's ends still follow the upper arm.")
+s.add("hold 30")
+s.add("# Matrix mover three: the hand. The shoulder and the elbow stay posed.")
+s.say("^And one more, for the hand.")
+add_mover(s, "bind", "RigExecMatrixMover")
+frame_all(s, "CordStrips_matrix3")
 s.say("^Bring in WristCtrl and wire it up.")
 s.bring("GUEST_2", "WristCtrl")
 s.wire("CordStrips_matrix3", "transform", "WristCtrl")
-s.add("hold 10")
-s.add("# The cloth mover.")
-s.say("Now the cloth. ^Back in the Rig workspace, right-click a cord, Add operator, Simulate, and Cloth.")
-s.workspace("noodles node:CordStrips_matrix3", "rig.rig")
-s.add(f"menuon {LOW}", "tap menu wedge:operators.add", "tap menu wedge:operators.family.simulate",
-      "tap menu wedge:operators.add.RigExecClothMover", "hold 10")
-s.say("It goes on after the matrix movers, so the cloth starts from wherever they've carried the ends.")
-s.add("hold 10")
-s.say("And whoa, the cords just dropped right out of the shot! Nothing's holding them up yet, so they fall. We'll fix that right now.")
-s.add("hold 12")
-s.add("# Pins and weights, from the subsets, still open from last time.")
-s.say("Subsets is still open from last time. ^Select pins, and tap Pin on the cloth. Every plugged-in end now holds its cord in place.")
-s.add("tap subsets row:pins 12", "tap subsets pin:CordStrips_cloth 12", "hold 12")
-s.say("Now we tell each matrix mover which ends are its own. ^Select upper_arm_ends, and tap Weight with the first one. Those ends now follow the shoulder.")
-s.add("tap subsets row:upper_arm_ends 12", "tap subsets weight:CordStrips_matrix 12", "hold 8")
-s.say("^Forearm_ends gets the second mover,")
-s.add("tap subsets row:forearm_ends 12", "tap subsets weight:CordStrips_matrix2 12", "hold 6")
-s.say("^and hand_ends the third.")
+s.add("hold 6")
+s.say("^Select WristCtrl, and bend the wrist: avars rx, 30.")
+pick(s, "WristCtrl")
+s.value("WristCtrl", "avars:rx", "30", old=2)
+s.add("expect value WristCtrl avars:rx 30 0.01")
+s.say("^Into the Rig workspace,")
+to_rig(s, "WristCtrl")
+s.say("and there goes the whole mesh again, riding along with the hand this time.")
+s.add("hold 25")
+s.say("^Select hand_ends, and tap Weight with the third mover.")
 s.add("tap subsets row:hand_ends 12", "tap subsets weight:CordStrips_matrix3 12", "hold 8")
-s.say("The socket ends don't need a mover. The socket never moves.")
-s.add("hold 10")
-s.add("# Gravity and damping: the scene is in metres, Z up.")
-s.say("The cloth's settings live in the outliner, so ^switch to the graph and select CordStrips_cloth.")
-s.workspace("$VIEW_EMPTY", "rig.graph", more=False)
-s.add("tap outliner row:CordStrips_cloth 14", "hold 6")
-s.say("Out of the box, gravity points down Y in centimetres. This arm is in metres, with Z up, so ^gravity becomes 0, 0, minus 9.81.")
-s.value("CordStrips_cloth", "inputs:gravity", "(0, 0, -9.81)", old=12)
-s.say("^And damping goes up to 8, so the cords settle instead of bouncing forever.")
-s.value("CordStrips_cloth", "inputs:damping", "8")
+s.say("And the socket's ends don't need a mover at all. ^The socket never moves.")
+s.add(f"glide world {SOCKET[0]} 16", "hold 12")
+s.say("So now every plugged-in end rides with its own part of the arm. ^But the rest of each cord is left hanging where it started, stretched out to reach its ends. Making the cords hang and swing is the cloth mover's job, and that's next time.")
+s.add(f"glide {LOW} 16", "hold 40")
+s.write("04_cord_ends.story")
+
+# ---------------------------------------------------------------- lesson 5
+s = Story()
+s.add("title: Lesson 5: Cloth that hangs, swings and settles",
+      "summary: Add a cloth mover after the matrix movers, pin it with the pins subset, give it gravity for an arm in metres with Z up, key a bend of the elbow, then tune damping and bend compliance while the cords swing and settle.",
+      "# Lesson 4 left the shoulder, the elbow and the wrist posed in Rig: Rig.",
+      "# Setup, not recorded: put them back at rest. With both selected, one",
+      "# value goes to the shoulder's and the elbow's avars ry.",
+      "wait 4")
+to_graph(s)
+pick(s, "ShoulderCtrl", 8)
+s.add("tap outliner row:ElbowCtrl 8 shift")
+s.value("ShoulderCtrl", "avars:ry", "0", old=3)
+pick(s, "WristCtrl", 8)
+s.value("WristCtrl", "avars:rx", "0", old=3)
+s.add("expect value ShoulderCtrl avars:ry 0 0.01",
+      "expect value ElbowCtrl avars:ry 0 0.01",
+      "expect value WristCtrl avars:rx 0 0.01")
+s.workspace("$GRAPH_EMPTY", "rig.rig")
+s.add("wait 10",
+      "rec on",
+      "hold 8")
+s.say("Welcome back! The cord ends follow the arm now. This time, a cloth mover makes the rest of each cord hang and swing, and we'll tune how it settles.")
+s.add("hold 15")
+s.add("# The cloth mover.")
+s.say("^Right-click a cord, open Add operator, then Simulate, and pick Cloth.")
+add_mover(s, "simulate", "RigExecClothMover")
+s.say("It goes on after the matrix movers, so the cloth starts from wherever they've carried the ends.")
 s.add("hold 8")
-s.add("# Key the elbow, then play.")
-s.say("Time to animate. ^Select ElbowCtrl, and tap the Set Type next to avars ry, so what we type becomes a key.")
-s.add("tap outliner row:ElbowCtrl 14",
-      "tap outliner settype:ElbowCtrl.avars:ry 10", "hold 6")
+s.say("And whoa, the cords just dropped right out of the shot! Nothing's holding them yet, so they fall.")
+s.add("hold 12")
+s.say("Subsets is still open. ^Select pins, and tap Pin on the cloth. Every plugged-in end now holds its cord.")
+s.add("tap subsets row:pins 12", "tap subsets pin:CordStrips_cloth 12", "hold 12")
+s.say("Better, but they still aren't hanging down. They're all yanked off the same way, way too hard. That's gravity.")
+s.add("hold 20")
+s.add("# Gravity: the scene is in metres, Z up.")
+s.say("The cloth's settings live in the outliner, so ^switch to the graph and select CordStrips_cloth.")
+to_graph(s)
+pick(s, "CordStrips_cloth", 14)
+s.say("Here are the cloth's dials: ^gravity, damping, how easily the cords bend, and a few more.")
+s.add("glide outliner value:CordStrips_cloth.inputs:gravity 12", "hold 4",
+      "glide outliner value:CordStrips_cloth.inputs:damping 10", "hold 4",
+      "glide outliner value:CordStrips_cloth.inputs:bendCompliance 10", "hold 8")
+s.say("Out of the box, gravity pulls along Y, in centimetres. This arm is in metres, with Z pointing up, so ^gravity becomes 0, 0, minus 9.81.")
+s.value("CordStrips_cloth", "inputs:gravity", "(0, 0, -9.81)", old=12)
+s.say("^Back to the Rig workspace.")
+to_rig(s, "CordStrips_cloth")
+s.say("There we go. Now the cords hang straight down, like real cables.")
+s.add("hold 30")
+s.add("# Key the elbow so the cords have something to swing from.")
+s.say("To see them swing, the arm has to move. ^In the graph, select ElbowCtrl, and tap the Set Type next to avars ry, so what we type becomes a key.")
+to_graph(s)
+pick(s, "ElbowCtrl", 14)
+s.add("tap outliner settype:ElbowCtrl.avars:ry 10", "hold 6")
 s.say("^Frame 1, a key at 0.")
-s.value("ElbowCtrl", "avars:ry", "0")
+s.value("ElbowCtrl", "avars:ry", "0", old=3)
 s.say("^Thirty frames on, bend it up to 70,")
 s.add("step 29")
-s.value("ElbowCtrl", "avars:ry", "70")
+s.value("ElbowCtrl", "avars:ry", "70", old=3)
 s.say("^and thirty frames after that, back down to 0.")
 s.add("step 30")
-s.value("ElbowCtrl", "avars:ry", "0", old=2)
+s.value("ElbowCtrl", "avars:ry", "0", old=3)
 s.add("hold 8")
-s.say("^Back to the Rig workspace, home to frame 1, and play.")
+s.add("# Plays: assemble.py slows a cue's steps when its words outlast them, so")
+s.add("# a line said over a play is kept short, or gets a second play, to keep")
+s.add("# the cloth at its recorded speed.")
+s.add("# Damping 2, its default: the swing outlasts the 16-frame window.")
+s.say("^Back to the Rig workspace. Damping is still at its default, 2.")
 s.workspace("$GRAPH_EMPTY", "rig.rig")
-s.add("key home", "hold 6")
-s.say("^Watch the cords. The ends stay plugged in as the arm swings, and the rest of each cable hangs, lags behind, and settles.")
-s.add("play 90", "hold 20")
-s.say("And that's the whole rig: an arm, a hand, and cables that move like real ones, all built in ovRig. Thanks for watching, and have fun rigging!")
+s.say("^Home, and play.")
+play(s, 90, 8)
+s.say("^Watch it again. They're still swinging when the arm stops, then suddenly snap still.")
+play(s, 119, 40)
+s.say("^That's the window. Each frame is worked out from the sixteen before it, so a swing older than that gets dropped.")
+play(s, 110, 8)
+play(s, 110, 8)
+s.add("# Damping 30: far too much.")
+s.say("More damping drains the swing faster. Let's try way too much first. ^In the graph, select the cloth, and set damping to 30.")
+to_graph(s)
+pick(s, "CordStrips_cloth", 14)
+s.value("CordStrips_cloth", "inputs:damping", "30", old=3)
+s.add("expect value CordStrips_cloth inputs:damping 30 0.01")
+s.say("^Back to Rig, home, and play.")
+to_rig(s, "CordStrips_cloth")
+play(s, 90, 8)
+s.say("^Now they barely swing at all, like they're moving through honey.")
+play(s, 110, 20)
+s.add("# Damping 8: settles inside the window.")
+s.say("The sweet spot is in between. ^Damping 8.")
+to_graph(s)
+pick(s, "CordStrips_cloth", 14)
+s.value("CordStrips_cloth", "inputs:damping", "8", old=3)
+s.add("expect value CordStrips_cloth inputs:damping 8 0.01")
+s.say("^Home, and play. Keep an eye on the cords after the arm stops.")
+to_rig(s, "CordStrips_cloth")
+play(s, 110, 8)
+s.say("^That's the one. They swing with the elbow, trail behind as it drops, then come to rest well inside the window.")
+play(s, 110, 8)
+play(s, 110, 12)
+s.add("# Bend compliance: softer, then undo.")
+s.say("One more dial. Bend compliance sets how easily a cord bends. ^Back in the graph, raise it from 0.001 to 0.05.")
+to_graph(s)
+pick(s, "CordStrips_cloth", 14)
+s.value("CordStrips_cloth", "inputs:bendCompliance", "0.05", old=7)
+s.say("^Rig workspace, home, and play.")
+to_rig(s, "CordStrips_cloth")
+play(s, 90, 8)
+s.say("^Softer cords curl and flop around a lot more as they swing.")
+play(s, 110, 20)
+s.say("Great for loose wires, but these are chunky cables. ^So undo puts the stiffness back.")
+s.add("tap view undo 14", "hold 10")
+s.add("expect value CordStrips_cloth inputs:bendCompliance 0.001 0.0001")
+s.say("^And that's the cloth tuned. Damping is your main dial for how it settles.")
+play(s, 119, 60)
+s.say("Next time, we put the whole arm through its paces.")
+s.add("hold 30")
+s.write("05_cloth.story")
+
+# ---------------------------------------------------------------- lesson 6
+s = Story()
+s.add("title: Lesson 6: The cyborg arm in motion",
+      "summary: The finished rig at work: a short move keyed on the shoulder, the elbow, the wrist and the fingers, played from two angles while the cords swing and settle.",
+      "# Lesson 5 left the app in Rig: Rig on frame 111, the cloth selected and",
+      "# Subsets open. Setup, not recorded: close Subsets and key the move in",
+      "# the graph. Keys go in by time, so the value a field shows before",
+      "# typing is the last key's, held. ElbowCtrl's avars ry has keys from",
+      "# lesson 5 (1, 30 and 60), so it keys without its Set Type; tapping",
+      "# that would switch it back to the default.",
+      "wait 4",
+      "tap subsets close 8",
+      "key home",
+      "hold 4")
+to_graph(s)
+# Frame 1: switch the shoulder, the wrist and the fingers to keys, and key 0.
+pick(s, "ShoulderCtrl", 8)
+s.add("tap outliner settype:ShoulderCtrl.avars:ry 8", "hold 6")
+s.value("ShoulderCtrl", "avars:ry", "0", old=3)
+pick(s, "WristCtrl", 8)
+s.add("tap outliner settype:WristCtrl.avars:rx 8", "hold 6")
+s.value("WristCtrl", "avars:rx", "0", old=3)
+pick_fingers(s)
+s.add(f"tap outliner settype:{FINGER_CTRLS[0]}.avars:rx 8", "hold 6")
+s.value(FINGER_CTRLS[0], "avars:rx", "0", old=3)
+# (frame, control or "fingers", property, value, characters shown before)
+MOVE = [
+    (30, "WristCtrl", "avars:rx", "-25", 2),
+    (40, "ShoulderCtrl", "avars:ry", "30", 2),
+    (50, "fingers", "avars:rx", "0", 2),
+    (60, "WristCtrl", "avars:rx", "20", 4),
+    (70, "fingers", "avars:rx", "45", 2),
+    (90, "ShoulderCtrl", "avars:ry", "10", 3),
+    (90, "ElbowCtrl", "avars:ry", "45", 2),
+    (90, "WristCtrl", "avars:rx", "-20", 3),
+    (100, "fingers", "avars:rx", "0", 3),
+    (120, "ShoulderCtrl", "avars:ry", "0", 3),
+    (120, "ElbowCtrl", "avars:ry", "0", 3),
+    (120, "WristCtrl", "avars:rx", "0", 4),
+]
+now = 1
+for frame, who, prop, v, old in MOVE:
+    if frame > now:
+        s.add(f"step {frame - now}")
+        now = frame
+    if who == "fingers":
+        pick_fingers(s)
+        s.value(FINGER_CTRLS[0], prop, v, old=old)
+    else:
+        pick(s, who, 8)
+        s.value(who, prop, v, old=old)
+# Check the keys, at frames between them.
+s.add("key home", "step 39",
+      "expect value ShoulderCtrl avars:ry 30 0.01",
+      "step 30",
+      "expect value MiddleProxCtrl avars:rx 45 0.01",
+      "step 20",
+      "expect value ElbowCtrl avars:ry 45 0.01",
+      "key home")
+s.workspace("$GRAPH_EMPTY", "rig.rig")
+s.add("glide $VIEW_EMPTY", "click $VIEW_EMPTY", "key f quiet", "wait 10",
+      "rec on",
+      "hold 8")
+s.say("Welcome to the last lesson! The rig is done, so let's put it to work.")
+s.add("hold 12")
+s.say("I've keyed a short move on the shoulder, the elbow, the wrist and the fingers, the same way we keyed the elbow last time.")
+s.add("hold 20")
+s.say("^Here it is. Watch the cords.")
+play(s, 119, 15)
+s.say("^The arm reaches up, the hand flicks, and the fingers curl and open.")
+play(s, 119, 30)
+s.say("^Let's swing round for another angle. Hold Alt and drag.")
+s.add("dragby $VIEW_EMPTY 0.10 0.03 40 alt", "hold 8")
+s.say("^From here, watch each cord swing, trail behind, and settle.")
+play(s, 119, 15)
+s.say("^Every end stays plugged in the whole way through.")
+play(s, 119, 20)
+s.say("And that's the cyborg arm, fully rigged in ovRig: controls for the arm and every finger, subsets for the cord ends, matrix movers to carry them, and cloth to bring the cords to life. Thanks for watching, and have fun rigging!")
 s.add("hold 40")
-s.write("04_cords.story")
-print("wrote 4 storyboards")
+s.write("06_finale.story")
+print("wrote 6 storyboards")
