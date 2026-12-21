@@ -161,7 +161,9 @@ def lesson(seg, frames, meta, a):
     out = os.path.join(a.out, seg + ".mp4")
     subprocess.run([
         "ffmpeg", "-loglevel", "error", "-y", "-f", "concat", "-safe", "0", "-i", concat,
-        "-i", audio, "-vf", f"fps={FPS},format=yuv420p", "-c:v", "libx264", "-crf", str(a.crf),
+        # yuv420p needs an even width and height: a 1125-row window loses its last row.
+        "-i", audio, "-vf", f"fps={FPS},crop=trunc(iw/2)*2:trunc(ih/2)*2:0:0,format=yuv420p",
+        "-c:v", "libx264", "-crf", str(a.crf),
         "-preset", "slow", "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart",
         "-shortest", out], check=True)
     shutil.copy(os.path.join(work, f"f{min(len(frames) - 1, 3 * FPS):05d}.jpg"),
