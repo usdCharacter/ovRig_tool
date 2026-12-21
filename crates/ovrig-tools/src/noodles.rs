@@ -52,6 +52,9 @@ pub const EXPANSION: &str = "ui:nodegraph:node:expansionState";
 
 // UsdNoodles' node metrics (its RenderConfig), at 0.36 of their size.
 const TITLE_FONT: f32 = 17.0;
+/// The size a node's name is drawn at when the view is zoomed out too far
+/// for its title.
+const OVERVIEW_FONT: f32 = 12.0;
 const PIN_FONT: f32 = 13.0;
 const TYPE_FONT: f32 = 9.5;
 const MARGIN_H: f32 = 11.0;
@@ -2179,6 +2182,18 @@ impl Noodles {
                         LAYER + 3,
                     );
                 }
+            } else if inside(&head) {
+                // Zoomed too far out for the title: the name still reads,
+                // at a size of its own, just above the node.
+                let name = font::fit(
+                    &node.prim.name,
+                    rect.width().max(OVERVIEW_FONT * 8.0),
+                    OVERVIEW_FONT,
+                );
+                let at = Vec2::new(rect.min.x, rect.min.y - OVERVIEW_FONT * 1.3);
+                if area.contains(at) {
+                    list.text(at, OVERVIEW_FONT, fade(theme::TEXT, live), &name, LAYER + 3);
+                }
             }
             let dot = (PORT_WIDTH * 0.32 * self.scale).max(2.0);
             let pulled = |row: Option<usize>, input: bool| {
@@ -3213,6 +3228,30 @@ mod tests {
         let empty = Vec2::new(rig.tool.area.min.x + 3.0, rig.tool.area.max.y - 60.0);
         rig.tap(empty);
         assert_eq!(rig.session.selection.lead(), None);
+    }
+
+    #[test]
+    fn zoomed_out_too_far_for_titles_a_node_still_shows_its_name() {
+        let mut rig = Rig::new();
+        let name = rig.tool.nodes()[0].prim.name.clone();
+        let sized = |rig: &Rig, size: f32| {
+            let list = &rig.viewport.editor_overlay;
+            list.prims.iter().any(|p| {
+                p.kind == ovrig_types::draw::PrimKind::Text
+                    && (p.extra - size).abs() < 1e-3
+                    && list.text[p.first as usize..(p.first + p.count) as usize] == name
+            })
+        };
+        rig.tool.scale = 1.0;
+        rig.draw();
+        assert!(sized(&rig, TITLE_FONT), "the title reads at full size");
+        rig.tool.scale = 0.2;
+        rig.draw();
+        assert!(!sized(&rig, TITLE_FONT * 0.2), "no title too small to read");
+        assert!(
+            sized(&rig, OVERVIEW_FONT),
+            "the name is drawn at a size of its own"
+        );
     }
 
     #[test]
