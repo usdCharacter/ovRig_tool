@@ -31,7 +31,7 @@ before they're pinned) are met as discoveries.
 | `tools/write_stories.py` | Writes the six storyboards; the lessons repeat the same few moves for every joint |
 | `tools/add_tubes.py` | Gathers the 13 tube cords into `CordTubes` in the starter (needs OpenUSD's Python module); run again after the arm's cords change, then `hang_cords.py` |
 | `tools/hang_cords.py`, `tools/hang_cords.cpp` | Hangs `CordStrips` where the cloth mover settles them, with usdRig's own cloth solver, exactly the pins lesson 3's taps paint (from `taps.py`) and lesson 5's tether slack (0.2), writes the straight rest shape into `primvars:rest` and carries `CordTubes` along: `python3 R/tools/hang_cords.py R/starter/CyborgArm_start.usda` (needs OpenUSD's Python module, numpy and a C++17 compiler). It prints how far a still arm moves the strips over 144 frames, which should be near 0. Why straight: the cloth's tethers tie each free point to its nearest pinned point by a straight line in the rest shape. In the modelled shape that line cut across loops and bends, so the elbow cords were tied to both of their ends at once and tore and jittered as the elbow bent; laid out straight, each point is tied along its own strip to its nearer end |
-| `tools/taps.py` | Lesson 3's tap spots for the 26 cord ends (`write_stories.py` and `hang_cords.py` take them from here), and a check of what ovRig makes of each tap: `python3 R/tools/taps.py R/starter/CyborgArm_start.usda [--suggest]`. A tap takes the first face its ray meets if that face is a strip, else, with Through, the strips point nearest on screen, then the brush's 4.5 cm along the strip, then Grow and Shrink. The check taps every spot in windows 600 to 1080 pixels tall and with the camera moved a little, and fails if a tap lands on another cord or more than four rows from its end, if an end is left loose, or if the pins change with the window size; `--suggest` prints a spot that holds up for each end that fails. Run it after `hang_cords.py`. Why: a tap aimed at an end tucked behind another cord or the shell can land on the cord in front instead; four did, so four cords hung from one end, below the floor, and PowerMain whipped with the wrist |
+| `tools/taps.py` | Lesson 3's tap spots for the 26 cord ends (`write_stories.py` and `hang_cords.py` take them from here), and a check of what ovRig makes of each tap: `python3 R/tools/taps.py R/starter/CyborgArm_start.usda [--suggest]`. A tap takes the first face its ray meets if that face is a strip, else, with Through, the strips point nearest on screen, then the brush's radius along the strip (about 4.4 cm: six drags of `RADIUS_STEP` across the 1600 px window, scaled by the scene's size, as the Subsets panel does), then Grow and Shrink. The check taps every spot in windows 600 to 1080 pixels tall and with the camera moved a little, and fails if a tap lands on another cord or more than four rows from its end, if an end is left loose, if the pins change with the window size, or if they change within 0.1 mm of the radius (a point at the brush's edge can go either way in the app, and flips between hangs); each spot takes whole rows at its end, the same for 2 to 3 mm either side of the radius; `--suggest` prints a spot that holds up for each end that fails. Run it after `hang_cords.py`. Why: a tap aimed at an end tucked behind another cord or the shell can land on the cord in front instead; four did, so four cords hung from one end, below the floor, and PowerMain whipped with the wrist |
 | `calib.txt` | The empty spots where new nodes go and where menus open, the guest spots in lesson 4 and the radius drag |
 | `tools/make_page.py` | The course page, with videos once they exist |
 
@@ -57,11 +57,13 @@ The kit uses the animation course's tools as they are:
    outliner (the box on `CordTubes`' row) so the strips can be worked on.
    Subsets on `CordStrips`: point subsets
    `socket_ends` (9 ends), `upper_arm_ends` (8), `forearm_ends` (7) and
-   `hand_ends` (2), tapped with Through on and a radius of about 4.5 cm,
+   `hand_ends` (2), tapped with Through on and a radius of about 4.4 cm,
    each then grown and shrunk by a ring (Grow, Shrink), which fills in a
    point the brush left out at a strip's tip, then all four poured into
-   `pins`. They should come to 125, 115, 102 and 28 points, and `pins` to
-   370, every strip held at both ends; the subsets report shows the counts.
+   `pins`. They should come to 113, 102, 102 and 24 points, and `pins` to
+   341, every strip held at both ends by whole rows (the two wide black
+   cords also by the middle point of one more row); the subsets report
+   shows the counts.
 4. **Cord ends that follow the arm.** Three matrix movers on `CordStrips`
    (`CordStrips_matrix`, `_matrix2`, `_matrix3`) wired to `ShoulderCtrl`,
    `ElbowCtrl` and `WristCtrl`. Each is tried as it goes on: its control is
@@ -118,8 +120,11 @@ and the frames out of git.
    ```
    About 9,700 frames. Look through the stills and the log (`ovrig:
    FAILED:` lines, and any step that found nothing to tap). Move any
-   `calib.txt` spot that landed on a node or a panel, set `RADIUS_STEP` so
-   the Subsets panel reads a radius near 0.045, then expand again, start
+   `calib.txt` spot that landed on a node or a panel, check the Subsets
+   panel reads a radius of 0.044 after lesson 3's six drags (`taps.py`
+   works the brush out from `RADIUS_STEP` and the 1600 px window, so a
+   change to either changes the pins: run `hang_cords.py` and `taps.py`
+   again after one), then expand again, start
    from a fresh working copy and run again.
 4. **Pointer track.** `python T/pointer_track.py D:/ovrig_rig_frames/run.log --track R/build/track.json`
 5. **Narrate.** `python T/narrate.py --engine chatterbox R/build/narration.json R/build/voice`
@@ -165,8 +170,8 @@ Check:
   move nothing. If
   they sag or creep instead, the cloth has no rest shape (this branch's
   scene library adds it) or the starter's strips weren't hung with the
-  same pins: check the Subsets radius read near 0.045 in lesson 3 and the
-  subsets came to 125, 115, 102 and 28 points (`pins` 370), and run
+  same pins: check the Subsets radius read 0.044 in lesson 3 and the
+  subsets came to 113, 102, 102 and 24 points (`pins` 341), and run
   `hang_cords.py`, then `taps.py`, on a fresh starter. The outliner should show
   `rigExec:windowFrames` 144 on `CordStrips_cloth` (the `expect` line
   checks it); 16, the engine's default, means the scene library is older
@@ -176,8 +181,9 @@ Check:
   from the one before and no shiver: no point of a strip or a tube should
   wobble back and forth from frame to frame (in the lab, with ovRig's
   kernel, the largest such wobble, a fourth difference over 16, is under
-  0.5 mm on the strips in lessons 5 and 6 and on the wrapped tubes in
-  lesson 5, and 0.7 mm on the tubes in lesson 6's faster moves), and no strip
+  0.5 mm on the strips in lessons 5 and 6, 0.6 mm on the wrapped tubes in
+  lesson 5 and 1 mm, under half a pixel, on the tubes in lesson 6's faster
+  moves), and no strip
   should stretch more than a fifth past its rest length; with damping 0.5 still sway at frame 120; with 8 be
   still by about frame 75. Each frame solves the whole shot up to it, so
   the cloth takes a moment to draw.

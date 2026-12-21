@@ -13,13 +13,17 @@ meets something else first, or nothing, Through takes the strips point
 nearest the pointer on screen, within 10 pixels (points within a pixel of
 each other count as as near, and then the one nearest the eye wins). The
 brush then takes every point within its radius of the hit, along the strip.
+The radius is what lesson 3's six drags on the panel's radius make of it: a
+pixel of drag is the scene's diagonal x 0.0005, so with calib.txt's
+RADIUS_STEP in a 1600 pixel wide window it comes to about 0.0436 here.
 
 So a tap aimed at a cord end can land on another cord that passes in front
 of it, or, through the shell, on another end that sits as near on screen.
 Then that end is never pinned and its cord hangs from one end. The check
 below taps every spot for several window sizes and slightly moved cameras
 and fails if any tap lands off its own end, if an end is left loose, or if
-the pins come out different in a window of another size:
+the pins come out different in a window of another size or with a radius
+a tenth of a millimetre longer or shorter:
 
     python3 taps.py starter/CyborgArm_start.usda
 
@@ -37,22 +41,24 @@ try:
 except ImportError:  # write_stories.py needs only the spots
     np = Usd = UsdGeom = None
 
-SOCKET = ["0.155,0.000,0.987", "0.152,-0.043,0.974", "0.155,-0.042,1.008",
-          "0.143,0.015,0.961", "0.149,-0.018,0.945", "0.150,0.048,1.010",
-          "0.151,-0.035,1.029", "0.153,0.027,1.032", "0.142,0.047,0.989"]
-UPPER = ["-0.214,0.101,0.960", "-0.154,-0.091,0.934", "-0.214,0.051,0.920",
-         "-0.254,0.088,1.041", "-0.144,-0.117,0.997", "-0.273,0.029,0.902",
-         "-0.213,0.043,1.075", "-0.184,-0.109,0.963"]
-FORE = ["-0.451,0.050,0.931", "-0.497,0.074,1.035", "-0.469,0.060,0.926",
-        "-0.477,-0.026,1.091", "-0.567,0.000,0.914", "-0.514,0.002,0.913",
+SOCKET = ["0.145,0.000,0.995", "0.152,-0.043,0.974", "0.155,-0.044,1.006",
+          "0.128,0.014,0.967", "0.144,-0.018,0.953", "0.149,0.042,1.011",
+          "0.151,-0.037,1.027", "0.153,0.027,1.032", "0.142,0.047,0.989"]
+UPPER = ["-0.200,0.088,0.984", "-0.155,-0.090,0.933", "-0.218,0.051,0.911",
+         "-0.262,0.084,1.044", "-0.144,-0.117,0.997", "-0.273,0.027,0.912",
+         "-0.216,0.041,1.073", "-0.184,-0.109,0.963"]
+FORE = ["-0.450,0.050,0.929", "-0.494,0.065,1.037", "-0.468,0.064,0.920",
+        "-0.478,-0.024,1.092", "-0.567,0.000,0.912", "-0.514,0.002,0.913",
         "-0.574,0.057,1.001"]
-HAND = ["-0.604,0.060,0.986", "-0.641,-0.021,1.067"]
+HAND = ["-0.598,0.105,1.003", "-0.641,-0.021,1.067"]
 # Which plug each list is for, as the strips table names a strip end's plug.
 GROUPS = [("Socket", SOCKET), ("Shoulder", UPPER), ("Elbow", FORE), ("Wrist", HAND)]
 
 STRIPS = "/CyborgArm/CordStrips"
 TUBES = "/CyborgArm/CordTubes"
-RADIUS = 0.045  # lesson 3's brush radius, along the surface
+PULLS = 6  # lesson 3's drags on the Subsets panel's radius
+WIDTH = 1600  # the window's width in pixels (calib.txt)
+NEAR_RADIUS = 0.0001  # the pins should not change within this of the radius
 THROUGH_REACH = 10.0  # pixels
 FOV = 35.0  # the default camera's vertical field of view
 HEIGHTS = (600, 700, 780, 900, 1080)  # viewport heights tried, in pixels
@@ -73,6 +79,15 @@ def ends(table):
         assert len(mine) == len(spots), f"{plug}: {len(mine)} ends, {len(spots)} taps"
         out += [(plug, k, s, e) for k, (s, e) in enumerate(mine)]
     return out
+
+
+def radius_step():
+    """calib.txt's RADIUS_STEP: how far across each radius drag pulls."""
+    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "calib.txt")) as f:
+        for line in f:
+            if line.split("=")[0].strip() == "RADIUS_STEP":
+                return float(line.split("=")[1].split()[0])
+    raise ValueError("calib.txt has no RADIUS_STEP")
 
 
 def spot(text):
@@ -123,6 +138,10 @@ class Scene:
         corners8 = np.array([[(lo, hi)[c & 1][0], (lo, hi)[c >> 1 & 1][1], (lo, hi)[c >> 2 & 1][2]]
                              for c in range(8)])
         self.centre = corners8.mean(0)
+        # The brush radius lesson 3's drags make: a pixel is the drawn
+        # scene's diagonal x 0.0005.
+        self.span = float(np.linalg.norm(hi - lo))
+        self.radius_brush = PULLS * radius_step() * WIDTH * 0.0005 * self.span
         self.radius = max(0.5, float(np.linalg.norm(corners8 - self.centre, axis=1).max()))
         self.next_to = [set() for _ in self.points]
         self.edges = set()
@@ -184,8 +203,9 @@ class Scene:
         face = next(f for f, corners in enumerate(self.faces) if point in corners)
         return face, self.points[point]
 
-    def brush(self, face, position, radius=RADIUS):
+    def brush(self, face, position, radius=None):
         """The points within `radius` of the hit, along the surface."""
+        radius = self.radius_brush if radius is None else radius
         import heapq
         reach, heap = {}, []
         for c in self.faces[face]:
@@ -219,7 +239,7 @@ class Scene:
                     out.update((a, b))
         return out
 
-    def pins(self, radius=RADIUS, height=780):
+    def pins(self, radius=None, height=780):
         """For each strip point, the index in GROUPS of the subset that takes
         it, or -1 for a free point: each subset's taps, then Grow and Shrink,
         which fill in a point the brush left out at a strip's tip."""
@@ -314,6 +334,17 @@ def main():
                 shifty.update(s["name"] for s in table
                               if s["first_point"] <= i < s["last_row_first_point"] + 3)
     print(f"pins that change with the window size: {', '.join(sorted(shifty)) or 'none'}")
+    # A point right at the brush's edge can go either way in the app.
+    edgy = set()
+    for r in (scene.radius_brush - NEAR_RADIUS, scene.radius_brush + NEAR_RADIUS):
+        for i, (a, b) in enumerate(zip(part, scene.pins(radius=r))):
+            if a != b:
+                edgy.update(s["name"] for s in table
+                            if s["first_point"] <= i < s["last_row_first_point"] + 3)
+    print(f"brush radius {scene.radius_brush:.4f}; pins that change within"
+          f" {NEAR_RADIUS * 1000:.1f} mm of it: {', '.join(sorted(edgy)) or 'none'}")
+    counts = [sum(p == g for p in part) for g in range(len(GROUPS))]
+    print("subset points: " + ", ".join(f"{plug} {n}" for (plug, _), n in zip(GROUPS, counts)))
     loose = []
     for s in table:
         width = (s["last_row_first_point"] - s["first_point"]) // (s["rows"] - 1)
@@ -323,7 +354,7 @@ def main():
                 loose.append(f"{s['name']} {e}")
     print(f"{sum(p >= 0 for p in part)} of {len(part)} strip points pinned;"
           f" ends left loose: {', '.join(loose) or 'none'}")
-    sys.exit(1 if bad or loose or shifty else 0)
+    sys.exit(1 if bad or loose or shifty or edgy else 0)
 
 
 if __name__ == "__main__":

@@ -63,13 +63,13 @@ pull subsets field:radius $RADIUS_STEP 4
 pull subsets field:radius $RADIUS_STEP 4
 hold 6
 say: Now ^I tap each end plugged into the shoulder socket. There are nine of them.
-tap world 0.155,0.000,0.987 6
+tap world 0.145,0.000,0.995 6
 tap world 0.152,-0.043,0.974 6
-tap world 0.155,-0.042,1.008 6
-tap world 0.143,0.015,0.961 6
-tap world 0.149,-0.018,0.945 6
-tap world 0.150,0.048,1.010 6
-tap world 0.151,-0.035,1.029 6
+tap world 0.155,-0.044,1.006 6
+tap world 0.128,0.014,0.967 6
+tap world 0.144,-0.018,0.953 6
+tap world 0.149,0.042,1.011 6
+tap world 0.151,-0.037,1.027 6
 tap world 0.153,0.027,1.032 6
 tap world 0.142,0.047,0.989 6
 hold 12
@@ -83,13 +83,13 @@ tap subsets add:point 12
 typeslow upper_arm_ends
 key enter
 hold 4
-tap world -0.214,0.101,0.960 6
-tap world -0.154,-0.091,0.934 6
-tap world -0.214,0.051,0.920 6
-tap world -0.254,0.088,1.041 6
+tap world -0.200,0.088,0.984 6
+tap world -0.155,-0.090,0.933 6
+tap world -0.218,0.051,0.911 6
+tap world -0.262,0.084,1.044 6
 tap world -0.144,-0.117,0.997 6
-tap world -0.273,0.029,0.902 6
-tap world -0.213,0.043,1.075 6
+tap world -0.273,0.027,0.912 6
+tap world -0.216,0.041,1.073 6
 tap world -0.184,-0.109,0.963 6
 tap subsets grow 10
 tap subsets shrink 10
@@ -99,11 +99,11 @@ tap subsets add:point 12
 typeslow forearm_ends
 key enter
 hold 4
-tap world -0.451,0.050,0.931 6
-tap world -0.497,0.074,1.035 6
-tap world -0.469,0.060,0.926 6
-tap world -0.477,-0.026,1.091 6
-tap world -0.567,0.000,0.914 6
+tap world -0.450,0.050,0.929 6
+tap world -0.494,0.065,1.037 6
+tap world -0.468,0.064,0.920 6
+tap world -0.478,-0.024,1.092 6
+tap world -0.567,0.000,0.912 6
 tap world -0.514,0.002,0.913 6
 tap world -0.574,0.057,1.001 6
 tap subsets grow 10
@@ -114,7 +114,7 @@ tap subsets add:point 12
 typeslow hand_ends
 key enter
 hold 4
-tap world -0.604,0.060,0.986 6
+tap world -0.598,0.105,1.003 6
 tap world -0.641,-0.021,1.067 6
 tap subsets grow 10
 tap subsets shrink 10

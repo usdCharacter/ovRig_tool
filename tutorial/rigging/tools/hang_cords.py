@@ -23,10 +23,13 @@ the starter:
   so the script can run again).
 
 The cord ends are held still by the pins lesson 3 paints. taps.py works out
-what its taps take, as ovRig picks a tap and reaches 0.045 along the strip
-from it; the script paints those points on the hanging shape and settles
-again until the pins agree, so what lesson 3 pins is what the strips were
-hung with, and the cords don't drop when the cloth goes on. The tethers get
+what its taps take, as ovRig picks a tap and reaches the brush's radius
+(about 0.044, from lesson 3's drags) along the strip from it; the script
+holds the pinned points where they were modelled, paints the pins again on
+the hanging shape and settles again until they agree, so what lesson 3 pins
+is what the strips were hung with, and the cords don't drop when the cloth
+goes on. It stops if the pins flip between two hangs: a point then sits at
+the brush's edge, and that end's tap should move. The tethers get
 lesson 5's slack, 0.2.
 
 Run it after add_tubes.py, and again whenever the tubes or strips are
@@ -151,16 +154,24 @@ def settle(start, pinned):
 
 # Settle with the pins the taps paint on the strips as the starter has them
 # (the modelled shape, the first time), then repaint on the hanging shape and
-# settle again until the pinned points stop changing. A point or two right at
-# the brush's edge can flip back and forth; the cloth hangs the same either way.
-hanging, pinned, report = modelled, None, ""
-for round_ in range(3):
+# settle again until the pinned points stop changing. A pinned point sits where
+# it was modelled, in its jack: one pinned only after an earlier round let it
+# sag goes back there, or the cord's end would be held crumpled.
+hanging, pinned, report, seen = modelled, None, "", []
+for round_ in range(6):
     again = pins_on(strips.GetPointsAttr().Get() if round_ == 0 else hanging)
     if again == pinned:
         break
+    if again in seen:
+        sys.exit("the pins flip between hangs: a point sits right at the brush's edge;"
+                 " move that end's tap (taps.py) and run this again")
+    seen.append(again)
     pinned = again
-    hanging, report = settle(hanging, pinned)
+    start = [modelled[i] if pinned[i] else hanging[i] for i in range(n)]
+    hanging, report = settle(start, pinned)
     print(f"round {round_ + 1}: {sum(pinned)} of {n} points pinned")
+else:
+    sys.exit("the pins did not settle in six rounds")
 print(report, end="")
 
 # Carry each tube along its strip: a tube point keeps its place in the frame

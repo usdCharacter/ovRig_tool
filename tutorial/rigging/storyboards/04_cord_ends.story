@@ -38,7 +38,7 @@ tap menu wedge:workspace.rig.rig
 hold 10
 keep points
 say: Whoa, okay. The arm lifts, but every single strip comes along with it, even the ones plugged into the socket. ^Their jacks are empty now! So that's lesson one for me: until you weight it, a matrix mover moves every point on the mesh.
-glide world 0.155,0.000,0.987 16
+glide world 0.145,0.000,0.995 16
 hold 30
 say: I only want the upper arm's ends. Subsets is still open, so ^I select upper_arm_ends, and tap Weight with this mover.
 tap subsets row:upper_arm_ends 12
@@ -132,7 +132,7 @@ tap subsets row:hand_ends 12
 tap subsets weight:CordStrips_matrix3 12
 hold 8
 say: And the socket's ends don't need a mover at all, which took me a second to realise. ^The socket never moves.
-glide world 0.155,0.000,0.987 16
+glide world 0.145,0.000,0.995 16
 hold 12
 say: So now every plugged-in end rides with its own part of the arm. ^But the rest of each strip is left where it started, stretched out to reach its ends. Making them hang and swing is the cloth mover's job, and that's next time.
 glide world -0.011,0.060,0.243 16
