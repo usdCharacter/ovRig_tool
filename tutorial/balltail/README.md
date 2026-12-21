@@ -18,7 +18,7 @@ app or video.
 
 | Path | What it is |
 | --- | --- |
-| `starter/BallTail.usda` | The rigged ball: a body with eyes, and a tail of four tapering pieces with a ball at the tip. Controls: `Ball` (a circle round the body, moves it), `Squash` inside it (a diamond above the ball, its sx and sy squash and stretch the body, eyes and pupils about the ball's base) and `Tail1` to `Tail4`, each inside the one before, a circle at each piece's root. Matrix movers carry each mesh. Y up, the ball 2 units across, its base at the origin, the tail along minus X |
+| `starter/BallTail.usda` | The rigged ball: a body with eyes, and a big fluffy orange tail of four pieces, each a clump of fur tufts round a soft core, with cream tufts at the tip. Controls: `Ball` (a circle round the body, moves it), `Squash` inside it (a diamond above the ball, its sx and sy squash and stretch the body, eyes and pupils about the ball's base) and `Tail1` to `Tail4`, each inside the one before, a circle at each piece's root. Matrix movers carry each mesh, and the cream tip has a mover of its own on `Tail4`. The tail circles are drawn bigger than the fur so they stay easy to click. Y up, the ball 2 units across, its base at the origin, the tail along minus X |
 | `starter/BallTailShot.usda` | The shot: the ball referenced in, a floor and a wall behind it, empty curves on all nine avars of the six controls, frames 1 to 49 at 24 fps |
 | `storyboards/0*.story` | The five lessons, one run (`run: balltail`) |
 | `tools/make_starter.py` | Writes both starter files (no OpenUSD needed); run it again after changing the ball |

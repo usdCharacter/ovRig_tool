@@ -50,17 +50,25 @@ def lesson_html(lesson, video):
 </section>"""
 
 
+# The hero's tail: overlapping circles along a curl, growing towards the
+# middle like the starter's fur, the cream tip drawn over the last one.
+FUR = [(224, 94, 9), (208, 99, 12), (192, 108, 15), (174, 114, 18), (155, 112, 20),
+       (137, 104, 20), (120, 100, 18), (106, 102, 14)]
+
+
 def hero():
-    """A ball's hop as a dotted arc, with the ball and its curled tail at the
-    top."""
+    """A ball's hop as a dotted arc, with the ball and its curled fluffy tail
+    at the top."""
     arc = [(60 + i * 20, round(250 - 160 * (1 - ((i - 10) / 10) ** 2))) for i in range(21)]
     dots = "".join(f'<circle cx="{x}" cy="{y}" r="3"/>' for x, y in arc[::2])
-    return f"""<svg class="tl" viewBox="0 0 520 300" role="img" aria-label="A ball with a curled tail at the top of a dotted hop arc">
+    return f"""<svg class="tl" viewBox="0 0 520 300" role="img" aria-label="A ball with a curled fluffy tail at the top of a dotted hop arc">
   <rect x="0" y="0" width="520" height="300" rx="14" fill="#0c3242"/>
   <g stroke="#174a5e">{''.join(f'<line x1="0" y1="{y}" x2="520" y2="{y}"/>' for y in range(40, 300, 40))}</g>
   <line x1="20" y1="268" x2="500" y2="268" stroke="#9fbac4" stroke-width="3"/>
   <g fill="#ff9a2e">{dots}</g>
-  <path d="M232 92 C 200 96, 180 120, 150 112 S 112 82, 96 104" fill="none" stroke="#ff9a2e" stroke-width="12" stroke-linecap="round"/>
+  <g fill="#ff9a2e">{''.join(f'<circle cx="{x}" cy="{y}" r="{r}"/>' for x, y, r in FUR)}</g>
+  <g fill="#e8892a">{''.join(f'<circle cx="{x - 3}" cy="{y + r // 2}" r="{r // 2}"/>' for x, y, r in FUR[2:])}</g>
+  <g fill="#fae6bd"><circle cx="100" cy="104" r="12"/><circle cx="90" cy="98" r="7"/><circle cx="92" cy="112" r="7"/></g>
   <circle cx="260" cy="78" r="44" fill="#2a6be6"/>
   <ellipse cx="276" cy="68" rx="9" ry="12" fill="#ffffff"/><ellipse cx="296" cy="68" rx="9" ry="12" fill="#ffffff"/>
   <circle cx="279" cy="70" r="5" fill="#06222e"/><circle cx="299" cy="70" r="5" fill="#06222e"/>
@@ -130,8 +138,8 @@ footer{{padding:28px 20px 48px;color:var(--soft);font-size:14px}}
 </style></head><body>
 <header><div class="hero">
  <div><h1>Animate a ball with a tail in ovRig</h1>
- <p>Make a ball crouch, hop and land, then give it a tail that drags behind it and follows through, in {length}. Block the hop with keys typed in the avar panel, sharpen the contacts in the graph editor, add squash and stretch, turn the tail with the rotate gizmo and offset its keys so the bend rolls down to the tip. It's told by an animator new to ovRig, learning it as they go.</p>
- <p>The rigged ball comes in the starter file: a circle that moves it, a diamond that squashes it, and a circle on each of the tail's four pieces. Nothing in it is animated.</p>{note}</div>
+ <p>Make a ball crouch, hop and land, then give it a big fluffy tail that drags behind it and follows through, in {length}. Block the hop with keys typed in the avar panel, sharpen the contacts in the graph editor, add squash and stretch, turn the tail with the rotate gizmo and offset its keys so the bend rolls down to the tip. It's told by an animator new to ovRig, learning it as they go.</p>
+ <p>The rigged ball comes in the starter file: a circle that moves it, a diamond that squashes it, and a circle on each of the four pieces of its fluffy orange tail, which has a cream tip. Nothing in it is animated.</p>{note}</div>
  {hero()}
 </div></header>
 <nav><div class="scroll"><a href="#setup">Setup</a>{nav}<a href="#keys">Keys</a><a href="#missing">Not yet in ovRig</a></div></nav>

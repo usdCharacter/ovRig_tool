@@ -9,13 +9,13 @@ key home
 hold 4
 play 48 2
 say: A tail is loose, so it should drag behind whatever the ball does. I want to bend all four pieces at once. ^I click the circle at the tip,
-tap world /Shot/BallTail/Rig/Controls/Ball/Tail1/Tail2/Tail3/Tail4+0,0.22,0 10
+tap world /Shot/BallTail/Rig/Controls/Ball/Tail1/Tail2/Tail3/Tail4+0,0.68,0 10
 select Tail4
 hold 4
 say: ^then hold Shift and click the other three, working back to the root.
-tap world /Shot/BallTail/Rig/Controls/Ball/Tail1/Tail2/Tail3+0,0.28,0 8 shift
+tap world /Shot/BallTail/Rig/Controls/Ball/Tail1/Tail2/Tail3+0,0.62,0 8 shift
 hold 4
-tap world /Shot/BallTail/Rig/Controls/Ball/Tail1/Tail2+0,0.34,0 8 shift
+tap world /Shot/BallTail/Rig/Controls/Ball/Tail1/Tail2+0,0.48,0 8 shift
 hold 4
 tap world /Shot/BallTail/Rig/Controls/Ball/Tail1+-0.241,0.344,0 8 shift
 hold 4
