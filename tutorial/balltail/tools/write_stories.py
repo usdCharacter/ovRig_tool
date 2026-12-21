@@ -16,25 +16,39 @@ handles and buttons by name. Each click on a control is followed by a
 `select` of it by name, in case the click lands on the mesh instead.
 
 The narrator is new to ovRig and learning it as the lessons go, as in the
-rigging course. The keys and why they are what they are:
+rigging course. The shot: the ball waits on the left, crouches, takes off
+on frame 13, lands near the middle on 29 and bounces straight into a
+smaller hop, lands on 39 and skids to a stop on 45. The tail drags behind
+it all the way, and when the ball stops it keeps going: it flips up over
+the ball's back, flops down, bounces and settles. The keys and why they
+are what they are:
 
-- The ball's height (Ball, avars ty) is 0 on frames 1 and 13, 3.5 on 21
-  and 0 on 29. Lesson 2 makes the contacts sharp: frame 13's out handle and
-  frame 29's in handle get a slope of 3.5 / 4 frames = 0.875 a frame, with
-  the default third-of-the-segment length, which is the parabola a thrown
-  ball follows.
+- The ball's height (Ball, avars ty) is 0 on 13, 3.5 on 21, 0 on 29, 1.4
+  on 34 and 0 on 39. Lesson 2 breaks the handles at the three contacts and
+  turns the sides that face a hop steeply up. The big hop's handles have a
+  slope of 3.5 / 4 frames = 0.875 a frame, the small one's 1.4 / 2.5 =
+  0.56, each a third of its segment long: that is the parabola a thrown
+  ball follows, with the same gravity in both hops.
+- Its sideways place (Ball, tx) is -3 on 13, 0.5 on 29, 2.4 on 39 and 2.9
+  on 45. Lesson 2 makes the key on 29 Linear, which straightens the
+  segments on both sides of it, so the ball crosses at a steady speed in
+  the air (a little slower in the small hop) and only eases in the skid
+  from 39 to 45.
 - The squash control (Squash, sx and sy) crouches before take-off,
-  stretches into and out of the air and squashes on the landing.
+  stretches as it leaves and falls, squashes on each landing and is round
+  at the top of each hop. The ball's rz rocks it forward (minus) as it
+  skids to a stop, back past upright and level again.
 - The four tail controls (Tail1 at the root to Tail4 at the tip, each
   inside the one before) are turned together about their own roots, so
   the same rz on each curls the whole tail; +rz turns a piece's tip down.
-  The swings are big in the air, where there is room, and up off the
-  ground. A swing down on the ground stops at 6, the most that keeps the
-  fur off the floor when all four turn together (lesson 4's playback):
-  the tail slaps down on 32, bounces back up on 35, flops down on 38 and
-  settles on 41.
-  Lesson 5 slides Tail2's keys 2 frames later, Tail3's 4 and Tail4's 6, so
-  the last key is on frame 47 and the shot loops from 47 back to 1.
+  The tail does what the ball did a moment before: it winds up (up) in the
+  crouch, is dragged down as the ball rises, trails up as it falls, and on
+  the stop swings on up to -48, curled over the ball's back, then flops
+  down. A swing down while the ball is on the ground stops at 6, the most
+  that keeps the fur off the floor when all four turn together (lesson 4's
+  playback). Lesson 5 slides Tail2's keys 2 frames later, Tail3's 4 and
+  Tail4's 6, so every swing rolls from the root to the tip; the tip's last
+  key is on frame 68 of 70.
 """
 import math
 import os
@@ -63,16 +77,31 @@ TAIL_PTS = [f"world {TAILS[0]}+{0.85 * math.cos(T1_A):.3f},{0.85 * math.sin(T1_A
             f"world {TAILS[2]}+0,0.65,0",
             f"world {TAILS[3]}+0,0.5,0"]
 
+# The ball's keys (lessons 1 and 2): its place across and its height.
+BALL_TX = [(13, "-3"), (29, "0.5"), (39, "2.4"), (45, "2.9")]
+BALL_TY = [(13, "0"), (21, "3.5"), (29, "0"), (34, "1.4"), (39, "0")]
+# The contacts' handle ends in lesson 2, as (frame, value) on the graph: a
+# third of the segment out from the key, along the parabola's slope.
+BIG, SMALL = 8.0 / 3.0, 5.0 / 3.0            # a third of each half hop
+OUT_13 = (13 + BIG, 0.875 * BIG)
+IN_29 = (29 - BIG, 0.875 * BIG)
+OUT_29 = (29 + SMALL, 0.56 * SMALL)
+IN_39 = (39 - SMALL, 0.56 * SMALL)
+
 # The tail's keys, the same rz on all four pieces. Each turn is a drag on
 # the gizmo's Z ring, the one facing the camera in the front view, centred
 # on 45 degrees so it stays clear of the X and Y rings, which show edge on
 # as the gizmo's vertical and horizontal lines.
-TAIL_KEYS = [(1, 3), (9, -12), (13, 5), (16, 24), (21, 0), (25, -20), (29, -26),
-             (32, 6), (35, -22), (38, 6), (41, 3)]
+TAIL_KEYS = [(1, 4), (10, -12), (16, 18), (21, 0), (25, -16), (29, -14), (31, 10),
+             (34, 0), (37, -12), (39, -16), (41, -30), (44, -48), (48, -20), (51, 6),
+             (55, -14), (62, 4)]
 # Lesson 5: each piece's keys this many frames after Tail1's.
 OFFSETS = [("Tail2", 1, 2), ("Tail3", 2, 4), ("Tail4", 3, 6)]
-LOOP_END = 47
-LAST = 49
+LAST = 70
+
+
+def graph(point):
+    return f"graph:{point[0]:.3f},{point[1]:.3f}"
 
 
 class Story:
@@ -122,9 +151,19 @@ class Story:
 
 
 # ---------------------------------------------------------------- lesson 1
+BLOCK = [
+    (13, [("tx", "-3"), ("ty", "0")],
+     ["Here's the plan. It waits, takes off on frame 13 and lands near the middle on 29. Then it bounces straight into a smaller hop, lands on 39 and skids to a stop on 45. ^First, the take-off spot. On frame 13, I tap tx, type minus 3 and press Enter, so it starts over on the left,",
+      "^and ty 0, on the ground. Typing a value sets a key right there, on the current frame."]),
+    (21, [("ty", "3.5")], ["^Frame 21, the top of the big hop: ty 3.5."]),
+    (29, [("tx", "0.5"), ("ty", "0")], ["^Frame 29, it lands near the middle: tx 0.5,", "^ty 0."]),
+    (34, [("ty", "1.4")], ["^Frame 34, the top of the little hop: ty 1.4."]),
+    (39, [("tx", "2.4"), ("ty", "0")], ["^Frame 39, it lands again: tx 2.4,", "^ty 0."]),
+    (45, [("tx", "2.9")], ["^And frame 45, where it skids to a stop: tx 2.9."]),
+]
 s = Story()
-s.add("title: Lesson 1: Block out the hop",
-      "summary: Turn to a front view, select the ball's control and key its height in the avar panel: on the ground on frames 1 and 13, 3.5 up on frame 21 and back down on 29, then play the hop.",
+s.add("title: Lesson 1: Block out the hops",
+      "summary: Turn to a front view, select the ball's control and key where it goes in the avar panel: tx and ty for a take-off on frame 13, a big hop that lands on 29 and bounces straight into a small one, a landing on 39 and a skid to a stop on 45, then play it.",
       "run: balltail",
       f"range: 1 {LAST}",
       "# The app opens in the Animate workspace on a scratch copy of starter/BallTailShot.usda.",
@@ -132,14 +171,14 @@ s.add("title: Lesson 1: Block out the hop",
       "wait 40",
       "rec on",
       "hold 10")
-s.say("Hey! Today I'm animating a ball with a big fluffy tail in ovRig. I'm still pretty new to ovRig, so I'm learning it as I go. By the end, this ball will crouch, hop and land, and its tail will whip along behind it.")
+s.say("Hey! Today I'm animating a ball with a big fluffy tail in ovRig. I'm still pretty new to ovRig, so I'm learning it as I go. By the end, this ball will hop across the floor and skid to a stop, and its tail will flip right over its back.")
 s.add("hold 20")
 s.say("First, a straight front view. ^I hold Alt and drag to turn the camera,")
 s.add("orbitfront", "hold 4")
 s.say("^press F to frame the whole scene,")
 s.add("key f", "hold 4")
-s.say("^and scroll in a little.")
-s.add("scroll 0.5 0.4 4", "hold 10")
+s.say("^and scroll in a touch.")
+s.add("scroll 0.5 0.45 2", "hold 10")
 s.say("The ball has three kinds of handles. ^The big circle around it moves the whole ball,")
 s.add(f"glide {BALL_PT} 16", "hold 6")
 s.say("^the little diamond on top squashes and stretches it,")
@@ -147,88 +186,111 @@ s.add(f"glide {SQUASH_PT} 16", "hold 6")
 s.say("^and the four circles along the tail bend it, one piece each.")
 s.add(f"glide {TAIL_PTS[0]} 14", f"glide {TAIL_PTS[1]} 8", f"glide {TAIL_PTS[2]} 8",
       f"glide {TAIL_PTS[3]} 8", "hold 8")
-s.say("Let's start with the hop. ^I click the big circle to select the ball.")
+s.say("Let's start with the ball itself. ^I click the big circle to select it.")
 s.pick(BALL_PT, "Ball")
 s.add("hold 4")
-s.say("These rows next to it are its avars, the values an animator keys. ^ty is the ball's height.")
-s.add("glide avar row:ty 14", "hold 10")
-s.say("The plan: it sits still, takes off on frame 13, is at the top on frame 21 and lands on frame 29. ^So I go to frame 21,")
-s.frame(21)
-s.say("^tap ty's value, type 3.5 and press Enter.")
-s.hud("Ball", "ty", "3.5")
-s.add("hold 6")
-s.say("Typing a value sets a key right there, on the current frame. Now the ground. ^Frame 1, ty 0,")
-s.frame(1)
-s.hud("Ball", "ty", "0")
-s.say("^frame 13, 0 again, so it waits on the ground until then,")
-s.frame(13)
-s.hud("Ball", "ty", "0")
-s.say("^and frame 29, back down to 0.")
-s.frame(29)
-s.hud("Ball", "ty", "0")
-s.add("hold 8")
-s.say("Let's watch it. ^Home goes to the start, and play.")
+s.say("These rows next to it are its avars, the values an animator keys. ^tx slides the ball sideways,")
+s.add("glide avar row:tx 14", "hold 6")
+s.say("^and ty is its height.")
+s.add("glide avar row:ty 10", "hold 10")
+for frame, values, lines in BLOCK:
+    for n, ((channel, value), line) in enumerate(zip(values, lines)):
+        s.say(line)
+        if n == 0:
+            s.frame(frame)
+        s.hud("Ball", channel, value)
+    s.add("hold 4")
+s.add("hold 4")
+s.say("Let's watch. ^Home goes to the start, and play.")
 s.add("key home", "hold 4", f"play {LAST - 1}")
-s.say("It hops, but it floats. It drifts up off the ground, and it slows down before it lands, like it's on the moon. Let's fix that next.")
+s.say("It gets there, but it's mushy. It floats off the ground, it eases into every landing like it's on the moon, and it speeds up and slows down in the air. Let's fix that next.")
 s.add("hold 40")
-s.write("01_block_the_hop.story")
+s.write("01_block_the_hops.story")
 
 # ---------------------------------------------------------------- lesson 2
 s = Story()
-s.add("title: Lesson 2: Sharp contacts in the graph editor",
-      "summary: Open the graph editor on the ball's height, make the keys on frames 13 and 29 flat, break their handles and turn the side that faces the hop steeply up, so the ball leaves and hits the ground at full speed, then play.",
+s.add("title: Lesson 2: Sharp bounces, steady travel",
+      "summary: Open the graph editor on the ball, break the height curve's handles at the take-off, the bounce and the last landing and turn them steeply up, so the ball leaves and hits the ground at full speed, then make the sideways curve's key on frame 29 Linear so the ball crosses at a steady speed, and play.",
       "# Lesson 1 left the ball selected.",
       "rec on",
       "hold 8")
-s.say("Welcome back! My hop floats, and the place to fix that is the graph editor. ^With the ball selected, I press G to open it,")
+s.say("Welcome back! My hops float, and the place to fix that is the graph editor. ^With the ball selected, I press G to open it,")
 s.add("key g", "hold 6")
 s.say("^and A to fit every curve in view.")
 s.add("key a", "hold 10")
-s.say("This curve is the ball's height over time, and the bump is the hop. ^Look at frame 13, where it takes off. The curve leaves the ground gently, so the ball eases into the air.")
-s.add("glide graph_editor key:Ball.ty@13 16", "hold 12")
-s.say("A ball that's thrown leaves the ground at full speed and slows down as it rises. ^So I click the key on frame 13,")
+s.say("There are two curves. ^This one with the two bumps is the height, ty,")
+s.add("glide graph_editor key:Ball.ty@21 16", "hold 6")
+s.say("^and this one climbing across is tx, the ball sliding sideways.")
+s.add("glide graph_editor key:Ball.tx@39 16", "hold 8")
+s.say("^Look at frame 13, where it takes off. The height curve leaves the ground gently, so the ball eases into the air.")
+s.add("glide graph_editor key:Ball.ty@13 16", "hold 10")
+s.say("A thrown ball leaves the ground at full speed and slows down as it rises. ^So I click the key on frame 13,")
 s.add("tap graph_editor key:Ball.ty@13 8", "hold 4")
-s.say("^press Flat, so both its handles lie level and the ball sits still before it jumps,")
-s.add("tap graph_editor bar:flat 12", "hold 6")
-s.say("^and Break, so each handle can turn on its own.")
+s.say("^press Break, so each handle can turn on its own,")
 s.add("tap graph_editor bar:break 12", "hold 6")
-s.say("^Then I drag the right handle up steeply, so the curve shoots off the ground.")
-s.add("wire graph_editor out:Ball.ty@13 graph:15.667,2.333 20", "hold 10")
-s.say("The landing on frame 29 is the mirror image. ^Click its key, Flat, Break,")
+s.say("^and drag the right handle up steeply, so the curve shoots off the ground.")
+s.add(f"wire graph_editor out:Ball.ty@13 {graph(OUT_13)} 20", "hold 10")
+s.say("Frame 29 is the bounce, so it's sharp on both sides. ^Click its key, Break,")
 s.add("tap graph_editor key:Ball.ty@29 10", "hold 3",
-      "tap graph_editor bar:flat 10", "hold 3",
       "tap graph_editor bar:break 10", "hold 3")
-s.say("^and drag the left handle up, so it comes down fast.")
-s.add("wire graph_editor in:Ball.ty@29 graph:26.333,2.333 20", "hold 10")
-s.say("Now the top of the curve is round and slow, and both ends are sharp. That's gravity. ^G closes the graph editor.")
+s.say("^drag the left handle up, so it comes down fast,")
+s.add(f"wire graph_editor in:Ball.ty@29 {graph(IN_29)} 20", "hold 6")
+s.say("^and the right handle up too, a bit less steep, because the next hop is smaller.")
+s.add(f"wire graph_editor out:Ball.ty@29 {graph(OUT_29)} 18", "hold 8")
+s.say("^The last landing, on frame 39. Click, Break, and drag the left handle up.")
+s.add("tap graph_editor key:Ball.ty@39 10", "hold 3",
+      "tap graph_editor bar:break 10", "hold 3",
+      f"wire graph_editor in:Ball.ty@39 {graph(IN_39)} 18", "hold 10")
+s.say("Now the height is a row of sharp bounces with round tops. That's gravity.")
+s.add("hold 10")
+s.say("The sideways curve still bends, so the ball speeds up and slows down in mid air. ^I click its key on frame 29,")
+s.add("tap graph_editor key:Ball.tx@29 10", "hold 4")
+s.say("^and press Linear. Now it's a straight line on both sides, so the ball crosses at a steady speed, and only eases off at the end, in the skid.")
+s.add("tap graph_editor bar:linear 12", "hold 12")
+s.say("^G closes the graph editor.")
 s.add("key g", "hold 6",
-      "# Not recorded: halfway up and halfway down, the curve is the thrown ball's.",
+      "# Not recorded: the hops are a thrown ball's, and the crossing is steady.",
       "rec off",
       "frame 17",
       "expect value Ball avars:ty 2.625 0.05",
       "frame 25",
       "expect value Ball avars:ty 2.625 0.05",
+      "frame 32",
+      "expect value Ball avars:ty 1.176 0.05",
+      "frame 21",
+      "expect value Ball avars:tx -1.25 0.02",
+      "frame 34",
+      "expect value Ball avars:tx 1.45 0.02",
       "rec on")
 s.say("^Let's play it again.")
 s.add("key home", "hold 4", f"play {LAST - 1}")
-s.say("Way better! It snaps off the ground and comes down with a smack.")
+s.say("Way better! It snaps off the ground, bounces, and skids to a stop.")
 s.add("hold 30")
-s.write("02_sharp_contacts.story")
+s.write("02_sharp_bounces.story")
 
 # ---------------------------------------------------------------- lesson 3
 SQUASH_KEYS = [
-    (9, "1.2", "0.75", "First, a crouch before the jump, so we feel it push off. ^On frame 9, sx 1.2 and sy 0.75, wider and shorter."),
-    (1, "1", "1", "Wider and shorter keeps about the same volume, so it looks squishy and not smaller. ^Frame 1 gets 1 and 1, so it starts out round."),
-    (13, "0.85", "1.3", "^On frame 13, as it leaves the ground, it stretches up, 0.85 and 1.3."),
-    (19, "1", "1", "^Frame 19, round again near the top, where it's slowest."),
-    (27, "0.85", "1.25", "^Frame 27, falling fast, so it stretches,"),
-    (29, "1.3", "0.65", "^frame 29, it hits the ground and squashes flat,"),
-    (32, "0.92", "1.1", "^frame 32, a little bounce back,"),
-    (35, "1", "1", "^and frame 35, round again."),
+    (10, "1.25", "0.72", "First, a crouch before the jump, so we feel it push off. ^On frame 10, sx 1.25 and sy 0.72, wider and shorter."),
+    (5, "1", "1", "Wider and shorter keeps about the same volume, so it looks squishy and not smaller. ^Frame 5 gets 1 and 1, so it sits round until then."),
+    (13, "0.82", "1.3", "^On frame 13 it leaves the ground, stretched tall, 0.82 and 1.3."),
+    (19, "1", "1", "^Frame 19, round near the top, where it's slowest."),
+    (27, "0.85", "1.22", "^Frame 27, falling fast, so it stretches,"),
+    (29, "1.3", "0.68", "^frame 29, it hits and squashes flat,"),
+    (31, "0.9", "1.15", "^frame 31, it springs off, stretched,"),
+    (34, "1", "1", "^frame 34, round at the top of the little hop,"),
+    (38, "0.92", "1.08", "^frame 38, stretched a little on the way down,"),
+    (39, "1.25", "0.72", "^frame 39, a big squash on the landing,"),
+    (45, "1", "1", "^and frame 45, round again as it stops."),
+]
+LEAN_KEYS = [
+    (39, "0", "^Frame 39, it lands upright, 0,"),
+    (43, "-12", "^frame 43, it rocks forward, minus 12,"),
+    (47, "4", "^frame 47, it rocks back past upright, 4,"),
+    (51, "0", "^and frame 51, it settles at 0."),
 ]
 s = Story()
-s.add("title: Lesson 3: Squash and stretch",
-      "summary: Select the squash control and key its sx and sy in the avar panel: a crouch on frame 9, stretched at take-off on 13, round near the top on 19, stretched as it falls on 27, squashed on the landing on 29, a small rebound on 32 and round again on 35, then play.",
+s.add("title: Lesson 3: Squash, stretch and a lean",
+      "summary: Select the squash control and key its sx and sy in the avar panel: a crouch before take-off, stretched as it leaves and falls, squashed on each landing and round at the top of each hop. Then select the ball and key its rz, so it rocks forward and back as it skids to a stop, and play.",
       "rec on",
       "hold 8")
 s.say("Welcome back! The timing's good now, but the ball is stiff as a rock. A rubber ball squashes when it lands and stretches when it moves fast.")
@@ -246,35 +308,49 @@ for n, (frame, sx, sy, line) in enumerate(SQUASH_KEYS):
     if n < 2:
         s.add("hold 6")
 s.add("hold 8")
+s.say("One more thing for the body. When something skids to a stop, its own weight tips it forward. ^I click the big circle to select the ball again.")
+s.pick(BALL_PT, "Ball")
+s.say("^Its rz tilts it around its base, and minus tips it forward, the way it's going.")
+s.add("glide avar row:rz 12", "hold 8")
+for frame, value, line in LEAN_KEYS:
+    s.say(line)
+    s.frame(frame)
+    s.hud("Ball", "rz", value)
+s.add("hold 8")
 s.say("^Let's watch.")
 s.add("key home", "hold 4", f"play {LAST - 1}")
-s.say("Now it crouches, pushes off, and splats when it lands. It feels like rubber.")
+s.say("Now it crouches, pushes off, splats on each landing and rocks to a stop. It feels like rubber.")
 s.add("hold 30")
-s.write("03_squash_and_stretch.story")
+s.write("03_squash_stretch_lean.story")
 
 # ---------------------------------------------------------------- lesson 4
 TURN_LINES = {
-    1: "^On frame 1 it droops a touch, 3 degrees. I drag counterclockwise on the blue ring, the one facing us, and the tail turns down.",
-    9: "^Frame 9, the ball crouches down, so the tail flicks way up.",
-    13: "^Frame 13, it launches, and the tail starts to lag.",
-    16: "^Frame 16, it's rising fast, so the tail swings right down behind it.",
-    21: "^Frame 21, at the top, the tail catches up and straightens out.",
-    25: "^Frame 25, it's falling, so the tail trails up high.",
-    29: "^Frame 29, it lands, and the tail is still curling up over it.",
-    32: "^Frame 32, the tail slaps down,",
-    35: "^frame 35, it bounces way back up,",
-    38: "^frame 38, it flops down again,",
-    41: "^and frame 41, it settles.",
+    1: "^On frame 1 it droops a touch, 4 degrees. I drag counterclockwise on the blue ring, the one facing us, and the tail turns down.",
+    10: "^Frame 10, the ball crouches, and the tail winds up, ready to go.",
+    16: "^Frame 16, the ball's shooting up, so the tail gets left behind, swinging down.",
+    21: "^Frame 21, at the top, it catches up and straightens out.",
+    25: "^Frame 25, the ball's falling, so the tail trails up high.",
+    29: "^Frame 29, the bounce, and it's still up there,",
+    31: "^frame 31, the ball springs up, so the tail whips down,",
+    34: "^frame 34, it catches up again at the top,",
+    37: "^frame 37, it trails up as the ball drops,",
+    39: "^and frame 39, the landing.",
+    41: "Now the fun part. The ball stops, but the tail doesn't. ^Frame 41, it keeps on going, up and forward,",
+    44: "^frame 44, it flips right up over the ball's back,",
+    48: "^frame 48, it starts to fall,",
+    51: "^frame 51, it flops down,",
+    55: "^frame 55, it bounces back up a little,",
+    62: "^and frame 62, it settles.",
 }
 s = Story()
-s.add("title: Lesson 4: Make the tail drag",
-      "summary: Select the four tail controls, set the rotate gizmo to turn each about its own root, and key the tail lagging behind the ball: up as it crouches, down as it launches and rises, up as it falls and lands, then a slap down, a bounce back up and a settle.",
+s.add("title: Lesson 4: Make the tail drag and follow through",
+      "summary: Select the four tail controls, set the rotate gizmo to turn each about its own root, and key the tail doing what the ball did a moment before: wound up in the crouch, dragged down as the ball rises, trailing up as it falls, and on the stop it keeps going, flips over the ball's back, flops down and settles.",
       "rec on",
       "hold 8")
 s.say("Now for my favorite part, the tail.")
 s.add("hold 8")
 s.say("^Right now it just sticks straight out, like a stick glued on.")
-s.add("key home", "hold 4", f"play {LAST - 1} 2")
+s.add("key home", "hold 4", f"play {LAST - 1}")
 # The first control clicked leads: the avar panel sits beside it, and
 # beside Tail4 it covered the gizmo's ring. Tail1, at the root, leads.
 s.say("A tail is loose, so it should drag behind whatever the ball does. I want to bend all four pieces at once. ^I click the circle at the root,")
@@ -290,7 +366,7 @@ s.say("With several controls picked, the gizmo turns them all around their middl
 s.add("key shift+p", "hold 8")
 s.say("^and once more, to Individual.")
 s.add("key shift+p", "hold 8", "expect tool gizmo mode=rotate pivot=Individual")
-s.say("Now the keys. The rule is simple: the tail does the opposite of the ball, a moment later. When the ball goes down, the tail swings up, and when the ball shoots up, the tail gets left behind. And I'm not being shy with it. Big, loose swings are what make a tail feel alive.")
+s.say("Now the keys. The tail never leads. It's loose, so it does what the ball did a moment ago. When the ball shoots up, the tail gets left behind, and when the ball stops, the tail keeps on going. And I'm not being shy with it. Big, loose swings are what make a tail feel alive.")
 s.add("hold 10")
 held = 0
 for frame, value in TAIL_KEYS:
@@ -303,17 +379,17 @@ for frame, value in TAIL_KEYS:
 s.add("hold 8")
 s.say("^Let's see it.")
 s.add("key home", "hold 4", f"play {LAST - 1}")
-s.say("It's alive! But it bends all at once, like a stiff paddle. One more trick fixes that.")
+s.say("It's alive! It drags through the hops and flips over when the ball stops. But it bends all at once, like a stiff paddle. One more trick fixes that.")
 s.add("hold 30")
 s.write("04_tail_drag.story")
 
 # ---------------------------------------------------------------- lesson 5
 s = Story()
-s.add("title: Lesson 5: Overlap and a loop",
-      "summary: In the graph editor, slide the second tail piece's keys 2 frames later, the third's 4 and the tip's 6 with the Frame field, so the bend rolls down the tail, then end the playback range on frame 47 so the hop loops, and play it.",
+s.add("title: Lesson 5: Overlap",
+      "summary: In the graph editor, slide the second tail piece's keys 2 frames later, the third's 4 and the tip's 6 with the Frame field, so every swing rolls from the root to the tip, then play the whole shot.",
       "rec on",
       "hold 8")
-s.say("Here's the secret to a tail that looks alive. A real tail doesn't bend all at once. The root moves first, and each piece follows a moment later. That's called overlap.")
+s.say("Here's the secret to a tail that looks alive. A real tail doesn't bend all at once. The root moves first, and each piece follows a moment later, like a wave rolling down to the tip. That's called overlap.")
 s.add("hold 10")
 s.say("So I'll slide each piece's keys a little later: 2 frames for the second piece, 4 for the third and 6 for the tip. ^Q puts the gizmo away, so a click just selects.")
 s.add("key q", "hold 6")
@@ -341,21 +417,22 @@ for name, index, offset in OFFSETS:
     if index == 1:
         s.say("^G closes the graph editor.")
     s.add("key g", "hold 6")
-s.add("# Not recorded: the tip's second-last key is 6 frames later now.",
+flop = TAIL_KEYS[-2]
+s.add("# Not recorded: the second piece's and the tip's keys after the flop",
+      "# are 2 and 6 frames later now.",
       "rec off",
-      f"frame {TAIL_KEYS[-2][0] + 6}",
-      f"expect value Tail4 avars:rz {TAIL_KEYS[-2][1]} 0.5",
-      f"expect value Tail1 avars:rz {TAIL_KEYS[-1][1]} 0.5",
-      "# The tip's avar panel would sit over the ball for the loop; the",
+      f"frame {flop[0] + 2}",
+      f"expect value Tail2 avars:rz {flop[1]} 0.5",
+      f"frame {flop[0] + 6}",
+      f"expect value Tail4 avars:rz {flop[1]} 0.5",
+      "# The tip's avar panel would sit over the ball as it plays; the",
       "# ball's own panel sits clear of it, as in lessons 1 to 3.",
       "select Ball",
       "expect selected Ball",
       "rec on")
-s.say(f"Now the tip's last key is on frame {LOOP_END}, and by then everything is back where it started. So the hop can loop. ^I drag the end of the playback range back from {LAST} to {LOOP_END}.")
-s.add(f"rangeend {LOOP_END}", "hold 8", f"expect range 1 {LAST} 1 {LOOP_END}")
-s.say("^Here it is, on a loop. Watch the bend roll down the tail, from the root to the tip, and the tip flick round after it.")
-s.add("key home", "hold 4", f"play {LOOP_END - 1} 3")
-s.say("And that's a ball with a tail, animated in ovRig. We blocked the hop, sharpened it in the graph editor, added squash and stretch, and made the tail drag and overlap. Thanks for animating along with me!")
+s.say("^Here's the whole shot. Watch every swing roll from the root to the tip, and on the stop, the tip whip over last.")
+s.add("key home", "hold 4", f"play {LAST - 1} 2")
+s.say("And that's a ball with a tail, animated in ovRig. We blocked the hops, sharpened them in the graph editor, added squash, stretch and a lean, made the tail drag and follow through, and rolled it with overlap. Thanks for animating along with me!")
 s.add("hold 40")
-s.write("05_overlap_and_loop.story")
+s.write("05_overlap.story")
 print("wrote 5 storyboards")

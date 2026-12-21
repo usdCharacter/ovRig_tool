@@ -51,28 +51,36 @@ def lesson_html(lesson, video):
 
 
 # The hero's tail: overlapping circles along a curl, broad where it leaves
-# the ball and tapering to a cream point, like the starter's fur.
-FUR = [(222, 90, 27), (199, 98, 26), (177, 104, 23), (156, 104, 20), (138, 98, 16),
-       (123, 92, 12), (111, 88, 9)]
+# the ball and tapering to a cream point, like the starter's fur. Here it
+# is flipped up over the ball's back, as on the stop.
+FUR = [(414, 222, 23), (398, 196, 22), (392, 167, 20), (400, 141, 17), (416, 125, 14),
+       (434, 118, 10), (449, 119, 7)]
+
+
+def hop(x0, x1, top, ground=224, step=22):
+    """The dots of one hop of the ball's middle, from x0 to x1."""
+    n = max(2, round((x1 - x0) / step))
+    return [(x0 + (x1 - x0) * i / n, ground - (ground - top) * (1 - (2 * i / n - 1) ** 2))
+            for i in range(n)]
 
 
 def hero():
-    """A ball's hop as a dotted arc, with the ball and its curled fluffy tail
-    at the top."""
-    arc = [(60 + i * 20, round(250 - 160 * (1 - ((i - 10) / 10) ** 2))) for i in range(21)]
-    dots = "".join(f'<circle cx="{x}" cy="{y}" r="3"/>' for x, y in arc[::2])
-    return f"""<svg class="tl" viewBox="0 0 520 300" role="img" aria-label="A ball with a curled fluffy tail at the top of a dotted hop arc">
+    """The ball's two hops across the floor as dotted arcs, and the ball at
+    the end of its skid with its fluffy tail flipped up over its back."""
+    path = hop(40, 300, 60) + hop(300, 420, 172) + [(420 + 12 * i, 224) for i in range(3)]
+    dots = "".join(f'<circle cx="{x:.0f}" cy="{y:.0f}" r="3"/>' for x, y in path)
+    return f"""<svg class="tl" viewBox="0 0 520 300" role="img" aria-label="Dotted arcs of a big hop and a small hop across the floor, ending at a ball whose fluffy tail has flipped up over its back">
   <rect x="0" y="0" width="520" height="300" rx="14" fill="#0c3242"/>
   <g stroke="#174a5e">{''.join(f'<line x1="0" y1="{y}" x2="520" y2="{y}"/>' for y in range(40, 300, 40))}</g>
   <line x1="20" y1="268" x2="500" y2="268" stroke="#9fbac4" stroke-width="3"/>
-  <g fill="#ff9a2e">{dots}</g>
+  <g fill="#ff9a2e" opacity="0.8">{dots}</g>
   <g fill="#ff9a2e">{''.join(f'<circle cx="{x}" cy="{y}" r="{r}"/>' for x, y, r in FUR)}</g>
-  <g fill="#e8892a">{''.join(f'<circle cx="{x - 3}" cy="{y + r // 2}" r="{r // 2}"/>' for x, y, r in FUR[:-2])}</g>
-  <g fill="#fae6bd"><circle cx="103" cy="86" r="7"/><circle cx="96" cy="84" r="5"/><circle cx="90" cy="83" r="3"/></g>
-  <circle cx="260" cy="78" r="44" fill="#2a6be6"/>
-  <ellipse cx="276" cy="68" rx="9" ry="12" fill="#ffffff"/><ellipse cx="296" cy="68" rx="9" ry="12" fill="#ffffff"/>
-  <circle cx="279" cy="70" r="5" fill="#06222e"/><circle cx="299" cy="70" r="5" fill="#06222e"/>
-  <circle cx="260" cy="78" r="54" fill="none" stroke="#ff2e7e" stroke-width="3"/>
+  <g fill="#e8892a">{''.join(f'<circle cx="{x + r // 3}" cy="{y + r // 3}" r="{r // 2}"/>' for x, y, r in FUR[:-2])}</g>
+  <g fill="#fae6bd"><circle cx="455" cy="121" r="6"/><circle cx="461" cy="123" r="4"/><circle cx="466" cy="125" r="3"/></g>
+  <circle cx="458" cy="224" r="44" fill="#2a6be6"/>
+  <ellipse cx="472" cy="212" rx="9" ry="12" fill="#ffffff"/><ellipse cx="492" cy="212" rx="8" ry="12" fill="#ffffff"/>
+  <circle cx="476" cy="214" r="5" fill="#06222e"/><circle cx="495" cy="214" r="5" fill="#06222e"/>
+  <circle cx="458" cy="224" r="54" fill="none" stroke="#ff2e7e" stroke-width="3"/>
 </svg>"""
 
 
@@ -99,7 +107,7 @@ def main():
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Animate a ball with a tail in ovRig</title>
-<meta name="claude:search" content="A narrated animation course for ovRig, a standalone USD animation and rigging app. Five lessons animate a ball with a tail: block a hop with keys typed in the avar panel, sharpen the contacts in the graph editor, add squash and stretch, make the tail drag with the rotate gizmo, then offset the tail keys for overlap and loop the hop.">
+<meta name="claude:search" content="A narrated animation course for ovRig, a standalone USD animation and rigging app. Five lessons animate a ball with a tail hopping across the floor and skidding to a stop: block the hops with keys typed in the avar panel, sharpen the bounces and steady the travel in the graph editor, add squash, stretch and a lean, make the tail drag and follow through with the rotate gizmo, then offset the tail keys for overlap.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600&family=Inter:wght@400;600&display=swap" rel="stylesheet">
 <style>
@@ -138,7 +146,7 @@ footer{{padding:28px 20px 48px;color:var(--soft);font-size:14px}}
 </style></head><body>
 <header><div class="hero">
  <div><h1>Animate a ball with a tail in ovRig</h1>
- <p>Make a ball crouch, hop and land, then give it a big fluffy tail that drags behind it and follows through, in {length}. Block the hop with keys typed in the avar panel, sharpen the contacts in the graph editor, add squash and stretch, turn the tail with the rotate gizmo and offset its keys so the bend rolls down to the tip. It's told by an animator new to ovRig, learning it as they go.</p>
+ <p>Make a ball crouch, hop across the floor, bounce and skid to a stop, then give it a big fluffy tail that drags behind it and, when the ball stops, keeps going and flips over its back, in {length}. Block the hops with keys typed in the avar panel, sharpen the bounces and steady the travel in the graph editor, add squash, stretch and a lean, turn the tail with the rotate gizmo and offset its keys so every swing rolls down to the tip. It's told by an animator new to ovRig, learning it as they go.</p>
  <p>The rigged ball comes in the starter file: a circle that moves it, a diamond that squashes it, and a circle on each of the four pieces of its fluffy orange tail, which has a cream tip. Nothing in it is animated.</p>{note}</div>
  {hero()}
 </div></header>
@@ -147,7 +155,7 @@ footer{{padding:28px 20px 48px;color:var(--soft);font-size:14px}}
 <section id="setup"><h2>Open the ball</h2>
 <p>The course comes with a starter shot in the <code>ovrig/ball-tail-tutorial</code> branch of ovRig. Copy <code>tutorial/balltail/starter</code> somewhere to work in, so the starter stays clean, and open the copy in ovRig's Animate workspace:</p>
 <p><code>ovrig --layer BallTailShot.usda --workspace animate</code></p>
-<p>The shot runs from frame 1 to 49 at 24 frames a second, with Y up. The ball sits on a floor in front of a wall, facing you, with its tail pointing left. Its controls are Ball, which moves it; Squash, inside Ball, which squashes and stretches the body and eyes; and Tail1 to Tail4, each inside the one before, from the root of the tail to its tip.</p></section>
+<p>The shot runs from frame 1 to 70 at 24 frames a second, with Y up. The ball sits on a wide floor in front of a wall, facing you and glancing right, the way it will hop, with its tail pointing left. Its controls are Ball, which moves it; Squash, inside Ball, which squashes and stretches the body and eyes; and Tail1 to Tail4, each inside the one before, from the root of the tail to its tip.</p></section>
 {body}
 <section id="keys"><h2>The keys you used</h2><div class="keys">{keys}</div></section>
 <section id="missing"><h2>Not yet in ovRig</h2><ul class="miss">{missing}</ul></section>

@@ -1,8 +1,8 @@
-title: Lesson 5: Overlap and a loop
-summary: In the graph editor, slide the second tail piece's keys 2 frames later, the third's 4 and the tip's 6 with the Frame field, so the bend rolls down the tail, then end the playback range on frame 47 so the hop loops, and play it.
+title: Lesson 5: Overlap
+summary: In the graph editor, slide the second tail piece's keys 2 frames later, the third's 4 and the tip's 6 with the Frame field, so every swing rolls from the root to the tip, then play the whole shot.
 rec on
 hold 8
-say: Here's the secret to a tail that looks alive. A real tail doesn't bend all at once. The root moves first, and each piece follows a moment later. That's called overlap.
+say: Here's the secret to a tail that looks alive. A real tail doesn't bend all at once. The root moves first, and each piece follows a moment later, like a wave rolling down to the tip. That's called overlap.
 hold 10
 say: So I'll slide each piece's keys a little later: 2 frames for the second piece, 4 for the third and 6 for the tip. ^Q puts the gizmo away, so a click just selects.
 key q
@@ -66,23 +66,21 @@ key enter
 hold 8
 key g
 hold 6
-# Not recorded: the tip's second-last key is 6 frames later now.
+# Not recorded: the second piece's and the tip's keys after the flop
+# are 2 and 6 frames later now.
 rec off
-frame 44
-expect value Tail4 avars:rz 6 0.5
-expect value Tail1 avars:rz 3 0.5
-# The tip's avar panel would sit over the ball for the loop; the
+frame 57
+expect value Tail2 avars:rz -14 0.5
+frame 61
+expect value Tail4 avars:rz -14 0.5
+# The tip's avar panel would sit over the ball as it plays; the
 # ball's own panel sits clear of it, as in lessons 1 to 3.
 select Ball
 expect selected Ball
 rec on
-say: Now the tip's last key is on frame 47, and by then everything is back where it started. So the hop can loop. ^I drag the end of the playback range back from 49 to 47.
-rangeend 47
-hold 8
-expect range 1 49 1 47
-say: ^Here it is, on a loop. Watch the bend roll down the tail, from the root to the tip, and the tip flick round after it.
+say: ^Here's the whole shot. Watch every swing roll from the root to the tip, and on the stop, the tip whip over last.
 key home
 hold 4
-play 46 3
-say: And that's a ball with a tail, animated in ovRig. We blocked the hop, sharpened it in the graph editor, added squash and stretch, and made the tail drag and overlap. Thanks for animating along with me!
+play 69 2
+say: And that's a ball with a tail, animated in ovRig. We blocked the hops, sharpened them in the graph editor, added squash, stretch and a lean, made the tail drag and follow through, and rolled it with overlap. Thanks for animating along with me!
 hold 40

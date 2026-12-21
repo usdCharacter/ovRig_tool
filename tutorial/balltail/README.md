@@ -6,8 +6,10 @@ step, a human-sounding narration from Chatterbox, and a page. Everything
 runs on the RTX 4090 PC (Windows). Nothing is sent anywhere until the last
 step publishes the page.
 
-A ball crouches, hops and lands, and its tail drags behind it and follows
-through. Every key is set in ovRig during the lessons, with ovRig's own
+A ball crouches, hops across the floor, bounces into a smaller hop and
+skids to a stop. Its tail drags behind it all the way, and when the ball
+stops the tail keeps going: it flips up over the ball's back, flops down
+and settles. Every key is set in ovRig during the lessons, with ovRig's own
 tools: the avar panel beside the selected control takes typed values, the
 graph editor shapes the contacts and slides the tail's keys, and the rotate
 gizmo turns the tail. The narrator is an animator new to ovRig, learning it
@@ -18,8 +20,8 @@ app or video.
 
 | Path | What it is |
 | --- | --- |
-| `starter/BallTail.usda` | The rigged ball: a body with eyes, and a big fluffy orange tail of four pieces, each a clump of fur tufts round a soft core: broad where it leaves the ball, over half the ball's width, and tapering to a cream point about one and a half ball widths out. Controls: `Ball` (a circle round the body, moves it), `Squash` inside it (a diamond above the ball, its sx and sy squash and stretch the body, eyes and pupils about the ball's base) and `Tail1` to `Tail4`, each inside the one before, a circle at each piece's root. Matrix movers carry each mesh, and the cream tip has a mover of its own on `Tail4`. The tail circles are drawn bigger than the fur so they stay easy to click. Y up, the ball 2 units across, its base at the origin, the tail along minus X |
-| `starter/BallTailShot.usda` | The shot: the ball referenced in, a floor and a wall behind it, empty curves on all nine avars of the six controls, frames 1 to 49 at 24 fps |
+| `starter/BallTail.usda` | The rigged ball: a body with eyes, and a big fluffy orange tail of four pieces, each a clump of fur tufts round a soft core: broad where it leaves the ball, over half the ball's width, and tapering to a cream point about one and a half ball widths out. Controls: `Ball` (a circle round the body, moves it), `Squash` inside it (a diamond above the ball, its sx and sy squash and stretch the body, eyes and pupils about the ball's base) and `Tail1` to `Tail4`, each inside the one before, a circle at each piece's root. Matrix movers carry each mesh, and the cream tip has a mover of its own on `Tail4`. The tail circles are drawn bigger than the fur so they stay easy to click. Y up, the ball 2 units across, its base at the origin, its eyes turned a little toward plus X, the way it hops, the tail along minus X |
+| `starter/BallTailShot.usda` | The shot: the ball referenced in, a floor and a wall behind it, empty curves on all nine avars of the six controls, frames 1 to 70 at 24 fps. The floor runs from x = -7.5 to 5.5, wide enough for the hops |
 | `storyboards/0*.story` | The five lessons, one run (`run: balltail`) |
 | `tools/make_starter.py` | Writes both starter files (no OpenUSD needed); run it again after changing the ball |
 | `tools/write_stories.py` | Writes the five storyboards; the keys, and why they are what they are, are at its top |
@@ -38,30 +40,44 @@ branch adds those names to the app.
 
 ## The lessons
 
-1. **Block out the hop.** A front view (Alt-drag, F, a scroll in), a look at
-   the three kinds of handle, then `Ball` selected and its ty keyed in the
-   avar panel: 3.5 on frame 21, then 0 on 1, 13 and 29. Played: it floats.
-2. **Sharp contacts in the graph editor.** G, A; frame 13's key Flat, Break
-   and its out handle dragged to (15.667, 2.333); frame 29's the same with
-   its in handle at (26.333, 2.333). Both handles have a slope of 0.875 a
-   frame and a third of the segment's length, which makes the curve between
-   them the parabola of a thrown ball (checked at frames 17 and 25).
-3. **Squash and stretch.** `Squash` selected, sx and sy keyed: 1.2, 0.75 on
-   9; 1, 1 on 1; 0.85, 1.3 on 13; 1, 1 on 19; 0.85, 1.25 on 27; 1.3, 0.65
-   on 29; 0.92, 1.1 on 32; 1, 1 on 35.
-4. **Make the tail drag.** The tail played stiff, then `Tail1` to `Tail4`
-   selected root first (the first clicked leads, so `Tail1`, whose root stays put, leads and the avar panel sits clear of the gizmo), E, Shift+P
-   twice for the Individual pivot, and rz keyed on all four by dragging the
-   gizmo's Z ring: 3, -12, 5, 24, 0, -20, -26, 6, -22, 6, 3 on frames 1, 9,
-   13, 16, 21, 25, 29, 32, 35, 38, 41 (+rz turns a piece's tip down). The
-   swings are big in the air and up off the ground; a swing down on the
-   ground stops at 6, which keeps the fur just off the floor when all four
-   turn together.
-5. **Overlap and a loop.** Q, then for `Tail2`, `Tail3` and `Tail4` in turn:
-   a click, G, A, a box round its keys and the Frame field set to 3, 5 and
-   7, so they start 2, 4 and 6 frames after `Tail1`'s. The playback range
-   ends on 47, where the tip's last key puts everything back as it was on
-   frame 1, and it plays three times round.
+1. **Block out the hops.** A front view (Alt-drag, F, a scroll in), a look
+   at the three kinds of handle, then `Ball` selected and keyed in the avar
+   panel: tx -3 and ty 0 on 13 (the take-off spot), ty 3.5 on 21, tx 0.5
+   and ty 0 on 29 (it lands and bounces), ty 1.4 on 34, tx 2.4 and ty 0 on
+   39 (the last landing) and tx 2.9 on 45 (the end of the skid). Played: it
+   floats, and it speeds up and slows down in the air.
+2. **Sharp bounces, steady travel.** G, A; ty's keys on 13, 29 and 39 each
+   clicked and Broken, and the handles that face a hop dragged up: 13's out
+   to (15.667, 2.333), 29's in to (26.333, 2.333) and out to (30.667,
+   0.933), 39's in to (37.333, 0.933). That is a slope of 0.875 a frame on
+   the big hop and 0.56 on the small one, each handle a third of its
+   segment: the parabola of a thrown ball, with the same gravity in both
+   (checked at frames 17, 25 and 32). Then tx's key on 29 clicked and made
+   Linear, which straightens both its segments, so the ball crosses at a
+   steady speed and only eases in the skid (checked at 21 and 34).
+3. **Squash, stretch and a lean.** `Squash` selected, sx and sy keyed: 1.25,
+   0.72 on 10; 1, 1 on 5; 0.82, 1.3 on 13; 1, 1 on 19; 0.85, 1.22 on 27;
+   1.3, 0.68 on 29; 0.9, 1.15 on 31; 1, 1 on 34; 0.92, 1.08 on 38; 1.25,
+   0.72 on 39; 1, 1 on 45. Then `Ball` selected again and its rz keyed so
+   it rocks as it skids to a stop: 0 on 39, -12 on 43 (forward), 4 on 47,
+   0 on 51.
+4. **Make the tail drag and follow through.** The tail played stiff, then
+   `Tail1` to `Tail4` selected root first (the first clicked leads, so
+   `Tail1`, whose root stays put, leads and the avar panel sits clear of
+   the gizmo), E, Shift+P twice for the Individual pivot, and rz keyed on
+   all four by dragging the gizmo's Z ring: 4, -12, 18, 0, -16, -14, 10, 0,
+   -12, -16, -30, -48, -20, 6, -14, 4 on frames 1, 10, 16, 21, 25, 29, 31,
+   34, 37, 39, 41, 44, 48, 51, 55, 62 (+rz turns a piece's tip down). The
+   tail winds up in the crouch, is dragged down as the ball rises, trails
+   up as it falls, and when the ball stops on 39 it keeps going, up to -48
+   on 44, curled over the ball's back, then flops down, bounces and
+   settles. A swing down while the ball is on the ground stops at 6, which
+   keeps the fur just off the floor when all four turn together.
+5. **Overlap.** Q, then for `Tail2`, `Tail3` and `Tail4` in turn: a click,
+   G, A, a box round its keys and the Frame field set to 3, 5 and 7, so
+   they start 2, 4 and 6 frames after `Tail1`'s and every swing rolls from
+   the root to the tip. The tip's last key is on 68; the whole shot plays
+   twice.
 
 ## Steps
 
@@ -79,10 +95,10 @@ and the frames out of git.
 3. **Expand and run once to check.**
    ```
    python T/expand.py --calib tutorial/calib.txt --frames D:/ovrig_balltail_frames --out B/build B/storyboards/0*.story
-   for %s in (01_block_the_hop 02_sharp_contacts 03_squash_and_stretch 04_tail_drag 05_overlap_and_loop) do mkdir D:\ovrig_balltail_frames\%s
+   for %s in (01_block_the_hops 02_sharp_bounces 03_squash_stretch_lean 04_tail_drag 05_overlap) do mkdir D:\ovrig_balltail_frames\%s
    ovrig --layer D:/ovrig_balltail_work/BallTailShot.usda --size 1600x900 --workspace animate --script B/build/balltail.script > D:/ovrig_balltail_frames/run.log
    ```
-   About 2,650 frames. Look through the stills and the log (`ovrig:
+   About 3,550 frames. Look through the stills and the log (`ovrig:
    FAILED:` lines, and any step that found nothing to tap), go through the
    first-run checks below, then start from a fresh working copy for the
    real run.
@@ -100,41 +116,48 @@ and the frames out of git.
 
 ## First run checks
 
-None of the lessons has run in ovRig yet. The motion was worked out in a
-small simulation of the same curves (the tail never reaches the floor: its
-lowest point is 0.18 above it before the overlap and 0.54 after), but
-these need a look on the first run:
+The travelling shot has not run in ovRig yet. Its motion was worked out
+in a small simulation of the same curves and the same meshes (the fur's
+lowest point is 0.07 above the floor before the overlap and 0.15 after,
+and the tail never dips into the body), but these need a look on the
+first run:
 
-- **The framing.** After the orbit, F and four lines of scroll, the ball at
-  the top of its hop (its diamond at 6.1 up) and the tail's tip (about 3.9
-  left of the ball) should both be on screen, and the avar panel, which
-  sits 140 px right of the selected control's root, should be clear of the
-  ball. Change the scroll's count if not.
+- **The framing.** The floor is wider now. After the orbit, F and two
+  lines of scroll, the tail's tip at the start (about x = -7), the ball at
+  the top of the big hop (its diamond at 6.1 up) and the ball at the end
+  of the skid (x = 2.9, its right side near 4) should all be on screen,
+  with the avar panel, 140 px right of the selected control's root, clear
+  of the ball. Change the scroll's count if not.
 - **The clicks on the guides.** Each should select its control (the
   `select` after each makes sure of it). Check the stills show the
   control picked and not the wall or the body. In lesson 4, `Tail1` must
   be the lead, so the gizmo sits at the tail's root.
 - **Typed values.** Every key typed in the avar panel is checked with
-  `expect value`. A tap on a value opens an empty field, and Enter keys it
-  on the current frame.
-- **Lesson 1's line** says the hop drifts up off the ground and slows down
-  before it lands. Check the first play shows that, and change the line
+  `expect value`, the minus ones (tx -3, rz -12) too.
+- **Lesson 1's line** says the hops float and the ball speeds up and slows
+  down in the air. Check the first play shows that, and change the line
   if the default tangents look different.
-- **Lesson 2's handles.** The two `expect value Ball avars:ty 2.625` lines
-  check the curve is the parabola. If they fail, look at whether Flat
-  and Break acted on the clicked key, and whether the handle drag set
-  both the slope and the length (weighted handles are on by default).
+- **Lesson 2's handles.** The `expect value Ball avars:ty` lines at 17, 25
+  and 32 check the parabolas. If they fail, look at whether Break acted on
+  the clicked key, and whether the handle drag set both the slope and the
+  length. Two keys sit close on frame 29 (ty 0 and tx 0.5): check the
+  click on `key:Ball.tx@29` picked tx's, and that Linear made both its
+  segments straight (`expect value Ball avars:tx` at 21 and 34).
+- **Lesson 3's lean.** The ball's rz turns it about its base: -12 should
+  tip its top toward where it's going (to the right). If it tips back,
+  swap the signs in `LEAN_KEYS` and the line that says minus tips it
+  forward.
 - **Lesson 4's ring.** Each turn is checked on `Tail1` and `Tail4` to half
   a degree. If every check fails with the opposite sign, a
   counterclockwise drag turns the ring the other way: swap `a0` and `a1`
   in `turn()` in `write_stories.py` and change "counterclockwise" in its
   first line. `expect tool gizmo mode=rotate pivot=Individual` checks
-  Shift+P; the gizmo's state line prints its pivot now. Check the tail
-  curls, each piece turning at its own root.
+  Shift+P. Check the tail curls, each piece turning at its own root, and
+  on frame 44 curls over the ball's back without going into it.
 - **Lesson 5's box and Frame field.** The box drag starts in the plot's
   top left corner, which A leaves empty, and should select every key of
-  the one piece; Frame then moves them all, keeping their spacing. Two
-  checks at frame 42 and `expect range 1 49 1 47` follow.
+  the one piece; Frame then moves them all, keeping their spacing. Checks
+  at frames 57 and 61 follow.
 - **Plays at their recorded speed.** `assemble.py` slows a cue's steps when
   its words outlast them, so each line said over a play is short or has
   more than one pass. If a take comes out longer, trim the words.

@@ -3,14 +3,15 @@
     """
     The ball-with-a-tail course's shot: the character on a floor in front
     of a wall. Every channel of every control is an empty curve, so keys
-    land as curve keys. Frames 1 to 49; the lessons loop 1 to 48.
+    land as curve keys. Frames 1 to 70; the ball hops across the floor
+    from left to right.
     Written by tutorial/balltail/tools/make_starter.py. Open it from the
     repository root:
 
         ovrig --layer ovrig/tutorial/balltail/starter/BallTailShot.usda --workspace animate
     """
     defaultPrim = "Shot"
-    endTimeCode = 49
+    endTimeCode = 70
     metersPerUnit = 0.01
     startTimeCode = 1
     timeCodesPerSecond = 24
@@ -178,13 +179,13 @@ def Xform "Shot"
     {
         def Mesh "Floor"
         {
-            float3[] extent = [(-5, 0, -1.5), (3, 0, 1.5)]
+            float3[] extent = [(-7.5, 0, -1.5), (5.5, 0, 1.5)]
             int[] faceVertexCounts = [4]
             int[] faceVertexIndices = [3, 2, 1, 0]
             normal3f[] normals = [(0, 1, 0), (0, 1, 0), (0, 1, 0), (0, 1, 0)] (
                 interpolation = "vertex"
             )
-            point3f[] points = [(-5, 0, -1.5), (3, 0, -1.5), (3, 0, 1.5), (-5, 0, 1.5)]
+            point3f[] points = [(-7.5, 0, -1.5), (5.5, 0, -1.5), (5.5, 0, 1.5), (-7.5, 0, 1.5)]
             color3f[] primvars:displayColor = [(0.45, 0.47, 0.5)]
             uniform token subdivisionScheme = "none"
         }
@@ -193,13 +194,13 @@ def Xform "Shot"
         {
             # Behind the character, so the jump's height reads
             # against it and Frame all takes it in.
-            float3[] extent = [(-5, 0, -1.5), (3, 6, -1.5)]
+            float3[] extent = [(-7.5, 0, -1.5), (5.5, 6, -1.5)]
             int[] faceVertexCounts = [4]
             int[] faceVertexIndices = [0, 1, 2, 3]
             normal3f[] normals = [(0, 0, 1), (0, 0, 1), (0, 0, 1), (0, 0, 1)] (
                 interpolation = "vertex"
             )
-            point3f[] points = [(-5, 0, -1.5), (3, 0, -1.5), (3, 6, -1.5), (-5, 6, -1.5)]
+            point3f[] points = [(-7.5, 0, -1.5), (5.5, 0, -1.5), (5.5, 6, -1.5), (-7.5, 6, -1.5)]
             color3f[] primvars:displayColor = [(0.72, 0.75, 0.8)]
             uniform token subdivisionScheme = "none"
         }

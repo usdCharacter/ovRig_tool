@@ -6,11 +6,14 @@
 BallTail.usda is the character: a blue ball with two eyes and a big fluffy
 orange tail of four pieces with a cream tip, rigged with six controls. BallTailShot.usda is the
 shot the lessons open: the character on a floor in front of a wall, every
-channel of every control an empty curve, frames 1 to 49 at 24 fps.
+channel of every control an empty curve, frames 1 to 70 at 24 fps. The
+floor is wide enough for the ball to hop across it, left to right.
 
 Units are those of the beginner course's cube (metersPerUnit 0.01, Y up):
 the ball is 2 units across and sits on the floor, its base at y = 0, its
-front (the eyes) toward +Z. The tail comes out of its left side (-X).
+front (the eyes) toward +Z but turned a little to its right (+X), the way
+it hops, so it looks where it goes. The tail comes out of its left side
+(-X).
 
 The controls, nested as an animator wants them:
 
@@ -49,6 +52,7 @@ BLACK = (0.02, 0.02, 0.025)
 FLOOR = (0.45, 0.47, 0.5)
 WALL = (0.72, 0.75, 0.8)
 
+EYE_TURN = 0.3                   # how far the eyes turn toward +X
 RADIUS = 1.0                     # the ball's
 CENTRE = (0.0, 1.0, 0.0)
 # The tail: each piece's root (relative to the one before it; the first
@@ -73,9 +77,9 @@ TIP_FROM = 2.45      # where along the tail the cream tip starts
 SQUASH_GUIDE = (0.0, 2.6, 0.0)   # the diamond's middle, above the ball
 SQUASH_SIZE = 0.18
 BALL_GUIDE = 1.2                 # the ball's circle's radius
-FLOOR_BOX = (-5.0, 3.0, -1.5, 1.5)   # x0 x1 z0 z1
+FLOOR_BOX = (-7.5, 5.5, -1.5, 1.5)   # x0 x1 z0 z1
 WALL_TOP = 6.0
-FRAMES = (1, 49)
+FRAMES = (1, 70)
 AVARS = ["rx", "ry", "rz", "sx", "sy", "sz", "tx", "ty", "tz"]
 
 
@@ -368,7 +372,7 @@ def rig():
     body.ellipsoid(CENTRE, (RADIUS,) * 3)
     whites, pupils = Mesh(), Mesh()
     for side in (-1, 1):
-        d = norm((0.34 * side, 0.3, 0.89))
+        d = norm((0.34 * side + EYE_TURN, 0.3, 0.89))
         at = tuple(c + RADIUS * k for c, k in zip(CENTRE, d))
         whites.ellipsoid(at, (0.2, 0.25, 0.12), 20, 12)
         out = tuple(a + 0.1 * k for a, k in zip(at, d))
@@ -418,7 +422,8 @@ def rig():
         "    rz (degrees, XYZ order) and sx sy sz.",
         "",
         "    The ball is 2 units across, on the ground at y = 0 (Y up), facing",
-        "    +Z; the tail reaches to about x = -4.",
+        "    +Z, its eyes turned a little toward +X; the tail reaches to about",
+        "    x = -4.",
         '    """',
         '    defaultPrim = "BallTailAsset"',
         f"    endTimeCode = {FRAMES[1]}",
@@ -496,7 +501,8 @@ def shot():
         '    """',
         "    The ball-with-a-tail course's shot: the character on a floor in front",
         "    of a wall. Every channel of every control is an empty curve, so keys",
-        "    land as curve keys. Frames 1 to 49; the lessons loop 1 to 48.",
+        "    land as curve keys. Frames 1 to 70; the ball hops across the floor",
+        "    from left to right.",
         "    Written by tutorial/balltail/tools/make_starter.py. Open it from the",
         "    repository root:",
         "",
