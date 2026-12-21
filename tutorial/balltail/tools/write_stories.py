@@ -28,6 +28,11 @@ rigging course. The keys and why they are what they are:
 - The four tail controls (Tail1 at the root to Tail4 at the tip, each
   inside the one before) are turned together about their own roots, so
   the same rz on each curls the whole tail; +rz turns a piece's tip down.
+  The swings are big in the air, where there is room, and up off the
+  ground. A swing down on the ground stops at 6, the most that keeps the
+  fur off the floor when all four turn together (lesson 4's playback):
+  the tail slaps down on 32, bounces back up on 35, flops down on 38 and
+  settles on 41.
   Lesson 5 slides Tail2's keys 2 frames later, Tail3's 4 and Tail4's 6, so
   the last key is on frame 47 and the shot loops from 47 back to 1.
 """
@@ -62,8 +67,8 @@ TAIL_PTS = [f"world {TAILS[0]}+{0.85 * math.cos(T1_A):.3f},{0.85 * math.sin(T1_A
 # the gizmo's Z ring, the one facing the camera in the front view, centred
 # on 45 degrees so it stays clear of the X and Y rings, which show edge on
 # as the gizmo's vertical and horizontal lines.
-TAIL_KEYS = [(1, 3), (9, -4), (13, 2), (16, 14), (21, 0), (25, -12), (29, -15),
-             (32, 6), (36, -5), (41, 3)]
+TAIL_KEYS = [(1, 3), (9, -12), (13, 5), (16, 24), (21, 0), (25, -20), (29, -26),
+             (32, 6), (35, -22), (38, 6), (41, 3)]
 # Lesson 5: each piece's keys this many frames after Tail1's.
 OFFSETS = [("Tail2", 1, 2), ("Tail3", 2, 4), ("Tail4", 3, 6)]
 LOOP_END = 47
@@ -250,19 +255,20 @@ s.write("03_squash_and_stretch.story")
 # ---------------------------------------------------------------- lesson 4
 TURN_LINES = {
     1: "^On frame 1 it droops a touch, 3 degrees. I drag counterclockwise on the blue ring, the one facing us, and the tail turns down.",
-    9: "^Frame 9, the ball crouches down, so the tail flicks up.",
+    9: "^Frame 9, the ball crouches down, so the tail flicks way up.",
     13: "^Frame 13, it launches, and the tail starts to lag.",
-    16: "^Frame 16, it's rising fast, so the tail hangs down behind it.",
+    16: "^Frame 16, it's rising fast, so the tail swings right down behind it.",
     21: "^Frame 21, at the top, the tail catches up and straightens out.",
-    25: "^Frame 25, it's falling, so the tail trails up.",
-    29: "^Frame 29, it lands, and the tail is still up there.",
-    32: "^Frame 32, the tail whips down past the middle,",
-    36: "^frame 36, it swings back up a little,",
+    25: "^Frame 25, it's falling, so the tail trails up high.",
+    29: "^Frame 29, it lands, and the tail is still curling up over it.",
+    32: "^Frame 32, the tail slaps down,",
+    35: "^frame 35, it bounces way back up,",
+    38: "^frame 38, it flops down again,",
     41: "^and frame 41, it settles.",
 }
 s = Story()
 s.add("title: Lesson 4: Make the tail drag",
-      "summary: Select the four tail controls, set the rotate gizmo to turn each about its own root, and key the tail lagging behind the ball: up as it crouches, down as it launches and rises, up as it falls and lands, then a whip and a settle.",
+      "summary: Select the four tail controls, set the rotate gizmo to turn each about its own root, and key the tail lagging behind the ball: up as it crouches, down as it launches and rises, up as it falls and lands, then a slap down, a bounce back up and a settle.",
       "rec on",
       "hold 8")
 s.say("Now for my favorite part, the tail.")
@@ -284,7 +290,7 @@ s.say("With several controls picked, the gizmo turns them all around their middl
 s.add("key shift+p", "hold 8")
 s.say("^and once more, to Individual.")
 s.add("key shift+p", "hold 8", "expect tool gizmo mode=rotate pivot=Individual")
-s.say("Now the keys. The rule is simple: the tail does the opposite of the ball, a moment later. When the ball goes down, the tail swings up, and when the ball shoots up, the tail gets left behind.")
+s.say("Now the keys. The rule is simple: the tail does the opposite of the ball, a moment later. When the ball goes down, the tail swings up, and when the ball shoots up, the tail gets left behind. And I'm not being shy with it. Big, loose swings are what make a tail feel alive.")
 s.add("hold 10")
 held = 0
 for frame, value in TAIL_KEYS:
@@ -347,7 +353,7 @@ s.add("# Not recorded: the tip's second-last key is 6 frames later now.",
       "rec on")
 s.say(f"Now the tip's last key is on frame {LOOP_END}, and by then everything is back where it started. So the hop can loop. ^I drag the end of the playback range back from {LAST} to {LOOP_END}.")
 s.add(f"rangeend {LOOP_END}", "hold 8", f"expect range 1 {LAST} 1 {LOOP_END}")
-s.say("^Here it is, on a loop. Watch the bend roll down the tail, from the root to the tip.")
+s.say("^Here it is, on a loop. Watch the bend roll down the tail, from the root to the tip, and the tip flick round after it.")
 s.add("key home", "hold 4", f"play {LOOP_END - 1} 3")
 s.say("And that's a ball with a tail, animated in ovRig. We blocked the hop, sharpened it in the graph editor, added squash and stretch, and made the tail drag and overlap. Thanks for animating along with me!")
 s.add("hold 40")

@@ -68,8 +68,8 @@ key g
 hold 6
 # Not recorded: the tip's second-last key is 6 frames later now.
 rec off
-frame 42
-expect value Tail4 avars:rz -5 0.5
+frame 44
+expect value Tail4 avars:rz 6 0.5
 expect value Tail1 avars:rz 3 0.5
 # The tip's avar panel would sit over the ball for the loop; the
 # ball's own panel sits clear of it, as in lessons 1 to 3.
@@ -80,7 +80,7 @@ say: Now the tip's last key is on frame 47, and by then everything is back where
 rangeend 47
 hold 8
 expect range 1 49 1 47
-say: ^Here it is, on a loop. Watch the bend roll down the tail, from the root to the tip.
+say: ^Here it is, on a loop. Watch the bend roll down the tail, from the root to the tip, and the tip flick round after it.
 key home
 hold 4
 play 46 3

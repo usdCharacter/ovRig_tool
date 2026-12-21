@@ -1,5 +1,5 @@
 title: Lesson 4: Make the tail drag
-summary: Select the four tail controls, set the rotate gizmo to turn each about its own root, and key the tail lagging behind the ball: up as it crouches, down as it launches and rises, up as it falls and lands, then a whip and a settle.
+summary: Select the four tail controls, set the rotate gizmo to turn each about its own root, and key the tail lagging behind the ball: up as it crouches, down as it launches and rises, up as it falls and lands, then a slap down, a bounce back up and a settle.
 rec on
 hold 8
 say: Now for my favorite part, the tail.
@@ -36,7 +36,7 @@ say: ^and once more, to Individual.
 key shift+p
 hold 8
 expect tool gizmo mode=rotate pivot=Individual
-say: Now the keys. The rule is simple: the tail does the opposite of the ball, a moment later. When the ball goes down, the tail swings up, and when the ball shoots up, the tail gets left behind.
+say: Now the keys. The rule is simple: the tail does the opposite of the ball, a moment later. When the ball goes down, the tail swings up, and when the ball shoots up, the tail gets left behind. And I'm not being shy with it. Big, loose swings are what make a tail feel alive.
 hold 10
 say: ^On frame 1 it droops a touch, 3 degrees. I drag counterclockwise on the blue ring, the one facing us, and the tail turns down.
 frame 1
@@ -46,66 +46,73 @@ hold 4
 expect value Tail1 avars:rz 3 0.5
 expect value Tail4 avars:rz 3 0.5
 hold 6
-say: ^Frame 9, the ball crouches down, so the tail flicks up.
+say: ^Frame 9, the ball crouches down, so the tail flicks way up.
 frame 9
 hold 3
-wire gizmo ring:48.5 ring:41.5 18 via ring:31.5
-hold 4
-expect value Tail1 avars:rz -4 0.5
-expect value Tail4 avars:rz -4 0.5
-say: ^Frame 13, it launches, and the tail starts to lag.
-frame 13
-hold 3
-wire gizmo ring:42 ring:48 18 via ring:58
-hold 4
-expect value Tail1 avars:rz 2 0.5
-expect value Tail4 avars:rz 2 0.5
-say: ^Frame 16, it's rising fast, so the tail hangs down behind it.
-frame 16
-hold 3
-wire gizmo ring:39 ring:51 18
-hold 4
-expect value Tail1 avars:rz 14 0.5
-expect value Tail4 avars:rz 14 0.5
-say: ^Frame 21, at the top, the tail catches up and straightens out.
-frame 21
-hold 3
-wire gizmo ring:52 ring:38 18
-hold 4
-expect value Tail1 avars:rz 0 0.5
-expect value Tail4 avars:rz 0 0.5
-say: ^Frame 25, it's falling, so the tail trails up.
-frame 25
-hold 3
-wire gizmo ring:51 ring:39 18
+wire gizmo ring:52.5 ring:37.5 18
 hold 4
 expect value Tail1 avars:rz -12 0.5
 expect value Tail4 avars:rz -12 0.5
-say: ^Frame 29, it lands, and the tail is still up there.
+say: ^Frame 13, it launches, and the tail starts to lag.
+frame 13
+hold 3
+wire gizmo ring:36.5 ring:53.5 18
+hold 4
+expect value Tail1 avars:rz 5 0.5
+expect value Tail4 avars:rz 5 0.5
+say: ^Frame 16, it's rising fast, so the tail swings right down behind it.
+frame 16
+hold 3
+wire gizmo ring:35.5 ring:54.5 18
+hold 4
+expect value Tail1 avars:rz 24 0.5
+expect value Tail4 avars:rz 24 0.5
+say: ^Frame 21, at the top, the tail catches up and straightens out.
+frame 21
+hold 3
+wire gizmo ring:57 ring:33 18
+hold 4
+expect value Tail1 avars:rz 0 0.5
+expect value Tail4 avars:rz 0 0.5
+say: ^Frame 25, it's falling, so the tail trails up high.
+frame 25
+hold 3
+wire gizmo ring:55 ring:35 18
+hold 4
+expect value Tail1 avars:rz -20 0.5
+expect value Tail4 avars:rz -20 0.5
+say: ^Frame 29, it lands, and the tail is still curling up over it.
 frame 29
 hold 3
-wire gizmo ring:46.5 ring:43.5 18 via ring:33.5
+wire gizmo ring:48 ring:42 18 via ring:32
 hold 4
-expect value Tail1 avars:rz -15 0.5
-expect value Tail4 avars:rz -15 0.5
-say: ^Frame 32, the tail whips down past the middle,
+expect value Tail1 avars:rz -26 0.5
+expect value Tail4 avars:rz -26 0.5
+say: ^Frame 32, the tail slaps down,
 frame 32
 hold 3
-wire gizmo ring:34.5 ring:55.5 18
+wire gizmo ring:29 ring:61 18
 hold 4
 expect value Tail1 avars:rz 6 0.5
 expect value Tail4 avars:rz 6 0.5
-say: ^frame 36, it swings back up a little,
-frame 36
+say: ^frame 35, it bounces way back up,
+frame 35
 hold 3
-wire gizmo ring:50.5 ring:39.5 18
+wire gizmo ring:59 ring:31 18
 hold 4
-expect value Tail1 avars:rz -5 0.5
-expect value Tail4 avars:rz -5 0.5
+expect value Tail1 avars:rz -22 0.5
+expect value Tail4 avars:rz -22 0.5
+say: ^frame 38, it flops down again,
+frame 38
+hold 3
+wire gizmo ring:31 ring:59 18
+hold 4
+expect value Tail1 avars:rz 6 0.5
+expect value Tail4 avars:rz 6 0.5
 say: ^and frame 41, it settles.
 frame 41
 hold 3
-wire gizmo ring:41 ring:49 18
+wire gizmo ring:46.5 ring:43.5 18 via ring:33.5
 hold 4
 expect value Tail1 avars:rz 3 0.5
 expect value Tail4 avars:rz 3 0.5

@@ -52,8 +52,11 @@ branch adds those names to the app.
 4. **Make the tail drag.** The tail played stiff, then `Tail1` to `Tail4`
    selected root first (the first clicked leads, so `Tail1`, whose root stays put, leads and the avar panel sits clear of the gizmo), E, Shift+P
    twice for the Individual pivot, and rz keyed on all four by dragging the
-   gizmo's Z ring: 3, -4, 2, 14, 0, -12, -15, 6, -5, 3 on frames 1, 9, 13,
-   16, 21, 25, 29, 32, 36, 41 (+rz turns a piece's tip down).
+   gizmo's Z ring: 3, -12, 5, 24, 0, -20, -26, 6, -22, 6, 3 on frames 1, 9,
+   13, 16, 21, 25, 29, 32, 35, 38, 41 (+rz turns a piece's tip down). The
+   swings are big in the air and up off the ground; a swing down on the
+   ground stops at 6, which keeps the fur just off the floor when all four
+   turn together.
 5. **Overlap and a loop.** Q, then for `Tail2`, `Tail3` and `Tail4` in turn:
    a click, G, A, a box round its keys and the Frame field set to 3, 5 and
    7, so they start 2, 4 and 6 frames after `Tail1`'s. The playback range
