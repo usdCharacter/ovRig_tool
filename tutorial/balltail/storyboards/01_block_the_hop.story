@@ -25,10 +25,10 @@ say: ^the little diamond on top squashes and stretches it,
 glide world /Shot/BallTail/Rig/Controls/Ball/Squash+0.18,2.6,0 16
 hold 6
 say: ^and the four circles along the tail bend it, one piece each.
-glide world /Shot/BallTail/Rig/Controls/Ball/Tail1+-0.241,0.344,0 14
-glide world /Shot/BallTail/Rig/Controls/Ball/Tail1/Tail2+0,0.48,0 8
-glide world /Shot/BallTail/Rig/Controls/Ball/Tail1/Tail2/Tail3+0,0.62,0 8
-glide world /Shot/BallTail/Rig/Controls/Ball/Tail1/Tail2/Tail3/Tail4+0,0.68,0 8
+glide world /Shot/BallTail/Rig/Controls/Ball/Tail1+-0.359,0.770,0 14
+glide world /Shot/BallTail/Rig/Controls/Ball/Tail1/Tail2+0,0.75,0 8
+glide world /Shot/BallTail/Rig/Controls/Ball/Tail1/Tail2/Tail3+0,0.65,0 8
+glide world /Shot/BallTail/Rig/Controls/Ball/Tail1/Tail2/Tail3/Tail4+0,0.5,0 8
 hold 8
 say: Let's start with the hop. ^I click the big circle to select the ball.
 tap world /Shot/BallTail/Rig/Controls/Ball+1.2,1,0 10
