@@ -24,12 +24,13 @@ before they're pinned) are met as discoveries.
 
 | Path | What it is |
 | --- | --- |
-| `starter/CyborgArm_start.usda` | The cyborg arm, nothing rigged: it references `cyborg_arm.usdc` (the arm in its neutral pose, palm down along minus X, metres, Z up), switches its 13 tube cords off and adds them back as one mesh, `CordTubes` (their faces, uvs and one material subset per material), and `CordStrips`, one mesh of 13 flat ribbons, one along the middle of each tube, with their ends in the cords' jacks. Frames 1 to 120 at 24 fps |
+| `starter/CyborgArm_start.usda` | The cyborg arm, nothing rigged: it references `cyborg_arm.usdc` (the arm in its neutral pose, palm down along minus X, metres, Z up), switches its 13 tube cords off and adds them back as one mesh, `CordTubes` (their faces, uvs and one material subset per material), and `CordStrips`, one mesh of 13 flat ribbons, one along the middle of each tube, with their ends in the cords' jacks. The strips and tubes hang where the cloth settles them; each keeps its modelled shape in `primvars:rest`. Frames 1 to 120 at 24 fps |
 | `starter/cyborg_arm.usdc` | The arm itself: socket, shoulder, elbow, wrist, three knuckles on each finger and the thumb, and the stand |
 | `starter/CyborgArm_start_strips.json` | Which ribbon is which cord, its rows and its points, for checking |
 | `storyboards/0*.story` | The six lessons, one run (`run: rig`) |
 | `tools/write_stories.py` | Writes the six storyboards; the lessons repeat the same few moves for every joint |
-| `tools/add_tubes.py` | Gathers the 13 tube cords into `CordTubes` in the starter (needs OpenUSD's Python module); run again after the arm's cords change |
+| `tools/add_tubes.py` | Gathers the 13 tube cords into `CordTubes` in the starter (needs OpenUSD's Python module); run again after the arm's cords change, then `hang_cords.py` |
+| `tools/hang_cords.py`, `tools/hang_cords.cpp` | Hangs `CordStrips` where the cloth mover settles them, with usdRig's own cloth solver and the pins lesson 3 paints, keeps the modelled shape in `primvars:rest` and carries `CordTubes` along: `python3 R/tools/hang_cords.py R/starter/CyborgArm_start.usda` (needs OpenUSD's Python module and a C++17 compiler). It prints how far a still arm moves the strips over 120 frames, which should be near 0 |
 | `calib.txt` | The empty spots where new nodes go and where menus open, the guest spots in lesson 4 and the radius drag |
 | `tools/make_page.py` | The course page, with videos once they exist |
 
@@ -68,11 +69,15 @@ The kit uses the animation course's tools as they are:
 5. **Cloth that hangs, swings and settles.** Setup, not recorded, puts the
    three controls back at rest. A cloth mover (`CordStrips_cloth`) after the
    matrix movers, pinned by `pins`; its default gravity pulls the cords
-   along Y too hard, so gravity becomes (0, 0, -9.81). Keys on ElbowCtrl
-   avars ry at frames 1, 30 and 60 (0, 70, 0), then plays to compare
-   damping 2 (the swing outlasts the 16-frame window and snaps still),
-   30 (barely swings) and 8 (settles inside the window), and bend
-   compliance 0.05 (softer), undone back to 0.001. Then `CordTubes` is
+   along Y too hard, so gravity becomes (0, 0, -9.81), and the cords hang
+   still where the starter has them: ovRig points the cloth's
+   `rigExec:restShape` at the strips' `primvars:rest`, which the outliner
+   shows, and a play with the arm still moves nothing. Keys on ElbowCtrl
+   avars ry at frames 1, 30 and 60 (0, 70, 0), then plays with the default
+   16-frame window (the cords jump while the elbow moves and snap back to
+   rest soon after it stops), with `rigExec:windowFrames` 120, the whole
+   shot (smooth: they swing, trail and ease to a stop), and with damping
+   0.5 (they sway on), 8 (calmer) and back to 2. Then `CordTubes` is
    switched back on, and a play shows it sitting still while the strips
    swing. Subsets closes, and Wrap, from the menu on a tube, binds
    `CordTubes` to `CordStrips` with Each piece on (each tube, cap and plug
@@ -123,11 +128,12 @@ and the frames out of git.
 
 ## First run notes
 
-All six lessons have run in ovRig. Since then every line has been
-rewritten in the learner's voice, the tube steps were added to lessons 3
-and 5, and lesson 6's setup now opens the outliner down to each control
-it keys, so run all six again. The voice is new too, so narrate into an
-empty voice folder: `narrate.py` keeps WAVs that are already there.
+All six lessons have run in ovRig. Since then the starter's cords hang
+where the cloth settles them, with their modelled shape as the cloth's
+rest shape, and lesson 5's tuning shows the cloth's window and damping, so
+rebuild the scene library and run all six again from a fresh copy of the
+starter. Lesson 5's lines are new, so narrate into an empty voice folder
+with the same deep voice: `narrate.py` keeps WAVs that are already there.
 Check:
 
 - **Each switch back to Rig: Rig** opens the workspace ring on a node by
@@ -141,11 +147,19 @@ Check:
   if it rolls the hand instead, use the axis that bends it and change the
   lines that name it.
 - **Lesson 5's cloth.** The line after Pin says the cords are pulled off
-  one way, too hard: check that is what shows. With damping 2 the cords
-  should still be swinging when the elbow stops at frame 60 and snap still
-  about 16 frames later; with 30 barely swing; with 8 settle smoothly. If
-  bend compliance 0.05 looks no different from 0.001, try a larger value
-  and say it in the line. Undo must take back only the bend compliance.
+  one way, too hard: check that is what shows. After gravity the cords
+  should hang exactly where they were before the cloth went on, the
+  outliner should show `rigExec:restShape` on `CordStrips_cloth` naming
+  `CordStrips.primvars:rest`, and the still play should move nothing. If
+  they sag or creep instead, the cloth has no rest shape (this branch's
+  scene library adds it) or the starter's strips weren't hung with the
+  same pins: check the Subsets radius read near 0.045 in lesson 3 and run
+  `hang_cords.py` on a fresh starter. With the 16-frame window the cords
+  should jump while the elbow moves and snap back to rest about 15 frames
+  after it stops at frame 60; with 120 swing smoothly and ease to a stop
+  by about frame 100; with damping 0.5 still sway at frame 120; with 8 be
+  still by about frame 75. Expect the cloth to take longer to draw with
+  the longer window: each frame solves the whole shot up to it.
 - **The tubes and the wrap.** Lesson 3 switches `CordTubes` off with its
   outliner box (`tap outliner check:CordTubes`); check it goes off and
   that the menus on the strips then open on `CordStrips`. In lesson 5,

@@ -1,0 +1,201 @@
+"""Hangs the rigging course's cord strips where the cloth mover settles them,
+so the cords stand still when the cloth goes on and only swing when the arm
+moves.
+
+The strips are modelled along the tube cords, a little higher than gravity
+would leave them. Left like that, the cloth starts every frame from the
+modelled shape and the cords sag and drift on a still arm. This script runs
+usdRig's own cloth solver (hang_cords.cpp, the same kernel as the cloth
+mover) on the strips with the lesson's settings and writes the result into
+the starter:
+
+* CordStrips points: the strips hanging at rest.
+* CordStrips primvars:rest: the modelled shape, which ovRig hands the cloth
+  mover as its rest shape so the cloth keeps the cords' lengths and bends.
+* CordTubes points: the tubes carried along with their strips, so the wrap
+  in lesson 5 binds them where they hang (their modelled points are kept in
+  CordTubes primvars:rest, so the script can run again).
+
+The cord ends are held still by the pins lesson 3 paints: the brush taps
+each strip end's third row and reaches 0.045 along the surface. The script
+paints the same points on the hanging shape and settles again until the
+pins agree, so what lesson 3 pins is what the strips were hung with.
+
+Run it after add_tubes.py, and again whenever the tubes or strips are
+rebuilt. Needs OpenUSD's Python module and a C++17 compiler ($CXX or c++).
+
+    python3 hang_cords.py starter/CyborgArm_start.usda
+"""
+import heapq
+import json
+import math
+import os
+import subprocess
+import sys
+import tempfile
+
+from pxr import Gf, Sdf, Usd, UsdGeom, Vt
+
+START = sys.argv[1]
+STRIPS = "/CyborgArm/CordStrips"
+TUBES = "/CyborgArm/CordTubes"
+BRUSH = 0.045  # lesson 3's pin brush, along the surface
+SETTLE = 800  # still frames to settle over
+SETTLE_DAMPING = 4.0  # a little more than the lesson's 2, to settle sooner
+CHECK = 120  # the lesson's cloth window
+HERE = os.path.dirname(os.path.abspath(__file__))
+KERNEL = os.path.normpath(os.path.join(HERE, "..", "..", "..", "extern", "usdRig", "libs"))
+
+stage = Usd.Stage.Open(START)
+layer = stage.GetRootLayer()
+strips = UsdGeom.Mesh(stage.GetPrimAtPath(STRIPS))
+tubes = UsdGeom.Mesh(stage.GetPrimAtPath(TUBES))
+table = json.load(open(os.path.splitext(START)[0] + "_strips.json"))
+
+
+def rest_of(mesh):
+    """The mesh's modelled points: primvars:rest once this has run, else points."""
+    rest = UsdGeom.PrimvarsAPI(mesh.GetPrim()).GetPrimvar("rest")
+    value = rest.Get() if rest and rest.HasValue() else None
+    return [Gf.Vec3f(p) for p in (value if value else mesh.GetPointsAttr().Get())]
+
+
+modelled = rest_of(strips)
+counts = list(strips.GetFaceVertexCountsAttr().Get())
+indices = list(strips.GetFaceVertexIndicesAttr().Get())
+n = len(modelled)
+
+# Every corner of a face reaches every other, as the brush's surface walk does.
+neighbours = [set() for _ in range(n)]
+at = 0
+for count in counts:
+    face = indices[at:at + count]
+    at += count
+    for a in face:
+        neighbours[a].update(b for b in face if b != a)
+
+
+def row_width(strip):
+    return (strip["last_row_first_point"] - strip["first_point"]) // (strip["rows"] - 1)
+
+
+def pins_on(points):
+    """Lesson 3's pins on these points: each end's third-row centre, out to BRUSH."""
+    pinned = [0] * n
+    for strip in table:
+        w = row_width(strip)
+        for centre in (strip["first_point"] + 2 * w + w // 2,
+                       strip["last_row_first_point"] - 2 * w + w // 2):
+            reach = {centre: 0.0}
+            heap = [(0.0, centre)]
+            while heap:
+                d, a = heapq.heappop(heap)
+                if d > reach[a]:
+                    continue
+                for b in neighbours[a]:
+                    nd = d + (points[a] - points[b]).GetLength()
+                    if nd <= BRUSH and nd < reach.get(b, math.inf):
+                        reach[b] = nd
+                        heapq.heappush(heap, (nd, b))
+            for i in reach:
+                pinned[i] = 1
+    return pinned
+
+
+work = tempfile.mkdtemp(prefix="hang_cords_")
+tool = os.path.join(work, "hang_cords")
+subprocess.run([os.environ.get("CXX", "c++"), "-O2", "-std=c++17", f"-I{KERNEL}",
+                os.path.join(HERE, "hang_cords.cpp"), "-o", tool], check=True)
+
+
+def settle(start, pinned):
+    src, out = os.path.join(work, "in.txt"), os.path.join(work, "out.txt")
+    with open(src, "w") as f:
+        f.write(f"{n} {len(counts)} {len(indices)}\n")
+        f.writelines(f"{p[0]!r} {p[1]!r} {p[2]!r}\n" for p in modelled)
+        f.write(" ".join(map(str, counts)) + "\n")
+        f.write(" ".join(map(str, indices)) + "\n")
+        f.write(" ".join(map(str, pinned)) + "\n")
+        f.writelines(f"{p[0]!r} {p[1]!r} {p[2]!r}\n" for p in start)
+    run = subprocess.run([tool, src, out, str(SETTLE), str(SETTLE_DAMPING), str(CHECK)],
+                         check=True, capture_output=True, text=True)
+    values = open(out).read().split()
+    return [Gf.Vec3f(*map(float, values[3 * i:3 * i + 3])) for i in range(n)], run.stdout
+
+
+# Settle with the pins painted on the modelled shape, then repaint on the
+# hanging shape and settle again until the pinned points stop changing. A
+# point or two right at the brush's edge can flip back and forth; the cloth
+# hangs the same either way.
+hanging, pinned, report = modelled, None, ""
+for round_ in range(3):
+    again = pins_on(hanging)
+    if again == pinned:
+        break
+    pinned = again
+    hanging, report = settle(hanging, pinned)
+    print(f"round {round_ + 1}: {sum(pinned)} of {n} points pinned")
+print(report, end="")
+
+# Carry each tube along its strip: a tube point keeps its place in the frame
+# of the nearest stretch of the strip's centre line (across, along, out).
+
+
+def frames(points, strip):
+    w, first, rows = row_width(strip), strip["first_point"], strip["rows"]
+    centres = [points[first + r * w + w // 2] for r in range(rows)]
+    out = []
+    for r in range(rows):
+        along = centres[min(r + 1, rows - 1)] - centres[max(r - 1, 0)]
+        across = points[first + r * w + w - 1] - points[first + r * w]
+        along = along.GetNormalized()
+        across = (across - along * (across * along)).GetNormalized()
+        out.append((centres[r], across, along, Gf.Cross(across, along)))
+    return out
+
+
+def blend(a, b, t):
+    c = a[0] * (1 - t) + b[0] * t
+    x = (a[1] * (1 - t) + b[1] * t)
+    y = (a[2] * (1 - t) + b[2] * t).GetNormalized()
+    x = (x - y * (x * y)).GetNormalized()
+    return c, x, y, Gf.Cross(x, y)
+
+
+arm = Usd.Stage.Open(layer.ComputeAbsolutePath("./cyborg_arm.usdc"))
+sizes = {p.GetName()[5:]: len(UsdGeom.Mesh(p).GetPointsAttr().Get())
+         for p in arm.Traverse() if p.GetTypeName() == "Mesh" and p.GetName().startswith("Cord_")}
+tube_modelled = rest_of(tubes)
+tube_hanging = list(tube_modelled)
+base = 0
+for name in sorted(sizes):  # add_tubes.py gathers the cords in name order
+    strip = next(s for s in table if s["name"] == name)
+    before, after = frames(modelled, strip), frames(hanging, strip)
+    for i in range(base, base + sizes[name]):
+        p = tube_modelled[i]
+        best = None
+        for r in range(len(before) - 1):
+            a, b = before[r][0], before[r + 1][0]
+            seg = b - a
+            t = min(1.0, max(0.0, ((p - a) * seg) / max(seg * seg, 1e-12)))
+            d = (p - (a + seg * t)).GetLength()
+            if best is None or d < best[0]:
+                best = (d, r, t)
+        _, r, t = best
+        c, x, y, z = blend(before[r], before[r + 1], t)
+        local = p - c
+        u, v, w_ = local * x, local * y, local * z
+        c, x, y, z = blend(after[r], after[r + 1], t)
+        tube_hanging[i] = Gf.Vec3f(c + x * u + y * v + z * w_)
+    base += sizes[name]
+assert base == len(tube_modelled), "CordTubes does not match the arm's cords; run add_tubes.py"
+
+for mesh, rest, points in ((strips, modelled, hanging), (tubes, tube_modelled, tube_hanging)):
+    mesh.GetPointsAttr().Set(Vt.Vec3fArray(points))
+    mesh.GetExtentAttr().Set(UsdGeom.PointBased.ComputeExtent(Vt.Vec3fArray(points)))
+    UsdGeom.PrimvarsAPI(mesh.GetPrim()).CreatePrimvar(
+        "rest", Sdf.ValueTypeNames.Point3fArray, UsdGeom.Tokens.vertex
+    ).Set(Vt.Vec3fArray(rest))
+layer.Save()
+sag = max((a - b).GetLength() for a, b in zip(hanging, modelled))
+print(f"CordStrips hung: cords sag up to {sag * 1000:.0f} mm from their modelled shape")

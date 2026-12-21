@@ -90,7 +90,7 @@ def main():
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Rig a cyborg arm in ovRig</title>
-<meta name="claude:search" content="A narrated rigging course for ovRig, a standalone USD animation and rigging app. Six lessons rig a cyborg arm with controls and parent constraints in the node graph, mark the cord ends with geom subsets, try each matrix mover as it goes on, tune a cloth mover until the cords settle, wrap the round cords onto the cloth strips, and finish with the arm in motion.">
+<meta name="claude:search" content="A narrated rigging course for ovRig, a standalone USD animation and rigging app. Six lessons rig a cyborg arm with controls and parent constraints in the node graph, mark the cord ends with geom subsets, try each matrix mover as it goes on, tune a cloth mover until the cords swing and settle naturally, wrap the round cords onto the cloth strips, and finish with the arm in motion.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600&family=Inter:wght@400;600&display=swap" rel="stylesheet">
 <style>
@@ -138,7 +138,7 @@ footer{{padding:28px 20px 48px;color:var(--soft);font-size:14px}}
 <section id="setup"><h2>Open the cyborg arm</h2>
 <p>The course comes with a starter file in the <code>ovrig/rigging-tutorial-kit</code> branch of ovRig. Copy <code>tutorial/rigging/starter</code> somewhere to work in, so the starter stays clean, and open the copy in ovRig's Rig: Graph workspace:</p>
 <p><code>ovrig --layer CyborgArm_start.usda --workspace rig.graph</code></p>
-<p>The arm points along minus X with its palm down, in a neutral pose, in metres with Z up, and the shot runs from frame 1 to 120 at 24 frames a second. Its joints run from the socket through the shoulder, elbow and wrist to three knuckles on each finger and the thumb. The thirteen round cords are one mesh, CordTubes, and inside them is a second mesh, CordStrips: thirteen flat ribbons, one along each cable, ready for cloth.</p></section>
+<p>The arm points along minus X with its palm down, in a neutral pose, in metres with Z up, and the shot runs from frame 1 to 120 at 24 frames a second. Its joints run from the socket through the shoulder, elbow and wrist to three knuckles on each finger and the thumb. The thirteen round cords are one mesh, CordTubes, and inside them is a second mesh, CordStrips: thirteen flat ribbons, one along each cable, already hanging where the cloth will settle them, with their modelled shape kept as the cloth's rest shape.</p></section>
 {body}
 <section id="keys"><h2>The keys you used</h2><div class="keys">{keys}</div></section>
 <section id="missing"><h2>Not yet in ovRig</h2><ul class="miss">{missing}</ul></section>

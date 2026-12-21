@@ -1787,7 +1787,9 @@ OVRIG_API ovrig_status_t ovrig_edit_remove_prim_spec(ovrig_edit_t *edit,
                                                      ovrig_path_id_t prim);
 /* Defines a point mover of type_name at path in the edit target, with the
  * mover API applied and rigExec:moves naming mesh's points, and everything
- * else at its schema default. `after` is the mover it is to run right
+ * else at its schema default. A cloth mover's rigExec:restShape names mesh's
+ * primvars:rest when the mesh keeps one there, three floats for each of its
+ * points: the modelled shape of a mesh authored hanging where it settles. `after` is the mover it is to run right
  * after, a sibling of path: the new prim is ordered just above it, since
  * the lower sibling runs first. With OVRIG_INVALID_PATH_ID the order is
  * left to where path puts it. The commit fails with OVRIG_INVALID_ARGUMENT

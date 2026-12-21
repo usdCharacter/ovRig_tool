@@ -103,6 +103,7 @@
 #include "pxr/usd/usdGeom/mesh.h"
 #include "pxr/usd/usdGeom/metrics.h"
 #include "pxr/usd/usdGeom/pointBased.h"
+#include "pxr/usd/usdGeom/primvar.h"
 #include "pxr/usd/usdGeom/tokens.h"
 #include "pxr/usd/usdGeom/xformCache.h"
 #include "pxr/usd/usdGeom/xformable.h"
@@ -2883,10 +2884,35 @@ ApplyPrim(ovrig_scene &scene, const PendingOp &op, const SdfLayerHandle &layer,
     return OVRIG_OK;
 }
 
+// The rest shape a cloth mover added to mesh takes: its primvars:rest, three
+// floats a point (point3f[]) at vertex or varying rate, one for each point.
+// An invalid attribute when it has none.
+UsdAttribute
+ClothRestOf(const UsdPrim &mesh)
+{
+    static const TfToken kRest("primvars:rest");
+    const UsdAttribute rest = mesh.GetAttribute(kRest);
+    const TfToken interpolation =
+        rest ? UsdGeomPrimvar(rest).GetInterpolation() : TfToken();
+    VtVec3fArray value, points;
+    if (!rest ||
+        (interpolation != UsdGeomTokens->vertex &&
+         interpolation != UsdGeomTokens->varying) ||
+        !rest.Get(&value) ||
+        !UsdGeomPointBased(mesh).GetPointsAttr().Get(&points) ||
+        value.size() != points.size() || value.empty()) {
+        return UsdAttribute();
+    }
+    return rest;
+}
+
 // Defines op.path as a point mover of op.typeName on the mesh op.targets
 // names, as RigExecRigBuilder's mover chain does: the typed prim, the mover
-// and node-graph APIs, and rigExec:moves on the mesh's points. Everything
-// else stays at its schema default.
+// and node-graph APIs, and rigExec:moves on the mesh's points. A cloth mover
+// also takes the mesh's primvars:rest, when it keeps one point for each of
+// its points, as its rest shape: a mesh authored hanging where the cloth
+// settles keeps its modelled shape there, and a cloth resting on the hanging
+// points would sag again. Everything else stays at its schema default.
 ovrig_status_t
 ApplyAddOperator(ovrig_scene &scene, const PendingOp &op,
                  const SdfLayerHandle &layer, const SdfPath &spec, Change *out)
@@ -2913,7 +2939,15 @@ ApplyAddOperator(ovrig_scene &scene, const PendingOp &op,
         prim.AddAppliedSchema(kNodeGraphApi) &&
         prim.CreateRelationship(rigExec::SchemaAttr::rigExecMoves, false)
             .SetTargets({mesh.GetPath().AppendProperty(UsdGeomTokens->points)});
-    if (!made) {
+    static const TfToken kRestShape(rigExec::SchemaAttrText::rigExecRestShape);
+    const UsdAttribute rest =
+        op.typeName == rigExec::SchemaType::RigExecClothMover
+            ? ClothRestOf(mesh)
+            : UsdAttribute();
+    const bool rests =
+        !made || !rest ||
+        prim.CreateRelationship(kRestShape, false).SetTargets({rest.GetPath()});
+    if (!made || !rests) {
         out->primBefore.Restore(layer, spec);
         return Fail(OVRIG_ERROR,
                     "edit: could not define " + op.path.GetString());
