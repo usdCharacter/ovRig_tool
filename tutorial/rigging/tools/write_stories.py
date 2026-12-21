@@ -16,8 +16,8 @@ import sys
 OUT = sys.argv[1]
 os.makedirs(OUT, exist_ok=True)
 
-LOW = "world -0.008,0.061,0.348"   # the Core cord's lowest point, on its strip
-TUBE_LOW = "world 0.000,0.044,0.357"   # the Core cord's tube, the upper half
+LOW = "world -0.037,0.035,0.317"   # the Core cord's lowest point, on its strip as it hangs
+TUBE_LOW = "world -0.032,0.018,0.332"   # the Core cord's tube as it hangs, the upper half
 # of its front: lower down, the strip's front edge pokes out and takes the tap
 
 SOCKET = ["0.155,0.000,0.987", "0.152,-0.043,0.974", "0.152,-0.046,1.010",
@@ -551,6 +551,9 @@ to_graph(s)
 pick(s, "ElbowCtrl", 14)
 s.add("tap outliner settype:ElbowCtrl.avars:ry 10", "hold 6")
 s.say("^Frame 1, a key at 0.")
+# The still play left the playhead past frame 60: Home first, so the keys
+# land on 1, 30 and 60 as the lines say.
+s.add("key home", "hold 3")
 s.value("ElbowCtrl", "avars:ry", "0", old=3)
 s.say("^Thirty frames on, bend it up to 70,")
 s.add("step 29")
@@ -558,6 +561,9 @@ s.value("ElbowCtrl", "avars:ry", "70", old=3)
 s.say("^and thirty frames after that, back down to 0.")
 s.add("step 30")
 s.value("ElbowCtrl", "avars:ry", "0", old=3)
+s.add("# Not recorded: the bend peaks on frame 30 and is back to 0 on 60.",
+      "rec off", "key home", "step 29", "expect value ElbowCtrl avars:ry 70 0.01",
+      "step 30", "expect value ElbowCtrl avars:ry 0 0.01", "rec on")
 s.add("hold 8")
 s.add("# Plays: assemble.py slows a cue's steps when its words outlast them, so")
 s.add("# a line said over a play is kept short, or gets a second play, to keep")

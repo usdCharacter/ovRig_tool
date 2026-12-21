@@ -38,7 +38,7 @@ say: Welcome back! The cord ends follow the arm now. Today I'm trying a cloth mo
 hold 15
 # The cloth mover.
 say: ^I right-click a strip, open Add operator, then Simulate, and pick Cloth.
-menuon world -0.008,0.061,0.348
+menuon world -0.037,0.035,0.317
 tap menu wedge:operators.add
 tap menu wedge:operators.family.simulate
 tap menu wedge:operators.add.RigExecClothMover
@@ -113,6 +113,8 @@ tap outliner row:ElbowCtrl 14
 tap outliner settype:ElbowCtrl.avars:ry 10
 hold 6
 say: ^Frame 1, a key at 0.
+key home
+hold 3
 tap outliner value:ElbowCtrl.avars:ry
 erase 3
 typeslow 0
@@ -132,6 +134,14 @@ erase 3
 typeslow 0
 key enter
 hold 3
+# Not recorded: the bend peaks on frame 30 and is back to 0 on 60.
+rec off
+key home
+step 29
+expect value ElbowCtrl avars:ry 70 0.01
+step 30
+expect value ElbowCtrl avars:ry 0 0.01
+rec on
 hold 8
 # Plays: assemble.py slows a cue's steps when its words outlast them, so
 # a line said over a play is kept short, or gets a second play, to keep
@@ -314,7 +324,7 @@ hold 6
 say: Gluing one mesh onto another is what Wrap is for. ^I right-click a tube and pick Wrap.
 key home
 hold 4
-menuon world 0.000,0.044,0.357
+menuon world -0.032,0.018,0.332
 tap menu row:Wrap 10
 hold 10
 say: The panel lists the meshes nearby that the tubes could follow, nearest first. ^CordStrips is the one I want.
