@@ -7,7 +7,7 @@ range: 1 49
 wait 40
 rec on
 hold 10
-say: Hey! Today I'm animating a ball with a tail in ovRig. I'm still pretty new to ovRig, so I'm learning it as I go. By the end, this ball will crouch, hop and land, and its tail will whip along behind it.
+say: Hey! Today I'm animating a ball with a big fluffy tail in ovRig. I'm still pretty new to ovRig, so I'm learning it as I go. By the end, this ball will crouch, hop and land, and its tail will whip along behind it.
 hold 20
 say: First, a straight front view. ^I hold Alt and drag to turn the camera,
 orbitfront
@@ -26,9 +26,9 @@ glide world /Shot/BallTail/Rig/Controls/Ball/Squash+0.18,2.6,0 16
 hold 6
 say: ^and the four circles along the tail bend it, one piece each.
 glide world /Shot/BallTail/Rig/Controls/Ball/Tail1+-0.241,0.344,0 14
-glide world /Shot/BallTail/Rig/Controls/Ball/Tail1/Tail2+0,0.34,0 8
-glide world /Shot/BallTail/Rig/Controls/Ball/Tail1/Tail2/Tail3+0,0.28,0 8
-glide world /Shot/BallTail/Rig/Controls/Ball/Tail1/Tail2/Tail3/Tail4+0,0.22,0 8
+glide world /Shot/BallTail/Rig/Controls/Ball/Tail1/Tail2+0,0.48,0 8
+glide world /Shot/BallTail/Rig/Controls/Ball/Tail1/Tail2/Tail3+0,0.62,0 8
+glide world /Shot/BallTail/Rig/Controls/Ball/Tail1/Tail2/Tail3/Tail4+0,0.68,0 8
 hold 8
 say: Let's start with the hop. ^I click the big circle to select the ball.
 tap world /Shot/BallTail/Rig/Controls/Ball+1.2,1,0 10

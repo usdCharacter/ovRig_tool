@@ -3,8 +3,8 @@
 
     python tutorial/balltail/tools/make_starter.py tutorial/balltail/starter
 
-BallTail.usda is the character: a blue ball with two eyes and an orange tail
-of four tapered pieces, rigged with six controls. BallTailShot.usda is the
+BallTail.usda is the character: a blue ball with two eyes and a big fluffy
+orange tail of four pieces with a cream tip, rigged with six controls. BallTailShot.usda is the
 shot the lessons open: the character on a floor in front of a wall, every
 channel of every control an empty curve, frames 1 to 49 at 24 fps.
 
@@ -25,10 +25,13 @@ The controls, nested as an animator wants them:
           Tail3           carries every piece after it (FK), and turning
             Tail4         all four the same way curls the tail
 
-Each tail piece is a rigid tapered tube with a ball at its root, carried by
-its own matrix mover. Each tail control's circle is drawn bigger than the
-tube, so it can be clicked above it. +rz on a tail control turns its piece's
-tip down.
+Each tail piece is a rigid clump of fur tufts round a soft core, carried by
+its own matrix mover; the cream tufts at the tip ride on Tail4 with a mover
+of their own. The tail is narrow where it leaves the ball, bushiest two
+thirds of the way out and tapers to a soft point. Each piece's fluff reaches
+a little over the next piece's root, so a bend shows no gap. Each tail
+control's circle is drawn bigger than the fluff, so it can be clicked above
+it. +rz on a tail control turns its piece's tip down.
 
 Stdlib only; run it again after changing a size here."""
 import math
@@ -40,6 +43,7 @@ OUT = sys.argv[1] if len(sys.argv) > 1 else os.path.join(os.path.dirname(__file_
 ICONS = "@../../../extern/usdRig/icons/{}.png@"
 BLUE = (0.16, 0.42, 0.9)
 ORANGE = [(0.98, 0.55, 0.1), (0.9, 0.42, 0.08)]
+CREAM = (0.98, 0.9, 0.74)
 WHITE = (0.96, 0.96, 0.96)
 BLACK = (0.02, 0.02, 0.025)
 FLOOR = (0.45, 0.47, 0.5)
@@ -48,15 +52,24 @@ WALL = (0.72, 0.75, 0.8)
 RADIUS = 1.0                     # the ball's
 CENTRE = (0.0, 1.0, 0.0)
 # The tail: each piece's root (relative to the one before it; the first
-# relative to the ball's base), its length and its radius at the root.
+# relative to the ball's base), its length and its control circle's radius.
+# The circles clear the fluff at each root (rig() checks), and the lessons
+# click them at their tops (write_stories.py's TAIL_PTS).
 TAIL = [
-    # name,   root,              length, radius, circle
-    ("Tail1", (-0.85, 0.9, 0.0), 0.80, 0.20, 0.42),
-    ("Tail2", (-0.80, 0.0, 0.0), 0.75, 0.16, 0.34),
-    ("Tail3", (-0.75, 0.0, 0.0), 0.70, 0.12, 0.28),
-    ("Tail4", (-0.70, 0.0, 0.0), 0.65, 0.085, 0.22),
+    # name,   root,              length, circle
+    ("Tail1", (-0.85, 0.9, 0.0), 0.80, 0.42),
+    ("Tail2", (-0.80, 0.0, 0.0), 0.75, 0.48),
+    ("Tail3", (-0.75, 0.0, 0.0), 0.70, 0.62),
+    ("Tail4", (-0.70, 0.0, 0.0), 0.65, 0.68),
 ]
-TIP_RADIUS = 0.035
+# The fluff's outline: its radius along the tail, from Tail1's root (0) to
+# the tip, as (distance, radius); tufts of fur sit on it.
+FLUFF = [(0.0, 0.2), (0.4, 0.32), (0.8, 0.42), (1.3, 0.52), (1.8, 0.56),
+         (2.2, 0.52), (2.55, 0.4), (2.9, 0.16)]
+TUFTS = 8            # tufts round the tail at each step along it
+TUFT_STEP = 0.13     # between those steps
+OVERLAP = 0.12       # how far a piece's fluff reaches past the next root
+TIP_FROM = 2.45      # where along the tail the cream tip starts
 SQUASH_GUIDE = (0.0, 2.6, 0.0)   # the diamond's middle, above the ball
 SQUASH_SIZE = 0.18
 BALL_GUIDE = 1.2                 # the ball's circle's radius
@@ -155,6 +168,58 @@ class Mesh:
                 k = (j + 1) % around
                 self.face(a[j], b[j], b[k], a[k])
 
+    def sleeve(self, root, s0, s1, radius, around=14, step=0.1):
+        """A soft core from root along -X, radius(s) wide at s along the
+        tail (s0 at root, s1 at its far end)."""
+        n = max(2, math.ceil((s1 - s0) / step))
+        rows = []
+        for i in range(n + 1):
+            s = s0 + (s1 - s0) * i / n
+            r = radius(s)
+            slope = (radius(s + 0.01) - radius(s - 0.01)) / 0.02
+            row = []
+            for j in range(around):
+                th = 2 * math.pi * j / around
+                c, n_ = math.cos(th), math.sin(th)
+                p = (root[0] - (s - s0), root[1] + r * c, root[2] + r * n_)
+                row.append(self.add(p, (slope, c, n_)))
+            rows.append(row)
+        for a, b in zip(rows, rows[1:]):
+            for j in range(around):
+                k = (j + 1) % around
+                self.face(a[j], b[j], b[k], a[k])
+
+    def tuft(self, base, along, width, length, around=6):
+        """A clump of fur: a round head of the given width at base, tapering
+        to a point length further on along `along`."""
+        u = norm(along)
+        v = norm(cross(u, (0, 0, 1)) if abs(u[2]) < 0.9 else cross(u, (0, 1, 0)))
+        w = cross(u, v)
+
+        def at(x, r, th, dx):
+            # A point x along u and r out at angle th; dx is dr/dx there.
+            rad = tuple(math.cos(th) * v[k] + math.sin(th) * w[k] for k in range(3))
+            p = tuple(base[k] + x * u[k] + r * rad[k] for k in range(3))
+            return self.add(p, tuple(rad[k] - dx * u[k] for k in range(3)))
+
+        front = self.add(tuple(base[k] - width * u[k] for k in range(3)), tuple(-c for c in u))
+        rings = []
+        for phi in (math.pi / 4, math.pi / 2):           # the head
+            x, r = -width * math.cos(phi), width * math.sin(phi)
+            rings.append([at(x, r, 2 * math.pi * j / around, math.cos(phi) / math.sin(phi))
+                          for j in range(around)])
+        for t in (1 / 3, 2 / 3):                          # the taper
+            r = width * (1 - t) ** 0.8
+            dx = -0.8 * width * (1 - t) ** -0.2 / length
+            rings.append([at(length * t, r, 2 * math.pi * j / around, dx) for j in range(around)])
+        point = self.add(tuple(base[k] + length * u[k] for k in range(3)), u)
+        for j in range(around):
+            k = (j + 1) % around
+            self.face(front, rings[0][k], rings[0][j])
+            for a, b in zip(rings, rings[1:]):
+                self.face(a[j], a[k], b[k], b[j])
+            self.face(point, rings[-1][j], rings[-1][k])
+
     def quad(self, corners, normal):
         ids = [self.add(p, normal) for p in corners]
         self.face(*ids)
@@ -236,10 +301,47 @@ def mover(name, mesh, ctrl):
     ]
 
 
+def fluff(s):
+    """The fluff's outline radius at s along the tail (FLUFF, eased)."""
+    s = min(max(s, FLUFF[0][0]), FLUFF[-1][0])
+    for (s0, r0), (s1, r1) in zip(FLUFF, FLUFF[1:]):
+        if s <= s1:
+            f = (1 - math.cos(math.pi * (s - s0) / (s1 - s0))) / 2
+            return r0 + (r1 - r0) * f
+    return FLUFF[-1][1]
+
+
+def wobble(a, b):
+    """A repeatable number in [0, 1) for tuft a of ring b."""
+    return (math.sin(a * 12.9898 + b * 78.233) * 43758.5453) % 1.0
+
+
+def fur(at, s0, s1, tip):
+    """The tufts on the stretch of tail from s0 to s1, the piece's root at
+    `at`. Tufts from TIP_FROM on go to `tip` when it is given."""
+    body = Mesh()
+    k = round(s0 / TUFT_STEP)
+    s = k * TUFT_STEP + 0.04
+    while s < s1:
+        r = fluff(s)
+        for j in range(TUFTS):
+            a, b = wobble(j, k), wobble(k, j + 7)
+            th = 2 * math.pi * (j + 0.5 * (k % 2) + 0.6 * (a - 0.5)) / TUFTS
+            c, n = math.cos(th), math.sin(th)
+            out = 0.6 + 0.4 * b
+            x = at[0] - (s - s0) - 0.04 * (b - 0.5)
+            base = (x, at[1] + 0.45 * r * c, at[2] + 0.45 * r * n)
+            mesh = tip if tip is not None and s >= TIP_FROM else body
+            mesh.tuft(base, (-1.0, out * c, out * n), r * (0.42 + 0.1 * a), r * (0.7 + 0.25 * b))
+        k += 1
+        s = k * TUFT_STEP + 0.04
+    return body
+
+
 def tail_roots():
     """Each tail control's rest position in the asset (world at rest)."""
     out, at = [], (0.0, 0.0, 0.0)
-    for name, root, length, radius, circle in TAIL:
+    for name, root, length, circle in TAIL:
         at = tuple(a + b for a, b in zip(at, root))
         out.append(at)
     return out
@@ -250,7 +352,7 @@ def rig():
     # The tail controls, innermost first.
     nested = None
     paths = []
-    for depth, (name, root, length, radius, ring) in reversed(list(enumerate(TAIL))):
+    for depth, (name, root, length, ring) in reversed(list(enumerate(TAIL))):
         indent = 16 + 4 * depth
         nested = control(name, root, ("circle", ring, (0, 0, 0), circle), indent,
                          [nested] if nested else [])
@@ -273,22 +375,39 @@ def rig():
         pupils.ellipsoid(out, (0.085, 0.11, 0.05), 16, 10)
     tails = []
     roots = tail_roots()
-    for i, ((name, root, length, radius, ring), at) in enumerate(zip(TAIL, roots)):
-        end = TAIL[i + 1][3] if i + 1 < len(TAIL) else TIP_RADIUS
-        piece = Mesh()
-        piece.ellipsoid(at, (radius,) * 3, 16, 10)
-        piece.tube(at, length, radius, end)
-        if i + 1 == len(TAIL):
-            piece.ellipsoid((at[0] - length, at[1], at[2]), (end,) * 3, 12, 8)
+    tip = Mesh()
+    s0 = 0.0
+    for i, ((name, root, length, ring), at) in enumerate(zip(TAIL, roots)):
+        last = i + 1 == len(TAIL)
+        s1 = s0 + length + (0 if last else OVERLAP)
+        piece = fur(at, s0, s1, tip if last else None)
+        core = 0.6 * fluff(s0)
+        piece.ellipsoid(at, (core,) * 3, 14, 8)
+        piece.sleeve(at, s0, s1, lambda s: 0.6 * fluff(s))
+        if last:
+            # The very tip: one long tuft straight out.
+            end = (at[0] - length + 0.12, at[1], at[2])
+            tip.tuft(end, (-1.0, 0.0, 0.0), 0.12, 0.34)
+        else:
+            piece.ellipsoid((at[0] - (s1 - s0), at[1], at[2]), (0.6 * fluff(s1),) * 3, 14, 8)
         tails.append(piece)
+        s0 += length
+    # Every circle has to clear the fluff at its root, or a click on it
+    # would land on the tail.
+    for i, ((name, root, length, ring), at) in enumerate(zip(TAIL, roots)):
+        if i == 0:
+            continue
+        reach = max(math.hypot(p[1] - at[1], p[2] - at[2])
+                    for m in tails + [tip] for p in m.points if abs(p[0] - at[0]) < 0.06)
+        assert ring > reach + 0.05, f"{name}'s circle ({ring}) is inside the fluff ({reach:.3f})"
 
     lines = [
         "#usda 1.0",
         "(",
         '    """',
         "    The ball-with-a-tail course's character: a blue ball with two eyes",
-        "    and an orange tail of four tapered pieces coming out of its left",
-        "    side. Written by tutorial/balltail/tools/make_starter.py.",
+        "    and a fluffy orange tail of four pieces, with a cream tip, coming",
+        "    out of its left side. Written by tutorial/balltail/tools/make_starter.py.",
         "",
         "    Ball is the whole character, its pivot the middle of the ball's",
         "    base. Squash, under it, scales the ball and the eyes about that",
@@ -299,7 +418,7 @@ def rig():
         "    rz (degrees, XYZ order) and sx sy sz.",
         "",
         "    The ball is 2 units across, on the ground at y = 0 (Y up), facing",
-        "    +Z; the tail reaches to about x = -3.7.",
+        "    +Z; the tail reaches to about x = -4.",
         '    """',
         '    defaultPrim = "BallTailAsset"',
         f"    endTimeCode = {FRAMES[1]}",
@@ -326,6 +445,7 @@ def rig():
     movers = [("BodyFollow", "Body", "Ball/Squash"), ("EyeWhitesFollow", "EyeWhites", "Ball/Squash"),
               ("PupilsFollow", "Pupils", "Ball/Squash")]
     movers += [(f"{t[0]}Follow", f"{t[0]}Mesh", p) for t, p in zip(TAIL, paths)]
+    movers.append(("TailTipFollow", "TailTipMesh", paths[-1]))
     for k, (name, mesh, ctrl) in enumerate(movers):
         if k:
             lines.append("")
@@ -333,6 +453,7 @@ def rig():
     lines += ["        }", "    }", "", '    def Scope "Geom"', "    {"]
     geoms = [("Body", body, BLUE), ("EyeWhites", whites, WHITE), ("Pupils", pupils, BLACK)]
     geoms += [(f"{t[0]}Mesh", m, ORANGE[i % 2]) for i, (t, m) in enumerate(zip(TAIL, tails))]
+    geoms.append(("TailTipMesh", tip, CREAM))
     for k, (name, mesh, colour) in enumerate(geoms):
         if k:
             lines.append("")

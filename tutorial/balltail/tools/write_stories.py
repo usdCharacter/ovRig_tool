@@ -53,9 +53,9 @@ BALL_PT = f"world {BALL}+1.2,1,0"
 SQUASH_PT = f"world {SQUASH}+0.18,2.6,0"
 T1_A = math.radians(125.0)
 TAIL_PTS = [f"world {TAILS[0]}+{0.42 * math.cos(T1_A):.3f},{0.42 * math.sin(T1_A):.3f},0",
-            f"world {TAILS[1]}+0,0.34,0",
-            f"world {TAILS[2]}+0,0.28,0",
-            f"world {TAILS[3]}+0,0.22,0"]
+            f"world {TAILS[1]}+0,0.48,0",
+            f"world {TAILS[2]}+0,0.62,0",
+            f"world {TAILS[3]}+0,0.68,0"]
 
 # The tail's keys, the same rz on all four pieces. Each turn is a drag on
 # the gizmo's Z ring, the one facing the camera in the front view, centred
@@ -121,7 +121,7 @@ s.add("title: Lesson 1: Block out the hop",
       "wait 40",
       "rec on",
       "hold 10")
-s.say("Hey! Today I'm animating a ball with a tail in ovRig. I'm still pretty new to ovRig, so I'm learning it as I go. By the end, this ball will crouch, hop and land, and its tail will whip along behind it.")
+s.say("Hey! Today I'm animating a ball with a big fluffy tail in ovRig. I'm still pretty new to ovRig, so I'm learning it as I go. By the end, this ball will crouch, hop and land, and its tail will whip along behind it.")
 s.add("hold 20")
 s.say("First, a straight front view. ^I hold Alt and drag to turn the camera,")
 s.add("orbitfront", "hold 4")

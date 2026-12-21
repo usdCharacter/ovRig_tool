@@ -13,11 +13,11 @@ tap world /Shot/BallTail/Rig/Controls/Ball/Tail1+-0.241,0.344,0 10
 select Tail1
 hold 4
 say: ^then hold Shift and click the other three, working out to the tip.
-tap world /Shot/BallTail/Rig/Controls/Ball/Tail1/Tail2+0,0.34,0 8 shift
+tap world /Shot/BallTail/Rig/Controls/Ball/Tail1/Tail2+0,0.48,0 8 shift
 hold 4
-tap world /Shot/BallTail/Rig/Controls/Ball/Tail1/Tail2/Tail3+0,0.28,0 8 shift
+tap world /Shot/BallTail/Rig/Controls/Ball/Tail1/Tail2/Tail3+0,0.62,0 8 shift
 hold 4
-tap world /Shot/BallTail/Rig/Controls/Ball/Tail1/Tail2/Tail3/Tail4+0,0.22,0 8 shift
+tap world /Shot/BallTail/Rig/Controls/Ball/Tail1/Tail2/Tail3/Tail4+0,0.68,0 8 shift
 hold 4
 select Tail1 Tail2 Tail3 Tail4
 hold 6
