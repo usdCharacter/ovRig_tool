@@ -39,7 +39,7 @@ F5_C = 0.40 0.84
 
 # Empty space: in the graph (marking menus that switch workspace) and in
 # Rig: Rig's sky, away from the arm and the cords.
-GRAPH_EMPTY = 0.46 0.90
+GRAPH_EMPTY = 0.47 0.30      # above the minimap, right of the chain
 VIEW_EMPTY = 0.15 0.10
 
 # Lesson 4, inside Rig after Frame all with the first matrix mover added:

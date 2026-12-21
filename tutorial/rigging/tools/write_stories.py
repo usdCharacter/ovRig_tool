@@ -60,12 +60,16 @@ class Story:
     def wire(self, src, pin, dst):
         self.add(f"wire noodles out:{src}.rigExec:{pin} node:{dst}", "hold 4")
 
-    def workspace(self, where, ws):
-        # where: a $SPOT, or `noodles node:NAME` for a menu on a node.
+    def workspace(self, where, ws, more=True):
+        # where: a $SPOT, or `noodles node:NAME` for a menu on a node. In
+        # the graph with a node selected the ring is full (its Node wedge
+        # makes eight), so Workspace, the menu's last item, is under More.
         if where.startswith("$"):
             self.add(f"glide {where}", f"menu {where}")
         else:
             self.add(f"menuon {where}")
+        if more:
+            self.add("tap menu wedge:more")
         self.add("tap menu wedge:workspace", f"tap menu wedge:workspace.{ws}", "hold 10")
 
     def write(self, name):
@@ -105,8 +109,8 @@ s.add("# The shoulder.")
 s.say("Now the shoulder's control. ^Same move. Tab, then Control, and we'll call it ShoulderCtrl.")
 s.make("NODE_A", "Control", "ShoulderCtrl")
 s.add("hold 4")
-s.say("A new control sits at the origin until we tell it where to rest. ^Tap this little toggle in the outliner to see its properties.")
-s.add("tap outliner attrs:ShoulderCtrl 12", "hold 8")
+s.say("A new control sits at the origin until we tell it where to rest. ^And look, the outliner already lists its properties right under it.")
+s.add("glide outliner value:ShoulderCtrl.rest:tx 12", "hold 8")
 s.say("The rest values put it right on the shoulder joint. ^Rest tx is minus 0.046,")
 s.value("ShoulderCtrl", "rest:tx", "-0.046")
 s.say("^rest tz is 1, one metre up,")
@@ -129,7 +133,7 @@ s.say("The elbow's control goes inside the shoulder's, so it rides along wheneve
 s.enter("ShoulderCtrl")
 s.say("^Tab, Control, ElbowCtrl.")
 s.make("NODE_A", "Control", "ElbowCtrl")
-s.add("tap outliner attrs:ElbowCtrl 12", "hold 4")
+s.add("hold 4")
 s.say("Its rest values are measured from the shoulder's control now, so all it needs is ^rest tz of 0.3, the length of the upper arm.")
 s.value("ElbowCtrl", "rest:tz", "0.3")
 s.say("^Then its constraint, ElbowParent, wired to the control,")
@@ -144,7 +148,7 @@ s.say("Same again for the wrist, one level deeper. ^Into ElbowCtrl,")
 s.enter("ElbowCtrl")
 s.say("^and make WristCtrl.")
 s.make("NODE_A", "Control", "WristCtrl")
-s.add("tap outliner attrs:WristCtrl 12", "hold 4")
+s.add("hold 4")
 s.say("^Rest tz is 0.258, the forearm's length,")
 s.value("WristCtrl", "rest:tz", "0.258")
 s.say("^and rest rz is minus 90, a quarter roll so it lines up with the hand.")
@@ -167,7 +171,7 @@ s.add("# A test bend.")
 s.say("Let's see if it works. ^Select ElbowCtrl and type 45 into avars ry, the elbow's bend.")
 s.add("tap outliner row:ElbowCtrl 12")
 s.value("ElbowCtrl", "avars:ry", "45")
-s.say("To see the arm itself, ^right-click empty space in the graph and switch to the Rig workspace.")
+s.say("To see the arm itself, ^right-click empty space in the graph, and under More, switch to the Rig workspace.")
 s.workspace("$GRAPH_EMPTY", "rig.rig")
 s.say("There it is. The forearm lifts at the elbow, and the hand comes along for the ride.")
 s.add("hold 40")
@@ -208,7 +212,7 @@ def finger(s, row, spec, talk):
     if talk:
         s.say(f"Let's start with the index finger. Its first knuckle gets a control called IndexProxCtrl, Prox for proximal. ^Tab, Control, IndexProxCtrl.")
     s.make(a, "Control", ctrls[0])
-    s.add(f"tap outliner attrs:{ctrls[0]} 12", "hold 3")
+    s.add("hold 3")
     if talk:
         s.say("From the wrist, it rests ^0.029 across, 0.094 along the hand, and turned minus 5 degrees, so the knuckles fan out a little.")
     for prop, v in prox:
@@ -230,7 +234,7 @@ def finger(s, row, spec, talk):
         if talk and level == 0:
             s.say("^and make IndexMidCtrl, resting 0.042 further along, with IndexMidParent and the Index_Middle joint.")
         s.make("NODE_A", "Control", ctrl)
-        s.add(f"tap outliner attrs:{ctrl} 12", "hold 3")
+        s.add("hold 3")
         s.value(ctrl, "rest:tz", tz)
         s.make("NODE_B", "ParentConstraint", parent_name(ctrl))
         s.wire(parent_name(ctrl), "sources", ctrl)
@@ -250,7 +254,7 @@ s.add("title: Lesson 2: Controls for the fingers",
 s.say("Welcome back! The arm bends at the shoulder, the elbow and the wrist. Now let's rig the fingers.")
 s.add("hold 15")
 s.say("The node graph lives in the Rig Graph workspace, so ^right-click empty space and switch back to it.")
-s.workspace("$VIEW_EMPTY", "rig.graph")
+s.workspace("$VIEW_EMPTY", "rig.graph", more=False)
 s.say("The finger controls go inside the wrist control, so they move with the hand. ^Find WristCtrl in the outliner and select it. The graph jumps to it.")
 s.add("tap outliner row:WristCtrl 14", "hold 8")
 s.say("^Now step inside it.")
@@ -411,8 +415,8 @@ s.say("The socket ends don't need a mover. The socket never moves. ^Last, select
 s.add("tap subsets row:pins 12", "tap subsets pin:CordStrips_cloth 12", "hold 10")
 s.add("# Gravity and damping: the scene is in metres, Z up.")
 s.say("The cloth's settings live in the outliner, so ^switch to the graph and select CordStrips_cloth.")
-s.workspace("$VIEW_EMPTY", "rig.graph")
-s.add("tap outliner row:CordStrips_cloth 14", "tap outliner attrs:CordStrips_cloth 10", "hold 6")
+s.workspace("$VIEW_EMPTY", "rig.graph", more=False)
+s.add("tap outliner row:CordStrips_cloth 14", "hold 6")
 s.say("Out of the box, gravity points down Y in centimetres. This arm is in metres, with Z up, so ^gravity becomes 0, 0, minus 9.81.")
 s.value("CordStrips_cloth", "inputs:gravity", "(0, 0, -9.81)", old=12)
 s.say("^And damping goes up to 8, so the cords settle instead of bouncing forever.")
@@ -420,7 +424,7 @@ s.value("CordStrips_cloth", "inputs:damping", "8")
 s.add("hold 8")
 s.add("# Key the elbow, then play.")
 s.say("Time to animate. ^Select ElbowCtrl, and tap the Set Type next to avars ry, so what we type becomes a key.")
-s.add("tap outliner row:ElbowCtrl 14", "tap outliner attrs:ElbowCtrl 10",
+s.add("tap outliner row:ElbowCtrl 14",
       "tap outliner settype:ElbowCtrl.avars:ry 10", "hold 6")
 s.say("^Frame 1, a key at 0.")
 s.value("ElbowCtrl", "avars:ry", "0")

@@ -47,8 +47,8 @@ typeslow Control ShoulderCtrl
 key enter
 hold 4
 hold 4
-say: A new control sits at the origin until we tell it where to rest. ^Tap this little toggle in the outliner to see its properties.
-tap outliner attrs:ShoulderCtrl 12
+say: A new control sits at the origin until we tell it where to rest. ^And look, the outliner already lists its properties right under it.
+glide outliner value:ShoulderCtrl.rest:tx 12
 hold 8
 say: The rest values put it right on the shoulder joint. ^Rest tx is minus 0.046,
 tap outliner value:ShoulderCtrl.rest:tx
@@ -103,7 +103,6 @@ key tab
 typeslow Control ElbowCtrl
 key enter
 hold 4
-tap outliner attrs:ElbowCtrl 12
 hold 4
 say: Its rest values are measured from the shoulder's control now, so all it needs is ^rest tz of 0.3, the length of the upper arm.
 tap outliner value:ElbowCtrl.rest:tz
@@ -142,7 +141,6 @@ key tab
 typeslow Control WristCtrl
 key enter
 hold 4
-tap outliner attrs:WristCtrl 12
 hold 4
 say: ^Rest tz is 0.258, the forearm's length,
 tap outliner value:WristCtrl.rest:tz
@@ -205,9 +203,10 @@ erase 1
 typeslow 45
 key enter
 hold 3
-say: To see the arm itself, ^right-click empty space in the graph and switch to the Rig workspace.
+say: To see the arm itself, ^right-click empty space in the graph, and under More, switch to the Rig workspace.
 glide $GRAPH_EMPTY
 menu $GRAPH_EMPTY
+tap menu wedge:more
 tap menu wedge:workspace
 tap menu wedge:workspace.rig.rig
 hold 10

@@ -26,7 +26,6 @@ key tab
 typeslow Control IndexProxCtrl
 key enter
 hold 4
-tap outliner attrs:IndexProxCtrl 12
 hold 3
 say: From the wrist, it rests ^0.029 across, 0.094 along the hand, and turned minus 5 degrees, so the knuckles fan out a little.
 tap outliner value:IndexProxCtrl.rest:tx
@@ -73,7 +72,6 @@ key tab
 typeslow Control IndexMidCtrl
 key enter
 hold 4
-tap outliner attrs:IndexMidCtrl 12
 hold 3
 tap outliner value:IndexMidCtrl.rest:tz
 erase 1
@@ -106,7 +104,6 @@ key tab
 typeslow Control IndexTipCtrl
 key enter
 hold 4
-tap outliner attrs:IndexTipCtrl 12
 hold 3
 tap outliner value:IndexTipCtrl.rest:tz
 erase 1
@@ -140,7 +137,6 @@ key tab
 typeslow Control MiddleProxCtrl
 key enter
 hold 4
-tap outliner attrs:MiddleProxCtrl 12
 hold 3
 tap outliner value:MiddleProxCtrl.rest:tx
 erase 1
@@ -177,7 +173,6 @@ key tab
 typeslow Control MiddleMidCtrl
 key enter
 hold 4
-tap outliner attrs:MiddleMidCtrl 12
 hold 3
 tap outliner value:MiddleMidCtrl.rest:tz
 erase 1
@@ -209,7 +204,6 @@ key tab
 typeslow Control MiddleTipCtrl
 key enter
 hold 4
-tap outliner attrs:MiddleTipCtrl 12
 hold 3
 tap outliner value:MiddleTipCtrl.rest:tz
 erase 1
@@ -239,7 +233,6 @@ key tab
 typeslow Control RingProxCtrl
 key enter
 hold 4
-tap outliner attrs:RingProxCtrl 12
 hold 3
 tap outliner value:RingProxCtrl.rest:tx
 erase 1
@@ -281,7 +274,6 @@ key tab
 typeslow Control RingMidCtrl
 key enter
 hold 4
-tap outliner attrs:RingMidCtrl 12
 hold 3
 tap outliner value:RingMidCtrl.rest:tz
 erase 1
@@ -313,7 +305,6 @@ key tab
 typeslow Control RingTipCtrl
 key enter
 hold 4
-tap outliner attrs:RingTipCtrl 12
 hold 3
 tap outliner value:RingTipCtrl.rest:tz
 erase 1
@@ -343,7 +334,6 @@ key tab
 typeslow Control PinkyProxCtrl
 key enter
 hold 4
-tap outliner attrs:PinkyProxCtrl 12
 hold 3
 tap outliner value:PinkyProxCtrl.rest:tx
 erase 1
@@ -385,7 +375,6 @@ key tab
 typeslow Control PinkyMidCtrl
 key enter
 hold 4
-tap outliner attrs:PinkyMidCtrl 12
 hold 3
 tap outliner value:PinkyMidCtrl.rest:tz
 erase 1
@@ -417,7 +406,6 @@ key tab
 typeslow Control PinkyTipCtrl
 key enter
 hold 4
-tap outliner attrs:PinkyTipCtrl 12
 hold 3
 tap outliner value:PinkyTipCtrl.rest:tz
 erase 1
@@ -447,7 +435,6 @@ key tab
 typeslow Control ThumbBaseCtrl
 key enter
 hold 4
-tap outliner attrs:ThumbBaseCtrl 12
 hold 3
 tap outliner value:ThumbBaseCtrl.rest:tx
 erase 1
@@ -504,7 +491,6 @@ key tab
 typeslow Control ThumbMidCtrl
 key enter
 hold 4
-tap outliner attrs:ThumbMidCtrl 12
 hold 3
 tap outliner value:ThumbMidCtrl.rest:tz
 erase 1
@@ -536,7 +522,6 @@ key tab
 typeslow Control ThumbTipCtrl
 key enter
 hold 4
-tap outliner attrs:ThumbTipCtrl 12
 hold 3
 tap outliner value:ThumbTipCtrl.rest:tz
 erase 1
@@ -614,6 +599,7 @@ hold 3
 say: ^Switch to the Rig workspace to see it,
 glide $GRAPH_EMPTY
 menu $GRAPH_EMPTY
+tap menu wedge:more
 tap menu wedge:workspace
 tap menu wedge:workspace.rig.rig
 hold 10

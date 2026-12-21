@@ -25,6 +25,7 @@ hold 6
 # Matrix movers two and three: the forearm and the hand.
 say: We need two more, for the forearm and the hand. ^Back to the Rig workspace,
 menuon noodles node:CordStrips_matrix
+tap menu wedge:more
 tap menu wedge:workspace
 tap menu wedge:workspace.rig.rig
 hold 10
@@ -50,6 +51,7 @@ hold 4
 hold 6
 say: ^One more for the hand.
 menuon noodles node:CordStrips_matrix2
+tap menu wedge:more
 tap menu wedge:workspace
 tap menu wedge:workspace.rig.rig
 hold 10
@@ -74,6 +76,7 @@ hold 10
 # The cloth mover.
 say: Now the cloth. ^Back in the Rig workspace, right-click a cord, Add operator, Simulate, and Cloth.
 menuon noodles node:CordStrips_matrix3
+tap menu wedge:more
 tap menu wedge:workspace
 tap menu wedge:workspace.rig.rig
 hold 10
@@ -113,7 +116,6 @@ tap menu wedge:workspace
 tap menu wedge:workspace.rig.graph
 hold 10
 tap outliner row:CordStrips_cloth 14
-tap outliner attrs:CordStrips_cloth 10
 hold 6
 say: Out of the box, gravity points down Y in centimetres. This arm is in metres, with Z up, so ^gravity becomes 0, 0, minus 9.81.
 tap outliner value:CordStrips_cloth.inputs:gravity
@@ -131,7 +133,6 @@ hold 8
 # Key the elbow, then play.
 say: Time to animate. ^Select ElbowCtrl, and tap the Set Type next to avars ry, so what we type becomes a key.
 tap outliner row:ElbowCtrl 14
-tap outliner attrs:ElbowCtrl 10
 tap outliner settype:ElbowCtrl.avars:ry 10
 hold 6
 say: ^Frame 1, a key at 0.
@@ -158,6 +159,7 @@ hold 8
 say: ^Back to the Rig workspace, home to frame 1, and play.
 glide $GRAPH_EMPTY
 menu $GRAPH_EMPTY
+tap menu wedge:more
 tap menu wedge:workspace
 tap menu wedge:workspace.rig.rig
 hold 10
