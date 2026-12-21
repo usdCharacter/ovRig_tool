@@ -13,7 +13,7 @@ hold 10
 # Two meshes per cord: CordTubes, the round cords seen in the end, and
 # CordStrips, a flat ribbon inside each tube for the cloth to simulate.
 say: Here's something I didn't get at first. Each cord is really two pieces. ^There's the round tube you see, and tucked inside it, a flat ribbon called a strip.
-glide world 0.000,0.044,0.357 16
+glide world -0.019,0.050,0.254 16
 hold 10
 say: Simulating thick round tubes would be slow, so the cloth works on the simple strips. At the end, the tubes get glued back on top of them.
 hold 15
@@ -39,10 +39,10 @@ click $VIEW_EMPTY
 key f
 hold 8
 say: And there are the strips, all in one mesh called CordStrips. ^Later on, a cloth mover will make them swing.
-glide world -0.008,0.061,0.348 16
+glide world -0.011,0.060,0.243 16
 hold 10
 say: But first, ovRig needs to know which points are plugged in, the ends that sit in a jack. You mark those with geom subsets, which turned out to be just named groups of points on a mesh. ^I right-click a strip and open Subsets.
-menuon world -0.008,0.061,0.348
+menuon world -0.011,0.060,0.243
 tap menu row:Subsets 10
 hold 10
 say: The subsets already here are the strips' materials. ^I tap Add point subset and call it socket_ends.
@@ -63,50 +63,61 @@ pull subsets field:radius $RADIUS_STEP 4
 pull subsets field:radius $RADIUS_STEP 4
 hold 6
 say: Now ^I tap each end plugged into the shoulder socket. There are nine of them.
-tap world 0.155,0.000,0.987 6
+tap world 0.145,0.000,0.995 6
 tap world 0.152,-0.043,0.974 6
-tap world 0.152,-0.046,1.010 6
-tap world 0.149,0.026,0.949 6
-tap world 0.149,-0.018,0.945 6
-tap world 0.150,0.048,1.010 6
-tap world 0.151,-0.035,1.029 6
+tap world 0.155,-0.044,1.006 6
+tap world 0.128,0.014,0.967 6
+tap world 0.144,-0.018,0.953 6
+tap world 0.149,0.042,1.011 6
+tap world 0.151,-0.037,1.027 6
 tap world 0.153,0.027,1.032 6
-tap world 0.152,0.043,0.978 6
+tap world 0.142,0.047,0.989 6
 hold 12
-say: Next, ^a subset called upper_arm_ends, for the eight ends plugged into the upper arm.
+say: Up close, the brush can leave the odd point out right at a cord's tip. ^So I tap Grow, which adds a ring of points around the subset, ^then Shrink, which takes a ring away again. The ends come back the same size, with those gaps filled in.
+tap subsets grow 10
+hold 8
+tap subsets shrink 10
+hold 12
+say: Next, ^a subset called upper_arm_ends, for the eight ends plugged into the upper arm. Every new subset gets the same Grow and Shrink once its ends are in.
 tap subsets add:point 12
 typeslow upper_arm_ends
 key enter
 hold 4
-tap world -0.214,0.101,0.960 6
-tap world -0.154,-0.091,0.934 6
-tap world -0.214,0.051,0.920 6
-tap world -0.266,0.081,1.046 6
+tap world -0.200,0.088,0.984 6
+tap world -0.155,-0.090,0.933 6
+tap world -0.218,0.051,0.911 6
+tap world -0.262,0.084,1.044 6
 tap world -0.144,-0.117,0.997 6
-tap world -0.274,0.021,0.901 6
-tap world -0.213,0.043,1.075 6
+tap world -0.273,0.027,0.912 6
+tap world -0.216,0.041,1.073 6
 tap world -0.184,-0.109,0.963 6
+tap subsets grow 10
+tap subsets shrink 10
 hold 10
 say: ^Then forearm_ends, seven of them around the forearm,
 tap subsets add:point 12
 typeslow forearm_ends
 key enter
 hold 4
-tap world -0.451,0.050,0.931 6
-tap world -0.502,0.075,1.035 6
-tap world -0.466,0.063,0.929 6
-tap world -0.477,-0.026,1.091 6
-tap world -0.567,0.000,0.914 6
+tap world -0.450,0.050,0.929 6
+tap world -0.494,0.065,1.037 6
+tap world -0.468,0.064,0.920 6
+tap world -0.478,-0.024,1.092 6
+tap world -0.567,0.000,0.912 6
 tap world -0.514,0.002,0.913 6
 tap world -0.574,0.057,1.001 6
+tap subsets grow 10
+tap subsets shrink 10
 hold 8
 say: ^and hand_ends, just the two at the back of the hand.
 tap subsets add:point 12
 typeslow hand_ends
 key enter
 hold 4
-tap world -0.602,0.079,1.001 6
+tap world -0.598,0.105,1.003 6
 tap world -0.641,-0.021,1.067 6
+tap subsets grow 10
+tap subsets shrink 10
 hold 12
 say: The cloth wants a single subset of every point it should hold still, so ^I add one more, called pins.
 tap subsets add:point 12

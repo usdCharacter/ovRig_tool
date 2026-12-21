@@ -116,6 +116,7 @@ pub fn builtin() -> Vec<Workspace> {
                 "weights",
                 "subsets",
                 "wrap",
+                "touch_groups",
                 "shape_editor",
                 "profiler",
                 "layer_stack",
@@ -1189,7 +1190,7 @@ mod tests {
             labels(&host, &session),
             [
                 "Subsets",
-                "Wrap",
+                "Touch groups",
                 "Operators on Body",
                 "skin",
                 "bulge",
@@ -1213,7 +1214,7 @@ mod tests {
             labels(&host, &session),
             [
                 "Subsets",
-                "Wrap",
+                "Touch groups",
                 "Operators on Body",
                 "skin",
                 "bulge",

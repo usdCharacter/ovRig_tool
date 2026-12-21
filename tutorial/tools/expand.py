@@ -147,7 +147,7 @@ KEY_LABELS = {
 MODS = {"shift", "ctrl", "alt", "middle"}
 # Tools whose panels name things for a script (Tool::target), and `at`.
 TARGET_TOOLS = {"at", "avar", "file", "gizmo", "graph_editor", "layer_opinions", "menu",
-                "noodles", "outliner", "wrap", "subsets", "view", "weights", "world"}
+                "noodles", "outliner", "touch_groups", "wrap", "subsets", "view", "weights", "world"}
 # The cursor when the app, not this file, knows where the pointer is.
 APP = "app"
 KEY_LABELS.update({"tab": "Tab", "enter": "Enter", "backspace": "Backspace"})

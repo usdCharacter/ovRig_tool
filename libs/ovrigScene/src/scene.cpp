@@ -103,6 +103,7 @@
 #include "pxr/usd/usdGeom/mesh.h"
 #include "pxr/usd/usdGeom/metrics.h"
 #include "pxr/usd/usdGeom/pointBased.h"
+#include "pxr/usd/usdGeom/primvar.h"
 #include "pxr/usd/usdGeom/tokens.h"
 #include "pxr/usd/usdGeom/xformCache.h"
 #include "pxr/usd/usdGeom/xformable.h"
@@ -2883,10 +2884,59 @@ ApplyPrim(ovrig_scene &scene, const PendingOp &op, const SdfLayerHandle &layer,
     return OVRIG_OK;
 }
 
+// The rest shape a cloth mover added to mesh takes: its primvars:rest, three
+// floats a point (point3f[]) at vertex or varying rate, one for each point.
+// An invalid attribute when it has none.
+UsdAttribute
+ClothRestOf(const UsdPrim &mesh)
+{
+    static const TfToken kRest("primvars:rest");
+    const UsdAttribute rest = mesh.GetAttribute(kRest);
+    const TfToken interpolation =
+        rest ? UsdGeomPrimvar(rest).GetInterpolation() : TfToken();
+    VtVec3fArray value, points;
+    if (!rest ||
+        (interpolation != UsdGeomTokens->vertex &&
+         interpolation != UsdGeomTokens->varying) ||
+        !rest.Get(&value) ||
+        !UsdGeomPointBased(mesh).GetPointsAttr().Get(&points) ||
+        value.size() != points.size() || value.empty()) {
+        return UsdAttribute();
+    }
+    return rest;
+}
+
+// The rigExec:windowFrames a cloth mover added to stage takes: every frame
+// of the stage's range and one second more. A cloth's solve at a frame is
+// simulated afresh over the window before it, so a window shorter than the
+// shot starts each later frame over from the unsimulated shape, and the
+// cloth jumps from frame to frame once the window runs out. One reaching
+// back past the first frame starts every frame's solve in the still pose
+// before the shot, so each frame carries on the motion of the frames before
+// it. At least rigExec's default of 16, at most its 1024-frame limit
+// (RigExecClothMaxWindowFrames).
+int
+ClothWindowOf(const UsdStageRefPtr &stage)
+{
+    constexpr double kLeast = 16.0, kMost = 1024.0;
+    const bool ranged = stage->HasAuthoredTimeCodeRange();
+    const double start = ranged ? stage->GetStartTimeCode() : 1.0;
+    const double end = ranged ? stage->GetEndTimeCode() : 1.0;
+    const double second = stage->GetTimeCodesPerSecond();
+    const double frames = std::floor(std::max(0.0, end - start)) + 1.0 +
+                          std::ceil(second > 0.0 ? second : 24.0);
+    return std::isfinite(frames) ? int(std::clamp(frames, kLeast, kMost))
+                                 : int(kLeast);
+}
+
 // Defines op.path as a point mover of op.typeName on the mesh op.targets
 // names, as RigExecRigBuilder's mover chain does: the typed prim, the mover
-// and node-graph APIs, and rigExec:moves on the mesh's points. Everything
-// else stays at its schema default.
+// and node-graph APIs, and rigExec:moves on the mesh's points. A cloth mover
+// also takes the mesh's primvars:rest, when it keeps one point for each of
+// its points, as its rest shape: a mesh authored hanging where the cloth
+// settles keeps its modelled shape there, and a cloth resting on the hanging
+// points would sag again. A cloth's window covers the whole shot
+// (ClothWindowOf). Everything else stays at its schema default.
 ovrig_status_t
 ApplyAddOperator(ovrig_scene &scene, const PendingOp &op,
                  const SdfLayerHandle &layer, const SdfPath &spec, Change *out)
@@ -2913,7 +2963,20 @@ ApplyAddOperator(ovrig_scene &scene, const PendingOp &op,
         prim.AddAppliedSchema(kNodeGraphApi) &&
         prim.CreateRelationship(rigExec::SchemaAttr::rigExecMoves, false)
             .SetTargets({mesh.GetPath().AppendProperty(UsdGeomTokens->points)});
-    if (!made) {
+    static const TfToken kRestShape(rigExec::SchemaAttrText::rigExecRestShape);
+    const UsdAttribute rest =
+        op.typeName == rigExec::SchemaType::RigExecClothMover
+            ? ClothRestOf(mesh)
+            : UsdAttribute();
+    const bool rests =
+        !made || !rest ||
+        prim.CreateRelationship(kRestShape, false).SetTargets({rest.GetPath()});
+    static const TfToken kWindow(rigExec::SchemaAttrText::rigExecWindowFrames);
+    const bool windowed =
+        !made || op.typeName != rigExec::SchemaType::RigExecClothMover ||
+        prim.CreateAttribute(kWindow, SdfValueTypeNames->Int, false)
+            .Set(ClothWindowOf(scene.stage));
+    if (!made || !rests || !windowed) {
         out->primBefore.Restore(layer, spec);
         return Fail(OVRIG_ERROR,
                     "edit: could not define " + op.path.GetString());
@@ -8364,11 +8427,13 @@ enum class Bare {
 
 // The family a menu lists a point mover under, and what its defaults do.
 // A mover with no family is one whose inputs are graph work (a cage, a
-// surface, a curve, a plugin's own): no menu offers it.
+// surface, a curve, a plugin's own): no menu offers it. A kind with a name
+// of its own is listed by it, not by its schema type.
 struct OperatorKind {
     const char *type;
     const char *family;
     Bare bare;
+    const char *name = nullptr;
 };
 
 const OperatorKind kOperatorKinds[] = {
@@ -8380,7 +8445,8 @@ const OperatorKind kOperatorKinds[] = {
     {"RigExecCurveMover", "", Bare::Breaks},
     {"RigExecLatticeMover", "", Bare::Waits},
     {"RigExecSurfaceMover", "", Bare::Waits},
-    {"RigExecSurfaceBindingMover", "", Bare::Waits},
+    // Wrap: it waits until the Wrap panel binds it to the mesh it rides.
+    {"RigExecSurfaceBindingMover", "Bind", Bare::Waits, "Wrap"},
     {"RigExecDeltaMushMover", "Relax", Bare::Runs},
     {"RigExecSmoothMover", "Relax", Bare::Runs},
     {"RigExecVolumeCorrectMover", "Relax", Bare::Runs},
@@ -8459,19 +8525,22 @@ ovrig_scene_operator_types(ovrig_scene_t *scene,
             }
             const std::string type(handler.schemaType);
             const char *family = "";
+            const char *named = nullptr;
             Bare bare = Bare::Waits;
             for (const OperatorKind &kind : kOperatorKinds) {
                 if (type == kind.type) {
                     family = kind.family;
                     bare = kind.bare;
+                    named = kind.name;
                 }
             }
             uint32_t capabilities = OperatorCapabilities(TfToken(type));
             if (*family && bare != Bare::Breaks) {
                 capabilities |= OVRIG_OPERATOR_OFFERED;
             }
-            types.push_back({type, OperatorName(type), family,
-                             bare == Bare::Waits, capabilities});
+            types.push_back({type,
+                             named ? std::string(named) : OperatorName(type),
+                             family, bare == Bare::Waits, capabilities});
         }
         std::stable_sort(
             types.begin(), types.end(), [](const auto &a, const auto &b) {

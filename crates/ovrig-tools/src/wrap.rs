@@ -1,16 +1,19 @@
 //! Wrap: one mesh rides another's surface.
 //!
 //! A detailed mesh is often moved by a simpler one: round cords by flat
-//! strips the cloth mover can simulate, say. The rigging menu on a mesh
-//! has a Wrap row, and its panel lists the other meshes, the nearest
-//! first, to pick the one it follows: the driver. Bind ties every point
-//! of the mesh, where both rest, to the nearest spot on the driver's
-//! triangles, as barycentric weights and an offset in that spot's frame,
-//! through a surface binding mover the panel makes on the mesh the first
-//! time ([`Command::Wrap`]). The driver is read once its own movers have
-//! run, so the mesh follows the cloth that moves it. Binding again after a
-//! change of either mesh's rest shape, or of the driver, rebinds the same
-//! mover, one undo step each.
+//! strips the cloth mover can simulate, say. A wrap is a mover, a surface
+//! binding mover: the wheel's Add operator wedge has it under Bind, as
+//! Wrap, and adding one opens the Wrap panel on the mesh. Until a mesh has
+//! one, its menu has no Wrap row and there is no panel; once it has one,
+//! the menu's Wrap row opens the panel again, and the panel closes when
+//! the mover goes, by undo or a delete. The panel lists the other meshes,
+//! the nearest first, to pick the one it follows: the driver. Bind ties
+//! every point of the mesh, where both rest, to the nearest spot on the
+//! driver's triangles, as barycentric weights and an offset in that spot's
+//! frame, in the mesh's wrap mover ([`Command::Wrap`]). The driver is read
+//! once its own movers have run, so the mesh follows the cloth that moves
+//! it. Binding again after a change of either mesh's rest shape, or of the
+//! driver, rebinds the same mover, one undo step each.
 //!
 //! "Each piece follows its nearest piece" ties each connected piece of the
 //! mesh, a cord, to the one piece of the driver nearest it as a whole, a
@@ -36,7 +39,7 @@ pub const INFO: ToolInfo = ToolInfo {
     id: "wrap",
     name: "Wrap",
     workspaces: &["rig.rig"],
-    surface: "Row of the menu on a mesh; panel that binds it to ride another mesh's surface",
+    surface: "Row of the menu on a mesh with a wrap mover; panel that binds it to ride another mesh's surface",
     milestone: 4,
     replaces: "Maya Wrap deformer; Houdini Point Deform",
 };
@@ -48,6 +51,9 @@ pub fn tool() -> Box<dyn Tool> {
 
 /// The mover that carries a wrap.
 pub const MOVER: &str = "RigExecSurfaceBindingMover";
+
+/// What a mesh with no wrap mover is told.
+const NO_MOVER: &str = "Add a Wrap from Add operator, under Bind, first";
 
 const ROW: f32 = 22.0;
 const WIDTH: f32 = 312.0;
@@ -68,10 +74,6 @@ const WELL: Rgba = Rgba::new(0.0, 0.0, 0.0, 0.35);
 
 fn leaf(text: &str) -> &str {
     text.rsplit('/').next().unwrap_or(text)
-}
-
-fn parent(text: &str) -> &str {
-    text.rsplit_once('/').map_or("", |(parent, _)| parent)
 }
 
 /// A mesh the panel can bind to.
@@ -117,7 +119,6 @@ pub struct Wrap {
     /// The mesh the panel wraps, while it is open.
     mesh: Option<PathId>,
     mesh_name: String,
-    mesh_path: String,
     candidates: Vec<Candidate>,
     /// The driver picked in the list.
     chosen: Option<PathId>,
@@ -228,7 +229,6 @@ impl Wrap {
             menu: self.menu.take(),
             mesh: Some(mesh),
             mesh_name: leaf(&path).to_string(),
-            mesh_path: path,
             each_piece: true,
             ..Wrap::default()
         };
@@ -320,65 +320,14 @@ impl Wrap {
             .map_or_else(|| "its driver".to_string(), |c| c.name.clone())
     }
 
-    /// Where a new wrap mover goes: beside the mesh's last mover, or in
-    /// the rig nearest the mesh, as the operator menu places one.
-    fn new_mover(&self, scene: &mut dyn Scene) -> Result<PathId> {
-        let mesh = self.mesh.unwrap_or(PathId::INVALID);
-        let beside = scene
-            .deformers()
-            .into_iter()
-            .filter(|d| d.mesh == mesh && d.ordinal >= 0)
-            .max_by_key(|d| d.ordinal)
-            .and_then(|d| scene.path_text(d.mover).ok());
-        let home = match beside {
-            Some(mover) => parent(&mover).to_string(),
-            None => {
-                let rigs: Vec<String> = scene
-                    .rigs()
-                    .into_iter()
-                    .filter_map(|rig| scene.path_text(rig).ok())
-                    .collect();
-                let shared = |rig: &String| {
-                    rig.split('/')
-                        .zip(self.mesh_path.split('/'))
-                        .take_while(|(a, b)| a == b)
-                        .count()
-                };
-                rigs.iter()
-                    .max_by_key(|rig| shared(rig))
-                    .cloned()
-                    .unwrap_or_else(|| parent(&self.mesh_path).to_string())
-            }
-        };
-        let base = format!("{home}/{}_wrap", self.mesh_name);
-        let taken = |scene: &mut dyn Scene, path: &str| {
-            scene.path_id(path).is_ok_and(|id| {
-                scene.prim_info(id).is_some() || scene.deformers().iter().any(|d| d.mover == id)
-            })
-        };
-        let mut path = base.clone();
-        let mut n = 2;
-        while taken(scene, &path) {
-            path = format!("{base}{n}");
-            n += 1;
-        }
-        scene.path_id(&path)
-    }
-
     fn bind(&mut self, ctx: &mut ToolContext<'_>) {
         let (Some(mesh), Some(driver)) = (self.mesh, self.chosen) else {
             self.said = "Pick the mesh it follows first".into();
             return;
         };
-        let mover = match self.mover {
-            Some(mover) => mover,
-            None => match self.new_mover(ctx.scene) {
-                Ok(mover) => mover,
-                Err(error) => {
-                    self.said = error.to_string();
-                    return;
-                }
-            },
+        let Some(mover) = self.mover else {
+            self.said = NO_MOVER.into();
+            return;
         };
         let driver_name = self.name(driver);
         let again = self.bound == Some(driver);
@@ -652,14 +601,12 @@ impl Tool for Wrap {
     }
 
     fn menu_opening(&mut self, ctx: &mut ToolContext<'_>) {
+        // Only a mesh that has a wrap mover has a Wrap row.
         self.menu = Self::mesh_of(ctx).and_then(|mesh| {
             let name = leaf(&ctx.scene.path_text(mesh).ok()?).to_string();
-            let detail = match Self::wrapped(ctx.scene, mesh) {
-                Some((_, Some(driver))) => {
-                    format!("on {}", leaf(&ctx.scene.path_text(driver).ok()?))
-                }
-                Some((_, None)) => "unbound".to_string(),
-                None => "none".to_string(),
+            let detail = match Self::wrapped(ctx.scene, mesh)? {
+                (_, Some(driver)) => format!("on {}", leaf(&ctx.scene.path_text(driver).ok()?)),
+                (_, None) => "unbound".to_string(),
             };
             Some((mesh, name, detail))
         });
@@ -679,8 +626,12 @@ impl Tool for Wrap {
                     return Ok(false);
                 }
                 let mesh = Self::mesh_of(ctx).or(self.menu.as_ref().map(|m| m.0));
-                if let Some(mesh) = mesh {
-                    self.open(ctx, mesh)?;
+                match mesh {
+                    Some(mesh) if Self::wrapped(ctx.scene, mesh).is_some() => {
+                        self.open(ctx, mesh)?;
+                    }
+                    Some(_) => ctx.session.said = Some(NO_MOVER.into()),
+                    None => {}
                 }
                 Ok(true)
             }
@@ -792,12 +743,27 @@ impl Tool for Wrap {
     fn draw(&mut self, ctx: &mut ToolContext<'_>, viewport: &mut Viewport) -> Result<()> {
         self.give_way(ctx);
         if self.mesh.is_none() {
-            return Ok(());
+            // A Wrap just added from the wheel hands its mesh to the panel.
+            if ctx.session.mesh_panel != INFO.id {
+                return Ok(());
+            }
+            match Self::mesh_of(ctx).filter(|&m| Self::wrapped(ctx.scene, m).is_some()) {
+                Some(mesh) if Self::on(ctx.session) => self.open(ctx, mesh)?,
+                _ => {
+                    ctx.session.mesh_panel = "";
+                    return Ok(());
+                }
+            }
         }
         if ctx.scene.authored() != self.seen {
             // An undo, or an edit made elsewhere, shows here.
             self.read(ctx.scene);
             self.read_hidden(ctx.scene);
+            // No wrap mover, no panel.
+            if self.mover.is_none() {
+                self.close(ctx);
+                return Ok(());
+            }
         }
         let layout = self.layout(viewport.rect);
         let mut list = std::mem::take(&mut viewport.editor_overlay);
@@ -831,6 +797,7 @@ mod tests {
     };
     const BODY: &str = "/Model/Body";
     const STRIPS: &str = "/Model/Strips";
+    const WRAP: &str = "/Rig/Deform/Body_wrap";
 
     impl Rig {
         /// The body selected in Rig: Rig, with a second mesh beside it.
@@ -907,30 +874,91 @@ mod tests {
             self.tool.describe().unwrap()
         }
 
+        fn menu_opening(&mut self) {
+            let (mut ctx, tool) = self.ctx();
+            tool.menu_opening(&mut ctx);
+        }
+
+        /// Gives the body a wrap mover, as the wheel's Add operator does.
+        fn add_wrap(&mut self) -> PathId {
+            let body = self.scene.path_id(BODY).unwrap();
+            self.session.commit(
+                Transaction {
+                    label: "Add Wrap to Body".into(),
+                    commands: vec![Command::AddOperator {
+                        path: WRAP.into(),
+                        type_name: MOVER.into(),
+                        mesh: body,
+                        after: None,
+                    }],
+                },
+                false,
+            );
+            land_here(&mut self.scene, &mut self.session).unwrap();
+            self.scene.path_id(WRAP).unwrap()
+        }
+
         fn says(&self, word: &str) -> bool {
             self.said().split(' ').any(|w| w == word)
         }
     }
 
     #[test]
-    fn the_menu_offers_a_wrap_on_a_mesh() {
+    fn the_menu_has_a_wrap_row_only_once_the_mesh_has_a_wrap_mover() {
         let mut r = Rig::new();
-        {
-            let (mut ctx, tool) = r.ctx();
-            tool.menu_opening(&mut ctx);
-        }
+        r.menu_opening();
+        assert!(r.tool.menu_rows(&r.session).is_empty());
+        // Nor does the panel open without one: it says how to get one.
+        assert!(r.command("wrap.open"));
+        r.frame();
+        assert!(r.says("open=none"), "{}", r.said());
+        assert_eq!(r.session.said.as_deref(), Some(NO_MOVER));
+        r.add_wrap();
+        r.menu_opening();
         let rows = r.tool.menu_rows(&r.session);
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].id, "wrap.open");
+        assert_eq!(rows[0].detail, "unbound");
     }
 
     #[test]
-    fn bind_makes_the_mover_and_follows_the_driver() {
+    fn a_wrap_added_from_the_wheel_opens_its_panel_and_undo_closes_it() {
         let mut r = Rig::new();
+        let mover = r.add_wrap();
+        // The wheel's add selects the new mover and hands the panel its
+        // mesh.
+        r.session.selection.apply(SelectMode::Replace, &[mover]);
+        r.session.mesh_panel = INFO.id;
+        r.frame();
+        assert!(
+            r.says("open=Body") && r.says("mover=yes") && r.says("bound=none"),
+            "{}",
+            r.said()
+        );
+        // No mover, no panel.
+        r.scene.undo().unwrap();
+        r.frame();
+        assert!(r.says("open=none"), "{}", r.said());
+        assert_eq!(r.session.mesh_panel, "");
+    }
+
+    #[test]
+    fn a_hand_off_with_no_wrap_mover_opens_nothing() {
+        let mut r = Rig::new();
+        r.session.mesh_panel = INFO.id;
+        r.frame();
+        assert!(r.says("open=none"), "{}", r.said());
+        assert_eq!(r.session.mesh_panel, "");
+    }
+
+    #[test]
+    fn bind_ties_the_wrap_mover_to_the_driver() {
+        let mut r = Rig::new();
+        let mover = r.add_wrap();
         assert!(r.command("wrap.open"));
         r.frame();
         assert!(r.says("open=Body"), "{}", r.said());
-        assert!(r.says("mover=none") && r.says("pieces=on"), "{}", r.said());
+        assert!(r.says("mover=yes") && r.says("pieces=on"), "{}", r.said());
         r.tap("row:Strips");
         assert!(r.says("driver=Strips"), "{}", r.said());
         r.tap("bind");
@@ -939,19 +967,13 @@ mod tests {
             "{}",
             r.said()
         );
-        let body = r.scene.path_id(BODY).unwrap();
-        let wrap = r
-            .scene
-            .deformers()
-            .into_iter()
-            .find(|d| d.mesh == body && d.type_name == MOVER)
-            .expect("a surface binding mover on the body");
-        let surface = format!("{}.rigExec:surface", r.scene.path_text(wrap.mover).unwrap());
+        let surface = format!("{}.rigExec:surface", r.scene.path_text(mover).unwrap());
         let surface = r.scene.path_id(&surface).unwrap();
         let strips = r.scene.path_id(STRIPS).unwrap();
         assert_eq!(r.scene.property_links(surface), vec![strips]);
         // A second bind rebinds the same mover.
         r.tap("bind");
+        let body = r.scene.path_id(BODY).unwrap();
         let wraps = r
             .scene
             .deformers()
@@ -959,16 +981,21 @@ mod tests {
             .filter(|d| d.mesh == body && d.type_name == MOVER)
             .count();
         assert_eq!(wraps, 1);
-        // Undo takes the wrap away, and the panel sees it.
+        // Undo takes the binds away and keeps the mover, and the panel
+        // sees it; one more takes the mover, and the panel goes with it.
         r.scene.undo().unwrap();
         r.scene.undo().unwrap();
         r.frame();
-        assert!(r.says("bound=none") && r.says("mover=none"), "{}", r.said());
+        assert!(r.says("bound=none") && r.says("mover=yes"), "{}", r.said());
+        r.scene.undo().unwrap();
+        r.frame();
+        assert!(r.says("open=none"), "{}", r.said());
     }
 
     #[test]
     fn the_eye_hides_and_shows_the_driver() {
         let mut r = Rig::new();
+        r.add_wrap();
         assert!(r.command("wrap.open"));
         r.frame();
         r.tap("row:Strips");
@@ -988,6 +1015,7 @@ mod tests {
     #[test]
     fn pieces_toggle_and_close() {
         let mut r = Rig::new();
+        r.add_wrap();
         assert!(r.command("wrap.open"));
         r.frame();
         r.tap("pieces");

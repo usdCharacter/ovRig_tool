@@ -13,7 +13,8 @@
 //! graph, for the types whose inputs are graph work; choosing a type
 //! authors a new operator on the mesh, run after every other on it, with
 //! its schema's defaults, as one undo step, and selects it. One that
-//! waits for wiring is then shown in the node graph, where it is wired.
+//! waits for wiring is then shown in the node graph, where it is wired;
+//! a Wrap, under Bind, opens the Wrap panel instead, which binds it.
 //!
 //! Replaces: the usdview prim menu's "Add mover" entries.
 
@@ -62,6 +63,17 @@ pub fn in_order(deformers: &[Deformer], mesh: PathId) -> Vec<usize> {
 /// The workspace the node graph is.
 const GRAPH: &str = "rig.graph";
 
+/// Where a new operator is set up once the scene has it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Next {
+    /// It runs as it is: the menu's list shows it.
+    Here,
+    /// It waits for wiring: the node graph shows it.
+    Graph,
+    /// A wrap: the Wrap panel binds it.
+    Wrap,
+}
+
 /// The picture a family's wedge carries.
 fn family_icon(family: &str) -> Icon {
     match family {
@@ -107,8 +119,8 @@ struct Operators {
     /// The operator whose tools the list shows.
     open: Option<PathId>,
     /// The operator an add is bringing in, selected once the scene has
-    /// it, and whether the node graph then shows it.
-    arriving: Option<(PathId, bool)>,
+    /// it, and where it is set up next.
+    arriving: Option<(PathId, Next)>,
     added: u32,
 }
 
@@ -243,6 +255,13 @@ impl Operators {
             .rfind(|&i| self.deformers[i].ordinal >= 0);
         let path = self.new_path(ctx.scene, &kind, last);
         let prim = ctx.scene.path_id(&path)?;
+        let next = if kind.type_name == crate::wrap::MOVER {
+            Next::Wrap
+        } else if kind.needs_wiring {
+            Next::Graph
+        } else {
+            Next::Here
+        };
         ctx.session.commit(
             Transaction {
                 label: format!("Add {} to {}", kind.name, leaf(&self.mesh_path)),
@@ -255,7 +274,7 @@ impl Operators {
             },
             false,
         );
-        self.arriving = Some((prim, kind.needs_wiring));
+        self.arriving = Some((prim, next));
         self.added += 1;
         Ok(())
     }
@@ -364,7 +383,7 @@ impl Tool for Operators {
     }
 
     fn draw(&mut self, ctx: &mut ToolContext<'_>, _viewport: &mut Viewport) -> Result<()> {
-        let Some((prim, wire)) = self.arriving else {
+        let Some((prim, next)) = self.arriving else {
             return Ok(());
         };
         if !ctx.session.outbox.is_empty() {
@@ -377,8 +396,11 @@ impl Tool for Operators {
             ctx.session.selection.apply(SelectMode::Replace, &[prim]);
             // One that moves nothing until it is wired goes where it is
             // wired, so the add is not a row that only says "not run".
-            if wire {
-                show_in_graph(ctx.session);
+            match next {
+                Next::Here => {}
+                Next::Graph => show_in_graph(ctx.session),
+                // The Wrap panel takes the mesh and opens on it.
+                Next::Wrap => ctx.session.mesh_panel = crate::wrap::INFO.id,
             }
         }
         Ok(())
@@ -529,7 +551,14 @@ mod tests {
             .collect();
         assert_eq!(
             offered,
-            ["Matrix", "Skin", "Delta Mush", "Smooth", "Blend Shape"]
+            [
+                "Matrix",
+                "Skin",
+                "Wrap",
+                "Delta Mush",
+                "Smooth",
+                "Blend Shape"
+            ]
         );
         // Every wedge has a picture of its own.
         let icons: Vec<Icon> = ring.iter().map(|f| f.icon).collect();
@@ -693,6 +722,37 @@ mod tests {
         let last = rows.last().unwrap();
         assert_eq!(last.label, "Body_matrix");
         assert_eq!(last.detail, "Matrix, not run");
+    }
+
+    #[test]
+    fn a_wrap_is_added_under_bind_and_handed_to_the_wrap_panel() {
+        let mut r = rig();
+        aim(&mut r, "/Model/Body");
+        let items = r.tool.menu_items(&r.session);
+        let bind = &items[0].children[0];
+        assert_eq!(bind.id, "operators.family.bind");
+        let wrap = bind
+            .children
+            .iter()
+            .find(|t| t.label == "Wrap")
+            .expect("Wrap is offered under Bind");
+        assert_eq!(wrap.id, format!("operators.add.{}", crate::wrap::MOVER));
+        run(&mut r, &wrap.id).unwrap();
+        land_here(&mut r.scene, &mut r.session).unwrap();
+        let mut viewport = Viewport::new(Box::new(NullRenderer::new(800, 600)), 800, 600);
+        let mut ctx = ToolContext {
+            session: &mut r.session,
+            scene: &mut r.scene,
+            view: &r.view,
+        };
+        r.tool.draw(&mut ctx, &mut viewport).unwrap();
+        // It stays in Rig: Rig, selected, and the Wrap panel has the mesh:
+        // the panel is where it is bound, not the graph.
+        assert_eq!(r.session.workspace, "rig.rig");
+        assert!(!r.session.graph_frame);
+        assert_eq!(r.session.mesh_panel, crate::wrap::INFO.id);
+        let added = r.scene.path_id("/Rig/Deform/Body_wrap").unwrap();
+        assert_eq!(r.session.selection.items(), [added]);
     }
 
     #[test]

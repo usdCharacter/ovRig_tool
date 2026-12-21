@@ -1287,6 +1287,93 @@ CheckProxyAvars(const std::string &layer)
     ovrig_scene_close(scene);
 }
 
+// A cloth mover added to a mesh that keeps its modelled shape in
+// primvars:rest rests on that shape; on a mesh without one, or with one that
+// does not match its points, it rests on the mesh's points as before. Its
+// window covers the stage's 100 frames and one second more. One undo takes
+// the mover and its rest shape away together.
+void
+CheckClothRest(const char *scratchArg)
+{
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::u8path(scratchArg) / "cloth_rest";
+    std::error_code ignored;
+    fs::create_directories(dir, ignored);
+    std::ofstream(dir / "cloth.usda", std::ios::binary)
+        << "#usda 1.0\n"
+           "(\n    startTimeCode = 1\n    endTimeCode = 100\n"
+           "    timeCodesPerSecond = 24\n)\n"
+           "def Xform \"Cloth\"\n{\n"
+           "    def Mesh \"Hung\"\n    {\n"
+           "        int[] faceVertexCounts = [4]\n"
+           "        int[] faceVertexIndices = [0, 1, 2, 3]\n"
+           "        point3f[] points = [(0, 0, 0), (1, 0, 0), (1, 0, -1), "
+           "(0, 0, -1)]\n"
+           "        point3f[] primvars:rest = [(0, 0, 0), (1, 0, 0), "
+           "(1, 0.2, -1), (0, 0.2, -1)] (\n"
+           "            interpolation = \"vertex\"\n        )\n"
+           "    }\n"
+           "    def Mesh \"Plain\"\n    {\n"
+           "        int[] faceVertexCounts = [4]\n"
+           "        int[] faceVertexIndices = [0, 1, 2, 3]\n"
+           "        point3f[] points = [(0, 0, 0), (1, 0, 0), (1, 0, -1), "
+           "(0, 0, -1)]\n"
+           "        point3f[] primvars:rest = [(0, 0, 0)] (\n"
+           "            interpolation = \"constant\"\n        )\n"
+           "    }\n"
+           "    def Scope \"Rig\"\n    {\n    }\n"
+           "}\n";
+    ovrig_scene_desc_t desc;
+    std::memset(&desc, 0, sizeof(desc));
+    desc.abi_version = OVRIG_ABI_VERSION;
+    const std::string root = (dir / "cloth.usda").u8string();
+    desc.root_layer = Str(root.c_str());
+    ovrig_scene_t *scene = nullptr;
+    if (ovrig_scene_open(&desc, &scene) != OVRIG_OK || !scene) {
+        Check(false, "the cloth stage opens");
+        return;
+    }
+    const auto add = [&](const char *path, const char *mesh) {
+        ovrig_edit_t *edit = nullptr;
+        ovrig_scene_begin_edit(scene, Str("Add operator"), &edit);
+        ovrig_edit_add_operator(edit, Str(path), Str("RigExecClothMover"),
+                                Id(scene, mesh), OVRIG_INVALID_PATH_ID);
+        return ovrig_edit_commit(edit) == OVRIG_OK;
+    };
+    const auto rest = [&](const char *mover) {
+        const std::string rel = std::string(mover) + ".rigExec:restShape";
+        ovrig_path_id_t link = OVRIG_INVALID_PATH_ID;
+        uint32_t n = 0;
+        if (ovrig_scene_property_links(scene, Id(scene, rel.c_str()), &link, 1,
+                                       &n) != OVRIG_OK ||
+            n != 1) {
+            return std::string();
+        }
+        return Text(scene, link);
+    };
+    Check(add("/Cloth/Rig/hung", "/Cloth/Hung") &&
+              rest("/Cloth/Rig/hung") == "/Cloth/Hung.primvars:rest",
+          "a cloth on a mesh with a rest primvar rests on its modelled shape");
+    Check(add("/Cloth/Rig/plain", "/Cloth/Plain") &&
+              rest("/Cloth/Rig/plain").empty(),
+          "a rest primvar that is not a point for each point is passed over");
+    double window = 0.0;
+    uint32_t count = 0;
+    Check(ovrig_scene_attribute_value(
+              scene, Id(scene, "/Cloth/Rig/hung.rigExec:windowFrames"), &window,
+              1, &count) == OVRIG_OK &&
+              count == 1 && window == 124.0,
+          "a cloth's window is the whole shot and one second more");
+    ovrig_prim_info_t info;
+    Check(ovrig_scene_undo(scene) == OVRIG_OK &&
+              ovrig_scene_undo(scene) == OVRIG_OK &&
+              rest("/Cloth/Rig/hung").empty() &&
+              ovrig_scene_prim_info(scene, Id(scene, "/Cloth/Rig/hung"),
+                                    &info) == OVRIG_NOT_FOUND,
+          "one undo takes a cloth and its rest shape away");
+    ovrig_scene_close(scene);
+}
+
 // Deleting every key of a curve another layer animates (the graph editor):
 // under a weaker layer's curve the channel holds the value it shows; under
 // a stronger layer's nothing is deleted.
@@ -3469,6 +3556,71 @@ CheckTouch(const char *layer)
               ovrig_scene_touch_regions(scene, regions, 4, &n) == OVRIG_OK &&
               n == 2 && regions[0].control == sideCtl,
           "an edit to a region is seen at once");
+
+    // A whole part made a touch group as Rig: Rig's Touch groups panel does
+    // it: a scope for the visor under the rig, and a region of its every
+    // face that picks the side control, in one edit.
+    edit = nullptr;
+    ovrig_scene_begin_edit(scene, Str("Add visor to SideCtl's touch group"),
+                           &edit);
+    const ovrig_path_id_t visor = Id(scene, "/Touch/Props/visor");
+    const double alpha = 0.5, every[1] = {0}, green[3] = {0.2, 0.9, 0.3};
+    Check(
+        ovrig_edit_define_prim(edit, Str("/Touch/Rig/Touch"), Str("Scope")) ==
+                OVRIG_OK &&
+            ovrig_edit_define_prim(edit, Str("/Touch/Rig/Touch/visor"),
+                                   Str("RigExecTouchRegions")) == OVRIG_OK &&
+            ovrig_edit_set_targets(
+                edit, Id(scene, "/Touch/Rig/Touch/visor.rigExec:touch:mesh"),
+                &visor, 1) == OVRIG_OK &&
+            ovrig_edit_set_doubles(
+                edit, Id(scene, "/Touch/Rig/Touch/visor.rigExec:touch:alpha"),
+                std::nan(""), &alpha, 1) == OVRIG_OK &&
+            ovrig_edit_define_prim(edit, Str("/Touch/Rig/Touch/visor/SideCtl"),
+                                   Str("RigExecTouchRegion")) == OVRIG_OK &&
+            ovrig_edit_set_targets(
+                edit,
+                Id(scene,
+                   "/Touch/Rig/Touch/visor/SideCtl.rigExec:touch:control"),
+                &sideCtl, 1) == OVRIG_OK &&
+            ovrig_edit_set_doubles(
+                edit,
+                Id(scene, "/Touch/Rig/Touch/visor/SideCtl.rigExec:touch:faces"),
+                std::nan(""), every, 1) == OVRIG_OK &&
+            ovrig_edit_set_doubles(
+                edit,
+                Id(scene, "/Touch/Rig/Touch/visor/SideCtl.rigExec:touch:color"),
+                std::nan(""), green, 3) == OVRIG_OK,
+        "a part's touch group goes in one edit");
+    Check(ovrig_edit_commit(edit) == OVRIG_OK, "the touch group commits");
+    const ovrig_path_id_t made = Id(scene, "/Touch/Rig/Touch/visor/SideCtl");
+    Check(ovrig_scene_touch_regions(scene, regions, 4, &n) == OVRIG_OK &&
+              n == 3 && regions[2].region == made && regions[2].mesh == visor &&
+              regions[2].control == sideCtl &&
+              std::fabs(regions[2].color[1] - 0.9f) < 1e-6f &&
+              std::fabs(regions[2].color[3] - 0.5f) < 1e-6f,
+          "the new region names the visor, the control, its colour and alpha");
+    Check(ovrig_scene_touch_cast(scene, behind, down, &hit) == OVRIG_OK &&
+              hit.mesh == visor && hit.region == made,
+          "a touch on the visor now picks the side control");
+    edit = nullptr;
+    ovrig_scene_begin_edit(scene, Str("Take visor out of SideCtl's group"),
+                           &edit);
+    ovrig_edit_remove_prim(edit, Id(scene, "/Touch/Rig/Touch/visor"));
+    Check(ovrig_edit_commit(edit) == OVRIG_OK &&
+              ovrig_scene_touch_regions(scene, regions, 4, &n) == OVRIG_OK &&
+              n == 2,
+          "removing the part's scope takes its region with it");
+    Check(ovrig_scene_undo(scene) == OVRIG_OK &&
+              ovrig_scene_touch_regions(scene, regions, 4, &n) == OVRIG_OK &&
+              n == 3 && regions[2].region == made,
+          "undo puts the part's region back");
+    Check(ovrig_scene_undo(scene) == OVRIG_OK &&
+              ovrig_scene_touch_regions(scene, regions, 4, &n) == OVRIG_OK &&
+              n == 2 &&
+              ovrig_scene_touch_cast(scene, behind, down, &hit) ==
+                  OVRIG_NOT_FOUND,
+          "and undo again leaves the visor out of every group");
     ovrig_scene_close(scene);
 }
 
@@ -6129,6 +6281,7 @@ main(int argc, char **argv)
     if (argc >= 11) {
         CheckLive(argv[10]);
         CheckWeakerKeys(argv[10]);
+        CheckClothRest(argv[10]);
     }
     {
         const std::string arm = argv[1];

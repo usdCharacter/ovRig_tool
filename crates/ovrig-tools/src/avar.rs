@@ -1305,6 +1305,29 @@ mod tests {
     }
 
     #[test]
+    fn a_script_names_a_value_by_its_channel_and_a_tap_there_types_one_in() {
+        let (mut scene, mut session, hand) = hand();
+        let panel = panel(&mut scene, hand);
+        let ry = row_of(&mut scene, hand, "avars:ry");
+        let mut tool = tool();
+        let view = view();
+        let mut ctx = ToolContext {
+            session: &mut session,
+            scene: &mut scene,
+            view: &view,
+        };
+        assert_eq!(tool.target(view.rect, "value:ry"), None, "not drawn yet");
+        let mut viewport = Viewport::new(Box::new(NullRenderer::new(1200, 800)), 1200, 800);
+        tool.draw(&mut ctx, &mut viewport).unwrap();
+        let at = tool.target(view.rect, "value:ry").unwrap();
+        assert_eq!(at, centre(value_rect(row_rect(panel, ry))));
+        assert_eq!(tool.target(view.rect, "value:nothing"), None);
+        assert_eq!(tool.target(view.rect, "ry"), None);
+        assert!(tool.on_gesture(&mut ctx, &tap(at)).unwrap());
+        assert!(tool.wants_text());
+    }
+
+    #[test]
     fn reset_writes_rest_values_as_one_step() {
         let (mut scene, mut session, hand) = hand();
         let mut tool = tool();

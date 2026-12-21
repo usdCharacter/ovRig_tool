@@ -2090,7 +2090,7 @@ mod tests {
         assert!(!menu.contains("header=Tools"), "{menu}");
         assert!(
             menu.contains(
-                " row=Subsets:none row=Wrap:none header=Operators_on_Body \
+                " row=Subsets:none row=Touch_groups:none header=Operators_on_Body \
                  row=skin:Matrix:on:shut row=bulge:BlendShape:off:shut"
             ),
             "{menu}"
@@ -2102,8 +2102,10 @@ mod tests {
         app.scroll(-1.0).unwrap();
         assert_eq!(app.viewport.camera, eye);
 
-        // The skin's row is the fourth line, under the mesh's own two rows
-        // and the operators' title: its label selects the
+        // The skin's row is the fourth line, under the mesh's own rows
+        // (Subsets and Touch groups; no Wrap row: the body has no wrap
+        // mover) and the operators' title:
+        // its label selects the
         // operator and opens it on its tools, its dot turns it off, and
         // the menu stays up for both.
         let skin = app.scene.path_id("/Rig/Deform/skin").unwrap();
@@ -2151,6 +2153,43 @@ mod tests {
     }
 
     #[test]
+    fn touch_groups_open_from_a_meshs_menu_and_a_tap_gives_the_part_to_a_control() {
+        let (mut app, body) = app_over_the_body("rig.rig");
+        open_menu(&mut app, ovrig_types::Vec2::new(640.0, 200.0));
+        let row = list_line(&app, 1, 0.5);
+        tap(&mut app, row).unwrap();
+        app.frame(0.1, 0.1).unwrap();
+        let said = app.host.describe("touch_groups").unwrap();
+        assert!(said.starts_with("open=yes current="), "{said}");
+        let current = said
+            .split(' ')
+            .find_map(|w| w.strip_prefix("current="))
+            .unwrap()
+            .to_string();
+        // A tap on the model, away from the panel, lands on the body.
+        app.viewport.close_menu();
+        tap(&mut app, ovrig_types::Vec2::new(200.0, 600.0)).unwrap();
+        app.frame(0.15, 0.05).unwrap();
+        app.wait_for_commits().unwrap();
+        app.frame(0.2, 0.1).unwrap();
+        let mine: Vec<_> = app
+            .scene
+            .touch_regions()
+            .into_iter()
+            .filter(|r| r.mesh == body)
+            .collect();
+        assert_eq!(
+            mine.len(),
+            1,
+            "{}",
+            app.host.describe("touch_groups").unwrap()
+        );
+        let control = app.scene.path_text(mine[0].control).unwrap();
+        assert!(control.ends_with(&format!("/{current}")), "{control}");
+        assert_eq!(app.session.history.undo_depth(), 1);
+    }
+
+    #[test]
     fn a_menu_on_a_selected_operators_own_mesh_leaves_the_operator_selected() {
         use ovrig_core::SelectMode;
         let (mut app, body) = app_over_the_body("rig.rig");
@@ -2163,7 +2202,7 @@ mod tests {
         assert!(menu.starts_with("open title=skin_on_Body "), "{menu}");
         // The menu is the mesh's all the same.
         assert!(
-            menu.contains(" row=Subsets:none row=Wrap:none header=Operators_on_Body "),
+            menu.contains(" row=Subsets:none row=Touch_groups:none header=Operators_on_Body "),
             "{menu}"
         );
         // Anything else selected gives way to the mesh, as before.
