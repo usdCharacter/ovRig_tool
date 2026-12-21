@@ -31,8 +31,9 @@
 //! goes to IK without moving. A marquee over regions does the same. The
 //! marking menu on a touched control offers the switch back.
 //!
-//! Still to come: painting and saving regions, region heat through
-//! ovrig-deform, and push-to-talk voice.
+//! Regions are made in Rig: Rig with [`crate::touch_groups`], a whole part
+//! at a time. Still to come: painting regions face by face, region heat
+//! through ovrig-deform, and push-to-talk voice.
 //!
 //! Replaces: touchPoseModel, touchPoseUI, touchPoseNative, touchPoseUsdview, touchpose/, touchPoseVoice.
 
@@ -170,7 +171,7 @@ impl TouchPose {
 
     /// Tints a region's faces that look toward the camera and that the
     /// character does not hide. Returns how many faces it filled.
-    fn fill(
+    pub(crate) fn fill(
         list: &mut DrawList,
         scene: &mut dyn Scene,
         view: &ViewState,

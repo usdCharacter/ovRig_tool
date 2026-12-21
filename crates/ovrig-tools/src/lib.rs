@@ -41,6 +41,7 @@ pub mod profiler;
 pub mod shape_editor;
 pub mod space_switch;
 pub mod subsets;
+pub mod touch_groups;
 pub mod touch_pose;
 pub mod weights;
 pub mod wrap;
@@ -289,6 +290,7 @@ pub fn catalogue() -> Vec<Box<dyn Tool>> {
         weights::tool(),
         subsets::tool(),
         wrap::tool(),
+        touch_groups::tool(),
         shape_editor::tool(),
         exec_stack::tool(),
         deformer_toggles::tool(),

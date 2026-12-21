@@ -135,7 +135,7 @@ KEY_LABELS = {
 }
 MODS = {"shift", "ctrl", "alt", "middle"}
 # Tools whose panels name things for a script (Tool::target), and `at`.
-TARGET_TOOLS = {"at", "file", "layer_opinions", "menu", "noodles", "outliner", "wrap",
+TARGET_TOOLS = {"at", "avar", "file", "layer_opinions", "menu", "noodles", "outliner", "touch_groups", "wrap",
                 "subsets", "view", "weights", "world"}
 # The cursor when the app, not this file, knows where the pointer is.
 APP = "app"

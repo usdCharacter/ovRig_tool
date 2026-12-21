@@ -2065,6 +2065,61 @@ impl NullScene {
         self.touch_skin = self.intern("/Rig/Clavicle_L");
     }
 
+    /// Each authored `RigExecTouchRegion` whose parent is a
+    /// `RigExecTouchRegions` scope, read as the native scene reads them:
+    /// the scope's mesh and alpha, the region's control and colour.
+    fn authored_touch_regions(&mut self) -> Vec<TouchRegion> {
+        let typed = |s: &Self, path: &str, type_name: &str| {
+            s.prims.iter().any(|(p, t)| p == path && t == type_name)
+        };
+        let paths: Vec<String> = self
+            .prims
+            .iter()
+            .filter(|(_, t)| t == "RigExecTouchRegion")
+            .map(|(p, _)| p.clone())
+            .collect();
+        let mut out = Vec::new();
+        for path in paths {
+            let Some((scope, _)) = path.rsplit_once('/') else {
+                continue;
+            };
+            if !typed(self, scope, "RigExecTouchRegions") {
+                continue;
+            }
+            let scope = scope.to_string();
+            let first = |s: &mut Self, rel: String| {
+                let id = s.intern(&rel);
+                s.targets
+                    .get(&id)
+                    .and_then(|t| t.first().copied())
+                    .unwrap_or(PathId::INVALID)
+            };
+            let mesh = first(self, format!("{scope}.rigExec:touch:mesh"));
+            let control = first(self, format!("{path}.rigExec:touch:control"));
+            let colour = self.intern(&format!("{path}.rigExec:touch:color"));
+            let alpha = self.intern(&format!("{scope}.rigExec:touch:alpha"));
+            let rgb = match self.values.get(&(colour, time_key(f64::NAN))) {
+                Some(v) if v.len() >= 3 => [v[0], v[1], v[2]],
+                _ => [1.0, 0.6, 0.0],
+            };
+            let a = match self.values.get(&(alpha, time_key(f64::NAN))) {
+                Some(v) if !v.is_empty() => v[0],
+                _ => 0.5,
+            };
+            let (r, g, b) = (rgb[0] as f32, rgb[1] as f32, rgb[2] as f32);
+            out.push(TouchRegion {
+                region: self.intern(&path),
+                mesh,
+                control,
+                color: Rgba::new(r, g, b, a as f32),
+                hover: Rgba::new(r, g, b, 1.0),
+                lead: Rgba::new(0.122, 0.95, 0.423, 1.0),
+                selected: Rgba::new(0.62, 0.62, 0.62, 1.0),
+            });
+        }
+        out
+    }
+
     /// Every demo touch box: its centre, and its region or none for skin.
     fn touch_boxes(&self) -> Vec<(math::Vec3, PathId)> {
         let centre = |prim: PathId| {
@@ -3329,7 +3384,9 @@ impl Scene for NullScene {
                             return Err(error);
                         }
                     };
-                    self.prims.retain(|(p, _)| *p != path);
+                    let under = format!("{path}/");
+                    self.prims
+                        .retain(|(p, _)| *p != path && !p.starts_with(&under));
                     changes.push(Change {
                         kind: ChangeKind::Structure,
                         prim: *prim,
@@ -4132,7 +4189,9 @@ impl Scene for NullScene {
     }
 
     fn touch_regions(&mut self) -> Vec<TouchRegion> {
-        self.touch_regions.clone()
+        let mut out = self.touch_regions.clone();
+        out.extend(self.authored_touch_regions());
+        out
     }
 
     fn bounds(&mut self) -> Option<(math::Vec3, math::Vec3)> {

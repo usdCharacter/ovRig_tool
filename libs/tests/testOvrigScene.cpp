@@ -3556,6 +3556,71 @@ CheckTouch(const char *layer)
               ovrig_scene_touch_regions(scene, regions, 4, &n) == OVRIG_OK &&
               n == 2 && regions[0].control == sideCtl,
           "an edit to a region is seen at once");
+
+    // A whole part made a touch group as Rig: Rig's Touch groups panel does
+    // it: a scope for the visor under the rig, and a region of its every
+    // face that picks the side control, in one edit.
+    edit = nullptr;
+    ovrig_scene_begin_edit(scene, Str("Add visor to SideCtl's touch group"),
+                           &edit);
+    const ovrig_path_id_t visor = Id(scene, "/Touch/Props/visor");
+    const double alpha = 0.5, every[1] = {0}, green[3] = {0.2, 0.9, 0.3};
+    Check(
+        ovrig_edit_define_prim(edit, Str("/Touch/Rig/Touch"), Str("Scope")) ==
+                OVRIG_OK &&
+            ovrig_edit_define_prim(edit, Str("/Touch/Rig/Touch/visor"),
+                                   Str("RigExecTouchRegions")) == OVRIG_OK &&
+            ovrig_edit_set_targets(
+                edit, Id(scene, "/Touch/Rig/Touch/visor.rigExec:touch:mesh"),
+                &visor, 1) == OVRIG_OK &&
+            ovrig_edit_set_doubles(
+                edit, Id(scene, "/Touch/Rig/Touch/visor.rigExec:touch:alpha"),
+                std::nan(""), &alpha, 1) == OVRIG_OK &&
+            ovrig_edit_define_prim(edit, Str("/Touch/Rig/Touch/visor/SideCtl"),
+                                   Str("RigExecTouchRegion")) == OVRIG_OK &&
+            ovrig_edit_set_targets(
+                edit,
+                Id(scene,
+                   "/Touch/Rig/Touch/visor/SideCtl.rigExec:touch:control"),
+                &sideCtl, 1) == OVRIG_OK &&
+            ovrig_edit_set_doubles(
+                edit,
+                Id(scene, "/Touch/Rig/Touch/visor/SideCtl.rigExec:touch:faces"),
+                std::nan(""), every, 1) == OVRIG_OK &&
+            ovrig_edit_set_doubles(
+                edit,
+                Id(scene, "/Touch/Rig/Touch/visor/SideCtl.rigExec:touch:color"),
+                std::nan(""), green, 3) == OVRIG_OK,
+        "a part's touch group goes in one edit");
+    Check(ovrig_edit_commit(edit) == OVRIG_OK, "the touch group commits");
+    const ovrig_path_id_t made = Id(scene, "/Touch/Rig/Touch/visor/SideCtl");
+    Check(ovrig_scene_touch_regions(scene, regions, 4, &n) == OVRIG_OK &&
+              n == 3 && regions[2].region == made && regions[2].mesh == visor &&
+              regions[2].control == sideCtl &&
+              std::fabs(regions[2].color[1] - 0.9f) < 1e-6f &&
+              std::fabs(regions[2].color[3] - 0.5f) < 1e-6f,
+          "the new region names the visor, the control, its colour and alpha");
+    Check(ovrig_scene_touch_cast(scene, behind, down, &hit) == OVRIG_OK &&
+              hit.mesh == visor && hit.region == made,
+          "a touch on the visor now picks the side control");
+    edit = nullptr;
+    ovrig_scene_begin_edit(scene, Str("Take visor out of SideCtl's group"),
+                           &edit);
+    ovrig_edit_remove_prim(edit, Id(scene, "/Touch/Rig/Touch/visor"));
+    Check(ovrig_edit_commit(edit) == OVRIG_OK &&
+              ovrig_scene_touch_regions(scene, regions, 4, &n) == OVRIG_OK &&
+              n == 2,
+          "removing the part's scope takes its region with it");
+    Check(ovrig_scene_undo(scene) == OVRIG_OK &&
+              ovrig_scene_touch_regions(scene, regions, 4, &n) == OVRIG_OK &&
+              n == 3 && regions[2].region == made,
+          "undo puts the part's region back");
+    Check(ovrig_scene_undo(scene) == OVRIG_OK &&
+              ovrig_scene_touch_regions(scene, regions, 4, &n) == OVRIG_OK &&
+              n == 2 &&
+              ovrig_scene_touch_cast(scene, behind, down, &hit) ==
+                  OVRIG_NOT_FOUND,
+          "and undo again leaves the visor out of every group");
     ovrig_scene_close(scene);
 }
 
