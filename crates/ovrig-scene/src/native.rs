@@ -1120,6 +1120,13 @@ impl Scene for NativeScene {
         self.read_range().unwrap_or(self.range)
     }
 
+    fn z_up(&self) -> bool {
+        let mut axis: std::ffi::c_char = 0;
+        // SAFETY: a live scene and a char to write into.
+        let ok = unsafe { sys::ovrig_scene_up_axis(self.raw, &mut axis) };
+        Status::from_raw(ok) == Status::Ok && axis as u8 == b'Z'
+    }
+
     fn set_time(&mut self, time: f64) -> Result<()> {
         // SAFETY: plain value call on a live scene.
         check(

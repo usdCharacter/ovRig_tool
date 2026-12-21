@@ -37,7 +37,7 @@
 //! workspace rig.rig       # the workspace ring's item: command workspace.rig.rig
 //! resize 1200 700         # ask the window system for a new size
 //! report                  # print the selection and the time
-//! probe L_Hand            # print a mover's world position
+//! probe L_Hand            # print a mover's world position, or a moved prim's by path
 //! value L_Arm avars:ikfk  # print an attribute of a mover, or of a prim by path
 //! select L_Hand R_Hand    # set the selection by mover name (setup, not input)
 //! save shot.ppm           # save the window as the presenter shows it;

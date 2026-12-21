@@ -2058,6 +2058,10 @@ extern "C" {
         scene: *mut ovrig_scene_t,
         out: *mut ovrig_time_range_t,
     ) -> ovrig_status_t;
+    pub fn ovrig_scene_up_axis(
+        scene: *mut ovrig_scene_t,
+        out_axis: *mut std::ffi::c_char,
+    ) -> ovrig_status_t;
     pub fn ovrig_scene_set_time(scene: *mut ovrig_scene_t, time: f64) -> ovrig_status_t;
     pub fn ovrig_scene_bounds(
         scene: *mut ovrig_scene_t,

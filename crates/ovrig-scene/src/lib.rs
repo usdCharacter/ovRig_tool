@@ -140,6 +140,10 @@ pub trait Scene {
     fn path_text(&self, id: PathId) -> Result<String>;
     /// The stage's frame range.
     fn time_range(&self) -> TimeRange;
+    /// Whether the stage's up axis is +z; +y otherwise.
+    fn z_up(&self) -> bool {
+        false
+    }
     /// Asks for evaluation at a time. The pose arrives on a later poll.
     fn set_time(&mut self, time: f64) -> Result<()>;
     /// The newest evaluated pose, if a newer one than the last taken exists.

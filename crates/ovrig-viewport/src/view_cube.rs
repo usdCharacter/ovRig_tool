@@ -558,7 +558,7 @@ impl ViewCube {
             return Some(Hit::Home);
         }
         hit_test(
-            Basis::of(&camera.world_from_camera()),
+            Basis::of(&camera.view_from_camera()),
             self.centre(pane),
             [f64::from(at.x), f64::from(at.y)],
         )
@@ -672,7 +672,7 @@ impl ViewCube {
         if !self.live() {
             return;
         }
-        let basis = Basis::of(&camera.world_from_camera());
+        let basis = Basis::of(&camera.view_from_camera());
         let centre = self.centre(pane);
         let hover = self.pointer.and_then(|at| self.hit(camera, pane, at));
         let inside = self.dragging() || self.pointer.is_some_and(|at| self.rect(pane).contains(at));

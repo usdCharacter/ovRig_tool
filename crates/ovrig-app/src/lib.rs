@@ -354,6 +354,7 @@ impl App {
         let timeline = Timeline::new(timeline_rect(width, height));
         let mut viewport = Viewport::new(renderer, width, view_height);
         viewport.frame_first_pose = options.layer.is_some();
+        viewport.camera.z_up = scene.z_up();
         Ok(App {
             scene,
             flight: None,
@@ -624,6 +625,7 @@ impl App {
             }
         }
         self.authored_before = self.authored_here();
+        self.viewport.camera.z_up = scene.z_up();
         let old = std::mem::replace(&mut self.scene, scene);
         self.authored_away = self.scene.authored();
         // Closing a stage takes a while too.
@@ -1234,9 +1236,20 @@ impl App {
         found
     }
 
-    /// The world position of the first mover named `name`, from the newest
-    /// published pose.
+    /// The world position of the first mover named `name`, or of the prim
+    /// at `name` when that is a path, from the newest published pose: a
+    /// path names what a rig moves without being a mover, like a joint a
+    /// constraint drives.
     pub fn probe(&self, name: &str) -> Option<[f64; 3]> {
+        if name.starts_with('/') {
+            let world = self
+                .viewport
+                .view()
+                .world
+                .iter()
+                .find_map(|(id, m)| (self.scene.path_text(*id).ok()? == name).then_some(*m))?;
+            return Some(ovrig_types::math::translation(&world));
+        }
         let prim = *self.movers_named(name).first()?;
         let world = match self.scene.control_frame(prim) {
             Ok(frame) => frame.world,
