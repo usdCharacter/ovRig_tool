@@ -86,13 +86,15 @@ tap menu wedge:operators.family.simulate
 tap menu wedge:operators.add.RigExecClothMover
 hold 10
 say: It goes on after the matrix movers, so the cloth starts from wherever they've carried the ends.
-hold 20
-# Weights and pins, from the subsets.
-say: Now we tell each mover which points are its own. ^Open Subsets again.
-menuon world -0.008,0.061,0.348
-tap menu row:Subsets 10
-hold 8
-say: ^Select upper_arm_ends, and tap Weight with the first matrix mover. Those ends now follow the shoulder.
+hold 10
+say: And whoa, the cords just dropped right out of the shot! Nothing's holding them up yet, so they fall. We'll fix that right now.
+hold 12
+# Pins and weights, from the subsets, still open from last time.
+say: Subsets is still open from last time. ^Select pins, and tap Pin on the cloth. Every plugged-in end now holds its cord in place.
+tap subsets row:pins 12
+tap subsets pin:CordStrips_cloth 12
+hold 12
+say: Now we tell each matrix mover which ends are its own. ^Select upper_arm_ends, and tap Weight with the first one. Those ends now follow the shoulder.
 tap subsets row:upper_arm_ends 12
 tap subsets weight:CordStrips_matrix 12
 hold 8
@@ -104,9 +106,7 @@ say: ^and hand_ends the third.
 tap subsets row:hand_ends 12
 tap subsets weight:CordStrips_matrix3 12
 hold 8
-say: The socket ends don't need a mover. The socket never moves. ^Last, select pins and tap Pin on the cloth. Every plugged-in end now holds the cloth in place.
-tap subsets row:pins 12
-tap subsets pin:CordStrips_cloth 12
+say: The socket ends don't need a mover. The socket never moves.
 hold 10
 # Gravity and damping: the scene is in metres, Z up.
 say: The cloth's settings live in the outliner, so ^switch to the graph and select CordStrips_cloth.
