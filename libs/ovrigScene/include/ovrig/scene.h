@@ -1720,6 +1720,26 @@ ovrig_edit_subset(ovrig_edit_t *edit, ovrig_path_id_t mesh, ovrig_str_t name,
                   ovrig_subset_op_t op, ovrig_str_t text,
                   const int32_t *indices, uint32_t count);
 
+typedef enum ovrig_wrap_flags_t {
+    /* Each connected piece of the mesh follows the one piece of the driver
+     * nearest it as a whole, so pieces lying close never pull on each
+     * other. Without it every point follows the nearest spot anywhere. */
+    OVRIG_WRAP_EACH_PIECE = 1
+} ovrig_wrap_flags_t;
+
+/* Queues a wrap: `mesh`'s points ride `driver`'s surface. Each point is
+ * bound, where both meshes rest, to the nearest spot on the driver's
+ * triangles, as barycentric weights and an offset in that spot's frame, and
+ * the RigExecSurfaceBindingMover at `mover` carries the binding, reading the
+ * driver once its own movers have run. The mover is made on the mesh when
+ * there is none at that path; one already there is bound again. The commit
+ * fails with OVRIG_INVALID_ARGUMENT when the rig no longer evaluates. */
+OVRIG_API ovrig_status_t ovrig_edit_wrap(ovrig_edit_t *edit,
+                                         ovrig_path_id_t mover,
+                                         ovrig_path_id_t mesh,
+                                         ovrig_path_id_t driver,
+                                         uint32_t flags);
+
 /* An edit is one undoable transaction. Nothing reaches the layer until
  * commit; cancel drops it. */
 OVRIG_API ovrig_status_t ovrig_scene_begin_edit(ovrig_scene_t *scene,

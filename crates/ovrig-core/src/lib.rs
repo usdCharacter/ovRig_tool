@@ -277,6 +277,28 @@ pub enum Command {
         /// Whether it lands after that sibling and not before it.
         after: bool,
     },
+    /// Sets a token or string attribute's default value in the edit target
+    /// (`ovrig_edit_set_string`): a prim's `visibility`, say.
+    SetText {
+        /// The attribute.
+        attribute: PathId,
+        /// Its new value.
+        text: String,
+    },
+    /// Binds a mesh to ride another's surface (`ovrig_edit_wrap`): each
+    /// point to the nearest spot on the driver, through the surface
+    /// binding mover at `mover`, made on the mesh when there is none.
+    Wrap {
+        /// The surface binding mover.
+        mover: PathId,
+        /// The mesh that follows.
+        mesh: PathId,
+        /// The mesh it follows.
+        driver: PathId,
+        /// Each connected piece of the mesh follows the driver's piece
+        /// nearest it as a whole.
+        each_piece: bool,
+    },
 }
 
 /// A labelled group of commands: one undo step.

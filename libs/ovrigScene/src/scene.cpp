@@ -26,6 +26,7 @@
 #include "warm.h"
 #include "select.h"
 #include "subsets.h"
+#include "wrap.h"
 #include "surface.h"
 #include "weights.h"
 
@@ -298,7 +299,11 @@ struct PendingOp {
         // ovrig::SubsetOp; asset: its text; indices: its indices
         Subset,
         // field: startTimeCode or endTimeCode; values: the frame
-        TimeCode
+        TimeCode,
+        // path: the surface binding mover, made when there is none;
+        // targets: the mesh, then the driver; active: each piece follows
+        // its own nearest piece
+        Wrap
     } kind = Doubles;
     SdfPath path;
     TfToken field; // Clear, ClearOpinion: the field it erases
@@ -2523,7 +2528,8 @@ MoverPoints(ovrig_scene &scene, const Rig &rig, const UsdPrim &mover,
 // The rig has to evaluate with what an edit authored, or the edit is not
 // kept. `ran` is whether it did before.
 ovrig_status_t
-StillEvaluates(ovrig_scene &scene, const SdfPath &rigPath, bool ran)
+StillEvaluates(ovrig_scene &scene, const SdfPath &rigPath, bool ran,
+               const char *what = "weights")
 {
     scene.Evaluate();
     const Rig *rig = scene.RigOf(rigPath);
@@ -2536,8 +2542,8 @@ StillEvaluates(ovrig_scene &scene, const SdfPath &rigPath, bool ran)
             problems += " " + frame->GetDiagnostic(i) + ";";
         }
         return Fail(OVRIG_INVALID_ARGUMENT,
-                    "edit: weights: the rig does not evaluate with it:" +
-                        problems);
+                    std::string("edit: ") + what +
+                        ": the rig does not evaluate with it:" + problems);
     }
     return OVRIG_OK;
 }
@@ -2662,6 +2668,77 @@ ApplySubset(ovrig_scene &scene, const PendingOp &op,
         return Fail(OVRIG_INVALID_ARGUMENT,
                     "edit: subsets: " +
                         (why.empty() ? "the layer did not take it" : why));
+    }
+    out->primAfter = PrimSnapshot::Take(layer, root);
+    return OVRIG_OK;
+}
+
+// A wrap: op.targets' mesh rides its driver's surface through op.path, a
+// surface binding mover, made on the mesh as the operator menu would when
+// there is none yet. The change is the mover's spec, or the topmost one
+// the edit has to make.
+ovrig_status_t
+ApplyWrap(ovrig_scene &scene, const PendingOp &op, const SdfLayerHandle &layer,
+          Change *out)
+{
+    static const TfToken kType("RigExecSurfaceBindingMover");
+    static const TfToken kNodeGraphApi("NodeGraphNodeAPI");
+    const UsdPrim mesh = scene.stage->GetPrimAtPath(op.targets.at(0));
+    const UsdPrim driver = scene.stage->GetPrimAtPath(op.targets.at(1));
+    if (!UsdGeomMesh(mesh) || !UsdGeomMesh(driver)) {
+        return Fail(OVRIG_INVALID_ARGUMENT,
+                    "edit: wrap: " + op.targets.at(0).GetString() + " and " +
+                        op.targets.at(1).GetString() + " are not two meshes");
+    }
+    UsdPrim mover = scene.stage->GetPrimAtPath(op.path);
+    if (mover && mover.GetTypeName() != kType) {
+        return Fail(OVRIG_INVALID_ARGUMENT,
+                    "edit: wrap: " + op.path.GetString() +
+                        " is not a surface binding mover");
+    }
+    Rig *rig = scene.RigOf(op.path);
+    if (!rig) {
+        return Fail(OVRIG_NOT_FOUND,
+                    "edit: wrap: " + op.path.GetString() + " is not in a rig");
+    }
+    if (scene.dirty) {
+        scene.Evaluate();
+    }
+    const bool ran = bool(rig->frame);
+    const SdfPath rigPath = rig->path;
+    SdfPath root = scene.stage->GetEditTarget().MapToSpecPath(op.path);
+    while (!layer->GetPrimAtPath(root) &&
+           root.GetParentPath() != SdfPath::AbsoluteRootPath() &&
+           root.GetParentPath().IsPrimPath() &&
+           !layer->GetPrimAtPath(root.GetParentPath())) {
+        root = root.GetParentPath();
+    }
+    out->prim = true;
+    out->layer = layer;
+    out->primPath = root;
+    out->primBefore = PrimSnapshot::Take(layer, root);
+    if (!mover) {
+        mover = scene.stage->DefinePrim(op.path, kType);
+        const bool made =
+            mover &&
+            mover.AddAppliedSchema(rigExec::SchemaType::RigExecMoverAPI) &&
+            mover.AddAppliedSchema(kNodeGraphApi) &&
+            mover.CreateRelationship(rigExec::SchemaAttr::rigExecMoves, false)
+                .SetTargets(
+                    {mesh.GetPath().AppendProperty(UsdGeomTokens->points)});
+        if (!made) {
+            return Fail(OVRIG_ERROR,
+                        "edit: wrap: could not define " + op.path.GetString());
+        }
+    }
+    ovrig::WrapBinding binding;
+    std::string why;
+    if (!ovrig::ApplyWrapEdit(mover, mesh, driver, op.active, &binding,
+                              &why)) {
+        return Fail(OVRIG_INVALID_ARGUMENT, "edit: wrap: " + why);
+    }
+    if (const ovrig_status_t s = StillEvaluates(scene, rigPath, ran, "wrap")) {
+        return s;
     }
     out->primAfter = PrimSnapshot::Take(layer, root);
     return OVRIG_OK;
@@ -3603,6 +3680,8 @@ Apply(ovrig_scene &scene, const PendingOp &op, Change *out)
         return ApplySkinWeights(scene, op, layer, out);
     case PendingOp::Subset:
         return ApplySubset(scene, op, layer, out);
+    case PendingOp::Wrap:
+        return ApplyWrap(scene, op, layer, out);
     case PendingOp::ClearOpinion:
     case PendingOp::RemoveSpec:
     case PendingOp::RemoveArc:
@@ -7909,6 +7988,26 @@ ovrig_edit_set_time_range(ovrig_edit_t *edit, double start, double end)
         op.values = {frame};
         edit->ops.push_back(std::move(op));
     }
+    return OVRIG_OK;
+}
+
+ovrig_status_t
+ovrig_edit_wrap(ovrig_edit_t *edit, ovrig_path_id_t mover, ovrig_path_id_t mesh,
+                ovrig_path_id_t driver, uint32_t flags)
+{
+    PendingOp op;
+    SdfPath target, surface;
+    if (!edit || !edit->scene->Path(mover, &op.path) || !op.path.IsPrimPath() ||
+        !edit->scene->Path(mesh, &target) || !target.IsPrimPath() ||
+        !edit->scene->Path(driver, &surface) || !surface.IsPrimPath() ||
+        (flags & ~uint32_t(OVRIG_WRAP_EACH_PIECE))) {
+        return Fail(OVRIG_INVALID_ARGUMENT,
+                    "ovrig_edit_wrap: not a mover path, a mesh and a driver");
+    }
+    op.kind = PendingOp::Wrap;
+    op.targets = {target, surface};
+    op.active = (flags & OVRIG_WRAP_EACH_PIECE) != 0;
+    edit->ops.push_back(std::move(op));
     return OVRIG_OK;
 }
 

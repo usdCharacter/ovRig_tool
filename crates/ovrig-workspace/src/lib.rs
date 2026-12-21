@@ -115,6 +115,7 @@ pub fn builtin() -> Vec<Workspace> {
                 "deformer_toggles",
                 "weights",
                 "subsets",
+                "wrap",
                 "shape_editor",
                 "profiler",
                 "layer_stack",
@@ -1186,12 +1187,19 @@ mod tests {
         };
         assert_eq!(
             labels(&host, &session),
-            ["Subsets", "Operators on Body", "skin", "bulge", "smooth"]
+            [
+                "Subsets",
+                "Wrap",
+                "Operators on Body",
+                "skin",
+                "bulge",
+                "smooth"
+            ]
         );
         // A tap on the blend shape operator opens it: its tools, and no
         // one else's.
         let view = ViewState::default();
-        let bulge = host.menu_rows(&session)[3].id.clone();
+        let bulge = host.menu_rows(&session)[4].id.clone();
         host.dispatch(
             vec![ViewportEvent::MenuChosen(bulge)],
             &mut session,
@@ -1205,6 +1213,7 @@ mod tests {
             labels(&host, &session),
             [
                 "Subsets",
+                "Wrap",
                 "Operators on Body",
                 "skin",
                 "bulge",
@@ -1215,9 +1224,9 @@ mod tests {
             ]
         );
         let rows = host.menu_rows(&session);
-        assert!(rows[4].sub && rows[5].sub && rows[6].sub && !rows[7].sub);
-        assert_eq!(rows[3].open, Some(true));
-        assert_eq!(rows[2].open, Some(false));
+        assert!(rows[5].sub && rows[6].sub && rows[7].sub && !rows[8].sub);
+        assert_eq!(rows[4].open, Some(true));
+        assert_eq!(rows[3].open, Some(false));
     }
 
     #[test]

@@ -373,6 +373,7 @@ if (OVRIG_WITH_USD)
         libs/ovrigScene/src/touch.cpp
         libs/ovrigScene/src/warm.cpp
         libs/ovrigScene/src/weights.cpp
+        libs/ovrigScene/src/wrap.cpp
         ${_ovrig_touch_mesh})
     # rigExecScene's interface source registers the USD scene translation in
     # this library, so RigExec evaluates stage rigs here.
@@ -480,6 +481,14 @@ if (OVRIG_BUILD_TESTS)
             RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/ovrig/lib)
         add_test(NAME testOvrigSubsets COMMAND testOvrigSubsets
             "${CMAKE_CURRENT_BINARY_DIR}/testOvrigSubsetsFiles")
+        # A wrap's binding read back through OpenUSD, and the bound mesh
+        # posed as its driver moves.
+        add_executable(testOvrigWrap libs/tests/testOvrigWrap.cpp)
+        target_link_libraries(testOvrigWrap PRIVATE ovrigScene tf vt gf sdf usd)
+        set_target_properties(testOvrigWrap PROPERTIES
+            RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/ovrig/lib)
+        add_test(NAME testOvrigWrap COMMAND testOvrigWrap
+            "${CMAKE_CURRENT_BINARY_DIR}/testOvrigWrapFiles")
         if (OVRIG_WITH_OVLIVE)
             # One participant of a real session, for a run by hand against
             # a Live Edit service (docs/architecture.md). Not registered

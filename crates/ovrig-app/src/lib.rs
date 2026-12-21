@@ -2066,24 +2066,24 @@ mod tests {
         assert!(!menu.contains("header=Tools"), "{menu}");
         assert!(
             menu.contains(
-                " row=Subsets:none header=Operators_on_Body row=skin:Matrix:on:shut \
-                 row=bulge:BlendShape:off:shut"
+                " row=Subsets:none row=Wrap:none header=Operators_on_Body \
+                 row=skin:Matrix:on:shut row=bulge:BlendShape:off:shut"
             ),
             "{menu}"
         );
 
         // The wheel over the open menu moves its list, not the camera.
         let eye = app.viewport.camera;
-        assert!(menu.contains(" rows=5 lines=5 top=0 shown=5 "), "{menu}");
+        assert!(menu.contains(" rows=6 lines=6 top=0 shown=6 "), "{menu}");
         app.scroll(-1.0).unwrap();
         assert_eq!(app.viewport.camera, eye);
 
-        // The skin's row is the third line, under the mesh's own row and
-        // the operators' title: its label selects the
+        // The skin's row is the fourth line, under the mesh's own two rows
+        // and the operators' title: its label selects the
         // operator and opens it on its tools, its dot turns it off, and
         // the menu stays up for both.
         let skin = app.scene.path_id("/Rig/Deform/skin").unwrap();
-        let row = list_line(&app, 2, 0.5);
+        let row = list_line(&app, 3, 0.5);
         tap(&mut app, row).unwrap();
         assert_eq!(app.session.selection.items(), &[skin]);
         assert!(app.viewport.menu_open());
@@ -2092,7 +2092,7 @@ mod tests {
             menu.contains(" row=skin:Matrix:on:open sub=Weights row=bulge"),
             "{menu}"
         );
-        let dot = list_line(&app, 2, 0.06);
+        let dot = list_line(&app, 3, 0.06);
         tap(&mut app, dot).unwrap();
         let menu = app.viewport.describe_menu();
         assert!(menu.contains(" row=skin:Matrix:off:open "), "{menu}");
@@ -2139,7 +2139,7 @@ mod tests {
         assert!(menu.starts_with("open title=skin_on_Body "), "{menu}");
         // The menu is the mesh's all the same.
         assert!(
-            menu.contains(" row=Subsets:none header=Operators_on_Body "),
+            menu.contains(" row=Subsets:none row=Wrap:none header=Operators_on_Body "),
             "{menu}"
         );
         // Anything else selected gives way to the mesh, as before.

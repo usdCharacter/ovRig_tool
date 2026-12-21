@@ -43,6 +43,7 @@ pub mod space_switch;
 pub mod subsets;
 pub mod touch_pose;
 pub mod weights;
+pub mod wrap;
 
 /// A tool's catalogue entry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -287,6 +288,7 @@ pub fn catalogue() -> Vec<Box<dyn Tool>> {
         touch_pose::tool(),
         weights::tool(),
         subsets::tool(),
+        wrap::tool(),
         shape_editor::tool(),
         exec_stack::tool(),
         deformer_toggles::tool(),

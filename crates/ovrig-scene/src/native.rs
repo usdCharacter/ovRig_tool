@@ -964,6 +964,24 @@ impl NativeScene {
             Command::SetActive { prim, active } => unsafe {
                 sys::ovrig_edit_set_active(edit, prim.0, *active)
             },
+            // SAFETY: as above; the text is borrowed for the call.
+            Command::SetText { attribute, text } => unsafe {
+                sys::ovrig_edit_set_string(edit, attribute.0, sys::ovrig_str_t::borrowed(text))
+            },
+            // SAFETY: as above.
+            Command::Wrap {
+                mover,
+                mesh,
+                driver,
+                each_piece,
+            } => unsafe {
+                let flags = if *each_piece {
+                    sys::OVRIG_WRAP_EACH_PIECE
+                } else {
+                    0
+                };
+                sys::ovrig_edit_wrap(edit, mover.0, mesh.0, driver.0, flags)
+            },
             // SAFETY: as above.
             Command::MoveChild {
                 prim,

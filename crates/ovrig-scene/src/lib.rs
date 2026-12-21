@@ -1295,6 +1295,7 @@ pub struct NullScene {
     value_layers: HashMap<PathId, u32>,
     prims: Vec<(String, String)>,
     targets: HashMap<PathId, Vec<PathId>>,
+    texts: HashMap<PathId, String>,
     declared: Vec<(PathId, String)>,
     inactive: Vec<PathId>,
     orders: HashMap<String, Vec<String>>,
@@ -1575,6 +1576,7 @@ struct Snapshot {
     prims: Vec<(String, String)>,
     arcs: Vec<(PathId, CompositionArc)>,
     targets: HashMap<PathId, Vec<PathId>>,
+    texts: HashMap<PathId, String>,
     declared: Vec<(PathId, String)>,
     inactive: Vec<PathId>,
     orders: HashMap<String, Vec<String>>,
@@ -1639,6 +1641,7 @@ impl NullScene {
             value_layers: HashMap::new(),
             prims: Vec::new(),
             targets: HashMap::new(),
+            texts: HashMap::new(),
             declared: Vec::new(),
             inactive: Vec::new(),
             orders: HashMap::new(),
@@ -2187,6 +2190,44 @@ impl NullScene {
         mover
     }
 
+    /// Binds `mesh` to ride `driver` through the surface binding mover at
+    /// `mover`, made when there is none, as the native scene's wrap does.
+    fn wrap(&mut self, mover: PathId, mesh: PathId, driver: PathId) -> Result<()> {
+        const TYPE: &str = "RigExecSurfaceBindingMover";
+        if !self.is_demo_mesh(mesh) || !self.is_demo_mesh(driver) || mesh == driver {
+            return Err(Error::new(
+                Status::InvalidArgument,
+                "wrap: a mesh follows another mesh",
+            ));
+        }
+        match self.deformers.iter().find(|d| d.mover == mover) {
+            Some(d) if d.type_name != TYPE || d.mesh != mesh => {
+                return Err(Error::new(
+                    Status::InvalidArgument,
+                    format!(
+                        "wrap: {} is not a surface binding mover on that mesh",
+                        self.path_text(mover)?
+                    ),
+                ));
+            }
+            Some(_) => {}
+            None => {
+                let ordinal = self.deformers.iter().map(|d| d.ordinal).max().unwrap_or(-1) + 1;
+                self.deformers.push(Deformer {
+                    mover,
+                    mesh,
+                    type_name: TYPE.to_string(),
+                    ordinal,
+                    ..Deformer::default()
+                });
+            }
+        }
+        let surface = format!("{}.rigExec:surface", self.path_text(mover)?);
+        let surface = self.intern(&surface);
+        self.targets.insert(surface, vec![driver]);
+        Ok(())
+    }
+
     /// Adds a deformer of `type_name` on `mesh`, running after every other
     /// on it, as the native scene's add does.
     fn add_operator(&mut self, path: &str, type_name: &str, mesh: PathId) -> Result<()> {
@@ -2526,6 +2567,7 @@ impl NullScene {
             prims: self.prims.clone(),
             arcs: self.arcs.clone(),
             targets: self.targets.clone(),
+            texts: self.texts.clone(),
             declared: self.declared.clone(),
             inactive: self.inactive.clone(),
             orders: self.orders.clone(),
@@ -2553,6 +2595,7 @@ impl NullScene {
         self.prims = snapshot.prims;
         self.arcs = snapshot.arcs;
         self.targets = snapshot.targets;
+        self.texts = snapshot.texts;
         self.declared = snapshot.declared;
         self.inactive = snapshot.inactive;
         self.orders = snapshot.orders;
@@ -3397,6 +3440,28 @@ impl Scene for NullScene {
                         prim: *prim,
                     });
                 }
+                Command::SetText { attribute, text } => {
+                    self.texts.insert(*attribute, text.clone());
+                    changes.push(Change {
+                        kind: ChangeKind::Values,
+                        prim: *attribute,
+                    });
+                }
+                Command::Wrap {
+                    mover,
+                    mesh,
+                    driver,
+                    each_piece: _,
+                } => {
+                    if let Err(error) = self.wrap(*mover, *mesh, *driver) {
+                        self.restore_silently(before);
+                        return Err(error);
+                    }
+                    changes.push(Change {
+                        kind: ChangeKind::Structure,
+                        prim: *mover,
+                    });
+                }
             }
         }
         self.undo.push((transaction.label.clone(), before));
@@ -3909,6 +3974,7 @@ impl Scene for NullScene {
             .map(|(id, _)| *id)
             .chain(self.declared.iter().map(|(id, _)| *id))
             .chain(self.targets.keys().copied())
+            .chain(self.texts.keys().copied())
             .filter_map(|id| {
                 let text = self.path_text(id).ok()?;
                 text.strip_prefix(&prefix)
@@ -3934,6 +4000,7 @@ impl Scene for NullScene {
                         declared.map_or_else(|| "double".to_string(), |(_, t)| t.clone())
                     },
                     value: match self.values.get(&(id, time_key(f64::NAN))) {
+                        _ if self.texts.contains_key(&id) => self.texts[&id].clone(),
                         // A tuple prints as the stage prints one.
                         Some(tuple) if tuple.len() > 1 => {
                             let parts: Vec<String> = tuple.iter().map(|v| format!("{v}")).collect();
@@ -4872,6 +4939,7 @@ impl NullScene {
         self.prims = snapshot.prims;
         self.arcs = snapshot.arcs;
         self.targets = snapshot.targets;
+        self.texts = snapshot.texts;
         self.declared = snapshot.declared;
         self.inactive = snapshot.inactive;
         self.orders = snapshot.orders;

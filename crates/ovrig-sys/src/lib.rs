@@ -889,6 +889,10 @@ pub const OVRIG_SUBSET_SET_FAMILY: ovrig_subset_op_t = 4;
 /// A family's type.
 pub const OVRIG_SUBSET_SET_FAMILY_TYPE: ovrig_subset_op_t = 5;
 
+/// `ovrig_wrap_flags_t`: each piece of the mesh follows its own nearest
+/// piece of the driver.
+pub const OVRIG_WRAP_EACH_PIECE: u32 = 1;
+
 /// `ovrig_operator_capability_t`: a menu may add one to a mesh.
 pub const OVRIG_OPERATOR_OFFERED: u32 = 1 << 0;
 /// `ovrig_operator_capability_t`: a weight object can be bound to it.
@@ -2747,6 +2751,13 @@ extern "C" {
         edit: *mut ovrig_edit_t,
         prim: ovrig_path_id_t,
         active: bool,
+    ) -> ovrig_status_t;
+    pub fn ovrig_edit_wrap(
+        edit: *mut ovrig_edit_t,
+        mover: ovrig_path_id_t,
+        mesh: ovrig_path_id_t,
+        driver: ovrig_path_id_t,
+        flags: u32,
     ) -> ovrig_status_t;
     pub fn ovrig_edit_move_child(
         edit: *mut ovrig_edit_t,
