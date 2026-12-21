@@ -8427,11 +8427,13 @@ enum class Bare {
 
 // The family a menu lists a point mover under, and what its defaults do.
 // A mover with no family is one whose inputs are graph work (a cage, a
-// surface, a curve, a plugin's own): no menu offers it.
+// surface, a curve, a plugin's own): no menu offers it. A kind with a name
+// of its own is listed by it, not by its schema type.
 struct OperatorKind {
     const char *type;
     const char *family;
     Bare bare;
+    const char *name = nullptr;
 };
 
 const OperatorKind kOperatorKinds[] = {
@@ -8443,7 +8445,8 @@ const OperatorKind kOperatorKinds[] = {
     {"RigExecCurveMover", "", Bare::Breaks},
     {"RigExecLatticeMover", "", Bare::Waits},
     {"RigExecSurfaceMover", "", Bare::Waits},
-    {"RigExecSurfaceBindingMover", "", Bare::Waits},
+    // Wrap: it waits until the Wrap panel binds it to the mesh it rides.
+    {"RigExecSurfaceBindingMover", "Bind", Bare::Waits, "Wrap"},
     {"RigExecDeltaMushMover", "Relax", Bare::Runs},
     {"RigExecSmoothMover", "Relax", Bare::Runs},
     {"RigExecVolumeCorrectMover", "Relax", Bare::Runs},
@@ -8522,19 +8525,22 @@ ovrig_scene_operator_types(ovrig_scene_t *scene,
             }
             const std::string type(handler.schemaType);
             const char *family = "";
+            const char *named = nullptr;
             Bare bare = Bare::Waits;
             for (const OperatorKind &kind : kOperatorKinds) {
                 if (type == kind.type) {
                     family = kind.family;
                     bare = kind.bare;
+                    named = kind.name;
                 }
             }
             uint32_t capabilities = OperatorCapabilities(TfToken(type));
             if (*family && bare != Bare::Breaks) {
                 capabilities |= OVRIG_OPERATOR_OFFERED;
             }
-            types.push_back({type, OperatorName(type), family,
-                             bare == Bare::Waits, capabilities});
+            types.push_back({type,
+                             named ? std::string(named) : OperatorName(type),
+                             family, bare == Bare::Waits, capabilities});
         }
         std::stable_sort(
             types.begin(), types.end(), [](const auto &a, const auto &b) {

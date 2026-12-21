@@ -88,10 +88,13 @@ The kit uses the animation course's tools as they are:
    before the shot and carries on the swing of the frames before it. Then
    plays with damping 0.5 (they sway on), 8 (calmer) and back to 2. Then `CordTubes` is
    switched back on, and a play shows it sitting still while the strips
-   swing. Subsets closes, and Wrap, from the menu on a tube, binds
-   `CordTubes` to `CordStrips` with Each piece on (each tube, cap and plug
-   follows its own nearest strip), the eye hides the strips, and two
-   plays show the round cords riding on the cloth.
+   swing. Subsets closes. The menu on a tube has no Wrap row yet, so a
+   Wrap mover is added from the wheel (Add operator, Bind, Wrap), which
+   opens the Wrap panel; it binds `CordTubes` to `CordStrips` with Each
+   piece on (each tube, cap and plug follows its own nearest strip), the
+   eye hides the strips, and two plays show the round cords riding on the
+   cloth. Wrap closes, and the menu on a tube now has its Wrap row, on
+   `CordStrips`.
 6. **The cyborg arm in motion.** Setup, not recorded, keys a move in the
    graph: shoulder avars ry 0, 30, 10, 0 at 1, 40, 90,
    120; elbow adds 45 at 90 and 0 at 120 to lesson 5's keys; wrist avars rx
@@ -191,9 +194,11 @@ Check:
   outliner box (`tap outliner check:CordTubes`); check it goes off and
   that the menus on the strips then open on `CordStrips`. In lesson 5,
   check the box brings the tubes back, that the menu on the Core cord's
-  tube opens on `CordTubes` and offers Wrap, that `CordStrips` is in
-  Wrap's list, that Bind makes `CordTubes_wrap` in `Rig` (the `report`
-  line), that every tube sits on its strip and swings with it, and that
+  tube opens on `CordTubes` with no Wrap row, that Add operator, Bind,
+  Wrap adds `CordTubes_wrap` in `Rig` and opens the Wrap panel on
+  `CordTubes`, that `CordStrips` is in Wrap's list, that Bind binds it
+  (the `report` line), that the menu on a tube shows Wrap on `CordStrips`
+  at the end, that every tube sits on its strip and swings with it, and that
   hiding the strips with the eye leaves the tubes drawn and still moving.
 - **Lesson 6's move.** The keys are checked at frames 40, 70 and 90
   (`expect value`). Check that the hand stays in the shot at the top of

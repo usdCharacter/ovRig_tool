@@ -2235,8 +2235,9 @@ impl NullScene {
             .operator_types()
             .iter()
             .any(|t| t.type_name == type_name && t.caps.offered);
-        let has_points = self.deformers.iter().any(|d| d.mesh == mesh);
-        if !offered || !has_points {
+        // Any mesh takes one, as in the native scene: its first operator
+        // too.
+        if !offered || !self.is_demo_mesh(mesh) {
             return Err(Error::new(
                 Status::InvalidArgument,
                 format!("{type_name} cannot move {}", self.path_text(mesh)?),
@@ -4519,6 +4520,14 @@ impl Scene for NullScene {
             ("RigExecWireMover", "Wire", "", true, false, false),
             ("RigExecMatrixMover", "Matrix", "Bind", true, false, false),
             ("RigExecSkinMover", "Skin", "Bind", true, false, true),
+            (
+                "RigExecSurfaceBindingMover",
+                "Wrap",
+                "Bind",
+                true,
+                false,
+                false,
+            ),
             (
                 "RigExecDeltaMushMover",
                 "Delta Mush",

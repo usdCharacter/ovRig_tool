@@ -307,13 +307,18 @@ hold 12
 say: I'm done with Subsets for now, ^so I close it to make some room.
 tap subsets close 10
 hold 6
-say: Gluing one mesh onto another is what Wrap is for. ^I right-click a tube and pick Wrap.
+say: Gluing one mesh onto another is what a Wrap is for. ^I right-click a tube. There's no Wrap on its menu yet, because the tubes don't have a wrap mover.
 key home
 hold 4
 menuon world -0.019,0.050,0.254
-tap menu row:Wrap 10
+hold 16
+say: A Wrap is a mover, like the cloth, ^so I add it the same way: Add operator, Bind, then Wrap.
+tap menu wedge:operators.add 10
+tap menu wedge:operators.family.bind 10
+tap menu wedge:operators.add.RigExecSurfaceBindingMover 10
 hold 10
-say: The panel lists the meshes nearby that the tubes could follow, nearest first. ^CordStrips is the one I want.
+expect tool wrap open=CordTubes mover=yes bound=none
+say: Its panel opens straight away. It lists the meshes nearby that the tubes could follow, nearest first. ^CordStrips is the one I want.
 tap wrap row:CordStrips 12
 hold 8
 say: ^Each piece is on, and that matters here. Every separate bit of the tubes follows its own nearest strip, instead of all of them grabbing one.
@@ -323,6 +328,7 @@ say: ^Then Bind.
 tap wrap bind 12
 hold 10
 report
+expect tool wrap bound=CordStrips mover=yes
 say: And the tubes land right on the strips! Each tube point is tied to a spot on a strip's triangles, so it rides wherever the strip goes.
 hold 25
 say: The strips just do the work behind the scenes now, so ^the eye button hides them.
@@ -338,6 +344,12 @@ key home
 hold 4
 play 119
 hold 30
-say: ^I close Wrap. And that's the cords done! Next time, I'll put the whole arm through its paces.
+say: ^I close Wrap. Now a right-click on a tube does show a Wrap row, since the tubes have their wrap mover, and it says they're on CordStrips.
 tap wrap close 10
+hold 4
+menuon world -0.019,0.050,0.254
+hold 20
+key escape
+hold 6
+say: And that's the cords done! Next time, I'll put the whole arm through its paces.
 hold 30
