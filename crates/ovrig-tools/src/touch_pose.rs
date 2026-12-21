@@ -42,7 +42,7 @@ use ovrig_core::{SelectMode, Session};
 use ovrig_input::Gesture;
 use ovrig_overlay::layers;
 use ovrig_scene::Scene;
-use ovrig_types::draw::DrawList;
+use ovrig_types::draw::{DrawList, PrimKind};
 use ovrig_types::{math, PathId, Rect, Result, Rgba, TouchRegion, Vec2};
 use ovrig_viewport::{ViewState, Viewport};
 use std::collections::HashMap;
@@ -88,6 +88,47 @@ pub struct TouchPose {
     lead: Option<PathId>,
     /// What the last frame lit, for the script harness.
     lit: String,
+    /// Each lit region's fill and face count as last drawn, by region and
+    /// state, and what they were drawn for (the camera, the pane, the time
+    /// and the scene's authored count), so a still frame casts no face again.
+    fills: HashMap<(PathId, &'static str), (DrawList, usize)>,
+    fills_for: Vec<f64>,
+}
+
+/// Puts `from`'s prims at the end of `list`, each still pointing at its own
+/// points and text.
+pub(crate) fn append(list: &mut DrawList, from: &DrawList) {
+    let points = (list.points.len() / 2) as u32;
+    let text = list.text.len() as u32;
+    for prim in &from.prims {
+        let mut prim = *prim;
+        match prim.kind {
+            PrimKind::Polygon | PrimKind::Polyline => prim.first += points,
+            PrimKind::Text => prim.first += text,
+            _ => {}
+        }
+        list.prims.push(prim);
+    }
+    list.points.extend_from_slice(&from.points);
+    list.text.push_str(&from.text);
+}
+
+/// What a fill drawn in `view` at `time` holds for, as numbers to compare.
+pub(crate) fn fill_key(view: &ViewState, time: f64, authored: u64) -> Vec<f64> {
+    let camera = &view.camera;
+    let rect = view.rect;
+    let mut key: Vec<f64> = camera.world_from_camera.to_vec();
+    key.extend([
+        camera.vertical_fov_degrees,
+        camera.ortho_height,
+        rect.min.x as f64,
+        rect.min.y as f64,
+        rect.max.x as f64,
+        rect.max.y as f64,
+        time,
+        authored as f64,
+    ]);
+    key
 }
 
 impl TouchPose {
@@ -391,6 +432,11 @@ impl Tool for TouchPose {
         if self.busy || ctx.session.playing {
             return Ok(());
         }
+        let key = fill_key(ctx.view, ctx.session.time(), ctx.scene.authored());
+        if key != self.fills_for {
+            self.fills.clear();
+            self.fills_for = key;
+        }
         let list = &mut viewport.editor_overlay;
         let selected = ctx.session.selection.items().to_vec();
         let lead = self.lead_region(ctx.session);
@@ -408,7 +454,20 @@ impl Tool for TouchPose {
                 continue;
             };
             let opacity = region.color.a.clamp(MIN_OPACITY, 1.0);
-            faces += Self::fill(list, ctx.scene, ctx.view, region.region, colour, opacity);
+            let (drawn, count) = self.fills.entry((region.region, state)).or_insert_with(|| {
+                let mut drawn = DrawList::default();
+                let count = Self::fill(
+                    &mut drawn,
+                    ctx.scene,
+                    ctx.view,
+                    region.region,
+                    colour,
+                    opacity,
+                );
+                (drawn, count)
+            });
+            append(list, drawn);
+            faces += *count;
             let name = ctx.scene.path_text(region.region).unwrap_or_default();
             let name = name.rsplit('/').next().unwrap_or_default();
             self.lit.push_str(&format!("{state}:{name} "));
@@ -623,6 +682,20 @@ mod tests {
         assert!(viewport.editor_overlay.prims.len() > hovered);
         assert!(tool.lit.contains("lead:Root_touch"), "{}", tool.lit);
         assert!(tool.lit.contains("hover:Hand_touch"), "{}", tool.lit);
+        // A still frame draws the same fills again without casting them;
+        // another time casts them afresh.
+        let drawn = viewport.editor_overlay.clone();
+        assert_eq!(tool.fills.len(), 2);
+        let mut viewport = new_viewport();
+        tool.draw(&mut ctx(&mut r), &mut viewport).unwrap();
+        assert_eq!(viewport.editor_overlay.prims, drawn.prims);
+        assert_eq!(viewport.editor_overlay.points, drawn.points);
+        let before = tool.fills_for.clone();
+        r.session.set_time(r.session.time() + 1.0);
+        let mut viewport = new_viewport();
+        tool.draw(&mut ctx(&mut r), &mut viewport).unwrap();
+        assert_ne!(tool.fills_for, before);
+        assert_eq!(tool.fills.len(), 2);
 
         // A drag stands the hover down until it ends.
         let begin = Gesture::DragBegin {

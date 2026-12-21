@@ -83,14 +83,14 @@ def main():
     keys = "".join(f"<div><kbd>{esc(k)}</kbd><span>{esc(v)}</span></div>" for k, v in KEYS)
     body = "".join(lesson_html(l, videos.get(l["id"])) for l in lessons)
     total = sum(v["seconds"] for v in videos.values())
-    length = f"{round(total / 60)} minutes of narrated video" if videos else "six narrated lessons"
+    length = f"{round(total / 60)} minutes of narrated video" if videos else "seven narrated lessons"
     note = ('<p class="note">Draft: the written course is complete; the lesson videos are recorded next, '
             'on the RTX PC that runs ovRig.</p>' if draft else "")
     page = f"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Rig a cyborg arm in ovRig</title>
-<meta name="claude:search" content="A narrated rigging course for ovRig, a standalone USD animation and rigging app. Six lessons rig a cyborg arm with controls and parent constraints in the node graph, mark the cord ends with geom subsets, try each matrix mover as it goes on, tune a cloth mover until the cords swing and settle naturally, wrap the round cords onto the cloth strips, and finish with the arm in motion.">
+<meta name="claude:search" content="A narrated rigging course for ovRig, a standalone USD animation and rigging app. Seven lessons rig a cyborg arm with controls and parent constraints in the node graph, mark the cord ends with geom subsets, try each matrix mover as it goes on, tune a cloth mover until the cords swing and settle naturally, wrap the round cords onto the cloth strips, give each control a touch group so a tap on the arm picks it, and finish with the arm in motion.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600&family=Inter:wght@400;600&display=swap" rel="stylesheet">
 <style>

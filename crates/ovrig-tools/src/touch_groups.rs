@@ -25,13 +25,13 @@
 //! Replaces: touchPoseModel's region painting and saving, for whole parts.
 
 use crate::deformer_toggles::focus;
-use crate::touch_pose::TouchPose;
+use crate::touch_pose::{append, fill_key, TouchPose};
 use crate::{Tool, ToolContext, ToolInfo};
 use ovrig_core::{Command, Session, Transaction};
 use ovrig_input::Gesture;
 use ovrig_overlay::{layers, theme, MenuRow};
 use ovrig_scene::Scene;
-use ovrig_types::draw::{DrawList, PrimKind};
+use ovrig_types::draw::DrawList;
 use ovrig_types::{font, PathId, Rect, Result, Rgba, TouchRegion, Vec2};
 use ovrig_viewport::Viewport;
 use std::collections::HashSet;
@@ -165,24 +165,6 @@ pub struct TouchGroups {
     /// group), so a still frame does not cast every face again.
     lit_list: DrawList,
     lit_for: Vec<f64>,
-}
-
-/// Puts `from`'s prims at the end of `list`, each still pointing at its own
-/// points and text.
-fn append(list: &mut DrawList, from: &DrawList) {
-    let points = (list.points.len() / 2) as u32;
-    let text = list.text.len() as u32;
-    for prim in &from.prims {
-        let mut prim = *prim;
-        match prim.kind {
-            PrimKind::Polygon | PrimKind::Polyline => prim.first += points,
-            PrimKind::Text => prim.first += text,
-            _ => {}
-        }
-        list.prims.push(prim);
-    }
-    list.points.extend_from_slice(&from.points);
-    list.text.push_str(&from.text);
 }
 
 impl TouchGroups {
@@ -961,20 +943,8 @@ impl Tool for TouchGroups {
         let group = self.current.and_then(|c| self.groups.get(c)).cloned();
         match group {
             Some(group) if !ctx.session.playing => {
-                let camera = &ctx.view.camera;
-                let mut key: Vec<f64> = camera.world_from_camera.to_vec();
-                let rect = ctx.view.rect;
-                key.extend([
-                    camera.vertical_fov_degrees,
-                    camera.ortho_height,
-                    rect.min.x as f64,
-                    rect.min.y as f64,
-                    rect.max.x as f64,
-                    rect.max.y as f64,
-                    ctx.session.time(),
-                    self.seen as f64,
-                    group.control.0 as f64,
-                ]);
+                let mut key = fill_key(ctx.view, ctx.session.time(), self.seen);
+                key.push(group.control.0 as f64);
                 if key != self.lit_for {
                     let regions: Vec<PathId> = self
                         .regions

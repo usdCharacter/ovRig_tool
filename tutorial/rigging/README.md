@@ -10,7 +10,8 @@ Every part of the rig is authored in ovRig during the lessons, with ovRig's
 own tools: the node graph makes the root, the controls and the parent
 constraints and wires them, the outliner takes the typed values, Subsets
 makes the geom subsets and sets the movers' weights and pins, the marking
-menu adds the operators, and Wrap binds the round cords to the cloth strips.
+menu adds the operators, Wrap binds the round cords to the cloth strips,
+and Touch groups ties parts of the arm to the controls a tap on them picks.
 ovRig doesn't model, so both kinds of cord are part of the starter file: the
 round tubes you see, and the flat strips inside them that the cloth
 simulates.
@@ -27,8 +28,8 @@ before they're pinned) are met as discoveries.
 | `starter/CyborgArm_start.usda` | The cyborg arm, nothing rigged: it references `cyborg_arm.usdc` (the arm in its neutral pose, palm down along minus X, metres, Z up), switches its 13 tube cords off and adds them back as one mesh, `CordTubes` (their faces, uvs and one material subset per material), and `CordStrips`, one mesh of 13 flat ribbons, one along the middle of each tube, with their ends in the cords' jacks. The strips and tubes hang where the cloth settles them. `CordStrips` keeps its rest shape in `primvars:rest`: every strip laid out flat and straight at its modelled length and width, the strips 2 m apart; `CordTubes` keeps its modelled shape there. Frames 1 to 120 at 24 fps |
 | `starter/cyborg_arm.usdc` | The arm itself: socket, shoulder, elbow, wrist, three knuckles on each finger and the thumb, and the stand |
 | `starter/CyborgArm_start_strips.json` | Which ribbon is which cord, its rows and its points, for checking, and each strip's modelled points, which `hang_cords.py` starts from |
-| `storyboards/0*.story` | The six lessons, one run (`run: rig`) |
-| `tools/write_stories.py` | Writes the six storyboards; the lessons repeat the same few moves for every joint |
+| `storyboards/0*.story` | The seven lessons, one run (`run: rig`) |
+| `tools/write_stories.py` | Writes the seven storyboards; the lessons repeat the same few moves for every joint |
 | `tools/add_tubes.py` | Gathers the 13 tube cords into `CordTubes` in the starter (needs OpenUSD's Python module); run again after the arm's cords change, then `hang_cords.py` |
 | `tools/hang_cords.py`, `tools/hang_cords.cpp` | Hangs `CordStrips` where the cloth mover settles them, with usdRig's own cloth solver, exactly the pins lesson 3's taps paint (from `taps.py`) and lesson 5's tether slack (0.2), writes the straight rest shape into `primvars:rest` and carries `CordTubes` along: `python3 R/tools/hang_cords.py R/starter/CyborgArm_start.usda` (needs OpenUSD's Python module, numpy and a C++17 compiler). It prints how far a still arm moves the strips over 144 frames, which should be near 0. Why straight: the cloth's tethers tie each free point to its nearest pinned point by a straight line in the rest shape. In the modelled shape that line cut across loops and bends, so the elbow cords were tied to both of their ends at once and tore and jittered as the elbow bent; laid out straight, each point is tied along its own strip to its nearer end |
 | `tools/taps.py` | Lesson 3's tap spots for the 26 cord ends (`write_stories.py` and `hang_cords.py` take them from here), and a check of what ovRig makes of each tap: `python3 R/tools/taps.py R/starter/CyborgArm_start.usda [--suggest]`. A tap takes the first face its ray meets if that face is a strip, else, with Through, the strips point nearest on screen, then the brush's radius along the strip (about 4.4 cm: six drags of `RADIUS_STEP` across the 1600 px window, scaled by the scene's size, as the Subsets panel does), then Grow and Shrink. The check taps every spot in windows 600 to 1080 pixels tall and with the camera moved a little, and fails if a tap lands on another cord or more than four rows from its end, if an end is left loose, if the pins change with the window size, or if they change within 0.1 mm of the radius (a point at the brush's edge can go either way in the app, and flips between hangs); each spot takes whole rows at its end, the same for 2 to 3 mm either side of the radius; `--suggest` prints a spot that holds up for each end that fails. Run it after `hang_cords.py`. Why: a tap aimed at an end tucked behind another cord or the shell can land on the cord in front instead; four did, so four cords hung from one end, below the floor, and PowerMain whipped with the wrist |
@@ -95,7 +96,21 @@ The kit uses the animation course's tools as they are:
    eye hides the strips, and two plays show the round cords riding on the
    cloth. Wrap closes, and the menu on a tube now has its Wrap row, on
    `CordStrips`.
-6. **The cyborg arm in motion.** Setup, not recorded, keys a move in the
+6. **Touch Pose.** Setup, not recorded: frame 1, nothing selected, F. The
+   menu on the shoulder's armour plate opens Touch groups (a group for
+   each of the 18 controls, all empty). `ShoulderCtrl` is picked and two
+   parts tapped in (the armour plate, the upper arm's front plate), then
+   Add the parts it moves fills it from the wiring (17 parts: everything
+   under the shoulder joint and not under the elbow); `ElbowCtrl` the same
+   (11). A wrong tap is shown and fixed: the armour plate tapped with the
+   elbow's group picked moves to it (12), a second tap takes it out (11),
+   and it goes back to `ShoulderCtrl` (17). Every control fills the rest
+   (18 groups, 62 parts), `WristCtrl` is picked to show its 8, and the
+   panel closes. In Animate, hovering the armour plate lights the upper
+   arm, a tap picks `ShoulderCtrl`, the Avar HUD's ry takes 30, undo; the
+   forearm picks `ElbowCtrl`, ry 60, undo. Unrecorded, back to Rig: Rig
+   with nothing selected.
+7. **The cyborg arm in motion.** Setup, not recorded, keys a move in the
    graph: shoulder avars ry 0, 30, 10, 0 at 1, 40, 90,
    120; elbow adds 45 at 90 and 0 at 120 to lesson 5's keys; wrist avars rx
    0, -25, 20, -20, 0 at 1, 30, 60, 90, 120; the twelve curling finger
@@ -110,18 +125,19 @@ and the frames out of git.
 
 1. **Build** this branch, `ovrig/rigging-tutorial-kit`, with `native-scene`
    and the ovrtx backend, the way the animation course was built. It has
-   C++ changes (constraints get `rigExec:moves`, and Wrap authors a
-   surface binding mover), so rebuild the scene library and run its tests,
+   C++ changes (constraints get `rigExec:moves`, Wrap authors a surface
+   binding mover, and the scene tests cover authored touch regions), so
+   rebuild the scene library and run its tests,
    not only the Rust side.
 2. **A working copy.** The lessons edit the stage, so open a copy:
    `xcopy /E /I R\starter D:\ovrig_rig_work`.
 3. **Expand and run once to check the spots.**
    ```
    python T/expand.py --calib R/calib.txt --frames D:/ovrig_rig_frames --out R/build R/storyboards/0*.story
-   for %s in (01_arm_controls 02_fingers 03_subsets 04_cord_ends 05_cloth 06_finale) do mkdir D:\ovrig_rig_frames\%s
+   for %s in (01_arm_controls 02_fingers 03_subsets 04_cord_ends 05_cloth 06_touch_pose 07_finale) do mkdir D:\ovrig_rig_frames\%s
    ovrig --layer D:/ovrig_rig_work/CyborgArm_start.usda --size 1600x900 --workspace rig.graph --script R/build/rig.script > D:/ovrig_rig_frames/run.log
    ```
-   About 9,700 frames. Look through the stills and the log (`ovrig:
+   About 10,600 frames. Look through the stills and the log (`ovrig:
    FAILED:` lines, and any step that found nothing to tap). Move any
    `calib.txt` spot that landed on a node or a panel, check the Subsets
    panel reads a radius of 0.044 after lesson 3's six drags (`taps.py`
@@ -143,20 +159,21 @@ and the frames out of git.
 
 ## First run notes
 
-All six lessons have run in ovRig. Since then the starter's strips keep a
+Lessons 1 to 5 and the finale (then lesson 6, now 7) have run in ovRig;
+lesson 6, Touch Pose, is new and has not. Since then the starter's strips keep a
 straight rest shape, lesson 5 sets tether slack 0.2, lesson 3 taps the cord
 ends at new spots and grows and shrinks each subset (four of the old taps
 landed on a cord in front of the end they aimed at), and the strips hang
-where the cloth settles them with exactly those pins. So run all six again
-from a fresh copy of the starter. Lessons 3 and 5's lines changed, so
-narrate their lines with the same deep voice into an empty folder
-(`narrate.py` keeps WAVs that are already there); the other lessons' lines
-are unchanged.
+where the cloth settles them with exactly those pins. So run all seven
+again from a fresh copy of the starter. Lessons 3, 5, 6 and 7 have new or
+changed lines, so narrate them with the same deep voice into an empty
+folder (`narrate.py` keeps WAVs that are already there); the other
+lessons' lines are unchanged.
 Check:
 
 - **Each switch back to Rig: Rig** opens the workspace ring on a node by
   name (the control just posed, or `CordStrips_cloth`), so it never lands
-  on a node by accident. Lesson 5's setup and the keys before lesson 6 use
+  on a node by accident. Lesson 5's setup and the keys before lesson 7 use
   `$VIEW_EMPTY` with the arm posed; check it is still empty sky.
 - **Lesson 4's demos.** That an unweighted matrix mover carries the whole
   `CordStrips` mesh (its default weight is 1), that Weight brings all but
@@ -184,8 +201,8 @@ Check:
   from the one before and no shiver: no point of a strip or a tube should
   wobble back and forth from frame to frame (in the lab, with ovRig's
   kernel, the largest such wobble, a fourth difference over 16, is under
-  0.5 mm on the strips in lessons 5 and 6, 0.6 mm on the wrapped tubes in
-  lesson 5 and 1 mm, under half a pixel, on the tubes in lesson 6's faster
+  0.5 mm on the strips in lessons 5 and 7, 0.6 mm on the wrapped tubes in
+  lesson 5 and 1 mm, under half a pixel, on the tubes in lesson 7's faster
   moves), and no strip
   should stretch more than a fifth past its rest length; with damping 0.5 still sway at frame 120; with 8 be
   still by about frame 75. Each frame solves the whole shot up to it, so
@@ -200,7 +217,22 @@ Check:
   (the `report` line), that the menu on a tube shows Wrap on `CordStrips`
   at the end, that every tube sits on its strip and swings with it, and that
   hiding the strips with the eye leaves the tubes drawn and still moving.
-- **Lesson 6's move.** The keys are checked at frames 40, 70 and 90
+- **Lesson 6's touch groups.** The menu on the armour plate should have a
+  Touch groups row, and each tap in the panel should add, move or take out
+  a part (the `expect` lines check the counts: 2, 17, 11, 12, 11, 17, then
+  18 groups and 62 parts, and 8 on `WristCtrl`); the panel's last line
+  says what each tap did. A tap within 6 pixels of a control's circle
+  picks that control before Touch groups sees it, so the armour plate and
+  front plate spots are at least 10 pixels from every circle at the
+  default camera; if a tap selects `ShoulderCtrl` instead of adding the
+  part, F didn't frame as expected: check the strips are hidden and the
+  camera hasn't been orbited. The picked group's parts should be tinted.
+  In Animate, hovering a part should tint its whole group, the tap should
+  pick the control (`expect selected`), and the Avar HUD's ry should take
+  the typed value (`expect value`) and undo back. The app should stay
+  responsive there: the tint is worked out once and reused until the
+  camera, the frame or the scene changes.
+- **Lesson 7's move.** The keys are checked at frames 40, 70 and 90
   (`expect value`). Check that the hand stays in the shot at the top of
   the move (dolly out before the first play if not) and that the orbit
   shows the arm from a new side.

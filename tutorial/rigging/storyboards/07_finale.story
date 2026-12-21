@@ -1,7 +1,7 @@
-title: Lesson 6: The cyborg arm in motion
+title: Lesson 7: The cyborg arm in motion
 summary: The finished rig at work: a short move keyed on the shoulder, the elbow, the wrist and the fingers, played from two angles while the round cords swing and settle on their strips.
-# Lesson 5 left the app in Rig: Rig at the end of a play, with Subsets
-# and Wrap closed and the strips hidden. Setup, not recorded: key the move in
+# Lesson 6 left the app in Rig: Rig with nothing selected, Subsets, Wrap
+# and Touch groups closed and the strips hidden. Setup, not recorded: key the move in
 # the graph. Keys go in by time, so the value a field shows before
 # typing is the last key's, held. ElbowCtrl's avars ry has keys from
 # lesson 5 (1, 30 and 60), so it keys without its Set Type; tapping
@@ -194,7 +194,7 @@ rec on
 hold 8
 say: Welcome to the last lesson! My rig is done, so let's put it to work.
 hold 12
-say: I keyed a short move on the shoulder, the elbow, the wrist and the fingers, the same way I keyed the elbow last time.
+say: I keyed a short move on the shoulder, the elbow, the wrist and the fingers, the same way I keyed the elbow in the cloth lesson.
 hold 20
 say: ^Here it is. Watch the cords.
 key home
@@ -219,5 +219,5 @@ key home
 hold 4
 play 119
 hold 20
-say: And that's my cyborg arm, fully rigged in ovRig: controls for the arm and every finger, subsets for the cord ends, matrix movers to carry them, cloth to swing the strips, and a wrap so the round cords ride along. Not bad for a beginner! Thanks for learning along with me.
+say: And that's my cyborg arm, fully rigged in ovRig: controls for the arm and every finger, subsets for the cord ends, matrix movers to carry them, cloth to swing the strips, a wrap so the round cords ride along, and touch groups so an animator can just grab the arm. Not bad for a beginner! Thanks for learning along with me.
 hold 40
