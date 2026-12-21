@@ -17,7 +17,8 @@ OUT = sys.argv[1]
 os.makedirs(OUT, exist_ok=True)
 
 LOW = "world -0.008,0.061,0.348"   # the Core cord's lowest point, on its strip
-TUBE_LOW = "world 0.001,0.064,0.333"   # the Core cord's tube, under that point
+TUBE_LOW = "world 0.000,0.044,0.357"   # the Core cord's tube, the upper half
+# of its front: lower down, the strip's front edge pokes out and takes the tap
 
 SOCKET = ["0.155,0.000,0.987", "0.152,-0.043,0.974", "0.152,-0.046,1.010",
           "0.149,0.026,0.949", "0.149,-0.018,0.945", "0.150,0.048,1.010",
@@ -325,7 +326,7 @@ s.workspace("$VIEW_EMPTY", "rig.graph", more=False)
 s.add("select CordTubes", "glide outliner row:CordTubes 12", "hold 4",
       "tap outliner check:CordTubes 10", "hold 6")
 s.say("^Back to the Rig workspace.")
-s.workspace("$GRAPH_EMPTY", "rig.rig")
+s.workspace("$GRAPH_EMPTY", "rig.rig", more=False)   # nothing selected
 s.add("glide $VIEW_EMPTY", "click $VIEW_EMPTY", "key f", "hold 8")
 s.say("And there are the strips, all in one mesh called CordStrips. ^Later on, a cloth mover will make them swing.")
 s.add(f"glide {LOW} 16", "hold 10")
@@ -594,7 +595,7 @@ s.value("CordStrips_cloth", "inputs:bendCompliance", "0.05", old=7)
 s.say("^Rig workspace, home, and play.")
 to_rig(s, "CordStrips_cloth")
 play(s, 90, 8)
-s.say("^Softer strips curl and flop around a lot more as they swing.")
+s.say("^Softer strips curl a little more as they swing. It's subtle on cables this heavy, but watch the thin ones.")
 play(s, 110, 20)
 s.say("Great for loose wires, but these are chunky cables. ^So undo puts the stiffness back.")
 s.add("tap view undo 14", "hold 10")

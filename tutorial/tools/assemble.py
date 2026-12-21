@@ -46,6 +46,10 @@ def to_pcm(src, dst):
 
 
 def draw_frame(src, dst, rec, title, big, small):
+    # A run can keep its frames as lossless PNG beside the PPM names the
+    # track gives (a tenth of the space): the same pixels either way.
+    if not os.path.exists(src) and src.endswith(".ppm"):
+        src = src[:-4] + ".png"
     im = Image.open(src).convert("RGB")
     w, h = im.size
     view_h = h - TIMELINE_HEIGHT

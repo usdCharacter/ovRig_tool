@@ -228,7 +228,7 @@ key home
 hold 4
 play 90
 hold 8
-say: ^Softer strips curl and flop around a lot more as they swing.
+say: ^Softer strips curl a little more as they swing. It's subtle on cables this heavy, but watch the thin ones.
 key home
 hold 4
 play 110
@@ -273,7 +273,7 @@ hold 6
 say: Gluing one mesh onto another is what Wrap is for. ^I right-click a tube and pick Wrap.
 key home
 hold 4
-menuon world 0.001,0.064,0.333
+menuon world 0.000,0.044,0.357
 tap menu row:Wrap 10
 hold 10
 say: The panel lists the meshes nearby that the tubes could follow, nearest first. ^CordStrips is the one I want.

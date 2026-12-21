@@ -331,6 +331,11 @@ class Course:
         if not (self.rec and recorded) or skipped:
             if self.caption_left > 0:
                 self.caption_left -= 1
+            if not self.rec:
+                # Unrecorded setup keeps the pace of a recorded step, whose
+                # save takes a frame of its own: a tap one frame after the
+                # step before can find the outliner not yet drawn anew.
+                self.lines.append("wait 1")
             return
         frames = self.track[self.seg]
         name = f"{self.frames_dir}/{self.seg}/f{len(frames):05d}.ppm"
