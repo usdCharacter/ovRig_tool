@@ -91,8 +91,9 @@ and the frames out of git.
    spell ovRig as it's written; `narrate.py` has the voice say "O V rig".
 6. **Assemble.** `python T/assemble.py --frames D:/ovrig_balltail_frames --build B/build --voice B/build/voice --out B/site`
 7. **Page.** `python B/tools/make_page.py --build B/build --out B/site`, then
-   publish `index.html` with every `*.mp4` and `*.jpg` in `B/site` as a new
-   draft page.
+   republish the draft page `ed0ca45e-725a-4bc4-b425-43905152278e` (it
+   holds the lessons and narration, with a note where each video goes) with
+   `index.html` and every `*.mp4` and `*.jpg` in `B/site`. Keep it private.
 
 ## First run checks
 
