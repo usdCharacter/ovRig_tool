@@ -304,9 +304,76 @@ pub struct Gizmo {
     drag: Option<Drag>,
     marquee: Option<Marquee>,
     knot: Option<Knot>,
-    // Where the handles were last drawn: their centre and the rings'
-    // radius, in pixels of the viewport.
-    drawn: Option<(Vec2, f32)>,
+    // Where the handles were last drawn, in pixels of the viewport.
+    drawn: Option<Drawn>,
+}
+
+/// Where the handles were last drawn, for a `--script` to find them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Drawn {
+    /// The pivot on screen.
+    centre: Vec2,
+    /// The rings' radius: the handle length on screen.
+    radius: f32,
+    /// The axis handles' ends, X, Y and Z, where they are on screen.
+    ends: [Option<Vec2>; 3],
+}
+
+/// An axis by its letter or number: `x`, `y`, `z` or `0`, `1`, `2`.
+fn axis_index(word: &str) -> Option<usize> {
+    match word {
+        "x" | "X" | "0" => Some(0),
+        "y" | "Y" | "1" => Some(1),
+        "z" | "Z" | "2" => Some(2),
+        _ => None,
+    }
+}
+
+/// A point at `degrees` round a circle on screen, counterclockwise from
+/// the screen's right, as the eye sees it: up is toward smaller y.
+fn round(centre: Vec2, radius: f32, degrees: f32) -> Vec2 {
+    let a = degrees.to_radians();
+    Vec2::new(centre.x + radius * a.cos(), centre.y - radius * a.sin())
+}
+
+impl Drawn {
+    /// Where on screen a handle a script names is: `centre`, the move box
+    /// or the uniform scale box; `axis:y`, three quarters of the way along
+    /// the Y handle, or `axis:y:0.5` that part of the way (past its end
+    /// above 1, for a scale drag outward); `ring:45`, 45 degrees round the
+    /// circle the rings are drawn on, counterclockwise from the screen's
+    /// right, which is the Z ring in a front view and every ring that
+    /// faces the camera; `view:45`, the same round the view ring.
+    fn target(&self, what: &str) -> Option<Vec2> {
+        let mut words = what.split(':');
+        let name = words.next()?;
+        let rest: Vec<&str> = words.collect();
+        match (name, rest.as_slice()) {
+            ("centre" | "center", []) => Some(self.centre),
+            ("axis", [axis]) | ("axis", [axis, _]) => {
+                let end = self.ends[axis_index(axis)?]?;
+                let part = match rest.get(1) {
+                    Some(word) => word.parse::<f32>().ok().filter(|p| p.is_finite())?,
+                    None => 0.75,
+                };
+                Some(Vec2::new(
+                    self.centre.x + (end.x - self.centre.x) * part,
+                    self.centre.y + (end.y - self.centre.y) * part,
+                ))
+            }
+            ("ring", [degrees]) => Some(round(
+                self.centre,
+                self.radius,
+                degrees.parse::<f32>().ok().filter(|d| d.is_finite())?,
+            )),
+            ("view", [degrees]) => Some(round(
+                self.centre,
+                self.radius * VIEW_RING,
+                degrees.parse::<f32>().ok().filter(|d| d.is_finite())?,
+            )),
+            _ => None,
+        }
+    }
 }
 
 fn handle_word(handle: Option<Handle>) -> String {
@@ -1414,9 +1481,24 @@ impl Tool for Gizmo {
         if let Some(g) = self.placement(ctx.scene, ctx.session, ctx.view) {
             self.draw_handles(list, &g, ctx.view);
             let radius = (g.length / ctx.view.units_per_pixel(g.pivot)) as f32;
-            self.drawn = ctx.view.project(g.pivot).map(|centre| (centre, radius));
+            let end = |i: usize| {
+                ctx.view
+                    .project(math::add(g.pivot, math::scaled(g.axes[i], g.length)))
+            };
+            self.drawn = ctx.view.project(g.pivot).map(|centre| Drawn {
+                centre,
+                radius,
+                ends: [end(0), end(1), end(2)],
+            });
         }
         Ok(())
+    }
+
+    fn target(&mut self, _pane: Rect, what: &str) -> Option<Vec2> {
+        if self.mode == Mode::Select {
+            return None;
+        }
+        self.drawn?.target(what)
     }
 
     fn describe(&self) -> Option<String> {
@@ -1429,13 +1511,17 @@ impl Tool for Gizmo {
         let mut words = vec![
             format!("mode={mode}"),
             format!("orient={}", self.settings.orientation.label()),
+            format!("pivot={}", self.settings.pivot.label()),
             format!("size={:.0}", self.settings.size),
             format!("hover={}", handle_word(self.hover)),
             format!("drag={}", handle_word(self.drag.as_ref().map(|d| d.handle))),
         ];
-        if let Some((centre, radius)) = self.drawn {
-            words.push(format!("centre={:.0},{:.0}", centre.x, centre.y));
-            words.push(format!("radius={radius:.0}"));
+        if let Some(drawn) = self.drawn {
+            words.push(format!(
+                "centre={:.0},{:.0}",
+                drawn.centre.x, drawn.centre.y
+            ));
+            words.push(format!("radius={:.0}", drawn.radius));
         }
         Some(words.join(" "))
     }
@@ -1445,6 +1531,7 @@ impl Tool for Gizmo {
 mod tests {
     use super::*;
     use ovrig_input::StrokePoint;
+    use ovrig_render::NullRenderer;
     use ovrig_scene::NullScene;
     use ovrig_types::Buttons;
     use ovrig_viewport::OrbitCamera;
@@ -1568,6 +1655,63 @@ mod tests {
         let far = Vec2::new(centre.x + 300.0, centre.y + 200.0);
         assert_eq!(handle_at(Mode::Translate, &g, &r.view, far), None);
         assert_eq!(handle_at(Mode::Select, &g, &r.view, centre), None);
+    }
+
+    #[test]
+    fn a_script_finds_the_drawn_handles_by_name() {
+        let mut r = rig();
+        let mut gizmo = Gizmo::default();
+        let pane = r.view.rect;
+        // Nothing until the handles have been drawn.
+        assert_eq!(gizmo.target(pane, "centre"), None);
+        let mut viewport = Viewport::new(Box::new(NullRenderer::new(800, 600)), 800, 600);
+        gizmo.draw(&mut ctx(&mut r), &mut viewport).unwrap();
+        let g = handles(&gizmo, &r);
+        let centre = r.view.project(g.pivot).unwrap();
+        assert_eq!(gizmo.target(pane, "centre"), Some(centre));
+        assert_eq!(
+            handle_at(Mode::Translate, &g, &r.view, centre),
+            Some(Handle::Centre)
+        );
+        for (name, axis) in [("x", 0), ("y", 1), ("z", 2)] {
+            let along = gizmo.target(pane, &format!("axis:{name}")).unwrap();
+            assert_eq!(
+                handle_at(Mode::Translate, &g, &r.view, along),
+                Some(Handle::Axis(axis)),
+                "axis:{name}"
+            );
+        }
+        // A part of the way along, and past the end for a scale drag.
+        let end = r
+            .view
+            .project(math::add(g.pivot, math::scaled(g.axes[1], g.length)))
+            .unwrap();
+        let half = gizmo.target(pane, "axis:y:0.5").unwrap();
+        assert!((half.distance(centre) - 0.5 * end.distance(centre)).abs() < 0.01);
+        let past = gizmo.target(pane, "axis:1:1.5").unwrap();
+        assert!((past.distance(centre) - 1.5 * end.distance(centre)).abs() < 0.01);
+
+        gizmo.mode = Mode::Rotate;
+        gizmo.draw(&mut ctx(&mut r), &mut viewport).unwrap();
+        let size = gizmo.settings.size;
+        let up = gizmo.target(pane, "ring:90").unwrap();
+        assert!((up.x - centre.x).abs() < 0.01);
+        assert!(
+            (centre.y - up.y - size).abs() < 1.0,
+            "up is toward smaller y"
+        );
+        let on = gizmo.target(pane, "view:200").unwrap();
+        assert!((on.distance(centre) - VIEW_RING * size).abs() < 1.0);
+        assert_eq!(
+            handle_at(Mode::Rotate, &g, &r.view, on),
+            Some(Handle::ViewRing)
+        );
+        for bad in ["axis:w", "axis:y:far", "ring:up", "ring", "centre:1", "tip"] {
+            assert_eq!(gizmo.target(pane, bad), None, "{bad}");
+        }
+        // With no handles shown there is nothing to find.
+        gizmo.mode = Mode::Select;
+        assert_eq!(gizmo.target(pane, "centre"), None);
     }
 
     #[test]

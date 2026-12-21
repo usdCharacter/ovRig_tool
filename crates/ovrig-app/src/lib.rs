@@ -1139,21 +1139,27 @@ impl App {
         if tool == "world" {
             // A point of the scene where it is on screen now: `X,Y,Z` in
             // world units, or a control's or joint's path for where its
-            // posed frame is.
-            let point = if what.starts_with('/') {
-                let prim = self.scene.path_id(what).ok()?;
-                ovrig_types::math::translation(self.viewport.view().world.get(&prim)?)
-            } else {
-                let mut parts = what.split(',').map(|p| p.trim().parse::<f64>());
+            // posed frame is, and `PATH+X,Y,Z` for a point in that frame,
+            // which goes where the control goes: on its drawn shape, say.
+            fn xyz(text: &str) -> Option<[f64; 3]> {
+                let mut parts = text.split(',').map(|p| p.trim().parse::<f64>());
                 let point = [
                     parts.next()?.ok()?,
                     parts.next()?.ok()?,
                     parts.next()?.ok()?,
                 ];
-                if parts.next().is_some() {
-                    return None;
-                }
-                point
+                (parts.next().is_none() && point.iter().all(|v| v.is_finite())).then_some(point)
+            }
+            let point = if what.starts_with('/') {
+                let (path, local) = match what.split_once('+') {
+                    Some((path, local)) => (path, xyz(local)?),
+                    None => (what, [0.0; 3]),
+                };
+                let prim = self.scene.path_id(path).ok()?;
+                let frame = self.viewport.view().world.get(&prim)?;
+                ovrig_types::math::transform_point(frame, local)
+            } else {
+                xyz(what)?
             };
             return self.viewport.view().project(point);
         }
@@ -1767,6 +1773,24 @@ mod tests {
         assert_eq!(app.target("world", "1,2"), None);
         assert_eq!(app.target("world", "1,2,3,4"), None);
         assert_eq!(app.target("world", "/No/Such/Prim"), None);
+    }
+
+    #[test]
+    fn a_point_in_a_controls_own_frame_goes_where_the_control_goes() {
+        let mut app = null_app("animate");
+        app.frame(0.0, 1.0 / 60.0).unwrap();
+        let path = "/Rig/Arm_L/hand_ctl";
+        let prim = app.scene.path_id(path).unwrap();
+        let view = app.viewport.view().clone();
+        let frame = *view.world.get(&prim).expect("the hand is posed");
+        let origin = view.project(ovrig_types::math::translation(&frame));
+        assert_eq!(app.target("world", path), origin);
+        assert_eq!(app.target("world", &format!("{path}+0,0,0")), origin);
+        let above = view.project(ovrig_types::math::transform_point(&frame, [0.0, 0.5, 0.0]));
+        assert!(above.is_some());
+        assert_eq!(app.target("world", &format!("{path}+0,0.5,0")), above);
+        assert_eq!(app.target("world", &format!("{path}+0,0.5")), None);
+        assert_eq!(app.target("world", &format!("{path}+0,up,0")), None);
     }
 
     #[test]
