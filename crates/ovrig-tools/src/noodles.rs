@@ -1829,7 +1829,21 @@ impl Noodles {
         };
         let node = self.nodes.iter().find(|node| node.prim.name == name)?;
         let g = match pin {
-            None => Vec2::new(node.at.x + node.width * 0.5, node.at.y + 12.0),
+            None => {
+                let title = Vec2::new(node.at.x + node.width * 0.5, node.at.y + 12.0);
+                // With its title out of view, a node in view is found on
+                // its body, which a tap selects and a wire is let go over
+                // just as well. Moving the view to the title instead would
+                // carry the graph under a drag's pointer, which then stays
+                // put and lets go as a tap: a tall node beside a tall
+                // constraint is often like this.
+                if !self.in_clear(self.to_screen(title)) {
+                    if let Some(at) = self.visible_body(node) {
+                        return Some(at);
+                    }
+                }
+                title
+            }
             Some(pin) => {
                 let input = kind == "in";
                 let row = node
@@ -1858,19 +1872,61 @@ impl Noodles {
     /// the minimap.
     fn shown_at(&mut self, g: Vec2) -> Vec2 {
         let at = self.to_screen(g);
-        let clear = Rect::from_xywh(
-            self.area.min.x + 30.0,
-            self.area.min.y + 56.0,
-            (self.area.width() - 60.0).max(1.0),
-            (self.area.height() - 86.0).max(1.0),
-        );
-        if !clear.contains(at) || self.map_rect().contains(at) {
+        if !self.in_clear(at) {
             self.pan = Vec2::new(
                 g.x - self.area.width() / self.scale * 0.5,
                 g.y - self.area.height() / self.scale * 0.45,
             );
         }
         self.to_screen(g)
+    }
+
+    /// The part of the pane a script's target can be pressed in: inside
+    /// it, clear of the breadcrumbs and the edges, and off the minimap.
+    fn clear_rect(&self) -> Rect {
+        Rect::from_xywh(
+            self.area.min.x + 30.0,
+            self.area.min.y + 56.0,
+            (self.area.width() - 60.0).max(1.0),
+            (self.area.height() - 86.0).max(1.0),
+        )
+    }
+
+    fn in_clear(&self, at: Vec2) -> bool {
+        self.clear_rect().contains(at) && !self.map_rect().contains(at)
+    }
+
+    /// A point on a node's body that is on screen and clear: the middle of
+    /// the row nearest the middle of what is in view, a row a tap selects
+    /// the node on (not a group's header, which folds), and a port's
+    /// reach in from the edges so it is not taken for a pin. `None` when
+    /// no such row is in view.
+    fn visible_body(&self, node: &Node) -> Option<Vec2> {
+        if node.collapsed {
+            return None;
+        }
+        let rect = node.rect();
+        let (a, b) = (self.to_screen(rect.min), self.to_screen(rect.max));
+        let clear = self.clear_rect();
+        let inset = 16.0;
+        let (x0, x1) = (a.x.max(clear.min.x) + inset, b.x.min(clear.max.x) - inset);
+        let (y0, y1) = (a.y.max(clear.min.y), b.y.min(clear.max.y));
+        if x0 >= x1 || y0 >= y1 {
+            return None;
+        }
+        let middle = (y0 + y1) * 0.5;
+        node.rows
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| !matches!(row.kind, RowKind::Folded | RowKind::Unfolded))
+            .map(|(index, _)| {
+                let y = node.at.y + node.title() + (index as f32 + 0.5) * PIN_ROW;
+                self.to_screen(Vec2::new(node.at.x, y)).y
+            })
+            .filter(|y| *y > y0 && *y < y1)
+            .map(|y| Vec2::new((x0 + x1) * 0.5, y))
+            .filter(|at| self.in_clear(*at))
+            .min_by(|p, q| (p.y - middle).abs().total_cmp(&(q.y - middle).abs()))
     }
 
     /// Goes to the container of a prim selected somewhere else, so the
@@ -3305,6 +3361,32 @@ mod tests {
         let at = rig.tool.target(pane, &format!("node:{name}")).unwrap();
         assert!(rig.tool.area.contains(at), "{at:?}");
         assert_eq!(at, rig.centre(&name));
+        // A node whose title is out of view but whose body is in it is
+        // found on its body, and the view stays put: panning to the title
+        // would carry the graph under a drag's pointer.
+        for i in 0..16 {
+            rig.declare("/Rig/Elbow_Ctrl", &format!("inputs:p{i:02}"));
+        }
+        rig.draw();
+        let ctrl = rig
+            .tool
+            .nodes()
+            .iter()
+            .position(|n| n.prim.name == "Elbow_Ctrl")
+            .unwrap();
+        let rect = rig.tool.nodes()[ctrl].rect();
+        assert!(rect.height() * rig.tool.scale > 300.0, "{rect:?}");
+        let pan = Vec2::new(rect.min.x - 60.0, rect.min.y + 80.0 / rig.tool.scale);
+        rig.tool.pan = pan;
+        let title = Vec2::new(rect.min.x + rect.width() * 0.5, rect.min.y + 12.0);
+        assert!(!rig.tool.in_clear(rig.tool.to_screen(title)));
+        let at = rig.tool.target(pane, "node:Elbow_Ctrl").unwrap();
+        assert_eq!(rig.tool.pan, pan);
+        assert!(rig.tool.in_clear(at), "{at:?}");
+        assert!(
+            matches!(rig.tool.hit(at), Some(Hit::Node(index)) if index == ctrl),
+            "a tap there selects the node"
+        );
     }
 
     #[test]
