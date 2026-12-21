@@ -602,13 +602,14 @@ impl Viewport {
                     hi[k] = hi[k].max(p[k]);
                 }
             }
+            // That fifth is the whole margin: a fixed half unit would be a
+            // metre on a stage in metres, and a hand there a speck.
             let extent = math::length(math::sub(hi, lo));
-            let least = if extent.is_finite() {
-                extent * 0.1
+            if extent.is_finite() && extent > 0.0 {
+                self.camera.frame_points_close(&selected, extent * 0.1);
             } else {
-                0.0
-            };
-            self.camera.frame_points_within(&selected, least);
+                self.camera.frame_points_within(&selected, 0.0);
+            }
         }
     }
 
@@ -1929,6 +1930,29 @@ mod tests {
         assert!(camera.distance > 20.0);
         camera.frame_points_within(&[[0.0, 140.0, 0.0]], f64::NAN);
         assert!(camera.distance.is_finite());
+    }
+
+    #[test]
+    fn framing_a_hand_on_a_stage_in_metres_comes_close() {
+        // A two-metre arm: its hand's controls, a few centimetres apart,
+        // are framed a fifth of the arm across, not a metre.
+        let mut scene = NullScene::new();
+        let mut session = Session::new(scene.time_range());
+        let mut viewport = Viewport::new(Box::new(NullRenderer::new(640, 360)), 640, 360);
+        viewport.frame(&mut scene, &mut session).unwrap();
+        scene.draw_box([-1.0, -0.2, 0.0], [1.0, 0.2, 1.0]);
+        let hand = scene.path_id("/Rig/Arm_L/hand_ctl").unwrap();
+        session.selection.apply(SelectMode::Replace, &[hand]);
+        viewport.frame_selection(&mut scene, &session);
+        let close = viewport.camera.distance;
+        let mut half_unit = viewport.camera;
+        half_unit.frame_points(&[half_unit.target]);
+        assert!(
+            close < half_unit.distance * 0.5,
+            "{close} against {}",
+            half_unit.distance
+        );
+        assert!(close > Camera::default().near_clip * 2.0);
     }
 
     #[test]
