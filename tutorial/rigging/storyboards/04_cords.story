@@ -45,7 +45,7 @@ tap menu wedge:noodles.bring
 typeslow ElbowCtrl
 key enter
 hold 4
-say: ^and wire this mover's transform to it.
+say: ^and drag this mover's transform pin onto it.
 wire noodles out:CordStrips_matrix2.rigExec:transform node:ElbowCtrl
 hold 4
 hold 6

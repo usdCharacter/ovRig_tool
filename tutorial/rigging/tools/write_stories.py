@@ -383,7 +383,7 @@ s.add(f"menuon {LOW}", "tap menu wedge:operators.add", "tap menu wedge:operators
 s.add("menuon noodles node:CordStrips_matrix2", "tap menu wedge:noodles.frame", "hold 6")
 s.say("ElbowCtrl sits inside the shoulder's control, so ^bring it in as a guest,")
 s.bring("GUEST_1", "ElbowCtrl")
-s.say("^and wire this mover's transform to it.")
+s.say("^and drag this mover's transform pin onto it.")
 s.wire("CordStrips_matrix2", "transform", "ElbowCtrl")
 s.add("hold 6")
 s.say("^One more for the hand.")
