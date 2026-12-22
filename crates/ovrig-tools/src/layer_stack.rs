@@ -534,6 +534,7 @@ impl Tool for LayerStack {
             self.draw_tree(&mut list, panel);
             viewport.editor_overlay = list;
             viewport.claims.push(panel);
+            viewport.notch = None;
             return Ok(());
         }
         // In a live session the edit target is the session's layer, which
@@ -577,6 +578,7 @@ impl Tool for LayerStack {
         } else {
             self.notch = None;
         }
+        viewport.notch = self.notch;
         Ok(())
     }
 }

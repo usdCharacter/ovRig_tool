@@ -4,8 +4,8 @@
 //! each have a home in the pane, and in a small window, or with a long
 //! list, the homes meet. A panel shortens its list to what is free over
 //! its home, and when that is not enough stands beside what is in the way.
-//! The pucks at the bottom right count as in the way, so no row is under
-//! them. A panel the user has dragged stays where it was put.
+//! The pucks at the bottom right and the Edits box at the top right count
+//! as in the way, so no row is under them. A panel the user has dragged stays where it was put.
 
 use ovrig_overlay::theme;
 use ovrig_scene::Scene;
@@ -67,11 +67,13 @@ impl Dock {
         }
         let pane = viewport.rect;
         let mut others = viewport.claims.clone();
+        others.extend(viewport.notch);
         if viewport.show_pucks {
             others.push(pucks(viewport));
         }
+        let least = LEAST.min(wants.most).max(1);
         let head = wants.home.height() - wants.rows as f32 * wants.row;
-        let need = head + wants.row * wants.count.clamp(1, LEAST) as f32;
+        let need = head + wants.row * wants.count.clamp(1, least) as f32;
         // What stands over the home, or hangs under it, cuts the list
         // short; what leaves less than the least room is stood beside.
         let (mut top, mut bottom) = (wants.home.min.y, wants.home.max.y);
@@ -102,7 +104,7 @@ impl Dock {
             }
         }
         let fits = ((bottom - top - head) / wants.row).floor().max(0.0) as usize;
-        let most = fits.clamp(LEAST, wants.most.max(LEAST));
+        let most = fits.clamp(least, wants.most.max(least));
         let at = |rows: usize| {
             let height = head + wants.row * wants.count.clamp(1, rows) as f32;
             let y = if wants.hangs { top } else { bottom - height };
@@ -111,7 +113,7 @@ impl Dock {
         };
         // Where nowhere is free for it whole, a shorter one may still fit.
         let clear = |place: &Rect| others.iter().all(|other| shared(place, other) < 0.5);
-        let (rows, place) = (LEAST..=most)
+        let (rows, place) = (least..=most)
             .rev()
             .map(|rows| (rows, at(rows)))
             .find(|(_, place)| clear(place))
@@ -132,7 +134,7 @@ impl Dock {
 }
 
 /// The strip of the pane the undo, redo and camera pucks are in.
-fn pucks(viewport: &Viewport) -> Rect {
+pub(crate) fn pucks(viewport: &Viewport) -> Rect {
     let left = viewport.history_pucks()[0].1;
     let right = viewport.pucks()[2].1;
     Rect {
@@ -350,6 +352,23 @@ mod tests {
         let low = stood(&dock, &long);
         assert!(dock.rows(14) < 14 && low.min.y >= 300.0);
         assert!(viewport.claims.iter().all(|c| shared(c, &low) == 0.0));
+    }
+
+    #[test]
+    fn a_panel_stays_out_from_under_the_edits_box() {
+        // The mesh's panel is under the home, so the list is lifted, and
+        // the Edits box, which is drawn later, is over it.
+        let mut viewport = viewport();
+        let notch = Rect::from_xywh(800.0, 0.0, 200.0, 90.0);
+        let mesh = Rect::from_xywh(500.0, 330.0, 480.0, 160.0);
+        viewport.notch = Some(notch);
+        viewport.claims.push(mesh);
+        let mut dock = Dock::default();
+        let long = wants(40);
+        dock.find(&viewport, None, &long);
+        let place = stood(&dock, &long);
+        assert_eq!(shared(&place, &notch), 0.0, "{place:?}");
+        assert_eq!(shared(&place, &mesh), 0.0, "{place:?}");
     }
 
     #[test]
