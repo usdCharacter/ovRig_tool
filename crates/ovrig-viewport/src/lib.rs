@@ -767,7 +767,7 @@ impl Viewport {
             return "closed".to_string();
         };
         let word = |text: &str| text.replace(' ', "_");
-        let wedges: Vec<&str> = menu.wedges().iter().map(|w| w.id.as_str()).collect();
+        let wedges = menu.wedges();
         let mut line = format!(
             "open title={} pinned={} wedges={} rows={} lines={} top={}",
             word(&menu.title),

@@ -934,7 +934,6 @@ impl Tool for LayerOpinions {
             .iter()
             .enumerate()
             .filter(|(_, o)| o.clearable() && o.edit_target)
-            .take(ovrig_overlay::MAX_WEDGES)
             .map(|(i, o)| {
                 MenuItem::new(
                     &format!("layer_opinions.clear.{i}"),
