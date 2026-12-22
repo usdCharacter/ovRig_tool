@@ -235,32 +235,118 @@ struct PrimSnapshot {
         if (!layer) {
             return;
         }
+        // One change for the stage, not one for each spec on the way.
+        const SdfChangeBlock block;
         if (copy) {
             // Copied over the spec that is there, which so keeps its place:
             // siblings run in their order. One that is gone comes back at
             // the place it had.
             const bool there = layer->HasSpec(path);
             Copy(copy, layer, path);
-            if (!there) {
+            if (there) {
+                Reorder(layer, path);
+            } else {
                 MoveTo(layer, path);
             }
             return;
         }
-        if (SdfPropertySpecHandle property = layer->GetPropertyAtPath(path)) {
-            if (SdfPrimSpecHandle owner =
-                    layer->GetPrimAtPath(path.GetPrimPath())) {
+        TakeOut(layer, path);
+    }
+
+private:
+    // Removes the spec at `path` and all under it. When its prims are bare
+    // overs its properties go first and then the overs, empty now, from the
+    // lowest up: the stage composes a prim anew when a spec that says
+    // something goes from under it, and a rig there is then built again,
+    // while a property or an empty over that goes costs neither.
+    static void TakeOut(const SdfLayerHandle &layer, const SdfPath &path)
+    {
+        std::vector<SdfPath> prims, properties;
+        bool bare = true;
+        layer->Traverse(path, [&](const SdfPath &at) {
+            if (at.IsPrimPropertyPath()) {
+                properties.push_back(at);
+            } else if (at.IsPrimOrPrimVariantSelectionPath()) {
+                const SdfPrimSpecHandle prim = layer->GetPrimAtPath(at);
+                bare = bare && at.IsPrimPath() && prim &&
+                       prim->IsInert(/*ignoreChildren=*/true);
+                prims.push_back(at);
+            }
+        });
+        if (!bare) {
+            properties.clear();
+            prims.clear();
+        }
+        for (const SdfPath &at : properties) {
+            const SdfPrimSpecHandle owner =
+                layer->GetPrimAtPath(at.GetParentPath());
+            const SdfPropertySpecHandle property = layer->GetPropertyAtPath(at);
+            if (owner && property) {
                 owner->RemoveProperty(property);
             }
-        } else if (SdfPrimSpecHandle existing = layer->GetPrimAtPath(path)) {
-            if (SdfPrimSpecHandle parent = existing->GetNameParent()) {
-                parent->RemoveNameChild(existing);
+        }
+        // The longest path first, so a child goes before its parent.
+        std::sort(prims.begin(), prims.end(),
+                  [](const SdfPath &a, const SdfPath &b) {
+                      return a.GetPathElementCount() > b.GetPathElementCount();
+                  });
+        for (const SdfPath &at : prims) {
+            if (const SdfPrimSpecHandle prim = layer->GetPrimAtPath(at)) {
+                layer->RemovePrimIfInert(prim);
+            }
+        }
+        if (const SdfPrimSpecHandle prim = layer->GetPrimAtPath(path)) {
+            if (const SdfPrimSpecHandle parent = prim->GetNameParent()) {
+                parent->RemoveNameChild(prim);
             } else {
-                layer->RemoveRootPrim(existing);
+                layer->RemoveRootPrim(prim);
             }
         }
     }
 
-private:
+    // Puts the children and the properties of `path`, and of every prim under
+    // it, in the order the copy has them. A copy over a spec that is there
+    // adds the ones it had lost after the ones it kept.
+    void Reorder(const SdfLayerHandle &layer, const SdfPath &path) const
+    {
+        std::vector<SdfPath> prims;
+        copy->Traverse(path, [&](const SdfPath &at) {
+            if (at.IsPrimOrPrimVariantSelectionPath()) {
+                prims.push_back(at);
+            }
+        });
+        for (const SdfPath &prim : prims) {
+            for (const TfToken &field : {SdfChildrenKeys->PrimChildren,
+                                         SdfChildrenKeys->PropertyChildren}) {
+                const auto order = copy->GetFieldAs<TfTokenVector>(prim, field);
+                if (order != layer->GetFieldAs<TfTokenVector>(prim, field)) {
+                    SetOrder(layer, prim, field, order);
+                }
+            }
+        }
+    }
+
+    static void SetOrder(const SdfLayerHandle &layer, const SdfPath &parent,
+                         const TfToken &field, const TfTokenVector &order)
+    {
+        if (field == SdfChildrenKeys->PrimChildren) {
+            ovrig::SetChildOrder(layer, parent, order);
+            return;
+        }
+        const SdfPrimSpecHandle owner = layer->GetPrimAtPath(parent);
+        if (!owner) {
+            return;
+        }
+        SdfPropertySpecHandleVector properties;
+        for (const TfToken &each : order) {
+            if (const SdfPropertySpecHandle property =
+                    layer->GetPropertyAtPath(parent.AppendProperty(each))) {
+                properties.push_back(property);
+            }
+        }
+        owner->SetProperties(properties);
+    }
+
     // Puts the spec just made, the last of its siblings, at `place`.
     void MoveTo(const SdfLayerHandle &layer, const SdfPath &path) const
     {
@@ -272,20 +358,7 @@ private:
         }
         order.erase(at);
         order.insert(order.begin() + place, name);
-        const SdfPath parent = path.GetParentPath();
-        if (!path.IsPropertyPath()) {
-            ovrig::SetChildOrder(layer, parent, order);
-        } else if (const SdfPrimSpecHandle owner =
-                       layer->GetPrimAtPath(parent)) {
-            SdfPropertySpecHandleVector properties;
-            for (const TfToken &each : order) {
-                if (const SdfPropertySpecHandle property =
-                        layer->GetPropertyAtPath(parent.AppendProperty(each))) {
-                    properties.push_back(property);
-                }
-            }
-            owner->SetProperties(properties);
-        }
+        SetOrder(layer, path.GetParentPath(), ListField(path), order);
     }
 };
 
@@ -380,24 +453,10 @@ struct Change {
     }
 
 private:
-    // Removes the specs made, from the lowest up while they are empty and
-    // all at once: the stage then neither composes the prims again nor
-    // resyncs the property, either of which would build the rig anew.
+    // Removes the specs made, in one change.
     void TakeAway() const
     {
-        const SdfChangeBlock block;
         const SdfLayerHandle in = Layer();
-        SdfPath at = prim ? primPath : field.spec;
-        if (const SdfPropertySpecHandle property = in->GetPropertyAtPath(at)) {
-            in->RemovePropertyIfHasOnlyRequiredFields(property);
-        }
-        for (at = at.GetPrimPath();
-             made.IsPrimPath() && at.HasPrefix(made) && !at.IsEmpty();
-             at = at.GetParentPath()) {
-            if (const SdfPrimSpecHandle spec = in->GetPrimAtPath(at)) {
-                in->RemovePrimIfInert(spec);
-            }
-        }
         if (in->HasSpec(made)) {
             PrimSnapshot().Restore(in, made);
         }

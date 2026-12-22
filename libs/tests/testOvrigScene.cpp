@@ -200,6 +200,26 @@ CurveKeys(ovrig_scene_t *scene, ovrig_path_id_t attribute)
     return keys;
 }
 
+// The text of the stage's layer whose file name is `name`.
+std::string
+LayerText(ovrig_scene_t *scene, const char *name)
+{
+    uint32_t count = 0;
+    ovrig_scene_text_layers(scene, nullptr, 0, &count);
+    std::vector<ovrig_text_layer_t> layers(count);
+    ovrig_scene_text_layers(scene, layers.data(), count, &count);
+    for (const ovrig_text_layer_t &layer : layers) {
+        ovrig_str_t text{nullptr, 0};
+        uint64_t revision = 0;
+        if (Of(layer.name) == name &&
+            ovrig_scene_layer_text(scene, layer.identifier, &text, &revision) ==
+                OVRIG_OK) {
+            return Of(text);
+        }
+    }
+    return std::string();
+}
+
 // One curve edit, committed on its own.
 ovrig_status_t
 EditCurve(ovrig_scene_t *scene, ovrig_path_id_t attribute,
@@ -1125,6 +1145,33 @@ CheckLimbs(const char *layer)
                                           &n) == OVRIG_OK &&
               std::abs(now - (1.0 - target)) < std::abs(now - target),
           "undo hands the limb back");
+
+    // The first edit of a switch makes the specs on its way. Undoing it
+    // takes them out again without the rig being built anew.
+    std::vector<ovrig_change_t> changes(4096);
+    uint32_t heard = 0;
+    ovrig_scene_poll_changes(scene, changes.data(), 4096, &heard);
+    const std::string stackText = LayerText(scene, "Biped_stack.usda");
+    edit = nullptr;
+    ovrig_scene_begin_edit(scene, Str("Switch alone"), &edit);
+    ovrig_edit_set_doubles(edit, arm->switch_attribute, std::nan(""), &target,
+                           1);
+    Check(ovrig_edit_commit(edit) == OVRIG_OK &&
+              LayerText(scene, "Biped_stack.usda") != stackText,
+          "the switch is set by itself");
+    ovrig_scene_poll_changes(scene, changes.data(), 4096, &heard);
+    Check(ovrig_scene_undo(scene) == OVRIG_OK &&
+              LayerText(scene, "Biped_stack.usda") == stackText,
+          "undoing it leaves no spec behind");
+    ovrig_scene_poll_changes(scene, changes.data(), 4096, &heard);
+    Check(std::none_of(changes.begin(), changes.begin() + heard,
+                       [&](const ovrig_change_t &change) {
+                           return (change.kind == OVRIG_CHANGE_RIG ||
+                                   change.kind == OVRIG_CHANGE_STRUCTURE) &&
+                                  Text(scene, change.path).find('.') ==
+                                      std::string::npos;
+                       }),
+          "and the stage hears of properties alone, so the rig stands");
     ovrig_scene_close(scene);
 }
 
@@ -4258,6 +4305,7 @@ CheckAnimLayers(const char *layer)
               OVRIG_INVALID_ARGUMENT,
           "a blend is replace or combine");
 
+    const std::string stacked = LayerText(scene, "anim_layers.usda");
     Check(stackEdit(fix, OVRIG_ANIM_LAYER_REMOVE, "") == OVRIG_OK &&
               ovrig_scene_anim_layers(scene, layers, 4, &n) == OVRIG_OK &&
               n == 1 && layers[0].layer == base && near(number(tx), 6.5),
@@ -4269,6 +4317,9 @@ CheckAnimLayers(const char *layer)
               ovrig_scene_anim_layers(scene, layers, 4, &n) == OVRIG_OK &&
               n == 2 && near(number(tx), 2.0),
           "undo puts the layer back, movers and all");
+    Check(!stacked.empty() && layers[0].layer == fix &&
+              LayerText(scene, "anim_layers.usda") == stacked,
+          "above the layers it was above, and the file reads as it did");
     Check(ovrig_scene_undo(scene) == OVRIG_OK &&
               ovrig_scene_undo(scene) == OVRIG_OK &&
               ovrig_scene_anim_layers(scene, layers, 4, &n) == OVRIG_OK &&
@@ -4313,6 +4364,7 @@ CheckAnimLayers(const char *layer)
           "undo takes the copy");
 
     // Merged down, Base holds what Fix and it showed, at every frame.
+    const std::string unmerged = LayerText(scene, "anim_layers.usda");
     Check(stackEdit(base, OVRIG_ANIM_LAYER_MERGE_DOWN, "") ==
               OVRIG_INVALID_ARGUMENT,
           "the bottom layer has nothing to merge into");
@@ -4332,6 +4384,9 @@ CheckAnimLayers(const char *layer)
               n == 2 && layers[1].blend == OVRIG_ANIM_BLEND_REPLACE &&
               near(layers[1].influence, 0.5) && near(number(tx), 8.5),
           "undo unmerges");
+    Check(layers[0].layer == fix &&
+              LayerText(scene, "anim_layers.usda") == unmerged,
+          "and every layer and mover is in its old place");
 
     // A control's key times take in the keys its layers hold.
     const ovrig_path_id_t ctrl = Id(scene, "/LayerAsset/Rig/Controls/Ctrl");
@@ -5953,6 +6008,14 @@ CheckSubsets(const char *scratch)
     Check(ovrig_scene_undo(scene) == OVRIG_OK &&
               Subsets(scene, mesh)[0].familyType == "partition",
           "and one undo brings the family's type back");
+
+    // A subset that goes comes back between the ones it was between.
+    const std::string sheetsText = LayerText(scene, "subsets.usda");
+    Check(EditSubset(scene, mesh, "lower", OVRIG_SUBSET_DELETE, "") ==
+                  OVRIG_OK &&
+              ovrig_scene_undo(scene) == OVRIG_OK &&
+              LayerText(scene, "subsets.usda") == sheetsText,
+          "undoing a subset's delete puts it back in its place");
 
     // Points and edges.
     Check(EditSubset(scene, mesh, "pins", OVRIG_SUBSET_CREATE, "point",
