@@ -74,7 +74,7 @@ fn filled<T: Clone>(
     empty: T,
     mut call: impl FnMut(*mut T, u32, *mut u32) -> sys::ovrig_status_t,
 ) -> Option<Vec<T>> {
-    let mut buffer = vec![empty.clone(); 64];
+    let mut buffer = vec![empty.clone(); 256];
     loop {
         let capacity = u32::try_from(buffer.len()).unwrap_or(u32::MAX);
         let mut total = 0;

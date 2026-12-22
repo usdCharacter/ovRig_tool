@@ -1204,10 +1204,14 @@ struct ovrig_scene : public TfWeakBase {
     // ovrig_scene_weight_tree's rows, with the strings they point into.
     std::vector<ovrig::WeightNode> weightNodes;
     std::vector<std::string> weightTypes;
-    // Control wires, read again after any change.
+    // Control wires: their shapes, built again after a change to one or to
+    // the stage's structure, and the lines last read, with their colours,
+    // read again after any change and at another time.
     ovrig::GuideIndex guides;
     bool guidesStale = true;
     std::vector<ovrig::GuideLine> guideLines;
+    bool guideLinesStale = true;
+    double guideLinesTime = 0.0;
 
     // Trades the displayed packet's arrays with a parked one's. The spans
     // point into heap storage, which moves with its vector.
@@ -1487,11 +1491,31 @@ struct ovrig_scene : public TfWeakBase {
     {
         MarkStale();
         pickersStale = true;
-        guidesStale = true;
+        guideLinesStale = true;
+        ordinalsStale = true;
         limbsStale = true;
         spaceSwitchesStale = true;
         static const TfToken kMoves("rigExec:moves");
+        // Neither the wires' shapes nor the list of deformers hangs on any
+        // property but these. An avar's first edit in a layer comes as a
+        // resync of that property, and as news of each prim above it.
+        const auto property = [this](const SdfPath &path) {
+            if (!path.IsPropertyPath()) {
+                return;
+            }
+            if (TfStringStartsWith(path.GetName(), "guide:")) {
+                guidesStale = true;
+            }
+            if (path.GetNameToken() == kMoves) {
+                deformersStale = true;
+            }
+        };
         for (const SdfPath &path : notice.GetResyncedPaths()) {
+            property(path);
+            if (!path.IsPropertyPath()) {
+                guidesStale = true;
+                deformersStale = true;
+            }
             drivenStale = true;
             touchStale = true;
             Rig *rig = RigOf(path);
@@ -1501,6 +1525,7 @@ struct ovrig_scene : public TfWeakBase {
             Push(rig ? OVRIG_CHANGE_RIG : OVRIG_CHANGE_STRUCTURE, path);
         }
         for (const SdfPath &path : notice.GetChangedInfoOnlyPaths()) {
+            property(path);
             if (path.IsPropertyPath() && path.GetNameToken() == kMoves) {
                 drivenStale = true;
             }
@@ -1525,6 +1550,7 @@ struct ovrig_scene : public TfWeakBase {
 
     void FindRigs()
     {
+        ordinalsStale = true;
         rigs.clear();
         for (const UsdPrim &prim : stage->Traverse()) {
             if (prim.GetTypeName() == rigExec::SchemaType::RigExecRoot) {
@@ -2294,15 +2320,22 @@ struct ovrig_scene : public TfWeakBase {
         UsdPrim mover;
         SdfPath mesh;
     };
+    std::vector<Deformer> foundDeformers;
+    bool deformersStale = true;
 
     // Where each compiled mover runs in its rig: a later one has the
-    // higher ordinal.
-    std::map<SdfPath, int> MoverOrdinals()
+    // higher ordinal. A rig only compiles again after the stage changes.
+    std::map<SdfPath, int> ordinals;
+    bool ordinalsStale = true;
+    const std::map<SdfPath, int> &MoverOrdinals()
     {
         if (dirty) {
             Evaluate();
         }
-        std::map<SdfPath, int> ordinals;
+        if (!ordinalsStale) {
+            return ordinals;
+        }
+        ordinals.clear();
         for (const Rig &rig : rigs) {
             if (!rig.evaluator) {
                 continue;
@@ -2312,16 +2345,22 @@ struct ovrig_scene : public TfWeakBase {
                 ordinals[record.moverPath] = record.ordinal;
             }
         }
+        ordinalsStale = false;
         return ordinals;
     }
 
     // Every active mover whose rigExec:moves targets a points property,
-    // grouped by the prim it writes, each group by mover name. Read fresh:
-    // a toggle changes no structure, and this is only asked for on demand.
-    std::vector<Deformer> FindDeformers() const
+    // grouped by the prim it writes, each group by mover name. Looked for
+    // again after the structure or a mover's targets change: a panel asks
+    // every frame, and a big character has thousands of prims.
+    const std::vector<Deformer> &FindDeformers()
     {
+        if (!deformersStale) {
+            return foundDeformers;
+        }
         static const TfToken kMoves("rigExec:moves");
-        std::vector<Deformer> found;
+        std::vector<Deformer> &found = foundDeformers;
+        found.clear();
         for (const UsdPrim &prim : stage->Traverse()) {
             const UsdRelationship moves = prim.GetRelationship(kMoves);
             if (!moves) {
@@ -2348,6 +2387,7 @@ struct ovrig_scene : public TfWeakBase {
                              }
                              return a.mover.GetPath() < b.mover.GetPath();
                          });
+        deformersStale = false;
         return found;
     }
 
@@ -6772,7 +6812,7 @@ ovrig_scene_deformers(ovrig_scene_t *scene, ovrig_deformer_t *out_deformers,
         return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_scene_deformers: null");
     }
     const SdfLayerHandle session = scene->stage->GetSessionLayer();
-    const std::vector<ovrig_scene::Deformer> found = scene->FindDeformers();
+    const std::vector<ovrig_scene::Deformer> &found = scene->FindDeformers();
     scene->deformers.clear();
     scene->deformerTypes.clear();
     for (const ovrig_scene::Deformer &entry : found) {
@@ -6780,7 +6820,7 @@ ovrig_scene_deformers(ovrig_scene_t *scene, ovrig_deformer_t *out_deformers,
     }
     static const TfToken kWeightObject(
         rigExec::SchemaAttrText::rigExecWeightObject);
-    const std::map<SdfPath, int> ordinals = scene->MoverOrdinals();
+    const std::map<SdfPath, int> &ordinals = scene->MoverOrdinals();
     for (size_t i = 0; i < found.size(); ++i) {
         const UsdPrim &mover = found[i].mover;
         ovrig_deformer_t raw{};
@@ -6854,7 +6894,7 @@ ovrig_scene_reset_deformers(ovrig_scene_t *scene)
                     "ovrig_scene_reset_deformers: null");
     }
     const SdfLayerHandle session = scene->stage->GetSessionLayer();
-    const std::vector<ovrig_scene::Deformer> found = scene->FindDeformers();
+    const std::vector<ovrig_scene::Deformer> &found = scene->FindDeformers();
     SdfChangeBlock block;
     for (const ovrig_scene::Deformer &entry : found) {
         const SdfPath path = entry.mover.GetPath();
@@ -6917,7 +6957,11 @@ ovrig_scene_guide_lines(ovrig_scene_t *scene, ovrig_guide_line_t *out_lines,
         scene->guides.Build(controls);
         scene->guidesStale = false;
     }
-    scene->guides.Lines(UsdTimeCode(scene->time), &scene->guideLines);
+    if (scene->guideLinesStale || scene->guideLinesTime != scene->time) {
+        scene->guides.Lines(UsdTimeCode(scene->time), &scene->guideLines);
+        scene->guideLinesTime = scene->time;
+        scene->guideLinesStale = false;
+    }
     const std::vector<ovrig::GuideLine> &lines = scene->guideLines;
     for (size_t i = 0; i < std::min<size_t>(lines.size(), capacity); ++i) {
         ovrig_guide_line_t &raw = out_lines[i];

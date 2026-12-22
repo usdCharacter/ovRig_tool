@@ -18,6 +18,7 @@
 #include <fstream>
 #include <functional>
 #include <limits>
+#include <set>
 #include <sstream>
 #include <string>
 #include <thread>
@@ -1286,6 +1287,182 @@ CheckDeformers(const char *layer)
         allOn = allOn && d.enabled && !d.toggled;
     }
     Check(allOn, "reset puts every deformer back as the asset has it");
+    ovrig_scene_close(scene);
+}
+
+// What a panel reads on every frame is kept from one to the next: the
+// movers that write points and the controls' wires. Each edit that a kept
+// answer hangs on has to show in the next read, here as text edits of a
+// scratch layer over the arm.
+void
+CheckKeptReads(const char *scratchArg, const char *arm)
+{
+    namespace fs = std::filesystem;
+    const fs::path scratch = fs::u8path(std::string(scratchArg) + "Kept");
+    std::error_code ignored;
+    fs::remove_all(scratch, ignored);
+    fs::create_directories(scratch);
+    const std::string head = "#usda 1.0\n(\n    subLayers = [@" +
+                             fs::absolute(fs::u8path(arm)).generic_u8string() +
+                             "@]\n)\n\n";
+    const std::string file = (scratch / "kept.usda").generic_u8string();
+    std::ofstream(fs::u8path(file), std::ios::binary) << head;
+
+    ovrig_scene_desc_t desc;
+    std::memset(&desc, 0, sizeof(desc));
+    desc.abi_version = OVRIG_ABI_VERSION;
+    desc.load_payloads = true;
+    desc.root_layer = ovrig_str_t{file.data(), file.size()};
+    ovrig_scene_t *scene = nullptr;
+    if (ovrig_scene_open(&desc, &scene) != OVRIG_OK || !scene) {
+        Check(false, "the layer over the arm opens");
+        return;
+    }
+    std::string identifier;
+    {
+        uint32_t count = 0;
+        ovrig_scene_text_layers(scene, nullptr, 0, &count);
+        std::vector<ovrig_text_layer_t> layers(count);
+        ovrig_scene_text_layers(scene, layers.data(), count, &count);
+        for (const ovrig_text_layer_t &layer : layers) {
+            if (Of(layer.name) == "kept.usda") {
+                identifier = Of(layer.identifier);
+            }
+        }
+    }
+    auto author = [&](const std::string &body) {
+        const std::string text = head + body;
+        ovrig_text_result_t result{};
+        return ovrig_scene_apply_layer_text(
+                   scene, ovrig_str_t{identifier.data(), identifier.size()},
+                   ovrig_str_t{text.data(), text.size()}, Str("Edit"),
+                   &result) == OVRIG_OK;
+    };
+    auto on = [](const std::string &scope, const std::string &prim,
+                 const std::string &inside) {
+        return "over \"ArmAsset\"\n{\n    over \"Rig\"\n    {\n        over "
+               "\"" +
+               scope + "\"\n        {\n            " + prim +
+               "\n            {\n" + inside +
+               "            }\n        }\n    }\n}\n";
+    };
+    struct Wires {
+        size_t lines = 0, points = 0;
+        float red = -1.0f, first = 0.0f;
+    };
+    const ovrig_path_id_t elbow = Id(scene, "/ArmAsset/Rig/Controls/ElbowFK");
+    auto wires = [&] {
+        Wires out;
+        uint32_t count = 0;
+        ovrig_scene_guide_lines(scene, nullptr, 0, &count);
+        std::vector<ovrig_guide_line_t> lines(count);
+        ovrig_scene_guide_lines(scene, lines.data(), count, &count);
+        uint32_t total = 0;
+        ovrig_scene_guide_points(scene, nullptr, 0, &total);
+        std::vector<float> xyz(size_t(total) * 3);
+        ovrig_scene_guide_points(scene, xyz.data(), total, &total);
+        for (const ovrig_guide_line_t &line : lines) {
+            if (line.control == elbow) {
+                ++out.lines;
+                out.points += line.count;
+                out.red = line.rgba[0];
+                out.first = std::abs(xyz[3 * size_t(line.first)]);
+            }
+        }
+        return out;
+    };
+    auto movers = [&] {
+        uint32_t count = 0;
+        ovrig_scene_deformers(scene, nullptr, 0, &count);
+        std::vector<ovrig_deformer_t> found(count);
+        ovrig_scene_deformers(scene, found.data(), count, &count);
+        std::set<std::string> names;
+        for (const ovrig_deformer_t &d : found) {
+            const std::string path = Text(scene, d.mover);
+            names.insert(path.substr(path.rfind('/') + 1));
+        }
+        return names;
+    };
+
+    const Wires plain = wires();
+    Check(plain.lines == 1 && plain.points == 33 && plain.first == 1.0f,
+          "a control with no shape of its own has the circle");
+    Check(author(on("Controls", "over \"ElbowFK\"",
+                    "                double avars:rx = 20\n")),
+          "an avar's first edit in the layer");
+    const Wires turned = wires();
+    Check(turned.lines == 1 && turned.points == 33 && turned.red == plain.red,
+          "leaves the wire as it was");
+    Check(author(on("Controls", "over \"ElbowFK\"",
+                    "                uniform token guide:shape = \"box\"\n")) &&
+              wires().points == 5,
+          "a shape's first edit shows in the wire");
+    Check(author(on("Controls", "over \"ElbowFK\"",
+                    "                uniform token guide:shape = "
+                    "\"sphere\"\n")) &&
+              wires().lines == 3,
+          "and so does the next");
+    Check(author(on("Controls", "over \"ElbowFK\"",
+                    "                double guide:scaleX = 3\n")) &&
+              std::abs(wires().first - 3.0f) < 1e-5f,
+          "a wire takes its new size");
+    Check(author(on("Controls", "over \"ElbowFK\"",
+                    "                color3f guide:displayColor = "
+                    "(0.125, 0, 0)\n")) &&
+              wires().red == 0.125f,
+          "a wire takes its new colour");
+    Check(author(on("Controls", "over \"ElbowFK\"",
+                    "                token visibility = \"invisible\"\n")) &&
+              wires().lines == 0,
+          "an invisible control has no wire");
+    Check(author("over \"ArmAsset\"\n{\n    over \"Rig\"\n    {\n"
+                 "        token visibility = \"invisible\"\n    }\n}\n") &&
+              wires().lines == 0,
+          "nor has one under an invisible prim");
+    Check(author("") && wires().lines == 1 && wires().points == 33,
+          "and it is back when the edits go");
+    Check(author(on("Controls", "over \"ElbowFK\" (active = false)", "")) &&
+              wires().lines == 0,
+          "an inactive control has no wire");
+
+    Check(author("") && movers().size() == 7, "the arm's seven deformers");
+    const std::string whole = Text(scene, [&] {
+        uint32_t count = 0;
+        ovrig_scene_deformers(scene, nullptr, 0, &count);
+        std::vector<ovrig_deformer_t> found(count);
+        ovrig_scene_deformers(scene, found.data(), count, &count);
+        for (const ovrig_deformer_t &d : found) {
+            const std::string path = Text(scene, d.mover);
+            if (path.substr(path.rfind('/') + 1) == "BicepFlex") {
+                return d.mover;
+            }
+        }
+        return ovrig_path_id_t(OVRIG_INVALID_PATH_ID);
+    }());
+    Check(!whole.empty(), "the bicep's flex is one of them");
+    // The mover's place in overs, down to the last prim's body.
+    auto over = [&](const std::string &meta, const std::string &body) {
+        std::string open, close;
+        size_t at = 1;
+        while (at < whole.size()) {
+            const size_t end = std::min(whole.find('/', at), whole.size());
+            const bool last = end == whole.size();
+            open += "over \"" + whole.substr(at, end - at) + "\"" +
+                    (last ? meta : std::string()) + "\n{\n";
+            close += "}\n";
+            at = end + 1;
+        }
+        return open + body + close;
+    };
+    Check(author(over(" (active = false)", "")) && movers().size() == 6 &&
+              !movers().count("BicepFlex"),
+          "an inactive deformer leaves the list");
+    Check(author("") && movers().count("BicepFlex"),
+          "and comes back with its prim");
+    Check(author(over("", "    rel rigExec:moves = None\n")) &&
+              !movers().count("BicepFlex"),
+          "one that moves nothing leaves the list");
+    Check(author("") && movers().size() == 7, "and all seven are back");
     ovrig_scene_close(scene);
 }
 
@@ -7218,6 +7395,7 @@ main(int argc, char **argv)
         CheckOrderAfterTakingBack(argv[10]);
     }
     if (argc >= 11) {
+        CheckKeptReads(argv[10], argv[1]);
         CheckLayerText(argv[10], argv[3]);
         CheckPlacesAndWires(argv[10]);
     }
