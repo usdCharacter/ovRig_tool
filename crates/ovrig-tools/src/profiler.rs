@@ -15,8 +15,8 @@
 //! an operation that names a prim selects it, so the exec stack and the
 //! other tools follow; the exec stack also shows each entry's time once a
 //! measurement exists. Save trace writes the measurement as a Chrome trace
-//! for Perfetto. A drag scrolls; with more than one rig, the ring steps to
-//! the next.
+//! for Perfetto. A drag or the wheel scrolls; with more than one rig, the
+//! ring steps to the next. The panel stands clear of the other docked ones.
 //!
 //! The thread count only covers recorded scopes: per-point kernels split
 //! their work inside one scope and record nothing of their own, so a
@@ -24,6 +24,7 @@
 //!
 //! Replaces: profilerModel, profilerUI.
 
+use crate::dock::{self, Dock, Wants};
 use crate::{picker, Tool, ToolContext, ToolInfo};
 use ovrig_core::Session;
 use ovrig_input::{Gesture, TextInput};
@@ -31,7 +32,7 @@ use ovrig_overlay::{layers, theme, FieldHit, MenuItem, TextField, TextOutcome};
 use ovrig_scene::Scene;
 use ovrig_types::draw::DrawList;
 use ovrig_types::{
-    Modifiers, PathId, PointerDevice, ProfileReport, Rect, Result, Rgba, Timing, Vec2,
+    font, Modifiers, PathId, PointerDevice, ProfileReport, Rect, Result, Rgba, Timing, Vec2,
 };
 use ovrig_viewport::Viewport;
 
@@ -56,8 +57,11 @@ pub const ROW: f32 = 20.0;
 pub const WIDTH: f32 = 440.0;
 /// Gap between the panel and the viewport's edges, in pixels.
 pub const MARGIN: f32 = 16.0;
-/// Most rows shown at once; a drag scrolls the rest.
+/// Most rows shown at once; a drag or the wheel scrolls the rest.
 pub const ROWS: usize = 12;
+/// Height of a line of the note, and the most lines it takes.
+const NOTE_ROW: f32 = 16.0;
+const NOTE_LINES: usize = 4;
 /// Runs of each workload the ring offers, and the one it starts on.
 pub const SAMPLES: [u32; 3] = [10, 30, 100];
 /// The default number of runs.
@@ -138,6 +142,9 @@ pub struct Profiler {
     rows: Rows,
     top: usize,
     scroll: Option<Scroll>,
+    wheel: f32,
+    /// Where the panel stands clear of the others.
+    dock: Dock,
     note: Option<(String, bool)>,
     field: Option<TextField>,
     lines: Vec<Line>,
@@ -154,6 +161,8 @@ impl Default for Profiler {
             rows: Rows::default(),
             top: 0,
             scroll: None,
+            wheel: 0.0,
+            dock: Dock::default(),
             note: None,
             field: None,
             lines: Vec::new(),
@@ -164,6 +173,20 @@ impl Default for Profiler {
 
 fn tail(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
+}
+
+/// An error without the names of the calls it came up through, which mean
+/// nothing on the panel: `write_profile_trace: cannot open a.json` reads
+/// `cannot open a.json`.
+fn plain(message: &str) -> &str {
+    let mut rest = message;
+    while let Some((lead, tail)) = rest.split_once(": ") {
+        if !lead.contains('_') || lead.contains(' ') || lead.contains('/') {
+            break;
+        }
+        rest = tail;
+    }
+    rest
 }
 
 /// A workload as one line: the median, then best to worst.
@@ -280,10 +303,7 @@ impl Profiler {
         let Some(rig) = self.rig() else {
             return Vec::new();
         };
-        let name = scene
-            .path_text(rig)
-            .map(|p| tail(&p).to_string())
-            .unwrap_or_default();
+        let name = dock::rig_name(scene, rig, &self.rigs);
         let Some(report) = scene.last_profile(rig) else {
             return vec![
                 format!("{name} is not measured yet"),
@@ -313,7 +333,7 @@ impl Profiler {
     }
 
     fn visible(&self) -> std::ops::Range<usize> {
-        let end = (self.top + ROWS).min(self.lines.len());
+        let end = (self.top + self.room()).min(self.lines.len());
         self.top.min(end)..end
     }
 
@@ -324,11 +344,30 @@ impl Profiler {
         }
     }
 
-    /// The panel, at the bottom left of the pane.
-    pub fn panel(&self, pane: Rect) -> Rect {
-        let rows = self.visible().len().max(1) as f32;
-        let note = if self.note.is_some() { ROW } else { 0.0 };
-        let height = ROW * HEAD as f32 + self.bar_height() + note + ROW * rows + 6.0;
+    /// Rows the panel has room for.
+    fn room(&self) -> usize {
+        self.dock.rows(ROWS)
+    }
+
+    /// The note in lines, cut to the panel's width.
+    fn note_lines(&self) -> Vec<String> {
+        self.note
+            .as_ref()
+            .map(|(text, _)| dock::wrapped(text, WIDTH - 16.0, 12.0, NOTE_LINES))
+            .unwrap_or_default()
+    }
+
+    fn note_height(&self) -> f32 {
+        match self.note_lines().len() {
+            0 => 0.0,
+            lines => NOTE_ROW * lines as f32 + 6.0,
+        }
+    }
+
+    /// The panel at the bottom left of the pane, showing `rows` rows.
+    fn home(&self, pane: Rect, rows: usize) -> Rect {
+        let rows = rows.max(1) as f32;
+        let height = ROW * HEAD as f32 + self.bar_height() + self.note_height() + ROW * rows + 6.0;
         Rect::from_xywh(
             pane.min.x + MARGIN,
             pane.max.y - MARGIN - height,
@@ -337,14 +376,20 @@ impl Profiler {
         )
     }
 
+    /// The panel, at the bottom left of the pane and clear of the others.
+    pub fn panel(&self, pane: Rect) -> Rect {
+        let home = self.home(pane, self.visible().len());
+        let by = self.dock.aside;
+        Rect::from_xywh(home.min.x + by.x, home.min.y + by.y, WIDTH, home.height())
+    }
+
     fn bar_top(&self, pane: Rect) -> f32 {
         self.panel(pane).min.y + ROW * HEAD as f32
     }
 
     /// Where the first row starts.
     pub fn list_top(&self, pane: Rect) -> f32 {
-        let note = if self.note.is_some() { ROW } else { 0.0 };
-        self.bar_top(pane) + self.bar_height() + note
+        self.bar_top(pane) + self.bar_height() + self.note_height()
     }
 
     /// The Measure chip.
@@ -401,7 +446,10 @@ impl Profiler {
         self.field = None;
         self.note = match scene.profile(rig, self.samples) {
             Ok(_) => None,
-            Err(error) => Some((format!("Could not measure: {}", error.message), true)),
+            Err(error) => Some((
+                format!("Could not measure: {}", plain(&error.message)),
+                true,
+            )),
         };
         self.read = None;
         self.refresh(scene);
@@ -413,12 +461,15 @@ impl Profiler {
         };
         self.note = Some(match scene.write_profile_trace(rig, path) {
             Ok(()) => (format!("Saved the trace to {path}"), false),
-            Err(error) => (format!("Could not save the trace: {}", error.message), true),
+            Err(error) => (
+                format!("Could not save the trace: {}", plain(&error.message)),
+                true,
+            ),
         });
     }
 
     fn clamp_top(&mut self) {
-        self.top = self.top.min(self.lines.len().saturating_sub(ROWS));
+        self.top = self.top.min(self.lines.len().saturating_sub(self.room()));
     }
 
     fn draw_panel(&self, list: &mut DrawList, pane: Rect, header: &[String]) {
@@ -428,7 +479,8 @@ impl Profiler {
         for (n, line) in header.iter().enumerate() {
             let colour = if n == 0 { theme::TEXT } else { DIM };
             let at = Vec2::new(x, panel.min.y + 4.0 + n as f32 * ROW);
-            list.text(at, 12.0, colour, line, LAYER + 2);
+            let line = font::fit(line, WIDTH - 16.0, 12.0);
+            list.text(at, 12.0, colour, &line, LAYER + 2);
         }
         let bar = self.bar_top(pane);
         if let Some(field) = &self.field {
@@ -449,25 +501,29 @@ impl Profiler {
                 list.text(at, 12.0, theme::TEXT, label, LAYER + 2);
             }
         }
-        if let Some((text, problem)) = &self.note {
-            let colour = if *problem { PROBLEM } else { DIM };
-            let at = Vec2::new(x, bar + self.bar_height() + 3.0);
-            list.text(at, 12.0, colour, text, LAYER + 2);
+        let problem = self.note.as_ref().is_some_and(|(_, problem)| *problem);
+        for (n, line) in self.note_lines().iter().enumerate() {
+            let colour = if problem { PROBLEM } else { DIM };
+            let y = bar + self.bar_height() + 3.0 + NOTE_ROW * n as f32;
+            list.text(Vec2::new(x, y), 12.0, colour, line, LAYER + 2);
         }
         let top = self.list_top(pane);
         let slowest = self.lines.iter().map(|l| l.ms).fold(0.0_f64, f64::max);
-        for (n, index) in self.visible().enumerate() {
+        let shown = self.visible();
+        let rows = Rect {
+            min: Vec2::new(panel.min.x, top),
+            max: Vec2::new(panel.max.x, top + ROW * shown.len() as f32),
+        };
+        let count = self.lines.len();
+        dock::bar(list, rows, self.top, shown.len(), count, LAYER + 2);
+        for (n, index) in shown.enumerate() {
             let line = &self.lines[index];
             let y = top + n as f32 * ROW;
-            list.text(
-                Vec2::new(x, y + 3.0),
-                12.0,
-                theme::TEXT,
-                &line.name,
-                LAYER + 2,
-            );
+            let name = font::fit(&line.name, 152.0, 12.0);
+            list.text(Vec2::new(x, y + 3.0), 12.0, theme::TEXT, &name, LAYER + 2);
             let at = Vec2::new(x + 160.0, y + 4.0);
-            list.text(at, 11.0, DIM, &line.detail, LAYER + 2);
+            let detail = font::fit(&line.detail, MS_X - 176.0, 11.0);
+            list.text(at, 11.0, DIM, &detail, LAYER + 2);
             let at = Vec2::new(panel.min.x + MS_X, y + 3.0);
             list.text(at, 12.0, theme::TEXT, &ms_text(line.ms), LAYER + 2);
             let track = Rect::from_xywh(panel.min.x + BAR_X, y + 6.0, BAR_WIDTH, ROW - 12.0);
@@ -610,15 +666,26 @@ impl Tool for Profiler {
             {
                 if let Some(scroll) = self.scroll {
                     let rows = ((scroll.start_y - point.position.y) / ROW).round() as i64;
-                    self.top = (scroll.start as i64 + rows).max(0) as usize;
-                    self.clamp_top();
+                    self.top = dock::scrolled(scroll.start, rows, self.lines.len(), self.room());
                 }
                 if matches!(gesture, Gesture::DragEnd { .. }) {
                     self.scroll = None;
                 }
                 Ok(true)
             }
-            Gesture::Cancel => Ok(self.scroll.take().is_some()),
+            Gesture::Scroll { position, lines } if self.hit(pane, *position).is_some() => {
+                let by = dock::wheel_rows(&mut self.wheel, *lines);
+                self.top = dock::scrolled(self.top, by, self.lines.len(), self.room());
+                Ok(true)
+            }
+            // The list goes back to where the drag found it.
+            Gesture::Cancel => match self.scroll.take() {
+                Some(scroll) => {
+                    self.top = scroll.start;
+                    Ok(true)
+                }
+                None => Ok(false),
+            },
             _ => Ok(false),
         }
     }
@@ -635,8 +702,19 @@ impl Tool for Profiler {
             self.scroll = None;
             return Ok(());
         }
+        let pane = viewport.rect;
+        let count = self.lines.len();
+        let wants = Wants {
+            home: self.home(pane, count.min(ROWS)),
+            rows: count.clamp(1, ROWS),
+            count,
+            most: ROWS,
+            row: ROW,
+            hangs: false,
+        };
+        self.dock
+            .find(viewport, ctx.session.mesh_panel_rect, &wants);
         self.clamp_top();
-        let pane = ctx.view.rect;
         let header = self.header(ctx.scene);
         self.draw_panel(&mut viewport.editor_overlay, pane, &header);
         viewport.claims.push(self.panel(pane));
@@ -808,6 +886,29 @@ mod tests {
         assert!(!tool
             .on_gesture(&mut ctx(&mut r), &tap(Vec2::new(790.0, 10.0)))
             .unwrap());
+    }
+
+    #[test]
+    fn a_save_that_fails_says_why_in_plain_words_inside_the_panel() {
+        assert_eq!(
+            plain("write_profile_trace: ovrig_scene_profile_write_trace: cannot open a/b_c: d"),
+            "cannot open a/b_c: d"
+        );
+        assert_eq!(plain("no path"), "no path");
+        let mut r = rig();
+        let mut tool = Profiler::default();
+        tool.on_command(&mut ctx(&mut r), "profiler.measure")
+            .unwrap();
+        let far = "/no/such/folder/".to_string() + &"deep/".repeat(40) + "trace.json";
+        drawn(&mut tool, &mut r);
+        tool.note = Some((format!("Could not save the trace: cannot open {far}"), true));
+        let lines = tool.note_lines();
+        assert!(lines.len() > 1 && lines.len() <= NOTE_LINES);
+        assert!(lines.iter().all(|l| font::width(l, 12.0) <= WIDTH - 16.0));
+        // The rows start under the note.
+        let pane = r.view.rect;
+        let bar = tool.bar_top(pane) + tool.bar_height();
+        assert!(tool.list_top(pane) >= bar + NOTE_ROW * lines.len() as f32);
     }
 
     #[test]

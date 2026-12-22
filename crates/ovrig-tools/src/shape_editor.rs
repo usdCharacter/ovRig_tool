@@ -21,14 +21,17 @@
 //! corrective, and an interpolator whose own name matches keeps all its
 //! poses. Firing keeps only the poses carrying weight; the neutral is never
 //! counted, because at rest every interpolator's neutral weighs 1. A drag
-//! on the list scrolls it. The marking menu's Shapes ring holds the same
-//! and hides the list.
+//! on the list or the wheel over it scrolls it. The marking menu's Shapes
+//! ring holds the same and hides the list.
 //!
 //! A blend shape operator's rows on the marking menu's list, Edit shapes
-//! and Firing poses, open the list about that operator: only the poses
-//! that drive one of its shapes (`rigExec:blendInputs`), under their
-//! interpolators, with a chip beside Firing that names the operator and
-//! goes back to every interpolator when tapped.
+//! and Firing poses, open the list about that operator: its own shapes
+//! (`rigExec:blendInputs`) first, each a dial that shows the shape while
+//! it is dragged and sets its weight as one undo step, or as a key when
+//! the weight is keyed; then only the poses that drive one of them, under
+//! their interpolators. A shape a pose drives shows its weight and does
+//! not drag. A chip beside Firing names the operator and goes back to
+//! every interpolator when tapped.
 //!
 //! The pose readers are drawn in the viewport at each driver ([`pose_readers`]):
 //! a cone for each swing pose, a fan for each twist pose and the driver
@@ -43,7 +46,8 @@ pub mod pose_readers;
 
 pub use pose_readers::Readers;
 
-use crate::{picker, Tool, ToolContext, ToolInfo};
+use crate::dock::{self, Dock, Wants};
+use crate::{avar, picker, Tool, ToolContext, ToolInfo};
 use ovrig_core::{Command, Session, Transaction};
 use ovrig_input::{Gesture, TextInput};
 use ovrig_overlay::{layers, theme, FieldHit, MenuItem, TextField, TextOutcome};
@@ -79,15 +83,17 @@ pub const WIDTH: f32 = 360.0;
 pub const MARGIN: f32 = 16.0;
 /// Most list rows shown at once; a drag scrolls the rest.
 pub const ROWS: usize = 16;
-/// A weight below this reads as not firing. Not a tolerance: an inactive
-/// pose weighs exactly 0. It is where a bar is worth drawing.
-pub const LIVE: f64 = 1e-4;
+/// A weight below this reads as not firing: it is the least that shows as
+/// more than 0.000, so nothing listed as firing reads as nothing.
+pub const LIVE: f64 = 5e-4;
 
 const LAYER: u32 = layers::HUD;
 const SWITCH_X: f32 = WIDTH - 30.0;
 const SWITCH: f32 = 22.0;
 const BAR_X: f32 = 150.0;
 const BAR_WIDTH: f32 = 60.0;
+/// Width of a shape's dial: the drag that takes it from 0 to 1.
+const DIAL_WIDTH: f32 = 130.0;
 const TARGET_X: f32 = 250.0;
 /// Room left above the panel for the edit-layer badge in the same corner.
 const BADGE: f32 = 48.0;
@@ -134,7 +140,7 @@ pub struct PoseRow {
 impl PoseRow {
     /// A pose other than the neutral carrying weight.
     pub fn firing(&self) -> bool {
-        !self.pose.neutral && self.weight.abs() > LIVE
+        !self.pose.neutral && self.weight.abs() >= LIVE
     }
 }
 
@@ -154,9 +160,25 @@ pub struct Entry {
     pub readers: Vec<PoseReader>,
 }
 
+/// A blend channel of the operator the list was opened on, as listed: a
+/// dial, unless a pose or a connection sets it.
+#[derive(Clone, Debug)]
+pub struct ShapeRow {
+    /// Its prim's name.
+    pub name: String,
+    /// Its weight attribute.
+    pub weight: PathId,
+    /// The weight now, previews included.
+    pub value: f64,
+    /// Whether something else sets the weight, so a drag would not hold.
+    pub driven: bool,
+}
+
 /// One line of the list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Line {
+    /// One of the operator's own shapes, by index.
+    Shape(usize),
     /// An interpolator, by index.
     Interpolator(usize),
     /// A pose, by interpolator and pose index.
@@ -164,9 +186,10 @@ pub enum Line {
 }
 
 impl Line {
-    fn entry(self) -> usize {
+    fn entry(self) -> Option<usize> {
         match self {
-            Line::Interpolator(i) | Line::Pose(i, _) => i,
+            Line::Interpolator(i) | Line::Pose(i, _) => Some(i),
+            Line::Shape(_) => None,
         }
     }
 }
@@ -186,6 +209,8 @@ pub enum Part {
     Name(Line),
     /// A line's on switch.
     Switch(Line),
+    /// A shape's dial, by index.
+    Dial(usize),
     /// The panel between parts.
     Panel,
 }
@@ -220,6 +245,17 @@ struct Scroll {
     start: usize,
 }
 
+/// A shape's dial being dragged.
+#[derive(Clone, Copy, Debug)]
+struct Scrub {
+    shape: usize,
+    start_x: f32,
+    start: f64,
+    value: f64,
+    /// How much faster than the pointer it goes, for the keys held.
+    scale: f64,
+}
+
 /// The shape editor's state.
 #[derive(Default)]
 pub struct ShapeEditor {
@@ -235,9 +271,15 @@ pub struct ShapeEditor {
     /// The operator the list is about, with its name and the blend
     /// channels it adds.
     operator: Option<(PathId, String, HashSet<PathId>)>,
+    /// That operator's blend channels, in its own order.
+    shapes: Vec<ShapeRow>,
     readers: Readers,
     top: usize,
     scroll: Option<Scroll>,
+    scrub: Option<Scrub>,
+    /// The wheel's motion not yet a whole row.
+    wheel: f32,
+    dock: Dock,
 }
 
 impl ShapeEditor {
@@ -361,6 +403,99 @@ impl ShapeEditor {
                     .unwrap_or(0.0);
             }
         }
+        self.read_shapes(scene);
+    }
+
+    /// Reads the operator's own shapes with their weights.
+    fn read_shapes(&mut self, scene: &mut dyn Scene) {
+        self.shapes.clear();
+        let Some((mover, ..)) = &self.operator else {
+            return;
+        };
+        let inputs = scene
+            .path_text(*mover)
+            .and_then(|path| scene.path_id(&format!("{path}.rigExec:blendInputs")));
+        let Ok(inputs) = inputs else { return };
+        for shape in scene.property_links(inputs) {
+            let weight = scene
+                .path_text(shape)
+                .and_then(|path| scene.path_id(&format!("{path}.inputs:weight")));
+            let Ok(weight) = weight else { continue };
+            let poses: Vec<f64> = self
+                .entries
+                .iter()
+                .flat_map(|e| &e.poses)
+                .filter(|p| p.pose.target == shape)
+                .map(|p| p.weight)
+                .collect();
+            let posed = !poses.is_empty();
+            let own = scene
+                .attribute_value(weight)
+                .and_then(|v| v.first().copied())
+                .unwrap_or(0.0);
+            self.shapes.push(ShapeRow {
+                name: name_of(scene, shape),
+                weight,
+                value: if posed { poses.iter().sum() } else { own },
+                driven: posed || !scene.property_links(weight).is_empty(),
+            });
+        }
+    }
+
+    /// Whether there is anything to list.
+    fn holds_any(&self) -> bool {
+        !self.entries.is_empty() || !self.shapes.is_empty()
+    }
+
+    /// Moves the dial being dragged to `x` and shows the rig there.
+    fn preview(&mut self, scene: &mut dyn Scene, x: f32) -> Result<()> {
+        let (Some(scrub), true) = (self.scrub.as_mut(), !self.shapes.is_empty()) else {
+            return Ok(());
+        };
+        let Some(shape) = self.shapes.get(scrub.shape) else {
+            return Ok(());
+        };
+        // Across the dial is from nothing to the whole shape. A weight set
+        // past either end by hand can still come back.
+        let by = f64::from((x - scrub.start_x) / DIAL_WIDTH) * scrub.scale;
+        let value = (scrub.start + by).clamp(scrub.start.min(0.0), scrub.start.max(1.0));
+        scrub.value = (value * 1000.0).round() / 1000.0;
+        match scene.set_overrides(&[(shape.weight, vec![scrub.value])]) {
+            Err(e) if e.status == Status::Unavailable => Ok(()),
+            other => other,
+        }
+    }
+
+    /// Ends the dial's drag: one undo step, at the current time when the
+    /// weight is keyed.
+    fn commit_dial(&mut self, ctx: &mut ToolContext<'_>) {
+        let Some(scrub) = self.scrub.take() else {
+            return;
+        };
+        let shape = self.shapes.get(scrub.shape);
+        let Some(shape) = shape.filter(|_| (scrub.value - scrub.start).abs() > 1e-9) else {
+            let _ = ctx.scene.set_overrides(&[]);
+            return;
+        };
+        let keyed = !ctx.scene.key_times(&[shape.weight]).is_empty();
+        let time = if keyed { ctx.session.time() } else { f64::NAN };
+        let label = format!("Set {}", shape.name);
+        let commands = vec![Command::SetValues {
+            attribute: shape.weight,
+            time,
+            values: vec![scrub.value],
+        }];
+        // The preview stays up until the stage holds what it shows.
+        ctx.session.commit(Transaction { label, commands }, true);
+    }
+
+    /// Puts back what a drag has changed so far.
+    fn cancel(&mut self, scene: &mut dyn Scene) -> bool {
+        let scrolled = self.scroll.take().map(|scroll| self.top = scroll.start);
+        let dialled = self.scrub.take().map(|_| {
+            let _ = scene.set_overrides(&[]);
+        });
+        scrolled.is_some() || dialled.is_some()
     }
 
     /// Whether a pose is one the list is about: any, or one that drives a
@@ -384,25 +519,26 @@ impl ShapeEditor {
             return Ok(false);
         };
         let path = scene.path_text(mover)?;
-        // The list draws nothing without an interpolator, so the tap would
-        // look as if it had been dropped.
-        if scene.pose_interpolators().is_empty() {
+        let shapes = scene.path_id(&format!("{path}.rigExec:blendInputs"))?;
+        let channels: HashSet<PathId> = scene.property_links(shapes).into_iter().collect();
+        // The list draws nothing without a shape or an interpolator, so
+        // the tap would look as if it had been dropped.
+        if channels.is_empty() && scene.pose_interpolators().is_empty() {
             return Err(Error::new(
                 Status::NotFound,
                 format!(
-                    "No pose drives {}: this stage has no pose interpolators to list",
+                    "{} has no shapes, and this stage has no pose interpolators to list",
                     name_of(scene, mover)
                 ),
             ));
         }
-        let shapes = scene.path_id(&format!("{path}.rigExec:blendInputs"))?;
-        let channels: HashSet<PathId> = scene.property_links(shapes).into_iter().collect();
         self.operator = Some((mover, name_of(scene, mover), channels));
         self.hidden = false;
         self.firing_only = firing;
         self.field = None;
         self.scroll = None;
         self.top = 0;
+        self.read_shapes(scene);
         Ok(true)
     }
 
@@ -447,7 +583,15 @@ impl ShapeEditor {
 
     /// The lines the list shows, in order, before scrolling.
     pub fn lines(&self) -> Vec<Line> {
-        let mut lines = Vec::new();
+        let mut lines: Vec<Line> = self
+            .shapes
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| {
+                matches(&s.name, &self.query) && (!self.firing_only || s.value.abs() >= LIVE)
+            })
+            .map(|(k, _)| Line::Shape(k))
+            .collect();
         for (i, entry) in self.entries.iter().enumerate() {
             let whole = matches(&entry.name, &self.query);
             let kept: Vec<usize> = entry
@@ -473,7 +617,13 @@ impl ShapeEditor {
     }
 
     fn shown(&self) -> Vec<Line> {
-        self.lines().into_iter().skip(self.top).take(ROWS).collect()
+        let room = self.room();
+        self.lines().into_iter().skip(self.top).take(room).collect()
+    }
+
+    /// List rows the pane has room for.
+    fn room(&self) -> usize {
+        self.dock.rows(ROWS)
     }
 
     /// Height of what sits between the summary and the list: the find box
@@ -485,15 +635,28 @@ impl ShapeEditor {
         }
     }
 
-    /// The panel, at the top right of the pane.
-    pub fn panel(&self, pane: Rect) -> Rect {
-        let lines = self.lines().len().saturating_sub(self.top).min(ROWS);
-        let height = ROW + self.bar_height() + ROW * lines as f32 + 6.0;
+    /// The panel with `rows` list rows where it stands when nothing is in
+    /// the way: at the top right of the pane.
+    fn home(&self, pane: Rect, rows: usize) -> Rect {
+        let height = ROW + self.bar_height() + ROW * rows as f32 + 6.0;
         Rect::from_xywh(
             pane.max.x - MARGIN - WIDTH,
             pane.min.y + MARGIN + BADGE,
             WIDTH,
             height,
+        )
+    }
+
+    /// The panel, clear of the other docked ones.
+    pub fn panel(&self, pane: Rect) -> Rect {
+        let rows = self.lines().len().saturating_sub(self.top);
+        let home = self.home(pane, rows.min(self.room()));
+        let by = self.dock.aside;
+        Rect::from_xywh(
+            home.min.x + by.x,
+            home.min.y + by.y,
+            home.width(),
+            home.height(),
         )
     }
 
@@ -564,6 +727,14 @@ impl ShapeEditor {
         let Some(line) = self.shown().get(index).copied() else {
             return Some(Part::Panel);
         };
+        if let Line::Shape(k) = line {
+            let dial = p.x >= panel.min.x + BAR_X - 6.0 && !self.shapes[k].driven;
+            return Some(if dial {
+                Part::Dial(k)
+            } else {
+                Part::Name(line)
+            });
+        }
         if p.x >= panel.min.x + SWITCH_X {
             return Some(Part::Switch(line));
         }
@@ -633,6 +804,41 @@ impl ShapeEditor {
         entry.interpolator.enabled
     }
 
+    /// Draws one of the operator's shapes: its dial and its weight.
+    fn draw_shape(&self, list: &mut DrawList, x: f32, y: f32, k: usize) {
+        let shape = &self.shapes[k];
+        let value = match &self.scrub {
+            Some(scrub) if scrub.shape == k => scrub.value,
+            _ => shape.value,
+        };
+        let color = if shape.driven { DIM } else { theme::TEXT };
+        list.text(
+            Vec2::new(x + 8.0, y + 4.0),
+            13.0,
+            color,
+            &font::fit(&shape.name, BAR_X - 18.0, 13.0),
+            LAYER + 2,
+        );
+        let bar = Rect::from_xywh(x + BAR_X, y + 7.0, DIAL_WIDTH, 8.0);
+        list.rect(bar, 3.0, BAR, theme::NONE, LAYER + 2);
+        let share = value.clamp(0.0, 1.0) as f32;
+        if value >= LIVE {
+            let fill = Rect::from_xywh(bar.min.x, bar.min.y, DIAL_WIDTH * share, 8.0);
+            list.rect(fill, 3.0, WEIGHT, theme::NONE, LAYER + 3);
+        }
+        if !shape.driven {
+            let at = Vec2::new(bar.min.x + DIAL_WIDTH * share, bar.min.y + 4.0);
+            list.disc(at, 5.0, theme::TEXT, LAYER + 4);
+        }
+        list.text(
+            Vec2::new(bar.max.x + 12.0, y + 4.0),
+            12.0,
+            color,
+            &format!("{value:.3}"),
+            LAYER + 2,
+        );
+    }
+
     /// Draws a pose's row; returns whether it is on.
     fn draw_pose(&self, list: &mut DrawList, x: f32, y: f32, i: usize, k: usize) -> bool {
         let entry = &self.entries[i];
@@ -651,7 +857,7 @@ impl ShapeEditor {
         );
         let bar = Rect::from_xywh(x + BAR_X, y + 7.0, BAR_WIDTH, 8.0);
         list.rect(bar, 3.0, BAR, theme::NONE, LAYER + 2);
-        if row.weight.abs() > LIVE {
+        if row.weight.abs() >= LIVE {
             let share = row.weight.abs().min(1.0) as f32;
             let fill = Rect::from_xywh(bar.min.x, bar.min.y, BAR_WIDTH * share, 8.0);
             list.rect(fill, 3.0, WEIGHT, theme::NONE, LAYER + 3);
@@ -675,12 +881,20 @@ impl ShapeEditor {
         list.rect(panel, 6.0, theme::PANEL, theme::LINE, LAYER);
         let at = Vec2::new(panel.min.x + 8.0, panel.min.y + 4.0);
         let summary = font::fit(&self.summary(), WIDTH - 16.0, 12.0);
+        let count = self.lines().len();
+        let shown = self.shown().len();
+        let rows = Rect::from_xywh(panel.min.x, self.list_top(pane), WIDTH, shown as f32 * ROW);
+        dock::bar(list, rows, self.top, shown, count, LAYER + 2);
         list.text(at, 12.0, DIM, &summary, LAYER + 2);
         self.draw_bar(list, pane);
         let top = self.list_top(pane);
         for (row, line) in self.shown().into_iter().enumerate() {
             let y = top + row as f32 * ROW;
             let enabled = match line {
+                Line::Shape(k) => {
+                    self.draw_shape(list, panel.min.x, y, k);
+                    continue;
+                }
                 Line::Interpolator(i) => self.draw_interpolator(list, panel.min.x, y, i),
                 Line::Pose(i, k) => self.draw_pose(list, panel.min.x, y, i, k),
             };
@@ -690,9 +904,10 @@ impl ShapeEditor {
         }
     }
 
-    /// The prim a line stands for.
+    /// The prim a line's switch is on.
     fn prim(&self, line: Line) -> PathId {
         match line {
+            Line::Shape(_) => PathId::INVALID,
             Line::Interpolator(i) => self.entries[i].interpolator.interpolator,
             Line::Pose(i, k) => self.entries[i].poses[k].pose.pose,
         }
@@ -700,6 +915,7 @@ impl ShapeEditor {
 
     fn enabled(&self, line: Line) -> bool {
         match line {
+            Line::Shape(_) => true,
             Line::Interpolator(i) => self.entries[i].interpolator.enabled,
             Line::Pose(i, k) => self.entries[i].poses[k].pose.enabled,
         }
@@ -725,7 +941,7 @@ impl ShapeEditor {
 
     fn clamp_top(&mut self) {
         let lines = self.lines().len();
-        self.top = self.top.min(lines.saturating_sub(ROWS));
+        self.top = self.top.min(lines.saturating_sub(self.room()));
     }
 
     fn tap(&mut self, ctx: &mut ToolContext<'_>, part: Part, select: SelectHow) -> Result<()> {
@@ -737,6 +953,7 @@ impl ShapeEditor {
             }
             Part::Operator => {
                 self.operator = None;
+                self.shapes.clear();
                 self.clamp_top();
             }
             Part::Field(FieldHit::Suggestion(index)) => {
@@ -746,7 +963,7 @@ impl ShapeEditor {
                     self.top = 0;
                 }
             }
-            Part::Field(_) | Part::Panel => {}
+            Part::Field(_) | Part::Panel | Part::Dial(_) => {}
             Part::Switch(line) => {
                 let on = !self.enabled(line);
                 set_enabled(ctx.scene, ctx.session, self.prim(line), on)?;
@@ -759,7 +976,9 @@ impl ShapeEditor {
                     }
                     self.clamp_top();
                 }
-                let driver = self.entries[line.entry()].interpolator.driver;
+                let driver = line
+                    .entry()
+                    .map_or(PathId::INVALID, |i| self.entries[i].interpolator.driver);
                 if driver != PathId::INVALID {
                     let mode = picker::select_mode(select.0, select.1);
                     ctx.session.selection.apply(mode, &[driver]);
@@ -779,7 +998,7 @@ impl Tool for ShapeEditor {
     }
 
     fn menu_items(&self, session: &Session) -> Vec<MenuItem> {
-        if !Self::on(session) || self.entries.is_empty() {
+        if !Self::on(session) || !self.holds_any() {
             return Vec::new();
         }
         let toggle = if self.hidden {
@@ -851,7 +1070,10 @@ impl Tool for ShapeEditor {
                 self.field = None;
                 self.scroll = None;
             }
-            "all" => self.operator = None,
+            "all" => {
+                self.operator = None;
+                self.shapes.clear();
+            }
             "find" => {
                 self.hidden = false;
                 self.open_find();
@@ -876,7 +1098,7 @@ impl Tool for ShapeEditor {
             return Ok(false);
         }
         self.refresh(ctx.scene, ctx.session);
-        if self.entries.is_empty() {
+        if !self.holds_any() {
             return Ok(false);
         }
         let pane = ctx.view.rect;
@@ -897,11 +1119,33 @@ impl Tool for ShapeEditor {
                     Ok(false)
                 }
             },
-            Gesture::DragBegin { point, .. } if self.hit(pane, point.position).is_some() => {
+            Gesture::DragBegin {
+                point, modifiers, ..
+            } if self.hit(pane, point.position).is_some() => {
+                if let Some(Part::Dial(shape)) = self.hit(pane, point.position) {
+                    let start = self.shapes[shape].value;
+                    self.scrub = Some(Scrub {
+                        shape,
+                        start_x: point.position.x,
+                        start,
+                        value: start,
+                        scale: avar::scrub_scale(*modifiers),
+                    });
+                    return Ok(true);
+                }
                 self.scroll = Some(Scroll {
                     start_y: point.position.y,
                     start: self.top,
                 });
+                Ok(true)
+            }
+            Gesture::Drag { point, .. } if self.scrub.is_some() => {
+                self.preview(ctx.scene, point.position.x)?;
+                Ok(true)
+            }
+            Gesture::DragEnd { point, .. } if self.scrub.is_some() => {
+                self.preview(ctx.scene, point.position.x)?;
+                self.commit_dial(ctx);
                 Ok(true)
             }
             Gesture::Drag { point, .. } | Gesture::DragEnd { point, .. }
@@ -917,7 +1161,12 @@ impl Tool for ShapeEditor {
                 }
                 Ok(true)
             }
-            Gesture::Cancel => Ok(self.scroll.take().is_some()),
+            Gesture::Scroll { position, lines } if self.hit(pane, *position).is_some() => {
+                let by = dock::wheel_rows(&mut self.wheel, *lines);
+                self.top = dock::scrolled(self.top, by, self.lines().len(), self.room());
+                Ok(true)
+            }
+            Gesture::Cancel => Ok(self.cancel(ctx.scene)),
             _ => Ok(false),
         }
     }
@@ -925,21 +1174,32 @@ impl Tool for ShapeEditor {
     fn draw(&mut self, ctx: &mut ToolContext<'_>, viewport: &mut Viewport) -> Result<()> {
         if !Self::on(ctx.session) {
             self.field = None;
-            self.scroll = None;
+            self.cancel(ctx.scene);
             return Ok(());
         }
         self.refresh(ctx.scene, ctx.session);
         self.draw_readers(&mut viewport.editor_overlay, ctx.session, ctx.view);
         if self.hidden {
             self.field = None;
-            self.scroll = None;
+            self.cancel(ctx.scene);
             return Ok(());
         }
-        if self.entries.is_empty() {
+        if !self.holds_any() {
             return Ok(());
         }
-        self.clamp_top();
         let pane = ctx.view.rect;
+        let count = self.lines().len();
+        let wants = Wants {
+            home: self.home(pane, count.min(ROWS)),
+            rows: count.min(ROWS),
+            count,
+            most: ROWS,
+            row: ROW,
+            hangs: true,
+        };
+        self.dock
+            .find(viewport, ctx.session.mesh_panel_rect, &wants);
+        self.clamp_top();
         self.draw_panel(&mut viewport.editor_overlay, pane);
         viewport.claims.push(self.panel(pane));
         Ok(())
@@ -1063,6 +1323,7 @@ mod tests {
         tool.lines()
             .into_iter()
             .map(|line| match line {
+                Line::Shape(k) => format!("={}", tool.shapes[k].name),
                 Line::Interpolator(i) => tool.entries[i].name.clone(),
                 Line::Pose(i, k) => format!("  {}", tool.entries[i].poses[k].name),
             })
@@ -1366,7 +1627,7 @@ mod tests {
         drawn(&mut tool, &mut r);
         // Only the pose that drives the operator's one shape, under its
         // interpolator; the spine's twist drives someone else's.
-        assert_eq!(names(&tool), ["ElbowSwing_L", "  bent"]);
+        assert_eq!(names(&tool), ["=ElbowBulge_L", "ElbowSwing_L", "  bent"]);
         assert_eq!(tool.operator(), Some("bulge"));
         assert_eq!(
             tool.summary(),
@@ -1375,14 +1636,20 @@ mod tests {
         assert!(tool
             .describe()
             .unwrap()
-            .starts_with("shown=true operator=bulge firing=false lines=2 "));
+            .starts_with("shown=true operator=bulge firing=false lines=3 "));
         // Firing poses is the same list, firing only: nothing at rest.
         let command = format!("shape_editor.firing.{bulge}");
         assert!(tool.on_command(&mut ctx(&mut r), &command).unwrap());
         assert!(names(&tool).is_empty());
         set_avar(&mut r, "/Rig/Arm_L/hand_ctl.avars:tx", 1.5);
         drawn(&mut tool, &mut r);
-        assert_eq!(names(&tool), ["ElbowSwing_L", "  bent"]);
+        assert_eq!(names(&tool), ["=ElbowBulge_L", "ElbowSwing_L", "  bent"]);
+        // The pose sets that shape, so it is no dial to drag.
+        let dial = Vec2::new(tool.panel(r.view.rect).min.x + BAR_X + 20.0, {
+            tool.list_top(r.view.rect) + 0.5 * ROW
+        });
+        let shape = Some(Part::Name(Line::Shape(0)));
+        assert_eq!(tool.hit(r.view.rect, dial), shape);
         // A tap on the chip goes back to every interpolator.
         let chip = tool.operator_box(r.view.rect);
         let at = Vec2::new(chip.min.x + 6.0, chip.min.y + 6.0);
@@ -1394,6 +1661,59 @@ mod tests {
             ["ElbowSwing_L", "  bent", "  half"],
             "still firing only"
         );
+    }
+
+    fn drag(at: Vec2, phase: u8) -> Gesture {
+        let device = PointerDevice::Pen;
+        match phase {
+            0 => Gesture::DragBegin {
+                device,
+                point: point(at),
+                modifiers: Modifiers::default(),
+                buttons: Buttons::default(),
+            },
+            1 => Gesture::Drag {
+                device,
+                point: point(at),
+            },
+            _ => Gesture::DragEnd {
+                device,
+                point: point(at),
+            },
+        }
+    }
+
+    #[test]
+    fn a_shape_no_pose_drives_is_a_dial() {
+        let mut r = rig();
+        let mut tool = ShapeEditor::default();
+        drawn(&mut tool, &mut r);
+        let bulge = deformer(&mut r, "/Rig/Deform/bulge");
+        // The pose that drives the shape is taken away.
+        let shape = r.scene.path_id("/Rig/BlendInputs/ElbowBulge_L").unwrap();
+        tool.on_command(&mut ctx(&mut r), &format!("shape_editor.operator.{bulge}"))
+            .unwrap();
+        for entry in &mut tool.entries {
+            entry.poses.retain(|p| p.pose.target != shape);
+        }
+        drawn(&mut tool, &mut r);
+        assert_eq!(names(&tool), ["=ElbowBulge_L"]);
+        let panel = tool.panel(r.view.rect);
+        let from = Vec2::new(
+            panel.min.x + BAR_X + 4.0,
+            tool.list_top(r.view.rect) + 0.5 * ROW,
+        );
+        assert_eq!(tool.hit(r.view.rect, from), Some(Part::Dial(0)));
+        let half = Vec2::new(from.x + DIAL_WIDTH * 0.5, from.y);
+        tool.on_gesture(&mut ctx(&mut r), &drag(from, 0)).unwrap();
+        tool.on_gesture(&mut ctx(&mut r), &drag(half, 1)).unwrap();
+        assert_eq!(tool.scrub.unwrap().value, 0.5);
+        assert!(tool.on_gesture(&mut ctx(&mut r), &Gesture::Cancel).unwrap());
+        assert!(tool.scrub.is_none());
+        assert!(r.session.outbox.is_empty(), "let go, not set");
+        tool.on_gesture(&mut ctx(&mut r), &drag(from, 0)).unwrap();
+        tool.on_gesture(&mut ctx(&mut r), &drag(half, 2)).unwrap();
+        assert_eq!(r.session.outbox.len(), 1);
     }
 
     #[test]
