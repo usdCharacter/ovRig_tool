@@ -835,8 +835,26 @@ hold 10
 say: ^and press F to frame the hand.
 key f
 hold 10
+say: From back here, the fingers hide behind each other. ^So I hold Alt and drag to swing round in front of the fingertips,
+glide $VIEW_EMPTY 10
+caption: Alt + drag: orbit
+dragby $VIEW_EMPTY 0.25 0.0633 40 alt
+hold 6
+say: ^and scroll in for a closer look.
+caption: Scroll: zoom
+scroll $VIEW_EMPTY 4
+hold 4
+scroll $VIEW_EMPTY 4
+hold 10
 say: Look at that, a proper fist! Every knuckle curls, each fingertip follows the knuckle before it, and every bone keeps its little green ring wrapped around it.
 hold 40
-say: ^Undo opens the hand again. With a ring in the middle of each bone, I can tell at a glance which one curls which knuckle. Next up is the part I was most curious about: the cords.
+say: ^Undo opens the hand again.
 tap view undo 14
+hold 16
+say: ^Then I Alt-drag down a little, to look down along the open fingers.
+glide $VIEW_EMPTY 10
+caption: Alt + drag: orbit
+dragby $VIEW_EMPTY 0 0.1055 30 alt
+hold 10
+say: With a ring in the middle of each bone, I can tell at a glance which one curls which knuckle. Next up is the part I was most curious about: the cords.
 hold 40

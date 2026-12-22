@@ -20,6 +20,22 @@ LOW = "world -0.011,0.060,0.243"   # the Core cord's lowest point, on its strip 
 TUBE_LOW = "world -0.019,0.050,0.254"   # the Core cord's tube as it hangs, the upper half
 # of its front: lower down, the strip's front edge pokes out and takes the tap
 
+# Lesson 2's two Alt-drags that turn the camera onto the hand, as fractions
+# of the 1600x790 viewport from calib.txt's VIEW_EMPTY. A drag of DX, DY
+# turns the camera by -480 * DX degrees of yaw and 237 * DY of pitch.
+VIEW_EMPTY_AT = (0.15, 0.10)
+ORBIT_FIST = "0.25 0.0633"   # yaw 30 to -90 and pitch 15 to 30: the fingertips' side
+ORBIT_OPEN = "0 0.1055"      # pitch 30 to 55: down along the open fingers
+
+
+def back(orbit):
+    """The drag that undoes `dragby $VIEW_EMPTY ORBIT`: from where it let go,
+    the same distance the other way."""
+    dx, dy = (float(v) for v in orbit.split())
+    x, y = VIEW_EMPTY_AT
+    return f"{x + dx:.4f} {y + dy:.4f} {-dx or 0:g} {-dy or 0:g}"
+
+
 # Lesson 3's tap spots, one for each cord end; taps.py checks that each lands on its end.
 from taps import FORE, HAND, SOCKET, UPPER  # noqa: E402
 
@@ -402,17 +418,40 @@ s.say("^Switch to the Rig workspace to see it,")
 s.workspace("$GRAPH_EMPTY", "rig.rig")
 s.say("^and press F to frame the hand.")
 s.add("key f", "hold 10")
+# F keeps the camera's angle (yaw 30, pitch 15), which looks along the row
+# of fingers: their rings hide behind the index finger's. Two Alt-drags turn
+# it (OrbitCamera.orbit: yaw -= dx * 0.3, pitch += dy * 0.3, in points of
+# the 1600x790 viewport). The first goes round to the fingertips and up a
+# little (yaw -90, pitch 30), where a fist shows its rings in rows: the
+# knuckles, the middles, the tips, and the thumb's three beside them. The
+# second tips the open hand's view down along the fingers (pitch 55), where
+# each finger's three rings stand apart. Lesson 3 turns the camera back in
+# its setup, with the same two drags reversed (ORBIT_FIST, ORBIT_OPEN).
+s.say("From back here, the fingers hide behind each other. ^So I hold Alt and drag to swing round in front of the fingertips,")
+s.add("glide $VIEW_EMPTY 10", "caption: Alt + drag: orbit", f"dragby $VIEW_EMPTY {ORBIT_FIST} 40 alt", "hold 6")
+s.say("^and scroll in for a closer look.")
+s.add("caption: Scroll: zoom", "scroll $VIEW_EMPTY 4", "hold 4", "scroll $VIEW_EMPTY 4", "hold 10")
 s.say("Look at that, a proper fist! Every knuckle curls, each fingertip follows the knuckle before it, and every bone keeps its little green ring wrapped around it.")
 s.add("hold 40")
-s.say("^Undo opens the hand again. With a ring in the middle of each bone, I can tell at a glance which one curls which knuckle. Next up is the part I was most curious about: the cords.")
-s.add("tap view undo 14", "hold 40")
+s.say("^Undo opens the hand again.")
+s.add("tap view undo 14", "hold 16")
+s.say("^Then I Alt-drag down a little, to look down along the open fingers.")
+s.add("glide $VIEW_EMPTY 10", "caption: Alt + drag: orbit", f"dragby $VIEW_EMPTY {ORBIT_OPEN} 30 alt", "hold 10")
+s.say("With a ring in the middle of each bone, I can tell at a glance which one curls which knuckle. Next up is the part I was most curious about: the cords.")
+s.add("hold 40")
 s.write("02_fingers.story")
 
 # ---------------------------------------------------------------- lesson 3
 s = Story()
 s.add("title: Lesson 3: Subsets for the cord ends",
       "summary: Switch off the round tube cords while the strips are worked on, open Subsets on the cord strips, make a point subset for the cord ends plugged into the socket, the upper arm, the forearm and the hand, with Through on to reach ends inside their jacks, then pour all four into one pins subset.",
-      "# Lesson 2 left the app in Rig: Rig, framed on the hand.",
+      "# Lesson 2 left the app in Rig: Rig, close on the open hand, turned to",
+      "# look down the fingers. Setup, not recorded: its two Alt-drags",
+      "# reversed, back to the camera's first angle (yaw 30, pitch 15), which",
+      "# the points on the arm in the lessons after this are measured from.",
+      f"dragby {back(ORBIT_OPEN)} 30 alt",
+      f"dragby {back(ORBIT_FIST)} 40 alt",
+      "wait 2",
       "rec on",
       "hold 8")
 s.say("Welcome back! The arm and the hand are rigged. Now for the cords, and honestly, I had a lot to learn here.")

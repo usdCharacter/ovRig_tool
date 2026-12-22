@@ -45,15 +45,20 @@ The kit uses the animation course's tools as they are:
 1. **Controls for the arm.** Into `CyborgArm` in the node graph, a root
    `Rig`, then `ShoulderCtrl` with `ShoulderParent` moving the `Shoulder`
    joint; `ElbowCtrl` inside it moving `Elbow`; `WristCtrl` inside that
-   moving `Wrist`. Rest values typed in the outliner, the three circles
-   shrunk to 0.08 together, and a test bend of the elbow (avars ry 45, then
-   undo).
+   moving `Wrist`. Rest values typed in the outliner, each circle turned
+   into a yellow ring around the part it moves (plane normal Z, sized to
+   the part, offset along the bone), and a test bend of the elbow (avars ry
+   45, then undo).
 2. **Controls for the fingers.** Inside `WristCtrl`, the index finger in
    full (`IndexProxCtrl`, `IndexMidCtrl` inside it, `IndexTipCtrl` inside
    that, each with its constraint and joint), then middle, ring, pinky and
    the thumb (`ThumbBaseCtrl`, `ThumbMidCtrl`, `ThumbTipCtrl`) at 6x speed.
-   All fifteen circles shrunk to 0.015, and a fist (avars rx 40 on the
-   twelve finger controls), then undo.
+   All fifteen circles turned into green rings around their bones (0.013,
+   the thumb's 0.017, each in the middle of its bone), and a fist (avars rx
+   40 on the twelve finger controls). F frames the hand at the camera's
+   first angle, which looks along the row of fingers, so two Alt-drags turn
+   it: round to the fingertips for the fist, then, after undo, down along
+   the open fingers. Lesson 3 turns it back before it records.
 3. **Subsets for the cord ends.** The tubes are switched off in the
    outliner (the box on `CordTubes`' row) so the strips can be worked on.
    Subsets on `CordStrips`: point subsets
