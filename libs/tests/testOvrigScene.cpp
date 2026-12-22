@@ -5215,6 +5215,41 @@ CheckLayerText(const char *scratchArg, const char *bipedStack)
               size[0].raw.arc == OVRIG_STACK_LOCAL &&
               size[0].spec == "/Shot/Hand.size",
           "the root layer's opinion is strongest and wins");
+    // An opinion's own value, whole, whichever layer it is in.
+    {
+        auto whole = [&](const Stack &o) {
+            const std::string layer = of(o.raw.layer_identifier);
+            const std::string spec = o.spec;
+            ovrig_str_t text = {};
+            const ovrig_status_t status = ovrig_scene_opinion_value(
+                scene, {layer.c_str(), layer.size()},
+                {spec.c_str(), spec.size()}, OVRIG_OPINION_ATTRIBUTE,
+                {"size", 4}, &text);
+            return status == OVRIG_OK ? of(text) : std::string("none");
+        };
+        const std::vector<Stack> fresh =
+            stacks("/Shot/Hand", "size", OVRIG_OPINION_ATTRIBUTE);
+        std::vector<std::pair<std::string, std::string>> named;
+        for (const Stack &o : fresh) {
+            named.push_back({of(o.raw.layer_identifier), o.spec});
+        }
+        Check(named.size() == 4 && whole(fresh[0]) == "5",
+              "an opinion's value is read in full");
+        ovrig_str_t text = {};
+        Check(named.size() == 4 &&
+                  ovrig_scene_opinion_value(
+                      scene, {named[1].first.c_str(), named[1].first.size()},
+                      {named[1].second.c_str(), named[1].second.size()},
+                      OVRIG_OPINION_ATTRIBUTE, {"size", 4},
+                      &text) == OVRIG_OK &&
+                  of(text) == "9",
+              "a weaker layer's is its own, not the one that wins");
+        Check(ovrig_scene_opinion_value(scene, {"none.usda", 9},
+                                        {"/Shot/Hand.size", 15},
+                                        OVRIG_OPINION_ATTRIBUTE, {"size", 4},
+                                        &text) == OVRIG_NOT_FOUND,
+              "a layer that is not there has none");
+    }
     Check(size.size() == 4 && size[1].layer == "anim.usda" &&
               !size[1].raw.winning && size[1].value == "9" &&
               size[1].reason == "Weaker sublayer than root.usda" &&

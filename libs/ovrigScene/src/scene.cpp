@@ -996,8 +996,9 @@ DescribeListOp(const VtValue &value, OpinionValue *out)
     return true;
 }
 
+// `whole` writes an array out however long it is, for a copy of it.
 OpinionValue
-Describe(const VtValue &value)
+Describe(const VtValue &value, bool whole = false)
 {
     OpinionValue out;
     if (value.IsEmpty() || DescribeListOp<SdfReference>(value, &out) ||
@@ -1029,7 +1030,7 @@ Describe(const VtValue &value)
                 (out.text.empty() ? "" : ", ") + set + " = " + Item(selection);
         }
         out.text = "{" + out.text + "}";
-    } else if (value.IsArrayValued() && value.GetArraySize() > 16) {
+    } else if (!whole && value.IsArrayValued() && value.GetArraySize() > 16) {
         // Streaming a mesh's points to show 80 characters of them is waste.
         out.text = "[" + std::to_string(value.GetArraySize()) + " values]";
     } else {
@@ -1261,6 +1262,8 @@ struct ovrig_scene : public TfWeakBase {
             reason;
     };
     std::vector<StackRecord> stacks;
+    // The last ovrig_scene_opinion_value answer.
+    std::string opinionValue;
     // The last prim and property answers and the strings they point into.
     struct PrimRow {
         ovrig_prim_info_t raw{};
@@ -9736,6 +9739,39 @@ ovrig_scene_opinion_stacks(ovrig_scene_t *scene, ovrig_path_id_t prim,
             out_opinions[i] = record.raw;
         }
     }
+    return OVRIG_OK;
+}
+
+ovrig_status_t
+ovrig_scene_opinion_value(ovrig_scene_t *scene, ovrig_str_t layer_identifier,
+                          ovrig_str_t spec_path, ovrig_opinion_kind_t kind,
+                          ovrig_str_t key, ovrig_str_t *out_text)
+{
+    if (!scene || !out_text) {
+        return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_scene_opinion_value: null");
+    }
+    const std::string id = Text(layer_identifier);
+    const ovrig::TextLayer *entry = FindTextLayer(scene, id);
+    if (!entry) {
+        return Fail(OVRIG_NOT_FOUND,
+                    "ovrig_scene_opinion_value: the stage does not use " + id);
+    }
+    const std::string at = Text(spec_path);
+    const SdfPath path =
+        SdfPath::IsValidPathString(at) ? SdfPath(at) : SdfPath();
+    const SdfSpecHandle spec =
+        path.IsEmpty() ? SdfSpecHandle() : entry->layer->GetObjectAtPath(path);
+    if (!spec) {
+        return Fail(OVRIG_NOT_FOUND, "ovrig_scene_opinion_value: " +
+                                         entry->name + " has no " + at);
+    }
+    const TfToken field =
+        kind == OVRIG_OPINION_ATTRIBUTE      ? SdfFieldKeys->Default
+        : kind == OVRIG_OPINION_CONNECTION   ? SdfFieldKeys->ConnectionPaths
+        : kind == OVRIG_OPINION_RELATIONSHIP ? SdfFieldKeys->TargetPaths
+                                             : TfToken(Text(key));
+    scene->opinionValue = Describe(spec->GetField(field), true).text;
+    *out_text = View(scene->opinionValue);
     return OVRIG_OK;
 }
 

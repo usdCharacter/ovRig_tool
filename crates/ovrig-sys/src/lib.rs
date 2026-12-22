@@ -2589,6 +2589,14 @@ extern "C" {
         capacity: u32,
         out_count: *mut u32,
     ) -> ovrig_status_t;
+    pub fn ovrig_scene_opinion_value(
+        scene: *mut ovrig_scene_t,
+        layer_identifier: ovrig_str_t,
+        spec_path: ovrig_str_t,
+        kind: ovrig_opinion_kind_t,
+        key: ovrig_str_t,
+        out_text: *mut ovrig_str_t,
+    ) -> ovrig_status_t;
     pub fn ovrig_scene_text_layers(
         scene: *mut ovrig_scene_t,
         out_layers: *mut ovrig_text_layer_t,

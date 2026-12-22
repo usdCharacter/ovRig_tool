@@ -22,16 +22,25 @@ mod native;
 pub use native::NativeRenderer;
 
 /// The system clipboard's text, for a tool's text editor. Tools reach the
-/// window system through this crate.
+/// window system through this crate. Where the app does not reach the
+/// system's clipboard, a copy is kept here for its own editor to paste.
 pub mod clipboard {
+    use std::sync::Mutex;
+
+    static KEPT: Mutex<Option<String>> = Mutex::new(None);
+
     /// The text on the clipboard, when it holds some.
     pub fn read() -> Option<String> {
-        ovrig_sys::clipboard::read()
+        ovrig_sys::clipboard::read().or_else(|| KEPT.lock().ok()?.clone())
     }
 
-    /// Puts text on the clipboard. Returns whether it is there.
+    /// Puts text on the clipboard. Returns whether other programs have it.
     pub fn write(text: &str) -> bool {
-        ovrig_sys::clipboard::write(text)
+        let there = ovrig_sys::clipboard::write(text);
+        if let Ok(mut kept) = KEPT.lock() {
+            *kept = (!there).then(|| text.to_string());
+        }
+        there
     }
 }
 

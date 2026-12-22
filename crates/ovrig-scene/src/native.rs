@@ -1963,6 +1963,31 @@ impl Scene for NativeScene {
         raws.iter().map(stack_opinion).collect()
     }
 
+    fn opinion_value(&mut self, opinion: &StackOpinion) -> Result<String> {
+        if opinion.layer_identifier.is_empty() {
+            return Ok(opinion.value.clone());
+        }
+        let mut view = sys::ovrig_str_t::borrowed("");
+        // SAFETY: the views borrow strings that outlive the call; the out
+        // outlives it.
+        check(
+            unsafe {
+                sys::ovrig_scene_opinion_value(
+                    self.raw,
+                    sys::ovrig_str_t::borrowed(&opinion.layer_identifier),
+                    sys::ovrig_str_t::borrowed(&opinion.spec_path),
+                    opinion_kind(opinion.kind),
+                    sys::ovrig_str_t::borrowed(&opinion.key),
+                    &mut view,
+                )
+            },
+            "opinion_value",
+        )?;
+        // SAFETY: the text stays valid until the next call for it; it is
+        // copied here.
+        Ok(unsafe { view.to_string_lossy() })
+    }
+
     fn text_layers(&mut self) -> Vec<TextLayer> {
         let raws = filled(
             sys::ovrig_text_layer_t::default(),

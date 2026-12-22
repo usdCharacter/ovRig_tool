@@ -397,6 +397,30 @@ impl LayerStack {
     }
 }
 
+impl LayerStack {
+    /// Unmutes every layer. One at a time, since a layer back on can bring
+    /// sublayers of its own into the tree.
+    fn unmute_all(&mut self, ctx: &mut ToolContext<'_>) -> Result<()> {
+        let mut count = 0;
+        self.refresh(ctx.scene, ctx.session, true);
+        while let Some(index) = self.layers.iter().position(|l| l.muted) {
+            ctx.scene.set_layer_muted(index as u32, false)?;
+            self.refresh(ctx.scene, ctx.session, true);
+            count += 1;
+            // Never round for ever on one that stays muted.
+            if count > 1000 {
+                break;
+            }
+        }
+        ctx.session.said = Some(match count {
+            0 => "No layer is muted".into(),
+            1 => "Unmuted 1 layer".into(),
+            n => format!("Unmuted {n} layers"),
+        });
+        Ok(())
+    }
+}
+
 impl Tool for LayerStack {
     fn info(&self) -> &ToolInfo {
         &INFO
@@ -440,6 +464,7 @@ impl Tool for LayerStack {
             vec![
                 MenuItem::submenu("layer_stack.target", "Edit target", targets),
                 MenuItem::submenu("layer_stack.mute", "Mute", mutes),
+                MenuItem::new("layer_stack.unmute_all", "Unmute all"),
             ],
         )]
     }
@@ -448,6 +473,13 @@ impl Tool for LayerStack {
         let Some(rest) = command.strip_prefix("layer_stack.") else {
             return Ok(false);
         };
+        if rest == "unmute_all" {
+            if ctx.session.workspace != TREE_WORKSPACE {
+                return Ok(false);
+            }
+            self.unmute_all(ctx)?;
+            return Ok(true);
+        }
         let (act, index) = match rest.split_once('.') {
             Some((act, index)) => match index.parse::<usize>() {
                 Ok(index) => (act, index),
@@ -939,6 +971,22 @@ mod tests {
         assert!(!tool.on_command(&mut ctx, "space_switch.1").unwrap());
         let layers = scene.layer_tree();
         assert!(layers[1].edit_target && layers[4].muted);
+
+        // Unmute all brings every one back, whatever it was muted under.
+        let mut ctx = ToolContext {
+            session: &mut session,
+            scene: &mut scene,
+            view: &Default::default(),
+        };
+        assert!(tool.on_command(&mut ctx, "layer_stack.mute.2").unwrap());
+        assert!(tool.on_command(&mut ctx, "layer_stack.unmute_all").unwrap());
+        assert_eq!(ctx.session.said.take().as_deref(), Some("Unmuted 2 layers"));
+        assert!(ctx.scene.layer_tree().iter().all(|l| l.active()));
+        tool.on_command(&mut ctx, "layer_stack.unmute_all").unwrap();
+        assert_eq!(
+            ctx.session.said.take().as_deref(),
+            Some("No layer is muted")
+        );
 
         session.workspace = "animate";
         assert!(tool.menu_items(&session).is_empty());

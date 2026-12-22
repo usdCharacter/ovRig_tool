@@ -563,6 +563,12 @@ pub trait Scene {
         Vec::new()
     }
 
+    /// The whole of an opinion's value, which [`StackOpinion::value`] cuts
+    /// to a line. Empty for an attribute with keys and no default.
+    fn opinion_value(&mut self, opinion: &StackOpinion) -> Result<String> {
+        Ok(opinion.value.clone())
+    }
+
     /// The layers a text editor can show: the root layer stack, session
     /// layer first, then the layers arcs reach.
     fn text_layers(&mut self) -> Vec<TextLayer> {

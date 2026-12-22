@@ -1243,6 +1243,15 @@ ovrig_scene_opinion_stacks(ovrig_scene_t *scene, ovrig_path_id_t prim,
                            ovrig_stack_opinion_t *out_opinions,
                            uint32_t capacity, uint32_t *out_count);
 
+/* The whole of an opinion's value, which ovrig_stack_opinion_t::value cuts to
+ * a line: a default however long the array, the targets or connections, or a
+ * prim's metadata field. layer_identifier, spec_path, kind and key are the
+ * opinion's. Empty for an attribute with keys and no default. The text stays
+ * valid until the next call to this. */
+OVRIG_API ovrig_status_t ovrig_scene_opinion_value(
+    ovrig_scene_t *scene, ovrig_str_t layer_identifier, ovrig_str_t spec_path,
+    ovrig_opinion_kind_t kind, ovrig_str_t key, ovrig_str_t *out_text);
+
 /* ---- Layers as text ---------------------------------------------------- */
 
 /* A layer the stage uses, as a text editor lists it. */
