@@ -20,7 +20,7 @@ app or video.
 
 | Path | What it is |
 | --- | --- |
-| `starter/BallTail.usda` | The rigged ball: a body with eyes, and a big fluffy orange tail of four pieces, each a clump of fur tufts round a soft core: broad where it leaves the ball, over half the ball's width, and tapering to a cream point about one and a half ball widths out. Controls: `Ball` (a circle round the body, moves it), `Squash` inside it (a diamond above the ball, its sx and sy squash and stretch the body, eyes and pupils about the ball's base) and `Tail1` to `Tail4`, each inside the one before, a circle at each piece's root. Matrix movers carry each mesh, and the cream tip has a mover of its own on `Tail4`. The tail circles are drawn bigger than the fur so they stay easy to click. Y up, the ball 2 units across, its base at the origin, its eyes turned a little toward plus X, the way it hops, the tail along minus X |
+| `starter/BallTail.usda` | The rigged ball, the classic ball with a tail: a glossy red rubber ball with a white band round it, big eyes with a glint in each and brows over them, and a big red tail of four pieces, traced from a side-on sketch: pinched where it leaves the ball's side, it flares out to nearly the ball's own height, its back rising high, and tapers to a hooked point that turns down, about a ball width and a bit out. Glossy rubber and eye materials (UsdPreviewSurface), with display colours to match. Controls: `Ball` (a circle round the body, moves it), `Squash` inside it (a diamond above the ball, its sx and sy squash and stretch the body, its band and its face about the ball's base) and `Tail1` to `Tail4`, each inside the one before, a circle at each piece's root. Matrix movers carry each mesh, and the tail's point has a mover of its own on `Tail4`. The tail circles are drawn bigger than the tail so they stay easy to click. Y up, the ball 2 units across, its base at the origin, its eyes turned a little toward plus X, the way it hops, the tail along minus X |
 | `starter/BallTailShot.usda` | The shot: the ball referenced in, a floor and a wall behind it, empty curves on all nine avars of the six controls, frames 1 to 70 at 24 fps. The floor runs from x = -7.5 to 5.5, wide enough for the hops |
 | `storyboards/0*.story` | The five lessons, one run (`run: balltail`) |
 | `tools/make_starter.py` | Writes both starter files (no OpenUSD needed); run it again after changing the ball |
@@ -72,7 +72,7 @@ branch adds those names to the app.
    up as it falls, and when the ball stops on 39 it keeps going, up to -48
    on 44, curled over the ball's back, then flops down, bounces and
    settles. A swing down while the ball is on the ground stops at 6, which
-   keeps the fur just off the floor when all four turn together.
+   keeps the tail off the floor when all four turn together.
 5. **Overlap.** Q, then for `Tail2`, `Tail3` and `Tail4` in turn: a click,
    G, A, a box round its keys and the Frame field set to 3, 5 and 7, so
    they start 2, 4 and 6 frames after `Tail1`'s and every swing rolls from
@@ -116,14 +116,18 @@ and the frames out of git.
 
 ## First run checks
 
-The travelling shot has not run in ovRig yet. Its motion was worked out
-in a small simulation of the same curves and the same meshes (the fur's
-lowest point is 0.07 above the floor before the overlap and 0.15 after,
-and the tail never dips into the body), but these need a look on the
-first run:
+The travelling shot has run in ovRig with the earlier, fluffy tail; the
+classic ball and its big swooping tail are new. The tail's motion was
+worked out in a small simulation of the same keys (joined by straight
+lines) and the same meshes: its lowest point is 0.19 above the floor
+before the overlap and 0.31 after, and only Tail1's piece, which grows out
+of the ball, is ever inside it; the other pieces stay at least 0.06 clear
+of the ball all shot long. The tail's circles overlap each other and the
+ball's, so `write_stories.py` clicks each at a spot at least 0.2 from every
+other guide (`TAIL_SPOTS`). These need a look on each new run:
 
 - **The framing.** The floor is wider now. After the orbit, F and two
-  lines of scroll, the tail's tip at the start (about x = -7), the ball at
+  lines of scroll, the tail's tip at the start (about x = -6), the ball at
   the top of the big hop (its diamond at 6.1 up) and the ball at the end
   of the skid (x = 2.9, its right side near 4) should all be on screen,
   with the avar panel, 140 px right of the selected control's root, clear

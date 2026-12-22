@@ -45,7 +45,7 @@ are what they are:
   crouch, is dragged down as the ball rises, trails up as it falls, and on
   the stop swings on up to -48, curled over the ball's back, then flops
   down. A swing down while the ball is on the ground stops at 6, the most
-  that keeps the fur off the floor when all four turn together (lesson 4's
+  that keeps the tuft off the floor when all four turn together (lesson 4's
   playback). Lesson 5 slides Tail2's keys 2 frames later, Tail3's 4 and
   Tail4's 6, so every swing rolls from the root to the tip; the tip's last
   key is on frame 68 of 70.
@@ -66,16 +66,14 @@ TAILS = [f"{BALL}/Tail1", f"{BALL}/Tail1/Tail2", f"{BALL}/Tail1/Tail2/Tail3",
 # Points on each guide, in the control's own frame (make_starter.py has the
 # guides' sizes). The ball's circle (radius 1.2 round the body's middle,
 # 1 up) on its right; the squash diamond (0.18, 2.6 up) at its right
-# corner; the tail circles at their tops, but Tail1's (radius 0.85), whose
-# top is on the body, up and back at 115 degrees, clear of the body, the
-# ball's circle and the fur.
+# corner. The tail's circles overlap each other and the ball's, so each is
+# clicked where it is at least 0.2 from every other guide and clear of the
+# ball and the tail: (radius, degrees from the control's +X).
 BALL_PT = f"world {BALL}+1.2,1,0"
 SQUASH_PT = f"world {SQUASH}+0.18,2.6,0"
-T1_A = math.radians(115.0)
-TAIL_PTS = [f"world {TAILS[0]}+{0.85 * math.cos(T1_A):.3f},{0.85 * math.sin(T1_A):.3f},0",
-            f"world {TAILS[1]}+0,0.75,0",
-            f"world {TAILS[2]}+0,0.65,0",
-            f"world {TAILS[3]}+0,0.5,0"]
+TAIL_SPOTS = [(0.85, 100), (0.7, 115), (0.9, 80), (0.85, 180)]
+TAIL_PTS = [f"world {path}+{r * math.cos(math.radians(a)):.3f},{r * math.sin(math.radians(a)):.3f},0"
+            for path, (r, a) in zip(TAILS, TAIL_SPOTS)]
 
 # The ball's keys (lessons 1 and 2): its place across and its height.
 BALL_TX = [(13, "-3"), (29, "0.5"), (39, "2.4"), (45, "2.9")]
@@ -171,7 +169,7 @@ s.add("title: Lesson 1: Block out the hops",
       "wait 40",
       "rec on",
       "hold 10")
-s.say("Hey! Today I'm animating a ball with a big fluffy tail in ovRig. I'm still pretty new to ovRig, so I'm learning it as I go. By the end, this ball will hop across the floor and skid to a stop, and its tail will flip right over its back.")
+s.say("Hey! Today I'm animating a classic: a bouncy red ball with a big, swooping tail, in ovRig. I'm still pretty new to ovRig, so I'm learning it as I go. By the end, this ball will hop across the floor and skid to a stop, and its tail will flip right over its back.")
 s.add("hold 20")
 s.say("First, a straight front view. ^I hold Alt and drag to turn the camera,")
 s.add("orbitfront", "hold 4")

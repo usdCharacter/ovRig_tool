@@ -8,7 +8,7 @@ say: So I'll slide each piece's keys a little later: 2 frames for the second pie
 key q
 hold 6
 say: ^I click the second circle, so it's the only one selected,
-tap world /Shot/BallTail/Rig/Controls/Ball/Tail1/Tail2+0,0.75,0 10
+tap world /Shot/BallTail/Rig/Controls/Ball/Tail1/Tail2+-0.296,0.634,0 10
 expect selected Tail2
 select Tail2
 hold 4
@@ -31,7 +31,7 @@ say: ^G closes the graph editor.
 key g
 hold 6
 say: Same again for the third piece. ^Click it, G, A, box the keys, and Frame 5.
-tap world /Shot/BallTail/Rig/Controls/Ball/Tail1/Tail2/Tail3+0,0.65,0 10
+tap world /Shot/BallTail/Rig/Controls/Ball/Tail1/Tail2/Tail3+0.156,0.886,0 10
 expect selected Tail3
 select Tail3
 hold 4
@@ -49,7 +49,7 @@ hold 8
 key g
 hold 6
 say: ^And the tip, starting on frame 7.
-tap world /Shot/BallTail/Rig/Controls/Ball/Tail1/Tail2/Tail3/Tail4+0,0.5,0 10
+tap world /Shot/BallTail/Rig/Controls/Ball/Tail1/Tail2/Tail3/Tail4+-0.850,0.000,0 10
 expect selected Tail4
 select Tail4
 hold 4

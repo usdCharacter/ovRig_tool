@@ -11,7 +11,9 @@ like the animation course's page (tutorial/tools/make_page.py).
 """
 import argparse
 import html
+import importlib.util
 import json
+import math
 import os
 
 MISSING = [
@@ -50,11 +52,33 @@ def lesson_html(lesson, video):
 </section>"""
 
 
-# The hero's tail: overlapping circles along a curl, broad where it leaves
-# the ball and tapering to a cream point, like the starter's fur. Here it
-# is flipped up over the ball's back, as on the stop.
-FUR = [(414, 222, 23), (398, 196, 22), (392, 167, 20), (400, 141, 17), (416, 125, 14),
-       (434, 118, 10), (449, 119, 7)]
+# The hero's tail: the starter's own outline (make_starter.py's traced
+# edges), swung up over the ball's back about its root, as on the stop.
+def _starter():
+    spec = importlib.util.spec_from_file_location(
+        "make_starter", os.path.join(os.path.dirname(os.path.abspath(__file__)), "make_starter.py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def tail_outline(root=(420.6, 208.6), unit=44.0, swing=118.0, steps=60):
+    """The tail's outline as SVG points: the ball is 44 px in radius, so a
+    ball radius of the starter is 44 px; swing is how far it has turned
+    up from lying flat behind the ball."""
+    ms = _starter()
+    a = math.radians(swing)
+    along = (-math.cos(a), -math.sin(a))          # toward the tip
+    up = (math.sin(a), -math.cos(a))              # the tail's top edge
+    end = ms.tail_end()
+    top, bottom = [], []
+    for i in range(steps + 1):
+        s = end * i / steps
+        mid, half, _ = ms.section(s)
+        for h, out in ((mid + half, top), (mid - half, bottom)):
+            out.append((root[0] + unit * (s * along[0] + h * up[0]),
+                        root[1] + unit * (s * along[1] + h * up[1])))
+    return top + bottom[::-1]
 
 
 def hop(x0, x1, top, ground=224, step=22):
@@ -66,20 +90,24 @@ def hop(x0, x1, top, ground=224, step=22):
 
 def hero():
     """The ball's two hops across the floor as dotted arcs, and the ball at
-    the end of its skid with its fluffy tail flipped up over its back."""
+    the end of its skid with its tail flipped up over its back."""
     path = hop(40, 300, 60) + hop(300, 420, 172) + [(420 + 12 * i, 224) for i in range(3)]
     dots = "".join(f'<circle cx="{x:.0f}" cy="{y:.0f}" r="3"/>' for x, y in path)
-    return f"""<svg class="tl" viewBox="0 0 520 300" role="img" aria-label="Dotted arcs of a big hop and a small hop across the floor, ending at a ball whose fluffy tail has flipped up over its back">
+    tail = " ".join(f"{x:.1f},{y:.1f}" for x, y in tail_outline())
+    return f"""<svg class="tl" viewBox="0 0 520 300" role="img" aria-label="Dotted arcs of a big hop and a small hop across the floor, ending at a red ball whose big tail has swung up over its back">
   <rect x="0" y="0" width="520" height="300" rx="14" fill="#0c3242"/>
   <g stroke="#174a5e">{''.join(f'<line x1="0" y1="{y}" x2="520" y2="{y}"/>' for y in range(40, 300, 40))}</g>
   <line x1="20" y1="268" x2="500" y2="268" stroke="#9fbac4" stroke-width="3"/>
   <g fill="#ff9a2e" opacity="0.8">{dots}</g>
-  <g fill="#ff9a2e">{''.join(f'<circle cx="{x}" cy="{y}" r="{r}"/>' for x, y, r in FUR)}</g>
-  <g fill="#e8892a">{''.join(f'<circle cx="{x + r // 3}" cy="{y + r // 3}" r="{r // 2}"/>' for x, y, r in FUR[:-2])}</g>
-  <g fill="#fae6bd"><circle cx="455" cy="121" r="6"/><circle cx="461" cy="123" r="4"/><circle cx="466" cy="125" r="3"/></g>
-  <circle cx="458" cy="224" r="44" fill="#2a6be6"/>
-  <ellipse cx="472" cy="212" rx="9" ry="12" fill="#ffffff"/><ellipse cx="492" cy="212" rx="8" ry="12" fill="#ffffff"/>
-  <circle cx="476" cy="214" r="5" fill="#06222e"/><circle cx="495" cy="214" r="5" fill="#06222e"/>
+  <polygon points="{tail}" fill="#c8140e"/>
+  <circle cx="458" cy="224" r="44" fill="#d4170f"/>
+  <clipPath id="ball"><circle cx="458" cy="224" r="44"/></clipPath>
+  <rect x="410" y="232" width="96" height="13" fill="#f2eee4" clip-path="url(#ball)"/>
+  <circle cx="444" cy="212" r="14" fill="#a40f0a" opacity="0.25"/>
+  <ellipse cx="470" cy="208" rx="10" ry="13" fill="#ffffff"/><ellipse cx="492" cy="208" rx="9" ry="13" fill="#ffffff"/>
+  <circle cx="475" cy="210" r="5.5" fill="#06222e"/><circle cx="496" cy="210" r="5.5" fill="#06222e"/>
+  <circle cx="473" cy="207" r="1.8" fill="#ffffff"/><circle cx="494" cy="207" r="1.8" fill="#ffffff"/>
+  <g stroke="#2a0705" stroke-width="3.5" stroke-linecap="round"><line x1="462" y1="191" x2="477" y2="189"/><line x1="486" y1="189" x2="499" y2="191"/></g>
   <circle cx="458" cy="224" r="54" fill="none" stroke="#ff2e7e" stroke-width="3"/>
 </svg>"""
 
@@ -146,8 +174,8 @@ footer{{padding:28px 20px 48px;color:var(--soft);font-size:14px}}
 </style></head><body>
 <header><div class="hero">
  <div><h1>Animate a ball with a tail in ovRig</h1>
- <p>Make a ball crouch, hop across the floor, bounce and skid to a stop, then give it a big fluffy tail that drags behind it and, when the ball stops, keeps going and flips over its back, in {length}. Block the hops with keys typed in the avar panel, sharpen the bounces and steady the travel in the graph editor, add squash, stretch and a lean, turn the tail with the rotate gizmo and offset its keys so every swing rolls down to the tip. It's told by an animator new to ovRig, learning it as they go.</p>
- <p>The rigged ball comes in the starter file: a circle that moves it, a diamond that squashes it, and a circle on each of the four pieces of its fluffy orange tail, which has a cream tip. Nothing in it is animated.</p>{note}</div>
+ <p>Make a ball crouch, hop across the floor, bounce and skid to a stop, then give it a big, swooping tail that drags behind it and, when the ball stops, keeps going and flips over its back, in {length}. Block the hops with keys typed in the avar panel, sharpen the bounces and steady the travel in the graph editor, add squash, stretch and a lean, turn the tail with the rotate gizmo and offset its keys so every swing rolls down to the tip. It's told by an animator new to ovRig, learning it as they go.</p>
+ <p>The rigged ball comes in the starter file: a circle that moves it, a diamond that squashes it, and a circle on each of the four pieces of its tail. It's the classic ball with a tail: a glossy red rubber ball with a white band and big eyes, and a big red tail, pinched where it leaves the ball, that flares out nearly as tall as the ball and tapers to a hooked point. Nothing in it is animated.</p>{note}</div>
  {hero()}
 </div></header>
 <nav><div class="scroll"><a href="#setup">Setup</a>{nav}<a href="#keys">Keys</a><a href="#missing">Not yet in ovRig</a></div></nav>
