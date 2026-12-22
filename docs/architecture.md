@@ -581,7 +581,18 @@ by `ovrig-overlay` into the overlay draw list and composited by the renderer:
   shows over the wheel); a third ring opens round the second the same
   way. A flick out through such a wedge opens its ring under the pointer;
   coming back onto another wedge of an inner ring, or a tap on the open
-  wedge or the hub, closes the ring past it.
+  wedge or the hub, closes the ring past it. A ring of more than eight
+  items shows seven and More, which turns the ring to the next page in
+  place ("More 2/5", round to the first again); the hub goes back a page
+  before it goes back a ring.
+  A wheel opened near an edge moves so its rings and labels are inside the
+  pane, and is drawn smaller where three rings would not fit; only a label
+  with no room left for it is shortened. A held pointer is then measured
+  from where it was pressed, so the direction flicked chooses and a
+  pointer that has not moved chooses nothing; on the list under the wheel
+  it is the row under the pointer. Once pinned, a pointer the wheel moved
+  under lights nothing until it moves. Escape closes an open menu before
+  it reaches a field or an editor under it.
 * A marking menu can carry a list under its wheel, as a context menu
   carries its lines (`MenuRow`): what the menu is about, and what applies
   to it. A row has a label, a short detail at its right, and an on/off dot
@@ -637,7 +648,7 @@ point of that face and the position.
 
 In Rig: Rig the wheel on a mesh is Add operator, Shapes, Inspect (the exec
 stack and the profiler), Deformers, Gizmo, File, Playback and Workspace:
-eight wedges, so none is folded under More. Rig: Prim and Layer has Layers,
+eight wedges, so there is no second page. Rig: Prim and Layer has Layers,
 Opinions, Arcs, File, Playback and Workspace; Rig: Graph has Create node,
 Frame all, Layout, Up, Node (enter, collapse or deactivate the selected
 nodes), File, Playback and Workspace. The File wedge (`file`) is on every
@@ -804,7 +815,9 @@ Apply (Ctrl+Enter) sends the text to the scene as a `TextRequest` the
 app flies on a thread of its own, as it does a commit, and lands as one
 undo step, "Edit <layer> as text"; the frame and the pointer never
 write. Text that does not parse changes nothing: the line is underlined,
-the message bar says where and why, and the caret goes there. Revert
+the message bar says the line and what was not expected there, in plain
+words (File > Open says the same of a file it cannot read), and the caret
+goes there. Revert
 takes the stage's text again. Save (Ctrl+S) applies and then runs
 `file.save`. Live, off unless turned on because a half-typed layer is
 mostly a parse error, applies 0.6 seconds after the last key and marks
@@ -1529,8 +1542,11 @@ or Active layer, and Options show the active layer's curves alone), sampled from
 it draws is what USD evaluates. Taps select keys, drags move them on whole
 frames, a drag from empty space draws a marquee, two fingers or Alt pan and
 zoom, and so does the wheel, about the pointer; A and F frame, I keys, Delete
-removes. A second tap on a curve keys
-it at the whole frame there. A bar at the plot's top right switches the
+removes. A key put on a curve, by I, S or a second tap at the whole frame
+there, beside a key with shaped tangents (Spline, Flat, a handle dragged)
+keeps the curve's shape: the segment is cut in two and the tangents on both
+sides of it take the lengths the cut leaves them. Between two Auto keys the
+new one is Auto too, and they ease through each other. A bar at the plot's top right switches the
 curves between Bezier and Hermite (those with selected keys, else every
 shown one), sets the selected keys' tangent type, the side a type goes to (both, in or
 out) and breaks or unifies them; T steps to the next type and B breaks or
@@ -1578,7 +1594,9 @@ another stands goes to the nearest free place, in the same undo step. A wire
 joins attributes whose values are of one kind (`fits`: a double drives a
 float, never a token): over a port of another kind it turns red and says
 why, and letting go there changes nothing. An end of a wire, a
-relationship's arrow included, pulls off. A name stays readable however far
+relationship's arrow included, pulls off; a connection pulled off leaves a
+`None` in the edit target only where a weaker layer would connect the
+attribute again. A name stays readable however far
 out the graph is framed, over the node's body when its title is too small
 for it. Escape or a change of workspace puts back what a drag has moved.
 
@@ -1606,6 +1624,10 @@ pressure, tilt, twist, hover and contact id, then into gestures:
 
 Tools receive gestures, never raw devices, so a tool written once works with
 all three.
+
+The right button pressed during a drag calls the drag off, whatever is
+dragged, and opens no menu: the recognizer sends the tool the `Cancel` that
+Escape does.
 
 The wheel is a gesture too. `App::scroll` offers `Gesture::Scroll`, at the
 pointer's last position, to the workspace's tools, and a panel that scrolls
@@ -1688,7 +1710,7 @@ default value.
 | Step snap | In force while J is held, or switched on in the menu; a pen pressed firmly (pressure 0.9 and up) snaps for that drag. Steps are 1 unit and 15 degrees, the plugin's, and a tenth of a factor |
 | Grid snap | While X is held a move lands the pivot on the world grid (1 unit): an arrow along a world axis rounds that coordinate, a plane facing one rounds the other two, halves away from zero, and handles that are not the world's step the travel instead. It comes before step snap; rotating and scaling have no grid |
 | Handle size | + and - step it a tenth, between 20 and 400 px from 90 |
-| Cancel | Escape, or the platform cancelling the stroke, drops the preview |
+| Cancel | Escape, the right button, or the platform cancelling the stroke, drops the preview |
 | Marquee | A drag that starts off the handles selects the controls whose origins fall inside, and in Animate the controls of the touch regions it covers; Shift toggles, Ctrl or the eraser removes |
 
 Point, edge and surface snapping, pivot editing, gimbal rotation and
@@ -1699,7 +1721,9 @@ rest spaces.
 
 `Session` owns the clock. It plays whole frames at the scene's rate over the
 playback range, which sits inside the scene's range and is the pair of inner
-handles on the range bar along the timeline's bottom (Maya's range slider):
+handles on the range bar along the timeline's bottom (Maya's range slider).
+The handles reach the window's lowest pixels, where they win over the edge
+that sizes the window:
 
 | | |
 |---|---|
