@@ -1563,11 +1563,6 @@ impl App {
                 Gesture::MenuOpen { position, .. } if self.viewport.offers_menu(*position) => {
                     Some(self.aim_menu(*position))
                 }
-                // Over a panel it is about the prim the panel shows there.
-                Gesture::MenuOpen { position, .. } if !self.viewport.open_at(*position) => self
-                    .host
-                    .menu_over(&self.session, *position)
-                    .map(|prim| (self.aim_at(prim), None)),
                 _ => None,
             };
             if aimed.is_some() {
@@ -1672,9 +1667,10 @@ impl App {
     /// and the mesh comes first: a click there selects the mesh, since
     /// touch posing and the control wires are Animate's, and the menu is
     /// about what a click at the same place selects. Over a panel it is
-    /// about the prim listed there, else about the selection, which is what
-    /// the panels are about; so it is over empty space in Rig: Prim and
-    /// Layer, whose prims need not be drawn at all. Over anything else
+    /// about the prim listed or drawn as a node there, else about the
+    /// selection, which is what the panels are about; so it is over empty
+    /// space in Rig: Prim and Layer, whose prims need not be drawn at all.
+    /// Over anything else
     /// the menu is the scene's, and the selection is set aside while the
     /// items are gathered; it is handed back to put in place again.
     /// Returns the menu's title too.
@@ -1684,7 +1680,9 @@ impl App {
                 .or_else(|| self.control_under(position))
         } else {
             let pane = self.viewport.view().rect;
-            self.host.prim_at(&self.session, pane, position)
+            self.host
+                .menu_over(&self.session, position)
+                .or_else(|| self.host.prim_at(&self.session, pane, position))
         };
         let selected = self.session.selection.lead().filter(|_| {
             self.session.workspace == "rig.prim_layer" || !self.viewport.open_at(position)
