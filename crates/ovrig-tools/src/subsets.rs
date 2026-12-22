@@ -2434,6 +2434,7 @@ impl Tool for Subsets {
                 buttons,
             } => {
                 let at = point.position;
+                self.lasso.rest();
                 if layout.panel.contains(at) {
                     let hit = layout
                         .items
@@ -2579,6 +2580,8 @@ impl Tool for Subsets {
                     }
                 }
                 let lasso = self.lasso.cancel() | self.boxed.take().is_some();
+                // No more of the drag comes after this.
+                self.lasso.rest();
                 let drag = self.drag.take();
                 match drag {
                     Some(PanelDrag::Radius { start, .. }) => self.radius = start,
@@ -3428,6 +3431,23 @@ mod tests {
         r.frame();
         assert_eq!(r.indices("pins"), [5, 6]);
         assert!(r.says("lasso=on") && !r.command("gizmo.cancel"));
+        // Where Escape ends the drag as well, its end never comes, and the
+        // next drag is an outline all the same.
+        r.gesture(Gesture::DragBegin {
+            device: PointerDevice::Mouse,
+            point: Rig::point(outline[0]),
+            modifiers: Modifiers::default(),
+            buttons: Default::default(),
+        });
+        r.gesture(Gesture::Drag {
+            device: PointerDevice::Mouse,
+            point: Rig::point(outline[1]),
+        });
+        assert!(r.command("gizmo.cancel"));
+        r.gesture(Gesture::Cancel);
+        assert!(r.trace(&r.around(1.5, 3.5), false));
+        assert_eq!(r.indices("pins"), [2, 3, 5, 6]);
+        r.undo();
         // Put away, a drag off the mesh is no one's here, and one begun
         // on another tool's panel never was.
         r.tap("lasso");

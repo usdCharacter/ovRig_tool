@@ -24,7 +24,7 @@
 //! it, and its falloff shells are drawn in the scene. Its numbers, like a
 //! combine's, are fields a drag changes: the number and the shells follow
 //! the drag and one edit is authored when it ends. A tap on a field types
-//! the number instead; on Invert it flips it. A curve volume measures from
+//! the number instead, and Tab goes on to the next; on Invert it flips it. A curve volume measures from
 //! its curve, which the panel names: it has no shells.
 //!
 //! A skin mover's joint weights are listed one influence at a time.
@@ -83,7 +83,7 @@ use crate::mesh_marks::{self, MeshMarks};
 use crate::{Tool, ToolContext, ToolInfo};
 use ovrig_core::{Command, Heat, SelectMode, Transaction};
 use ovrig_input::{Gesture, TextInput};
-use ovrig_overlay::{layers, theme, TextField, TextOutcome};
+use ovrig_overlay::{layers, theme, wheel_step, TextField, TextOutcome};
 use ovrig_types::draw::DrawList;
 use ovrig_types::math::{self, Vec3};
 use ovrig_types::{
@@ -1300,7 +1300,17 @@ impl Weights {
         }
     }
 
+    /// The panel as it is seen in a pane.
     fn layout(&self, pane: Rect) -> Layout {
+        let mut layout = self.whole(pane);
+        if !layout.items.is_empty() {
+            layout.fit(pane, self.corner.is_none().then_some(self.kept), self.first);
+        }
+        layout
+    }
+
+    /// The panel with every line it has, however short the pane.
+    fn whole(&self, pane: Rect) -> Layout {
         let Some(subject) = &self.subject else {
             return Layout::default();
         };
@@ -1464,13 +1474,11 @@ impl Weights {
             }
         }
         let lines = ((b.y - origin.y - PAD) / ROW).round() as usize - 1;
-        let mut layout = Layout {
+        Layout {
             panel: Rect::from_xywh(origin.x, origin.y, WIDTH, b.y - origin.y + PAD),
             items: b.items,
             lines: [0, lines, lines],
-        };
-        layout.fit(pane, self.corner.is_none().then_some(self.kept), self.first);
-        layout
+        }
     }
 
     /// The brush's rows: its hand, then what that hand has. Painting has
@@ -1787,13 +1795,7 @@ impl Weights {
                 if field == Field::Radius {
                     self.radius(ctx);
                 }
-                let opened = number(self.value(field));
-                self.typing = Some(Typing {
-                    field,
-                    text: TextField::new(field.label(), &opened),
-                    opened,
-                    note: None,
-                });
+                self.type_in(field);
             }
             What::Header | What::Label | What::Nudge | What::Said => {}
         }
@@ -1912,6 +1914,55 @@ impl Weights {
         ctx.scene.path_text(curve).ok()
     }
 
+    /// Opens a field to type its number in.
+    fn type_in(&mut self, field: Field) {
+        let opened = number(self.value(field));
+        self.typing = Some(Typing {
+            field,
+            text: TextField::new(field.label(), &opened),
+            opened,
+            note: None,
+        });
+    }
+
+    /// Tab: goes on from a field to the next one the panel has, and from
+    /// the last to the first, bringing its line into view. Invert is
+    /// flipped, not typed, so it is passed over.
+    fn type_next(&mut self, pane: Rect, field: Field) {
+        let whole = self.whole(pane);
+        let fields: Vec<(Field, f32)> = whole
+            .items
+            .iter()
+            .filter_map(|item| match item.what {
+                What::Field(f) if f != Field::Invert => Some((f, item.rect.min.y)),
+                _ => None,
+            })
+            .collect();
+        let Some(at) = fields.iter().position(|(f, _)| *f == field) else {
+            return;
+        };
+        let (next, y) = fields[(at + 1) % fields.len()];
+        let line = ((y - whole.panel.min.y - PAD - ROW) / ROW).max(0.0) as usize;
+        let [first, shown, _] = self.layout(pane).lines;
+        self.first = first.clamp((line + 1).saturating_sub(shown), line);
+        self.type_in(next);
+    }
+
+    /// A field nothing was typed in yet shows its number as it is now: an
+    /// edit made on the way to it may only just have landed.
+    fn follow_number(&mut self) {
+        let Some(typing) = &self.typing else {
+            return;
+        };
+        let field = typing.field;
+        if typing.text.all_selected()
+            && typing.text.text() == typing.opened
+            && typing.opened != number(self.value(field))
+        {
+            self.type_in(field);
+        }
+    }
+
     /// Where the number being typed goes: under its field, or over it at
     /// the foot of the pane.
     fn typing_at(&self, layout: &Layout, pane: Rect) -> Option<Vec2> {
@@ -1940,6 +1991,11 @@ impl Weights {
         let Some(typing) = self.typing.as_mut() else {
             return;
         };
+        if typing.text.text() == typing.opened {
+            // As it opened: there is nothing to take.
+            self.typing = None;
+            return;
+        }
         let field = typing.field;
         match field.typed(typing.text.text()) {
             Err(why) => typing.note = Some(why),
@@ -1961,10 +2017,6 @@ impl Weights {
             return;
         };
         let label = typing.field.label();
-        if typing.text.text() == typing.opened {
-            self.typing = None;
-            return;
-        }
         self.submit(ctx);
         if let Some(why) = self.typing.take().and_then(|t| t.note) {
             ctx.session.said = Some(format!("{label} is unchanged: {why}"));
@@ -3030,7 +3082,12 @@ impl Tool for Weights {
                 if !layout.panel.contains(*position) {
                     return Ok(false);
                 }
-                self.wheel -= lines * 3.0;
+                let shown = if layout.cut() {
+                    layout.lines[1]
+                } else {
+                    INFLUENCE_ROWS
+                };
+                self.wheel -= lines * wheel_step(shown);
                 let whole = self.wheel.trunc();
                 self.wheel -= whole;
                 self.scroll(&layout, *position, whole as i64);
@@ -3043,6 +3100,7 @@ impl Tool for Weights {
                 buttons,
             } => {
                 let at = point.position;
+                self.lasso.rest();
                 self.put_away = None;
                 if buttons.tertiary && !modifiers.alt && self.nudges() {
                     return self.begin_nudge(ctx, at, modifiers.shift);
@@ -3263,6 +3321,8 @@ impl Tool for Weights {
                     self.lasso.cancel(),
                 ]
                 .contains(&true);
+                // No more of the drag comes after this.
+                self.lasso.rest();
                 self.stale = true;
                 Ok(had)
             }
@@ -3285,10 +3345,13 @@ impl Tool for Weights {
             return Ok(());
         }
         self.refresh_soft(ctx);
+        // The panel shows the brush's own radius from the first.
+        self.radius(ctx);
         self.kept = [
             viewport.notch,
             viewport.show_pucks.then(|| dock::pucks(viewport)),
         ];
+        self.follow_number();
         let layout = self.layout(viewport.rect);
         self.first = layout.lines[0];
         let mut list = std::mem::take(&mut viewport.editor_overlay);
@@ -3345,6 +3408,15 @@ impl Tool for Weights {
         let Some(typing) = self.typing.as_mut() else {
             return Ok(false);
         };
+        if matches!(input, TextInput::Complete) {
+            // Tab takes the number and goes on, unless it is none.
+            let field = typing.field;
+            self.submit(ctx);
+            if self.typing.is_none() {
+                self.type_next(ctx.view.rect, field);
+            }
+            return Ok(true);
+        }
         match typing.text.apply(input) {
             TextOutcome::Editing => typing.note = None,
             TextOutcome::Submitted(_) => self.submit(ctx),
@@ -3759,6 +3831,65 @@ mod tests {
         // What is typed is held to what a drag can reach.
         assert_eq!(Field::Flow.typed("7"), Ok(1.0));
         assert!(Field::Flow.typed("inf").is_err());
+    }
+
+    #[test]
+    fn tab_goes_from_number_to_number() {
+        let mut r = Rig::open();
+        r.tap("add:sphere");
+        let depth = r.session.history.undo_depth();
+        let text = |r: &mut Rig, input: TextInput| {
+            let (mut ctx, tool) = r.ctx();
+            assert!(tool.on_text(&mut ctx, &input).unwrap());
+            r.frame();
+        };
+        let at = |r: &Rig| r.tool.typing.as_ref().map(|t| t.field);
+        // Every number in turn, Invert passed over, and round to the first;
+        // going past them changes nothing.
+        r.tap("field:strength");
+        let mut met = vec![];
+        loop {
+            met.push(at(&r).unwrap());
+            text(&mut r, TextInput::Complete);
+            assert!(r.tool.typing.as_ref().unwrap().text.all_selected());
+            if at(&r) == Some(met[0]) {
+                break;
+            }
+        }
+        for field in [Field::FalloffMin, Field::FalloffMax, Field::Scale(2)] {
+            assert!(met.contains(&field), "{met:?}");
+        }
+        assert!(!met.contains(&Field::Invert));
+        assert_eq!(r.session.history.undo_depth(), depth);
+        // What is typed is taken on the way, and the field gone on to
+        // shows what that made of its own number.
+        r.tap("field:falloff_min");
+        text(&mut r, TextInput::Insert("30".into()));
+        text(&mut r, TextInput::Complete);
+        assert_eq!(r.tool.value(Field::FalloffMin), 30.0);
+        assert_eq!(at(&r), Some(Field::FalloffMax));
+        assert_eq!(r.tool.typing.as_ref().unwrap().text.text(), "30.000");
+        assert_eq!(r.session.history.undo_depth(), depth + 1);
+        // What is no number is not left behind.
+        text(&mut r, TextInput::Insert("wide".into()));
+        text(&mut r, TextInput::Complete);
+        assert_eq!(at(&r), Some(Field::FalloffMax));
+        assert!(r.tool.typing.as_ref().unwrap().note.is_some());
+        // In a pane too short for the panel the next line comes into view.
+        text(&mut r, TextInput::Cancel);
+        r.view.rect = Rect::from_xywh(0.0, 0.0, 700.0, 170.0);
+        r.tool.type_in(Field::Strength);
+        for _ in 0..met.len() {
+            let (mut ctx, tool) = r.ctx();
+            tool.on_text(&mut ctx, &TextInput::Complete).unwrap();
+            let field = at(&r).unwrap();
+            let layout = r.tool.layout(r.view.rect);
+            assert!(layout.cut());
+            assert!(
+                layout.items.iter().any(|i| i.what == What::Field(field)),
+                "{field:?} is out of sight"
+            );
+        }
     }
 
     #[test]
@@ -4462,6 +4593,23 @@ mod tests {
         // The next drag is an outline again.
         assert!(r.trace(&outline, false));
         assert_eq!(r.picked(), [2, 3, 4]);
+        // Escape in the app ends the drag as well, so its end never comes.
+        // The first drag after it does what it is dragged on for.
+        r.gesture(Gesture::DragBegin {
+            device: PointerDevice::Mouse,
+            point: Rig::point(outline[0], 1.0),
+            modifiers: Modifiers::default(),
+            buttons: Default::default(),
+        });
+        r.gesture(Gesture::Drag {
+            device: PointerDevice::Mouse,
+            point: Rig::point(outline[1], 1.0),
+        });
+        assert!(r.command("gizmo.cancel").unwrap());
+        r.gesture(Gesture::Cancel);
+        let reach = r.tool.value(Field::Reach);
+        r.pull("field:reach", 40.0);
+        assert_ne!(r.tool.value(Field::Reach), reach);
     }
 
     #[test]
