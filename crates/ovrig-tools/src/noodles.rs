@@ -1476,7 +1476,7 @@ impl Noodles {
                 ctx.session.history.record(label);
                 self.note = None;
             }
-            Err(error) => self.note = Some(error.to_string()),
+            Err(error) => self.note = Some(error.reason()),
         }
         self.stamp = None;
     }

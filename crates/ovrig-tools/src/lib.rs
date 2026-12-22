@@ -28,6 +28,7 @@ pub mod graph_editor;
 pub mod ikfk;
 pub mod key_shift;
 mod lasso;
+pub mod layer_form;
 pub mod layer_opinions;
 pub mod layer_stack;
 mod mesh_loops;

@@ -750,7 +750,12 @@ impl Tool for DeformerToggles {
                 ],
                 anchor: Anchor::Beside(Vec2::new(
                     viewport.cube.beside(viewport.rect, 200.0) - 16.0,
-                    viewport.rect.min.y + 72.0,
+                    // The view cube is as low as this; the Edits notch is
+                    // lower once it says what is unsaved.
+                    viewport
+                        .notch
+                        .map_or(0.0, |notch| notch.max.y + 8.0)
+                        .max(viewport.rect.min.y + 72.0),
                 )),
             };
             viewport.claims.push(badge.rect(viewport.rect));

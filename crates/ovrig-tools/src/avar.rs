@@ -1273,7 +1273,7 @@ impl Tool for AvarHud {
             typing.left = true;
         }
         if let Err(error) = self.settle(ctx) {
-            ctx.session.said = Some(error.to_string());
+            ctx.session.said = Some(error.reason());
         }
     }
 

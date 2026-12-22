@@ -8,18 +8,28 @@
 //! layer is written and it is not an undo step, and an edit target that
 //! muting turns off moves to the root layer. A dot after a name marks
 //! unsaved edits. A tree with more layers than its place has room for
-//! scrolls, with the wheel or a drag. The marking menu carries the same two acts for pen and
-//! touch, and every workspace shows a badge naming the edit target.
+//! scrolls, with the wheel or a drag. A sublayer that plays at another time
+//! than its own says its offset and scale after its name.
+//!
+//! The marking menu carries the same two acts for pen and touch, and what
+//! changes the stack, each as one undo step: a sublayer is added to the edit
+//! target by its file, a new one is made, and one is taken out, moved past
+//! its neighbour or given another time. Sublayers never add up in USD, the
+//! strongest one that animates an attribute wins at every frame, so Append
+//! take joins a layer's keys to the ones the stage shows without it and
+//! writes both to the edit target. Every workspace shows a badge naming the
+//! edit target.
 //!
 //! Replaces: layerStackModel, layerStackUI.
 
+use crate::layer_form::{LayerForm, Submitted, Tapped};
 use crate::{Tool, ToolContext, ToolInfo};
-use ovrig_core::{Panel, Session, TextOpen};
-use ovrig_input::Gesture;
-use ovrig_overlay::{layers, theme, wheel_step, Anchor, Hud, MenuItem};
+use ovrig_core::{Command, Panel, Session, TextOpen, Transaction};
+use ovrig_input::{Gesture, TextInput};
+use ovrig_overlay::{layers, theme, wheel_step, Anchor, Hud, MenuItem, TextOutcome};
 use ovrig_scene::Scene;
 use ovrig_types::draw::DrawList;
-use ovrig_types::{font, LayerInfo, Rect, Result, Rgba, Vec2};
+use ovrig_types::{font, FileLayer, LayerInfo, Rect, Result, Rgba, SublayerEdit, Vec2};
 use ovrig_viewport::Viewport;
 
 /// The tool's catalogue entry.
@@ -235,13 +245,47 @@ pub fn edit_target_name(layers: &[LayerInfo]) -> Option<&str> {
 }
 
 /// Which layers have edits no save has written: the one's name, or how
-/// many there are.
-pub fn unsaved(layers: &[LayerInfo]) -> Option<String> {
-    let dirty: Vec<&LayerInfo> = layers.iter().filter(|l| l.dirty).collect();
+/// many there are. A referenced file's count as a sublayer's do.
+pub fn unsaved(layers: &[LayerInfo], files: &[FileLayer]) -> Option<String> {
+    let mut dirty: Vec<&str> = layers
+        .iter()
+        .filter(|l| l.dirty)
+        .map(|l| l.name.as_str())
+        .collect();
+    let listed = |file: &FileLayer| {
+        let path = file.path.as_str();
+        layers
+            .iter()
+            .any(|l| l.identifier.replace('\\', "/") == path)
+    };
+    dirty.extend(
+        files
+            .iter()
+            .filter(|f| f.dirty && !f.root && !listed(f))
+            .map(|f| f.name.as_str()),
+    );
     match dirty.as_slice() {
         [] => None,
-        [one] => Some(one.name.clone()),
+        [one] => Some(one.to_string()),
         many => Some(format!("{} layers", many.len())),
+    }
+}
+
+/// When a sublayer plays, `+24 x0.5`: how many frames later than its own
+/// times and by what they are scaled. `None` for one at its own.
+pub fn timing(layer: &LayerInfo) -> Option<String> {
+    // As many digits as say something: an offset is worked out from others.
+    let number = |n: f64| (n * 1000.0).round() / 1000.0;
+    let (offset, scale) = (number(layer.offset), number(layer.scale));
+    let offset = match offset == 0.0 {
+        true => None,
+        false => Some(format!("{offset:+}")),
+    };
+    let scale = (scale != 1.0).then(|| format!("x{scale}"));
+    match (offset, scale) {
+        (None, None) => None,
+        (Some(one), None) | (None, Some(one)) => Some(one),
+        (Some(offset), Some(scale)) => Some(format!("{offset} {scale}")),
     }
 }
 
@@ -279,6 +323,17 @@ struct LayerStack {
     drag: Option<(f32, usize)>,
     /// The edit target the tree was last scrolled to.
     shown: Option<usize>,
+    /// Files that no layer of the tree is, which can hold unsaved edits.
+    files: Vec<FileLayer>,
+    /// Adding a sublayer, or giving one another time.
+    form: Option<LayerForm>,
+    /// A drag that began on the form, which has nothing to drag.
+    held: bool,
+    /// An edit on its way to the scene: the undo steps there were before
+    /// it, and what to say once it lands.
+    sent: Option<(usize, String)>,
+    /// The layer edits went to when the tree was last read.
+    aimed: Option<(String, String)>,
     /// While every layer is brought back: how many have been so far, and
     /// how many times the tree was gone through.
     unmuting: Option<(usize, usize)>,
@@ -327,6 +382,11 @@ impl LayerStack {
             session.saves,
         );
         if always || self.epoch != Some(epoch) {
+            // The files are every one the stage uses: a badge's worth, not
+            // a frame's.
+            if self.epoch != Some(epoch) {
+                self.files = scene.file_layers();
+            }
             self.epoch = Some(epoch);
             self.layers = scene.layer_tree();
         }
@@ -385,7 +445,13 @@ impl LayerStack {
             let colour = if layer.active() { theme::TEXT } else { DIM };
             // A deep sublayer's name is cut at the panel's edge, with room
             // left for the unsaved dot.
-            let text = font::fit(&text, row.max.x - origin.x - 16.0, 14.0);
+            let mut right = row.max.x - 16.0;
+            if let Some(timing) = timing(layer) {
+                right -= font::width(&timing, 12.0) + 6.0;
+                let at = Vec2::new(right + 14.0, row.min.y + 7.0);
+                list.text(at, 12.0, DIM, &timing, LAYER + 2);
+            }
+            let text = font::fit(&text, right - origin.x, 14.0);
             list.text(origin, 14.0, colour, &text, LAYER + 2);
             if layer.dirty {
                 let x = origin.x + font::width(&text, 14.0) + 6.0;
@@ -396,6 +462,228 @@ impl LayerStack {
 }
 
 impl LayerStack {
+    /// Follows the edit target: an undo, a mute or a removal can move it
+    /// with nobody having asked, which is said.
+    fn follow(&mut self, session: &mut Session) {
+        if session.live_session.is_some() || !session.outbox.is_empty() {
+            return;
+        }
+        let Some(at) = self.layers.iter().position(|l| l.edit_target) else {
+            return;
+        };
+        session.edit_target = at as u32;
+        let now = &self.layers[at];
+        let was = self
+            .aimed
+            .replace((now.identifier.clone(), now.name.clone()));
+        let Some((identifier, name)) = was.filter(|(id, _)| *id != now.identifier) else {
+            return;
+        };
+        let why = match self.layers.iter().find(|l| l.identifier == identifier) {
+            None => " as it's out of the stack",
+            Some(layer) if layer.muted => " while it's muted",
+            Some(layer) if !layer.active() => " while it's off",
+            // It could still take them: somebody chose another.
+            Some(_) => return,
+        };
+        let moved = format!("Edits go to {} now, not {name},{why}", now.name);
+        session.said = Some(match session.said.take() {
+            Some(said) => format!("{said}. {moved}"),
+            None => moved,
+        });
+    }
+
+    /// Leaves one change to the stack for the scene, to be spoken of once
+    /// it has landed.
+    fn send(&mut self, session: &mut Session, label: String, command: Command, said: String) {
+        self.sent = Some((session.history.undo_depth(), said));
+        let commands = vec![command];
+        session.commit(Transaction { label, commands }, false);
+    }
+
+    /// Says what the last edit did, and closes the form it came from. One
+    /// that was refused leaves the form open; the notice says why.
+    fn landed(&mut self, session: &mut Session) {
+        if !session.outbox.is_empty() {
+            return;
+        }
+        if let Some((depth, said)) = self.sent.take() {
+            if session.history.undo_depth() != depth {
+                session.said = Some(said);
+                self.form = None;
+            }
+        }
+    }
+
+    /// Joins a layer's animation to what the stage shows without it.
+    fn append(&mut self, ctx: &mut ToolContext<'_>, index: usize, here: bool) {
+        let Some(layer) = self.layers.get(index).cloned() else {
+            return;
+        };
+        let time = here.then_some(ctx.session.time());
+        let plan = match ctx.scene.append_plan(index as u32, time) {
+            Ok(plan) => plan,
+            Err(why) => {
+                ctx.session.said = Some(why.reason());
+                return;
+            }
+        };
+        let to = edit_target_name(&self.layers).unwrap_or("the edit target");
+        let frame = |t: f64| (t * 100.0).round() / 100.0;
+        let mut said = format!(
+            "Joined {} to {to}: frames {} to {}, {} {}",
+            layer.name,
+            frame(plan.start),
+            frame(plan.end),
+            plan.channels,
+            if plan.channels == 1 {
+                "channel"
+            } else {
+                "channels"
+            },
+        );
+        if plan.skipped > 0 {
+            said.push_str(&format!(
+                ". {} left out: their prims are not on the stage",
+                plan.skipped
+            ));
+        }
+        let command = Command::AppendLayer {
+            layer: index as u32,
+            time,
+        };
+        self.send(ctx.session, format!("Append {}", layer.name), command, said);
+    }
+
+    /// Takes a sublayer out, or moves it past its neighbour.
+    fn arrange(&mut self, session: &mut Session, index: usize, edit: SublayerEdit) {
+        let Some(layer) = self.layers.get(index).filter(|l| l.parent.is_some()) else {
+            return;
+        };
+        let name = &layer.name;
+        let (label, said) = match edit {
+            SublayerEdit::Remove => (
+                format!("Remove sublayer {name}"),
+                format!("Removed {name}; its file stays"),
+            ),
+            SublayerEdit::Stronger => (
+                format!("Make {name} stronger"),
+                format!("{name} is one place stronger"),
+            ),
+            _ => (
+                format!("Make {name} weaker"),
+                format!("{name} is one place weaker"),
+            ),
+        };
+        let command = Command::Sublayer {
+            layer: index as u32,
+            edit,
+        };
+        self.send(session, label, command, said);
+    }
+
+    fn submit(&mut self, session: &mut Session) {
+        let fps = session.range.fps;
+        let depth = session.history.undo_depth();
+        if let Some(Submitted::Sent(said)) = self.form.as_mut().map(|f| f.submit(session, fps)) {
+            self.sent = Some((depth, said));
+        }
+    }
+
+    /// A gesture while the form is open: everything on it is its own, and
+    /// what is off it goes on to the rest.
+    fn form_gesture(&mut self, ctx: &mut ToolContext<'_>, gesture: &Gesture) -> bool {
+        let Some(form) = self.form.as_mut() else {
+            return false;
+        };
+        let layout = form.layout(ctx.view.rect, ctx.session);
+        match gesture {
+            Gesture::Tap { position, .. } => match form.tap(&layout, *position) {
+                None => return false,
+                Some(Tapped::Taken) => {}
+                Some(Tapped::Cancel) => self.form = None,
+                Some(Tapped::Next) => self.submit(ctx.session),
+            },
+            Gesture::DragBegin { point, .. } => {
+                self.held = layout.panel.contains(point.position);
+                return self.held;
+            }
+            Gesture::Drag { .. } => return self.held,
+            Gesture::DragEnd { .. } => return std::mem::take(&mut self.held),
+            Gesture::Scroll { position, .. } | Gesture::Hover { position, .. } => {
+                return layout.panel.contains(*position)
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    /// The marking menu's rings that change the stack.
+    fn stack_items(&self) -> Vec<MenuItem> {
+        let name = |l: &LayerInfo| font::fit(&l.name, 130.0, 13.0);
+        let subs = || {
+            self.layers
+                .iter()
+                .enumerate()
+                .filter(|(_, l)| l.parent.is_some())
+        };
+        let acts = |id: &str, i: usize, acts: &[(&str, &str)]| {
+            acts.iter()
+                .map(|(act, label)| MenuItem::new(&format!("{id}.{act}.{i}"), label))
+                .collect::<Vec<_>>()
+        };
+        let takes: Vec<MenuItem> = subs()
+            .filter(|(_, l)| !l.missing)
+            .map(|(i, l)| {
+                let when = [
+                    ("append", "After the last key"),
+                    ("append_here", "At this frame"),
+                ];
+                MenuItem::submenu(
+                    &format!("layer_stack.take.{i}"),
+                    &name(l),
+                    acts("layer_stack", i, &when),
+                )
+            })
+            .collect();
+        let arrange: Vec<MenuItem> = subs()
+            .map(|(i, l)| {
+                let last = !self
+                    .layers
+                    .iter()
+                    .any(|o| o.parent == l.parent && o.place > l.place);
+                let mut edits = Vec::new();
+                if l.place > 0 {
+                    edits.push(("stronger", "Stronger"));
+                }
+                if !last {
+                    edits.push(("weaker", "Weaker"));
+                }
+                edits.push(("time", "Time offset..."));
+                edits.push(("remove", "Remove"));
+                MenuItem::submenu(
+                    &format!("layer_stack.arrange.{i}"),
+                    &name(l),
+                    acts("layer_stack", i, &edits),
+                )
+            })
+            .collect();
+        let mut items = Vec::new();
+        if !takes.is_empty() {
+            items.push(MenuItem::submenu("layer_stack.takes", "Append take", takes));
+        }
+        if let Some((i, l)) = self.layers.iter().enumerate().find(|(_, l)| l.edit_target) {
+            items.push(MenuItem::new(
+                &format!("layer_stack.add.{i}"),
+                &format!("Add sublayer to {}...", name(l)),
+            ));
+        }
+        if !arrange.is_empty() {
+            items.push(MenuItem::submenu("layer_stack.arrange", "Arrange", arrange));
+        }
+        items
+    }
+
     /// Leaves every muted layer for the scene to bring back, and says how
     /// many once none is left. A layer back on can bring sublayers of its
     /// own into the tree, which come in the next round.
@@ -462,18 +750,22 @@ impl Tool for LayerStack {
                 MenuItem::new(&format!("layer_stack.mute.{i}"), &label)
             })
             .collect();
-        vec![MenuItem::submenu(
-            "layer_stack",
-            "Layers",
-            vec![
-                MenuItem::submenu("layer_stack.target", "Edit target", targets),
-                MenuItem::submenu("layer_stack.mute", "Mute", mutes),
-                MenuItem::new("layer_stack.unmute_all", "Unmute all"),
-            ],
-        )]
+        let mut items = vec![
+            MenuItem::submenu("layer_stack.target", "Edit target", targets),
+            MenuItem::submenu("layer_stack.mute", "Mute", mutes),
+            MenuItem::new("layer_stack.unmute_all", "Unmute all"),
+        ];
+        // A live session's edits are its own: the stack stays as it is.
+        if session.live_session.is_none() {
+            items.extend(self.stack_items());
+        }
+        vec![MenuItem::submenu("layer_stack", "Layers", items)]
     }
 
     fn on_command(&mut self, ctx: &mut ToolContext<'_>, command: &str) -> Result<bool> {
+        if command == "dismiss" {
+            return Ok(self.form.take().is_some());
+        }
         let Some(rest) = command.strip_prefix("layer_stack.") else {
             return Ok(false);
         };
@@ -497,6 +789,16 @@ impl Tool for LayerStack {
         match act {
             "target" => target(ctx.scene, ctx.session, index)?,
             "mute" => toggle_mute(ctx.session, &self.layers, index),
+            "append" => self.append(ctx, index, false),
+            "append_here" => self.append(ctx, index, true),
+            "stronger" => self.arrange(ctx.session, index, SublayerEdit::Stronger),
+            "weaker" => self.arrange(ctx.session, index, SublayerEdit::Weaker),
+            "remove" => self.arrange(ctx.session, index, SublayerEdit::Remove),
+            "add" => self.form = self.layers.get(index).map(|l| LayerForm::add(index, l)),
+            "time" => {
+                let layer = self.layers.get(index).filter(|l| l.parent.is_some());
+                self.form = layer.map(|l| LayerForm::retime(index, l));
+            }
             _ => return Ok(false),
         }
         self.refresh(ctx.scene, ctx.session, true);
@@ -506,6 +808,9 @@ impl Tool for LayerStack {
     fn on_gesture(&mut self, ctx: &mut ToolContext<'_>, gesture: &Gesture) -> Result<bool> {
         if ctx.session.workspace != TREE_WORKSPACE {
             return self.notch_gesture(ctx, gesture);
+        }
+        if self.form_gesture(ctx, gesture) {
+            return Ok(true);
         }
         self.refresh(ctx.scene, ctx.session, true);
         let panel = self.panel(ctx, ctx.view.rect);
@@ -557,6 +862,11 @@ impl Tool for LayerStack {
     fn draw(&mut self, ctx: &mut ToolContext<'_>, viewport: &mut Viewport) -> Result<()> {
         let tree = ctx.session.workspace == TREE_WORKSPACE;
         self.refresh(ctx.scene, ctx.session, tree);
+        self.landed(ctx.session);
+        self.follow(ctx.session);
+        if !tree {
+            self.form = None;
+        }
         if self.unmuting.is_some() && ctx.session.outbox.is_empty() {
             self.refresh(ctx.scene, ctx.session, true);
             self.unmute_all(ctx.session);
@@ -575,8 +885,13 @@ impl Tool for LayerStack {
             self.scroll_to(panel, top);
             let mut list = std::mem::take(&mut viewport.editor_overlay);
             self.draw_tree(&mut list, panel);
-            viewport.editor_overlay = list;
             viewport.claims.push(panel);
+            if let Some(form) = &self.form {
+                let layout = form.layout(viewport.rect, ctx.session);
+                form.draw(&mut list, &layout);
+                viewport.claims.push(layout.panel);
+            }
+            viewport.editor_overlay = list;
             viewport.notch = None;
             return Ok(());
         }
@@ -591,7 +906,7 @@ impl Tool for LayerStack {
             if let Some(session) = &ctx.session.live_session {
                 rows.push(("live".into(), session.clone()));
             }
-            if let Some(unsaved) = unsaved(&self.layers) {
+            if let Some(unsaved) = unsaved(&self.layers, &self.files) {
                 rows.push(("unsaved".into(), unsaved));
             }
             // The outliner docked in Rig: Graph begins right under the first
@@ -623,6 +938,28 @@ impl Tool for LayerStack {
         }
         viewport.notch = self.notch;
         Ok(())
+    }
+
+    fn wants_text(&self) -> bool {
+        self.form.is_some()
+    }
+
+    /// The form is in front of whatever panel it opened over.
+    fn modal(&self) -> bool {
+        self.form.is_some()
+    }
+
+    fn on_text(&mut self, ctx: &mut ToolContext<'_>, input: &TextInput) -> Result<bool> {
+        self.landed(ctx.session);
+        let Some(form) = self.form.as_mut() else {
+            return Ok(false);
+        };
+        match form.field.apply(input) {
+            TextOutcome::Editing => form.note = form.problem(),
+            TextOutcome::Submitted(_) => self.submit(ctx.session),
+            TextOutcome::Cancelled => self.form = None,
+        }
+        Ok(true)
     }
 }
 

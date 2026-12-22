@@ -73,6 +73,34 @@ impl Error {
             message: message.into(),
         }
     }
+
+    /// The message for somebody at the screen ([`reason`]).
+    pub fn reason(&self) -> String {
+        reason(&self.message)
+    }
+}
+
+/// An error's text as the app shows it: without the status and the calls it
+/// came through, and each path as its last prim and property. The whole of
+/// it is in the log.
+pub fn reason(error: &str) -> String {
+    let mut text = error.to_string();
+    for lead in [
+        "InvalidArgument: ",
+        "NotFound: ",
+        "Error: ",
+        "commit: ",
+        "edit: ",
+    ] {
+        text = text.replace(lead, "");
+    }
+    text.split(' ')
+        .map(|word| match word.rsplit_once('/') {
+            Some((_, last)) if word.starts_with('/') => last,
+            _ => word,
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 impl fmt::Display for Error {

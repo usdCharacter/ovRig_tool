@@ -3145,13 +3145,15 @@ SdfLayerHandle
 HolderOver(const UsdProperty &property, const SdfLayerHandle &layer,
            const TfTokenVector &fields)
 {
-    for (const SdfPropertySpecHandle &spec : property.GetPropertyStack()) {
-        if (spec->GetLayer() == layer) {
+    // By the stack of layers, not the property's: `layer` may say nothing of
+    // it yet. What comes over an arc is under every layer of the stack.
+    for (const SdfLayerHandle &each : property.GetStage()->GetLayerStack()) {
+        if (each == layer) {
             break;
         }
         for (const TfToken &field : fields) {
-            if (spec->HasField(field)) {
-                return spec->GetLayer();
+            if (each->HasField(property.GetPath(), field)) {
+                return each;
             }
         }
     }
@@ -9057,7 +9059,10 @@ ovrig_edit_curve(ovrig_edit_t *edit, ovrig_path_id_t attribute,
         edit->ops.push_back(std::move(op));
         return OVRIG_OK;
     }
-    if (!ovrig::IsCurveAttribute(attr)) {
+    const bool plain = !ovrig::IsCurveAttribute(attr);
+    // What no curve can hold still has samples to move, copy and delete.
+    if (!attr || (plain && op.curve.kind != OVRIG_CURVE_SHIFT_KEYS &&
+                  op.curve.kind != OVRIG_CURVE_DELETE_KEYS)) {
         return Fail(OVRIG_INVALID_ARGUMENT,
                     "ovrig_edit_curve: " + op.path.GetString() +
                         " is not an animatable float, double or half");
@@ -9075,11 +9080,17 @@ ovrig_edit_curve(ovrig_edit_t *edit, ovrig_path_id_t attribute,
         edit->ops.push_back(std::move(op));
         return OVRIG_OK;
     }
-    TsSpline spline = ovrig::CurveSpline(attr);
     std::string why;
-    const ovrig_status_t status =
-        ovrig::ApplyCurveOp(&spline, ovrig::IsSampledCurve(attr), c,
-                            ovrig::AttributeNumber(attr, c.time), &why);
+    ovrig_status_t status = OVRIG_OK;
+    if (plain) {
+        ovrig::Samples samples = ovrig::ReadSamples(attr);
+        status = ovrig::ApplySampleOp(&samples, c, &why);
+    } else {
+        TsSpline spline = ovrig::CurveSpline(attr);
+        status = ovrig::ApplyCurveOp(&spline, ovrig::IsSampledCurve(attr), c,
+                                     ovrig::AttributeNumber(attr, c.time),
+                                     &why);
+    }
     if (status != OVRIG_OK) {
         return Fail(OVRIG_INVALID_ARGUMENT,
                     "ovrig_edit_curve: " + op.path.GetString() + " " + why);

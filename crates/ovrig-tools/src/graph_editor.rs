@@ -525,6 +525,9 @@ pub struct GraphEditor {
     active_layer: bool,
     // Channels the active layer has no curve for.
     missing: usize,
+    /// Nothing selected has a channel to draw a curve of, and whether what
+    /// is selected is animated all the same.
+    plain: Option<bool>,
     // Sits in a lane on the timeline's frame axis and leaves the scene.
     docked: bool,
     buffers: Vec<Buffer>,
@@ -1117,6 +1120,7 @@ impl GraphEditor {
         let only_active = self.active_layer;
         let mut curves = Vec::new();
         let mut missing = 0;
+        let mut drawable = false;
         for &prim in session.selection.items() {
             let path = scene.path_text(prim).unwrap_or_default();
             let short = path.rsplit('/').next().unwrap_or("").to_string();
@@ -1124,6 +1128,7 @@ impl GraphEditor {
                 if channel.config || channel.value_type != ChannelType::Float {
                     continue;
                 }
+                drawable = true;
                 let leaf = channel.name.rsplit(':').next().unwrap_or(&channel.name);
                 // The channel's own curve, then the one each animation
                 // layer keys it with. With only the active layer asked for,
@@ -1165,6 +1170,10 @@ impl GraphEditor {
             }
         }
         self.missing = missing;
+        self.plain = match drawable {
+            true => None,
+            false => Some(!scene.key_times(session.selection.items()).is_empty()),
+        };
         if curves != self.curves {
             // A curve is its keys and its ends: the same ones draw the same.
             self.samples.clear();
@@ -1457,7 +1466,7 @@ impl GraphEditor {
                 true
             }
             Err(error) => {
-                self.note = Some(error.to_string());
+                self.note = Some(error.reason());
                 false
             }
         }
@@ -2438,6 +2447,14 @@ impl GraphEditor {
                     "{} channels are not on the active layer yet: key them in the viewport",
                     self.missing
                 )
+            } else if let Some(keyed) = self.plain {
+                let drawn = "Only rig controls have curves here";
+                match keyed {
+                    true => format!(
+                        "{drawn}: this prim's keys are on the timeline, their values in the outliner"
+                    ),
+                    false => format!("{drawn}, and none is selected"),
+                }
             } else {
                 "No keys on the selection yet: I keys its channels here".to_string()
             };

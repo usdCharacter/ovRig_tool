@@ -7,16 +7,17 @@ use ovrig_core::{Command, Transaction};
 use ovrig_sys as sys;
 use ovrig_types::math::{self, Avars, RotationOrder};
 use ovrig_types::{
-    AnimBlend, AnimLayer, AnimLayerEdit, AppendPlan, ArcArm, ArcKind, Change, ChangeKind, Channel, ChannelKind,
-    ChannelType, CompositionArc, ControlFrame, CurveEdit, CurveInfo, CurveSource, Deformer, Error,
-    ExecKind, ExecOp, Extrapolation, FileLayer, FrameState, GuideLine, Interp, Key, KeySide,
-    LayerInfo, LayerText, Limb, MeshHit, MeshTopology, MoverInfo, OperatorCaps, OperatorType,
-    Opinion, OpinionKind, PathId, Picker, PickerButton, PickerButtonKind, PickerPanel, Pose,
-    PoseInterpolator, PoseReader, PoseType, PrimInfo, Primvar, ProfileOp, ProfileReport,
-    ProfileScope, PropertyInfo, Result, Rgba, RigRole, RootAssets, SkinLayout, SpaceSwitch,
-    StackArc, StackOpinion, Status, SublayerEdit, Subset, SubsetEdit, SubsetElement, SurfaceReach, Tangent,
-    TextError, TextLayer, TimeRange, TouchFace, TouchHit, TouchMesh, TouchRegion, ValueSource,
-    Variant, Vec2, Visibility, WeightEdit, WeightKind, WeightNode, ABI_VERSION,
+    AnimBlend, AnimLayer, AnimLayerEdit, AppendPlan, ArcArm, ArcKind, Change, ChangeKind, Channel,
+    ChannelKind, ChannelType, CompositionArc, ControlFrame, CurveEdit, CurveInfo, CurveSource,
+    Deformer, Error, ExecKind, ExecOp, Extrapolation, FileLayer, FrameState, GuideLine, Interp,
+    Key, KeySide, LayerInfo, LayerText, Limb, MeshHit, MeshTopology, MoverInfo, OperatorCaps,
+    OperatorType, Opinion, OpinionKind, PathId, Picker, PickerButton, PickerButtonKind,
+    PickerPanel, Pose, PoseInterpolator, PoseReader, PoseType, PrimInfo, Primvar, ProfileOp,
+    ProfileReport, ProfileScope, PropertyInfo, Result, Rgba, RigRole, RootAssets, SkinLayout,
+    SpaceSwitch, StackArc, StackOpinion, Status, SublayerEdit, Subset, SubsetEdit, SubsetElement,
+    SurfaceReach, Tangent, TextError, TextLayer, TimeRange, TouchFace, TouchHit, TouchMesh,
+    TouchRegion, ValueSource, Variant, Vec2, Visibility, WeightEdit, WeightKind, WeightNode,
+    ABI_VERSION,
 };
 
 fn last_error(context: &str) -> String {
@@ -1030,7 +1031,10 @@ impl NativeScene {
             Command::AppendLayer { layer, time } => unsafe {
                 sys::ovrig_edit_append_layer(edit, *layer, time.unwrap_or(f64::NAN))
             },
-            Command::Sublayer { layer, edit: change } => {
+            Command::Sublayer {
+                layer,
+                edit: change,
+            } => {
                 let (what, path, offset, scale) = match change {
                     SublayerEdit::Add {
                         path,

@@ -7,8 +7,8 @@
 //! `ovrig_edit_commit`), so undo and redo stay the scene's.
 
 use ovrig_types::{
-    AnimLayerEdit, ArcArm, ArcKind, Change, CurveEdit, NewArc, OpinionKind, PathId, SubsetEdit,
-    SublayerEdit, TimeRange, WeightEdit,
+    AnimLayerEdit, ArcArm, ArcKind, Change, CurveEdit, NewArc, OpinionKind, PathId, SublayerEdit,
+    SubsetEdit, TimeRange, WeightEdit,
 };
 use std::collections::{BTreeSet, VecDeque};
 

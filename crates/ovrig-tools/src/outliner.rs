@@ -1530,7 +1530,7 @@ impl Outliner {
             return;
         }
         if let Err(error) = self.submit(ctx) {
-            ctx.session.said = Some(error.to_string());
+            ctx.session.said = Some(error.reason());
         }
         if let Some(typing) = self.typing.take() {
             let why = typing.note.unwrap_or_default();

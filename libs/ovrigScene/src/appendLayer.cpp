@@ -136,23 +136,35 @@ JoinCurves(const Take &below, const TsSpline &take, double start, double end,
     return out;
 }
 
+// What samples of an attribute's type read at a time, joined as the stage
+// joins them.
+VtValue
+Between(const UsdAttribute &attr, const Samples &samples, double time)
+{
+    const auto next = samples.upper_bound(time + kSameTime);
+    const VtValue held =
+        next == samples.begin() ? next->second : std::prev(next)->second;
+    const UsdStageRefPtr aside = UsdStage::CreateInMemory();
+    aside->SetInterpolationType(attr.GetStage()->GetInterpolationType());
+    const UsdAttribute alone =
+        aside->DefinePrim(SdfPath("/Aside"))
+            .CreateAttribute(TfToken("value"), attr.GetTypeName());
+    for (const auto &[at, value] : samples) {
+        alone.Set(value, UsdTimeCode(at));
+    }
+    VtValue shown;
+    return alone.Get(&shown, UsdTimeCode(time)) ? shown : held;
+}
+
 Samples
 JoinSamples(const UsdAttribute &attr, const Take &below, const Samples &take,
-            double start, double end, bool alone)
+            double start, double end)
 {
     Samples out = below.samples;
     const double before = start - 1.0;
     VtValue value = below.still;
     if (!out.empty()) {
-        // The stage reads between samples where the take is not in the way.
-        auto it = out.upper_bound(before + kSameTime);
-        value = it == out.begin() ? it->second : std::prev(it)->second;
-        if (alone) {
-            VtValue shown;
-            if (attr.Get(&shown, UsdTimeCode(before))) {
-                value = shown;
-            }
-        }
+        value = Between(attr, out, before);
     }
     const auto held = out.lower_bound(before - kSameTime);
     if (!value.IsEmpty() &&
@@ -192,9 +204,6 @@ PlanAppend(const UsdStageRefPtr &stage, const SdfLayerRefPtr &source,
     double first = std::numeric_limits<double>::infinity();
     double last = -first;
     double shown = -first; // the last key of what is there already
-    const auto stack = stage->GetLayerStack();
-    const bool alone = std::find(stack.begin(), stack.end(),
-                                 SdfLayerHandle(source)) == stack.end();
     for (const SdfPath &path : paths) {
         Take take = ReadTake(source, path, when);
         if (!take.Animated()) {
@@ -249,7 +258,7 @@ PlanAppend(const UsdStageRefPtr &stage, const SdfLayerRefPtr &source,
                 take.emplace(shift * time, std::move(value));
             }
             channel.samples = JoinSamples(attr, pair.below, take, out->start,
-                                          out->end, alone && attr);
+                                          out->end);
         }
         out->channels.push_back(std::move(channel));
     }

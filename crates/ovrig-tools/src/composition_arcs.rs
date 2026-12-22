@@ -7,7 +7,7 @@
 //! lists its choices, whatever layer or arc brings the set, with the one the
 //! stage shows marked; a tap on another selects it in the edit target, as
 //! does the marking menu's Variants. A list longer than its place scrolls,
-//! with the wheel or a drag. An asset that is also given a prim or a time
+//! with the wheel or a drag. An arc that is also given a prim or a time
 //! offset takes two rows, so neither hides the other, a long path gives up
 //! its beginning, and a tap on an arc says it in full. A row's arrows make an arc stronger or
 //! weaker within its list op and its cross removes it, each as one undo
@@ -26,7 +26,8 @@
 //! strongest (prepend) or weakest (append) in its list op.
 //!
 //! Replaces: compositionArcsModel, compositionArcsUI, outlinerArcMenu.
-//! Editing an arc in place, sublayers and relocates are still to come.
+//! Sublayers are on the layer stack's menu. Editing an arc in place and
+//! relocates are still to come.
 
 use crate::file::browser::wrap;
 use crate::layer_stack::{thumb, Column};
@@ -59,19 +60,19 @@ pub const WIDTH: f32 = 360.0;
 /// The panel's header, which names the prim.
 const HEAD: f32 = 24.0;
 const CELL: f32 = 22.0;
-const FORM_WIDTH: f32 = 400.0;
-const BUTTON: f32 = 64.0;
+pub(crate) const FORM_WIDTH: f32 = 400.0;
+pub(crate) const BUTTON: f32 = 64.0;
 const LAYER: u32 = layers::EDITOR;
 /// The form is in front of every panel, and shows none of them through.
-const FORM: u32 = LAYER + 9;
-const FORM_BACK: Rgba = Rgba::new(0.1, 0.11, 0.12, 1.0);
+pub(crate) const FORM: u32 = LAYER + 9;
+pub(crate) const FORM_BACK: Rgba = Rgba::new(0.1, 0.11, 0.12, 1.0);
 /// The height of a line of the form's note, and the most it has.
 const NOTE_LINE: f32 = 17.0;
 const NOTE_LINES: usize = 4;
 
-const DIM: Rgba = Rgba::new(0.55, 0.56, 0.6, 1.0);
-const HEADER: Rgba = Rgba::new(0.95, 0.62, 0.18, 1.0);
-const WARN: Rgba = Rgba::new(0.95, 0.45, 0.35, 1.0);
+pub(crate) const DIM: Rgba = Rgba::new(0.55, 0.56, 0.6, 1.0);
+pub(crate) const HEADER: Rgba = Rgba::new(0.95, 0.62, 0.18, 1.0);
+pub(crate) const WARN: Rgba = Rgba::new(0.95, 0.45, 0.35, 1.0);
 
 /// The tool.
 pub fn tool() -> Box<dyn Tool> {
@@ -93,6 +94,16 @@ pub enum Line {
     Choice(usize),
 }
 
+/// Whether an arc takes a second row: for the prim or the time offset an
+/// asset is also given, or the time offset a prim of this stage is, so
+/// neither hides the other.
+fn has_place(arc: &CompositionArc) -> bool {
+    match arc.asset.is_empty() {
+        true => !arc.target.is_empty() && !arc.timing().is_empty(),
+        false => !arc.place().is_empty(),
+    }
+}
+
 /// The panel's lines: the variant sets' choices, then the arcs grouped by
 /// layer.
 pub fn lines(arcs: &[CompositionArc], variants: &[Variant]) -> Vec<Line> {
@@ -112,7 +123,7 @@ pub fn lines(arcs: &[CompositionArc], variants: &[Variant]) -> Vec<Line> {
             last = Some(arc.layer);
         }
         out.push(Line::Arc(i));
-        if !arc.asset.is_empty() && !arc.place().is_empty() {
+        if has_place(arc) {
             out.push(Line::Place(i));
         }
     }
@@ -141,11 +152,8 @@ fn row_text(arc: &CompositionArc, width: f32) -> String {
     match arc.kind {
         ArcKind::VariantSet => font::fit(&arc.summary(), width, 13.0),
         _ if !arc.asset.is_empty() => inside("@", &arc.asset, "@"),
-        ArcKind::Inherit | ArcKind::Specialize => inside("<", &arc.target, ">"),
-        _ => {
-            let timing = arc.timing();
-            inside("<", &arc.target, &format!(">{timing}"))
-        }
+        _ if has_place(arc) || arc.timing().is_empty() => inside("<", &arc.target, ">"),
+        _ => inside("<", &arc.target, &format!(">{}", arc.timing())),
     }
 }
 
@@ -153,7 +161,8 @@ fn row_text(arc: &CompositionArc, width: f32) -> String {
 /// up its beginning first, and the time offset.
 fn place_text(arc: &CompositionArc, width: f32) -> String {
     let timing = arc.timing();
-    if arc.target.is_empty() {
+    // A prim of this stage is on the row above.
+    if arc.target.is_empty() || arc.asset.is_empty() {
         return font::fit(timing.trim_start(), width, 13.0);
     }
     let around = font::width("<>", 13.0) + font::width(&timing, 13.0);
@@ -365,6 +374,40 @@ pub fn prompt(kind: ArcKind, step: Step, has_asset: bool) -> String {
     }
 }
 
+/// A time offset, then a scale when there is one, as typed.
+pub(crate) fn parse_timing(text: &str) -> std::result::Result<(f64, f64), String> {
+    let mut numbers = Vec::new();
+    for word in text.split(|c: char| c == ',' || c.is_whitespace()) {
+        if word.is_empty() {
+            continue;
+        }
+        match word.parse::<f64>() {
+            Ok(number) if number.is_finite() => numbers.push(number),
+            _ => return Err(format!("'{word}' is not a number.")),
+        }
+    }
+    let scale = numbers.get(1).copied().unwrap_or(1.0);
+    if numbers.len() > 2 {
+        return Err("Give an offset, then a scale if it is not 1.".into());
+    }
+    if scale <= 0.0 {
+        return Err("A scale is above 0.".into());
+    }
+    Ok((numbers.first().copied().unwrap_or(0.0), scale))
+}
+
+/// A button of a form over the panels.
+pub(crate) fn form_button(list: &mut DrawList, rect: Rect, text: &str, colour: Rgba) {
+    list.rect(rect, 4.0, theme::NONE, theme::LINE, FORM + 1);
+    list.text(
+        Vec2::new(rect.min.x + 8.0, rect.min.y + 7.0),
+        13.0,
+        colour,
+        &font::fit(text, rect.width() - 12.0, 13.0),
+        FORM + 2,
+    );
+}
+
 /// Puts what was typed into a field into the arc, or says why it does not
 /// read.
 pub fn store(arc: &mut NewArc, step: Step, text: &str) -> std::result::Result<(), String> {
@@ -372,23 +415,7 @@ pub fn store(arc: &mut NewArc, step: Step, text: &str) -> std::result::Result<()
         Step::Asset => arc.asset = text.trim().to_string(),
         Step::Target => arc.target = text.trim().to_string(),
         Step::Offset => {
-            let numbers: Vec<&str> = text
-                .split(|c: char| c == ',' || c.is_whitespace())
-                .filter(|s| !s.is_empty())
-                .collect();
-            if numbers.len() > 2 {
-                return Err("Give an offset, then a scale if it is not 1.".into());
-            }
-            let parse = |s: &str| {
-                s.parse::<f64>()
-                    .map_err(|_| format!("'{s}' is not a number."))
-            };
-            arc.offset = numbers
-                .first()
-                .map(|s| parse(s))
-                .transpose()?
-                .unwrap_or(0.0);
-            arc.scale = numbers.get(1).map(|s| parse(s)).transpose()?.unwrap_or(1.0);
+            (arc.offset, arc.scale) = parse_timing(text)?;
         }
         Step::Variants => {
             arc.variants = text
@@ -610,25 +637,15 @@ impl Form {
             FORM + 1,
         );
         self.field.draw(list, &layout.field, FORM);
-        let button = |list: &mut DrawList, rect: Rect, text: &str, colour: Rgba| {
-            list.rect(rect, 4.0, theme::NONE, theme::LINE, FORM + 1);
-            list.text(
-                Vec2::new(rect.min.x + 8.0, rect.min.y + 7.0),
-                13.0,
-                colour,
-                &font::fit(text, rect.width() - 12.0, 13.0),
-                FORM + 2,
-            );
-        };
-        button(list, layout.strength, self.strength_text(), theme::TEXT);
-        button(list, layout.cancel, "Cancel", DIM);
+        form_button(list, layout.strength, self.strength_text(), theme::TEXT);
+        form_button(list, layout.cancel, "Cancel", DIM);
         let next = if self.last() { "Add" } else { "Next" };
         let colour = if self.note.is_some() && self.missing.is_none() {
             DIM
         } else {
             theme::ACTIVE
         };
-        button(list, layout.next, next, colour);
+        form_button(list, layout.next, next, colour);
         let lines = self.note_lines(layout.note.width() - 4.0);
         for (n, line) in lines.iter().enumerate() {
             list.text(
@@ -814,7 +831,7 @@ struct CompositionArcs {
 }
 
 /// The room the form has: beside the docked outliner and text editor.
-fn form_room(pane: Rect, session: &Session) -> Rect {
+pub(crate) fn form_room(pane: Rect, session: &Session) -> Rect {
     let room = if session.undocked.contains(Panel::Outliner) {
         pane
     } else {

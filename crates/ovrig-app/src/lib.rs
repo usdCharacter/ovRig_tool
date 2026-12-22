@@ -224,30 +224,12 @@ const WARM_BUDGET_MS: f64 = 2.0;
 /// How long a note about a declined input stays up, in seconds.
 pub const NOTICE_SECONDS: f64 = 5.0;
 
-/// A declined input's message as the viewport shows it: the reason
-/// without the status and the calls it came through, cut to one line.
+/// A declined input's message as the viewport shows it: the reason, cut to
+/// one line.
 fn notice_text(error: &str) -> String {
-    let mut text = error.to_string();
-    for lead in [
-        "InvalidArgument: ",
-        "NotFound: ",
-        "Error: ",
-        "commit: ",
-        "edit: ",
-    ] {
-        text = text.replace(lead, "");
-    }
-    // A path is its last prim and property: the rest is in the log.
-    text = text
-        .split(' ')
-        .map(|word| match word.rsplit_once('/') {
-            Some((_, last)) if word.starts_with('/') => last,
-            _ => word,
-        })
-        .collect::<Vec<_>>()
-        .join(" ");
+    let text = ovrig_types::reason(error);
     if text.chars().count() > 150 {
-        text = text.chars().take(147).collect::<String>() + "...";
+        return text.chars().take(147).collect::<String>() + "...";
     }
     text
 }

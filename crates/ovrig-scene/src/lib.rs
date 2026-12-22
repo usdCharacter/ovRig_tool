@@ -9,16 +9,16 @@
 use ovrig_core::{Command, Commit, Session, Step, TextReply, TextRequest, Transaction};
 use ovrig_types::math::{self, Avars, RotationOrder};
 use ovrig_types::{
-    AnimBlend, AnimLayer, AnimLayerEdit, AppendPlan, ArcArm, ArcKind, Change, ChangeKind, Channel, ChannelKind,
-    ChannelType, CompositionArc, ControlFrame, CurveEdit, CurveInfo, CurveSource, Deformer, Error,
-    ExecKind, ExecOp, FileLayer, FrameState, Generation, GuideLine, Interp, Key, LayerInfo,
-    LayerText, Limb, Matrix4, MeshHit, MeshTopology, MoverInfo, NewArc, OperatorCaps, OperatorType,
-    Opinion, OpinionKind, PathId, Picker, PickerButton, PickerButtonKind, PickerPanel, Pose,
-    PoseInterpolator, PoseReader, PoseType, PrimInfo, ProfileOp, ProfileReport, ProfileScope,
-    PropertyInfo, Result, Rgba, RigRole, RootAssets, SkinLayout, SpaceSwitch, StackArc,
-    StackOpinion, Status, Subset, SubsetEdit, SubsetElement, SurfaceReach, TextError, TextLayer,
-    TimeRange, TouchFace, TouchHit, TouchMesh, TouchRegion, ValueSource, Variant, Vec2, Visibility,
-    WeightEdit, WeightKind, WeightNode,
+    AnimBlend, AnimLayer, AnimLayerEdit, AppendPlan, ArcArm, ArcKind, Change, ChangeKind, Channel,
+    ChannelKind, ChannelType, CompositionArc, ControlFrame, CurveEdit, CurveInfo, CurveSource,
+    Deformer, Error, ExecKind, ExecOp, FileLayer, FrameState, Generation, GuideLine, Interp, Key,
+    LayerInfo, LayerText, Limb, Matrix4, MeshHit, MeshTopology, MoverInfo, NewArc, OperatorCaps,
+    OperatorType, Opinion, OpinionKind, PathId, Picker, PickerButton, PickerButtonKind,
+    PickerPanel, Pose, PoseInterpolator, PoseReader, PoseType, PrimInfo, ProfileOp, ProfileReport,
+    ProfileScope, PropertyInfo, Result, Rgba, RigRole, RootAssets, SkinLayout, SpaceSwitch,
+    StackArc, StackOpinion, Status, Subset, SubsetEdit, SubsetElement, SurfaceReach, TextError,
+    TextLayer, TimeRange, TouchFace, TouchHit, TouchMesh, TouchRegion, ValueSource, Variant, Vec2,
+    Visibility, WeightEdit, WeightKind, WeightNode,
 };
 use std::collections::HashMap;
 
