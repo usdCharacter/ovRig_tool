@@ -9,7 +9,7 @@
 use ovrig_core::{Command, Commit, Session, Step, TextReply, TextRequest, Transaction};
 use ovrig_types::math::{self, Avars, RotationOrder};
 use ovrig_types::{
-    AnimBlend, AnimLayer, AnimLayerEdit, ArcArm, ArcKind, Change, ChangeKind, Channel, ChannelKind,
+    AnimBlend, AnimLayer, AnimLayerEdit, AppendPlan, ArcArm, ArcKind, Change, ChangeKind, Channel, ChannelKind,
     ChannelType, CompositionArc, ControlFrame, CurveEdit, CurveInfo, CurveSource, Deformer, Error,
     ExecKind, ExecOp, FileLayer, FrameState, Generation, GuideLine, Interp, Key, LayerInfo,
     LayerText, Limb, Matrix4, MeshHit, MeshTopology, MoverInfo, NewArc, OperatorCaps, OperatorType,
@@ -403,6 +403,7 @@ pub trait Scene {
                 identifier,
                 parent: (i > 0).then_some(0),
                 depth: u32::from(i > 0),
+                scale: 1.0,
                 ..LayerInfo::default()
             })
             .collect()
@@ -504,6 +505,16 @@ pub trait Scene {
     /// session's layer for everyone.
     fn live_carries_curves(&self) -> bool {
         false
+    }
+
+    /// What appending a layer's animation would do: its first key at
+    /// `time`, or a frame after the last key it follows.
+    fn append_plan(&mut self, layer: u32, time: Option<f64>) -> Result<AppendPlan> {
+        let _ = (layer, time);
+        Err(Error::new(
+            Status::Unavailable,
+            "Appending a layer's animation needs a USD scene",
+        ))
     }
 
     /// Mutes or unmutes a layer, by its index, and with it everything it
@@ -3137,6 +3148,9 @@ impl Scene for NullScene {
                 missing: false,
                 dirty: self.unsaved[i],
                 edit_target: false,
+                place: DEMO_LAYERS[..i].iter().filter(|l| l.1 == *parent).count(),
+                offset: 0.0,
+                scale: 1.0,
             });
         }
         let target = self.edit_target as usize;
@@ -3260,7 +3274,7 @@ impl Scene for NullScene {
                         prim,
                     });
                 }
-                Command::Clear { attribute } => {
+                Command::Clear { attribute } | Command::Rest { attribute } => {
                     self.values.retain(|(id, _), _| id != attribute);
                     self.value_layers.remove(attribute);
                     changes.push(Change {
@@ -3292,6 +3306,13 @@ impl Scene for NullScene {
                         kind: ChangeKind::Structure,
                         prim: *prim,
                     });
+                }
+                Command::AppendLayer { .. } | Command::Sublayer { .. } => {
+                    self.restore_silently(before);
+                    return Err(Error::new(
+                        Status::Unavailable,
+                        "Changing the layers needs a USD scene",
+                    ));
                 }
                 Command::AddArc { prim, arc } => {
                     if let Err(error) = self.add_arc(*prim, arc) {

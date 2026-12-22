@@ -13,7 +13,7 @@
 use crate::graph_editor::GraphEditor;
 use ovrig_core::{Command, Session, Transaction};
 use ovrig_scene::Scene;
-use ovrig_types::{ChannelType, CurveEdit, Error, Key, PathId, Result, Status};
+use ovrig_types::{ChannelType, CurveEdit, Error, Key, PathId, Result, Status, ValueSource};
 
 /// The undo label of a move.
 pub const MOVE_LABEL: &str = "Move Keys";
@@ -34,14 +34,15 @@ pub fn shifted(
     delta: f64,
     copy: bool,
 ) -> Option<std::result::Result<Vec<Key>, f64>> {
-    let going = |key: &Key| frames.contains(&key.time);
+    let same = |a: f64, b: f64| (a - b).abs() < ON_FRAME;
+    let going = |key: &Key| frames.iter().any(|f| same(*f, key.time));
     if !keys.iter().any(going) {
         return None;
     }
     let mut out: Vec<Key> = keys.iter().filter(|k| copy || !going(k)).copied().collect();
     for key in keys.iter().filter(|k| going(k)) {
         let time = key.time + delta;
-        if out.iter().any(|k| k.time == time) {
+        if out.iter().any(|k| same(k.time, time)) {
             return Some(Err(time));
         }
         out.push(Key { time, ..*key });
@@ -92,6 +93,21 @@ impl LaneKeys {
                 out.timed.extend(&layer);
                 out.curves.extend(layer);
             } else {
+                // Whatever else of the prim is animated shows in the lane
+                // too: a plain prim's transform, its visibility.
+                for property in scene.properties(prim) {
+                    let animated = matches!(
+                        property.source,
+                        ValueSource::Samples | ValueSource::Spline | ValueSource::Clips
+                    );
+                    if animated
+                        && !property.relationship
+                        && property.links == 0
+                        && !own.contains(&property.path)
+                    {
+                        own.push(property.path);
+                    }
+                }
                 out.timed.push(prim);
                 out.curves.extend(own);
             }
@@ -119,6 +135,50 @@ impl LaneKeys {
     }
 }
 
+fn taken(frame: f64, copy: bool) -> Error {
+    let verb = if copy { "copied" } else { "moved" };
+    let frame = (frame * 1000.0).round() / 1000.0;
+    Error::new(
+        Status::InvalidArgument,
+        format!("Key not {verb}: frame {frame} already has a key."),
+    )
+}
+
+/// The move of the keys of an attribute no curve is drawn of, a vector or a
+/// token held in time samples, under the rule [`shifted`] keeps.
+fn shift_samples(
+    scene: &mut dyn Scene,
+    attribute: PathId,
+    frames: &[f64],
+    delta: f64,
+    copy: bool,
+) -> Result<Option<Command>> {
+    let keys: Vec<Key> = scene
+        .key_times(&[attribute])
+        .into_iter()
+        .map(|time| Key {
+            time,
+            ..Key::default()
+        })
+        .collect();
+    match shifted(&keys, frames, delta, copy) {
+        None => Ok(None),
+        Some(Err(frame)) => Err(taken(frame, copy)),
+        Some(Ok(_)) => Ok(Some(Command::EditCurve {
+            attribute,
+            edit: CurveEdit::ShiftKeys {
+                times: keys
+                    .iter()
+                    .map(|k| k.time)
+                    .filter(|t| frames.iter().any(|f| (f - t).abs() < ON_FRAME))
+                    .collect(),
+                dt: delta,
+                copy,
+            },
+        })),
+    }
+}
+
 /// Moves, or copies, the selection's keys at `frames` by `delta` frames as
 /// one undo step. `Ok(false)` when there was nothing to move.
 pub fn shift_keys(
@@ -134,16 +194,13 @@ pub fn shift_keys(
     let mut commands = Vec::new();
     for attribute in LaneKeys::read(scene, session.selection.items()).curves {
         if !scene.curve(attribute).is_some_and(|info| info.editable) {
+            commands.extend(shift_samples(scene, attribute, frames, delta, copy)?);
             continue;
         }
         match shifted(&scene.curve_keys(attribute), frames, delta, copy) {
             None => {}
             Some(Err(frame)) => {
-                let verb = if copy { "copied" } else { "moved" };
-                return Err(Error::new(
-                    Status::InvalidArgument,
-                    format!("Key not {verb}: frame {frame} already has a key."),
-                ));
+                return Err(taken(frame, copy));
             }
             Some(Ok(keys)) => commands.push(Command::EditCurve {
                 attribute,
@@ -168,13 +225,18 @@ pub fn shift_keys(
 pub fn delete_keys(scene: &mut dyn Scene, session: &mut Session, frames: &[f64]) -> Result<bool> {
     let mut commands = Vec::new();
     for attribute in LaneKeys::read(scene, session.selection.items()).curves {
-        if !scene.curve(attribute).is_some_and(|info| info.editable) {
-            continue;
-        }
-        let times: Vec<f64> = scene
-            .curve_keys(attribute)
-            .iter()
-            .map(|key| key.time)
+        let editable = scene.curve(attribute).is_some_and(|info| info.editable);
+        let times: Vec<f64> = if editable {
+            scene
+                .curve_keys(attribute)
+                .iter()
+                .map(|key| key.time)
+                .collect()
+        } else {
+            scene.key_times(&[attribute])
+        };
+        let times: Vec<f64> = times
+            .into_iter()
             .filter(|time| frames.iter().any(|f| (f - time).abs() < ON_FRAME))
             .collect();
         if !times.is_empty() {

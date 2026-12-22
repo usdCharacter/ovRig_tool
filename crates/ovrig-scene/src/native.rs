@@ -7,14 +7,14 @@ use ovrig_core::{Command, Transaction};
 use ovrig_sys as sys;
 use ovrig_types::math::{self, Avars, RotationOrder};
 use ovrig_types::{
-    AnimBlend, AnimLayer, AnimLayerEdit, ArcArm, ArcKind, Change, ChangeKind, Channel, ChannelKind,
+    AnimBlend, AnimLayer, AnimLayerEdit, AppendPlan, ArcArm, ArcKind, Change, ChangeKind, Channel, ChannelKind,
     ChannelType, CompositionArc, ControlFrame, CurveEdit, CurveInfo, CurveSource, Deformer, Error,
     ExecKind, ExecOp, Extrapolation, FileLayer, FrameState, GuideLine, Interp, Key, KeySide,
     LayerInfo, LayerText, Limb, MeshHit, MeshTopology, MoverInfo, OperatorCaps, OperatorType,
     Opinion, OpinionKind, PathId, Picker, PickerButton, PickerButtonKind, PickerPanel, Pose,
     PoseInterpolator, PoseReader, PoseType, PrimInfo, Primvar, ProfileOp, ProfileReport,
     ProfileScope, PropertyInfo, Result, Rgba, RigRole, RootAssets, SkinLayout, SpaceSwitch,
-    StackArc, StackOpinion, Status, Subset, SubsetEdit, SubsetElement, SurfaceReach, Tangent,
+    StackArc, StackOpinion, Status, SublayerEdit, Subset, SubsetEdit, SubsetElement, SurfaceReach, Tangent,
     TextError, TextLayer, TimeRange, TouchFace, TouchHit, TouchMesh, TouchRegion, ValueSource,
     Variant, Vec2, Visibility, WeightEdit, WeightKind, WeightNode, ABI_VERSION,
 };
@@ -391,6 +391,12 @@ fn raw_curve_op(edit: &CurveEdit) -> RawCurveOp<'_> {
         }
         CurveEdit::DeleteKeys { times } => {
             op.kind = sys::OVRIG_CURVE_DELETE_KEYS;
+            times
+        }
+        CurveEdit::ShiftKeys { times, dt, copy } => {
+            op.kind = sys::OVRIG_CURVE_SHIFT_KEYS;
+            op.dt = *dt;
+            op.copy = u8::from(*copy);
             times
         }
         CurveEdit::Tangents {
@@ -1018,6 +1024,38 @@ impl NativeScene {
             },
             // SAFETY: as above.
             Command::Clear { attribute } => unsafe { sys::ovrig_edit_clear(edit, attribute.0) },
+            // SAFETY: as above.
+            Command::Rest { attribute } => unsafe { sys::ovrig_edit_rest(edit, attribute.0) },
+            // SAFETY: as above.
+            Command::AppendLayer { layer, time } => unsafe {
+                sys::ovrig_edit_append_layer(edit, *layer, time.unwrap_or(f64::NAN))
+            },
+            Command::Sublayer { layer, edit: change } => {
+                let (what, path, offset, scale) = match change {
+                    SublayerEdit::Add {
+                        path,
+                        offset,
+                        scale,
+                    } => (sys::OVRIG_SUBLAYER_ADD, path.as_str(), *offset, *scale),
+                    SublayerEdit::Remove => (sys::OVRIG_SUBLAYER_REMOVE, "", 0.0, 1.0),
+                    SublayerEdit::Stronger => (sys::OVRIG_SUBLAYER_STRONGER, "", 0.0, 1.0),
+                    SublayerEdit::Weaker => (sys::OVRIG_SUBLAYER_WEAKER, "", 0.0, 1.0),
+                    SublayerEdit::Time { offset, scale } => {
+                        (sys::OVRIG_SUBLAYER_TIME, "", *offset, *scale)
+                    }
+                };
+                // SAFETY: as above; the path is borrowed for the call.
+                unsafe {
+                    sys::ovrig_edit_sublayer(
+                        edit,
+                        *layer,
+                        what,
+                        sys::ovrig_str_t::borrowed(path),
+                        offset,
+                        scale,
+                    )
+                }
+            }
             // SAFETY: as above; the key is borrowed for the call.
             Command::ClearOpinion {
                 layer,
@@ -1671,6 +1709,9 @@ impl Scene for NativeScene {
                 missing: raw.missing,
                 dirty: raw.dirty,
                 edit_target: raw.edit_target,
+                place: raw.place as usize,
+                offset: raw.offset,
+                scale: raw.scale,
             })
             .collect()
     }
@@ -1811,6 +1852,23 @@ impl Scene for NativeScene {
 
     fn live_carries_curves(&self) -> bool {
         self.live && self.live_curves
+    }
+
+    fn append_plan(&mut self, layer: u32, time: Option<f64>) -> Result<AppendPlan> {
+        let mut raw = sys::ovrig_append_plan_t::default();
+        // SAFETY: raw outlives the call.
+        check(
+            unsafe {
+                sys::ovrig_scene_append_plan(self.raw, layer, time.unwrap_or(f64::NAN), &mut raw)
+            },
+            "append_plan",
+        )?;
+        Ok(AppendPlan {
+            start: raw.start,
+            end: raw.end,
+            channels: raw.channels as usize,
+            skipped: raw.skipped as usize,
+        })
     }
 
     fn set_layer_muted(&mut self, layer: u32, muted: bool) -> Result<()> {

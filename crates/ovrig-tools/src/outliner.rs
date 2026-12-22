@@ -697,7 +697,7 @@ fn draw_property_mark(list: &mut DrawList, property: &PropertyInfo, at: Vec2, la
             theme::NONE,
             layer,
         );
-    } else if matches!(property.source, ValueSource::Samples | ValueSource::Spline) {
+    } else if keys_by_default(&property.source) {
         list.polygon(
             &[
                 Vec2::new(at.x + 8.0, at.y + 3.0),
@@ -825,7 +825,10 @@ const DOUBLE_TAP: f64 = 0.4;
 /// Whether a property's edits are written as keys or as its default, when
 /// nothing was chosen for it: keys when the value is animated.
 fn keys_by_default(source: &ValueSource) -> bool {
-    matches!(source, ValueSource::Samples | ValueSource::Spline)
+    matches!(
+        source,
+        ValueSource::Samples | ValueSource::Spline | ValueSource::Clips
+    )
 }
 
 /// A value being scrubbed.

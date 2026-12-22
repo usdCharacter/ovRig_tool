@@ -8,7 +8,7 @@
 
 use ovrig_types::{
     AnimLayerEdit, ArcArm, ArcKind, Change, CurveEdit, NewArc, OpinionKind, PathId, SubsetEdit,
-    TimeRange, WeightEdit,
+    SublayerEdit, TimeRange, WeightEdit,
 };
 use std::collections::{BTreeSet, VecDeque};
 
@@ -133,6 +133,29 @@ pub enum Command {
     Clear {
         /// The attribute.
         attribute: PathId,
+    },
+    /// Take an attribute back to its rest value: [`Command::Clear`], and
+    /// where a weaker layer animates it still, the rest value over that
+    /// (`ovrig_edit_rest`). Refused where a stronger layer keeps a value.
+    Rest {
+        /// The attribute.
+        attribute: PathId,
+    },
+    /// Join a layer's animation to what the stage shows without it, in the
+    /// edit target (`ovrig_edit_append_layer`).
+    AppendLayer {
+        /// The layer's index, muted or not.
+        layer: u32,
+        /// The frame its first key lands on; `None` for the one after the
+        /// last key it follows.
+        time: Option<f64>,
+    },
+    /// Change the root layer's sublayer tree (`ovrig_edit_sublayer`).
+    Sublayer {
+        /// The parent to add to, and otherwise the sublayer.
+        layer: u32,
+        /// The change.
+        edit: SublayerEdit,
     },
     /// Remove one opinion from a layer of the tree, whatever the edit
     /// target, as the scene reports it (`ovrig_edit_clear_opinion`).
@@ -379,6 +402,8 @@ impl Commit {
                         | Command::AddArc { .. }
                         | Command::SetVariant { .. }
                         | Command::RemoveArc { .. }
+                        | Command::AppendLayer { .. }
+                        | Command::Sublayer { .. }
                         | Command::MoveArc { .. }
                         | Command::CreateAttribute { .. }
                         | Command::SetActive { .. }

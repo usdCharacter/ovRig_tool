@@ -510,7 +510,7 @@ pub struct RootAssets {
 /// One layer of the root layer's sublayer tree, strongest first, depth
 /// first (`ovrig_layer_info_t`). Muted layers stay in the tree, so a
 /// layer's index never moves when another is muted.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct LayerInfo {
     /// What the stage mutes by.
     pub identifier: String,
@@ -530,6 +530,54 @@ pub struct LayerInfo {
     pub dirty: bool,
     /// Edits go here.
     pub edit_target: bool,
+    /// Its place among its parent's sublayers, strongest first.
+    pub place: usize,
+    /// Its times are scaled, then moved by this many frames, to be its
+    /// parent's.
+    pub offset: f64,
+    /// 1 for a layer that is not timed.
+    pub scale: f64,
+}
+
+/// What joining a layer's animation to the stage's would do
+/// (`ovrig_append_plan_t`).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct AppendPlan {
+    /// The frame of the first joined key.
+    pub start: f64,
+    /// The frame of the last.
+    pub end: f64,
+    /// The attributes it keys.
+    pub channels: usize,
+    /// Animated attributes whose prims the stage does not have.
+    pub skipped: usize,
+}
+
+/// A change to a layer's list of sublayers (`ovrig_edit_sublayer`).
+#[derive(Clone, Debug, PartialEq)]
+pub enum SublayerEdit {
+    /// A new strongest sublayer of the layer.
+    Add {
+        /// The USD file, named from the layer or whole.
+        path: String,
+        /// Frames its times move by.
+        offset: f64,
+        /// What its times are scaled by first.
+        scale: f64,
+    },
+    /// The layer goes from its parent's list; its file stays.
+    Remove,
+    /// One place up in it.
+    Stronger,
+    /// One place down.
+    Weaker,
+    /// Plays at another time.
+    Time {
+        /// Frames its times move by.
+        offset: f64,
+        /// What its times are scaled by first.
+        scale: f64,
+    },
 }
 
 impl LayerInfo {
@@ -1392,6 +1440,16 @@ pub enum CurveEdit {
     DeleteKeys {
         /// The keys.
         times: Vec<f64>,
+    },
+    /// Moves time samples of any type by `dt` frames; what they land on
+    /// gives way. For attributes the graph editor draws no curve of.
+    ShiftKeys {
+        /// The keys.
+        times: Vec<f64>,
+        /// Frames to move by.
+        dt: f64,
+        /// Leaves the keys where they were too.
+        copy: bool,
     },
     /// Puts a tangent type on a side of keys. Splines only.
     Tangents {

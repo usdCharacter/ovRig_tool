@@ -288,7 +288,28 @@ pub struct ovrig_layer_info_t {
     pub missing: bool,
     pub dirty: bool,
     pub edit_target: bool,
+    pub place: u32,
+    pub offset: f64,
+    pub scale: f64,
 }
+
+/// What an append would do (`ovrig_append_plan_t`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ovrig_append_plan_t {
+    pub start: f64,
+    pub end: f64,
+    pub channels: u32,
+    pub skipped: u32,
+}
+
+/// `ovrig_sublayer_op_t`, a C enum: int-sized.
+pub type ovrig_sublayer_op_t = u32;
+pub const OVRIG_SUBLAYER_ADD: ovrig_sublayer_op_t = 0;
+pub const OVRIG_SUBLAYER_REMOVE: ovrig_sublayer_op_t = 1;
+pub const OVRIG_SUBLAYER_STRONGER: ovrig_sublayer_op_t = 2;
+pub const OVRIG_SUBLAYER_WEAKER: ovrig_sublayer_op_t = 3;
+pub const OVRIG_SUBLAYER_TIME: ovrig_sublayer_op_t = 4;
 
 impl Default for ovrig_layer_info_t {
     fn default() -> Self {
@@ -306,6 +327,9 @@ impl Default for ovrig_layer_info_t {
             missing: false,
             dirty: false,
             edit_target: false,
+            place: 0,
+            offset: 0.0,
+            scale: 1.0,
         }
     }
 }
@@ -1297,6 +1321,7 @@ pub const OVRIG_CURVE_MOVE_PRE: ovrig_curve_op_kind_t = 11;
 pub const OVRIG_CURVE_REPLACE: ovrig_curve_op_kind_t = 12;
 /// Hermite or Bezier segments.
 pub const OVRIG_CURVE_SET_TYPE: ovrig_curve_op_kind_t = 13;
+pub const OVRIG_CURVE_SHIFT_KEYS: ovrig_curve_op_kind_t = 14;
 
 /// `ovrig_tangent_t`, a C enum: int-sized.
 pub type ovrig_tangent_t = i32;
@@ -1337,7 +1362,8 @@ pub struct ovrig_curve_op_t {
     pub post_extrapolation: ovrig_extrapolation_t,
     pub snap: u8,
     pub hermite: u8,
-    pub reserved: [u8; 6],
+    pub copy: u8,
+    pub reserved: [u8; 5],
     pub width: f64,
     pub keys: *const ovrig_key_t,
     pub key_count: u32,
@@ -1360,7 +1386,8 @@ impl Default for ovrig_curve_op_t {
             post_extrapolation: OVRIG_EXTRAP_OTHER,
             snap: 0,
             hermite: 0,
-            reserved: [0; 6],
+            copy: 0,
+            reserved: [0; 5],
             width: f64::NAN,
             keys: std::ptr::null(),
             key_count: 0,
@@ -2738,6 +2765,26 @@ extern "C" {
         out_count: *mut u32,
     ) -> ovrig_status_t;
     pub fn ovrig_edit_clear(edit: *mut ovrig_edit_t, attribute: ovrig_path_id_t) -> ovrig_status_t;
+    pub fn ovrig_edit_rest(edit: *mut ovrig_edit_t, attribute: ovrig_path_id_t) -> ovrig_status_t;
+    pub fn ovrig_scene_append_plan(
+        scene: *mut ovrig_scene_t,
+        layer_index: u32,
+        time: f64,
+        out_plan: *mut ovrig_append_plan_t,
+    ) -> ovrig_status_t;
+    pub fn ovrig_edit_append_layer(
+        edit: *mut ovrig_edit_t,
+        layer_index: u32,
+        time: f64,
+    ) -> ovrig_status_t;
+    pub fn ovrig_edit_sublayer(
+        edit: *mut ovrig_edit_t,
+        layer_index: u32,
+        what: ovrig_sublayer_op_t,
+        path: ovrig_str_t,
+        offset: f64,
+        scale: f64,
+    ) -> ovrig_status_t;
     pub fn ovrig_edit_clear_opinion(
         edit: *mut ovrig_edit_t,
         layer_index: u32,

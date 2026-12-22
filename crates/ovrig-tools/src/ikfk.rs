@@ -217,6 +217,14 @@ pub fn half_of(scene: &dyn Scene, limb: &Limb, prim: PathId) -> Option<bool> {
 /// as on that half outright. A limb held at a blend is left alone.
 pub const PRESENTED: f64 = 1e-9;
 
+/// [`present`], with a refusal said in the notice: the pick that asked for
+/// it stands all the same.
+pub fn present_or_say(scene: &mut dyn Scene, session: &mut Session, controls: &[PathId]) {
+    if let Err(error) = present(scene, session, controls) {
+        session.said = Some(error.message);
+    }
+}
+
 /// Brings the half a picked control belongs to forward: a limb driven
 /// outright by its other half is switched to the control's, matched, so
 /// the control picked on the character is the one that moves it. It is an

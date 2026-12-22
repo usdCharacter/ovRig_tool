@@ -325,7 +325,7 @@ impl Tool for ControlWires {
         ctx.session.selection.apply(mode, &[control]);
         self.picked = Some(control);
         if mode != SelectMode::Remove && ctx.session.selection.items().contains(&control) {
-            let _ = crate::ikfk::present(ctx.scene, ctx.session, &[control]);
+            crate::ikfk::present_or_say(ctx.scene, ctx.session, &[control]);
         }
         Ok(true)
     }

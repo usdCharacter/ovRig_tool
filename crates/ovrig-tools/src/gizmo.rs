@@ -1187,7 +1187,9 @@ impl Gizmo {
             for (((id, old), (_, new)), (_, hold)) in
                 before.iter().zip(target.ids.values(avars)).zip(at_playhead)
             {
-                if (new - old).abs() > 1e-9 {
+                // A turn leaves the place it turns about with the solve's
+                // rounding on it, which is no move to key.
+                if (new - old).abs() > 1e-6 * old.abs().max(1.0) {
                     held.push((*id, hold));
                     rested.push((*id, new));
                     commands.push(Command::SetValues {
@@ -1363,7 +1365,7 @@ impl Gizmo {
                 .into_iter()
                 .filter(|c| ctx.session.selection.items().contains(c))
                 .collect();
-            let _ = crate::ikfk::present(ctx.scene, ctx.session, &picked);
+            crate::ikfk::present_or_say(ctx.scene, ctx.session, &picked);
         }
     }
 

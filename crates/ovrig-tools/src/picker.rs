@@ -96,6 +96,8 @@ pub struct Zeroed {
     pub controls: usize,
     /// The keys that went, over the whole timeline.
     pub keys: usize,
+    /// The keys that stay in other layers, under the rest value.
+    pub kept: usize,
     /// Nothing was selected, so it was the whole rig.
     pub whole: bool,
 }
@@ -116,14 +118,36 @@ impl Zeroed {
             return format!("Nothing to zero on {who}");
         }
         let controls = count(self.controls, "control");
-        if self.keys == 0 {
-            return format!("Zeroed {controls} on {who}. Undo brings them back");
+        let mut text = if self.keys == 0 {
+            format!("Zeroed {controls} on {who}")
+        } else {
+            let keys = count(self.keys, "key");
+            format!("Zeroed {controls} and removed {keys}, at every frame, on {who}")
+        };
+        if self.kept > 0 {
+            let keys = count(self.kept, "key");
+            text.push_str(&format!(
+                ". {keys} in other layers no longer show{}",
+                if self.kept == 1 { "s" } else { "" }
+            ));
         }
-        let keys = count(self.keys, "key");
-        format!(
-            "Zeroed {controls} and removed {keys}, at every frame, on {who}. Undo brings them back"
-        )
+        text + ". Undo brings them back"
     }
+}
+
+/// Whether the keys an attribute shows are all in layers other than the
+/// edit target, so taking it to rest hides them and removes none.
+fn kept_elsewhere(scene: &mut dyn Scene, prim: PathId, attribute: PathId) -> bool {
+    let Ok(path) = scene.path_text(attribute) else {
+        return false;
+    };
+    let name = path.rsplit('.').next().unwrap_or_default();
+    let stacks = scene.opinion_stacks(prim);
+    let mut keyed = stacks
+        .iter()
+        .filter(|o| o.key == name && (o.samples > 0 || o.spline))
+        .peekable();
+    keyed.peek().is_some() && !keyed.any(|o| o.edit_target)
 }
 
 /// Zero Ctrls: clears every authored pose channel of the selected controls
@@ -152,11 +176,16 @@ pub fn zero_controls(scene: &mut dyn Scene, session: &mut Session, rig: PathId) 
         let channels = scene.pose_channels(*prim, true);
         zeroed.controls += usize::from(!channels.is_empty());
         for attribute in channels {
-            zeroed.keys += scene
+            let keys = scene
                 .curve(attribute)
                 .filter(|info| info.source != CurveSource::None)
                 .map_or(0, |info| info.key_count as usize);
-            commands.push(Command::Clear { attribute });
+            if keys > 0 && kept_elsewhere(scene, *prim, attribute) {
+                zeroed.kept += keys;
+            } else {
+                zeroed.keys += keys;
+            }
+            commands.push(Command::Rest { attribute });
         }
     }
     if commands.is_empty() {

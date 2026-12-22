@@ -153,6 +153,7 @@ pub fn apply(keys: &mut Vec<(f64, f64)>, edit: &CurveEdit, fallback: f64) -> Res
         CurveEdit::MoveKeys { times, .. }
         | CurveEdit::MovePre { times, .. }
         | CurveEdit::SetValue { times, .. }
+        | CurveEdit::ShiftKeys { times, .. }
         | CurveEdit::DeleteKeys { times } => times,
     };
     let indices = named(keys, times);
@@ -180,6 +181,24 @@ pub fn apply(keys: &mut Vec<(f64, f64)>, edit: &CurveEdit, fallback: f64) -> Res
             for i in indices {
                 keys[i].1 = *value;
             }
+        }
+        CurveEdit::ShiftKeys { dt, copy, .. } => {
+            if !dt.is_finite() {
+                return Err(Error::new(Status::InvalidArgument, "needs a finite move"));
+            }
+            let moved: Vec<(f64, f64)> = indices
+                .iter()
+                .map(|&i| (keys[i].0 + dt, keys[i].1))
+                .collect();
+            let mut i = 0;
+            keys.retain(|key| {
+                let keep = (*copy || !indices.contains(&i))
+                    && !moved.iter().any(|m| (m.0 - key.0).abs() < 1e-6);
+                i += 1;
+                keep
+            });
+            keys.extend(moved);
+            keys.sort_by(|a, b| a.0.total_cmp(&b.0));
         }
         CurveEdit::DeleteKeys { .. } => {
             let mut i = 0;

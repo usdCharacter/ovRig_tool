@@ -137,7 +137,7 @@ impl TouchPose {
                     // The control touched is the one that should move the
                     // limb. A limb with nothing to match from stays as it
                     // is, and the control is selected all the same.
-                    let _ = crate::ikfk::present(ctx.scene, ctx.session, &[control]);
+                    crate::ikfk::present_or_say(ctx.scene, ctx.session, &[control]);
                 }
             }
             None => {
