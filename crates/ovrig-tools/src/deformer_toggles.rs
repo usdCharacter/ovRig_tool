@@ -11,7 +11,8 @@
 //! the exec stack on the right, listing the mesh's deformers by name. The dot at the left of a row turns that deformer on or off;
 //! tapping the rest of the row, or Alt and a tap anywhere on it, solos it,
 //! turning off every other deformer on the mesh, which is the gesture the
-//! bisect is really made of. A mark after a name says the session holds
+//! bisect is really made of; the same again puts the others back as they
+//! were. A mark after a name says the session holds
 //! that toggle. The buttons along the bottom turn the mesh's deformers all
 //! on, all off, invert them, or reset every toggle on the stage back to
 //! what the asset says, so a deformer the asset ships off stays off. The
@@ -79,7 +80,8 @@ pub fn tool() -> Box<dyn Tool> {
 pub enum Act {
     /// Turn one deformer, by its index in the scene's list, on or off.
     Toggle(usize),
-    /// Keep one deformer on and turn every other on its mesh off.
+    /// Keep one deformer on and turn every other on its mesh off, or, when
+    /// it is already alone, put the others back.
     Solo(usize),
     /// Turn every deformer on the mesh on.
     AllOn,
@@ -172,6 +174,19 @@ pub fn toggles(deformers: &[Deformer], mesh: PathId, act: Act) -> Vec<(PathId, b
         Act::Invert => on_mesh().map(|d| (d.mover, !d.enabled)).collect(),
         Act::Reset => Vec::new(),
     }
+}
+
+/// Whether deformer `index` is the only one on its mesh that is on, and not
+/// the only one there is.
+fn alone(deformers: &[Deformer], index: usize) -> bool {
+    let Some(kept) = deformers.get(index) else {
+        return false;
+    };
+    let mut others = deformers
+        .iter()
+        .filter(|d| d.mesh == kept.mesh && d.mover != kept.mover)
+        .peekable();
+    kept.enabled && others.peek().is_some() && others.all(|d| !d.enabled)
 }
 
 /// Carries out an act. Toggles go to the session layer, so nothing here is
@@ -304,6 +319,16 @@ struct Scroll {
     start: usize,
 }
 
+/// What a mesh's deformers were before one was soloed.
+#[derive(Clone, Debug)]
+struct Soloed {
+    mesh: PathId,
+    /// Each deformer, and whether it was on.
+    before: Vec<(PathId, bool)>,
+    /// No toggle was held on the stage: a reset is the way back.
+    clean: bool,
+}
+
 /// The tool. The stage's deformers are read every frame either workspace
 /// shows, since any edit or a toggle from elsewhere can change them, and
 /// after the tool's own acts.
@@ -321,6 +346,8 @@ struct DeformerToggles {
     scroll: Option<Scroll>,
     /// The panel is put away; the toggles still run from the menu.
     hidden: bool,
+    /// What a second tap on a soloed row goes back to.
+    soloed: Option<Soloed>,
 }
 
 impl DeformerToggles {
@@ -361,6 +388,13 @@ impl DeformerToggles {
     }
 
     fn run(&mut self, ctx: &mut ToolContext<'_>, chosen: Act) -> Result<()> {
+        if let Act::Solo(index) = chosen {
+            self.solo(ctx.scene, index)?;
+            self.refresh(ctx.scene, ctx.session);
+            return Ok(());
+        }
+        // Any other act is a new state to solo from.
+        self.soloed = None;
         match self.mesh {
             Some(mesh) => act(ctx.scene, &self.deformers, mesh, chosen)?,
             None if chosen == Act::Reset => ctx.scene.reset_deformers()?,
@@ -368,6 +402,39 @@ impl DeformerToggles {
         }
         self.refresh(ctx.scene, ctx.session);
         Ok(())
+    }
+
+    /// Solos a deformer, or puts its mesh back as it was before the solo
+    /// when it is alone already. One that was left alone by hand has
+    /// nothing to go back to and stays so.
+    fn solo(&mut self, scene: &mut dyn Scene, index: usize) -> Result<()> {
+        let Some(mesh) = self.deformers.get(index).map(|d| d.mesh) else {
+            return Ok(());
+        };
+        if !alone(&self.deformers, index) {
+            // Going from one solo to another keeps what was there first.
+            let soloed = rows(&self.deformers, mesh)
+                .into_iter()
+                .any(|i| alone(&self.deformers, i));
+            if !soloed || self.soloed.as_ref().map(|s| s.mesh) != Some(mesh) {
+                self.soloed = Some(Soloed {
+                    mesh,
+                    before: self
+                        .deformers
+                        .iter()
+                        .filter(|d| d.mesh == mesh)
+                        .map(|d| (d.mover, d.enabled))
+                        .collect(),
+                    clean: self.held() == 0,
+                });
+            }
+            return act(scene, &self.deformers, mesh, Act::Solo(index));
+        }
+        match self.soloed.take().filter(|s| s.mesh == mesh) {
+            Some(soloed) if soloed.clean => scene.reset_deformers(),
+            Some(soloed) => scene.set_deformers_enabled(&soloed.before),
+            None => Ok(()),
+        }
     }
 
     /// The mesh's row count and how many of them the pane shows, with the
@@ -601,7 +668,14 @@ impl Tool for DeformerToggles {
                 }
                 return Ok(true);
             }
-            Gesture::Cancel => return Ok(self.scroll.take().is_some()),
+            // The list goes back to where the drag found it.
+            Gesture::Cancel => {
+                let Some(scroll) = self.scroll.take() else {
+                    return Ok(false);
+                };
+                self.top = scroll.start;
+                return Ok(true);
+            }
             _ => return Ok(false),
         };
         self.refresh(ctx.scene, ctx.session);
@@ -1035,6 +1109,34 @@ mod tests {
             Vec2::new(100.0, 500.0),
             false
         ));
+    }
+
+    #[test]
+    fn soloing_again_puts_the_others_back_as_they_were() {
+        let mut scene = NullScene::new();
+        let mut session = session(&scene, PANEL_WORKSPACE);
+        let mut tool = tool();
+        select(&mut scene, &mut session, "/Model/Body");
+        let mut run = |scene: &mut NullScene, command: &str| {
+            let mut ctx = ToolContext {
+                session: &mut session,
+                scene,
+                view: &Default::default(),
+            };
+            assert!(tool.on_command(&mut ctx, command).unwrap());
+        };
+        // From one solo to the next, then back to what the asset ships.
+        run(&mut scene, "deformer_toggles.solo.0");
+        run(&mut scene, "deformer_toggles.solo.1");
+        assert_eq!(enabled(&mut scene), [false, true, false, true]);
+        run(&mut scene, "deformer_toggles.solo.1");
+        assert_eq!(enabled(&mut scene), [false, true, true, true]);
+        assert!(scene.deformers().iter().all(|d| !d.toggled));
+        // Toggles made before the solo come back too.
+        run(&mut scene, "deformer_toggles.toggle.1");
+        run(&mut scene, "deformer_toggles.solo.0");
+        run(&mut scene, "deformer_toggles.solo.0");
+        assert_eq!(enabled(&mut scene), [false, false, true, true]);
     }
 
     #[test]

@@ -20,6 +20,7 @@ pub mod avar;
 pub mod composition_arcs;
 pub mod control_wires;
 pub mod deformer_toggles;
+mod dock;
 pub mod exec_stack;
 pub mod file;
 pub mod gizmo;
@@ -95,6 +96,14 @@ pub trait Tool {
     /// setting changed: the tool reads from the scene what its items and
     /// rows say about the selection, which is what the menu was aimed at.
     fn menu_opening(&mut self, _ctx: &mut ToolContext<'_>) {}
+
+    /// The prim at `position` on the tool's own panel, for a menu about to
+    /// open there: the menu is then about that prim, as one in the scene
+    /// is about what is under the pen. `None` leaves the menu to the
+    /// selection.
+    fn menu_over(&mut self, _position: ovrig_types::Vec2) -> Option<ovrig_types::PathId> {
+        None
+    }
 
     /// A marking-menu command addressed to this tool. Returns true when the
     /// tool handled it.

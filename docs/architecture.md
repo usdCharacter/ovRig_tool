@@ -660,9 +660,12 @@ their own, set in under it, and they are the tools its type supports, read
 from the scene's operator types (`ovrig_operator_type_t::capabilities`) and
 never from a list of type names in the menu: Edit shapes and Firing poses
 for one that adds blend shapes, which open the shape editor about that
-operator (see Shape editor), and Weights for one a weight object can be
-bound to, which opens the weights panel on it (see Weights). A sub-row
-puts the menu away. There is no section of tools that are not an
+operator (see Shape editor), and Weights for one a weight object can be bound
+to, which opens the weights panel on it (see Weights). First of them, on
+every operator, is Remove operator: it deactivates the operator's prim as one
+undo step, which takes what adding it wired with it and leaves the file able
+to bring it back, and it refuses when another operator lives under that prim.
+A sub-row puts the menu away. There is no section of tools that are not an
 operator's: the exec stack and the deformer panel are on the wheel, under
 Inspect and Deformers.
 
@@ -1052,17 +1055,21 @@ with a bar for its live weight (the value the rig published this
 evaluation), the corrective it drives and a switch. A tap on a name opens or
 closes an interpolator and selects its driver joint; a tap on a switch turns
 the interpolator or pose on or off as one undo step. Find filters as you type
-by every word in any order, and Firing keeps only the poses carrying weight.
-The list reads the interpolators again only when the stage's structure or
-the undo history moves, and the weights every frame. It routes gestures
-before the gizmo, so a drag on it scrolls.
+by every word in any order, and Firing keeps only the poses whose weight
+shows as more than 0.000. The list reads the interpolators again only when
+the stage's structure or the undo history moves, and the weights every frame.
+It routes gestures before the gizmo, so a drag on it scrolls.
 
 A blend shape operator's rows on the rigging menu open the list about that
 operator (`shape_editor.operator.<index>`, and `shape_editor.firing.<index>`
 with Firing on): only the poses that drive one of its shapes
 (`rigExec:blendInputs`), under their interpolators, with a chip that names
-the operator and goes back to every interpolator when tapped. It is the
-same list, narrowed: the shapes themselves are not yet listed or edited.
+the operator and goes back to every interpolator when tapped. Above them are
+the operator's own shapes, each a dial: a drag previews its weight through
+the rig's overrides and sets it as one undo step when it ends, keyed at the
+current time when the weight is keyed already. A shape a pose or a connection
+sets shows its weight and does not drag. A blend shape with no interpolators
+opens the list for its dials alone.
 
 `shape_editor::pose_readers` draws what the poses measure, at each driver
 joint under the HUD: a cone for each swing or whole pose along its twist axis
@@ -1146,7 +1153,8 @@ the rectangles the tools claimed in the last frame drawn, which the host
 leaves on the session (`Session::panels`); the Subsets panel that Weights
 takes the mesh from, or the other way about, is not counted
 (`Session::mesh_panel_rect`). Once the header has been dragged the panel
-stays where it was put, for every mesh after.
+stays where it was put, for every mesh after. In a pane too short for it the
+lines under the header scroll, by the wheel or a drag.
 
 The scene reads the tree and edits it (`libs/ovrigScene/src/weights.cpp`):
 
@@ -1212,15 +1220,21 @@ does not pile up: Add and Subtract move by reach times strength, Replace
 moves toward the strength, Smooth toward the mean under the brush. The
 colours follow the stroke at once, written into the copy alone; the layer's
 values are authored once when it ends (`WeightEdit::Values`), away from the
-drawing thread, as one undo step. Radius and strength are numbers on the
-panel a drag changes. A tap on the mesh is a dab; a tap off it still picks.
+drawing thread, as one undo step. Shift held as the stroke begins smooths,
+and Ctrl or a pen's eraser takes away what the brush adds (or adds what
+Subtract takes away); the panel lights what the stroke is doing. Radius and
+strength are numbers on the panel that a drag changes and a tap types. A tap
+on the mesh is a dab; a tap off it still picks.
 
 **Volumes.** A selected volume is put in the selection, which gives it the
 gizmo, and its two shells are drawn in the scene: fully on within the
 first, off beyond the second (rings for a sphere, by its scales; its
 rectangle moved along the axis for a plane). Falloff, strength and invert
 are number fields: a drag previews through the rig's overrides, so the
-shells and the colours follow, and authors one edit when it ends.
+shells and the colours follow, and authors one edit when it ends; a tap
+types the number, held to what a drag can reach, as it does on every number
+of the panel. A curve volume has no shells: the scene does not give the
+curve's points, so the panel names the curve it is measured from.
 
 **Skin.** A skin mover's panel shows its envelope composite like any
 other's, and under it the joints it is bound to. A tap on one draws that
@@ -1307,7 +1321,9 @@ The ring of a point is the points an edge away from it, so not the
 far corner of a quad; of a face, the faces it shares a point with; of an
 edge, the edges it shares a point with. Shrink drops whatever has
 something not taken in its ring, so the mesh's own border does not eat
-in, and Grow then Shrink gives back what there was.
+in, and Grow then Shrink gives back what there was. The keys > and < do the
+same (`Action::Tools` in `ovrig-input`): the weights panel takes them while
+it has points taken, and the Subsets panel otherwise.
 
 Mirror takes the images of what is taken across a plane of the mesh's
 own space, X, Y or Z, in place of it, and "+ Mirror" as well as it
@@ -1439,13 +1455,14 @@ stroke.
 In Rig: Rig, selecting a mesh or one of its deformers makes
 `ovrig-tools::deformer_toggles` draw the mesh's deformers at the left of
 the viewport. The dot on a row turns a deformer on or off, the rest of the
-row solos it, and the buttons turn the mesh's deformers all on, all off,
-invert them or reset every toggle on the stage. A list longer than the pane
-scrolls: the wheel over the panel moves it three rows a notch, and a drag on
-it with the mouse, a finger or the pen pulls it along. Toggles live in the session
-layer, so the asset never changes and closing the stage throws them away.
-While any toggle is held, Rig: Rig and Animate show a badge counting them
-and the marking menu offers the reset.
+row solos it, or brings the others back when it is soloed already, and the
+buttons turn the mesh's deformers all on, all off, invert them or reset every
+toggle on the stage. A list longer than the pane scrolls: the wheel over the
+panel moves it three rows a notch, and a drag on it with the mouse, a finger
+or the pen pulls it along. Toggles live in the session layer, so the asset
+never changes and closing the stage throws them away. While any toggle is
+held, Rig: Rig and Animate show a badge counting them and the marking menu
+offers the reset.
 
 ## Space match and switch
 
@@ -1475,8 +1492,20 @@ of the old panel come back as a filter chip, find keeps rows whose type, name
 or targets hold every word, and a tap on a row selects its prim so the other
 tools follow. A drag over the rows scrolls them; a drag from the summary
 line, or from the bar between the find box and the chip, moves the panel,
-which stays whole inside the pane. The list reads the stack again when the stage's structure, the
+which stays whole inside the pane. While an entry
+set aside is selected its whole reason stands under the list. The Deformers group is every type that
+writes points, simulated and surface-bound ones included. With more than one
+rig the title names the one listed, by as much of its path as tells it from
+the others. The list reads the stack again when the stage's structure, the
 undo history, the rig or the indexed space moves.
+
+The exec stack, the profiler, the shape editor and the deformers' list each
+have a home in a corner of the pane, and `ovrig-tools::dock` keeps them off
+one another, off the weights and subsets panels and off the pucks: a panel
+shortens its list to the room over its home, then stands beside what is in
+its way. One that has been dragged stays where it was put. At 1000 by 600
+there is room for all four and the Paint half of the weights panel, not for
+its taller Select half.
 
 ## Profiler
 
@@ -1538,6 +1567,20 @@ first changed it; they draw grey beneath the curves and Swap exchanges the
 two (`CurveEdit::Replace`). Docked, the editor is a lane along the
 viewport's bottom whose frame axis is the timeline's (`dock_plot`), and the
 scene stays lit above it.
+
+## Node graph
+
+`ovrig-tools::noodles` draws a container's child prims as nodes in Rig:
+Graph. A right click on a node selects it, unless it is selected already,
+and opens the menu about it; Collapse and Deactivate in its Node ring read
+Expand and Activate when that is what they would do. A node made where
+another stands goes to the nearest free place, in the same undo step. A wire
+joins attributes whose values are of one kind (`fits`: a double drives a
+float, never a token): over a port of another kind it turns red and says
+why, and letting go there changes nothing. An end of a wire, a
+relationship's arrow included, pulls off. A name stays readable however far
+out the graph is framed, over the node's body when its title is too small
+for it. Escape or a change of workspace puts back what a drag has moved.
 
 ## Input
 

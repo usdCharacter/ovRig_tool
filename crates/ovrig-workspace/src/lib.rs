@@ -324,6 +324,20 @@ impl Host {
             tool.menu_opening(&mut ctx);
         }
     }
+
+    /// The prim a panel shows at `position`, for a menu about to open over
+    /// it ([`Tool::menu_over`]).
+    pub fn menu_over(
+        &mut self,
+        session: &Session,
+        position: ovrig_types::Vec2,
+    ) -> Option<ovrig_types::PathId> {
+        let active = self.active(session).clone();
+        self.tools
+            .iter_mut()
+            .filter(|t| active.tools.contains(&t.info().id))
+            .find_map(|tool| tool.menu_over(position))
+    }
 }
 
 /// Keys every transform avar of the selected controls at the current
@@ -1257,6 +1271,7 @@ mod tests {
                 "Operators on Body",
                 "skin",
                 "bulge",
+                "Remove operator",
                 "Edit shapes",
                 "Firing poses",
                 "Weights",
@@ -1264,7 +1279,7 @@ mod tests {
             ]
         );
         let rows = host.menu_rows(&session);
-        assert!(rows[4].sub && rows[5].sub && rows[6].sub && !rows[7].sub);
+        assert!(rows[4..8].iter().all(|row| row.sub) && !rows[8].sub);
         assert_eq!(rows[3].open, Some(true));
         assert_eq!(rows[2].open, Some(false));
     }
