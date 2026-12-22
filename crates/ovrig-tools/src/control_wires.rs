@@ -11,9 +11,10 @@
 //! wire is left to the tools after this one. Selected controls are drawn
 //! wider and brighter. Hidden controls draw nothing and cannot be picked.
 //!
-//! The character occludes the wires: a segment whose middle is behind a
-//! touch mesh ([`Scene::touch_occluded`]) is neither drawn nor picked. A
-//! rig with no touch meshes shows every wire.
+//! The character occludes the wires: a piece of one whose middle is behind a
+//! touch mesh ([`Scene::touch_occluded`]) is neither drawn nor picked. Long
+//! straight edges are tested in short pieces ([`PIECE`]), so only what is
+//! hidden goes. A rig with no touch meshes shows every wire.
 //!
 //! Replaces: controlPicking (wire controls).
 
@@ -49,6 +50,13 @@ pub const WIDTH: f32 = 1.5;
 /// Width of a selected control's wire, in pixels.
 pub const SELECTED_WIDTH: f32 = 3.0;
 
+/// The longest piece of a wire the character hides or shows as one, in
+/// pixels.
+pub const PIECE: f64 = 16.0;
+
+/// The most pieces one edge is tested in.
+const MOST_PIECES: usize = 32;
+
 /// Whether the wires are on: in the workspaces the tool belongs to.
 fn active(session: &Session) -> bool {
     INFO.workspaces.contains(&session.workspace)
@@ -67,7 +75,7 @@ struct Drawn {
 #[derive(Default)]
 pub struct ControlWires {
     lines: Vec<GuideLine>,
-    stamp: Option<(u64, u64)>,
+    stamp: Option<(u64, u64, u64)>,
     drawn: Vec<Drawn>,
     picked: Option<PathId>,
     /// Which segment middles the character hides, and what they were
@@ -118,9 +126,15 @@ fn distance(p: Vec2, a: Vec2, b: Vec2) -> f32 {
 }
 
 impl ControlWires {
-    /// Reads the guides again when the rig or the time has changed.
+    /// Reads the guides again when the rig, the time or a value has changed:
+    /// which half of a limb is bright goes by its switch, and whether the
+    /// controls show at all by the picker's Ctrl Vis.
     fn refresh(&mut self, scene: &mut dyn Scene, session: &Session) {
-        let stamp = (session.structure_epoch, session.time().to_bits());
+        let stamp = (
+            session.structure_epoch,
+            session.time().to_bits(),
+            session.history.changes(),
+        );
         if self.stamp != Some(stamp) {
             self.lines = scene.guide_lines();
             self.stamp = Some(stamp);
@@ -134,6 +148,7 @@ impl ControlWires {
         let mut worlds: Vec<(PathId, Option<Matrix4>)> = Vec::new();
         let mut placed: Vec<(usize, Vec<math::Vec3>)> = Vec::new();
         let mut middles: Vec<math::Vec3> = Vec::new();
+        let projector = view.projector();
         for (index, line) in self.lines.iter().enumerate() {
             if session.hidden.contains(&line.control) || line.points.len() < 2 {
                 continue;
@@ -153,11 +168,23 @@ impl ControlWires {
             let Some(world) = world else {
                 continue;
             };
-            let points: Vec<math::Vec3> = line
+            let corners: Vec<math::Vec3> = line
                 .points
                 .iter()
                 .map(|p| math::transform_point(&world, *p))
                 .collect();
+            let mut points = vec![corners[0]];
+            for w in corners.windows(2) {
+                let long = projector
+                    .segment(w[0], w[1])
+                    .map_or(0.0, |(a, b)| (b[0] - a[0]).hypot(b[1] - a[1]));
+                let pieces = ((long / PIECE).ceil() as usize).clamp(1, MOST_PIECES);
+                let edge = math::sub(w[1], w[0]);
+                points.extend(
+                    (1..=pieces)
+                        .map(|n| math::add(w[0], math::scaled(edge, n as f64 / pieces as f64))),
+                );
+            }
             middles.extend(
                 points
                     .windows(2)
@@ -177,7 +204,6 @@ impl ControlWires {
             .unwrap_or(&[]);
         self.covered = covered.iter().filter(|c| **c).count();
 
-        let projector = view.projector();
         let offset = view.rect.min;
         let at = |s: [f64; 2]| Vec2::new(s[0] as f32 + offset.x, s[1] as f32 + offset.y);
         let mut next = 0;
@@ -473,5 +499,32 @@ mod tests {
         let (a, b) = (Vec2::new(0.0, 0.0), Vec2::new(10.0, 0.0));
         assert_eq!(distance(Vec2::new(5.0, 3.0), a, b), 3.0);
         assert_eq!(distance(Vec2::new(13.0, 4.0), a, b), 5.0);
+    }
+
+    #[test]
+    fn a_long_edge_is_tested_in_short_pieces() {
+        let mut r = rig();
+        let mut tool = ControlWires::default();
+        let mut viewport = Viewport::new(Box::new(NullRenderer::new(800, 600)), 800, 600);
+        tool.draw(&mut ctx(&mut r), &mut viewport).unwrap();
+        let longest = tool
+            .drawn
+            .iter()
+            .flat_map(|w| &w.segments)
+            .map(|(a, b)| a.distance(*b))
+            .fold(0.0, f32::max);
+        assert!(longest > 1.0);
+        assert!(f64::from(longest) < PIECE * 1.5, "{longest}");
+    }
+
+    #[test]
+    fn an_edit_at_one_time_reads_the_wires_again() {
+        let mut r = rig();
+        let mut tool = ControlWires::default();
+        tool.refresh(&mut r.scene, &r.session);
+        let before = tool.stamp;
+        r.session.history.touch();
+        tool.refresh(&mut r.scene, &r.session);
+        assert_ne!(tool.stamp, before, "a switch key or Ctrl Vis is seen");
     }
 }

@@ -7,8 +7,10 @@
 //! range. A drag along a row scrubs the value, previewed while the pen is
 //! down and keyed at the current time on release as one undo step; Ctrl
 //! scrubs ten times finer and Ctrl+Shift ten times faster, as the usdview
-//! plugin's fields did. A tap on the value types one in, and a tap on a
-//! switch turns it on or off. Rows a mover drives, config channels and
+//! plugin's fields did. A tap on the value types one in: Enter, Tab (which
+//! goes on to the next row) or a tap anywhere else sets it, and Escape
+//! leaves it. A tap on a switch turns it on or off. In a pane too low for
+//! every row the wheel scrolls them. Rows a mover drives, config channels and
 //! values that are not numbers are drawn dimmed and do not take edits.
 //!
 //! A drag that starts where nothing is edited, on a channel's name, a
@@ -58,7 +60,9 @@ const FIELD_WIDTH: f32 = 260.0;
 const FIELD_HEIGHT: f32 = 56.0;
 /// Pixels a drag travels to cover a channel's whole range.
 const SCRUB_PIXELS: f32 = 300.0;
-const LAYER: u32 = layers::HUD;
+/// Whole above the panels it can land on in a small window, which it also
+/// takes a press before.
+const LAYER: u32 = layers::HUD + 4;
 
 const DIM: Rgba = Rgba::new(0.55, 0.56, 0.6, 1.0);
 const KEYED: Rgba = Rgba::new(0.95, 0.62, 0.18, 1.0);
@@ -90,23 +94,38 @@ fn room(pane: Rect) -> usize {
 /// Where the HUD sits: beside `anchor`, the lead control on screen, and
 /// centred on it, to the right or, near the pane's right edge, to the left,
 /// so it never covers the control or its gizmo; at the right middle of the
-/// pane when the control is not on screen. Always inside the pane.
-pub fn panel_rect(pane: Rect, anchor: Option<Vec2>, rows: usize) -> Rect {
-    placed(pane, anchor, rows, Vec2::new(0.0, 0.0))
+/// pane when the control is not on screen. Always inside the pane. `middle`
+/// is where the gizmo of several controls sits, which the HUD keeps clear
+/// of as well.
+pub fn panel_rect(pane: Rect, anchor: Option<Vec2>, middle: Option<Vec2>, rows: usize) -> Rect {
+    placed(pane, anchor, middle, rows, Vec2::new(0.0, 0.0))
 }
 
 /// [`panel_rect`] moved by `offset`, still inside the pane.
-pub fn placed(pane: Rect, anchor: Option<Vec2>, rows: usize, offset: Vec2) -> Rect {
+pub fn placed(
+    pane: Rect,
+    anchor: Option<Vec2>,
+    middle: Option<Vec2>,
+    rows: usize,
+    offset: Vec2,
+) -> Rect {
     let height = rows as f32 * ROW + 8.0;
     let (x, y) = match anchor {
         Some(p) if pane.contains(p) => {
-            let right = p.x + GAP;
-            let left = p.x - GAP - WIDTH;
-            let x = if right + WIDTH <= pane.max.x - MARGIN || left < pane.min.x + MARGIN {
-                right
-            } else {
-                left
-            };
+            let gizmo = middle.filter(|m| pane.contains(*m)).unwrap_or(p);
+            // Past both points on one side, or with no room there, past
+            // the gizmo alone: a handle under the HUD cannot be grabbed.
+            let sides = [
+                p.x.max(gizmo.x) + GAP,
+                p.x.min(gizmo.x) - GAP - WIDTH,
+                gizmo.x + GAP,
+                gizmo.x - GAP - WIDTH,
+            ];
+            let fits = |x: f32| x >= pane.min.x + MARGIN && x + WIDTH <= pane.max.x - MARGIN;
+            let x = sides
+                .into_iter()
+                .find(|x| fits(*x))
+                .unwrap_or(gizmo.x + GAP);
             (x, p.y - height * 0.5)
         }
         _ => (
@@ -326,7 +345,14 @@ struct Moving {
 struct Typing {
     row: usize,
     field: TextField,
+    /// What the field opened with: left as it was, it sets nothing.
+    opened: String,
+    /// The time it was opened at, which is the time it sets the value at
+    /// even when a tap on the timeline is what closes it.
+    time: f64,
     note: Option<String>,
+    /// A press elsewhere takes the keyboard away, so what was typed lands.
+    left: bool,
 }
 
 /// The avar HUD.
@@ -343,6 +369,12 @@ pub struct AvarHud {
     /// selected and wherever the control goes.
     pinned: Option<Vec2>,
     moving: Option<Moving>,
+    /// Where the panel was last drawn.
+    shown_at: Rect,
+    /// The selected controls, for where their gizmo is.
+    group: Vec<PathId>,
+    /// The first channel shown, in a pane too low for all of them.
+    first: usize,
 }
 
 impl AvarHud {
@@ -357,12 +389,37 @@ impl AvarHud {
         if lead != self.prim {
             self.scrub = None;
             self.typing = None;
+            self.first = 0;
             self.prim = lead;
         }
+        self.group = session.selection.items().to_vec();
         self.channels = match lead {
             Some(prim) => scene.channels(prim),
             None => Vec::new(),
         };
+    }
+
+    /// Sets a typed value whose field lost the keyboard: to a press
+    /// elsewhere, another control picked or another frame shown.
+    fn settle(&mut self, ctx: &mut ToolContext<'_>) -> Result<()> {
+        let elsewhere = self.prim != ctx.session.selection.lead();
+        let Some(typing) = self
+            .typing
+            .as_ref()
+            .filter(|t| elsewhere || t.left || t.time != ctx.session.time())
+        else {
+            return Ok(());
+        };
+        let name = self
+            .channels
+            .get(typing.row)
+            .map_or(String::new(), |c| c.short_name().to_string());
+        self.submit(ctx)?;
+        if let Some(why) = self.typing.take().and_then(|t| t.note) {
+            // Nobody is left in the field to read the note.
+            ctx.session.said = Some(format!("{name} not set: {why}"));
+        }
+        Ok(())
     }
 
     fn rows(&self, pane: Rect) -> usize {
@@ -374,6 +431,25 @@ impl AvarHud {
         view.project(math::translation(world))
     }
 
+    /// The channel in the `n`th row shown.
+    fn channel_at(&self, n: usize) -> usize {
+        n + self.first
+    }
+
+    /// Where the gizmo of several selected controls sits, on screen.
+    fn middle(&self, view: &ViewState) -> Option<Vec2> {
+        let points: Vec<math::Vec3> = self
+            .group
+            .iter()
+            .filter_map(|prim| view.world.get(prim).map(math::translation))
+            .collect();
+        if points.len() < 2 {
+            return None;
+        }
+        let sum = points.iter().fold([0.0; 3], |sum, p| math::add(sum, *p));
+        view.project(math::scaled(sum, 1.0 / points.len() as f64))
+    }
+
     fn panel(&self, view: &ViewState) -> Rect {
         if let Some(at) = self.pinned {
             return pinned_rect(view.rect, at, self.rows(view.rect));
@@ -381,6 +457,7 @@ impl AvarHud {
         placed(
             view.rect,
             self.anchor(view),
+            self.middle(view),
             self.rows(view.rect),
             self.offset,
         )
@@ -423,7 +500,12 @@ impl AvarHud {
             moving.offset.x + at.x - moving.from.x,
             moving.offset.y + at.y - moving.from.y,
         );
-        let home = panel_rect(view.rect, self.anchor(view), self.rows(view.rect));
+        let home = panel_rect(
+            view.rect,
+            self.anchor(view),
+            self.middle(view),
+            self.rows(view.rect),
+        );
         let now = self.panel(view);
         self.offset = Vec2::new(now.min.x - home.min.x, now.min.y - home.min.y);
     }
@@ -509,10 +591,14 @@ impl AvarHud {
             channel.short_name(),
             channel.format(value)
         );
+        let text = channel.format(value);
         self.typing = Some(Typing {
             row,
-            field: TextField::new(&prompt, ""),
+            field: TextField::new(&prompt, &text),
+            opened: text,
+            time: ctx.session.time(),
             note: None,
+            left: false,
         });
         Ok(())
     }
@@ -525,17 +611,58 @@ impl AvarHud {
             self.typing = None;
             return Ok(());
         };
-        match channel.parse(typing.field.text()) {
+        // An emptied field is given up, not a value that does not parse.
+        let text = typing.field.text().trim();
+        if text.is_empty() || text == typing.opened {
+            self.typing = None;
+            return Ok(());
+        }
+        match channel.parse(text) {
             Err(why) => typing.note = Some(why),
             Ok(value) => {
                 let value = channel.limit(value);
-                let row = typing.row;
+                let (row, time) = (typing.row, typing.time);
                 self.typing = None;
                 let label = self.label(ctx.scene, row);
-                write(ctx.scene, ctx.session, &[(channel.attribute, value)], label)?;
+                if time != ctx.session.time() && !write_time(ctx.session).is_nan() {
+                    // The playhead moved on: the value goes where it was
+                    // typed for.
+                    let commands = vec![Command::SetValues {
+                        attribute: channel.attribute,
+                        time,
+                        values: vec![value],
+                    }];
+                    ctx.scene.apply(&Transaction {
+                        label: label.clone(),
+                        commands,
+                    })?;
+                    ctx.session.history.record(label);
+                } else {
+                    write(ctx.scene, ctx.session, &[(channel.attribute, value)], label)?;
+                }
             }
         }
         Ok(())
+    }
+
+    /// Opens the next row that takes a number after `row`, round from the
+    /// last to the first, scrolled into view.
+    fn type_next(&mut self, ctx: &mut ToolContext<'_>, row: usize) -> Result<()> {
+        let count = self.channels.len();
+        let next = (1..=count).map(|n| (row + n) % count).find(|n| {
+            let channel = &self.channels[*n];
+            takes_edits(channel) && channel.value_type != ChannelType::Bool
+        });
+        let Some(next) = next else {
+            return Ok(());
+        };
+        let rows = self.rows(ctx.view.rect);
+        if next < self.first {
+            self.first = next;
+        } else if next >= self.first + rows {
+            self.first = next + 1 - rows;
+        }
+        self.tap_value(ctx, next)
     }
 
     fn field_origin(panel: Rect, pane: Rect) -> Vec2 {
@@ -568,8 +695,9 @@ impl AvarHud {
 
     fn draw_rows(&self, list: &mut DrawList, scene: &dyn Scene, panel: Rect, rows: usize) {
         list.rect(panel, 8.0, theme::PANEL, theme::NONE, LAYER);
-        for (n, channel) in self.channels.iter().take(rows).enumerate() {
-            let row = row_rect(panel, n);
+        let shown = self.channels.iter().enumerate().skip(self.first);
+        for (n, channel) in shown.take(rows) {
+            let row = row_rect(panel, n - self.first);
             let y = row.min.y + 4.0;
             let live = takes_edits(channel);
             let scrubbing = self.scrub.as_ref().filter(|s| s.row == n);
@@ -664,6 +792,13 @@ impl Tool for AvarHud {
     }
 
     fn on_command(&mut self, ctx: &mut ToolContext<'_>, command: &str) -> Result<bool> {
+        if command.starts_with("avar.") {
+            // What was being typed lands first.
+            if let Some(typing) = self.typing.as_mut() {
+                typing.left = true;
+            }
+            self.settle(ctx)?;
+        }
         match command {
             "avar.toggle" => {
                 self.hidden = !self.hidden;
@@ -684,8 +819,17 @@ impl Tool for AvarHud {
             }
             "avar.reset" => {
                 self.refresh(ctx.scene, ctx.session);
-                if let Some(prim) = self.prim {
-                    reset(ctx.scene, ctx.session, prim, &self.channels)?;
+                match self.prim {
+                    Some(prim) => {
+                        reset(ctx.scene, ctx.session, prim, &self.channels)?;
+                    }
+                    None => {
+                        ctx.session.said = Some(if ctx.scene.rigs().is_empty() {
+                            "No avars to reset: this file has no rig".into()
+                        } else {
+                            "No avars to reset: select a control first".into()
+                        });
+                    }
                 }
                 Ok(true)
             }
@@ -697,7 +841,19 @@ impl Tool for AvarHud {
         if !Self::active(ctx.session) || self.hidden {
             return Ok(false);
         }
+        self.settle(ctx)?;
         match gesture {
+            Gesture::Scroll { position, lines } => {
+                self.refresh(ctx.scene, ctx.session);
+                let rows = self.rows(ctx.view.rect);
+                if self.channels.len() <= rows || !self.panel(ctx.view).contains(*position) {
+                    return Ok(false);
+                }
+                let last = self.channels.len() - rows;
+                let first = self.first as f32 - lines.signum() * lines.abs().max(1.0).round();
+                self.first = (first.max(0.0) as usize).min(last);
+                return Ok(true);
+            }
             Gesture::Drag { point, .. } if self.moving.is_some() => {
                 self.track_move(ctx.view, point.position);
                 return Ok(true);
@@ -765,8 +921,11 @@ impl Tool for AvarHud {
             }
             return Ok(true);
         }
-        let Some(found) = hit(panel, self.rows(pane), position) else {
-            return Ok(false);
+        let found = match hit(panel, self.rows(pane), position) {
+            None => return Ok(false),
+            Some(Hit::Value(n)) => Hit::Value(self.channel_at(n)),
+            Some(Hit::Row(n)) => Hit::Row(self.channel_at(n)),
+            Some(Hit::Panel) => Hit::Panel,
         };
         match (found, drag) {
             (found, Some(_)) if self.moves(found, panel, position.x) => {
@@ -782,7 +941,18 @@ impl Tool for AvarHud {
         Ok(true)
     }
 
+    fn blur(&mut self, pane: Rect, position: Vec2) {
+        let panel = self.shown_at;
+        if let Some(typing) = self.typing.as_mut() {
+            let layout = typing
+                .field
+                .layout(Self::field_origin(panel, pane), FIELD_WIDTH);
+            typing.left = !layout.panel.contains(position);
+        }
+    }
+
     fn draw(&mut self, ctx: &mut ToolContext<'_>, viewport: &mut Viewport) -> Result<()> {
+        self.settle(ctx)?;
         if !Self::active(ctx.session) || self.hidden {
             self.prim = None;
             self.channels.clear();
@@ -796,10 +966,24 @@ impl Tool for AvarHud {
         }
         let pane = ctx.view.rect;
         let rows = self.rows(pane);
+        self.first = self.first.min(self.channels.len() - rows);
         let panel = self.panel(ctx.view);
+        self.shown_at = panel;
         let mut list = std::mem::take(&mut viewport.editor_overlay);
         self.draw_rows(&mut list, ctx.scene, panel, rows);
         self.draw_pin(&mut list, pin_rect(panel));
+        if rows < self.channels.len() {
+            // Rows are out of sight: how far down the list this is.
+            let height = panel.height() - 8.0;
+            let count = self.channels.len() as f32;
+            let bar = Rect::from_xywh(
+                panel.max.x - 5.0,
+                panel.min.y + 4.0 + height * self.first as f32 / count,
+                3.0,
+                height * rows as f32 / count,
+            );
+            list.rect(bar, 1.5, DIM, theme::NONE, LAYER + 2);
+        }
         viewport.claims.push(panel);
         viewport.claims.push(pin_rect(panel));
         if let Some(typing) = &self.typing {
@@ -842,6 +1026,15 @@ impl Tool for AvarHud {
         let Some(typing) = self.typing.as_mut() else {
             return Ok(false);
         };
+        if matches!(input, TextInput::Complete) {
+            // Tab sets the value and goes on, unless it does not parse.
+            let row = typing.row;
+            self.submit(ctx)?;
+            if self.typing.is_none() {
+                self.type_next(ctx, row)?;
+            }
+            return Ok(true);
+        }
         match typing.field.apply(input) {
             TextOutcome::Editing => typing.note = None,
             TextOutcome::Submitted(_) => self.submit(ctx)?,
@@ -924,7 +1117,7 @@ mod tests {
     /// these views, so it sits at the right middle.
     fn panel(scene: &mut NullScene, hand: PathId) -> Rect {
         let rows = scene.channels(hand).len();
-        panel_rect(pane(), None, rows)
+        panel_rect(pane(), None, None, rows)
     }
 
     fn row_of(scene: &mut NullScene, hand: PathId, name: &str) -> usize {
@@ -955,13 +1148,13 @@ mod tests {
 
     #[test]
     fn the_panel_sits_beside_the_control_and_stays_in_the_pane() {
-        let beside = panel_rect(pane(), Some(Vec2::new(400.0, 300.0)), 4);
+        let beside = panel_rect(pane(), Some(Vec2::new(400.0, 300.0)), None, 4);
         assert_eq!(beside.min.x, 400.0 + GAP);
         assert_eq!(centre(beside).y, 300.0);
-        let edge = panel_rect(pane(), Some(Vec2::new(1100.0, 790.0)), 4);
+        let edge = panel_rect(pane(), Some(Vec2::new(1100.0, 790.0)), None, 4);
         assert_eq!(edge.max.x, 1100.0 - GAP);
         assert!(edge.max.y <= pane().max.y - MARGIN);
-        let off = panel_rect(pane(), None, 4);
+        let off = panel_rect(pane(), None, None, 4);
         assert_eq!(off.max.x, pane().max.x - MARGIN);
         assert_eq!(centre(off).y, 400.0);
         assert!(room(pane()) >= 30);
@@ -1228,6 +1421,72 @@ mod tests {
         assert!(!tool.wants_text());
         assert_eq!(ctx.session.history.undo(), Some("Set ty on hand_ctl"));
         assert_eq!(ctx.scene.attribute_value(attribute), Some(vec![12.5]));
+    }
+
+    #[test]
+    fn a_typed_value_lands_when_the_field_is_left_and_tab_goes_on() {
+        let (mut scene, mut session, hand) = hand();
+        let panel = panel(&mut scene, hand);
+        let ty = row_of(&mut scene, hand, "avars:ty");
+        let attribute = scene.channels(hand)[ty].attribute;
+        let next = scene.channels(hand)[ty + 1].attribute;
+        let value = centre(value_rect(row_rect(panel, ty)));
+        let mut tool = tool();
+        let view = view();
+        let mut viewport = Viewport::new(Box::new(NullRenderer::new(1280, 800)), 1280, 800);
+        let mut ctx = ToolContext {
+            session: &mut session,
+            scene: &mut scene,
+            view: &view,
+        };
+        let typed = |text: &str| TextInput::Insert(text.into());
+        tool.draw(&mut ctx, &mut viewport).unwrap();
+
+        // A press on nothing.
+        tool.on_gesture(&mut ctx, &tap(value)).unwrap();
+        tool.on_text(&mut ctx, &typed("3")).unwrap();
+        tool.blur(view.rect, Vec2::new(5.0, 5.0));
+        tool.draw(&mut ctx, &mut viewport).unwrap();
+        assert!(!tool.wants_text());
+        assert_eq!(ctx.scene.attribute_value(attribute), Some(vec![3.0]));
+
+        // Left as it was, it sets nothing; nor does one that is no number,
+        // which says so.
+        tool.on_gesture(&mut ctx, &tap(value)).unwrap();
+        tool.blur(view.rect, Vec2::new(5.0, 5.0));
+        tool.draw(&mut ctx, &mut viewport).unwrap();
+        assert_eq!(ctx.session.history.undo_depth(), 1);
+        tool.on_gesture(&mut ctx, &tap(value)).unwrap();
+        tool.on_text(&mut ctx, &typed("soon")).unwrap();
+        tool.blur(view.rect, Vec2::new(5.0, 5.0));
+        tool.draw(&mut ctx, &mut viewport).unwrap();
+        assert!(!tool.wants_text());
+        assert!(ctx.session.said.take().unwrap().starts_with("ty not set"));
+
+        // Tab sets it and opens the next row.
+        tool.on_gesture(&mut ctx, &tap(value)).unwrap();
+        tool.on_text(&mut ctx, &typed("4")).unwrap();
+        tool.on_text(&mut ctx, &TextInput::Complete).unwrap();
+        assert!(tool.wants_text());
+        tool.on_text(&mut ctx, &typed("5")).unwrap();
+        // Another control picked: the value is still the first one's.
+        ctx.session.selection.apply(SelectMode::Replace, &[]);
+        tool.draw(&mut ctx, &mut viewport).unwrap();
+        assert_eq!(ctx.scene.attribute_value(attribute), Some(vec![4.0]));
+        assert_eq!(ctx.scene.attribute_value(next), Some(vec![5.0]));
+    }
+
+    #[test]
+    fn the_hud_keeps_clear_of_a_groups_gizmo() {
+        let lead = Vec2::new(300.0, 300.0);
+        let gizmo = Vec2::new(460.0, 300.0);
+        let rect = panel_rect(pane(), Some(lead), Some(gizmo), 4);
+        assert!(rect.min.x >= gizmo.x + GAP - 1.0);
+        // No room on the right: to the left of both.
+        let lead = Vec2::new(1100.0, 300.0);
+        let gizmo = Vec2::new(900.0, 300.0);
+        let rect = panel_rect(pane(), Some(lead), Some(gizmo), 4);
+        assert!(rect.max.x <= gizmo.x - GAP + 1.0);
     }
 
     #[test]

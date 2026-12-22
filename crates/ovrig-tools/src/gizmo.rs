@@ -158,7 +158,7 @@ impl Default for Settings {
             snap: false,
             translate_step: 1.0,
             angle_step: 15.0,
-            scale_step: 1.0,
+            scale_step: 0.1,
             grid_size: 1.0,
             size: 90.0,
             prevent_negative_scale: true,
@@ -166,6 +166,8 @@ impl Default for Settings {
     }
 }
 
+/// The least a scale drag multiplies by while negative scale is prevented.
+const MIN_SCALE_FACTOR: f64 = 1e-3;
 /// Pen pressure at or above which a pen drag snaps.
 pub const SNAP_PRESSURE: f32 = 0.9;
 /// Pick tolerance for lines and rings, pixels.
@@ -229,8 +231,16 @@ enum Motion {
         last: f64,
         screen: bool,
     },
-    /// Scale by the cursor-distance ratio from the pivot.
-    Scale { axis: Option<usize>, start: f32 },
+    /// By how far along `along` (a screen direction, from the pivot) the
+    /// pointer is over how far it was at the press; with no axis, by how
+    /// far right of the press it is in handle lengths, since the centre
+    /// has no direction and no distance to divide by.
+    Scale {
+        axis: Option<usize>,
+        press: Vec2,
+        along: Vec2,
+        size: f32,
+    },
     /// Turned as a ball: where the pointer last was, and the world
     /// rotation since the press.
     Trackball { last: Vec2, rotation: Matrix4 },
@@ -828,13 +838,29 @@ impl Gizmo {
                 last: screen_angle(position, centre),
                 screen: true,
             },
-            (_, handle) => Motion::Scale {
-                axis: match handle {
+            (_, handle) => {
+                let axis = match handle {
                     Handle::Axis(i) => Some(i),
                     _ => None,
-                },
-                start: position.distance(centre).max(4.0),
-            },
+                };
+                // The pressed box is on its axis, so the way to it from the
+                // pivot is the axis's own on screen.
+                let away = position.distance(centre);
+                let along = if away > 1.0 {
+                    Vec2::new(
+                        (position.x - centre.x) / away,
+                        (position.y - centre.y) / away,
+                    )
+                } else {
+                    Vec2::new(1.0, 0.0)
+                };
+                Motion::Scale {
+                    axis,
+                    press: position,
+                    along,
+                    size: (g.length / view.units_per_pixel(g.pivot)).max(20.0) as f32,
+                }
+            }
         };
         let knot = knot_frame(ctx.session);
         let mut targets = Vec::new();
@@ -1031,10 +1057,29 @@ impl Gizmo {
                     })
                     .collect()
             }
-            Motion::Scale { axis, start } => {
-                let mut factor = (position.distance(centre) / *start) as f64;
+            Motion::Scale {
+                axis,
+                press,
+                along,
+                size,
+            } => {
+                let mut factor = f64::from(match axis {
+                    Some(_) => {
+                        let out = |p: Vec2| (p.x - centre.x) * along.x + (p.y - centre.y) * along.y;
+                        out(position) / out(*press).max(4.0)
+                    }
+                    None => 1.0 + (position.x - press.x) / *size,
+                });
                 if snapping {
-                    factor = snap(factor, settings.scale_step).max(settings.scale_step);
+                    factor = snap(factor, settings.scale_step);
+                }
+                if settings.prevent_negative_scale {
+                    // Carried through the pivot it stays as small as it got.
+                    factor = factor.max(if snapping {
+                        settings.scale_step
+                    } else {
+                        MIN_SCALE_FACTOR
+                    });
                 }
                 drag.readout = format!("x{factor:.3}");
                 let axis = *axis;
@@ -1328,6 +1373,12 @@ impl Tool for Gizmo {
                 self.cancel(ctx.scene)?;
             }
             _ => return Ok(false),
+        }
+        let picks_handles = matches!(name, "translate" | "rotate" | "scale");
+        let animating = ctx.session.workspace == "animate";
+        if picks_handles && animating && ctx.scene.rigs().is_empty() {
+            ctx.session.said =
+                Some("The handles sit on a rig's controls: this file has no rig".into());
         }
         Ok(true)
     }
@@ -1697,8 +1748,17 @@ mod tests {
         );
     }
 
+    /// The hand's scales after a scale drag, and undone again.
+    fn scale_drag(gizmo: &mut Gizmo, r: &mut Rig, from: Vec2, to: Vec2) -> [f64; 3] {
+        drag(gizmo, r, from, to, Modifiers::default());
+        release(gizmo, r, to);
+        let scale = r.scene.control_frame(r.hand).unwrap().avars.scale;
+        r.scene.undo().unwrap();
+        scale
+    }
+
     #[test]
-    fn uniform_scale_follows_the_cursor_distance() {
+    fn a_centre_scale_goes_by_travel_and_shrinks_as_it_grows() {
         let mut r = rig();
         let mut gizmo = Gizmo {
             mode: Mode::Scale,
@@ -1706,14 +1766,52 @@ mod tests {
         };
         let g = handles(&gizmo, &r);
         let centre = r.view.project(g.pivot).unwrap();
-        let from = Vec2::new(centre.x + 6.0, centre.y);
-        let to = Vec2::new(centre.x + 12.0, centre.y);
-        drag(&mut gizmo, &mut r, from, to, Modifiers::default());
-        release(&mut gizmo, &mut r, to);
-        let avars = r.scene.control_frame(r.hand).unwrap().avars;
-        for s in avars.scale {
-            assert!((s - 2.0).abs() < 1e-6, "{s}");
+        // Wherever in the box it is pressed, a handle's length doubles.
+        for x in [0.0, 6.0] {
+            let from = Vec2::new(centre.x + x, centre.y);
+            for (dx, expected) in [(90.0, 2.0), (45.0, 1.5), (-45.0, 0.5), (-400.0, 1e-3)] {
+                let to = Vec2::new(from.x + dx, from.y);
+                for s in scale_drag(&mut gizmo, &mut r, from, to) {
+                    assert!((s - expected).abs() < 0.02, "{dx}: {s}");
+                }
+            }
         }
+    }
+
+    #[test]
+    fn an_axis_scale_steps_below_one_and_stops_at_the_pivot() {
+        let mut r = rig();
+        let mut gizmo = Gizmo {
+            mode: Mode::Scale,
+            ..Gizmo::default()
+        };
+        let g = handles(&gizmo, &r);
+        let centre = r.view.project(g.pivot).unwrap();
+        let i = (0..3)
+            .max_by(|&a, &b| {
+                let length = |i: usize| {
+                    let end = math::add(g.pivot, math::scaled(g.axes[i], g.length));
+                    r.view.project(end).unwrap().distance(centre)
+                };
+                length(a).total_cmp(&length(b))
+            })
+            .unwrap();
+        let end = math::add(g.pivot, math::scaled(g.axes[i], g.length));
+        let tip = r.view.project(end).unwrap();
+        let along = |t: f32| {
+            Vec2::new(
+                centre.x + (tip.x - centre.x) * t,
+                centre.y + (tip.y - centre.y) * t,
+            )
+        };
+        let half = scale_drag(&mut gizmo, &mut r, tip, along(0.52))[i];
+        assert!((half - 0.52).abs() < 1e-3, "{half}");
+        // Past the pivot it stays as small as it got.
+        let past = scale_drag(&mut gizmo, &mut r, tip, along(-1.5))[i];
+        assert!(past <= 1e-3 + 1e-9, "{past}");
+        gizmo.settings.snap = true;
+        let stepped = scale_drag(&mut gizmo, &mut r, tip, along(0.52))[i];
+        assert!((stepped - 0.5).abs() < 1e-6, "{stepped}");
     }
 
     #[test]

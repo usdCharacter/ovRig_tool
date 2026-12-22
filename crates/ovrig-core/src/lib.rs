@@ -35,14 +35,16 @@ pub enum SelectMode {
 }
 
 impl Selection {
-    /// The selected prims, lead first.
+    /// The selected prims in the order they were picked, lead last.
     pub fn items(&self) -> &[PathId] {
         &self.items
     }
 
-    /// The lead item.
+    /// The lead item: the one picked last, as in the usdview plugin. The
+    /// gizmo's Lead pivot and Object axes, the avar rows, the space chip
+    /// and the panels all follow it.
     pub fn lead(&self) -> Option<PathId> {
-        self.items.first().copied()
+        self.items.last().copied()
     }
 
     /// True when nothing is selected.
@@ -1001,7 +1003,7 @@ mod tests {
     fn selection_modes() {
         let mut sel = Selection::default();
         sel.apply(SelectMode::Replace, &[id(1), id(2)]);
-        assert_eq!(sel.lead(), Some(id(1)));
+        assert_eq!(sel.lead(), Some(id(2)));
         sel.apply(SelectMode::Add, &[id(2), id(3)]);
         assert_eq!(sel.items(), &[id(1), id(2), id(3)]);
         sel.apply(SelectMode::Toggle, &[id(1), id(4)]);
