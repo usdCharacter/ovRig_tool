@@ -4508,6 +4508,96 @@ CheckPoseInterpolators(const char *layer)
     ovrig_scene_close(scene);
 }
 
+// What a subset edit undoes keeps the order of the mesh's children and of
+// their properties, and what a pulled-off wire leaves in the file.
+void
+CheckPlacesAndWires(const char *scratchArg)
+{
+    namespace fs = std::filesystem;
+    const fs::path folder = fs::u8path(scratchArg) / "places";
+    fs::create_directories(folder);
+    const auto open = [&](const char *name, const std::string &content) {
+        const fs::path file = folder / name;
+        std::ofstream(file, std::ios::binary) << content;
+        const std::string path = file.generic_u8string();
+        ovrig_scene_desc_t desc;
+        std::memset(&desc, 0, sizeof(desc));
+        desc.abi_version = OVRIG_ABI_VERSION;
+        desc.root_layer = ovrig_str_t{path.data(), path.size()};
+        ovrig_scene_t *scene = nullptr;
+        ovrig_scene_open(&desc, &scene);
+        return scene;
+    };
+    const auto point = [](ovrig_scene_t *scene, const char *attribute,
+                          const char *source) {
+        ovrig_edit_t *edit = nullptr;
+        ovrig_scene_begin_edit(scene, Str("Wire"), &edit);
+        const ovrig_path_id_t to =
+            source ? Id(scene, source) : OVRIG_INVALID_PATH_ID;
+        ovrig_edit_set_targets(edit, Id(scene, attribute), &to, source ? 1 : 0);
+        return ovrig_edit_commit(edit) == OVRIG_OK;
+    };
+    const auto remove = [](ovrig_scene_t *scene, const char *prim) {
+        ovrig_edit_t *edit = nullptr;
+        ovrig_scene_begin_edit(scene, Str("Remove"), &edit);
+        ovrig_edit_remove_prim(edit, Id(scene, prim));
+        return ovrig_edit_commit(edit) == OVRIG_OK;
+    };
+
+    ovrig_scene_t *scene =
+        open("base.usda", "#usda 1.0\n\ndef Sphere \"Ball\"\n{\n"
+                          "    double radius = 2\n"
+                          "    double wired = 1\n"
+                          "    double wired.connect = </Source.out>\n"
+                          "}\n\ndef Scope \"Source\"\n{\n"
+                          "    double out = 3\n    double alt = 4\n}\n\n"
+                          "def Scope \"Last\"\n{\n    double z = 1\n"
+                          "    double a = 1\n\n    def Scope \"Two\"\n    {\n"
+                          "    }\n\n    def Scope \"One\"\n    {\n    }\n}\n");
+    Check(scene != nullptr, "the wires' stage opens");
+    if (!scene) {
+        return;
+    }
+    const std::string first = LayerText(scene, "base.usda");
+    for (const char *prim : {"/Ball", "/Source", "/Last/Two", "/Last"}) {
+        Check(remove(scene, prim) && LayerText(scene, "base.usda") != first &&
+                  ovrig_scene_undo(scene) == OVRIG_OK &&
+                  LayerText(scene, "base.usda") == first,
+              "a removed prim, a root prim too, comes back in its place");
+    }
+    // The only opinion goes with its wire, and there is nothing to block.
+    Check(point(scene, "/Ball.radius", "/Source.out"), "a wire is made");
+    const std::string wired = LayerText(scene, "base.usda");
+    Check(point(scene, "/Ball.radius", nullptr) &&
+              LayerText(scene, "base.usda") == first,
+          "a wire pulled off leaves the file without it");
+    Check(ovrig_scene_undo(scene) == OVRIG_OK &&
+              LayerText(scene, "base.usda") == wired &&
+              ovrig_scene_redo(scene) == OVRIG_OK &&
+              LayerText(scene, "base.usda") == first,
+          "and undo and redo put it back and take it again");
+    ovrig_scene_close(scene);
+
+    scene = open("over.usda", "#usda 1.0\n(\n    subLayers = [@./base.usda@]\n"
+                              ")\n\n");
+    Check(scene != nullptr, "a layer over the wires opens");
+    if (!scene) {
+        return;
+    }
+    Check(point(scene, "/Ball.radius", "/Source.out") &&
+              point(scene, "/Ball.radius", nullptr) &&
+              LayerText(scene, "over.usda").find("radius") == std::string::npos,
+          "a wire this layer made leaves nothing behind");
+    Check(point(scene, "/Ball.wired", nullptr) &&
+              LayerText(scene, "over.usda").find("wired.connect = None") !=
+                  std::string::npos,
+          "a wire from a weaker layer is blocked");
+    Check(ovrig_scene_undo(scene) == OVRIG_OK &&
+              LayerText(scene, "over.usda").find("wired") == std::string::npos,
+          "and undo takes the block away");
+    ovrig_scene_close(scene);
+}
+
 // A layer as text and the opinion stacks, on a scratch stage: a root layer
 // over two sublayers, with a prim that references an asset. The text round
 // trips, an edit touches only the spec it changes and is one undo step, a
@@ -6356,6 +6446,7 @@ main(int argc, char **argv)
     }
     if (argc >= 11) {
         CheckLayerText(argv[10], argv[3]);
+        CheckPlacesAndWires(argv[10]);
     }
     if (argc >= 11) {
         CheckLive(argv[10]);

@@ -2806,6 +2806,40 @@ ApplyValue(ovrig_scene &scene, const PendingOp &op, const SdfLayerHandle &layer,
     return OVRIG_OK;
 }
 
+// Leaves `attr` with no connection. The layer's own goes; the layer says None
+// only where a weaker opinion would connect the attribute again. What the
+// layer then says nothing more about it does not mention.
+ovrig_status_t
+PullConnections(const UsdAttribute &attr, const SdfLayerHandle &layer,
+                const SdfPath &spec, Change *out)
+{
+    out->Begin(layer, spec);
+    if (const SdfAttributeSpecHandle own = layer->GetAttributeAtPath(spec)) {
+        own->GetConnectionPathList().ClearEdits();
+    }
+    SdfPathVector left;
+    attr.GetConnections(&left);
+    if (!left.empty()) {
+        if (!attr.SetConnections({})) {
+            return Fail(OVRIG_ERROR, "edit: could not disconnect " +
+                                         attr.GetPath().GetString());
+        }
+    } else if (const SdfPropertySpecHandle bare =
+                   layer->GetPropertyAtPath(spec)) {
+        const bool elsewhere =
+            attr.GetPropertyStack().size() > 1 ||
+            attr.GetPrim().GetPrimDefinition().GetSchemaAttributeSpec(
+                attr.GetName());
+        const SdfPrimSpecHandle owner =
+            layer->GetPrimAtPath(spec.GetParentPath());
+        if (elsewhere && owner && bare->HasOnlyRequiredFields()) {
+            owner->RemoveProperty(bare);
+        }
+    }
+    out->primAfter = PrimSnapshot::Take(layer, spec);
+    return OVRIG_OK;
+}
+
 ovrig_status_t
 ApplyTargets(ovrig_scene &scene, const PendingOp &op,
              const SdfLayerHandle &layer, const SdfPath &spec, Change *out)
@@ -2835,6 +2869,9 @@ ApplyTargets(ovrig_scene &scene, const PendingOp &op,
                                 attr.GetTypeName().GetAsToken().GetString() +
                                 ": they do not connect");
             }
+        }
+        if (op.targets.empty() && !ovrig::IsLiveLayer(layer)) {
+            return PullConnections(attr, layer, spec, out);
         }
         out->Begin(FieldOpinion{layer, spec, SdfFieldKeys->ConnectionPaths});
         if (!attr.SetConnections(op.targets)) {
