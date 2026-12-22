@@ -15,7 +15,17 @@
 //! corrective, those firing and the interpolators switched off. A tap on
 //! an interpolator opens or closes it and selects its driver joint; a tap
 //! on a pose selects the driver too. A tap on a row's switch turns the
-//! interpolator or pose on or off (`inputs:enabled`) as one undo step.
+//! interpolator or pose on or off (`inputs:enabled`) as one undo step; a
+//! big rig takes seconds to be built again, and the app says "Working…"
+//! until it has been.
+//!
+//! Go, on a pose's row, takes the rig to that pose, so that its corrective
+//! fires: the controls the pose was recorded on (`rigExec:poseControls`)
+//! are set to what they were then (`rigExec:poseControlValues`), the
+//! controls only the interpolator's other poses move go back to rest, and
+//! what was set is selected, all as one undo step. The neutral's Go puts
+//! every one of them back to rest. A pose with nothing recorded says so.
+//!
 //! Find filters the list as you type: every word has to appear, in any
 //! order and any case, in an interpolator's name, a pose's name or its
 //! corrective, and an interpolator whose own name matches keeps all its
@@ -30,7 +40,7 @@
 //! it is dragged and sets its weight as one undo step, or as a key when
 //! the weight is keyed; then only the poses that drive one of them, under
 //! their interpolators. A shape a pose drives shows its weight and does
-//! not drag. A chip beside Firing names the operator and goes back to
+//! not drag: a drag says which pose sets it, and its Go goes there. A chip beside Firing names the operator and goes back to
 //! every interpolator when tapped.
 //!
 //! The pose readers are drawn in the viewport at each driver ([`pose_readers`]):
@@ -48,7 +58,7 @@ pub use pose_readers::Readers;
 
 use crate::dock::{self, Dock, Wants};
 use crate::{avar, picker, Tool, ToolContext, ToolInfo};
-use ovrig_core::{Command, Session, Transaction};
+use ovrig_core::{Command, SelectMode, Session, Transaction, WORKING};
 use ovrig_input::{Gesture, TextInput};
 use ovrig_overlay::{layers, theme, FieldHit, MenuItem, TextField, TextOutcome};
 use ovrig_scene::Scene;
@@ -78,7 +88,7 @@ pub fn tool() -> Box<dyn Tool> {
 /// Height of one row, in pixels.
 pub const ROW: f32 = 22.0;
 /// Width of the panel, in pixels.
-pub const WIDTH: f32 = 360.0;
+pub const WIDTH: f32 = 392.0;
 /// Gap between the panel and the viewport's edges, in pixels.
 pub const MARGIN: f32 = 16.0;
 /// Most list rows shown at once; a drag scrolls the rest.
@@ -90,16 +100,24 @@ pub const LIVE: f64 = 5e-4;
 const LAYER: u32 = layers::HUD;
 const SWITCH_X: f32 = WIDTH - 30.0;
 const SWITCH: f32 = 22.0;
-const BAR_X: f32 = 150.0;
-const BAR_WIDTH: f32 = 60.0;
+/// Where a row's Go starts, and how wide it is.
+const GO_X: f32 = SWITCH_X - 34.0;
+const GO: f32 = 28.0;
+const BAR_X: f32 = 172.0;
+const BAR_WIDTH: f32 = 44.0;
 /// Width of a shape's dial: the drag that takes it from 0 to 1.
-const DIAL_WIDTH: f32 = 130.0;
+const DIAL_WIDTH: f32 = 108.0;
 const TARGET_X: f32 = 250.0;
 /// Room left above the panel for the edit-layer badge in the same corner.
 const BADGE: f32 = 48.0;
 /// Where an interpolator row's driver starts.
 const NOTE_X: f32 = TARGET_X - 40.0;
 const FIND_WIDTH: f32 = 200.0;
+/// The find box's width beside an operator's chip, whose name needs the
+/// room more.
+const FIND_NARROW: f32 = 96.0;
+/// Poses on a stage from which building its rig again is worth a word.
+const MANY_POSES: usize = 60;
 const DIM: Rgba = Rgba::new(0.55, 0.56, 0.6, 1.0);
 const BAR: Rgba = Rgba::new(1.0, 1.0, 1.0, 0.12);
 const ON: Rgba = Rgba::new(0.35, 0.8, 0.55, 0.85);
@@ -135,6 +153,8 @@ pub struct PoseRow {
     pub target: String,
     /// Its published weight, 0 when the rig published none.
     pub weight: f64,
+    /// The control attributes it was recorded on, each with its value then.
+    pub controls: Vec<(PathId, f64)>,
 }
 
 impl PoseRow {
@@ -172,6 +192,8 @@ pub struct ShapeRow {
     pub value: f64,
     /// Whether something else sets the weight, so a drag would not hold.
     pub driven: bool,
+    /// The poses that set it, by interpolator and pose index.
+    pub poses: Vec<(usize, usize)>,
 }
 
 /// One line of the list.
@@ -209,13 +231,18 @@ pub enum Part {
     Name(Line),
     /// A line's on switch.
     Switch(Line),
+    /// A line's Go, which takes the rig to its pose.
+    Go(Line),
     /// A shape's dial, by index.
     Dial(usize),
+    /// Where the dial would be of a shape that something else sets.
+    Held(usize),
     /// The panel between parts.
     Panel,
 }
 
-/// Turns an interpolator or pose on or off as one undo step.
+/// Turns an interpolator or pose on or off as one undo step, committed
+/// away from the thread that draws.
 pub fn set_enabled(
     scene: &mut dyn Scene,
     session: &mut Session,
@@ -226,16 +253,51 @@ pub fn set_enabled(
     let attribute = scene.path_id(&format!("{path}.inputs:enabled"))?;
     let verb = if on { "Enable" } else { "Disable" };
     let label = format!("{verb} {}", name_of(scene, prim));
-    scene.apply(&Transaction {
-        label: label.clone(),
-        commands: vec![Command::SetValues {
-            attribute,
-            time: f64::NAN,
-            values: vec![if on { 1.0 } else { 0.0 }],
-        }],
-    })?;
-    session.history.record(label);
+    let commands = vec![Command::SetValues {
+        attribute,
+        time: f64::NAN,
+        values: vec![if on { 1.0 } else { 0.0 }],
+    }];
+    session.commit(Transaction { label, commands }, false);
     Ok(())
+}
+
+/// The controls a pose was recorded on, each with its value then. Empty
+/// when the pose holds none, or not one value for each.
+fn recorded(scene: &mut dyn Scene, pose: PathId) -> Vec<(PathId, f64)> {
+    let property = |scene: &mut dyn Scene, name: &str| {
+        let path = scene.path_text(pose)?;
+        scene.path_id(&format!("{path}.{name}"))
+    };
+    let (Ok(controls), Ok(values)) = (
+        property(scene, "rigExec:poseControls"),
+        property(scene, "rigExec:poseControlValues"),
+    ) else {
+        return Vec::new();
+    };
+    let controls = scene.property_links(controls);
+    let values = scene.attribute_value(values).unwrap_or_default();
+    if controls.len() != values.len() {
+        return Vec::new();
+    }
+    controls.into_iter().zip(values).collect()
+}
+
+/// The prim a property is on.
+fn owner(scene: &mut dyn Scene, property: PathId) -> Option<PathId> {
+    let path = scene.path_text(property).ok()?;
+    let (prim, _) = path.split_once('.')?;
+    scene.path_id(prim).ok()
+}
+
+/// A pose the rig was taken to, until its weight there is known.
+#[derive(Clone, Copy, Debug)]
+struct Going {
+    pose: PathId,
+    /// The undo depth it was asked for at.
+    depth: usize,
+    /// Frames drawn since the edit landed.
+    frames: usize,
 }
 
 /// A scroll drag in progress.
@@ -277,6 +339,7 @@ pub struct ShapeEditor {
     top: usize,
     scroll: Option<Scroll>,
     scrub: Option<Scrub>,
+    going: Option<Going>,
     /// The wheel's motion not yet a whole row.
     wheel: f32,
     dock: Dock,
@@ -381,6 +444,7 @@ impl ShapeEditor {
                             name: name_of(scene, pose.pose),
                             target: name_of(scene, pose.target),
                             weight: 0.0,
+                            controls: recorded(scene, pose.pose),
                             pose,
                         })
                         .collect();
@@ -421,14 +485,18 @@ impl ShapeEditor {
                 .path_text(shape)
                 .and_then(|path| scene.path_id(&format!("{path}.inputs:weight")));
             let Ok(weight) = weight else { continue };
-            let poses: Vec<f64> = self
+            let poses: Vec<(usize, usize)> = self
                 .entries
                 .iter()
-                .flat_map(|e| &e.poses)
-                .filter(|p| p.pose.target == shape)
-                .map(|p| p.weight)
+                .enumerate()
+                .flat_map(|(i, e)| (0..e.poses.len()).map(move |k| (i, k)))
+                .filter(|(i, k)| self.entries[*i].poses[*k].pose.target == shape)
                 .collect();
             let posed = !poses.is_empty();
+            let sum = poses
+                .iter()
+                .map(|(i, k)| self.entries[*i].poses[*k].weight)
+                .sum();
             let own = scene
                 .attribute_value(weight)
                 .and_then(|v| v.first().copied())
@@ -436,10 +504,166 @@ impl ShapeEditor {
             self.shapes.push(ShapeRow {
                 name: name_of(scene, shape),
                 weight,
-                value: if posed { poses.iter().sum() } else { own },
+                value: if posed { sum } else { own },
                 driven: posed || !scene.property_links(weight).is_empty(),
+                poses,
             });
         }
+    }
+
+    /// The pose a line's Go goes to: the row's own, or for a shape the
+    /// first that sets it, one with its controls recorded before others.
+    fn goal(&self, line: Line) -> Option<(usize, usize)> {
+        match line {
+            Line::Interpolator(_) => None,
+            Line::Pose(i, k) => Some((i, k)),
+            Line::Shape(k) => {
+                let poses = &self.shapes.get(k)?.poses;
+                poses
+                    .iter()
+                    .find(|(i, k)| self.can_go(*i, *k))
+                    .or(poses.first())
+                    .copied()
+            }
+        }
+    }
+
+    /// Whether the stage holds what it takes to go to a pose: its own
+    /// controls, or for the neutral the others' to put back to rest.
+    fn can_go(&self, i: usize, k: usize) -> bool {
+        let entry = &self.entries[i];
+        let neutral = entry.poses[k].pose.neutral;
+        !entry.poses[k].controls.is_empty()
+            || (neutral && entry.poses.iter().any(|p| !p.controls.is_empty()))
+    }
+
+    /// Takes the rig to a pose, as one undo step.
+    fn go(&mut self, ctx: &mut ToolContext<'_>, (i, k): (usize, usize)) -> Result<()> {
+        let entry = &self.entries[i];
+        let row = &entry.poses[k];
+        if !self.can_go(i, k) {
+            let by_hand = match entry.driver.as_str() {
+                "" => "pose the rig by hand".to_string(),
+                driver => format!("pose {driver} by hand"),
+            };
+            let why = format!(
+                "{} was recorded with no control values (rigExec:poseControls): {by_hand}",
+                row.name
+            );
+            return Err(Error::new(Status::Unavailable, why));
+        }
+        // What only its neighbours move goes back to rest, or the rig would
+        // stand between two poses.
+        let mut values = row.controls.clone();
+        let others = entry.poses.iter().flat_map(|p| &p.controls);
+        for (control, _) in others {
+            if values.iter().any(|(own, _)| own == control) {
+                continue;
+            }
+            let Some(prim) = owner(ctx.scene, *control) else {
+                continue;
+            };
+            let channels = ctx.scene.channels(prim);
+            if let Some(channel) = channels.iter().find(|c| c.attribute == *control) {
+                values.push((*control, channel.fallback));
+            }
+        }
+        let mut commands = Vec::new();
+        for (attribute, value) in &values {
+            let now = ctx.scene.attribute_value(*attribute);
+            let now = now.and_then(|v| v.first().copied());
+            if now.is_some_and(|now| (now - value).abs() <= 1e-9) {
+                continue;
+            }
+            // A keyed control takes a key: its default would not show.
+            let keyed = !ctx.scene.key_times(&[*attribute]).is_empty();
+            commands.push(Command::SetValues {
+                attribute: *attribute,
+                time: if keyed { ctx.session.time() } else { f64::NAN },
+                values: vec![*value],
+            });
+        }
+        let mut prims: Vec<PathId> = Vec::new();
+        for (attribute, _) in &values {
+            if let Some(prim) = owner(ctx.scene, *attribute) {
+                if !prims.contains(&prim) {
+                    prims.push(prim);
+                }
+            }
+        }
+        ctx.session.selection.apply(SelectMode::Replace, &prims);
+        if commands.is_empty() {
+            ctx.session.said = Some(self.arrived(i, k));
+            return Ok(());
+        }
+        self.going = Some(Going {
+            pose: row.pose.pose,
+            depth: ctx.session.history.undo_depth(),
+            frames: 0,
+        });
+        let label = format!("Go to {}", row.name);
+        ctx.session.commit(Transaction { label, commands }, false);
+        Ok(())
+    }
+
+    /// How a pose weighs where the rig has been taken to it.
+    fn arrived(&self, i: usize, k: usize) -> String {
+        let entry = &self.entries[i];
+        let row = &entry.poses[k];
+        let mut text = format!("At {}, which weighs {:.3}", row.name, row.weight);
+        if !entry.interpolator.enabled {
+            text.push_str(&format!(": {} is switched off", entry.name));
+        } else if !row.pose.enabled {
+            text.push_str(": the pose is switched off");
+        } else if row.weight.abs() < LIVE {
+            text.push_str(": something else holds its driver");
+        }
+        text
+    }
+
+    /// Says how the pose the rig was sent to weighs, once the edit has
+    /// landed and a frame has evaluated it.
+    fn report_going(&mut self, session: &mut Session) {
+        let Some(going) = self.going.as_mut() else {
+            return;
+        };
+        if session.history.undo_depth() == going.depth {
+            // Still on its way, or refused.
+            if session.outbox.is_empty() {
+                self.going = None;
+            }
+            return;
+        }
+        going.frames += 1;
+        if going.frames < 3 {
+            return;
+        }
+        let pose = going.pose;
+        self.going = None;
+        let at = self.entries.iter().enumerate().find_map(|(i, e)| {
+            let k = e.poses.iter().position(|p| p.pose.pose == pose)?;
+            Some((i, k))
+        });
+        if let Some((i, k)) = at {
+            session.said = Some(self.arrived(i, k));
+        }
+    }
+
+    /// What sets a shape that does not drag.
+    fn held_by(&self, k: usize) -> String {
+        let shape = &self.shapes[k];
+        let Some((i, p)) = self.goal(Line::Shape(k)) else {
+            return format!("{} follows what is wired to its weight", shape.name);
+        };
+        let row = &self.entries[i].poses[p];
+        let more = match shape.poses.len() {
+            1 => String::new(),
+            n => format!(" and {} more", n - 1),
+        };
+        format!(
+            "{} is set by the pose {} of {}{more}: Go takes the rig there",
+            shape.name, row.name, self.entries[i].name
+        )
     }
 
     /// Whether there is anything to list.
@@ -673,22 +897,16 @@ impl ShapeEditor {
     /// The find box, while the field is closed.
     pub fn find_box(&self, pane: Rect) -> Rect {
         let panel = self.panel(pane);
-        Rect::from_xywh(
-            panel.min.x + 8.0,
-            panel.min.y + ROW + 2.0,
-            FIND_WIDTH,
-            ROW - 4.0,
-        )
+        let width = match self.operator {
+            Some(_) => FIND_NARROW,
+            None => FIND_WIDTH,
+        };
+        Rect::from_xywh(panel.min.x + 8.0, panel.min.y + ROW + 2.0, width, ROW - 4.0)
     }
 
     fn firing_box(&self, pane: Rect) -> Rect {
-        let panel = self.panel(pane);
-        Rect::from_xywh(
-            panel.min.x + FIND_WIDTH + 16.0,
-            panel.min.y + ROW + 2.0,
-            64.0,
-            ROW - 4.0,
-        )
+        let find = self.find_box(pane);
+        Rect::from_xywh(find.max.x + 8.0, find.min.y, 64.0, find.height())
     }
 
     /// The chip that names the operator the list is about.
@@ -727,12 +945,16 @@ impl ShapeEditor {
         let Some(line) = self.shown().get(index).copied() else {
             return Some(Part::Panel);
         };
+        let x = p.x - panel.min.x;
+        let go = (GO_X - 3.0..GO_X + GO + 3.0).contains(&x);
+        if go && self.goal(line).is_some() {
+            return Some(Part::Go(line));
+        }
         if let Line::Shape(k) = line {
-            let dial = p.x >= panel.min.x + BAR_X - 6.0 && !self.shapes[k].driven;
-            return Some(if dial {
-                Part::Dial(k)
-            } else {
-                Part::Name(line)
+            return Some(match (x >= BAR_X - 6.0, self.shapes[k].driven) {
+                (false, _) => Part::Name(line),
+                (true, false) => Part::Dial(k),
+                (true, true) => Part::Held(k),
             });
         }
         if p.x >= panel.min.x + SWITCH_X {
@@ -749,13 +971,14 @@ impl ShapeEditor {
         }
         let find = self.find_box(pane);
         list.rect(find, 3.0, BAR, theme::LINE, LAYER + 1);
-        let (text, color) = if self.query.is_empty() {
-            ("Find a pose or interpolator", DIM)
-        } else {
-            (self.query.as_str(), theme::TEXT)
+        let (text, color) = match (self.query.is_empty(), &self.operator) {
+            (true, None) => ("Find a pose or interpolator", DIM),
+            (true, Some(_)) => ("Find", DIM),
+            (false, _) => (self.query.as_str(), theme::TEXT),
         };
+        let text = font::fit(text, find.width() - 12.0, 12.0);
         let at = Vec2::new(find.min.x + 6.0, find.min.y + 3.0);
-        list.text(at, 12.0, color, text, LAYER + 2);
+        list.text(at, 12.0, color, &text, LAYER + 2);
         let firing = self.firing_box(pane);
         let fill = if self.firing_only { WEIGHT } else { BAR };
         list.rect(firing, 3.0, fill, theme::NONE, LAYER + 1);
@@ -764,9 +987,18 @@ impl ShapeEditor {
         if let Some(name) = self.operator() {
             let chip = self.operator_box(pane);
             list.rect(chip, 3.0, ON, theme::NONE, LAYER + 1);
-            let label = font::fit(&format!("{name} ×"), chip.width() - 8.0, 12.0);
-            let at = Vec2::new(chip.min.x + 4.0, chip.min.y + 3.0);
+            let label = font::fit(name, chip.width() - 28.0, 12.0);
+            let at = Vec2::new(chip.min.x + 6.0, chip.min.y + 3.0);
             list.text(at, 12.0, theme::TEXT, &label, LAYER + 2);
+            // The x that puts it away is drawn: the font has none.
+            let (c, r) = (Vec2::new(chip.max.x - 11.0, chip.min.y + 9.0), 3.5);
+            for down in [r, -r] {
+                let ends = [
+                    Vec2::new(c.x - r, c.y - down),
+                    Vec2::new(c.x + r, c.y + down),
+                ];
+                list.polyline(&ends, 1.5, theme::TEXT, LAYER + 2);
+            }
         }
     }
 
@@ -831,12 +1063,28 @@ impl ShapeEditor {
             list.disc(at, 5.0, theme::TEXT, LAYER + 4);
         }
         list.text(
-            Vec2::new(bar.max.x + 12.0, y + 4.0),
+            Vec2::new(bar.max.x + 8.0, y + 4.0),
             12.0,
             color,
             &format!("{value:.3}"),
             LAYER + 2,
         );
+        self.draw_go(list, x, y, Line::Shape(k));
+    }
+
+    /// Draws a line's Go, dim when nothing says how to get there.
+    fn draw_go(&self, list: &mut DrawList, x: f32, y: f32, line: Line) {
+        let Some((i, k)) = self.goal(line) else {
+            return;
+        };
+        let can = self.can_go(i, k);
+        let button = Rect::from_xywh(x + GO_X, y + 3.0, GO, ROW - 6.0);
+        if can {
+            list.rect(button, 3.0, BAR, theme::NONE, LAYER + 2);
+        }
+        let at = Vec2::new(button.min.x + 6.0, y + 4.0);
+        let color = if can { theme::TEXT } else { DIM };
+        list.text(at, 11.0, color, "Go", LAYER + 3);
     }
 
     /// Draws a pose's row; returns whether it is on.
@@ -871,8 +1119,9 @@ impl ShapeEditor {
             LAYER + 2,
         );
         let at = Vec2::new(x + TARGET_X + 16.0, y + 5.0);
-        let target = font::fit(&row.target, SWITCH_X - TARGET_X - 22.0, 11.0);
+        let target = font::fit(&row.target, GO_X - TARGET_X - 20.0, 11.0);
         list.text(at, 11.0, DIM, &target, LAYER + 2);
+        self.draw_go(list, x, y, Line::Pose(i, k));
         row.pose.enabled
     }
 
@@ -964,9 +1213,19 @@ impl ShapeEditor {
                 }
             }
             Part::Field(_) | Part::Panel | Part::Dial(_) => {}
+            Part::Held(k) => ctx.session.said = Some(self.held_by(k)),
+            Part::Go(line) => {
+                if let Some(pose) = self.goal(line) {
+                    self.go(ctx, pose)?;
+                }
+            }
             Part::Switch(line) => {
                 let on = !self.enabled(line);
                 set_enabled(ctx.scene, ctx.session, self.prim(line), on)?;
+                let poses: usize = self.entries.iter().map(|e| e.poses.len()).sum();
+                if poses >= MANY_POSES {
+                    ctx.session.said = Some(WORKING.into());
+                }
             }
             Part::Name(line) => {
                 if let Line::Interpolator(i) = line {
@@ -1078,7 +1337,13 @@ impl Tool for ShapeEditor {
                 self.hidden = false;
                 self.open_find();
             }
-            "clear" => self.query.clear(),
+            "clear" => {
+                self.query.clear();
+                // The box, while it is open, empties with it.
+                if self.field.is_some() {
+                    self.open_find();
+                }
+            }
             "firing" => {
                 // Asked for while the editor is away, it comes back
                 // showing only what fires.
@@ -1102,6 +1367,9 @@ impl Tool for ShapeEditor {
             return Ok(false);
         }
         let pane = ctx.view.rect;
+        if matches!(gesture, Gesture::Tap { .. } | Gesture::DragBegin { .. }) {
+            self.going = None;
+        }
         match gesture {
             Gesture::Tap {
                 position,
@@ -1132,6 +1400,9 @@ impl Tool for ShapeEditor {
                         scale: avar::scrub_scale(*modifiers),
                     });
                     return Ok(true);
+                }
+                if let Some(Part::Held(shape)) = self.hit(pane, point.position) {
+                    ctx.session.said = Some(self.held_by(shape));
                 }
                 self.scroll = Some(Scroll {
                     start_y: point.position.y,
@@ -1178,6 +1449,7 @@ impl Tool for ShapeEditor {
             return Ok(());
         }
         self.refresh(ctx.scene, ctx.session);
+        self.report_going(ctx.session);
         self.draw_readers(&mut viewport.editor_overlay, ctx.session, ctx.view);
         if self.hidden {
             self.field = None;
@@ -1248,7 +1520,7 @@ mod tests {
     use super::*;
     use ovrig_input::StrokePoint;
     use ovrig_render::NullRenderer;
-    use ovrig_scene::NullScene;
+    use ovrig_scene::{land_here, NullScene};
     use ovrig_types::{Buttons, Modifiers, PointerDevice};
     use ovrig_viewport::ViewState;
 
@@ -1435,6 +1707,7 @@ mod tests {
         // Row 2 is the bent pose.
         let switch = at(&tool, &r, 2, true);
         assert!(tool.on_gesture(&mut ctx(&mut r), &tap(switch)).unwrap());
+        land_here(&mut r.scene, &mut r.session).unwrap();
         assert_eq!(r.session.history.undo_depth(), 1);
         drawn(&mut tool, &mut r);
         let bent = &tool.entries()[0].poses[1];
@@ -1451,6 +1724,7 @@ mod tests {
         // An interpolator's switch turns the whole set off.
         let switch = at(&tool, &r, 0, true);
         tool.on_gesture(&mut ctx(&mut r), &tap(switch)).unwrap();
+        land_here(&mut r.scene, &mut r.session).unwrap();
         drawn(&mut tool, &mut r);
         assert!(!tool.entries()[0].interpolator.enabled);
         assert!(tool.summary().ends_with(", 1 off"));
@@ -1487,6 +1761,56 @@ mod tests {
         tool.on_text(&mut ctx(&mut r), &TextInput::Insert("twist spine".into()))
             .unwrap();
         assert_eq!(names(&tool), ["SpineTwist", "  neutral", "  twist"]);
+        // Clear find empties the open box too, so typing starts afresh.
+        tool.on_command(&mut ctx(&mut r), "shape_editor.clear")
+            .unwrap();
+        assert_eq!(names(&tool).len(), 2);
+        tool.on_text(&mut ctx(&mut r), &TextInput::Insert("bulge".into()))
+            .unwrap();
+        assert_eq!(tool.query(), "bulge");
+    }
+
+    #[test]
+    fn go_takes_the_rig_to_a_pose_as_one_undo_step() {
+        let mut r = rig();
+        let mut tool = ShapeEditor::default();
+        drawn(&mut tool, &mut r);
+        tool.on_command(&mut ctx(&mut r), "shape_editor.expand")
+            .unwrap();
+        drawn(&mut tool, &mut r);
+        let go = |tool: &ShapeEditor, r: &Rig, row: usize| {
+            let at = at(tool, r, row, true);
+            tap(Vec2::new(at.x - SWITCH_X - SWITCH * 0.5 + GO_X + 6.0, at.y))
+        };
+        let tx = r.scene.path_id("/Rig/Arm_L/hand_ctl.avars:tx").unwrap();
+        // Row 2 is the bent pose, recorded at 2.
+        let at_bent = go(&tool, &r, 2);
+        tool.on_gesture(&mut ctx(&mut r), &at_bent).unwrap();
+        land_here(&mut r.scene, &mut r.session).unwrap();
+        assert_eq!(r.scene.attribute_value(tx), Some(vec![2.0]));
+        assert_eq!(r.session.history.undo_depth(), 1);
+        let hand = r.scene.path_id("/Rig/Arm_L/hand_ctl").unwrap();
+        assert_eq!(r.session.selection.items(), [hand]);
+        for _ in 0..3 {
+            drawn(&mut tool, &mut r);
+        }
+        let said = r.session.said.take().unwrap();
+        assert_eq!(said, "At bent, which weighs 1.000");
+        // There already, it is no step.
+        tool.on_gesture(&mut ctx(&mut r), &at_bent).unwrap();
+        assert!(r.session.outbox.is_empty());
+        // The neutral puts back what the others move.
+        let at_rest = go(&tool, &r, 1);
+        tool.on_gesture(&mut ctx(&mut r), &at_rest).unwrap();
+        land_here(&mut r.scene, &mut r.session).unwrap();
+        assert_eq!(r.scene.attribute_value(tx), Some(vec![0.0]));
+        r.scene.undo().unwrap();
+        assert_eq!(r.scene.attribute_value(tx), Some(vec![2.0]));
+        // One with nothing recorded says so, and changes nothing.
+        tool.entries[0].poses[1].controls.clear();
+        let error = tool.go(&mut ctx(&mut r), (0, 1)).unwrap_err();
+        assert!(error.message.contains("pose elbow by hand"), "{error}");
+        assert!(r.session.outbox.is_empty());
     }
 
     #[test]
@@ -1648,8 +1972,12 @@ mod tests {
         let dial = Vec2::new(tool.panel(r.view.rect).min.x + BAR_X + 20.0, {
             tool.list_top(r.view.rect) + 0.5 * ROW
         });
-        let shape = Some(Part::Name(Line::Shape(0)));
-        assert_eq!(tool.hit(r.view.rect, dial), shape);
+        assert_eq!(tool.hit(r.view.rect, dial), Some(Part::Held(0)));
+        tool.on_gesture(&mut ctx(&mut r), &drag(dial, 0)).unwrap();
+        assert!(tool.scrub.is_none());
+        let said = r.session.said.take().unwrap();
+        assert!(said.contains("bent of ElbowSwing_L"), "{said}");
+        tool.on_gesture(&mut ctx(&mut r), &drag(dial, 2)).unwrap();
         // A tap on the chip goes back to every interpolator.
         let chip = tool.operator_box(r.view.rect);
         let at = Vec2::new(chip.min.x + 6.0, chip.min.y + 6.0);
