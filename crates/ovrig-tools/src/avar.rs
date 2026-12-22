@@ -1089,6 +1089,20 @@ impl Tool for AvarHud {
         }
     }
 
+    fn leave(&mut self, ctx: &mut ToolContext<'_>, position: Option<Vec2>) {
+        // A press elsewhere is `blur`'s; this is the workspace or the stage
+        // being left, or saved, before another frame draws.
+        if position.is_some() {
+            return;
+        }
+        if let Some(typing) = self.typing.as_mut() {
+            typing.left = true;
+        }
+        if let Err(error) = self.settle(ctx) {
+            ctx.session.said = Some(error.to_string());
+        }
+    }
+
     fn draw(&mut self, ctx: &mut ToolContext<'_>, viewport: &mut Viewport) -> Result<()> {
         self.settle(ctx)?;
         if !Self::active(ctx.session) || self.hidden {

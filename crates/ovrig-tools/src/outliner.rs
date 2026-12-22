@@ -5,7 +5,10 @@
 //! Set Type and Type. A row's arrow opens its children, its box at the left
 //! activates or deactivates the prim, and a tap on the row selects it; the
 //! selected row is highlighted, and the selection made anywhere else is
-//! opened to and scrolled into view. Under the selected prim sit its
+//! opened to and scrolled into view. The eye at the end of its name hides the
+//! prim or shows it again, in the edit target: it is shut when the prim's own
+//! visibility hides it, faint when a prim above does, and missing on a prim
+//! that is never drawn. Under the selected prim sit its
 //! properties, one a row: the value at the current time, where the value
 //! comes from (fallback, default, keyed, spline, connected) and the value
 //! type. A tap on a value opens a field to type a new one, a number, a
@@ -35,6 +38,7 @@ use ovrig_scene::Scene;
 use ovrig_types::draw::DrawList;
 use ovrig_types::{
     font, PathId, PointerDevice, PrimInfo, PropertyInfo, Rect, Result, Rgba, ValueSource, Vec2,
+    Visibility,
 };
 use ovrig_viewport::Viewport;
 use std::collections::{HashMap, HashSet};
@@ -62,6 +66,8 @@ const VALUE: f32 = 150.0;
 const SET: f32 = 76.0;
 const TYPE: f32 = 140.0;
 const TOGGLE: f32 = 16.0;
+/// The eye's column, between the names and the attributes toggles.
+const EYE_ROOM: f32 = 20.0;
 /// How far a scrub moves a value per pixel, as a share of its size (or of
 /// one, for a small value); Shift makes it a tenth of that.
 const SCRUB_RATE: f64 = 0.005;
@@ -253,7 +259,8 @@ fn row_rect(panel: Rect, line: usize) -> Rect {
 fn columns(panel: Rect) -> (f32, f32, f32) {
     // A narrow panel's columns narrow too, so the names keep some room.
     let part = (panel.width() / WIDTH).clamp(0.7, 1.0);
-    let kind = panel.max.x - TYPE * part;
+    // The Type column gives the eyes theirs.
+    let kind = panel.max.x - TYPE * part + EYE_ROOM * (1.0 - part) / 0.3;
     let set = kind - SET.min(SET * part + 12.0);
     (set - VALUE * part, set, kind)
 }
@@ -262,6 +269,11 @@ fn columns(panel: Rect) -> (f32, f32, f32) {
 /// column.
 fn toggle_x(panel: Rect) -> f32 {
     columns(panel).0 - TOGGLE - 4.0
+}
+
+/// The left edge of a prim row's eye, beside its attributes toggle.
+fn eye_x(panel: Rect) -> f32 {
+    toggle_x(panel) - EYE_ROOM
 }
 
 fn arrow_x(panel: Rect, depth: u32) -> f32 {
@@ -277,6 +289,8 @@ pub enum Hit {
     Check(usize),
     /// The arrow that opens a prim.
     Arrow(usize),
+    /// The eye that shows or hides a prim.
+    Eye(usize),
     /// The toggle that shows or hides a prim's attributes.
     Attributes(usize),
     /// A property's value.
@@ -312,6 +326,8 @@ pub fn hit(panel: Rect, rows: &[Row], top: usize, point: Vec2) -> Option<Hit> {
                     Hit::Arrow(index)
                 } else if point.x >= toggle_x(panel) - 2.0 && point.x < value {
                     Hit::Attributes(index)
+                } else if point.x >= eye_x(panel) && point.x < value {
+                    Hit::Eye(index)
                 } else {
                     Hit::Row(index)
                 }
@@ -421,6 +437,38 @@ pub fn picture(prim: &PrimInfo) -> Picture {
     } else {
         Picture::Prim
     }
+}
+
+/// Draws a prim's eye in the column that begins at `x`, on the row from `y`
+/// down: open, or closed when its own visibility hides it, and faint under
+/// a parent that does.
+fn draw_eye(list: &mut DrawList, seen: Visibility, x: f32, y: f32, colour: Rgba) {
+    if !seen.imageable {
+        return;
+    }
+    let faint = if seen.hidden { 0.3 } else { 1.0 };
+    let colour = Rgba::new(colour.r, colour.g, colour.b, colour.a * faint);
+    let c = Vec2::new(x + EYE_ROOM * 0.5 - 1.0, y + ROW * 0.5);
+    let p = |dx: f32, dy: f32| Vec2::new(c.x + dx, c.y + dy);
+    let lid = |side: f32| {
+        let arc = [(-7.0, 0.0), (-4.0, 3.2), (0.0, 4.4), (4.0, 3.2), (7.0, 0.0)];
+        arc.map(|(dx, dy)| p(dx, dy * side))
+    };
+    if seen.invisible {
+        // A closed lid with its lashes.
+        list.polyline(&lid(1.0), 1.5, colour, LAYER + 3);
+        for (from, to) in [
+            ((-4.4, 3.0), (-5.8, 5.4)),
+            ((0.0, 4.4), (0.0, 7.0)),
+            ((4.4, 3.0), (5.8, 5.4)),
+        ] {
+            list.polyline(&[p(from.0, from.1), p(to.0, to.1)], 1.4, colour, LAYER + 3);
+        }
+        return;
+    }
+    list.polyline(&lid(-1.0), 1.4, colour, LAYER + 3);
+    list.polyline(&lid(1.0), 1.4, colour, LAYER + 3);
+    list.disc(c, 2.0, colour, LAYER + 3);
 }
 
 const PINK: Rgba = Rgba::new(0.98, 0.62, 0.72, 1.0);
@@ -919,6 +967,10 @@ struct Outliner {
     /// Properties whose edits were switched by their Set Type, from keys
     /// to the default or back: true for keys.
     keyed: HashMap<PathId, bool>,
+    /// Whether the prims on show are drawn, read for the rows on screen
+    /// alone, and the edit count and time they were read at.
+    seen: HashMap<PathId, Visibility>,
+    seen_at: Option<(u64, u64)>,
     /// The last tap on a property, and when, for a double tap.
     last_tap: Option<(PathId, Instant)>,
 }
@@ -1030,6 +1082,51 @@ impl Outliner {
         }
         self.rows = rows(scene, &self.expanded, &attributes, &self.classes);
         self.stamp = Some(self.stamp_for(scene, session));
+    }
+
+    /// Reads whether the prims on show in `pane` are drawn. A stage may have
+    /// thousands of prims open, so no other row is asked about.
+    fn look(&mut self, scene: &mut dyn Scene, session: &Session, pane: Rect) {
+        let now = (scene.authored(), session.time().to_bits());
+        if self.seen_at != Some(now) {
+            self.seen_at = Some(now);
+            self.seen.clear();
+        }
+        let shown = room(self.panel(pane));
+        for row in self.rows.iter().skip(self.top).take(shown) {
+            if let Row::Prim { prim, .. } = row {
+                self.seen
+                    .entry(prim.path)
+                    .or_insert_with(|| scene.visibility(prim.path));
+            }
+        }
+    }
+
+    /// Shows a prim its own visibility hides, or hides it.
+    fn toggle_visible(&mut self, ctx: &mut ToolContext<'_>, prim: &PrimInfo) -> Result<()> {
+        let seen = ctx.scene.visibility(prim.path);
+        if !seen.imageable {
+            return Ok(());
+        }
+        let visible = seen.invisible;
+        let label = format!("{} {}", if visible { "Show" } else { "Hide" }, prim.name);
+        ctx.scene.apply(&Transaction {
+            label: label.clone(),
+            commands: vec![Command::SetVisible {
+                prim: prim.path,
+                visible,
+            }],
+        })?;
+        ctx.session.history.record(label);
+        if visible && seen.hidden {
+            ctx.session.said = Some(format!(
+                "{} stays out of sight: a prim above it is hidden",
+                prim.name
+            ));
+        }
+        self.stamp = None;
+        self.seen_at = None;
+        Ok(())
     }
 
     fn row_of(&self, prim: PathId) -> Option<usize> {
@@ -1412,6 +1509,8 @@ impl Outliner {
                             LAYER + 3,
                         );
                     }
+                    let seen = self.seen.get(&prim.path).copied().unwrap_or_default();
+                    draw_eye(list, seen, eye_x(panel), rect.min.y, text(DIM));
                     let tick = Rect::from_xywh(rect.min.x + 6.0, rect.min.y + 5.0, 12.0, 12.0);
                     list.rect(tick, 2.0, theme::NONE, text(DIM), LAYER + 2);
                     if prim.active {
@@ -1460,7 +1559,11 @@ impl Outliner {
                         Vec2::new(from, y),
                         SIZE,
                         text(colour),
-                        &font::fit(&prim.name, name_room(from) - TOGGLE - 4.0, SIZE),
+                        &font::fit(
+                            &prim.name,
+                            (name_room(from) - TOGGLE - 4.0 - EYE_ROOM).max(8.0),
+                            SIZE,
+                        ),
                         LAYER + 2,
                     );
                     list.text(
@@ -1612,7 +1715,7 @@ impl Tool for Outliner {
         }
         let row = match hit(self.panel(pane), &self.rows, self.top, position)? {
             Hit::Panel => return None,
-            Hit::Check(row) | Hit::Arrow(row) | Hit::Attributes(row) => row,
+            Hit::Check(row) | Hit::Arrow(row) | Hit::Eye(row) | Hit::Attributes(row) => row,
             Hit::Value(row) | Hit::SetType(row) | Hit::Row(row) => row,
         };
         // A property's row is about the prim it is listed under.
@@ -1649,6 +1752,7 @@ impl Tool for Outliner {
             viewport.rect
         };
         self.refresh(ctx.scene, ctx.session, pane);
+        self.look(ctx.scene, ctx.session, pane);
         if self.undocked {
             return Ok(());
         }
@@ -1717,6 +1821,7 @@ impl Tool for Outliner {
             self.window = pane;
             let last = self.rows.len().saturating_sub(room(pane));
             self.top = self.top.min(last);
+            self.look(ctx.scene, ctx.session, pane);
         }
         self.draw_rows(list, pane, ctx.session.selection.items());
         Ok(())
@@ -1800,13 +1905,29 @@ impl Outliner {
     }
 
     /// Where something on the panel laid out in `pane` is: `grip`, the
-    /// docked panel's grip, or `row:NAME` for a prim's row on show.
+    /// docked panel's grip, `row:NAME` for a prim's row on show, `eye:NAME`
+    /// for its eye, or `value:NAME` for the value of a property on show.
     fn find(&mut self, pane: Rect, what: &str) -> Option<Vec2> {
         let panel = self.panel(pane);
         if what == "grip" {
             return (!self.undocked).then(|| grip::pill(panel_rect(pane)));
         }
-        let name = what.strip_prefix("row:")?;
+        if let Some(name) = what.strip_prefix("value:") {
+            let rows = self.rows.iter().enumerate();
+            let mut shown = rows.skip(self.top).take(room(panel));
+            let (index, _) = shown.find(
+                |(_, row)| matches!(row, Row::Property { property, .. } if property.name == name),
+            )?;
+            let row = row_rect(panel, index - self.top);
+            return Some(Vec2::new(
+                columns(panel).0 + 20.0,
+                (row.min.y + row.max.y) / 2.0,
+            ));
+        }
+        let (name, x) = match what.strip_prefix("eye:") {
+            Some(name) => (name, eye_x(panel) + EYE_ROOM * 0.5),
+            None => (what.strip_prefix("row:")?, columns(panel).0 - 60.0),
+        };
         let index = self
             .rows
             .iter()
@@ -1816,10 +1937,7 @@ impl Outliner {
             self.top = index.saturating_sub(room / 3);
         }
         let row = row_rect(panel, index - self.top);
-        Some(Vec2::new(
-            columns(panel).0 - 60.0,
-            (row.min.y + row.max.y) / 2.0,
-        ))
+        Some(Vec2::new(x, (row.min.y + row.max.y) / 2.0))
     }
 
     /// A gesture on the panel, laid out in `ctx.view.rect`: the viewport,
@@ -1980,6 +2098,11 @@ impl Outliner {
                     Hit::Check(i) => {
                         if let Some(Row::Prim { prim, .. }) = self.rows.get(i).cloned() {
                             self.set_active(ctx, &prim)?;
+                        }
+                    }
+                    Hit::Eye(i) => {
+                        if let Some(Row::Prim { prim, .. }) = self.rows.get(i).cloned() {
+                            self.toggle_visible(ctx, &prim)?;
                         }
                     }
                     Hit::Arrow(i) => {
@@ -2375,6 +2498,57 @@ mod tests {
         assert!(!tool
             .on_gesture(&mut ctx, &tap(Vec2::new(100.0, 400.0)))
             .unwrap());
+    }
+
+    #[test]
+    fn an_eye_hides_a_prim_and_what_is_under_it_and_shows_it_again() {
+        let (mut scene, mut session) = setup();
+        let rig = scene.path_id("/Rig").unwrap();
+        let root = scene.path_id("/Rig/Root_ctl").unwrap();
+        session.selection.apply(SelectMode::Replace, &[root]);
+        let mut tool = tool();
+        draw(&mut tool, &mut scene, &mut session);
+        let view = view();
+        let eye = tool.target(pane(), "eye:Rig").unwrap();
+        let mut ctx = ToolContext {
+            session: &mut session,
+            scene: &mut scene,
+            view: &view,
+        };
+        assert!(tool.on_gesture(&mut ctx, &tap(eye)).unwrap());
+        assert!(ctx.scene.visibility(rig).invisible);
+        let under = ctx.scene.visibility(root);
+        assert!(under.hidden && !under.invisible);
+        assert_eq!(
+            ctx.session.selection.items(),
+            [root],
+            "the eye selects nothing"
+        );
+        assert_eq!(ctx.session.history.undo(), Some("Hide Rig"));
+        assert!(tool.on_gesture(&mut ctx, &tap(eye)).unwrap());
+        assert!(!ctx.scene.visibility(rig).invisible);
+        assert_eq!(ctx.session.history.undo(), Some("Show Rig"));
+        ctx.scene.undo().unwrap();
+        assert!(ctx.scene.visibility(rig).invisible);
+    }
+
+    #[test]
+    fn only_the_rows_on_show_are_asked_whether_they_are_drawn() {
+        let (mut scene, session) = setup();
+        let mut tool = Outliner::default();
+        let all: Vec<PathId> = scene
+            .arc_targets("", false)
+            .unwrap()
+            .iter()
+            .map(|p| scene.path_id(p).unwrap())
+            .collect();
+        tool.expanded.extend(all);
+        let small = Rect::from_xywh(0.0, 0.0, 1600.0, 240.0);
+        tool.refresh(&mut scene, &session, small);
+        let shown = room(tool.panel(small));
+        assert!(tool.rows.len() > shown);
+        tool.look(&mut scene, &session, small);
+        assert_eq!(tool.seen.len(), shown);
     }
 
     #[test]

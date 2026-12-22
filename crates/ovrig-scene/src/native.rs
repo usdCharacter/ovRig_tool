@@ -16,7 +16,7 @@ use ovrig_types::{
     ProfileScope, PropertyInfo, Result, Rgba, RigRole, RootAssets, SkinLayout, SpaceSwitch,
     StackArc, StackOpinion, Status, Subset, SubsetEdit, SubsetElement, SurfaceReach, Tangent,
     TextError, TextLayer, TimeRange, TouchFace, TouchHit, TouchMesh, TouchRegion, ValueSource,
-    Vec2, WeightEdit, WeightKind, WeightNode, ABI_VERSION,
+    Variant, Vec2, Visibility, WeightEdit, WeightKind, WeightNode, ABI_VERSION,
 };
 
 fn last_error(context: &str) -> String {
@@ -975,6 +975,19 @@ impl NativeScene {
                 sys::ovrig_edit_set_active(edit, prim.0, *active)
             },
             // SAFETY: as above.
+            Command::SetVisible { prim, visible } => unsafe {
+                sys::ovrig_edit_set_visible(edit, prim.0, *visible)
+            },
+            // SAFETY: as above; the names are borrowed for the call.
+            Command::SetVariant { prim, set, variant } => unsafe {
+                sys::ovrig_edit_set_variant(
+                    edit,
+                    prim.0,
+                    sys::ovrig_str_t::borrowed(set),
+                    sys::ovrig_str_t::borrowed(variant),
+                )
+            },
+            // SAFETY: as above.
             Command::MoveChild {
                 prim,
                 beside,
@@ -1802,6 +1815,23 @@ impl Scene for NativeScene {
         raws.iter().map(arc).collect()
     }
 
+    fn variants(&mut self, prim: PathId) -> Vec<Variant> {
+        let raws = filled(sys::ovrig_variant_t::default(), |out, capacity, total| {
+            // SAFETY: out holds capacity variants; total outlives the call.
+            unsafe { sys::ovrig_scene_variants(self.raw, prim.0, out, capacity, total) }
+        })
+        .unwrap_or_default();
+        raws.iter()
+            .map(|raw| Variant {
+                // SAFETY: the views stay valid until the next call into the
+                // scene; they are copied here.
+                set: unsafe { raw.set.to_string_lossy() },
+                name: unsafe { raw.name.to_string_lossy() },
+                selected: raw.selected,
+            })
+            .collect()
+    }
+
     fn arc_targets(&mut self, asset: &str, class_only: bool) -> Result<Vec<String>> {
         let mut status = 0;
         let raws = filled(sys::ovrig_str_t::borrowed(""), |out, capacity, total| {
@@ -1845,6 +1875,20 @@ impl Scene for NativeScene {
         // SAFETY: raw outlives the call.
         let status = unsafe { sys::ovrig_scene_prim_info(self.raw, prim.0, &mut raw) };
         (status == 0).then(|| prim_info(&raw))
+    }
+
+    fn visibility(&mut self, prim: PathId) -> Visibility {
+        let mut raw = sys::ovrig_visibility_t::default();
+        // SAFETY: raw outlives the call.
+        let status = unsafe { sys::ovrig_scene_visibility(self.raw, prim.0, &mut raw) };
+        if status != 0 {
+            return Visibility::default();
+        }
+        Visibility {
+            imageable: raw.imageable,
+            invisible: raw.invisible,
+            hidden: raw.hidden,
+        }
     }
 
     fn properties(&mut self, prim: PathId) -> Vec<PropertyInfo> {

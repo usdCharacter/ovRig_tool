@@ -163,6 +163,16 @@ pub enum Command {
         /// The arc.
         arc: NewArc,
     },
+    /// Selects a variant of one of a prim's variant sets in the edit target
+    /// (`ovrig_edit_set_variant`).
+    SetVariant {
+        /// The prim.
+        prim: PathId,
+        /// The set's name.
+        set: String,
+        /// The choice.
+        variant: String,
+    },
     /// Remove one arc, as the scene lists it, from its own layer; the last
     /// one of a list op clears the field (`ovrig_edit_remove_arc`).
     RemoveArc {
@@ -268,6 +278,15 @@ pub enum Command {
         prim: PathId,
         /// Whether it is active.
         active: bool,
+    },
+    /// Makes a prim's own visibility inherited or invisible in the edit
+    /// target, at the scene's time when it is animated
+    /// (`ovrig_edit_set_visible`).
+    SetVisible {
+        /// The prim.
+        prim: PathId,
+        /// Whether it is visible.
+        visible: bool,
     },
     /// Moves a prim among its siblings by writing the parent's `primOrder`
     /// in the edit target (`ovrig_edit_move_child`).
@@ -416,9 +435,9 @@ pub struct Holds {
 /// from the thread that draws, and answers in [`Session::stage_reply`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum StageRequest {
-    /// Replace the stage with the one in this local file.
+    /// Replace the stage with the one in this local file, or a new one.
     Open {
-        /// The root layer's file.
+        /// The root layer's file; empty for a new stage, with no file yet.
         layer: String,
     },
     /// Save these layers' unsaved edits, each to its own file.

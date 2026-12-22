@@ -322,6 +322,11 @@ impl Timeline {
         true
     }
 
+    /// Takes what is typed in an end of the range, as a tap elsewhere does.
+    pub fn leave_range(&mut self, session: &mut Session) {
+        self.submit_range(session);
+    }
+
     /// Authors what was typed into an end of the range, and closes it. What
     /// makes no range leaves the old one, and says why.
     fn submit_range(&mut self, session: &mut Session) {

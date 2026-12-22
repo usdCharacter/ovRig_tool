@@ -705,6 +705,39 @@ impl Default for ovrig_arc_t {
     }
 }
 
+/// One choice of a prim's variant sets (`ovrig_variant_t`). The strings
+/// stay valid until the next call into the scene.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct ovrig_variant_t {
+    pub set: ovrig_str_t,
+    pub name: ovrig_str_t,
+    pub selected: bool,
+}
+
+impl Default for ovrig_variant_t {
+    fn default() -> Self {
+        let empty = ovrig_str_t {
+            data: std::ptr::null(),
+            size: 0,
+        };
+        ovrig_variant_t {
+            set: empty,
+            name: empty,
+            selected: false,
+        }
+    }
+}
+
+/// Whether a prim is drawn (`ovrig_visibility_t`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ovrig_visibility_t {
+    pub imageable: bool,
+    pub invisible: bool,
+    pub hidden: bool,
+}
+
 /// A new arc (`ovrig_new_arc_t`). The strings and the variants are
 /// borrowed for the call.
 #[repr(C)]
@@ -2748,6 +2781,11 @@ extern "C" {
         prim: ovrig_path_id_t,
         active: bool,
     ) -> ovrig_status_t;
+    pub fn ovrig_edit_set_visible(
+        edit: *mut ovrig_edit_t,
+        prim: ovrig_path_id_t,
+        visible: bool,
+    ) -> ovrig_status_t;
     pub fn ovrig_edit_move_child(
         edit: *mut ovrig_edit_t,
         prim: ovrig_path_id_t,
@@ -2765,6 +2803,11 @@ extern "C" {
         scene: *mut ovrig_scene_t,
         prim: ovrig_path_id_t,
         out_prim: *mut ovrig_prim_info_t,
+    ) -> ovrig_status_t;
+    pub fn ovrig_scene_visibility(
+        scene: *mut ovrig_scene_t,
+        prim: ovrig_path_id_t,
+        out: *mut ovrig_visibility_t,
     ) -> ovrig_status_t;
     pub fn ovrig_scene_properties(
         scene: *mut ovrig_scene_t,
@@ -2799,6 +2842,19 @@ extern "C" {
         out_arcs: *mut ovrig_arc_t,
         capacity: u32,
         out_count: *mut u32,
+    ) -> ovrig_status_t;
+    pub fn ovrig_scene_variants(
+        scene: *mut ovrig_scene_t,
+        prim: ovrig_path_id_t,
+        out_variants: *mut ovrig_variant_t,
+        capacity: u32,
+        out_count: *mut u32,
+    ) -> ovrig_status_t;
+    pub fn ovrig_edit_set_variant(
+        edit: *mut ovrig_edit_t,
+        prim: ovrig_path_id_t,
+        set: ovrig_str_t,
+        variant: ovrig_str_t,
     ) -> ovrig_status_t;
     pub fn ovrig_scene_arc_targets(
         scene: *mut ovrig_scene_t,
@@ -3016,6 +3072,8 @@ mod tests {
         assert_eq!(std::mem::size_of::<ovrig_key_t>(), 64);
         assert_eq!(std::mem::size_of::<ovrig_curve_op_t>(), 96);
         assert_eq!(std::mem::size_of::<ovrig_arc_t>(), 104);
+        assert_eq!(std::mem::size_of::<ovrig_variant_t>(), 40);
+        assert_eq!(std::mem::size_of::<ovrig_visibility_t>(), 3);
         assert_eq!(std::mem::size_of::<ovrig_channel_t>(), 80);
         assert_eq!(std::mem::size_of::<ovrig_new_arc_t>(), 80);
         assert_eq!(std::mem::size_of::<ovrig_change_t>(), 16);

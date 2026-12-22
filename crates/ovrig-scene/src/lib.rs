@@ -17,8 +17,8 @@ use ovrig_types::{
     PoseInterpolator, PoseReader, PoseType, PrimInfo, ProfileOp, ProfileReport, ProfileScope,
     PropertyInfo, Result, Rgba, RigRole, RootAssets, SkinLayout, SpaceSwitch, StackArc,
     StackOpinion, Status, Subset, SubsetEdit, SubsetElement, SurfaceReach, TextError, TextLayer,
-    TimeRange, TouchFace, TouchHit, TouchMesh, TouchRegion, ValueSource, Vec2, WeightEdit,
-    WeightKind, WeightNode,
+    TimeRange, TouchFace, TouchHit, TouchMesh, TouchRegion, ValueSource, Variant, Vec2, Visibility,
+    WeightEdit, WeightKind, WeightNode,
 };
 use std::collections::HashMap;
 
@@ -608,6 +608,12 @@ pub trait Scene {
         })
     }
 
+    /// Whether this is the built-in demo, whose layers are no files and
+    /// have no text.
+    fn is_demo(&self) -> bool {
+        false
+    }
+
     /// A prim's children in namespace order, or the stage's root prims
     /// with `None`. Inactive children and `over`s are listed too; a class
     /// is not.
@@ -620,6 +626,13 @@ pub trait Scene {
     fn prim_info(&mut self, prim: PathId) -> Option<PrimInfo> {
         let _ = prim;
         None
+    }
+
+    /// Whether a prim is drawn, at the scene's time. It is read apart from
+    /// [`Scene::prim_info`], so a list asks for the rows it shows alone.
+    fn visibility(&mut self, prim: PathId) -> Visibility {
+        let _ = prim;
+        Visibility::default()
     }
 
     /// A prim's properties, a schema's in its order and then the rest by
@@ -653,6 +666,13 @@ pub trait Scene {
     /// specializes, then variant sets, each in list-op order. Arcs in the
     /// session layer or a referenced asset are left out.
     fn arcs(&mut self, prim: PathId) -> Vec<CompositionArc> {
+        let _ = prim;
+        Vec::new()
+    }
+
+    /// Every choice of every variant set a prim has, set by set, strongest
+    /// first, whatever layer or arc brings the set.
+    fn variants(&mut self, prim: PathId) -> Vec<Variant> {
         let _ = prim;
         Vec::new()
     }
@@ -1300,6 +1320,11 @@ pub struct NullScene {
     targets: HashMap<PathId, Vec<PathId>>,
     declared: Vec<(PathId, String)>,
     inactive: Vec<PathId>,
+    invisible: Vec<PathId>,
+    /// The variants of each set, by prim and set name.
+    choices: HashMap<(PathId, String), Vec<String>>,
+    /// The variant last chosen in each set.
+    chosen: HashMap<(PathId, String), String>,
     orders: HashMap<String, Vec<String>>,
     edit_target: u32,
     muted: Vec<bool>,
@@ -1582,6 +1607,8 @@ struct Snapshot {
     targets: HashMap<PathId, Vec<PathId>>,
     declared: Vec<(PathId, String)>,
     inactive: Vec<PathId>,
+    invisible: Vec<PathId>,
+    chosen: HashMap<(PathId, String), String>,
     orders: HashMap<String, Vec<String>>,
     anim_layers: Vec<DemoAnimLayer>,
     anim_active: Option<PathId>,
@@ -1646,6 +1673,9 @@ impl NullScene {
             targets: HashMap::new(),
             declared: Vec::new(),
             inactive: Vec::new(),
+            invisible: Vec::new(),
+            choices: HashMap::new(),
+            chosen: HashMap::new(),
             orders: HashMap::new(),
             edit_target: 0,
             muted: vec![false; DEMO_LAYERS.len()],
@@ -2534,6 +2564,8 @@ impl NullScene {
             targets: self.targets.clone(),
             declared: self.declared.clone(),
             inactive: self.inactive.clone(),
+            invisible: self.invisible.clone(),
+            chosen: self.chosen.clone(),
             orders: self.orders.clone(),
             anim_layers: self.anim_layers.clone(),
             anim_active: self.anim_active,
@@ -2561,6 +2593,8 @@ impl NullScene {
         self.targets = snapshot.targets;
         self.declared = snapshot.declared;
         self.inactive = snapshot.inactive;
+        self.invisible = snapshot.invisible;
+        self.chosen = snapshot.chosen;
         self.orders = snapshot.orders;
         self.anim_layers = snapshot.anim_layers;
         self.anim_active = snapshot.anim_active;
@@ -3393,6 +3427,26 @@ impl Scene for NullScene {
                         prim: PathId::INVALID,
                     });
                 }
+                Command::SetVariant { prim, set, variant } => {
+                    if let Err(error) = self.choose(*prim, set, variant) {
+                        self.restore_silently(before);
+                        return Err(error);
+                    }
+                    changes.push(Change {
+                        kind: ChangeKind::Structure,
+                        prim: *prim,
+                    });
+                }
+                Command::SetVisible { prim, visible } => {
+                    self.invisible.retain(|p| p != prim);
+                    if !*visible {
+                        self.invisible.push(*prim);
+                    }
+                    changes.push(Change {
+                        kind: ChangeKind::Values,
+                        prim: *prim,
+                    });
+                }
                 Command::SetActive { prim, active } => {
                     self.inactive.retain(|p| p != prim);
                     if !*active {
@@ -3722,6 +3776,10 @@ impl Scene for NullScene {
         out
     }
 
+    fn is_demo(&self) -> bool {
+        self.files.is_none()
+    }
+
     fn text_layers(&mut self) -> Vec<TextLayer> {
         let mut out = vec![TextLayer {
             identifier: "session".into(),
@@ -3986,6 +4044,47 @@ impl Scene for NullScene {
             (a.layer, kind, arm_order(a.arm), a.index)
         });
         out
+    }
+
+    fn variants(&mut self, prim: PathId) -> Vec<Variant> {
+        let mut sets: Vec<(String, String)> = Vec::new();
+        for arc in self.arcs(prim) {
+            if arc.kind != ArcKind::VariantSet || arc.arm == ArcArm::Delete {
+                continue;
+            }
+            if !sets.iter().any(|(set, _)| *set == arc.target) {
+                let key = (prim, arc.target.clone());
+                let chosen = self.chosen.get(&key).cloned();
+                sets.push((arc.target, chosen.unwrap_or(arc.selection)));
+            }
+        }
+        let mut out = Vec::new();
+        for (set, selected) in sets {
+            let names = self.choices.get(&(prim, set.clone()));
+            for name in names.into_iter().flatten() {
+                out.push(Variant {
+                    set: set.clone(),
+                    name: name.clone(),
+                    selected: *name == selected,
+                });
+            }
+        }
+        out
+    }
+
+    fn visibility(&mut self, prim: PathId) -> Visibility {
+        let Ok(path) = self.path_text(prim) else {
+            return Visibility::default();
+        };
+        let hidden = self.invisible.clone().into_iter().any(|p| {
+            self.path_text(p)
+                .is_ok_and(|above| path.starts_with(&format!("{above}/")))
+        });
+        Visibility {
+            imageable: true,
+            invisible: self.invisible.contains(&prim),
+            hidden,
+        }
     }
 
     fn arc_targets(&mut self, asset: &str, class_only: bool) -> Result<Vec<String>> {
@@ -4880,6 +4979,8 @@ impl NullScene {
         self.targets = snapshot.targets;
         self.declared = snapshot.declared;
         self.inactive = snapshot.inactive;
+        self.invisible = snapshot.invisible;
+        self.chosen = snapshot.chosen;
         self.orders = snapshot.orders;
         self.anim_layers = snapshot.anim_layers;
         self.anim_active = snapshot.anim_active;
@@ -5555,6 +5656,11 @@ impl NullScene {
                 format!("{path} already has a variant set named {}", arc.target),
             ));
         }
+        if arc.kind == ArcKind::VariantSet {
+            let set = (prim, arc.target.clone());
+            self.chosen.remove(&set);
+            self.choices.insert(set, arc.variants.clone());
+        }
         let item = CompositionArc {
             layer,
             layer_name: DEMO_LAYERS[layer].0.into(),
@@ -5606,6 +5712,30 @@ impl NullScene {
         };
         items.insert(at, item);
         self.set_list_op(prim, layer, arc.kind, items);
+        Ok(())
+    }
+
+    /// Selects a variant in the edit target.
+    fn choose(&mut self, prim: PathId, set: &str, variant: &str) -> Result<()> {
+        let there = |v: &Variant| v.set == set && v.name == variant;
+        if !self.variants(prim).iter().any(there) {
+            return Err(Error::new(
+                Status::NotFound,
+                format!("the variant set {set} has no variant {variant}"),
+            ));
+        }
+        let layer = self.edit_target as usize;
+        for (p, arc) in &mut self.arcs {
+            if *p == prim
+                && arc.layer == layer
+                && arc.kind == ArcKind::VariantSet
+                && arc.target == set
+            {
+                arc.selection = variant.to_string();
+            }
+        }
+        self.chosen
+            .insert((prim, set.to_string()), variant.to_string());
         Ok(())
     }
 

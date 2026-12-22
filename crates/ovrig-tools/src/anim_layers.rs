@@ -975,6 +975,15 @@ impl Tool for AnimLayers {
         }
     }
 
+    fn leave(&mut self, ctx: &mut ToolContext<'_>, position: Option<Vec2>) {
+        // A press elsewhere is `blur`'s.
+        if position.is_none() {
+            if let Err(error) = self.take_name(ctx.scene, ctx.session) {
+                ctx.session.said = Some(error.to_string());
+            }
+        }
+    }
+
     fn draw(&mut self, ctx: &mut ToolContext<'_>, viewport: &mut Viewport) -> Result<()> {
         if self.left {
             self.take_name(ctx.scene, ctx.session)?;

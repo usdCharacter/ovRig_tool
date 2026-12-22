@@ -621,7 +621,8 @@ impl App {
         let (renderer, note) = ovrig_render::open(self.backend, width, view_height, &layer);
         self.renderer_note = note;
         self.viewport = Viewport::new(renderer, width, view_height);
-        self.viewport.frame_first_pose = true;
+        // A new stage has nothing to frame.
+        self.viewport.frame_first_pose = !layer.is_empty();
         if let Some((window, options)) = self.window {
             let (width, height) = self.window_size();
             let attached = self
@@ -668,7 +669,8 @@ impl App {
         // stage was on show.
         self.clock += swap.elapsed().as_secs_f64();
         eprintln!(
-            "ovrig: opened {layer}: the stage in {:.0} ms on a thread of its own, the renderer in {:.0} ms on the window's",
+            "ovrig: opened {}: the stage in {:.0} ms on a thread of its own, the renderer in {:.0} ms on the window's",
+            if layer.is_empty() { "a new stage" } else { layer.as_str() },
             loaded * 1e3,
             swap.elapsed().as_secs_f64() * 1e3
         );
@@ -970,9 +972,15 @@ impl App {
         if *chord == KeyChord::plain("escape") && !self.away() && self.viewport.close_menu() {
             return Ok(true);
         }
-        // A focused editor takes every key. One that types a character
-        // is left for the shell to send as text.
-        if self.host.wants_keys(&self.session) {
+        // A focused editor takes every key but the one that goes round the
+        // workspaces: its text comes along. One that types a character is
+        // left for the shell to send as text.
+        let ring = chord.ctrl
+            && matches!(
+                self.input_map.action_for_key(chord),
+                Some(Action::WorkspaceRing | Action::WorkspaceBack)
+            );
+        if self.host.wants_keys(&self.session) && !ring {
             let types = !chord.ctrl
                 && !chord.alt
                 && (chord.key == "space" || chord.key.chars().count() == 1);
@@ -1057,6 +1065,13 @@ impl App {
             return Ok(());
         }
         self.abandon_drag()?;
+        if !self.settle()? {
+            return Ok(());
+        }
+        if self.away() {
+            self.held.push(Held::Close);
+            return Ok(());
+        }
         let taken = self.host.command(
             "file.quit",
             &mut self.session,
@@ -1067,6 +1082,27 @@ impl App {
             self.session.quit = true;
         }
         Ok(())
+    }
+
+    /// Writes a value still being typed in a field, for what is about to
+    /// save the stage or leave it: an edit in a field is an edit. The scene
+    /// may be away with it afterwards. Returns whether to go on: a value
+    /// that was refused is said, and whoever typed it sees that first.
+    fn settle(&mut self) -> Result<bool> {
+        let said = self.session.said.take();
+        self.timeline.leave_range(&mut self.session);
+        self.host.leave(
+            &mut self.session,
+            self.scene.as_mut(),
+            self.viewport.view(),
+            None,
+        );
+        if self.session.said.is_some() {
+            return Ok(false);
+        }
+        self.session.said = said;
+        self.launch()?;
+        Ok(true)
     }
 
     /// Whether the window may go: it was asked to close and nothing is left
@@ -1428,6 +1464,7 @@ impl App {
                 let next = ids[at.map_or(0, |i| (i + by) % ids.len())];
                 self.host.switch(&mut self.session, next)?;
             }
+            Action::Tool(command) if command.starts_with("file.") => self.file_command(command)?,
             Action::Tool(command) if self.viewport.command(command) => {}
             Action::Tool(command) if command == "timeline.delete_keys" => {
                 self.delete_timeline_keys()?;
@@ -1459,6 +1496,27 @@ impl App {
             }
             _ => {}
         }
+        Ok(())
+    }
+
+    /// A command of the File menu, after what is being typed in a field
+    /// has reached the stage it saves or leaves.
+    fn file_command(&mut self, command: &str) -> Result<()> {
+        if !self.settle()? {
+            return Ok(());
+        }
+        if self.away() {
+            self.held.push(Held::Command(command.to_string()));
+            return Ok(());
+        }
+        self.host.dispatch(
+            vec![ovrig_viewport::ViewportEvent::MenuChosen(
+                command.to_string(),
+            )],
+            &mut self.session,
+            self.scene.as_mut(),
+            self.viewport.view(),
+        )?;
         Ok(())
     }
 
@@ -1585,6 +1643,15 @@ impl App {
                 self.viewport.title_menu(&title);
                 if let Some(selection) = kept {
                     self.session.selection = selection;
+                }
+            }
+            // The File menu's items wait for a value still in a field.
+            let (files, events): (Vec<_>, Vec<_>) = events.into_iter().partition(|event| {
+                matches!(event, ovrig_viewport::ViewportEvent::MenuChosen(id) if id.starts_with("file."))
+            });
+            for event in files {
+                if let ovrig_viewport::ViewportEvent::MenuChosen(id) = event {
+                    self.file_command(&id)?;
                 }
             }
             let declined = self.host.dispatch(
@@ -1853,7 +1920,23 @@ mod tests {
         assert_eq!(app.notice(), None);
     }
 
+    /// The app's own files go to a temporary folder in tests, so that a run
+    /// of them does not fill the developer's Recent list.
+    fn keep_own_files_apart() {
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| {
+            let dir = std::env::temp_dir().join(format!("ovrig_app_own_{}", std::process::id()));
+            let home = match cfg!(target_os = "macos") {
+                true => "HOME",
+                false => "XDG_CACHE_HOME",
+            };
+            std::env::set_var(home, &dir);
+            std::env::set_var("LOCALAPPDATA", &dir);
+        });
+    }
+
     fn null_app(workspace: &str) -> App {
+        keep_own_files_apart();
         let options = Options {
             backend: Backend::Null,
             size: (1280, 720),
@@ -2857,6 +2940,92 @@ mod tests {
         assert!(app.scene.file_layers().iter().all(|l| !l.dirty));
         assert_eq!(app.authored_here(), authored, "a save is no edit");
         assert_eq!(app.session.history.changes(), steps, "nor an undo step");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// An app over files of its own with a value typed, and not entered, in
+    /// the outliner: the attribute.
+    fn app_with_a_value_in_a_field(name: &str) -> (App, std::path::PathBuf, ovrig_types::PathId) {
+        let (mut app, dir) = file_app(name);
+        app.command("workspace.rig.prim_layer").unwrap();
+        until_file(&mut app, "storage=files doc=shot.usda");
+        let root = app.scene.path_id("/Rig/Root_ctl").unwrap();
+        let tx = app.scene.path_id("/Rig/Root_ctl.avars:tx").unwrap();
+        let set = ovrig_core::Transaction {
+            label: "Set".into(),
+            commands: vec![ovrig_core::Command::SetValues {
+                attribute: tx,
+                time: f64::NAN,
+                values: vec![1.0],
+            }],
+        };
+        app.scene.apply(&set).unwrap();
+        app.session
+            .selection
+            .apply(ovrig_core::SelectMode::Replace, &[root]);
+        app.frame(1.0, 0.0).unwrap();
+        let at = app.target("outliner", "value:avars:tx").unwrap();
+        tap(&mut app, at).unwrap();
+        assert!(app.wants_text(), "the value's field is open");
+        app.text(&TextInput::SelectAll).unwrap();
+        app.text(&TextInput::Insert("4.5".into())).unwrap();
+        assert_eq!(app.scene.attribute_value(tx), Some(vec![1.0]));
+        (app, dir, tx)
+    }
+
+    #[test]
+    fn closing_the_window_writes_the_value_in_a_field_and_then_asks() {
+        let (mut app, dir, tx) = app_with_a_value_in_a_field("close_field");
+        app.close_requested().unwrap();
+        until_file(&mut app, "question=unsaved");
+        assert_eq!(app.scene.attribute_value(tx), Some(vec![4.5]));
+        assert!(!app.closed());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn save_writes_the_value_in_a_field_first() {
+        for hotkey in [false, true] {
+            let (mut app, dir, tx) = app_with_a_value_in_a_field("save_field");
+            if hotkey {
+                let save = KeyChord {
+                    ctrl: true,
+                    ..KeyChord::plain("s")
+                };
+                app.key(&save).unwrap();
+            } else {
+                app.command("file.save").unwrap();
+            }
+            for frame in frames_for(SETTLE) {
+                app.wait_for_stage().unwrap();
+                app.frame(frame as f64 / 60.0, 1.0 / 60.0).unwrap();
+                if app.session.saves > 0 {
+                    break;
+                }
+                std::thread::yield_now();
+            }
+            assert_eq!(app.session.saves, 1, "hotkey {hotkey}");
+            assert_eq!(app.scene.attribute_value(tx), Some(vec![4.5]));
+            assert!(app.scene.file_layers().iter().all(|l| !l.dirty));
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    #[test]
+    fn ctrl_tab_goes_round_the_workspaces_from_the_text_editor_too() {
+        let (mut app, dir) = file_app("ring_text");
+        until_file(&mut app, "storage=files doc=shot.usda");
+        app.command("file.edit_text").unwrap();
+        until_file(&mut app, "editor=open keys=editor");
+        app.text(&TextInput::Insert("# mine".into())).unwrap();
+        let ring = KeyChord {
+            ctrl: true,
+            ..KeyChord::plain("tab")
+        };
+        let before = app.session.workspace;
+        app.key(&ring).unwrap();
+        assert_ne!(app.session.workspace, before);
+        until_file(&mut app, "unapplied=1");
         let _ = std::fs::remove_dir_all(dir);
     }
 

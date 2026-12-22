@@ -1,8 +1,10 @@
 //! File.
 //!
-//! The File wedge on every workspace's marking menu: open a stage, save
-//! the layers that have unsaved edits, and save the root layer under
-//! another name. Animate's has no Opinions, the opinion debugger being a
+//! The File wedge on every workspace's marking menu: start a new stage,
+//! open one, or one of the last few opened or saved ([`recent`]), save the
+//! layers that have unsaved edits, and save the root layer under
+//! another name. A new stage has no file until Save as gives it one, as one
+//! started without `--layer` has. Animate's has no Opinions, the opinion debugger being a
 //! rigging tool. Open and Save as show the [`browser`]; everything on it is
 //! a tap.
 //!
@@ -32,13 +34,14 @@
 
 pub mod browser;
 pub mod live;
+pub mod recent;
 pub mod text_editor;
 
 use crate::{Tool, ToolContext, ToolInfo};
 use browser::{Act, Browser, Focus, Kind, Listing, Purpose, Question, Row, Typed};
 use ovrig_core::{Panel, Session, StageRequest};
 use ovrig_input::{Gesture, KeyChord, TextInput};
-use ovrig_overlay::MenuItem;
+use ovrig_overlay::{Icon, MenuItem};
 use ovrig_storage::{address, Detail, Dirs, Poll, Reply, Storage, Ticket};
 use ovrig_types::{FileLayer, Rect, Result, Vec2};
 use ovrig_viewport::Viewport;
@@ -57,8 +60,10 @@ pub const INFO: ToolInfo = ToolInfo {
 };
 
 /// The File wedge's items: command id and label.
-pub const ITEMS: [(&str, &str); 6] = [
+pub const ITEMS: [(&str, &str); 8] = [
+    ("file.new", "New"),
     ("file.open", "Open\u{2026}"),
+    ("file.recent", "Recent"),
     ("file.save", "Save"),
     ("file.save_as", "Save as\u{2026}"),
     ("file.edit_text", "Edit as text"),
@@ -104,6 +109,8 @@ struct Doc {
 enum Then {
     /// Open this stage.
     Open(String),
+    /// Start a stage with nothing in it and no file.
+    New,
     /// Close the app.
     Quit,
 }
@@ -129,6 +136,8 @@ enum Job {
         address: String,
         named: Option<PathBuf>,
     },
+    /// A new stage is on its way.
+    Starting,
     Exporting {
         address: String,
         temp: String,
@@ -152,6 +161,7 @@ impl Job {
             Job::Saving { .. } => "saving",
             Job::Fetching { .. } => "fetching",
             Job::Opening { .. } => "opening",
+            Job::Starting => "starting",
             Job::Exporting { .. } => "exporting",
             Job::Putting { .. } => "putting",
             Job::Adopting { .. } => "adopting",
@@ -202,6 +212,7 @@ pub struct File {
     serial: u32,
     text: text_editor::TextPanel,
     live: live::LivePanel,
+    recent: recent::Recent,
 }
 
 fn names(layers: &[String]) -> String {
@@ -241,6 +252,7 @@ impl File {
         File {
             desk: Desk::Closed,
             live: live::LivePanel::new(&dirs.state),
+            recent: recent::Recent::new(&dirs.state),
             dirs,
             fallback: None,
             browser: None,
@@ -413,6 +425,11 @@ impl File {
             }
         }
         self.doc.known = true;
+        // A stage opened, saved or named by the command line comes by here.
+        // A download is left out: its address may hold a password.
+        if !self.doc.remote {
+            self.recent.add(&self.doc.address);
+        }
         self.layers = layers;
         if self.homing {
             self.homing = false;
@@ -634,6 +651,7 @@ impl File {
         }
         let discard = match &then {
             Then::Open(address) => format!("opens {} without them", address::name(address)),
+            Then::New => "starts a new stage without them".to_string(),
             Then::Quit => "closes ovRig and loses them".to_string(),
         };
         let question = Question {
@@ -645,10 +663,25 @@ impl File {
         self.ask(Ask::Unsaved { then }, question);
     }
 
+    /// What a save says of text no layer has yet.
+    fn still_typed(&self) -> String {
+        format!(
+            ". The text typed for {} is not applied yet and is not in it",
+            self.text.layer_name()
+        )
+    }
+
     /// Does what the stage was left for.
     fn go_on(&mut self, session: &mut Session, then: Then) {
         match then {
             Then::Open(address) => self.fetch(session, address),
+            Then::New => {
+                session.stage_request = Some(StageRequest::Open {
+                    layer: String::new(),
+                });
+                self.job = Job::Starting;
+                self.working(session, "Starting a new stage\u{2026}");
+            }
             Then::Quit => session.quit = true,
         }
     }
@@ -687,6 +720,9 @@ impl File {
                     ctx.session.said = Some(
                         "Nothing to save: edits made in the session stay in the session".into(),
                     )
+                }
+                None if self.text.unapplied() => {
+                    ctx.session.said = Some(format!("Nothing to save{}", self.still_typed()))
                 }
                 None => ctx.session.said = Some("Nothing to save".into()),
             }
@@ -1040,6 +1076,23 @@ impl File {
                     }
                 }
             },
+            Job::Starting => match ctx.session.stage_reply.take() {
+                None => self.job = Job::Starting,
+                Some(Err(why)) => {
+                    self.fail(ctx.session, &format!("No new stage: {why}"));
+                }
+                Some(Ok(())) => {
+                    self.close();
+                    let lease = self.doc.lease.take();
+                    if let (Some(lease), Some(store)) = (lease, self.store()) {
+                        store.release(lease);
+                    }
+                    // Dropped, it takes a download's own folder along.
+                    self.doc = Doc::default();
+                    self.looked = 0;
+                    ctx.session.said = Some("A new stage. Save as gives it a file".into());
+                }
+            },
             Job::Exporting { address, temp } => match ctx.session.stage_reply.take() {
                 None => self.job = Job::Exporting { address, temp },
                 Some(Ok(())) => self.put(ctx.session, address, temp, true),
@@ -1120,7 +1173,13 @@ impl File {
                             self.doc.known = false;
                             self.looked = 0;
                             ctx.session.saves += 1;
-                            ctx.session.said = Some(format!("Saved as {}", self.doc.name));
+                            // The editor stays with the root layer.
+                            self.text.root_moved(ctx.scene.text_layers());
+                            let mut said = format!("Saved as {}", self.doc.name);
+                            if self.text.unapplied() {
+                                said.push_str(&self.still_typed());
+                            }
+                            ctx.session.said = Some(said);
                             if let Some(then) = next {
                                 self.leave(ctx, then);
                             }
@@ -1245,15 +1304,34 @@ impl File {
                 ctx.session.said =
                     Some("Leave the live session before opening another stage".into())
             }
+            "file.new" if self.live.holds_stage() => {
+                ctx.session.said = Some("Leave the live session before starting a new stage".into())
+            }
             "file.open" => self.open_panel(Purpose::Open),
             "file.save_as" => self.open_panel(Purpose::SaveAs),
             _ if !matches!(self.desk, Desk::Open(_)) => self.deferred = Some(command),
+            "file.new" => {
+                self.close();
+                self.leave(ctx, Then::New);
+            }
             _ => {
                 self.close();
                 self.start_save(ctx, None);
             }
         }
         Ok(true)
+    }
+
+    /// Opens one of the recent files, by its place in the list.
+    fn open_recent(&mut self, ctx: &mut ToolContext<'_>, index: usize) {
+        if self.busy() {
+            ctx.session.said = Some("Still working on the last one".into());
+        } else if self.live.holds_stage() {
+            ctx.session.said = Some("Leave the live session before opening another stage".into());
+        } else if let Some(address) = self.recent.get(index) {
+            self.close();
+            self.begin_open(ctx, address);
+        }
     }
 }
 
@@ -1291,6 +1369,16 @@ impl Tool for File {
                 ("file.save", [_, _, ..]) => {
                     MenuItem::new(id, &format!("Save {} layers", dirty.len()))
                 }
+                ("file.new", _) => MenuItem::new(id, label).with_icon(Icon::Plus),
+                ("file.recent", _) => {
+                    // With none it still has its place, and says so.
+                    let files = self.recent.labels(&self.doc.address);
+                    let files = files.iter().enumerate();
+                    let files = files
+                        .map(|(i, name)| MenuItem::new(&format!("file.recent.{i}"), name))
+                        .collect();
+                    MenuItem::submenu(id, label, files).with_icon(Icon::Clock)
+                }
                 _ => MenuItem::new(id, label),
             })
             .collect();
@@ -1298,6 +1386,7 @@ impl Tool for File {
     }
 
     fn menu_opening(&mut self, ctx: &mut ToolContext<'_>) {
+        self.recent.look();
         if INFO.workspaces.contains(&ctx.session.workspace) && !self.busy() {
             let layers = ctx.scene.file_layers();
             if !layers.is_empty() {
@@ -1307,7 +1396,18 @@ impl Tool for File {
     }
 
     fn on_command(&mut self, ctx: &mut ToolContext<'_>, command: &str) -> Result<bool> {
+        if let Some(index) = command.strip_prefix("file.recent.") {
+            if let Ok(index) = index.parse() {
+                self.open_recent(ctx, index);
+            }
+            return Ok(true);
+        }
         match command {
+            "file.new" => self.run(ctx, "file.new"),
+            "file.recent" => {
+                ctx.session.said = Some("No recent files yet".into());
+                Ok(true)
+            }
             "file.open" => self.run(ctx, "file.open"),
             "file.save" => self.run(ctx, "file.save"),
             "file.save_as" => self.run(ctx, "file.save_as"),
@@ -1520,7 +1620,9 @@ impl Tool for File {
         panel: Panel,
         chord: &KeyChord,
     ) -> Result<bool> {
-        if panel != Panel::Text || !self.text.is_open() {
+        // Ctrl+Tab goes round the workspaces from here too.
+        let ring = chord.ctrl && chord.key == "tab";
+        if panel != Panel::Text || !self.text.is_open() || ring {
             return Ok(false);
         }
         self.text.window_key(ctx, chord);
@@ -1776,6 +1878,10 @@ mod tests {
             self.tool.draw(&mut ctx, &mut self.viewport).unwrap();
             if let Some(request) = self.session.stage_request.take() {
                 let reply = match &request {
+                    StageRequest::Open { layer } if layer.is_empty() => {
+                        self.scene.drop_root_file();
+                        Ok(())
+                    }
                     StageRequest::Open { layer } => std::fs::metadata(layer)
                         .map(|_| ())
                         .map_err(|e| e.to_string()),
@@ -1932,7 +2038,9 @@ mod tests {
             assert_eq!(
                 ids,
                 [
+                    "file.new",
                     "file.open",
+                    "file.recent",
                     "file.save",
                     "file.save_as",
                     "file.edit_text",
@@ -1947,7 +2055,9 @@ mod tests {
         assert_eq!(
             ids,
             [
+                "file.new",
                 "file.open",
+                "file.recent",
                 "file.save",
                 "file.save_as",
                 "file.edit_text",
@@ -2430,7 +2540,8 @@ mod tests {
         bench.frames(LOOK_EVERY as usize);
         assert!(bench.has("dirty=1"));
         let items = bench.tool.menu_items(&bench.session);
-        assert_eq!(items[0].children[1].label, "Save shot.usda");
+        let save = items[0].children.iter().find(|i| i.id == "file.save");
+        assert_eq!(save.unwrap().label, "Save shot.usda");
         bench.command("file.save").unwrap();
         assert!(matches!(&bench.requests[0], StageRequest::Save { layers } if layers.len() == 1));
         assert_eq!(bench.said(), "Saved 1 layer");
@@ -2494,6 +2605,66 @@ mod tests {
         assert!(bench.dir.join("shot/first.usda").exists());
         assert!(bench.dirty().is_empty() && bench.session.quit);
         assert!(bench.key().ends_with("/shot/first.usda"));
+    }
+
+    #[test]
+    fn new_asks_about_unsaved_edits_and_starts_a_stage_with_no_file() {
+        let mut bench = Bench::new("new");
+        bench.edit();
+        bench.command("file.new").unwrap();
+        assert!(bench.has("question=unsaved"), "{}", bench.line());
+        assert!(bench.requests.is_empty());
+        bench.tap("answer:2");
+        assert!(bench.has("panel=closed") && bench.requests.is_empty());
+        assert!(bench.key().ends_with("/shot/shot.usda"));
+        // Save keeps the edits first, then the stage is a new one.
+        bench.command("file.new").unwrap();
+        bench.tap("answer:0");
+        bench.frames(4);
+        assert!(matches!(&bench.requests[0], StageRequest::Save { .. }));
+        let new = StageRequest::Open {
+            layer: String::new(),
+        };
+        assert_eq!(bench.requests[1], new);
+        assert_eq!(bench.key(), "");
+        assert!(bench.has("doc=untitled.usda job=none"), "{}", bench.line());
+        assert_eq!(bench.said(), "A new stage. Save as gives it a file");
+    }
+
+    #[test]
+    fn the_files_opened_and_saved_last_are_under_recent() {
+        let mut bench = Bench::new("recent");
+        let labels = |bench: &mut Bench| -> Vec<String> {
+            let view = bench.viewport.view().clone();
+            let mut ctx = ToolContext {
+                session: &mut bench.session,
+                scene: &mut bench.scene,
+                view: &view,
+            };
+            bench.tool.menu_opening(&mut ctx);
+            let menu = bench.tool.menu_items(&bench.session);
+            let recent = menu[0].children.iter().find(|i| i.id == "file.recent");
+            let files = &recent.unwrap().children;
+            files.iter().map(|i| i.label.clone()).collect()
+        };
+        // The stage the app started with counts as opened.
+        assert_eq!(labels(&mut bench), ["shot.usda (current)"]);
+        bench.command("file.open").unwrap();
+        bench.tap("row:rig.usda");
+        // The stand-in scene stays on shot.usda; the tool has moved on.
+        bench.frames(2);
+        assert_eq!(labels(&mut bench), ["rig.usda (current)", "shot.usda"]);
+        bench.command("file.recent.1").unwrap();
+        assert!(matches!(
+            bench.requests.last(),
+            Some(StageRequest::Open { layer }) if layer.ends_with("/shot.usda")
+        ));
+        assert_eq!(labels(&mut bench), ["shot.usda (current)", "rig.usda"]);
+        // It is kept for the next start, and a file that is gone is left out.
+        let again = recent::Recent::new(&bench.dir.join("app/state"));
+        assert_eq!(again.labels(""), ["shot.usda", "rig.usda"]);
+        std::fs::remove_file(bench.dir.join("shot/rig.usda")).unwrap();
+        assert_eq!(labels(&mut bench), ["shot.usda (current)"]);
     }
 
     #[test]
@@ -2604,6 +2775,8 @@ mod tests {
         // Nothing is left of the copy on its way.
         let left: Vec<_> = std::fs::read_dir(bench.dir.join("app/state"))
             .unwrap()
+            .flatten()
+            .filter(|e| e.file_name() != "recent.txt")
             .collect();
         assert!(left.is_empty(), "{left:?}");
         // Overwrite, when asked, does.
@@ -2613,6 +2786,35 @@ mod tests {
         bench.tap("save");
         bench.tap("answer:0");
         assert!(bench.has("doc=rig.usda panel=closed"), "{}", bench.line());
+    }
+
+    #[test]
+    fn save_as_keeps_the_text_that_is_not_applied_and_says_so() {
+        let mut bench = Bench::new("save_as_text");
+        bench.command("file.edit_text").unwrap();
+        bench.frames(4);
+        let view = bench.viewport.view().clone();
+        let mut ctx = ToolContext {
+            session: &mut bench.session,
+            scene: &mut bench.scene,
+            view: &view,
+        };
+        bench
+            .tool
+            .on_text(&mut ctx, &TextInput::Insert("# mine".into()))
+            .unwrap();
+        assert!(bench.tool.text.unapplied(), "{}", bench.line());
+        bench.command("file.save_as").unwrap();
+        bench.tap("name");
+        bench.type_text("take9", true);
+        bench.frames(6);
+        assert!(bench.tool.text.is_open(), "{}", bench.line());
+        assert!(bench.tool.text.unapplied());
+        let said = bench.said();
+        assert!(
+            said.starts_with("Saved as take9.usda") && said.contains("not applied"),
+            "{said}"
+        );
     }
 
     #[test]

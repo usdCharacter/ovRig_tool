@@ -3262,6 +3262,17 @@ impl Tool for GraphEditor {
         self.typing.is_some()
     }
 
+    fn leave(&mut self, ctx: &mut ToolContext<'_>, position: Option<Vec2>) {
+        // A press elsewhere is the gesture's.
+        if position.is_none() && self.typing.is_some() {
+            self.refresh(ctx.session, ctx.scene);
+            self.settle_field(ctx);
+            if let Some(why) = &self.note {
+                ctx.session.said = Some(why.clone());
+            }
+        }
+    }
+
     fn on_text(&mut self, ctx: &mut ToolContext<'_>, input: &TextInput) -> Result<bool> {
         let Some(typing) = self.typing.as_mut() else {
             return Ok(false);
