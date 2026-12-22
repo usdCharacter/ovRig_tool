@@ -656,22 +656,32 @@ impl Default for InputMap {
             ("g", "graph_editor.toggle"),
             ("a", "graph_editor.frame_all"),
             ("i", "graph_editor.insert"),
-            ("delete", "graph_editor.delete"),
-            ("backspace", "graph_editor.delete"),
         ] {
             keys.insert(KeyChord::plain(key), Action::Tool(command.into()));
         }
+        // With no editor to take them, the selected controls' keys go: those
+        // of the timeline's selected span, or at the current frame.
+        for key in ["delete", "backspace"] {
+            keys.insert(
+                KeyChord::plain(key),
+                Action::Tools(vec![
+                    "graph_editor.delete".into(),
+                    "timeline.delete_keys".into(),
+                ]),
+            );
+        }
         // Tangents, as on the usdview plugin's motion trails: 1 to 5 make
-        // them auto, spline, linear, flat or stepped and T breaks or
+        // them auto, spline, linear, flat or stepped and B breaks or
         // unifies them, on the graph editor's selected keys while it is
-        // open and else on the trail knot's key.
+        // open and else on the trail knot's key. T steps the graph editor's
+        // to the next type; on a trail it breaks too, as the plugin's did.
         for (key, command) in [
             ("1", "tangent.auto"),
             ("2", "tangent.spline"),
             ("3", "tangent.linear"),
             ("4", "tangent.flat"),
             ("5", "tangent.step"),
-            ("t", "break_toggle"),
+            ("b", "break_toggle"),
         ] {
             keys.insert(
                 KeyChord::plain(key),
@@ -681,6 +691,13 @@ impl Default for InputMap {
                 ]),
             );
         }
+        keys.insert(
+            KeyChord::plain("t"),
+            Action::Tools(vec![
+                "graph_editor.tangent_cycle".into(),
+                "onion_skin.break_toggle".into(),
+            ]),
+        );
         InputMap { keys }
     }
 }
@@ -1016,10 +1033,25 @@ mod tests {
             ]))
         );
         assert_eq!(
-            map.action_for_key(&KeyChord::plain("t")),
+            map.action_for_key(&KeyChord::plain("b")),
             Some(&Action::Tools(vec![
                 "graph_editor.break_toggle".into(),
                 "onion_skin.break_toggle".into()
+            ]))
+        );
+        assert_eq!(
+            map.action_for_key(&KeyChord::plain("t")),
+            Some(&Action::Tools(vec![
+                "graph_editor.tangent_cycle".into(),
+                "onion_skin.break_toggle".into()
+            ]))
+        );
+        // Delete goes to an editor first, then to the timeline's keys.
+        assert_eq!(
+            map.action_for_key(&KeyChord::plain("delete")),
+            Some(&Action::Tools(vec![
+                "graph_editor.delete".into(),
+                "timeline.delete_keys".into()
             ]))
         );
     }

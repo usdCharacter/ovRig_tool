@@ -348,7 +348,14 @@ pub fn set_key(session: &mut Session, scene: &mut dyn Scene) -> Result<()> {
         keyed.push(prim);
     }
     let subject = match keyed.as_slice() {
-        [] => return Ok(()),
+        [] => {
+            session.said = Some(if scene.rigs().is_empty() {
+                "Nothing to key: this file has no rig".into()
+            } else {
+                "Nothing to key: select a control first".into()
+            });
+            return Ok(());
+        }
         [one] => {
             let path = scene.path_text(*one).unwrap_or_default();
             path.rsplit('/').next().unwrap_or("control").to_string()

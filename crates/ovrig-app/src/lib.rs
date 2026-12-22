@@ -1371,6 +1371,9 @@ impl App {
                 self.host.switch(&mut self.session, next)?;
             }
             Action::Tool(command) if self.viewport.command(command) => {}
+            Action::Tool(command) if command == "timeline.delete_keys" => {
+                self.delete_timeline_keys()?;
+            }
             Action::Tool(command) => {
                 self.host.dispatch(
                     vec![ovrig_viewport::ViewportEvent::MenuChosen(command.clone())],
@@ -1381,6 +1384,10 @@ impl App {
             }
             Action::Tools(commands) => {
                 for command in commands {
+                    if command == "timeline.delete_keys" {
+                        self.delete_timeline_keys()?;
+                        break;
+                    }
                     let taken = self.host.command(
                         command,
                         &mut self.session,
@@ -1431,6 +1438,36 @@ impl App {
             Ok(_) => {}
             Err(error) => self.note(&error.to_string()),
         }
+    }
+
+    /// Deletes the selected controls' keys in the timeline's selected span,
+    /// or at the current frame when none is selected. With no key there it
+    /// says so. The rig workspaces pose at rest and have no keys to lose.
+    fn delete_timeline_keys(&mut self) -> Result<()> {
+        if self.session.workspace.starts_with("rig") || self.session.selection.is_empty() {
+            return Ok(());
+        }
+        let span = self.timeline.span();
+        let frames = match span {
+            Some(_) => self.timeline.selected_frames(),
+            None => vec![self.session.time()],
+        };
+        let scene = self.scene.as_mut();
+        if !ovrig_tools::key_shift::delete_keys(scene, &mut self.session, &frames)? {
+            self.session.said = Some(match span {
+                Some((low, high)) if low < high => {
+                    format!("No keys to delete from frame {low} to {high} on the selected controls")
+                }
+                Some((frame, _)) => {
+                    format!("No key to delete at frame {frame} on the selected controls")
+                }
+                None => format!(
+                    "No key to delete at frame {} on the selected controls",
+                    self.session.time()
+                ),
+            });
+        }
+        Ok(())
     }
 
     fn route(&mut self, gestures: Vec<Gesture>) -> Result<()> {
