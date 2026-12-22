@@ -674,8 +674,9 @@ impl Tool for Profiler {
                 Ok(true)
             }
             Gesture::Scroll { position, lines } if self.hit(pane, *position).is_some() => {
-                let by = dock::wheel_rows(&mut self.wheel, *lines);
-                self.top = dock::scrolled(self.top, by, self.lines.len(), self.room());
+                let shown = self.room();
+                let by = dock::wheel_rows(&mut self.wheel, *lines, shown);
+                self.top = dock::scrolled(self.top, by, self.lines.len(), shown);
                 Ok(true)
             }
             // The list goes back to where the drag found it.
@@ -710,6 +711,7 @@ impl Tool for Profiler {
             count,
             most: ROWS,
             row: ROW,
+            spare: 0.0,
             hangs: false,
         };
         self.dock

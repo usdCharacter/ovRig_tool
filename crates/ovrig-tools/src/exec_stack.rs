@@ -913,8 +913,9 @@ impl Tool for ExecStack {
                 Ok(true)
             }
             Gesture::Scroll { position, lines } if self.hit(pane, *position).is_some() => {
-                let by = dock::wheel_rows(&mut self.wheel, *lines);
-                self.top = dock::scrolled(self.top, by, self.lines().len(), self.room());
+                let shown = self.room();
+                let by = dock::wheel_rows(&mut self.wheel, *lines, shown);
+                self.top = dock::scrolled(self.top, by, self.lines().len(), shown);
                 Ok(true)
             }
             // The list or the panel goes back to where the drag found it.
@@ -951,6 +952,10 @@ impl Tool for ExecStack {
             count,
             most: ROWS,
             row: ROW,
+            spare: match &self.field {
+                Some(_) => 0.0,
+                None => TextField::HEIGHT - ROW,
+            },
             hangs: false,
         };
         self.dock

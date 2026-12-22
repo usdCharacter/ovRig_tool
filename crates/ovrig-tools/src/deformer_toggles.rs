@@ -36,7 +36,7 @@ use crate::dock::{Dock, Wants};
 use crate::{Tool, ToolContext, ToolInfo};
 use ovrig_core::Session;
 use ovrig_input::Gesture;
-use ovrig_overlay::{layers, theme, Anchor, Hud, MenuItem};
+use ovrig_overlay::{layers, theme, wheel_step, Anchor, Hud, MenuItem};
 use ovrig_scene::Scene;
 use ovrig_types::draw::DrawList;
 use ovrig_types::{font, Deformer, PathId, Rect, Result, Rgba, Vec2};
@@ -63,8 +63,6 @@ const DOT: f32 = 6.0;
 const TOP: f32 = 48.0;
 /// The gap kept under the panel.
 const BOTTOM: f32 = 16.0;
-/// Rows a wheel notch scrolls.
-const WHEEL_ROWS: f32 = 3.0;
 const LAYER: u32 = layers::EDITOR;
 
 const DIM: Rgba = Rgba::new(0.55, 0.56, 0.6, 1.0);
@@ -646,7 +644,7 @@ impl Tool for DeformerToggles {
                 }
                 // Wheel up brings the rows above into view. A trackpad
                 // sends fractions of a line, which add up to rows.
-                self.wheel -= lines * WHEEL_ROWS;
+                self.wheel -= lines * wheel_step(shown);
                 let whole = self.wheel.trunc();
                 self.wheel -= whole;
                 self.scroll_by(pane, mesh, whole as i64);
@@ -723,6 +721,7 @@ impl Tool for DeformerToggles {
                 count,
                 most,
                 row: ROW,
+                spare: 0.0,
                 hangs: true,
             };
             self.dock

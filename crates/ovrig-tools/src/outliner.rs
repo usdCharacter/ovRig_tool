@@ -35,7 +35,7 @@ use crate::{text_value, Tool, ToolContext, ToolInfo};
 use ovrig_core::{Command, Panel, SelectMode, Session, Transaction};
 use ovrig_input::{Gesture, TextInput};
 use ovrig_overlay::text::{FieldHit, TextField, TextFieldLayout, TextOutcome};
-use ovrig_overlay::{grip, layers, theme};
+use ovrig_overlay::{grip, layers, theme, wheel_step};
 use ovrig_scene::Scene;
 use ovrig_types::draw::DrawList;
 use ovrig_types::{
@@ -83,8 +83,6 @@ const INDENT_ROOM: f32 = 96.0;
 const TOP: f32 = 48.0;
 const SIZE: f32 = 13.0;
 const LAYER: u32 = layers::EDITOR;
-/// Rows a wheel notch scrolls.
-const WHEEL: f32 = 3.0;
 
 const FILL: Rgba = Rgba::new(0.16, 0.16, 0.17, 0.96);
 const PLATE: Rgba = Rgba::new(0.1, 0.11, 0.12, 1.0);
@@ -2061,7 +2059,7 @@ impl Outliner {
                     return Ok(false);
                 }
                 self.refresh(ctx.scene, ctx.session, pane);
-                self.scroll_by(pane, (-lines * WHEEL).round() as i64);
+                self.scroll_by(pane, (-lines * wheel_step(room(panel))).round() as i64);
                 Ok(true)
             }
             Gesture::DragBegin {

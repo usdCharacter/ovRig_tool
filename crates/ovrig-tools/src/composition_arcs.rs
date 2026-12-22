@@ -33,7 +33,9 @@ use crate::layer_stack::{thumb, Column};
 use crate::{Tool, ToolContext, ToolInfo};
 use ovrig_core::{Command, Panel, Session, Transaction};
 use ovrig_input::{Gesture, TextInput};
-use ovrig_overlay::{layers, theme, FieldHit, MenuItem, TextField, TextFieldLayout, TextOutcome};
+use ovrig_overlay::{
+    layers, theme, wheel_step, FieldHit, MenuItem, TextField, TextFieldLayout, TextOutcome,
+};
 use ovrig_scene::Scene;
 use ovrig_types::draw::DrawList;
 use ovrig_types::{
@@ -56,8 +58,6 @@ const ROW: f32 = 22.0;
 pub const WIDTH: f32 = 360.0;
 /// The panel's header, which names the prim.
 const HEAD: f32 = 24.0;
-/// Rows a wheel notch scrolls.
-const WHEEL: f32 = 3.0;
 const CELL: f32 = 22.0;
 const FORM_WIDTH: f32 = 400.0;
 const BUTTON: f32 = 64.0;
@@ -1209,7 +1209,8 @@ impl Tool for CompositionArcs {
         let position = match gesture {
             Gesture::Tap { position, .. } => position,
             Gesture::Scroll { position, lines } if panel.contains(*position) => {
-                self.scroll_to(panel, self.top as i64 - (lines * WHEEL).round() as i64);
+                let by = (lines * wheel_step(room(panel))).round();
+                self.scroll_to(panel, self.top as i64 - by as i64);
                 return Ok(true);
             }
             Gesture::DragBegin { point, .. } if panel.contains(point.position) => {

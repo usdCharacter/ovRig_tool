@@ -69,6 +69,9 @@ pub struct TextField {
 }
 
 impl TextField {
+    /// How tall a field with no suggestions is.
+    pub const HEIGHT: f32 = 22.0 + ROW + 6.0;
+
     /// A field asking for `label`, holding `text` with the caret at its end
     /// and all of it selected, so typing replaces it and an arrow key edits
     /// it.
