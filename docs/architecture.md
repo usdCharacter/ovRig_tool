@@ -1779,6 +1779,12 @@ pressure, tilt, twist, hover and contact id, then into gestures:
 Tools receive gestures, never raw devices, so a tool written once works with
 all three.
 
+A press of the left button that does not move is a click however long it is
+held, since the mouse has no long press. A pen or a finger, and Alt with the
+mouse, tap within `GestureConfig::tap_time`; the time is counted to the last
+frame that saw the contact down, so a frame that stalls does not turn a quick
+tap into a long one.
+
 The right button pressed during a drag calls the drag off, whatever is
 dragged, and opens no menu: the recognizer sends the tool the `Cancel` that
 Escape does.
