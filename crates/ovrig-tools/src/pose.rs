@@ -7,7 +7,7 @@
 
 use crate::avar::{current, takes_edits, write};
 use crate::picker::zero_controls;
-use ovrig_core::{Command, SelectMode, Session, Transaction};
+use ovrig_core::{Command, SelectMode, Session, Transaction, WORKING};
 use ovrig_scene::Scene;
 use ovrig_types::{ChannelKind, ChannelType, PathId, Result, RigRole};
 use std::collections::HashSet;
@@ -58,12 +58,25 @@ pub(crate) fn who(scene: &dyn Scene, prims: &[PathId]) -> String {
     }
 }
 
+/// From how many values on, setting them together takes a big rig long
+/// enough to build again that the tool says it is at work.
+const MANY: usize = 50;
+
+/// Leaves the edit of a pose for the scene to take away from the thread that
+/// draws, and says that it will take a while where it sets that much.
+pub(crate) fn commit(session: &mut Session, label: String, commands: Vec<Command>) {
+    if commands.len() >= MANY {
+        session.said = Some(WORKING.into());
+    }
+    session.commit(Transaction { label, commands }, false);
+}
+
 /// Keys every pose channel of the selected controls at the current time, at
 /// the value it shows, as one undo step: the transforms, and with them an
 /// IK/FK dial, a space, a foot roll and the rig's own dials, so the frame
 /// holds the whole pose. Config channels, channels a mover writes, switches
 /// and values that are not numbers are left out.
-pub fn key(scene: &mut dyn Scene, session: &mut Session) -> Result<()> {
+pub fn key(scene: &mut dyn Scene, session: &mut Session) {
     let time = session.time();
     let prims = selected(scene, session, "key");
     let mut keyed = HashSet::new();
@@ -86,24 +99,18 @@ pub fn key(scene: &mut dyn Scene, session: &mut Session) -> Result<()> {
         }
     }
     if commands.is_empty() {
-        return Ok(());
+        return;
     }
-    let label = format!("Key {}", who(scene, &prims));
-    scene.apply(&Transaction {
-        label: label.clone(),
-        commands,
-    })?;
-    session.history.record(label);
-    Ok(())
+    commit(session, format!("Key {}", who(scene, &prims)), commands);
 }
 
 /// Puts the selected controls' translates, rotates and scales back to rest,
 /// keyed at the current time when animating, as one undo step. Their other
 /// dials stay: going back to rest does not switch a limb to FK.
-pub fn reset(scene: &mut dyn Scene, session: &mut Session) -> Result<()> {
+pub fn reset(scene: &mut dyn Scene, session: &mut Session) {
     let prims = selected(scene, session, "reset");
     if prims.is_empty() {
-        return Ok(());
+        return;
     }
     let mut values = Vec::new();
     for prim in &prims {
@@ -118,10 +125,9 @@ pub fn reset(scene: &mut dyn Scene, session: &mut Session) -> Result<()> {
         }
     }
     let name = who(scene, &prims);
-    if !write(scene, session, &values, format!("Reset {name} to rest"))? {
+    if !write(scene, session, &values, format!("Reset {name} to rest")) {
         session.said = Some(format!("{name}: at rest already"));
     }
-    Ok(())
 }
 
 /// Clears every pose channel of the selected controls back to what the rig
@@ -222,7 +228,7 @@ pub fn select_counterpart(scene: &mut dyn Scene, session: &mut Session) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ovrig_scene::NullScene;
+    use ovrig_scene::{land_here, NullScene};
 
     fn rig(select: &[&str]) -> (NullScene, Session, Vec<PathId>) {
         let mut scene = NullScene::new();
@@ -261,7 +267,8 @@ mod tests {
         let space = author(&mut scene, &format!("{ROOT}.spaces:active"), 1.0);
         let order = author(&mut scene, &format!("{ROOT}.avars:rotationOrder"), 2.0);
         let tx = scene.path_id(&format!("{HAND}.avars:tx")).unwrap();
-        key(&mut scene, &mut session).unwrap();
+        key(&mut scene, &mut session);
+        land_here(&mut scene, &mut session).unwrap();
         assert_eq!(session.history.undo(), Some("Key 2 controls"));
         assert_eq!(scene.value(roll, 10.0), Some(&[0.5][..]));
         assert_eq!(scene.value(space, 10.0), Some(&[1.0][..]));
@@ -279,14 +286,16 @@ mod tests {
         let roll = author(&mut scene, &format!("{ROOT}.foot:roll"), 0.5);
         let tx = author(&mut scene, &format!("{HAND}.avars:tx"), 3.0);
         let sx = author(&mut scene, &format!("{ROOT}.avars:sx"), 2.0);
-        reset(&mut scene, &mut session).unwrap();
+        reset(&mut scene, &mut session);
+        land_here(&mut scene, &mut session).unwrap();
         assert_eq!(session.history.undo(), Some("Reset 2 controls to rest"));
         assert_eq!(scene.attribute_value(tx), Some(vec![0.0]));
         assert_eq!(scene.attribute_value(sx), Some(vec![1.0]));
         assert_eq!(scene.attribute_value(roll), Some(vec![0.5]));
         // At rest there is nothing more to do, and it says so.
         let depth = session.history.undo_depth();
-        reset(&mut scene, &mut session).unwrap();
+        reset(&mut scene, &mut session);
+        land_here(&mut scene, &mut session).unwrap();
         assert_eq!(session.history.undo_depth(), depth);
         assert!(session.said.take().unwrap().contains("at rest already"));
     }

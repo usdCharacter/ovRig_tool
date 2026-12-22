@@ -403,7 +403,10 @@ the rig rebuild as much as the edit did. `Session::step_back` leaves the step
 on the same outbox, so two quick presses undo two steps, in order with what
 else is waiting. A step that took the scene more than 0.4 seconds to make is
 marked slow in the history, and says "Working..." before it is undone or
-redone. So does an edit that has a big rig built anew, whichever tool makes
+redone. S, Reset to rest and a value typed or switched in the avar HUD end
+this way too (`pose::commit`), and one that sets 50 values or more says
+"Working..." first: the first key on the biped's face has its rig build again,
+which takes seconds. So does an edit that has a big rig built anew, whichever tool makes
 it: one that changes what the stage is made of and not just its values
 (`Commit::rebuilds`), on a stage that has had 30 deformers or more. The app
 says the word (`App::warn_of_rebuild`), draws it, and then lets the scene go;
@@ -433,7 +436,7 @@ evaluators and the authoring path.
 | Control frames | `control_frame` returns a control's world matrix, its channel space and its channel values (translate, rotate, scale, spin, rotation order and signs), which is all the gizmo needs. |
 | Other frames | `pose_at` evaluates the rigs at another time into a packet of its own and puts the displayed pose, its time and its generation back, so nothing the viewport holds changes. `ghost_layer` writes a usda layer of the rig's meshes, once per tint, for the renderer to draw those poses with: double-sided, casting no shadow, in a translucent tint. Each ghost is drawn where its pose is, as usdview's is: what is in front hides it, the character and the set included, and it tints what is behind it. It is scaled about the eye by a hair for each step from the current frame, which leaves it put on screen and only settles which of two coincident surfaces shows. Onion skin fills a cache of such poses a frame or two at a time. `set_overrides_keyed` gives the overrides a key time of their own, for an edit at another frame than the playhead's, so a motion trail's knot is edited without the playhead moving. Such a key comes with one at the scene time that holds what is there, so the pose being looked at stays as it is and only the knot moves; the edit that lands keys both (`gizmo::hold_keys`). A tap on a trail dot picks its knot (`Session::edit_frame`; the dots are tap claims, so the tap is not a pick of what is behind) and a second tap lets it go; while a knot away from the playhead is picked the gizmo sits on the control where it is at that frame, read by evaluating the rig there once and kept until the selection, the playhead or the history moves, and its drags preview and key at that frame. `pose_keyed` is `pose_at` for an edit still being dragged: the overrides count as keyed at one time and not held at every time, so each goes through its attribute's spline or samples, or through the animation layer mover that would take the key, and the pose is what the edit shows at that frame once it lands. While overrides are in force the ghosts and trails are drawn from such previews, kept apart from the cache and dropped when the drag ends, remade one a frame, the one made longest ago first, so the drag is never held up. An override that would need a new layer mover, or that its layer would refuse, shows only once it lands. |
 | Overrides | `set_overrides` hands values to RigExec's interactive overrides. They change the next pose and author nothing; clearing them restores the authored pose. A bad override fails the whole call. |
-| Edits | An edit is a transaction of value, target, define and remove operations, applied through the edit target. A failing commit rolls back what it applied. Numbers set and opinions cleared on several attributes reach the stage as one change, undone and redone as one, so keying a whole character does not have the rig look through its caches once a channel; keys that go to animation layers, and every other kind of operation, are applied one at a time, since each reads what the last one made. Every commit is one undo step that records each touched field or time sample (and a copy of a removed prim, with its place among its siblings), so undo and redo restore exactly what was there. The specs an edit had to make on its way go again with its undo, so a layer's text is back at what it was; they are removed empty and all at once, since anything more would have the stage compose the rig again. In a live session's layer they stay. A connection between two attributes whose values cannot be cast is refused. The order of a prim's children is the composed one from the edit on: OpenUSD does not put children in order again when a layer gains or loses an `over` that adds nothing else, so after a commit, an undo, a redo or a mute the parents whose order is old are composed again (`ReadOrderAgain`), which leaves nothing in any layer. |
+| Edits | An edit is a transaction of value, target, define and remove operations, applied through the edit target. A failing commit rolls back what it applied. A value, a key, a curve edit, a prim turned on or off and an animation layer's name, colour, blend, place or turn as the active one are refused where a layer stronger than the edit target keeps its own, since nothing would change on screen: the message names that layer and the edit target is left as it was, with nothing to save. A rest value under a stronger layer's animation alone is taken. Numbers set and opinions cleared on several attributes reach the stage as one change, undone and redone as one, so keying a whole character does not have the rig look through its caches once a channel; keys that go to animation layers, and every other kind of operation, are applied one at a time, since each reads what the last one made. Every commit is one undo step that records each touched field or time sample (and a copy of a removed prim, with its place among its siblings), so undo and redo restore exactly what was there. The specs an edit had to make on its way go again with its undo, so a layer's text is back at what it was; they are removed empty and all at once, since anything more would have the stage compose the rig again. In a live session's layer they stay. A connection between two attributes whose values cannot be cast is refused. The order of a prim's children is the composed one from the edit on: OpenUSD does not put children in order again when a layer gains or loses an `over` that adds nothing else, so after a commit, an undo, a redo or a mute the parents whose order is old are composed again (`ReadOrderAgain`), which leaves nothing in any layer. |
 | Layers | `ovrig_scene_layers` reads the root layer's sublayer tree, strongest first, with each layer's file name, parent, muted and hidden state, unsaved edits and whether it is the edit target. Muted layers stay in the tree, read on their own, so a layer index never moves; the edit target and muting take that index. Muting goes on the outbox as edits do, since it can have the rig built anew. Muting is session state, not an undo step: the muted layers stay open so their unsaved edits survive, and an edit target that muting turns off moves to the root layer. |
 | Files | `ovrig_scene_file_layers` lists every file the stage uses (the root layer first, then its layer stack, then the rest, muted layers among them; anonymous layers and the session layer are not files) with whether it has unsaved edits and whether a save can write it. A layer has unsaved edits while the last step standing on it is not the one it was last saved or opened at, so undoing back to the save leaves nothing unsaved. With no name `ovrig_scene_open` starts a new stage, an anonymous root layer called untitled.usda, 48 frames at 24 a second, Y up in centimetres; it is listed with a name and no path. `ovrig_scene_save_layers` saves the named ones that are dirty, each to its own file; one that cannot be written is named in the error and the others save all the same. `ovrig_scene_root_assets` counts the root layer's asset paths that are relative to it and those that name nothing. `ovrig_scene_export_root` writes a copy of the root layer, unsaved edits included, to a file, with its relative asset paths (sublayers, references, payloads, asset-valued attributes and metadata, time samples) written again for a layer kept at an anchor path; with no anchor a layer with relative paths is refused, and so is a usdz package. `ovrig_scene_adopt_root` is Save as: in one change block it writes the relative paths again for the new directory and gives the root layer the new identifier, then saves it; the stage, its prims and the undo stack carry on, the file type must stay the same, and a path open as another layer, or the root layer's own file by another path, is refused before anything is written, by `export_root` too when it is given the anchor. `ovrig_scene_drop_carried_edits` is for a stage opened on files another one still had edits in, which OpenUSD shares: once that one is closed it reads them again. None of these is an edit or an undo step. |
 | Opinions | `ovrig_scene_opinions` lists what each layer of a prim's spec stack says about it, strongest first: metadata fields, attribute defaults with their time-sample counts, connections and relationship targets, each as one clipped line, with the layer's tree index (none for the session layer and referenced layers) and whether it is the strongest of its kind and key. `ovrig_edit_clear_opinion` removes one of them from its own layer, whatever the edit target, inside an ordinary undoable edit. |
@@ -678,11 +681,13 @@ the pointer's ray against every drawn mesh as posed, through the touch
 index and its per-pose BVH, and answers the mesh, the face, the nearest
 point of that face and the position.
 
-In Animate the wheel holds nine or more wedges: Graph editor, Picker, Avars,
-what the selected control has (Space, the IK/FK switch), Anim layers, Onion
-skin, Gizmo and File, with Playback and Workspace. Those two close its first
-page, before More, and what does not fit is on the next page, so going to
-another workspace never takes a page turn (`Host::menu`).
+In Animate the wheel holds nine or more wedges: what the selected control has
+(the IK/FK switch, Space), then Graph editor, Picker, Avars, Anim layers,
+Onion skin, Gizmo and File, with Playback and Workspace. Those two close its
+first page, before More, and what does not fit is on the next page, so going
+to another workspace never takes a page turn, nor does what belongs to the
+control under the pointer: the general entries at the end give way
+(`Host::menu`).
 
 In Rig: Rig the wheel on a mesh is Add operator, Shapes, Inspect (the exec
 stack and the profiler), Deformers, Gizmo, File, Playback and Workspace:
@@ -1135,7 +1140,8 @@ the right middle of the viewport when the control is off screen. It keeps to the
 part of the viewport that the graph editor, the layers panel, the space chip,
 the other panels, the pucks and the reach of the gizmo's handles
 (`Session::handle_reach`) leave free, on the side of them that is nearest and
-shows the most rows. In a small window it takes what room there is, down to
+shows the most rows, and clear of the marks the picker's tabs hang off where
+that can be had. In a small window it takes what room there is, down to
 one row that scrolls; only where there is not even that does it stay where it
 would have been. Each row shows the value at the current time with previews, its
 unit and a range bar. A drag along a row's value or bar scrubs the value through
@@ -1145,7 +1151,7 @@ Ctrl+Shift ten times faster, as the usdview plugin's fields did, and the
 rig's own limits clamp it. A tap on a value opens a text field, as Text entry
 describes, and a tap on a switch flips it. Enter or a tap anywhere else
 takes what was typed, Escape leaves it, and Tab takes it and opens the next
-channel's. A double tap on a channel's name puts that channel back to rest.
+channel's, Shift+Tab the one before. A double tap on a channel's name puts that channel back to rest.
 With several controls selected the rows are the lead's, a tab over the panel
 says how many are edited together, and a scrub, a typed value, a switch and a
 reset go to every selected control that has a channel of that name and type, as one
@@ -1422,7 +1428,8 @@ band runs either way through it: a "Full within" above its "Off beyond" is on
 above the plane and off below. The numbers behave alike: a drag previews through the rig's overrides, so the
 shells and the colours follow, and authors one edit when it ends; a tap
 types the number, held to what a drag can reach, as it does on every number
-of the panel. Tab takes the number being typed and opens the next one. A curve volume has no shells: the scene does not give the
+of the panel. Tab takes the number being typed and opens the next one,
+Shift+Tab the one before. A curve volume has no shells: the scene does not give the
 curve's points, so the panel names the curve it is measured from.
 
 **Skin.** A skin mover's panel shows its envelope composite like any
@@ -1750,7 +1757,8 @@ control polygon. A drag on an end sets the side's slope and, with weighted
 handles on (the default), its length; a unified key's other side turns with
 it, and Shift holds the handle to 45-degree steps on screen. The key row's
 Frame, Value and Pre fields show what the selected keys share and take a
-typed number, by Enter or a tap away; Pre makes keys dual-valued, and a dual
+typed number, by Enter or a tap away, or by Tab and Shift+Tab, which go on to
+the next field and back; Pre makes keys dual-valued, and a dual
 key draws a second mark for the value it arrives with, which drags on its own.
 
 A drag authors nothing until it is let go: each move asks
@@ -1880,7 +1888,8 @@ name. They show an `ovrig-overlay` `TextField` in their viewport panel: a
 single line with a caret and up to six completions under it, which a tap, a
 click or Tab picks. While an active tool's `wants_text` is true, the shell
 routes keys as `TextInput` (insert, backspace, delete, caret moves, Enter to
-submit, Escape to cancel, Tab to complete) to `Tool::on_text` instead of the
+submit, Escape to cancel, Tab to complete or go to the next field, Shift+Tab
+to go back) to `Tool::on_text` instead of the
 hotkey map, lets keys repeat, and turns on the platform IME so a pen or touch
 device shows its on-screen keyboard and committed IME text arrives as an
 insert. Ctrl and Alt chords, and keys that type nothing, stay hotkeys, so undo

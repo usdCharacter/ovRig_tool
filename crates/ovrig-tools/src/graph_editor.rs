@@ -3278,6 +3278,31 @@ impl Tool for GraphEditor {
             return Ok(false);
         };
         let field = typing.field;
+        if matches!(input, TextInput::Complete | TextInput::Previous) {
+            // Tab takes the number and goes on to the next field, and
+            // Shift+Tab back, unless it was refused.
+            let kept = self.typing.take();
+            if let Some(typing) = &kept {
+                let text = typing.text.text().trim();
+                self.note = None;
+                if !text.is_empty() && text != typing.opened {
+                    self.refresh(ctx.session, ctx.scene);
+                    self.submit_field(ctx, field, text);
+                }
+            }
+            if self.note.is_some() {
+                self.typing = kept;
+            } else {
+                let all = Field::ALL;
+                let at = all.iter().position(|f| *f == field).unwrap_or(0);
+                let step = match input {
+                    TextInput::Previous => all.len() - 1,
+                    _ => 1,
+                };
+                self.open_field(all[(at + step) % all.len()]);
+            }
+            return Ok(true);
+        }
         match typing.text.apply(input) {
             TextOutcome::Editing => self.note = None,
             TextOutcome::Submitted(text) => {
@@ -4027,6 +4052,37 @@ mod tests {
         typed(&mut tool, &mut r, "value", "7.25");
         assert_eq!(tool.field_text(Field::Value), "7.25");
         assert_eq!(r.session.history.undo(), Some("Set key value"));
+        // Tab goes on to the next field, round to the first, and Shift+Tab
+        // back; passing over one sets nothing, and what was typed is taken.
+        let depth = r.session.history.undo_depth();
+        let at = |tool: &GraphEditor| tool.typing.as_ref().map(|t| t.field);
+        assert!(command(&mut tool, &mut r, "graph_editor.field.frame"));
+        for (input, field) in [
+            (TextInput::Complete, Field::Value),
+            (TextInput::Complete, Field::Pre),
+            (TextInput::Complete, Field::Time),
+            (TextInput::Previous, Field::Pre),
+            (TextInput::Previous, Field::Value),
+        ] {
+            tool.on_text(&mut ctx(&mut r), &input).unwrap();
+            assert_eq!(at(&tool), Some(field));
+        }
+        assert_eq!(r.session.history.undo_depth(), depth);
+        tool.on_text(&mut ctx(&mut r), &TextInput::Insert("8".into()))
+            .unwrap();
+        tool.on_text(&mut ctx(&mut r), &TextInput::Previous)
+            .unwrap();
+        assert_eq!(at(&tool), Some(Field::Time));
+        assert_eq!(tool.field_text(Field::Value), "8");
+        assert_eq!(r.session.history.undo_depth(), depth + 1);
+        // What is refused stays in its field.
+        tool.on_text(&mut ctx(&mut r), &TextInput::Insert("soon".into()))
+            .unwrap();
+        tool.on_text(&mut ctx(&mut r), &TextInput::Complete)
+            .unwrap();
+        assert_eq!(at(&tool), Some(Field::Time));
+        assert!(tool.note().is_some());
+        tool.on_text(&mut ctx(&mut r), &TextInput::Cancel).unwrap();
         r.session.history.redo();
         typed(&mut tool, &mut r, "frame", "6.5");
         assert_eq!(tool.selected(), &[(attribute, 6.5)]);
@@ -4038,7 +4094,7 @@ mod tests {
         // Not a number.
         typed(&mut tool, &mut r, "value", "up");
         assert!(tool.note().unwrap().contains("finite number"));
-        assert_eq!(tool.field_text(Field::Value), "7.25");
+        assert_eq!(tool.field_text(Field::Value), "8");
         // Time samples arrive at the value they leave with.
         typed(&mut tool, &mut r, "pre", "2");
         assert!(tool.note().is_some());

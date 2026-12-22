@@ -1473,7 +1473,7 @@ impl App {
             }
             Action::TogglePlay => self.session.toggle_play(),
             Action::SetKey => {
-                ovrig_tools::pose::key(self.scene.as_mut(), &mut self.session)?;
+                ovrig_tools::pose::key(self.scene.as_mut(), &mut self.session);
             }
             Action::Step(frames) => self.session.step(*frames),
             Action::FirstFrame => {
@@ -2061,6 +2061,34 @@ mod tests {
         assert_eq!(app.session.history.undo_depth(), 0);
         assert_eq!(app.session.history.redo_depth(), 1);
         assert_eq!(app.scene.attribute_value(tx), before);
+    }
+
+    #[test]
+    fn what_is_about_the_control_leads_animates_ring() {
+        use ovrig_core::SelectMode;
+        let mut app = null_app("animate");
+        let all = [None, Some("/Rig/Root_ctl"), Some("/Rig/Arm_L/hand_ctl")].map(|path| {
+            let picked: Vec<_> = path.iter().map(|p| app.scene.path_id(p).unwrap()).collect();
+            app.session.selection.apply(SelectMode::Replace, &picked);
+            app.frame(0.0, 0.0).unwrap();
+            let menu = app.host.menu(&app.session);
+            let labels: Vec<String> = menu.into_iter().map(|i| i.label).collect();
+            // The first page, which More closes, and the next.
+            let (first, next) = labels.split_at(ovrig_overlay::MAX_WEDGES - 1);
+            (first.join(", "), next.join(", "))
+        });
+        let general = "Graph editor, Picker, Avars, Anim Layers, Onion Skin, Playback, Workspace";
+        for plain in &all[..2] {
+            assert_eq!(plain.0, general);
+            assert_eq!(plain.1, "Gizmo, File");
+        }
+        // The hand is the end of a limb and has spaces: both come first, and
+        // what is general gives way.
+        assert_eq!(
+            all[2].0,
+            "Switch ik to FK, Space, Graph editor, Picker, Avars, Playback, Workspace"
+        );
+        assert_eq!(all[2].1, "Anim Layers, Onion Skin, Gizmo, File");
     }
 
     #[test]
@@ -2909,6 +2937,7 @@ mod tests {
             app.key(&KeyChord::plain("right")).unwrap();
         }
         app.key(&KeyChord::plain("s")).unwrap();
+        app.wait_for_commits().unwrap();
         assert_eq!(app.session.history.undo_depth(), 2);
         app.frame(0.0, 0.0).unwrap();
         // The rig has layers and the active one, Base, does not move the
