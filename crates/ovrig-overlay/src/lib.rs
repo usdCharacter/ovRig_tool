@@ -1368,7 +1368,9 @@ impl MarkingMenu {
         } else {
             hi - lo
         };
-        let label = font::fit(label, room.max(0.0), LABEL_SIZE);
+        // The wheel is placed to leave a label just the room it needs, so
+        // what rounding takes from that must not cut it.
+        let label = font::fit(label, room.max(0.0) + 0.5, LABEL_SIZE);
         let most = (hi - font::width(&label, LABEL_SIZE)).max(lo);
         let x = start(&label).clamp(lo, most);
         (label, x)
@@ -1974,6 +1976,26 @@ mod tests {
             position: Vec2::new(space.x + 8.0, space.y),
         });
         assert!(m.hot().is_some());
+    }
+
+    #[test]
+    fn a_wheel_moved_from_the_side_leaves_its_labels_whole() {
+        let pane = Rect::from_xywh(0.3, 27.0, 1599.7, 780.0);
+        for n in 1..40 {
+            let long = "Replace with Wave"[..1 + n % 17].to_string() + &"i".repeat(n / 17);
+            let items: Vec<MenuItem> = (0..8)
+                .map(|i| MenuItem::new(&i.to_string(), &long))
+                .collect();
+            for x in [3.0 + n as f32 * 0.37, 1598.0 - n as f32 * 0.37] {
+                let mut m = MarkingMenu::open(items.clone(), Vec2::new(x, 300.0));
+                m.bounds = Some(pane);
+                m.fit();
+                for cos in [-1.0, 0.0, 1.0] {
+                    let (label, _) = m.label_at(cos, m.rim() + LABEL_GAP, &long);
+                    assert_eq!(label, long, "pressed at {x}, towards {cos}");
+                }
+            }
+        }
     }
 
     #[test]
