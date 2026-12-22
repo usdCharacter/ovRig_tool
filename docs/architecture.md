@@ -425,6 +425,8 @@ evaluators and the authoring path.
 | Opinion stacks | `ovrig_scene_opinion_stacks` (`libs/ovrigScene/src/opinionStack.cpp`) lists every opinion on a prim and on each of its properties through the whole composition, strongest first, by walking the prim index's nodes in strength order and each node's layer stack: the layer, the arc that brought it (root layer, sublayer, session, reference, payload, inherit, specialize, variant) with the prim and layer that introduce the arc, the value as one clipped line, whether it wins, whether it is in the edit target, the layer's tree index when it can be an edit target, and for every opinion that loses a sentence that says to what ("Weaker sublayer than shot.usda", "A reference is weaker than local (anim.usda)"). A property nothing authors, or whose opinions are all blocked, ends with the schema's fallback as a row of its own. |
 | Layer text | `ovrig_scene_text_layers` lists the layers whose text can be shown: the session layer, the layer tree and every other layer the stage uses, with whether it can be written and a revision that moves on every `SdfNotice::LayersDidChange` for it. `ovrig_scene_layer_text` exports one to usda text and, given a prim or property path, the line its spec is written on, found by walking the exported text's own nesting and not by searching for a name. `ovrig_scene_apply_layer_text` parses text into an anonymous layer and, when it parses, copies across only the specs that differ, spec by spec, inside one change block as one undo step with the label it is given; a prim's variant sets are replaced with their prim. Text that does not parse changes nothing and comes back with the parser's line, column and message (`libs/ovrigScene/src/layerText.cpp`). |
 | Composition arcs | `ovrig_scene_arcs` lists the references, payloads, inherits, specializes and variant set names each layer in the tree authors on a prim, in list op order with the arm (explicit, prepend, append, delete), asset, target, layer offset and the variant selection. `ovrig_scene_arc_targets` lists the prims an arc can target, on the stage (classes only for an inherit) or in an asset resolved from the edit target. `ovrig_edit_add_arc` adds one to the edit target, creating the spec or variant set it needs, and refuses composition cycles and bad paths; `ovrig_edit_remove_arc` and `ovrig_edit_move_arc` remove or reorder one item in its own layer. All three are ordinary undoable edits. |
+| Variants | `ovrig_scene_variants` lists every choice of every variant set a prim has, whatever layer or arc brings the set, sets in strength order and choices by name, with the one the stage shows marked. `ovrig_edit_set_variant` selects one in the edit target as an undoable edit. |
+| Visibility | `ovrig_scene_visibility` says of the prims it is given, a tree's rows on show, whether each is visible, hidden by its own visibility at the current time, hidden by a prim above, or of a type that is never drawn. `ovrig_edit_set_visible` writes `inherited` or `invisible` in the edit target, as a sample at the current time where the visibility is sampled and as the default otherwise. It and `ovrig_edit_set_variant` are refused, and the layer left as it was, when a stronger layer keeps its own; the message names that layer. |
 | Channels | `ovrig_scene_channels` lists a control's rig-namespace attributes as the avar HUD shows them: translate, rotate and scale in schema order, then its own dials, then config, each with its kind, value type, unit (the stage's length unit, scaled by `unitScaleFactor`, or degrees), whether a mover drives it, whether it is keyed, its range (the rig's `limits` in `customData`, or a default for its kind) and the schema's fallback that a reset writes. Values are read with `attribute_value`. |
 | Deformers | `ovrig_scene_deformers` lists every mover whose `rigExec:moves` targets a `points` property, grouped by the prim it writes, with its type, its weight object, its composed `inputs:enabled` at the scene time and whether the session layer holds a toggle. `ovrig_scene_set_deformers_enabled` writes those toggles into the session layer and `ovrig_scene_reset_deformers` removes them; neither is an undo step. |
 | IK/FK limbs | `ovrig_scene_limbs` finds each `RigExecIkFkMatchConstraint` with its switch, controls, joints and the channels a switch may write (those that exist, read no connection and no mover writes). `ovrig_scene_published_values` reads a double array the newest evaluation published, such as the match's `outputs:ikValues` and `outputs:fkValues`. |
@@ -641,9 +643,10 @@ eight wedges, so none is folded under More. Rig: Prim and Layer has Layers,
 Opinions, Arcs, File, Playback and Workspace; Rig: Graph has Create node,
 Frame all, Layout, Up, Node (enter, collapse or deactivate the selected
 nodes), File, Playback and Workspace. The File wedge (`file`) is on every
-workspace's menu: Open, Save, Save as, Edit as text, Opinions and Live
-session (Animate's without Opinions), as `file.open`, `file.save`, `file.save_as`, `file.edit_text`,
-`file.opinions` and `file.live`. The first four are the File tool's (see
+workspace's menu: New, Open, Recent, Save, Save as, Edit as text, Opinions and
+Live session (Animate's without Opinions), as `file.new`, `file.open`,
+`file.recent`, `file.save`, `file.save_as`, `file.edit_text`,
+`file.opinions` and `file.live`. The first six are the File tool's (see
 File), Opinions opens the opinion debugger (see Layer opinions), and Live
 session answers that it is not built yet. Neither panel is a workspace of
 its own or on the Shift+Tab ring.
@@ -734,6 +737,9 @@ that drew it, so "Saving..." is on screen first.
   it stopped at first. With unsaved edits Open asks first: Save, Discard or
   Cancel. Text typed in Edit as text and not applied is asked about before
   that, here and when the window closes: Back to the text or Discard. A
+  value still in a panel's field is written first, as a tap elsewhere would
+  (`Host::leave`), before any File command and before the window closes, so
+  it is saved or asked about with the rest. A
   stage from a URL is one downloaded file in the storage's cache,
   kept there by holding its fetch for as long as the stage is open. The
   cache names an object by its hash, with no extension for USD to tell the
@@ -742,6 +748,17 @@ that drew it, so "Saving..." is on screen first.
   state that goes when another stage takes its place. Layers it names by
   relative path are not fetched, and the note after opening says how many
   asset paths did not resolve.
+* **New** starts a stage with no file, called untitled.usda, after the same
+  questions Open asks. It is an Open with no address, the stage a start
+  without `--layer` has, and it is refused while in a live session as Open
+  is.
+* **Recent** is a ring of the last eight files opened or saved as, newest
+  first, the one on show marked; a tap opens one as Open would
+  (`file/recent.rs`). They are kept in `recent.txt` beside the storage's
+  state and read again before each menu, so two windows share the list.
+  A file that is gone is left out of the ring but not of the list, for its
+  drive may only be away. A stage from a URL is not kept: its address may
+  hold a password.
 * **Save** writes every layer file with unsaved edits, never the session
   layer or an anonymous one, on the thread commits use, with the scene away
   and the last frame held. First the storage is asked for each file's
@@ -762,7 +779,9 @@ that drew it, so "Saving..." is on screen first.
   as its own (`adopt_root`) and the stage carries on there. Sublayers and
   referenced files are not copied: the saved layer names them where they
   are, by a relative path from its new directory. Other layers with
-  unsaved edits stay unsaved. To an address no local path reaches, a layer
+  unsaved edits stay unsaved. Text in Edit as text that is not applied is
+  not in the file that was written: the editor stays open with it on the
+  renamed layer, and the notice says so. To an address no local path reaches, a layer
   with relative asset paths is refused; one without is uploaded as a copy
   and the stage stays on its file.
 
@@ -778,7 +797,7 @@ people edit with you: see Live sessions under Libraries.
 `file.edit_text` opens a layer's usda text (`file/text_editor.rs`) in a
 panel docked down the viewport's left, 45% of it between 520 and 760
 pixels, so the stage stays in view beside it. In Rig: Prim and Layer it
-is narrower, and says how wide it is in `Session::text_dock` so the
+is narrower, never over the outliner, and says how wide it is in `Session::text_dock` so the
 opinions panel fits between it and the outliner, or is put away while
 there is no room for it. It is not modal: the
 viewport, the marking menu and the other panels work as before, and the
@@ -791,7 +810,8 @@ unapplied text is refused until it is applied or reverted.
 
 The text is an `ovrig-overlay` `CodeEditor`: caret, selection, word and
 line motion, indent and outdent, a gutter of line numbers, a scrollbar,
-undo and redo of its own, find, and the system clipboard. It keeps lines
+undo and redo of its own, find (typed in an `ovrig-overlay` `TextField`,
+as every other field is), and the system clipboard. It keeps lines
 in a vector and lexes only the rows on show, carrying each line's
 opening state (inside a triple-quoted string or a block comment), so a
 layer of 50,000 lines scrolls and edits as a short one does. The font is
@@ -812,7 +832,13 @@ an error without moving the caret. When the layer's revision moves under
 the editor (an undo, another tool's edit) clean text is read again and
 edited text asks: Keep mine or Take stage. Escape closes find first,
 then asks before unapplied text is dropped: Apply there applies and
-closes, and stays open when the text does not parse. The text, caret and scroll
+closes, and stays open when the text does not parse. When an undo takes
+the layer out of the stage, an editor with nothing unapplied closes; one
+with typed text stays, says the stage no longer uses the layer, applies
+nothing, and takes up again when a redo brings the layer back. While the
+editor has the keyboard its keys are the text's, but for Ctrl+Tab, which
+goes round the workspaces as it does everywhere. The built-in demo's
+layers have no text to show, and the notice says so. The text, caret and scroll
 are kept while the workspace is Animate, where the panel is not drawn.
 
 A script taps it by name under `text:` (`tap file text:apply`, `tap file
@@ -889,7 +915,12 @@ stage's prims at the right edge of the viewport as a tree with four columns:
 name, value, set type and type. A row has a checkbox for the prim's active
 state, an arrow that opens it, and a picture for its type (an Xform is its
 axes; any other rig or model
-root is the axolotl). A prim's properties open under its row by the toggle at the end of
+root is the axolotl). The eye at the end of its name hides the prim or
+shows it again, as `Command::SetVisible` in the edit target, one undo step:
+it is shut on a prim its own visibility hides, faint on one a prim above
+hides, and missing on a type that is never drawn. It is read for the rows
+on show alone, so a rig of thousands of prims costs no more than a small
+one. A prim's properties open under its row by the toggle at the end of
 its name, and the lead selection's open by themselves until its toggle
 closes them. Each shows its value at the current time and where the value
 comes from (fallback, default, samples, spline, clips); a connection or
@@ -913,7 +944,7 @@ before it and on the lower half after it, as `Command::MoveChild`
 target as one undo step named "Move X before Y" or "Move X after Y". A drop
 anywhere else leaves it, and when a stronger layer's `primOrder` keeps the
 prim where it was the edit is refused and the layer left as it was.
-The scene side is `prim_children`, `prim_info`, `properties`,
+The scene side is `prim_children`, `prim_info`, `visibility`, `properties`,
 `property_links` and `prim_types` on the `Scene` trait, backed by
 `ovrig_scene_prim_children` and its siblings in `ovrig/scene.h`.
 
@@ -958,7 +989,12 @@ open key), `x:prim`, `show`, `edit`, `close`.
 
 In Rig: Prim and Layer, `ovrig-tools::composition_arcs` draws the lead
 selection's arcs at the bottom left of the viewport, headed "Arcs of" the prim,
-a header per layer and a row per arc in list op order; a long list scrolls. A row's arrows move the arc stronger or weaker
+a header per layer and a row per arc in list op order; a long list scrolls. Above them each variant set of the prim lists its choices, the one the
+stage shows marked; a tap on another selects it in the edit target
+(`Command::SetVariant`), as one undo step, and the Arcs ring has the same
+choices under "Variants of" the set. An asset that is given a prim or a
+time offset as well takes two rows, a path too long for its row gives up
+its beginning, and a tap on an arc says the whole of it in the notice. A row's arrows move the arc stronger or weaker
 within its list op, and its cross removes it, in the arc's own layer as one
 undo step. The marking menu's Arcs ring adds an arc to the edit target and
 repeats the row actions for pen and touch. Adding opens a form at the top of
@@ -968,7 +1004,8 @@ the same rules the scene authors by (`NewArc::checked`), and has Cancel,
 Next or Add, and a strongest or weakest toggle as buttons. A file or a prim
 that is not there, and a file with no default prim, are refused with the
 reason, and Next or Add once more keeps them anyway, since the target may be
-made later. The form takes the keyboard while it is open, as Text entry
+made later. A prim path typed without its leading slash is refused with
+that reason. The form takes the keyboard while it is open, as Text entry
 describes, and every tap and drag on it.
 
 ## Avar HUD
@@ -1354,7 +1391,9 @@ A `UsdGeomSubset` names some of a mesh's faces, points or edges.
 `ovrig-tools::subsets` lists and edits them. The rigging menu on a mesh
 has a Subsets row saying how many it has, in Rig: Rig and Rig: Prim and
 Layer; it opens a panel that floats, opens clear of the mesh and moves by
-its header as the weights panel does. One of the two has the mesh at a
+its header as the weights panel does. In each workspace it finds a place
+clear of that workspace's panels, and one it was moved to by hand is kept
+for the workspace it was moved in. One of the two has the mesh at a
 time (`Session::mesh_panel`): opening either closes the other.
 
 | | |
