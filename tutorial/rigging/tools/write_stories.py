@@ -45,8 +45,17 @@ class Story:
         self.add(f"glide ${spot}", "key tab", f"typeslow {kind} {name}", "key enter", "hold 4")
 
     def value(self, prim, prop, new, old=1):
+        # old: how many characters the field opens with, to erase. Too many
+        # is harmless (a Backspace at the start does nothing); too few
+        # leaves text that will not parse.
         self.add(f"tap outliner value:{prim}.{prop}", f"erase {old}",
                  f"typeslow {new}", "key enter", "hold 3")
+
+    def choose(self, prim, prop, word):
+        # A token's value opens empty, the words its schema allows listed
+        # under it; a tap on one sets it, on every selected prim.
+        self.add(f"tap outliner value:{prim}.{prop}", "hold 8",
+                 f"tap outliner choice:{word} 10", "hold 4")
 
     def bring(self, spot, joint):
         self.add(f"glide ${spot}", f"menu ${spot}", "tap menu wedge:noodles.bring",
@@ -98,7 +107,7 @@ class Story:
 # ---------------------------------------------------------------- lesson 1
 s = Story()
 s.add("title: Lesson 1: Controls for the arm",
-      "summary: Step into the cyborg arm in the node graph, make a rig root, then build a control and a parent constraint for the shoulder, the elbow and the wrist, each driving its joint, shrink the controls' circles and give the elbow a test bend.",
+      "summary: Step into the cyborg arm in the node graph, make a rig root, then build a control and a parent constraint for the shoulder, the elbow and the wrist, each driving its joint, turn each control into a ring that wraps the part it moves, and give the elbow a test bend.",
       "run: rig",
       "# The app opens in Rig: Graph on a scratch copy of starter/CyborgArm_start.usda.",
       "# Setup, not recorded: let the arm load.",
@@ -190,23 +199,50 @@ s.bring("NODE_C", "Wrist")
 s.collapse("Wrist")
 s.wire("WristParent", "moves", "Wrist")
 s.add("hold 12")
-s.add("# Smaller circles: the guide is a circle of radius 1, a metre across the arm.")
-s.say("One thing I noticed: a control's circle starts out a metre across, way too big for this arm. ^I select ShoulderCtrl in the outliner, then Shift-tap ElbowCtrl and WristCtrl to add them.")
+s.add("# Rings an animator can read: what each control looks like, fixed with its guide settings.")
+s.say("Before I bend anything, I want to see what these controls actually look like. ^I select ShoulderCtrl in the outliner, then Shift-tap ElbowCtrl and WristCtrl to add them.")
 s.add("tap outliner row:ShoulderCtrl 12", "tap outliner row:ElbowCtrl 8 shift", "tap outliner row:WristCtrl 8 shift", "hold 6")
-s.say("Handy tip: with all three selected, a value I type goes to every one of them. ^Guide scale X, Y and Z, 0.08.")
-for axis in "XYZ":
-    s.value("ShoulderCtrl", f"guide:scale{axis}", "0.08")
+s.say("^Then I switch to the Rig workspace, where the arm is,")
+s.workspace("$GRAPH_EMPTY", "rig.rig")
+s.say("^and press F to frame the three of them.")
+s.add("key f", "hold 10")
+s.say("Hmm. That's not what a pro rig looks like. Each control is a huge circle, two metres across, and it lies flat along the arm instead of wrapping around it. An animator couldn't tell which one moves what.")
+s.add("hold 40")
+s.say("A control's look is set by its guide settings in the outliner. ^So, back to the Rig Graph workspace.")
+s.workspace("$VIEW_EMPTY", "rig.graph", more=False)
+s.say("All three are still selected, and here's a handy tip: whatever I set now goes to every one of them. ^First, guide plane normal. That's the axis that pokes through the middle of the circle. Tapping it lists the choices.")
+s.add("tap outliner value:ShoulderCtrl.guide:planeNormal 12", "hold 20")
+s.say("X, Y or Z. Z is the axis that runs down the bone, so ^Z makes the ring wrap around the arm.")
+s.add("tap outliner choice:Z 10", "hold 6")
+s.add('expect tool outliner guide:planeNormal="Z"')
+s.say("The shape stays a circle. A ring is what animators expect on something that turns, like a shoulder or an elbow. ^Next, guide offset slides the ring along the bone. 0 0 0.05 moves it five centimetres down, off the joint and onto the part it turns.")
+s.value("ShoulderCtrl", "guide:offset", "0 0 0.05", old=16)
+s.add("expect tool outliner guide:offset=(0,0,0.05)")
+s.say("The sizes are different for each one, so I set those one at a time. ^ShoulderCtrl first. Guide scale X and Y, 0.105, just wider than the upper arm.")
+s.add("tap outliner row:ShoulderCtrl 10", "hold 4")
+for axis in "XY":
+    s.value("ShoulderCtrl", f"guide:scale{axis}", "0.105")
+s.say("^ElbowCtrl gets 0.08, to fit around the forearm.")
+s.add("tap outliner row:ElbowCtrl 10", "hold 4")
+for axis in "XY":
+    s.value("ElbowCtrl", f"guide:scale{axis}", "0.08")
+s.say("^And WristCtrl gets 0.065 across and 0.045 up, a flat oval, because the hand is flat. Scale Z doesn't matter for a flat ring, so I leave it alone.")
+s.add("tap outliner row:WristCtrl 10", "hold 4")
+s.value("WristCtrl", "guide:scaleX", "0.065")
+s.value("WristCtrl", "guide:scaleY", "0.045")
 s.add("hold 8")
-s.add("# A test bend.")
+s.add("# A test bend, then a look at the rings posed and at rest.")
 s.say("Now the moment of truth. Avars are the values an animator actually keys. ^I select ElbowCtrl and type 45 into avars ry, the elbow's bend.")
 s.add("tap outliner row:ElbowCtrl 12")
 s.value("ElbowCtrl", "avars:ry", "45")
-s.say("To see the arm itself, ^I right-click empty space in the graph, and under More, switch to the Rig workspace.")
+s.say("^Back to the Rig workspace to see it.")
 s.workspace("$GRAPH_EMPTY", "rig.rig")
-s.say("It works! The forearm lifts at the elbow, and the hand comes along for the ride.")
+s.say("It works! The forearm lifts at the elbow, the hand comes along for the ride, and their rings ride along with them.")
 s.add("hold 40")
-s.say("^Undo puts it back to rest. Next time, I'll give that hand some fingers.")
-s.add("tap view undo 14", "hold 30")
+s.say("^Undo puts it back to rest. And now it reads like a real rig: a ring around the upper arm turns the shoulder, one around the forearm turns the elbow, and the flat one around the hand turns the wrist. You can tell what each one moves just by looking.")
+s.add("tap view undo 14", "hold 40")
+s.say("Next time, I'll give that hand some fingers.")
+s.add("hold 20")
 s.write("01_arm_controls.story")
 
 # ---------------------------------------------------------------- lesson 2
@@ -285,7 +321,7 @@ def finger(s, row, spec, talk):
 
 s = Story()
 s.add("title: Lesson 2: Controls for the fingers",
-      "summary: Inside the wrist control, build a chain of three controls for each finger and the thumb, each with its parent constraint and joint, shrink their circles and curl a fist.",
+      "summary: Inside the wrist control, build a chain of three controls for each finger and the thumb, each with its parent constraint and joint, give every finger bone a small green ring around it and curl a fist.",
       "# Lesson 1 left the app in Rig: Rig.",
       "rec on",
       "hold 8")
@@ -309,34 +345,67 @@ finger(s, 4, FINGERS[3], False)
 s.say("^The thumb is the same chain of three. Its base sits at an angle, so it needs all six rest values.")
 finger(s, 5, FINGERS[4], False)
 s.add("speed 1", "hold 10")
-s.add("# Smaller circles for all fifteen finger controls.")
-s.say("That's all fifteen. Their circles need shrinking too, so ^I select IndexProxCtrl, then Shift-tap every other finger control to add it.")
+s.add("# Rings for all fifteen finger controls: around each bone, green, and in its middle.")
+s.say("That's all fifteen. Their circles start out just as big and flat as the arm's did, so they get the same treatment. ^I select IndexProxCtrl, then Shift-tap every other finger control to add it.")
 s.add("tap outliner row:IndexProxCtrl 12")
 s.add("speed 2")
-first = True
 for spec in FINGERS:
     for ctrl in spec[2]:
         if ctrl == "IndexProxCtrl":
             continue
         s.add(f"tap outliner row:{ctrl} 6 shift")
 s.add("speed 1", "hold 6")
-s.say("^Guide scale X, Y and Z, 0.015 each.")
-for axis in "XYZ":
-    s.value("IndexProxCtrl", f"guide:scale{axis}", "0.015")
+s.say("^Plane normal Z, so each ring wraps around its finger bone.")
+s.choose("IndexProxCtrl", "guide:planeNormal", "Z")
+s.add('expect tool outliner guide:planeNormal="Z"')
+s.say("I want the fingers to stand apart from the arm's yellow rings, so ^guide display colour gets 0.4 1 0.4, a bright green.")
+s.value("IndexProxCtrl", "guide:displayColor", "0.4 1 0.4", old=16)
+s.add("expect tool outliner guide:displayColor=(0.4,1,0.4)")
+s.say("^Scale X and Y, 0.013, just wider than a finger.")
+for axis in "XY":
+    s.value("IndexProxCtrl", f"guide:scale{axis}", "0.013")
+s.add("hold 6")
+s.say("The thumb is chunkier, so ^I select its three controls on their own, and give them 0.017.")
+s.add("tap outliner row:ThumbBaseCtrl 10", "tap outliner row:ThumbMidCtrl 6 shift", "tap outliner row:ThumbTipCtrl 6 shift", "hold 4")
+for axis in "XY":
+    s.value("ThumbBaseCtrl", f"guide:scale{axis}", "0.017")
+s.add("hold 6")
+s.say("Last, each ring should sit in the middle of its bone, where a finger would grab it, and clear of the glowing knuckles. The bones get shorter toward the tips, so I do one row of knuckles at a time.")
+rows = (("Prox", "ThumbBaseCtrl", "0.02"), ("Mid", "ThumbMidCtrl", "0.014"), ("Tip", "ThumbTipCtrl", "0.011"))
+talks = ("^The first knuckles and the thumb's base, offset 0 0 0.02.",
+         "^The middle knuckles, 0.014.",
+         "^And the fingertips, 0.011.")
+for (level, thumb, along), talk in zip(rows, talks):
+    s.say(talk)
+    ctrls = [f"{spec[0]}{level}Ctrl" for spec in FINGERS[:4]] + [thumb]
+    s.add(f"tap outliner row:{ctrls[0]} 10")
+    s.add("speed 2")
+    for ctrl in ctrls[1:]:
+        s.add(f"tap outliner row:{ctrl} 6 shift")
+    s.add("speed 1", "hold 4")
+    s.value(ctrls[0], "guide:offset", f"0 0 {along}", old=16)
+    s.add(f"expect tool outliner guide:offset=(0,0,{along})")
 s.add("hold 8")
 s.add("# A fist: the four fingers curl about their own x.")
-s.say("Now let's try a fist. The thumb bends its own way, so ^I Ctrl-tap its three controls to take them out of the selection.")
-s.add("tap outliner row:ThumbBaseCtrl 10 ctrl", "tap outliner row:ThumbMidCtrl 6 ctrl", "tap outliner row:ThumbTipCtrl 6 ctrl", "hold 6")
+s.say("Now let's try a fist. The thumb bends its own way, so ^I select just the twelve finger controls, and leave the thumb out.")
+s.add("tap outliner row:IndexProxCtrl 10")
+s.add("speed 2")
+for spec in FINGERS[:4]:
+    for ctrl in spec[2]:
+        if ctrl == "IndexProxCtrl":
+            continue
+        s.add(f"tap outliner row:{ctrl} 6 shift")
+s.add("speed 1", "hold 6")
 s.say("^Avars rx is a knuckle's curl. 40 on all twelve at once.")
 s.value("IndexProxCtrl", "avars:rx", "40")
 s.say("^Switch to the Rig workspace to see it,")
 s.workspace("$GRAPH_EMPTY", "rig.rig")
 s.say("^and press F to frame the hand.")
 s.add("key f", "hold 10")
-s.say("Look at that, a proper fist! Every knuckle curls, and each fingertip follows the knuckle before it. All that nesting really pays off.")
+s.say("Look at that, a proper fist! Every knuckle curls, each fingertip follows the knuckle before it, and every bone keeps its little green ring wrapped around it.")
 s.add("hold 40")
-s.say("^Undo opens the hand again. Next up is the part I was most curious about: the cords.")
-s.add("tap view undo 14", "hold 30")
+s.say("^Undo opens the hand again. With a ring in the middle of each bone, I can tell at a glance which one curls which knuckle. Next up is the part I was most curious about: the cords.")
+s.add("tap view undo 14", "hold 40")
 s.write("02_fingers.story")
 
 # ---------------------------------------------------------------- lesson 3

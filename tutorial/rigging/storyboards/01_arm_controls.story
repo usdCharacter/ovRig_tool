@@ -1,5 +1,5 @@
 title: Lesson 1: Controls for the arm
-summary: Step into the cyborg arm in the node graph, make a rig root, then build a control and a parent constraint for the shoulder, the elbow and the wrist, each driving its joint, shrink the controls' circles and give the elbow a test bend.
+summary: Step into the cyborg arm in the node graph, make a rig root, then build a control and a parent constraint for the shoulder, the elbow and the wrist, each driving its joint, turn each control into a ring that wraps the part it moves, and give the elbow a test bend.
 run: rig
 # The app opens in Rig: Graph on a scratch copy of starter/CyborgArm_start.usda.
 # Setup, not recorded: let the arm load.
@@ -210,30 +210,85 @@ hold 6
 expect tool noodles WristParent.rigExec:moves>Wrist.(prim)
 expect tool noodles seen:WristParent.rigExec:moves>Wrist.(prim)
 hold 12
-# Smaller circles: the guide is a circle of radius 1, a metre across the arm.
-say: One thing I noticed: a control's circle starts out a metre across, way too big for this arm. ^I select ShoulderCtrl in the outliner, then Shift-tap ElbowCtrl and WristCtrl to add them.
+# Rings an animator can read: what each control looks like, fixed with its guide settings.
+say: Before I bend anything, I want to see what these controls actually look like. ^I select ShoulderCtrl in the outliner, then Shift-tap ElbowCtrl and WristCtrl to add them.
 tap outliner row:ShoulderCtrl 12
 tap outliner row:ElbowCtrl 8 shift
 tap outliner row:WristCtrl 8 shift
 hold 6
-say: Handy tip: with all three selected, a value I type goes to every one of them. ^Guide scale X, Y and Z, 0.08.
+say: ^Then I switch to the Rig workspace, where the arm is,
+glide $GRAPH_EMPTY
+menu $GRAPH_EMPTY
+tap menu wedge:more
+tap menu wedge:workspace
+tap menu wedge:workspace.rig.rig
+hold 10
+say: ^and press F to frame the three of them.
+key f
+hold 10
+say: Hmm. That's not what a pro rig looks like. Each control is a huge circle, two metres across, and it lies flat along the arm instead of wrapping around it. An animator couldn't tell which one moves what.
+hold 40
+say: A control's look is set by its guide settings in the outliner. ^So, back to the Rig Graph workspace.
+glide $VIEW_EMPTY
+menu $VIEW_EMPTY
+tap menu wedge:workspace
+tap menu wedge:workspace.rig.graph
+hold 10
+say: All three are still selected, and here's a handy tip: whatever I set now goes to every one of them. ^First, guide plane normal. That's the axis that pokes through the middle of the circle. Tapping it lists the choices.
+tap outliner value:ShoulderCtrl.guide:planeNormal 12
+hold 20
+say: X, Y or Z. Z is the axis that runs down the bone, so ^Z makes the ring wrap around the arm.
+tap outliner choice:Z 10
+hold 6
+expect tool outliner guide:planeNormal="Z"
+say: The shape stays a circle. A ring is what animators expect on something that turns, like a shoulder or an elbow. ^Next, guide offset slides the ring along the bone. 0 0 0.05 moves it five centimetres down, off the joint and onto the part it turns.
+tap outliner value:ShoulderCtrl.guide:offset
+erase 16
+typeslow 0 0 0.05
+key enter
+hold 3
+expect tool outliner guide:offset=(0,0,0.05)
+say: The sizes are different for each one, so I set those one at a time. ^ShoulderCtrl first. Guide scale X and Y, 0.105, just wider than the upper arm.
+tap outliner row:ShoulderCtrl 10
+hold 4
 tap outliner value:ShoulderCtrl.guide:scaleX
 erase 1
-typeslow 0.08
+typeslow 0.105
 key enter
 hold 3
 tap outliner value:ShoulderCtrl.guide:scaleY
 erase 1
-typeslow 0.08
+typeslow 0.105
 key enter
 hold 3
-tap outliner value:ShoulderCtrl.guide:scaleZ
+say: ^ElbowCtrl gets 0.08, to fit around the forearm.
+tap outliner row:ElbowCtrl 10
+hold 4
+tap outliner value:ElbowCtrl.guide:scaleX
 erase 1
 typeslow 0.08
 key enter
 hold 3
+tap outliner value:ElbowCtrl.guide:scaleY
+erase 1
+typeslow 0.08
+key enter
+hold 3
+say: ^And WristCtrl gets 0.065 across and 0.045 up, a flat oval, because the hand is flat. Scale Z doesn't matter for a flat ring, so I leave it alone.
+tap outliner row:WristCtrl 10
+hold 4
+tap outliner value:WristCtrl.guide:scaleX
+erase 1
+typeslow 0.065
+key enter
+hold 3
+tap outliner value:WristCtrl.guide:scaleY
+erase 1
+typeslow 0.045
+key enter
+hold 3
 hold 8
-# A test bend.
+# A test bend, then a look at the rings posed and at rest.
 say: Now the moment of truth. Avars are the values an animator actually keys. ^I select ElbowCtrl and type 45 into avars ry, the elbow's bend.
 tap outliner row:ElbowCtrl 12
 tap outliner value:ElbowCtrl.avars:ry
@@ -241,15 +296,17 @@ erase 1
 typeslow 45
 key enter
 hold 3
-say: To see the arm itself, ^I right-click empty space in the graph, and under More, switch to the Rig workspace.
+say: ^Back to the Rig workspace to see it.
 glide $GRAPH_EMPTY
 menu $GRAPH_EMPTY
 tap menu wedge:more
 tap menu wedge:workspace
 tap menu wedge:workspace.rig.rig
 hold 10
-say: It works! The forearm lifts at the elbow, and the hand comes along for the ride.
+say: It works! The forearm lifts at the elbow, the hand comes along for the ride, and their rings ride along with them.
 hold 40
-say: ^Undo puts it back to rest. Next time, I'll give that hand some fingers.
+say: ^Undo puts it back to rest. And now it reads like a real rig: a ring around the upper arm turns the shoulder, one around the forearm turns the elbow, and the flat one around the hand turns the wrist. You can tell what each one moves just by looking.
 tap view undo 14
-hold 30
+hold 40
+say: Next time, I'll give that hand some fingers.
+hold 20

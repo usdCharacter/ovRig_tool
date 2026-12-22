@@ -1,5 +1,5 @@
 title: Lesson 2: Controls for the fingers
-summary: Inside the wrist control, build a chain of three controls for each finger and the thumb, each with its parent constraint and joint, shrink their circles and curl a fist.
+summary: Inside the wrist control, build a chain of three controls for each finger and the thumb, each with its parent constraint and joint, give every finger bone a small green ring around it and curl a fist.
 # Lesson 1 left the app in Rig: Rig.
 rec on
 hold 8
@@ -694,8 +694,8 @@ tap noodles crumb:WristCtrl 12
 hold 8
 speed 1
 hold 10
-# Smaller circles for all fifteen finger controls.
-say: That's all fifteen. Their circles need shrinking too, so ^I select IndexProxCtrl, then Shift-tap every other finger control to add it.
+# Rings for all fifteen finger controls: around each bone, green, and in its middle.
+say: That's all fifteen. Their circles start out just as big and flat as the arm's did, so they get the same treatment. ^I select IndexProxCtrl, then Shift-tap every other finger control to add it.
 tap outliner row:IndexProxCtrl 12
 speed 2
 tap outliner row:IndexMidCtrl 6 shift
@@ -714,28 +714,110 @@ tap outliner row:ThumbMidCtrl 6 shift
 tap outliner row:ThumbTipCtrl 6 shift
 speed 1
 hold 6
-say: ^Guide scale X, Y and Z, 0.015 each.
+say: ^Plane normal Z, so each ring wraps around its finger bone.
+tap outliner value:IndexProxCtrl.guide:planeNormal
+hold 8
+tap outliner choice:Z 10
+hold 4
+expect tool outliner guide:planeNormal="Z"
+say: I want the fingers to stand apart from the arm's yellow rings, so ^guide display colour gets 0.4 1 0.4, a bright green.
+tap outliner value:IndexProxCtrl.guide:displayColor
+erase 16
+typeslow 0.4 1 0.4
+key enter
+hold 3
+expect tool outliner guide:displayColor=(0.4,1,0.4)
+say: ^Scale X and Y, 0.013, just wider than a finger.
 tap outliner value:IndexProxCtrl.guide:scaleX
 erase 1
-typeslow 0.015
+typeslow 0.013
 key enter
 hold 3
 tap outliner value:IndexProxCtrl.guide:scaleY
 erase 1
-typeslow 0.015
+typeslow 0.013
 key enter
 hold 3
-tap outliner value:IndexProxCtrl.guide:scaleZ
+hold 6
+say: The thumb is chunkier, so ^I select its three controls on their own, and give them 0.017.
+tap outliner row:ThumbBaseCtrl 10
+tap outliner row:ThumbMidCtrl 6 shift
+tap outliner row:ThumbTipCtrl 6 shift
+hold 4
+tap outliner value:ThumbBaseCtrl.guide:scaleX
 erase 1
-typeslow 0.015
+typeslow 0.017
 key enter
 hold 3
+tap outliner value:ThumbBaseCtrl.guide:scaleY
+erase 1
+typeslow 0.017
+key enter
+hold 3
+hold 6
+say: Last, each ring should sit in the middle of its bone, where a finger would grab it, and clear of the glowing knuckles. The bones get shorter toward the tips, so I do one row of knuckles at a time.
+say: ^The first knuckles and the thumb's base, offset 0 0 0.02.
+tap outliner row:IndexProxCtrl 10
+speed 2
+tap outliner row:MiddleProxCtrl 6 shift
+tap outliner row:RingProxCtrl 6 shift
+tap outliner row:PinkyProxCtrl 6 shift
+tap outliner row:ThumbBaseCtrl 6 shift
+speed 1
+hold 4
+tap outliner value:IndexProxCtrl.guide:offset
+erase 16
+typeslow 0 0 0.02
+key enter
+hold 3
+expect tool outliner guide:offset=(0,0,0.02)
+say: ^The middle knuckles, 0.014.
+tap outliner row:IndexMidCtrl 10
+speed 2
+tap outliner row:MiddleMidCtrl 6 shift
+tap outliner row:RingMidCtrl 6 shift
+tap outliner row:PinkyMidCtrl 6 shift
+tap outliner row:ThumbMidCtrl 6 shift
+speed 1
+hold 4
+tap outliner value:IndexMidCtrl.guide:offset
+erase 16
+typeslow 0 0 0.014
+key enter
+hold 3
+expect tool outliner guide:offset=(0,0,0.014)
+say: ^And the fingertips, 0.011.
+tap outliner row:IndexTipCtrl 10
+speed 2
+tap outliner row:MiddleTipCtrl 6 shift
+tap outliner row:RingTipCtrl 6 shift
+tap outliner row:PinkyTipCtrl 6 shift
+tap outliner row:ThumbTipCtrl 6 shift
+speed 1
+hold 4
+tap outliner value:IndexTipCtrl.guide:offset
+erase 16
+typeslow 0 0 0.011
+key enter
+hold 3
+expect tool outliner guide:offset=(0,0,0.011)
 hold 8
 # A fist: the four fingers curl about their own x.
-say: Now let's try a fist. The thumb bends its own way, so ^I Ctrl-tap its three controls to take them out of the selection.
-tap outliner row:ThumbBaseCtrl 10 ctrl
-tap outliner row:ThumbMidCtrl 6 ctrl
-tap outliner row:ThumbTipCtrl 6 ctrl
+say: Now let's try a fist. The thumb bends its own way, so ^I select just the twelve finger controls, and leave the thumb out.
+tap outliner row:IndexProxCtrl 10
+speed 2
+tap outliner row:IndexMidCtrl 6 shift
+tap outliner row:IndexTipCtrl 6 shift
+tap outliner row:MiddleProxCtrl 6 shift
+tap outliner row:MiddleMidCtrl 6 shift
+tap outliner row:MiddleTipCtrl 6 shift
+tap outliner row:RingProxCtrl 6 shift
+tap outliner row:RingMidCtrl 6 shift
+tap outliner row:RingTipCtrl 6 shift
+tap outliner row:PinkyProxCtrl 6 shift
+tap outliner row:PinkyMidCtrl 6 shift
+tap outliner row:PinkyTipCtrl 6 shift
+speed 1
 hold 6
 say: ^Avars rx is a knuckle's curl. 40 on all twelve at once.
 tap outliner value:IndexProxCtrl.avars:rx
@@ -753,8 +835,8 @@ hold 10
 say: ^and press F to frame the hand.
 key f
 hold 10
-say: Look at that, a proper fist! Every knuckle curls, and each fingertip follows the knuckle before it. All that nesting really pays off.
+say: Look at that, a proper fist! Every knuckle curls, each fingertip follows the knuckle before it, and every bone keeps its little green ring wrapped around it.
 hold 40
-say: ^Undo opens the hand again. Next up is the part I was most curious about: the cords.
+say: ^Undo opens the hand again. With a ring in the middle of each bone, I can tell at a glance which one curls which knuckle. Next up is the part I was most curious about: the cords.
 tap view undo 14
-hold 30
+hold 40
