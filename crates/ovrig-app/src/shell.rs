@@ -2179,12 +2179,18 @@ impl Shell {
             return MainZone::Room;
         }
         let size = window.inner_size();
-        chrome::main_zone_in(
+        let zone = chrome::main_zone_in(
             at,
             (self.points(size.width), self.points(size.height)),
             window.is_maximized(),
             Style::NATIVE,
-        )
+        );
+        // The range bar's handles stand on the bottom edge, which sizes the
+        // window everywhere beside them.
+        if chrome::bottom_edge(zone) && self.app.over_range_handle(self.in_room(at)) {
+            return MainZone::Room;
+        }
+        zone
     }
 
     /// What a button of the strip does.

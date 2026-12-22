@@ -499,6 +499,11 @@ impl Timeline {
         )
     }
 
+    /// Whether a press at `p` takes a handle of the playback range.
+    pub fn over_handle(&self, session: &Session, p: Vec2) -> bool {
+        matches!(self.grab(session, p), Drag::RangeStart | Drag::RangeEnd)
+    }
+
     fn grab(&self, session: &Session, p: Vec2) -> Drag {
         if !self.range_bar().contains(p) {
             return Drag::Scrub;
@@ -1231,6 +1236,10 @@ mod tests {
         // The handles there are clear of the numbers at the bar's ends.
         assert!(first - 2.0 > timeline.range_label(&session, RangeEnd::Start).max.x);
         assert!(last + 2.0 < timeline.range_label(&session, RangeEnd::End).min.x);
+        // A handle is one down to the window's last row of pixels.
+        let on = |x: f32, y: f32| timeline.over_handle(&session, Vec2::new(x, y));
+        assert!(on(first, 679.0) && on(last, 676.0));
+        assert!(!on(500.0, 679.0) && !on(first, 640.0));
         let to = x(&timeline, &session, 21.0);
         drag(&mut timeline, &mut session, bar, first + 1.0, to);
         let to = x(&timeline, &session, 61.0);

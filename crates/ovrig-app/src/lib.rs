@@ -1099,6 +1099,12 @@ impl App {
         self.session.holds = ovrig_core::Holds::default();
     }
 
+    /// Whether `at`, in the app's room, is on a handle of the timeline's
+    /// range bar.
+    pub fn over_range_handle(&self, at: ovrig_types::Vec2) -> bool {
+        self.timeline.over_handle(&self.session, at)
+    }
+
     /// Whether a tool has a text field open. The shell then sends the
     /// keyboard and the input method to [`App::text`] instead of
     /// [`App::key`].

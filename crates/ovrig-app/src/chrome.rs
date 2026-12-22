@@ -491,6 +491,19 @@ pub fn main_zone_in(at: Vec2, size: (u32, u32), maximized: bool, style: Style) -
     }
 }
 
+/// Whether `zone` is the main window's bottom edge, off its corners.
+pub fn bottom_edge(zone: MainZone) -> bool {
+    matches!(
+        zone,
+        MainZone::Edge(Zone::Edge {
+            south: true,
+            east: false,
+            west: false,
+            ..
+        })
+    )
+}
+
 /// What is at `at` in the main window of `size`. Maximized, it has no
 /// edges to size it by: the strip and the room reach the screen's edges.
 pub fn main_zone(at: Vec2, size: (u32, u32), maximized: bool) -> MainZone {
@@ -778,6 +791,8 @@ mod tests {
             at(500.0, 1.0),
             MainZone::Edge(Zone::Edge { north: true, .. })
         ));
+        assert!(bottom_edge(at(500.0, 597.0)) && !bottom_edge(at(500.0, 590.0)));
+        assert!(!bottom_edge(at(2.0, 598.0)) && !bottom_edge(at(2.0, 300.0)));
         // Maximized, nothing sizes it: the top row is the strip, the
         // corner the close button, the sides the room.
         let max = |x: f32, y: f32| main_zone(Vec2::new(x, y), size, true);
