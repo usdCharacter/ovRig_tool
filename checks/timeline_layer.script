@@ -48,10 +48,12 @@ expect keys 10
 command anim_layers.active.0
 wait 4
 
-# The graph editor shows every layer's curves, or the active layer's.
+# S keyed every pose channel the control has, its spin with the nine
+# transforms. The graph editor shows every layer's curves, or the active
+# layer's.
 key g
 wait 5
-expect tool graph_editor layer=false curves=18
+expect tool graph_editor layer=false curves=20
 command graph_editor.active_layer
 wait 3
-expect tool graph_editor layer=true curves=9
+expect tool graph_editor layer=true curves=10

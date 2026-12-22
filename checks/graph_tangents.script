@@ -4,10 +4,10 @@
 #   ovrig --layer extern/usdRig/examples/ArmShotAnim.usda --script checks/graph_tangents.script
 #
 # HandIK ty is keyed 0, 3, 1 at 1001, 1024, 1048. The editor frames 998.18
-# to 1050.82 across 1532 px and -2.5 to 3.5 down 738 px, so a pixel is
-# 0.03436 frames wide and 0.0081 high; the key at 1024 is at 0.5046 0.1286.
+# to 1050.82 across 1532 px and -2.5 to 3.5 down 724 px, so a pixel is
+# 0.03436 frames wide and 0.0083 high; the key at 1024 is at 0.5046 0.1295.
 
-KEY = 0.5046 0.1286
+KEY = 0.5046 0.1295
 wait 10
 select HandIK
 wait 3
@@ -47,6 +47,6 @@ expect tool graph_editor broken=true out=0.00 in=0.00 out_width=10.74
 
 # Shift holds the handle to 45-degree steps on screen from the angle it
 # had: dragged 40 degrees down, it lands on 45, where a pixel across is a
-# pixel down (0.0081 / 0.03436 a frame). Unheld it would have been -0.19.
+# pixel down (0.0083 / 0.03436 a frame). Unheld it would have been -0.19.
 drag 0.7 0.1286 0.7711 0.3525 20 shift
-expect tool graph_editor out=-0.23 in=0.00
+expect tool graph_editor out=-0.24 in=0.00

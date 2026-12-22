@@ -20,7 +20,7 @@ select IKFKBlend
 wait 5
 key f
 wait 10
-expect tool noodles in=/Shot/HeroArm/Rig/Solvers wires=3 zoom=100 pan=-333,603
+expect tool noodles in=/Shot/HeroArm/Rig/Solvers wires=3 zoom=100 pan=-333,610
 expect tool noodles IKFKBlend@0,714 FK@418,0 IK@418,1366 rows:IKFKBlend=17
 expect tool noodles IKFKBlend.rigExec:inputA>FK.(prim) IKFKBlend.rigExec:inputB>IK.(prim)
 
@@ -28,15 +28,15 @@ expect tool noodles IKFKBlend.rigExec:inputA>FK.(prim) IKFKBlend.rigExec:inputB>
 click $HEADER
 wait 4
 expect tool noodles folded:IKFKBlend.guide rows:IKFKBlend=14
-expect tool noodles zoom=100 pan=-333,603 IKFKBlend@0,714 FK@418,0 IK@418,1366
+expect tool noodles zoom=100 pan=-333,610 IKFKBlend@0,714 FK@418,0 IK@418,1366
 
 # A double click on the folded header's pin opens it again.
 click $PORT
 click $PORT
 wait 4
-expect tool noodles rows:IKFKBlend=17 zoom=100 pan=-333,603 IKFKBlend@0,714
+expect tool noodles rows:IKFKBlend=17 zoom=100 pan=-333,610 IKFKBlend@0,714
 
 # The title's caret puts the rows away; the wires stay on the title.
 click $CARET
 wait 4
-expect tool noodles closed:IKFKBlend wires=3 pan=-333,603 IKFKBlend@0,714 FK@418,0
+expect tool noodles closed:IKFKBlend wires=3 pan=-333,610 IKFKBlend@0,714 FK@418,0

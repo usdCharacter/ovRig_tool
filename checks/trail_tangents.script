@@ -1,6 +1,8 @@
 # Tangent handles on motion trails: the playhead on a key of a spline
 # translate curve gives the key's trail dot an in and an out handle, and a
-# drag on a handle's end sets those slopes on the curves, one undo step.
+# drag on a handle's end with Ctrl held at the press sets those slopes on
+# the curves, one undo step. (Without Ctrl a pull along the handle makes the
+# tangents longer in time: trail_tangents_gizmo_key.script has that.)
 #
 #   ovrig --layer extern/usdRig/examples/ArmShotAnim.usda --size 1600x900 \
 #         --script checks/trail_tangents.script
@@ -44,14 +46,14 @@ wait 10
 expect tool onion_skin handles=2
 
 # The out handle's end is printed as out_at=x,y in pixels by the line above:
-# 995,263 on the 4090. HANDLE is that place as a fraction of the viewport,
-# 1600 wide and 804 high over the timeline; UP is 60 px above it. Pulling
-# the end up raises the out slopes of every curve keyed there. ty's key is
+# 991,258. HANDLE is that place as a fraction of the viewport, 1600 wide and
+# 790 high over the timeline; UP is 60 px above it. Pulling the end up with
+# Ctrl raises the out slopes of every curve keyed there. ty's key is
 # unified, so its in side takes the slope too; tx and tz arrive on straight
 # segments, whose in slopes stay the lines'. One undo puts all back.
-HANDLE = 0.6219 0.3271
-UP = 0.6219 0.2525
-drag $HANDLE $UP 20
+HANDLE = 0.6194 0.3266
+UP = 0.6194 0.2506
+drag $HANDLE $UP 20 ctrl
 wait 10
 expect tool onion_skin tangent_drag=off handles=2 broken=off
 expect tool onion_skin out=0.12,-0.02,-0.14 in=-0.09,-0.02,0.09
@@ -66,26 +68,26 @@ wait 5
 expect tool onion_skin tangent_drag=off out=0.12,-0.10,-0.12
 
 # The pose follows a drag before it is let go. The knot at 1024 is picked
-# (its dot is printed as 1024:874,192) and the playhead goes two frames on,
+# (its dot is printed as 1024:872,189) and the playhead goes two frames on,
 # where the control sits on the curve the handle bends.
-click 0.5463 0.2388
+click 0.5450 0.2392
 key right
 key right
 wait 20
-expect tool onion_skin handles=2 edit=1024 current=905,210
-press $HANDLE
-move 0.6219 0.305
-move 0.6219 0.275
+expect tool onion_skin handles=2 edit=1024 current=903,206
+press $HANDLE ctrl
+move 0.6194 0.305
+move 0.6194 0.275
 move $UP
 wait 10
 expect tool onion_skin tangent_drag=on out=0.12,-0.02,-0.14
-expect tool onion_skin current=905,198
+expect tool onion_skin current=903,194
 release $UP
 wait 10
-expect tool onion_skin tangent_drag=off current=905,198
+expect tool onion_skin tangent_drag=off current=903,194
 key ctrl+z
 wait 10
-expect tool onion_skin current=905,210 out=0.12,-0.10,-0.12
+expect tool onion_skin current=903,206 out=0.12,-0.10,-0.12
 
 command onion_skin.trails
 wait 5

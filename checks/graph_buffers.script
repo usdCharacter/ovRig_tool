@@ -6,7 +6,7 @@
 # See graph_tangents.script for where keys fall. HandIK ty runs straight
 # from 0 at 1001 to 3 at 1024, through 1012.5, 1.5 at 0.2955 0.3582.
 
-KEY = 0.5046 0.1287
+KEY = 0.5046 0.1295
 ON = 0.2955 0.3582
 wait 10
 select HandIK
@@ -19,7 +19,7 @@ sample curve $ON
 # Drag the key at 1024 down to 1: the curve leaves that spot, and the
 # curve as it was is kept.
 click $KEY
-drag $KEY 0.5046 0.4347 20
+drag $KEY 0.5046 0.434985 20
 expect tool graph_editor selected=1 frame=1024 value=1 buffers=1
 sample left $ON
 expect colour curve $ON differs 30
@@ -41,7 +41,7 @@ click $KEY
 expect tool graph_editor selected=1 frame=1024 value=3 buffers=1
 command graph_editor.buffer.swap
 wait 2
-click 0.5046 0.4347
+click 0.5046 0.4350
 expect tool graph_editor selected=1 frame=1024 value=1
 
 # A swap is one undo step.
