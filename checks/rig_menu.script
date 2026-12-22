@@ -186,10 +186,11 @@ expect tool menu wedges=noodles.create,noodles.frame,noodles.layout,noodles.up,n
 key escape
 wait 2
 
-# The prim and layer workspace carries File too.
+# The prim and layer workspace carries File too. Its menu is about
+# the selection, over empty space as well, so Arcs can be reached.
 workspace rig.prim_layer
 wait 3
 menu 0.5 0.95
 wait 3
-expect tool menu title=Scene wedges=layer_stack,file,playback,workspace rows=0
+expect tool menu wedges=layer_stack,composition_arcs,file,playback,workspace rows=1 row=Subsets:5
 key escape

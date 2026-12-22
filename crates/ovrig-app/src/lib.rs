@@ -745,16 +745,35 @@ impl App {
         if let Some(dock) = self.viewport.claims.iter().find(docked) {
             pane.min.x = dock.max.x;
         }
+        // The Edits notch and the window's buttons are in the corner at the
+        // right: the box ends before them.
+        let cornered = |c: &&ovrig_types::Rect| {
+            c.max.x >= pane.max.x - 1.0 && c.min.y <= top && c.min.x > pane.min.x + 200.0
+        };
+        let right = self
+            .viewport
+            .claims
+            .iter()
+            .filter(cornered)
+            .map(|c| c.min.x)
+            .fold(pane.max.x - 8.0, f32::min);
         // The box is as wide as its text and no wider than the pane; text
-        // too long for that is cut to fit inside it.
-        let room = (pane.width() - 32.0 - 24.0).max(0.0);
-        let text = &ovrig_types::font::fit(text, room, 13.0);
-        let width = ovrig_types::font::width(text, 13.0) + 24.0;
+        // too long for that goes on in a second line, and past two it is
+        // cut to fit inside.
+        let room = (right - pane.min.x - 24.0 - 24.0).max(0.0);
+        let mut lines = ovrig_tools::file::browser::wrap(text, room, 13.0);
+        if lines.len() > 2 {
+            let rest = lines.split_off(1).join(" ");
+            lines.push(ovrig_types::font::fit(&rest, room, 13.0));
+        }
+        let wide = |line: &String| ovrig_types::font::width(line, 13.0);
+        let width = lines.iter().map(wide).fold(0.0, f32::max) + 24.0;
+        let centred = (pane.min.x + pane.max.x - width) / 2.0;
         let rect = ovrig_types::Rect::from_xywh(
-            (pane.min.x + pane.max.x - width) / 2.0,
+            centred.min(right - 8.0 - width),
             pane.min.y + 12.0,
             width,
-            26.0,
+            26.0 + 18.0 * (lines.len() as f32 - 1.0),
         );
         let list = &mut self.viewport.editor_overlay;
         let line = if self.notice_calm {
@@ -764,8 +783,11 @@ impl App {
         };
         let layer = ovrig_overlay::layers::HUD + 20;
         list.rect(rect, 6.0, ovrig_overlay::theme::PANEL, line, layer);
-        let at = ovrig_types::Vec2::new(rect.min.x + 12.0, rect.min.y + 6.0);
-        list.text(at, 13.0, ovrig_overlay::theme::TEXT, text, layer + 1);
+        for (n, line) in lines.iter().enumerate() {
+            let y = rect.min.y + 6.0 + 18.0 * n as f32;
+            let at = ovrig_types::Vec2::new(rect.min.x + 12.0, y);
+            list.text(at, 13.0, ovrig_overlay::theme::TEXT, line, layer + 1);
+        }
     }
 
     /// Waits for the commits in flight and the ones waiting to land. For
@@ -1360,6 +1382,12 @@ impl App {
                 // The hotkeys step round the ring, as a flick on it would.
                 // A drag's preview does not come along.
                 self.abandon_drag()?;
+                self.host.leave(
+                    &mut self.session,
+                    self.scene.as_mut(),
+                    self.viewport.view(),
+                    None,
+                );
                 let ids: Vec<&'static str> = self.host.workspaces().iter().map(|w| w.id).collect();
                 let at = ids.iter().position(|id| *id == self.session.workspace);
                 let by = if *action == Action::WorkspaceBack {
@@ -1441,18 +1469,29 @@ impl App {
                 let _ = self.run_action(&action);
                 continue;
             }
+            let began = match &gesture {
+                Gesture::Tap { position, .. } => Some(*position),
+                Gesture::DragBegin { point, .. } => Some(point.position),
+                _ => None,
+            };
+            // A value being typed somewhere else is written first: at this
+            // time, and to this selection's prim.
+            if began.is_some() {
+                self.host.leave(
+                    &mut self.session,
+                    self.scene.as_mut(),
+                    self.viewport.view(),
+                    began,
+                );
+            }
             if !self.viewport.menu_open() && self.timeline.handle(&gesture, &mut self.session) {
                 self.move_timeline_keys();
                 continue;
             }
             // A tap or a drag off a tool's focused editor takes the
             // keyboard from it, whoever the gesture then goes to.
-            match &gesture {
-                Gesture::Tap { position, .. } => self.host.blur(&self.session, pane, *position),
-                Gesture::DragBegin { point, .. } => {
-                    self.host.blur(&self.session, pane, point.position)
-                }
-                _ => {}
+            if let Some(position) = began {
+                self.host.blur(&self.session, pane, position);
             }
             // No menu opens over a panel everything waits behind.
             if matches!(gesture, Gesture::MenuOpen { .. }) && self.host.modal(&self.session) {
@@ -1566,16 +1605,25 @@ impl App {
     /// In a rigging workspace it is the same for the mesh under the pen,
     /// and the mesh comes first: a click there selects the mesh, since
     /// touch posing and the control wires are Animate's, and the menu is
-    /// about what a click at the same place selects. Over anything else
+    /// about what a click at the same place selects. Over a panel it is
+    /// about the prim listed there, else about the selection, which is what
+    /// the panels are about; so it is over empty space in Rig: Prim and
+    /// Layer, whose prims need not be drawn at all. Over anything else
     /// the menu is the scene's, and the selection is set aside while the
     /// items are gathered; it is handed back to put in place again.
     /// Returns the menu's title too.
     fn aim_menu(&mut self, position: ovrig_types::Vec2) -> (String, Option<ovrig_core::Selection>) {
-        let under = match self.mesh_under(position) {
-            Some(mesh) => Some(mesh),
-            None => self.control_under(position),
+        let under = if self.viewport.open_at(position) {
+            self.mesh_under(position)
+                .or_else(|| self.control_under(position))
+        } else {
+            let pane = self.viewport.view().rect;
+            self.host.prim_at(&self.session, pane, position)
         };
-        match under {
+        let selected = self.session.selection.lead().filter(|_| {
+            self.session.workspace == "rig.prim_layer" || !self.viewport.open_at(position)
+        });
+        match under.or(selected) {
             Some(prim) => (self.aim_at(prim), None),
             None => {
                 let kept = std::mem::take(&mut self.session.selection);
@@ -1975,6 +2023,37 @@ mod tests {
         let mut list = DrawList::default();
         app.viewport.draw_menu(&mut list);
         assert!(list.text.contains("Scene"));
+    }
+
+    #[test]
+    fn a_menu_in_prim_and_layer_is_about_the_selection_or_the_row_under_the_pen() {
+        use ovrig_core::SelectMode;
+        let mut app = null_app("rig.prim_layer");
+        app.frame(0.0, 0.0).unwrap();
+        let hand = app.scene.path_id("/Rig/Arm_L/hand_ctl").unwrap();
+        let empty = ovrig_types::Vec2::new(420.0, 560.0);
+        assert!(app.viewport.open_at(empty));
+        assert_eq!(app.control_under(empty), None);
+        // Nothing selected: the scene's menu.
+        open_menu(&mut app, empty);
+        let menu = app.viewport.describe_menu();
+        assert!(menu.starts_with("open title=Scene"), "{menu}");
+        app.key(&KeyChord::plain("escape")).unwrap();
+        // A selected prim, over empty space and over a panel.
+        app.session.selection.apply(SelectMode::Replace, &[hand]);
+        app.frame(0.1, 0.1).unwrap();
+        for at in [empty, ovrig_types::Vec2::new(60.0, 60.0)] {
+            open_menu(&mut app, at);
+            let menu = app.viewport.describe_menu();
+            assert!(menu.starts_with("open title=hand_ctl"), "{menu}");
+            assert_eq!(app.session.selection.items(), &[hand]);
+            app.key(&KeyChord::plain("escape")).unwrap();
+        }
+        // A row of the outliner: its prim.
+        let row = app.target("outliner", "row:Rig").unwrap();
+        open_menu(&mut app, row);
+        let menu = app.viewport.describe_menu();
+        assert!(menu.starts_with("open title=Rig"), "{menu}");
     }
 
     /// An app whose scene answers every mesh cast with the body.
@@ -2925,14 +3004,14 @@ mod tests {
     }
 
     #[test]
-    fn a_notice_box_is_as_wide_as_its_text_and_long_text_is_cut_to_fit() {
+    fn a_notice_box_is_as_wide_as_its_text_and_long_text_takes_two_lines() {
         let mut app = null_app("animate");
         let boxed = |app: &mut App, text: &str| {
             app.say(text);
             app.viewport.editor_overlay.clear();
             app.draw_notice();
             let prims = &app.viewport.editor_overlay.prims;
-            let rect = prims[prims.len() - 2].bounds;
+            let rect = prims.iter().rfind(|p| p.bounds[3] >= 26.0).unwrap().bounds;
             let label = prims[prims.len() - 1].bounds;
             (rect, label)
         };
@@ -2942,6 +3021,8 @@ mod tests {
         let long = "A very long note about a file. ".repeat(12);
         let (rect, label) = boxed(&mut app, &long);
         let pane = app.viewport.view().rect;
+        assert_eq!(rect[3], 44.0, "two lines");
+        assert!(label[1] + label[3] <= rect[1] + rect[3] + 0.01);
         assert!(
             rect[0] >= pane.min.x + 16.0 - 0.01 && rect[0] + rect[2] <= pane.max.x - 16.0 + 0.01
         );
