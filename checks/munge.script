@@ -1,0 +1,203 @@
+# The property editor, by finger and pen alone: every kind of value moved on
+# its strip or on its pad, one undo step each, and a mesh's points pulled in
+# place.
+#
+#   ovrig --layer checks/munge.usda --size 1600x900 --script checks/munge.script
+#
+# Edits are left unsaved: the stage on disk is as it was.
+
+T = /World/Toy
+C = /World/Clay
+
+wait 10
+workspace rig.rig
+command view.touches
+wait 4
+
+# A finger held on a mesh opens its menu, whose first row is the editor.
+hand finger
+press 0.40 0.45
+wait 45
+release 0.40 0.45
+wait 12
+expect tool menu title=Toy row=Properties
+tap menu row:Properties
+wait 40
+expect tool munge open prim=Toy
+
+# --- On the strips ---------------------------------------------------------
+
+# A number slides, finer a way up from its strip and coarser down.
+expect value $T mass 2.5
+stroke munge strip:mass 14 0.06 0
+wait 6
+expect value $T mass 3.7 0.05
+expect commit away
+stroke munge strip:mass 14 0.02 0 0.02 -0.16 0.06 -0.16
+wait 6
+expect value $T mass 4.37 0.05
+
+# Limits hold it, and whole numbers stay whole.
+hand pen 0.4
+stroke munge strip:weight 14 0.4 0
+wait 6
+expect value $T weight 1
+stroke munge strip:count 14 0.05 0
+wait 6
+expect value $T count 14 0.001
+stroke munge strip:bits 14 -0.2 0
+wait 6
+expect value $T bits 0
+# A firm press keeps to steps.
+hand pen 0.95
+stroke munge strip:soft 14 0.031 0
+wait 6
+expect value $T soft 0.6 0.0005
+
+hand finger
+stroke munge strip:on 14 0.04 0
+wait 6
+expect value $T on 1
+tap munge strip:on
+wait 6
+
+# One lane of a vector, then all of it from the name.
+stroke munge strip:grid 14 0.03 0
+wait 6
+expect value $T grid 4
+stroke munge name:xformOp:scale 14 0.05 0
+wait 6
+expect value $T xformOp:scale 1.4 0.02
+
+# A colour goes round its hues; a token and a file are flicked through.
+stroke munge strip:primvars:displayColor 14 0.05 0
+wait 6
+stroke munge strip:mode 14 -0.05 0
+wait 30
+tap munge name:mode
+wait 30
+expect tool munge focus=mode text=held
+tap munge name:mode
+stroke munge strip:look 14 -0.05 0
+wait 30
+tap munge name:look
+wait 30
+expect tool munge focus=look text=./munge_look_v3.usda
+# The digits in a name turn.
+stroke munge strip:take 14 0.035 0
+wait 6
+tap munge name:take
+wait 30
+expect tool munge text=shot_0041_v007
+
+# --- On the pads -----------------------------------------------------------
+
+hand pen 0.4
+stroke munge run:0 14 0 -0.05
+wait 6
+expect tool munge text=shot_0044_v007
+
+hand finger
+tap munge name:xformOp:translate
+wait 30
+stroke munge figure 14 0.05 -0.05
+wait 6
+expect value $T xformOp:translate -0.8 0.25
+tap munge name:xformOp:rotateXYZ
+wait 30
+stroke munge figure 14 0.03 0.0
+wait 6
+tap munge name:xformOp:orient
+wait 30
+stroke munge rim 14 -0.01 0.05
+wait 6
+tap munge name:facing
+wait 30
+stroke munge figure 14 0.02 0.02
+wait 6
+expect value $T facing -0.34 0.02
+tap munge name:rest
+wait 30
+stroke munge mover 14 0.03 -0.02
+stroke munge sizer 14 0 -0.05
+stroke munge rim 14 -0.01 0.05
+wait 6
+tap munge name:primvars:displayColor
+wait 30
+stroke munge figure 14 0.02 0.0
+wait 6
+tap munge name:uvShift
+wait 30
+stroke munge figure 14 0.02 -0.03
+wait 6
+
+# A list is put in order, flung from and added to.
+tap munge name:order
+wait 30
+stroke munge row:0 14 0 0.1
+wait 6
+expect tool munge text=elbow,wrist,arm,hand
+stroke munge row:3 14 0.08 0
+wait 6
+expect tool munge text=elbow,wrist,arm
+tap munge add
+type tip
+wait 6
+expect tool munge text=elbow,wrist,arm,tip
+
+# An array is a wave to pull on, and two fingers look closer.
+tap munge name:mask
+wait 30
+expect tool munge length=240
+stroke munge wave 14 0 -0.04
+wait 6
+pinch munge wave 14 0.02 0.08
+wait 6
+stroke munge lane:0 14 0.03 0
+wait 6
+
+# A wire pulled out of a relationship names the mesh it is let go over.
+tap munge name:bind
+wait 30
+stroke munge wire 20 -0.4 0.15
+wait 6
+expect tool munge links=Clay
+stroke munge row:0 14 0.09 0
+wait 6
+command munge.close
+wait 20
+
+# --- Points, in place ------------------------------------------------------
+
+press 0.60 0.45
+wait 45
+release 0.60 0.45
+wait 12
+expect tool menu title=Clay
+tap menu row:Properties
+wait 40
+tap munge name:points
+wait 30
+expect tool munge brush=pull points=366
+wait 30
+expect tool munge element=0 value=0,1,0
+hand pen 0.6
+drag 0.565 0.38 0.54 0.26 20
+wait 6
+expect commit away
+# Undo puts back every point the stroke moved.
+
+command edit.undo
+wait 10
+expect tool munge element=0 value=0,1,0
+tap munge brush:2
+drag 0.56 0.45 0.63 0.45 20
+wait 6
+hand eraser 0.6
+drag 0.56 0.45 0.63 0.45 20
+wait 6
+# Beside the mesh a stroke turns the camera, and the mesh stays in hand.
+drag 0.2 0.8 0.3 0.75 20
+wait 6
+expect tool munge prim=Clay focus=points
+expect notice

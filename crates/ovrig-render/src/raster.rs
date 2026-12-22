@@ -2,14 +2,16 @@
 //! overlay pass is checked against.
 //!
 //! It draws what a renderer draws without a scene: a backdrop, the ground
-//! grid seen through the camera, the scene dim an editor overlay asks for,
-//! and the overlay draw list in layer order. Pixels are `0x00RRGGBB`, the
+//! grid seen through the camera, the meshes it is handed ([`solid`]), the
+//! scene dim an editor overlay asks for, and the overlay draw list in layer
+//! order. Pixels are `0x00RRGGBB`, the
 //! layout window surfaces take.
 
 use crate::font_data;
 use ovrig_types::draw::{DrawList, Prim, PrimKind};
 
 pub mod glass;
+pub mod solid;
 use glass::{Backdrop, Pane, Under};
 use ovrig_types::{font, Camera, Projection, Rgba};
 
@@ -857,8 +859,19 @@ fn glyph(
 /// Composites a frame: backdrop, ground grid, the scene dim, then the overlay
 /// in layer order (submission order within a layer).
 pub fn composite(image: &mut Image, camera: &Camera, overlay: &DrawList) {
+    composite_solids(image, camera, &solid::Solids::default(), overlay);
+}
+
+/// [`composite`] with meshes standing on the grid.
+pub fn composite_solids(
+    image: &mut Image,
+    camera: &Camera,
+    solids: &solid::Solids,
+    overlay: &DrawList,
+) {
     backdrop(image);
     grid(image, camera, 1.0, 20.0);
+    solids.draw(image, camera);
     over_scene(image, overlay);
 }
 

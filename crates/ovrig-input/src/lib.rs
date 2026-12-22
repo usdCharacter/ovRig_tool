@@ -214,6 +214,19 @@ impl GestureRecognizer {
                 });
             }
             PointerPhase::Down => {
+                // A second finger makes a pinch of it: the stroke the first
+                // was drawing ends where it is, and is not left hanging.
+                if sample.device == PointerDevice::Touch {
+                    for contact in self.contacts.values_mut() {
+                        if contact.device == PointerDevice::Touch && contact.dragging {
+                            contact.dragging = false;
+                            out.push(Gesture::DragEnd {
+                                device: contact.device,
+                                point: contact.last,
+                            });
+                        }
+                    }
+                }
                 // Alt with the right button is a dolly, as in Maya; without
                 // Alt the right button (or pen barrel) opens the menu.
                 let menu = sample.buttons.secondary
@@ -356,8 +369,10 @@ impl GestureRecognizer {
     }
 
     /// Call once per frame: a still, held contact past the long-press time
-    /// opens the marking menu.
-    pub fn tick(&mut self, now: f64) -> Vec<Gesture> {
+    /// opens the marking menu, where `opens` says a menu may. Anywhere else
+    /// (on a panel) it stays a press, so a slow hand can hold a value before
+    /// it drags it.
+    pub fn tick(&mut self, now: f64, opens: impl Fn(Vec2) -> bool) -> Vec<Gesture> {
         let mut out = Vec::new();
         let single_touch = self.touches().len() <= 1;
         for contact in self.contacts.values_mut() {
@@ -367,6 +382,7 @@ impl GestureRecognizer {
                 && !contact.menu
                 && !contact.dragging
                 && now - contact.down.time >= self.config.long_press_time
+                && opens(contact.last.position)
             {
                 contact.menu = true;
                 out.push(Gesture::MenuOpen {
@@ -754,9 +770,10 @@ mod tests {
             50.0,
             50.0,
         ));
-        assert!(rec.tick(0.2).is_empty());
+        assert!(rec.tick(0.2, |_| true).is_empty());
+        assert!(rec.tick(0.5, |_| false).is_empty(), "not on a panel");
         assert!(matches!(
-            rec.tick(0.5)[0],
+            rec.tick(0.5, |_| true)[0],
             Gesture::MenuOpen {
                 device: PointerDevice::Touch,
                 ..
@@ -977,5 +994,25 @@ mod tests {
         assert_eq!(TextInput::from_key("backspace"), Some(TextInput::Backspace));
         assert_eq!(TextInput::from_key("space"), None, "space arrives as text");
         assert_eq!(TextInput::from_key("pageup"), None);
+    }
+
+    #[test]
+    fn a_second_finger_ends_the_stroke_the_first_was_drawing() {
+        let touch = |phase, contact, x: f32| {
+            PointerSample::new(PointerDevice::Touch, phase, contact, 0.0, x, 0.0)
+        };
+        let mut rec = GestureRecognizer::new(GestureConfig::default());
+        rec.feed(&touch(PointerPhase::Down, 1, 0.0));
+        assert_eq!(rec.feed(&touch(PointerPhase::Move, 1, 40.0)).len(), 2);
+        let ended = rec.feed(&touch(PointerPhase::Down, 2, 90.0));
+        assert!(
+            matches!(ended[..], [Gesture::DragEnd { point, .. }] if point.position.x == 40.0),
+            "{ended:?}"
+        );
+        // From here on the two are a pinch, and letting go is nothing more.
+        let pinch = rec.feed(&touch(PointerPhase::Move, 2, 120.0));
+        assert!(matches!(pinch[..], [Gesture::Navigate { .. }]));
+        assert!(rec.feed(&touch(PointerPhase::Up, 1, 40.0)).is_empty());
+        assert!(rec.feed(&touch(PointerPhase::Up, 2, 120.0)).is_empty());
     }
 }

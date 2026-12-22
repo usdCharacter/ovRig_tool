@@ -96,7 +96,8 @@ Open the menu on the biped's chest.
 * The title over the wheel is the mesh: `body_geo`. The mesh is selected.
 * The wheel has eight wedges: **Add operator**, **Shapes**, **Inspect**,
   **Deformers**, **Gizmo**, **File**, **Playback**, **Workspace**.
-* Under the wheel is a list. Its first row is **Subsets**, with how many the
+* Under the wheel is a list. Its first row is **Properties**, which opens the
+  mesh's properties to edit, and its second **Subsets**, with how many the
   mesh has (5). Under the heading *Operators on body_geo* are the 73
   operators that move this mesh's points, in the order they run. Ten rows
   show at a time; drag the list, or turn the wheel over it, for the rest.

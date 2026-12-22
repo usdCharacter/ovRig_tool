@@ -9,6 +9,7 @@
 
 mod ghosts;
 mod heat;
+mod live;
 pub mod view_cube;
 
 use ovrig_core::{SelectMode, Session};
@@ -301,6 +302,7 @@ pub struct Viewport {
     bound: HashSet<PathId>,
     ghosts: ghosts::Ghosts,
     heat: heat::HeatMesh,
+    live: live::LiveScene,
     picks: Vec<(PickTicket, SelectMode)>,
     navigating: Option<(NavMode, Vec2)>,
     view: ViewState,
@@ -344,6 +346,7 @@ impl Viewport {
             bound: HashSet::new(),
             ghosts: ghosts::Ghosts::default(),
             heat: heat::HeatMesh::default(),
+            live: live::LiveScene::default(),
             picks: Vec::new(),
             navigating: None,
             view: ViewState {
@@ -445,16 +448,24 @@ impl Viewport {
             .any(|change| change.kind != ovrig_types::ChangeKind::Values);
         if self.renderer.reads_own_stage() {
             // A rig recompiled alone changes no prim the renderer draws: its
-            // outputs come with the poses.
+            // outputs come with the poses. Points and transform ops go by
+            // themselves, with no reload.
             let reshaped = changes.iter().any(|change| {
                 matches!(
                     change.kind,
                     ovrig_types::ChangeKind::Structure | ovrig_types::ChangeKind::Layers
-                )
+                ) && !live::follows(scene, change)
             });
             if reshaped {
                 self.reload_renderer_stage(scene);
             }
+            self.live.follow(
+                scene,
+                self.renderer.as_mut(),
+                &mut self.bound,
+                changes,
+                &self.shown_points,
+            );
             return;
         }
         let mut paths: Vec<String> = changes
@@ -863,13 +874,20 @@ impl Viewport {
         Ok(())
     }
 
-    /// True when a tap or the start of a drag lands in a tool's claim.
+    /// True when a tap or the start of a drag lands in a tool's claim, or
+    /// two fingers move over one: a pinch on a panel is the panel's.
     fn claimed(&self, gesture: &Gesture) -> bool {
         let at = match gesture {
             Gesture::Tap { position, .. } => *position,
             Gesture::DragBegin { point, .. } => point.position,
+            Gesture::Navigate { center, .. } => *center,
             _ => return false,
         };
+        self.claimed_at(at)
+    }
+
+    /// True where a tool drew a panel.
+    pub fn claimed_at(&self, at: Vec2) -> bool {
         self.claims.iter().any(|claim| claim.contains(at))
     }
 
@@ -887,6 +905,14 @@ impl Viewport {
     /// through a tap claim picks as if it had never been offered; anything
     /// else is dropped.
     pub fn decline(&mut self, gesture: &Gesture) -> Result<()> {
+        if let Gesture::Navigate {
+            pan, scale, rotate, ..
+        } = gesture
+        {
+            // Two fingers over a panel that has no use for them.
+            self.fingers(*pan, *scale, *rotate);
+            return Ok(());
+        }
         if !self.tap_offered(gesture) {
             return Ok(());
         }
@@ -899,6 +925,15 @@ impl Viewport {
             self.pick(*device, *position, *modifiers)?;
         }
         Ok(())
+    }
+
+    /// Moves the camera as two fingers do.
+    fn fingers(&mut self, pan: Vec2, scale: f32, rotate: f32) {
+        self.cube.cancel_orbit();
+        self.camera.dolly(scale);
+        self.camera.pan(pan, self.rect.height());
+        self.camera
+            .orbit(Vec2::new(-rotate.to_degrees() * 3.0, 0.0));
     }
 
     /// Queues a pick under a pixel; it resolves on a later frame.
@@ -981,13 +1016,7 @@ impl Viewport {
             }
             Gesture::Navigate {
                 pan, scale, rotate, ..
-            } => {
-                self.cube.cancel_orbit();
-                self.camera.dolly(*scale);
-                self.camera.pan(*pan, self.rect.height());
-                self.camera
-                    .orbit(Vec2::new(-rotate.to_degrees() * 3.0, 0.0));
-            }
+            } => self.fingers(*pan, *scale, *rotate),
             Gesture::DragBegin {
                 point,
                 modifiers,
@@ -1065,6 +1094,11 @@ impl Viewport {
         scene: &mut dyn Scene,
         session: &mut Session,
     ) -> Result<Vec<ViewportEvent>> {
+        let turn = std::mem::take(&mut session.turn);
+        if turn != Vec2::default() {
+            self.cube.cancel_orbit();
+            self.camera.orbit(turn);
+        }
         scene.set_time(session.time())?;
         let pose = scene.take_pose();
         if let Some(pose) = &pose {
@@ -1109,6 +1143,13 @@ impl Viewport {
             self.notify_renderer(scene, &changes);
             session.changes.push(changes);
         }
+        self.live.update(
+            scene,
+            session,
+            self.renderer.as_mut(),
+            &mut self.bound,
+            fresh,
+        );
 
         let selected: Vec<String> = session
             .selection

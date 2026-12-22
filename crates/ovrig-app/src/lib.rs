@@ -24,6 +24,7 @@ pub use panels::{PanelInput, PanelWindow, Pulled};
 
 #[cfg(feature = "window")]
 mod chrome;
+pub mod hand;
 pub mod icon;
 #[cfg(feature = "window")]
 #[allow(unsafe_code)]
@@ -300,6 +301,8 @@ pub struct App {
     /// The note is a tool's word on what it did, not a refusal.
     notice_calm: bool,
     clock: f64,
+    /// Marks where fingers and pens are, once it is asked to.
+    touches: hand::Touches,
     /// The panels in windows of their own, as the app keeps them.
     panels: std::collections::BTreeMap<Panel, panels::PanelView>,
     /// A panel's window carried over the main one: where the panel would
@@ -386,6 +389,7 @@ impl App {
             notice: None,
             notice_calm: false,
             clock: 0.0,
+            touches: hand::Touches::default(),
             panels: Default::default(),
             dock_hint: None,
             grip: None,
@@ -1312,6 +1316,9 @@ impl App {
                 let next = ids[at.map_or(0, |i| (i + 1) % ids.len())];
                 self.host.switch(&mut self.session, next)?;
             }
+            Action::Tool(command) if command == "view.touches" => {
+                self.touches.on = !self.touches.on;
+            }
             Action::Tool(command) if self.viewport.command(command) => {}
             Action::Tool(command) => {
                 self.host.dispatch(
@@ -1346,6 +1353,7 @@ impl App {
             return Ok(());
         }
         self.pointer_at = sample.position;
+        self.touches.feed(sample);
         // A docked panel's grip takes the pointer before anything else.
         if self.grip_pointer(sample) {
             return Ok(());
@@ -1594,7 +1602,8 @@ impl App {
         // The text editor, an undo or a live participant can move the
         // stage's startTimeCode or endTimeCode; the timeline follows.
         self.session.set_range(self.scene.time_range().working());
-        let held = self.recognizer.tick(now);
+        let viewport = &self.viewport;
+        let held = self.recognizer.tick(now, |at| !viewport.claimed_at(at));
         self.route(held)?;
         self.session.advance(dt);
         self.timeline.observe(now, &self.session);
@@ -1608,6 +1617,7 @@ impl App {
         }
         self.draw_notice();
         self.draw_dock_hint();
+        self.touches.draw(&mut self.viewport.editor_overlay, now);
         let events = self
             .viewport
             .frame(self.scene.as_mut(), &mut self.session)?;
@@ -1981,7 +1991,7 @@ mod tests {
         assert!(!menu.contains("header=Tools"), "{menu}");
         assert!(
             menu.contains(
-                " row=Subsets:none header=Operators_on_Body row=skin:Matrix:on:shut \
+                " row=Properties row=Subsets:none header=Operators_on_Body row=skin:Matrix:on:shut \
                  row=bulge:BlendShape:off:shut"
             ),
             "{menu}"
@@ -1989,16 +1999,16 @@ mod tests {
 
         // The wheel over the open menu moves its list, not the camera.
         let eye = app.viewport.camera;
-        assert!(menu.contains(" rows=5 lines=5 top=0 shown=5 "), "{menu}");
+        assert!(menu.contains(" rows=6 lines=6 top=0 shown=6 "), "{menu}");
         app.scroll(-1.0).unwrap();
         assert_eq!(app.viewport.camera, eye);
 
-        // The skin's row is the third line, under the mesh's own row and
+        // The skin's row is the fourth line, under the mesh's own rows and
         // the operators' title: its label selects the
         // operator and opens it on its tools, its dot turns it off, and
         // the menu stays up for both.
         let skin = app.scene.path_id("/Rig/Deform/skin").unwrap();
-        let row = list_line(&app, 2, 0.5);
+        let row = list_line(&app, 3, 0.5);
         tap(&mut app, row).unwrap();
         assert_eq!(app.session.selection.items(), &[skin]);
         assert!(app.viewport.menu_open());
@@ -2007,7 +2017,7 @@ mod tests {
             menu.contains(" row=skin:Matrix:on:open sub=Weights row=bulge"),
             "{menu}"
         );
-        let dot = list_line(&app, 2, 0.06);
+        let dot = list_line(&app, 3, 0.06);
         tap(&mut app, dot).unwrap();
         let menu = app.viewport.describe_menu();
         assert!(menu.contains(" row=skin:Matrix:off:open "), "{menu}");

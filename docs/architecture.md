@@ -418,6 +418,7 @@ evaluators and the authoring path.
 | Control frames | `control_frame` returns a control's world matrix, its channel space and its channel values (translate, rotate, scale, spin, rotation order and signs), which is all the gizmo needs. |
 | Other frames | `pose_at` evaluates the rigs at another time into a packet of its own and puts the displayed pose, its time and its generation back, so nothing the viewport holds changes. `ghost_layer` writes a usda layer of the rig's meshes, once per tint, for the renderer to draw those poses with: double-sided, casting no shadow, in a translucent tint. Each ghost is drawn where its pose is, as usdview's is: what is in front hides it, the character and the set included, and it tints what is behind it. It is scaled about the eye by a hair for each step from the current frame, which leaves it put on screen and only settles which of two coincident surfaces shows. Onion skin fills a cache of such poses a frame or two at a time. `set_overrides_keyed` gives the overrides a key time of their own, for an edit at another frame than the playhead's, so a motion trail's knot is edited without the playhead moving. Such a key comes with one at the scene time that holds what is there, so the pose being looked at stays as it is and only the knot moves; the edit that lands keys both (`gizmo::hold_keys`). A tap on a trail dot picks its knot (`Session::edit_frame`; the dots are tap claims, so the tap is not a pick of what is behind) and a second tap lets it go; while a knot away from the playhead is picked the gizmo sits on the control where it is at that frame, read by evaluating the rig there once and kept until the selection, the playhead or the history moves, and its drags preview and key at that frame. `pose_keyed` is `pose_at` for an edit still being dragged: the overrides count as keyed at one time and not held at every time, so each goes through its attribute's spline or samples, or through the animation layer mover that would take the key, and the pose is what the edit shows at that frame once it lands. While overrides are in force the ghosts and trails are drawn from such previews, kept apart from the cache and dropped when the drag ends, remade one a frame, the one made longest ago first, so the drag is never held up. An override that would need a new layer mover, or that its layer would refuse, shows only once it lands. |
 | Overrides | `set_overrides` hands values to RigExec's interactive overrides. They change the next pose and author nothing; clearing them restores the authored pose. A bad override fails the whole call. |
+| Values | `ovrig_scene_value_info` says how a value is laid out (numbers an element, elements, array or not) and its limits, for every Sdf type (`libs/ovrigScene/src/values.cpp`); numbers cross as doubles, a quaternion's real part first, a matrix row by row. `ovrig_scene_value_texts` gives the text of a token, string or asset path, or of each entry of an array; `ovrig_scene_value_choices` what it is picked from (allowed tokens, or the files beside an asset's); `ovrig_scene_value_triples` a view of a `float3` array as it is stored. `ovrig_edit_set_elements` writes some elements of an array and `ovrig_edit_set_texts` text. `ovrig_scene_prim_world` gives a prim's local-to-world with some transform ops held at other values. |
 | Edits | An edit is a transaction of value, target, define and remove operations, applied through the edit target. A failing commit rolls back what it applied. Every commit is one undo step that records each touched field or time sample (and a copy of a removed prim), so undo and redo restore exactly what was there. |
 | Layers | `ovrig_scene_layers` reads the root layer's sublayer tree, strongest first, with each layer's file name, parent, muted and hidden state, unsaved edits and whether it is the edit target. Muted layers stay in the tree, read on their own, so a layer index never moves; the edit target and muting take that index. Muting is session state, not an undo step: the muted layers stay open so their unsaved edits survive, and an edit target that muting turns off moves to the root layer. |
 | Files | `ovrig_scene_file_layers` lists every file the stage uses (the root layer first, then its layer stack, then the rest; anonymous layers and the session layer are not files) with whether it has unsaved edits and whether a save can write it. `ovrig_scene_save_layers` saves the named ones that are dirty, each to its own file. `ovrig_scene_root_assets` counts the root layer's asset paths that are relative to it and those that name nothing. `ovrig_scene_export_root` writes a copy of the root layer, unsaved edits included, to a file, with its relative asset paths (sublayers, references, payloads, asset-valued attributes and metadata, time samples) written again for a layer kept at an anchor path; with no anchor a layer with relative paths is refused, and so is a usdz package. `ovrig_scene_adopt_root` is Save as: in one change block it writes the relative paths again for the new directory and gives the root layer the new identifier, then saves it; the stage, its prims and the undo stack carry on, the file type must stay the same, and a path open as another layer is refused. None of these is an edit or an undo step. |
@@ -859,8 +860,9 @@ root is the axolotl). A prim's properties open under its row by the toggle at th
 its name, and the lead selection's open by themselves until its toggle
 closes them. Each shows its value at the current time and where the value
 comes from (fallback, default, samples, spline, clips); a connection or
-relationship shows its targets. A tap selects; a tap on a numeric value
-opens a field, and a drag across one scrubs it under a preview override,
+relationship shows its targets. A tap selects; a click on a numeric value
+opens a field, a tap there with a pen, or anywhere on the row with a finger,
+opens it in the property editor (below), and a drag across one scrubs it under a preview override,
 the edit leaving for the scene when the drag ends. Either is one undo step,
 a key at the current time when the value is animated and the default
 otherwise. The wheel scrolls, and so does a drag that starts on a property's
@@ -875,6 +877,87 @@ prim where it was the edit is refused and the layer left as it was.
 The scene side is `prim_children`, `prim_info`, `properties`,
 `property_links` and `prim_types` on the `Scene` trait, backed by
 `ovrig_scene_prim_children` and its siblings in `ovrig/scene.h`.
+
+## Property editor
+
+`ovrig-tools::munge` edits any property by moving its value with a finger or
+a pen. It opens on the selection from the marking menu's "Properties" row,
+and on one property from a tap: a finger's anywhere on a property's row in
+the outliner, a pen's on its value there or on the avar HUD, a mouse's on a
+value with no number to type. It is in every workspace and in front of the
+other panels; its title carries it.
+
+Each property is a strip 46 points tall, and the strip is the control. A drag
+that sets out along it moves the value; one that sets out up or down scrolls.
+A tap opens it into a pad with everything its type can do:
+
+| Type | On the strip | On the pad |
+|---|---|---|
+| bool | thrown over, or tapped | a lever |
+| integers, half, float, double, timecode | slides along a ruler | the ruler |
+| vectors, texCoord | the number under the hand; from the name, all together | a lane an axis, and a figure: a place is carried in the plane of the screen, a rotation turned as a ball, a scale stretched, a pair slid |
+| normal | as a vector | aimed on a ball |
+| quaternion | turned | a ball, with a ring round it that rolls it, and four lanes |
+| matrix | turned | a ball, Carry, Stretch, and every number as a cell to drag |
+| colour | round its hues | a wheel, and lanes for brightness and each channel |
+| token with allowed tokens, asset path | flicked through its choices; for an asset the files beside it | a drum |
+| string, asset, free token | the last digits in it turn | each run of digits turns, up for more; a tap types |
+| token[], string[], asset[] | | rows to drag into order, or aside to drop |
+| relationship, connection | | the same rows, and a wire to pull out and let go over a prim in the viewport or a row of the outliner |
+| any array of numbers | | a wave to pull on with a soft edge, a bar and two fingers to look closer, and the chosen element's own pad |
+| a mesh's points | | the mesh itself |
+
+Moving away from the line of a drag changes its gear, ten times for every 84
+pixels past a still zone of 28: up is finer and down is coarser (`munge::gear`,
+which the outliner's and the avar HUD's scrubs use too). Travel adds up as it
+happens, so a change of gear never makes a value jump. A firm press, or J,
+keeps to whole steps. An attribute's `limits` hold it: the ruler gives past
+the end, the value does not. The dot at the end of a strip switches between
+writing the default and keys (`Session::edit_keys`, which the outliner's Set
+Type column shows and switches too). Reset clears the edit target's default,
+samples and spline, or a relationship's targets.
+
+Nothing is written while a hand is down. A number is previewed through
+`set_overrides`, a transform and a colour through `Session::live`, and the
+edit goes to the outbox on release as one undo step.
+
+### Points in place
+
+With a mesh's `points` open, a pen or a finger on the mesh pulls, smooths,
+puffs or dents it, and a pen's eraser smooths. `munge::sculpt` holds one copy
+of the points as `f32`, the size of the mesh, and a tree over its faces built
+on a thread; a sample costs what the brush reaches, and the tree is refitted
+only over the points that moved. On a mesh a rig deforms the pull is made in
+the pose and written at rest. When the stroke ends its points alone are
+written, as `Command::SetElements` (`ovrig_edit_set_elements`): the indices
+and three numbers each, with the same for undo, so neither the edit nor its
+undo step holds the array.
+
+The editor's own cost of a frame of a stroke, measured on two cores of a
+cloud machine with a renderer that copies the points it is given (tool,
+viewport and the copy, four samples a frame, median and worst of 200 frames):
+
+| Points | A frame of the stroke | Landing the edit, on the commit thread | Opening the points |
+|---|---|---|---|
+| 100,489 | 0.27 ms, 0.43 ms | 1.0 ms (552 points) | 7 ms, then ready in 27 ms |
+| 1,000,000 | 1.3 ms, 3.8 ms | 10 ms (5,486 points) | 93 ms, then ready in 0.3 s |
+
+What the renderer does with a million new points comes on top.
+
+### Ahead of the stage
+
+`Session::live` is what a hand has changed and nothing has written: a mesh's
+points with a stamp, world matrices, a colour. `ovrig-viewport::live` hands
+the renderer what moved since the last frame (`write_points`,
+`write_xforms`), and what the stage says once the hand lets go. The same
+calls carry an authored edit of `points` or an `xformOp` to a renderer that
+reads the stage with a USD of its own, and undo of one, where before only a
+change of structure reached it, by a reload.
+
+The null renderer has no stage. It is handed the drawn meshes
+(`Renderer::takes_solids`, `raster::solid`) and draws them on the CPU with
+smooth normals and three lights, so a build with no GPU backend shows what is
+being edited. It has no materials, and is not meant for a heavy scene.
 
 ## Layer opinions
 
@@ -932,8 +1015,10 @@ unit and a range bar. A drag along a row's value or bar scrubs the value through
 `set_overrides` and keys it at the current time on release as one undo step
 (rest values in the Rig workspaces); Ctrl scrubs ten times finer and
 Ctrl+Shift ten times faster, as the usdview plugin's fields did, and the
-rig's own limits clamp it. A tap on a value opens a text field, as Text entry
-describes, and a tap on a switch flips it. Driven channels, config channels
+rig's own limits clamp it. Straying up or down from the row does the same for
+a hand with no keys under it, as in the property editor. A click on a value
+opens a text field, as Text entry describes, a tap with a pen or a finger
+opens it in the property editor, and either on a switch flips it. Driven channels, config channels
 and values that are not numbers are drawn dimmed and take no edits. A drag
 that starts where nothing is edited (a channel's name, a dimmed row, the
 panel's edge) moves the HUD; it keeps that offset from the control, for
@@ -1505,7 +1590,9 @@ pressure, tilt, twist, hover and contact id, then into gestures:
 | Playback range | drag a range-bar handle, or its middle to slide it | one finger on the range bar | drag on the range bar |
 | Play, step, jump | Playback ring on the marking menu | Playback ring | Space; Left and Right step a frame; Home and End jump to the range ends; comma and full stop jump between keys |
 | Set key | Set key on the Playback ring | Set key on the Playback ring | S |
-| Paint, sculpt, touchPose | tip with pressure | finger with contact size | left button, fixed pressure |
+| Edit a property | tap its value, then drag; up is finer, down coarser, a firm press keeps to steps | tap its row, then drag, the same | click its value to type, or drag to scrub |
+| Sculpt a mesh's points | tip with pressure; the eraser smooths | one finger, a set pressure | left button, a set pressure |
+| Paint, touchPose | tip with pressure | finger with contact size | left button, fixed pressure |
 | Undo, redo | flick gestures on the workspace ring | two- and three-finger tap | Ctrl+Z, Ctrl+Shift+Z |
 
 Tools receive gestures, never raw devices, so a tool written once works with

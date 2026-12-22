@@ -7,10 +7,10 @@
 //! `ovrig_edit_commit`), so undo and redo stay the scene's.
 
 use ovrig_types::{
-    AnimLayerEdit, ArcArm, ArcKind, Change, CurveEdit, NewArc, OpinionKind, PathId, SubsetEdit,
-    TimeRange, WeightEdit,
+    AnimLayerEdit, ArcArm, ArcKind, Change, CurveEdit, Matrix4, NewArc, OpinionKind, PathId,
+    SubsetEdit, TimeRange, Vec2, WeightEdit,
 };
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 pub mod onion;
 pub use onion::{OnionSkin, PoseCache};
@@ -93,6 +93,29 @@ pub enum Command {
         time: f64,
         /// The values.
         values: Vec<f64>,
+    },
+    /// Set some elements of an attribute's numeric array, by index, and
+    /// leave the rest as they are (`ovrig_edit_set_elements`): what a
+    /// stroke over a mesh's points moved.
+    SetElements {
+        /// The attribute.
+        attribute: PathId,
+        /// USD time, or NaN for the default value.
+        time: f64,
+        /// Which elements.
+        elements: Vec<u32>,
+        /// Their numbers, one element after another, in that order.
+        values: Vec<f64>,
+    },
+    /// Set the text of a string, token or asset attribute, or of every
+    /// entry of an array of them (`ovrig_edit_set_texts`).
+    SetTexts {
+        /// The attribute.
+        attribute: PathId,
+        /// USD time, or NaN for the default value.
+        time: f64,
+        /// The text; one entry where the type is no array.
+        texts: Vec<String>,
     },
     /// Set relationship targets (rig wiring, space parents).
     SetTargets {
@@ -640,6 +663,43 @@ pub struct Heat {
     pub workspace: WorkspaceId,
 }
 
+/// A mesh's points as a hand has them, ahead of the stage: what the viewport
+/// shows in place of the mesh's own while a stroke is under way.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LivePoints {
+    /// The mesh.
+    pub mesh: PathId,
+    /// Its points in its own space, xyz after xyz. The tool that owns the
+    /// stroke writes the ones it moves in place.
+    pub points: Vec<f32>,
+    /// Bumped whenever a point moves; the viewport sends them to the
+    /// renderer only then.
+    pub stamp: u64,
+}
+
+/// Geometry held ahead of the stage while a property is dragged. The
+/// viewport hands it to the renderer as it draws, and nothing is authored.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Live {
+    /// A mesh being moved a point at a time.
+    pub points: Option<LivePoints>,
+    /// Meshes carried by a transform, each with where it is in the world.
+    pub worlds: Vec<(PathId, Matrix4)>,
+    /// A mesh's one colour, linear, as a drag on it shows.
+    pub colour: Option<(PathId, [f32; 3])>,
+}
+
+/// A wire pulled out of a relationship or a connection, on its way to what
+/// it will name.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Wire {
+    /// Where its end is, in viewport pixels.
+    pub at: ovrig_types::Vec2,
+    /// What a list says is under that end, with its name: a panel that
+    /// lists prims or properties fills it in as it draws.
+    pub over: Option<(PathId, String)>,
+}
+
 /// Everything the user is looking at and working on.
 #[derive(Debug)]
 pub struct Session {
@@ -737,6 +797,19 @@ pub struct Session {
     /// The live session the stage is in, by name: edits go to it and not
     /// to a file.
     pub live_session: Option<String>,
+    /// Geometry shown ahead of the stage while a hand has it.
+    pub live: Live,
+    /// A property to open in the property editor: a tool that lists one
+    /// leaves it here when a finger or a pen taps it.
+    pub munge: Option<PathId>,
+    /// Properties whose edits were switched from what their value says, to
+    /// keys (true) or to the default.
+    pub edit_keys: BTreeMap<PathId, bool>,
+    /// The wire a hand is pulling, if there is one.
+    pub wire: Option<Wire>,
+    /// How far, in pixels, a hand has dragged the camera round since the
+    /// viewport last took it: a tool's drag that missed what it works on.
+    pub turn: Vec2,
 }
 
 impl Session {
@@ -781,6 +854,11 @@ impl Session {
             mesh_panel_rect: None,
             frame_points: None,
             live_session: None,
+            live: Live::default(),
+            munge: None,
+            edit_keys: BTreeMap::new(),
+            wire: None,
+            turn: Vec2::default(),
         }
     }
 

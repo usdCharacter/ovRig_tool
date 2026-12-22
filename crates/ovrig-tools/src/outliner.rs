@@ -8,8 +8,11 @@
 //! opened to and scrolled into view. Under the selected prim sit its
 //! properties, one a row: the value at the current time, where the value
 //! comes from (fallback, default, keyed, spline, connected) and the value
-//! type. A tap on a number's value opens a field to type a new one, written
-//! to the edit target as one undo step. An edit is keyed at the current
+//! type. A click on a number's value opens a field to type a new one, written
+//! to the edit target as one undo step; a tap there with a finger or a pen,
+//! and either on any other value, opens it in the property editor
+//! ([`crate::munge`]). A drag along a number scrubs it, finer the farther it
+//! strays up from its row and coarser down. An edit is keyed at the current
 //! time when the value is animated and written as the default otherwise; a
 //! tap on the Set Type column switches a property between the two, and it
 //! then says `key` or `default`. A double tap on a property keys the value
@@ -23,7 +26,7 @@
 //! Replaces: usdview's prim browser and property browser, as the rig
 //! workspaces used them.
 
-use crate::{Tool, ToolContext, ToolInfo};
+use crate::{munge, Tool, ToolContext, ToolInfo};
 use ovrig_core::{Command, Panel, SelectMode, Session, Transaction};
 use ovrig_input::{Gesture, TextInput};
 use ovrig_overlay::text::{TextField, TextOutcome};
@@ -34,7 +37,7 @@ use ovrig_types::{
     font, PathId, PointerDevice, PrimInfo, PropertyInfo, Rect, Result, Rgba, ValueSource, Vec2,
 };
 use ovrig_viewport::Viewport;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
 use std::time::Instant;
 
 /// The tool's catalogue entry.
@@ -659,19 +662,20 @@ pub fn scrubbable(property: &PropertyInfo) -> bool {
         && (1..=4).contains(&property.components)
 }
 
-/// A scrubbed number: `dx` pixels from `start`, a share of its size per
-/// pixel, `fine` for a tenth of that; whole for an integer type.
-pub fn scrubbed(start: f64, dx: f32, fine: bool, integer: bool) -> f64 {
+/// A scrubbed number: `travel` pixels from `start`, a share of its size per
+/// pixel, `fine` for a tenth of that; whole for an integer type, and else
+/// to a thousandth, or finer in a gear that can feel less.
+pub fn scrubbed(start: f64, travel: f64, gear: f64, fine: bool, integer: bool) -> f64 {
     let mut rate = start.abs().max(1.0) * SCRUB_RATE;
     if fine {
         rate *= 0.1;
     }
-    let value = start + dx as f64 * rate;
+    let value = start + travel * rate;
     if integer {
-        value.round()
-    } else {
-        (value * 1000.0).round() / 1000.0
+        return value.round();
     }
+    let per = 1000.0 * 10f64.powf((1.0 / gear.min(1.0)).log10().ceil());
+    (value * per).round() / per
 }
 
 /// Values as the Value column prints them while they are scrubbed.
@@ -694,18 +698,16 @@ pub fn format_values(values: &[f64]) -> String {
 /// The longest between two taps on a property that key it, in seconds.
 const DOUBLE_TAP: f64 = 0.4;
 
-/// Whether a property's edits are written as keys or as its default, when
-/// nothing was chosen for it: keys when the value is animated.
-fn keys_by_default(source: &ValueSource) -> bool {
-    matches!(source, ValueSource::Samples | ValueSource::Spline)
-}
-
 /// A value being scrubbed.
 #[derive(Clone, Debug)]
 struct Scrub {
     property: PropertyInfo,
     component: usize,
-    start_x: f32,
+    /// Where the pointer took hold and where it was last.
+    from: Vec2,
+    last_x: f32,
+    /// How far it has gone, in the gears it went in.
+    travel: f64,
     start: Vec<f64>,
     values: Vec<f64>,
     fine: bool,
@@ -799,40 +801,23 @@ struct Outliner {
     window: Rect,
     /// The pointer is on the docked panel's grip, or holds it.
     grip_hot: bool,
-    /// Properties whose edits were switched by their Set Type, from keys
-    /// to the default or back: true for keys.
-    keyed: HashMap<PathId, bool>,
+    /// Which properties' edits were switched, as the session had it when
+    /// the rows were last drawn ([`Session::edit_keys`]).
+    keyed: BTreeMap<PathId, bool>,
+    /// The row a wire's end is over.
+    wired: Option<usize>,
     /// The last tap on a property, and when, for a double tap.
     last_tap: Option<(PathId, Instant)>,
 }
 
 impl Outliner {
-    /// Whether an edit of `property` is written as a key: as its Set Type
-    /// was switched, else when it is animated.
-    fn keys(&self, property: &PropertyInfo) -> bool {
-        self.keyed
-            .get(&property.path)
-            .copied()
-            .unwrap_or_else(|| keys_by_default(&property.source))
-    }
-
     /// When an edit of `property` is written: at the current time as a
     /// key, or NaN for the default.
-    fn edit_time(&self, property: &PropertyInfo, session: &Session) -> f64 {
-        if self.keys(property) {
+    fn edit_time(property: &PropertyInfo, session: &Session) -> f64 {
+        if munge::keys(session, property) {
             session.time()
         } else {
             f64::NAN
-        }
-    }
-
-    /// Switches a property's edits between keys and its default.
-    fn switch_edits(&mut self, property: &PropertyInfo) {
-        let keys = !self.keys(property);
-        if keys == keys_by_default(&property.source) {
-            self.keyed.remove(&property.path);
-        } else {
-            self.keyed.insert(property.path, keys);
         }
     }
 
@@ -856,6 +841,7 @@ impl Outliner {
         })?;
         ctx.session.history.record(label);
         // Keyed, its edits are keys.
+        ctx.session.edit_keys.remove(&property.path);
         self.keyed.remove(&property.path);
         self.stamp = None;
         Ok(true)
@@ -872,7 +858,37 @@ impl Outliner {
         }
     }
 
+    /// Finds the row under a wire's end and says on the session what the
+    /// wire would name there.
+    fn catch_wire(&mut self, ctx: &mut ToolContext<'_>, pane: Rect) {
+        self.wired = None;
+        let Some(wire) = &mut ctx.session.wire else {
+            return;
+        };
+        let found = match hit(self.panel(pane), &self.rows, self.top, wire.at) {
+            Some(Hit::Panel) | None => None,
+            Some(
+                Hit::Check(i)
+                | Hit::Arrow(i)
+                | Hit::Attributes(i)
+                | Hit::Value(i)
+                | Hit::SetType(i)
+                | Hit::Row(i),
+            ) => Some(i),
+        };
+        wire.over = found.and_then(|i| match &self.rows[i] {
+            Row::Prim { prim, .. } => Some((prim.path, prim.name.clone())),
+            Row::Property { property, .. } => {
+                let text = ctx.scene.path_text(property.path).ok()?;
+                let name = text.rsplit('/').next().unwrap_or(&text).to_string();
+                Some((property.path, name))
+            }
+        });
+        self.wired = found.filter(|_| wire.over.is_some());
+    }
+
     fn refresh(&mut self, scene: &mut dyn Scene, session: &Session, pane: Rect) {
+        self.keyed.clone_from(&session.edit_keys);
         let lead = session.selection.lead();
         if lead != self.revealed {
             self.revealed = lead;
@@ -956,7 +972,7 @@ impl Outliner {
         self.opened += 1;
     }
 
-    fn begin_scrub(&mut self, row: usize, x: f32, fine: bool, pane: Rect) -> bool {
+    fn begin_scrub(&mut self, row: usize, at: Vec2, fine: bool, pane: Rect) -> bool {
         let Some(Row::Property { property, .. }) = self.rows.get(row) else {
             return false;
         };
@@ -967,11 +983,13 @@ impl Outliner {
             return false;
         };
         let (value, set, _) = columns(self.panel(pane));
-        let share = ((x - value) / (set - value)).clamp(0.0, 0.999);
+        let share = ((at.x - value) / (set - value)).clamp(0.0, 0.999);
         self.scrub = Some(Scrub {
             property: property.clone(),
             component: (share * start.len() as f32) as usize,
-            start_x: x,
+            from: at,
+            last_x: at.x,
+            travel: 0.0,
             values: start.clone(),
             start,
             fine,
@@ -979,13 +997,16 @@ impl Outliner {
         true
     }
 
-    fn move_scrub(&mut self, scene: &mut dyn Scene, x: f32) -> Result<()> {
+    fn move_scrub(&mut self, scene: &mut dyn Scene, to: Vec2) -> Result<()> {
         let Some(scrub) = self.scrub.as_mut() else {
             return Ok(());
         };
         let integer = scrub.property.type_name.contains("int");
         let at = scrub.component;
-        scrub.values[at] = scrubbed(scrub.start[at], x - scrub.start_x, scrub.fine, integer);
+        let gear = munge::gear(to.y - scrub.from.y);
+        scrub.travel += f64::from(to.x - scrub.last_x) * gear;
+        scrub.last_x = to.x;
+        scrub.values[at] = scrubbed(scrub.start[at], scrub.travel, gear, scrub.fine, integer);
         let values = scrub.values.clone();
         match scene.set_overrides(&[(scrub.property.path, values)]) {
             Err(e) if e.status != ovrig_types::Status::Unavailable => Err(e),
@@ -996,8 +1017,8 @@ impl Outliner {
     /// Ends a scrub: the edit goes to the scene once the gesture is over,
     /// as one undo step, keyed at the current time when the value is
     /// animated and as the default otherwise.
-    fn end_scrub(&mut self, ctx: &mut ToolContext<'_>, x: f32) -> Result<()> {
-        self.move_scrub(ctx.scene, x)?;
+    fn end_scrub(&mut self, ctx: &mut ToolContext<'_>, to: Vec2) -> Result<()> {
+        self.move_scrub(ctx.scene, to)?;
         let Some(scrub) = self.scrub.take() else {
             return Ok(());
         };
@@ -1007,7 +1028,7 @@ impl Outliner {
                 _ => Ok(()),
             };
         }
-        let time = self.edit_time(&scrub.property, ctx.session);
+        let time = Self::edit_time(&scrub.property, ctx.session);
         ctx.session.commit(
             Transaction {
                 label: format!("Set {}", scrub.property.name),
@@ -1145,7 +1166,7 @@ impl Outliner {
                 let property = typing.property.clone();
                 let attribute = property.path;
                 self.typing = None;
-                let time = self.edit_time(&property, ctx.session);
+                let time = Self::edit_time(&property, ctx.session);
                 ctx.scene.apply(&Transaction {
                     label: label.clone(),
                     commands: vec![Command::SetValues {
@@ -1375,6 +1396,12 @@ impl Outliner {
                 LAYER + 2,
             );
         }
+        if let Some(line) = self.wired.and_then(|i| i.checked_sub(self.top)) {
+            if line < room {
+                let rect = row_rect(panel, line);
+                list.rect(rect, 4.0, theme::NONE, theme::ACTIVE, LAYER + 3);
+            }
+        }
         if let Some(reorder) = &self.reorder {
             for line in 0..room {
                 let Some(Row::Prim { prim, .. }) = self.rows.get(self.top + line) else {
@@ -1454,6 +1481,7 @@ impl Tool for Outliner {
         if self.undocked {
             return Ok(());
         }
+        self.catch_wire(ctx, pane);
         let mut list = std::mem::take(&mut viewport.editor_overlay);
         self.draw_rows(&mut list, pane, ctx.session.selection.items());
         viewport.editor_overlay = list;
@@ -1564,11 +1592,26 @@ impl Outliner {
     }
 
     /// Where something on the panel laid out in `pane` is: `grip`, the
-    /// docked panel's grip, or `row:NAME` for a prim's row on show.
+    /// docked panel's grip, `row:NAME` for a prim's row on show or
+    /// `value:NAME` for a property's value.
     fn find(&mut self, pane: Rect, what: &str) -> Option<Vec2> {
         let panel = self.panel(pane);
         if what == "grip" {
             return (!self.undocked).then(|| grip::pill(panel_rect(pane)));
+        }
+        if let Some(name) = what.strip_prefix("value:") {
+            let index = self.rows.iter().position(
+                |row| matches!(row, Row::Property { property, .. } if property.name == name),
+            )?;
+            let room = room(panel);
+            if index < self.top || index >= self.top + room {
+                self.top = index.saturating_sub(room / 3);
+            }
+            let row = row_rect(panel, index - self.top);
+            return Some(Vec2::new(
+                columns(panel).0 + VALUE * 0.5,
+                (row.min.y + row.max.y) / 2.0,
+            ));
         }
         let name = what.strip_prefix("row:")?;
         let index = self
@@ -1613,7 +1656,7 @@ impl Outliner {
                 match hit(panel, &self.rows, self.top, point.position) {
                     Some(Hit::Value(row)) => {
                         self.typing = None;
-                        if self.begin_scrub(row, point.position.x, modifiers.shift, pane) {
+                        if self.begin_scrub(row, point.position, modifiers.shift, pane) {
                             return Ok(true);
                         }
                     }
@@ -1653,11 +1696,11 @@ impl Outliner {
                 Ok(true)
             }
             Gesture::Drag { point, .. } if self.scrub.is_some() => {
-                self.move_scrub(ctx.scene, point.position.x)?;
+                self.move_scrub(ctx.scene, point.position)?;
                 Ok(true)
             }
             Gesture::DragEnd { point, .. } if self.scrub.is_some() => {
-                self.end_scrub(ctx, point.position.x)?;
+                self.end_scrub(ctx, point.position)?;
                 Ok(true)
             }
             Gesture::Drag { point, .. } | Gesture::DragEnd { point, .. } => {
@@ -1682,9 +1725,9 @@ impl Outliner {
                 Ok(self.drag.take().is_some())
             }
             Gesture::Tap {
+                device,
                 position,
                 modifiers,
-                ..
             } => {
                 self.refresh(ctx.scene, ctx.session, pane);
                 if let Some(typing) = &self.typing {
@@ -1726,7 +1769,8 @@ impl Outliner {
                         // The first tap's switch is undone: the key
                         // makes the edits keys.
                         if matches!(found, Hit::SetType(_)) {
-                            self.switch_edits(property);
+                            munge::switch_keys(ctx.session, property);
+                            self.keyed.clone_from(&ctx.session.edit_keys);
                         }
                         self.key_property(ctx, property)?;
                         return Ok(true);
@@ -1739,7 +1783,8 @@ impl Outliner {
                     Hit::SetType(i) => {
                         if let Some(Row::Property { property, .. }) = self.rows.get(i).cloned() {
                             if scrubbable(&property) {
-                                self.switch_edits(&property);
+                                munge::switch_keys(ctx.session, &property);
+                                self.keyed.clone_from(&ctx.session.edit_keys);
                             }
                         }
                     }
@@ -1764,9 +1809,25 @@ impl Outliner {
                             self.toggle_attributes(prim, shown);
                         }
                     }
+                    // A finger wants the property editor's room, and has
+                    // hit the right row if not the right column.
+                    Hit::Value(i) | Hit::Row(i)
+                        if matches!(self.rows.get(i), Some(Row::Property { .. }))
+                            && (matches!(device, PointerDevice::Touch)
+                                || matches!(device, PointerDevice::Pen)
+                                    && matches!(found, Hit::Value(_))) =>
+                    {
+                        if let Some(Row::Property { property, .. }) = self.rows.get(i) {
+                            ctx.session.munge = Some(property.path);
+                        }
+                    }
                     Hit::Value(i) => {
                         if let Some(Row::Property { property, .. }) = self.rows.get(i) {
-                            if property.components > 0 && property.links == 0 {
+                            if property.components == 0 || property.links > 0 {
+                                // No number to type: a token, a colour's
+                                // array, what a relationship names.
+                                ctx.session.munge = Some(property.path);
+                            } else {
                                 self.typing = Some(Typing {
                                     field: TextField::new(&property.name, &property.value),
                                     property: property.clone(),
@@ -2205,7 +2266,7 @@ mod tests {
             Row::Property { property, .. } => property.clone(),
             Row::Prim { .. } => unreachable!(),
         };
-        assert_eq!(tool.edit_time(&property, &session), session.time());
+        assert_eq!(Outliner::edit_time(&property, &session), session.time());
         tool.last_tap = None;
         let mut ctx = ToolContext {
             session: &mut session,
@@ -2216,7 +2277,7 @@ mod tests {
             .on_gesture(&mut ctx, &tap(at(row, set + 20.0)))
             .unwrap());
         assert!(!tool.describe().unwrap().contains("edits="));
-        assert!(tool.edit_time(&property, &session).is_nan());
+        assert!(Outliner::edit_time(&property, &session).is_nan());
         tool.last_tap = None;
 
         // A double tap on the value keys it, and opens no field.
@@ -2436,11 +2497,13 @@ mod tests {
 
     #[test]
     fn scrubs_scale_with_the_value_and_whole_types_stay_whole() {
-        assert_eq!(scrubbed(1.0, 100.0, false, false), 1.5);
-        assert_eq!(scrubbed(100.0, 10.0, false, false), 105.0);
-        assert_eq!(scrubbed(1.0, 100.0, true, false), 1.05);
-        assert_eq!(scrubbed(3.0, 30.0, false, true), 3.0);
-        assert_eq!(scrubbed(3.0, 200.0, false, true), 6.0);
+        assert_eq!(scrubbed(1.0, 100.0, 1.0, false, false), 1.5);
+        assert_eq!(scrubbed(100.0, 10.0, 1.0, false, false), 105.0);
+        assert_eq!(scrubbed(1.0, 100.0, 1.0, true, false), 1.05);
+        // A finer gear keeps the places it can feel.
+        assert_eq!(scrubbed(1.0, 0.5, 0.01, false, false), 1.0025);
+        assert_eq!(scrubbed(3.0, 30.0, 1.0, false, true), 3.0);
+        assert_eq!(scrubbed(3.0, 200.0, 1.0, false, true), 6.0);
         assert_eq!(format_values(&[1.5, -0.0, 2.0]), "(1.5, 0, 2)");
         let mut property = PropertyInfo {
             type_name: "double3".into(),

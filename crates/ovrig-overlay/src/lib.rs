@@ -16,9 +16,11 @@ pub use ovrig_types::draw::{DrawList, Prim, PrimKind};
 pub mod code;
 pub mod grip;
 pub mod icons;
+pub mod spring;
 pub mod text;
 pub mod usda;
 pub use icons::Icon;
+pub use spring::Spring;
 pub use text::{FieldHit, TextField, TextFieldLayout, TextOutcome};
 
 /// Theme colours. One theme, tuned for an animation viewport: low chrome,

@@ -17,8 +17,8 @@ use ovrig_types::{
     PoseInterpolator, PoseReader, PoseType, PrimInfo, ProfileOp, ProfileReport, ProfileScope,
     PropertyInfo, Result, Rgba, RigRole, RootAssets, SkinLayout, SpaceSwitch, StackArc,
     StackOpinion, Status, Subset, SubsetEdit, SubsetElement, SurfaceReach, TextError, TextLayer,
-    TimeRange, TouchFace, TouchHit, TouchMesh, TouchRegion, ValueSource, Vec2, WeightEdit,
-    WeightKind, WeightNode,
+    TimeRange, TouchFace, TouchHit, TouchMesh, TouchRegion, ValueInfo, ValueSource, ValueType,
+    Vec2, WeightEdit, WeightKind, WeightNode, IDENTITY,
 };
 use std::collections::HashMap;
 
@@ -619,6 +619,50 @@ pub trait Scene {
     /// name, with each attribute's value at the scene's time.
     fn properties(&mut self, prim: PathId) -> Vec<PropertyInfo> {
         let _ = prim;
+        Vec::new()
+    }
+
+    /// How an attribute's value is laid out at the scene's time, and the
+    /// range its limits metadata gives it (`ovrig_scene_value_info`). Its
+    /// numbers are [`Scene::attribute_value`]'s, element after element.
+    fn value_info(&mut self, attribute: PathId) -> Option<ValueInfo> {
+        let _ = attribute;
+        None
+    }
+
+    /// The text of a string, token or asset attribute, or of each entry of
+    /// an array of them. `None` for any other type.
+    fn value_texts(&mut self, attribute: PathId) -> Option<Vec<String>> {
+        let _ = attribute;
+        None
+    }
+
+    /// What an attribute's text can be picked from: a token's allowed
+    /// tokens, or the files beside the one an asset names. Empty when
+    /// anything goes.
+    fn value_choices(&mut self, attribute: PathId) -> Vec<String> {
+        let _ = attribute;
+        Vec::new()
+    }
+
+    /// An array of three-float elements as authored, xyz after xyz: a
+    /// mesh's `points`, without a detour through doubles.
+    fn value_triples(&mut self, attribute: PathId) -> Option<Vec<f32>> {
+        let _ = attribute;
+        None
+    }
+
+    /// A prim's local-to-world matrix at the scene's time, with the
+    /// attributes in `held` reading those numbers: where a transform op
+    /// being dragged would put it.
+    fn prim_world(&mut self, prim: PathId, held: &[(PathId, Vec<f64>)]) -> Option<Matrix4> {
+        let _ = (prim, held);
+        None
+    }
+
+    /// The meshes the stage draws at the scene's time. [`Scene::mesh_points`]
+    /// and [`Scene::mesh_topology`] answer for each.
+    fn drawn_meshes(&mut self) -> Vec<PathId> {
         Vec::new()
     }
 
@@ -1292,6 +1336,14 @@ pub struct NullScene {
     prims: Vec<(String, String)>,
     targets: HashMap<PathId, Vec<PathId>>,
     declared: Vec<(PathId, String)>,
+    /// The text of declared token, string and asset attributes.
+    texts: HashMap<PathId, Vec<String>>,
+    /// What a declared attribute is picked from, and its limits.
+    choices: HashMap<PathId, Vec<String>>,
+    limits: HashMap<PathId, (f64, f64)>,
+    /// Meshes a test added, each with its topology; its points are its
+    /// `points` attribute's.
+    solids: Vec<(PathId, MeshTopology)>,
     inactive: Vec<PathId>,
     orders: HashMap<String, Vec<String>>,
     edit_target: u32,
@@ -1572,6 +1624,7 @@ struct Snapshot {
     arcs: Vec<(PathId, CompositionArc)>,
     targets: HashMap<PathId, Vec<PathId>>,
     declared: Vec<(PathId, String)>,
+    texts: HashMap<PathId, Vec<String>>,
     inactive: Vec<PathId>,
     orders: HashMap<String, Vec<String>>,
     anim_layers: Vec<DemoAnimLayer>,
@@ -1636,6 +1689,10 @@ impl NullScene {
             prims: Vec::new(),
             targets: HashMap::new(),
             declared: Vec::new(),
+            texts: HashMap::new(),
+            choices: HashMap::new(),
+            limits: HashMap::new(),
+            solids: Vec::new(),
             inactive: Vec::new(),
             orders: HashMap::new(),
             edit_target: 0,
@@ -2506,6 +2563,7 @@ impl NullScene {
             arcs: self.arcs.clone(),
             targets: self.targets.clone(),
             declared: self.declared.clone(),
+            texts: self.texts.clone(),
             inactive: self.inactive.clone(),
             orders: self.orders.clone(),
             anim_layers: self.anim_layers.clone(),
@@ -2533,6 +2591,7 @@ impl NullScene {
         self.arcs = snapshot.arcs;
         self.targets = snapshot.targets;
         self.declared = snapshot.declared;
+        self.texts = snapshot.texts;
         self.inactive = snapshot.inactive;
         self.orders = snapshot.orders;
         self.anim_layers = snapshot.anim_layers;
@@ -2559,32 +2618,82 @@ impl NullScene {
             .map(Vec::as_slice)
     }
 
-    /// The value an attribute evaluates to now: a preview, else the key at
-    /// or before the current time, else the default (NaN time).
-    fn current(&self, attribute: PathId) -> Option<f64> {
+    /// The numbers an attribute evaluates to now: a preview, else the key
+    /// at or before the current time, else the default (NaN time).
+    fn numbers(&self, attribute: PathId) -> Option<&Vec<f64>> {
         if let Some(values) = self.overrides.get(&attribute) {
-            return values.first().copied();
+            return Some(values);
         }
-        let mut best: Option<(f64, f64)> = None;
+        let mut best: Option<(f64, &Vec<f64>)> = None;
         let mut default = None;
         for ((id, key), values) in &self.values {
-            if *id != attribute {
+            if *id != attribute || values.is_empty() {
                 continue;
             }
             let t = f64::from_bits(*key);
-            let Some(v) = values.first().copied() else {
-                continue;
-            };
             if t.is_nan() {
-                default = Some(v);
+                default = Some(values);
             } else if t <= self.time {
                 match best {
                     Some((bt, _)) if bt >= t => {}
-                    _ => best = Some((t, v)),
+                    _ => best = Some((t, values)),
                 }
             }
         }
         best.map(|(_, v)| v).or(default)
+    }
+
+    /// The first of an attribute's [`NullScene::numbers`].
+    fn current(&self, attribute: PathId) -> Option<f64> {
+        self.numbers(attribute)?.first().copied()
+    }
+
+    /// Declares an attribute that holds numbers, for a test to edit: a
+    /// whole array's, element after element.
+    pub fn declare_numbers(&mut self, path: &str, type_name: &str, values: Vec<f64>) -> PathId {
+        let id = self.intern(path);
+        self.declared.push((id, type_name.to_string()));
+        self.values.insert((id, time_key(f64::NAN)), values);
+        id
+    }
+
+    /// Declares an attribute that holds text, and what it is picked from.
+    pub fn declare_texts(
+        &mut self,
+        path: &str,
+        type_name: &str,
+        texts: &[&str],
+        choices: &[&str],
+    ) -> PathId {
+        let id = self.intern(path);
+        let owned = |list: &[&str]| list.iter().map(|t| t.to_string()).collect::<Vec<_>>();
+        self.declared.push((id, type_name.to_string()));
+        self.texts.insert(id, owned(texts));
+        self.choices.insert(id, owned(choices));
+        id
+    }
+
+    /// Gives an attribute limits, as its metadata would.
+    pub fn limit(&mut self, attribute: PathId, low: f64, high: f64) {
+        self.limits.insert(attribute, (low, high));
+    }
+
+    /// Adds a mesh the stage draws, at the origin: its points are what its
+    /// `points` attribute holds, so an edit of them moves it.
+    pub fn add_solid(&mut self, path: &str, points: &[f32], topology: MeshTopology) -> PathId {
+        let mesh = self.intern(path);
+        self.prims.push((path.to_string(), "Mesh".to_string()));
+        self.declare_numbers(
+            &format!("{path}.points"),
+            "point3f[]",
+            points.iter().map(|v| f64::from(*v)).collect(),
+        );
+        self.solids.push((mesh, topology));
+        mesh
+    }
+
+    fn solid(&self, mesh: PathId) -> Option<&MeshTopology> {
+        self.solids.iter().find(|(m, _)| *m == mesh).map(|(_, t)| t)
     }
 
     /// An attribute's keys, earliest first: its timed values.
@@ -3127,6 +3236,47 @@ impl Scene for NullScene {
                         prim: *attribute,
                     });
                 }
+                Command::SetElements {
+                    attribute,
+                    time,
+                    elements,
+                    values,
+                } => {
+                    let stride = values.len() / elements.len().max(1);
+                    let mut whole = self.numbers(*attribute).cloned().unwrap_or_default();
+                    let fits = stride > 0
+                        && stride * elements.len() == values.len()
+                        && elements
+                            .iter()
+                            .all(|e| (*e as usize + 1) * stride <= whole.len());
+                    if !fits {
+                        self.restore_silently(before);
+                        return Err(Error::new(Status::InvalidArgument, "no such elements"));
+                    }
+                    for (element, numbers) in elements.iter().zip(values.chunks(stride)) {
+                        let at = *element as usize * stride;
+                        whole[at..at + stride].copy_from_slice(numbers);
+                    }
+                    self.values.insert((*attribute, time_key(*time)), whole);
+                    self.value_layers.insert(*attribute, self.edit_target);
+                    changes.push(Change {
+                        kind: ChangeKind::Values,
+                        prim: *attribute,
+                    });
+                }
+                Command::SetTexts {
+                    attribute, texts, ..
+                } => {
+                    if !self.texts.contains_key(attribute) {
+                        self.restore_silently(before);
+                        return Err(Error::new(Status::InvalidArgument, "takes no text"));
+                    }
+                    self.texts.insert(*attribute, texts.clone());
+                    changes.push(Change {
+                        kind: ChangeKind::Values,
+                        prim: *attribute,
+                    });
+                }
                 Command::SetTargets {
                     relationship,
                     targets,
@@ -3478,7 +3628,7 @@ impl Scene for NullScene {
     }
 
     fn attribute_value(&self, attribute: PathId) -> Option<Vec<f64>> {
-        self.current(attribute).map(|v| vec![v])
+        self.numbers(attribute).cloned()
     }
 
     fn curve(&self, attribute: PathId) -> Option<CurveInfo> {
@@ -3903,7 +4053,10 @@ impl Scene for NullScene {
                 let value = self.current(id);
                 let declared = self.declared.iter().find(|(a, _)| *a == id);
                 let links = self.targets.get(&id).map_or(0, |t| t.len() as u32);
-                let relationship = links > 0 && value.is_none() && declared.is_none();
+                let texts = self.texts.get(&id);
+                let relationship = links > 0 && value.is_none() && declared.is_none()
+                    || declared.is_some_and(|(_, t)| t == "rel");
+                let read = ValueType::parse(declared.map_or("double", |(_, t)| t.as_str()));
                 PropertyInfo {
                     path: id,
                     name,
@@ -3912,7 +4065,11 @@ impl Scene for NullScene {
                     } else {
                         declared.map_or_else(|| "double".to_string(), |(_, t)| t.clone())
                     },
-                    value: match self.values.get(&(id, time_key(f64::NAN))) {
+                    value: match self.numbers(id) {
+                        Some(all) if read.array => {
+                            format!("[{} values]", all.len() / read.stride.max(1))
+                        }
+                        _ if texts.is_some() => texts.map_or(String::new(), |t| t.join(", ")),
                         // A tuple prints as the stage prints one.
                         Some(tuple) if tuple.len() > 1 => {
                             let parts: Vec<String> = tuple.iter().map(|v| format!("{v}")).collect();
@@ -3921,6 +4078,7 @@ impl Scene for NullScene {
                         _ => value.map(|v| format!("{v}")).unwrap_or_default(),
                     },
                     source: match (value, keys.is_empty()) {
+                        (None, _) if texts.is_some() => ValueSource::Default,
                         (None, _) => ValueSource::None,
                         (Some(_), true) => ValueSource::Default,
                         (Some(_), false) => ValueSource::Samples,
@@ -3929,7 +4087,11 @@ impl Scene for NullScene {
                     custom: false,
                     authored: true,
                     links,
-                    components: u32::from(!relationship),
+                    components: match self.numbers(id).map_or(1, Vec::len) {
+                        _ if relationship || read.array || texts.is_some() => 0,
+                        many if many <= 4 => many as u32,
+                        _ => 0,
+                    },
                 }
             })
             .collect()
@@ -3937,6 +4099,60 @@ impl Scene for NullScene {
 
     fn property_links(&mut self, property: PathId) -> Vec<PathId> {
         self.targets.get(&property).cloned().unwrap_or_default()
+    }
+
+    fn value_info(&mut self, attribute: PathId) -> Option<ValueInfo> {
+        let (_, name) = self.declared.iter().find(|(id, _)| *id == attribute)?;
+        let read = ValueType::parse(name);
+        let numbers = self.numbers(attribute).map_or(0, Vec::len);
+        let limits = self.limits.get(&attribute);
+        Some(ValueInfo {
+            stride: read.stride as u32,
+            length: match self.texts.get(&attribute) {
+                Some(texts) => texts.len() as u32,
+                None => (numbers / read.stride.max(1)) as u32,
+            },
+            array: read.array,
+            low: limits.map(|l| l.0),
+            high: limits.map(|l| l.1),
+        })
+    }
+
+    fn value_texts(&mut self, attribute: PathId) -> Option<Vec<String>> {
+        self.texts.get(&attribute).cloned()
+    }
+
+    fn value_choices(&mut self, attribute: PathId) -> Vec<String> {
+        self.choices.get(&attribute).cloned().unwrap_or_default()
+    }
+
+    fn value_triples(&mut self, attribute: PathId) -> Option<Vec<f32>> {
+        let (_, name) = self.declared.iter().find(|(id, _)| *id == attribute)?;
+        let read = ValueType::parse(name);
+        if !read.array || read.stride != 3 {
+            return None;
+        }
+        Some(self.numbers(attribute)?.iter().map(|v| *v as f32).collect())
+    }
+
+    fn prim_world(&mut self, prim: PathId, held: &[(PathId, Vec<f64>)]) -> Option<Matrix4> {
+        // The null stage's prims have one op between them: a translate.
+        let path = self.path_text(prim).ok()?;
+        let op = self.ids.get(&format!("{path}.xformOp:translate"));
+        let at = op.and_then(|op| {
+            held.iter()
+                .find(|(id, _)| id == op)
+                .map(|(_, v)| v.clone())
+                .or_else(|| self.numbers(*op).cloned())
+        });
+        Some(match at.as_deref() {
+            Some([x, y, z]) => math::translate([*x, *y, *z]),
+            _ => IDENTITY,
+        })
+    }
+
+    fn drawn_meshes(&mut self) -> Vec<PathId> {
+        self.solids.iter().map(|(mesh, _)| *mesh).collect()
     }
 
     fn prim_types(&mut self) -> Vec<String> {
@@ -4234,6 +4450,19 @@ impl Scene for NullScene {
     }
 
     fn mesh_points(&mut self, mesh: PathId) -> Vec<[f32; 3]> {
+        if self.solid(mesh).is_some() {
+            let world = self.prim_world(mesh, &[]).unwrap_or(IDENTITY);
+            let path = self.path_text(mesh).unwrap_or_default();
+            let points = self
+                .ids
+                .get(&format!("{path}.points"))
+                .and_then(|id| self.numbers(*id));
+            return points.map_or(Vec::new(), |all| {
+                all.chunks_exact(3)
+                    .map(|p| math::transform_point(&world, [p[0], p[1], p[2]]).map(|v| v as f32))
+                    .collect()
+            });
+        }
         if !self.is_demo_mesh(mesh) {
             return Vec::new();
         }
@@ -4241,6 +4470,9 @@ impl Scene for NullScene {
     }
 
     fn mesh_topology(&mut self, mesh: PathId) -> Option<MeshTopology> {
+        if let Some(topology) = self.solid(mesh) {
+            return Some(topology.clone());
+        }
         self.is_demo_mesh(mesh).then(|| MeshTopology {
             counts: vec![3; DEMO_FACES],
             indices: (0..DEMO_FACES as u32)
@@ -4852,6 +5084,7 @@ impl NullScene {
         self.arcs = snapshot.arcs;
         self.targets = snapshot.targets;
         self.declared = snapshot.declared;
+        self.texts = snapshot.texts;
         self.inactive = snapshot.inactive;
         self.orders = snapshot.orders;
         self.anim_layers = snapshot.anim_layers;

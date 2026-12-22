@@ -10,6 +10,7 @@
 
 use ovrig_types::draw::DrawList;
 use ovrig_types::{Camera, Error, Generation, Matrix4, PathId, PosePacket, Result, Status, Vec2};
+pub use raster::solid::Solid;
 pub use raster::Image;
 use std::collections::{BTreeMap, HashMap};
 
@@ -213,6 +214,16 @@ pub trait Renderer {
     fn write_xforms(&mut self, _xforms: &[(PathId, Matrix4)]) -> Result<()> {
         Ok(())
     }
+    /// Whether the renderer draws only the meshes it is handed
+    /// ([`Renderer::set_solids`]), having no stage to read them from.
+    fn takes_solids(&self) -> bool {
+        false
+    }
+    /// The meshes to draw from now on, for a renderer that
+    /// [takes them](Renderer::takes_solids).
+    fn set_solids(&mut self, _solids: &[Solid]) -> Result<()> {
+        Ok(())
+    }
     /// Authored prims changed; reload them.
     fn notify_edits(&mut self, prim_paths: &[String], structural: bool) -> Result<()>;
     /// Whether the renderer reads the stage with a USD of its own (ovrtx's
@@ -326,6 +337,7 @@ pub struct NullRenderer {
     pub colors: Vec<f32>,
     /// Writes outside a pose: colours, points, placements.
     pub writes: (u64, u64, u64),
+    solids: raster::solid::Solids,
 }
 
 impl NullRenderer {
@@ -428,6 +440,15 @@ impl Renderer for NullRenderer {
         self.generation
     }
 
+    fn takes_solids(&self) -> bool {
+        true
+    }
+
+    fn set_solids(&mut self, solids: &[Solid]) -> Result<()> {
+        self.solids.set(solids);
+        Ok(())
+    }
+
     fn notify_edits(&mut self, _prim_paths: &[String], _structural: bool) -> Result<()> {
         Ok(())
     }
@@ -480,7 +501,12 @@ impl Renderer for NullRenderer {
         if self.image.width != width || self.image.height != height {
             self.image.resize(width, height);
         }
-        raster::composite(&mut self.image, &self.camera, &self.last_overlay);
+        raster::composite_solids(
+            &mut self.image,
+            &self.camera,
+            &self.solids,
+            &self.last_overlay,
+        );
         image.clone_from(&self.image);
         Ok(())
     }

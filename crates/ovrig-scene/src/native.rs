@@ -10,13 +10,13 @@ use ovrig_types::{
     AnimBlend, AnimLayer, AnimLayerEdit, ArcArm, ArcKind, Change, ChangeKind, Channel, ChannelKind,
     ChannelType, CompositionArc, ControlFrame, CurveEdit, CurveInfo, CurveSource, Deformer, Error,
     ExecKind, ExecOp, Extrapolation, FileLayer, FrameState, GuideLine, Interp, Key, KeySide,
-    LayerInfo, LayerText, Limb, MeshHit, MeshTopology, MoverInfo, OperatorCaps, OperatorType,
-    Opinion, OpinionKind, PathId, Picker, PickerButton, PickerButtonKind, PickerPanel, Pose,
-    PoseInterpolator, PoseReader, PoseType, PrimInfo, Primvar, ProfileOp, ProfileReport,
-    ProfileScope, PropertyInfo, Result, Rgba, RigRole, RootAssets, SkinLayout, SpaceSwitch,
-    StackArc, StackOpinion, Status, Subset, SubsetEdit, SubsetElement, SurfaceReach, Tangent,
-    TextError, TextLayer, TimeRange, TouchFace, TouchHit, TouchMesh, TouchRegion, ValueSource,
-    Vec2, WeightEdit, WeightKind, WeightNode, ABI_VERSION,
+    LayerInfo, LayerText, Limb, Matrix4, MeshHit, MeshTopology, MoverInfo, OperatorCaps,
+    OperatorType, Opinion, OpinionKind, PathId, Picker, PickerButton, PickerButtonKind,
+    PickerPanel, Pose, PoseInterpolator, PoseReader, PoseType, PrimInfo, Primvar, ProfileOp,
+    ProfileReport, ProfileScope, PropertyInfo, Result, Rgba, RigRole, RootAssets, SkinLayout,
+    SpaceSwitch, StackArc, StackOpinion, Status, Subset, SubsetEdit, SubsetElement, SurfaceReach,
+    Tangent, TextError, TextLayer, TimeRange, TouchFace, TouchHit, TouchMesh, TouchRegion,
+    ValueInfo, ValueSource, Vec2, WeightEdit, WeightKind, WeightNode, ABI_VERSION,
 };
 
 fn last_error(context: &str) -> String {
@@ -772,6 +772,41 @@ impl NativeScene {
                 // SAFETY: edit is live until commit or cancel; values is
                 // borrowed for the call and copied.
                 unsafe { sys::ovrig_edit_set_doubles(edit, attribute.0, *time, values.as_ptr(), n) }
+            }
+            Command::SetElements {
+                attribute,
+                time,
+                elements,
+                values,
+            } => {
+                let n = count(elements.len(), "set_elements")?;
+                let numbers = count(values.len(), "set_elements")?;
+                // SAFETY: as above, for both arrays.
+                unsafe {
+                    sys::ovrig_edit_set_elements(
+                        edit,
+                        attribute.0,
+                        *time,
+                        elements.as_ptr(),
+                        n,
+                        values.as_ptr(),
+                        numbers,
+                    )
+                }
+            }
+            Command::SetTexts {
+                attribute,
+                time,
+                texts,
+            } => {
+                let views: Vec<sys::ovrig_str_t> = texts
+                    .iter()
+                    .map(|t| sys::ovrig_str_t::borrowed(t))
+                    .collect();
+                let n = count(views.len(), "set_texts")?;
+                // SAFETY: the views and the text they borrow outlive the
+                // call, which copies them.
+                unsafe { sys::ovrig_edit_set_texts(edit, attribute.0, *time, views.as_ptr(), n) }
             }
             Command::SetTargets {
                 relationship,
@@ -1847,6 +1882,107 @@ impl Scene for NativeScene {
         )
         .unwrap_or_default();
         raws.iter().map(property_info).collect()
+    }
+
+    fn value_info(&mut self, attribute: PathId) -> Option<ValueInfo> {
+        let mut raw = sys::ovrig_value_info_t::default();
+        // SAFETY: raw is a valid out pointer for the call.
+        if unsafe { sys::ovrig_scene_value_info(self.raw, attribute.0, &mut raw) } != 0 {
+            return None;
+        }
+        Some(ValueInfo {
+            stride: raw.stride,
+            length: raw.length,
+            array: raw.array,
+            low: raw.has_low.then_some(raw.low),
+            high: raw.has_high.then_some(raw.high),
+        })
+    }
+
+    fn value_texts(&mut self, attribute: PathId) -> Option<Vec<String>> {
+        let raws = filled(empty_str(), |out, capacity, total| {
+            // SAFETY: out holds capacity views; total outlives the call.
+            unsafe { sys::ovrig_scene_value_texts(self.raw, attribute.0, out, capacity, total) }
+        })?;
+        // SAFETY: the views stay valid until the next call into the scene.
+        Some(
+            raws.iter()
+                .map(|t| unsafe { t.to_string_lossy() })
+                .collect(),
+        )
+    }
+
+    fn value_choices(&mut self, attribute: PathId) -> Vec<String> {
+        filled(empty_str(), |out, capacity, total| {
+            // SAFETY: out holds capacity views; total outlives the call.
+            unsafe { sys::ovrig_scene_value_choices(self.raw, attribute.0, out, capacity, total) }
+        })
+        .unwrap_or_default()
+        .iter()
+        // SAFETY: the views stay valid until the next call into the scene.
+        .map(|t| unsafe { t.to_string_lossy() })
+        .collect()
+    }
+
+    fn value_triples(&mut self, attribute: PathId) -> Option<Vec<f32>> {
+        let mut total = 0;
+        // SAFETY: no room is offered; total outlives the call.
+        let status = unsafe {
+            sys::ovrig_scene_value_triples(
+                self.raw,
+                attribute.0,
+                std::ptr::null_mut(),
+                0,
+                &mut total,
+            )
+        };
+        if status != 0 {
+            return None;
+        }
+        let mut xyz = vec![0.0f32; total as usize * 3];
+        // SAFETY: xyz holds three floats for each of total elements, and
+        // nothing has written to the stage since they were counted.
+        let status = unsafe {
+            sys::ovrig_scene_value_triples(
+                self.raw,
+                attribute.0,
+                xyz.as_mut_ptr(),
+                total,
+                &mut total,
+            )
+        };
+        (status == 0).then_some(xyz)
+    }
+
+    fn prim_world(&mut self, prim: PathId, held: &[(PathId, Vec<f64>)]) -> Option<Matrix4> {
+        let raw: Vec<sys::ovrig_value_override_t> = held
+            .iter()
+            .map(|(id, v)| sys::ovrig_value_override_t {
+                attribute: id.0,
+                values: v.as_ptr(),
+                value_count: v.len() as u32,
+            })
+            .collect();
+        let mut out = [0.0f64; 16];
+        // SAFETY: raw and the vectors it points into outlive the call, and
+        // out holds the sixteen doubles it writes.
+        let status = unsafe {
+            sys::ovrig_scene_prim_world(
+                self.raw,
+                prim.0,
+                raw.as_ptr(),
+                raw.len() as u32,
+                out.as_mut_ptr(),
+            )
+        };
+        (status == 0).then_some(out)
+    }
+
+    fn drawn_meshes(&mut self) -> Vec<PathId> {
+        ids(|out, capacity, total| {
+            // SAFETY: out holds capacity ids; total outlives the call.
+            unsafe { sys::ovrig_scene_drawn_meshes(self.raw, out, capacity, total) }
+        })
     }
 
     fn schema_properties(&mut self, prim: PathId) -> Vec<PathId> {

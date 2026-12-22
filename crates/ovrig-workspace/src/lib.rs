@@ -68,6 +68,7 @@ pub fn builtin() -> Vec<Workspace> {
             focus: Focus::Animate,
             tools: vec![
                 "gizmo",
+                "munge",
                 "picker",
                 "avar",
                 "space_switch",
@@ -92,6 +93,7 @@ pub fn builtin() -> Vec<Workspace> {
             focus: Focus::PrimAndLayer,
             tools: vec![
                 "outliner",
+                "munge",
                 "control_wires",
                 "layer_stack",
                 "layer_opinions",
@@ -109,6 +111,7 @@ pub fn builtin() -> Vec<Workspace> {
             focus: Focus::Rig,
             tools: vec![
                 "operators",
+                "munge",
                 "gizmo",
                 "control_wires",
                 "exec_stack",
@@ -131,6 +134,7 @@ pub fn builtin() -> Vec<Workspace> {
             focus: Focus::Graph,
             tools: vec![
                 "noodles",
+                "munge",
                 "control_wires",
                 "outliner",
                 "layer_stack",
@@ -1174,7 +1178,11 @@ mod tests {
         let menu = host.menu(&session);
         assert!(menu.iter().any(|i| i.id == "file"));
         assert!(menu.iter().all(|i| i.id != "operators.add"));
-        assert!(host.menu_rows(&session).is_empty());
+        // What is selected has its properties to edit, and nothing of the
+        // rigging menus'.
+        let rows = host.menu_rows(&session);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].id, "munge.open");
     }
 
     #[test]
@@ -1186,12 +1194,19 @@ mod tests {
         };
         assert_eq!(
             labels(&host, &session),
-            ["Subsets", "Operators on Body", "skin", "bulge", "smooth"]
+            [
+                "Properties",
+                "Subsets",
+                "Operators on Body",
+                "skin",
+                "bulge",
+                "smooth"
+            ]
         );
         // A tap on the blend shape operator opens it: its tools, and no
         // one else's.
         let view = ViewState::default();
-        let bulge = host.menu_rows(&session)[3].id.clone();
+        let bulge = host.menu_rows(&session)[4].id.clone();
         host.dispatch(
             vec![ViewportEvent::MenuChosen(bulge)],
             &mut session,
@@ -1204,6 +1219,7 @@ mod tests {
         assert_eq!(
             labels(&host, &session),
             [
+                "Properties",
                 "Subsets",
                 "Operators on Body",
                 "skin",
@@ -1215,9 +1231,9 @@ mod tests {
             ]
         );
         let rows = host.menu_rows(&session);
-        assert!(rows[4].sub && rows[5].sub && rows[6].sub && !rows[7].sub);
-        assert_eq!(rows[3].open, Some(true));
-        assert_eq!(rows[2].open, Some(false));
+        assert!(rows[5].sub && rows[6].sub && rows[7].sub && !rows[8].sub);
+        assert_eq!(rows[4].open, Some(true));
+        assert_eq!(rows[3].open, Some(false));
     }
 
     #[test]

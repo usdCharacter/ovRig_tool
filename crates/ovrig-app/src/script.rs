@@ -55,6 +55,19 @@
 //! pull weights field:strength -0.05 0  # a drag from something a panel
 //!                         # names, by fractions of the viewport
 //! pull weights field:strength -0.05 0 30  # ... in 30 steps
+//! hand finger             # what the steps after this play with: a finger,
+//!                         # `pen 0.4` pressing that hard, `eraser`, or
+//!                         # `mouse` again
+//! stroke munge lane:0 30 0.1 0 0.1 -0.15  # a drag from something a panel
+//!                         # names through places given from where it began,
+//!                         # 30 steps to each, easing as a hand does
+//! pinch munge wave 30 0.05 0.2  # two fingers set down on it that far
+//!                         # apart, and brought that far apart
+//! film out.ppm 60         # write every frame from here on into one file or
+//!                         # pipe, as PPMs one after another (ffmpeg reads
+//!                         # them with `-f image2pipe`), with the clock going
+//!                         # 1/60 of a second a frame; `film off` ends it
+//! command view.touches    # mark fingers and pens on the glass, or stop
 //! scratch $TMP/ovrig_x    # make an empty directory, under the system's
 //!                         # temporary directory and nowhere else
 //! copy a.usda $TMP/ovrig_x/a.usda  # copy a file into such a directory
@@ -161,6 +174,7 @@
 //! The window closes after the last step and the shell prints what each
 //! `report` saw.
 
+use crate::hand::{self, Hand, Pinch};
 use crate::App;
 use ovrig_input::{KeyChord, TextInput};
 use ovrig_types::{math, Modifiers, PointerPhase};
@@ -683,6 +697,13 @@ pub enum Step {
         /// The middle button, and not the left.
         middle: bool,
     },
+    /// What the pointer steps after it are made by.
+    Hand(Hand),
+    /// A frame of two fingers on something a tool's panel names.
+    Pinch(Pinch),
+    /// Write every frame from here on into a file, so many to a second of
+    /// the clock, or stop.
+    Film(Option<(String, u32)>),
     /// The wheel turned this many lines where the pointer is.
     Scroll(f32),
     /// A key chord pressed and let go.
@@ -1050,6 +1071,10 @@ fn parse_line(line: &str, steps: &mut Vec<Step>) -> Result<(), String> {
             steps.push(step(PointerPhase::Up, 1.0));
             steps.push(Step::Wait);
         }
+        "hand" => steps.push(hand::parse_hand(&words[1..])?),
+        "stroke" => hand::parse_stroke(&words[1..], steps)?,
+        "pinch" => hand::parse_pinch(&words[1..], steps)?,
+        "film" => steps.push(hand::parse_film(&words[1..])?),
         "until" | "require" => steps.push(Step::Until(
             expectation(&words[1..])?,
             UNTIL_SECONDS,
