@@ -965,6 +965,11 @@ impl App {
 
     /// Feeds one key press from the shell. Returns whether it was bound.
     pub fn key(&mut self, chord: &KeyChord) -> Result<bool> {
+        // Escape puts an open menu away before it means anything else, to
+        // an editor or a field too.
+        if *chord == KeyChord::plain("escape") && !self.away() && self.viewport.close_menu() {
+            return Ok(true);
+        }
         // A focused editor takes every key. One that types a character
         // is left for the shell to send as text.
         if self.host.wants_keys(&self.session) {
@@ -997,11 +1002,7 @@ impl App {
             self.held.push(Held::Key(chord.clone()));
             return Ok(true);
         }
-        // Escape puts a menu away before it means anything else.
-        if *chord == KeyChord::plain("escape") && self.viewport.close_menu() {
-            return Ok(true);
-        }
-        // Then it calls off the drag in progress: what was being dragged
+        // Escape calls off the drag in progress: what was being dragged
         // goes back, and letting go does nothing. A Shift or Ctrl held for
         // what the drag does is still down then.
         if chord.key == "escape" && self.abandon_drag()? {
@@ -1116,6 +1117,10 @@ impl App {
     pub fn text(&mut self, input: &TextInput) -> Result<bool> {
         if self.away() {
             self.held.push(Held::Text(input.clone()));
+            return Ok(true);
+        }
+        // Escape in a field puts the menu over it away first.
+        if *input == TextInput::Cancel && self.viewport.close_menu() {
             return Ok(true);
         }
         // An end of the timeline's range being typed takes the keyboard.
@@ -2116,6 +2121,53 @@ mod tests {
         open_menu(&mut app, row);
         let menu = app.viewport.describe_menu();
         assert!(menu.starts_with("open title=Rig"), "{menu}");
+    }
+
+    #[test]
+    fn a_menu_on_a_graph_node_is_about_that_node() {
+        use ovrig_core::SelectMode;
+        let mut app = null_app("rig.graph");
+        app.frame(0.0, 0.0).unwrap();
+        app.frame(0.1, 0.1).unwrap();
+        let hand = app.scene.path_id("/Rig/Arm_L/hand_ctl").unwrap();
+        app.session.selection.apply(SelectMode::Replace, &[hand]);
+        // Somewhere on a node that is not the selected prim's.
+        let pane = app.viewport.rect;
+        let mut found = None;
+        for i in 0..80 * 60 {
+            let at = ovrig_types::Vec2::new(
+                pane.min.x + pane.width() * ((i % 80) as f32 + 0.5) / 80.0,
+                pane.min.y + pane.height() * ((i / 80) as f32 + 0.5) / 60.0,
+            );
+            let node = app.host.menu_over(&app.session, at);
+            if let Some(prim) = node.filter(|prim| *prim != hand) {
+                found = Some((at, prim));
+                break;
+            }
+        }
+        let (at, prim) = found.expect("the graph shows a node");
+        open_menu(&mut app, at);
+        assert_eq!(app.session.selection.items(), &[prim]);
+        let path = app.scene.path_text(prim).unwrap();
+        let name = path.rsplit('/').next().unwrap();
+        let menu = app.viewport.describe_menu();
+        assert!(menu.starts_with(&format!("open title={name}")), "{menu}");
+        assert!(menu.contains("noodles.node"), "{menu}");
+    }
+
+    #[test]
+    fn escape_puts_a_menu_away_before_the_field_under_it() {
+        let mut app = null_app("rig.prim_layer");
+        app.frame(0.0, 0.0).unwrap();
+        app.timeline
+            .edit_range(&app.session, ovrig_timeline::RangeEnd::End);
+        assert!(app.wants_text());
+        open_menu(&mut app, ovrig_types::Vec2::new(420.0, 400.0));
+        assert!(app.viewport.menu_open());
+        assert!(app.text(&TextInput::Cancel).unwrap());
+        assert!(!app.viewport.menu_open() && app.wants_text());
+        assert!(app.text(&TextInput::Cancel).unwrap());
+        assert!(!app.wants_text());
     }
 
     /// An app whose scene answers every mesh cast with the body.
