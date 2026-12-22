@@ -270,7 +270,7 @@ impl Tool for Spaces {
             return Ok(());
         }
         let name = ctx.scene.path_text(lead)?;
-        viewport.huds.push(Hud {
+        let chip = Hud {
             title: name.rsplit('/').next().unwrap_or(&name).to_string(),
             rows,
             // The screen position of the control arrives with the pick
@@ -279,7 +279,11 @@ impl Tool for Spaces {
                 viewport.rect.min.x + 24.0,
                 viewport.rect.min.y + 48.0,
             )),
-        });
+        };
+        // What is behind the chip is not tapped through it, and the avar
+        // HUD keeps off it.
+        viewport.claims.push(chip.rect(viewport.rect));
+        viewport.huds.push(chip);
         Ok(())
     }
 }

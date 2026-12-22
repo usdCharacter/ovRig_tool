@@ -1609,6 +1609,12 @@ impl Tool for Gizmo {
             let fill = Rgba::new(theme::ACTIVE.r, theme::ACTIVE.g, theme::ACTIVE.b, 0.12);
             list.rect(marquee_rect(m), 0.0, fill, theme::ACTIVE, layers::HANDLES);
         }
+        // The rings reach furthest, and a handle is taken a little off it.
+        ctx.session.handle_reach = match self.mode {
+            Mode::Select => 0.0,
+            _ => VIEW_RING * self.settings.size + TOLERANCE,
+        };
+        self.say_still_animated(ctx.scene, ctx.session);
         self.drawn = None;
         if let Some(g) = self.placement(ctx.scene, ctx.session, ctx.view) {
             self.draw_handles(list, &g, ctx.view);

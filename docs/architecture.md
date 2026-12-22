@@ -1090,9 +1090,12 @@ describes, and every tap and drag on it.
 In Animate, `ovrig-tools::avar` draws the lead control's channels as a column
 of rows beside it, clear of its gizmo (to the left near the right edge), or at
 the right middle of the viewport when the control is off screen. It keeps to the
-part of the viewport that the graph editor, the layers panel, the other panels
-and the pucks leave free, on the side of them that is nearest and shows the
-most rows; where they leave nothing it stays where it would have been. Each row shows the value at the current time with previews, its
+part of the viewport that the graph editor, the layers panel, the space chip,
+the other panels, the pucks and the reach of the gizmo's handles
+(`Session::handle_reach`) leave free, on the side of them that is nearest and
+shows the most rows. In a small window it takes what room there is, down to
+one row that scrolls; only where there is not even that does it stay where it
+would have been. Each row shows the value at the current time with previews, its
 unit and a range bar. A drag along a row's value or bar scrubs the value through
 `set_overrides` and keys it at the current time on release as one undo step
 (rest values in the Rig workspaces); Ctrl scrubs ten times finer and
