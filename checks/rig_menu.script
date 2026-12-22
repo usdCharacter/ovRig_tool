@@ -43,7 +43,7 @@ save $D_shots/rig_menu_list.ppm
 tap menu row:body_geo_shapes
 wait 3
 expect selected body_geo_shapes
-expect tool menu title=body_geo pinned=true rows=78 row=body_geo_shapes:BlendShape:on:open sub=Edit_shapes sub=Firing_poses sub=Weights
+expect tool menu title=body_geo pinned=true rows=79 row=body_geo_shapes:BlendShape:on:open sub=Edit_shapes sub=Firing_poses sub=Weights
 expect tool operators open=body_geo_shapes
 save $D_shots/rig_menu_open.ppm
 
@@ -56,14 +56,14 @@ expect tool shape_editor shown=true operator=body_geo_shapes firing=false
 save $D_shots/rig_menu_shapes.ppm
 menu 0.5 0.40
 wait 4
-expect tool menu rows=78 row=body_geo_shapes:BlendShape:on:open
+expect tool menu rows=79 row=body_geo_shapes:BlendShape:on:open
 
 # One is open at a time: a cluster's row shuts the shapes' and shows a
 # matrix mover's, which has a weight and no shapes. A second tap shuts it.
 tap menu row:blinkLower_l_cluster
 wait 3
 expect selected blinkLower_l_cluster
-expect tool menu rows=76 row=body_geo_shapes:BlendShape:on:shut row=blinkLower_l_cluster:Matrix:on:open sub=Weights
+expect tool menu rows=77 row=body_geo_shapes:BlendShape:on:shut row=blinkLower_l_cluster:Matrix:on:open sub=Weights
 
 # Weights opens the weights panel on that operator, and the body is drawn
 # with the weight it binds. Closing the panel takes the colours off.
@@ -79,7 +79,7 @@ expect tool weights open=none
 expect heat off
 menu 0.5 0.40
 wait 4
-expect tool menu rows=76 row=blinkLower_l_cluster:Matrix:on:open
+expect tool menu rows=77 row=blinkLower_l_cluster:Matrix:on:open
 tap menu row:blinkLower_l_cluster
 wait 3
 expect tool menu rows=75 row=blinkLower_l_cluster:Matrix:on:shut
@@ -115,7 +115,7 @@ expect tool menu top=0
 # and the row itself stays in it.
 tap menu row:socketStretch_l_cluster
 wait 3
-expect tool menu rows=76 top=2 row=socketStretch_l_cluster:Matrix:on:open sub=Weights
+expect tool menu rows=77 top=3 row=socketStretch_l_cluster:Matrix:on:open sub=Weights
 tap menu row:socketStretch_l_cluster
 wait 3
 expect tool menu rows=75

@@ -1211,6 +1211,7 @@ mod tests {
                 "Operators on Body",
                 "skin",
                 "bulge",
+                "Remove operator",
                 "Edit shapes",
                 "Firing poses",
                 "Weights",
@@ -1218,7 +1219,7 @@ mod tests {
             ]
         );
         let rows = host.menu_rows(&session);
-        assert!(rows[4].sub && rows[5].sub && rows[6].sub && !rows[7].sub);
+        assert!(rows[4..8].iter().all(|row| row.sub) && !rows[8].sub);
         assert_eq!(rows[3].open, Some(true));
         assert_eq!(rows[2].open, Some(false));
     }

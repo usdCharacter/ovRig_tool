@@ -8,12 +8,17 @@
 //! a row also opens it, one at a time, and under it sit the tools its type
 //! supports, as the scene's operator types say ([`OperatorCaps`]): Edit
 //! shapes and Firing poses for one that adds blend shapes, Weights for one
-//! a weight object can be bound to. The wheel's "Add operator" wedge opens
-//! the point-mover types the scene offers, family by family, and Open
-//! graph, for the types whose inputs are graph work; choosing a type
-//! authors a new operator on the mesh, run after every other on it, with
-//! its schema's defaults, as one undo step, and selects it. One that
-//! waits for wiring is then shown in the node graph, where it is wired.
+//! a weight object can be bound to. Every one has Remove operator: it
+//! deactivates the operator's prim as one undo step, so nothing it holds
+//! is lost and the node graph can activate it again. One that holds other
+//! operators inside it stays, because they would go with it.
+//!
+//! The wheel's "Add operator" wedge opens the point-mover types the scene
+//! offers, family by family, and Open graph, for the types whose inputs
+//! are graph work; choosing a type authors a new operator on the mesh, run
+//! after every other on it, with its schema's defaults, as one undo step,
+//! and selects it. One that waits for wiring is then shown in the node
+//! graph, where it is wired.
 //!
 //! Replaces: the usdview prim menu's "Add mover" entries.
 
@@ -94,6 +99,13 @@ fn tool_rows(caps: OperatorCaps, index: usize) -> Vec<MenuRow> {
         );
     }
     rows
+}
+
+/// The row that takes an operator off the mesh, under every operator.
+fn remove_row(index: usize) -> MenuRow {
+    MenuRow::new(&format!("operators.remove.{index}"), "Remove operator")
+        .with_icon(Icon::Cross)
+        .sub()
 }
 
 /// The tool: what the menu last read of the mesh it is about.
@@ -259,6 +271,43 @@ impl Operators {
         self.added += 1;
         Ok(())
     }
+
+    /// Takes operator `index` off its mesh by deactivating its prim. What
+    /// adding it wired is on the prim itself, so it goes quiet with it.
+    fn remove(&mut self, ctx: &mut ToolContext<'_>, index: usize) -> Result<()> {
+        let (mover, mesh) = (self.deformers[index].mover, self.deformers[index].mesh);
+        let name = self.names[index].clone();
+        // Operators nest, and one inside this one would go quiet with it.
+        let inside = format!("{}/", ctx.scene.path_text(mover)?);
+        for (d, other) in self.deformers.iter().zip(&self.names) {
+            if ctx.scene.path_text(d.mover)?.starts_with(&inside) {
+                return Err(Error::new(
+                    Status::InvalidArgument,
+                    format!(
+                        "{name} holds {other}, which would go with it: turn {name} off at its dot"
+                    ),
+                ));
+            }
+        }
+        let mesh_path = ctx.scene.path_text(mesh).unwrap_or_default();
+        ctx.session.commit(
+            Transaction {
+                label: format!("Remove {name} from {}", leaf(&mesh_path)),
+                commands: vec![Command::SetActive {
+                    prim: mover,
+                    active: false,
+                }],
+            },
+            false,
+        );
+        // The mesh is what the list was about, and it is still there.
+        ctx.session.selection.apply(SelectMode::Replace, &[mesh]);
+        self.open = None;
+        ctx.session.said = Some(format!(
+            "Removed {name}. It is deactivated, not deleted: Undo brings it back"
+        ));
+        Ok(())
+    }
 }
 
 /// Switches to the node graph, which follows the selection and frames it.
@@ -318,19 +367,20 @@ impl Tool for Operators {
             } else {
                 kind.to_string()
             };
-            let tools = tool_rows(self.caps(i), i);
-            let open = self.open == Some(d.mover) && !tools.is_empty();
-            let mut row = MenuRow::new(&format!("operators.select.{i}"), &self.names[i])
+            let open = self.open == Some(d.mover);
+            let row = MenuRow::new(&format!("operators.select.{i}"), &self.names[i])
                 .detail(&detail)
                 .state(d.enabled)
                 .toggling(&Act::Toggle(i).command())
-                .staying();
-            if !tools.is_empty() {
-                row = row.opening(open);
-            }
+                .staying()
+                .opening(open);
             rows.push(row);
             if open {
-                rows.extend(tools);
+                // Not last: the list grows upward from the ring, so its last
+                // row lands under the finger that opened it, where a second
+                // tap would take the operator off.
+                rows.push(remove_row(i));
+                rows.extend(tool_rows(self.caps(i), i));
             }
         }
         rows
@@ -350,6 +400,14 @@ impl Tool for Operators {
             let mover = d.mover;
             ctx.session.selection.apply(SelectMode::Replace, &[mover]);
             self.open = (self.open != Some(mover)).then_some(mover);
+            return Ok(true);
+        }
+        if let Some(index) = rest.strip_prefix("remove.") {
+            let chosen = index.parse::<usize>().ok();
+            let Some(index) = chosen.filter(|&i| i < self.deformers.len()) else {
+                return Ok(false);
+            };
+            self.remove(ctx, index)?;
             return Ok(true);
         }
         if let Some(type_name) = rest.strip_prefix("add.") {
@@ -553,6 +611,7 @@ mod tests {
                 "Operators on Body",
                 "skin",
                 "bulge",
+                "Remove operator",
                 "Edit shapes",
                 "Firing poses",
                 "Weights",
@@ -561,10 +620,11 @@ mod tests {
         );
         assert_eq!(rows[2].open, Some(true));
         let bulge = rows[2].id.rsplit('.').next().unwrap().to_string();
-        assert_eq!(rows[3].id, format!("shape_editor.operator.{bulge}"));
-        assert_eq!(rows[4].id, format!("shape_editor.firing.{bulge}"));
-        assert_eq!(rows[5].id, format!("weights.open.{bulge}"));
-        assert!(rows[3..6].iter().all(|row| row.sub && !row.stays));
+        assert_eq!(rows[3].id, format!("operators.remove.{bulge}"));
+        assert_eq!(rows[4].id, format!("shape_editor.operator.{bulge}"));
+        assert_eq!(rows[5].id, format!("shape_editor.firing.{bulge}"));
+        assert_eq!(rows[6].id, format!("weights.open.{bulge}"));
+        assert!(rows[3..7].iter().all(|row| row.sub && !row.stays));
         // The matrix operator takes a weight and has no shapes; opening
         // it closes the other.
         assert!(run(&mut r, &rows[1].id).unwrap());
@@ -572,7 +632,14 @@ mod tests {
         let rows = r.tool.menu_rows(&r.session);
         assert_eq!(
             labels(&rows),
-            ["Operators on Body", "skin", "Weights", "bulge", "smooth"]
+            [
+                "Operators on Body",
+                "skin",
+                "Remove operator",
+                "Weights",
+                "bulge",
+                "smooth"
+            ]
         );
         assert!(r.tool.describe().unwrap().ends_with("open=skin"));
         // A second tap closes it; it stays selected.
@@ -581,6 +648,57 @@ mod tests {
         assert_eq!(r.tool.menu_rows(&r.session).len(), 4);
         let skin = r.scene.path_id("/Rig/Deform/skin").unwrap();
         assert_eq!(r.session.selection.items(), [skin]);
+    }
+
+    #[test]
+    fn removing_an_operator_is_one_undo_step_and_leaves_the_mesh_selected() {
+        let mut r = rig();
+        let body = aim(&mut r, "/Model/Body");
+        let rows = r.tool.menu_rows(&r.session);
+        assert!(run(&mut r, &rows[3].id).unwrap());
+        open(&mut r);
+        let rows = r.tool.menu_rows(&r.session);
+        // Under every operator, one with no tools of its own included.
+        let remove = rows[4].clone();
+        assert_eq!(remove.label, "Remove operator");
+        assert!(run(&mut r, &remove.id).unwrap());
+        assert_eq!(r.session.outbox.len(), 1);
+        let step = &r.session.outbox[0].transaction;
+        assert_eq!(step.label, "Remove smooth from Body");
+        let smooth = r.scene.path_id("/Rig/Deform/smooth").unwrap();
+        assert_eq!(
+            step.commands,
+            [Command::SetActive {
+                prim: smooth,
+                active: false
+            }]
+        );
+        assert_eq!(r.session.selection.items(), [body]);
+        assert!(r.session.said.take().unwrap().contains("Undo"));
+        assert!(!run(&mut r, "operators.remove.99").unwrap());
+    }
+
+    #[test]
+    fn an_operator_with_another_inside_it_is_not_removed() {
+        let mut r = rig();
+        let body = aim(&mut r, "/Model/Body");
+        let skin = r.scene.path_id("/Rig/Deform/skin").unwrap();
+        r.scene
+            .apply(&Transaction {
+                label: "nest".into(),
+                commands: vec![Command::AddOperator {
+                    path: "/Rig/Deform/skin/inner".into(),
+                    type_name: "RigExecSmoothMover".into(),
+                    mesh: body,
+                    after: Some(skin),
+                }],
+            })
+            .unwrap();
+        open(&mut r);
+        let at = r.tool.deformers.iter().position(|d| d.mover == skin);
+        let error = run(&mut r, &format!("operators.remove.{}", at.unwrap())).unwrap_err();
+        assert!(error.message.contains("skin holds inner"), "{error:?}");
+        assert!(r.session.outbox.is_empty());
     }
 
     #[test]

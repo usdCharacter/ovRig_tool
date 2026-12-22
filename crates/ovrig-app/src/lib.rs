@@ -2063,7 +2063,7 @@ mod tests {
         assert!(app.viewport.menu_open());
         let menu = app.viewport.describe_menu();
         assert!(
-            menu.contains(" row=skin:Matrix:on:open sub=Weights row=bulge"),
+            menu.contains(" row=skin:Matrix:on:open sub=Remove_operator sub=Weights row=bulge"),
             "{menu}"
         );
         let dot = list_line(&app, 2, 0.06);
