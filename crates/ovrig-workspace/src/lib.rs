@@ -10,7 +10,7 @@
 
 use ovrig_core::{Panel, PlaybackRate, SelectMode, Session, WorkspaceId};
 use ovrig_input::{Gesture, TextInput};
-use ovrig_overlay::{MenuContent, MenuItem, MenuRow};
+use ovrig_overlay::{MenuContent, MenuItem, MenuRow, MAX_WEDGES};
 use ovrig_scene::Scene;
 use ovrig_timeline::{Lane, Timeline};
 use ovrig_tools::{catalogue, pose, Tool, ToolContext};
@@ -249,10 +249,13 @@ impl Host {
     }
 
     /// The marking menu for the current selection: the active tools' items,
-    /// then the workspace ring. The ring holds no more wedges than it
-    /// shows at once, so none is folded away: adding an operator leads it,
-    /// and the exec stack and the profiler, which are read more than they
-    /// are reached for, share the Inspect wedge.
+    /// then Playback and Workspace. In the rigging workspaces the ring holds
+    /// no more wedges than it shows at once, so it has one page: adding an
+    /// operator leads it, and the exec stack and the profiler, which are
+    /// read more than they are reached for, share the Inspect wedge.
+    /// Animate's holds more, and there Playback and Workspace close the
+    /// first page and the tools' last items go to the next, so the way to
+    /// another workspace is never a page away.
     pub fn menu(&self, session: &Session) -> Vec<MenuItem> {
         let active = self.active(session);
         let mut items: Vec<MenuItem> = self
@@ -275,15 +278,16 @@ impl Host {
             items = rest;
             items.insert(first, MenuItem::submenu("inspect", "Inspect", inspected));
         }
-        items.push(playback_menu(session));
-        items.push(MenuItem::submenu(
+        let playback = playback_menu(session);
+        let workspace = MenuItem::submenu(
             "workspace",
             "Workspace",
             self.workspaces
                 .iter()
                 .map(|w| MenuItem::new(&format!("workspace.{}", w.id), w.name))
                 .collect(),
-        ));
+        );
+        close_first_page(&mut items, [playback, workspace]);
         items
     }
 
@@ -338,6 +342,18 @@ impl Host {
             .filter(|t| active.tools.contains(&t.info().id))
             .find_map(|tool| tool.menu_over(position))
     }
+}
+
+/// Puts `last` at the end of the first page of a ring of `items`: after them
+/// all while the ring has one page, else before the wedge that More takes,
+/// with the items past there on the next page.
+fn close_first_page(items: &mut Vec<MenuItem>, last: [MenuItem; 2]) {
+    let end = if items.len() + last.len() > MAX_WEDGES {
+        MAX_WEDGES - 1 - last.len()
+    } else {
+        items.len()
+    };
+    items.splice(end..end, last);
 }
 
 /// Playback items on the marking menu: play, loop, real time or every
@@ -920,6 +936,7 @@ impl Host {
 mod tests {
     use super::*;
     use ovrig_core::{Command, Transaction};
+    use ovrig_overlay::MarkingMenu;
     use ovrig_scene::NullScene;
 
     #[test]
@@ -1286,12 +1303,52 @@ mod tests {
     }
 
     #[test]
-    fn menu_ends_with_the_workspace_ring() {
-        let scene = NullScene::new();
-        let host = Host::new(&scene).unwrap();
-        let session = Session::new(scene.time_range());
-        let menu = host.menu(&session);
-        assert_eq!(menu.last().unwrap().id, "workspace");
-        assert_eq!(menu.last().unwrap().children.len(), 4);
+    fn playback_and_workspace_are_on_the_first_page_of_every_menu() {
+        let mut scene = NullScene::new();
+        let mut host = Host::new(&scene).unwrap();
+        let mut session = Session::new(scene.time_range());
+        let hand = scene.path_id("/Rig/Arm_L/hand_ctl").unwrap();
+        for workspace in builtin() {
+            host.switch(&mut session, workspace.id).unwrap();
+            for selected in [&[][..], &[hand][..]] {
+                session.selection.apply(SelectMode::Replace, selected);
+                host.menu_opening(&mut session, &mut scene, &ViewState::default());
+                let menu = host.menu(&session);
+                for id in ["playback", "workspace"] {
+                    assert_eq!(menu.iter().filter(|i| i.id == id).count(), 1);
+                }
+                let ring = menu.iter().find(|i| i.id == "workspace").unwrap();
+                assert_eq!(ring.children.len(), 4);
+                let wheel = MarkingMenu::open(menu, ovrig_types::Vec2::default());
+                let mut shown = wheel.wedges();
+                shown.retain(|id| *id != "more");
+                assert!(
+                    shown.ends_with(&["playback", "workspace"]),
+                    "{}: {shown:?}",
+                    workspace.id
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn what_does_not_fit_beside_playback_and_workspace_goes_to_the_next_page() {
+        let wheel = |count: usize| {
+            let mut items: Vec<MenuItem> = (0..count)
+                .map(|i| MenuItem::new(&i.to_string(), "tool"))
+                .collect();
+            let last = ["playback", "workspace"].map(|id| MenuItem::new(id, id));
+            close_first_page(&mut items, last);
+            let ids: Vec<String> = items.iter().map(|i| i.id.clone()).collect();
+            let wheel = MarkingMenu::open(items, ovrig_types::Vec2::default());
+            (wheel.wedges().join(" "), ids.join(" "))
+        };
+        // Eight fit: one page, and nothing moves.
+        assert_eq!(wheel(6).0, "0 1 2 3 4 5 playback workspace");
+        // Nine and more do not.
+        let (shown, all) = wheel(7);
+        assert_eq!(shown, "0 1 2 3 4 playback workspace more");
+        assert_eq!(all, "0 1 2 3 4 playback workspace 5 6");
+        assert_eq!(wheel(11).0, shown);
     }
 }
