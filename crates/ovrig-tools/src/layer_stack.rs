@@ -16,7 +16,7 @@
 use crate::{Tool, ToolContext, ToolInfo};
 use ovrig_core::{Panel, Session, TextOpen};
 use ovrig_input::Gesture;
-use ovrig_overlay::{layers, theme, Anchor, Hud, MenuItem};
+use ovrig_overlay::{layers, theme, wheel_step, Anchor, Hud, MenuItem};
 use ovrig_scene::Scene;
 use ovrig_types::draw::DrawList;
 use ovrig_types::{font, LayerInfo, Rect, Result, Rgba, Vec2};
@@ -38,8 +38,6 @@ const ROW: f32 = 26.0;
 const WIDTH: f32 = 300.0;
 const INDENT: f32 = 16.0;
 const DOT: f32 = 6.0;
-/// Rows a wheel notch scrolls.
-const WHEEL: f32 = 3.0;
 const LAYER: u32 = layers::EDITOR;
 
 const TARGET: Rgba = Rgba::new(0.95, 0.62, 0.18, 0.3);
@@ -506,7 +504,8 @@ impl Tool for LayerStack {
         let position = match gesture {
             Gesture::Tap { position, .. } => position,
             Gesture::Scroll { position, lines } if panel.contains(*position) => {
-                self.scroll_to(panel, self.top as i64 - (lines * WHEEL).round() as i64);
+                let by = (lines * wheel_step(room(panel))).round();
+                self.scroll_to(panel, self.top as i64 - by as i64);
                 return Ok(true);
             }
             Gesture::DragBegin { point, .. } if panel.contains(point.position) => {

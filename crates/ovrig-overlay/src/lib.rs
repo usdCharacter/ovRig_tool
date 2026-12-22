@@ -331,8 +331,16 @@ const STILL: f32 = 4.0;
 const TITLE_ROOM: f32 = 62.0;
 /// Room kept under the wheel for a label.
 const LABEL_ROOM: f32 = 34.0;
-/// Rows a wheel notch scrolls.
-const LIST_WHEEL_ROWS: f32 = 3.0;
+/// Rows a wheel notch scrolls where the list shows more than that.
+const LIST_WHEEL_ROWS: usize = 3;
+/// Fewest lines of a longer list that show in a small pane.
+const LIST_LEAST: usize = 3;
+
+/// The rows a wheel's notch moves a list that shows `shown` of them: never
+/// so many that a row is gone past without having been seen.
+pub fn wheel_step(shown: usize) -> f32 {
+    LIST_WHEEL_ROWS.min(shown.saturating_sub(1)).max(1) as f32
+}
 
 /// A wedge a ring shows: one of its items, the way to its next page, or
 /// nothing.
@@ -347,6 +355,16 @@ struct Wedge<'a> {
     /// Whether it has a ring of its own.
     opens: bool,
     stays: bool,
+}
+
+/// The height of a list that shows `lines`.
+fn list_height(lines: usize) -> f32 {
+    lines as f32 * LIST_ROW + 2.0 * LIST_PAD
+}
+
+/// The lines a list that is `room` high shows.
+fn list_fits(room: f32) -> usize {
+    ((room - 2.0 * LIST_PAD) / LIST_ROW).floor().max(0.0) as usize
 }
 
 /// How many pages `count` items take.
@@ -510,26 +528,34 @@ impl MarkingMenu {
     /// Moves the wheel so its open rings and their labels are inside the
     /// pane, as near the pointer as that allows. Rings that are too tall or
     /// too wide for the pane are drawn smaller, and labels too long for it
-    /// share what room there is.
+    /// share what room there is. A list under or over the wheel gets room
+    /// for a few of its lines too.
     pub fn fit(&mut self) {
         let Some(pane) = self.bounds else {
             return;
         };
         let was = (self.center, self.scale);
+        self.settle_in(pane, 1.0);
+        if !self.listed_well() {
+            self.make_room(pane);
+        }
+        let by = self.center - was.0;
+        let along = |at: Vec2| Vec2::new(at.x + by.x, at.y + by.y);
+        self.pointer = along(self.pointer);
+        self.slip = along(self.slip);
+        self.moved |= (self.center, self.scale) != was;
+    }
+
+    /// Moves the wheel into the pane, drawn no larger than `most` of its
+    /// full size.
+    fn settle_in(&mut self, pane: Rect, most: f32) {
         self.scale = 1.0;
         let rim = self.rim();
         let across = (pane.width() - 2.0 * SIDE_ROOM) / (2.0 * rim);
         let down = (pane.height() - TITLE_ROOM - LABEL_ROOM) / (2.0 * rim);
-        self.scale = across.min(down).clamp(LEAST_SCALE, 1.0);
+        self.scale = across.min(down).min(most).clamp(LEAST_SCALE, 1.0);
         let rim = self.rim();
-        let (left, right) = self.label_room();
-        // Beside the wheel, what neither side can have whole is shared.
-        let spare = (pane.width() - 2.0 * rim).max(0.0);
-        let half = spare * 0.5;
-        let (left, right) = (
-            left.min(half.max(spare - right)),
-            right.min(half.max(spare - left)),
-        );
+        let (left, right) = self.side_room(pane);
         let place = |at: f32, lo: f32, hi: f32, before: f32, after: f32| {
             let (lo, hi) = (lo + rim + before, hi - rim - after);
             if lo > hi {
@@ -538,7 +564,7 @@ impl MarkingMenu {
                 at.clamp(lo, hi)
             }
         };
-        let moved = Vec2::new(
+        self.center = Vec2::new(
             place(self.center.x, pane.min.x, pane.max.x, left, right),
             place(
                 self.center.y,
@@ -548,12 +574,141 @@ impl MarkingMenu {
                 LABEL_ROOM,
             ),
         );
-        let by = moved - self.center;
-        self.center = moved;
-        let along = |at: Vec2| Vec2::new(at.x + by.x, at.y + by.y);
-        self.pointer = along(self.pointer);
-        self.slip = along(self.slip);
-        self.moved |= (self.center, self.scale) != was;
+    }
+
+    /// Fewest lines the list is to show: all of a short one. A list with a
+    /// row that opens may grow, and is given the room beforehand, so it
+    /// stays where it is when it does.
+    fn least_lines(&self) -> usize {
+        if self.rows.iter().any(|row| row.open.is_some()) {
+            LIST_LEAST
+        } else {
+            self.list_lines().min(LIST_LEAST)
+        }
+    }
+
+    /// Whether the list, if there is one, has room for its fewest lines.
+    fn listed_well(&self) -> bool {
+        let Some((least, pane)) = self.list_needs() else {
+            return true;
+        };
+        let (under, over) = self.list_room(pane);
+        under.max(over) >= least || self.list_beside(pane).is_some()
+    }
+
+    /// The fewest lines of the list and the pane it is in; `None` where it
+    /// has all the room it wants or does not show.
+    fn list_needs(&self) -> Option<(usize, Rect)> {
+        if !self.path.is_empty() || self.rows.is_empty() {
+            return None;
+        }
+        Some((self.least_lines(), self.bounds?))
+    }
+
+    /// Moves the wheel up or down as little as gives the list its fewest
+    /// lines under or over it. Where the pane is too low for that the wheel
+    /// goes aside and the list stands beside it, and where it is too narrow
+    /// as well the wheel is drawn smaller.
+    fn make_room(&mut self, pane: Rect) {
+        let least = self.least_lines();
+        let before = self.center;
+        let up_or_down = |menu: &MarkingMenu| {
+            let rim = menu.rim();
+            let list = list_height(least) + LIST_EDGE;
+            let highest = pane.min.y + rim + TITLE_ROOM;
+            let lowest = pane.max.y - rim - LABEL_ROOM;
+            let under = pane.max.y - list - LIST_BELOW - rim;
+            let over = pane.min.y + list + LIST_ABOVE + rim;
+            // Half a pixel, so the room is not a rounding short of it.
+            let near = |y: f32| (y - before.y).abs();
+            let under = (under >= highest).then(|| under.min(before.y).max(highest) - 0.5);
+            let over = (over <= lowest).then(|| over.max(before.y).min(lowest) + 0.5);
+            match (under, over) {
+                (Some(a), Some(b)) => Some(if near(a) <= near(b) { a } else { b }),
+                (a, b) => a.or(b),
+            }
+        };
+        if let Some(y) = up_or_down(self) {
+            self.center.y = y;
+            return;
+        }
+        let rim = self.rim();
+        let (left, right) = self.side_room(pane);
+        let beside = LIST_WIDTH + LIST_EDGE;
+        if 2.0 * rim + left + right + beside <= pane.width() {
+            // The list goes to the side the wheel has to move least for.
+            let first = pane.max.x - beside - right - rim;
+            let last = pane.min.x + beside + left + rim;
+            let x = self.center.x;
+            self.center.x = if (x - first).max(0.0) <= (last - x).max(0.0) {
+                x.min(first)
+            } else {
+                x.max(last)
+            };
+            return;
+        }
+        let list = list_height(least) + LIST_EDGE;
+        let room = pane.height() - TITLE_ROOM - LIST_BELOW - list - 1.0;
+        self.settle_in(pane, room / (2.0 * self.radius));
+        if let Some(y) = up_or_down(self) {
+            self.center.y = y;
+        }
+    }
+
+    /// The room for labels at the wheel's left and right: what neither side
+    /// can have whole is shared.
+    fn side_room(&self, pane: Rect) -> (f32, f32) {
+        let (left, right) = self.label_room();
+        let spare = (pane.width() - 2.0 * self.rim()).max(0.0);
+        let half = spare * 0.5;
+        (
+            left.min(half.max(spare - right)),
+            right.min(half.max(spare - left)),
+        )
+    }
+
+    /// How many lines of the list there is room for under the wheel, and
+    /// over it.
+    fn list_room(&self, pane: Rect) -> (usize, usize) {
+        let below = self.center.y + self.span(0).1 + LIST_BELOW;
+        let above = self.center.y - self.span(0).1 - LIST_ABOVE;
+        (
+            list_fits(pane.max.y - LIST_EDGE - below),
+            list_fits(above - pane.min.y - LIST_EDGE),
+        )
+    }
+
+    /// Where the list stands beside the wheel, clear of the labels there,
+    /// and how many lines it shows; `None` without the room.
+    fn list_beside(&self, pane: Rect) -> Option<(Rect, usize)> {
+        let rim = self.span(0).1;
+        let (left, right) = self.side_room(pane);
+        let after = self.center.x + rim + right;
+        let before = self.center.x - rim - left - LIST_WIDTH;
+        // A hair of play: the wheel was put just far enough aside.
+        let x = if after + LIST_WIDTH + LIST_EDGE <= pane.max.x + 0.5 {
+            after
+        } else if before >= pane.min.x + LIST_EDGE - 0.5 {
+            before
+        } else {
+            return None;
+        };
+        let shown = list_fits(pane.height() - 2.0 * LIST_EDGE)
+            .min(self.list_lines())
+            .clamp(1, LIST_ROWS);
+        // It stands as it is with every row closed, and high enough to have
+        // room for one that opens: the rows stay under the pointer then.
+        let lines = self.lines();
+        let closed = lines.iter().filter(|(row, _)| !self.rows[*row].sub).count();
+        let most = if self.rows.iter().any(|row| row.open.is_some()) {
+            LIST_ROWS
+        } else {
+            shown
+        };
+        let y = (self.center.y - list_height(closed.min(LIST_ROWS)) * 0.5)
+            .min(pane.max.y - LIST_EDGE - list_height(most))
+            .max(pane.min.y + LIST_EDGE);
+        Some((Rect::from_xywh(x, y, LIST_WIDTH, list_height(shown)), shown))
     }
 
     /// The room the outermost ring's labels need past its rim, at its left
@@ -609,6 +764,11 @@ impl MarkingMenu {
     /// it moves: what is under it was not what it pointed at.
     fn settle(&mut self, position: Vec2) {
         self.turned = false;
+        if self.pinned && !self.listed_well() {
+            // Back from a ring that had moved the wheel to where the list
+            // has no room.
+            self.fit();
+        }
         if self.pinned && std::mem::take(&mut self.moved) {
             self.slip = Vec2::default();
             // On a row it is on what it chose.
@@ -706,14 +866,15 @@ impl MarkingMenu {
     }
 
     /// Where the list is drawn and how many lines it shows: under the
-    /// wheel, above it when the pane has no room below, and never off the
-    /// pane. `None` when there is no list or a nested ring is open.
+    /// wheel, above it when the pane has no room below, beside it when there
+    /// is next to none above either, and never off the pane. `None` when
+    /// there is no list or a nested ring is open.
     pub fn list_rect(&self) -> Option<(Rect, usize)> {
         if !self.path.is_empty() || self.rows.is_empty() {
             return None;
         }
         let want = self.list_lines().min(LIST_ROWS);
-        let height = |rows: usize| rows as f32 * LIST_ROW + 2.0 * LIST_PAD;
+        let height = list_height;
         let below = self.center.y + self.span(0).1 + LIST_BELOW;
         let above = self.center.y - self.span(0).1 - LIST_ABOVE;
         let mut x = self.center.x - LIST_WIDTH * 0.5;
@@ -723,9 +884,12 @@ impl MarkingMenu {
                 x = x
                     .min(pane.max.x - LIST_WIDTH - LIST_EDGE)
                     .max(pane.min.x + LIST_EDGE);
-                let fits = |room: f32| ((room - 2.0 * LIST_PAD) / LIST_ROW).floor().max(0.0);
-                let under = fits(pane.max.y - LIST_EDGE - below) as usize;
-                let over = fits(above - pane.min.y - LIST_EDGE) as usize;
+                let (under, over) = self.list_room(pane);
+                if under.max(over) < self.least_lines() {
+                    if let Some(beside) = self.list_beside(pane) {
+                        return Some(beside);
+                    }
+                }
                 if under >= want {
                     (below, want)
                 } else if over >= want {
@@ -784,6 +948,16 @@ impl MarkingMenu {
         let Some((rect, _)) = self.list_rect() else {
             return false;
         };
+        if rect.min.x > self.center.x || rect.max.x < self.center.x {
+            // Beside the wheel, the way there is across.
+            let (left, right) = if rect.min.x > self.center.x {
+                (self.center.x, rect.max.x)
+            } else {
+                (rect.min.x, self.center.x)
+            };
+            let (top, foot) = (rect.min.y.min(self.center.y), rect.max.y.max(self.center.y));
+            return point.x >= left && point.x <= right && point.y >= top && point.y <= foot;
+        }
         let (lo, hi) = if rect.min.y > self.center.y {
             (self.center.y, rect.max.y)
         } else {
@@ -1165,7 +1339,8 @@ impl MarkingMenu {
             Gesture::Scroll { lines, .. } => {
                 // Wheel up brings the rows above into view. A trackpad
                 // sends fractions of a line, which add up to rows.
-                self.wheel -= lines * LIST_WHEEL_ROWS;
+                let shown = self.list_rect().map_or(0, |(_, shown)| shown);
+                self.wheel -= lines * wheel_step(shown);
                 let whole = self.wheel.trunc();
                 self.wheel -= whole;
                 self.scroll_list(whole as i64);
@@ -2335,6 +2510,76 @@ mod tests {
     }
 
     #[test]
+    fn a_list_shows_three_rows_and_the_wheel_shows_each_row_in_a_small_pane() {
+        // The panes of windows 760x520, 900x560 and 760x600 or so, and one
+        // that is only narrow.
+        for (width, height) in [
+            (760.0, 330.0),
+            (760.0, 372.0),
+            (900.0, 400.0),
+            (600.0, 372.0),
+            (600.0, 460.0),
+            (420.0, 700.0),
+        ] {
+            let pane = Rect::from_xywh(0.0, 27.0, width, height);
+            for (u, v) in [(0.5, 0.5), (0.02, 0.98), (0.98, 0.02), (0.3, 0.7)] {
+                let press = Vec2::new(pane.min.x + u * width, pane.min.y + v * height);
+                let mut m = MarkingMenu::open(menu().root, press);
+                m.set_rows(rows(9));
+                m.bounds = Some(pane);
+                m.fit();
+                let what = format!("{width}x{height} at {press:?}");
+                let (rect, shown) = m.list_rect().unwrap();
+                assert!(shown >= 3, "{what}: {shown} rows");
+                assert!(
+                    rect.min.x >= pane.min.x
+                        && rect.max.x <= pane.max.x
+                        && rect.min.y >= pane.min.y
+                        && rect.max.y <= pane.max.y,
+                    "{what}: {rect:?}"
+                );
+                let rim = m.rim();
+                assert!(m.center.x - rim >= pane.min.x && m.center.x + rim <= pane.max.x);
+                assert!(m.center.y - rim >= pane.min.y && m.center.y + rim <= pane.max.y);
+                let near = Vec2::new(
+                    m.center.x.clamp(rect.min.x, rect.max.x),
+                    m.center.y.clamp(rect.min.y, rect.max.y),
+                );
+                assert!(near.distance(m.center) > rim, "{what}: over the wheel");
+                // A held pointer reaches a row without opening a ring.
+                let to = m.target("row:op0").unwrap();
+                let slip = m.center - press;
+                for step in 1..=40 {
+                    let t = step as f32 / 40.0;
+                    let at = Vec2::new(
+                        press.x + (to.x - press.x) * t,
+                        press.y + (to.y - press.y) * t,
+                    );
+                    m.handle(&Gesture::MenuTrack { position: at });
+                    assert!(m.path.is_empty(), "{what}, moved {slip:?}, opened a ring");
+                }
+                // Each notch leaves a row of what showed before in view.
+                pin_at(&mut m, to.x, to.y);
+                let last = m.list_lines() - shown;
+                for _ in 0..40 {
+                    let top = m.list_top();
+                    m.handle(&Gesture::Scroll {
+                        position: to,
+                        lines: -1.0,
+                    });
+                    let by = m.list_top() - top;
+                    assert!(by < shown && (by >= 1 || top == last), "{what}: {by}");
+                }
+                assert_eq!(m.list_top(), last);
+            }
+        }
+        assert_eq!(
+            [0, 1, 2, 3, 4, 10].map(wheel_step),
+            [1.0, 1.0, 1.0, 2.0, 3.0, 3.0]
+        );
+    }
+
+    #[test]
     fn dragging_from_the_hub_onto_a_row_and_letting_go_chooses_it() {
         let mut m = listed(3);
         // The last row is a plain command: it closes the menu.
@@ -2471,6 +2716,21 @@ mod tests {
             }
         }
         rows
+    }
+
+    #[test]
+    fn a_list_beside_the_wheel_stays_where_it_is_when_a_row_opens() {
+        let mut m = MarkingMenu::open(menu().root, Vec2::new(380.0, 230.0));
+        m.bounds = Some(Rect::from_xywh(0.0, 27.0, 760.0, 397.0));
+        m.set_rows(with_tools(None));
+        m.fit();
+        let (closed, _) = m.list_rect().unwrap();
+        assert!((closed.min.y..closed.max.y).contains(&m.center.y), "beside");
+        for open in 0..6 {
+            m.set_rows(with_tools(Some(open)));
+            assert_eq!(m.list_rect().unwrap().0.min.y, closed.min.y);
+            assert_eq!(m.list_top(), 0);
+        }
     }
 
     #[test]

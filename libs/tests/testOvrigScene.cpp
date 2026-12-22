@@ -2154,6 +2154,90 @@ CheckVariantsAndVisibility(const char *layer)
     ovrig_scene_close(scene);
 }
 
+// A weaker layer's word on a prim changes where the prim comes among its
+// siblings. Taken back, whether by undo or because it was refused, the
+// siblings are in the order the files give again.
+void
+CheckOrderAfterTakingBack(const char *scratchArg)
+{
+    namespace fs = std::filesystem;
+    const fs::path scratch = fs::u8path(std::string(scratchArg) + "Order");
+    std::error_code ignored;
+    fs::remove_all(scratch, ignored);
+    fs::create_directories(scratch);
+    std::ofstream(scratch / "sub.usda", std::ios::binary)
+        << "#usda 1.0\n\nover \"World\"\n{\n    over \"Box\"\n    {\n"
+           "        double size = 3\n    }\n}\n";
+    const std::string look =
+        "    prepend variantSets = \"look\"\n    )\n    {\n"
+        "        variantSet \"look\" = {\n            \"red\" {\n"
+        "            }\n            \"blue\" {\n            }\n"
+        "        }\n    }\n";
+    std::ofstream(scratch / "shot.usda", std::ios::binary)
+        << "#usda 1.0\n(\n    subLayers = [\n        @./sub.usda@\n    ]\n)\n\n"
+           "def Xform \"World\"\n{\n    def Sphere \"Ball\"\n    {\n    }\n"
+           "    def Cube \"Box\"\n    {\n    }\n    def Xform \"Set\" (\n"
+           "    variants = {\n        string look = \"red\"\n    }\n"
+        << look << "    def Xform \"Free\" (\n" << look << "}\n";
+
+    ovrig_scene_desc_t desc;
+    std::memset(&desc, 0, sizeof(desc));
+    desc.abi_version = OVRIG_ABI_VERSION;
+    const std::string rootFile = (scratch / "shot.usda").generic_u8string();
+    desc.root_layer = ovrig_str_t{rootFile.data(), rootFile.size()};
+    ovrig_scene_t *scene = nullptr;
+    if (ovrig_scene_open(&desc, &scene) != OVRIG_OK || !scene) {
+        Check(false, "the stage for sibling order opens");
+        return;
+    }
+    uint32_t layers = 0;
+    ovrig_scene_layer_count(scene, &layers);
+    for (uint32_t i = 0; i < layers; ++i) {
+        ovrig_str_t identifier{nullptr, 0};
+        ovrig_scene_layer_identifier(scene, i, &identifier);
+        if (Of(identifier).find("sub.usda") != std::string::npos) {
+            ovrig_scene_set_edit_target(scene, i);
+        }
+    }
+    auto order = [&] {
+        uint32_t count = 0;
+        std::vector<ovrig_prim_info_t> raw(8);
+        ovrig_scene_prim_children(scene, Id(scene, "/World"), raw.data(), 8,
+                                  &count);
+        std::string names;
+        for (uint32_t i = 0; i < count && i < 8; ++i) {
+            names += Of(raw[i].name) + " ";
+        }
+        return names;
+    };
+    auto choose = [&](const char *prim) {
+        ovrig_edit_t *edit = nullptr;
+        ovrig_scene_begin_edit(scene, Str("Variant"), &edit);
+        ovrig_edit_set_variant(edit, Id(scene, prim), Str("look"), Str("blue"));
+        return ovrig_edit_commit(edit);
+    };
+    auto turnOff = [&](const char *prim) {
+        ovrig_edit_t *edit = nullptr;
+        ovrig_scene_begin_edit(scene, Str("Turn off"), &edit);
+        ovrig_edit_set_active(edit, Id(scene, prim), false);
+        return ovrig_edit_commit(edit);
+    };
+    const std::string was = "Box Ball Set Free ";
+    Check(order() == was, "a weaker layer's prim comes first");
+    Check(choose("/World/Set") == OVRIG_ERROR && order() == was,
+          "a refused variant leaves the siblings in their order");
+    const bool switched = choose("/World/Free") == OVRIG_OK;
+    const std::string now = order();
+    Check(switched && ovrig_scene_undo(scene) == OVRIG_OK && order() == was &&
+              ovrig_scene_redo(scene) == OVRIG_OK && order() == now &&
+              ovrig_scene_undo(scene) == OVRIG_OK && order() == was,
+          "undo of a variant puts the order back and redo takes it again");
+    Check(turnOff("/World/Free") == OVRIG_OK &&
+              ovrig_scene_undo(scene) == OVRIG_OK && order() == was,
+          "and so does undo of a prim turned off");
+    ovrig_scene_close(scene);
+}
+
 // libs/tests/arcs.usda: a shot whose hand references an asset.
 void
 CheckArcs(const char *layer)
@@ -6886,6 +6970,7 @@ main(int argc, char **argv)
         CheckFiles(argv[10]);
         CheckKeeping(argv[10]);
         CheckRename(argv[10]);
+        CheckOrderAfterTakingBack(argv[10]);
     }
     if (argc >= 11) {
         CheckLayerText(argv[10], argv[3]);

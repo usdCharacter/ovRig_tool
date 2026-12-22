@@ -537,15 +537,21 @@ impl ShapeEditor {
             || (neutral && entry.poses.iter().any(|p| !p.controls.is_empty()))
     }
 
+    /// How to get to a pose of an interpolator that Go cannot take the rig
+    /// to.
+    fn by_hand(&self, i: usize) -> String {
+        match self.entries[i].driver.as_str() {
+            "" => "pose the rig by hand".to_string(),
+            driver => format!("pose {driver} by hand"),
+        }
+    }
+
     /// Takes the rig to a pose, as one undo step.
     fn go(&mut self, ctx: &mut ToolContext<'_>, (i, k): (usize, usize)) -> Result<()> {
         let entry = &self.entries[i];
         let row = &entry.poses[k];
         if !self.can_go(i, k) {
-            let by_hand = match entry.driver.as_str() {
-                "" => "pose the rig by hand".to_string(),
-                driver => format!("pose {driver} by hand"),
-            };
+            let by_hand = self.by_hand(i);
             let why = format!(
                 "{} was recorded with no control values (rigExec:poseControls): {by_hand}",
                 row.name
@@ -660,8 +666,13 @@ impl ShapeEditor {
             1 => String::new(),
             n => format!(" and {} more", n - 1),
         };
+        let how = if self.can_go(i, p) {
+            "Go takes the rig there".to_string()
+        } else {
+            self.by_hand(i)
+        };
         format!(
-            "{} is set by the pose {} of {}{more}: Go takes the rig there",
+            "{} is set by the pose {} of {}{more}: {how}",
             shape.name, row.name, self.entries[i].name
         )
     }
@@ -1433,8 +1444,9 @@ impl Tool for ShapeEditor {
                 Ok(true)
             }
             Gesture::Scroll { position, lines } if self.hit(pane, *position).is_some() => {
-                let by = dock::wheel_rows(&mut self.wheel, *lines);
-                self.top = dock::scrolled(self.top, by, self.lines().len(), self.room());
+                let shown = self.room();
+                let by = dock::wheel_rows(&mut self.wheel, *lines, shown);
+                self.top = dock::scrolled(self.top, by, self.lines().len(), shown);
                 Ok(true)
             }
             Gesture::Cancel => Ok(self.cancel(ctx.scene)),
@@ -1467,6 +1479,10 @@ impl Tool for ShapeEditor {
             count,
             most: ROWS,
             row: ROW,
+            spare: match &self.field {
+                Some(_) => 0.0,
+                None => TextField::HEIGHT - ROW,
+            },
             hangs: true,
         };
         self.dock
@@ -1977,6 +1993,16 @@ mod tests {
         assert!(tool.scrub.is_none());
         let said = r.session.said.take().unwrap();
         assert!(said.contains("bent of ElbowSwing_L"), "{said}");
+        // Go is named where it works, and only there.
+        let (i, k) = tool.goal(Line::Shape(0)).unwrap();
+        assert!(tool.can_go(i, k) && said.ends_with(": Go takes the rig there"));
+        let controls = std::mem::take(&mut tool.entries[i].poses[k].controls);
+        let said = tool.held_by(0);
+        assert!(
+            !tool.can_go(i, k) && said.ends_with(": pose elbow by hand"),
+            "{said}"
+        );
+        tool.entries[i].poses[k].controls = controls;
         tool.on_gesture(&mut ctx(&mut r), &drag(dial, 2)).unwrap();
         // A tap on the chip goes back to every interpolator.
         let chip = tool.operator_box(r.view.rect);

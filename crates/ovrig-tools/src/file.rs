@@ -560,6 +560,7 @@ impl File {
         panel.go(&self.home());
         if purpose == Purpose::SaveAs {
             panel.name.set_text(&self.doc.name);
+            panel.ask_name();
         }
         panel.note = match (&self.desk, &self.fallback) {
             (_, Some(why)) => why.clone(),
@@ -574,6 +575,7 @@ impl File {
     fn go(&mut self, location: &str) {
         if let Some(panel) = self.panel() {
             panel.go(location);
+            panel.ask_name();
             self.unlisted = true;
         }
     }
@@ -885,6 +887,9 @@ impl File {
             (Ask::Overwrite { address, temp }, 0) => self.put(ctx.session, address, temp, false),
             (Ask::Overwrite { temp, .. }, _) => {
                 let _ = std::fs::remove_file(temp);
+                if let Some(panel) = self.panel() {
+                    panel.ask_name();
+                }
             }
             (Ask::Changed { layers, then }, 0) => self.send_save(ctx.session, layers, then),
             (Ask::Remote, 0) => self.open_panel(Purpose::SaveAs),
@@ -1245,6 +1250,7 @@ impl File {
                 self.go(&address::parent(&found).unwrap_or_default());
                 if let Some(panel) = self.panel() {
                     panel.name.set_text(&name);
+                    panel.ask_name();
                 }
             }
             _ => self.begin_open(ctx, found),
@@ -1274,6 +1280,7 @@ impl File {
                 };
                 if panel.purpose == Purpose::SaveAs {
                     panel.name.set_text(&row.name);
+                    panel.ask_name();
                     panel.error = None;
                 } else if !self.busy() {
                     self.begin_open(ctx, row.address);
@@ -2734,13 +2741,13 @@ mod tests {
             bench.line()
         );
         // The wrong type and an empty name are refused on the panel.
-        bench.tap("name");
+        assert!(bench.has("focus=name"), "{}", bench.line());
         bench.type_text("take.usdc", false);
         bench.tap("save");
         assert!(bench.has("error=true") && bench.requests.is_empty());
         // A tap on a file takes its name: saving over it asks.
         bench.tap("row:anim.usda");
-        assert!(bench.has("name=anim.usda"));
+        assert!(bench.has("name=anim.usda") && bench.has("focus=name"));
         bench.tap("save");
         assert!(bench.has("question=overwrite"), "{}", bench.line());
         assert_eq!(
@@ -2749,10 +2756,9 @@ mod tests {
             "the copy is written, the stage not yet moved"
         );
         bench.tap("answer:1");
-        assert!(bench.has("panel=save_as job=none"));
+        assert!(bench.has("panel=save_as job=none") && bench.has("focus=name"));
         assert_eq!(bench.dirty(), ["shot.usda"]);
         // A new name needs no extension and no question.
-        bench.tap("name");
         bench.type_text("take2", true);
         let take = bench
             .dir

@@ -429,7 +429,7 @@ evaluators and the authoring path.
 | Opinion stacks | `ovrig_scene_opinion_stacks` (`libs/ovrigScene/src/opinionStack.cpp`) lists every opinion on a prim and on each of its properties through the whole composition, strongest first, by walking the prim index's nodes in strength order and each node's layer stack: the layer, the arc that brought it (root layer, sublayer, session, reference, payload, inherit, specialize, variant) with the prim and layer that introduce the arc, the value as one clipped line, whether it wins, whether it is in the edit target, the layer's tree index when it can be an edit target, and for every opinion that loses a sentence that says to what ("Weaker sublayer than shot.usda", "A reference is weaker than local (anim.usda)"). A property nothing authors, or whose opinions are all blocked, ends with the schema's fallback as a row of its own. |
 | Layer text | `ovrig_scene_text_layers` lists the layers whose text can be shown: the session layer, the layer tree and every other layer the stage uses, with whether it can be written and a revision that moves on every `SdfNotice::LayersDidChange` for it. `ovrig_scene_layer_text` exports one to usda text and, given a prim or property path, the line its spec is written on, found by walking the exported text's own nesting and not by searching for a name. `ovrig_scene_apply_layer_text` parses text into an anonymous layer and, when it parses, copies across only the specs that differ, spec by spec, inside one change block as one undo step with the label it is given; a prim's variant sets are replaced with their prim. Text that does not parse changes nothing and comes back with the parser's line, column and message (`libs/ovrigScene/src/layerText.cpp`). |
 | Composition arcs | `ovrig_scene_arcs` lists the references, payloads, inherits, specializes and variant set names each layer in the tree authors on a prim, in list op order with the arm (explicit, prepend, append, delete), asset, target, layer offset and the variant selection. `ovrig_scene_arc_targets` lists the prims an arc can target, on the stage (classes only for an inherit) or in an asset resolved from the edit target. `ovrig_edit_add_arc` adds one to the edit target, creating the spec or variant set it needs, and refuses composition cycles and bad paths; `ovrig_edit_remove_arc` and `ovrig_edit_move_arc` remove or reorder one item in its own layer. All three are ordinary undoable edits. |
-| Variants | `ovrig_scene_variants` lists every choice of every variant set a prim has, whatever layer or arc brings the set, sets in strength order and choices by name, with the one the stage shows marked. `ovrig_edit_set_variant` selects one in the edit target as an undoable edit. |
+| Variants | `ovrig_scene_variants` lists every choice of every variant set a prim has, whatever layer or arc brings the set, sets in strength order and choices by name, with the one the stage shows marked. `ovrig_edit_set_variant` selects one in the edit target as an undoable edit; one a stronger layer overrules is refused and leaves the prims and their order as they were. |
 | Visibility | `ovrig_scene_visibility` says of the prims it is given, a tree's rows on show, whether each is visible, hidden by its own visibility at the current time, hidden by a prim above, or of a type that is never drawn. `ovrig_edit_set_visible` writes `inherited` or `invisible` in the edit target, as a sample at the current time where the visibility is sampled and as the default otherwise. It and `ovrig_edit_set_variant` are refused, and the layer left as it was, when a stronger layer keeps its own; the message names that layer. |
 | Channels | `ovrig_scene_channels` lists a control's rig-namespace attributes as the avar HUD shows them: translate, rotate and scale in schema order, then its own dials, then config, each with its kind, value type, unit (the stage's length unit, scaled by `unitScaleFactor`, or degrees), whether a mover drives it, whether it is keyed, its range (the rig's `limits` in `customData`, or a default for its kind) and the schema's fallback that a reset writes. Values are read with `attribute_value`. |
 | Deformers | `ovrig_scene_deformers` lists every mover whose `rigExec:moves` targets a `points` property, grouped by the prim it writes, with its type, its weight object, its composed `inputs:enabled` at the scene time and whether the session layer holds a toggle. `ovrig_scene_set_deformers_enabled` writes those toggles into the session layer and `ovrig_scene_reset_deformers` removes them; neither is an undo step. |
@@ -610,8 +610,13 @@ by `ovrig-overlay` into the overlay draw list and composited by the renderer:
   and the rest of the row. Rows are 28 pixels high; two short ones marked
   `MenuRow::half` share a line. The list shows ten lines and scrolls past
   that, by the wheel and, pinned, by a drag on it, with an arrow at each
-  end that has more. It sits under the wheel, or above it when the pane
-  has no room below, and never off the pane. Only the first ring shows it;
+  end that has more. A notch of the wheel moves three lines, but always
+  leaves one of those that showed in view (`wheel_step`, which every list
+  in the panels uses too). The list sits under the wheel, or above it when
+  the pane has no room below, and never off the pane. It always shows at
+  least three lines: in a pane too low for that the wheel moves up or down,
+  or goes aside with the list next to it, and is drawn smaller only where
+  the pane is too narrow for that as well. Only the first ring shows it;
   a wedge with a ring behind it does not open while the pen is on its way
   from the hub to the list. Tools fill it through `Tool::menu_rows`, after
   `Tool::menu_opening` lets them read the scene, and a row's command is
@@ -757,7 +762,10 @@ orders it, folders and USD layers (`.usd`, `.usda`, `.usdc`, `.usdz`)
 bright and other files dimmed and inert, and scrolls by the wheel and by a
 drag. A tap on the address opens it for a typed or pasted path or URL; what
 is typed first replaces what it held. Save as adds a file name field (a tap
-on a layer takes its name) and Save. While the storage has not answered
+on a layer takes its name) and Save. It opens with the name selected and
+the keyboard there, and again after a tap on a folder or a layer, so typing
+names the file, Return saves and Escape before anything is typed closes the
+panel. While the storage has not answered
 the list says "Loading..."; a failure is said in the panel. Close, Escape
 and a tap off the panel put it away. While it is open the tool is modal
 (`Tool::modal`): it is offered every gesture first, it claims the whole
@@ -844,9 +852,11 @@ people edit with you: see Live sessions under Libraries.
 
 `file.edit_text` opens a layer's usda text (`file/text_editor.rs`) in a
 panel docked down the viewport's left, 45% of it between 520 and 760
-pixels, so the stage stays in view beside it. In Rig: Prim and Layer it
-is narrower, never over the outliner, and says how wide it is in `Session::text_dock` so the
-opinions panel fits between it and the outliner, or is put away while
+pixels, so the stage stays in view beside it. Where the outliner is docked
+(Rig: Prim and Layer and Rig: Graph) it is narrower, never over the
+outliner; its buttons then share what width there is by the length of their
+words, and none is cut. It draws over the node graph. It says how wide it
+is in `Session::text_dock` so the opinions panel fits between it and the outliner, or is put away while
 there is no room for it. It is not modal: the
 viewport, the marking menu and the other panels work as before, and the
 notice moves over to the part of the viewport left clear. It opens on
@@ -1060,7 +1070,8 @@ opens the text editor on that layer with the caret on the spec's line
 copies the whole value (`ovrig_scene_opinion_value`; the row shows one
 clipped line), Copy layer path copies the layer's identifier, and Delete all
 in this layer removes the prim's spec from that layer, which always asks for
-a second tap. Where the app does not reach the system's clipboard (anywhere
+a second tap. In a narrow panel the buttons take a second or a third line
+rather than cut their words. Where the app does not reach the system's clipboard (anywhere
 but Windows) a copy is kept for the text editor here, and the note says so. An x or a button that cannot
 act is dimmed and says why when tapped: a fallback is nothing authored, the
 session layer and layers reached through an arc are not edited from here,
@@ -1218,7 +1229,9 @@ the operator's own shapes, each a dial: a drag previews its weight through
 the rig's overrides and sets it as one undo step when it ends, keyed at the
 current time when the weight is keyed already. A shape a pose or a connection
 sets shows its weight and does not drag: a drag on one says which pose of
-which interpolator sets it, and its Go is that pose's. A blend shape with no
+which interpolator sets it, and that Go takes the rig there, or, when that
+pose recorded no controls, which driver to pose by hand. Its Go is that
+pose's. A blend shape with no
 interpolators opens the list for its dials alone.
 
 `shape_editor::pose_readers` draws what the poses measure, at each driver
@@ -1388,7 +1401,7 @@ band runs either way through it: a "Full within" above its "Off beyond" is on
 above the plane and off below. The numbers behave alike: a drag previews through the rig's overrides, so the
 shells and the colours follow, and authors one edit when it ends; a tap
 types the number, held to what a drag can reach, as it does on every number
-of the panel. A curve volume has no shells: the scene does not give the
+of the panel. Tab takes the number being typed and opens the next one. A curve volume has no shells: the scene does not give the
 curve's points, so the panel names the curve it is measured from.
 
 **Skin.** A skin mover's panel shows its envelope composite like any
@@ -1663,8 +1676,10 @@ have a home in a corner of the pane, and `ovrig-tools::dock` keeps them off
 one another, off the weights and subsets panels, off the pucks and out from
 under the Edits box, whose place is `Viewport::notch`: a panel
 shortens its list to the room over its home, then stands beside what is in
-its way. One that has been dragged stays where it was put, and the others make
-way for it. The weights panel keeps off the Edits box and the pucks too, and
+its way. A panel keeps the place it was given while the pane and the other
+panels stay as they are: opening Find or a list that gets longer or shorter
+changes its height and never moves it sideways. One that has been dragged
+stays where it was put, and the others make way for it. The weights panel keeps off the Edits box and the pucks too, and
 scrolls under its header when that leaves it too little room. At 1000 by 600
 there is room for all four and the Paint half of the weights panel, not for
 its taller Select half.
@@ -1763,7 +1778,9 @@ rules alike, and the node stays selected. The graph has keys of its own in
 this workspace (`ovrig_input::graph_key`): Tab makes a node, L lays the nodes
 out, and ] and [ walk on and back from the selected node to a wire of it and
 from the wire to the node at its other end, bringing each into view. Wires
-that lead out of the container are not walked. Escape or a change of workspace puts back what a drag has moved.
+that lead out of the container are not walked. What the status line says of
+a command, such as that a node has no wire to walk along, goes with the next
+command of the graph or after five seconds, as a notice does. Escape or a change of workspace puts back what a drag has moved.
 
 ## Input
 

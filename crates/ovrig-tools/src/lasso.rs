@@ -91,7 +91,14 @@ impl Lasso {
         (outline.len() >= 3).then_some(outline)
     }
 
-    /// Drops the outline under way. Returns whether there was one.
+    /// A drag is over or another begins, so nothing is left of one whose
+    /// outline was dropped.
+    pub(crate) fn rest(&mut self) {
+        self.dropped = false;
+    }
+
+    /// Drops the outline under way, its drag still down. Returns whether
+    /// there was one.
     pub(crate) fn cancel(&mut self) -> bool {
         let had = self.outline.take().is_some();
         self.dropped |= had;

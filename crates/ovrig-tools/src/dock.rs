@@ -5,9 +5,12 @@
 //! list, the homes meet. A panel shortens its list to what is free over
 //! its home, and when that is not enough stands beside what is in the way.
 //! The pucks at the bottom right and the Edits box at the top right count
-//! as in the way, so no row is under them. A panel the user has dragged stays where it was put.
+//! as in the way, so no row is under them. Once it has a place a panel
+//! keeps it while the pane and the others stay as they are: a list that
+//! gets longer or shorter does it there. A panel the user has dragged
+//! stays where it was put.
 
-use ovrig_overlay::theme;
+use ovrig_overlay::{theme, wheel_step};
 use ovrig_scene::Scene;
 use ovrig_types::draw::DrawList;
 use ovrig_types::{font, PathId, Rect, Rgba, Vec2};
@@ -15,15 +18,13 @@ use ovrig_viewport::{Viewport, PUCK_RADIUS};
 
 /// The gap kept between a panel and what it stands beside.
 const GAP: f32 = 8.0;
-/// Rows a wheel notch scrolls.
-const WHEEL_ROWS: f32 = 3.0;
 /// Fewest rows a list is shortened to.
 const LEAST: usize = 3;
 const TRACK: Rgba = Rgba::new(1.0, 1.0, 1.0, 0.08);
 const THUMB: Rgba = Rgba::new(0.55, 0.56, 0.6, 1.0);
 
 /// Where a panel stands when nobody has dragged it.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct Dock {
     /// How far from its home it stands, to be clear of what is there.
     pub aside: Vec2,
@@ -31,6 +32,9 @@ pub(crate) struct Dock {
     room: Option<usize>,
     /// The mesh's panel when this last made way for it.
     floating: Option<Rect>,
+    /// What its place was found among, the pane first, and the rows the
+    /// list had then.
+    found: Option<(Vec<Rect>, usize)>,
 }
 
 /// What a panel measures: its home, with no rows, and its rows.
@@ -45,6 +49,9 @@ pub(crate) struct Wants {
     pub most: usize,
     /// Height of one.
     pub row: f32,
+    /// How much taller the rest of the panel may still get, as its find
+    /// box does when it opens.
+    pub spare: f32,
     /// It hangs from the top of the pane rather than standing on its
     /// bottom.
     pub hangs: bool,
@@ -72,7 +79,24 @@ impl Dock {
             others.push(pucks(viewport));
         }
         let least = LEAST.min(wants.most).max(1);
-        let head = wants.home.height() - wants.rows as f32 * wants.row;
+        let mut among = vec![pane];
+        among.extend(&others);
+        let kept = self.found.take().filter(|(was, _)| *was == among);
+        if let Some((_, count)) = kept {
+            // A list that is longer than when its place was found has to
+            // show enough of itself there, any other a row.
+            let few = if wants.count > count {
+                wants.count.min(least)
+            } else {
+                1
+            };
+            if let Some(rows) = self.fill(pane, &others, wants).filter(|r| *r >= few) {
+                self.room = Some(rows);
+                self.found = Some((among, count));
+                return;
+            }
+        }
+        let head = wants.home.height() + wants.spare - wants.rows as f32 * wants.row;
         let need = head + wants.row * wants.count.clamp(1, least) as f32;
         // What stands over the home, or hangs under it, cuts the list
         // short; what leaves less than the least room is stood beside.
@@ -130,6 +154,32 @@ impl Dock {
                 place.max.y - wants.home.max.y,
             )
         };
+        if let Some(rows) = self.fill(pane, &others, wants) {
+            self.room = Some(rows);
+        }
+        self.found = Some((among, wants.count));
+    }
+
+    /// The most rows the panel can show where it stands, clear of `others`;
+    /// `None` when it is not even clear with one.
+    fn fill(&self, pane: Rect, others: &[Rect], wants: &Wants) -> Option<usize> {
+        let head = wants.home.height() - wants.rows as f32 * wants.row;
+        let x = wants.home.min.x + self.aside.x;
+        (1..=wants.most.max(1)).rev().find(|rows| {
+            let height = head + wants.row * wants.count.clamp(1, *rows) as f32;
+            // The gap is kept on the side the list grows to.
+            let (top, bottom) = if wants.hangs {
+                let top = wants.home.min.y + self.aside.y;
+                (top, top + height + GAP)
+            } else {
+                let bottom = wants.home.max.y + self.aside.y;
+                (bottom - height - GAP, bottom)
+            };
+            let place = Rect::from_xywh(x, top, wants.home.width(), bottom - top);
+            top >= pane.min.y - 0.5
+                && bottom <= pane.max.y + 0.5
+                && others.iter().all(|other| shared(&place, other) < 0.5)
+        })
     }
 }
 
@@ -206,10 +256,11 @@ fn distinct(path: &str, others: &[String]) -> String {
     path.trim_start_matches('/').to_string()
 }
 
-/// The whole rows a wheel's motion scrolls, down the list when positive.
-/// A trackpad sends fractions of a line, which add up in `carry`.
-pub(crate) fn wheel_rows(carry: &mut f32, lines: f32) -> i64 {
-    *carry -= lines * WHEEL_ROWS;
+/// The whole rows a wheel's motion scrolls a list that shows `shown` of
+/// them, down the list when positive. A trackpad sends fractions of a line,
+/// which add up in `carry`.
+pub(crate) fn wheel_rows(carry: &mut f32, lines: f32, shown: usize) -> i64 {
+    *carry -= lines * wheel_step(shown);
     let whole = carry.trunc();
     *carry -= whole;
     whole as i64
@@ -301,6 +352,7 @@ mod tests {
             count,
             most: 14,
             row: 20.0,
+            spare: 0.0,
             hangs: false,
         }
     }
@@ -352,6 +404,67 @@ mod tests {
         let low = stood(&dock, &long);
         assert!(dock.rows(14) < 14 && low.min.y >= 300.0);
         assert!(viewport.claims.iter().all(|c| shared(c, &low) == 0.0));
+    }
+
+    #[test]
+    fn a_panel_keeps_its_place_while_its_list_and_its_find_box_change() {
+        let mut viewport = viewport();
+        // Under the home there is room for three rows with the find box closed
+        // and not with it open.
+        let mesh = Rect::from_xywh(500.0, 140.0, 480.0, 300.0);
+        viewport.claims.push(mesh);
+        // As the shape editor: hung from the top, its find box 22 taller
+        // when it is open.
+        let hung = |count: usize, open: bool| {
+            let rows = count.min(14);
+            let height = 46.0 + rows as f32 * 20.0 + if open { 22.0 } else { 0.0 };
+            Wants {
+                home: Rect::from_xywh(464.0, 16.0, 520.0, height),
+                rows,
+                count,
+                most: 14,
+                row: 20.0,
+                spare: if open { 0.0 } else { 22.0 },
+                hangs: true,
+            }
+        };
+        let place = |dock: &Dock, wants: &Wants| {
+            let rows = wants.count.min(dock.rows(14));
+            let head = wants.home.height() - wants.rows as f32 * 20.0;
+            Rect::from_xywh(
+                wants.home.min.x + dock.aside.x,
+                wants.home.min.y + dock.aside.y,
+                wants.home.width(),
+                head + rows as f32 * 20.0,
+            )
+        };
+        for most in [1, 2, 3, 4, 20] {
+            let mut dock = Dock::default();
+            dock.find(&viewport, Some(mesh), &hung(most, false));
+            let first = place(&dock, &hung(most, false));
+            assert_eq!(shared(&first, &mesh), 0.0);
+            for (count, open) in [
+                (most, true),
+                (1, true),
+                (0, true),
+                (most, true),
+                (most, false),
+            ] {
+                let wants = hung(count, open);
+                dock.find(&viewport, Some(mesh), &wants);
+                let now = place(&dock, &wants);
+                assert_eq!(now.min, first.min, "{count} of {most} rows, open {open}");
+                assert_eq!(shared(&now, &mesh), 0.0);
+                assert!(count == 0 || dock.rows(14) >= 1);
+            }
+        }
+        // The other panel gone, it is home.
+        let mut dock = Dock::default();
+        dock.find(&viewport, Some(mesh), &hung(20, false));
+        assert_ne!(dock.aside, Vec2::default());
+        viewport.claims.clear();
+        dock.find(&viewport, None, &hung(20, false));
+        assert_eq!(dock.aside, Vec2::default());
     }
 
     #[test]
@@ -411,8 +524,10 @@ mod tests {
     #[test]
     fn a_wheel_adds_up_and_stops_at_the_ends() {
         let mut carry = 0.0;
-        assert_eq!(wheel_rows(&mut carry, 0.2), 0);
-        assert_eq!(wheel_rows(&mut carry, 0.2), -1);
+        assert_eq!(wheel_rows(&mut carry, 0.2, 5), 0);
+        assert_eq!(wheel_rows(&mut carry, 0.2, 5), -1);
+        // Where three rows show, the last of them is still there after.
+        assert_eq!(wheel_rows(&mut 0.0, -1.0, 3), 2);
         assert_eq!(scrolled(0, -3, 20, 5), 0);
         assert_eq!(scrolled(2, 3, 20, 5), 5);
         assert_eq!(scrolled(14, 9, 20, 5), 15);

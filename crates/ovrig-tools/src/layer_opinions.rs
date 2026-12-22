@@ -60,8 +60,9 @@ const SECTION: f32 = 26.0;
 /// A key's row and an action: a pen's or a finger's target.
 const KEY: f32 = 40.0;
 const OPINION: f32 = 46.0;
-const ACTIONS: f32 = 98.0;
 const BUTTON: f32 = 40.0;
+/// From one line of the picked opinion's buttons to the next.
+const BUTTON_LINE: f32 = BUTTON + 6.0;
 /// The filter box's strip under the header, and where the rows begin.
 const FILTER: f32 = 32.0;
 const TOP: f32 = HEADER + FILTER;
@@ -129,12 +130,13 @@ pub enum Row {
 }
 
 impl Row {
-    fn height(self) -> f32 {
+    /// How tall it is in a panel `width` wide.
+    fn height(self, width: f32) -> f32 {
         match self {
             Row::Section(_) => SECTION,
             Row::Key(_) => KEY,
             Row::Opinion(_) => OPINION,
-            Row::Actions(_) => ACTIONS,
+            Row::Actions(_) => 6.0 + BUTTON_LINE * action_lines(width).len() as f32,
         }
     }
 }
@@ -157,8 +159,8 @@ pub enum Action {
     CopyLayer,
 }
 
-/// The buttons under a picked opinion, in two lines, with the word a
-/// script finds each by and its width. Clearing the opinion is the x in
+/// The buttons under a picked opinion, with the word a script finds each by
+/// and its width where there is room. Clearing the opinion is the x in
 /// front of it.
 const ACTION_LIST: [(Action, &str, &str, f32); 5] = [
     (Action::Show, "Show in text", "show", 124.0),
@@ -172,8 +174,43 @@ const ACTION_LIST: [(Action, &str, &str, f32); 5] = [
         172.0,
     ),
 ];
-/// How many of the buttons are in the first line.
-const FIRST_LINE: usize = 2;
+/// How far in from the row's left the buttons are.
+const ACTIONS_IN: f32 = 44.0;
+/// The least kept at either side of a button's word.
+const WORD_PAD: f32 = 4.0;
+
+/// How many of the buttons are in each line in a panel `width` wide: two
+/// lines, or three where their words would not fit in two.
+fn action_lines(width: f32) -> &'static [usize] {
+    let three = ACTION_LIST[2..].iter().map(|a| a.1);
+    if words_need(three) <= actions_room(width) {
+        &[2, 3]
+    } else {
+        &[2, 2, 1]
+    }
+}
+
+fn actions_room(width: f32) -> f32 {
+    width - ACTIONS_IN - PAD
+}
+
+/// The width a line of buttons with these words takes at the least.
+fn words_need<'a>(words: impl Iterator<Item = &'a str>) -> f32 {
+    let wide = |word: &str| font::width(word, 13.0) + 2.0 * WORD_PAD;
+    words.map(|word| wide(word) + PAD).sum::<f32>() - PAD
+}
+
+/// A button's words: shorter where the panel has no room for them beside
+/// the other one in the line.
+fn action_word(which: usize, width: f32) -> &'static str {
+    let (action, word, ..) = ACTION_LIST[which];
+    let beside = words_need(["Copy value", word].into_iter());
+    if action == Action::CopyLayer && beside > actions_room(width) {
+        "Copy path"
+    } else {
+        word
+    }
+}
 
 /// Whether an opinion is a prim spec's specifier: every spec has one, so
 /// its x removes the spec.
@@ -453,8 +490,9 @@ impl LayerOpinions {
         out
     }
 
-    fn content(&self) -> f32 {
-        let rows: f32 = self.rows().iter().map(|r| r.height()).sum();
+    /// How tall the rows are together in a panel `width` wide.
+    fn content(&self, width: f32) -> f32 {
+        let rows: f32 = self.rows().iter().map(|r| r.height(width)).sum();
         // An empty panel has one line to say so.
         rows.max(SECTION)
     }
@@ -476,8 +514,8 @@ impl LayerOpinions {
         // Beside the layer tree and the arcs, or between them.
         if let Some(column) = self.column.filter(|_| self.dock == 0.0) {
             let place = column.opinions();
-            let height = (grip::HEIGHT + TOP + self.content() + PAD).min(place.height());
             let width = WIDTH.min(place.width());
+            let height = (grip::HEIGHT + TOP + self.content(width) + PAD).min(place.height());
             let left = match column.stacked {
                 true => place.min.x,
                 false => place.max.x - width,
@@ -494,15 +532,15 @@ impl LayerOpinions {
             (crate::outliner::beside(pane), 48.0)
         };
         let room = (pane.height() - top - 72.0).max(grip::HEIGHT + TOP + KEY);
-        let height = (grip::HEIGHT + TOP + self.content() + PAD).min(room);
         // The text editor docked down the left has its part of the pane.
         let wide = (pane.width() - 16.0 - self.dock).max(NARROWEST);
         let width = WIDTH.min(wide).min(pane.width() - 16.0);
+        let height = (grip::HEIGHT + TOP + self.content(width) + PAD).min(room);
         Rect::from_xywh(pane.max.x - 8.0 - width, pane.min.y + top, width, height)
     }
 
     fn max_scroll(&self, panel: Rect) -> f32 {
-        (self.content() - (panel.height() - TOP - PAD)).max(0.0)
+        (self.content(panel.width()) - (panel.height() - TOP - PAD)).max(0.0)
     }
 
     /// Each row and where it is, scrolled.
@@ -511,8 +549,9 @@ impl LayerOpinions {
         self.rows()
             .into_iter()
             .map(|row| {
-                let rect = Rect::from_xywh(panel.min.x, y, panel.width(), row.height());
-                y += row.height();
+                let height = row.height(panel.width());
+                let rect = Rect::from_xywh(panel.min.x, y, panel.width(), height);
+                y += height;
                 (row, rect)
             })
             .collect()
@@ -613,21 +652,28 @@ impl LayerOpinions {
     }
 
     fn action_rects(row: Rect) -> [Rect; ACTION_LIST.len()] {
-        // Narrower in a narrow panel, in the same proportions.
-        let room = row.width() - 44.0 - PAD;
-        let fit = (room / 418.0).min(1.0);
-        let mut x = row.min.x + 44.0;
-        std::array::from_fn(|i| {
-            let line = usize::from(i >= FIRST_LINE);
-            if i == FIRST_LINE {
-                x = row.min.x + 44.0;
+        let room = actions_room(row.width());
+        let mut rects = [row; ACTION_LIST.len()];
+        let mut first = 0;
+        for (line, count) in action_lines(row.width()).iter().enumerate() {
+            let these = first..first + count;
+            // A button is as wide as its word needs at the least, and all
+            // in a line are given what is left in the same measure.
+            let need = |i: usize| font::width(action_word(i, row.width()), 13.0) + 2.0 * WORD_PAD;
+            let more = |i: usize| (ACTION_LIST[i].3 - need(i)).max(0.0);
+            let needed: f32 = these.clone().map(|i| need(i) + PAD).sum::<f32>() - PAD;
+            let wanted: f32 = these.clone().map(more).sum();
+            let share = ((room - needed) / wanted.max(1.0)).clamp(0.0, 1.0);
+            let y = row.min.y + 4.0 + line as f32 * BUTTON_LINE;
+            let mut x = row.min.x + ACTIONS_IN;
+            for i in these {
+                let width = need(i) + more(i) * share;
+                rects[i] = Rect::from_xywh(x, y, width, BUTTON);
+                x += width + PAD;
             }
-            let y = row.min.y + 4.0 + line as f32 * (BUTTON + 6.0);
-            let width = (ACTION_LIST[i].3 * fit).floor();
-            let rect = Rect::from_xywh(x, y, width, BUTTON);
-            x += width + PAD * fit;
-            rect
-        })
+            first += count;
+        }
+        rects
     }
 
     /// Whether the x on the prim's spec in `layer` was tapped just now, so
@@ -970,9 +1016,10 @@ impl LayerOpinions {
         let (top, bottom) = (panel.min.y + TOP, panel.max.y - PAD);
         let picked = self.picked_index();
         for (row, rect) in self.placed(panel) {
-            // A row shows whole or not at all: nothing is drawn over the
-            // header or past the panel's end.
-            if rect.min.y < top - 0.5 || rect.max.y > bottom + 0.5 {
+            // A row shows whole or not at all, and of the buttons each does:
+            // nothing is drawn over the header or past the panel's end.
+            let whole = |r: Rect| r.min.y >= top - 0.5 && r.max.y <= bottom + 0.5;
+            if !whole(rect) && !matches!(row, Row::Actions(_)) {
                 continue;
             }
             match row {
@@ -988,13 +1035,17 @@ impl LayerOpinions {
                 Row::Actions(index) => {
                     let opinion = &self.opinions[index];
                     let rects = Self::action_rects(rect);
-                    for (rect, (action, text, _, _)) in rects.iter().zip(ACTION_LIST) {
+                    let width = rect.width();
+                    for (which, (rect, (action, ..))) in rects.iter().zip(ACTION_LIST).enumerate() {
+                        if !whole(*rect) {
+                            continue;
+                        }
                         let can = refusal(action, opinion).is_none();
                         let armed = action == Action::RemoveSpec
                             && opinion.layer.is_some_and(|l| self.is_armed(l));
                         let fill = if armed { ARMED_BOX } else { BOX };
                         list.rect(*rect, 6.0, fill, theme::NONE, LAYER + 2);
-                        let text = &font::fit(text, rect.width() - 8.0, 13.0);
+                        let text = action_word(which, width);
                         let at = Vec2::new(
                             rect.min.x + (rect.width() - font::width(text, 13.0)) / 2.0,
                             rect.min.y + (BUTTON - 13.0) / 2.0 - 1.0,
@@ -1350,6 +1401,13 @@ impl LayerOpinions {
         };
         let rows = self.placed(panel);
         let (row, rect) = rows.iter().find(|(row, _)| wanted(row)).copied()?;
+        let rect = match row {
+            Row::Actions(_) => {
+                let which = ACTION_LIST.iter().position(|a| a.2 == what)?;
+                Self::action_rects(rect)[which]
+            }
+            _ => rect,
+        };
         // Scrolled into view when it is past either end.
         let (top, bottom) = (panel.min.y + TOP, panel.max.y - PAD);
         let shift = if rect.min.y < top {
@@ -1364,8 +1422,7 @@ impl LayerOpinions {
         let moved = self.scroll - before;
         let rect = Rect::from_xywh(rect.min.x, rect.min.y - moved, rect.width(), rect.height());
         if let Row::Actions(_) = row {
-            let which = ACTION_LIST.iter().position(|a| a.2 == what)?;
-            return Some(middle(Self::action_rects(rect)[which]));
+            return Some(middle(rect));
         }
         if what.starts_with("x:") {
             return Some(middle(x_rect(rect)));
@@ -1695,6 +1752,32 @@ mod tests {
         );
         bench.tap_on("key:avars:tx");
         assert!(!bench.has("key=avars:tx"), "a second tap closes it");
+    }
+
+    #[test]
+    fn the_buttons_words_read_whole_however_narrow_the_panel() {
+        for width in [NARROWEST, 262.0, 300.0, 380.0, 409.0, 420.0, WIDTH, 700.0] {
+            let row = Row::Actions(0);
+            let place = Rect::from_xywh(10.0, 20.0, width, row.height(width));
+            let rects = LayerOpinions::action_rects(place);
+            for (i, rect) in rects.iter().enumerate() {
+                let word = action_word(i, width);
+                assert!(font::width(word, 13.0) <= rect.width(), "{word} at {width}");
+                assert!(
+                    rect.max.x <= place.max.x - PAD + 0.5 && rect.max.y <= place.max.y,
+                    "{word} at {width}: {rect:?}"
+                );
+                for other in &rects[i + 1..] {
+                    assert!(
+                        other.min.x >= rect.max.x || other.min.y >= rect.max.y,
+                        "{word} at {width}"
+                    );
+                }
+            }
+        }
+        // At its own width it is two lines and every word is the long one.
+        assert_eq!(Row::Actions(0).height(WIDTH), 98.0);
+        assert_eq!(action_word(3, WIDTH), "Copy layer path");
     }
 
     #[test]
