@@ -437,6 +437,26 @@ ReadAnimLayerStack(const UsdPrim &prim, AnimLayerStack *out)
 }
 
 bool
+AnimLayerSwitch(const UsdPrim &prim, TfToken *attribute, VtValue *off)
+{
+    if (!prim) {
+        return false;
+    }
+    const bool layer = prim.GetTypeName() == T().layerType;
+    if (!layer && (prim.GetTypeName() != T().moverType ||
+                   prim.GetParent().GetTypeName() != T().layerType)) {
+        return false;
+    }
+    if (attribute) {
+        *attribute = layer ? T().influence : T().enabled;
+    }
+    if (off) {
+        *off = layer ? VtValue(0.0f) : VtValue(false);
+    }
+    return true;
+}
+
+bool
 IsLayerable(const UsdAttribute &attr)
 {
     if (!attr || !TfStringStartsWith(attr.GetName().GetString(), "avars:") ||
@@ -561,8 +581,7 @@ CarriedCurve(const std::vector<UsdAttribute> &below, const Solved &solve)
         const double span = *high - *low;
         const size_t l = size_t(low - held.begin());
         const size_t h = size_t(high - held.begin());
-        const double a =
-            span > kEpsilon ? (want[h] - want[l]) / span : 1.0;
+        const double a = span > kEpsilon ? (want[h] - want[l]) / span : 1.0;
         const double b = want[l] - a * held[l];
         bool fits = std::isfinite(a);
         for (size_t i = 0; fits && i < tests.size(); ++i) {
@@ -746,6 +765,22 @@ NewLayer(const AnimLayerStack &stack, UsdPrim scope, const std::string &label,
     return layer;
 }
 
+// The strongest layer that says `field` of the prim, or `key` of it.
+std::string
+Holder(const UsdPrim &prim, const TfToken &field,
+       const TfToken &key = TfToken())
+{
+    for (const SdfPrimSpecHandle &spec : prim.GetPrimStack()) {
+        const SdfLayerHandle layer = spec->GetLayer();
+        if (key.IsEmpty()
+                ? layer->HasField(spec->GetPath(), field)
+                : layer->HasFieldDictKey(spec->GetPath(), field, key)) {
+            return layer->GetDisplayName();
+        }
+    }
+    return "a stronger layer";
+}
+
 // Whether the layer just made active is: a stronger file can say another is.
 bool
 IsActiveNow(const UsdPrim &scope, const UsdPrim &layer, std::string *why)
@@ -754,8 +789,10 @@ IsActiveNow(const UsdPrim &scope, const UsdPrim &layer, std::string *why)
         VtValue(layer.GetName().GetString())) {
         return true;
     }
-    *why = "a stronger layer says which layer is active; edit that layer to "
-           "change it";
+    const std::string holder =
+        Holder(scope, SdfFieldKeys->CustomData, T().activeKey);
+    *why = holder + " says which animation layer is active; edit that layer to "
+                    "change it";
     return false;
 }
 
@@ -886,7 +923,9 @@ RemoveAnimLayer(const UsdPrim &layer, std::string *why)
         // target says it is gone.
         left.SetActive(false);
         if (stage->GetPrimAtPath(path).IsActive()) {
-            *why = "a stronger layer keeps it; edit that layer to remove it";
+            const std::string holder =
+                Holder(stage->GetPrimAtPath(path), SdfFieldKeys->Active);
+            *why = holder + " keeps it on; edit that layer to remove it";
             return false;
         }
     }
@@ -916,8 +955,9 @@ MoveAnimLayer(const UsdPrim &layer, bool up, std::string *why)
     const TfTokenVector want = Order(stack);
     stack.scope.SetChildrenReorder(want);
     if (stack.scope.GetChildrenReorder() != want) {
-        *why = "a stronger layer orders the layers; edit that layer to "
-               "change it";
+        const std::string holder = Holder(stack.scope, SdfFieldKeys->PrimOrder);
+        *why = holder +
+               " orders the animation layers; edit that layer to change it";
         return false;
     }
     return true;

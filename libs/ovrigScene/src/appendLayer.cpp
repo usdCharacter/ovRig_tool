@@ -1,13 +1,20 @@
 #include "appendLayer.h"
 
+#include "animLayers.h"
+
 #include "pxr/usd/sdf/attributeSpec.h"
 #include "pxr/usd/sdf/changeBlock.h"
+#include "pxr/usd/sdf/layerUtils.h"
 #include "pxr/usd/usd/prim.h"
+#include "pxr/usd/usd/primRange.h"
+#include "pxr/usd/usd/stagePopulationMask.h"
+#include "pxr/usd/usd/tokens.h"
 
 #include <algorithm>
 #include <cmath>
 #include <limits>
 #include <optional>
+#include <set>
 
 namespace ovrig {
 
@@ -19,7 +26,10 @@ struct Take {
     Samples samples;
     VtValue still;
 
-    bool Animated() const { return spline || !samples.empty(); }
+    bool Animated() const
+    {
+        return spline || !samples.empty();
+    }
 
     double First() const
     {
@@ -34,48 +44,142 @@ struct Take {
     }
 };
 
+// What an attribute says on a stage, its keys where `when` takes them.
 Take
-ReadTake(const SdfLayerHandle &layer, const SdfPath &path,
-         const SdfLayerOffset &when)
+ReadTake(const UsdAttribute &attr,
+         const SdfLayerOffset &when = SdfLayerOffset())
 {
     Take out;
-    for (const double time : layer->ListTimeSamplesForPath(path)) {
-        VtValue value;
-        if (layer->QueryTimeSample(path, time, &value)) {
+    switch (attr.GetResolveInfo().GetSource()) {
+    case UsdResolveInfoSourceTimeSamples:
+    case UsdResolveInfoSourceValueClips:
+        for (auto &[time, value] : ReadSamples(attr)) {
             out.samples.emplace(when * time, std::move(value));
         }
-    }
-    const SdfAttributeSpecHandle spec = layer->GetAttributeAtPath(path);
-    if (out.samples.empty() && spec && spec->HasSpline()) {
-        const TsSpline spline = spec->GetSpline();
+        break;
+    case UsdResolveInfoSourceSpline: {
+        TsSpline spline = attr.GetSpline();
+        spline.BakeInnerLoops();
         if (!spline.IsEmpty()) {
             out.spline =
                 MappedSpline(spline, spline.GetValueType(), 1.0, 0.0, when);
         }
+        break;
     }
-    if (!out.Animated() && spec && spec->HasDefaultValue()) {
-        out.still = spec->GetDefaultValue();
+    default:
+        break;
+    }
+    if (!out.Animated()) {
+        attr.Get(&out.still, UsdTimeCode::Default());
     }
     return out;
 }
 
-// What the attribute says without `source`: the strongest other layer that
-// gives it a value.
-Take
-Below(const UsdAttribute &attr, const SdfLayerHandle &source)
+// A layer and all it sublayers.
+SdfLayerRefPtrVector
+WithSublayers(const SdfLayerRefPtr &source)
 {
-    for (const auto &[spec, when] : attr.GetPropertyStackWithLayerOffsets()) {
-        if (spec->GetLayer() == source) {
-            continue;
-        }
-        Take take = ReadTake(spec->GetLayer(), spec->GetPath(), when);
-        if (take.Animated() || !take.still.IsEmpty()) {
-            return take;
+    SdfLayerRefPtrVector out{source};
+    for (size_t i = 0; i < out.size(); ++i) {
+        for (const std::string &sub : out[i]->GetSubLayerPaths()) {
+            const SdfLayerRefPtr layer = SdfLayer::FindOrOpen(
+                SdfComputeAssetPathRelativeToLayer(out[i], sub));
+            if (layer &&
+                std::find(out.begin(), out.end(), layer) == out.end()) {
+                out.push_back(layer);
+            }
         }
     }
-    Take none;
-    attr.Get(&none.still, UsdTimeCode::Default());
-    return none;
+    return out;
+}
+
+// Two stages beside the one that is open, of the prims the layer speaks of.
+// Its composition answers what each opinion comes to: arcs, clips, sublayers.
+struct Beside {
+    UsdStageRefPtr with;    // the layer over all others, in its own time
+    UsdStageRefPtr without; // the stage as it is without the layer
+};
+
+Beside
+OpenBeside(const UsdStageRefPtr &stage, const SdfLayerRefPtr &source,
+           const UsdStagePopulationMask &mask)
+{
+    const ArResolverContext context = stage->GetPathResolverContext();
+    std::vector<std::string> muted = stage->GetMutedLayers();
+    const std::string own = source->GetIdentifier();
+    muted.erase(std::remove(muted.begin(), muted.end(), own), muted.end());
+
+    const SdfLayerRefPtr over = SdfLayer::CreateAnonymous("append.usda");
+    over->SetTimeCodesPerSecond(source->GetTimeCodesPerSecond());
+    std::vector<std::string> under{own};
+    if (stage->GetRootLayer() != source) {
+        under.push_back(stage->GetRootLayer()->GetIdentifier());
+    }
+    over->SetSubLayerPaths(under);
+
+    Beside out;
+    out.with = UsdStage::OpenMasked(over, SdfLayerHandle(), context, mask,
+                                    UsdStage::LoadNone);
+    out.without =
+        UsdStage::OpenMasked(stage->GetRootLayer(), stage->GetSessionLayer(),
+                             context, mask, UsdStage::LoadNone);
+    for (const UsdStageRefPtr &each : {out.with, out.without}) {
+        if (each) {
+            each->SetInterpolationType(stage->GetInterpolationType());
+            each->SetLoadRules(stage->GetLoadRules());
+        }
+    }
+    if (out.with) {
+        out.with->MuteAndUnmuteLayers(muted, {});
+    }
+    if (out.without) {
+        muted.push_back(own);
+        out.without->MuteAndUnmuteLayers(muted, {});
+    }
+    return out;
+}
+
+bool
+HasValue(const SdfLayerHandle &layer, const SdfPath &path)
+{
+    return layer->HasField(path, SdfFieldKeys->Default) ||
+           layer->HasField(path, SdfFieldKeys->TimeSamples) ||
+           layer->HasField(path, SdfFieldKeys->Spline);
+}
+
+// The last key of the stage's own layers but `source`, where it shows.
+double
+LastKey(const UsdStageRefPtr &stage, const SdfLayerRefPtrVector &source)
+{
+    double last = -std::numeric_limits<double>::infinity();
+    std::set<SdfPath> seen;
+    for (const SdfLayerHandle &layer : stage->GetLayerStack()) {
+        if (std::find(source.begin(), source.end(), layer) != source.end()) {
+            continue;
+        }
+        const SdfLayerOffset when = stage->GetEditTargetForLocalLayer(layer)
+                                        .GetMapFunction()
+                                        .GetTimeOffset();
+        layer->Traverse(SdfPath::AbsoluteRootPath(), [&](const SdfPath &path) {
+            if (!path.IsPrimPropertyPath() ||
+                path.ContainsPrimVariantSelection() || !HasValue(layer, path) ||
+                !seen.insert(path).second) {
+                return;
+            }
+            const std::set<double> times = layer->ListTimeSamplesForPath(path);
+            if (!times.empty()) {
+                last = std::max(last, when * *times.rbegin());
+                return;
+            }
+            const SdfAttributeSpecHandle spec = layer->GetAttributeAtPath(path);
+            if (spec && spec->HasSpline() && !spec->GetSpline().IsEmpty()) {
+                last = std::max(
+                    last,
+                    when * spec->GetSpline().GetKnots().rbegin()->GetTime());
+            }
+        });
+    }
+    return last;
 }
 
 // The take as a spline: samples join in straight lines, as the stage reads
@@ -107,14 +211,35 @@ Within(double time, double from, double to)
     return time >= from - kSameTime && time <= to + kSameTime;
 }
 
+// The spline with the repeats of its extrapolation between its last key and
+// `until` as keys, and nothing repeating.
+TsSpline
+Unrolled(const TsSpline &spline, double until)
+{
+    if (spline.IsEmpty() || !spline.HasExtrapolatingLoops()) {
+        return spline;
+    }
+    TsSpline out = spline;
+    const double first = spline.GetKnots().begin()->GetTime();
+    const double last = spline.GetKnots().rbegin()->GetTime();
+    if (spline.GetPostExtrapolation().IsLooping()) {
+        if (until > last) {
+            out.SetKnots(
+                spline.GetKnotsWithLoopsBaked(GfInterval(first, until)));
+        }
+        out.SetPostExtrapolation(TsExtrapolation(TsExtrapHeld));
+    }
+    return out;
+}
+
 // The curve below up to the frame before `start`, then the take, then what
 // the curve below holds past the take's end.
 TsSpline
-JoinCurves(const Take &below, const TsSpline &take, double start, double end,
+JoinCurves(const Take &below, TsSpline take, double start, double end,
            const TfType &type)
 {
-    TsSpline out = AsSpline(below, type);
     const double before = start - 1.0;
+    TsSpline out = Unrolled(AsSpline(below, type), before);
     double value = out.IsEmpty() ? std::numeric_limits<double>::quiet_NaN()
                                  : CurveValue(out, before);
     if (out.IsEmpty() && !below.still.IsEmpty()) {
@@ -130,8 +255,34 @@ JoinCurves(const Take &below, const TsSpline &take, double start, double end,
             out.RemoveKnot(knot.GetTime());
         }
     }
+    const bool goesOn =
+        !out.IsEmpty() && out.GetKnots().rbegin()->GetTime() > end;
+    const double first = take.GetKnots().begin()->GetTime();
+    const double last = take.GetKnots().rbegin()->GetTime();
+    // The take is all there is between its first key and its last, on every
+    // attribute it holds: one whose keys start later or stop sooner shows
+    // what it does in the take, not a way there from the keys around it.
+    TsExtrapolation after = take.GetPostExtrapolation();
+    const double atStart = CurveValue(take, start);
+    const double atEnd = CurveValue(take, end);
+    if (first > start + kSameTime && std::isfinite(atStart)) {
+        AuthorKey(&take, start, atStart);
+    }
+    if (goesOn && last < end - kSameTime && std::isfinite(atEnd)) {
+        AuthorKey(&take, end, atEnd);
+    }
+    if (out.IsEmpty()) {
+        out.SetPreExtrapolation(take.GetPreExtrapolation());
+    }
     for (const TsKnot &knot : take.GetKnots()) {
         out.SetKnot(knot);
+    }
+    if (!goesOn) {
+        // What repeats after the take is the take.
+        if (after.IsLooping() && !after.loopBoundaryTime) {
+            after.loopBoundaryTime = first;
+        }
+        out.SetPostExtrapolation(after);
     }
     return out;
 }
@@ -157,7 +308,7 @@ Between(const UsdAttribute &attr, const Samples &samples, double time)
 }
 
 Samples
-JoinSamples(const UsdAttribute &attr, const Take &below, const Samples &take,
+JoinSamples(const UsdAttribute &attr, const Take &below, Samples take,
             double start, double end)
 {
     Samples out = below.samples;
@@ -174,6 +325,14 @@ JoinSamples(const UsdAttribute &attr, const Take &below, const Samples &take,
     for (auto it = out.begin(); it != out.end();) {
         it = Within(it->first, start, end) ? out.erase(it) : std::next(it);
     }
+    // As in JoinCurves: the take holds still outside its own keys.
+    if (take.begin()->first > start + kSameTime) {
+        take.emplace(start, take.begin()->second);
+    }
+    if (!out.empty() && out.rbegin()->first > end &&
+        take.rbegin()->first < end - kSameTime) {
+        take.emplace(end, take.rbegin()->second);
+    }
     out.insert(take.begin(), take.end());
     return out;
 }
@@ -186,15 +345,49 @@ PlanAppend(const UsdStageRefPtr &stage, const SdfLayerRefPtr &source,
            std::string *why)
 {
     *out = AppendPlan();
-    std::vector<SdfPath> paths;
-    source->Traverse(SdfPath::AbsoluteRootPath(), [&](const SdfPath &path) {
-        if (path.IsPrimPropertyPath() &&
-            !path.ContainsPrimVariantSelection() &&
-            source->GetAttributeAtPath(path)) {
-            paths.push_back(path);
+    const SdfLayerRefPtrVector layers = WithSublayers(source);
+    std::set<SdfPath> paths, prims, clipped;
+    for (const SdfLayerRefPtr &layer : layers) {
+        layer->Traverse(SdfPath::AbsoluteRootPath(), [&](const SdfPath &path) {
+            if (path.ContainsPrimVariantSelection()) {
+                return;
+            }
+            if (path.IsPrimPath()) {
+                prims.insert(path);
+                if (layer->HasField(path, UsdTokens->clips)) {
+                    clipped.insert(path);
+                }
+            } else if (path.IsPrimPropertyPath() &&
+                       layer->GetSpecType(path) == SdfSpecTypeAttribute &&
+                       HasValue(layer, path)) {
+                paths.insert(path);
+            }
+        });
+    }
+    UsdStagePopulationMask mask;
+    for (const SdfPath &path : prims) {
+        if (path.IsRootPrimPath()) {
+            mask.Add(path);
         }
-    });
-    std::sort(paths.begin(), paths.end());
+    }
+    const Beside beside = OpenBeside(stage, source, mask);
+    if (!beside.with || !beside.without) {
+        *why = "its stage does not open";
+        return false;
+    }
+    // What the layer's clips drive, which it may name nowhere.
+    for (const SdfPath &path : clipped) {
+        const UsdPrim top = beside.with->GetPrimAtPath(path);
+        for (const UsdPrim &prim :
+             top ? UsdPrimRange::AllPrims(top) : UsdPrimRange()) {
+            for (const UsdAttribute &attr : prim.GetAttributes()) {
+                if (attr.GetResolveInfo().GetSource() ==
+                    UsdResolveInfoSourceValueClips) {
+                    paths.insert(attr.GetPath());
+                }
+            }
+        }
+    }
 
     struct Pair {
         SdfPath path;
@@ -203,21 +396,63 @@ PlanAppend(const UsdStageRefPtr &stage, const SdfLayerRefPtr &source,
     std::vector<Pair> pairs;
     double first = std::numeric_limits<double>::infinity();
     double last = -first;
-    double shown = -first; // the last key of what is there already
+    double shown = LastKey(stage, layers);
+    // An animation layer the take brings, or adds a mover to, mixes with the
+    // frames before it too: it is off until the take starts.
+    std::set<SdfPath> switches;
+    for (const SdfPath &path : prims) {
+        TfToken name;
+        VtValue off;
+        const UsdPrim prim = beside.with->GetPrimAtPath(path);
+        const bool with = switches.count(path.GetParentPath());
+        if (!with && AnimLayerSwitch(prim, &name, &off) &&
+            !AnimLayerSwitch(beside.without->GetPrimAtPath(path), nullptr,
+                             nullptr) &&
+            stage->GetPrimAtPath(path)) {
+            const SdfPath at = path.AppendProperty(name);
+            Pair pair{at, ReadTake(prim.GetAttribute(name), when), Take()};
+            pair.below.still = off;
+            switches.insert(at);
+            switches.insert(path);
+            pairs.push_back(std::move(pair));
+        }
+    }
+    bool animated = false;
     for (const SdfPath &path : paths) {
-        Take take = ReadTake(source, path, when);
-        if (!take.Animated()) {
+        if (switches.count(path)) {
             continue;
         }
+        const UsdAttribute from = beside.with->GetAttributeAtPath(path);
+        if (!from) {
+            continue;
+        }
+        Take take = ReadTake(from, when);
         const UsdPrim prim = stage->GetPrimAtPath(path.GetPrimPath());
         if (!prim) {
-            ++out->skipped;
+            out->skipped += take.Animated();
             continue;
         }
-        Take below;
-        if (const UsdAttribute attr = prim.GetAttribute(path.GetNameToken())) {
-            below = Below(attr, source);
+        const UsdPrim under = beside.without->GetPrimAtPath(path.GetPrimPath());
+        const UsdAttribute there =
+            under ? under.GetAttribute(path.GetNameToken()) : UsdAttribute();
+        Take below = there ? ReadTake(there) : Take();
+        if (!take.Animated()) {
+            // A value with no keys is part of the take where the stage says
+            // another without it. One of a prim the layer itself makes is
+            // what that prim is.
+            if (take.still.IsEmpty() || !under || !under.IsDefined() ||
+                from.GetVariability() == SdfVariabilityUniform ||
+                (!below.Animated() && below.still == take.still)) {
+                continue;
+            }
+            if (take.still.IsArrayValued()) {
+                ++out->arrays;
+                continue;
+            }
+            pairs.push_back({path, std::move(take), std::move(below)});
+            continue;
         }
+        animated = true;
         first = std::min(first, take.First());
         last = std::max(last, take.Last());
         if (below.Animated()) {
@@ -225,7 +460,7 @@ PlanAppend(const UsdStageRefPtr &stage, const SdfLayerRefPtr &source,
         }
         pairs.push_back({path, std::move(take), std::move(below)});
     }
-    if (pairs.empty()) {
+    if (!animated) {
         *why = out->skipped ? "it animates only prims this stage does not have"
                             : "it holds no keys";
         return false;
@@ -237,19 +472,26 @@ PlanAppend(const UsdStageRefPtr &stage, const SdfLayerRefPtr &source,
     out->start = at;
     out->end = shift * last;
     for (Pair &pair : pairs) {
-        const SdfAttributeSpecHandle spec =
-            source->GetAttributeAtPath(pair.path);
-        const UsdAttribute attr = stage->GetAttributeAtPath(pair.path);
+        const UsdAttribute attr = beside.with->GetAttributeAtPath(pair.path);
         AppendedChannel channel;
         channel.path = pair.path;
-        channel.type = attr ? attr.GetTypeName() : spec->GetTypeName();
+        channel.type = attr.GetTypeName();
         channel.variability = SdfVariabilityVarying;
-        channel.custom = spec->IsCustom();
+        channel.custom = attr.IsCustom();
         channel.curve = pair.take.spline || pair.below.spline;
+        if (switches.count(pair.path) && shown > out->end + kSameTime) {
+            // What goes on after the take goes on without its layers.
+            pair.below.samples = {{out->start - 1.0, pair.below.still},
+                                  {out->end + 1.0, pair.below.still}};
+        }
+        if (!pair.take.Animated()) {
+            // It holds while the take plays.
+            pair.take.samples = {{first, pair.take.still}};
+        }
         if (channel.curve) {
             const TfType type = channel.type.GetType();
-            const TsSpline take = MappedSpline(AsSpline(pair.take, type), type,
-                                               1.0, 0.0, shift);
+            const TsSpline take =
+                MappedSpline(AsSpline(pair.take, type), type, 1.0, 0.0, shift);
             channel.spline =
                 JoinCurves(pair.below, take, out->start, out->end, type);
         } else {
@@ -257,8 +499,8 @@ PlanAppend(const UsdStageRefPtr &stage, const SdfLayerRefPtr &source,
             for (auto &[time, value] : pair.take.samples) {
                 take.emplace(shift * time, std::move(value));
             }
-            channel.samples = JoinSamples(attr, pair.below, take, out->start,
-                                          out->end);
+            channel.samples = JoinSamples(attr, pair.below, std::move(take),
+                                          out->start, out->end);
         }
         out->channels.push_back(std::move(channel));
     }

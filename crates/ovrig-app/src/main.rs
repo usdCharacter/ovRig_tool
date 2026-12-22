@@ -63,7 +63,7 @@ fn main() -> ExitCode {
             let name = file.rsplit('/').next().unwrap_or_default();
             match App::new(&options) {
                 Ok(mut app) => {
-                    app.session.said = Some(format!("{name} did not open: {}", error.message));
+                    app.session.said = Some(format!("{name} did not open: {}", error.reason()));
                     app
                 }
                 Err(error) => {

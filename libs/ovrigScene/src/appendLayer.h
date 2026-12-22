@@ -33,14 +33,16 @@ struct AppendPlan {
     double start = 0.0; // the first appended key
     double end = 0.0;   // the last one
     size_t skipped = 0; // attributes of prims the stage does not have
+    size_t arrays = 0;  // arrays it holds with no keys, which are left out
 };
 
 // Plans joining the animation of `source`, a layer whose times `when` takes to
-// the stage's, to what the stage shows without it. The first of its keys lands
-// at `at`, or, when that is NaN, a frame after the last key of the attributes
-// it animates. Keys already in the frames the take covers give way to it, and
-// up to there an attribute holds the value it had. False, with the reason,
-// when the layer animates nothing here.
+// the stage's, to what the stage shows without it. What it sublayers and the
+// clips it names are part of it. The first of its keys lands at `at`, or, when
+// that is NaN, a frame after the last key of the stage's other layers. Keys
+// already in the frames the take covers give way to it, and up to there an
+// attribute holds the value it had. False, with the reason, when the layer
+// animates nothing here.
 bool PlanAppend(const UsdStageRefPtr &stage, const SdfLayerRefPtr &source,
                 const SdfLayerOffset &when, double at, AppendPlan *out,
                 std::string *why);

@@ -53,6 +53,10 @@ SdfPathVector LayerMoverWeights(const UsdAttribute &avar);
 // The inputs:value of every mover on the avar: where its layers key it.
 SdfPathVector LayerMoverValues(const UsdAttribute &avar);
 
+// Whether `prim` is an animation layer or a mover of one, and then which of
+// its attributes turns it off, at what value. Either out may be null.
+bool AnimLayerSwitch(const UsdPrim &prim, TfToken *attribute, VtValue *off);
+
 // A layer's name as the stack shows it: its displayName, else its name.
 std::string AnimLayerName(const UsdPrim &layer);
 

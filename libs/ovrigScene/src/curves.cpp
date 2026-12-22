@@ -907,9 +907,13 @@ MappedSpline(const TsSpline &spline, const TfType &type, double a, double b,
     const double steep = a / stretch;
     TsSpline out(type);
     out.SetCurveType(spline.GetCurveType());
-    const auto beyond = [steep](TsExtrapolation extrapolation) {
+    const auto beyond = [steep, &when](TsExtrapolation extrapolation) {
         if (extrapolation.mode == TsExtrapSloped) {
             extrapolation.slope *= steep;
+        }
+        if (extrapolation.loopBoundaryTime) {
+            extrapolation.loopBoundaryTime =
+                when * *extrapolation.loopBoundaryTime;
         }
         return extrapolation;
     };
@@ -1431,7 +1435,8 @@ bool
 WriteSamples(const UsdAttribute &attr, const Samples &samples)
 {
     const UsdStagePtr stage = attr.GetStage();
-    const UsdEditTarget target = stage ? stage->GetEditTarget() : UsdEditTarget();
+    const UsdEditTarget target =
+        stage ? stage->GetEditTarget() : UsdEditTarget();
     const SdfLayerHandle layer = target.GetLayer();
     if (!layer) {
         return false;

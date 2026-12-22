@@ -1766,7 +1766,9 @@ CheckStackEdits(const char *scratchArg)
         ovrig_scene_attribute_value(scene, attribute, v, 3, &n);
         return v[n == 3 ? 1 : 0];
     };
-    const auto near = [](double a, double b) { return std::fabs(a - b) < 1e-6; };
+    const auto near = [](double a, double b) {
+        return std::fabs(a - b) < 1e-6;
+    };
     const auto append = [&](const char *name, double time) {
         ovrig_edit_t *edit = nullptr;
         ovrig_scene_begin_edit(scene, Str("Append"), &edit);
@@ -1811,7 +1813,8 @@ CheckStackEdits(const char *scratchArg)
           "one undo takes the join back and leaves no specs");
     ovrig_scene_time_range(scene, &range);
     Check(range.end == 10.0 && ovrig_scene_redo(scene) == OVRIG_OK &&
-              near(value(tx, 21.0), 25.0) && ovrig_scene_undo(scene) == OVRIG_OK,
+              near(value(tx, 21.0), 25.0) &&
+              ovrig_scene_undo(scene) == OVRIG_OK,
           "and the range with it; a redo joins it again");
     Check(append("second.usda", 6.0) == OVRIG_OK && near(value(tx, 5.0), 4.0) &&
               near(value(at, 5.0), 0.0) && near(value(at, 16.0), 2.0) &&
@@ -1830,7 +1833,8 @@ CheckStackEdits(const char *scratchArg)
                                       &plan) == OVRIG_OK &&
               plan.channels == 3 && plan.skipped == 1 && aim("polish.usda") &&
               append("second.usda", after) == OVRIG_OK &&
-              near(value(tx, 21.0), 25.0) && ovrig_scene_undo(scene) == OVRIG_OK &&
+              near(value(tx, 21.0), 25.0) &&
+              ovrig_scene_undo(scene) == OVRIG_OK &&
               ovrig_scene_set_layer_muted(scene, index("second.usda"), false) ==
                   OVRIG_OK,
           "a muted take joins as one that is on, but for what only it has");
@@ -1935,6 +1939,242 @@ CheckStackEdits(const char *scratchArg)
               LayerText(scene, "first.usda").find("10: (9, 0, 0)") ==
                   std::string::npos,
           "and is deleted");
+    ovrig_scene_close(scene);
+}
+
+// Joining takes that are more than keys on one set of attributes: channels
+// that start late, values with no keys, repeats, value clips, sublayers of the
+// take and animation layers. Then what leaves the stage with edits unsaved.
+void
+CheckJoinedTakes(const char *scratchArg)
+{
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::u8path(scratchArg) / "joined_takes";
+    std::error_code ignored;
+    fs::remove_all(dir, ignored);
+    fs::create_directories(dir, ignored);
+    const auto write = [&](const char *name, const char *text) {
+        std::ofstream(dir / name, std::ios::binary) << text;
+    };
+    write("polish.usda", "#usda 1.0\n");
+    write("only.usda", "#usda 1.0\nover \"A\"\n{\n"
+                       "    double alone.timeSamples = {1: 1, 4: 2}\n}\n");
+    write("body.usda",
+          "#usda 1.0\nover \"A\"\n{\n"
+          "    double tx.timeSamples = {1: 1, 24: 2}\n"
+          "    double ty.timeSamples = {11: -5, 15: -3}\n"
+          "    double tz = 3\n"
+          "    double same = 2\n"
+          "    int[] many = [1, 2]\n"
+          "    double loop.spline = {\n"
+          "        post: loop reset,\n"
+          "        1: 0; post linear,\n"
+          "        5: 4; post linear,\n    }\n}\n"
+          "over \"Box\"\n{\n"
+          "    double radius.timeSamples = {1: 1, 24: 2}\n}\n"
+          "over \"AnimLayers\"\n{\n"
+          "    def RigExecAnimLayer \"Fix\"\n    {\n"
+          "        uniform token rigExec:blend = \"replace\"\n    }\n}\n");
+    write("take.usda", "#usda 1.0\n(\n    subLayers = [@./body.usda@]\n)\n");
+    write("clip.usda", "#usda 1.0\nover \"Box\"\n{\n"
+                       "    double radius.timeSamples = {1: 8, 20: 3}\n}\n");
+    write("under.usda",
+          "#usda 1.0\nover \"A\"\n{\n"
+          "    double tx.timeSamples = {1: 0, 20: 4}\n"
+          "    double ty.timeSamples = {1: 0, 20: 4}\n"
+          "    double tz.timeSamples = {1: 0, 20: 1}\n}\n"
+          "over \"Box\" (\n    clips = {\n        dictionary default = {\n"
+          "            double2[] active = [(1, 0)]\n"
+          "            asset[] assetPaths = [@./clip.usda@]\n"
+          "            asset manifestAssetPath = @./clip.usda@\n"
+          "            string primPath = \"/Box\"\n"
+          "            double2[] times = [(1, 1), (20, 20)]\n"
+          "        }\n    }\n)\n{\n}\n");
+    write("base.usda",
+          "#usda 1.0\ndef Xform \"A\"\n{\n    custom double tx = 0\n"
+          "    custom double ty = 0\n    custom double tz = 0\n"
+          "    custom double same = 2\n    custom double loop = 0\n"
+          "    custom double alone = 0\n    custom int[] many = [0, 0]\n}\n"
+          "def Sphere \"Box\"\n{\n    double radius = 6\n}\n"
+          "def Scope \"AnimLayers\"\n{\n}\n");
+    write("root.usda",
+          "#usda 1.0\n(\n    startTimeCode = 1\n    endTimeCode = 20\n"
+          "    subLayers = [@./polish.usda@, @./only.usda@, @./take.usda@, "
+          "@./under.usda@, @./base.usda@]\n)\n");
+    write("cycle.usda", "#usda 1.0\n(\n    subLayers = [@./root.usda@]\n)\n");
+    ovrig_scene_desc_t desc;
+    std::memset(&desc, 0, sizeof(desc));
+    desc.abi_version = OVRIG_ABI_VERSION;
+    const std::string root = (dir / "root.usda").generic_u8string();
+    desc.root_layer = Str(root.c_str());
+    ovrig_scene_t *scene = nullptr;
+    if (ovrig_scene_open(&desc, &scene) != OVRIG_OK || !scene) {
+        Check(false, "the stage of fuller takes opens");
+        return;
+    }
+    const auto index = [&](const char *name) {
+        uint32_t count = 0;
+        ovrig_scene_layers(scene, nullptr, 0, &count);
+        std::vector<ovrig_layer_info_t> all(count);
+        ovrig_scene_layers(scene, all.data(), count, &count);
+        for (uint32_t i = 0; i < all.size(); ++i) {
+            if (Of(all[i].name) == name) {
+                return i;
+            }
+        }
+        return UINT32_MAX;
+    };
+    const auto at = [&](const char *path, double time, double want) {
+        ovrig_scene_set_time(scene, time);
+        double v = -99.0;
+        uint32_t n = 0;
+        ovrig_scene_attribute_value(scene, Id(scene, path), &v, 1, &n);
+        const bool same = std::fabs(v - want) < 1e-6;
+        if (!same) {
+            std::fprintf(stderr, "%s at %g is %g, not %g\n", path, time, v,
+                         want);
+        }
+        return same;
+    };
+    const auto append = [&](const char *name, double time) {
+        ovrig_edit_t *edit = nullptr;
+        ovrig_scene_begin_edit(scene, Str("Append"), &edit);
+        const ovrig_status_t queued =
+            ovrig_edit_append_layer(edit, index(name), time);
+        if (queued != OVRIG_OK) {
+            ovrig_edit_cancel(edit);
+            return queued;
+        }
+        return ovrig_edit_commit(edit);
+    };
+    const double after = std::nan("");
+    ovrig_append_plan_t plan;
+    std::memset(&plan, 0, sizeof(plan));
+    ovrig_scene_set_edit_target(scene, index("polish.usda"));
+    Check(ovrig_scene_append_plan(scene, index("only.usda"), after, &plan) ==
+                  OVRIG_OK &&
+              plan.start == 25.0 && plan.end == 28.0,
+          "after the last key is after every other layer's");
+    Check(ovrig_scene_append_plan(scene, index("take.usda"), after, &plan) ==
+                  OVRIG_OK &&
+              plan.start == 21.0 && plan.end == 44.0 && plan.arrays == 1,
+          "a take of sublayers has their keys, and says what arrays stay out");
+    Check(append("take.usda", after) == OVRIG_OK, "a fuller take joins");
+    Check(at("/A.tx", 10.5, 2.0) && at("/A.tx", 21.0, 1.0) &&
+              at("/A.tx", 44.0, 2.0),
+          "its keys come after those there");
+    Check(at("/A.ty", 20.0, 4.0) && at("/A.ty", 21.0, -5.0) &&
+              at("/A.ty", 31.0, -5.0) && at("/A.ty", 35.0, -3.0) &&
+              at("/A.ty", 44.0, -3.0),
+          "a channel whose keys start late holds from the join");
+    Check(at("/A.tz", 20.0, 1.0) && at("/A.tz", 21.0, 3.0) &&
+              at("/A.tz", 44.0, 3.0) &&
+              LayerText(scene, "polish.usda").find("same") == std::string::npos,
+          "a value with no keys holds from the join, where it is another");
+    Check(at("/A.loop", 20.0, 0.0) && at("/A.loop", 23.0, 2.0) &&
+              at("/A.loop", 27.0, 2.0) && at("/A.loop", 47.0, 2.0),
+          "what repeats after the take goes on repeating");
+    Check(at("/Box.radius", 1.0, 8.0) && at("/Box.radius", 20.0, 3.0) &&
+              at("/Box.radius", 21.0, 1.0) && at("/Box.radius", 44.0, 2.0),
+          "value clips below the take play up to the join");
+    Check(at("/AnimLayers/Fix.rigExec:influence", 5.0, 0.0) &&
+              at("/AnimLayers/Fix.rigExec:influence", 20.0, 0.0) &&
+              at("/AnimLayers/Fix.rigExec:influence", 21.0, 1.0) &&
+              at("/AnimLayers/Fix.rigExec:influence", 60.0, 1.0),
+          "an animation layer the take brings starts with it");
+    Check(ovrig_scene_undo(scene) == OVRIG_OK &&
+              LayerText(scene, "polish.usda").find("over") == std::string::npos,
+          "one undo takes all of it back");
+    Check(append("under.usda", 31.0) == OVRIG_OK &&
+              at("/Box.radius", 24.0, 2.0) && at("/Box.radius", 31.0, 8.0) &&
+              at("/Box.radius", 50.0, 3.0) &&
+              ovrig_scene_undo(scene) == OVRIG_OK,
+          "the clips of a take are part of it");
+    Check(append("polish.usda", after) == OVRIG_INVALID_ARGUMENT,
+          "a layer is not joined to itself");
+
+    const auto stack = [&](const char *name, ovrig_sublayer_op_t what,
+                           const char *path = "") {
+        ovrig_edit_t *edit = nullptr;
+        ovrig_scene_begin_edit(scene, Str("Stack"), &edit);
+        if (ovrig_edit_sublayer(edit, index(name), what, Str(path), 0.0, 1.0) !=
+            OVRIG_OK) {
+            ovrig_edit_cancel(edit);
+            return false;
+        }
+        return ovrig_edit_commit(edit) == OVRIG_OK;
+    };
+    Check(!stack("root.usda", OVRIG_SUBLAYER_ADD, "./cycle.usda"),
+          "a file that sublayers the layer is not added under it");
+
+    // The opinions of what only clips drive, and no taking clips away there.
+    ovrig_scene_set_layer_muted(scene, index("take.usda"), true);
+    const ovrig_path_id_t box = Id(scene, "/Box");
+    uint32_t count = 0;
+    ovrig_scene_opinion_stacks(scene, box, nullptr, 0, &count);
+    std::vector<ovrig_stack_opinion_t> rows(count);
+    ovrig_scene_opinion_stacks(scene, box, rows.data(), count, &count);
+    Check(std::any_of(rows.begin(), rows.end(),
+                      [](const ovrig_stack_opinion_t &row) {
+                          return Of(row.key) == "radius" &&
+                                 Of(row.value) == "value clips" && row.winning;
+                      }),
+          "value clips are listed for what they drive");
+    ovrig_edit_t *edit = nullptr;
+    ovrig_scene_begin_edit(scene, Str("Clear"), &edit);
+    Check(ovrig_edit_clear_opinion(edit, index("under.usda"), box,
+                                   OVRIG_OPINION_ATTRIBUTE,
+                                   Str("radius")) == OVRIG_INVALID_ARGUMENT,
+          "value clips are not cleared as one attribute's opinion");
+    ovrig_edit_cancel(edit);
+    ovrig_scene_set_layer_muted(scene, index("take.usda"), false);
+    ovrig_scene_begin_edit(scene, Str("Clear"), &edit);
+    Check(ovrig_edit_clear_opinion(edit, index("body.usda"), Id(scene, "/A"),
+                                   OVRIG_OPINION_ATTRIBUTE,
+                                   Str("loop")) == OVRIG_OK &&
+              ovrig_edit_commit(edit) == OVRIG_OK &&
+              LayerText(scene, "body.usda").find("loop reset") ==
+                  std::string::npos &&
+              ovrig_scene_undo(scene) == OVRIG_OK,
+          "a spline is cleared as samples are");
+
+    // What is taken out of the stage with edits its file does not have.
+    const auto dirty = [&] {
+        uint32_t count = 0;
+        ovrig_scene_file_layers(scene, nullptr, 0, &count);
+        std::vector<ovrig_file_layer_t> all(count);
+        ovrig_scene_file_layers(scene, all.data(), count, &count);
+        std::string said;
+        for (const ovrig_file_layer_t &layer : all) {
+            said += layer.dirty ? Of(layer.name) + " " : "";
+        }
+        return said;
+    };
+    const auto read = [&](const char *name) {
+        std::ifstream file(dir / name, std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(file), {});
+    };
+    const auto set = [&](const char *path, double time, double value) {
+        ovrig_edit_t *edit = nullptr;
+        ovrig_scene_begin_edit(scene, Str("Key"), &edit);
+        ovrig_edit_set_doubles(edit, Id(scene, path), time, &value, 1);
+        return ovrig_edit_commit(edit) == OVRIG_OK;
+    };
+    Check(dirty().empty(), "with all undone there is nothing to save");
+    ovrig_scene_set_edit_target(scene, index("body.usda"));
+    Check(set("/A.tx", 12.0, 77.0) && dirty() == "body.usda " &&
+              stack("take.usda", OVRIG_SUBLAYER_REMOVE) &&
+              dirty() == "root.usda body.usda ",
+          "a layer taken out with edits is still to be saved");
+    const std::string body = (dir / "body.usda").generic_u8string();
+    const ovrig_str_t paths[] = {Str(root.c_str()), Str(body.c_str())};
+    Check(ovrig_scene_save_layers(scene, paths, 2) == OVRIG_OK &&
+              read("body.usda").find("12: 77") != std::string::npos &&
+              dirty().empty(),
+          "a save writes it");
+    Check(ovrig_scene_undo(scene) == OVRIG_OK && dirty() == "root.usda " &&
+              at("/A.tx", 12.0, 77.0),
+          "and an undo of the removal leaves its file as it is");
     ovrig_scene_close(scene);
 }
 
@@ -2064,9 +2304,9 @@ CheckUnderStronger(const char *scratchArg, const char *stackLayer)
               overruled(stack("Fix", OVRIG_ANIM_LAYER_BLEND, "replace"),
                         "strong.usda keeps the blend of Held") &&
               overruled(stack("Fix", OVRIG_ANIM_LAYER_LOWER, ""),
-                        "orders the layers") &&
+                        "strong.usda orders the animation layers") &&
               overruled(stack("Base", OVRIG_ANIM_LAYER_ACTIVATE, ""),
-                        "which layer is active"),
+                        "strong.usda says which animation layer is active"),
           "an animation layer a stronger file holds is refused by name");
     Check(ovrig_edit_commit(stack("Base", OVRIG_ANIM_LAYER_RENAME, "Mine")) ==
                   OVRIG_OK &&
@@ -2753,7 +2993,8 @@ CheckOrderAfterTakingBack(const char *scratchArg)
            "def Xform \"World\"\n{\n    def Sphere \"Ball\"\n    {\n    }\n"
            "    def Cube \"Box\"\n    {\n    }\n    def Xform \"Set\" (\n"
            "    variants = {\n        string look = \"red\"\n    }\n"
-        << look << "    def Xform \"Free\" (\n" << look << "}\n";
+        << look << "    def Xform \"Free\" (\n"
+        << look << "}\n";
 
     ovrig_scene_desc_t desc;
     std::memset(&desc, 0, sizeof(desc));
@@ -4757,8 +4998,7 @@ CheckRename(const char *scratchArg)
 
     Check(rename("/Rig/Three", "Third") == OVRIG_ERROR,
           "a prim another layer has a part of is refused");
-    Check(rename("/Rig/Base", "Root") == OVRIG_ERROR,
-          "and one an arc names");
+    Check(rename("/Rig/Base", "Root") == OVRIG_ERROR, "and one an arc names");
     Check(rename("/Rig/Named", "Called") == OVRIG_ERROR,
           "and one a text names");
     Check(rename("/Rig/Two", "One") == OVRIG_INVALID_ARGUMENT &&
@@ -5290,7 +5530,9 @@ CheckAnimLayers(const char *layer)
         ovrig_scene_attribute_value(scene, attribute, &value, 1, &count);
         return value;
     };
-    const auto near = [](double a, double b) { return std::fabs(a - b) < 1e-6; };
+    const auto near = [](double a, double b) {
+        return std::fabs(a - b) < 1e-6;
+    };
     const auto key = [scene](ovrig_path_id_t attribute, double value) {
         ovrig_edit_t *e = nullptr;
         ovrig_scene_begin_edit(scene, Str("Key"), &e);
@@ -7664,6 +7906,7 @@ main(int argc, char **argv)
         CheckLive(argv[10]);
         CheckWeakerKeys(argv[10]);
         CheckStackEdits(argv[10]);
+        CheckJoinedTakes(argv[10]);
         CheckUnderStronger(argv[10], argv[7]);
     }
     {

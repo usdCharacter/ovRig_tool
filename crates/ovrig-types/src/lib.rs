@@ -91,6 +91,8 @@ pub fn reason(error: &str) -> String {
         "Error: ",
         "commit: ",
         "edit: ",
+        "append_plan: ",
+        "animation layers: ",
     ] {
         text = text.replace(lead, "");
     }
@@ -579,6 +581,8 @@ pub struct AppendPlan {
     pub channels: usize,
     /// Animated attributes whose prims the stage does not have.
     pub skipped: usize,
+    /// Arrays the layer sets with no keys, which are left out.
+    pub arrays: usize,
 }
 
 /// A change to a layer's list of sublayers (`ovrig_edit_sublayer`).
@@ -3136,6 +3140,18 @@ pub struct Primvar {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_reason_drops_the_calls_an_error_came_through() {
+        assert_eq!(
+            super::reason("InvalidArgument: append_plan: /Rig/arm.rx is in shot.usda"),
+            "arm.rx is in shot.usda"
+        );
+        assert_eq!(
+            super::reason("Error: commit: animation layers: polish is locked"),
+            "polish is locked"
+        );
+    }
+
     #[test]
     fn a_scaled_list_is_longer_and_keeps_its_angles() {
         use draw::{DrawList, Glass, PrimKind};

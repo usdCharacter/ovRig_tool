@@ -301,6 +301,7 @@ pub struct ovrig_append_plan_t {
     pub end: f64,
     pub channels: u32,
     pub skipped: u32,
+    pub arrays: u32,
 }
 
 /// `ovrig_sublayer_op_t`, a C enum: int-sized.
@@ -3107,7 +3108,8 @@ mod tests {
         assert_eq!(std::mem::size_of::<ovrig_mover_info_t>(), 40);
         assert_eq!(std::mem::size_of::<ovrig_limb_t>(), 376);
         assert_eq!(std::mem::size_of::<ovrig_space_switch_t>(), 96);
-        assert_eq!(std::mem::size_of::<ovrig_layer_info_t>(), 48);
+        assert_eq!(std::mem::size_of::<ovrig_layer_info_t>(), 72);
+        assert_eq!(std::mem::size_of::<ovrig_append_plan_t>(), 32);
         assert_eq!(std::mem::size_of::<ovrig_opinion_t>(), 72);
         assert_eq!(std::mem::size_of::<ovrig_file_layer_t>(), 40);
         assert_eq!(std::mem::size_of::<ovrig_stack_opinion_t>(), 168);

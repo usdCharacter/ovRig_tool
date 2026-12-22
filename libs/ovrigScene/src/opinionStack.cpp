@@ -386,6 +386,15 @@ ReadOpinionStacks(const UsdPrim &prim, const DescribeValue &describe)
             properties.emplace(property->GetName(), property->GetSpecType());
         }
     }
+    // What value clips drive may be named by no spec of the prim's.
+    if (ClipSite(prim, sites).layer) {
+        for (const UsdAttribute &attr : prim.GetAttributes()) {
+            if (attr.GetResolveInfo().GetSource() ==
+                UsdResolveInfoSourceValueClips) {
+                properties.emplace(attr.GetName(), SdfSpecTypeAttribute);
+            }
+        }
+    }
     for (const auto &[name, type] : properties) {
         const TfToken token(name);
         // An attribute's value: a default, time samples or a spline.

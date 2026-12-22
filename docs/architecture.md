@@ -1015,9 +1015,39 @@ Anim Layers ring does the same for pen and touch. The tree, the opinions
 and the arcs share the room the outliner leaves (`layer_stack::Column`):
 side by side in a wide window, one under the other in a narrow one, never
 over each other, and one with more rows than room scrolls by the wheel or a
-drag. Every other workspace shows a
+drag. The Layers ring also changes the stack: Add
+sublayer opens a form that takes a file, a time offset and a scale, and
+Arrange makes a sublayer stronger or weaker, retimes it or takes it out. A
+file that already holds the layer it would go under is refused, and a layer
+that is taken out keeps its unsaved edits until they are saved or undone.
+Every other workspace shows a
 badge naming the edit target and what is unsaved. A layer change bumps the session's structure
 epoch, since muting recomposes the stage.
+
+### Joining animation across layers
+
+USD does not play one layer after another: where two layers key the same
+attribute, the stronger one's keys replace the weaker one's whole. Two parts
+of ovRig make up for that.
+
+Keying, nudging or retiming on a stronger layer an attribute that a weaker
+layer animates first copies the weaker keys up in the same undo step, so the
+rest of the curve stays. When a layer stronger than the edit target holds
+the attribute, the edit is refused with that layer's name instead of landing
+where nobody sees it.
+
+Append take joins a sublayer's animation on to the edit target's
+(`ovrig_edit_append_layer`, `libs/ovrigScene/src/appendLayer.cpp`), after the
+stage's last key or at the current frame. Each channel gets the keys the
+stage shows up to the join and the take's from there on, moved in time and
+written to the edit target, and the frame range grows to hold them. Time
+samples, splines with their tangents and loops, value clips and animation
+layers are all read. A channel the take holds still is keyed at the join
+where it differs; one it does not touch is left alone. The take's own file is
+not written. The edit target must be stronger than the take, so its own row
+is not in the ring. Arrays with no keys and prims the stage does not have are
+left out, and the notice counts them. `ovrig_scene_append_plan` answers what
+a join would do before it is made.
 
 ## Prim outliner
 

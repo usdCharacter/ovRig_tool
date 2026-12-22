@@ -1225,7 +1225,7 @@ impl File {
         self.looked = (self.looked + 1) % LOOK_EVERY;
         if let Some(command) = self.deferred.take() {
             if let Err(error) = self.run(ctx, command) {
-                ctx.session.said = Some(error.message);
+                ctx.session.said = Some(error.reason());
             }
         }
     }

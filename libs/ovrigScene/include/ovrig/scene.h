@@ -1806,6 +1806,7 @@ typedef struct ovrig_append_plan {
     double end;        /* and of the last */
     uint32_t channels; /* attributes it would key */
     uint32_t skipped;  /* those of prims the stage does not have */
+    uint32_t arrays;   /* arrays the layer sets with no keys, left out */
 } ovrig_append_plan_t;
 OVRIG_API ovrig_status_t ovrig_scene_append_plan(ovrig_scene_t *scene,
                                                  uint32_t layer_index,
@@ -1815,9 +1816,12 @@ OVRIG_API ovrig_status_t ovrig_scene_append_plan(ovrig_scene_t *scene,
  * the stage shows without it, and writes the result to the edit target as one
  * undo step. Sublayers never add up, the strongest one that animates an
  * attribute wins at every frame, so this is how two takes play one after the
- * other. The layer's first key lands at `time`; NaN puts it a frame after the
- * last key of what it animates. Keys already in the frames it covers give way,
- * and an attribute holds its value up to the join. The end of the stage's time
+ * other. What the layer sublayers and the value clips it names come along. Its
+ * first key lands at `time`; NaN puts it a frame after the last key of the
+ * stage's other layers. Keys already in the frames it covers give way, and an
+ * attribute holds its value up to the join. A value it sets with no keys is
+ * keyed at the join where the stage says another; an animation layer it brings
+ * has no influence before. The end of the stage's time
  * range moves out to the last key. Refused when a stronger layer, the
  * joined one among them, would hide the result. */
 OVRIG_API ovrig_status_t ovrig_edit_append_layer(ovrig_edit_t *edit,
@@ -1844,8 +1848,9 @@ OVRIG_API ovrig_status_t ovrig_edit_sublayer(ovrig_edit_t *edit,
                                              double scale);
 /* Removes one opinion, as ovrig_scene_opinions reports it, from a layer of
  * the tree, whatever the edit target: a metadata field, an attribute's
- * default and samples, its connections or a relationship's targets. The
- * layer must be on (OVRIG_INVALID_ARGUMENT otherwise); a layer with no such
+ * default, samples and spline, its connections or a relationship's targets.
+ * What value clips play has no opinion of its own to remove, and is refused.
+ * The layer must be on (OVRIG_INVALID_ARGUMENT otherwise); a layer with no such
  * opinion fails the commit with OVRIG_NOT_FOUND. */
 OVRIG_API ovrig_status_t ovrig_edit_clear_opinion(ovrig_edit_t *edit,
                                                   uint32_t layer_index,

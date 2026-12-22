@@ -221,7 +221,7 @@ pub const PRESENTED: f64 = 1e-9;
 /// it stands all the same.
 pub fn present_or_say(scene: &mut dyn Scene, session: &mut Session, controls: &[PathId]) {
     if let Err(error) = present(scene, session, controls) {
-        session.said = Some(error.message);
+        session.said = Some(error.reason());
     }
 }
 

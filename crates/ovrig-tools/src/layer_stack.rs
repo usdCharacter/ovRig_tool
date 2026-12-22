@@ -548,6 +548,11 @@ impl LayerStack {
                 plan.skipped
             ));
         }
+        match plan.arrays {
+            0 => {}
+            1 => said.push_str(". 1 array with no keys left out"),
+            n => said.push_str(&format!(". {n} arrays with no keys left out")),
+        }
         let command = Command::AppendLayer {
             layer: index as u32,
             time,
@@ -632,8 +637,9 @@ impl LayerStack {
                 .map(|(act, label)| MenuItem::new(&format!("{id}.{act}.{i}"), label))
                 .collect::<Vec<_>>()
         };
+        // The layer edits go to is the one the rest are joined to.
         let takes: Vec<MenuItem> = subs()
-            .filter(|(_, l)| !l.missing)
+            .filter(|(_, l)| !l.missing && !l.edit_target)
             .map(|(i, l)| {
                 let when = [
                     ("append", "After the last key"),
@@ -1282,6 +1288,39 @@ mod tests {
             pane,
             Vec2::new(700.0, 500.0)
         ));
+    }
+
+    #[test]
+    fn the_append_ring_offers_every_layer_but_the_one_edits_go_to() {
+        let mut scene = NullScene::new();
+        let mut session = in_tree(&scene);
+        let mut tool = tool();
+        run(&mut tool, &mut scene, &mut session);
+        let takes = |tool: &dyn Tool, session: &Session| -> Vec<String> {
+            let menu = tool.menu_items(session);
+            let ring = menu[0].children.iter().find(|i| i.label == "Append take");
+            ring.expect("the ring is there")
+                .children
+                .iter()
+                .map(|i| i.label.clone())
+                .collect()
+        };
+        assert_eq!(
+            takes(tool.as_ref(), &session),
+            ["anim.usda", "rig.usda", "rig_face.usda", "model.usda"]
+        );
+        let mut ctx = ToolContext {
+            session: &mut session,
+            scene: &mut scene,
+            view: &Default::default(),
+        };
+        assert!(tool.on_command(&mut ctx, "layer_stack.target.1").unwrap());
+        ovrig_scene::land_here(&mut scene, &mut session).unwrap();
+        run(&mut tool, &mut scene, &mut session);
+        assert_eq!(
+            takes(tool.as_ref(), &session),
+            ["rig.usda", "rig_face.usda", "model.usda"]
+        );
     }
 
     #[test]

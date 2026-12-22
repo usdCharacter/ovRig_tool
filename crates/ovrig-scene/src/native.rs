@@ -1872,6 +1872,7 @@ impl Scene for NativeScene {
             end: raw.end,
             channels: raw.channels as usize,
             skipped: raw.skipped as usize,
+            arrays: raw.arrays as usize,
         })
     }
 
