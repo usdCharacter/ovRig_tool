@@ -260,13 +260,19 @@ pub fn control_at(
     view: &ViewState,
     position: Vec2,
 ) -> Option<PathId> {
-    if !active(session) {
+    if !active(session) || under_a_panel(session, position) {
         return None;
     }
     let mut wires = ControlWires::default();
     wires.refresh(scene, session);
     wires.project(scene, session, view);
     wires.control_at(position)
+}
+
+/// Whether a window position is on a panel docked over the viewport, where
+/// the wires behind it cannot be seen.
+fn under_a_panel(session: &Session, position: Vec2) -> bool {
+    session.panels.iter().any(|panel| panel.contains(position))
 }
 
 impl Tool for ControlWires {
@@ -286,6 +292,11 @@ impl Tool for ControlWires {
         else {
             return Ok(false);
         };
+        // A panel drawn over the viewport covers the wires under it, so a
+        // tap there is the panel's.
+        if under_a_panel(ctx.session, *position) {
+            return Ok(false);
+        }
         self.refresh(ctx.scene, ctx.session);
         self.project(ctx.scene, ctx.session, ctx.view);
         let Some(control) = self.control_at(*position) else {
@@ -424,6 +435,29 @@ mod tests {
         };
         assert!(tool.on_gesture(&mut ctx(&mut r), &tap(at, shift)).unwrap());
         assert!(r.session.selection.items().is_empty());
+    }
+
+    #[test]
+    fn a_tap_on_a_wire_behind_a_panel_is_the_panels() {
+        let mut r = rig();
+        let mut tool = ControlWires::default();
+        let mut viewport = Viewport::new(Box::new(NullRenderer::new(800, 600)), 800, 600);
+        tool.draw(&mut ctx(&mut r), &mut viewport).unwrap();
+        let control = tool.drawn[0].control;
+        let at = on_wire(&tool, control);
+        // The outliner, say, docked over the wire.
+        r.session.panels = vec![Rect::from_xywh(at.x - 40.0, at.y - 10.0, 80.0, 20.0)];
+        assert!(!tool
+            .on_gesture(&mut ctx(&mut r), &tap(at, Modifiers::default()))
+            .unwrap());
+        assert!(r.session.selection.items().is_empty());
+        let view = r.view.clone();
+        assert_eq!(control_at(&mut r.scene, &r.session, &view, at), None);
+        r.session.panels.clear();
+        assert_eq!(
+            control_at(&mut r.scene, &r.session, &view, at),
+            Some(control)
+        );
     }
 
     #[test]

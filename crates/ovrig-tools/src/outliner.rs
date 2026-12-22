@@ -2535,6 +2535,82 @@ mod tests {
     }
 
     #[test]
+    fn after_a_word_is_chosen_a_tap_on_another_value_opens_its_field() {
+        // Lesson 1 of the rigging course: pick a ring's plane normal from
+        // the chooser, then tap its offset to type three numbers.
+        let (mut scene, mut session) = setup();
+        let root = scene.path_id("/Rig/Root_ctl").unwrap();
+        let spine = scene.path_id("/Rig/Spine_ctl").unwrap();
+        let mut commands = Vec::new();
+        for prim in [root, spine] {
+            for (name, type_name) in [("guide:offset", "double3"), ("guide:planeNormal", "token")] {
+                commands.push(Command::CreateAttribute {
+                    prim,
+                    name: name.into(),
+                    type_name: type_name.into(),
+                });
+            }
+        }
+        scene
+            .apply(&Transaction {
+                label: "Guides".into(),
+                commands,
+            })
+            .unwrap();
+        session.selection.apply(SelectMode::Replace, &[root, spine]);
+        let view = view();
+        let mut tool = tool();
+        draw(&mut tool, &mut scene, &mut session);
+        let tap_on =
+            |tool: &mut Box<dyn Tool>, scene: &mut NullScene, session: &mut Session, what: &str| {
+                let at = tool
+                    .target(pane(), what)
+                    .unwrap_or_else(|| panic!("no {what}"));
+                let taken = tool
+                    .on_gesture(
+                        &mut ToolContext {
+                            session: &mut *session,
+                            scene: &mut *scene,
+                            view: &view,
+                        },
+                        &tap(at),
+                    )
+                    .unwrap();
+                draw(tool, scene, session);
+                taken
+            };
+        for what in ["arrow:Rig", "attrs:Root_ctl"] {
+            if tool.target(pane(), "value:Root_ctl.guide:offset").is_some() {
+                break;
+            }
+            if what == "arrow:Rig" && tool.target(pane(), "attrs:Root_ctl").is_some() {
+                continue;
+            }
+            assert!(tap_on(&mut tool, &mut scene, &mut session, what));
+        }
+        assert!(tap_on(
+            &mut tool,
+            &mut scene,
+            &mut session,
+            "value:Root_ctl.guide:planeNormal"
+        ));
+        assert!(tool.wants_text());
+        assert!(tap_on(&mut tool, &mut scene, &mut session, "choice:Z"));
+        assert!(!tool.wants_text());
+        assert!(
+            tap_on(
+                &mut tool,
+                &mut scene,
+                &mut session,
+                "value:Root_ctl.guide:offset"
+            ),
+            "the tap on the offset is the outliner's"
+        );
+        assert!(tool.wants_text(), "the offset's field opens");
+        assert_eq!(session.selection.items(), &[root, spine]);
+    }
+
+    #[test]
     fn a_typed_word_must_be_one_the_schema_allows() {
         let allowed: Vec<String> = ["X", "Y", "Z"].iter().map(|w| w.to_string()).collect();
         assert_eq!(parse_word(" z ", &allowed), Ok("Z".to_string()));
