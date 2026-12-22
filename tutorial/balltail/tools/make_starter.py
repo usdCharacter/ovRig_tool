@@ -31,15 +31,12 @@ The controls, nested as an animator wants them:
           Tail3           carries every piece after it (FK), and turning
             Tail4         all four the same way curls the tail
 
-The tail is one smooth swell of volume: it leaves the ball's side high up,
-narrow (about a sixth of the ball's width), flares out to its fullest,
-about half the ball's width, a third of the way along, then tapers in to a
-point about one and a half ball widths out, the last stretch cream. Each
-of the four pieces is the part of that swell from its root to the next,
-rigid, with a round joint at its root the size of the tail there, carried
-by its own matrix mover; the cream point rides on Tail4 with a mover of its
-own. Each piece reaches a little into the next one's joint, so a bend
-shows no gap. Each tail control's circle is drawn
+The tail is one smooth mesh traced from a side-on sketch: pinched where it
+leaves the ball's side, it flares out to nearly the ball's own height and
+tapers to a hooked point. One skin mover bends it: each stretch of it
+follows its tail control, and across each control's root the weight
+slides smoothly from the one before to it, so a curl bends the tail like
+rubber, with no seams. Each tail control's circle is drawn
 bigger than the tail, so it can be clicked above it. +rz on a tail control
 turns its piece's tip down. The body, band, eyes and tail have
 UsdPreviewSurface materials (glossy rubber, and gloss on the eyes)
@@ -94,8 +91,6 @@ TAIL_SIZE = 0.85
 IN_BALL = 0.15       # how far the root sits inside the ball's side
 DEPTH = 0.62         # the tail's thickness front to back, over its height
 DEPTH_MAX = 0.5
-TIP_FROM = 2.0       # where on the drawing the cream point starts
-OVERLAP = 0.06       # how far a piece reaches into the next one's joint
 SQUASH_GUIDE = (0.0, 2.6, 0.0)   # the diamond's middle, above the ball
 SQUASH_SIZE = 0.18
 BALL_GUIDE = 1.2                 # the ball's circle's radius
@@ -349,6 +344,65 @@ def mover(name, mesh, ctrl):
     ]
 
 
+SKIN_BLEND = 0.29    # half the length over which a joint's weight slides: half a piece, so it never stops sliding
+
+
+def smooth(u):
+    u = min(max(u, 0.0), 1.0)
+    return u * u * (3 - 2 * u)
+
+
+def skin_weights(s):
+    """The two tail controls a point s along the tail follows, and how much:
+    its own stretch's control, blended over SKIN_BLEND either side of each
+    root into the next one's."""
+    bounds, b = [], 0.0
+    for _name, _root, length, _ring in TAIL[:-1]:
+        b += length
+        bounds.append(b)
+    for k, b in enumerate(bounds):
+        if s < b + SKIN_BLEND:
+            t = smooth((s - b + SKIN_BLEND) / (2 * SKIN_BLEND)) if k or s > SKIN_BLEND else 0.0
+            if s <= b - SKIN_BLEND:
+                return (k, k + 1), (1.0, 0.0)
+            return (k, k + 1), (1.0 - t, t)
+    n = len(TAIL) - 1
+    return (n - 1, n), (0.0, 1.0)
+
+
+def skin_mover(name, mesh, ctrls, indices, weights):
+    pad = " " * 12
+    paths = ",\n".join(f"{pad}        </BallTailAsset/Rig/Controls/{c}>" for c in ctrls)
+
+    def wrap(values):
+        out = []
+        for i in range(0, len(values), 16):
+            out.append(f"{pad}        " + ", ".join(values[i:i + 16]) + ",")
+        return out
+    return [
+        f'{pad}def RigExecSkinMover "{name}" (',
+        f'{pad}    prepend apiSchemas = ["RigExecMoverAPI", "NodeGraphNodeAPI"]',
+        f"{pad})",
+        f"{pad}{{",
+        f"{pad}    uniform int rigExec:elementSize = 2",
+        f"{pad}    rel rigExec:influences = [",
+        paths + ",",
+        f"{pad}    ] (",
+        f'{pad}        rigExecReadPhase = "final"',
+        f"{pad}    )",
+        f"{pad}    int[] rigExec:jointIndices = [",
+        *wrap([str(i) for i in indices]),
+        f"{pad}    ]",
+        f"{pad}    float[] rigExec:jointWeights = [",
+        *wrap([num(w) for w in weights]),
+        f"{pad}    ]",
+        f"{pad}    rel rigExec:moves = </BallTailAsset/Geom/{mesh}.points>",
+        f'{pad}    uniform token rigExec:skinningMethod = "dualQuaternion"',
+        f"{pad}    uniform asset ui:nodegraph:node:icon = {ICONS.format('skin_mover')}",
+        f"{pad}}}",
+    ]
+
+
 def edge(points, s):
     """A traced edge at s along the drawing: a monotone cubic through its
     points (smooth, and never bulging past them)."""
@@ -469,33 +523,21 @@ def rig():
         tilt = math.radians(-3 * side)
         brows.turned(up, (0.19, 0.045, 0.05),
                      ((math.cos(tilt), math.sin(tilt), 0), (-math.sin(tilt), math.cos(tilt), 0), (0, 0, 1)))
-    tails = []
     roots = tail_roots()
-    tip = Mesh()
-    s0 = 0.0
-    for i, ((name, root, length, ring), at) in enumerate(zip(TAIL, roots)):
-        last = i + 1 == len(TAIL)
-        piece = Mesh()
-        # A joint at the root, an ellipsoid the size of the tail's section
-        # there, fills the wedge a bend opens; then the tail on to (a
-        # little into) the next joint.
-        mid, half, depth = section(s0)
-        piece.ellipsoid((at[0], at[1] + mid, at[2]), (min(0.15, half), half, depth), 28, 14)
-        tip_at = IN_BALL + TIP_FROM * TAIL_SIZE
-        if last:
-            piece.sweep(at, s0, tip_at)
-            tip.sweep((at[0] - (tip_at - s0), at[1], at[2]), tip_at, tail_end())
-        else:
-            piece.sweep(at, s0, s0 + length + OVERLAP)
-        tails.append(piece)
-        s0 += length
+    tail = Mesh()
+    tail.sweep(roots[0], 0.0, tail_end())
+    indices, weights = [], []
+    for p in tail.points:
+        ids, ws = skin_weights(roots[0][0] - p[0])
+        indices += ids
+        weights += ws
     # Every circle has to clear the tail at its root, or a click on it
     # would land on the tail.
     for i, ((name, root, length, ring), at) in enumerate(zip(TAIL, roots)):
         if i == 0:
             continue
         reach = max(math.hypot(p[1] - at[1], p[2] - at[2])
-                    for m in tails + [tip] for p in m.points if abs(p[0] - at[0]) < 0.06)
+                    for p in tail.points if abs(p[0] - at[0]) < 0.06)
         assert ring > reach + 0.05, f"{name}'s circle ({ring}) is inside the tail ({reach:.3f})"
 
     lines = [
@@ -503,8 +545,9 @@ def rig():
         "(",
         '    """',
         "    The ball-with-a-tail course's character: a glossy red ball with a",
-        "    white band, big eyes and brows, and a tail of four pieces that",
-        "    flares out and tapers to a hooked point, out of its left side. Written by",
+        "    white band, big eyes and brows, and a big tail that flares out",
+        "    and tapers to a hooked point, out of its left side, skinned to four",
+        "    tail controls. Written by",
         "    tutorial/balltail/tools/make_starter.py.",
         "",
         "    Ball is the whole character, its pivot the middle of the ball's",
@@ -543,12 +586,12 @@ def rig():
     ]
     face = ["Body", "Band", "EyeWhites", "Pupils", "Glints", "Brows"]
     movers = [(f"{m}Follow", m, "Ball/Squash") for m in face]
-    movers += [(f"{t[0]}Follow", f"{t[0]}Mesh", p) for t, p in zip(TAIL, paths)]
-    movers.append(("TailTipFollow", "TailTipMesh", paths[-1]))
     for k, (name, mesh, ctrl) in enumerate(movers):
         if k:
             lines.append("")
         lines += mover(name, mesh, ctrl)
+    lines.append("")
+    lines += skin_mover("TailSkin", "TailMesh", paths, indices, weights)
     lines += ["        }", "    }", "", '    def Scope "Looks"', "    {"]
     for k, (name, colour, rough, coat, glow) in enumerate(LOOKS):
         if k:
@@ -558,8 +601,7 @@ def rig():
     geoms = [("Body", body, RED, "Rubber"), ("Band", band, BAND, "BandPaint"),
              ("EyeWhites", whites, WHITE, "EyeWhite"), ("Pupils", pupils, BLACK, "Pupil"),
              ("Glints", glints, WHITE, "Glint"), ("Brows", brows, BROW, "Brow")]
-    geoms += [(f"{t[0]}Mesh", m, TAIL_RED, "TailRubber") for t, m in zip(TAIL, tails)]
-    geoms.append(("TailTipMesh", tip, TAIL_RED, "TailRubber"))
+    geoms.append(("TailMesh", tail, TAIL_RED, "TailRubber"))
     for k, (name, mesh, colour, material) in enumerate(geoms):
         if k:
             lines.append("")

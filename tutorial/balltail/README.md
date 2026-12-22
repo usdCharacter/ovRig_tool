@@ -20,7 +20,7 @@ app or video.
 
 | Path | What it is |
 | --- | --- |
-| `starter/BallTail.usda` | The rigged ball, the classic ball with a tail: a glossy red rubber ball with a white band round it, big eyes with a glint in each and brows over them, and a big red tail of four pieces, traced from a side-on sketch: pinched where it leaves the ball's side, it flares out to nearly the ball's own height, its back rising high, and tapers to a hooked point that turns down, about a ball width and a bit out. Glossy rubber and eye materials (UsdPreviewSurface), with display colours to match. Controls: `Ball` (a circle round the body, moves it), `Squash` inside it (a diamond above the ball, its sx and sy squash and stretch the body, its band and its face about the ball's base) and `Tail1` to `Tail4`, each inside the one before, a circle at each piece's root. Matrix movers carry each mesh, and the tail's point has a mover of its own on `Tail4`. The tail circles are drawn bigger than the tail so they stay easy to click. Y up, the ball 2 units across, its base at the origin, its eyes turned a little toward plus X, the way it hops, the tail along minus X |
+| `starter/BallTail.usda` | The rigged ball, the classic ball with a tail: a glossy red rubber ball with a white band round it, big eyes with a glint in each and brows over them, and a big red tail of four pieces, traced from a side-on sketch: pinched where it leaves the ball's side, it flares out to nearly the ball's own height, its back rising high, and tapers to a hooked point that turns down, about a ball width and a bit out. Glossy rubber and eye materials (UsdPreviewSurface), with display colours to match. Controls: `Ball` (a circle round the body, moves it), `Squash` inside it (a diamond above the ball, its sx and sy squash and stretch the body, its band and its face about the ball's base) and `Tail1` to `Tail4`, each inside the one before, a circle at each piece's root. Matrix movers carry the ball and its face; one skin mover bends the tail, each stretch following its control and blending smoothly into the next across each root, so a curl bends like rubber with no seams. The tail circles are drawn bigger than the tail so they stay easy to click. Y up, the ball 2 units across, its base at the origin, its eyes turned a little toward plus X, the way it hops, the tail along minus X |
 | `starter/BallTailShot.usda` | The shot: the ball referenced in, a floor and a wall behind it, empty curves on all nine avars of the six controls, frames 1 to 70 at 24 fps. The floor runs from x = -7.5 to 5.5, wide enough for the hops |
 | `storyboards/0*.story` | The five lessons, one run (`run: balltail`) |
 | `tools/make_starter.py` | Writes both starter files (no OpenUSD needed); run it again after changing the ball |
@@ -119,10 +119,12 @@ and the frames out of git.
 The travelling shot has run in ovRig with the earlier, fluffy tail; the
 classic ball and its big swooping tail are new. The tail's motion was
 worked out in a small simulation of the same keys (joined by straight
-lines) and the same meshes: its lowest point is 0.19 above the floor
-before the overlap and 0.31 after, and only Tail1's piece, which grows out
-of the ball, is ever inside it; the other pieces stay at least 0.06 clear
-of the ball all shot long. The tail's circles overlap each other and the
+lines) and the same mesh and skin weights (blended linearly): its lowest point is
+0.19 above the floor before the overlap and 0.31 after, and only the
+tail's root, where it grows out of the ball, is ever inside it; the rest
+stays at least 0.07 clear of the ball all shot long. A run in ovRig
+showed the curl smooth, with a soft fold on the inside of the tightest
+bend. The tail's circles overlap each other and the
 ball's, so `write_stories.py` clicks each at a spot at least 0.2 from every
 other guide (`TAIL_SPOTS`). These need a look on each new run:
 
@@ -156,7 +158,7 @@ other guide (`TAIL_SPOTS`). These need a look on each new run:
   counterclockwise drag turns the ring the other way: swap `a0` and `a1`
   in `turn()` in `write_stories.py` and change "counterclockwise" in its
   first line. `expect tool gizmo mode=rotate pivot=Individual` checks
-  Shift+P. Check the tail curls, each piece turning at its own root, and
+  Shift+P. Check the tail curls smoothly, bending at each control's root, and
   on frame 44 curls over the ball's back without going into it.
 - **Lesson 5's box and Frame field.** The box drag starts in the plot's
   top left corner, which A leaves empty, and should select every key of
