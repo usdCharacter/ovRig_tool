@@ -1172,6 +1172,10 @@ impl Tool for OnionSkinTool {
         &INFO
     }
 
+    fn in_scene(&self) -> bool {
+        true
+    }
+
     fn menu_items(&self, session: &Session) -> Vec<MenuItem> {
         let onion = &session.onion;
         vec![MenuItem::submenu(

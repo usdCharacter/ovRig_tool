@@ -57,7 +57,7 @@ impl Lasso {
     /// Whether a drag begun at `at` is the lasso's: it is armed and the
     /// drag is on no panel.
     pub(crate) fn takes(&self, ctx: &ToolContext<'_>, at: Vec2) -> bool {
-        self.armed && !ctx.session.panels.iter().any(|panel| panel.contains(at))
+        self.armed && !ctx.over_panel(at)
     }
 
     pub(crate) fn begin(&mut self, at: Vec2) {

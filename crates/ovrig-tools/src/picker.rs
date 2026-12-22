@@ -589,6 +589,9 @@ pub struct PickerTool {
     /// What was drawn over the pane ahead of the tabs this frame, the graph
     /// editor's panel: the pointer there is not on a tab behind it.
     covered: Vec<Rect>,
+    /// The tool's own claims of the last frame: every other panel is drawn
+    /// over the picker, before it or after it.
+    own: Vec<Rect>,
     /// Whether each toggle-carrying picker's rig shows its controls, and
     /// the structure epoch, time and edit that was read at.
     shown: HashMap<PathId, bool>,
@@ -746,6 +749,13 @@ impl PickerTool {
 
     fn local(rect: Rect, point: Vec2) -> Vec2 {
         point - rect.min
+    }
+
+    /// Whether another tool's panel, drawn before or after the picker, is
+    /// over it at `at`.
+    fn is_covered(&self, session: &Session, at: Vec2) -> bool {
+        let after = session.panels.iter().filter(|r| !self.own.contains(r));
+        self.covered.iter().chain(after).any(|r| r.contains(at))
     }
 
     fn target(&mut self, scene: &dyn Scene, rect: Rect, point: Vec2) -> Option<Target> {
@@ -1430,9 +1440,15 @@ impl Tool for PickerTool {
         }
         self.refresh(ctx.scene, ctx.session);
         let rect = ctx.view.rect;
+        let under = match gesture {
+            Gesture::Hover { position, .. } | Gesture::Tap { position, .. } => Some(*position),
+            Gesture::DragBegin { point, .. } => Some(point.position),
+            _ => None,
+        };
+        let covered = under.is_some_and(|at| self.is_covered(ctx.session, at));
         match gesture {
+            Gesture::Tap { .. } | Gesture::DragBegin { .. } if covered => Ok(false),
             Gesture::Hover { position, .. } => {
-                let covered = self.covered.iter().any(|r| r.contains(*position));
                 let (target, tab) = if covered {
                     (None, None)
                 } else {
@@ -1570,6 +1586,7 @@ impl Tool for PickerTool {
         let mut list = std::mem::take(&mut viewport.editor_overlay);
         let mut claims = std::mem::take(&mut viewport.claims);
         self.covered.clone_from(&claims);
+        let first = claims.len();
         for tab in &tabs {
             self.draw_tab(&mut list, &mut claims, ctx.scene, &selected, rect, tab);
         }
@@ -1596,6 +1613,7 @@ impl Tool for PickerTool {
             let r = KNOB_RADIUS + hover::HANDLE_SLOP;
             claims.push(Rect::from_xywh(c.x - r, c.y - r, 2.0 * r, 2.0 * r));
         }
+        self.own = claims[first..].to_vec();
         viewport.editor_overlay = list;
         viewport.claims = claims;
         Ok(())
@@ -1748,6 +1766,20 @@ mod tests {
         assert_eq!(names(&modes), ["fk", "plain"]);
         modes.insert(dial, LimbMode::Blend);
         assert_eq!(names(&modes), ["ik", "fk", "plain"]);
+    }
+
+    #[test]
+    fn a_tap_on_a_panel_over_the_picker_is_that_panels() {
+        let mut r = rig();
+        let mut tool = shown(&mut r);
+        let at = centre(&mut tool, &r, "Hand");
+        let press = tap(at, Modifiers::default());
+        r.session.panels = vec![Rect::from_xywh(at.x - 20.0, at.y - 20.0, 40.0, 40.0)];
+        assert!(!tool.on_gesture(&mut ctx(&mut r), &press).unwrap());
+        assert!(r.session.selection.items().is_empty());
+        r.session.panels.clear();
+        assert!(tool.on_gesture(&mut ctx(&mut r), &press).unwrap());
+        assert_eq!(r.session.selection.items().len(), 1);
     }
 
     #[test]

@@ -2378,7 +2378,8 @@ impl Tool for Subsets {
         match gesture {
             Gesture::Hover { position, .. } => {
                 self.hover = None;
-                if self.tags() && !layout.panel.contains(*position) {
+                let panelled = layout.panel.contains(*position) || ctx.over_panel(*position);
+                if self.tags() && !panelled {
                     self.under(ctx, *position);
                 }
                 Ok(false)
@@ -2413,6 +2414,10 @@ impl Tool for Subsets {
                         return Ok(true);
                     }
                     self.naming = None;
+                }
+                // A tap on another tool's panel is that tool's.
+                if ctx.over_panel(*position) {
+                    return Ok(false);
                 }
                 let remove = self.removes(device, modifiers);
                 Ok(self.tap_mesh(ctx, *position, remove))
@@ -2460,7 +2465,7 @@ impl Tool for Subsets {
                     return Ok(true);
                 }
                 // A drag begun on another tool's panel is that tool's.
-                let elsewhere = ctx.session.panels.iter().any(|panel| panel.contains(at));
+                let elsewhere = ctx.over_panel(at);
                 if buttons.tertiary || buttons.secondary || modifiers.alt || elsewhere {
                     return Ok(false);
                 }

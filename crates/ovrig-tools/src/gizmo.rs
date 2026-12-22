@@ -1495,6 +1495,11 @@ impl Tool for Gizmo {
         Ok(true)
     }
 
+    // A press on the field a number is typed in is the gizmo's too.
+    fn in_scene(&self) -> bool {
+        self.typing.is_none()
+    }
+
     // The ball inside the rotate rings is not a handle to reach for: it
     // covers everything near the control, so what is drawn there keeps its
     // own drags.
@@ -1545,6 +1550,7 @@ impl Tool for Gizmo {
             Gesture::Hover { position, .. } => {
                 self.hover = self
                     .placement(ctx.scene, ctx.session, ctx.view)
+                    .filter(|_| !ctx.over_panel(*position))
                     .and_then(|g| handle_at(self.mode, &g, ctx.view, *position));
                 Ok(false)
             }

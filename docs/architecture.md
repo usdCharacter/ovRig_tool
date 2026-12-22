@@ -633,7 +633,12 @@ stroked edges). A tool that draws something it means to be pressed, such as a
 picker button, adds its rectangle to `Viewport::claims` while drawing. Taps and
 drags that start in a claim go to the tools instead of the viewport's pick and
 navigation, so a middle-drag on a picker tab fades it rather than panning;
-everywhere else the viewport keeps them.
+everywhere else the viewport keeps them. The last frame's claims are
+`Session::panels`, and what begins on one never reaches the scene behind it:
+the host does not offer such a tap or drag to a tool that works on the scene
+itself (`Tool::in_scene`: the control wires, touch posing, the gizmo and the
+motion trails), and the tools that have both a panel and a brush or a hover
+in the scene ask `ToolContext::over_panel`.
 
 ## The rigging menu
 

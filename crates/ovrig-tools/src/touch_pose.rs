@@ -331,6 +331,10 @@ impl Tool for TouchPose {
         &INFO
     }
 
+    fn in_scene(&self) -> bool {
+        true
+    }
+
     fn on_gesture(&mut self, ctx: &mut ToolContext<'_>, gesture: &Gesture) -> Result<bool> {
         if !active(ctx.session) {
             self.hover = None;
@@ -342,7 +346,8 @@ impl Tool for TouchPose {
         }
         match gesture {
             Gesture::Hover { position, .. } => {
-                self.hover = if self.busy || ctx.session.playing {
+                let off = self.busy || ctx.session.playing || ctx.over_panel(*position);
+                self.hover = if off {
                     None
                 } else {
                     self.region_at(ctx, *position)
