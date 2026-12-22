@@ -103,6 +103,13 @@ impl Ghosts {
         }
     }
 
+    /// The renderer read the stage again and with it the ghosts' layer, as
+    /// it was written: their points and places are sent anew.
+    pub(crate) fn reloaded(&mut self) {
+        self.shown.fill(Shown::Nothing);
+        self.eye = None;
+    }
+
     fn detach(&mut self, renderer: &mut dyn Renderer) -> Result<()> {
         if self.layer.take().is_some() {
             self.prims.clear();

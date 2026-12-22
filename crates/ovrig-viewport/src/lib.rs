@@ -484,6 +484,8 @@ impl Viewport {
             eprintln!("ovrig: the renderer did not take the stage's edits: {error}");
             return;
         }
+        self.ghosts.reloaded();
+        self.heat.reloaded();
         // The prims an edit took away stay out of what is shown.
         self.view
             .world
@@ -1118,6 +1120,16 @@ impl Viewport {
                 self.frame_first_pose = false;
             }
         }
+        // Before the ghosts and the heat: a renderer that reads the stage
+        // again starts their layers over, and the same frame fills them.
+        let changes = scene.poll_changes();
+        if !changes.is_empty() {
+            if let Some(pose) = &pose {
+                self.shown_points.extend(pose.points.iter().cloned());
+            }
+            self.notify_renderer(scene, &changes);
+            session.changes.push(changes);
+        }
         self.ghosts.update(
             scene,
             session,
@@ -1141,11 +1153,6 @@ impl Viewport {
                 eye: math::translation(&self.camera.world_from_camera()),
             },
         );
-        let changes = scene.poll_changes();
-        if !changes.is_empty() {
-            self.notify_renderer(scene, &changes);
-            session.changes.push(changes);
-        }
 
         let selected: Vec<String> = session
             .selection
@@ -1208,8 +1215,9 @@ impl Viewport {
 mod tests {
     use super::*;
     use ovrig_overlay::MenuItem;
-    use ovrig_render::{NullRenderer, PickHit};
+    use ovrig_render::{NullRenderer, OwnStage, PickHit};
     use ovrig_scene::NullScene;
+    use std::sync::{Arc, Mutex};
 
     fn viewport_with_hit(path: &str) -> Viewport {
         let mut renderer = NullRenderer::new(800, 450);
@@ -1775,6 +1783,43 @@ mod tests {
         assert_eq!(events, vec![ViewportEvent::Gesture(tap)]);
         viewport.show_pucks = false;
         assert_eq!(viewport.target("undo"), None);
+    }
+
+    #[test]
+    fn a_stage_read_again_keeps_the_heat_drawn_on_a_mesh() {
+        let mut scene = NullScene::new();
+        let mut session = Session::new(scene.time_range());
+        let own = Arc::new(Mutex::new(OwnStage::default()));
+        let mut renderer = NullRenderer::new(640, 360);
+        renderer.own_stage = Some(own.clone());
+        let mut viewport = Viewport::new(Box::new(renderer), 640, 360);
+        let colors = vec![0.5; ovrig_scene::DEMO_FACES * 3];
+        session.heat = Some(ovrig_core::Heat {
+            mesh: scene.path_id("/Model/Body").unwrap(),
+            colors: colors.clone(),
+            per_face: true,
+            stamp: 1,
+            workspace: session.workspace,
+        });
+        viewport.frame(&mut scene, &mut session).unwrap();
+        let before = own.lock().unwrap().clone();
+        assert_eq!(before.drawn, colors);
+        // A subset made is a prim more: the renderer reads the stage again,
+        // and the colours it lost with it are back in the same frame,
+        // though the field and its stamp are the ones they were.
+        scene
+            .apply(&ovrig_core::Transaction {
+                label: "Add a subset".into(),
+                commands: vec![ovrig_core::Command::DefinePrim {
+                    path: "/Model/Body/fresh".into(),
+                    type_name: "GeomSubset".into(),
+                }],
+            })
+            .unwrap();
+        viewport.frame(&mut scene, &mut session).unwrap();
+        let after = own.lock().unwrap().clone();
+        assert_eq!(after.reloads, before.reloads + 1);
+        assert_eq!(after.drawn, colors);
     }
 
     #[test]

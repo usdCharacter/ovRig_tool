@@ -12,6 +12,7 @@ use ovrig_types::draw::DrawList;
 use ovrig_types::{Camera, Error, Generation, Matrix4, PathId, PosePacket, Result, Status, Vec2};
 pub use raster::Image;
 use std::collections::{BTreeMap, HashMap};
+use std::sync::{Arc, Mutex};
 
 mod font_data;
 pub mod raster;
@@ -335,6 +336,20 @@ pub struct NullRenderer {
     pub colors: Vec<f32>,
     /// Writes outside a pose: colours, points, placements.
     pub writes: (u64, u64, u64),
+    /// Set, it stands in for a renderer with a USD of its own, whose reload
+    /// puts the layers beside the stage back as they were written.
+    pub own_stage: Option<Arc<Mutex<OwnStage>>>,
+}
+
+/// What a [`NullRenderer`] standing in for one with a USD of its own drew,
+/// kept where a test still sees it once a viewport has the renderer.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct OwnStage {
+    /// How many times the stage was read again.
+    pub reloads: u64,
+    /// The heat layer's colours as the last frame drew them: none until
+    /// they are written after a reload.
+    pub drawn: Vec<f32>,
 }
 
 impl NullRenderer {
@@ -437,6 +452,18 @@ impl Renderer for NullRenderer {
         self.generation
     }
 
+    fn reads_own_stage(&self) -> bool {
+        self.own_stage.is_some()
+    }
+
+    fn reload_stage(&mut self, _usda: &str) -> Result<()> {
+        if let Some(mut own) = self.own_stage.as_ref().and_then(|own| own.lock().ok()) {
+            own.reloads += 1;
+        }
+        self.colors.clear();
+        Ok(())
+    }
+
     fn notify_edits(&mut self, _prim_paths: &[String], _structural: bool) -> Result<()> {
         Ok(())
     }
@@ -481,6 +508,9 @@ impl Renderer for NullRenderer {
     fn frame(&mut self) -> Result<()> {
         self.served.append(&mut self.queued);
         self.frames += 1;
+        if let Some(mut own) = self.own_stage.as_ref().and_then(|own| own.lock().ok()) {
+            own.drawn.clone_from(&self.colors);
+        }
         Ok(())
     }
 

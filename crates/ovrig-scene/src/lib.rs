@@ -4503,6 +4503,10 @@ impl Scene for NullScene {
         (images, unmatched)
     }
 
+    fn flattened_text(&mut self) -> Result<String> {
+        Ok("#usda 1.0\n".to_string())
+    }
+
     fn heat_layer(&mut self, mesh: PathId, per_face: bool) -> Option<(String, u32, u32)> {
         let colors = if per_face { DEMO_FACES } else { DEMO_POINTS };
         mesh.is_valid()
