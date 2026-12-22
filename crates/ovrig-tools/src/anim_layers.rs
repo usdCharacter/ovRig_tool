@@ -263,6 +263,12 @@ fn commit(
     Ok(())
 }
 
+/// Why the scene refused an edit, without the calls it came through.
+fn refusal(error: &ovrig_types::Error) -> String {
+    let why = error.message.rsplit("edit: ").next();
+    why.unwrap_or_default().to_string()
+}
+
 /// Makes a layer the one keys go to, as one undo step.
 pub fn set_active(scene: &mut dyn Scene, session: &mut Session, layer: &AnimLayer) -> Result<()> {
     if layer.active {
@@ -1116,14 +1122,18 @@ impl Tool for AnimLayers {
         // A press elsewhere is `blur`'s.
         if position.is_none() {
             if let Err(error) = self.take_typed(ctx.scene, ctx.session) {
-                ctx.session.said = Some(error.to_string());
+                ctx.session.said = Some(refusal(&error));
             }
         }
     }
 
     fn draw(&mut self, ctx: &mut ToolContext<'_>, viewport: &mut Viewport) -> Result<()> {
         if self.left {
-            self.take_typed(ctx.scene, ctx.session)?;
+            // A refusal is for the person who left the field: an error out
+            // of a draw ends the program.
+            if let Err(error) = self.take_typed(ctx.scene, ctx.session) {
+                ctx.session.said = Some(refusal(&error));
+            }
         }
         if !Self::on(ctx.session) || self.hidden {
             self.cancel(ctx.scene);
@@ -1589,6 +1599,24 @@ mod tests {
         assert!(!tool.wants_text());
         drawn(&mut tool, &mut r);
         assert_eq!(tool.names[0], "Swing");
+
+        // A name the scene refuses is said and is no error of the frame,
+        // which would end the program.
+        tool.rename(0);
+        tool.on_text(&mut ctx(&mut r), &TextInput::Insert("Sway".into()))
+            .unwrap();
+        tool.blur(r.view.rect, Vec2::new(700.0, 100.0));
+        let gone = Transaction {
+            label: "Remove".into(),
+            commands: vec![Command::AnimLayer {
+                target: tool.stack()[0].layer,
+                edit: AnimLayerEdit::Remove,
+            }],
+        };
+        r.scene.apply(&gone).unwrap();
+        drawn(&mut tool, &mut r);
+        assert!(!tool.wants_text());
+        assert!(r.session.said.take().is_some());
     }
 
     #[test]

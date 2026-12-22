@@ -1500,6 +1500,143 @@ CheckWeakerKeys(const char *scratchArg)
     ovrig_scene_close(scene);
 }
 
+// An edit in a file that a stronger one overrules is refused by name, and the
+// weaker file has nothing to save for it: a value, a prim turned off, and an
+// animation layer's name, colour, blend, place and turn as the active one.
+// `stackLayer` is anim_layers.usda.
+void
+CheckUnderStronger(const char *scratchArg, const char *stackLayer)
+{
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::u8path(scratchArg) / "under_stronger";
+    std::error_code ignored;
+    fs::remove_all(dir, ignored);
+    fs::create_directories(dir, ignored);
+    fs::copy_file(fs::u8path(stackLayer), dir / "weak.usda", ignored);
+    std::ofstream(dir / "strong.usda", std::ios::binary)
+        << "#usda 1.0\n(\n    subLayers = [@./weak.usda@]\n)\n\n"
+           "over \"LayerAsset\"\n{\n    over \"Rig\"\n    {\n"
+           "        over \"Joints\" (\n            active = true\n"
+           "        )\n        {\n        }\n"
+           "        over \"AnimLayers\" (\n"
+           "            customData = {\n"
+           "                dictionary usdRigAnimLayers = {\n"
+           "                    string active = \"Fix\"\n"
+           "                }\n            }\n        )\n        {\n"
+           "            reorder nameChildren = [\"Fix\", \"Base\"]\n"
+           "            over \"Fix\" (\n"
+           "                displayName = \"Held\"\n            )\n"
+           "            {\n"
+           "                uniform token rigExec:blend = \"combine\"\n"
+           "                uniform color3f rigExec:color = (1, 0, 0)\n"
+           "            }\n        }\n    }\n}\n\n"
+           "def Xform \"Plain\"\n{\n    double held = 5\n"
+           "    double keyed.timeSamples = {1: 3}\n    double open\n}\n";
+    ovrig_scene_desc_t desc;
+    std::memset(&desc, 0, sizeof(desc));
+    desc.abi_version = OVRIG_ABI_VERSION;
+    const std::string root = (dir / "strong.usda").generic_u8string();
+    desc.root_layer = Str(root.c_str());
+    ovrig_scene_t *scene = nullptr;
+    if (ovrig_scene_open(&desc, &scene) != OVRIG_OK || !scene) {
+        Check(false, "the overruled stage opens");
+        return;
+    }
+    uint32_t count = 0;
+    ovrig_scene_layers(scene, nullptr, 0, &count);
+    std::vector<ovrig_layer_info_t> layers(count);
+    ovrig_scene_layers(scene, layers.data(), count, &count);
+    for (uint32_t i = 0; i < count; ++i) {
+        if (Of(layers[i].name) == "weak.usda") {
+            ovrig_scene_set_edit_target(scene, i);
+        }
+    }
+    const auto unsaved = [&] {
+        uint32_t n = 0;
+        ovrig_scene_file_layers(scene, nullptr, 0, &n);
+        std::vector<ovrig_file_layer_t> files(n);
+        ovrig_scene_file_layers(scene, files.data(), n, &n);
+        return std::any_of(files.begin(), files.end(),
+                           [](const auto &file) { return file.dirty; });
+    };
+    // Refused, for the reason that the stronger file has the say, with
+    // nothing left behind.
+    const auto overruled = [&](ovrig_edit_t *edit, const char *says) {
+        const bool refused = ovrig_edit_commit(edit) != OVRIG_OK;
+        const std::string why = Of(ovrig_scene_last_error());
+        const bool said =
+            why.find(says) != std::string::npos &&
+            why.find("edit that layer to change it") != std::string::npos;
+        if (!refused || !said) {
+            std::fprintf(stderr, "    said: %s\n", why.c_str());
+        }
+        return refused && said && !unsaved();
+    };
+    const auto begin = [&] {
+        ovrig_edit_t *edit = nullptr;
+        ovrig_scene_begin_edit(scene, Str("Edit"), &edit);
+        return edit;
+    };
+    const std::string plain = "/Plain.";
+    const auto set = [&](const char *name, double time) {
+        ovrig_edit_t *edit = begin();
+        const double value = 2.0;
+        ovrig_edit_set_doubles(edit, Id(scene, (plain + name).c_str()), time,
+                               &value, 1);
+        return edit;
+    };
+    const double rest = std::nan("");
+    Check(overruled(set("held", rest), "strong.usda keeps the value of") &&
+              overruled(set("held", 3.0), "strong.usda keeps the value of") &&
+              overruled(set("keyed", 3.0), "strong.usda keeps the value of"),
+          "a value a stronger file holds is refused by that file's name");
+    Check(ovrig_edit_commit(set("keyed", rest)) == OVRIG_OK &&
+              ovrig_scene_undo(scene) == OVRIG_OK && !unsaved(),
+          "a rest value under a stronger file's animation is taken");
+    ovrig_edit_t *many = begin();
+    const double two = 2.0;
+    for (const char *name : {"open", "held"}) {
+        ovrig_edit_set_doubles(many, Id(scene, (plain + name).c_str()), rest,
+                               &two, 1);
+    }
+    Check(overruled(many, "strong.usda keeps the value of"),
+          "and takes the values set with it back");
+    const auto active = [&](const char *path) {
+        ovrig_edit_t *edit = begin();
+        ovrig_edit_set_active(edit, Id(scene, path), false);
+        return edit;
+    };
+    Check(overruled(active("/LayerAsset/Rig/Joints"),
+                    "strong.usda turns /LayerAsset/Rig/Joints on"),
+          "a prim a stronger file turns on is not turned off");
+    const auto stack = [&](const char *name, ovrig_anim_layer_op_t op,
+                           const char *text) {
+        ovrig_edit_t *edit = begin();
+        ovrig_edit_anim_layer(
+            edit,
+            Id(scene,
+               (std::string("/LayerAsset/Rig/AnimLayers/") + name).c_str()),
+            op, Str(text));
+        return edit;
+    };
+    Check(overruled(stack("Fix", OVRIG_ANIM_LAYER_RENAME, "Mine"),
+                    "strong.usda keeps the name of Held") &&
+              overruled(stack("Fix", OVRIG_ANIM_LAYER_COLOR, "#00ff00"),
+                        "strong.usda keeps the colour of Held") &&
+              overruled(stack("Fix", OVRIG_ANIM_LAYER_BLEND, "replace"),
+                        "strong.usda keeps the blend of Held") &&
+              overruled(stack("Fix", OVRIG_ANIM_LAYER_LOWER, ""),
+                        "orders the layers") &&
+              overruled(stack("Base", OVRIG_ANIM_LAYER_ACTIVATE, ""),
+                        "which layer is active"),
+          "an animation layer a stronger file holds is refused by name");
+    Check(ovrig_edit_commit(stack("Base", OVRIG_ANIM_LAYER_RENAME, "Mine")) ==
+                  OVRIG_OK &&
+              unsaved(),
+          "one it does not hold is renamed");
+    ovrig_scene_close(scene);
+}
+
 // examples/biped/Biped_stack.usda: the root layer hides the solvers with an
 // over, and Biped_body_center.usda, two sublayers down, defines them.
 void
@@ -4271,7 +4408,7 @@ CheckKeeping(const char *scratchArg)
           "    double weight = 2\n    double gain = 1\n    double turn = 0\n"
           "    double x = 1\n    token mode = \"a\"\n\n"
           "    def Xform \"One\"\n    {\n        double size = 1\n    }\n\n"
-          "    def Xform \"Two\"\n    {\n        double size = 1\n    }\n\n"
+          "    def Xform \"Two\"\n    {\n        double size\n    }\n\n"
           "    def Xform \"Three\" (\n"
           "        prepend references = @./asset.usda@\n    )\n    {\n    }\n"
           "}\n");
@@ -4401,12 +4538,12 @@ CheckKeeping(const char *scratchArg)
 
     // A muted layer is still a file with edits in it.
     ovrig_scene_set_edit_target(scene, 1);
-    Check(set("/Shot.gain", 8.0) &&
+    Check(set("/Shot/Two.size", 8.0) &&
               ovrig_scene_set_layer_muted(scene, 1, true) == OVRIG_OK &&
               dirty() == "anim.usda ",
           "a muted layer's edit is unsaved");
     Check(save(file(scratch / "anim.usda")) && dirty().empty() &&
-              read(scratch / "anim.usda").find("gain = 8") != std::string::npos,
+              read(scratch / "anim.usda").find("size = 8") != std::string::npos,
           "and it saves");
     ovrig_scene_set_layer_muted(scene, 1, false);
     ovrig_scene_set_edit_target(scene, 0);
@@ -6979,6 +7116,7 @@ main(int argc, char **argv)
     if (argc >= 11) {
         CheckLive(argv[10]);
         CheckWeakerKeys(argv[10]);
+        CheckUnderStronger(argv[10], argv[7]);
     }
     {
         const std::string arm = argv[1];

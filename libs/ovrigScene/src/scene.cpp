@@ -2560,6 +2560,9 @@ struct ovrig_edit {
 
 namespace {
 
+std::string StrongerLayer(const SdfLayerHandle &layer,
+                          const SdfLayerHandleVector &stack);
+
 ovrig_status_t ApplyValue(ovrig_scene &scene, const PendingOp &op,
                           const SdfLayerHandle &layer, const SdfPath &spec,
                           Change *out);
@@ -2870,6 +2873,46 @@ ApplySubset(ovrig_scene &scene, const PendingOp &op,
     return OVRIG_OK;
 }
 
+// Refuses a value for the edit target that would never show, as a stronger
+// layer holds the attribute, and says which layer that is. A value with no
+// time under a stronger layer's animation is taken: it is the rest value,
+// which that animation lies over. This reads what is stronger before the
+// edit, so it also holds where many edits land as one change.
+ovrig_status_t
+RefuseUnderStronger(ovrig_scene &scene, const UsdAttribute &attr, bool keyed,
+                    const SdfLayerHandle &layer)
+{
+    const auto animates = [](const SdfPropertySpecHandle &spec) {
+        return spec->HasField(SdfFieldKeys->TimeSamples) ||
+               spec->HasField(SdfFieldKeys->Spline);
+    };
+    SdfPropertySpecHandle strongest;
+    for (const SdfPropertySpecHandle &spec : attr.GetPropertyStack()) {
+        if (spec->HasField(SdfFieldKeys->Default) || animates(spec)) {
+            strongest = spec;
+            break;
+        }
+    }
+    if (!strongest || strongest->GetLayer() == layer ||
+        (!keyed && !strongest->HasField(SdfFieldKeys->Default))) {
+        return OVRIG_OK;
+    }
+    const UsdResolveTarget stronger =
+        attr.GetPrim().MakeResolveTargetStrongerThanEditTarget(
+            scene.stage->GetEditTarget());
+    if (!UsdAttributeQuery(attr, stronger).HasAuthoredValue()) {
+        return OVRIG_OK;
+    }
+    const SdfLayerHandle holder = strongest->GetLayer();
+    const std::string name =
+        holder == SdfLayerHandle(scene.stage->GetSessionLayer())
+            ? std::string("the session layer")
+            : StrongerLayer(layer, {holder});
+    return Fail(OVRIG_ERROR, "edit: " + name + " keeps the value of " +
+                                 attr.GetPath().GetString() +
+                                 "; edit that layer to change it");
+}
+
 ovrig_status_t
 ApplyValue(ovrig_scene &scene, const PendingOp &op, const SdfLayerHandle &layer,
            const SdfPath &spec, Change *out)
@@ -2910,6 +2953,11 @@ ApplyValue(ovrig_scene &scene, const PendingOp &op, const SdfLayerHandle &layer,
         case ovrig::LayerKeyPlan::Planned:
             return ApplyLayerKey(scene, op, key, layer, out);
         }
+    }
+    if (const ovrig_status_t status =
+            RefuseUnderStronger(scene, attr, sample, layer);
+        status != OVRIG_OK) {
+        return status;
     }
     if (sample && op.kind == PendingOp::Doubles &&
         ovrig::IsCurveAttribute(attr) &&
@@ -3132,6 +3180,19 @@ ApplySetActive(ovrig_scene &scene, const PendingOp &op,
     if (!prim.SetActive(op.active)) {
         return Fail(OVRIG_ERROR,
                     "edit: could not set active on " + op.path.GetString());
+    }
+    const UsdPrim now = scene.stage->GetPrimAtPath(op.path);
+    if (now && now.IsActive() != op.active) {
+        SdfLayerHandleVector stack;
+        for (const SdfPrimSpecHandle &s : now.GetPrimStack()) {
+            if (s->HasActive()) {
+                stack.push_back(s->GetLayer());
+            }
+        }
+        return Fail(OVRIG_ERROR, "edit: " + StrongerLayer(layer, stack) +
+                                     " turns " + op.path.GetString() +
+                                     (op.active ? " off" : " on") +
+                                     "; edit that layer to change it");
     }
     out->after = out->field.Read();
     return OVRIG_OK;
@@ -4131,6 +4192,11 @@ ApplyCurve(ovrig_scene &scene, const PendingOp &op, const SdfLayerHandle &layer,
             }
             hold = true;
         }
+    }
+    if (const ovrig_status_t status =
+            RefuseUnderStronger(scene, attr, true, layer);
+        status != OVRIG_OK) {
+        return status;
     }
     SdfPath root = spec.GetPrimPath();
     while (!layer->GetPrimAtPath(root) &&

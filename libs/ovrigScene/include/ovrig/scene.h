@@ -739,7 +739,9 @@ typedef enum ovrig_anim_layer_op {
  * replaces, later ones combine and go above the active layer, and a new
  * layer becomes the active one. Removing the active layer makes the one
  * below it active. A blend change re-authors the operation of the layer's
- * movers.
+ * movers. The commit fails with OVRIG_INVALID_ARGUMENT when a file stronger
+ * than the edit target keeps the name, blend, colour, place or active layer
+ * it would change.
  *
  * While a rig has layers, a keyed ovrig_edit_set_doubles on a control's
  * scalar avar goes to the active layer (the only layer, when there is
@@ -1769,7 +1771,10 @@ OVRIG_API ovrig_status_t ovrig_scene_begin_edit(ovrig_scene_t *scene,
                                                 ovrig_str_t label,
                                                 ovrig_edit_t **out_edit);
 /* The numbers are written as the attribute's own type: a scalar, a vector,
- * a matrix, or an array of doubles, floats or ints (each rounded). */
+ * a matrix, or an array of doubles, floats or ints (each rounded). The commit
+ * fails with OVRIG_ERROR, naming the layer, when one stronger than the edit
+ * target keeps the value, but not for a value with no time under a stronger
+ * layer's animation. */
 OVRIG_API ovrig_status_t
 ovrig_edit_set_doubles(ovrig_edit_t *edit, ovrig_path_id_t attribute,
                        double time, /* NaN: default value */
@@ -1833,7 +1838,8 @@ OVRIG_API ovrig_status_t ovrig_edit_create_attribute(ovrig_edit_t *edit,
  * alone. start must not be after end (OVRIG_INVALID_ARGUMENT otherwise). */
 OVRIG_API ovrig_status_t ovrig_edit_set_time_range(ovrig_edit_t *edit,
                                                    double start, double end);
-/* Activates or deactivates a prim in the edit target. */
+/* Activates or deactivates a prim in the edit target. The commit fails with
+ * OVRIG_ERROR when a stronger layer keeps it as it was. */
 OVRIG_API ovrig_status_t ovrig_edit_set_active(ovrig_edit_t *edit,
                                                ovrig_path_id_t prim,
                                                bool active);
