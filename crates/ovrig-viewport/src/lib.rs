@@ -502,8 +502,8 @@ impl Viewport {
     }
 
     /// The points that stand for the selection: a control's or a joint's
-    /// origin, the box around a drawn mesh's posed points, and for any
-    /// other prim (a group, a rig) the origins of the controls and joints
+    /// origin, the box around a drawn mesh's posed points, and for any other
+    /// prim (a group, a rig) the origins of the controls and joints
     /// under it.
     fn selection_points(&self, scene: &mut dyn Scene, session: &Session) -> Vec<Vec3> {
         let mut points = Vec::new();
@@ -576,8 +576,32 @@ impl Viewport {
             } else {
                 0.0
             };
-            self.camera.frame_points_within(&selected, least);
+            // A control's ring can be far wider than that, which would
+            // leave the camera inside it.
+            let reach = self.wire_reach(scene, session, &selected);
+            self.camera.frame_points_within(&selected, least.max(reach));
         }
+    }
+
+    /// How far the selected controls' own wires go from the centre of
+    /// `points`, which the camera aims at.
+    fn wire_reach(&self, scene: &mut dyn Scene, session: &Session, points: &[Vec3]) -> f64 {
+        let sum = points.iter().fold([0.0; 3], |sum, p| math::add(sum, *p));
+        let centre = math::scaled(sum, 1.0 / points.len().max(1) as f64);
+        let mut reach = 0.0f64;
+        for line in scene.guide_lines() {
+            if !session.selection.items().contains(&line.control) {
+                continue;
+            }
+            let Some(world) = self.view.world.get(&line.control) else {
+                continue;
+            };
+            for point in &line.points {
+                let at = math::transform_point(world, *point);
+                reach = reach.max(math::length(math::sub(at, centre)));
+            }
+        }
+        reach
     }
 
     /// The points a camera has to keep in view to see the whole scene: the
@@ -1884,12 +1908,15 @@ mod tests {
         let mut viewport = Viewport::new(Box::new(NullRenderer::new(640, 360)), 640, 360);
         viewport.frame(&mut scene, &mut session).unwrap();
         let hand = scene.path_id("/Rig/Arm_L/hand_ctl").unwrap();
-        // A rig in centimetres: the same control, a hundred times the size.
-        let points: Vec<Vec3> = viewport
-            .view()
-            .world
-            .values()
-            .map(math::translation)
+        // The whole rig, its controls' wires and all.
+        let points: Vec<Vec3> = scene
+            .guide_lines()
+            .iter()
+            .flat_map(|line| {
+                let world = viewport.view().world[&line.control];
+                let at = move |p: &Vec3| math::transform_point(&world, *p);
+                line.points.iter().map(at).collect::<Vec<_>>()
+            })
             .collect();
         viewport.camera.frame_points(&points);
         let whole = viewport.camera.distance;
@@ -1921,5 +1948,25 @@ mod tests {
         };
         viewport.handle(&pinch, &session, &menu).unwrap();
         assert!((viewport.camera.distance - before / 2.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn framing_a_control_takes_in_its_whole_wire() {
+        let mut scene = NullScene::new();
+        let mut session = Session::new(scene.time_range());
+        let mut viewport = Viewport::new(Box::new(NullRenderer::new(640, 360)), 640, 360);
+        viewport.frame(&mut scene, &mut session).unwrap();
+        let line = scene.guide_lines().remove(0);
+        let world = viewport.view().world[&line.control];
+        session
+            .selection
+            .apply(SelectMode::Replace, &[line.control]);
+        viewport.frame_selection(&mut scene, &session);
+        viewport.frame(&mut scene, &mut session).unwrap();
+        for point in &line.points {
+            let at = math::transform_point(&world, *point);
+            let p = viewport.view().project(at).expect("in front");
+            assert!(p.x > 0.0 && p.x < 640.0 && p.y > 0.0 && p.y < 360.0);
+        }
     }
 }

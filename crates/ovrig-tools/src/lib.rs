@@ -41,6 +41,7 @@ pub mod profiler;
 pub mod shape_editor;
 pub mod space_switch;
 pub mod subsets;
+mod switch_keys;
 pub mod touch_pose;
 pub mod weights;
 

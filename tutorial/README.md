@@ -116,9 +116,9 @@ can be overridden in `calib.txt`.
 - `turn D` uses the blue Z ring, not the outer view ring: the view ring
   turns about the line to the eye, and in lesson 1 that left the cube
   tilted (rx 7.9, ry 3.9) after a -90 turn.
-- T only switches a key between auto and spline (graph_editor.rs: a
-  spline key has no shared type, so the cycle starts over), so lesson 3
-  clicks the bar's Linear button for the hard stop. Linear on both sides
+- Lesson 3 clicks the bar's Linear button for the hard stop. (T, which now
+  steps through all five types, only went between auto and spline when it
+  was recorded.) Linear on both sides
   makes the segment into the key straight (curves.cpp SetSegments).
 - `spin D` takes the trackball's rate, travel / (2 x 80 px) x 180 degrees,
   from `gizmo.rs`. If the cube turns more or less than the narration says,

@@ -15,8 +15,10 @@
 //! stack. Each row shows the layer's colour, name, blend (R for replace,
 //! C for combine), its Mute, Solo and Lock switches and its influence bar,
 //! with a diamond when the influence is keyed. A tap on the name makes the
-//! layer active, which the stack keeps; a tap on the blend letter changes
-//! the blend; a tap on a switch flips it. Each is one undo step.
+//! layer active, which the stack keeps, and a second one renames it; a tap
+//! on the blend letter changes the blend; a tap on a switch flips it. Each
+//! is one undo step. A stack taller than the viewport scrolls under its
+//! header, by the wheel. A stack keeps its last layer, and says so.
 //!
 //! While a rig has layers, a key on one of its controls' avars goes to the
 //! active layer, wherever the key comes from: the scene solves the value
@@ -34,7 +36,7 @@
 //!
 //! A tap on a layer's swatch gives it the next colour of the palette. The
 //! Anim Layers ring also renames the active layer (a field opens over the
-//! panel; Enter takes the name, which is the layer's displayName, so its
+//! panel; Enter or a press away takes the name, which is the layer's displayName, so its
 //! path stays), duplicates it above itself, and merges it down: the layer
 //! below takes what the two show together at every frame, becomes a
 //! replace layer at full influence, and the merged layer goes.
@@ -47,7 +49,7 @@ use ovrig_input::{Gesture, TextInput};
 use ovrig_overlay::{layers, theme, MenuItem, TextField, TextOutcome};
 use ovrig_scene::Scene;
 use ovrig_types::draw::DrawList;
-use ovrig_types::{AnimBlend, AnimLayer, AnimLayerEdit, PathId, Rect, Result, Rgba, Vec2};
+use ovrig_types::{font, AnimBlend, AnimLayer, AnimLayerEdit, PathId, Rect, Result, Rgba, Vec2};
 use ovrig_viewport::Viewport;
 
 /// The tool's catalogue entry.
@@ -80,6 +82,14 @@ const BLEND_X: f32 = 118.0;
 const MUTE_X: f32 = 150.0;
 const BAR_X: f32 = 226.0;
 const BAR_WIDTH: f32 = 64.0;
+/// Where a row's name starts, and the most of the row it fills: up to the
+/// blend letter.
+const NAME_X: f32 = 24.0;
+const NAME_WIDTH: f32 = BLEND_X - NAME_X - 2.0;
+/// Room kept over the panel for the rename field.
+const FIELD_ROOM: f32 = 58.0;
+/// Two taps on a name within this are a double tap.
+const DOUBLE_TAP_SECONDS: f32 = 0.4;
 const DIM: Rgba = Rgba::new(0.55, 0.56, 0.6, 1.0);
 const BAR: Rgba = Rgba::new(1.0, 1.0, 1.0, 0.12);
 const ON: Rgba = Rgba::new(0.95, 0.62, 0.18, 0.85);
@@ -280,7 +290,7 @@ pub fn plays(stack: &[AnimLayer], layer: &AnimLayer) -> bool {
 }
 
 /// The last part of a prim's path.
-fn name_of(scene: &dyn Scene, prim: PathId) -> String {
+pub(crate) fn name_of(scene: &dyn Scene, prim: PathId) -> String {
     scene.display_name(prim)
 }
 
@@ -408,8 +418,16 @@ pub struct AnimLayers {
     rig: Option<PathId>,
     /// The rename field, while it is open, and the layer it names.
     naming: Option<(PathId, TextField)>,
+    /// The field lost the keyboard to a press elsewhere.
+    left: bool,
     drag: Option<Drag>,
     hidden: bool,
+    /// How many rows are scrolled off under the header, and the active
+    /// layer when they last were: another one is brought into view.
+    first: usize,
+    followed: Option<PathId>,
+    /// The last tapped name, for telling a second tap.
+    tapped: Option<(PathId, std::time::Instant)>,
 }
 
 impl AnimLayers {
@@ -456,10 +474,58 @@ impl AnimLayers {
         self.stack.iter().position(|l| l.active)
     }
 
+    /// How many layers the panel shows at once: all of them, or as many as
+    /// fit in the lower half of the pane, clear of what sits at its top.
+    fn rows(&self, pane: Rect) -> usize {
+        let room = pane.height() * 0.5 - MARGIN;
+        let fit = (room / ROW).floor() as usize;
+        self.stack.len().min(fit.saturating_sub(1).max(1))
+    }
+
+    /// Scrolls the rows to `first`, as far as there are any.
+    fn scroll_to(&mut self, pane: Rect, first: usize) {
+        self.first = first.min(self.stack.len() - self.rows(pane));
+    }
+
+    /// Brings the active layer's row into view when it is another one than
+    /// before, and keeps the rows filled.
+    fn follow(&mut self, pane: Rect) {
+        let active = self.active_index();
+        let layer = active.map(|i| self.stack[i].layer);
+        let mut first = self.first;
+        if let (Some(i), true) = (active, self.followed != layer) {
+            first = first.min(i).max((i + 1).saturating_sub(self.rows(pane)));
+        }
+        self.followed = layer;
+        self.scroll_to(pane, first);
+    }
+
+    /// Opens the rename field on a layer.
+    fn rename(&mut self, index: usize) {
+        let field = TextField::new("Layer name", &self.names[index]);
+        self.naming = Some((self.stack[index].layer, field));
+        self.left = false;
+    }
+
+    /// Closes the rename field and gives the layer what was typed. One left
+    /// empty, or as it was, renames nothing.
+    fn take_name(&mut self, scene: &mut dyn Scene, session: &mut Session) -> Result<()> {
+        self.left = false;
+        let Some((layer, field)) = self.naming.take() else {
+            return Ok(());
+        };
+        let (name, was) = (field.text().trim().to_string(), name_of(scene, layer));
+        if name.is_empty() || name == was {
+            return Ok(());
+        }
+        let label = format!("Rename layer {was}");
+        commit(scene, session, layer, AnimLayerEdit::Rename { name }, label)
+    }
+
     /// The stack panel, at the bottom left of the pane: the header, then
     /// a row a layer.
     pub fn panel(&self, pane: Rect) -> Rect {
-        let height = ROW * (self.stack.len() + 1) as f32;
+        let height = ROW * (self.rows(pane) + 1) as f32;
         Rect::from_xywh(
             pane.min.x + MARGIN,
             pane.max.y - MARGIN - height,
@@ -483,7 +549,10 @@ impl AnimLayers {
                     .map_or(Part::Header, Part::Button),
             );
         }
-        let index = (row - 1).min(self.stack.len().saturating_sub(1));
+        if self.stack.is_empty() {
+            return Some(Part::Header);
+        }
+        let index = (self.first + row - 1).min(self.stack.len() - 1);
         let x = p.x - panel.min.x;
         if (BLEND_X..MUTE_X - 4.0).contains(&x) {
             return Some(Part::Blend(index));
@@ -524,6 +593,32 @@ impl AnimLayers {
         }
     }
 
+    /// Runs a header button, or says why it does nothing.
+    fn press(&mut self, ctx: &mut ToolContext<'_>, button: StackEdit) -> Result<()> {
+        let Some(rig) = self.rig else {
+            return Ok(());
+        };
+        if self.offers(button) {
+            return edit_stack(ctx.scene, ctx.session, rig, &self.stack, button);
+        }
+        let name = self.active_index().map(|i| self.names[i].as_str());
+        ctx.session.said = Some(match (button, name) {
+            (_, None) => "There is no layer yet: + adds one".into(),
+            (StackEdit::Remove, Some(name)) => {
+                format!("{name} is the only layer, and a stack keeps one: mute it to turn it off")
+            }
+            (StackEdit::Raise, Some(name)) => format!("{name} is the top layer already"),
+            (_, Some(name)) => format!("{name} is the bottom layer already"),
+        });
+        Ok(())
+    }
+
+    /// Where the rename field opens: over the panel.
+    fn field_origin(&self, pane: Rect) -> Vec2 {
+        let panel = self.panel(pane);
+        Vec2::new(panel.min.x, panel.min.y - FIELD_ROOM)
+    }
+
     fn draw_stack(&self, list: &mut DrawList, pane: Rect) {
         let panel = self.panel(pane);
         list.rect(panel, 6.0, theme::PANEL, theme::LINE, LAYER);
@@ -561,8 +656,22 @@ impl AnimLayers {
                 StackEdit::Lower => list.polygon(&arrow(1.0), text, theme::NONE, LAYER + 3),
             }
         }
-        for (i, layer) in self.stack.iter().enumerate() {
-            let y = panel.min.y + (i + 1) as f32 * ROW;
+        let rows = self.rows(pane);
+        if rows < self.stack.len() {
+            // How much of the stack the rows are, down the panel's side.
+            let track = ROW * rows as f32;
+            let share = track / self.stack.len() as f32;
+            let thumb = Rect::from_xywh(
+                panel.max.x - 4.0,
+                panel.min.y + ROW + share * self.first as f32,
+                3.0,
+                share * rows as f32,
+            );
+            list.rect(thumb, 1.5, DIM, theme::NONE, LAYER + 4);
+        }
+        let shown = self.stack.iter().enumerate().skip(self.first).take(rows);
+        for (i, layer) in shown {
+            let y = panel.min.y + (i - self.first + 1) as f32 * ROW;
             if layer.active {
                 let row = Rect::from_xywh(panel.min.x, y, WIDTH, ROW);
                 let fill = Rgba::new(theme::ACTIVE.r, theme::ACTIVE.g, theme::ACTIVE.b, 0.18);
@@ -575,8 +684,9 @@ impl AnimLayers {
             } else {
                 DIM
             };
-            let name = Vec2::new(panel.min.x + 24.0, y + 5.0);
-            list.text(name, 13.0, text, &self.names[i], LAYER + 2);
+            let at = Vec2::new(panel.min.x + NAME_X, y + 5.0);
+            let name = font::fit(&self.names[i], NAME_WIDTH, 13.0);
+            list.text(at, 13.0, text, &name, LAYER + 2);
             let blend = match layer.blend {
                 AnimBlend::Replace => "R",
                 AnimBlend::Combine => "C",
@@ -718,9 +828,7 @@ impl Tool for AnimLayers {
             return Ok(true);
         }
         if let Some(edit) = StackEdit::ALL.into_iter().find(|e| e.id() == rest) {
-            if let Some(rig) = self.rig {
-                edit_stack(ctx.scene, ctx.session, rig, &self.stack, edit)?;
-            }
+            self.press(ctx, edit)?;
             return Ok(true);
         }
         if rest == "blend" {
@@ -731,8 +839,7 @@ impl Tool for AnimLayers {
         }
         if rest == "rename" {
             if let Some(i) = self.active_index() {
-                let field = TextField::new("Layer name", &self.names[i]);
-                self.naming = Some((self.stack[i].layer, field));
+                self.rename(i);
             }
             return Ok(true);
         }
@@ -768,7 +875,18 @@ impl Tool for AnimLayers {
         match gesture {
             Gesture::Tap { position, .. } => match self.hit(pane, *position) {
                 Some(Part::Name(i)) => {
-                    set_active(ctx.scene, ctx.session, &self.stack[i])?;
+                    let layer = self.stack[i].layer;
+                    let again = self.tapped.take().is_some_and(|(last, when)| {
+                        last == layer && when.elapsed().as_secs_f32() <= DOUBLE_TAP_SECONDS
+                    });
+                    if again {
+                        self.rename(i);
+                        return Ok(true);
+                    }
+                    self.tapped = Some((layer, std::time::Instant::now()));
+                    if !self.stack[i].active {
+                        set_active(ctx.scene, ctx.session, &self.stack[i])?;
+                    }
                     Ok(true)
                 }
                 Some(Part::Blend(i)) => {
@@ -780,9 +898,7 @@ impl Tool for AnimLayers {
                     Ok(true)
                 }
                 Some(Part::Button(edit)) => {
-                    if let (Some(rig), true) = (self.rig, self.offers(edit)) {
-                        edit_stack(ctx.scene, ctx.session, rig, &self.stack, edit)?;
-                    }
+                    self.press(ctx, edit)?;
                     Ok(true)
                 }
                 Some(Part::Header) => Ok(true),
@@ -836,12 +952,33 @@ impl Tool for AnimLayers {
                 }
                 Ok(true)
             }
+            Gesture::Scroll { position, lines } if self.hit(pane, *position).is_some() => {
+                // Turned away from the user, the rows above come down.
+                let by = lines.abs().ceil() as usize;
+                let first = if *lines > 0.0 {
+                    self.first.saturating_sub(by)
+                } else {
+                    self.first + by
+                };
+                self.scroll_to(pane, first);
+                Ok(true)
+            }
             Gesture::Cancel => Ok(self.cancel(ctx.scene)),
             _ => Ok(false),
         }
     }
 
+    fn blur(&mut self, pane: Rect, position: Vec2) {
+        if let Some((_, field)) = &self.naming {
+            let layout = field.layout(self.field_origin(pane), WIDTH);
+            self.left = !layout.panel.contains(position);
+        }
+    }
+
     fn draw(&mut self, ctx: &mut ToolContext<'_>, viewport: &mut Viewport) -> Result<()> {
+        if self.left {
+            self.take_name(ctx.scene, ctx.session)?;
+        }
         if !Self::on(ctx.session) || self.hidden {
             self.cancel(ctx.scene);
             return Ok(());
@@ -851,11 +988,11 @@ impl Tool for AnimLayers {
             return Ok(());
         }
         let pane = ctx.view.rect;
+        self.follow(pane);
         self.draw_stack(&mut viewport.editor_overlay, pane);
         let panel = self.panel(pane);
         if let Some((_, field)) = &self.naming {
-            let origin = Vec2::new(panel.min.x, panel.min.y - 58.0);
-            let layout = field.layout(origin, WIDTH);
+            let layout = field.layout(self.field_origin(pane), WIDTH);
             field.draw(&mut viewport.editor_overlay, &layout, LAYER + 6);
         }
         viewport.claims.push(panel);
@@ -867,24 +1004,13 @@ impl Tool for AnimLayers {
     }
 
     fn on_text(&mut self, ctx: &mut ToolContext<'_>, input: &TextInput) -> Result<bool> {
-        let Some((layer, field)) = self.naming.as_mut() else {
+        let Some((_, field)) = self.naming.as_mut() else {
             return Ok(false);
         };
-        let layer = *layer;
         match field.apply(input) {
             TextOutcome::Editing => {}
             TextOutcome::Cancelled => self.naming = None,
-            TextOutcome::Submitted(name) => {
-                self.naming = None;
-                let label = format!("Rename layer {}", name_of(ctx.scene, layer));
-                commit(
-                    ctx.scene,
-                    ctx.session,
-                    layer,
-                    AnimLayerEdit::Rename { name },
-                    label,
-                )?;
-            }
+            TextOutcome::Submitted(_) => self.take_name(ctx.scene, ctx.session)?,
         }
         Ok(true)
     }
@@ -1219,5 +1345,65 @@ mod tests {
         assert!(!tool
             .on_gesture(&mut ctx(&mut r), &tap(Vec2::new(400.0, 100.0)))
             .unwrap());
+    }
+
+    #[test]
+    fn a_tall_stack_scrolls_under_its_header_and_keeps_the_last_layer() {
+        let mut r = rig();
+        r.view.rect = Rect::from_xywh(0.0, 0.0, 800.0, 300.0);
+        let mut tool = AnimLayers::default();
+        drawn(&mut tool, &mut r);
+        for _ in 0..18 {
+            assert!(tool
+                .on_command(&mut ctx(&mut r), "anim_layers.add")
+                .unwrap());
+        }
+        drawn(&mut tool, &mut r);
+        let pane = r.view.rect;
+        let panel = tool.panel(pane);
+        assert!(panel.min.y >= MARGIN, "the header is on the pane");
+        let rows = tool.rows(pane);
+        assert!(rows < tool.stack().len());
+        // The newest layer is active and shows.
+        let active = tool.active_index().unwrap();
+        assert!((tool.first..tool.first + rows).contains(&active));
+        // The wheel reaches the last row, which is then the bottom layer.
+        let wheel = Gesture::Scroll {
+            position: at(&tool, &r, 0, 40.0),
+            lines: -40.0,
+        };
+        assert!(tool.on_gesture(&mut ctx(&mut r), &wheel).unwrap());
+        drawn(&mut tool, &mut r);
+        let last = tool.stack().len() - 1;
+        let bottom = at(&tool, &r, rows - 1, 40.0);
+        assert_eq!(tool.hit(pane, bottom), Some(Part::Name(last)));
+        // Down to one layer, - says why it stays.
+        while tool.stack().len() > 1 {
+            press(&mut tool, &mut r, StackEdit::Remove);
+            drawn(&mut tool, &mut r);
+        }
+        r.session.said = None;
+        press(&mut tool, &mut r, StackEdit::Remove);
+        assert_eq!(tool.stack().len(), 1);
+        assert!(r.session.said.take().unwrap().contains("the only layer"));
+    }
+
+    #[test]
+    fn a_second_tap_on_a_name_renames_and_a_press_away_takes_it() {
+        let mut r = rig();
+        let mut tool = AnimLayers::default();
+        drawn(&mut tool, &mut r);
+        let name = at(&tool, &r, 0, 40.0);
+        for _ in 0..2 {
+            assert!(tool.on_gesture(&mut ctx(&mut r), &tap(name)).unwrap());
+        }
+        assert!(tool.wants_text());
+        tool.on_text(&mut ctx(&mut r), &TextInput::Insert("Swing".into()))
+            .unwrap();
+        tool.blur(r.view.rect, Vec2::new(700.0, 100.0));
+        drawn(&mut tool, &mut r);
+        assert!(!tool.wants_text());
+        drawn(&mut tool, &mut r);
+        assert_eq!(tool.names[0], "Swing");
     }
 }

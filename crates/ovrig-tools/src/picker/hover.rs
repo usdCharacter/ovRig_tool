@@ -12,6 +12,7 @@
 //! Replaces: pickerHoverModel.
 
 use ovrig_types::Vec2;
+use ovrig_viewport::PUCK_RADIUS;
 use std::collections::{BTreeMap, HashMap};
 
 /// Handle radius in pixels.
@@ -40,10 +41,11 @@ pub const HANDLE_SPACING: f32 = 26.0;
 pub const FIT_FRACTION: f32 = 0.45;
 /// The fade knob's radius.
 pub const KNOB_RADIUS: f32 = 8.0;
-/// The knob's distance from the right edge.
-pub const KNOB_INSET: f32 = 18.0;
-/// The knob's distance from the bottom edge, clear of the HUD line.
-pub const KNOB_HUD_CLEARANCE: f32 = 36.0;
+/// The knob's distance from the right edge: over the corner puck's centre.
+pub const KNOB_INSET: f32 = 12.0 + PUCK_RADIUS - KNOB_RADIUS;
+/// The knob's distance from the bottom edge, clear of the navigation
+/// pucks, which take a press before any tool.
+pub const KNOB_HUD_CLEARANCE: f32 = 12.0 + 2.0 * PUCK_RADIUS + 10.0;
 
 fn clamp(value: f32, low: f32, high: f32) -> f32 {
     value.max(low).min(high)
@@ -395,8 +397,11 @@ mod tests {
     #[test]
     fn knob_sits_bottom_right() {
         let c = knob_centre(VIEW);
-        assert_eq!(c, Vec2::new(774.0, 556.0));
-        assert!(hits_knob(VIEW, Vec2::new(784.0, 556.0)));
-        assert!(!hits_knob(VIEW, Vec2::new(700.0, 556.0)));
+        assert_eq!(c, Vec2::new(770.0, 534.0));
+        assert!(hits_knob(VIEW, Vec2::new(780.0, 534.0)));
+        assert!(!hits_knob(VIEW, Vec2::new(700.0, 534.0)));
+        // Clear of the puck in that corner, which takes a press first.
+        let puck = Vec2::new(VIEW.x - PUCK_RADIUS - 12.0, VIEW.y - PUCK_RADIUS - 12.0);
+        assert!(c.distance(puck) > PUCK_RADIUS + KNOB_RADIUS + HANDLE_SLOP);
     }
 }
