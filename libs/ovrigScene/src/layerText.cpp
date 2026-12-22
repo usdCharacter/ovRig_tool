@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdio>
 #include <cstring>
 #include <set>
 #include <tuple>
@@ -364,6 +365,25 @@ Digits(const std::string &text, size_t *pos, uint32_t *out)
     return *pos > start;
 }
 
+// Whether a rule's C++ type is over the one character `mark`. Compilers write
+// it as the letter, bare or escaped, or as its number in either base.
+bool
+RuleOver(const std::string &what, char mark)
+{
+    char hex[8], capital[8];
+    std::snprintf(hex, sizeof(hex), "0x%x", mark);
+    std::snprintf(capital, sizeof(capital), "0x%X", mark);
+    const std::string forms[] = {std::string("'") + mark + "'",
+                                 std::string("'\\") + mark + "'",
+                                 std::to_string(int(mark)), hex, capital};
+    for (const std::string &form : forms) {
+        if (what.find("<" + form + ">") != std::string::npos) {
+            return true;
+        }
+    }
+    return false;
+}
+
 // What the usda parser said, in words for whoever wrote the text. It words a
 // refusal as `<what> at '<the rest of the line>' in <path>`, and where USD
 // has no words for the rule that failed, `what` is that rule's C++ type.
@@ -389,13 +409,13 @@ PlainError(const std::string &said)
             return "the text ends before the } that closes " +
                    (where.empty() ? std::string("it") : where.substr(4));
         }
-        const std::pair<const char *, const char *> marks[] = {
-            {"'\\\"'", "a \""},
-            {"'\\''", "a '"},
-            {"::At,", "an @"},
-            {"RightAngleBracket", "a <"}};
+        const std::pair<bool, const char *> marks[] = {
+            {RuleOver(what, '"'), "a \""},
+            {RuleOver(what, '\''), "a '"},
+            {what.find("::At,") != std::string::npos, "an @"},
+            {what.find("RightAngleBracket") != std::string::npos, "a <"}};
         for (const auto &mark : marks) {
-            if (rule && what.find(mark.first) != std::string::npos) {
+            if (rule && mark.first) {
                 return std::string(mark.second) + " is never closed" + where;
             }
         }
@@ -410,7 +430,7 @@ PlainError(const std::string &said)
         }
         rest = rest.substr(0, cut) + "...";
     }
-    if (rule && what.find("one<'#'>") != std::string::npos) {
+    if (rule && RuleOver(what, '#')) {
         return "the text does not begin with #usda 1.0";
     }
     // USD asks for the } of a block at the first line it cannot read.
