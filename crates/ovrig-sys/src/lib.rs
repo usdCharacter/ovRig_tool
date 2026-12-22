@@ -808,6 +808,10 @@ pub const OVRIG_WEIGHT_STRENGTH: u32 = 1 << 2;
 pub const OVRIG_WEIGHT_FALLOFF: u32 = 1 << 3;
 /// `ovrig_weight_flag_t`: the node has a field of its own.
 pub const OVRIG_WEIGHT_FIELD: u32 = 1 << 4;
+/// `ovrig_weight_flag_t`: the shape is plain values.
+pub const OVRIG_WEIGHT_SHAPE: u32 = 1 << 5;
+/// `ovrig_weight_flag_t`: a plane that stops at its extents.
+pub const OVRIG_WEIGHT_BOUNDED: u32 = 1 << 6;
 
 /// `OVRIG_SKIN_ALL_INFLUENCES`: every influence at once.
 pub const OVRIG_SKIN_ALL_INFLUENCES: u32 = 0xffff_ffff;
@@ -869,6 +873,10 @@ pub const OVRIG_WEIGHT_SET_FALLOFF: ovrig_weight_op_t = 7;
 pub const OVRIG_WEIGHT_SET_VALUES: ovrig_weight_op_t = 8;
 /// A static weight's sparse values.
 pub const OVRIG_WEIGHT_SET_SPARSE: ovrig_weight_op_t = 9;
+/// A volume's scales or a plane's extents.
+pub const OVRIG_WEIGHT_SET_SHAPE: ovrig_weight_op_t = 10;
+/// Whether a plane stops at its extents.
+pub const OVRIG_WEIGHT_SET_BOUNDED: ovrig_weight_op_t = 11;
 
 /// The drawn mesh a ray met first (`ovrig_mesh_hit_t`).
 #[repr(C)]
@@ -2589,6 +2597,14 @@ extern "C" {
         capacity: u32,
         out_count: *mut u32,
     ) -> ovrig_status_t;
+    pub fn ovrig_scene_opinion_value(
+        scene: *mut ovrig_scene_t,
+        layer_identifier: ovrig_str_t,
+        spec_path: ovrig_str_t,
+        kind: ovrig_opinion_kind_t,
+        key: ovrig_str_t,
+        out_text: *mut ovrig_str_t,
+    ) -> ovrig_status_t;
     pub fn ovrig_scene_text_layers(
         scene: *mut ovrig_scene_t,
         out_layers: *mut ovrig_text_layer_t,
@@ -2796,6 +2812,11 @@ extern "C" {
         edit: *mut ovrig_edit_t,
         prim: ovrig_path_id_t,
         name: ovrig_str_t,
+    ) -> ovrig_status_t;
+    pub fn ovrig_edit_move_into(
+        edit: *mut ovrig_edit_t,
+        prim: ovrig_path_id_t,
+        parent: ovrig_path_id_t,
     ) -> ovrig_status_t;
     pub fn ovrig_scene_prim_children(
         scene: *mut ovrig_scene_t,

@@ -532,8 +532,23 @@ impl KeyChord {
     }
 }
 
-/// Hotkeys and multi-finger taps to actions. Users rebind through the
-/// marking menu's settings ring; nothing here is a dialog.
+/// What a key does in the node graph, over what it does everywhere else, as
+/// in UsdNoodles: Tab makes a node, L lays the graph out, `[` and `]` walk
+/// along the wires.
+pub fn graph_key(chord: &KeyChord) -> Option<Action> {
+    let command = match chord.key.as_str() {
+        "tab" => "noodles.create",
+        "l" => "noodles.layout",
+        "[" => "noodles.back",
+        "]" => "noodles.ahead",
+        _ => return None,
+    };
+    (*chord == KeyChord::plain(&chord.key)).then(|| Action::Tool(command.into()))
+}
+
+/// Hotkeys and multi-finger taps to actions. The bindings are the ones
+/// below: there is no way yet to change them in the app
+/// ([`InputMap::bind`] is what one would use).
 #[derive(Clone, Debug)]
 pub struct InputMap {
     keys: BTreeMap<KeyChord, Action>,
@@ -647,19 +662,18 @@ impl Default for InputMap {
         // on the weights panel first, then the subsets panel's. A keyboard
         // sends them as Shift with . and , or as themselves.
         for (keys_of, command) in [([".", ">"], "grow"), ([",", "<"], "shrink")] {
+            let action = Action::Tools(vec![
+                format!("weights.{command}"),
+                format!("subsets.{command}"),
+            ]);
             for key in keys_of {
-                keys.insert(
-                    KeyChord {
-                        shift: true,
-                        ..KeyChord::plain(key)
-                    },
-                    Action::Tools(vec![
-                        format!("weights.{command}"),
-                        format!("subsets.{command}"),
-                    ]),
-                );
+                let chord = KeyChord {
+                    shift: true,
+                    ..KeyChord::plain(key)
+                };
+                keys.insert(chord, action.clone());
             }
-            keys.insert(KeyChord::plain(keys_of[1]), Action::Tool(command.into()));
+            keys.insert(KeyChord::plain(keys_of[1]), action);
         }
         // The graph editor's: G opens and closes it; while it is open, A
         // frames every curve, I keys them at the current frame and Delete
@@ -739,6 +753,20 @@ impl InputMap {
 mod tests {
     use super::*;
     use ovrig_types::PointerSample as S;
+
+    #[test]
+    fn the_node_graph_has_its_own_plain_keys() {
+        let graph = |chord: KeyChord| graph_key(&chord);
+        let tool = |command: &str| Some(Action::Tool(command.into()));
+        assert_eq!(graph(KeyChord::plain("tab")), tool("noodles.create"));
+        assert_eq!(graph(KeyChord::plain("l")), tool("noodles.layout"));
+        assert_eq!(graph(KeyChord::plain("[")), tool("noodles.back"));
+        assert_eq!(graph(KeyChord::plain("]")), tool("noodles.ahead"));
+        // Ctrl+Tab still goes round the workspaces, and other keys are not
+        // the graph's.
+        assert_eq!(graph(KeyChord::ctrl("tab")), None);
+        assert_eq!(graph(KeyChord::plain("a")), None);
+    }
 
     fn sample(
         device: PointerDevice,
@@ -1065,6 +1093,17 @@ mod tests {
             map.action_for_key(&KeyChord::plain("l")),
             Some(&Action::Tool("gizmo.space".into()))
         );
+        // A keyboard sends > with Shift held or as itself.
+        for chord in [KeyChord::plain(">"), shifted(">"), shifted(".")] {
+            assert_eq!(
+                map.action_for_key(&chord),
+                Some(&Action::Tools(vec![
+                    "weights.grow".into(),
+                    "subsets.grow".into()
+                ])),
+                "{chord:?}"
+            );
+        }
         // Tangent keys go to the graph editor first, then the trail.
         assert_eq!(
             map.action_for_key(&KeyChord::plain("4")),

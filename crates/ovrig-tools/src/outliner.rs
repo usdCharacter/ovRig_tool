@@ -24,7 +24,9 @@
 //! off the panel's place it takes the panel to an OS window of its own,
 //! which it fills and the panels beside its dock spread into; that
 //! window's grip carried back onto the place, or closing the window, puts
-//! it back.
+//! it back. A mouse or a pen drags a prim by its name: onto the edge of a
+//! sibling's row to stand before or after it, onto any other prim's row to
+//! go into that one.
 //!
 //! Replaces: usdview's prim browser and property browser, as the rig
 //! workspaces used them.
@@ -62,6 +64,9 @@ pub const WIDTH: f32 = 700.0;
 const SHARE: f32 = 0.55;
 const NARROW: f32 = 460.0;
 const CHECK: f32 = 24.0;
+/// How much of a row, at its top and at its bottom, takes a dragged prim
+/// beside it and not into it.
+const EDGE: f32 = 0.25;
 const VALUE: f32 = 150.0;
 const SET: f32 = 76.0;
 const TYPE: f32 = 140.0;
@@ -836,7 +841,25 @@ struct Scrub {
     fine: bool,
 }
 
-/// Prims being dragged to a new place among their siblings.
+/// Where dragged prims would land.
+#[derive(Clone, Debug, PartialEq)]
+enum Drop {
+    /// Beside a sibling with this name, and whether after it.
+    Beside(PathId, String, bool),
+    /// In another prim, the last of its children.
+    Into(PathId, String),
+}
+
+/// Prims dragged into another parent, until the scene has taken the move.
+struct Moved {
+    /// Each prim's path before and after.
+    prims: Vec<(PathId, PathId)>,
+    /// How many steps the history held before.
+    depth: usize,
+}
+
+/// Prims being dragged to a new place: among their siblings or into another
+/// prim.
 #[derive(Clone, Debug)]
 struct Reorder {
     /// The moved prims, in the order they stand in.
@@ -845,8 +868,7 @@ struct Reorder {
     name: String,
     /// The row the drag began on.
     from: usize,
-    /// The sibling they would land beside, its name, and whether after it.
-    drop: Option<(PathId, String, bool)>,
+    drop: Option<Drop>,
 }
 
 /// The row of the prim that holds row `index`; none for a root prim.
@@ -858,8 +880,9 @@ fn parent_row(rows: &[Row], index: usize) -> Option<usize> {
 }
 
 /// Where prims dragged from row `from` would land for a pointer at `point`:
-/// beside the sibling under it, before it from the row's upper half and
-/// after it from the lower.
+/// beside the sibling under it when that is near the row's upper or lower
+/// edge, and into the prim under it from anywhere else on its row. Not into
+/// the parent they have, nor into one of themselves.
 fn drop_place(
     panel: Rect,
     rows: &[Row],
@@ -867,7 +890,7 @@ fn drop_place(
     from: usize,
     moved: &[PathId],
     point: Vec2,
-) -> Option<(PathId, String, bool)> {
+) -> Option<Drop> {
     if !panel.contains(point) {
         return None;
     }
@@ -876,14 +899,22 @@ fn drop_place(
     let Row::Prim { prim, depth, .. } = rows.get(index)? else {
         return None;
     };
-    if moved.contains(&prim.path)
-        || *depth != rows[from].depth()
-        || parent_row(rows, index) != parent_row(rows, from)
-    {
-        return None;
+    let mut above = Some(index);
+    while let Some(row) = above {
+        if matches!(&rows[row], Row::Prim { prim, .. } if moved.contains(&prim.path)) {
+            return None;
+        }
+        above = parent_row(rows, row);
     }
-    let after = point.y >= row_rect(panel, line).min.y + ROW * 0.5;
-    Some((prim.path, prim.name.clone(), after))
+    let name = prim.name.clone();
+    let home = parent_row(rows, from);
+    if *depth == rows[from].depth() && parent_row(rows, index) == home {
+        let part = (point.y - row_rect(panel, line).min.y) / ROW;
+        if !(EDGE..=1.0 - EDGE).contains(&part) {
+            return Some(Drop::Beside(prim.path, name, part > 0.5));
+        }
+    }
+    (home != Some(index)).then_some(Drop::Into(prim.path, name))
 }
 
 /// A value being typed.
@@ -952,6 +983,8 @@ struct Outliner {
     typing: Option<Typing>,
     scrub: Option<Scrub>,
     reorder: Option<Reorder>,
+    /// A move into another parent on its way to the scene.
+    moved: Option<Moved>,
     /// Prims whose attributes were opened by their toggle.
     pinned: HashSet<PathId>,
     /// Prims whose attributes were closed by their toggle; a selected prim
@@ -1310,12 +1343,18 @@ impl Outliner {
         let Some(reorder) = self.reorder.take() else {
             return Ok(());
         };
-        let Some((beside, sibling, after)) = reorder.drop else {
-            return Ok(());
-        };
         let what = match reorder.prims.len() {
             1 => reorder.name.clone(),
             count => format!("{count} prims"),
+        };
+        let (beside, sibling, after) = match reorder.drop {
+            Some(Drop::Beside(beside, sibling, after)) => (beside, sibling, after),
+            Some(Drop::Into(parent, name)) => {
+                let label = format!("Move {what} into {name}");
+                self.move_into(ctx, &reorder.prims, parent, label);
+                return Ok(());
+            }
+            None => return Ok(()),
         };
         let label = format!(
             "Move {what} {} {sibling}",
@@ -1343,6 +1382,66 @@ impl Outliner {
         ctx.session.history.record(label);
         self.stamp = None;
         Ok(())
+    }
+
+    /// Leaves the move of prims into another parent for the scene to take:
+    /// all that names them follows, which on a big rig takes a while.
+    fn move_into(
+        &mut self,
+        ctx: &mut ToolContext<'_>,
+        prims: &[PathId],
+        parent: PathId,
+        label: String,
+    ) {
+        let depth = ctx.session.history.undo_depth();
+        ctx.session.commit(
+            Transaction {
+                label,
+                commands: prims
+                    .iter()
+                    .map(|&prim| Command::MoveInto { prim, parent })
+                    .collect(),
+            },
+            false,
+        );
+        let Ok(into) = ctx.scene.path_text(parent) else {
+            return;
+        };
+        let mut paths = Vec::new();
+        for &prim in prims {
+            let now = ctx.scene.path_text(prim).ok().and_then(|path| {
+                let name = path.rsplit('/').next()?;
+                ctx.scene.path_id(&format!("{into}/{name}")).ok()
+            });
+            paths.extend(now.map(|now| (prim, now)));
+        }
+        self.moved = Some(Moved {
+            prims: paths,
+            depth,
+        });
+    }
+
+    /// The scene has answered a move into another parent. When it took it,
+    /// what was selected or open stays so under its new path.
+    fn move_landed(&mut self, session: &mut Session) {
+        let Some(moved) = self.moved.take() else {
+            return;
+        };
+        if session.history.undo_depth() == moved.depth {
+            return;
+        }
+        let of = |prim: PathId| {
+            let found = moved.prims.iter().find(|(was, _)| *was == prim);
+            found.map_or(prim, |&(_, now)| now)
+        };
+        self.expanded = self.expanded.drain().map(of).collect();
+        self.opened += 1;
+        let chosen = session.selection.items();
+        if chosen.iter().any(|&prim| of(prim) != prim) {
+            let now: Vec<PathId> = chosen.iter().map(|&prim| of(prim)).collect();
+            session.selection.apply(SelectMode::Replace, &now);
+        }
+        self.stamp = None;
     }
 
     fn field_origin(&self, pane: Rect, line: usize) -> Vec2 {
@@ -1669,8 +1768,8 @@ impl Outliner {
                 if reorder.prims.contains(&prim.path) {
                     list.rect(rect, 0.0, theme::NONE, theme::ACTIVE, LAYER + 3);
                 }
-                if let Some((beside, _, after)) = &reorder.drop {
-                    if *beside == prim.path {
+                match &reorder.drop {
+                    Some(Drop::Beside(beside, _, after)) if *beside == prim.path => {
                         let y = if *after { rect.max.y } else { rect.min.y };
                         list.polyline(
                             &[Vec2::new(panel.min.x + CHECK, y), Vec2::new(value, y)],
@@ -1679,6 +1778,14 @@ impl Outliner {
                             LAYER + 4,
                         );
                     }
+                    Some(Drop::Into(parent, _)) if *parent == prim.path => {
+                        let into = Rect {
+                            min: Vec2::new(panel.min.x + CHECK, rect.min.y),
+                            max: Vec2::new(value, rect.max.y),
+                        };
+                        list.rect(into, 2.0, theme::NONE, theme::ACTIVE, LAYER + 4);
+                    }
+                    _ => {}
                 }
             }
         }
@@ -1733,6 +1840,9 @@ impl Tool for Outliner {
                 let room = grip::split(from).1;
                 self.window = Rect::from_xywh(0.0, 0.0, room.width(), room.height());
             }
+        }
+        if ctx.session.outbox.is_empty() {
+            self.move_landed(ctx.session);
         }
         self.undocked = undocked;
         self.grip_hot = ctx.session.undocked.hot == Some(Panel::Outliner);
@@ -1988,6 +2098,13 @@ impl Outliner {
                 Ok(true)
             }
             Gesture::Drag { point, .. } if self.reorder.is_some() => {
+                // Held at the panel's top or bottom row, the tree goes on.
+                let shown = row_rect(panel, room(panel) - 1);
+                if point.position.y < row_rect(panel, 0).min.y + ROW * EDGE {
+                    self.scroll_by(pane, -1);
+                } else if point.position.y > shown.max.y - ROW * EDGE {
+                    self.scroll_by(pane, 1);
+                }
                 self.refresh(ctx.scene, ctx.session, pane);
                 if let Some(reorder) = self.reorder.as_mut() {
                     reorder.drop = (reorder.from < self.rows.len())
@@ -2235,7 +2352,8 @@ impl Outliner {
         }
         if let Some(reorder) = &self.reorder {
             words.push(match &reorder.drop {
-                Some((_, sibling, after)) => format!(
+                Some(Drop::Into(_, parent)) => format!("moving:{}:into:{parent}", reorder.name),
+                Some(Drop::Beside(_, sibling, after)) => format!(
                     "moving:{}:{}:{sibling}",
                     reorder.name,
                     if *after { "after" } else { "before" }
@@ -2752,6 +2870,57 @@ mod tests {
             .map(|p| p.name)
             .collect();
         assert_eq!(undone, want);
+    }
+
+    #[test]
+    fn a_prim_dropped_on_another_goes_into_it_and_stays_selected() {
+        let (mut scene, mut session) = setup();
+        let made = |path: &str| Command::DefinePrim {
+            path: path.into(),
+            type_name: "Xform".into(),
+        };
+        scene
+            .apply(&Transaction {
+                label: "Make".into(),
+                commands: vec![made("/Set"), made("/Set/Cup"), made("/Table")],
+            })
+            .unwrap();
+        let mut tool = tool();
+        let table = scene.path_id("/Table").unwrap();
+        draw(&mut tool, &mut scene, &mut session);
+        let panel = grip::split(panel_rect(pane())).1;
+        let view = view();
+        let line = |scene: &mut NullScene, name: &str| {
+            let roots = scene.prim_children(None);
+            roots.iter().position(|p| p.name == name).unwrap()
+        };
+        let at = |line: usize| {
+            let row = row_rect(panel, line);
+            Vec2::new(panel.min.x + 200.0, row.min.y + ROW * 0.5)
+        };
+        let (from, to) = (line(&mut scene, "Table"), line(&mut scene, "Set"));
+        for (kind, line) in [(0, from), (1, to), (2, to)] {
+            if kind == 2 {
+                assert!(tool.describe().unwrap().contains("moving:Table:into:Set"));
+            }
+            let mut ctx = ToolContext {
+                session: &mut session,
+                scene: &mut scene,
+                view: &view,
+            };
+            tool.on_gesture(&mut ctx, &stroke(kind, at(line))).unwrap();
+        }
+        // It is selected on its way to the scene, as a tap on it would do.
+        session.selection.apply(SelectMode::Replace, &[table]);
+        ovrig_scene::land_here(&mut scene, &mut session).unwrap();
+        draw(&mut tool, &mut scene, &mut session);
+        assert_eq!(session.history.undo(), Some("Move Table into Set"));
+        let now = scene.path_id("/Set/Table").unwrap();
+        assert_eq!(session.selection.items(), [now]);
+        let set = scene.path_id("/Set").unwrap();
+        let held = scene.prim_children(Some(set));
+        assert!(held.iter().any(|p| p.path == now), "{held:?}");
+        assert!(scene.prim_children(None).iter().all(|p| p.name != "Table"));
     }
 
     #[test]

@@ -3464,7 +3464,42 @@ CheckWeights(const std::string &examples, const char *biped)
                   volumes.Tree(mid).size() == 4 &&
                   volumes.Tree(mid)[3].raw.kind == OVRIG_WEIGHT_PLANE && same(),
               "a plane is added and starts with every point on");
+        // Its sheet covers the mesh, so stopping at its edges cuts nothing
+        // off until they are pulled in.
+        const ovrig_path_id_t sheet = volumes.Tree(mid)[3].raw.prim;
+        Check(!(volumes.Tree(mid)[3].raw.flags & OVRIG_WEIGHT_BOUNDED) &&
+                  volumes.Edit(mid, sheet, OVRIG_WEIGHT_SET_BOUNDED, "",
+                               {1.0}) == OVRIG_OK &&
+                  (volumes.Tree(mid)[3].raw.flags & OVRIG_WEIGHT_BOUNDED) &&
+                  same(),
+              "a plane stops at its extents, which cover the mesh");
+        Check(volumes.Edit(mid, sheet, OVRIG_WEIGHT_SET_SHAPE, "",
+                           {0.01, 0.01}) == OVRIG_OK &&
+                  std::abs(volumes.Tree(mid)[3].raw.shape[0] - 0.01) < 1e-6 &&
+                  volumes.Tree(mid)[3].raw.shape[2] == 1.0 && !same(),
+              "and smaller ones leave points out");
+        ovrig_scene_undo(volumes.scene);
+        ovrig_scene_undo(volumes.scene);
+        Check(volumes.Edit(mid, sheet, OVRIG_WEIGHT_SET_FALLOFF, "",
+                           {2.0, -1.0}) == OVRIG_OK &&
+                  volumes.Tree(mid)[3].raw.falloff_min == 2.0 &&
+                  volumes.Tree(mid)[3].raw.falloff_max == -1.0,
+              "a plane's band runs either way through it");
+        ovrig_scene_undo(volumes.scene);
         Check(undone(3), "the plane undoes");
+        // A curve weight needs its curve, and starts as the others do.
+        const std::string drivers = "/VolumeAsset/Drivers/";
+        Check(volumes.Edit(mid, none, OVRIG_WEIGHT_ADD,
+                           ("curve:" + drivers + "TipCurve").c_str()) ==
+                      OVRIG_OK &&
+                  volumes.Tree(mid).size() == 4 &&
+                  volumes.Tree(mid)[3].type == "RigExecCurveWeight" && same(),
+              "a curve weight measures from the curve it is given");
+        ovrig_scene_undo(volumes.scene);
+        Check(volumes.Edit(mid, none, OVRIG_WEIGHT_ADD,
+                           ("curve:" + drivers).c_str()) != OVRIG_OK &&
+                  volumes.Tree(mid).size() == 3,
+              "and nothing else will do for one");
         Check(volumes.Edit(mid, none, OVRIG_WEIGHT_ADD, "cube") ==
                       OVRIG_INVALID_ARGUMENT &&
                   volumes.Tree(mid).size() == 3 && kept(),
@@ -4055,6 +4090,35 @@ CheckRename(const char *scratchArg)
               rename("/Rig/None", "Some") == OVRIG_NOT_FOUND,
           "a taken name, its own, one that is none and no prim are too");
     Check(rename("/Rig", "Other") == OVRIG_ERROR, "and a root prim");
+
+    // Into another parent it goes by the same rules.
+    auto into = [&](const char *prim, const char *parent) {
+        ovrig_edit_t *edit = nullptr;
+        ovrig_scene_begin_edit(scene, Str("Move"), &edit);
+        ovrig_edit_move_into(edit, Id(scene, prim), Id(scene, parent));
+        return ovrig_edit_commit(edit);
+    };
+    Check(into("/Rig/Two", "/Rig/Twofold") == OVRIG_OK &&
+              order() == "One Twofold Base Heir Named Three ",
+          "a prim goes into another");
+    const std::string moved = text("root.usda"), over = text("anim.usda");
+    Check(has(moved, "</Rig/Twofold/Two/Deep.size>") &&
+              has(moved, "= </Rig/Twofold/Two>") && !has(moved, "/Rig/Two/") &&
+              !has(moved, "/Rig/Two>") && has(over, "</Rig/Twofold/Two.size>"),
+          "and what names it follows");
+    Check(ovrig_scene_undo(scene) == OVRIG_OK && text("root.usda") == root &&
+              text("anim.usda") == anim,
+          "undone it stands where it stood, in every layer's text");
+    Check(ovrig_scene_redo(scene) == OVRIG_OK && text("root.usda") == moved &&
+              text("anim.usda") == over && ovrig_scene_undo(scene) == OVRIG_OK,
+          "and redo moves it again");
+    Check(into("/Rig/Two", "/Rig/Two/Deep") == OVRIG_INVALID_ARGUMENT &&
+              into("/Rig/Two", "/Rig") == OVRIG_INVALID_ARGUMENT &&
+              into("/Rig/Three", "/Rig/Two") == OVRIG_ERROR &&
+              into("/Rig/Base", "/Rig/Two") == OVRIG_ERROR &&
+              into("/Rig", "/Rig/Two") == OVRIG_ERROR &&
+              text("root.usda") == root && text("anim.usda") == anim,
+          "it is refused into itself, where it is, and where a rename is");
     ovrig_scene_set_edit_target(scene, 1);
     Check(rename("/Rig/Two", "Second") == OVRIG_ERROR,
           "and one the edited layer does not hold");
@@ -5215,6 +5279,41 @@ CheckLayerText(const char *scratchArg, const char *bipedStack)
               size[0].raw.arc == OVRIG_STACK_LOCAL &&
               size[0].spec == "/Shot/Hand.size",
           "the root layer's opinion is strongest and wins");
+    // An opinion's own value, whole, whichever layer it is in.
+    {
+        auto whole = [&](const Stack &o) {
+            const std::string layer = of(o.raw.layer_identifier);
+            const std::string spec = o.spec;
+            ovrig_str_t text = {};
+            const ovrig_status_t status = ovrig_scene_opinion_value(
+                scene, {layer.c_str(), layer.size()},
+                {spec.c_str(), spec.size()}, OVRIG_OPINION_ATTRIBUTE,
+                {"size", 4}, &text);
+            return status == OVRIG_OK ? of(text) : std::string("none");
+        };
+        const std::vector<Stack> fresh =
+            stacks("/Shot/Hand", "size", OVRIG_OPINION_ATTRIBUTE);
+        std::vector<std::pair<std::string, std::string>> named;
+        for (const Stack &o : fresh) {
+            named.push_back({of(o.raw.layer_identifier), o.spec});
+        }
+        Check(named.size() == 4 && whole(fresh[0]) == "5",
+              "an opinion's value is read in full");
+        ovrig_str_t text = {};
+        Check(named.size() == 4 &&
+                  ovrig_scene_opinion_value(
+                      scene, {named[1].first.c_str(), named[1].first.size()},
+                      {named[1].second.c_str(), named[1].second.size()},
+                      OVRIG_OPINION_ATTRIBUTE, {"size", 4},
+                      &text) == OVRIG_OK &&
+                  of(text) == "9",
+              "a weaker layer's is its own, not the one that wins");
+        Check(ovrig_scene_opinion_value(scene, {"none.usda", 9},
+                                        {"/Shot/Hand.size", 15},
+                                        OVRIG_OPINION_ATTRIBUTE, {"size", 4},
+                                        &text) == OVRIG_NOT_FOUND,
+              "a layer that is not there has none");
+    }
     Check(size.size() == 4 && size[1].layer == "anim.usda" &&
               !size[1].raw.winning && size[1].value == "9" &&
               size[1].reason == "Weaker sublayer than root.usda" &&

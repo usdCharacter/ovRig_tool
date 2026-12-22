@@ -38,7 +38,9 @@ enum WeightFlag : uint32_t {
     WeightVolume = 1u << 1,
     WeightStrength = 1u << 2,
     WeightFalloff = 1u << 3,
-    WeightField = 1u << 4
+    WeightField = 1u << 4,
+    WeightShape = 1u << 5,
+    WeightBounded = 1u << 6
 };
 
 struct WeightNode {

@@ -511,14 +511,12 @@ impl Host {
                 // The viewport's history pucks: a step when there is one.
                 ViewportEvent::MenuChosen(id) if id == ovrig_viewport::UNDO => {
                     if session.history.undo_depth() > 0 {
-                        scene.undo()?;
-                        session.history.undo();
+                        session.step_back(false);
                     }
                 }
                 ViewportEvent::MenuChosen(id) if id == ovrig_viewport::REDO => {
                     if session.history.redo_depth() > 0 {
-                        scene.redo()?;
-                        session.history.redo();
+                        session.step_back(true);
                     }
                 }
                 ViewportEvent::MenuChosen(id) => {
@@ -1146,6 +1144,7 @@ mod tests {
             &view,
         )
         .unwrap();
+        assert!(session.outbox.is_empty(), "nothing to undo");
         let authored = scene.authored();
         let rz = scene.path_id("/Rig/Arm_L/hand_ctl.avars:rz").unwrap();
         scene
@@ -1167,6 +1166,7 @@ mod tests {
             &view,
         )
         .unwrap();
+        ovrig_scene::land_here(&mut scene, &mut session).unwrap();
         assert_eq!(session.history.undo_depth(), 0);
         assert_eq!(session.history.redo_depth(), 1);
         assert!(scene.authored() > authored + 1, "the scene took it back");
@@ -1177,6 +1177,7 @@ mod tests {
             &view,
         )
         .unwrap();
+        ovrig_scene::land_here(&mut scene, &mut session).unwrap();
         assert_eq!(session.history.undo_depth(), 1);
         host.dispatch(
             chosen(ovrig_viewport::REDO),
@@ -1185,6 +1186,7 @@ mod tests {
             &view,
         )
         .unwrap();
+        ovrig_scene::land_here(&mut scene, &mut session).unwrap();
         assert_eq!(session.history.undo_depth(), 1);
     }
 

@@ -36,6 +36,7 @@ pub mod noodles;
 pub mod onion_skin;
 pub mod operators;
 pub mod outliner;
+mod pane_field;
 pub mod picker;
 pub mod playblast;
 pub mod profiler;

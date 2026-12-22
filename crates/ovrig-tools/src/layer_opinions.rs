@@ -12,8 +12,13 @@
 //! A tap on an opinion shows what can be done with it: Show in text opens
 //! the text editor on its layer with the caret on its spec; Clear removes
 //! it from its layer as one undo step, whatever the edit target; Edit here
-//! makes its layer the edit target. What cannot be done is dimmed and a
+//! makes its layer the edit target; Copy value and Copy layer path copy the
+//! whole value and the layer's path; Delete all in this layer removes the
+//! prim's spec from it. What cannot be done is dimmed and a
 //! tap on it says why.
+//!
+//! The box under the header keeps the keys with what is typed in it in their
+//! name, a value or a layer's name.
 //!
 //! The panel follows the selection and is not modal. It is open in Rig:
 //! Prim and Layer and opens in the other rigging workspaces from File >
@@ -28,8 +33,8 @@
 use crate::layer_stack::Column;
 use crate::{Tool, ToolContext, ToolInfo};
 use ovrig_core::{Command, Commit, Panel, Session, TextOpen, Transaction, WorkspaceId};
-use ovrig_input::Gesture;
-use ovrig_overlay::{grip, layers, theme, MenuItem};
+use ovrig_input::{Gesture, TextInput};
+use ovrig_overlay::{grip, layers, theme, MenuItem, TextField, TextOutcome};
 use ovrig_scene::Scene;
 use ovrig_types::draw::DrawList;
 use ovrig_types::{font, OpinionKind, PathId, Rect, Result, Rgba, StackArc, StackOpinion, Vec2};
@@ -55,8 +60,11 @@ const SECTION: f32 = 26.0;
 /// A key's row and an action: a pen's or a finger's target.
 const KEY: f32 = 40.0;
 const OPINION: f32 = 46.0;
-const ACTIONS: f32 = 52.0;
+const ACTIONS: f32 = 98.0;
 const BUTTON: f32 = 40.0;
+/// The filter box's strip under the header, and where the rows begin.
+const FILTER: f32 = 32.0;
+const TOP: f32 = HEADER + FILTER;
 const PAD: f32 = 8.0;
 const LAYER: u32 = layers::EDITOR;
 /// Frames between two reads of the opinions when nothing was authored.
@@ -143,14 +151,29 @@ pub enum Action {
     RemoveSpec,
     /// Make its layer the edit target.
     EditHere,
+    /// Copy the whole of its value.
+    CopyValue,
+    /// Copy its layer's path.
+    CopyLayer,
 }
 
-/// The buttons under a picked opinion. Clearing it is the x in front of
-/// it.
-const ACTION_LIST: [(Action, &str); 2] = [
-    (Action::Show, "Show in text"),
-    (Action::EditHere, "Edit here"),
+/// The buttons under a picked opinion, in two lines, with the word a
+/// script finds each by and its width. Clearing the opinion is the x in
+/// front of it.
+const ACTION_LIST: [(Action, &str, &str, f32); 5] = [
+    (Action::Show, "Show in text", "show", 124.0),
+    (Action::EditHere, "Edit here", "edit", 104.0),
+    (Action::CopyValue, "Copy value", "copy_value", 102.0),
+    (Action::CopyLayer, "Copy layer path", "copy_layer", 128.0),
+    (
+        Action::RemoveSpec,
+        "Delete all in this layer",
+        "delete",
+        172.0,
+    ),
 ];
+/// How many of the buttons are in the first line.
+const FIRST_LINE: usize = 2;
 
 /// Whether an opinion is a prim spec's specifier: every spec has one, so
 /// its x removes the spec.
@@ -170,10 +193,14 @@ pub fn x_action(opinion: &StackOpinion) -> Action {
 /// Why an action cannot be done on an opinion, or `None` when it can.
 pub fn refusal(action: Action, opinion: &StackOpinion) -> Option<String> {
     let name = &opinion.layer_name;
+    if action == Action::CopyValue {
+        let none = opinion.value.is_empty() && !opinion.blocks;
+        return none.then(|| "Its keys are its only value: use Show in text".into());
+    }
     if opinion.arc == StackArc::Fallback {
         return Some("A schema fallback is in no layer".into());
     }
-    if action == Action::Show {
+    if matches!(action, Action::Show | Action::CopyLayer) {
         return None;
     }
     if action == Action::Clear && is_spec(opinion) {
@@ -195,6 +222,15 @@ pub fn refusal(action: Action, opinion: &StackOpinion) -> Option<String> {
         return Some(format!("Edits already go to {name}"));
     }
     None
+}
+
+/// Copies text and says so: `what` names it.
+fn copied(text: &str, what: &str) -> String {
+    if ovrig_render::clipboard::write(text) {
+        format!("Copied {what}")
+    } else {
+        format!("Copied {what} for the text editor here: other programs do not get it")
+    }
 }
 
 /// The undo label for clearing an opinion.
@@ -307,6 +343,11 @@ struct LayerOpinions {
     covered: bool,
     /// The pointer is on the docked panel's grip, or holds it.
     grip_hot: bool,
+    /// Only the keys with this in their name or in a value of theirs are
+    /// listed, whatever its case.
+    filter: String,
+    /// The filter box while it has the keyboard.
+    typing: Option<TextField>,
 }
 
 impl LayerOpinions {
@@ -353,10 +394,28 @@ impl LayerOpinions {
         }
     }
 
+    /// Whether the filter leaves a key in the list, and whether only by
+    /// something said under its row.
+    fn filtered(&self, group: &Group) -> (bool, bool) {
+        let needle = self.filter.trim().to_lowercase();
+        let has = |text: &str| text.to_lowercase().contains(&needle);
+        let run = &self.opinions[group.first..group.first + group.count];
+        if needle.is_empty() || has(&group.key) {
+            return (true, false);
+        }
+        if run.iter().any(|o| o.winning && has(&o.summary())) {
+            return (true, false);
+        }
+        let under = run.iter().any(|o| has(&o.summary()) || has(&o.layer_name));
+        (under, under)
+    }
+
     fn is_open(&self, group: &Group) -> bool {
-        self.open
-            .iter()
-            .any(|(kind, key)| *kind == group.kind && *key == group.key)
+        self.filtered(group).1
+            || self
+                .open
+                .iter()
+                .any(|(kind, key)| *kind == group.kind && *key == group.key)
     }
 
     fn picked_index(&self) -> Option<usize> {
@@ -373,6 +432,9 @@ impl LayerOpinions {
         let mut section = None;
         let picked = self.picked_index();
         for (index, group) in self.groups.iter().enumerate() {
+            if !self.filtered(group).0 {
+                continue;
+            }
             let metadata = group.kind == OpinionKind::Metadata;
             if section != Some(metadata) {
                 out.push(Row::Section(metadata));
@@ -414,7 +476,7 @@ impl LayerOpinions {
         // Beside the layer tree and the arcs, or between them.
         if let Some(column) = self.column.filter(|_| self.dock == 0.0) {
             let place = column.opinions();
-            let height = (grip::HEIGHT + HEADER + self.content() + PAD).min(place.height());
+            let height = (grip::HEIGHT + TOP + self.content() + PAD).min(place.height());
             let width = WIDTH.min(place.width());
             let left = match column.stacked {
                 true => place.min.x,
@@ -431,8 +493,8 @@ impl LayerOpinions {
         } else {
             (crate::outliner::beside(pane), 48.0)
         };
-        let room = (pane.height() - top - 72.0).max(grip::HEIGHT + HEADER + KEY);
-        let height = (grip::HEIGHT + HEADER + self.content() + PAD).min(room);
+        let room = (pane.height() - top - 72.0).max(grip::HEIGHT + TOP + KEY);
+        let height = (grip::HEIGHT + TOP + self.content() + PAD).min(room);
         // The text editor docked down the left has its part of the pane.
         let wide = (pane.width() - 16.0 - self.dock).max(NARROWEST);
         let width = WIDTH.min(wide).min(pane.width() - 16.0);
@@ -440,12 +502,12 @@ impl LayerOpinions {
     }
 
     fn max_scroll(&self, panel: Rect) -> f32 {
-        (self.content() - (panel.height() - HEADER - PAD)).max(0.0)
+        (self.content() - (panel.height() - TOP - PAD)).max(0.0)
     }
 
     /// Each row and where it is, scrolled.
     fn placed(&self, panel: Rect) -> Vec<(Row, Rect)> {
-        let mut y = panel.min.y + HEADER - self.scroll;
+        let mut y = panel.min.y + TOP - self.scroll;
         self.rows()
             .into_iter()
             .map(|row| {
@@ -493,16 +555,77 @@ impl LayerOpinions {
         }
     }
 
-    fn action_rects(row: Rect) -> [Rect; 2] {
+    /// The filter box under the header.
+    fn filter_rect(panel: Rect) -> Rect {
+        Rect::from_xywh(
+            panel.min.x + 12.0,
+            panel.min.y + HEADER + 1.0,
+            panel.width() - 24.0,
+            24.0,
+        )
+    }
+
+    fn draw_filter(&self, list: &mut DrawList, panel: Rect) {
+        let rect = Self::filter_rect(panel);
+        let line = match self.typing {
+            Some(_) => theme::ACTIVE,
+            None => theme::NONE,
+        };
+        list.rect(rect, 4.0, BOX, line, LAYER + 2);
+        let at = Vec2::new(rect.min.x + 8.0, rect.min.y + 4.0);
+        let shown = font::fit(&self.filter, rect.width() - 44.0, 13.0);
+        if let Some(field) = &self.typing {
+            let before: String = self.filter.chars().take(field.cursor()).collect();
+            let caret = font::width(&before, 13.0).min(rect.width() - 44.0);
+            let mark = if field.all_selected() {
+                let wide = font::width(&shown, 13.0);
+                Rect::from_xywh(at.x, at.y - 1.0, wide, 18.0)
+            } else {
+                Rect::from_xywh(at.x + caret, at.y - 1.0, 1.5, 18.0)
+            };
+            let fill = Rgba::new(theme::ACTIVE.r, theme::ACTIVE.g, theme::ACTIVE.b, 0.5);
+            list.rect(mark, 0.0, fill, theme::NONE, LAYER + 2);
+        }
+        if self.filter.is_empty() {
+            list.text(at, 13.0, FAINT, "Filter opinions", LAYER + 3);
+        } else {
+            list.text(at, 13.0, theme::TEXT, &shown, LAYER + 3);
+            let x = Vec2::new(rect.max.x - 18.0, rect.min.y + 3.0);
+            list.text(x, 13.0, DIM, "x", LAYER + 3);
+        }
+    }
+
+    /// What the keyboard types in the filter box: the list follows it.
+    fn typed(&mut self, input: &TextInput) -> bool {
+        let Some(field) = self.typing.as_mut() else {
+            return false;
+        };
+        match field.apply(input) {
+            TextOutcome::Editing => self.filter = field.text().to_string(),
+            TextOutcome::Submitted(_) => self.typing = None,
+            // Escape empties the box, as it does the pose list's.
+            TextOutcome::Cancelled => {
+                self.typing = None;
+                self.filter.clear();
+            }
+        }
+        true
+    }
+
+    fn action_rects(row: Rect) -> [Rect; ACTION_LIST.len()] {
         // Narrower in a narrow panel, in the same proportions.
         let room = row.width() - 44.0 - PAD;
-        let fit = (room / (124.0 + 104.0 + PAD)).min(1.0);
-        let widths = [124.0, 104.0].map(|w: f32| (w * fit).floor());
+        let fit = (room / 418.0).min(1.0);
         let mut x = row.min.x + 44.0;
-        widths.map(|width| {
-            let rect =
-                Rect::from_xywh(x, row.min.y + (ACTIONS - BUTTON) / 2.0 - 2.0, width, BUTTON);
-            x += width + PAD;
+        std::array::from_fn(|i| {
+            let line = usize::from(i >= FIRST_LINE);
+            if i == FIRST_LINE {
+                x = row.min.x + 44.0;
+            }
+            let y = row.min.y + 4.0 + line as f32 * (BUTTON + 6.0);
+            let width = (ACTION_LIST[i].3 * fit).floor();
+            let rect = Rect::from_xywh(x, y, width, BUTTON);
+            x += width + PAD * fit;
             rect
         })
     }
@@ -545,7 +668,15 @@ impl LayerOpinions {
         out.join(" and ")
     }
 
-    fn act(&mut self, ctx: &mut ToolContext<'_>, action: Action, index: usize) -> Result<()> {
+    /// Does `action` on an opinion. `button` when it is one of the buttons
+    /// under the opinion and not an x.
+    fn act(
+        &mut self,
+        ctx: &mut ToolContext<'_>,
+        action: Action,
+        index: usize,
+        button: bool,
+    ) -> Result<()> {
         let Some(opinion) = self.opinions.get(index).cloned() else {
             return Ok(());
         };
@@ -573,6 +704,7 @@ impl LayerOpinions {
                             }],
                         },
                         release: false,
+                        step: Default::default(),
                     });
                     self.picked = None;
                 }
@@ -582,15 +714,17 @@ impl LayerOpinions {
                     let held = self.held(ctx.scene, prim, &opinion);
                     let name = self.name.rsplit('/').next().unwrap_or("").to_string();
                     let from = &opinion.layer_name;
-                    // An over with nothing under it goes at one tap: it is
-                    // as small a thing as any other opinion.
+                    // An over with nothing under it goes at one tap of its
+                    // x: it is as small a thing as any other opinion. The
+                    // button is under one property and takes the others too,
+                    // so it always asks.
                     let under = ctx.scene.prim_info(prim).is_some_and(|p| p.children > 0);
-                    let much = under || self.defines(&opinion) && !held.is_empty();
+                    let much = under || button || self.defines(&opinion) && !held.is_empty();
                     if much && !self.is_armed(layer) {
                         self.armed = Some((prim, layer, Instant::now()));
                         let with = with(&held);
                         ctx.session.said =
-                            Some(format!("Tap x again to remove {name} from {from}{with}"));
+                            Some(format!("Tap again to remove {name} from {from}{with}"));
                         return Ok(());
                     }
                     self.armed = None;
@@ -607,9 +741,19 @@ impl LayerOpinions {
                             }],
                         },
                         release: false,
+                        step: Default::default(),
                     });
                     self.picked = None;
                 }
+            }
+            Action::CopyValue => {
+                let value = ctx.scene.opinion_value(&opinion)?;
+                let what = format!("the value of {}", opinion.key);
+                ctx.session.said = Some(copied(&value, &what));
+            }
+            Action::CopyLayer => {
+                let what = format!("the path of {}", opinion.layer_name);
+                ctx.session.said = Some(copied(&opinion.layer_identifier, &what));
             }
             Action::EditHere => {
                 if let Some(layer) = opinion.layer {
@@ -640,12 +784,24 @@ impl LayerOpinions {
         }
         if Self::prim_x_rect(panel).contains(at) {
             match self.target_spec() {
-                Ok(index) => self.act(ctx, Action::RemoveSpec, index)?,
+                Ok(index) => self.act(ctx, Action::RemoveSpec, index, false)?,
                 Err(why) => ctx.session.said = Some(why),
             }
             return Ok(());
         }
-        if at.y < panel.min.y + HEADER {
+        if Self::filter_rect(panel).contains(at) {
+            // A tap in the open box keeps what is typed; one on the x at
+            // its end empties it.
+            if at.x > Self::filter_rect(panel).max.x - 28.0 && !self.filter.is_empty() {
+                self.filter.clear();
+                self.typing = None;
+            } else if self.typing.is_none() {
+                self.typing = Some(TextField::new("Filter", &self.filter));
+            }
+            return Ok(());
+        }
+        self.typing = None;
+        if at.y < panel.min.y + TOP {
             return Ok(());
         }
         let Some((row, rect)) = self.placed(panel).into_iter().find(|(_, r)| r.contains(at)) else {
@@ -665,7 +821,7 @@ impl LayerOpinions {
             Row::Opinion(index) if x_rect(rect).contains(at) => {
                 let opinion = &self.opinions[index];
                 if opinion.arc != StackArc::Fallback {
-                    self.act(ctx, x_action(opinion), index)?;
+                    self.act(ctx, x_action(opinion), index, false)?;
                 }
             }
             Row::Opinion(index) => {
@@ -681,7 +837,7 @@ impl LayerOpinions {
             Row::Actions(index) => {
                 let rects = Self::action_rects(rect);
                 if let Some(which) = rects.iter().position(|r| r.contains(at)) {
-                    self.act(ctx, ACTION_LIST[which].0, index)?;
+                    self.act(ctx, ACTION_LIST[which].0, index, true)?;
                 }
             }
         }
@@ -811,7 +967,7 @@ impl LayerOpinions {
             "x",
             LAYER + 3,
         );
-        let (top, bottom) = (panel.min.y + HEADER, panel.max.y - PAD);
+        let (top, bottom) = (panel.min.y + TOP, panel.max.y - PAD);
         let picked = self.picked_index();
         for (row, rect) in self.placed(panel) {
             // A row shows whole or not at all: nothing is drawn over the
@@ -831,9 +987,14 @@ impl LayerOpinions {
                 }
                 Row::Actions(index) => {
                     let opinion = &self.opinions[index];
-                    for (rect, (action, text)) in Self::action_rects(rect).iter().zip(ACTION_LIST) {
+                    let rects = Self::action_rects(rect);
+                    for (rect, (action, text, _, _)) in rects.iter().zip(ACTION_LIST) {
                         let can = refusal(action, opinion).is_none();
-                        list.rect(*rect, 6.0, BOX, theme::NONE, LAYER + 2);
+                        let armed = action == Action::RemoveSpec
+                            && opinion.layer.is_some_and(|l| self.is_armed(l));
+                        let fill = if armed { ARMED_BOX } else { BOX };
+                        list.rect(*rect, 6.0, fill, theme::NONE, LAYER + 2);
+                        let text = &font::fit(text, rect.width() - 8.0, 13.0);
                         let at = Vec2::new(
                             rect.min.x + (rect.width() - font::width(text, 13.0)) / 2.0,
                             rect.min.y + (BUTTON - 13.0) / 2.0 - 1.0,
@@ -844,18 +1005,21 @@ impl LayerOpinions {
                 }
             }
         }
-        if self.opinions.is_empty() {
-            let text = if self.prim.is_some() {
+        self.draw_filter(list, panel);
+        if self.rows().is_empty() {
+            let text = if !self.opinions.is_empty() {
+                "Nothing matches the filter"
+            } else if self.prim.is_some() {
                 "No layer has an opinion on it"
             } else {
                 "Select a prim to see its opinions"
             };
-            let at = Vec2::new(panel.min.x + 14.0, panel.min.y + HEADER + 2.0);
+            let at = Vec2::new(panel.min.x + 14.0, panel.min.y + TOP + 2.0);
             list.text(at, 13.0, DIM, text, LAYER + 2);
         }
         let most = self.max_scroll(panel);
         if most > 0.0 {
-            let track = panel.height() - HEADER - PAD;
+            let track = panel.height() - TOP - PAD;
             let tall = (track * track / (track + most)).max(24.0);
             let thumb = Rect::from_xywh(
                 panel.max.x - 6.0,
@@ -969,7 +1133,7 @@ impl Tool for LayerOpinions {
             return Ok(false);
         };
         self.refresh(ctx);
-        self.act(ctx, Action::Clear, index)?;
+        self.act(ctx, Action::Clear, index, false)?;
         Ok(true)
     }
 
@@ -991,8 +1155,38 @@ impl Tool for LayerOpinions {
             && (!self.opinions.is_empty() || self.shown == Some(true))
     }
 
+    fn wants_text(&self) -> bool {
+        self.typing.is_some() && !self.undocked
+    }
+
+    fn on_text(&mut self, _ctx: &mut ToolContext<'_>, input: &TextInput) -> Result<bool> {
+        Ok(!self.undocked && self.typed(input))
+    }
+
+    fn leave(&mut self, ctx: &mut ToolContext<'_>, position: Option<Vec2>) {
+        // What is typed filters already: a press elsewhere takes the
+        // keyboard away and leaves it.
+        let panel = self.panel(ctx.view.rect, ctx.session.workspace);
+        if !self.undocked && !position.is_some_and(|at| Self::filter_rect(panel).contains(at)) {
+            self.typing = None;
+        }
+    }
+
     fn windows(&self) -> &'static [Panel] {
         &[Panel::Opinions]
+    }
+
+    fn window_wants_text(&self, panel: Panel) -> bool {
+        panel == Panel::Opinions && self.undocked && self.typing.is_some()
+    }
+
+    fn window_text(
+        &mut self,
+        _ctx: &mut ToolContext<'_>,
+        panel: Panel,
+        input: &TextInput,
+    ) -> Result<bool> {
+        Ok(panel == Panel::Opinions && self.undocked && self.typed(input))
     }
 
     fn window_shown(&self, session: &Session, panel: Panel) -> bool {
@@ -1048,6 +1242,9 @@ impl Tool for LayerOpinions {
             false => crate::outliner::beside(viewport.rect),
         };
         self.covered = self.dock > 0.0 && beside.width() - 16.0 - self.dock < NARROWEST;
+        if !self.showing(ctx.session) || self.covered {
+            self.typing = None;
+        }
         if !self.showing(ctx.session) {
             self.prim = None;
             self.opinions.clear();
@@ -1114,9 +1311,10 @@ impl Tool for LayerOpinions {
 
 impl LayerOpinions {
     /// Where something on the panel is, laid out in `pane`: `close`,
-    /// `grip`, `x:prim` for the prim's x, `key:NAME`, `opinion:LAYER` and
+    /// `grip`, `filter`, `x:prim` for the prim's x, `key:NAME`, `opinion:LAYER` and
     /// `x:LAYER` (or `x:N`, its place) for an opinion of the key last
-    /// opened and its x, and `show` and `edit` under the picked opinion.
+    /// opened and its x, and the buttons of [`ACTION_LIST`] under the
+    /// picked opinion.
     fn find(&mut self, pane: Rect, what: &str) -> Option<Vec2> {
         let panel = self.panel(pane, self.workspace);
         let middle = |r: Rect| Vec2::new((r.min.x + r.max.x) / 2.0, (r.min.y + r.max.y) / 2.0);
@@ -1126,6 +1324,9 @@ impl LayerOpinions {
         if what == "grip" {
             let place = self.docked(pane, self.workspace);
             return (!self.undocked).then(|| grip::pill(place));
+        }
+        if what == "filter" {
+            return Some(middle(Self::filter_rect(panel)));
         }
         if what == "x:prim" {
             return self.prim.map(|_| middle(Self::prim_x_rect(panel)));
@@ -1144,13 +1345,13 @@ impl LayerOpinions {
                 }
                 None => false,
             },
-            (Row::Actions(_), None) => matches!(what, "show" | "edit"),
+            (Row::Actions(_), None) => ACTION_LIST.iter().any(|a| a.2 == what),
             _ => false,
         };
         let rows = self.placed(panel);
         let (row, rect) = rows.iter().find(|(row, _)| wanted(row)).copied()?;
         // Scrolled into view when it is past either end.
-        let (top, bottom) = (panel.min.y + HEADER, panel.max.y - PAD);
+        let (top, bottom) = (panel.min.y + TOP, panel.max.y - PAD);
         let shift = if rect.min.y < top {
             rect.min.y - top
         } else if rect.max.y > bottom {
@@ -1163,7 +1364,7 @@ impl LayerOpinions {
         let moved = self.scroll - before;
         let rect = Rect::from_xywh(rect.min.x, rect.min.y - moved, rect.width(), rect.height());
         if let Row::Actions(_) = row {
-            let which = ["show", "edit"].iter().position(|w| *w == what)?;
+            let which = ACTION_LIST.iter().position(|a| a.2 == what)?;
             return Some(middle(Self::action_rects(rect)[which]));
         }
         if what.starts_with("x:") {
@@ -1541,6 +1742,92 @@ mod tests {
         bench.scene.undo().unwrap();
         bench.draw();
         assert!(bench.has("keys=2"));
+    }
+
+    #[test]
+    fn the_filter_keeps_what_is_typed_in_a_name_a_value_or_a_layer() {
+        let mut bench = Bench::new();
+        let keys = |bench: &Bench| {
+            let named = |row: &Row| match row {
+                Row::Key(i) => Some(bench.tool.groups[*i].key.clone()),
+                _ => None,
+            };
+            bench
+                .tool
+                .rows()
+                .iter()
+                .filter_map(named)
+                .collect::<Vec<_>>()
+        };
+        let all = keys(&bench);
+        assert!(all.len() == 2 && all.contains(&"avars:tx".to_string()));
+        bench.tap_on("filter");
+        assert!(bench.tool.wants_text());
+        let typed = |bench: &mut Bench, input: TextInput| {
+            let (tool, mut ctx) = bench.ctx();
+            assert!(tool.on_text(&mut ctx, &input).unwrap());
+            bench.draw();
+        };
+        typed(&mut bench, TextInput::Insert("AVARS".into()));
+        assert_eq!(keys(&bench), ["avars:tx"]);
+        // By the layer of an opinion under it: the key opens to show it.
+        typed(&mut bench, TextInput::SelectAll);
+        typed(&mut bench, TextInput::Insert("anim".into()));
+        assert_eq!(keys(&bench), ["avars:tx"]);
+        assert!(bench
+            .tool
+            .rows()
+            .iter()
+            .any(|r| matches!(r, Row::Opinion(_))));
+        typed(&mut bench, TextInput::SelectAll);
+        typed(&mut bench, TextInput::Insert("nowhere".into()));
+        assert!(bench.tool.rows().is_empty());
+        // Enter keeps it and gives the keyboard back; the x empties it.
+        typed(&mut bench, TextInput::Submit);
+        assert!(!bench.tool.wants_text() && bench.tool.rows().is_empty());
+        let panel = bench.tool.panel(pane(), INFO.workspaces[0]);
+        let rect = LayerOpinions::filter_rect(panel);
+        assert!(bench.tap(Vec2::new(rect.max.x - 10.0, rect.min.y + 10.0)));
+        assert_eq!(keys(&bench), all);
+        // Escape empties it too.
+        bench.tap_on("filter");
+        typed(&mut bench, TextInput::Insert("nowhere".into()));
+        typed(&mut bench, TextInput::Cancel);
+        assert_eq!(keys(&bench), all);
+    }
+
+    #[test]
+    fn an_opinions_value_and_layer_are_copied_and_its_layers_spec_deleted() {
+        let mut bench = Bench::new();
+        bench.scene.set_edit_target(0).unwrap();
+        bench.session.edit_target = 0;
+        bench.tap_on("key:avars:tx");
+        bench.tap_on("opinion:anim.usda");
+        bench.tap_on("copy_layer");
+        let said = bench.session.said.take().unwrap();
+        assert!(said.starts_with("Copied the path of anim.usda"), "{said}");
+        bench.tap_on("copy_value");
+        let said = bench.session.said.take().unwrap();
+        assert!(said.starts_with("Copied the value of avars:tx"), "{said}");
+        // All anim.usda says of the prim goes, wherever edits go.
+        let steps = bench.session.history.undo_depth();
+        bench.tap_on("delete");
+        bench.draw();
+        let said = bench.session.said.take().unwrap();
+        assert!(said.starts_with("Tap again to remove"), "{said}");
+        assert_eq!(bench.session.history.undo_depth(), steps);
+        bench.tap_on("delete");
+        bench.draw();
+        assert_eq!(bench.session.history.undo_depth(), steps + 1);
+        let left = bench.scene.opinion_stacks(bench.hand);
+        assert!(left.iter().all(|o| o.layer_name != "anim.usda"));
+        bench.scene.undo().unwrap();
+        bench.draw();
+        assert!(bench.has("keys=2"), "{}", bench.line());
+        // One with keys alone has no value to copy.
+        let mut keyed = opinion("avars:tx", "anim.usda", true);
+        keyed.samples = 3;
+        assert!(refusal(Action::CopyValue, &keyed).is_some());
     }
 
     #[test]

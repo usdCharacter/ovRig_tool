@@ -1243,6 +1243,15 @@ ovrig_scene_opinion_stacks(ovrig_scene_t *scene, ovrig_path_id_t prim,
                            ovrig_stack_opinion_t *out_opinions,
                            uint32_t capacity, uint32_t *out_count);
 
+/* The whole of an opinion's value, which ovrig_stack_opinion_t::value cuts to
+ * a line: a default however long the array, the targets or connections, or a
+ * prim's metadata field. layer_identifier, spec_path, kind and key are the
+ * opinion's. Empty for an attribute with keys and no default. The text stays
+ * valid until the next call to this. */
+OVRIG_API ovrig_status_t ovrig_scene_opinion_value(
+    ovrig_scene_t *scene, ovrig_str_t layer_identifier, ovrig_str_t spec_path,
+    ovrig_opinion_kind_t kind, ovrig_str_t key, ovrig_str_t *out_text);
+
 /* ---- Layers as text ---------------------------------------------------- */
 
 /* A layer the stage uses, as a text editor lists it. */
@@ -1469,7 +1478,11 @@ typedef enum ovrig_weight_flag_t {
     /* Its falloff band is plain values, not animated or wired. */
     OVRIG_WEIGHT_FALLOFF = 1u << 3,
     /* ovrig_scene_weight_field answers for this node on its own. */
-    OVRIG_WEIGHT_FIELD = 1u << 4
+    OVRIG_WEIGHT_FIELD = 1u << 4,
+    /* Its shape is plain values, not animated or wired. */
+    OVRIG_WEIGHT_SHAPE = 1u << 5,
+    /* A plane that stops at its extents (rigExec:planeBounds). */
+    OVRIG_WEIGHT_BOUNDED = 1u << 6
 } ovrig_weight_flag_t;
 
 /* One weight object of a mover's composite. */
@@ -1488,7 +1501,7 @@ typedef struct ovrig_weight_node_t {
     double invert;       /* inputs:invert; 0 where there is none */
     double falloff_min;  /* inputs:falloffMin: fully on within it */
     double falloff_max;  /* inputs:falloffMax: fully off beyond it */
-    /* A sphere's inputs:scaleX, Y, Z; a plane's inputs:extentU, extentV
+    /* A sphere's or a curve's inputs:scaleX, Y, Z; a plane's inputs:extentU, V
      * and its axis (0 x, 1 y, 2 z). */
     double shape[3];
     uint32_t value_count; /* a static weight's authored values */
@@ -1626,7 +1639,8 @@ ovrig_scene_skin_layout(ovrig_scene_t *scene, ovrig_path_id_t mover,
 
 typedef enum ovrig_weight_op_t {
     /* A new weight object of the kind `text` names (painted, sphere,
-     * plane), beside `node`: bound to the mover when it has none, added to
+     * plane, or curve: and the path of a prim with points, whose points it
+     * measures from), beside `node`: bound to the mover when it has none, added to
      * the combine `node` is or is in, and otherwise folded with the
      * mover's weight under a new combine. It starts where it changes
      * nothing: a painted layer at the fold's identity, a volume around the
@@ -1648,7 +1662,12 @@ typedef enum ovrig_weight_op_t {
     OVRIG_WEIGHT_SET_VALUES = 8,
     /* A static weight's values as (index, weight) pairs and after them
      * the weight of every other point: it becomes sparse. */
-    OVRIG_WEIGHT_SET_SPARSE = 9
+    OVRIG_WEIGHT_SET_SPARSE = 9,
+    /* values[0..3]: a sphere's or a curve's scales; values[0..2]: a plane's
+     * extents. Held above zero. */
+    OVRIG_WEIGHT_SET_SHAPE = 10,
+    /* values[0]: whether a plane stops at its extents. */
+    OVRIG_WEIGHT_SET_BOUNDED = 11
 } ovrig_weight_op_t;
 
 /* Queues an edit of a mover's weight composite. Every object it authors
@@ -1845,6 +1864,15 @@ OVRIG_API ovrig_status_t ovrig_edit_move_child(ovrig_edit_t *edit,
 OVRIG_API ovrig_status_t ovrig_edit_rename_prim(ovrig_edit_t *edit,
                                                 ovrig_path_id_t prim,
                                                 ovrig_str_t name);
+/* Moves a prim, with all in it, to be the last child of `parent`, in the edit
+ * target, under the name it has. What names it follows, and the commit is
+ * refused, as with ovrig_edit_rename_prim; also when the edit target has no
+ * spec for `parent`, and when `parent` is an instance, the prim itself or
+ * inside it, or has a child of that name. The prim keeps its own transform,
+ * which the new parent's now moves. */
+OVRIG_API ovrig_status_t ovrig_edit_move_into(ovrig_edit_t *edit,
+                                              ovrig_path_id_t prim,
+                                              ovrig_path_id_t parent);
 OVRIG_API ovrig_status_t ovrig_edit_commit(ovrig_edit_t *edit);
 OVRIG_API void ovrig_edit_cancel(ovrig_edit_t *edit);
 

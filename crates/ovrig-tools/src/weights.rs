@@ -347,6 +347,11 @@ pub enum Field {
     FalloffMin,
     /// The distance beyond which it is off.
     FalloffMax,
+    /// How far a sphere or a curve's tube is stretched along x, y or z (0,
+    /// 1, 2).
+    Scale(u8),
+    /// Half of how far a plane reaches along its first or second side.
+    Extent(u8),
     /// The brush's radius, in scene units.
     Radius,
     /// The brush's strength.
@@ -362,6 +367,8 @@ impl Field {
             Field::Invert => "invert",
             Field::FalloffMin => "falloff_min",
             Field::FalloffMax => "falloff_max",
+            Field::Scale(axis) => ["scale_x", "scale_y", "scale_z"][usize::from(axis.min(2))],
+            Field::Extent(side) => ["extent_u", "extent_v"][usize::from(side.min(1))],
             Field::Radius => "radius",
             Field::Flow => "flow",
             Field::Reach => "reach",
@@ -374,6 +381,8 @@ impl Field {
             Field::Invert => "Invert",
             Field::FalloffMin => "Full within",
             Field::FalloffMax => "Off beyond",
+            Field::Scale(axis) => ["Scale X", "Scale Y", "Scale Z"][usize::from(axis.min(2))],
+            Field::Extent(side) => ["Extent U", "Extent V"][usize::from(side.min(1))],
             Field::Radius => "Radius",
             Field::Flow => "Strength",
             Field::Reach => "Reach",
@@ -389,6 +398,7 @@ impl Field {
             Field::Strength => (start + pixels * 0.005).clamp(0.0, 4.0),
             Field::Invert | Field::Flow => (start + pixels * 0.005).clamp(0.0, 1.0),
             Field::FalloffMin | Field::FalloffMax => start + pixels * span.max(1e-4) * 0.005,
+            Field::Scale(_) | Field::Extent(_) => (start * (pixels * 0.01).exp()).max(1e-4),
             Field::Radius | Field::Reach => (start * (pixels * 0.01).exp()).max(1e-5),
         }
     }
@@ -405,6 +415,7 @@ impl Field {
             Field::Strength => value.clamp(0.0, 4.0),
             Field::Invert | Field::Flow => value.clamp(0.0, 1.0),
             Field::FalloffMin | Field::FalloffMax => value,
+            Field::Scale(_) | Field::Extent(_) => value.max(1e-4),
             Field::Radius | Field::Reach => value.max(1e-5),
         })
     }
@@ -425,6 +436,8 @@ enum What {
     Unwrap,
     Remove,
     Mode(&'static str),
+    /// Whether a plane stops at its extents.
+    Bounded,
     Field(Field),
     Paint,
     Select,
@@ -1278,6 +1291,9 @@ impl Weights {
             Field::Invert => node.map_or(0.0, |n| n.invert),
             Field::FalloffMin => node.map_or(0.0, |n| n.falloff_min),
             Field::FalloffMax => node.map_or(1.0, |n| n.falloff_max),
+            Field::Scale(i) | Field::Extent(i) => {
+                node.map_or(1.0, |n| n.shape[usize::from(i.min(2))])
+            }
             Field::Radius => self.brush.radius.unwrap_or(1.0),
             Field::Flow => self.brush.strength,
             Field::Reach => self.reach.or(self.brush.radius).unwrap_or(1.0),
@@ -1355,6 +1371,7 @@ impl Weights {
             cell(What::Add("painted"), "+ Painted", false),
             cell(What::Add("sphere"), "+ Sphere", false),
             cell(What::Add("plane"), "+ Plane", false),
+            cell(What::Add("curve"), "+ Curve", false),
         ]);
         if let Some(node) = self.node() {
             b.line(vec![
@@ -1386,6 +1403,12 @@ impl Weights {
             }
             if node.volume {
                 b.line(vec![field(Field::FalloffMin), field(Field::FalloffMax)]);
+            }
+            if node.kind == WeightKind::Plane {
+                b.line(vec![field(Field::Extent(0)), field(Field::Extent(1))]);
+                b.line(vec![cell(What::Bounded, "Bounded", node.bounded)]);
+            } else if node.volume {
+                b.line((0..3).map(|axis| field(Field::Scale(axis))).collect());
             }
             if node.kind == WeightKind::Curve {
                 // It has no shells to show where it is, so it is said.
@@ -1584,6 +1607,7 @@ impl Weights {
             What::Show(true) => "show:layer".into(),
             What::Row(i) => format!("row:{}", self.names[*i]),
             What::Add(kind) => format!("add:{kind}"),
+            What::Bounded => "bounded".into(),
             What::Wrap => "group".into(),
             What::Unwrap => "ungroup".into(),
             What::Remove => "remove".into(),
@@ -1632,6 +1656,30 @@ impl Weights {
             What::Row(i) => {
                 let prim = self.tree.get(i).map(|n| n.prim);
                 self.select(ctx, prim);
+            }
+            What::Add("curve") => {
+                let Some(curve) = Self::chosen_curve(ctx) else {
+                    ctx.session.said =
+                        Some("Select the curve to measure from, then tap + Curve".into());
+                    return Ok(());
+                };
+                self.adding = Some(self.tree.iter().map(|n| n.prim).collect());
+                self.commit(
+                    ctx,
+                    "Add curve weight".into(),
+                    WeightEdit::Add(format!("curve:{curve}")),
+                    false,
+                );
+            }
+            What::Bounded => {
+                let on = self.node().is_some_and(|n| n.bounded);
+                let what = if on { "Unbound" } else { "Bound" };
+                self.commit(
+                    ctx,
+                    format!("{what} {name}"),
+                    WeightEdit::Bounded(!on),
+                    false,
+                );
             }
             What::Add(kind) => {
                 self.adding = Some(self.tree.iter().map(|n| n.prim).collect());
@@ -1765,6 +1813,11 @@ impl Weights {
             Field::Invert => vec![("inputs:invert", value)],
             Field::FalloffMin => vec![("inputs:falloffMin", value), ("inputs:falloffMax", hi)],
             Field::FalloffMax => vec![("inputs:falloffMin", lo), ("inputs:falloffMax", value)],
+            Field::Scale(0) => vec![("inputs:scaleX", value)],
+            Field::Scale(1) => vec![("inputs:scaleY", value)],
+            Field::Scale(_) => vec![("inputs:scaleZ", value)],
+            Field::Extent(0) => vec![("inputs:extentU", value)],
+            Field::Extent(_) => vec![("inputs:extentV", value)],
             Field::Radius | Field::Flow | Field::Reach => return,
         };
         let Ok(prim) = ctx.scene.path_text(node) else {
@@ -1784,6 +1837,9 @@ impl Weights {
     /// the brush's.
     fn set_number(&mut self, ctx: &mut ToolContext<'_>, field: Field, value: f64) {
         let name = self.node_name();
+        // A plane's band runs either way through it, so one end does not
+        // push the other. Elsewhere the outer end stays the outer one.
+        let sided = self.node().is_some_and(|n| n.kind == WeightKind::Plane);
         let (lo, hi) = (self.value(Field::FalloffMin), self.value(Field::FalloffMax));
         match field {
             Field::Radius => self.brush.radius = Some(value),
@@ -1807,16 +1863,53 @@ impl Weights {
             Field::FalloffMin => self.commit(
                 ctx,
                 format!("Set falloff of {name}"),
-                WeightEdit::Falloff(value, hi.max(value)),
+                WeightEdit::Falloff(value, if sided { hi } else { hi.max(value) }),
                 true,
             ),
             Field::FalloffMax => self.commit(
                 ctx,
                 format!("Set falloff of {name}"),
-                WeightEdit::Falloff(lo.min(value), value),
+                WeightEdit::Falloff(if sided { lo } else { lo.min(value) }, value),
                 true,
             ),
+            Field::Scale(i) | Field::Extent(i) => {
+                let Some(mut shape) = self.node().map(|node| node.shape) else {
+                    return;
+                };
+                shape[usize::from(i.min(2))] = value;
+                self.commit(
+                    ctx,
+                    format!("Set {} of {name}", field.label().to_lowercase()),
+                    WeightEdit::Shape(shape),
+                    true,
+                );
+            }
         }
+    }
+
+    /// The selected volume's shape as the panel shows it, with the number
+    /// being dragged in it.
+    fn shape(&self, node: &WeightNode) -> [f64; 3] {
+        let sized: fn(u8) -> Field = match node.kind {
+            WeightKind::Plane => Field::Extent,
+            _ => Field::Scale,
+        };
+        let axis = node.shape[2];
+        let third = match node.kind {
+            WeightKind::Plane => axis,
+            _ => self.value(sized(2)),
+        };
+        [self.value(sized(0)), self.value(sized(1)), third]
+    }
+
+    /// The path of the curve that is selected, for a weight along it.
+    fn chosen_curve(ctx: &mut ToolContext<'_>) -> Option<String> {
+        let chosen = ctx.session.selection.items().to_vec();
+        let curve = chosen.into_iter().find(|&prim| {
+            let info = ctx.scene.prim_info(prim);
+            info.is_some_and(|info| info.type_name == "BasisCurves")
+        })?;
+        ctx.scene.path_text(curve).ok()
     }
 
     /// Where the number being typed goes: under its field, or over it at
@@ -2566,8 +2659,12 @@ impl Weights {
             (self.value(Field::FalloffMin), SHELL_IN),
             (self.value(Field::FalloffMax), SHELL_OUT),
         ];
+        let node = WeightNode {
+            shape: self.shape(node),
+            ..node.clone()
+        };
         for (distance, color) in shells {
-            for line in shell(node, distance) {
+            for line in shell(&node, distance) {
                 let points: Vec<Vec2> = line
                     .iter()
                     .filter_map(|p| ctx.view.project(math::transform_point(&frame.world, *p)))
@@ -3662,6 +3759,67 @@ mod tests {
         // What is typed is held to what a drag can reach.
         assert_eq!(Field::Flow.typed("7"), Ok(1.0));
         assert!(Field::Flow.typed("inf").is_err());
+    }
+
+    #[test]
+    fn a_volume_has_its_shape_typed_and_a_plane_its_bounds() {
+        let mut r = Rig::open();
+        let number = |r: &mut Rig, field: &str, number: &str| {
+            r.tap(field);
+            for input in [TextInput::Insert(number.into()), TextInput::Submit] {
+                let (mut ctx, tool) = r.ctx();
+                assert!(tool.on_text(&mut ctx, &input).unwrap());
+            }
+            r.frame();
+        };
+        r.tap("add:sphere");
+        assert!(r.tool.target(PANE, "field:extent_u").is_none());
+        number(&mut r, "field:scale_y", "2.5");
+        assert_eq!(r.tool.value(Field::Scale(1)), 2.5);
+        assert_eq!(r.tool.value(Field::Scale(0)), 1.0, "the others stay");
+        r.tap("add:plane");
+        assert!(r.tool.target(PANE, "field:scale_y").is_none());
+        let axis = r.tool.node().unwrap().shape[2];
+        // On above and off below: neither end pushes the other.
+        number(&mut r, "field:falloff_min", "3");
+        number(&mut r, "field:falloff_max", "-3");
+        assert_eq!(r.tool.value(Field::FalloffMin), 3.0);
+        assert_eq!(r.tool.value(Field::FalloffMax), -3.0);
+        number(&mut r, "field:extent_v", "0.5");
+        assert_eq!(r.tool.value(Field::Extent(1)), 0.5);
+        assert_eq!(r.tool.node().unwrap().shape[2], axis, "its axis stays");
+        let depth = r.session.history.undo_depth();
+        r.tap("bounded");
+        assert!(r.tool.node().unwrap().bounded);
+        r.tap("bounded");
+        assert!(!r.tool.node().unwrap().bounded);
+        assert_eq!(r.session.history.undo_depth(), depth + 2);
+    }
+
+    #[test]
+    fn a_curve_weight_is_made_from_the_selected_curve() {
+        let mut r = Rig::open();
+        let had = r.tool.tree.len();
+        r.tap("add:curve");
+        assert_eq!(r.tool.tree.len(), had);
+        let said = r.session.said.take().unwrap_or_default();
+        assert!(said.contains("Select the curve"), "{said}");
+        let made = Command::DefinePrim {
+            path: "/tip".into(),
+            type_name: "BasisCurves".into(),
+        };
+        r.scene
+            .apply(&Transaction {
+                label: "Make a curve".into(),
+                commands: vec![made],
+            })
+            .unwrap();
+        let curve = r.scene.path_id("/tip").unwrap();
+        r.session.selection.apply(SelectMode::Replace, &[curve]);
+        r.tap("add:curve");
+        let node = r.tool.node().expect("it is made and shown");
+        assert_eq!(node.kind, WeightKind::Curve);
+        assert!(node.volume);
     }
 
     #[test]

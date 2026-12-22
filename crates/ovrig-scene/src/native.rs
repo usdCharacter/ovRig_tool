@@ -878,6 +878,14 @@ impl NativeScene {
                         values.extend([*lo, *hi]);
                         (sys::OVRIG_WEIGHT_SET_FALLOFF, "")
                     }
+                    WeightEdit::Shape(shape) => {
+                        values.extend(shape);
+                        (sys::OVRIG_WEIGHT_SET_SHAPE, "")
+                    }
+                    WeightEdit::Bounded(on) => {
+                        values.push(f64::from(u8::from(*on)));
+                        (sys::OVRIG_WEIGHT_SET_BOUNDED, "")
+                    }
                     WeightEdit::Values(weights) => {
                         values.extend(weights.iter().map(|w| f64::from(*w)));
                         (sys::OVRIG_WEIGHT_SET_VALUES, "")
@@ -999,6 +1007,10 @@ impl NativeScene {
                     beside.map_or(PathId::INVALID.0, |p| p.0),
                     *after,
                 )
+            },
+            // SAFETY: as above.
+            Command::MoveInto { prim, parent } => unsafe {
+                sys::ovrig_edit_move_into(edit, prim.0, parent.0)
             },
             // SAFETY: as above; the name is borrowed for the call.
             Command::RenamePrim { prim, name } => unsafe {
@@ -1963,6 +1975,31 @@ impl Scene for NativeScene {
         raws.iter().map(stack_opinion).collect()
     }
 
+    fn opinion_value(&mut self, opinion: &StackOpinion) -> Result<String> {
+        if opinion.layer_identifier.is_empty() {
+            return Ok(opinion.value.clone());
+        }
+        let mut view = sys::ovrig_str_t::borrowed("");
+        // SAFETY: the views borrow strings that outlive the call; the out
+        // outlives it.
+        check(
+            unsafe {
+                sys::ovrig_scene_opinion_value(
+                    self.raw,
+                    sys::ovrig_str_t::borrowed(&opinion.layer_identifier),
+                    sys::ovrig_str_t::borrowed(&opinion.spec_path),
+                    opinion_kind(opinion.kind),
+                    sys::ovrig_str_t::borrowed(&opinion.key),
+                    &mut view,
+                )
+            },
+            "opinion_value",
+        )?;
+        // SAFETY: the text stays valid until the next call for it; it is
+        // copied here.
+        Ok(unsafe { view.to_string_lossy() })
+    }
+
     fn text_layers(&mut self) -> Vec<TextLayer> {
         let raws = filled(
             sys::ovrig_text_layer_t::default(),
@@ -2330,6 +2367,8 @@ impl Scene for NativeScene {
                     falloff_min: raw.falloff_min,
                     falloff_max: raw.falloff_max,
                     shape: raw.shape,
+                    shape_plain: has(sys::OVRIG_WEIGHT_SHAPE),
+                    bounded: has(sys::OVRIG_WEIGHT_BOUNDED),
                     value_count: raw.value_count,
                 }
             })

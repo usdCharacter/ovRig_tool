@@ -20,6 +20,7 @@
 //! Replaces: plugin/usdNoodles (usdNoodles model, viewmodel, views, node
 //! libraries, hotbox, minimap, status; the GL renderer).
 
+use crate::pane_field::{self, Naming, Renamed};
 use crate::{dock, outliner};
 use crate::{Tool, ToolContext, ToolInfo};
 use ovrig_core::{Command, SelectMode, Session, Transaction};
@@ -512,6 +513,14 @@ pub struct Noodles {
     last_tap: Option<(PathId, Instant)>,
     pointer: Vec2,
     creating: Option<Creating>,
+    /// The open rename field.
+    naming: Option<Naming>,
+    /// A rename on its way to the scene, and how many steps there were to
+    /// undo before it.
+    renamed: Option<(Renamed, usize)>,
+    /// The link last walked along, as its owner and target, and whether
+    /// that was with the wire: the way back takes the same one.
+    walked: Option<((PathId, PathId), bool)>,
     note: Option<String>,
     followed: Option<PathId>,
     area: Rect,
@@ -745,6 +754,9 @@ impl Noodles {
             last_tap: None,
             pointer: Vec2::new(0.0, 0.0),
             creating: None,
+            naming: None,
+            renamed: None,
+            walked: None,
             note: None,
             followed: None,
             area: Rect::from_xywh(0.0, 0.0, 0.0, 0.0),
@@ -2452,6 +2464,86 @@ impl Noodles {
         self.stamp = None;
     }
 
+    /// Steps along the wires, as `[` and `]` do in usdNoodles: from a wire to
+    /// the node at its end, from a node to its first wire that way, or to
+    /// the first the other way when there is none. `ahead` is with the wire,
+    /// towards what it feeds.
+    fn walk(&mut self, ctx: &mut ToolContext<'_>, ahead: bool) {
+        self.note = None;
+        let selection = &mut ctx.session.selection;
+        if let Some(wire) = self.wire_selected.and_then(|w| self.wires.get(w)) {
+            let node = &self.nodes[if ahead { wire.to } else { wire.from }];
+            self.walked = Some(((wire.owner, wire.target), ahead));
+            self.wire_selected = None;
+            self.followed = Some(node.prim.path);
+            selection.apply(SelectMode::Replace, &[node.prim.path]);
+            let (at, size) = (node.at, node.size());
+            self.pan = Vec2::new(
+                at.x + (size.x - self.area.width() / self.scale) * 0.5,
+                at.y + (size.y - self.area.height() / self.scale) * 0.5,
+            );
+            return;
+        }
+        let Some(node) = self.selected_nodes(ctx.session).first().copied() else {
+            self.note = Some("Select a node or a wire to walk from".into());
+            return;
+        };
+        let leaves = |wire: &Wire, ahead: bool| node == if ahead { wire.from } else { wire.to };
+        let back = self.walked.take().and_then(|(link, went)| {
+            let same = |w: &Wire| (w.owner, w.target) == link && leaves(w, ahead);
+            (went != ahead).then(|| self.wires.iter().position(same))?
+        });
+        let first = |ahead: bool| {
+            let ways = self.wires.iter().enumerate();
+            ways.filter(|(_, wire)| leaves(wire, ahead))
+                .min_by_key(|(_, wire)| if ahead { wire.out } else { wire.pin })
+                .map(|(index, _)| index)
+        };
+        let next = back.or_else(|| first(ahead)).or_else(|| first(!ahead));
+        if next.is_none() {
+            self.note = Some(format!(
+                "{} has no wire here to walk along",
+                self.nodes[node].prim.name
+            ));
+            return;
+        }
+        // The wire alone is selected, so the next step goes on from it.
+        self.wire_selected = next;
+        self.followed = None;
+        ctx.session.selection.apply(SelectMode::Replace, &[]);
+    }
+
+    /// Closes the rename field and gives the node what was typed.
+    fn take_name(&mut self, ctx: &mut ToolContext<'_>) {
+        let depth = ctx.session.history.undo_depth();
+        let naming = self.naming.take();
+        if let Some(renamed) = naming.and_then(|naming| naming.take(ctx)) {
+            self.renamed = Some((renamed, depth));
+        }
+    }
+
+    /// The scene has taken the rename, or has said why not: what was kept
+    /// here about the node goes with its new name.
+    fn name_landed(&mut self, session: &mut Session) {
+        let Some((renamed, depth)) = self.renamed.take() else {
+            return;
+        };
+        if session.history.undo_depth() == depth {
+            return;
+        }
+        let (was, now) = (renamed.was, renamed.prim);
+        if let Some(shut) = self.collapsed.remove(&was) {
+            self.collapsed.insert(now, shut);
+        }
+        let folds = std::mem::take(&mut self.folds).into_iter();
+        self.folds = folds
+            .map(|(prim, group)| (if prim == was { now } else { prim }, group))
+            .collect();
+        renamed.landed(session);
+        self.followed = session.selection.lead();
+        self.stamp = None;
+    }
+
     /// Drops the drag under way and puts back what it has moved.
     fn cancel(&mut self) -> bool {
         match self.drag.take() {
@@ -2637,6 +2729,7 @@ impl Tool for Noodles {
             let all = |is: fn(&Node) -> bool| chosen.iter().all(|i| is(&self.nodes[*i]));
             let mut acts = vec![
                 MenuItem::new("noodles.enter", "Enter"),
+                MenuItem::new("noodles.rename", "Rename"),
                 if all(|node| node.collapsed) {
                     MenuItem::new("noodles.collapse", "Expand")
                 } else {
@@ -2732,6 +2825,18 @@ impl Tool for Noodles {
                 }
                 Ok(true)
             }
+            "noodles.rename" => {
+                let first = self.selected_nodes(ctx.session).first().copied();
+                self.naming = first.map(|index| {
+                    let prim = &self.nodes[index].prim;
+                    Naming::new("Node name", prim.path, &prim.name)
+                });
+                Ok(true)
+            }
+            "noodles.back" | "noodles.ahead" => {
+                self.walk(ctx, command == "noodles.ahead");
+                Ok(true)
+            }
             "noodles.collapse" => {
                 let chosen: Vec<PathId> = self
                     .selected_nodes(ctx.session)
@@ -2766,6 +2871,19 @@ impl Tool for Noodles {
             return Ok(false);
         }
         let area = self.area;
+        // What lands on the rename field stays there.
+        let pressed = match gesture {
+            Gesture::Tap { position, .. } => Some(*position),
+            Gesture::DragBegin { point, .. } => Some(point.position),
+            _ => None,
+        };
+        let on_field = |at| {
+            let naming = self.naming.as_ref();
+            naming.is_some_and(|n| pane_field::over(&n.field, area, at))
+        };
+        if pressed.is_some_and(on_field) {
+            return Ok(true);
+        }
         if let Some(creating) = &mut self.creating {
             if let Gesture::Tap { position, .. } = gesture {
                 let layout = creating.field.layout(creating.origin, 280.0);
@@ -2870,9 +2988,13 @@ impl Tool for Noodles {
             self.shown = false;
             self.cancel();
             self.creating = None;
+            self.naming = None;
             return Ok(());
         }
         self.shown = true;
+        if ctx.session.outbox.is_empty() {
+            self.name_landed(ctx.session);
+        }
         // The outliner in a window of its own leaves the whole pane.
         self.area = if ctx.session.undocked.contains(ovrig_core::Panel::Outliner) {
             viewport.rect
@@ -2909,14 +3031,41 @@ impl Tool for Noodles {
         }
         viewport.editor_overlay = list;
         viewport.claims.push(self.area);
+        if let Some(naming) = &self.naming {
+            pane_field::draw(&naming.field, self.area, viewport);
+        }
         Ok(())
     }
 
     fn wants_text(&self) -> bool {
-        self.creating.is_some()
+        self.creating.is_some() || self.naming.is_some()
+    }
+
+    fn leave(&mut self, ctx: &mut ToolContext<'_>, position: Option<Vec2>) {
+        let on_it = self
+            .naming
+            .as_ref()
+            .zip(position)
+            .is_some_and(|(n, at)| pane_field::over(&n.field, self.area, at));
+        if !on_it {
+            self.take_name(ctx);
+        }
+    }
+
+    fn target(&mut self, _pane: Rect, what: &str) -> Option<Vec2> {
+        let naming = self.naming.as_ref().filter(|_| what == "field:name")?;
+        Some(pane_field::middle(&naming.field, self.area))
     }
 
     fn on_text(&mut self, ctx: &mut ToolContext<'_>, input: &TextInput) -> Result<bool> {
+        if let Some(naming) = self.naming.as_mut() {
+            match naming.field.apply(input) {
+                TextOutcome::Editing => {}
+                TextOutcome::Cancelled => self.naming = None,
+                TextOutcome::Submitted(_) => self.take_name(ctx),
+            }
+            return Ok(true);
+        }
         let Some(creating) = self.creating.as_mut() else {
             return Ok(false);
         };
@@ -2955,6 +3104,9 @@ impl Tool for Noodles {
         ];
         if self.creating.is_some() {
             words.push("creating".to_string());
+        }
+        if let Some(naming) = &self.naming {
+            words.push(format!("naming={}", naming.field.text()));
         }
         if self.wire_selected.is_some() {
             words.push("wire".to_string());
@@ -3408,16 +3560,102 @@ mod tests {
         let at = rig.centre(&name);
         assert_eq!(rig.tool.menu_over(at), Some(prim));
         rig.tap(at);
-        assert_eq!(rig.node_menu(), ["Enter", "Collapse", "Deactivate"]);
+        assert_eq!(
+            rig.node_menu(),
+            ["Enter", "Rename", "Collapse", "Deactivate"]
+        );
         rig.command("noodles.collapse");
-        assert_eq!(rig.node_menu()[1], "Expand");
+        assert_eq!(rig.node_menu()[2], "Expand");
         rig.command("noodles.collapse");
-        assert_eq!(rig.node_menu()[1], "Collapse");
+        assert_eq!(rig.node_menu()[2], "Collapse");
         rig.command("noodles.deactivate");
         assert!(!rig.node(&name).prim.active);
-        assert_eq!(rig.node_menu()[2], "Activate");
+        assert_eq!(rig.node_menu()[3], "Activate");
         rig.command("noodles.activate");
         assert!(rig.node(&name).prim.active);
+    }
+
+    #[test]
+    fn a_node_is_renamed_from_its_menu_and_stays_selected() {
+        let mut rig = Rig::new();
+        rig.command("noodles.create");
+        let mut ctx = ToolContext {
+            session: &mut rig.session,
+            scene: &mut rig.scene,
+            view: &view(),
+        };
+        rig.tool.create(&mut ctx, "Scope One").unwrap();
+        rig.draw();
+        let made = rig.session.selection.lead().unwrap();
+        let node = rig.tool.nodes().iter().find(|n| n.prim.path == made);
+        let name = node.unwrap().prim.name.clone();
+        let at = node.unwrap().at;
+        rig.command("noodles.frame");
+        rig.command("noodles.collapse");
+        assert!(rig.command("noodles.rename"));
+        assert!(rig.tool.wants_text());
+        // A tap on the field is the field's; one elsewhere takes the name.
+        let area = rig.tool.area;
+        let on = rig.tool.target(area, "field:name").unwrap();
+        rig.tap(on);
+        assert_eq!(rig.session.selection.items().len(), 1);
+        let mut ctx = ToolContext {
+            session: &mut rig.session,
+            scene: &mut rig.scene,
+            view: &view(),
+        };
+        rig.tool
+            .on_text(&mut ctx, &TextInput::Insert("Two".into()))
+            .unwrap();
+        rig.tool.leave(&mut ctx, Some(Vec2::new(5.0, 5.0)));
+        assert!(!rig.tool.wants_text());
+        ovrig_scene::land_here(&mut rig.scene, &mut rig.session).unwrap();
+        rig.draw();
+        let now = rig
+            .tool
+            .nodes()
+            .iter()
+            .find(|n| n.prim.name.ends_with("Two"))
+            .expect("the new name");
+        assert_eq!(rig.session.selection.items(), [now.prim.path]);
+        assert!(now.collapsed, "what was folded stays folded");
+        assert_eq!(now.at, at);
+        rig.scene.undo().unwrap();
+        rig.draw();
+        assert!(rig.tool.nodes().iter().any(|n| n.prim.name == name));
+    }
+
+    #[test]
+    fn the_brackets_walk_from_node_to_wire_to_node_and_back() {
+        let mut rig = Rig::new();
+        let (a, b) = (rig.tool.nodes()[0].clone(), rig.tool.nodes()[1].clone());
+        let out = rig.declare(&a.path, "outputs:value");
+        let input = rig.declare(&b.path, "inputs:value");
+        rig.draw();
+        rig.command("noodles.frame");
+        let from = rig.pin(&a.prim.name, false, "outputs:value");
+        let to = rig.pin(&b.prim.name, true, "inputs:value");
+        rig.drag(from, to);
+        assert_eq!(rig.scene.property_links(input), vec![out]);
+        rig.tap(rig.centre(&a.prim.name));
+        rig.command("noodles.ahead");
+        assert_eq!(rig.tool.wire_selected, Some(0));
+        assert!(rig.session.selection.items().is_empty());
+        rig.command("noodles.ahead");
+        assert_eq!(rig.session.selection.items(), [b.prim.path]);
+        assert_eq!(rig.tool.wire_selected, None);
+        // The node it came to is in the middle of the pane.
+        let node = rig.node(&b.prim.name);
+        let middle = rig.tool.screen_rect(node.rect());
+        let area = rig.tool.area;
+        assert!((middle.min.x + middle.max.x - area.min.x - area.max.x).abs() < 2.0);
+        // Nothing goes on from B, so both keys take the one wire it has.
+        rig.command("noodles.back");
+        assert_eq!(rig.tool.wire_selected, Some(0));
+        rig.command("noodles.back");
+        assert_eq!(rig.session.selection.items(), [a.prim.path]);
+        rig.command("noodles.back");
+        assert_eq!(rig.tool.wire_selected, Some(0));
     }
 
     #[test]

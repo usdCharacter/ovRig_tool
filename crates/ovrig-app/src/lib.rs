@@ -9,7 +9,7 @@
 //! none. [`App::run_headless`]
 //! drives frames without a window, which is what CI and the tests use.
 
-use ovrig_core::{Session, StageRequest, TextReply, TextRequest};
+use ovrig_core::{Session, StageRequest, Step, TextReply, TextRequest};
 use ovrig_input::{Action, Gesture, GestureRecognizer, InputMap, KeyChord, TextInput};
 use ovrig_overlay::DrawList;
 use ovrig_render::{raster, Backend, Image, NativeWindow, PresentApi, PresentOptions};
@@ -168,7 +168,7 @@ pub const TIMELINE_HEIGHT: u32 = 96;
 /// back.
 struct Flight {
     scene: Box<dyn Scene + Send>,
-    landed: Vec<(String, Result<()>)>,
+    landed: Vec<ovrig_scene::Landed>,
     authored: u64,
     /// How the File menu's request went, when that was the errand.
     stage: Option<std::result::Result<(), String>>,
@@ -212,6 +212,10 @@ pub struct CommitLog {
     /// The longest the scene was away, in seconds.
     pub longest: f64,
 }
+
+/// A step the scene took longer than this over says "Working…" before it is
+/// undone or redone, in seconds.
+const SLOW_STEP_SECONDS: f64 = 0.4;
 
 /// The most a frame spends sampling inputs for the background workers that
 /// warm the frames around the playhead, in milliseconds.
@@ -727,14 +731,23 @@ impl App {
         if self.session.said.as_deref() == Some(ovrig_core::WORKING) {
             self.session.said = None;
         }
-        for (label, result) in flight.landed {
-            match result {
+        // Steps that went together share the time, so none is blamed.
+        let slow = flight.landed.len() == 1 && since.elapsed().as_secs_f64() > SLOW_STEP_SECONDS;
+        for landed in flight.landed {
+            let new = landed.step == Step::Do;
+            match landed.result {
                 Ok(()) => {
-                    self.session.history.record(label);
-                    self.commits.landed += 1;
+                    let history = &mut self.session.history;
+                    history.took(landed.step, landed.label);
+                    if slow {
+                        history.was_slow(landed.step != Step::Undo);
+                    }
+                    self.commits.landed += u64::from(new);
                 }
+                // An undo's refusal is a sentence of its own.
+                Err(error) if !new => self.note(&error.to_string()),
                 Err(error) => {
-                    self.note(&format!("{label}: {error}"));
+                    self.note(&format!("{}: {error}", landed.label));
                     self.commits.refused += 1;
                 }
             }
@@ -1048,10 +1061,10 @@ impl App {
             }
             return Ok(true);
         }
-        // In the node graph Tab makes a node, as it did in UsdNoodles.
-        let creates = *chord == KeyChord::plain("tab") && self.session.workspace == "rig.graph";
-        let action = if creates {
-            ovrig_input::Action::Tool("noodles.create".into())
+        // The node graph has keys of its own, those of UsdNoodles.
+        let graph = self.session.workspace == "rig.graph";
+        let action = if let Some(action) = graph.then(|| ovrig_input::graph_key(chord)).flatten() {
+            action
         } else {
             let Some(action) = self.input_map.action_for_key(chord).cloned() else {
                 return Ok(false);
@@ -1407,12 +1420,10 @@ impl App {
     fn run_action(&mut self, action: &Action) -> Result<()> {
         match action {
             Action::Undo => {
-                self.scene.undo()?;
-                self.session.history.undo();
+                self.session.step_back(false);
             }
             Action::Redo => {
-                self.scene.redo()?;
-                self.session.history.redo();
+                self.session.step_back(true);
             }
             Action::TogglePlay => self.session.toggle_play(),
             Action::SetKey => {
@@ -2035,6 +2046,60 @@ mod tests {
     }
 
     #[test]
+    fn undos_take_the_scene_away_in_the_order_they_were_pressed() {
+        let mut app = null_app("animate");
+        let tx = app.scene.path_id("/Rig/Arm_L/hand_ctl.avars:tx").unwrap();
+        let before = app.scene.attribute_value(tx);
+        for value in [1.0, 2.0] {
+            app.session.commit(
+                ovrig_core::Transaction {
+                    label: "Move hand_ctl".into(),
+                    commands: vec![ovrig_core::Command::SetValues {
+                        attribute: tx,
+                        time: f64::NAN,
+                        values: vec![value],
+                    }],
+                },
+                false,
+            );
+        }
+        app.wait_for_commits().unwrap();
+        assert_eq!(app.session.history.undo_depth(), 2);
+        let writes = app.authored_here();
+        app.key(&KeyChord::ctrl("z")).unwrap();
+        assert!(app.busy(), "the undo went to the thread");
+        app.key(&KeyChord::ctrl("z")).unwrap();
+        app.key(&KeyChord::ctrl("y")).unwrap();
+        assert_eq!(app.held.len(), 2);
+        app.wait_for_commits().unwrap();
+        assert_eq!(app.session.history.undo_depth(), 1);
+        assert_eq!(app.session.history.redo_depth(), 1);
+        assert_eq!(app.scene.attribute_value(tx), Some(vec![1.0]));
+        app.key(&KeyChord::ctrl("z")).unwrap();
+        app.wait_for_commits().unwrap();
+        assert_eq!(app.scene.attribute_value(tx), before);
+        assert_eq!(app.authored_here(), writes, "none on this thread");
+        assert_eq!(app.commit_log().landed, 2, "undos are no commits");
+        // One too many is said, not lost.
+        app.key(&KeyChord::ctrl("z")).unwrap();
+        app.wait_for_commits().unwrap();
+        assert_eq!(app.notice(), Some("Nothing to undo"));
+
+        // A step that took a while says so on the way back too.
+        app.key(&KeyChord::ctrl("y")).unwrap();
+        app.wait_for_commits().unwrap();
+        app.session.history.was_slow(true);
+        app.key(&KeyChord::ctrl("z")).unwrap();
+        assert!(!app.busy(), "the word is not drawn yet");
+        app.frame(0.0, 0.0).unwrap();
+        assert!(app.busy());
+        assert_eq!(app.notice(), Some(ovrig_core::WORKING));
+        app.wait_for_commits().unwrap();
+        assert_eq!(app.notice(), None);
+        assert_eq!(app.scene.attribute_value(tx), before);
+    }
+
+    #[test]
     fn options_parse() {
         let options = Options::parse(
             [
@@ -2127,6 +2192,7 @@ mod tests {
         assert!(math::length(math::sub(after, before)) > 1e-3);
         assert_eq!(app.session.history.undo_depth(), 1);
         app.key(&KeyChord::ctrl("z")).unwrap();
+        app.wait_for_commits().unwrap();
         let undone = math::translation(&app.scene.control_frame(hand).unwrap().world);
         assert!(math::length(math::sub(undone, before)) < 1e-9);
     }
@@ -2434,6 +2500,7 @@ mod tests {
         assert_eq!(app.session.selection.items(), &[added]);
         assert_eq!(app.session.history.undo_depth(), 1);
         app.key(&KeyChord::ctrl("z")).unwrap();
+        app.wait_for_commits().unwrap();
         assert_eq!(on_body(&mut app), 3);
     }
 
@@ -2766,6 +2833,7 @@ mod tests {
         assert_eq!(app.session.time(), app.session.play_range().1);
         // Back on Base the lane is empty again.
         app.key(&KeyChord::ctrl("z")).unwrap();
+        app.wait_for_commits().unwrap();
         settle(&mut app);
         app.frame(0.0, 0.0).unwrap();
         assert!(app.timeline.lanes.contains(&Lane::Keys(Vec::new())));

@@ -37,11 +37,12 @@
 //! Replaces: the usdview prim menu's "Add mover" entries.
 
 use crate::deformer_toggles::{focus, short_type, Act};
+use crate::pane_field::{self, Naming, Renamed};
 use crate::{Tool, ToolContext, ToolInfo};
 use ovrig_core::{Command, SelectMode, Session, Transaction, WORKING};
 use ovrig_input::{Gesture, TextInput};
 use ovrig_overlay::icons::Icon;
-use ovrig_overlay::{layers, MenuItem, MenuRow, TextField, TextFieldLayout, TextOutcome};
+use ovrig_overlay::{MenuItem, MenuRow, TextOutcome};
 use ovrig_scene::Scene;
 use ovrig_types::{
     Deformer, Error, OperatorCaps, OperatorType, PathId, Rect, Result, Status, Vec2,
@@ -84,10 +85,6 @@ pub fn in_order(deformers: &[Deformer], mesh: PathId) -> Vec<usize> {
 /// From how many deformers on, a change to one of them takes the rig long
 /// enough to build that the tool says it is at work.
 const MANY: usize = 30;
-
-/// The rename field's width, and how far under the pane's top edge it is.
-const FIELD_WIDTH: f32 = 260.0;
-const FIELD_TOP: f32 = 48.0;
 
 /// The workspace the node graph is.
 const GRAPH: &str = "rig.graph";
@@ -165,26 +162,7 @@ enum Sent {
         earlier: bool,
     },
     /// One has another name, so another path.
-    Renamed {
-        was: PathId,
-        prim: PathId,
-        name: String,
-    },
-}
-
-/// The open rename field.
-struct Naming {
-    prim: PathId,
-    was: String,
-    field: TextField,
-}
-
-impl Naming {
-    fn layout(&self, pane: Rect) -> TextFieldLayout {
-        let middle = (pane.min.x + pane.max.x) / 2.0;
-        let at = Vec2::new(middle - FIELD_WIDTH / 2.0, pane.min.y + FIELD_TOP);
-        self.field.layout(at, FIELD_WIDTH)
-    }
+    Renamed(Renamed),
 }
 
 /// The tool: what the menu last read of the mesh it is about.
@@ -491,35 +469,11 @@ impl Operators {
     /// Closes the rename field and gives the operator what was typed. A
     /// name left empty, or as it was, renames nothing.
     fn take_name(&mut self, ctx: &mut ToolContext<'_>) {
-        let Some(Naming { prim, was, field }) = self.naming.take() else {
+        let Some(naming) = self.naming.take() else {
             return;
         };
-        let name = field.text().trim().to_string();
-        if name.is_empty() || name == was {
-            return;
-        }
-        let Ok(path) = ctx.scene.path_text(prim) else {
-            return;
-        };
-        ctx.session.commit(
-            Transaction {
-                label: format!("Rename {was} to {name}"),
-                commands: vec![Command::RenamePrim {
-                    prim,
-                    name: name.clone(),
-                }],
-            },
-            false,
-        );
-        // A name that is none has no path, and the scene says what is wrong
-        // with it.
-        if let Ok(now) = ctx.scene.path_id(&format!("{}/{name}", parent(&path))) {
-            let sent = Sent::Renamed {
-                was: prim,
-                prim: now,
-                name,
-            };
-            self.expect(ctx.session, sent);
+        if let Some(renamed) = naming.take(ctx) {
+            self.expect(ctx.session, Sent::Renamed(renamed));
         }
     }
 
@@ -570,18 +524,11 @@ impl Operators {
                     format!("{moved} was moved, but the rig still runs things in the order it did: Undo puts it back")
                 });
             }
-            Sent::Renamed { was, prim, name } => {
-                if session.selection.items().contains(&was) {
-                    let kept = session.selection.items().iter();
-                    let now: Vec<PathId> = kept.map(|&p| if p == was { prim } else { p }).collect();
-                    session.selection.apply(SelectMode::Replace, &now);
+            Sent::Renamed(renamed) => {
+                if self.open == Some(renamed.was) {
+                    self.open = Some(renamed.prim);
                 }
-                if self.open == Some(was) {
-                    self.open = Some(prim);
-                }
-                session.said = Some(format!(
-                    "Renamed to {name}. Files that are not part of this stage and name it are not changed"
-                ));
+                renamed.landed(session);
             }
         }
     }
@@ -704,11 +651,8 @@ impl Tool for Operators {
                 return Ok(false);
             };
             let was = self.names[index].clone();
-            self.naming = Some(Naming {
-                prim: self.deformers[index].mover,
-                field: TextField::new("Operator name", &was),
-                was,
-            });
+            let mover = self.deformers[index].mover;
+            self.naming = Some(Naming::new("Operator name", mover, &was));
             return Ok(true);
         }
         if let Some(type_name) = rest.strip_prefix("add.") {
@@ -732,7 +676,7 @@ impl Tool for Operators {
         Ok(self
             .naming
             .as_ref()
-            .is_some_and(|n| n.layout(ctx.view.rect).panel.contains(at)))
+            .is_some_and(|n| pane_field::over(&n.field, ctx.view.rect, at)))
     }
 
     fn draw(&mut self, ctx: &mut ToolContext<'_>, viewport: &mut Viewport) -> Result<()> {
@@ -748,11 +692,7 @@ impl Tool for Operators {
             self.naming = None;
         }
         if let Some(naming) = &self.naming {
-            let layout = naming.layout(ctx.view.rect);
-            naming
-                .field
-                .draw(&mut viewport.editor_overlay, &layout, layers::MENU);
-            viewport.claims.push(layout.panel);
+            pane_field::draw(&naming.field, ctx.view.rect, viewport);
         }
         Ok(())
     }
@@ -778,7 +718,7 @@ impl Tool for Operators {
             .naming
             .as_ref()
             .zip(position)
-            .is_some_and(|(n, at)| n.layout(ctx.view.rect).panel.contains(at));
+            .is_some_and(|(n, at)| pane_field::over(&n.field, ctx.view.rect, at));
         if !on_it {
             self.take_name(ctx);
         }
@@ -786,11 +726,7 @@ impl Tool for Operators {
 
     fn target(&mut self, pane: Rect, what: &str) -> Option<Vec2> {
         let naming = self.naming.as_ref().filter(|_| what == "field:name")?;
-        let field = naming.layout(pane).field;
-        Some(Vec2::new(
-            (field.min.x + field.max.x) / 2.0,
-            (field.min.y + field.max.y) / 2.0,
-        ))
+        Some(pane_field::middle(&naming.field, pane))
     }
 
     fn describe(&self) -> Option<String> {

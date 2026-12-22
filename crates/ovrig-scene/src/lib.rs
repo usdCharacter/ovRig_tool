@@ -6,7 +6,7 @@
 //! [`PosePacket`] per generation. [`NullScene`] is an in-memory stand-in with
 //! a small rig, so every crate above can be tested without USD or a GPU.
 
-use ovrig_core::{Command, Commit, Session, TextReply, TextRequest, Transaction};
+use ovrig_core::{Command, Commit, Session, Step, TextReply, TextRequest, Transaction};
 use ovrig_types::math::{self, Avars, RotationOrder};
 use ovrig_types::{
     AnimBlend, AnimLayer, AnimLayerEdit, ArcArm, ArcKind, Change, ChangeKind, Channel, ChannelKind,
@@ -563,6 +563,12 @@ pub trait Scene {
         Vec::new()
     }
 
+    /// The whole of an opinion's value, which [`StackOpinion::value`] cuts
+    /// to a line. Empty for an attribute with keys and no default.
+    fn opinion_value(&mut self, opinion: &StackOpinion) -> Result<String> {
+        Ok(opinion.value.clone())
+    }
+
     /// The layers a text editor can show: the root layer stack, session
     /// layer first, then the layers arcs reach.
     fn text_layers(&mut self) -> Vec<TextLayer> {
@@ -1003,9 +1009,19 @@ pub trait Scene {
     }
 }
 
-/// Applies commits in order and settles the scene after them. Each gives
-/// its label and how it went; one that fails does not stop the rest.
-pub fn land(scene: &mut dyn Scene, commits: Vec<Commit>) -> Vec<(String, Result<()>)> {
+/// What became of a commit.
+pub struct Landed {
+    /// Its label: none for an undo or a redo.
+    pub label: String,
+    /// Whether it was a new step, an undo or a redo.
+    pub step: Step,
+    /// How it went.
+    pub result: Result<()>,
+}
+
+/// Applies commits in order and settles the scene after them. One that
+/// fails does not stop the rest.
+pub fn land(scene: &mut dyn Scene, commits: Vec<Commit>) -> Vec<Landed> {
     let landed = commits
         .into_iter()
         .map(|commit| {
@@ -1021,8 +1037,16 @@ pub fn land(scene: &mut dyn Scene, commits: Vec<Commit>) -> Vec<(String, Result<
             } else {
                 Ok(())
             };
-            let result = released.and_then(|()| scene.apply(&commit.transaction));
-            (commit.transaction.label, result)
+            let result = released.and_then(|()| match commit.step {
+                Step::Do => scene.apply(&commit.transaction),
+                Step::Undo => scene.undo(),
+                Step::Redo => scene.redo(),
+            });
+            Landed {
+                label: commit.transaction.label,
+                step: commit.step,
+                result,
+            }
         })
         .collect();
     scene.settle();
@@ -1071,9 +1095,9 @@ pub fn answer_text_here(scene: &mut dyn Scene, session: &mut Session) {
 /// tools run without the app, which lands them on a thread of their own.
 pub fn land_here(scene: &mut dyn Scene, session: &mut Session) -> Result<()> {
     let mut first = Ok(());
-    for (label, result) in land(scene, std::mem::take(&mut session.outbox)) {
-        match result {
-            Ok(()) => session.history.record(label),
+    for landed in land(scene, std::mem::take(&mut session.outbox)) {
+        match landed.result {
+            Ok(()) => session.history.took(landed.step, landed.label),
             Err(error) => first = first.and(Err(error)),
         }
     }
@@ -1571,6 +1595,8 @@ struct DemoWeight {
     strength: f64,
     invert: f64,
     falloff: (f64, f64),
+    shape: [f64; 3],
+    bounded: bool,
     values: Vec<f32>,
     inputs: Vec<PathId>,
 }
@@ -3422,8 +3448,18 @@ impl Scene for NullScene {
                         prim: *prim,
                     });
                 }
+                Command::MoveInto { prim, parent } => {
+                    if let Err(error) = self.move_into(*prim, *parent) {
+                        self.restore_silently(before);
+                        return Err(error);
+                    }
+                    changes.push(Change {
+                        kind: ChangeKind::Structure,
+                        prim: *prim,
+                    });
+                }
                 Command::RenamePrim { prim, name } => {
-                    if let Err(error) = self.rename_operator(*prim, name) {
+                    if let Err(error) = self.rename(*prim, name) {
                         self.restore_silently(before);
                         return Err(error);
                     }
@@ -4317,7 +4353,9 @@ impl Scene for NullScene {
                 invert: node.invert,
                 falloff_min: node.falloff.0,
                 falloff_max: node.falloff.1,
-                shape: [1.0; 3],
+                shape: node.shape,
+                shape_plain: volume,
+                bounded: node.bounded,
                 value_count: node.values.len() as u32,
             });
             for input in node.inputs.iter().rev() {
@@ -5029,9 +5067,9 @@ impl NullScene {
         }
     }
 
-    /// Renames one of the demo's operators, the only prims it can: the rest
-    /// are named by what the demo is made of.
-    fn rename_operator(&mut self, prim: PathId, name: &str) -> Result<()> {
+    /// Renames one of the demo's operators or a prim that was made in it, the
+    /// only ones it can: the rest are named by what the demo is made of.
+    fn rename(&mut self, prim: PathId, name: &str) -> Result<()> {
         let path = self.path_text(prim)?;
         let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
         if name.is_empty()
@@ -5045,16 +5083,23 @@ impl NullScene {
         }
         let parent = path.rsplit_once('/').map_or("", |(parent, _)| parent);
         let now = self.intern(&format!("{parent}/{name}"));
-        if self.deformers.iter().any(|d| d.mover == now) {
+        let taken = format!("{parent}/{name}");
+        if self.deformers.iter().any(|d| d.mover == now)
+            || self.prims.iter().any(|(p, _)| *p == taken)
+        {
             return Err(Error::new(
                 Status::InvalidArgument,
                 format!("{path} is not renamed: there is a {name} beside it"),
             ));
         }
+        if self.prims.iter().any(|(p, _)| *p == path) {
+            self.rename_made(&path, &taken);
+            return Ok(());
+        }
         let Some(d) = self.deformers.iter_mut().find(|d| d.mover == prim) else {
             return Err(Error::new(
                 Status::Unavailable,
-                format!("{path} is not renamed: the demo renames operators only"),
+                format!("{path} is not renamed: the demo renames operators and prims made in it"),
             ));
         };
         d.mover = now;
@@ -5062,6 +5107,65 @@ impl NullScene {
             self.skins.insert(now, skin);
         }
         Ok(())
+    }
+
+    /// Puts a made prim into another: the demo's own prims stay where its
+    /// code looks for them.
+    fn move_into(&mut self, prim: PathId, parent: PathId) -> Result<()> {
+        let (path, into) = (self.path_text(prim)?, self.path_text(parent)?);
+        let name = path.rsplit('/').next().unwrap_or_default();
+        let to = format!("{into}/{name}");
+        let why = if to == path {
+            "it is there already".to_string()
+        } else if format!("{into}/").starts_with(&format!("{path}/")) {
+            "it cannot go into itself".to_string()
+        } else if self.prims.iter().any(|(p, _)| *p == to) {
+            format!("there is a {name} in it")
+        } else if !self.prims.iter().any(|(p, _)| *p == path) {
+            "the demo moves only prims made in it".to_string()
+        } else {
+            self.rename_made(&path, &to);
+            return Ok(());
+        };
+        Err(Error::new(
+            Status::InvalidArgument,
+            format!("{path} is not moved: {why}"),
+        ))
+    }
+
+    /// Gives a made prim, what is inside it and what they hold another path.
+    fn rename_made(&mut self, was: &str, now: &str) {
+        let moved = |path: &str| -> Option<String> {
+            let rest = path.strip_prefix(was)?;
+            (rest.is_empty() || rest.starts_with(['/', '.'])).then(|| format!("{now}{rest}"))
+        };
+        for (path, _) in &mut self.prims {
+            *path = moved(path).unwrap_or_else(|| path.clone());
+        }
+        let paths = self
+            .paths
+            .iter()
+            .map(|path| moved(path))
+            .collect::<Vec<_>>();
+        let mut ids = HashMap::new();
+        for (id, path) in paths.iter().enumerate() {
+            if let Some(path) = path {
+                ids.insert(PathId(id as u64 + 1), self.intern(path));
+            }
+        }
+        let of = |id: PathId| ids.get(&id).copied().unwrap_or(id);
+        let values = std::mem::take(&mut self.values).into_iter();
+        self.values = values.map(|((id, t), v)| ((of(id), t), v)).collect();
+        for (id, _) in &mut self.declared {
+            *id = of(*id);
+        }
+        let targets = std::mem::take(&mut self.targets).into_iter();
+        self.targets = targets
+            .map(|(id, to)| (of(id), to.into_iter().map(of).collect()))
+            .collect();
+        for id in &mut self.inactive {
+            *id = of(*id);
+        }
     }
 
     fn restore_silently(&mut self, snapshot: Snapshot) {
@@ -5396,6 +5500,8 @@ impl NullScene {
                 strength: 1.0,
                 invert: 0.0,
                 falloff: (16.0, 24.0),
+                shape: [1.0; 3],
+                bounded: false,
                 values: Vec::new(),
                 inputs: Vec::new(),
             });
@@ -5424,7 +5530,12 @@ impl NullScene {
                 }
                 "sphere" => define(self, "sphere", WeightKind::Sphere),
                 "plane" => define(self, "plane", WeightKind::Plane),
-                _ => return Err(invalid("a new weight is painted, sphere or plane")),
+                kind if kind.starts_with("curve:/") => define(self, "curve", WeightKind::Curve),
+                _ => {
+                    return Err(invalid(
+                        "a new weight is painted, sphere, plane or curve: and a curve's path",
+                    ))
+                }
             };
             match (combine, root) {
                 (Some((combine, after)), _) => {
@@ -5535,8 +5646,28 @@ impl NullScene {
                 if !volume {
                     return Err(invalid("it has no falloff"));
                 }
-                let lo = lo.max(0.0);
-                self.weights[at].falloff = (lo, hi.max(lo));
+                // A plane's band has a side below it and runs either way.
+                self.weights[at].falloff = if kind == WeightKind::Plane {
+                    (*lo, *hi)
+                } else {
+                    (lo.max(0.0), hi.max(lo.max(0.0)))
+                };
+            }
+            WeightEdit::Shape(shape) => {
+                if !volume {
+                    return Err(invalid("it has no shape"));
+                }
+                // A plane's third number is its axis, which stays.
+                let sizes = if kind == WeightKind::Plane { 2 } else { 3 };
+                for (held, size) in self.weights[at].shape.iter_mut().zip(shape).take(sizes) {
+                    *held = size.max(1e-4);
+                }
+            }
+            WeightEdit::Bounded(on) => {
+                if kind != WeightKind::Plane {
+                    return Err(invalid("it is no plane"));
+                }
+                self.weights[at].bounded = *on;
             }
             WeightEdit::Values(values) => {
                 if kind != WeightKind::Static || values.len() != DEMO_POINTS {
