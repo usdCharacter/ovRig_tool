@@ -810,18 +810,20 @@ Tapping a select button sets the selection (Shift toggles, Ctrl or the eraser
 removes, Alt adds the mirror side), a drag from a button marquees, and a switch
 button writes its next value through one transaction, keyed in Animate. The
 tool re-reads the pickers when `Session::structure_epoch` changes, which the
-workspace bumps on rig and structure edits.
+workspace bumps on rig and structure edits. A button's text shrinks to fit it
+and is cut where it still does not.
 
-Command buttons run in the app. Zero Ctrls clears every authored pose channel
-(`Scene::pose_channels`: the `avars:`, `foot:`, `face:` and `spaces:`
-attributes, less config channels and anything a mover writes) of the selected
-controls and joints, or of every control in the picker's rig when none is
-selected, with `Command::Clear` in one transaction. Clearing rather than
-setting zero returns each channel to the rig's own value, so scale goes back
-to 1 and a space switch to its default. Ctrl Vis hides or shows the rig's
-controls with a session-layer visibility opinion through
-`Scene::set_controls_visible`, so the rig's layers never change and it is not
-an undo step; its box is ticked while the controls show.
+Command buttons run in the app. One the app does not run (the biped's Body)
+is drawn faint, and a tap on it says so and leaves the selection alone. Zero
+Ctrls clears every authored pose channel (`Scene::pose_channels`: the
+`avars:`, `foot:`, `face:` and `spaces:` attributes, less config channels and
+anything a mover writes) of the selected controls and joints, or of every
+control in the picker's rig when none is selected, with `Command::Clear` in
+one transaction. Clearing rather than setting zero returns each channel to the
+rig's own value, so scale goes back to 1 and a space switch to its default.
+Ctrl Vis hides or shows the rig's controls with a session-layer visibility
+opinion through `Scene::set_controls_visible`, so the rig's layers never
+change and it is not an undo step; its box is ticked while the controls show.
 
 ## IK/FK match and switch
 
@@ -831,12 +833,20 @@ values that half needs to drive the joints unchanged. `ovrig-tools::ikfk`
 reads them through `Scene::published_values` and writes them with the new
 switch value in one transaction, keyed in Animate and as rest values in the
 Rig workspaces; a switch to FK also zeroes the IK solve's pin and twist.
-Nothing is solved in the app. The marking menu on any control of a limb (the
+Nothing is solved in the app. A keyed switch leaves the frames before it as
+they were: `switch_keys` first keys each channel on the frame before at what
+it shows there, in the same undo step, since a key at the current frame alone
+would reach back over every earlier one. Two plain keys do where nothing
+before them can bend; a curve that would bend is written whole, its shape
+before the switch kept and the frame before held to the switch. The marking
+menu on any control of a limb (the
 switch control, the FK and IK controls, the pole, or anything under the IK
 control) offers "Switch L_Arm to FK", and with several limbs selected it
 switches them together as one step. A picker switch button on a limb's switch
 does the same matched switch, and falls back to a plain toggle when the rig
-published nothing to match with.
+published nothing to match with. Picking a control of the half that is not
+driving switches its limb too, and in Animate a notice then says from which
+frame.
 
 ## Layer stack
 
@@ -933,7 +943,9 @@ unit and a range bar. A drag along a row's value or bar scrubs the value through
 (rest values in the Rig workspaces); Ctrl scrubs ten times finer and
 Ctrl+Shift ten times faster, as the usdview plugin's fields did, and the
 rig's own limits clamp it. A tap on a value opens a text field, as Text entry
-describes, and a tap on a switch flips it. Driven channels, config channels
+describes, and a tap on a switch flips it. Enter or a tap anywhere else
+takes what was typed, Escape leaves it, and Tab takes it and opens the next
+channel's. Driven channels, config channels
 and values that are not numbers are drawn dimmed and take no edits. A drag
 that starts where nothing is edited (a channel's name, a dimmed row, the
 panel's edge) moves the HUD; it keeps that offset from the control, for
@@ -942,8 +954,9 @@ bottom right corner, holds the HUD to its place on screen instead, whatever
 is selected and wherever the control goes; a drag then moves that place and
 a second tap on the pin lets the HUD follow the control again. The
 marking menu's Avars ring resets the control to its rest values as one undo
-step, hides or shows the HUD and puts a moved HUD back. The HUD routes gestures before the gizmo, so
-a drag on it scrubs instead of starting a marquee.
+step, hides or shows the HUD and puts a moved HUD back. Rows that do not fit
+the viewport scroll with the wheel. The HUD routes gestures before the gizmo,
+so a drag on it scrubs instead of starting a marquee.
 
 ## Animation layers
 
@@ -952,18 +965,20 @@ selection belongs to at the bottom left of the viewport, top layer at the
 top: colour, name, blend, Mute, Solo and Lock, and an influence bar with a
 diamond when the influence is keyed. Above the rows a header has four
 buttons: + adds a layer above the active one and makes it active, - removes
-the active layer (a stack keeps its last), and the arrows move it up and
-down. A rig with no layers shows the header alone; its first layer makes
-the stack, a Scope named AnimLayers under the rig root, and replaces, where
-later layers combine. A tap on a name makes the layer active, which the
-stack's customData keeps; a tap on the blend letter changes the blend;
-a tap on a switch flips it as one undo step, and mute and solo also set the
-layers' movers' `inputs:enabled` so RigExec's live blend follows (a muted
-layer is off; while an unmuted layer is soloed only soloed layers play). A
-drag on the bar previews the influence and writes it on release as one undo
-step, keyed at the current frame when the influence is keyed. The marking
-menu's Anim Layers ring offers the same. The stack routes gestures before touch
-posing and the gizmo, so a drag on it never starts a marquee.
+the active layer (a stack keeps its last, and says so), and the arrows move
+it up and down. The panel keeps to the lower half of the viewport and scrolls
+with the wheel when there are more layers, following the active one. A rig
+with no layers shows the header alone; its first layer makes the stack, a
+Scope named AnimLayers under the rig root, and replaces, where later layers
+combine. A tap on a name makes the layer active, which the stack's customData
+keeps; a tap on the blend letter changes the blend; a tap on a switch flips it
+as one undo step, and mute and solo also set the layers' movers'
+`inputs:enabled` so RigExec's live blend follows (a muted layer is off; while
+an unmuted layer is soloed only soloed layers play). A drag on the bar
+previews the influence and writes it on release as one undo step, keyed at the
+current frame when the influence is keyed. The marking menu's Anim Layers ring
+offers the same. The stack routes gestures before touch posing and the gizmo,
+so a drag on it never starts a marquee.
 
 Keys go to the active layer. The scene does it, so every tool that keys an
 avar is covered: a keyed write to a control's scalar avar on a rig with
@@ -1405,10 +1420,12 @@ evaluation, `<control>.spaces:matchValues`: six values (translate, rotate) per
 space that keep the control where it is in that space. `ovrig-tools::space_switch`
 writes the new selector value and that space's row on the writable channels
 in one transaction, keyed in Animate and as rest values in the Rig
-workspaces. Scale is never written. The marking menu on the lead control
-offers a Space ring with one item per labelled space and the current one
-marked, and the chip beside the control names its space and the rigExec
-space its mover evaluates in.
+workspaces. A keyed switch leaves the frames before it as they were, as an
+IK/FK switch does. Scale is never written. The marking menu on the lead
+control offers a Space ring with one item per labelled space and the current
+one marked, and the chip beside the control names its space and the rigExec
+space its mover evaluates in. Between two spaces neither is current: the chip
+says how far along it is ("50% to chest") and the ring offers both.
 
 ## Exec stack
 
@@ -1447,16 +1464,17 @@ channel with, named for the layer (the first button of the bar, All layers
 or Active layer, and Options show the active layer's curves alone), sampled from the engine (`Scene::curve_values`) so what
 it draws is what USD evaluates. Taps select keys, drags move them on whole
 frames, a drag from empty space draws a marquee, two fingers or Alt pan and
-zoom; A and F frame, I keys, Delete removes. A second tap on a curve keys
+zoom, and so does the wheel, about the pointer; A and F frame, I keys, Delete
+removes. A second tap on a curve keys
 it at the whole frame there. A bar at the plot's top right switches the
 curves between Bezier and Hermite (those with selected keys, else every
 shown one), sets the selected keys' tangent type, the side a type goes to (both, in or
 out) and breaks or unifies them; T steps to the next type and B breaks or
-unifies. The Graph ring sets tangents,
-breaks and unifies them and sets extrapolation. It comes first in the
-routing order while open, so the gizmo's marquee and touch posing stay out
-of its way. Splines carry tangents and extrapolation; time samples move, key
-and delete and stay samples.
+unifies. The bar and the key row sit clear of the window's own buttons. The
+Graph ring sets tangents, breaks and unifies them and sets extrapolation. It
+comes first in the routing order while open, so the gizmo's marquee and touch
+posing stay out of its way. Splines carry tangents and extrapolation; time
+samples move, key and delete and stay samples.
 
 Selected keys on spline curves show their tangent handles, each as long as
 its tangent is wide, so a handle's end is a point of the curve's own
@@ -1464,8 +1482,8 @@ control polygon. A drag on an end sets the side's slope and, with weighted
 handles on (the default), its length; a unified key's other side turns with
 it, and Shift holds the handle to 45-degree steps on screen. The key row's
 Frame, Value and Pre fields show what the selected keys share and take a
-typed number; Pre makes keys dual-valued, and a dual key draws a second
-mark for the value it arrives with, which drags on its own.
+typed number, by Enter or a tap away; Pre makes keys dual-valued, and a dual
+key draws a second mark for the value it arrives with, which drags on its own.
 
 A drag authors nothing until it is let go: each move asks
 `Scene::curve_preview` what the edit would make of the curve and draws that,
@@ -1560,10 +1578,14 @@ redo Ctrl+Shift+Z, Shift+Z or Ctrl+Y. A binding can be a hold
 keyboard lets go of them all; J (step snap) and X (grid snap) are holds. A
 key can also mean one thing in an open editor and another in the viewport
 (`Action::Tools`, the first command a tool takes): 1 to 5 make tangents
-auto, spline, linear, flat or stepped and T breaks or unifies them, on the
+auto, spline, linear, flat or stepped and B breaks or unifies them, on the
 graph editor's selected keys while it is open and else on the motion
 trail knot's key, the picked knot's or the playhead's, of every spline
-curve the selected controls have keyed there.
+curve the selected controls have keyed there. T steps the graph editor's
+keys to the next type, and on a trail breaks or unifies as B does. Delete and
+Backspace remove the graph editor's selected keys, a trail's or a panel's
+own, and with none of those open the selected controls' keys at the current
+frame or in the timeline's selected span.
 
 ## Gizmos
 
@@ -1582,10 +1604,10 @@ default value.
 | Modes | Select only, Move, Rotate, Scale: Q, W, E, R, or the marking menu's Gizmo ring |
 | Move | Axis arrows, plane squares and a screen-plane centre box; Ctrl on an axis moves in the plane across it |
 | Rotate | Axis rings and a view ring; the angle accumulates, so a drag can wind past half a turn. The inside of the rings is a ball: a drag there turns the controls about the axis across the pointer's move, half a turn for a drag as long as the ball is wide, composed in world space from the pose at the press; step snap rounds the whole turn's angle |
-| Scale | Axis boxes and a uniform centre box, by the cursor's distance ratio from the pivot; negative scale is prevented by default |
+| Scale | Axis boxes, by how far along the axis the cursor is from the pivot over how far it was at the press, and a uniform centre box, by sideways travel, right to grow and left to shrink, twice the size a handle's length to the right; negative scale is prevented by default |
 | Orientation | World, Object (the lead control) or Parent (its channel space): L goes between World and Object, as the usdview plugin's L went between Global and Local, and the menu cycles all three |
-| Group pivot | Centre, Lead or Individual origins: Shift+P cycles |
-| Step snap | In force while J is held, or switched on in the menu; a pen pressed firmly (pressure 0.9 and up) snaps for that drag. Steps are 1 unit, 15 degrees and a factor of 1, the plugin's |
+| Group pivot | Centre, Lead (the control picked last) or Individual origins: Shift+P cycles |
+| Step snap | In force while J is held, or switched on in the menu; a pen pressed firmly (pressure 0.9 and up) snaps for that drag. Steps are 1 unit and 15 degrees, the plugin's, and a tenth of a factor |
 | Grid snap | While X is held a move lands the pivot on the world grid (1 unit): an arrow along a world axis rounds that coordinate, a plane facing one rounds the other two, halves away from zero, and handles that are not the world's step the travel instead. It comes before step snap; rotating and scaling have no grid |
 | Handle size | + and - step it a tenth, between 20 and 400 px from 90 |
 | Cancel | Escape, or the platform cancelling the stroke, drops the preview |
@@ -1606,14 +1628,15 @@ handles on the range bar along the timeline's bottom (Maya's range slider):
 | Real time | Skips frames to keep pace with the wall clock (default) |
 | Every frame | Plays each frame once, however long it takes, and drops the backlog |
 | Loop or once | Loops by default; once stops on the last frame, and Play starts it again from the first |
+| Typed range | A tap on a number at either end of the bar opens it. Text that is no number, or a range that ends before it starts, is refused with a notice and the old range stays |
 | Measured rate | While playing, the ruler shows the rate playback reaches beside the scene's rate |
 
 The timeline's lanes come from the active workspace. The key lane shows the
 selection's keys from `Scene::key_times`, on the active animation layer
 alone where the rig has layers (`key_shift::LaneKeys`: the avars' own keys
 and the other layers' are left out, and a channel the active layer does not
-move yet has none), which is also what the key jumps and the key drags
-keep to; the cache strip shows
+move yet has none), which is also what the key jumps, the key drags and
+Delete keep to; the cache strip shows
 `Scene::frame_states` per frame in the old cache strip's colours: cached
 green, evaluating blue, stale red, not evaluated grey. Setting a key writes
 every transform avar of the selected controls at the current frame as one
