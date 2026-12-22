@@ -11,41 +11,40 @@
 # run the lessons once without recording and move any spot that lands on a
 # node or a panel. A spot only has to be empty when its step runs.
 
-# Inside a folder with a single chain (lesson 1, and lesson 2 below the
-# finger knuckles): a control, its constraint, its joint, and the rig root.
-NODE_A = 0.10 0.30      # new control
-NODE_B = 0.27 0.30      # its parent constraint
-NODE_C = 0.27 0.60      # the joint brought in
-NODE_D = 0.10 0.60      # the rig root, inside CyborgArm
+# Inside a folder with a single chain (lessons 1 and 2): a control, its
+# constraint, its joint, and the rig root. The viewport is the window less
+# its 14 px title strip and the 96 px timeline: 1600x790, so y = px / 790.
+# With the graph zoomed to 121% (ZOOM_AT, lesson 1), the control and the
+# joint folded to their titles and the constraint's inputs folded, both
+# ends of every wire sit whole in the pane, clear of the breadcrumbs and
+# the minimap: the graph's own seen: check says so at each wire.
+NODE_A = 0.2213 0.6038      # new control (354, 477 px)
+NODE_B = 0.0375 0.1519      # its parent constraint (60, 120 px)
+NODE_C = 0.36 0.5114        # the joint brought in (576, 404 px)
+NODE_D = 0.10 0.60          # the rig root, inside CyborgArm
 
-# Inside WristCtrl (lesson 2): one row for each finger, in the order
-# index, middle, ring, pinky, thumb. A is the control, B its constraint,
-# C the knuckle joint brought in.
-F1_A = 0.08 0.12
-F1_B = 0.24 0.12
-F1_C = 0.40 0.12
-F2_A = 0.08 0.30
-F2_B = 0.24 0.30
-F2_C = 0.40 0.30
-F3_A = 0.08 0.48
-F3_B = 0.24 0.48
-F3_C = 0.40 0.48
-F4_A = 0.08 0.66
-F4_B = 0.24 0.66
-F4_C = 0.40 0.66
-F5_A = 0.08 0.84
-F5_B = 0.24 0.84
-F5_C = 0.40 0.84
+# Lesson 1 scrolls in two notches here, inside Rig; the zoom carries into
+# every control entered after.
+ZOOM_AT = 0.275 0.5063
+
+# Lesson 2, inside WristCtrl: each finger's first level goes at NODE_A..C
+# like the rest. Before fingers two to five, an Alt-drag from PAN_FROM to
+# PAN_TO slides the finger before up out of the pane.
+PAN_FROM = 0.275 0.8101
+PAN_TO = 0.275 0.1519
 
 # Empty space: in the graph (marking menus that switch workspace) and in
 # Rig: Rig's sky, away from the arm and the cords.
 GRAPH_EMPTY = 0.47 0.30      # above the minimap, right of the chain
 VIEW_EMPTY = 0.15 0.10
 
-# Lesson 4, inside Rig after Frame all with the first matrix mover added:
-# where ElbowCtrl and WristCtrl are brought in as guests.
-GUEST_1 = 0.46 0.20
-GUEST_2 = 0.46 0.45
+# Lesson 4, movers two and three: F frames the new mover at 100%, its
+# inputs folded; an Alt-drag from PAN_SIDE_FROM to PAN_SIDE_TO slides it
+# left, and the guest control is brought in at GUEST, just right of and
+# below the mover's transform pin.
+PAN_SIDE_FROM = 0.4375 0.5063
+PAN_SIDE_TO = 0.2938 0.5063
+GUEST = 0.2432 0.6411
 
 # The Subsets panel's radius: each of six drags pulls this far across
 # (fractions of the viewport). One pixel is the scene's diagonal x 0.0005,

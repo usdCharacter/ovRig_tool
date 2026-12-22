@@ -358,9 +358,17 @@ impl Node {
         }
     }
 
-    /// Where a relationship to the prim itself ends.
-    fn top(&self) -> Vec2 {
-        Vec2::new(self.at.x + self.width * 0.5, self.at.y)
+    /// Where a relationship to the prim itself ends: the middle of the
+    /// node's top, or of its bottom for a wire from below its middle, so
+    /// the wire never loops over the node to reach it.
+    fn top(&self, from: Vec2) -> (Vec2, bool) {
+        let rect = self.rect();
+        let x = self.at.x + self.width * 0.5;
+        if from.y > (rect.min.y + rect.max.y) * 0.5 {
+            (Vec2::new(x, rect.max.y), true)
+        } else {
+            (Vec2::new(x, rect.min.y), false)
+        }
     }
 
     fn row_at(&self, g: Vec2) -> Option<usize> {
@@ -403,7 +411,13 @@ impl Node {
                 left = left.max(wide);
             }
         }
-        let pins = PORT_WIDTH * 2.0 + left + right + ROW_ICON * 2.0 + MARGIN_H * 2.0;
+        // A collapsed node shows only its title, so it is only as wide as
+        // that: its rows' labels would leave it wide and empty.
+        let pins = if self.collapsed {
+            0.0
+        } else {
+            PORT_WIDTH * 2.0 + left + right + ROW_ICON * 2.0 + MARGIN_H * 2.0
+        };
         self.width = (title + MARGIN_H * 2.0).max(pins).max(MIN_WIDTH).ceil();
     }
 }
@@ -465,6 +479,8 @@ enum Drag {
         at: Vec2,
         /// The input and target a wire was pulled off.
         detached: Option<(PathId, PathId)>,
+        /// The view's pan and zoom when the wire was picked up.
+        view: (Vec2, f32),
     },
     Map,
 }
@@ -539,7 +555,15 @@ pub struct Noodles {
     guests: HashMap<Option<PathId>, Vec<PathId>>,
     /// Where a brought-in prim sits in a container's view.
     guest_places: HashMap<(Option<PathId>, PathId), Vec2>,
+    /// For each wire made by a drag, newest last, whether it could be
+    /// followed on screen from start to end: `seen:` and the wire, or
+    /// `unseen:`, the wire and why not.
+    seen: Vec<String>,
 }
+
+/// The least zoom a wire is made at for its nodes and pins to read as
+/// they were drawn to.
+const READABLE_ZOOM: f32 = 1.0;
 
 fn add(a: Vec2, b: Vec2) -> Vec2 {
     Vec2::new(a.x + b.x, a.y + b.y)
@@ -602,12 +626,12 @@ fn curve(from: Vec2, to: Vec2) -> Vec<Vec2> {
         .collect()
 }
 
-/// A wire that comes down onto a node's top.
-fn drop_curve(from: Vec2, to: Vec2) -> Vec<Vec2> {
+/// A wire that comes down onto a node's top, or up onto its bottom.
+fn drop_curve(from: Vec2, to: Vec2, up: bool) -> Vec<Vec2> {
     let reach = (from.distance(to) * 0.4).max(30.0);
     let (a, b) = (
         Vec2::new(from.x + reach, from.y),
-        Vec2::new(to.x, to.y - reach),
+        Vec2::new(to.x, if up { to.y + reach } else { to.y - reach }),
     );
     (0..=18)
         .map(|i| {
@@ -766,6 +790,7 @@ impl Noodles {
             shown: false,
             guests: HashMap::new(),
             guest_places: HashMap::new(),
+            seen: Vec::new(),
         }
     }
 
@@ -1260,8 +1285,11 @@ impl Noodles {
 
     fn frame(&mut self, only: Option<&[PathId]>) {
         let Some(bounds) = self.bounds(only).or_else(|| self.bounds(None)) else {
-            self.pan = Vec2::new(-40.0, -60.0);
-            self.scale = 1.0;
+            // An empty container opens at 100%, or at the closer zoom the
+            // view had: entering a node to build inside it keeps what is
+            // made there as easy to read as what was left outside.
+            self.scale = self.scale.clamp(1.0, 3.0);
+            self.pan = Vec2::new(-40.0 / self.scale, -60.0 / self.scale);
             return;
         };
         let (w, h) = (
@@ -1333,9 +1361,11 @@ impl Noodles {
     }
 
     fn wire_points(&self, wire: &Wire) -> Vec<Vec2> {
-        let from = self.to_screen(self.nodes[wire.from].port(false, wire.out));
+        let start = self.nodes[wire.from].port(false, wire.out);
+        let from = self.to_screen(start);
         if wire.top {
-            drop_curve(from, self.to_screen(self.nodes[wire.to].top()))
+            let (end, up) = self.nodes[wire.to].top(start);
+            drop_curve(from, self.to_screen(end), up)
         } else {
             curve(
                 from,
@@ -1847,7 +1877,9 @@ impl Noodles {
     /// `node:NAME` for a node's title, `in:NAME.PIN` and `out:NAME.PIN`
     /// for the left and right ports of its row of that pin's name
     /// (`out:ElbowParent.rigExec:sources`, `in:Blend.sourceWeights`), or
-    /// the folded header the row is under, and `crumb:NAME` for a
+    /// the folded header the row is under, `caret:NAME` for the caret
+    /// that collapses its title, `fold:NAME.GROUP` for the header of one
+    /// of its groups (`fold:ElbowParent.inputs`), and `crumb:NAME` for a
     /// breadcrumb. A node out of view is brought into it first.
     fn find(&mut self, what: &str) -> Option<Vec2> {
         if let Some(name) = what.strip_prefix("crumb:") {
@@ -1860,8 +1892,8 @@ impl Noodles {
         }
         let (kind, rest) = what.split_once(':')?;
         let (name, pin) = match kind {
-            "node" => (rest, None),
-            "in" | "out" => {
+            "node" | "caret" => (rest, None),
+            "in" | "out" | "fold" => {
                 let (name, pin) = rest.split_once('.')?;
                 (name, Some(pin))
             }
@@ -1869,6 +1901,23 @@ impl Noodles {
         };
         let node = self.nodes.iter().find(|node| node.prim.name == name)?;
         let g = match pin {
+            None if kind == "caret" => {
+                Vec2::new(node.at.x + MARGIN_H + 3.0, node.at.y + TITLE * 0.5)
+            }
+            Some(group) if kind == "fold" => {
+                if node.collapsed {
+                    return None;
+                }
+                // In the middle of the header's row, clear of its ports at
+                // either edge at any zoom.
+                let row = node.rows.iter().position(|row| {
+                    row.name == group && matches!(row.kind, RowKind::Folded | RowKind::Unfolded)
+                })?;
+                Vec2::new(
+                    node.at.x + node.width * 0.5,
+                    node.at.y + node.title() + (row as f32 + 0.5) * PIN_ROW,
+                )
+            }
             None => {
                 let title = Vec2::new(node.at.x + node.width * 0.5, node.at.y + 12.0);
                 // With the middle of its title out of view or under the
@@ -2686,12 +2735,107 @@ impl Noodles {
                 },
                 at,
                 detached: Some((wire.owner, wire.target)),
+                view: (self.pan, self.scale),
             },
             None => Drag::Wire {
                 from: pin,
                 at,
                 detached: None,
+                view: (self.pan, self.scale),
             },
+        }
+    }
+
+    /// Notes whether a wire being made by a drag could be followed on
+    /// screen: both nodes wholly in the pane's clear part and off the
+    /// minimap, the view where it was when the wire was picked up, at a
+    /// zoom its labels read at, and the wire itself in view and over no
+    /// node. `to_pin` is the row let go on, or `None` for a relationship
+    /// let go over a node, which points at its prim.
+    fn judge(&mut self, from: PinRef, to: usize, to_pin: Option<usize>, view: (Vec2, f32)) {
+        let (source, target) = (&self.nodes[from.node], &self.nodes[to]);
+        // A pin pulled from an input runs the other way: name it as the
+        // wire will be listed, from its output.
+        let (out, into) = if from.input {
+            ((target, to_pin), (source, Some(from.pin)))
+        } else {
+            ((source, Some(from.pin)), (target, to_pin))
+        };
+        let pin = |node: &Node, row: Option<usize>| match row {
+            Some(row) => node.rows[row].name.clone(),
+            None => "(prim)".to_string(),
+        };
+        let wire = format!(
+            "{}.{}>{}.{}",
+            out.0.prim.name,
+            pin(out.0, out.1),
+            into.0.prim.name,
+            pin(into.0, into.1)
+        );
+        let mut why = Vec::new();
+        let moved = (view.0.x - self.pan.x).abs() > 0.5
+            || (view.0.y - self.pan.y).abs() > 0.5
+            || (view.1 - self.scale).abs() > 0.001;
+        if moved {
+            why.push("moved".to_string());
+        }
+        if self.scale < READABLE_ZOOM - 0.001 {
+            why.push(format!("zoom{:.0}", self.scale * 100.0));
+        }
+        let clear = self.clear_rect();
+        let map = self.map_rect();
+        for node in [source, target] {
+            let rect = self.screen_rect(node.rect());
+            let within = rect.min.x >= clear.min.x
+                && rect.min.y >= clear.min.y
+                && rect.max.x <= clear.max.x
+                && rect.max.y <= clear.max.y;
+            if !within {
+                why.push(format!("cut:{}", node.prim.name));
+            } else if cut(rect, map).is_some() {
+                why.push(format!("map:{}", node.prim.name));
+            }
+        }
+        let port = out.0.port(false, out.1);
+        let start = self.to_screen(port);
+        let points = match into.1 {
+            None => {
+                let (end, up) = into.0.top(port);
+                drop_curve(start, self.to_screen(end), up)
+            }
+            Some(row) => curve(start, self.to_screen(into.0.port(true, Some(row)))),
+        };
+        if points
+            .iter()
+            .any(|p| !clear.contains(*p) || map.contains(*p))
+        {
+            why.push("off".to_string());
+        }
+        // Wires are drawn under the nodes, so one through a node is lost.
+        for node in &self.nodes {
+            let rect = self.screen_rect(node.rect());
+            let inner = Rect {
+                min: Vec2::new(rect.min.x + 3.0, rect.min.y + 3.0),
+                max: Vec2::new(rect.max.x - 3.0, rect.max.y - 3.0),
+            };
+            if points.iter().any(|p| inner.contains(*p)) {
+                why.push(format!("under:{}", node.prim.name));
+            }
+        }
+        let word = if why.is_empty() {
+            format!("seen:{wire}")
+        } else {
+            format!("unseen:{wire}:{}", why.join(","))
+        };
+        self.seen.retain(|said| {
+            !said.strip_prefix("seen:").is_some_and(|rest| rest == wire)
+                && !said
+                    .strip_prefix("unseen:")
+                    .is_some_and(|rest| rest.starts_with(&format!("{wire}:")))
+        });
+        self.seen.push(word);
+        if self.seen.len() > 200 {
+            self.seen.remove(0);
         }
     }
 
@@ -2721,11 +2865,25 @@ impl Noodles {
                 ctx.session.selection.apply(mode, &inside);
                 self.followed = ctx.session.selection.lead();
             }
-            Drag::Wire { from, detached, .. } => {
+            Drag::Wire {
+                from,
+                detached,
+                view,
+                ..
+            } => {
                 let to = self.pin_at(at).or_else(|| self.edge_port(at));
                 let g = self.to_graph(at);
                 let over = self.nodes.iter().rposition(|node| node.rect().contains(g));
                 let source = self.nodes[from.node].rows[from.pin].clone();
+                match (to, over) {
+                    (Some(to), _) => self.judge(from, to.node, Some(to.pin), view),
+                    (None, Some(node))
+                        if source.relationship && !from.input && node != from.node =>
+                    {
+                        self.judge(from, node, None, view)
+                    }
+                    _ => {}
+                }
                 match (to, over, detached) {
                     (Some(to), _, _) => self.connect(ctx, from, to, detached),
                     // A relationship let go over a node points at its prim.
@@ -3112,6 +3270,7 @@ impl Tool for Noodles {
                 named(to, wire.pin, wire.top)
             ));
         }
+        words.extend(self.seen.iter().cloned());
         Some(words.join(" "))
     }
 }
@@ -3858,6 +4017,149 @@ mod tests {
         // Nothing moved under the pointer: not a node, not the view.
         assert_eq!(places(&rig), still);
         assert_eq!((rig.tool.pan, rig.tool.scale), view);
+    }
+
+    #[test]
+    fn scripts_find_carets_and_headers_and_each_wire_says_if_it_was_seen() {
+        let mut rig = Rig::new();
+        let (a, b) = (
+            rig.tool.nodes()[0].path.clone(),
+            rig.tool.nodes()[1].path.clone(),
+        );
+        let (an, bn) = (
+            rig.tool.nodes()[0].prim.name.clone(),
+            rig.tool.nodes()[1].prim.name.clone(),
+        );
+        let out = rig.declare(&a, "outputs:value");
+        let input = rig.declare(&b, "inputs:value");
+        rig.declare(&a, "tune:a");
+        rig.declare(&a, "tune:b");
+        rig.draw();
+        rig.command("noodles.frame");
+        let pane = view().rect;
+        // The two nodes side by side at 100%, the rest far away.
+        let others: Vec<usize> = (0..rig.tool.nodes().len())
+            .filter(|&i| {
+                ![an.as_str(), bn.as_str()].contains(&rig.tool.nodes()[i].prim.name.as_str())
+            })
+            .collect();
+        for i in others {
+            rig.tool.nodes[i].at.x += 50_000.0;
+        }
+        let ia = rig
+            .tool
+            .nodes()
+            .iter()
+            .position(|n| n.prim.name == an)
+            .unwrap();
+        let ib = rig
+            .tool
+            .nodes()
+            .iter()
+            .position(|n| n.prim.name == bn)
+            .unwrap();
+        rig.tool.nodes[ia].at = Vec2::new(0.0, 0.0);
+        rig.tool.nodes[ib].at = Vec2::new(rig.tool.nodes[ia].width + 120.0, 0.0);
+        rig.tool.scale = 1.0;
+        rig.tool.pan = Vec2::new(-60.0, -80.0);
+        rig.draw();
+
+        // A script folds a group by its header and collapses a node by
+        // its caret, so a lesson can keep nodes small enough to read.
+        let fold = rig.tool.target(pane, &format!("fold:{an}.tune")).unwrap();
+        rig.tap(fold);
+        let node = rig.node(&an);
+        let row = node.rows.iter().position(|r| r.name == "tune").unwrap();
+        assert_eq!(node.rows[row].kind, RowKind::Folded);
+        assert_eq!(rig.tool.target(pane, &format!("fold:{an}.nothing")), None);
+        let wide = rig.node(&an).width;
+        let caret = rig.tool.target(pane, &format!("caret:{an}")).unwrap();
+        rig.tap(caret);
+        assert!(rig.node(&an).collapsed);
+        // Collapsed, it is only as wide as its title, and has no headers.
+        assert!(rig.node(&an).width <= wide);
+        assert_eq!(rig.tool.target(pane, &format!("fold:{an}.tune")), None);
+        let caret = rig.tool.target(pane, &format!("caret:{an}")).unwrap();
+        rig.tap(caret);
+        assert!(!rig.node(&an).collapsed);
+
+        // A wire drawn with both nodes whole on screen, at 100% or closer,
+        // with the view still, is listed as seen.
+        let wire = format!("{an}.value>{bn}.value");
+        let (from, to) = (
+            rig.pin(&an, false, "outputs:value"),
+            rig.pin(&bn, true, "inputs:value"),
+        );
+        rig.drag(from, to);
+        assert_eq!(rig.scene.property_links(input), vec![out]);
+        let said = rig.tool.describe().unwrap();
+        assert!(said.contains(&format!("seen:{wire}")), "{said}");
+        assert!(!said.contains("unseen:"), "{said}");
+
+        // Drawn again zoomed out, it is not: titles that small can't be
+        // read in a video.
+        rig.scene.undo().unwrap();
+        rig.tool.scale = 0.5;
+        rig.draw();
+        let (from, to) = (
+            rig.pin(&an, false, "outputs:value"),
+            rig.pin(&bn, true, "inputs:value"),
+        );
+        rig.drag(from, to);
+        let said = rig.tool.describe().unwrap();
+        assert!(said.contains(&format!("unseen:{wire}:zoom50")), "{said}");
+        assert!(!said.contains(&format!("seen:{wire} ")), "{said}");
+
+        // And with the other node pushed past the pane's edge, it is cut.
+        rig.scene.undo().unwrap();
+        rig.tool.scale = 1.0;
+        let edge = rig
+            .tool
+            .to_graph(Vec2::new(rig.tool.clear_rect().max.x, 0.0))
+            .x;
+        rig.tool.nodes[ib].at.x = edge - 40.0;
+        rig.draw();
+        let (from, to) = (
+            rig.pin(&an, false, "outputs:value"),
+            rig.pin(&bn, true, "inputs:value"),
+        );
+        rig.drag(from, to);
+        let said = rig.tool.describe().unwrap();
+        assert!(said.contains(&format!("unseen:{wire}:cut:{bn}")), "{said}");
+
+        // A relationship dropped on a node from below its middle ends at
+        // the node's bottom, so the wire never loops over the node.
+        let node = rig.node(&bn);
+        let rect = node.rect();
+        let (end, up) = node.top(Vec2::new(rect.min.x, rect.max.y + 100.0));
+        assert!(up);
+        assert_eq!(end.y, rect.max.y);
+        let (end, up) = node.top(Vec2::new(rect.min.x, rect.min.y - 100.0));
+        assert!(!up);
+        assert_eq!(end.y, rect.min.y);
+    }
+
+    #[test]
+    fn an_empty_container_opens_at_a_readable_zoom() {
+        let mut rig = Rig::new();
+        rig.scene
+            .apply(&Transaction {
+                label: "make".into(),
+                commands: vec![Command::DefinePrim {
+                    path: "/Rig/Empty".into(),
+                    type_name: "Scope".into(),
+                }],
+            })
+            .unwrap();
+        rig.tool.scale = 1.21;
+        let empty = rig.scene.path_id("/Rig/Empty").unwrap();
+        rig.tool.go(Some(empty));
+        rig.draw();
+        assert_eq!(rig.tool.node_count(), 0);
+        assert!((rig.tool.scale - 1.21).abs() < 0.001, "{}", rig.tool.scale);
+        rig.tool.scale = 0.3;
+        rig.command("noodles.frame");
+        assert_eq!(rig.tool.scale, 1.0);
     }
 
     #[test]

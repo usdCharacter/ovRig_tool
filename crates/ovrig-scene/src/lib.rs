@@ -4048,7 +4048,10 @@ impl Scene for NullScene {
                 let value = self.current(id);
                 let declared = self.declared.iter().find(|(a, _)| *a == id);
                 let links = self.targets.get(&id).map_or(0, |t| t.len() as u32);
-                let relationship = links > 0 && value.is_none() && declared.is_none();
+                // A relationship is one with targets, or one declared as
+                // one before anything is wired to it, as a schema lists it.
+                let relationship = (links > 0 && value.is_none() && declared.is_none())
+                    || declared.is_some_and(|(_, t)| t == "rel");
                 PropertyInfo {
                     path: id,
                     name,

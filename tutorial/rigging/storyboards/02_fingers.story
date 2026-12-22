@@ -20,13 +20,14 @@ menuon noodles node:WristCtrl
 tap menu wedge:noodles.node
 tap menu wedge:noodles.enter
 hold 6
-say: I'll start with the index finger. Its first knuckle gets a control called IndexProxCtrl. Prox is short for proximal, which just means the knuckle nearest the hand. ^Tab, Control, IndexProxCtrl.
-glide $F1_A
+say: I'll start with the index finger. Its first knuckle gets a control called IndexProxCtrl. Prox is short for proximal, which just means the knuckle nearest the hand. ^Tab, Control, IndexProxCtrl, folded to its name.
+glide $NODE_A
 key tab
 typeslow Control IndexProxCtrl
 key enter
 hold 4
-hold 3
+tap noodles caret:IndexProxCtrl 10
+hold 4
 say: From the wrist, it rests ^0.029 across, 0.094 along the hand, and turned minus 5 degrees, so the knuckles fan out a little.
 tap outliner value:IndexProxCtrl.rest:tx
 erase 1
@@ -43,25 +44,31 @@ erase 1
 typeslow -5
 key enter
 hold 3
-say: ^Its constraint, IndexProxParent, wired to the control,
-glide $F1_B
+say: ^Its constraint, IndexProxParent, with its inputs folded, wired to the control,
+glide $NODE_B
 key tab
 typeslow ParentConstraint IndexProxParent
 key enter
 hold 4
-wire noodles out:IndexProxParent.rigExec:sources node:IndexProxCtrl
+tap noodles fold:IndexProxParent.inputs 10
 hold 4
+wire noodles out:IndexProxParent.rigExec:sources node:IndexProxCtrl 30
+hold 6
 expect tool noodles IndexProxParent.rigExec:sources>IndexProxCtrl.(prim)
-say: ^and the knuckle's joint, Index_Proximal, brought in and wired to moves.
-glide $F1_C
-menu $F1_C
+expect tool noodles seen:IndexProxParent.rigExec:sources>IndexProxCtrl.(prim)
+say: ^and the knuckle's joint, Index_Proximal, brought in, folded and wired to moves.
+glide $NODE_C
+menu $NODE_C
 tap menu wedge:noodles.bring
 typeslow Index_Proximal
 key enter
 hold 4
-wire noodles out:IndexProxParent.rigExec:moves node:Index_Proximal
+tap noodles caret:Index_Proximal 10
 hold 4
+wire noodles out:IndexProxParent.rigExec:moves node:Index_Proximal 30
+hold 6
 expect tool noodles IndexProxParent.rigExec:moves>Index_Proximal.(prim)
+expect tool noodles seen:IndexProxParent.rigExec:moves>Index_Proximal.(prim)
 say: The middle knuckle's control goes inside this one, just like the elbow went inside the shoulder. ^Into IndexProxCtrl,
 tap noodles node:IndexProxCtrl
 menuon noodles node:IndexProxCtrl
@@ -74,7 +81,8 @@ key tab
 typeslow Control IndexMidCtrl
 key enter
 hold 4
-hold 3
+tap noodles caret:IndexMidCtrl 10
+hold 4
 tap outliner value:IndexMidCtrl.rest:tz
 erase 1
 typeslow 0.042
@@ -85,18 +93,24 @@ key tab
 typeslow ParentConstraint IndexMidParent
 key enter
 hold 4
-wire noodles out:IndexMidParent.rigExec:sources node:IndexMidCtrl
+tap noodles fold:IndexMidParent.inputs 10
 hold 4
+wire noodles out:IndexMidParent.rigExec:sources node:IndexMidCtrl 30
+hold 6
 expect tool noodles IndexMidParent.rigExec:sources>IndexMidCtrl.(prim)
+expect tool noodles seen:IndexMidParent.rigExec:sources>IndexMidCtrl.(prim)
 glide $NODE_C
 menu $NODE_C
 tap menu wedge:noodles.bring
 typeslow Index_Middle
 key enter
 hold 4
-wire noodles out:IndexMidParent.rigExec:moves node:Index_Middle
+tap noodles caret:Index_Middle 10
 hold 4
+wire noodles out:IndexMidParent.rigExec:moves node:Index_Middle 30
+hold 6
 expect tool noodles IndexMidParent.rigExec:moves>Index_Middle.(prim)
+expect tool noodles seen:IndexMidParent.rigExec:moves>Index_Middle.(prim)
 say: ^One more level for the fingertip. IndexTipCtrl, 0.026 along, its constraint, and Index_Distal.
 tap noodles node:IndexMidCtrl
 menuon noodles node:IndexMidCtrl
@@ -108,7 +122,8 @@ key tab
 typeslow Control IndexTipCtrl
 key enter
 hold 4
-hold 3
+tap noodles caret:IndexTipCtrl 10
+hold 4
 tap outliner value:IndexTipCtrl.rest:tz
 erase 1
 typeslow 0.026
@@ -119,31 +134,41 @@ key tab
 typeslow ParentConstraint IndexTipParent
 key enter
 hold 4
-wire noodles out:IndexTipParent.rigExec:sources node:IndexTipCtrl
+tap noodles fold:IndexTipParent.inputs 10
 hold 4
+wire noodles out:IndexTipParent.rigExec:sources node:IndexTipCtrl 30
+hold 6
 expect tool noodles IndexTipParent.rigExec:sources>IndexTipCtrl.(prim)
+expect tool noodles seen:IndexTipParent.rigExec:sources>IndexTipCtrl.(prim)
 glide $NODE_C
 menu $NODE_C
 tap menu wedge:noodles.bring
 typeslow Index_Distal
 key enter
 hold 4
-wire noodles out:IndexTipParent.rigExec:moves node:Index_Distal
+tap noodles caret:Index_Distal 10
 hold 4
+wire noodles out:IndexTipParent.rigExec:moves node:Index_Distal 30
+hold 6
 expect tool noodles IndexTipParent.rigExec:moves>Index_Distal.(prim)
+expect tool noodles seen:IndexTipParent.rigExec:moves>Index_Distal.(prim)
 say: That's one whole finger! ^I tap WristCtrl in the breadcrumbs to climb back up to the hand.
 tap noodles crumb:WristCtrl 12
 hold 8
-say: The other fingers work exactly the same way, just with their own numbers, so I'll speed through them.
+say: The other fingers work exactly the same way, just with their own numbers, so I'll speed through them. Before each one, I hold Alt and drag to slide the view up, so the new nodes get a clear spot.
 hold 20
 speed 6
 say: ^The middle finger,
-glide $F2_A
+caption: Alt + drag: pan
+drag $PAN_FROM $PAN_TO 12 alt
+hold 4
+glide $NODE_A
 key tab
 typeslow Control MiddleProxCtrl
 key enter
 hold 4
-hold 3
+tap noodles caret:MiddleProxCtrl 10
+hold 4
 tap outliner value:MiddleProxCtrl.rest:tx
 erase 1
 typeslow 0.0095
@@ -154,23 +179,29 @@ erase 1
 typeslow 0.098
 key enter
 hold 3
-glide $F2_B
+glide $NODE_B
 key tab
 typeslow ParentConstraint MiddleProxParent
 key enter
 hold 4
-wire noodles out:MiddleProxParent.rigExec:sources node:MiddleProxCtrl
+tap noodles fold:MiddleProxParent.inputs 10
 hold 4
+wire noodles out:MiddleProxParent.rigExec:sources node:MiddleProxCtrl 30
+hold 6
 expect tool noodles MiddleProxParent.rigExec:sources>MiddleProxCtrl.(prim)
-glide $F2_C
-menu $F2_C
+expect tool noodles seen:MiddleProxParent.rigExec:sources>MiddleProxCtrl.(prim)
+glide $NODE_C
+menu $NODE_C
 tap menu wedge:noodles.bring
 typeslow Middle_Proximal
 key enter
 hold 4
-wire noodles out:MiddleProxParent.rigExec:moves node:Middle_Proximal
+tap noodles caret:Middle_Proximal 10
 hold 4
+wire noodles out:MiddleProxParent.rigExec:moves node:Middle_Proximal 30
+hold 6
 expect tool noodles MiddleProxParent.rigExec:moves>Middle_Proximal.(prim)
+expect tool noodles seen:MiddleProxParent.rigExec:moves>Middle_Proximal.(prim)
 tap noodles node:MiddleProxCtrl
 menuon noodles node:MiddleProxCtrl
 tap menu wedge:noodles.node
@@ -181,7 +212,8 @@ key tab
 typeslow Control MiddleMidCtrl
 key enter
 hold 4
-hold 3
+tap noodles caret:MiddleMidCtrl 10
+hold 4
 tap outliner value:MiddleMidCtrl.rest:tz
 erase 1
 typeslow 0.046
@@ -192,18 +224,24 @@ key tab
 typeslow ParentConstraint MiddleMidParent
 key enter
 hold 4
-wire noodles out:MiddleMidParent.rigExec:sources node:MiddleMidCtrl
+tap noodles fold:MiddleMidParent.inputs 10
 hold 4
+wire noodles out:MiddleMidParent.rigExec:sources node:MiddleMidCtrl 30
+hold 6
 expect tool noodles MiddleMidParent.rigExec:sources>MiddleMidCtrl.(prim)
+expect tool noodles seen:MiddleMidParent.rigExec:sources>MiddleMidCtrl.(prim)
 glide $NODE_C
 menu $NODE_C
 tap menu wedge:noodles.bring
 typeslow Middle_Middle
 key enter
 hold 4
-wire noodles out:MiddleMidParent.rigExec:moves node:Middle_Middle
+tap noodles caret:Middle_Middle 10
 hold 4
+wire noodles out:MiddleMidParent.rigExec:moves node:Middle_Middle 30
+hold 6
 expect tool noodles MiddleMidParent.rigExec:moves>Middle_Middle.(prim)
+expect tool noodles seen:MiddleMidParent.rigExec:moves>Middle_Middle.(prim)
 tap noodles node:MiddleMidCtrl
 menuon noodles node:MiddleMidCtrl
 tap menu wedge:noodles.node
@@ -214,7 +252,8 @@ key tab
 typeslow Control MiddleTipCtrl
 key enter
 hold 4
-hold 3
+tap noodles caret:MiddleTipCtrl 10
+hold 4
 tap outliner value:MiddleTipCtrl.rest:tz
 erase 1
 typeslow 0.03
@@ -225,27 +264,37 @@ key tab
 typeslow ParentConstraint MiddleTipParent
 key enter
 hold 4
-wire noodles out:MiddleTipParent.rigExec:sources node:MiddleTipCtrl
+tap noodles fold:MiddleTipParent.inputs 10
 hold 4
+wire noodles out:MiddleTipParent.rigExec:sources node:MiddleTipCtrl 30
+hold 6
 expect tool noodles MiddleTipParent.rigExec:sources>MiddleTipCtrl.(prim)
+expect tool noodles seen:MiddleTipParent.rigExec:sources>MiddleTipCtrl.(prim)
 glide $NODE_C
 menu $NODE_C
 tap menu wedge:noodles.bring
 typeslow Middle_Distal
 key enter
 hold 4
-wire noodles out:MiddleTipParent.rigExec:moves node:Middle_Distal
+tap noodles caret:Middle_Distal 10
 hold 4
+wire noodles out:MiddleTipParent.rigExec:moves node:Middle_Distal 30
+hold 6
 expect tool noodles MiddleTipParent.rigExec:moves>Middle_Distal.(prim)
+expect tool noodles seen:MiddleTipParent.rigExec:moves>Middle_Distal.(prim)
 tap noodles crumb:WristCtrl 12
 hold 8
 say: ^the ring finger,
-glide $F3_A
+caption: Alt + drag: pan
+drag $PAN_FROM $PAN_TO 12 alt
+hold 4
+glide $NODE_A
 key tab
 typeslow Control RingProxCtrl
 key enter
 hold 4
-hold 3
+tap noodles caret:RingProxCtrl 10
+hold 4
 tap outliner value:RingProxCtrl.rest:tx
 erase 1
 typeslow -0.0105
@@ -261,23 +310,29 @@ erase 1
 typeslow 4
 key enter
 hold 3
-glide $F3_B
+glide $NODE_B
 key tab
 typeslow ParentConstraint RingProxParent
 key enter
 hold 4
-wire noodles out:RingProxParent.rigExec:sources node:RingProxCtrl
+tap noodles fold:RingProxParent.inputs 10
 hold 4
+wire noodles out:RingProxParent.rigExec:sources node:RingProxCtrl 30
+hold 6
 expect tool noodles RingProxParent.rigExec:sources>RingProxCtrl.(prim)
-glide $F3_C
-menu $F3_C
+expect tool noodles seen:RingProxParent.rigExec:sources>RingProxCtrl.(prim)
+glide $NODE_C
+menu $NODE_C
 tap menu wedge:noodles.bring
 typeslow Ring_Proximal
 key enter
 hold 4
-wire noodles out:RingProxParent.rigExec:moves node:Ring_Proximal
+tap noodles caret:Ring_Proximal 10
 hold 4
+wire noodles out:RingProxParent.rigExec:moves node:Ring_Proximal 30
+hold 6
 expect tool noodles RingProxParent.rigExec:moves>Ring_Proximal.(prim)
+expect tool noodles seen:RingProxParent.rigExec:moves>Ring_Proximal.(prim)
 tap noodles node:RingProxCtrl
 menuon noodles node:RingProxCtrl
 tap menu wedge:noodles.node
@@ -288,7 +343,8 @@ key tab
 typeslow Control RingMidCtrl
 key enter
 hold 4
-hold 3
+tap noodles caret:RingMidCtrl 10
+hold 4
 tap outliner value:RingMidCtrl.rest:tz
 erase 1
 typeslow 0.043
@@ -299,18 +355,24 @@ key tab
 typeslow ParentConstraint RingMidParent
 key enter
 hold 4
-wire noodles out:RingMidParent.rigExec:sources node:RingMidCtrl
+tap noodles fold:RingMidParent.inputs 10
 hold 4
+wire noodles out:RingMidParent.rigExec:sources node:RingMidCtrl 30
+hold 6
 expect tool noodles RingMidParent.rigExec:sources>RingMidCtrl.(prim)
+expect tool noodles seen:RingMidParent.rigExec:sources>RingMidCtrl.(prim)
 glide $NODE_C
 menu $NODE_C
 tap menu wedge:noodles.bring
 typeslow Ring_Middle
 key enter
 hold 4
-wire noodles out:RingMidParent.rigExec:moves node:Ring_Middle
+tap noodles caret:Ring_Middle 10
 hold 4
+wire noodles out:RingMidParent.rigExec:moves node:Ring_Middle 30
+hold 6
 expect tool noodles RingMidParent.rigExec:moves>Ring_Middle.(prim)
+expect tool noodles seen:RingMidParent.rigExec:moves>Ring_Middle.(prim)
 tap noodles node:RingMidCtrl
 menuon noodles node:RingMidCtrl
 tap menu wedge:noodles.node
@@ -321,7 +383,8 @@ key tab
 typeslow Control RingTipCtrl
 key enter
 hold 4
-hold 3
+tap noodles caret:RingTipCtrl 10
+hold 4
 tap outliner value:RingTipCtrl.rest:tz
 erase 1
 typeslow 0.028
@@ -332,27 +395,37 @@ key tab
 typeslow ParentConstraint RingTipParent
 key enter
 hold 4
-wire noodles out:RingTipParent.rigExec:sources node:RingTipCtrl
+tap noodles fold:RingTipParent.inputs 10
 hold 4
+wire noodles out:RingTipParent.rigExec:sources node:RingTipCtrl 30
+hold 6
 expect tool noodles RingTipParent.rigExec:sources>RingTipCtrl.(prim)
+expect tool noodles seen:RingTipParent.rigExec:sources>RingTipCtrl.(prim)
 glide $NODE_C
 menu $NODE_C
 tap menu wedge:noodles.bring
 typeslow Ring_Distal
 key enter
 hold 4
-wire noodles out:RingTipParent.rigExec:moves node:Ring_Distal
+tap noodles caret:Ring_Distal 10
 hold 4
+wire noodles out:RingTipParent.rigExec:moves node:Ring_Distal 30
+hold 6
 expect tool noodles RingTipParent.rigExec:moves>Ring_Distal.(prim)
+expect tool noodles seen:RingTipParent.rigExec:moves>Ring_Distal.(prim)
 tap noodles crumb:WristCtrl 12
 hold 8
 say: ^and the pinky.
-glide $F4_A
+caption: Alt + drag: pan
+drag $PAN_FROM $PAN_TO 12 alt
+hold 4
+glide $NODE_A
 key tab
 typeslow Control PinkyProxCtrl
 key enter
 hold 4
-hold 3
+tap noodles caret:PinkyProxCtrl 10
+hold 4
 tap outliner value:PinkyProxCtrl.rest:tx
 erase 1
 typeslow -0.0295
@@ -368,23 +441,29 @@ erase 1
 typeslow 9
 key enter
 hold 3
-glide $F4_B
+glide $NODE_B
 key tab
 typeslow ParentConstraint PinkyProxParent
 key enter
 hold 4
-wire noodles out:PinkyProxParent.rigExec:sources node:PinkyProxCtrl
+tap noodles fold:PinkyProxParent.inputs 10
 hold 4
+wire noodles out:PinkyProxParent.rigExec:sources node:PinkyProxCtrl 30
+hold 6
 expect tool noodles PinkyProxParent.rigExec:sources>PinkyProxCtrl.(prim)
-glide $F4_C
-menu $F4_C
+expect tool noodles seen:PinkyProxParent.rigExec:sources>PinkyProxCtrl.(prim)
+glide $NODE_C
+menu $NODE_C
 tap menu wedge:noodles.bring
 typeslow Pinky_Proximal
 key enter
 hold 4
-wire noodles out:PinkyProxParent.rigExec:moves node:Pinky_Proximal
+tap noodles caret:Pinky_Proximal 10
 hold 4
+wire noodles out:PinkyProxParent.rigExec:moves node:Pinky_Proximal 30
+hold 6
 expect tool noodles PinkyProxParent.rigExec:moves>Pinky_Proximal.(prim)
+expect tool noodles seen:PinkyProxParent.rigExec:moves>Pinky_Proximal.(prim)
 tap noodles node:PinkyProxCtrl
 menuon noodles node:PinkyProxCtrl
 tap menu wedge:noodles.node
@@ -395,7 +474,8 @@ key tab
 typeslow Control PinkyMidCtrl
 key enter
 hold 4
-hold 3
+tap noodles caret:PinkyMidCtrl 10
+hold 4
 tap outliner value:PinkyMidCtrl.rest:tz
 erase 1
 typeslow 0.034
@@ -406,18 +486,24 @@ key tab
 typeslow ParentConstraint PinkyMidParent
 key enter
 hold 4
-wire noodles out:PinkyMidParent.rigExec:sources node:PinkyMidCtrl
+tap noodles fold:PinkyMidParent.inputs 10
 hold 4
+wire noodles out:PinkyMidParent.rigExec:sources node:PinkyMidCtrl 30
+hold 6
 expect tool noodles PinkyMidParent.rigExec:sources>PinkyMidCtrl.(prim)
+expect tool noodles seen:PinkyMidParent.rigExec:sources>PinkyMidCtrl.(prim)
 glide $NODE_C
 menu $NODE_C
 tap menu wedge:noodles.bring
 typeslow Pinky_Middle
 key enter
 hold 4
-wire noodles out:PinkyMidParent.rigExec:moves node:Pinky_Middle
+tap noodles caret:Pinky_Middle 10
 hold 4
+wire noodles out:PinkyMidParent.rigExec:moves node:Pinky_Middle 30
+hold 6
 expect tool noodles PinkyMidParent.rigExec:moves>Pinky_Middle.(prim)
+expect tool noodles seen:PinkyMidParent.rigExec:moves>Pinky_Middle.(prim)
 tap noodles node:PinkyMidCtrl
 menuon noodles node:PinkyMidCtrl
 tap menu wedge:noodles.node
@@ -428,7 +514,8 @@ key tab
 typeslow Control PinkyTipCtrl
 key enter
 hold 4
-hold 3
+tap noodles caret:PinkyTipCtrl 10
+hold 4
 tap outliner value:PinkyTipCtrl.rest:tz
 erase 1
 typeslow 0.021
@@ -439,27 +526,37 @@ key tab
 typeslow ParentConstraint PinkyTipParent
 key enter
 hold 4
-wire noodles out:PinkyTipParent.rigExec:sources node:PinkyTipCtrl
+tap noodles fold:PinkyTipParent.inputs 10
 hold 4
+wire noodles out:PinkyTipParent.rigExec:sources node:PinkyTipCtrl 30
+hold 6
 expect tool noodles PinkyTipParent.rigExec:sources>PinkyTipCtrl.(prim)
+expect tool noodles seen:PinkyTipParent.rigExec:sources>PinkyTipCtrl.(prim)
 glide $NODE_C
 menu $NODE_C
 tap menu wedge:noodles.bring
 typeslow Pinky_Distal
 key enter
 hold 4
-wire noodles out:PinkyTipParent.rigExec:moves node:Pinky_Distal
+tap noodles caret:Pinky_Distal 10
 hold 4
+wire noodles out:PinkyTipParent.rigExec:moves node:Pinky_Distal 30
+hold 6
 expect tool noodles PinkyTipParent.rigExec:moves>Pinky_Distal.(prim)
+expect tool noodles seen:PinkyTipParent.rigExec:moves>Pinky_Distal.(prim)
 tap noodles crumb:WristCtrl 12
 hold 8
 say: ^The thumb is the same chain of three. Its base sits at an angle, so it needs all six rest values.
-glide $F5_A
+caption: Alt + drag: pan
+drag $PAN_FROM $PAN_TO 12 alt
+hold 4
+glide $NODE_A
 key tab
 typeslow Control ThumbBaseCtrl
 key enter
 hold 4
-hold 3
+tap noodles caret:ThumbBaseCtrl 10
+hold 4
 tap outliner value:ThumbBaseCtrl.rest:tx
 erase 1
 typeslow 0.03
@@ -490,23 +587,29 @@ erase 1
 typeslow -72.6498
 key enter
 hold 3
-glide $F5_B
+glide $NODE_B
 key tab
 typeslow ParentConstraint ThumbBaseParent
 key enter
 hold 4
-wire noodles out:ThumbBaseParent.rigExec:sources node:ThumbBaseCtrl
+tap noodles fold:ThumbBaseParent.inputs 10
 hold 4
+wire noodles out:ThumbBaseParent.rigExec:sources node:ThumbBaseCtrl 30
+hold 6
 expect tool noodles ThumbBaseParent.rigExec:sources>ThumbBaseCtrl.(prim)
-glide $F5_C
-menu $F5_C
+expect tool noodles seen:ThumbBaseParent.rigExec:sources>ThumbBaseCtrl.(prim)
+glide $NODE_C
+menu $NODE_C
 tap menu wedge:noodles.bring
 typeslow Thumb_Metacarpal
 key enter
 hold 4
-wire noodles out:ThumbBaseParent.rigExec:moves node:Thumb_Metacarpal
+tap noodles caret:Thumb_Metacarpal 10
 hold 4
+wire noodles out:ThumbBaseParent.rigExec:moves node:Thumb_Metacarpal 30
+hold 6
 expect tool noodles ThumbBaseParent.rigExec:moves>Thumb_Metacarpal.(prim)
+expect tool noodles seen:ThumbBaseParent.rigExec:moves>Thumb_Metacarpal.(prim)
 tap noodles node:ThumbBaseCtrl
 menuon noodles node:ThumbBaseCtrl
 tap menu wedge:noodles.node
@@ -517,7 +620,8 @@ key tab
 typeslow Control ThumbMidCtrl
 key enter
 hold 4
-hold 3
+tap noodles caret:ThumbMidCtrl 10
+hold 4
 tap outliner value:ThumbMidCtrl.rest:tz
 erase 1
 typeslow 0.04
@@ -528,18 +632,24 @@ key tab
 typeslow ParentConstraint ThumbMidParent
 key enter
 hold 4
-wire noodles out:ThumbMidParent.rigExec:sources node:ThumbMidCtrl
+tap noodles fold:ThumbMidParent.inputs 10
 hold 4
+wire noodles out:ThumbMidParent.rigExec:sources node:ThumbMidCtrl 30
+hold 6
 expect tool noodles ThumbMidParent.rigExec:sources>ThumbMidCtrl.(prim)
+expect tool noodles seen:ThumbMidParent.rigExec:sources>ThumbMidCtrl.(prim)
 glide $NODE_C
 menu $NODE_C
 tap menu wedge:noodles.bring
 typeslow Thumb_Proximal
 key enter
 hold 4
-wire noodles out:ThumbMidParent.rigExec:moves node:Thumb_Proximal
+tap noodles caret:Thumb_Proximal 10
 hold 4
+wire noodles out:ThumbMidParent.rigExec:moves node:Thumb_Proximal 30
+hold 6
 expect tool noodles ThumbMidParent.rigExec:moves>Thumb_Proximal.(prim)
+expect tool noodles seen:ThumbMidParent.rigExec:moves>Thumb_Proximal.(prim)
 tap noodles node:ThumbMidCtrl
 menuon noodles node:ThumbMidCtrl
 tap menu wedge:noodles.node
@@ -550,7 +660,8 @@ key tab
 typeslow Control ThumbTipCtrl
 key enter
 hold 4
-hold 3
+tap noodles caret:ThumbTipCtrl 10
+hold 4
 tap outliner value:ThumbTipCtrl.rest:tz
 erase 1
 typeslow 0.032
@@ -561,18 +672,24 @@ key tab
 typeslow ParentConstraint ThumbTipParent
 key enter
 hold 4
-wire noodles out:ThumbTipParent.rigExec:sources node:ThumbTipCtrl
+tap noodles fold:ThumbTipParent.inputs 10
 hold 4
+wire noodles out:ThumbTipParent.rigExec:sources node:ThumbTipCtrl 30
+hold 6
 expect tool noodles ThumbTipParent.rigExec:sources>ThumbTipCtrl.(prim)
+expect tool noodles seen:ThumbTipParent.rigExec:sources>ThumbTipCtrl.(prim)
 glide $NODE_C
 menu $NODE_C
 tap menu wedge:noodles.bring
 typeslow Thumb_Distal
 key enter
 hold 4
-wire noodles out:ThumbTipParent.rigExec:moves node:Thumb_Distal
+tap noodles caret:Thumb_Distal 10
 hold 4
+wire noodles out:ThumbTipParent.rigExec:moves node:Thumb_Distal 30
+hold 6
 expect tool noodles ThumbTipParent.rigExec:moves>Thumb_Distal.(prim)
+expect tool noodles seen:ThumbTipParent.rigExec:moves>Thumb_Distal.(prim)
 tap noodles crumb:WristCtrl 12
 hold 8
 speed 1

@@ -14,13 +14,18 @@ tap menu wedge:operators.add
 tap menu wedge:operators.family.bind
 tap menu wedge:operators.add.RigExecMatrixMover
 hold 10
-say: ovRig jumps to the graph with the new mover selected. ^I right-click it and pick Frame all, so I can see the rig's controls too.
-menuon noodles node:CordStrips_matrix
-tap menu wedge:noodles.frame
+say: ovRig jumps to the graph with the new mover selected. ^I Shift-tap ShoulderCtrl in the outliner to select it too, and press F, which frames just what's selected.
+tap outliner row:ShoulderCtrl 12 shift
+glide $GRAPH_EMPTY 10
+key f
 hold 8
-say: ^Its transform pin goes onto ShoulderCtrl. Now this mover should copy whatever the shoulder does.
-wire noodles out:CordStrips_matrix.rigExec:transform node:ShoulderCtrl
+say: ^I fold the mover's inputs so it's a size I can read,
+tap noodles fold:CordStrips_matrix.inputs 10
 hold 4
+say: ^and its transform pin goes onto ShoulderCtrl. Now this mover should copy whatever the shoulder does.
+wire noodles out:CordStrips_matrix.rigExec:transform node:ShoulderCtrl 30
+hold 6
+expect tool noodles seen:CordStrips_matrix.rigExec:transform>ShoulderCtrl.(prim)
 hold 6
 say: Let's test that. ^I select ShoulderCtrl in the outliner and set avars ry to 30 to raise the shoulder.
 tap outliner row:ShoulderCtrl 12
@@ -55,19 +60,27 @@ tap menu wedge:operators.add
 tap menu wedge:operators.family.bind
 tap menu wedge:operators.add.RigExecMatrixMover
 hold 10
-menuon noodles node:CordStrips_matrix2
-tap menu wedge:noodles.frame
-hold 8
-say: ElbowCtrl lives inside the shoulder's control, so ^I bring it in as a guest,
-glide $GUEST_1
-menu $GUEST_1
+say: ^F frames the new mover, and I fold its inputs.
+glide $GRAPH_EMPTY 10
+key f
+hold 6
+tap noodles fold:CordStrips_matrix2.inputs 10
+hold 4
+say: ElbowCtrl lives inside the shoulder's control, so it needs to come in as a guest. ^First I hold Alt and drag to slide the view over, so there's room right beside the mover.
+caption: Alt + drag: pan
+drag $PAN_SIDE_FROM $PAN_SIDE_TO 16 alt
+hold 6
+say: ^Then I bring ElbowCtrl in there,
+glide $GUEST
+menu $GUEST
 tap menu wedge:noodles.bring
 typeslow ElbowCtrl
 key enter
 hold 4
 say: ^and drag this mover's transform pin onto it.
-wire noodles out:CordStrips_matrix2.rigExec:transform node:ElbowCtrl
-hold 4
+wire noodles out:CordStrips_matrix2.rigExec:transform node:ElbowCtrl 30
+hold 6
+expect tool noodles seen:CordStrips_matrix2.rigExec:transform>ElbowCtrl.(prim)
 hold 6
 say: ^Select ElbowCtrl, and bend the elbow to 50.
 tap outliner row:ElbowCtrl 12
@@ -98,18 +111,24 @@ tap menu wedge:operators.add
 tap menu wedge:operators.family.bind
 tap menu wedge:operators.add.RigExecMatrixMover
 hold 10
-menuon noodles node:CordStrips_matrix3
-tap menu wedge:noodles.frame
-hold 8
-say: ^Bring in WristCtrl and wire it up.
-glide $GUEST_2
-menu $GUEST_2
+say: ^Frame it, fold its inputs, slide the view over, then bring in WristCtrl beside it and wire it up.
+glide $GRAPH_EMPTY 10
+key f
+hold 6
+tap noodles fold:CordStrips_matrix3.inputs 10
+hold 4
+caption: Alt + drag: pan
+drag $PAN_SIDE_FROM $PAN_SIDE_TO 16 alt
+hold 6
+glide $GUEST
+menu $GUEST
 tap menu wedge:noodles.bring
 typeslow WristCtrl
 key enter
 hold 4
-wire noodles out:CordStrips_matrix3.rigExec:transform node:WristCtrl
-hold 4
+wire noodles out:CordStrips_matrix3.rigExec:transform node:WristCtrl 30
+hold 6
+expect tool noodles seen:CordStrips_matrix3.rigExec:transform>WristCtrl.(prim)
 hold 6
 say: ^Select WristCtrl, and bend the wrist: avars rx, 30.
 tap outliner row:WristCtrl 12

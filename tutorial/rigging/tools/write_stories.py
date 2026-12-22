@@ -56,9 +56,23 @@ class Story:
         # check: stop the run here if the wire wasn't made, rather than
         # lessons later when a control moves nothing (a drag let go over
         # the minimap once dropped the thumb's base joint this way).
-        self.add(f"wire noodles out:{src}.rigExec:{pin} node:{dst}", "hold 4")
+        # seen: the graph says the drag was watchable from start to end:
+        # both nodes whole on screen, at 100% or closer, the view still,
+        # and the wire clear of the pane's edges, the minimap and other
+        # nodes. A run that fails it stops here, before anything is
+        # recorded past it.
+        self.add(f"wire noodles out:{src}.rigExec:{pin} node:{dst} 30", "hold 6")
         if check:
             self.add(f"expect tool noodles {src}.rigExec:{pin}>{dst}.(prim)")
+        self.add(f"expect tool noodles seen:{src}.rigExec:{pin}>{dst}.(prim)")
+
+    def collapse(self, node):
+        # The caret on a node's title folds it to just its name.
+        self.add(f"tap noodles caret:{node} 10", "hold 4")
+
+    def fold(self, node, group="inputs"):
+        # A tap on a group's header folds that group.
+        self.add(f"tap noodles fold:{node}.{group} 10", "hold 4")
 
     def workspace(self, where, ws, more=True):
         # where: a $SPOT, or `noodles node:NAME` for a menu on a node. In
@@ -105,10 +119,14 @@ s.add("hold 6")
 s.say("There's my root. ^I'll step inside it too.")
 s.enter("Rig")
 s.add("hold 6")
+s.say("Before I add anything, ^I scroll in two notches. Bigger nodes mean I can actually read every name and pin as I wire things up.")
+s.add("glide $ZOOM_AT 12", "caption: Scroll: zoom", "scroll $ZOOM_AT 1", "hold 4", "scroll $ZOOM_AT 1", "hold 10")
 s.add("# The shoulder.")
 s.say("Now the shoulder. A control is the handle an animator grabs to pose a joint. ^Same move as before: Tab, then Control, and I'll call it ShoulderCtrl.")
 s.make("NODE_A", "Control", "ShoulderCtrl")
 s.add("hold 4")
+s.say("Controls come with a lot of rows I won't need today. ^So I tap the little arrow on its title, and it folds right down to just its name.")
+s.collapse("ShoulderCtrl")
 s.say("A new control sits at the origin until you tell it where to rest. ^And look, the outliner already lists its properties right under it.")
 s.add("glide outliner value:ShoulderCtrl.rest:tx 12", "hold 8")
 s.say("Rest values are where a control sits when nothing's posed, and these put it right on the shoulder joint. ^Rest tx is minus 0.046,")
@@ -120,44 +138,52 @@ s.value("ShoulderCtrl", "rest:ry", "-90")
 s.add("hold 8")
 s.say("This surprised me at first: a control on its own doesn't move anything. To make the joint follow it, you add a parent constraint. ^Tab, ParentConstraint, and I'll name it ShoulderParent.")
 s.make("NODE_B", "ParentConstraint", "ShoulderParent")
-s.say("^I drag from its sources pin onto the control. Now the constraint copies whatever the control does.")
+s.say("Its inputs group is long, and I won't touch it here. ^A tap on the inputs header folds that group away.")
+s.fold("ShoulderParent")
+s.say("^Now I drag from its sources pin onto the control. Now the constraint copies whatever the control does.")
 s.wire("ShoulderParent", "sources", "ShoulderCtrl")
 s.add("hold 4")
 s.say("Next, it needs a joint to move. The joint lives over in the arm's chain, so ^I right-click an empty spot, pick Bring in, and type Shoulder.")
 s.bring("NODE_C", "Shoulder")
-s.say("That brings the shoulder joint in as a guest, so I can wire to it from here. ^Then the constraint's moves pin goes onto it.")
+s.say("That brings the shoulder joint in as a guest, so I can wire to it from here. ^I fold it down to its name too,")
+s.collapse("Shoulder")
+s.say("^and then the constraint's moves pin goes onto it.")
 s.wire("ShoulderParent", "moves", "Shoulder")
 s.add("hold 12")
 s.add("# The elbow, inside the shoulder's control.")
 s.say("Here's the trick for a chain: the elbow's control goes inside the shoulder's, so it rides along whenever the shoulder turns. ^So I step into ShoulderCtrl.")
 s.enter("ShoulderCtrl")
-s.say("^Tab, Control, ElbowCtrl.")
+s.say("^Tab, Control, ElbowCtrl, and fold it to its name.")
 s.make("NODE_A", "Control", "ElbowCtrl")
-s.add("hold 4")
+s.collapse("ElbowCtrl")
 s.say("Because it's inside, its rest values are measured from the shoulder's control. So all it needs is ^rest tz of 0.3, the length of the upper arm.")
 s.value("ElbowCtrl", "rest:tz", "0.3")
-s.say("^Then its constraint, ElbowParent, wired to the control,")
+s.say("^Then its constraint, ElbowParent, with its inputs folded, wired to the control,")
 s.make("NODE_B", "ParentConstraint", "ElbowParent")
+s.fold("ElbowParent")
 s.wire("ElbowParent", "sources", "ElbowCtrl")
-s.say("^and the elbow joint, brought in and wired to the moves pin.")
+s.say("^and the elbow joint, brought in, folded, and wired to the moves pin.")
 s.bring("NODE_C", "Elbow")
+s.collapse("Elbow")
 s.wire("ElbowParent", "moves", "Elbow")
 s.add("hold 10")
 s.add("# The wrist, inside the elbow's control.")
 s.say("Same again for the wrist, one level deeper. I'm starting to get the hang of this. ^Into ElbowCtrl,")
 s.enter("ElbowCtrl")
-s.say("^and make WristCtrl.")
+s.say("^and make WristCtrl, folded to its name.")
 s.make("NODE_A", "Control", "WristCtrl")
-s.add("hold 4")
+s.collapse("WristCtrl")
 s.say("^Rest tz is 0.258, the forearm's length,")
 s.value("WristCtrl", "rest:tz", "0.258")
 s.say("^and rest rz is minus 90, a quarter roll so it lines up with the hand.")
 s.value("WristCtrl", "rest:rz", "-90")
-s.say("^WristParent, wired to the control,")
+s.say("^WristParent, inputs folded, wired to the control,")
 s.make("NODE_B", "ParentConstraint", "WristParent")
+s.fold("WristParent")
 s.wire("WristParent", "sources", "WristCtrl")
-s.say("^and the wrist joint, brought in and wired up.")
+s.say("^and the wrist joint, brought in, folded and wired up.")
 s.bring("NODE_C", "Wrist")
+s.collapse("Wrist")
 s.wire("WristParent", "moves", "Wrist")
 s.add("hold 12")
 s.add("# Smaller circles: the guide is a circle of radius 1, a metre across the arm.")
@@ -208,22 +234,27 @@ def parent_name(ctrl):
 def finger(s, row, spec, talk):
     """One finger's chain. talk: narrate every step (the index finger)."""
     name, joints, ctrls, prox, mid, tip = spec
-    a, b, c = f"F{row}_A", f"F{row}_B", f"F{row}_C"
+    if row > 1:
+        # The finger before is still on screen: slide the view up past it,
+        # so this one is made, folded and wired in the same clear spots.
+        s.add("caption: Alt + drag: pan", f"drag $PAN_FROM $PAN_TO {16 if talk else 12} alt", "hold 4")
     if talk:
-        s.say(f"I'll start with the index finger. Its first knuckle gets a control called IndexProxCtrl. Prox is short for proximal, which just means the knuckle nearest the hand. ^Tab, Control, IndexProxCtrl.")
-    s.make(a, "Control", ctrls[0])
-    s.add("hold 3")
+        s.say(f"I'll start with the index finger. Its first knuckle gets a control called IndexProxCtrl. Prox is short for proximal, which just means the knuckle nearest the hand. ^Tab, Control, IndexProxCtrl, folded to its name.")
+    s.make("NODE_A", "Control", ctrls[0])
+    s.collapse(ctrls[0])
     if talk:
         s.say("From the wrist, it rests ^0.029 across, 0.094 along the hand, and turned minus 5 degrees, so the knuckles fan out a little.")
     for prop, v in prox:
         s.value(ctrls[0], prop, v)
     if talk:
-        s.say("^Its constraint, IndexProxParent, wired to the control,")
-    s.make(b, "ParentConstraint", parent_name(ctrls[0]))
+        s.say("^Its constraint, IndexProxParent, with its inputs folded, wired to the control,")
+    s.make("NODE_B", "ParentConstraint", parent_name(ctrls[0]))
+    s.fold(parent_name(ctrls[0]))
     s.wire(parent_name(ctrls[0]), "sources", ctrls[0])
     if talk:
-        s.say("^and the knuckle's joint, Index_Proximal, brought in and wired to moves.")
-    s.bring(c, joints[0])
+        s.say("^and the knuckle's joint, Index_Proximal, brought in, folded and wired to moves.")
+    s.bring("NODE_C", joints[0])
+    s.collapse(joints[0])
     s.wire(parent_name(ctrls[0]), "moves", joints[0])
     for level, (ctrl, joint, tz) in enumerate(((ctrls[1], joints[1], mid), (ctrls[2], joints[2], tip))):
         if talk and level == 0:
@@ -234,11 +265,13 @@ def finger(s, row, spec, talk):
         if talk and level == 0:
             s.say("^and make IndexMidCtrl, resting 0.042 further along, with IndexMidParent and the Index_Middle joint.")
         s.make("NODE_A", "Control", ctrl)
-        s.add("hold 3")
+        s.collapse(ctrl)
         s.value(ctrl, "rest:tz", tz)
         s.make("NODE_B", "ParentConstraint", parent_name(ctrl))
+        s.fold(parent_name(ctrl))
         s.wire(parent_name(ctrl), "sources", ctrl)
         s.bring("NODE_C", joint)
+        s.collapse(joint)
         s.wire(parent_name(ctrl), "moves", joint)
     if talk:
         s.say("That's one whole finger! ^I tap WristCtrl in the breadcrumbs to climb back up to the hand.")
@@ -260,7 +293,7 @@ s.add("tap outliner row:WristCtrl 14", "hold 8")
 s.say("^And in I go.")
 s.enter("WristCtrl")
 finger(s, 1, FINGERS[0], True)
-s.say("The other fingers work exactly the same way, just with their own numbers, so I'll speed through them.")
+s.say("The other fingers work exactly the same way, just with their own numbers, so I'll speed through them. Before each one, I hold Alt and drag to slide the view up, so the new nodes get a clear spot.")
 s.add("hold 20", "speed 6")
 s.say("^The middle finger,")
 finger(s, 2, FINGERS[1], False)
@@ -384,10 +417,6 @@ def add_mover(s, family, op):
           f"tap menu wedge:operators.add.{op}", "hold 10")
 
 
-def frame_all(s, node):
-    s.add(f"menuon noodles node:{node}", "tap menu wedge:noodles.frame", "hold 8")
-
-
 def to_graph(s):
     # From the viewport's empty sky: the ring has no Node wedge there.
     s.workspace("$VIEW_EMPTY", "rig.graph", more=False)
@@ -425,9 +454,11 @@ s.add("hold 20")
 s.add("# Matrix mover one: the upper arm.")
 s.say("^I right-click a strip, open Add operator, then Bind, and pick Matrix.")
 add_mover(s, "bind", "RigExecMatrixMover")
-s.say("ovRig jumps to the graph with the new mover selected. ^I right-click it and pick Frame all, so I can see the rig's controls too.")
-frame_all(s, "CordStrips_matrix")
-s.say("^Its transform pin goes onto ShoulderCtrl. Now this mover should copy whatever the shoulder does.")
+s.say("ovRig jumps to the graph with the new mover selected. ^I Shift-tap ShoulderCtrl in the outliner to select it too, and press F, which frames just what's selected.")
+s.add("tap outliner row:ShoulderCtrl 12 shift", "glide $GRAPH_EMPTY 10", "key f", "hold 8")
+s.say("^I fold the mover's inputs so it's a size I can read,")
+s.fold("CordStrips_matrix")
+s.say("^and its transform pin goes onto ShoulderCtrl. Now this mover should copy whatever the shoulder does.")
 s.wire("CordStrips_matrix", "transform", "ShoulderCtrl", check=False)
 s.add("hold 6")
 s.say("Let's test that. ^I select ShoulderCtrl in the outliner and set avars ry to 30 to raise the shoulder.")
@@ -447,9 +478,13 @@ s.add(f"glide {LOW} 16", "hold 30")
 s.add("# Matrix mover two: the forearm. The shoulder stays raised.")
 s.say("Next, the forearm. ^I right-click a strip and add another matrix mover the same way.")
 add_mover(s, "bind", "RigExecMatrixMover")
-frame_all(s, "CordStrips_matrix2")
-s.say("ElbowCtrl lives inside the shoulder's control, so ^I bring it in as a guest,")
-s.bring("GUEST_1", "ElbowCtrl")
+s.say("^F frames the new mover, and I fold its inputs.")
+s.add("glide $GRAPH_EMPTY 10", "key f", "hold 6")
+s.fold("CordStrips_matrix2")
+s.say("ElbowCtrl lives inside the shoulder's control, so it needs to come in as a guest. ^First I hold Alt and drag to slide the view over, so there's room right beside the mover.")
+s.add("caption: Alt + drag: pan", "drag $PAN_SIDE_FROM $PAN_SIDE_TO 16 alt", "hold 6")
+s.say("^Then I bring ElbowCtrl in there,")
+s.bring("GUEST", "ElbowCtrl")
 s.say("^and drag this mover's transform pin onto it.")
 s.wire("CordStrips_matrix2", "transform", "ElbowCtrl", check=False)
 s.add("hold 6")
@@ -468,9 +503,11 @@ s.add("hold 30")
 s.add("# Matrix mover three: the hand. The shoulder and the elbow stay posed.")
 s.say("^And one more, for the hand.")
 add_mover(s, "bind", "RigExecMatrixMover")
-frame_all(s, "CordStrips_matrix3")
-s.say("^Bring in WristCtrl and wire it up.")
-s.bring("GUEST_2", "WristCtrl")
+s.say("^Frame it, fold its inputs, slide the view over, then bring in WristCtrl beside it and wire it up.")
+s.add("glide $GRAPH_EMPTY 10", "key f", "hold 6")
+s.fold("CordStrips_matrix3")
+s.add("caption: Alt + drag: pan", "drag $PAN_SIDE_FROM $PAN_SIDE_TO 16 alt", "hold 6")
+s.bring("GUEST", "WristCtrl")
 s.wire("CordStrips_matrix3", "transform", "WristCtrl", check=False)
 s.add("hold 6")
 s.say("^Select WristCtrl, and bend the wrist: avars rx, 30.")

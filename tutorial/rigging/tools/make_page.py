@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Writes the rigging course's page, OUT/index.html, from the storyboards'
-narration and, once assemble.py has run, the lesson videos beside it.
+narration and, once assemble.py has run, the lesson videos over it, each
+as wide as the page so the node graph's names and pins can be read.
 
     python tutorial/rigging/tools/make_page.py --build tutorial/rigging/build --out tutorial/rigging/site
 
@@ -112,7 +113,8 @@ nav a{{flex:none;color:var(--ink);text-decoration:none;padding:10px 12px;border-
 nav a:hover,nav a:focus-visible{{background:var(--card);outline:2px solid var(--hot)}}
 section{{padding:44px 0;border-bottom:1px solid var(--line)}}
 .sum{{color:var(--soft);font-size:18px;margin-top:0}}
-.two{{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);gap:28px;align-items:start}}
+.two{{display:grid;grid-template-columns:minmax(0,1fr);gap:18px;align-items:start}}
+.two .say{{columns:2 360px;column-gap:36px}}.two .say li{{break-inside:avoid}}
 video{{width:100%;border-radius:10px;background:#000;display:block}}
 .len{{color:var(--soft);font-size:14px;margin:.4em 0}}
 .todo{{aspect-ratio:16/9;border:2px dashed var(--line);border-radius:10px;display:grid;place-content:center;text-align:center;padding:20px;background:var(--card)}}

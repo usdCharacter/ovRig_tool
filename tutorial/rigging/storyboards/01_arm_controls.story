@@ -39,6 +39,13 @@ tap menu wedge:noodles.node
 tap menu wedge:noodles.enter
 hold 6
 hold 6
+say: Before I add anything, ^I scroll in two notches. Bigger nodes mean I can actually read every name and pin as I wire things up.
+glide $ZOOM_AT 12
+caption: Scroll: zoom
+scroll $ZOOM_AT 1
+hold 4
+scroll $ZOOM_AT 1
+hold 10
 # The shoulder.
 say: Now the shoulder. A control is the handle an animator grabs to pose a joint. ^Same move as before: Tab, then Control, and I'll call it ShoulderCtrl.
 glide $NODE_A
@@ -46,6 +53,9 @@ key tab
 typeslow Control ShoulderCtrl
 key enter
 hold 4
+hold 4
+say: Controls come with a lot of rows I won't need today. ^So I tap the little arrow on its title, and it folds right down to just its name.
+tap noodles caret:ShoulderCtrl 10
 hold 4
 say: A new control sits at the origin until you tell it where to rest. ^And look, the outliner already lists its properties right under it.
 glide outliner value:ShoulderCtrl.rest:tx 12
@@ -75,10 +85,14 @@ key tab
 typeslow ParentConstraint ShoulderParent
 key enter
 hold 4
-say: ^I drag from its sources pin onto the control. Now the constraint copies whatever the control does.
-wire noodles out:ShoulderParent.rigExec:sources node:ShoulderCtrl
+say: Its inputs group is long, and I won't touch it here. ^A tap on the inputs header folds that group away.
+tap noodles fold:ShoulderParent.inputs 10
 hold 4
+say: ^Now I drag from its sources pin onto the control. Now the constraint copies whatever the control does.
+wire noodles out:ShoulderParent.rigExec:sources node:ShoulderCtrl 30
+hold 6
 expect tool noodles ShoulderParent.rigExec:sources>ShoulderCtrl.(prim)
+expect tool noodles seen:ShoulderParent.rigExec:sources>ShoulderCtrl.(prim)
 hold 4
 say: Next, it needs a joint to move. The joint lives over in the arm's chain, so ^I right-click an empty spot, pick Bring in, and type Shoulder.
 glide $NODE_C
@@ -87,10 +101,14 @@ tap menu wedge:noodles.bring
 typeslow Shoulder
 key enter
 hold 4
-say: That brings the shoulder joint in as a guest, so I can wire to it from here. ^Then the constraint's moves pin goes onto it.
-wire noodles out:ShoulderParent.rigExec:moves node:Shoulder
+say: That brings the shoulder joint in as a guest, so I can wire to it from here. ^I fold it down to its name too,
+tap noodles caret:Shoulder 10
 hold 4
+say: ^and then the constraint's moves pin goes onto it.
+wire noodles out:ShoulderParent.rigExec:moves node:Shoulder 30
+hold 6
 expect tool noodles ShoulderParent.rigExec:moves>Shoulder.(prim)
+expect tool noodles seen:ShoulderParent.rigExec:moves>Shoulder.(prim)
 hold 12
 # The elbow, inside the shoulder's control.
 say: Here's the trick for a chain: the elbow's control goes inside the shoulder's, so it rides along whenever the shoulder turns. ^So I step into ShoulderCtrl.
@@ -99,12 +117,13 @@ menuon noodles node:ShoulderCtrl
 tap menu wedge:noodles.node
 tap menu wedge:noodles.enter
 hold 6
-say: ^Tab, Control, ElbowCtrl.
+say: ^Tab, Control, ElbowCtrl, and fold it to its name.
 glide $NODE_A
 key tab
 typeslow Control ElbowCtrl
 key enter
 hold 4
+tap noodles caret:ElbowCtrl 10
 hold 4
 say: Because it's inside, its rest values are measured from the shoulder's control. So all it needs is ^rest tz of 0.3, the length of the upper arm.
 tap outliner value:ElbowCtrl.rest:tz
@@ -112,25 +131,31 @@ erase 1
 typeslow 0.3
 key enter
 hold 3
-say: ^Then its constraint, ElbowParent, wired to the control,
+say: ^Then its constraint, ElbowParent, with its inputs folded, wired to the control,
 glide $NODE_B
 key tab
 typeslow ParentConstraint ElbowParent
 key enter
 hold 4
-wire noodles out:ElbowParent.rigExec:sources node:ElbowCtrl
+tap noodles fold:ElbowParent.inputs 10
 hold 4
+wire noodles out:ElbowParent.rigExec:sources node:ElbowCtrl 30
+hold 6
 expect tool noodles ElbowParent.rigExec:sources>ElbowCtrl.(prim)
-say: ^and the elbow joint, brought in and wired to the moves pin.
+expect tool noodles seen:ElbowParent.rigExec:sources>ElbowCtrl.(prim)
+say: ^and the elbow joint, brought in, folded, and wired to the moves pin.
 glide $NODE_C
 menu $NODE_C
 tap menu wedge:noodles.bring
 typeslow Elbow
 key enter
 hold 4
-wire noodles out:ElbowParent.rigExec:moves node:Elbow
+tap noodles caret:Elbow 10
 hold 4
+wire noodles out:ElbowParent.rigExec:moves node:Elbow 30
+hold 6
 expect tool noodles ElbowParent.rigExec:moves>Elbow.(prim)
+expect tool noodles seen:ElbowParent.rigExec:moves>Elbow.(prim)
 hold 10
 # The wrist, inside the elbow's control.
 say: Same again for the wrist, one level deeper. I'm starting to get the hang of this. ^Into ElbowCtrl,
@@ -139,12 +164,13 @@ menuon noodles node:ElbowCtrl
 tap menu wedge:noodles.node
 tap menu wedge:noodles.enter
 hold 6
-say: ^and make WristCtrl.
+say: ^and make WristCtrl, folded to its name.
 glide $NODE_A
 key tab
 typeslow Control WristCtrl
 key enter
 hold 4
+tap noodles caret:WristCtrl 10
 hold 4
 say: ^Rest tz is 0.258, the forearm's length,
 tap outliner value:WristCtrl.rest:tz
@@ -158,25 +184,31 @@ erase 1
 typeslow -90
 key enter
 hold 3
-say: ^WristParent, wired to the control,
+say: ^WristParent, inputs folded, wired to the control,
 glide $NODE_B
 key tab
 typeslow ParentConstraint WristParent
 key enter
 hold 4
-wire noodles out:WristParent.rigExec:sources node:WristCtrl
+tap noodles fold:WristParent.inputs 10
 hold 4
+wire noodles out:WristParent.rigExec:sources node:WristCtrl 30
+hold 6
 expect tool noodles WristParent.rigExec:sources>WristCtrl.(prim)
-say: ^and the wrist joint, brought in and wired up.
+expect tool noodles seen:WristParent.rigExec:sources>WristCtrl.(prim)
+say: ^and the wrist joint, brought in, folded and wired up.
 glide $NODE_C
 menu $NODE_C
 tap menu wedge:noodles.bring
 typeslow Wrist
 key enter
 hold 4
-wire noodles out:WristParent.rigExec:moves node:Wrist
+tap noodles caret:Wrist 10
 hold 4
+wire noodles out:WristParent.rigExec:moves node:Wrist 30
+hold 6
 expect tool noodles WristParent.rigExec:moves>Wrist.(prim)
+expect tool noodles seen:WristParent.rigExec:moves>Wrist.(prim)
 hold 12
 # Smaller circles: the guide is a circle of radius 1, a metre across the arm.
 say: One thing I noticed: a control's circle starts out a metre across, way too big for this arm. ^I select ShoulderCtrl in the outliner, then Shift-tap ElbowCtrl and WristCtrl to add them.
