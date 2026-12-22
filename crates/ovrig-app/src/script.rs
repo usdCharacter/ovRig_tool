@@ -41,6 +41,8 @@
 //! value L_Arm avars:ikfk  # print an attribute of a mover, or of a prim by path
 //! select L_Hand R_Hand    # set the selection by mover name (setup, not input)
 //! save shot.ppm           # save the window as the presenter shows it
+//! record build/clip 4      # save every 4th frame there, 00000.ppm on, for a video
+//! record off               # stop saving them
 //! tap file row:shot.usda  # press and release on something a tool's panel
 //!                         # names: the file browser's rows, `up`, `places`,
 //!                         # `address`, `name`, `save`, `close`, `answer:0`
@@ -721,6 +723,9 @@ pub enum Step {
     Report,
     /// Save the window to a PPM file.
     Save(String),
+    /// Save every so many frames to numbered PPM files in a folder, or
+    /// stop.
+    Record(Option<(String, u32)>),
     /// A mouse sample on something a tool's panel names: the tool's id,
     /// the tool's name for it, and down or up.
     TapOn(String, String, PointerPhase),
@@ -1012,6 +1017,20 @@ fn parse_line(line: &str, steps: &mut Vec<Step>) -> Result<(), String> {
             steps.push(Step::Sample(name.to_string(), p[0], p[1]));
         }
         "report" => steps.push(Step::Report),
+        "record" => steps.push(Step::Record(match words.get(1).copied() {
+            None => return Err("record needs a folder, or off".into()),
+            Some("off") => None,
+            Some(dir) => {
+                let every = match words.get(2) {
+                    Some(word) => word
+                        .parse::<u32>()
+                        .map_err(|_| format!("not a count of frames: {word}"))?
+                        .max(1),
+                    None => 1,
+                };
+                Some((dir.to_string(), every))
+            }
+        })),
         "save" => steps.push(Step::Save(
             words.get(1).ok_or("save needs a file")?.to_string(),
         )),
@@ -1238,6 +1257,21 @@ mod tests {
         );
         assert_eq!(steps[6], Step::Report);
         assert_eq!(steps[7], Step::Save("a.ppm".into()));
+    }
+
+    #[test]
+    fn a_recording_saves_every_so_many_frames_until_it_is_stopped() {
+        let steps = parse("record build/clip 4\nrecord out\nrecord off").unwrap();
+        assert_eq!(
+            steps,
+            [
+                Step::Record(Some(("build/clip".into(), 4))),
+                Step::Record(Some(("out".into(), 1))),
+                Step::Record(None),
+            ]
+        );
+        assert!(parse("record").is_err());
+        assert!(parse("record out many").is_err());
     }
 
     #[test]

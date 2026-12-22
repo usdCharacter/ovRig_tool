@@ -468,6 +468,9 @@ struct Shell {
     script: Option<(Vec<Step>, usize)>,
     // What the script has kept and how its checks went.
     ledger: script::Ledger,
+    // `record`: the folder, every how many frames, the frames seen and
+    // when it began.
+    recording: Option<(String, u32, u32, Instant)>,
     lap: Lap,
     lapped: bool,
     live: bool,
@@ -511,6 +514,8 @@ struct Shell {
 enum Shot {
     /// Save it to a PPM file.
     Save(String),
+    /// Save it as a frame of a recording, without a word.
+    Frame(String),
     /// Remember the colour at a viewport fraction, under a name.
     Sample(String, f32, f32),
     /// Run a colour check.
@@ -675,6 +680,12 @@ impl Shell {
                 None
             }
         };
+        // A recording keeps every so many frames.
+        let recorded = self.recording.as_mut().and_then(|(dir, every, seen, _)| {
+            *seen += 1;
+            let due = (*seen - 1) % *every == 0;
+            due.then(|| Shot::Frame(format!("{dir}/{:05}.ppm", (*seen - 1) / *every)))
+        });
         let served = self.app.serve();
         self.app.declined(served);
         let started = Instant::now();
@@ -709,7 +720,7 @@ impl Shell {
                 window.pre_present_notify();
             }
             self.app
-                .present_window(save.is_some())
+                .present_window(save.is_some() || recorded.is_some())
                 .map_err(|e| e.to_string())
         } else {
             self.present_cpu()
@@ -739,6 +750,11 @@ impl Shell {
         if let Some(shot) = save {
             if let Err(error) = self.shoot(&shot) {
                 return self.fail(event_loop, format!("reading the window: {error}"));
+            }
+        }
+        if let Some(frame) = recorded {
+            if let Err(error) = self.shoot(&frame) {
+                return self.fail(event_loop, format!("recording: {error}"));
             }
         }
         if let Some((steps, at)) = &self.script {
@@ -1123,6 +1139,22 @@ impl Shell {
                 }
             }
             Step::Save(path) => return Ok(Some(Shot::Save(path))),
+            Step::Record(None) => {
+                if let Some((dir, every, seen, began)) = self.recording.take() {
+                    let kept = seen.div_ceil(every);
+                    let seconds = began.elapsed().as_secs_f64();
+                    println!("ovrig: recorded {kept} frames to {dir} in {seconds:.2} s");
+                }
+            }
+            Step::Record(Some((dir, every))) => {
+                if let Err(e) = std::fs::create_dir_all(&dir) {
+                    println!("ovrig: FAILED: record: {dir}: {e}");
+                    self.ledger.failed += 1;
+                } else {
+                    println!("ovrig: recording to {dir}");
+                    self.recording = Some((dir, every, 0, Instant::now()));
+                }
+            }
         }
         Ok(None)
     }
@@ -1167,6 +1199,7 @@ impl Shell {
             Ok([(pixel >> 16) as u8, (pixel >> 8) as u8, pixel as u8])
         };
         match shot {
+            Shot::Frame(path) => write_ppm(&shown, path).map_err(|e| e.to_string())?,
             Shot::Save(path) => {
                 write_ppm(&shown, path).map_err(|e| e.to_string())?;
                 println!("ovrig: saved {path}");
@@ -2842,6 +2875,7 @@ pub fn run(app: App, options: &Options) -> Result<(), String> {
         error: None,
         script,
         ledger: script::Ledger::default(),
+        recording: None,
         lap: Lap::default(),
         lapped: false,
         live: false,

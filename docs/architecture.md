@@ -1791,6 +1791,18 @@ which renderer it used and why, which is how CI runs it. Building with
    while dragged and one undo step when let go. Items can be on a fixed prim,
    on the selection's lead or on what a pick item holds; `Panels::follow`
    finds their attributes again when that changes. Panels are not saved.
+   `show_gizmo` puts a handle in the viewport at a prim (`assistant/handles.rs`):
+   an arrow along a world axis, a ring about one or a dot, driving a usdRig
+   avar or a USD attribute, one component of a vector along the arrow's
+   axis. It edits the same way as a panel's slider: `Scene::set_overrides`
+   while dragged, so RigExec evaluates the pose, and one `SetValues` when let
+   go. Its claims are small boxes along the shape, so the rest of the scene
+   is still picked. `show_debug` draws live debug info at a prim, made again
+   every frame: values as evaluated now (previews included) or published by
+   a rig, its channels, its world position and speed, axes, the box round its
+   points, a trail of where it has been, the frame's cache state and the
+   rig's last profile. `close_panel` takes either away; both may be on
+   `selected`, and neither is saved.
 
    Every interaction is connected to it, and `tools/check_connected.py`
    fails when one is not:

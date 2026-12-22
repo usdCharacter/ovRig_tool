@@ -77,6 +77,14 @@ field that takes the prim you click next in the viewport.
 A panel can float or fill a side of the viewport, and its sliders can go up and
 down. It lasts until you close it or the app.
 
+It can put handles of its own in the viewport, too: an arrow, a ring or a dot
+on a prim or on whatever is selected, which you drag to drive an avar or an
+attribute, as live as the app's own gizmo and one undo step when you let go.
+Ask it to show you something and it draws debug info at a prim, updated every
+frame: values as the rig evaluates them, where the prim is and how fast it
+moves, its axes, its box, the path it took, whether the frame is cached and how
+long the rig took.
+
 It can change the app's own UI while it runs: take away, move, resize, rename
 or recolour a panel, a button or the timeline, put your own items on the marking
 menu and change the hotkeys. Ask for it in words. Something it moves keeps

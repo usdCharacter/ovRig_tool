@@ -301,6 +301,38 @@ pub fn describe() -> Json {
             &["title", "items"],
         ),
         tool(
+            "show_gizmo",
+            "Puts a handle in the viewport at a prim, which the user drags to drive one of its numbers: a usdRig avar or a USD attribute. It previews live as it is dragged, and letting go is one undo step. A gizmo with the same title is replaced.",
+            vec![
+                ("title", field("string", "Its name, shown by it")),
+                ("path", field("string", "The prim, or selected")),
+                ("name", field("string", "What it drives, such as avars:sy or xformOp:translate")),
+                ("shape", field("string", "arrow (drag along axis), ring (turn about axis, a degree at a time) or dot (drag up and down). Default arrow")),
+                ("axis", field("string", "x, y or z, or -x, -y, -z. Default y. On a vector the arrow drives that component")),
+                ("per", field("number", "How much the value changes per unit dragged, or per degree on a ring. Default 1")),
+                ("min", field("number", "Least value")),
+                ("max", field("number", "Most value")),
+                ("at", field("string", "Another prim to put it at")),
+                ("color", field("string", "#rrggbb")),
+            ],
+            &["title", "path", "name"],
+        ),
+        tool(
+            "show_debug",
+            "Shows live debug info at a prim in the viewport, made again every frame: values as evaluated now, what a rig publishes, and drawing. close_panel takes it away. One with the same title is replaced.",
+            vec![
+                ("title", field("string", "Its name")),
+                ("path", field("string", "The prim, or selected")),
+                ("show", obj([
+                    ("type", "array".into()),
+                    ("items", obj([("type", "string".into())])),
+                    ("description", "Attribute or avar names, and any of: channels, position, speed, axes, box, trail, cache, timing".into()),
+                ])),
+                ("color", field("string", "#rrggbb")),
+            ],
+            &["title", "path", "show"],
+        ),
+        tool(
             "look_ui",
             "What is on the user's screen in the app now: every label with where it is, for use_ui. Look before you press.",
             vec![
@@ -347,7 +379,7 @@ pub fn describe() -> Json {
         ),
         tool(
             "close_panel",
-            "Closes a panel you built.",
+            "Closes a panel, gizmo or debug readout you built.",
             vec![("title", field("string", "Its title"))],
             &["title"],
         ),
