@@ -84,7 +84,7 @@ pub fn in_order(deformers: &[Deformer], mesh: PathId) -> Vec<usize> {
 
 /// From how many deformers on, a change to one of them takes the rig long
 /// enough to build that the tool says it is at work.
-const MANY: usize = 30;
+pub const MANY: usize = 30;
 
 /// The workspace the node graph is.
 const GRAPH: &str = "rig.graph";

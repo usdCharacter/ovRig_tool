@@ -4237,6 +4237,113 @@ CheckRename(const char *scratchArg)
     ovrig_scene_close(scene);
 }
 
+// Where an over made in a weaker layer, or taken from it, moves its prim
+// among its siblings the stage lists them so at once, as it will when it is
+// next opened.
+void
+CheckComposedOrder(const char *scratchArg)
+{
+    namespace fs = std::filesystem;
+    const fs::path scratch = fs::u8path(std::string(scratchArg) + "Order");
+    std::error_code ignored;
+    fs::remove_all(scratch, ignored);
+    fs::create_directories(scratch);
+    const char *cubes = "{\n    def Cube \"Box\"\n    {\n    }\n"
+                        "    def Cube \"Ball\"\n    {\n    }\n"
+                        "    def Cube \"Grp\"\n    {\n    }\n}\n";
+    std::ofstream(scratch / "sub.usda", std::ios::binary)
+        << "#usda 1.0\n\nover \"Set\"\n{\n    over \"Box\"\n    {\n    }\n}\n";
+    std::ofstream(scratch / "shot.usda", std::ios::binary)
+        << "#usda 1.0\n(\n    subLayers = [\n        @./sub.usda@\n    ]\n)\n\n"
+        << "def Xform \"Set\"\n"
+        << cubes << "\ndef Xform \"Other\"\n"
+        << cubes;
+
+    ovrig_scene_desc_t desc;
+    std::memset(&desc, 0, sizeof(desc));
+    desc.abi_version = OVRIG_ABI_VERSION;
+    const std::string root = (scratch / "shot.usda").generic_u8string();
+    desc.root_layer = ovrig_str_t{root.data(), root.size()};
+    ovrig_scene_t *scene = nullptr;
+    if (ovrig_scene_open(&desc, &scene) != OVRIG_OK || !scene) {
+        Check(false, "the ordered stage opens");
+        return;
+    }
+    auto order = [&](const char *parent) {
+        const ovrig_path_id_t id =
+            *parent ? Id(scene, parent) : OVRIG_INVALID_PATH_ID;
+        uint32_t count = 0;
+        ovrig_scene_prim_children(scene, id, nullptr, 0, &count);
+        std::vector<ovrig_prim_info_t> raw(count);
+        ovrig_scene_prim_children(scene, id, raw.data(), count, &count);
+        std::string names;
+        for (const ovrig_prim_info_t &prim : raw) {
+            names += std::string(prim.name.data, prim.name.size) + " ";
+        }
+        return names;
+    };
+    auto commit = [&](const std::function<void(ovrig_edit_t *)> &ops) {
+        ovrig_edit_t *e = nullptr;
+        ovrig_scene_begin_edit(scene, Str("Edit"), &e);
+        ops(e);
+        return ovrig_edit_commit(e) == OVRIG_OK;
+    };
+    auto hide = [&](const char *path) {
+        return commit([&](ovrig_edit_t *e) {
+            ovrig_edit_set_visible(e, Id(scene, path), false);
+        });
+    };
+    auto undo = [&] { return ovrig_scene_undo(scene) == OVRIG_OK; };
+    auto redo = [&] { return ovrig_scene_redo(scene) == OVRIG_OK; };
+
+    ovrig_scene_set_edit_target(scene, 1);
+    Check(order("/Set") == "Box Ball Grp ", "the order the files give");
+    Check(hide("/Set/Grp") && order("/Set") == "Box Grp Ball ",
+          "an over in the weaker layer moves its prim at once");
+    Check(undo() && order("/Set") == "Box Ball Grp ", "undo moves it back");
+    Check(redo() && order("/Set") == "Box Grp Ball ", "and redo again");
+    Check(commit([&](ovrig_edit_t *e) {
+              ovrig_edit_remove_prim_spec(e, 1, Id(scene, "/Set/Grp"));
+          }) &&
+              order("/Set") == "Box Ball Grp ",
+          "the over deleted from that layer moves it back");
+    Check(undo() && order("/Set") == "Box Grp Ball ", "and undo again");
+    Check(ovrig_scene_set_layer_muted(scene, 1, true) == OVRIG_OK &&
+              order("/Set") == "Box Ball Grp " &&
+              ovrig_scene_set_layer_muted(scene, 1, false) == OVRIG_OK &&
+              order("/Set") == "Box Grp Ball ",
+          "and the layer muted and unmuted");
+    ovrig_scene_set_edit_target(scene, 1);
+    Check(order("") == "Set Other " && hide("/Other/Ball") &&
+              order("/Other") == "Ball Box Grp ",
+          "so does one made with the over it is in");
+    Check(undo() && undo() && order("/Other") == "Box Ball Grp " &&
+              order("/Set") == "Box Ball Grp ",
+          "undone, all are as they were");
+    uint32_t count = 0;
+    ovrig_scene_file_layers(scene, nullptr, 0, &count);
+    std::vector<ovrig_file_layer_t> raw(count);
+    ovrig_scene_file_layers(scene, raw.data(), count, &count);
+    Check(std::none_of(raw.begin(), raw.end(),
+                       [](const ovrig_file_layer_t &l) { return l.dirty; }),
+          "and nothing is unsaved");
+    Check(hide("/Other/Grp") && order("/Other") == "Grp Box Ball ", "hidden");
+    const std::string shown = order("") + order("/Set") + order("/Other");
+    const std::string sub = (scratch / "sub.usda").generic_u8string();
+    const ovrig_str_t file{sub.data(), sub.size()};
+    Check(ovrig_scene_save_layers(scene, &file, 1) == OVRIG_OK, "it saves");
+    ovrig_scene_close(scene);
+    std::ostringstream saved;
+    saved << std::ifstream(scratch / "sub.usda", std::ios::binary).rdbuf();
+    Check(saved.str().find("reorder") == std::string::npos,
+          "no child order is left in the file");
+    scene = nullptr;
+    Check(ovrig_scene_open(&desc, &scene) == OVRIG_OK && scene &&
+              order("") + order("/Set") + order("/Other") == shown,
+          "opened again it is in the order that was shown");
+    ovrig_scene_close(scene);
+}
+
 // What the edits leave behind: a layer's text is as it was once they are
 // undone, a layer is unsaved only while it differs from its file, a muted
 // layer's edits are kept count of and saved, and no save as goes over a
@@ -6968,6 +7075,7 @@ main(int argc, char **argv)
     }
     if (argc >= 11) {
         CheckFiles(argv[10]);
+        CheckComposedOrder(argv[10]);
         CheckKeeping(argv[10]);
         CheckRename(argv[10]);
         CheckOrderAfterTakingBack(argv[10]);

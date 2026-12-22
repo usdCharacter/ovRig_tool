@@ -403,8 +403,19 @@ the rig rebuild as much as the edit did. `Session::step_back` leaves the step
 on the same outbox, so two quick presses undo two steps, in order with what
 else is waiting. A step that took the scene more than 0.4 seconds to make is
 marked slow in the history, and says "Working..." before it is undone or
-redone. Most edits that are not the end of a drag (a typed value, a menu
-command) are still applied where they are made. On the biped the frame a gizmo drag ends in went from 75 ms to
+redone. So does an edit that has a big rig built anew, whichever tool makes
+it: one that changes what the stage is made of and not just its values
+(`Commit::rebuilds`), on a stage that has had 30 deformers or more. The app
+says the word (`App::warn_of_rebuild`), draws it, and then lets the scene go;
+what the tool had to say of the edit is said once it has landed. Such edits
+all go on the outbox: an operator added, a prim removed, renamed, moved, put in another order or
+switched off, an arc, a variant, a connection, an edit of the animation layer
+stack, and a layer muted (`Session::mute_layer`, a commit that is no undo
+step). An edit that only writes a value (a field, a switch) is mostly still
+applied where it is made, and so is a new node of the graph, whose place
+hangs on how tall it turns out: beside a big rig the tool says the word and
+makes it on the next frame. A prim that an undo or a redo took off the stage
+leaves the selection too. On the biped the frame a gizmo drag ends in went from 75 ms to
 7 ms, with the scene away for 5 to 8 frames and the frame it comes back in
 at 40 ms, which is what any frame that changes the pose and the overlay
 costs there.
@@ -422,8 +433,8 @@ evaluators and the authoring path.
 | Control frames | `control_frame` returns a control's world matrix, its channel space and its channel values (translate, rotate, scale, spin, rotation order and signs), which is all the gizmo needs. |
 | Other frames | `pose_at` evaluates the rigs at another time into a packet of its own and puts the displayed pose, its time and its generation back, so nothing the viewport holds changes. `ghost_layer` writes a usda layer of the rig's meshes, once per tint, for the renderer to draw those poses with: double-sided, casting no shadow, in a translucent tint. Each ghost is drawn where its pose is, as usdview's is: what is in front hides it, the character and the set included, and it tints what is behind it. It is scaled about the eye by a hair for each step from the current frame, which leaves it put on screen and only settles which of two coincident surfaces shows. Onion skin fills a cache of such poses a frame or two at a time. `set_overrides_keyed` gives the overrides a key time of their own, for an edit at another frame than the playhead's, so a motion trail's knot is edited without the playhead moving. Such a key comes with one at the scene time that holds what is there, so the pose being looked at stays as it is and only the knot moves; the edit that lands keys both (`gizmo::hold_keys`). A tap on a trail dot picks its knot (`Session::edit_frame`; the dots are tap claims, so the tap is not a pick of what is behind) and a second tap lets it go; while a knot away from the playhead is picked the gizmo sits on the control where it is at that frame, read by evaluating the rig there once and kept until the selection, the playhead or the history moves, and its drags preview and key at that frame. `pose_keyed` is `pose_at` for an edit still being dragged: the overrides count as keyed at one time and not held at every time, so each goes through its attribute's spline or samples, or through the animation layer mover that would take the key, and the pose is what the edit shows at that frame once it lands. While overrides are in force the ghosts and trails are drawn from such previews, kept apart from the cache and dropped when the drag ends, remade one a frame, the one made longest ago first, so the drag is never held up. An override that would need a new layer mover, or that its layer would refuse, shows only once it lands. |
 | Overrides | `set_overrides` hands values to RigExec's interactive overrides. They change the next pose and author nothing; clearing them restores the authored pose. A bad override fails the whole call. |
-| Edits | An edit is a transaction of value, target, define and remove operations, applied through the edit target. A failing commit rolls back what it applied. Numbers set and opinions cleared on several attributes reach the stage as one change, undone and redone as one, so keying a whole character does not have the rig look through its caches once a channel; keys that go to animation layers, and every other kind of operation, are applied one at a time, since each reads what the last one made. Every commit is one undo step that records each touched field or time sample (and a copy of a removed prim, with its place among its siblings), so undo and redo restore exactly what was there. The specs an edit had to make on its way go again with its undo, so a layer's text is back at what it was; they are removed empty and all at once, since anything more would have the stage compose the rig again. In a live session's layer they stay. A connection between two attributes whose values cannot be cast is refused. |
-| Layers | `ovrig_scene_layers` reads the root layer's sublayer tree, strongest first, with each layer's file name, parent, muted and hidden state, unsaved edits and whether it is the edit target. Muted layers stay in the tree, read on their own, so a layer index never moves; the edit target and muting take that index. Muting is session state, not an undo step: the muted layers stay open so their unsaved edits survive, and an edit target that muting turns off moves to the root layer. |
+| Edits | An edit is a transaction of value, target, define and remove operations, applied through the edit target. A failing commit rolls back what it applied. Numbers set and opinions cleared on several attributes reach the stage as one change, undone and redone as one, so keying a whole character does not have the rig look through its caches once a channel; keys that go to animation layers, and every other kind of operation, are applied one at a time, since each reads what the last one made. Every commit is one undo step that records each touched field or time sample (and a copy of a removed prim, with its place among its siblings), so undo and redo restore exactly what was there. The specs an edit had to make on its way go again with its undo, so a layer's text is back at what it was; they are removed empty and all at once, since anything more would have the stage compose the rig again. In a live session's layer they stay. A connection between two attributes whose values cannot be cast is refused. The order of a prim's children is the composed one from the edit on: OpenUSD does not put children in order again when a layer gains or loses an `over` that adds nothing else, so after a commit, an undo, a redo or a mute the parents whose order is old are composed again (`ReadOrderAgain`), which leaves nothing in any layer. |
+| Layers | `ovrig_scene_layers` reads the root layer's sublayer tree, strongest first, with each layer's file name, parent, muted and hidden state, unsaved edits and whether it is the edit target. Muted layers stay in the tree, read on their own, so a layer index never moves; the edit target and muting take that index. Muting goes on the outbox as edits do, since it can have the rig built anew. Muting is session state, not an undo step: the muted layers stay open so their unsaved edits survive, and an edit target that muting turns off moves to the root layer. |
 | Files | `ovrig_scene_file_layers` lists every file the stage uses (the root layer first, then its layer stack, then the rest, muted layers among them; anonymous layers and the session layer are not files) with whether it has unsaved edits and whether a save can write it. A layer has unsaved edits while the last step standing on it is not the one it was last saved or opened at, so undoing back to the save leaves nothing unsaved. With no name `ovrig_scene_open` starts a new stage, an anonymous root layer called untitled.usda, 48 frames at 24 a second, Y up in centimetres; it is listed with a name and no path. `ovrig_scene_save_layers` saves the named ones that are dirty, each to its own file; one that cannot be written is named in the error and the others save all the same. `ovrig_scene_root_assets` counts the root layer's asset paths that are relative to it and those that name nothing. `ovrig_scene_export_root` writes a copy of the root layer, unsaved edits included, to a file, with its relative asset paths (sublayers, references, payloads, asset-valued attributes and metadata, time samples) written again for a layer kept at an anchor path; with no anchor a layer with relative paths is refused, and so is a usdz package. `ovrig_scene_adopt_root` is Save as: in one change block it writes the relative paths again for the new directory and gives the root layer the new identifier, then saves it; the stage, its prims and the undo stack carry on, the file type must stay the same, and a path open as another layer, or the root layer's own file by another path, is refused before anything is written, by `export_root` too when it is given the anchor. `ovrig_scene_drop_carried_edits` is for a stage opened on files another one still had edits in, which OpenUSD shares: once that one is closed it reads them again. None of these is an edit or an undo step. |
 | Opinions | `ovrig_scene_opinions` lists what each layer of a prim's spec stack says about it, strongest first: metadata fields, attribute defaults with their time-sample counts, connections and relationship targets, each as one clipped line, with the layer's tree index (none for the session layer and referenced layers) and whether it is the strongest of its kind and key. `ovrig_edit_clear_opinion` removes one of them from its own layer, whatever the edit target, inside an ordinary undoable edit. |
 | Opinion stacks | `ovrig_scene_opinion_stacks` (`libs/ovrigScene/src/opinionStack.cpp`) lists every opinion on a prim and on each of its properties through the whole composition, strongest first, by walking the prim index's nodes in strength order and each node's layer stack: the layer, the arc that brought it (root layer, sublayer, session, reference, payload, inherit, specialize, variant) with the prim and layer that introduce the arc, the value as one clipped line, whether it wins, whether it is in the edit target, the layer's tree index when it can be an edit target, and for every opinion that loses a sentence that says to what ("Weaker sublayer than shot.usda", "A reference is weaker than local (anim.usda)"). A property nothing authors, or whose opinions are all blocked, ends with the schema's fallback as a row of its own. |
@@ -605,7 +616,9 @@ by `ovrig-overlay` into the overlay draw list and composited by the renderer:
   or an icon at its left; a header titles a section and is never chosen.
   The list works both ways the wheel does: press, drag from the hub onto a
   row and let go, or leave the menu pinned and tap. A row that is a setting
-  leaves the menu open. A row whose dot is a command of its own
+  leaves the menu open. The second click of a double click on a row that
+  unfolds is for that row: where the list put another under the pointer,
+  it does nothing. A row whose dot is a command of its own
   (`MenuRow::toggling`) has two targets: the dot, the row's left 44 pixels,
   and the rest of the row. Rows are 28 pixels high; two short ones marked
   `MenuRow::half` share a line. The list shows ten lines and scrolls past
@@ -988,7 +1001,8 @@ In Rig: Prim and Layer, `ovrig-tools::layer_stack` draws the sublayer tree
 in the viewport, one row per layer indented under its parent. The dot at the
 left of a row mutes or unmutes the layer and everything it sublayers, and a
 tap on the rest of the row makes it the edit target; Unmute all in the
-marking menu's Layers ring turns every muted layer back on; the marking menu's
+marking menu's Layers ring turns every muted layer back on, those a layer
+brings with it included, and says how many once they are; the marking menu's
 Anim Layers ring does the same for pen and touch. The tree, the opinions
 and the arcs share the room the outliner leaves (`layer_stack::Column`):
 side by side in a wide window, one under the other in a narrow one, never
@@ -1109,8 +1123,9 @@ Next or Add, and a strongest or weakest toggle as buttons. A file or a prim
 that is not there, and a file with no default prim, are refused with the
 reason, and Next or Add once more keeps them anyway, since the target may be
 made later. A prim path typed without its leading slash is refused with
-that reason. The form takes the keyboard while it is open, as Text entry
-describes, and every tap and drag on it.
+that reason. The form closes when the scene has added the arc, and stays, to
+be put right, when it refuses it. The form takes the keyboard while it is
+open, as Text entry describes, and every tap and drag on it.
 
 ## Avar HUD
 
@@ -1682,9 +1697,12 @@ have a home in a corner of the pane, and `ovrig-tools::dock` keeps them off
 one another, off the weights and subsets panels, off the pucks and out from
 under the Edits box, whose place is `Viewport::notch`: a panel
 shortens its list to the room over its home, then stands beside what is in
-its way. A panel keeps the place it was given while the pane and the other
-panels stay as they are: opening Find or a list that gets longer or shorter
-changes its height and never moves it sideways. One that has been dragged
+its way. A panel keeps the place it was given for as long as it fits there:
+opening Find, a list that gets longer or shorter, or a panel beside it that
+grows or shrinks changes its height at most and never moves it sideways. One
+that another has grown over goes to the nearest place that is free, from
+where it stands or from home, whichever is nearer. It looks for a place from
+home again when the pane changes size or another panel is gone. One that has been dragged
 stays where it was put, and the others make way for it. The weights panel keeps off the Edits box and the pucks too, and
 scrolls under its header when that leaves it too little room. At 1000 by 600
 there is room for all four and the Paint half of the weights panel, not for
@@ -1780,7 +1798,8 @@ relationship's arrow included, pulls off; a connection pulled off leaves a
 attribute again. A name stays readable however far
 out the graph is framed, over the node's body when its title is too small
 for it. Rename in the Node ring is the operators' (see The rigging menu), field and
-rules alike, and the node stays selected. The graph has keys of its own in
+rules alike, and the node stays selected and where it is, one that had no
+stored place included. The graph has keys of its own in
 this workspace (`ovrig_input::graph_key`): Tab makes a node, L lays the nodes
 out, and ] and [ walk on and back from the selected node to a wire of it and
 from the wire to the node at its other end, bringing each into view. Wires

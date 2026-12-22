@@ -389,6 +389,8 @@ struct Change {
     // held when the operation was done.
     SdfPath made;
     PrimSnapshot whole;
+    // The prim of the stage the operation was named on.
+    SdfPath on;
 
     // Names the field about to change and keeps what it holds.
     void Begin(FieldOpinion opinion)
@@ -529,6 +531,77 @@ struct Step {
             [&](const Change &change) { return change.Layer() == layer; });
     }
 };
+
+// Whether the stage lists a prim's children in another order than its
+// layers now say.
+bool
+OrderIsOld(const UsdStageRefPtr &stage, const SdfPath &path)
+{
+    const UsdPrim parent = stage->GetPrimAtPath(path);
+    if (!parent || parent.IsInstance() || parent.IsInstanceProxy()) {
+        return false;
+    }
+    const TfTokenVector shown = parent.GetAllChildrenNames();
+    TfTokenVector said;
+    PcpTokenSet prohibited;
+    parent.GetPrimIndex().ComputePrimChildNames(&said, &prohibited);
+    const std::set<TfToken> known(shown.begin(), shown.end());
+    said.erase(std::remove_if(said.begin(), said.end(),
+                              [&](const TfToken &name) {
+                                  return known.count(name) == 0;
+                              }),
+               said.end());
+    return said.size() == shown.size() && said != shown;
+}
+
+// An over made in a weaker layer, or taken from one, can move its prim among
+// its siblings: each layer lists the children it knows, the weakest first.
+// The stage takes no notice of it until it is opened again. Where the
+// children of `path` are such, their order is written over them in the
+// session layer and taken away in the same change, which has it look.
+// Returns whether they were.
+bool
+ReadOrderAgain(const UsdStageRefPtr &stage, const SdfPath &path)
+{
+    const SdfLayerHandle session = stage->GetSessionLayer();
+    if (!session || !OrderIsOld(stage, path)) {
+        return false;
+    }
+    const SdfPath made = HighestMissing(session, path);
+    const TfToken &field = SdfFieldKeys->PrimOrder;
+    SdfChangeBlock block;
+    if (!made.IsEmpty() && !SdfJustCreatePrimInLayer(session, path)) {
+        return false;
+    }
+    const VtValue order = session->GetField(path, field);
+    if (order.IsEmpty()) {
+        session->SetField(path, field, TfTokenVector{field});
+    }
+    session->EraseField(path, field);
+    if (!order.IsEmpty()) {
+        session->SetField(path, field, order);
+    }
+    if (!made.IsEmpty()) {
+        PrimSnapshot().Restore(session, made);
+    }
+    return true;
+}
+
+// The same for all a step may have moved.
+void
+ReadOrderAgain(const UsdStageRefPtr &stage, const Step &step)
+{
+    for (const Change &change : step.changes) {
+        const SdfPath &spec = change.prim ? change.primPath : change.made;
+        if (spec.IsEmpty() || spec.IsPropertyPath()) {
+            continue;
+        }
+        // The highest first: what is under it is read again with it.
+        for (const SdfPath &at : change.on.GetPrefixes()) {
+            ReadOrderAgain(stage, at.GetParentPath());
+        }
+    }
+}
 
 // An operation as recorded before commit.
 struct PendingOp {
@@ -8061,6 +8134,17 @@ ovrig_scene_set_layer_muted(ovrig_scene_t *scene, uint32_t layer_index,
         scene->stage->UnmuteLayer(id);
         scene->heldMuted.erase(id);
     }
+    // What the layer said of the order of prims goes and comes with it.
+    SdfPathVector parents;
+    for (const UsdPrim &prim : UsdPrimRange::AllPrims(
+             scene->stage->GetPseudoRoot())) {
+        if (OrderIsOld(scene->stage, prim.GetPath())) {
+            parents.push_back(prim.GetPath());
+        }
+    }
+    for (const SdfPath &parent : parents) {
+        ReadOrderAgain(scene->stage, parent);
+    }
     scene->RefreshLayers();
     scene->Push(OVRIG_CHANGE_LAYERS, SdfPath::AbsoluteRootPath());
     return OVRIG_OK;
@@ -9241,6 +9325,7 @@ ovrig_edit_commit(ovrig_edit_t *edit)
             status = RefusedByLive(op.path, Said(&mark, refusal));
         }
         change.Settle();
+        change.on = op.path.GetPrimPath();
         if (status != OVRIG_OK) {
             // Leave the layer as it was: undo what this edit already did.
             const std::string message = tLastError;
@@ -9260,6 +9345,7 @@ ovrig_edit_commit(ovrig_edit_t *edit)
         step.changes.push_back(std::move(change));
     }
     block.reset();
+    ReadOrderAgain(scene.stage, step);
     if (!step.changes.empty()) {
         scene.Record(std::move(step));
     }
@@ -9587,6 +9673,7 @@ ovrig_scene_undo(ovrig_scene_t *scene)
     } catch (const std::exception &refusal) {
         return RefusedByLive(SdfPath(), Said(&mark, refusal));
     }
+    ReadOrderAgain(scene->stage, step);
     scene->redo.push_back(std::move(step));
     return OVRIG_OK;
 }
@@ -9615,6 +9702,7 @@ ovrig_scene_redo(ovrig_scene_t *scene)
     } catch (const std::exception &refusal) {
         return RefusedByLive(SdfPath(), Said(&mark, refusal));
     }
+    ReadOrderAgain(scene->stage, step);
     scene->undo.push_back(std::move(step));
     return OVRIG_OK;
 }

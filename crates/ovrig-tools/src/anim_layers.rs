@@ -245,22 +245,15 @@ pub fn edit_stack(
             format!("Lower layer {}", name_of(scene, l.layer)),
         ),
     };
-    commit(scene, session, target, edit, label)
+    commit(session, target, edit, label);
+    Ok(())
 }
 
-fn commit(
-    scene: &mut dyn Scene,
-    session: &mut Session,
-    target: PathId,
-    edit: AnimLayerEdit,
-    label: String,
-) -> Result<()> {
-    scene.apply(&Transaction {
-        label: label.clone(),
-        commands: vec![Command::AnimLayer { target, edit }],
-    })?;
-    session.history.record(label);
-    Ok(())
+/// Leaves an edit of the stack for the scene to take: a layer made or taken
+/// away has its rig built anew, which takes a while for a big one.
+fn commit(session: &mut Session, target: PathId, edit: AnimLayerEdit, label: String) {
+    let commands = vec![Command::AnimLayer { target, edit }];
+    session.commit(Transaction { label, commands }, false);
 }
 
 /// Makes a layer the one keys go to, as one undo step.
@@ -269,7 +262,8 @@ pub fn set_active(scene: &mut dyn Scene, session: &mut Session, layer: &AnimLaye
         return Ok(());
     }
     let label = format!("Active layer {}", name_of(scene, layer.layer));
-    commit(scene, session, layer.layer, AnimLayerEdit::Activate, label)
+    commit(session, layer.layer, AnimLayerEdit::Activate, label);
+    Ok(())
 }
 
 /// Flips a layer's blend as one undo step.
@@ -279,13 +273,8 @@ pub fn flip_blend(scene: &mut dyn Scene, session: &mut Session, layer: &AnimLaye
         AnimBlend::Combine => AnimBlend::Replace,
     };
     let label = format!("{:?} layer {}", blend, name_of(scene, layer.layer));
-    commit(
-        scene,
-        session,
-        layer.layer,
-        AnimLayerEdit::Blend(blend),
-        label,
-    )
+    commit(session, layer.layer, AnimLayerEdit::Blend(blend), label);
+    Ok(())
 }
 
 /// Whether a layer's movers play: a muted layer is off, and while any
@@ -321,7 +310,8 @@ pub fn next_color(scene: &mut dyn Scene, session: &mut Session, layer: &AnimLaye
     let at = COLORS.iter().position(|c| *c == now).map_or(0, |i| i + 1);
     let label = format!("Colour layer {}", name_of(scene, layer.layer));
     let edit = AnimLayerEdit::Color(COLORS[at % COLORS.len()].to_string());
-    commit(scene, session, layer.layer, edit, label)
+    commit(session, layer.layer, edit, label);
+    Ok(())
 }
 
 /// A property of a prim, by name.
@@ -632,7 +622,18 @@ impl AnimLayers {
         }
         let was = name_of(scene, layer);
         let label = format!("Rename layer {was}");
-        commit(scene, session, layer, AnimLayerEdit::Rename { name }, label)?;
+        let edit = AnimLayerEdit::Rename { name };
+        let commands = vec![Command::AnimLayer {
+            target: layer,
+            edit,
+        }];
+        // Here and now: a refused name keeps its field, and a name builds
+        // nothing anew.
+        scene.apply(&Transaction {
+            label: label.clone(),
+            commands,
+        })?;
+        session.history.record(label);
         Ok(true)
     }
 
@@ -984,7 +985,7 @@ impl Tool for AnimLayers {
         } {
             if let Some(i) = self.active_index() {
                 let label = format!("{verb} layer {}", self.names[i]);
-                commit(ctx.scene, ctx.session, self.stack[i].layer, edit, label)?;
+                commit(ctx.session, self.stack[i].layer, edit, label);
             }
             return Ok(true);
         }
@@ -1236,6 +1237,7 @@ mod tests {
     }
 
     fn drawn(tool: &mut AnimLayers, r: &mut Rig) -> Viewport {
+        ovrig_scene::land_here(&mut r.scene, &mut r.session).unwrap();
         let mut viewport = Viewport::new(Box::new(NullRenderer::new(800, 600)), 800, 600);
         tool.draw(&mut ctx(r), &mut viewport).unwrap();
         viewport

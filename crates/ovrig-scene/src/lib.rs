@@ -1041,6 +1041,7 @@ pub fn land(scene: &mut dyn Scene, commits: Vec<Commit>) -> Vec<Landed> {
                 Step::Do => scene.apply(&commit.transaction),
                 Step::Undo => scene.undo(),
                 Step::Redo => scene.redo(),
+                Step::Mute(layer, muted) => scene.set_layer_muted(layer, muted),
             });
             Landed {
                 label: commit.transaction.label,

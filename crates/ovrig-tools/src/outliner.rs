@@ -983,6 +983,9 @@ struct Outliner {
     reorder: Option<Reorder>,
     /// A move into another parent on its way to the scene.
     moved: Option<Moved>,
+    /// A prim being shown under a hidden one, and the undo steps there were
+    /// before it: it is told once the scene has taken it.
+    shown_under: Option<(String, usize)>,
     /// Prims whose attributes were opened by their toggle.
     pinned: HashSet<PathId>,
     /// Prims whose attributes were closed by their toggle; a selected prim
@@ -1045,16 +1048,18 @@ impl Outliner {
         let Ok(values) = parse_numbers(&property.value, property.components) else {
             return Ok(false);
         };
-        let label = format!("Key {}", property.name);
-        ctx.scene.apply(&Transaction {
-            label: label.clone(),
-            commands: vec![Command::SetValues {
-                attribute: property.path,
-                time: ctx.session.time(),
-                values,
-            }],
-        })?;
-        ctx.session.history.record(label);
+        let time = ctx.session.time();
+        ctx.session.commit(
+            Transaction {
+                label: format!("Key {}", property.name),
+                commands: vec![Command::SetValues {
+                    attribute: property.path,
+                    time,
+                    values,
+                }],
+            },
+            false,
+        );
         // Keyed, its edits are keys.
         self.keyed.remove(&property.path);
         self.stamp = None;
@@ -1140,20 +1145,19 @@ impl Outliner {
             return Ok(());
         }
         let visible = seen.invisible;
-        let label = format!("{} {}", if visible { "Show" } else { "Hide" }, prim.name);
-        ctx.scene.apply(&Transaction {
-            label: label.clone(),
-            commands: vec![Command::SetVisible {
-                prim: prim.path,
-                visible,
-            }],
-        })?;
-        ctx.session.history.record(label);
+        ctx.session.commit(
+            Transaction {
+                label: format!("{} {}", if visible { "Show" } else { "Hide" }, prim.name),
+                commands: vec![Command::SetVisible {
+                    prim: prim.path,
+                    visible,
+                }],
+            },
+            false,
+        );
         if visible && seen.hidden {
-            ctx.session.said = Some(format!(
-                "{} stays out of sight: a prim above it is hidden",
-                prim.name
-            ));
+            let depth = ctx.session.history.undo_depth();
+            self.shown_under = Some((prim.name.clone(), depth));
         }
         self.stamp = None;
         self.seen_at = None;
@@ -1291,14 +1295,16 @@ impl Outliner {
             if active { "Activate" } else { "Deactivate" },
             prim.name
         );
-        ctx.scene.apply(&Transaction {
-            label: label.clone(),
-            commands: vec![Command::SetActive {
-                prim: prim.path,
-                active,
-            }],
-        })?;
-        ctx.session.history.record(label);
+        ctx.session.commit(
+            Transaction {
+                label,
+                commands: vec![Command::SetActive {
+                    prim: prim.path,
+                    active,
+                }],
+            },
+            false,
+        );
         self.stamp = None;
         Ok(())
     }
@@ -1373,11 +1379,7 @@ impl Outliner {
                 command
             })
             .collect();
-        ctx.scene.apply(&Transaction {
-            label: label.clone(),
-            commands,
-        })?;
-        ctx.session.history.record(label);
+        ctx.session.commit(Transaction { label, commands }, false);
         self.stamp = None;
         Ok(())
     }
@@ -1496,15 +1498,17 @@ impl Outliner {
             Ok(values) => {
                 self.typing = None;
                 let time = self.edit_time(&property, ctx.session);
-                ctx.scene.apply(&Transaction {
-                    label: label.clone(),
-                    commands: vec![Command::SetValues {
-                        attribute: property.path,
-                        time,
-                        values,
-                    }],
-                })?;
-                ctx.session.history.record(label);
+                ctx.session.commit(
+                    Transaction {
+                        label,
+                        commands: vec![Command::SetValues {
+                            attribute: property.path,
+                            time,
+                            values,
+                        }],
+                    },
+                    false,
+                );
                 self.stamp = None;
             }
         }
@@ -1841,6 +1845,13 @@ impl Tool for Outliner {
         }
         if ctx.session.outbox.is_empty() {
             self.move_landed(ctx.session);
+            if let Some((name, depth)) = self.shown_under.take() {
+                if ctx.session.history.undo_depth() != depth {
+                    ctx.session.said = Some(format!(
+                        "{name} stays out of sight: a prim above it is hidden"
+                    ));
+                }
+            }
         }
         self.undocked = undocked;
         self.grip_hot = ctx.session.undocked.hot == Some(Panel::Outliner);
@@ -2590,6 +2601,7 @@ mod tests {
             assert!(tool.on_text(&mut ctx, &input).unwrap());
         }
         assert!(!tool.wants_text());
+        ovrig_scene::land_here(&mut scene, &mut session).unwrap();
         assert_eq!(scene.attribute_value(tx), Some(vec![4.5]));
         assert_eq!(session.history.undo(), Some("Set avars:tx"));
 
@@ -2602,6 +2614,7 @@ mod tests {
         assert!(tool
             .on_gesture(&mut ctx, &tap(at(0, panel.min.x + 12.0)))
             .unwrap());
+        ovrig_scene::land_here(&mut scene, &mut session).unwrap();
         assert!(!scene.prim_info(rig).unwrap().active);
         assert_eq!(session.history.undo(), Some("Deactivate Rig"));
 
@@ -2632,6 +2645,7 @@ mod tests {
             view: &view,
         };
         assert!(tool.on_gesture(&mut ctx, &tap(eye)).unwrap());
+        ovrig_scene::land_here(ctx.scene, ctx.session).unwrap();
         assert!(ctx.scene.visibility(rig).invisible);
         let under = ctx.scene.visibility(root);
         assert!(under.hidden && !under.invisible);
@@ -2642,6 +2656,7 @@ mod tests {
         );
         assert_eq!(ctx.session.history.undo(), Some("Hide Rig"));
         assert!(tool.on_gesture(&mut ctx, &tap(eye)).unwrap());
+        ovrig_scene::land_here(ctx.scene, ctx.session).unwrap();
         assert!(!ctx.scene.visibility(rig).invisible);
         assert_eq!(ctx.session.history.undo(), Some("Show Rig"));
         ctx.scene.undo().unwrap();
@@ -2756,6 +2771,7 @@ mod tests {
             .on_gesture(&mut ctx, &tap(at(row, value + 20.0)))
             .unwrap());
         assert!(!tool.wants_text());
+        ovrig_scene::land_here(&mut scene, &mut session).unwrap();
         assert_eq!(session.history.undo(), Some("Key avars:tx"));
     }
 
@@ -2827,7 +2843,9 @@ mod tests {
                 },
                 &gesture,
             )
-            .unwrap()
+            .unwrap();
+            ovrig_scene::land_here(scene, session).unwrap();
+            true
         };
         // The first child, dropped on the lower half of the third.
         let row = |line: usize, part: f32| Vec2::new(x, row_rect(panel, line).min.y + ROW * part);
@@ -3078,6 +3096,7 @@ mod tests {
             assert!(tool.wants_text());
             tool.leave(&mut ctx, position);
             assert!(!tool.wants_text(), "{typed}");
+            ovrig_scene::land_here(ctx.scene, ctx.session).unwrap();
             assert_eq!(ctx.scene.attribute_value(tx).unwrap(), [wants]);
             let refused = ctx.session.said.is_some();
             assert_eq!(refused, typed == "no", "{:?}", ctx.session.said);

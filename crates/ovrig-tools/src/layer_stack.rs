@@ -245,15 +245,12 @@ pub fn unsaved(layers: &[LayerInfo]) -> Option<String> {
     }
 }
 
-/// Mutes the layer if it is on, unmutes it if muted. The root stays on.
-pub fn toggle_mute(scene: &mut dyn Scene, layers: &[LayerInfo], index: usize) -> Result<()> {
-    let Some(layer) = layers.get(index) else {
-        return Ok(());
-    };
-    if !layer.can_mute() {
-        return Ok(());
+/// Leaves the layer for the scene to mute if it is on, to unmute if muted.
+/// The root stays on.
+pub fn toggle_mute(session: &mut Session, layers: &[LayerInfo], index: usize) {
+    if let Some(layer) = layers.get(index).filter(|layer| layer.can_mute()) {
+        session.mute_layer(index as u32, !layer.muted);
     }
-    scene.set_layer_muted(index as u32, !layer.muted)
 }
 
 /// Makes a layer the edit target when the stage composes it.
@@ -282,6 +279,9 @@ struct LayerStack {
     drag: Option<(f32, usize)>,
     /// The edit target the tree was last scrolled to.
     shown: Option<usize>,
+    /// While every layer is brought back: how many have been so far, and
+    /// how many times the tree was gone through.
+    unmuting: Option<(usize, usize)>,
 }
 
 /// The longest between two taps on the Edits notch that open the edit
@@ -396,26 +396,32 @@ impl LayerStack {
 }
 
 impl LayerStack {
-    /// Unmutes every layer. One at a time, since a layer back on can bring
-    /// sublayers of its own into the tree.
-    fn unmute_all(&mut self, ctx: &mut ToolContext<'_>) -> Result<()> {
-        let mut count = 0;
-        self.refresh(ctx.scene, ctx.session, true);
-        while let Some(index) = self.layers.iter().position(|l| l.muted) {
-            ctx.scene.set_layer_muted(index as u32, false)?;
-            self.refresh(ctx.scene, ctx.session, true);
-            count += 1;
-            // Never round for ever on one that stays muted.
-            if count > 1000 {
-                break;
-            }
+    /// Leaves every muted layer for the scene to bring back, and says how
+    /// many once none is left. A layer back on can bring sublayers of its
+    /// own into the tree, which come in the next round.
+    fn unmute_all(&mut self, session: &mut Session) {
+        let Some((count, rounds)) = self.unmuting else {
+            return;
+        };
+        let muted: Vec<usize> = (0..self.layers.len())
+            .filter(|&i| self.layers[i].muted)
+            .collect();
+        // Never round for ever on one that stays muted.
+        if muted.is_empty() || rounds > 20 {
+            self.unmuting = None;
+            session.said = Some(match count {
+                0 => "No layer is muted".into(),
+                1 => "Unmuted 1 layer".into(),
+                n => format!("Unmuted {n} layers"),
+            });
+            return;
         }
-        ctx.session.said = Some(match count {
-            0 => "No layer is muted".into(),
-            1 => "Unmuted 1 layer".into(),
-            n => format!("Unmuted {n} layers"),
-        });
-        Ok(())
+        // The last first: what it brings goes in after it, and the ones
+        // before keep their places.
+        for &index in muted.iter().rev() {
+            session.mute_layer(index as u32, false);
+        }
+        self.unmuting = Some((count + muted.len(), rounds + 1));
     }
 }
 
@@ -475,7 +481,9 @@ impl Tool for LayerStack {
             if ctx.session.workspace != TREE_WORKSPACE {
                 return Ok(false);
             }
-            self.unmute_all(ctx)?;
+            self.refresh(ctx.scene, ctx.session, true);
+            self.unmuting = Some((0, 0));
+            self.unmute_all(ctx.session);
             return Ok(true);
         }
         let (act, index) = match rest.split_once('.') {
@@ -488,7 +496,7 @@ impl Tool for LayerStack {
         self.refresh(ctx.scene, ctx.session, true);
         match act {
             "target" => target(ctx.scene, ctx.session, index)?,
-            "mute" => toggle_mute(ctx.scene, &self.layers, index)?,
+            "mute" => toggle_mute(ctx.session, &self.layers, index),
             _ => return Ok(false),
         }
         self.refresh(ctx.scene, ctx.session, true);
@@ -535,7 +543,7 @@ impl Tool for LayerStack {
         match hit(panel, &self.layers, self.top, *position) {
             None => return Ok(false),
             Some(Hit::Panel) => {}
-            Some(Hit::Mute(i)) => toggle_mute(ctx.scene, &self.layers, i)?,
+            Some(Hit::Mute(i)) => toggle_mute(ctx.session, &self.layers, i),
             Some(Hit::Row(i)) => {
                 if self.layers[i].active() {
                     target(ctx.scene, ctx.session, i)?;
@@ -549,6 +557,10 @@ impl Tool for LayerStack {
     fn draw(&mut self, ctx: &mut ToolContext<'_>, viewport: &mut Viewport) -> Result<()> {
         let tree = ctx.session.workspace == TREE_WORKSPACE;
         self.refresh(ctx.scene, ctx.session, tree);
+        if self.unmuting.is_some() && ctx.session.outbox.is_empty() {
+            self.refresh(ctx.scene, ctx.session, true);
+            self.unmute_all(ctx.session);
+        }
         if tree && !self.layers.is_empty() {
             let panel = self.panel(ctx, viewport.rect);
             // A new edit target is scrolled into view.
@@ -651,19 +663,23 @@ mod tests {
             rect: pane,
             ..Default::default()
         };
-        tool.on_gesture(
-            &mut ToolContext {
-                session,
-                scene,
-                view: &view,
-            },
-            &Gesture::Tap {
-                device: PointerDevice::Pen,
-                position: at,
-                modifiers: Modifiers::default(),
-            },
-        )
-        .unwrap()
+        let taken = tool
+            .on_gesture(
+                &mut ToolContext {
+                    session,
+                    scene,
+                    view: &view,
+                },
+                &Gesture::Tap {
+                    device: PointerDevice::Pen,
+                    position: at,
+                    modifiers: Modifiers::default(),
+                },
+            )
+            .unwrap();
+        // The app lands what a tap leaves.
+        ovrig_scene::land_here(scene, session).unwrap();
+        taken
     }
 
     fn in_tree(scene: &NullScene) -> Session {
@@ -968,6 +984,7 @@ mod tests {
         assert!(tool.on_command(&mut ctx, "layer_stack.target.1").unwrap());
         assert!(tool.on_command(&mut ctx, "layer_stack.mute.4").unwrap());
         assert!(!tool.on_command(&mut ctx, "space_switch.1").unwrap());
+        ovrig_scene::land_here(&mut scene, &mut session).unwrap();
         let layers = scene.layer_tree();
         assert!(layers[1].edit_target && layers[4].muted);
 
@@ -978,14 +995,22 @@ mod tests {
             view: &Default::default(),
         };
         assert!(tool.on_command(&mut ctx, "layer_stack.mute.2").unwrap());
+        ovrig_scene::land_here(ctx.scene, ctx.session).unwrap();
         assert!(tool.on_command(&mut ctx, "layer_stack.unmute_all").unwrap());
-        assert_eq!(ctx.session.said.take().as_deref(), Some("Unmuted 2 layers"));
-        assert!(ctx.scene.layer_tree().iter().all(|l| l.active()));
+        assert_eq!(session.said, None, "said once they are back");
+        for _ in 0..3 {
+            ovrig_scene::land_here(&mut scene, &mut session).unwrap();
+            run(&mut tool, &mut scene, &mut session);
+        }
+        assert_eq!(session.said.take().as_deref(), Some("Unmuted 2 layers"));
+        assert!(scene.layer_tree().iter().all(|l| l.active()));
+        let mut ctx = ToolContext {
+            session: &mut session,
+            scene: &mut scene,
+            view: &Default::default(),
+        };
         tool.on_command(&mut ctx, "layer_stack.unmute_all").unwrap();
-        assert_eq!(
-            ctx.session.said.take().as_deref(),
-            Some("No layer is muted")
-        );
+        assert_eq!(session.said.take().as_deref(), Some("No layer is muted"));
 
         session.workspace = "animate";
         assert!(tool.menu_items(&session).is_empty());
