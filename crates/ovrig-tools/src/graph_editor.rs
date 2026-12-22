@@ -11,9 +11,9 @@
 //! from a key moves the selected keys, on whole frames unless Ctrl is held,
 //! along one axis while Shift is held; a drag from empty space draws a
 //! marquee. Two fingers pan and zoom; with a mouse, Alt or the middle button
-//! pans and Alt+Shift zooms. A frames all curves, F the selected keys, I
-//! keys the curves at the current frame and Delete removes the selected
-//! keys. The marking menu's Graph ring sets tangents (auto, spline, linear,
+//! pans, Alt+Shift zooms and the wheel zooms about the pointer. A frames all
+//! curves, F the selected keys, I keys the curves at the current frame and
+//! Delete removes the selected keys. The marking menu's Graph ring sets tangents (auto, spline, linear,
 //! flat, step; both sides, in or out), breaks and unifies them, and sets
 //! what each curve does before its first key and after its last.
 //!
@@ -26,7 +26,8 @@
 //! A drag on a handle's end turns the tangent and, with weighted handles,
 //! sets its length; a unified key's other side turns too, and Shift holds
 //! the handle to 45-degree steps. The Frame, Value and Pre fields along the
-//! top show what the selected keys share and take a typed number. A key
+//! top show what the selected keys share and take a typed number: Enter or
+//! a tap away takes it, Escape leaves it. A key
 //! with a Pre value is dual-valued: it draws a second mark for the value it
 //! arrives with, which drags on its own. A drag draws what it would do and
 //! authors once, when it is let go.
@@ -73,6 +74,9 @@ pub fn tool() -> Box<dyn Tool> {
 pub const LEFT: f32 = 56.0;
 /// Room above the plot for the curve names, in pixels.
 pub const TOP: f32 = 30.0;
+/// How much lower the floating editor's top row sits: under the app's tab
+/// and the window's buttons, which hang over the viewport's top corners.
+const UNDER_TABS: f32 = ovrig_overlay::grip::TAB_DROP;
 /// Room right of the plot, in pixels.
 pub const RIGHT: f32 = 12.0;
 /// Room below the plot for frame labels, in pixels.
@@ -82,6 +86,8 @@ pub const BAR_BUTTON: f32 = 50.0;
 /// Two taps this close in time and place are a double tap.
 const DOUBLE_TAP_SECONDS: f32 = 0.4;
 const DOUBLE_TAP_SLOP: f32 = 6.0;
+/// How far one wheel line zooms, as a power of e.
+const WHEEL_ZOOM: f32 = 0.12;
 /// How near a key a tap has to land, in pixels.
 pub const KEY_REACH: f32 = 10.0;
 /// How near a tangent handle's end a press has to land, in pixels.
@@ -398,6 +404,8 @@ impl Field {
 struct Typing {
     field: Field,
     text: TextField,
+    /// What the field held when it opened: left like that, it is no edit.
+    opened: String,
 }
 
 /// A curve as it was, kept to compare against and to swap back in.
@@ -461,6 +469,8 @@ pub struct GraphEditor {
     typing: Option<Typing>,
     // The last tap off every key, for telling a second one.
     tapped: Option<(Vec2, std::time::Instant)>,
+    // The type T last set, and the history's count then.
+    cycled: Option<(Tangent, u64)>,
     // The side the tangent bar's types and T go to.
     side: KeySide,
     // What the curves were last read for, and how many frames ago.
@@ -483,24 +493,35 @@ enum BarButton {
     Break,
 }
 
-/// The type the keys' tangents share, where the keys say: a custom slope
-/// is no type.
-fn shared_tangent(keys: &[&Key], side: KeySide) -> Option<Tangent> {
-    let of = |key: &Key| {
-        let (auto, flat) = match side {
-            KeySide::In => (key.pre_auto, key.pre_slope == 0.0),
-            KeySide::Out => (key.post_auto, key.post_slope == 0.0),
-            KeySide::Both => (
-                key.pre_auto && key.post_auto,
-                key.pre_slope == 0.0 && key.post_slope == 0.0,
-            ),
-        };
-        match key.next_interp {
-            Interp::Held if side != KeySide::In => Some(Tangent::Step),
-            Interp::Linear if side != KeySide::In => Some(Tangent::Linear),
-            _ if auto => Some(Tangent::Auto),
-            _ if flat => Some(Tangent::Flat),
-            _ => None,
+/// The type one side of a key has, where the key says: a custom slope is no
+/// type. A segment belongs to the key before it, so the in side's straight
+/// or held is that key's (`before`, `None` on a curve's first key, which has
+/// no in side to speak of).
+fn side_tangent(before: Option<Interp>, key: &Key, side: KeySide) -> Option<Tangent> {
+    let (interp, auto, slope) = match side {
+        KeySide::In => (before, key.pre_auto, key.pre_slope),
+        _ => (Some(key.next_interp), key.post_auto, key.post_slope),
+    };
+    match interp {
+        Some(Interp::Held) => Some(Tangent::Step),
+        Some(Interp::Linear) => Some(Tangent::Linear),
+        _ if auto => Some(Tangent::Auto),
+        _ if slope == 0.0 => Some(Tangent::Flat),
+        _ => None,
+    }
+}
+
+/// The type the keys' tangents share on `side`. Each key comes with the
+/// kind of the segment before it.
+fn shared_tangent(keys: &[(Option<Interp>, &Key)], side: KeySide) -> Option<Tangent> {
+    let of = |(before, key): &(Option<Interp>, &Key)| {
+        let out = side_tangent(*before, key, KeySide::Out);
+        match side {
+            KeySide::In => side_tangent(*before, key, KeySide::In),
+            KeySide::Both if before.is_some() => {
+                out.filter(|t| side_tangent(*before, key, KeySide::In) == Some(*t))
+            }
+            _ => out,
         }
     };
     let first = of(keys.first()?)?;
@@ -518,9 +539,9 @@ fn side_label(side: KeySide) -> &'static str {
 fn plot_of(pane: Rect) -> Rect {
     Rect::from_xywh(
         pane.min.x + LEFT,
-        pane.min.y + TOP,
+        pane.min.y + UNDER_TABS + TOP,
         (pane.width() - LEFT - RIGHT).max(10.0),
-        (pane.height() - TOP - BOTTOM).max(10.0),
+        (pane.height() - UNDER_TABS - TOP - BOTTOM).max(10.0),
     )
 }
 
@@ -688,7 +709,7 @@ impl GraphEditor {
             let Some(curve) = layer_curve_path(rig, &layer_path, &path) else {
                 continue;
             };
-            let name = layer_path.rsplit('/').next().unwrap_or("").to_string();
+            let name = crate::anim_layers::name_of(scene, layer.layer);
             let found = scene
                 .path_id(&curve)
                 .ok()
@@ -962,6 +983,7 @@ impl GraphEditor {
     }
 
     fn select(&mut self, mode: SelectMode, keys: &[(PathId, f64)]) {
+        self.cycled = None;
         match mode {
             SelectMode::Replace => {
                 self.selected.clear();
@@ -1006,6 +1028,20 @@ impl GraphEditor {
                     .filter(move |k| self.selected.contains(&(c.attribute, k.time)))
             })
             .collect()
+    }
+
+    /// The selected keys, each with the kind of the segment before it.
+    fn selected_segments(&self) -> Vec<(Option<Interp>, &Key)> {
+        let mut out = Vec::new();
+        for curve in &self.curves {
+            for (i, key) in curve.keys.iter().enumerate() {
+                if self.selected.contains(&(curve.attribute, key.time)) {
+                    let before = i.checked_sub(1).map(|b| curve.keys[b].next_interp);
+                    out.push((before, key));
+                }
+            }
+        }
+        out
     }
 
     /// Keeps a curve as its buffer curve. One it already has stays, unless
@@ -1396,11 +1432,11 @@ impl GraphEditor {
         shown.map(number_field).unwrap_or_default()
     }
 
-    /// Where the three typed fields sit along the pane's top.
-    fn field_rects(pane: Rect, plot: Rect) -> [(Field, Rect); 3] {
+    /// Where the three typed fields sit, along the top of the plot.
+    fn field_rects(plot: Rect) -> [(Field, Rect); 3] {
         let mut x = plot.max.x - 3.0 * (FIELD_WIDTH + 6.0) + 6.0;
         Field::ALL.map(|field| {
-            let rect = Rect::from_xywh(x, pane.min.y + 5.0, FIELD_WIDTH, FIELD_HEIGHT);
+            let rect = Rect::from_xywh(x, plot.min.y - TOP + 5.0, FIELD_WIDTH, FIELD_HEIGHT);
             x += FIELD_WIDTH + 6.0;
             (field, rect)
         })
@@ -1535,19 +1571,28 @@ impl GraphEditor {
         }
     }
 
-    /// Steps the selected keys to the type after the one they share.
+    /// Steps the selected keys to the type after the one they share. Right
+    /// after a step it goes on from the type it set: a spline key at a peak
+    /// reads as a flat one, and one on a slope as none.
     fn cycle_tangent(&mut self, ctx: &mut ToolContext<'_>) {
-        let now = shared_tangent(&self.selected_keys(), self.side);
+        let went = self
+            .cycled
+            .filter(|(_, changes)| *changes == ctx.session.history.changes())
+            .map(|(tangent, _)| tangent);
+        let now = went.or_else(|| shared_tangent(&self.selected_segments(), self.side));
         let next = match now.and_then(|t| Tangent::ALL.iter().position(|a| *a == t)) {
             Some(at) => Tangent::ALL[(at + 1) % Tangent::ALL.len()],
             None => Tangent::ALL[0],
         };
+        let before = ctx.session.history.changes();
         self.tangents(ctx, next, self.side);
+        let after = ctx.session.history.changes();
+        self.cycled = (after != before).then_some((next, after));
     }
 
     fn draw_bar(&self, list: &mut DrawList, plot: Rect) {
         let keys = self.selected_keys();
-        let shared = shared_tangent(&keys, self.side);
+        let shared = shared_tangent(&self.selected_segments(), self.side);
         let ink = if keys.is_empty() { DIM } else { theme::TEXT };
         for (button, rect) in Self::bar_rects(plot) {
             let (label, lit) = match button {
@@ -1579,7 +1624,7 @@ impl GraphEditor {
     }
 
     fn typing_origin(pane: Rect, plot: Rect, field: Field) -> Vec2 {
-        let rect = Self::field_rects(pane, plot)
+        let rect = Self::field_rects(plot)
             .iter()
             .find(|(f, _)| *f == field)
             .map_or(pane, |(_, r)| *r);
@@ -1600,18 +1645,27 @@ impl GraphEditor {
             Field::Value => "Value of the selected keys",
             Field::Pre => "Value the selected keys arrive with",
         };
-        // The field opens empty, so what is typed is the whole number; what
-        // the keys have now is in the prompt.
+        // The field opens with what the keys have now, all of it selected,
+        // so what is typed replaces it.
         let now = self.field_text(field);
-        let prompt = if now.is_empty() {
-            prompt.to_string()
-        } else {
-            format!("{prompt} (now {now})")
-        };
         self.typing = Some(Typing {
             field,
-            text: TextField::new(&prompt, ""),
+            text: TextField::new(prompt, &now),
+            opened: now,
         });
+    }
+
+    /// Closes the open field and takes what was typed into it, as a press
+    /// away from it does. One left as it opened is no edit.
+    fn settle_field(&mut self, ctx: &mut ToolContext<'_>) {
+        let Some(typing) = self.typing.take() else {
+            return;
+        };
+        let text = typing.text.text().trim();
+        if !text.is_empty() && text != typing.opened {
+            self.note = None;
+            self.submit_field(ctx, typing.field, text);
+        }
     }
 
     /// Gives the selected keys a typed frame, value or arriving value.
@@ -2051,17 +2105,23 @@ impl GraphEditor {
             list.rect(span(start, now), 0.0, MARQUEE, theme::ACTIVE, LAYER + 6);
         }
         // The names, in their colours, across the top, up to the fields.
-        let fields = Self::field_rects(pane, plot);
+        let fields = Self::field_rects(plot);
         let limit = fields[0].1.min.x - 16.0;
         let mut x = plot.min.x.max(pane.min.x + 8.0);
         for (n, curve) in shown.iter().enumerate() {
             let width = font::width(&curve.name, 12.0) + 14.0;
             if x + width > limit - 40.0 {
                 let more = format!("+{}", shown.len() - n);
-                list.text(Vec2::new(x, pane.min.y + 8.0), 12.0, DIM, &more, LAYER + 2);
+                list.text(
+                    Vec2::new(x, plot.min.y - TOP + 8.0),
+                    12.0,
+                    DIM,
+                    &more,
+                    LAYER + 2,
+                );
                 break;
             }
-            let at = Vec2::new(x, pane.min.y + 8.0);
+            let at = Vec2::new(x, plot.min.y - TOP + 8.0);
             list.text(at, 12.0, curve.colour, &curve.name, LAYER + 2);
             x += width;
         }
@@ -2220,7 +2280,7 @@ impl GraphEditor {
             ),
             format!(
                 "tangent={}",
-                shared_tangent(&selected, self.side).map_or("custom", tangent_id)
+                shared_tangent(&self.selected_segments(), self.side).map_or("custom", tangent_id)
             ),
             format!("layer={}", self.active_layer),
             format!("missing={}", self.missing),
@@ -2545,12 +2605,12 @@ impl Tool for GraphEditor {
                     if layout.panel.contains(*position) {
                         return Ok(true);
                     }
-                    self.typing = None;
+                    self.settle_field(ctx);
                 }
                 if !pane.contains(*position) {
                     return Ok(false);
                 }
-                if let Some((field, _)) = Self::field_rects(pane, plot)
+                if let Some((field, _)) = Self::field_rects(plot)
                     .into_iter()
                     .find(|(_, rect)| rect.contains(*position))
                 {
@@ -2601,7 +2661,7 @@ impl Tool for GraphEditor {
                 if !pane.contains(at) {
                     return Ok(false);
                 }
-                self.typing = None;
+                self.settle_field(ctx);
                 let key = self.hit(&frame, plot, at);
                 // A handle is taken only when it is nearer than every key:
                 // one with no length sits on its key.
@@ -2691,6 +2751,17 @@ impl Tool for GraphEditor {
                 self.frame = Some(frame);
                 Ok(true)
             }
+            Gesture::Scroll { position, lines } => {
+                if !pane.contains(*position) {
+                    return Ok(false);
+                }
+                // Turned away zooms in, about what the pointer is on.
+                let s = f64::from(-lines * WHEEL_ZOOM).exp();
+                let across = if self.docked { 1.0 } else { s };
+                frame.zoom(plot, *position, across, s);
+                self.frame = Some(frame);
+                Ok(true)
+            }
             Gesture::Cancel => {
                 self.preview.clear();
                 let _ = ctx.scene.preview_curves(&[]);
@@ -2733,10 +2804,13 @@ impl Tool for GraphEditor {
         match typing.text.apply(input) {
             TextOutcome::Editing => self.note = None,
             TextOutcome::Submitted(text) => {
+                let same = text.trim() == typing.opened;
                 self.typing = None;
                 self.note = None;
-                self.refresh(ctx.session, ctx.scene);
-                self.submit_field(ctx, field, &text);
+                if !same {
+                    self.refresh(ctx.session, ctx.scene);
+                    self.submit_field(ctx, field, &text);
+                }
             }
             TextOutcome::Cancelled => self.typing = None,
         }
@@ -3042,12 +3116,37 @@ mod tests {
         let flat = key(false, false, 0.0, Interp::Curve);
         let step = key(false, false, 0.0, Interp::Held);
         let custom = key(false, false, 0.5, Interp::Curve);
-        assert_eq!(shared_tangent(&[&auto], KeySide::Both), Some(Tangent::Auto));
-        assert_eq!(shared_tangent(&[&flat], KeySide::Both), Some(Tangent::Flat));
-        assert_eq!(shared_tangent(&[&step], KeySide::Out), Some(Tangent::Step));
-        assert_eq!(shared_tangent(&[&step], KeySide::In), Some(Tangent::Flat));
-        assert_eq!(shared_tangent(&[&custom], KeySide::Both), None);
-        assert_eq!(shared_tangent(&[&auto, &flat], KeySide::Both), None);
+        let (curve, linear, held) = (
+            Some(Interp::Curve),
+            Some(Interp::Linear),
+            Some(Interp::Held),
+        );
+        let shared = |keys: &[(Option<Interp>, &Key)], side| shared_tangent(keys, side);
+        assert_eq!(
+            shared(&[(curve, &auto)], KeySide::Both),
+            Some(Tangent::Auto)
+        );
+        assert_eq!(
+            shared(&[(curve, &flat)], KeySide::Both),
+            Some(Tangent::Flat)
+        );
+        assert_eq!(shared(&[(curve, &step)], KeySide::Out), Some(Tangent::Step));
+        // The in side is the segment before the key.
+        assert_eq!(shared(&[(curve, &step)], KeySide::In), Some(Tangent::Flat));
+        assert_eq!(
+            shared(&[(linear, &flat)], KeySide::In),
+            Some(Tangent::Linear)
+        );
+        assert_eq!(shared(&[(held, &flat)], KeySide::In), Some(Tangent::Step));
+        // Both sides have a type when they have the same one.
+        assert_eq!(shared(&[(linear, &flat)], KeySide::Both), None);
+        assert_eq!(shared(&[(held, &step)], KeySide::Both), Some(Tangent::Step));
+        assert_eq!(shared(&[(None, &step)], KeySide::Both), Some(Tangent::Step));
+        assert_eq!(shared(&[(curve, &custom)], KeySide::Both), None);
+        assert_eq!(
+            shared(&[(curve, &auto), (curve, &flat)], KeySide::Both),
+            None
+        );
         assert_eq!(shared_tangent(&[], KeySide::Both), None);
     }
 
@@ -3338,5 +3437,42 @@ mod tests {
         assert_eq!(tool.selected(), &[(attribute, 7.0)]);
         // The pose preview went as the move landed.
         assert!(r.scene.curve_previews.is_empty());
+    }
+
+    #[test]
+    fn a_typed_field_is_taken_by_a_tap_away_and_the_wheel_zooms() {
+        let mut r = rig();
+        let (mut tool, attribute) = keyed(&mut r);
+        let at = key_screen(&tool, &r, 10.0, 5.0);
+        let tap = |position| Gesture::Tap {
+            device: PointerDevice::Mouse,
+            position,
+            modifiers: Modifiers::default(),
+        };
+        assert!(tool.on_gesture(&mut ctx(&mut r), &tap(at)).unwrap());
+        // Opened and left alone, a field changes nothing.
+        let empty = Vec2::new(400.0, 560.0);
+        assert!(command(&mut tool, &mut r, "graph_editor.field.value"));
+        let steps = r.session.history.changes();
+        assert!(tool.on_gesture(&mut ctx(&mut r), &tap(at)).unwrap());
+        assert_eq!(r.session.history.changes(), steps);
+        // What was typed into it is taken by a tap away.
+        assert!(command(&mut tool, &mut r, "graph_editor.field.value"));
+        tool.on_text(&mut ctx(&mut r), &TextInput::Insert("3".into()))
+            .unwrap();
+        assert!(tool.on_gesture(&mut ctx(&mut r), &tap(empty)).unwrap());
+        assert_eq!(r.scene.curve_keys(attribute)[1].value, 3.0);
+        // The wheel zooms about the pointer.
+        let before = tool.frame().unwrap().to_graph(plot_of(r.view.rect), at);
+        let wheel = Gesture::Scroll {
+            position: at,
+            lines: 3.0,
+        };
+        let wide = tool.frame().unwrap().t1 - tool.frame().unwrap().t0;
+        assert!(tool.on_gesture(&mut ctx(&mut r), &wheel).unwrap());
+        let frame = tool.frame().unwrap();
+        let after = frame.to_graph(plot_of(r.view.rect), at);
+        assert!((before.0 - after.0).abs() < 1e-6 && (before.1 - after.1).abs() < 1e-6);
+        assert!(frame.t1 - frame.t0 < wide);
     }
 }

@@ -9,7 +9,7 @@
 # graph editor's auto tangents make the key at 1024 a curve both ways (see
 # graph_tangents.script for its place in the editor).
 
-KEY = 0.5046 0.115
+KEY = 0.5046 0.1287
 wait 10
 select HandIK
 wait 3
@@ -21,7 +21,7 @@ wait 2
 expect tool graph_editor handles=2 auto=true
 # Tilt it down, as graph_tangents.script does: -0.10 a frame both ways, so
 # the trail's handles have length (a flat tangent's sit on the dot).
-drag 0.6502 0.115 0.6502 0.24 20
+drag 0.6502 0.1287 0.6502 0.2517 20
 expect tool graph_editor in=-0.10 out=-0.10
 key g
 wait 5
