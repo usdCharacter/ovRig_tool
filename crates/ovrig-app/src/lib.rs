@@ -1464,6 +1464,11 @@ impl App {
                 Gesture::MenuOpen { position, .. } if self.viewport.offers_menu(*position) => {
                     Some(self.aim_menu(*position))
                 }
+                // Over a panel it is about the prim the panel shows there.
+                Gesture::MenuOpen { position, .. } if !self.viewport.open_at(*position) => self
+                    .host
+                    .menu_over(&self.session, *position)
+                    .map(|prim| (self.aim_at(prim), None)),
                 _ => None,
             };
             if aimed.is_some() {

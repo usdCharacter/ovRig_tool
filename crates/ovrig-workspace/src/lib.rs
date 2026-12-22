@@ -324,6 +324,20 @@ impl Host {
             tool.menu_opening(&mut ctx);
         }
     }
+
+    /// The prim a panel shows at `position`, for a menu about to open over
+    /// it ([`Tool::menu_over`]).
+    pub fn menu_over(
+        &mut self,
+        session: &Session,
+        position: ovrig_types::Vec2,
+    ) -> Option<ovrig_types::PathId> {
+        let active = self.active(session).clone();
+        self.tools
+            .iter_mut()
+            .filter(|t| active.tools.contains(&t.info().id))
+            .find_map(|tool| tool.menu_over(position))
+    }
 }
 
 /// Keys every transform avar of the selected controls at the current

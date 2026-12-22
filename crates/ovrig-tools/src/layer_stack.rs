@@ -31,6 +31,8 @@ pub const INFO: ToolInfo = ToolInfo {
     replaces: "layerStackModel, layerStackUI",
 };
 
+/// The workspace whose outliner is right under the notch.
+const GRAPH_WORKSPACE: &str = "rig.graph";
 /// The workspace that shows the tree.
 const TREE_WORKSPACE: &str = "rig.prim_layer";
 const ROW: f32 = 26.0;
@@ -356,6 +358,11 @@ impl Tool for LayerStack {
             }
             if let Some(unsaved) = unsaved(&self.layers) {
                 rows.push(("unsaved".into(), unsaved));
+            }
+            if ctx.session.workspace == GRAPH_WORKSPACE {
+                // The outliner hangs right under the notch there, over any
+                // row past the first: the last says the most.
+                rows.drain(..rows.len() - 1);
             }
             // A notch at the top right; the view cube goes to its left.
             let hud = Hud {
