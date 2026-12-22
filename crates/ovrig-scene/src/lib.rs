@@ -425,6 +425,13 @@ pub trait Scene {
         ))
     }
 
+    /// Reads again from their files the layers this stage was opened on
+    /// with another stage's unsaved edits in them, once that stage is
+    /// closed. Returns how many there were.
+    fn drop_carried_edits(&mut self) -> Result<u32> {
+        Ok(0)
+    }
+
     /// The root layer's asset paths: how many are relative to it and how
     /// many name nothing.
     fn root_assets(&mut self) -> RootAssets {
@@ -1306,6 +1313,8 @@ pub struct NullScene {
     /// says, and the root layer's file after a save as.
     files: Option<std::path::PathBuf>,
     root_file: Option<String>,
+    /// Demo layers whose files are read-only.
+    pub locked: Vec<usize>,
     saves: u32,
     undo: Vec<(String, Snapshot)>,
     redo: Vec<(String, Snapshot)>,
@@ -1645,6 +1654,7 @@ impl NullScene {
             live_curves: true,
             files: None,
             root_file: None,
+            locked: Vec::new(),
             saves: 0,
             undo: Vec::new(),
             redo: Vec::new(),
@@ -2459,6 +2469,23 @@ impl NullScene {
         Ok(())
     }
 
+    /// Makes the root layer one of a new stage, with no file until a save
+    /// as.
+    pub fn drop_root_file(&mut self) {
+        self.root_file = Some(String::new());
+    }
+
+    /// Refuses to save when the demo keeps no files.
+    fn has_files(&self) -> Result<()> {
+        if self.files.is_some() {
+            return Ok(());
+        }
+        Err(Error::new(
+            Status::Unavailable,
+            "The built-in demo has no files: its edits cannot be saved",
+        ))
+    }
+
     /// The file a demo layer saves to.
     fn layer_file(&self, index: usize) -> String {
         if index == 0 {
@@ -2924,20 +2951,19 @@ impl Scene for NullScene {
         (0..DEMO_LAYERS.len())
             .map(|i| FileLayer {
                 path: self.layer_file(i),
-                name: self
-                    .layer_file(i)
-                    .rsplit('/')
-                    .next()
-                    .unwrap_or("")
-                    .to_string(),
+                name: match self.layer_file(i).rsplit('/').next() {
+                    Some("") | None => "untitled.usda".into(),
+                    Some(name) => name.to_string(),
+                },
                 dirty: self.unsaved[i],
                 root: i == 0,
-                writable: true,
+                writable: !self.locked.contains(&i),
             })
             .collect()
     }
 
     fn save_layers(&mut self, paths: &[String]) -> Result<()> {
+        self.has_files()?;
         for path in paths {
             let Some(i) = (0..DEMO_LAYERS.len()).find(|&i| self.layer_file(i) == *path) else {
                 return Err(Error::new(
@@ -2961,6 +2987,7 @@ impl Scene for NullScene {
     }
 
     fn export_root(&mut self, to: &str, anchor: &str) -> Result<()> {
+        self.has_files()?;
         if anchor.is_empty() {
             return Err(Error::new(
                 Status::Error,
@@ -3392,7 +3419,7 @@ impl Scene for NullScene {
         let (label, snapshot) = self
             .undo
             .pop()
-            .ok_or_else(|| Error::new(Status::NotFound, "nothing to undo"))?;
+            .ok_or_else(|| Error::new(Status::NotFound, "Nothing to undo"))?;
         let current = self.snapshot();
         self.redo.push((label, current));
         self.restore(snapshot);
@@ -3405,7 +3432,7 @@ impl Scene for NullScene {
         let (label, snapshot) = self
             .redo
             .pop()
-            .ok_or_else(|| Error::new(Status::NotFound, "nothing to redo"))?;
+            .ok_or_else(|| Error::new(Status::NotFound, "Nothing to redo"))?;
         let current = self.snapshot();
         self.undo.push((label, current));
         self.restore(snapshot);

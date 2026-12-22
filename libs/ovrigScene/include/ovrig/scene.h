@@ -25,11 +25,15 @@ typedef struct ovrig_edit ovrig_edit_t;
 
 typedef struct ovrig_scene_desc {
     uint32_t abi_version;   /* OVRIG_ABI_VERSION */
-    ovrig_str_t root_layer; /* path or identifier */
+    ovrig_str_t root_layer; /* path or identifier; empty for a new stage */
     bool load_payloads;
     uint32_t worker_threads; /* 0: RigExec's default */
 } ovrig_scene_desc_t;
 
+/* Opens the stage, or with an empty root_layer starts one: nothing on it,
+ * its root layer in memory until ovrig_scene_adopt_root gives it a file.
+ * OVRIG_NOT_FOUND when it does not open, the last error saying why in a few
+ * plain words without the path. */
 OVRIG_API ovrig_status_t ovrig_scene_open(const ovrig_scene_desc_t *desc,
                                           ovrig_scene_t **out_scene);
 OVRIG_API void ovrig_scene_close(ovrig_scene_t *scene);
@@ -308,8 +312,8 @@ OVRIG_API ovrig_status_t ovrig_scene_controls(ovrig_scene_t *scene,
  * namespaces (avars:, foot:, face:, spaces:), less the config channels
  * (avars:rotationOrder, avars:rotationSign, avars:unitScaleFactor,
  * avars:defaultSpace) and any property a mover writes through rigExec:moves.
- * With authored_only, just those with an authored value, which is what
- * zeroing the control clears. *out_count as for ovrig_scene_controls. */
+ * With authored_only, just those the edit target gives a value, which is
+ * what zeroing the control clears. *out_count as for ovrig_scene_controls. */
 OVRIG_API ovrig_status_t ovrig_scene_pose_channels(
     ovrig_scene_t *scene, ovrig_path_id_t prim, bool authored_only,
     ovrig_path_id_t *out_attributes, uint32_t capacity, uint32_t *out_count);
@@ -1018,30 +1022,40 @@ OVRIG_API ovrig_status_t ovrig_scene_set_layer_muted(ovrig_scene_t *scene,
 
 /* ---- Files ------------------------------------------------------------- */
 
-/* A layer the stage uses that is a file. Strings stay valid until the next
- * call into the scene. */
+/* A layer the stage uses that is a file, or a new stage's root layer, which
+ * is none yet. Strings stay valid until the next call into the scene. */
 typedef struct ovrig_file_layer {
-    ovrig_str_t path; /* the file it saves to, with '/' separators */
+    ovrig_str_t path; /* the file it saves to, with '/' separators; empty for
+                       * a new stage's root layer */
     ovrig_str_t name; /* its file name */
-    bool dirty;       /* has unsaved edits */
+    bool dirty;       /* holds edits its file does not: false again once they
+                       * are all undone */
     bool root;        /* the stage's root layer */
     bool writable;    /* a save can write it */
 } ovrig_file_layer_t;
 
-/* Every file the stage uses, sublayers and referenced layers alike: the
- * root layer first, then its layer stack, then the rest by path. The
- * session layer and anonymous layers are left out. */
+/* Every file the stage uses, sublayers and referenced layers alike, muted
+ * ones too: the root layer first, then its layer stack, then the rest by
+ * path. The session layer and anonymous layers but a new stage's root are
+ * left out. */
 OVRIG_API ovrig_status_t ovrig_scene_file_layers(ovrig_scene_t *scene,
                                                  ovrig_file_layer_t *out_layers,
                                                  uint32_t capacity,
                                                  uint32_t *out_count);
 /* Saves those of `paths` (as ovrig_scene_file_layers spells them) that have
  * unsaved edits, each to its own file. Not an edit and not an undo step.
- * OVRIG_ERROR when one cannot be written or is not a layer of the stage;
- * the layers before it stay saved. */
+ * OVRIG_ERROR when one cannot be written or is not a layer of the stage,
+ * the last error naming it and why; the others are saved. */
 OVRIG_API ovrig_status_t ovrig_scene_save_layers(ovrig_scene_t *scene,
                                                  const ovrig_str_t *paths,
                                                  uint32_t count);
+
+/* USD shares a layer between the stages that use it, so a stage opened while
+ * another still held unsaved edits to one of its files has those edits.
+ * Reads the files of such layers again. Called once that other stage is
+ * closed; *out_count, which may be null, is how many there were. */
+OVRIG_API ovrig_status_t ovrig_scene_drop_carried_edits(ovrig_scene_t *scene,
+                                                        uint32_t *out_count);
 
 /* The asset paths the root layer authors: sublayers, references, payloads
  * and asset values, on every spec. */
@@ -1056,8 +1070,9 @@ ovrig_scene_root_assets(ovrig_scene_t *scene, ovrig_root_assets_t *out_assets);
  * `to`, with its relative asset paths written again so they name the same
  * files from a layer kept at `anchor`. With an empty anchor the copy is for
  * a place no local path reaches: a layer with relative asset paths is then
- * refused (OVRIG_ERROR), since they would name nothing there. The stage is
- * left as it was. */
+ * refused (OVRIG_ERROR), since they would name nothing there. So is an
+ * anchor ovrig_scene_adopt_root would refuse, before anything is written.
+ * The stage is left as it was. */
 OVRIG_API ovrig_status_t ovrig_scene_export_root(ovrig_scene_t *scene,
                                                  ovrig_str_t to,
                                                  ovrig_str_t anchor);
@@ -1066,7 +1081,7 @@ OVRIG_API ovrig_status_t ovrig_scene_export_root(ovrig_scene_t *scene,
  * they name the same files; the sublayers and referenced files stay where
  * they are. The stage, the edit target and the undo steps carry on, and
  * the file it was opened from is left as last saved. OVRIG_ERROR for
- * another file type than the layer's, or a file open as another layer.
+ * another file type than the layer's, or a file the stage uses already.
  * Not an undo step. */
 OVRIG_API ovrig_status_t ovrig_scene_adopt_root(ovrig_scene_t *scene,
                                                 ovrig_str_t path);
@@ -1733,8 +1748,9 @@ OVRIG_API ovrig_status_t ovrig_edit_set_string(ovrig_edit_t *edit,
 OVRIG_API ovrig_status_t ovrig_edit_set_targets(
     ovrig_edit_t *edit, ovrig_path_id_t relationship_or_connection,
     const ovrig_path_id_t *targets, uint32_t count);
-/* Removes the edit target's opinions on an attribute, its default and every
- * time sample, so it reads what weaker layers or its schema say. */
+/* Removes the edit target's opinions on an attribute, its default, every
+ * time sample and its spline, so it reads what weaker layers or its schema
+ * say. */
 OVRIG_API ovrig_status_t ovrig_edit_clear(ovrig_edit_t *edit,
                                           ovrig_path_id_t attribute);
 /* Removes one opinion, as ovrig_scene_opinions reports it, from a layer of

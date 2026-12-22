@@ -33,6 +33,15 @@ fn check(raw: i32, context: &str) -> Result<()> {
     }
 }
 
+/// [`check`] for the calls whose refusals are written for the user: the
+/// message alone, with no name of the call in front.
+fn check_said(raw: i32) -> Result<()> {
+    check(raw, "").map_err(|error| {
+        let message = error.message.trim_start_matches(": ");
+        Error::new(error.status, message)
+    })
+}
+
 fn count(len: usize, context: &str) -> Result<u32> {
     u32::try_from(len).map_err(|_| {
         Error::new(
@@ -715,7 +724,8 @@ pub struct NativeScene {
 }
 
 impl NativeScene {
-    /// Opens a root layer.
+    /// Opens a root layer; an empty name starts a new stage, which has no
+    /// file until a save as.
     pub fn open(root_layer: &str) -> Result<NativeScene> {
         let desc = sys::ovrig_scene_desc_t {
             abi_version: ABI_VERSION,
@@ -725,7 +735,7 @@ impl NativeScene {
         };
         let mut raw = std::ptr::null_mut();
         // SAFETY: desc and raw outlive the call; the library copies the path.
-        check(unsafe { sys::ovrig_scene_open(&desc, &mut raw) }, "open")?;
+        check_said(unsafe { sys::ovrig_scene_open(&desc, &mut raw) })?;
         let mut scene = NativeScene {
             raw,
             range: TimeRange::default(),
@@ -1310,13 +1320,13 @@ impl Scene for NativeScene {
     fn undo(&mut self) -> Result<()> {
         self.authored += 1;
         // SAFETY: plain call on a live scene.
-        check(unsafe { sys::ovrig_scene_undo(self.raw) }, "undo")
+        check_said(unsafe { sys::ovrig_scene_undo(self.raw) })
     }
 
     fn redo(&mut self) -> Result<()> {
         self.authored += 1;
         // SAFETY: plain call on a live scene.
-        check(unsafe { sys::ovrig_scene_redo(self.raw) }, "redo")
+        check_said(unsafe { sys::ovrig_scene_redo(self.raw) })
     }
 
     fn poll_changes(&mut self) -> Vec<Change> {
@@ -1665,10 +1675,15 @@ impl Scene for NativeScene {
             .collect();
         let count = count(views.len(), "save_layers")?;
         // SAFETY: the views borrow `paths`, which outlives the call.
-        check(
-            unsafe { sys::ovrig_scene_save_layers(self.raw, views.as_ptr(), count) },
-            "save_layers",
-        )
+        check_said(unsafe { sys::ovrig_scene_save_layers(self.raw, views.as_ptr(), count) })
+    }
+
+    fn drop_carried_edits(&mut self) -> Result<u32> {
+        let mut read = 0;
+        // SAFETY: read outlives the call.
+        check_said(unsafe { sys::ovrig_scene_drop_carried_edits(self.raw, &mut read) })?;
+        self.range = self.read_range()?;
+        Ok(read)
     }
 
     fn root_assets(&mut self) -> RootAssets {
@@ -1685,25 +1700,21 @@ impl Scene for NativeScene {
 
     fn export_root(&mut self, to: &str, anchor: &str) -> Result<()> {
         // SAFETY: the strings are borrowed for the call.
-        check(
-            unsafe {
-                sys::ovrig_scene_export_root(
-                    self.raw,
-                    sys::ovrig_str_t::borrowed(to),
-                    sys::ovrig_str_t::borrowed(anchor),
-                )
-            },
-            "export_root",
-        )
+        check_said(unsafe {
+            sys::ovrig_scene_export_root(
+                self.raw,
+                sys::ovrig_str_t::borrowed(to),
+                sys::ovrig_str_t::borrowed(anchor),
+            )
+        })
     }
 
     fn adopt_root(&mut self, path: &str) -> Result<()> {
         self.authored += 1;
         // SAFETY: the string is borrowed for the call.
-        check(
-            unsafe { sys::ovrig_scene_adopt_root(self.raw, sys::ovrig_str_t::borrowed(path)) },
-            "adopt_root",
-        )
+        check_said(unsafe {
+            sys::ovrig_scene_adopt_root(self.raw, sys::ovrig_str_t::borrowed(path))
+        })
     }
 
     fn live_supported(&self) -> bool {

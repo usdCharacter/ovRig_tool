@@ -8,7 +8,7 @@ use ovrig_app::{write_ppm, App, Options};
 use ovrig_render::Image;
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: ovrig [--layer FILE] [--backend null|ovrtx|metal] [--size WxH] [--workspace ID] [--present gpu|d3d12|vulkan|cpu] [--no-vsync] [--window-frames N] [--check-present] [--script FILE] [--ui-scale N] [--headless] [--frames N] [--save FILE.ppm]";
+const USAGE: &str = "usage: ovrig [--layer FILE | --demo] [--backend null|ovrtx|metal] [--size WxH] [--workspace ID] [--present gpu|d3d12|vulkan|cpu] [--no-vsync] [--window-frames N] [--check-present] [--script FILE] [--ui-scale N] [--headless] [--frames N] [--save FILE.ppm]";
 
 fn main() -> ExitCode {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
@@ -45,7 +45,7 @@ fn main() -> ExitCode {
             }
         }
     }
-    let options = match Options::parse(args) {
+    let mut options = match Options::parse(args) {
         Ok(options) => options,
         Err(message) => {
             eprintln!("ovrig: {message}\n{USAGE}");
@@ -54,6 +54,24 @@ fn main() -> ExitCode {
     };
     let app = match App::new(&options) {
         Ok(app) => app,
+        // The window opens all the same, on a new stage, and says why: a
+        // file opened from an icon has no terminal to say it on. A script
+        // is for that file and stops.
+        Err(error) if !headless && options.layer.is_some() && options.script.is_none() => {
+            eprintln!("ovrig: {error}");
+            let file = options.layer.take().unwrap_or_default().replace('\\', "/");
+            let name = file.rsplit('/').next().unwrap_or_default();
+            match App::new(&options) {
+                Ok(mut app) => {
+                    app.session.said = Some(format!("{name} did not open: {}", error.message));
+                    app
+                }
+                Err(error) => {
+                    eprintln!("ovrig: {error}");
+                    return ExitCode::FAILURE;
+                }
+            }
+        }
         Err(error) => {
             eprintln!("ovrig: {error}");
             return ExitCode::FAILURE;

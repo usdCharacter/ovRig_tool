@@ -3,6 +3,7 @@
 
 #include "live.h"
 
+#include "pxr/base/arch/fileSystem.h"
 #include "pxr/base/tf/errorMark.h"
 #include "pxr/base/tf/pathUtils.h"
 #include "pxr/base/tf/stringUtils.h"
@@ -21,9 +22,12 @@
 #include "pxr/usd/sdf/types.h"
 
 #include <algorithm>
+#include <cerrno>
 #include <filesystem>
 #include <functional>
 #include <optional>
+#include <set>
+#include <system_error>
 
 namespace ovrig {
 
@@ -247,28 +251,72 @@ DirectoryOf(const std::string &file)
     return std::filesystem::u8path(Normal(file)).parent_path();
 }
 
-} // namespace
-
-std::vector<FileLayer>
-FileLayers(const UsdStageRefPtr &stage)
+// Every layer whose file is the stage's to save, once each: the ones it
+// composes and the ones a mute put aside.
+SdfLayerHandleVector
+OwnLayers(const UsdStageRefPtr &stage, const Kept &kept)
 {
-    const SdfLayerHandle root = stage->GetRootLayer();
-    const SdfLayerHandle session = stage->GetSessionLayer();
-    const SdfLayerHandleVector stack = stage->GetLayerStack(false);
-    auto rank = [&](const SdfLayerHandle &layer) {
-        return size_t(std::find(stack.begin(), stack.end(), layer) -
-                      stack.begin());
-    };
     SdfLayerHandleVector layers = stage->GetUsedLayers(false);
+    layers.insert(layers.end(), kept.muted.begin(), kept.muted.end());
+    const SdfLayerHandle session = stage->GetSessionLayer();
+    std::set<SdfLayerHandle> seen;
     layers.erase(std::remove_if(layers.begin(), layers.end(),
                                 [&](const SdfLayerHandle &layer) {
                                     return !layer || layer == session ||
                                            layer->IsAnonymous() ||
                                            IsLiveAddress(
                                                layer->GetIdentifier()) ||
-                                           layer->GetRealPath().empty();
+                                           layer->GetRealPath().empty() ||
+                                           !seen.insert(layer).second;
                                 }),
                  layers.end());
+    return layers;
+}
+
+// Whether two paths name one file, by whatever links.
+bool
+SameFile(const std::string &a, const std::string &b)
+{
+    if (Normal(a) == Normal(b)) {
+        return true;
+    }
+    std::error_code absent;
+    return std::filesystem::equivalent(std::filesystem::u8path(a),
+                                       std::filesystem::u8path(b), absent);
+}
+
+} // namespace
+
+std::string
+LayerName(const SdfLayerHandle &layer)
+{
+    std::string name = TfGetBaseName(layer->GetIdentifier());
+    if (name.empty() || layer->IsAnonymous()) {
+        name = layer->GetDisplayName();
+    }
+    return name.empty() ? layer->GetIdentifier() : name;
+}
+
+bool
+CanSave(const SdfLayerHandle &layer)
+{
+    // USD asks the file's mode alone, and then its save fails on a file
+    // the system keeps from being written.
+    return layer->PermissionToSave() &&
+           (ArchFileAccess(layer->GetRealPath().c_str(), W_OK) == 0 ||
+            errno == ENOENT);
+}
+
+std::vector<FileLayer>
+FileLayers(const UsdStageRefPtr &stage, const Kept &kept)
+{
+    const SdfLayerHandle root = stage->GetRootLayer();
+    const SdfLayerHandleVector stack = stage->GetLayerStack(false);
+    auto rank = [&](const SdfLayerHandle &layer) {
+        return size_t(std::find(stack.begin(), stack.end(), layer) -
+                      stack.begin());
+    };
+    SdfLayerHandleVector layers = OwnLayers(stage, kept);
     std::sort(layers.begin(), layers.end(),
               [&](const SdfLayerHandle &a, const SdfLayerHandle &b) {
                   const size_t ra = rank(a), rb = rank(b);
@@ -276,33 +324,41 @@ FileLayers(const UsdStageRefPtr &stage)
                                   : a->GetRealPath() < b->GetRealPath();
               });
     std::vector<FileLayer> out;
-    out.reserve(layers.size());
+    out.reserve(layers.size() + 1);
+    if (root->IsAnonymous()) {
+        // A new stage: there is no file until a save as names one.
+        FileLayer entry;
+        entry.name = root->GetDisplayName();
+        entry.dirty = kept.unsaved(root);
+        entry.root = true;
+        out.push_back(std::move(entry));
+    }
     for (const SdfLayerHandle &layer : layers) {
         FileLayer entry;
         entry.path = TfNormPath(layer->GetRealPath());
         entry.name = TfGetBaseName(entry.path);
-        entry.dirty = layer->IsDirty();
+        entry.dirty = kept.unsaved(layer);
         entry.root = layer == root;
-        entry.writable = layer->PermissionToSave();
+        entry.writable = CanSave(layer);
         out.push_back(std::move(entry));
     }
     return out;
 }
 
 bool
-SaveLayers(const UsdStageRefPtr &stage, const std::vector<std::string> &paths,
-           std::string *error)
+SaveLayers(const UsdStageRefPtr &stage, const Kept &kept,
+           const std::vector<std::string> &paths, std::string *error)
 {
     std::vector<std::string> wanted;
     for (const std::string &path : paths) {
         wanted.push_back(TfNormPath(path));
     }
-    const SdfLayerHandle session = stage->GetSessionLayer();
-    for (const SdfLayerHandle &layer : stage->GetUsedLayers(false)) {
-        if (!layer || layer == session || layer->IsAnonymous() ||
-            IsLiveAddress(layer->GetIdentifier())) {
-            continue;
-        }
+    // One layer that does not save keeps none of the others from it.
+    std::string failed;
+    auto fail = [&](const std::string &why) {
+        failed += (failed.empty() ? "" : "; ") + why;
+    };
+    for (const SdfLayerHandle &layer : OwnLayers(stage, kept)) {
         const std::string path = TfNormPath(layer->GetRealPath());
         const auto at = std::find(wanted.begin(), wanted.end(), path);
         if (at == wanted.end()) {
@@ -312,19 +368,51 @@ SaveLayers(const UsdStageRefPtr &stage, const std::vector<std::string> &paths,
         if (!layer->IsDirty()) {
             continue;
         }
-        if (!layer->PermissionToSave()) {
-            *error = TfGetBaseName(path) + " cannot be written";
-            return false;
+        if (!CanSave(layer)) {
+            fail(TfGetBaseName(path) + " is read-only and was not saved");
+            continue;
         }
         TfErrorMark mark;
         if (!layer->Save() || !mark.IsClean()) {
-            *error = Errors(mark, TfGetBaseName(path) + " was not saved");
+            fail(TfGetBaseName(path) +
+                 " was not saved: " + Errors(mark, "its file was not written"));
             mark.Clear();
+        }
+    }
+    for (const std::string &path : wanted) {
+        fail(TfGetBaseName(path) + " is not a layer of the stage");
+    }
+    *error = failed;
+    return failed.empty();
+}
+
+bool
+RootCanMoveTo(const UsdStageRefPtr &stage, const Kept &kept,
+              const std::string &path, std::string *error)
+{
+    const SdfLayerHandle root = stage->GetRootLayer();
+    const std::string file = Normal(path);
+    const std::string name = TfGetBaseName(file);
+    for (const SdfLayerHandle &layer : OwnLayers(stage, kept)) {
+        if (!SameFile(layer->GetRealPath(), file)) {
+            continue;
+        }
+        if (layer != root) {
+            *error = "This stage uses " + name +
+                     " as a layer: save under another name";
+            return false;
+        }
+        if (Normal(root->GetRealPath()) != file) {
+            *error = name + " is another name for the file that is open: use "
+                            "Save, or save under another name";
             return false;
         }
     }
-    if (!wanted.empty()) {
-        *error = TfGetBaseName(wanted.front()) + " is not a layer of the stage";
+    // A layer nothing composes any more can still be open, in an undo step
+    // or another stage; two layers cannot be one file.
+    if (const SdfLayerHandle open = SdfLayer::Find(file);
+        open && open != root) {
+        *error = name + " is open as a layer: save under another name";
         return false;
     }
     return true;
@@ -379,11 +467,6 @@ AdoptRoot(const SdfLayerHandle &root, const std::string &path,
     if (SdfFileFormat::FindByExtension(TfGetExtension(file)) !=
         root->GetFileFormat()) {
         *error = "Save as keeps the file type: ." + root->GetFileExtension();
-        return false;
-    }
-    if (const SdfLayerHandle open = SdfLayer::Find(file);
-        open && open != root) {
-        *error = TfGetBaseName(file) + " is open as a layer";
         return false;
     }
     TfErrorMark mark;

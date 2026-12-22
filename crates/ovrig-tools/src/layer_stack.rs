@@ -570,6 +570,9 @@ mod tests {
     #[test]
     fn the_edits_hud_names_what_is_unsaved_until_a_save() {
         let mut scene = NullScene::new();
+        let dir = std::env::temp_dir().join(format!("ovrig_edits_hud_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        scene.keep_files(&dir).unwrap();
         let mut session = Session::new(scene.time_range());
         session.workspace = "rig.rig";
         let mut tool = LayerStack::default();
@@ -599,6 +602,7 @@ mod tests {
         scene.save_layers(&files).unwrap();
         session.saves += 1;
         assert_eq!(rows(&mut scene, &mut session).len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -38,6 +38,9 @@ pub mod shell;
 pub struct Options {
     /// Root layer to open.
     pub layer: Option<String>,
+    /// With no layer, the built-in demo rig instead of a new stage. It
+    /// has no files. A build without OpenUSD has nothing else.
+    pub demo: bool,
     /// Requested backend.
     pub backend: Backend,
     /// Window size.
@@ -75,6 +78,7 @@ impl Default for Options {
     fn default() -> Options {
         Options {
             layer: None,
+            demo: false,
             backend: Backend::platform_default(),
             size: (1600, 900),
             workspace: "animate".into(),
@@ -89,7 +93,7 @@ impl Default for Options {
 }
 
 impl Options {
-    /// Parses `--layer`, `--backend`, `--size WxH`, `--workspace`,
+    /// Parses `--layer`, `--demo`, `--backend`, `--size WxH`, `--workspace`,
     /// `--present gpu|d3d12|vulkan|metal|cpu`, `--no-vsync`, `--window-frames N` and
     /// `--check-present`, `--script FILE` and `--ui-scale N`.
     pub fn parse(args: impl IntoIterator<Item = String>) -> std::result::Result<Options, String> {
@@ -99,6 +103,7 @@ impl Options {
             let mut value = || args.next().ok_or_else(|| format!("{arg} needs a value"));
             match arg.as_str() {
                 "--layer" => options.layer = Some(value()?),
+                "--demo" => options.demo = true,
                 "--backend" => {
                     options.backend = match value()?.as_str() {
                         "null" => Backend::Null,
@@ -324,7 +329,8 @@ fn view_height(height: u32) -> u32 {
     height.saturating_sub(TIMELINE_HEIGHT).max(1)
 }
 
-fn open_scene(layer: Option<&str>) -> Result<Box<dyn Scene + Send>> {
+fn open_scene(layer: Option<&str>, demo: bool) -> Result<Box<dyn Scene + Send>> {
+    let _ = demo; // a build without OpenUSD has only the demo
     match layer {
         #[cfg(feature = "native-scene")]
         Some(layer) => Ok(Box::new(ovrig_scene::NativeScene::open(layer)?)),
@@ -333,6 +339,9 @@ fn open_scene(layer: Option<&str>) -> Result<Box<dyn Scene + Send>> {
             ovrig_types::Status::Unavailable,
             "opening a stage needs the `native-scene` feature (an OpenUSD build of the C++ tree)",
         )),
+        // A new stage, to work on and save.
+        #[cfg(feature = "native-scene")]
+        None if !demo => Ok(Box::new(ovrig_scene::NativeScene::open("")?)),
         None => Ok(Box::new(NullScene::new())),
     }
 }
@@ -340,7 +349,7 @@ fn open_scene(layer: Option<&str>) -> Result<Box<dyn Scene + Send>> {
 impl App {
     /// Builds the app.
     pub fn new(options: &Options) -> Result<App> {
-        let scene = open_scene(options.layer.as_deref())?;
+        let scene = open_scene(options.layer.as_deref(), options.demo)?;
         let (width, height) = options.size;
         let view_height = view_height(height);
         let (renderer, renderer_note) = ovrig_render::open(
@@ -363,7 +372,7 @@ impl App {
             authored_away: 0,
             authored_before: 0,
             opening: None,
-            opener: |layer| open_scene(Some(layer)),
+            opener: |layer| open_scene(Some(layer), false),
             backend: options.backend,
             window: None,
             warmed: 0,
@@ -628,10 +637,19 @@ impl App {
         self.authored_before = self.authored_here();
         let old = std::mem::replace(&mut self.scene, scene);
         self.authored_away = self.scene.authored();
-        // Closing a stage takes a while too.
-        let _ = std::thread::Builder::new()
-            .name("ovrig-close".into())
-            .spawn(move || drop(old));
+        if self.scene.file_layers().iter().any(|l| l.dirty) {
+            // A file both stages use came with the edits just discarded:
+            // it is read again, when nothing holds it any more.
+            drop(old);
+            if let Err(error) = self.scene.drop_carried_edits() {
+                eprintln!("ovrig: {error}");
+            }
+        } else {
+            // Closing a stage takes a while too.
+            let _ = std::thread::Builder::new()
+                .name("ovrig-close".into())
+                .spawn(move || drop(old));
+        }
         let mut session = Session::new(self.scene.time_range().working());
         let mut host = Host::new(self.scene.as_ref())?;
         host.switch(&mut session, self.session.workspace)?;

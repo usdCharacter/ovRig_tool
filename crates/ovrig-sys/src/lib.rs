@@ -2609,6 +2609,10 @@ extern "C" {
         paths: *const ovrig_str_t,
         count: u32,
     ) -> ovrig_status_t;
+    pub fn ovrig_scene_drop_carried_edits(
+        scene: *mut ovrig_scene_t,
+        out_count: *mut u32,
+    ) -> ovrig_status_t;
     pub fn ovrig_scene_root_assets(
         scene: *mut ovrig_scene_t,
         out_assets: *mut ovrig_root_assets_t,

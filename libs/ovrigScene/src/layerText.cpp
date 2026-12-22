@@ -1,5 +1,7 @@
 #include "layerText.h"
 
+#include "files.h"
+
 #include "pxr/base/tf/errorMark.h"
 #include "pxr/base/tf/pathUtils.h"
 #include "pxr/base/tf/stringUtils.h"
@@ -15,16 +17,6 @@
 namespace ovrig {
 
 namespace {
-
-std::string
-LayerName(const SdfLayerHandle &layer)
-{
-    std::string name = TfGetBaseName(layer->GetIdentifier());
-    if (name.empty() || layer->IsAnonymous()) {
-        name = layer->GetDisplayName();
-    }
-    return name.empty() ? layer->GetIdentifier() : name;
-}
 
 // ---- Scanning exported text --------------------------------------------
 
@@ -644,7 +636,8 @@ DiffPrim(const SdfLayerHandle &edited, const SdfLayerHandle &live,
 } // namespace
 
 std::vector<TextLayer>
-TextLayers(const UsdStageRefPtr &stage)
+TextLayers(const UsdStageRefPtr &stage,
+           const std::function<bool(const SdfLayerHandle &)> &unsaved)
 {
     std::vector<TextLayer> out;
     const SdfLayerHandleVector local = stage->GetLayerStack(true);
@@ -660,10 +653,10 @@ TextLayers(const UsdStageRefPtr &stage)
         entry.name = layer == stage->GetSessionLayer() ? std::string("session")
                                                        : LayerName(layer);
         entry.anonymous = layer->IsAnonymous();
-        entry.writable = layer->PermissionToEdit() &&
-                         (entry.anonymous || layer->PermissionToSave());
+        entry.writable =
+            layer->PermissionToEdit() && (entry.anonymous || CanSave(layer));
         entry.editTarget = layer == target;
-        entry.dirty = layer->IsDirty();
+        entry.dirty = unsaved(layer);
         out.push_back(std::move(entry));
     };
     for (const SdfLayerHandle &layer : local) {
@@ -689,6 +682,27 @@ ScanSpecs(const std::string &text)
     return Scanner(text).Run();
 }
 
+TextError
+ReadErrors(TfErrorMark *mark, const std::string &fallback)
+{
+    TextError found;
+    for (auto it = mark->GetBegin(); it != mark->GetEnd(); ++it) {
+        const std::string commentary = it->GetCommentary();
+        if (Located(commentary, &found)) {
+            break;
+        }
+        if (found.message.empty()) {
+            found.message = commentary;
+        }
+    }
+    mark->Clear();
+    if (found.message.empty()) {
+        found.message = fallback;
+    }
+    std::replace(found.message.begin(), found.message.end(), '\n', ' ');
+    return found;
+}
+
 SdfLayerRefPtr
 ParseText(const std::string &text, TextError *error)
 {
@@ -698,21 +712,7 @@ ParseText(const std::string &text, TextError *error)
     if (parsed && mark.IsClean()) {
         return layer;
     }
-    TextError found;
-    for (auto it = mark.GetBegin(); it != mark.GetEnd(); ++it) {
-        const std::string commentary = it->GetCommentary();
-        if (Located(commentary, &found)) {
-            break;
-        }
-        if (found.message.empty()) {
-            found.message = commentary;
-        }
-    }
-    mark.Clear();
-    if (found.message.empty()) {
-        found.message = "the text could not be parsed";
-    }
-    std::replace(found.message.begin(), found.message.end(), '\n', ' ');
+    const TextError found = ReadErrors(&mark, "the text could not be parsed");
     if (error) {
         *error = found;
     }

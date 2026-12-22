@@ -64,6 +64,7 @@
 #include "pxr/base/vt/dictionary.h"
 #include "pxr/base/vt/types.h"
 #include "pxr/base/vt/value.h"
+#include "pxr/usd/ar/resolver.h"
 #include "pxr/usd/sdf/attributeSpec.h"
 #include "pxr/usd/sdf/changeBlock.h"
 #include "pxr/usd/sdf/copyUtils.h"
@@ -169,9 +170,41 @@ struct FieldOpinion {
     }
 };
 
-// A whole prim spec of one layer, kept in an anonymous layer, or its absence.
+// The highest spec on the way to `path` that the layer does not hold, `path`
+// itself among them; empty when it holds them all. What an edit of `path`
+// makes on its way there is this and what is under it.
+SdfPath
+HighestMissing(const SdfLayerHandle &layer, const SdfPath &path)
+{
+    SdfPath missing;
+    for (SdfPath at = path;
+         layer && !at.IsEmpty() && at != SdfPath::AbsoluteRootPath() &&
+         !layer->HasSpec(at);
+         at = at.GetParentPath()) {
+        missing = at;
+    }
+    return missing;
+}
+
+// A whole spec of one layer, a prim's or a property's, kept in an anonymous
+// layer with its place among its siblings, or its absence.
 struct PrimSnapshot {
     SdfLayerRefPtr copy;
+    size_t place = 0;
+
+    // The names beside `path` in its parent's list, `path`'s among them.
+    static TfTokenVector Siblings(const SdfLayerHandle &layer,
+                                  const SdfPath &path)
+    {
+        return layer->GetFieldAs<TfTokenVector>(path.GetParentPath(),
+                                                ListField(path));
+    }
+
+    static const TfToken &ListField(const SdfPath &path)
+    {
+        return path.IsPropertyPath() ? SdfChildrenKeys->PropertyChildren
+                                     : SdfChildrenKeys->PrimChildren;
+    }
 
     static void Copy(const SdfLayerHandle &from, const SdfLayerHandle &to,
                      const SdfPath &path)
@@ -189,6 +222,10 @@ struct PrimSnapshot {
         if (layer && layer->GetObjectAtPath(path)) {
             snapshot.copy = SdfLayer::CreateAnonymous("ovrigUndo");
             Copy(layer, snapshot.copy, path);
+            const TfTokenVector siblings = Siblings(layer, path);
+            snapshot.place = size_t(std::find(siblings.begin(), siblings.end(),
+                                              path.GetNameToken()) -
+                                    siblings.begin());
         }
         return snapshot;
     }
@@ -196,6 +233,17 @@ struct PrimSnapshot {
     void Restore(const SdfLayerHandle &layer, const SdfPath &path) const
     {
         if (!layer) {
+            return;
+        }
+        if (copy) {
+            // Copied over the spec that is there, which so keeps its place:
+            // siblings run in their order. One that is gone comes back at
+            // the place it had.
+            const bool there = layer->HasSpec(path);
+            Copy(copy, layer, path);
+            if (!there) {
+                MoveTo(layer, path);
+            }
             return;
         }
         if (SdfPropertySpecHandle property = layer->GetPropertyAtPath(path)) {
@@ -210,8 +258,33 @@ struct PrimSnapshot {
                 layer->RemoveRootPrim(existing);
             }
         }
-        if (copy) {
-            Copy(copy, layer, path);
+    }
+
+private:
+    // Puts the spec just made, the last of its siblings, at `place`.
+    void MoveTo(const SdfLayerHandle &layer, const SdfPath &path) const
+    {
+        const TfToken name = path.GetNameToken();
+        TfTokenVector order = Siblings(layer, path);
+        const auto at = std::find(order.begin(), order.end(), name);
+        if (at == order.end() || place >= size_t(at - order.begin())) {
+            return;
+        }
+        order.erase(at);
+        order.insert(order.begin() + place, name);
+        const SdfPath parent = path.GetParentPath();
+        if (!path.IsPropertyPath()) {
+            ovrig::SetChildOrder(layer, parent, order);
+        } else if (const SdfPrimSpecHandle owner =
+                       layer->GetPrimAtPath(parent)) {
+            SdfPropertySpecHandleVector properties;
+            for (const TfToken &each : order) {
+                if (const SdfPropertySpecHandle property =
+                        layer->GetPropertyAtPath(parent.AppendProperty(each))) {
+                    properties.push_back(property);
+                }
+            }
+            owner->SetProperties(properties);
         }
     }
 };
@@ -232,6 +305,46 @@ struct Change {
     bool order = false;
     std::vector<TfToken> orderBefore;
     std::vector<TfToken> orderAfter;
+    // The highest spec the operation makes, if it makes any, and all it
+    // held when the operation was done.
+    SdfPath made;
+    PrimSnapshot whole;
+
+    // Names the field about to change and keeps what it holds.
+    void Begin(FieldOpinion opinion)
+    {
+        field = std::move(opinion);
+        before = field.Read();
+        made = HighestMissing(field.layer, field.spec);
+    }
+
+    // Names the spec about to change and keeps it as it is.
+    void Begin(const SdfLayerHandle &in, const SdfPath &path)
+    {
+        prim = true;
+        layer = in;
+        primPath = path;
+        primBefore = PrimSnapshot::Take(layer, primPath);
+        made = HighestMissing(layer, primPath);
+    }
+
+    // An operation that made specs on its way is undone by taking them
+    // away, not by leaving them empty. Not in a live session's layer, where
+    // the others may have put more in them since.
+    void Settle()
+    {
+        const SdfLayerHandle in = Layer();
+        if (!order && in && !ovrig::IsLiveLayer(in) &&
+            (made.IsPrimPath() || made.IsPropertyPath()) && in->HasSpec(made)) {
+            whole = PrimSnapshot::Take(in, made);
+        }
+    }
+
+    // The layer the change is in.
+    SdfLayerHandle Layer() const
+    {
+        return order || prim ? layer : field.layer;
+    }
 
     // Whether the operation got as far as naming what it changes.
     bool Began() const
@@ -248,11 +361,16 @@ struct Change {
         } else {
             field.Write(before);
         }
+        if (whole.copy) {
+            TakeAway();
+        }
     }
 
     void Redo() const
     {
-        if (order) {
+        if (whole.copy) {
+            whole.Restore(Layer(), made);
+        } else if (order) {
             ovrig::SetChildOrder(layer, primPath, orderAfter);
         } else if (prim) {
             primAfter.Restore(layer, primPath);
@@ -260,11 +378,43 @@ struct Change {
             field.Write(after);
         }
     }
+
+private:
+    // Removes the specs made, from the lowest up while they are empty and
+    // all at once: the stage then neither composes the prims again nor
+    // resyncs the property, either of which would build the rig anew.
+    void TakeAway() const
+    {
+        const SdfChangeBlock block;
+        const SdfLayerHandle in = Layer();
+        SdfPath at = prim ? primPath : field.spec;
+        if (const SdfPropertySpecHandle property = in->GetPropertyAtPath(at)) {
+            in->RemovePropertyIfHasOnlyRequiredFields(property);
+        }
+        for (at = at.GetPrimPath();
+             made.IsPrimPath() && at.HasPrefix(made) && !at.IsEmpty();
+             at = at.GetParentPath()) {
+            if (const SdfPrimSpecHandle spec = in->GetPrimAtPath(at)) {
+                in->RemovePrimIfInert(spec);
+            }
+        }
+        if (in->HasSpec(made)) {
+            PrimSnapshot().Restore(in, made);
+        }
+    }
 };
 
 struct Step {
     std::string label;
     std::vector<Change> changes;
+    uint64_t serial = 0; // never 0 for a step taken, and never used again
+
+    bool Touches(const SdfLayerHandle &layer) const
+    {
+        return std::any_of(
+            changes.begin(), changes.end(),
+            [&](const Change &change) { return change.Layer() == layer; });
+    }
 };
 
 // An operation as recorded before commit.
@@ -894,6 +1044,82 @@ struct ovrig_scene : public TfWeakBase {
     std::deque<ovrig_change_t> changes;
     std::vector<Step> undo;
     std::vector<Step> redo;
+    uint64_t steps = 0; // how many have been taken, undone ones too
+    // The serial of the last step on each layer when its file last held the
+    // layer as it was: at the open, 0, unless the layer came with edits.
+    std::map<SdfLayerHandle, uint64_t> savedAt;
+    TfNotice::Key savedKey;
+
+    void Record(Step step)
+    {
+        step.serial = ++steps;
+        undo.push_back(std::move(step));
+        redo.clear();
+    }
+
+    // The serial of the last step standing that changed `layer`, or 0.
+    uint64_t LastStepOn(const SdfLayerHandle &layer) const
+    {
+        for (auto it = undo.rbegin(); it != undo.rend(); ++it) {
+            if (it->Touches(layer)) {
+                return it->serial;
+            }
+        }
+        return 0;
+    }
+
+    // Whether the layer holds edits its file does not. USD calls a layer
+    // dirty from its first change to its next save; one whose edits were
+    // all undone, or done again, is back at what its file holds.
+    bool Unsaved(const SdfLayerHandle &layer) const
+    {
+        if (!layer || !layer->IsDirty()) {
+            return false;
+        }
+        const auto it = savedAt.find(layer);
+        return LastStepOn(layer) != (it == savedAt.end() ? 0 : it->second);
+    }
+
+    // The notice does not say which layer it was: a clean one is as its
+    // file is.
+    void OnLayerSaved(const SdfNotice::LayerDidSaveLayerToFile &)
+    {
+        SdfLayerHandleVector layers = stage->GetUsedLayers();
+        const SdfLayerHandleVector muted = MutedLayers();
+        layers.insert(layers.end(), muted.begin(), muted.end());
+        for (const SdfLayerHandle &layer : layers) {
+            if (layer && !layer->IsDirty()) {
+                savedAt[layer] = LastStepOn(layer);
+            }
+        }
+    }
+
+    // Forgets the undo steps. A layer with edits keeps being unsaved.
+    void DropSteps()
+    {
+        for (const SdfLayerHandle &layer : stage->GetUsedLayers()) {
+            savedAt[layer] = Unsaved(layer) ? UINT64_MAX : 0;
+        }
+        undo.clear();
+        redo.clear();
+    }
+
+    // The layers kept for the mute, which the stage does not count as its
+    // own while it lasts.
+    SdfLayerHandleVector MutedLayers() const
+    {
+        SdfLayerHandleVector out;
+        for (const auto &entry : heldMuted) {
+            out.insert(out.end(), entry.second.begin(), entry.second.end());
+        }
+        return out;
+    }
+
+    ovrig::Kept Kept() const
+    {
+        return {MutedLayers(),
+                [this](const SdfLayerHandle &layer) { return Unsaved(layer); }};
+    }
     // The joined live session's layer, or null.
     ovrig::LiveLink *live = nullptr;
     std::string liveIdentifier; // ovrig_scene_live_info's answer
@@ -1353,7 +1579,8 @@ struct ovrig_scene : public TfWeakBase {
     {
         LayerEntry entry;
         entry.identifier = identifier;
-        entry.name = TfGetBaseName(identifier);
+        entry.name =
+            layer ? ovrig::LayerName(layer) : TfGetBaseName(identifier);
         if (entry.name.empty()) {
             entry.name = identifier;
         }
@@ -1363,7 +1590,7 @@ struct ovrig_scene : public TfWeakBase {
         entry.info.muted = muted;
         entry.info.hidden = hidden;
         entry.info.missing = !layer;
-        entry.info.dirty = layer && layer->IsDirty();
+        entry.info.dirty = Unsaved(layer);
         entry.info.edit_target =
             layer && !muted && !hidden &&
             SdfLayerHandle(layer) == stage->GetEditTarget().GetLayer();
@@ -1414,13 +1641,10 @@ struct ovrig_scene : public TfWeakBase {
         std::set<std::pair<int, std::string>> claimed;
         for (const SdfPrimSpecHandle &spec : prim.GetPrimStack()) {
             const SdfLayerHandle layer = spec->GetLayer();
-            std::string layerName =
+            const std::string layerName =
                 layer == SdfLayerHandle(stage->GetSessionLayer())
                     ? std::string("session")
-                    : TfGetBaseName(layer->GetIdentifier());
-            if (layerName.empty()) {
-                layerName = layer->GetIdentifier();
-            }
+                    : ovrig::LayerName(layer);
             const uint32_t index = TreeIndex(layer);
             auto push = [&](ovrig_opinion_kind_t kind, const std::string &key,
                             const OpinionValue &value, size_t samples,
@@ -2171,6 +2395,18 @@ struct ovrig_scene : public TfWeakBase {
         return b;
     }
 
+    // Whether the edit target gives the attribute a value: a default,
+    // samples or a spline that clearing it would take away.
+    bool HoldsValue(const SdfPath &attribute)
+    {
+        const UsdEditTarget &target = stage->GetEditTarget();
+        const SdfPath spec = target.MapToSpecPath(Authoritative(attribute));
+        const SdfLayerHandle &layer = target.GetLayer();
+        return layer && (layer->HasField(spec, SdfFieldKeys->Default) ||
+                         layer->HasField(spec, SdfFieldKeys->TimeSamples) ||
+                         layer->HasField(spec, SdfFieldKeys->Spline));
+    }
+
     double Avar(const UsdPrim &prim, const char *name, double fallback)
     {
         const TfToken token(name);
@@ -2229,6 +2465,7 @@ ApplyLayerKey(ovrig_scene &scene, const PendingOp &op,
         // as one change of its spec.
         const SdfPath primPath = target.MapToSpecPath(key.moverPath);
         const PrimSnapshot before = PrimSnapshot::Take(layer, primPath);
+        const SdfPath made = HighestMissing(layer, primPath);
         Change keyed;
         ovrig_status_t status = OVRIG_OK;
         if (!ovrig::EnableLayerMover(key, op.time)) {
@@ -2248,13 +2485,11 @@ ApplyLayerKey(ovrig_scene &scene, const PendingOp &op,
         out->layer = layer;
         out->primPath = primPath;
         out->primBefore = before;
+        out->made = made;
         out->primAfter = PrimSnapshot::Take(layer, primPath);
         return OVRIG_OK;
     }
-    out->prim = true;
-    out->layer = layer;
-    out->primPath = target.MapToSpecPath(key.moverPath);
-    out->primBefore = PrimSnapshot::Take(layer, out->primPath);
+    out->Begin(layer, target.MapToSpecPath(key.moverPath));
     if (!ovrig::CreateLayerMover(scene.stage, key, op.path)) {
         return Fail(OVRIG_ERROR,
                     "edit: could not make " + key.moverPath.GetString());
@@ -2283,11 +2518,8 @@ ApplyAnimLayer(ovrig_scene &scene, const PendingOp &op,
         return Fail(OVRIG_NOT_FOUND,
                     "edit: " + op.path.GetString() + " is not in a rig");
     }
-    out->prim = true;
-    out->layer = layer;
-    out->primPath = scene.stage->GetEditTarget().MapToSpecPath(
-        ovrig::AnimLayerScopePath(stack.rig));
-    out->primBefore = PrimSnapshot::Take(layer, out->primPath);
+    out->Begin(layer, scene.stage->GetEditTarget().MapToSpecPath(
+                          ovrig::AnimLayerScopePath(stack.rig)));
     std::string why;
     bool done = false;
     switch (ovrig_anim_layer_op_t(op.index)) {
@@ -2405,11 +2637,10 @@ ApplyWeight(ovrig_scene &scene, const PendingOp &op,
     }
     const bool ran = bool(rig->frame);
     const SdfPath rigPath = rig->path;
-    out->prim = true;
-    out->layer = layer;
-    out->primPath = scene.stage->GetEditTarget().MapToSpecPath(
-        ovrig::WeightEditIsLocal(edit.op) && node ? node.GetPath() : rigPath);
-    out->primBefore = PrimSnapshot::Take(layer, out->primPath);
+    out->Begin(layer,
+               scene.stage->GetEditTarget().MapToSpecPath(
+                   ovrig::WeightEditIsLocal(edit.op) && node ? node.GetPath()
+                                                             : rigPath));
     std::string why;
     if (!ovrig::ApplyWeightEdit(scene.stage,
                                 scene.stage->GetPrimAtPath(rigPath), mover,
@@ -2447,10 +2678,7 @@ ApplySkinWeights(ovrig_scene &scene, const PendingOp &op,
     }
     const bool ran = bool(rig->frame);
     const SdfPath rigPath = rig->path;
-    out->prim = true;
-    out->layer = layer;
-    out->primPath = scene.stage->GetEditTarget().MapToSpecPath(op.path);
-    out->primBefore = PrimSnapshot::Take(layer, out->primPath);
+    out->Begin(layer, scene.stage->GetEditTarget().MapToSpecPath(op.path));
     std::string why;
     if (!ovrig::ApplySkinEdit(mover, edit, &why)) {
         return Fail(OVRIG_INVALID_ARGUMENT, "edit: joint weights: " + why);
@@ -2490,10 +2718,7 @@ ApplySubset(ovrig_scene &scene, const PendingOp &op,
             root = root.GetParentPath();
         }
     }
-    out->prim = true;
-    out->layer = layer;
-    out->primPath = root;
-    out->primBefore = PrimSnapshot::Take(layer, root);
+    out->Begin(layer, root);
     std::string why;
     if (!ovrig::ApplySubsetEdit(mesh, layer, edit, &why)) {
         return Fail(OVRIG_INVALID_ARGUMENT,
@@ -2563,8 +2788,7 @@ ApplyValue(ovrig_scene &scene, const PendingOp &op, const SdfLayerHandle &layer,
         number = op.values[0];
         TsSpline spline = ovrig::CurveSpline(attr);
         ovrig::AuthorKey(&spline, op.time, number);
-        out->field = FieldOpinion{layer, spec, SdfFieldKeys->Spline};
-        out->before = out->field.Read();
+        out->Begin(FieldOpinion{layer, spec, SdfFieldKeys->Spline});
         if (!ovrig::WriteCurve(attr, false, spline)) {
             return Fail(OVRIG_ERROR,
                         "edit: could not key " + op.path.GetString());
@@ -2572,9 +2796,8 @@ ApplyValue(ovrig_scene &scene, const PendingOp &op, const SdfLayerHandle &layer,
         out->after = out->field.Read();
         return OVRIG_OK;
     }
-    out->field = FieldOpinion{layer, spec, SdfFieldKeys->Default, sample,
-                              sample ? op.time : 0.0};
-    out->before = out->field.Read();
+    out->Begin(FieldOpinion{layer, spec, SdfFieldKeys->Default, sample,
+                            sample ? op.time : 0.0});
     if (!attr.Set(value,
                   sample ? UsdTimeCode(op.time) : UsdTimeCode::Default())) {
         return Fail(OVRIG_ERROR, "edit: could not set " + op.path.GetString());
@@ -2588,15 +2811,32 @@ ApplyTargets(ovrig_scene &scene, const PendingOp &op,
              const SdfLayerHandle &layer, const SdfPath &spec, Change *out)
 {
     if (UsdRelationship rel = scene.stage->GetRelationshipAtPath(op.path)) {
-        out->field = FieldOpinion{layer, spec, SdfFieldKeys->TargetPaths};
-        out->before = out->field.Read();
+        out->Begin(FieldOpinion{layer, spec, SdfFieldKeys->TargetPaths});
         if (!rel.SetTargets(op.targets)) {
             return Fail(OVRIG_ERROR, "edit: could not set targets of " +
                                          op.path.GetString());
         }
     } else if (UsdAttribute attr = scene.stage->GetAttributeAtPath(op.path)) {
-        out->field = FieldOpinion{layer, spec, SdfFieldKeys->ConnectionPaths};
-        out->before = out->field.Read();
+        SdfPathVector had;
+        attr.GetConnections(&had);
+        for (const SdfPath &target : op.targets) {
+            // USD takes a connection between any two attributes. One whose
+            // value could never arrive is refused here.
+            const UsdAttribute source = scene.stage->GetAttributeAtPath(target);
+            if (source &&
+                std::find(had.begin(), had.end(), target) == had.end() &&
+                !VtValue::CanCastFromTypeidToTypeid(
+                    source.GetTypeName().GetType().GetTypeid(),
+                    attr.GetTypeName().GetType().GetTypeid())) {
+                return Fail(OVRIG_INVALID_ARGUMENT,
+                            "edit: " + source.GetName().GetString() + " is " +
+                                source.GetTypeName().GetAsToken().GetString() +
+                                " and " + attr.GetName().GetString() + " is " +
+                                attr.GetTypeName().GetAsToken().GetString() +
+                                ": they do not connect");
+            }
+        }
+        out->Begin(FieldOpinion{layer, spec, SdfFieldKeys->ConnectionPaths});
         if (!attr.SetConnections(op.targets)) {
             return Fail(OVRIG_ERROR,
                         "edit: could not connect " + op.path.GetString());
@@ -2613,10 +2853,7 @@ ovrig_status_t
 ApplyPrim(ovrig_scene &scene, const PendingOp &op, const SdfLayerHandle &layer,
           const SdfPath &spec, Change *out)
 {
-    out->prim = true;
-    out->layer = layer;
-    out->primPath = spec;
-    out->primBefore = PrimSnapshot::Take(layer, spec);
+    out->Begin(layer, spec);
     if (op.kind == PendingOp::Define) {
         if (!scene.stage->DefinePrim(op.path, op.typeName)) {
             return Fail(OVRIG_ERROR,
@@ -2650,10 +2887,7 @@ ApplyAddOperator(ovrig_scene &scene, const PendingOp &op,
         return Fail(OVRIG_ERROR,
                     "edit: there is already a prim at " + op.path.GetString());
     }
-    out->prim = true;
-    out->layer = layer;
-    out->primPath = spec;
-    out->primBefore = PrimSnapshot::Take(layer, spec);
+    out->Begin(layer, spec);
     const UsdPrim prim = scene.stage->DefinePrim(op.path, op.typeName);
     const bool made =
         prim && prim.AddAppliedSchema(rigExec::SchemaType::RigExecMoverAPI) &&
@@ -2684,10 +2918,7 @@ ApplyCreateAttribute(ovrig_scene &scene, const PendingOp &op,
                                                 op.path.GetString() + " as " +
                                                 op.typeName.GetString());
     }
-    out->prim = true;
-    out->layer = layer;
-    out->primPath = spec;
-    out->primBefore = PrimSnapshot::Take(layer, spec);
+    out->Begin(layer, spec);
     if (!prim.GetAttribute(op.path.GetNameToken()) &&
         !prim.CreateAttribute(op.path.GetNameToken(), type, false)) {
         return Fail(OVRIG_ERROR,
@@ -2705,8 +2936,7 @@ ApplyTimeCode(ovrig_scene &scene, const PendingOp &op, Change *out)
     if (!root) {
         return Fail(OVRIG_ERROR, "edit: the stage has no root layer");
     }
-    out->field = FieldOpinion{root, SdfPath::AbsoluteRootPath(), op.field};
-    out->before = out->field.Read();
+    out->Begin(FieldOpinion{root, SdfPath::AbsoluteRootPath(), op.field});
     out->field.Write(VtValue(op.values.at(0)));
     out->after = out->field.Read();
     return OVRIG_OK;
@@ -2720,8 +2950,7 @@ ApplySetActive(ovrig_scene &scene, const PendingOp &op,
     if (!prim) {
         return Fail(OVRIG_NOT_FOUND, "edit: no prim " + op.path.GetString());
     }
-    out->field = FieldOpinion{layer, spec, SdfFieldKeys->Active};
-    out->before = out->field.Read();
+    out->Begin(FieldOpinion{layer, spec, SdfFieldKeys->Active});
     if (!prim.SetActive(op.active)) {
         return Fail(OVRIG_ERROR,
                     "edit: could not set active on " + op.path.GetString());
@@ -2759,8 +2988,7 @@ ApplyMoveChild(ovrig_scene &scene, const PendingOp &op,
         }
     }
     order.insert(at, child);
-    out->field = FieldOpinion{layer, spec, SdfFieldKeys->PrimOrder};
-    out->before = out->field.Read();
+    out->Begin(FieldOpinion{layer, spec, SdfFieldKeys->PrimOrder});
     if (op.path.IsAbsoluteRootPath()) {
         layer->SetRootPrimOrder(order);
     } else {
@@ -2785,8 +3013,7 @@ ApplyClear(ovrig_scene &scene, const PendingOp &op, const SdfLayerHandle &layer,
         return Fail(OVRIG_NOT_FOUND,
                     "edit: no attribute " + op.path.GetString());
     }
-    out->field = FieldOpinion{layer, spec, op.field};
-    out->before = out->field.Read();
+    out->Begin(FieldOpinion{layer, spec, op.field});
     if (!out->before.IsEmpty()) {
         layer->EraseField(spec, op.field);
     }
@@ -2825,8 +3052,7 @@ ApplyClearOpinion(ovrig_scene &scene, const PendingOp &op, Change *out)
                                              op.path.GetString());
         }
     }
-    out->field = FieldOpinion{op.layer, spec, op.field};
-    out->before = out->field.Read();
+    out->Begin(FieldOpinion{op.layer, spec, op.field});
     if (out->before.IsEmpty() && op.opinion != OVRIG_OPINION_ATTRIBUTE) {
         return Fail(OVRIG_NOT_FOUND, "edit: " + where + " has no " +
                                          op.field.GetString() + " opinion on " +
@@ -2859,10 +3085,7 @@ ApplyRemoveSpec(ovrig_scene &scene, const PendingOp &op, Change *out)
         return Fail(OVRIG_NOT_FOUND, "edit: " + where + " has no spec for " +
                                          op.path.GetString());
     }
-    out->prim = true;
-    out->layer = op.layer;
-    out->primPath = spec;
-    out->primBefore = PrimSnapshot::Take(op.layer, spec);
+    out->Begin(op.layer, spec);
     // A snapshot of nothing, put back, takes the spec away.
     PrimSnapshot().Restore(op.layer, spec);
     out->primAfter = PrimSnapshot::Take(op.layer, spec);
@@ -3040,8 +3263,7 @@ ApplyArcItem(ovrig_scene &scene, const PendingOp &op, Change *out)
                                          op.path.GetString());
     }
     const TfToken &field = ArcField(op.arcKind);
-    out->field = FieldOpinion{op.layer, spec, field};
-    out->before = out->field.Read();
+    out->Begin(FieldOpinion{op.layer, spec, field});
     ovrig_status_t status = OVRIG_OK;
     switch (op.arcKind) {
     case OVRIG_ARC_REFERENCE:
@@ -3078,13 +3300,9 @@ ApplyAddArc(const PendingOp &op, const SdfLayerHandle &layer,
                !layer->GetPrimAtPath(root.GetParentPath())) {
             root = root.GetParentPath();
         }
-        out->prim = true;
-        out->layer = layer;
-        out->primPath = root;
-        out->primBefore = PrimSnapshot::Take(layer, root);
+        out->Begin(layer, root);
     } else {
-        out->field = FieldOpinion{layer, spec, field};
-        out->before = out->field.Read();
+        out->Begin(FieldOpinion{layer, spec, field});
     }
     const SdfPrimSpecHandle primSpec = SdfCreatePrimInLayer(layer, spec);
     if (!primSpec) {
@@ -3346,10 +3564,7 @@ ApplyCurve(ovrig_scene &scene, const PendingOp &op, const SdfLayerHandle &layer,
            !layer->GetPrimAtPath(root.GetParentPath())) {
         root = root.GetParentPath();
     }
-    out->prim = true;
-    out->layer = layer;
-    out->primPath = root;
-    out->primBefore = PrimSnapshot::Take(layer, root);
+    out->Begin(layer, root);
     if (hold) {
         VtValue value;
         UsdAttribute writable = attr;
@@ -3735,13 +3950,50 @@ ovrig_scene_last_error(void)
     return View(tLastError);
 }
 
+extern "C++" {
+namespace {
+
+// A stage with nothing on it: a root layer in memory, two seconds long and
+// in the units of a character rig.
+UsdStageRefPtr
+NewStage()
+{
+    const UsdStageRefPtr stage = UsdStage::CreateInMemory("untitled.usda");
+    if (stage) {
+        stage->SetStartTimeCode(1);
+        stage->SetEndTimeCode(48);
+        stage->SetTimeCodesPerSecond(24);
+        UsdGeomSetStageUpAxis(stage, UsdGeomTokens->y);
+        UsdGeomSetStageMetersPerUnit(stage, 0.01);
+    }
+    return stage;
+}
+
+// Why the stage did not open, in words for its reader.
+std::string
+WhyNotOpen(const std::string &path, TfErrorMark *mark)
+{
+    if (ArGetResolver().Resolve(path).empty()) {
+        mark->Clear();
+        return "there is no such file";
+    }
+    const ovrig::TextError error =
+        ovrig::ReadErrors(mark, "it is not a file USD can read");
+    if (error.line == 0) {
+        // USD's own words for a file it cannot read are its own names.
+        return "it is not a file USD can read";
+    }
+    return "line " + std::to_string(error.line) + ": " + error.message;
+}
+
+} // namespace
+} // extern "C++"
+
 ovrig_status_t
 ovrig_scene_open(const ovrig_scene_desc_t *desc, ovrig_scene_t **out_scene)
 {
-    if (!desc || !out_scene || !desc->root_layer.data ||
-        desc->root_layer.size == 0) {
-        return Fail(OVRIG_INVALID_ARGUMENT,
-                    "ovrig_scene_open: missing root layer");
+    if (!desc || !out_scene) {
+        return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_scene_open: null");
     }
     *out_scene = nullptr;
     if (desc->abi_version != OVRIG_ABI_VERSION) {
@@ -3758,10 +4010,14 @@ ovrig_scene_open(const ovrig_scene_desc_t *desc, ovrig_scene_t **out_scene)
 #endif
     ovrig::RegisterLivePlugin();
     const std::string path = Text(desc->root_layer);
-    UsdStageRefPtr stage = UsdStage::Open(
-        path, desc->load_payloads ? UsdStage::LoadAll : UsdStage::LoadNone);
+    TfErrorMark mark;
+    const UsdStageRefPtr stage =
+        path.empty()
+            ? NewStage()
+            : UsdStage::Open(path, desc->load_payloads ? UsdStage::LoadAll
+                                                       : UsdStage::LoadNone);
     if (!stage) {
-        return Fail(OVRIG_NOT_FOUND, "ovrig_scene_open: cannot open " + path);
+        return Fail(OVRIG_NOT_FOUND, WhyNotOpen(path, &mark));
     }
     auto scene = std::make_unique<ovrig_scene>();
     scene->stage = stage;
@@ -3770,11 +4026,19 @@ ovrig_scene_open(const ovrig_scene_desc_t *desc, ovrig_scene_t **out_scene)
     }
     scene->FindRigs();
     scene->RefreshLayers();
+    // Edits another stage has not saved are in a layer the two share.
+    for (const SdfLayerHandle &layer : stage->GetUsedLayers()) {
+        if (layer->IsDirty() && !layer->IsAnonymous()) {
+            scene->savedAt[layer] = UINT64_MAX;
+        }
+    }
     scene->noticeKey = TfNotice::Register(TfCreateWeakPtr(scene.get()),
                                           &ovrig_scene::OnObjectsChanged,
                                           UsdStageWeakPtr(stage));
     scene->layersKey = TfNotice::Register(TfCreateWeakPtr(scene.get()),
                                           &ovrig_scene::OnLayersChanged);
+    scene->savedKey = TfNotice::Register(TfCreateWeakPtr(scene.get()),
+                                         &ovrig_scene::OnLayerSaved);
     // Ownership passes to the caller until ovrig_scene_close.
     *out_scene = scene.release();
     return OVRIG_OK;
@@ -3787,6 +4051,7 @@ ovrig_scene_close(ovrig_scene_t *scene)
     if (owned) {
         TfNotice::Revoke(owned->noticeKey);
         TfNotice::Revoke(owned->layersKey);
+        TfNotice::Revoke(owned->savedKey);
         ovrig::LeaveLive(owned->stage, owned->live);
     }
 }
@@ -5493,7 +5758,7 @@ ovrig_scene_pose_channels(ovrig_scene_t *scene, ovrig_path_id_t prim,
     for (const UsdAttribute &attr : usdPrim.GetAttributes()) {
         if (!IsPoseChannelName(attr.GetName().GetString()) ||
             driven.count(attr.GetPath()) ||
-            (authored_only && !attr.HasAuthoredValue())) {
+            (authored_only && !scene->HoldsValue(attr.GetPath()))) {
             continue;
         }
         ids.push_back(scene->InternPath(attr.GetPath()));
@@ -7151,7 +7416,14 @@ ovrig_scene_set_layer_muted(ovrig_scene_t *scene, uint32_t layer_index,
         return OVRIG_OK;
     }
     if (muted) {
+        // A layer with edits that only the muted one references would go
+        // with them too.
         std::vector<SdfLayerRefPtr> held;
+        for (const SdfLayerHandle &layer : scene->stage->GetUsedLayers()) {
+            if (scene->Unsaved(layer)) {
+                held.push_back(layer);
+            }
+        }
         const auto &tree = scene->layerTree;
         for (size_t i = layer_index; i < tree.size(); ++i) {
             if (i > layer_index && tree[i].info.depth <= entry->info.depth) {
@@ -7186,7 +7458,7 @@ ovrig_scene_file_layers(ovrig_scene_t *scene, ovrig_file_layer_t *out_layers,
     if (!scene || !out_count || (capacity && !out_layers)) {
         return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_scene_file_layers: null");
     }
-    scene->fileLayers = ovrig::FileLayers(scene->stage);
+    scene->fileLayers = ovrig::FileLayers(scene->stage, scene->Kept());
     const auto &layers = scene->fileLayers;
     *out_count = uint32_t(layers.size());
     for (size_t i = 0; i < std::min<size_t>(layers.size(), capacity); ++i) {
@@ -7214,11 +7486,47 @@ ovrig_scene_save_layers(ovrig_scene_t *scene, const ovrig_str_t *paths,
         return held;
     }
     std::string error;
-    if (!ovrig::SaveLayers(scene->stage, wanted, &error)) {
-        return Fail(OVRIG_ERROR, "ovrig_scene_save_layers: " + error);
+    if (!ovrig::SaveLayers(scene->stage, scene->Kept(), wanted, &error)) {
+        return Fail(OVRIG_ERROR, error);
     }
     // The session's copy is sent on its own; this asks for what is held back.
     ovrig::FlushLive(scene->live);
+    return OVRIG_OK;
+}
+
+ovrig_status_t
+ovrig_scene_drop_carried_edits(ovrig_scene_t *scene, uint32_t *out_count)
+{
+    if (!scene) {
+        return Fail(OVRIG_INVALID_ARGUMENT,
+                    "ovrig_scene_drop_carried_edits: null");
+    }
+    uint32_t count = 0;
+    std::string failed;
+    for (auto &entry : scene->savedAt) {
+        if (entry.second != UINT64_MAX || !entry.first) {
+            continue;
+        }
+        TfErrorMark mark;
+        if (entry.first->Reload(true) && mark.IsClean()) {
+            entry.second = scene->LastStepOn(entry.first);
+            ++count;
+        } else {
+            failed = entry.first->GetDisplayName();
+            mark.Clear();
+        }
+    }
+    if (count) {
+        scene->FindRigs();
+        scene->RefreshLayers();
+        scene->Push(OVRIG_CHANGE_LAYERS, SdfPath::AbsoluteRootPath());
+    }
+    if (out_count) {
+        *out_count = count;
+    }
+    if (!failed.empty()) {
+        return Fail(OVRIG_ERROR, failed + " could not be read again");
+    }
     return OVRIG_OK;
 }
 
@@ -7246,9 +7554,13 @@ ovrig_scene_export_root(ovrig_scene_t *scene, ovrig_str_t to,
         return held;
     }
     std::string error;
+    if (anchor.size && !ovrig::RootCanMoveTo(scene->stage, scene->Kept(),
+                                             Text(anchor), &error)) {
+        return Fail(OVRIG_ERROR, error);
+    }
     if (!ovrig::ExportRoot(scene->stage->GetRootLayer(), Text(to), Text(anchor),
                            &error)) {
-        return Fail(OVRIG_ERROR, "ovrig_scene_export_root: " + error);
+        return Fail(OVRIG_ERROR, error);
     }
     return OVRIG_OK;
 }
@@ -7264,12 +7576,13 @@ ovrig_scene_adopt_root(ovrig_scene_t *scene, ovrig_str_t path)
     }
     std::string error;
     const bool adopted =
+        ovrig::RootCanMoveTo(scene->stage, scene->Kept(), Text(path), &error) &&
         ovrig::AdoptRoot(scene->stage->GetRootLayer(), Text(path), &error);
     // A refusal may still have written the layer's asset paths again.
     scene->RefreshLayers();
     scene->Push(OVRIG_CHANGE_LAYERS, SdfPath::AbsoluteRootPath());
     if (!adopted) {
-        return Fail(OVRIG_ERROR, "ovrig_scene_adopt_root: " + error);
+        return Fail(OVRIG_ERROR, error);
     }
     return OVRIG_OK;
 }
@@ -7418,11 +7731,14 @@ ovrig_edit_clear(ovrig_edit_t *edit, ovrig_path_id_t attribute)
     }
     // A proxy avar is edited, keyed and cleared at its source.
     op.path = edit->scene->Authoritative(op.path);
-    // Two opinions, each undone on its own: the default and the samples.
+    // Three opinions, each undone on its own: the default, the samples and
+    // the spline.
     op.kind = PendingOp::Clear;
     op.field = SdfFieldKeys->Default;
     edit->ops.push_back(op);
     op.field = SdfFieldKeys->TimeSamples;
+    edit->ops.push_back(op);
+    op.field = SdfFieldKeys->Spline;
     edit->ops.push_back(std::move(op));
     return OVRIG_OK;
 }
@@ -8224,11 +8540,13 @@ ovrig_edit_commit(ovrig_edit_t *edit)
             thrown = true;
             status = RefusedByLive(op.path, Said(&mark, refusal));
         }
+        change.Settle();
         if (status != OVRIG_OK) {
             // Leave the layer as it was: undo what this edit already did.
             const std::string message = tLastError;
             try {
-                if (change.prim || (thrown && change.Began())) {
+                if (change.prim || change.whole.copy ||
+                    (thrown && change.Began())) {
                     change.Undo();
                 }
                 for (auto it = step.changes.rbegin(); it != step.changes.rend();
@@ -8242,8 +8560,7 @@ ovrig_edit_commit(ovrig_edit_t *edit)
         step.changes.push_back(std::move(change));
     }
     if (!step.changes.empty()) {
-        scene.undo.push_back(std::move(step));
-        scene.redo.clear();
+        scene.Record(std::move(step));
     }
     return OVRIG_OK;
 }
@@ -8493,7 +8810,7 @@ ovrig_scene_undo(ovrig_scene_t *scene)
         return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_scene_undo: null");
     }
     if (scene->undo.empty()) {
-        return Fail(OVRIG_NOT_FOUND, "ovrig_scene_undo: nothing to undo");
+        return Fail(OVRIG_NOT_FOUND, "Nothing to undo");
     }
     ovrig::ClaimLive(scene->live);
     Step step = std::move(scene->undo.back());
@@ -8517,7 +8834,7 @@ ovrig_scene_redo(ovrig_scene_t *scene)
         return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_scene_redo: null");
     }
     if (scene->redo.empty()) {
-        return Fail(OVRIG_NOT_FOUND, "ovrig_scene_redo: nothing to redo");
+        return Fail(OVRIG_NOT_FOUND, "Nothing to redo");
     }
     ovrig::ClaimLive(scene->live);
     Step step = std::move(scene->redo.back());
@@ -8577,8 +8894,7 @@ ovrig_scene_leave_live(ovrig_scene_t *scene)
     }
     // The steps hold the live layer's opinions and nothing else's since the
     // join; without the layer they would restore into nothing.
-    scene->undo.clear();
-    scene->redo.clear();
+    scene->DropSteps();
     ovrig::LiveLink *link = scene->live;
     scene->live = nullptr;
     ovrig::LeaveLive(scene->stage, link);
@@ -8661,8 +8977,7 @@ OpinionLayerName(const ovrig_scene &scene, const SdfLayerHandle &layer)
     if (layer == SdfLayerHandle(scene.stage->GetSessionLayer())) {
         return "session";
     }
-    const std::string name = TfGetBaseName(layer->GetIdentifier());
-    return name.empty() ? layer->GetIdentifier() : name;
+    return ovrig::LayerName(layer);
 }
 
 // The stage's layers as text. A live layer takes edits one opinion at a
@@ -8671,7 +8986,10 @@ OpinionLayerName(const ovrig_scene &scene, const SdfLayerHandle &layer)
 void
 ReadTextLayers(ovrig_scene *scene)
 {
-    scene->textLayers = ovrig::TextLayers(scene->stage);
+    scene->textLayers =
+        ovrig::TextLayers(scene->stage, [scene](const SdfLayerHandle &layer) {
+            return scene->Unsaved(layer);
+        });
     if (!scene->live) {
         return;
     }
@@ -8985,8 +9303,7 @@ ovrig_scene_apply_layer_text(ovrig_scene_t *scene, ovrig_str_t identifier,
     }
     out_result->changed = uint32_t(touched.size());
     if (!touched.empty()) {
-        scene->undo.push_back(std::move(step));
-        scene->redo.clear();
+        scene->Record(std::move(step));
         scene->RefreshLayers();
         scene->Push(OVRIG_CHANGE_LAYERS, SdfPath::AbsoluteRootPath());
     }
