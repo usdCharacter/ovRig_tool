@@ -35,7 +35,7 @@
 //!
 //! Replaces: avarEditorModel, avarEditorUI, avarDock, avarWidgets.
 
-use crate::{pose, Tool, ToolContext, ToolInfo};
+use crate::{picker, pose, Tool, ToolContext, ToolInfo};
 use ovrig_core::{Command, Session, Transaction};
 use ovrig_input::{Gesture, TextInput};
 use ovrig_overlay::{layers, theme, MenuItem, TextField, TextOutcome};
@@ -85,7 +85,8 @@ const SCRUB_PIXELS: f32 = 300.0;
 const LAYER: u32 = layers::HUD + 4;
 
 /// What stands in the HUD's way: a panel at least this big, or a header on
-/// its own, as the layers' with no layer under it. The picker's buttons and
+/// its own, as the layers' with no layer under it, or a mark a tab of the
+/// picker hangs off, which could not be pressed. The picker's buttons and
 /// the other small claims are not worth moving for.
 const IN_THE_WAY: Vec2 = Vec2::new(120.0, 40.0);
 const HEADER_IN_THE_WAY: Vec2 = Vec2::new(200.0, 20.0);
@@ -375,14 +376,15 @@ pub(crate) fn current(scene: &dyn Scene, channel: &Channel) -> f64 {
         .unwrap_or(channel.fallback)
 }
 
-/// Writes values as one undo step at the edit time. Values that would not
-/// change are left out; nothing is recorded when none would.
+/// Leaves values for the scene to take as one undo step at the edit time.
+/// Values that would not change are left out; nothing is left when none
+/// would, and it returns false.
 pub fn write(
     scene: &mut dyn Scene,
     session: &mut Session,
     values: &[(PathId, f64)],
     label: String,
-) -> Result<bool> {
+) -> bool {
     let time = write_time(session);
     let commands: Vec<Command> = values
         .iter()
@@ -399,14 +401,10 @@ pub fn write(
         })
         .collect();
     if commands.is_empty() {
-        return Ok(false);
+        return false;
     }
-    scene.apply(&Transaction {
-        label: label.clone(),
-        commands,
-    })?;
-    session.history.record(label);
-    Ok(true)
+    pose::commit(session, label, commands);
+    true
 }
 
 /// The same channel on each control an edit goes to, the lead's first.
@@ -576,30 +574,40 @@ impl AvarHud {
         }
         let pane = view.rect;
         let own = [self.shown_at, self.field_at];
-        let mut panels: Vec<Rect> = viewport
-            .claims
-            .iter()
-            .chain(&session.panels)
-            .filter(|p| !own.contains(p))
+        let claims = viewport.claims.iter().chain(&session.panels);
+        let claims = claims.filter(|p| !own.contains(p));
+        let mut panels: Vec<Rect> = claims
+            .clone()
             .filter(|p| {
                 let holds = |least: Vec2| p.width() >= least.x && p.height() >= least.y;
                 holds(IN_THE_WAY) || holds(HEADER_IN_THE_WAY)
             })
             .copied()
             .collect();
+        let mut marks: Vec<Rect> = claims.filter(|p| picker::is_mark(p)).copied().collect();
         // The buttons at the bottom right would be out of reach under it.
         if viewport.show_pucks {
             panels.push(crate::dock::pucks(viewport));
         }
         if self.several > 1 {
             // The tab over the rows needs room under what is above it.
-            for p in &mut panels {
+            for p in panels.iter_mut().chain(&mut marks) {
                 p.max.y += COUNT_HEIGHT;
             }
+            // And under the pane's own top.
+            let top = Rect::from_xywh(pane.min.x, pane.min.y, pane.width(), COUNT_HEIGHT);
+            panels.push(top);
         }
         let count = self.channels.len();
         self.reach = session.handle_reach;
-        let area = free_area(pane, &panels, &self.beside(view), count);
+        let beside = self.beside(view);
+        // Clear of the marks where that can be had; the panels come first.
+        let clear = free_area(pane, &[&panels[..], &marks].concat(), &beside, count);
+        let area = if clear == pane {
+            free_area(pane, &panels, &beside, count)
+        } else {
+            clear
+        };
         self.free = Some((pane, area));
         // What spans the pane at its bottom is a lane of its own, and the
         // HUD has no business under it wherever it was put.
@@ -764,7 +772,7 @@ impl AvarHud {
             .map(|(_, c)| (c.attribute, c.fallback))
             .collect();
         let label = Self::label(ctx.scene, "Reset", &shared);
-        if !write(ctx.scene, ctx.session, &values, label)? {
+        if !write(ctx.scene, ctx.session, &values, label) {
             ctx.session.said = Some(format!("{name} is at its rest value already"));
         }
         Ok(())
@@ -839,7 +847,7 @@ impl AvarHud {
         if channel.value_type == ChannelType::Bool {
             let label = Self::label(ctx.scene, "Set", &shared);
             let flipped = if value >= 0.5 { 0.0 } else { 1.0 };
-            write(ctx.scene, ctx.session, &spread(&shared, flipped), label)?;
+            write(ctx.scene, ctx.session, &spread(&shared, flipped), label);
             return Ok(());
         }
         let unit = if channel.unit.is_empty() {
@@ -910,24 +918,22 @@ impl AvarHud {
                             values: vec![value],
                         })
                         .collect();
-                    ctx.scene.apply(&Transaction {
-                        label: label.clone(),
-                        commands,
-                    })?;
-                    ctx.session.history.record(label);
+                    pose::commit(ctx.session, label, commands);
                 } else {
-                    write(ctx.scene, ctx.session, &values, label)?;
+                    write(ctx.scene, ctx.session, &values, label);
                 }
             }
         }
         Ok(())
     }
 
-    /// Opens the next row that takes a number after `row`, round from the
-    /// last to the first, scrolled into view.
-    fn type_next(&mut self, ctx: &mut ToolContext<'_>, row: usize) -> Result<()> {
+    /// Opens the next row that takes a number after `row`, or with `back`
+    /// the one before it, round from one end to the other, scrolled into
+    /// view.
+    fn type_next(&mut self, ctx: &mut ToolContext<'_>, row: usize, back: bool) -> Result<()> {
         let count = self.channels.len();
-        let next = (1..=count).map(|n| (row + n) % count).find(|n| {
+        let step = |n: usize| if back { row + count - n } else { row + n };
+        let next = (1..=count).map(|n| step(n) % count).find(|n| {
             let channel = &self.channels[*n];
             takes_edits(channel) && channel.value_type != ChannelType::Bool
         });
@@ -1110,7 +1116,7 @@ impl Tool for AvarHud {
                 Ok(true)
             }
             "avar.reset" => {
-                pose::reset(ctx.scene, ctx.session)?;
+                pose::reset(ctx.scene, ctx.session);
                 Ok(true)
             }
             "avar.zero" => {
@@ -1355,12 +1361,13 @@ impl Tool for AvarHud {
         let Some(typing) = self.typing.as_mut() else {
             return Ok(false);
         };
-        if matches!(input, TextInput::Complete) {
-            // Tab sets the value and goes on, unless it does not parse.
+        if matches!(input, TextInput::Complete | TextInput::Previous) {
+            // Tab sets the value and goes on, and Shift+Tab back, unless it
+            // does not parse.
             let row = typing.row;
             self.submit(ctx, false)?;
             if self.typing.is_none() {
-                self.type_next(ctx, row)?;
+                self.type_next(ctx, row, matches!(input, TextInput::Previous))?;
             }
             return Ok(true);
         }
@@ -1403,6 +1410,11 @@ mod tests {
         let hand = scene.path_id("/Rig/Arm_L/hand_ctl").unwrap();
         session.selection.apply(SelectMode::Replace, &[hand]);
         (scene, session, hand)
+    }
+
+    /// What the app does with an edit once the input is over.
+    fn land(ctx: &mut ToolContext<'_>) {
+        ovrig_scene::land_here(ctx.scene, ctx.session).unwrap();
     }
 
     fn point(position: Vec2) -> StrokePoint {
@@ -1746,6 +1758,7 @@ mod tests {
             .unwrap();
         tool.on_text(&mut ctx, &TextInput::Submit).unwrap();
         assert!(!tool.wants_text());
+        land(&mut ctx);
         assert_eq!(ctx.session.history.undo(), Some("Set ty on hand_ctl"));
         assert_eq!(ctx.scene.attribute_value(attribute), Some(vec![12.5]));
     }
@@ -1821,6 +1834,45 @@ mod tests {
     }
 
     #[test]
+    fn the_hud_shows_its_title_and_the_pickers_marks_in_a_small_window() {
+        let (mut scene, mut session, _) = hand();
+        let prims = ["/Rig/Arm_L/hand_ctl", "/Rig/Root_ctl"].map(|p| scene.path_id(p).unwrap());
+        session.selection.apply(SelectMode::Replace, &prims);
+        let mut tool = AvarHud::default();
+        let mut view = view();
+        view.rect = Rect::from_xywh(0.0, 26.0, 760.0, 396.0);
+        let mut viewport = Viewport::new(Box::new(NullRenderer::new(760, 520)), 760, 520);
+        let mut ctx = ToolContext {
+            session: &mut session,
+            scene: &mut scene,
+            view: &view,
+        };
+        tool.draw(&mut ctx, &mut viewport).unwrap();
+        // A mark where it would be moves it.
+        let home = tool.shown_at;
+        let marks = picker::marks_at(&[Vec2::new(home.min.x + 20.0, home.min.y + 20.0)]);
+        viewport.claims = marks.clone();
+        tool.draw(&mut ctx, &mut viewport).unwrap();
+        let hud = tool.shown_at;
+        let (title, _) = tool.count_tab(hud).unwrap();
+        assert!(!overlaps(&hud, &marks[0]) && !overlaps(&title, &marks[0]));
+        // Panels leave it no more than a strip at the top of the pane: the
+        // title is in the pane too, and where there is no place clear of the
+        // marks the panels come first.
+        let floor = Rect::from_xywh(0.0, 126.0, 760.0, 296.0);
+        let everywhere: Vec<Vec2> = (0..76).map(|n| Vec2::new(n as f32 * 10.0, 76.0)).collect();
+        for marks in [vec![], picker::marks_at(&everywhere)] {
+            viewport.claims = marks;
+            viewport.claims.push(floor);
+            tool.draw(&mut ctx, &mut viewport).unwrap();
+            let hud = tool.shown_at;
+            let (title, _) = tool.count_tab(hud).unwrap();
+            assert!(title.min.y >= view.rect.min.y, "{title:?}");
+            assert!(!overlaps(&hud, &floor), "{hud:?}");
+        }
+    }
+
+    #[test]
     fn the_hud_keeps_off_a_docked_lane_wherever_it_was_put() {
         let (mut scene, mut session, _) = hand();
         let mut tool = AvarHud::default();
@@ -1870,6 +1922,7 @@ mod tests {
         tool.blur(view.rect, Vec2::new(5.0, 5.0));
         tool.draw(&mut ctx, &mut viewport).unwrap();
         assert!(!tool.wants_text());
+        land(&mut ctx);
         assert_eq!(ctx.scene.attribute_value(attribute), Some(vec![3.0]));
 
         // Left as it was, it sets nothing; nor does one that is no number,
@@ -1890,11 +1943,19 @@ mod tests {
         tool.on_text(&mut ctx, &typed("4")).unwrap();
         tool.on_text(&mut ctx, &TextInput::Complete).unwrap();
         assert!(tool.wants_text());
+        land(&mut ctx);
+        assert_eq!(ctx.scene.attribute_value(attribute), Some(vec![4.0]));
+        // Shift+Tab goes back to the row before.
+        tool.on_text(&mut ctx, &TextInput::Previous).unwrap();
+        tool.on_text(&mut ctx, &typed("6")).unwrap();
+        tool.on_text(&mut ctx, &TextInput::Complete).unwrap();
+        land(&mut ctx);
         tool.on_text(&mut ctx, &typed("5")).unwrap();
         // Another control picked: the value is still the first one's.
         ctx.session.selection.apply(SelectMode::Replace, &[]);
         tool.draw(&mut ctx, &mut viewport).unwrap();
-        assert_eq!(ctx.scene.attribute_value(attribute), Some(vec![4.0]));
+        land(&mut ctx);
+        assert_eq!(ctx.scene.attribute_value(attribute), Some(vec![6.0]));
         assert_eq!(ctx.scene.attribute_value(next), Some(vec![5.0]));
     }
 
@@ -1927,20 +1988,22 @@ mod tests {
             &mut session,
             &[(tx.attribute, 3.0), (sx.attribute, 2.0)],
             "Pose".into(),
-        )
-        .unwrap();
+        );
         let view = view();
         let mut ctx = ToolContext {
             session: &mut session,
             scene: &mut scene,
             view: &view,
         };
+        land(&mut ctx);
         assert!(tool.on_command(&mut ctx, "avar.reset").unwrap());
+        land(&mut ctx);
         assert_eq!(ctx.session.history.undo(), Some("Reset hand_ctl to rest"));
         assert_eq!(ctx.scene.attribute_value(tx.attribute), Some(vec![0.0]));
         assert_eq!(ctx.scene.attribute_value(sx.attribute), Some(vec![1.0]));
         let depth = ctx.session.history.undo_depth();
         tool.on_command(&mut ctx, "avar.reset").unwrap();
+        assert!(ctx.session.outbox.is_empty());
         assert_eq!(ctx.session.history.undo_depth(), depth);
     }
 
@@ -1990,7 +2053,7 @@ mod tests {
         assert_eq!(ctx.scene.attribute_value(both[1]).unwrap(), shown);
         let end = Gesture::DragEnd { device, point: to };
         tool.on_gesture(&mut ctx, &end).unwrap();
-        ovrig_scene::land_here(ctx.scene, ctx.session).unwrap();
+        land(&mut ctx);
         assert_eq!(ctx.session.history.undo_depth(), 1);
         assert_eq!(ctx.session.history.undo(), Some("Set ty on 2 controls"));
         ctx.scene.undo().unwrap();
@@ -2003,6 +2066,7 @@ mod tests {
             .unwrap();
         ctx.session.selection.apply(SelectMode::Replace, &[]);
         tool.draw(&mut ctx, &mut viewport).unwrap();
+        land(&mut ctx);
         for id in both {
             assert_eq!(ctx.scene.attribute_value(id), Some(vec![7.0]));
         }
@@ -2011,9 +2075,11 @@ mod tests {
         ctx.session
             .selection
             .apply(SelectMode::Replace, &[root, hand]);
-        write(ctx.scene, ctx.session, &[(both[1], 1.0)], "Pose".into()).unwrap();
+        write(ctx.scene, ctx.session, &[(both[1], 1.0)], "Pose".into());
+        land(&mut ctx);
         tool.on_gesture(&mut ctx, &tap(value)).unwrap();
         tool.on_text(&mut ctx, &TextInput::Submit).unwrap();
+        land(&mut ctx);
         assert_eq!(ctx.scene.attribute_value(both[1]), Some(vec![7.0]));
     }
 
@@ -2025,7 +2091,7 @@ mod tests {
         let ids = [hand, root].map(|p| attribute(&mut scene, p, "avars:sx"));
         let tx = attribute(&mut scene, hand, "avars:tx");
         let pose = [(ids[0], 2.0), (ids[1], 3.0), (tx, 4.0)];
-        write(&mut scene, &mut session, &pose, "Pose".into()).unwrap();
+        write(&mut scene, &mut session, &pose, "Pose".into());
         let row = row_rect(rows, sx);
         let name = Vec2::new(row.min.x + 20.0, centre(row).y);
         let mut tool = tool();
@@ -2035,9 +2101,11 @@ mod tests {
             scene: &mut scene,
             view: &view,
         };
+        land(&mut ctx);
         tool.on_gesture(&mut ctx, &tap(name)).unwrap();
         assert_eq!(ctx.scene.attribute_value(ids[0]), Some(vec![2.0]));
         tool.on_gesture(&mut ctx, &tap(name)).unwrap();
+        land(&mut ctx);
         for id in ids {
             assert_eq!(ctx.scene.attribute_value(id), Some(vec![1.0]));
         }

@@ -1427,7 +1427,7 @@ impl App {
             }
             Action::TogglePlay => self.session.toggle_play(),
             Action::SetKey => {
-                ovrig_tools::pose::key(self.scene.as_mut(), &mut self.session)?;
+                ovrig_tools::pose::key(self.scene.as_mut(), &mut self.session);
             }
             Action::Step(frames) => self.session.step(*frames),
             Action::FirstFrame => {
@@ -2817,6 +2817,7 @@ mod tests {
             app.key(&KeyChord::plain("right")).unwrap();
         }
         app.key(&KeyChord::plain("s")).unwrap();
+        app.wait_for_commits().unwrap();
         assert_eq!(app.session.history.undo_depth(), 2);
         app.frame(0.0, 0.0).unwrap();
         // The rig has layers and the active one, Base, does not move the

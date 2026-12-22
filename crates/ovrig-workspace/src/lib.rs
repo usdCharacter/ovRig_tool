@@ -386,7 +386,7 @@ fn playback_menu(session: &Session) -> MenuItem {
 /// Runs a playback menu command.
 fn playback_command(session: &mut Session, scene: &mut dyn Scene, id: &str) -> Result<()> {
     match id {
-        "playback.key" => pose::key(scene, session)?,
+        "playback.key" => pose::key(scene, session),
         "playback.play" => session.toggle_play(),
         "playback.loop" => session.looping = !session.looping,
         "playback.rate" => {

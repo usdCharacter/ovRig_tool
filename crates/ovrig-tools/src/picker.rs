@@ -516,6 +516,25 @@ pub fn targets(picker: &Picker, buttons: &[&PickerButton], mirror: bool) -> Vec<
     out
 }
 
+/// The claim of the mark at `handle` that a tab hangs off.
+fn mark(handle: Vec2) -> Rect {
+    let r = HANDLE_RADIUS + hover::HANDLE_SLOP;
+    Rect::from_xywh(handle.x - r, handle.y - r, 2.0 * r, 2.0 * r)
+}
+
+/// Whether a claim is that of a tab's mark, by its size: another tool that
+/// looks for room leaves the mark in reach.
+pub(crate) fn is_mark(claim: &Rect) -> bool {
+    let size = mark(Vec2::default());
+    let same = |a: f32, b: f32| (a - b).abs() < 0.01;
+    same(claim.width(), size.width()) && same(claim.height(), size.height())
+}
+
+#[cfg(test)]
+pub(crate) fn marks_at(handles: &[Vec2]) -> Vec<Rect> {
+    handles.iter().copied().map(mark).collect()
+}
+
 /// One tab's geometry this frame.
 #[derive(Clone, Debug)]
 struct Tab {
@@ -1037,13 +1056,7 @@ impl PickerTool {
         if !layout.collapsed {
             list.disc(handle, 2.5, fade(theme::TEXT, alpha), layers::HUD);
         }
-        let r = HANDLE_RADIUS + hover::HANDLE_SLOP;
-        claims.push(Rect::from_xywh(
-            handle.x - r,
-            handle.y - r,
-            2.0 * r,
-            2.0 * r,
-        ));
+        claims.push(mark(handle));
         let picker = &self.pickers[tab.picker];
         if hovered {
             let name = match picker.panels.get(tab.panel) {

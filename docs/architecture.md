@@ -403,8 +403,11 @@ the rig rebuild as much as the edit did. `Session::step_back` leaves the step
 on the same outbox, so two quick presses undo two steps, in order with what
 else is waiting. A step that took the scene more than 0.4 seconds to make is
 marked slow in the history, and says "Working..." before it is undone or
-redone. Most edits that are not the end of a drag (a typed value, a menu
-command) are still applied where they are made. On the biped the frame a gizmo drag ends in went from 75 ms to
+redone. S, Reset to rest and a value typed or switched in the avar HUD end
+this way too (`pose::commit`), and one that sets 50 values or more says
+"Working..." first: the first key on the biped's face has its rig build again,
+which takes seconds. Most other edits that are not the end of a drag (a menu
+command, a layer's name) are still applied where they are made. On the biped the frame a gizmo drag ends in went from 75 ms to
 7 ms, with the scene away for 5 to 8 frames and the frame it comes back in
 at 40 ms, which is what any frame that changes the pose and the overlay
 costs there.
@@ -1122,7 +1125,8 @@ the right middle of the viewport when the control is off screen. It keeps to the
 part of the viewport that the graph editor, the layers panel, the space chip,
 the other panels, the pucks and the reach of the gizmo's handles
 (`Session::handle_reach`) leave free, on the side of them that is nearest and
-shows the most rows. In a small window it takes what room there is, down to
+shows the most rows, and clear of the marks the picker's tabs hang off where
+that can be had. In a small window it takes what room there is, down to
 one row that scrolls; only where there is not even that does it stay where it
 would have been. Each row shows the value at the current time with previews, its
 unit and a range bar. A drag along a row's value or bar scrubs the value through
@@ -1132,7 +1136,7 @@ Ctrl+Shift ten times faster, as the usdview plugin's fields did, and the
 rig's own limits clamp it. A tap on a value opens a text field, as Text entry
 describes, and a tap on a switch flips it. Enter or a tap anywhere else
 takes what was typed, Escape leaves it, and Tab takes it and opens the next
-channel's. A double tap on a channel's name puts that channel back to rest.
+channel's, Shift+Tab the one before. A double tap on a channel's name puts that channel back to rest.
 With several controls selected the rows are the lead's, a tab over the panel
 says how many are edited together, and a scrub, a typed value, a switch and a
 reset go to every selected control that has a channel of that name and type, as one
