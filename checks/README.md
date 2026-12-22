@@ -75,6 +75,7 @@ The positions in the scripts are for a 1600x900 window, so pass
 | `frame_cache.script` | `extern/usdRig/examples/ArmShotAnim.usda` | Every frame of the shot is ready soon after it opens, all but the shown one from the background workers; a key and its undo each void them and they warm again |
 | `outliner_reorder.script` | `extern/usdRig/examples/biped/Biped_stack.usda` | A prim's row dragged onto the lower or upper half of a sibling's row moves it after or before it, one undo step; a drop on a row that is no sibling leaves it |
 | `ikfk_switch_time.script` | `extern/usdRig/examples/biped/Biped_stack.usda` | Switching an arm that is already keyed between IK and FK edits a key and does not rebuild the rig: no frame over a second |
+| `switch_between_keys.script` | `extern/usdRig/docs/examples/space_switch.usda` | A space switch made before a later key holds up to that key and leaves the hand from there on where it was, though its channels had no keys |
 | `anim_layers.script` | `checks/anim_layers_arm.usda` | Mute, solo, lock and influence on a three-layer stack give the wrist the mix says |
 | `anim_layer_authoring.script` | `checks/anim_layers_arm.usda` | A layer is added, keyed, raised, lowered and removed; a key is solved under the layers above it and refused under a full replace layer |
 | `anim_layer_manage.script` | `checks/anim_layers_arm.usda` | A layer is renamed, recoloured, duplicated and merged down; a layer's key shows on the key lane; a refused key is said in the viewport |
