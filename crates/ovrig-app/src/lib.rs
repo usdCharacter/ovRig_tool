@@ -2017,6 +2017,34 @@ mod tests {
     }
 
     #[test]
+    fn what_is_about_the_control_leads_animates_ring() {
+        use ovrig_core::SelectMode;
+        let mut app = null_app("animate");
+        let all = [None, Some("/Rig/Root_ctl"), Some("/Rig/Arm_L/hand_ctl")].map(|path| {
+            let picked: Vec<_> = path.iter().map(|p| app.scene.path_id(p).unwrap()).collect();
+            app.session.selection.apply(SelectMode::Replace, &picked);
+            app.frame(0.0, 0.0).unwrap();
+            let menu = app.host.menu(&app.session);
+            let labels: Vec<String> = menu.into_iter().map(|i| i.label).collect();
+            // The first page, which More closes, and the next.
+            let (first, next) = labels.split_at(ovrig_overlay::MAX_WEDGES - 1);
+            (first.join(", "), next.join(", "))
+        });
+        let general = "Graph editor, Picker, Avars, Anim Layers, Onion Skin, Playback, Workspace";
+        for plain in &all[..2] {
+            assert_eq!(plain.0, general);
+            assert_eq!(plain.1, "Gizmo, File");
+        }
+        // The hand is the end of a limb and has spaces: both come first, and
+        // what is general gives way.
+        assert_eq!(
+            all[2].0,
+            "Switch ik to FK, Space, Graph editor, Picker, Avars, Playback, Workspace"
+        );
+        assert_eq!(all[2].1, "Anim Layers, Onion Skin, Gizmo, File");
+    }
+
+    #[test]
     fn a_slow_commit_leaves_after_the_frame_that_says_working() {
         let mut app = null_app("rig.rig");
         let skin = app.scene.path_id("/Rig/Deform/skin").unwrap();

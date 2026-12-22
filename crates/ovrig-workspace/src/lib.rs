@@ -145,8 +145,10 @@ pub fn builtin() -> Vec<Workspace> {
 }
 
 /// The tool whose rows are the operators on the menu's mesh.
-/// The wedge that adds an operator.
-const ADD_OPERATOR: &str = "operators.add";
+/// The wedges about the thing the menu was opened on, which lead the ring
+/// where they are on it: an operator for the mesh, the switch of the
+/// control's limb between IK and FK, and the control's spaces.
+const LEADING: [&str; 3] = ["operators.add", "ikfk.switch", "space_switch"];
 /// The wedges that share the Inspect wedge.
 const INSPECTED: [&str; 2] = ["exec_stack", "profiler"];
 
@@ -250,12 +252,13 @@ impl Host {
 
     /// The marking menu for the current selection: the active tools' items,
     /// then Playback and Workspace. In the rigging workspaces the ring holds
-    /// no more wedges than it shows at once, so it has one page: adding an
-    /// operator leads it, and the exec stack and the profiler, which are
-    /// read more than they are reached for, share the Inspect wedge.
-    /// Animate's holds more, and there Playback and Workspace close the
-    /// first page and the tools' last items go to the next, so the way to
-    /// another workspace is never a page away.
+    /// no more wedges than it shows at once, so it has one page: the exec
+    /// stack and the profiler, which are read more than they are reached
+    /// for, share the Inspect wedge. Animate's holds more, and there
+    /// Playback and Workspace close the first page and the tools' last items
+    /// go to the next, so the way to another workspace is never a page away.
+    /// What is about the one thing the menu was opened on leads either
+    /// ([`LEADING`]).
     pub fn menu(&self, session: &Session) -> Vec<MenuItem> {
         let active = self.active(session);
         let mut items: Vec<MenuItem> = self
@@ -264,10 +267,11 @@ impl Host {
             .filter(|t| active.tools.contains(&t.info().id))
             .flat_map(|t| t.menu_items(session))
             .collect();
-        if let Some(add) = items.iter().position(|i| i.id == ADD_OPERATOR) {
-            let add = items.remove(add);
-            items.insert(0, add);
-        }
+        // A stable sort: the rest keep their order.
+        items.sort_by_key(|item| {
+            let lead = LEADING.iter().position(|id| *id == item.id);
+            lead.unwrap_or(LEADING.len())
+        });
         if let Some(first) = items
             .iter()
             .position(|i| INSPECTED.contains(&i.id.as_str()))
