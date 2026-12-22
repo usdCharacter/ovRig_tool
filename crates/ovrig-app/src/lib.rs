@@ -1427,7 +1427,7 @@ impl App {
             }
             Action::TogglePlay => self.session.toggle_play(),
             Action::SetKey => {
-                ovrig_workspace::set_key(&mut self.session, self.scene.as_mut())?;
+                ovrig_tools::pose::key(self.scene.as_mut(), &mut self.session)?;
             }
             Action::Step(frames) => self.session.step(*frames),
             Action::FirstFrame => {

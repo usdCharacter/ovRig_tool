@@ -513,6 +513,7 @@ struct Step {
     std::string label;
     std::vector<Change> changes;
     uint64_t serial = 0; // never 0 for a step taken, and never used again
+    bool together = false; // its changes were one change of the stage
 
     bool Touches(const SdfLayerHandle &layer) const
     {
@@ -4212,6 +4213,39 @@ Apply(ovrig_scene &scene, const PendingOp &op, Change *out)
         break; // ApplyRename: it is more than one change
     }
     return Fail(OVRIG_INVALID_ARGUMENT, "edit: unknown operation");
+}
+
+// Whether an edit can reach the stage as one change. The rig looks through
+// its caches at every change, so keying a whole character one attribute at a
+// time takes seconds. Only for numbers set and opinions cleared on attributes
+// that are there already: any other operation reads from the stage what the
+// one before it made, a key that goes to an animation layer among them.
+bool
+Together(ovrig_scene &scene, const std::vector<PendingOp> &ops)
+{
+    const SdfLayerHandle layer = scene.stage->GetEditTarget().GetLayer();
+    if (ops.size() < 2 || !layer || ovrig::IsLiveLayer(layer)) {
+        return false;
+    }
+    SdfPathSet seen;
+    for (const PendingOp &op : ops) {
+        const bool first = seen.insert(op.path).second;
+        if (op.kind == PendingOp::Clear) {
+            continue;
+        }
+        const UsdAttribute attr = scene.stage->GetAttributeAtPath(op.path);
+        if (op.kind != PendingOp::Doubles || !first || !attr) {
+            return false;
+        }
+        ovrig::LayerKey key;
+        std::string why;
+        if (!std::isnan(op.time) && op.values.size() == 1 &&
+            ovrig::PlanLayerKey(attr, op.time, op.values[0], &key, &why) !=
+                ovrig::LayerKeyPlan::Unlayered) {
+            return false;
+        }
+    }
+    return true;
 }
 
 ovrig_status_t
@@ -9173,6 +9207,11 @@ ovrig_edit_commit(ovrig_edit_t *edit)
     ovrig::ClaimLive(scene.live);
     Step step;
     step.label = owned->label;
+    step.together = Together(scene, owned->ops);
+    std::optional<SdfChangeBlock> block;
+    if (step.together) {
+        block.emplace();
+    }
     for (const PendingOp &op : owned->ops) {
         Change change;
         ovrig_status_t status = OVRIG_OK;
@@ -9208,6 +9247,7 @@ ovrig_edit_commit(ovrig_edit_t *edit)
         }
         step.changes.push_back(std::move(change));
     }
+    block.reset();
     if (!step.changes.empty()) {
         scene.Record(std::move(step));
     }
@@ -9525,6 +9565,10 @@ ovrig_scene_undo(ovrig_scene_t *scene)
     scene->undo.pop_back();
     TfErrorMark mark;
     try {
+        std::optional<SdfChangeBlock> block;
+        if (step.together) {
+            block.emplace();
+        }
         for (auto it = step.changes.rbegin(); it != step.changes.rend(); ++it) {
             it->Undo();
         }
@@ -9549,6 +9593,10 @@ ovrig_scene_redo(ovrig_scene_t *scene)
     scene->redo.pop_back();
     TfErrorMark mark;
     try {
+        std::optional<SdfChangeBlock> block;
+        if (step.together) {
+            block.emplace();
+        }
         for (const Change &change : step.changes) {
             change.Redo();
         }

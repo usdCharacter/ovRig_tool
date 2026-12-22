@@ -422,7 +422,7 @@ evaluators and the authoring path.
 | Control frames | `control_frame` returns a control's world matrix, its channel space and its channel values (translate, rotate, scale, spin, rotation order and signs), which is all the gizmo needs. |
 | Other frames | `pose_at` evaluates the rigs at another time into a packet of its own and puts the displayed pose, its time and its generation back, so nothing the viewport holds changes. `ghost_layer` writes a usda layer of the rig's meshes, once per tint, for the renderer to draw those poses with: double-sided, casting no shadow, in a translucent tint. Each ghost is drawn where its pose is, as usdview's is: what is in front hides it, the character and the set included, and it tints what is behind it. It is scaled about the eye by a hair for each step from the current frame, which leaves it put on screen and only settles which of two coincident surfaces shows. Onion skin fills a cache of such poses a frame or two at a time. `set_overrides_keyed` gives the overrides a key time of their own, for an edit at another frame than the playhead's, so a motion trail's knot is edited without the playhead moving. Such a key comes with one at the scene time that holds what is there, so the pose being looked at stays as it is and only the knot moves; the edit that lands keys both (`gizmo::hold_keys`). A tap on a trail dot picks its knot (`Session::edit_frame`; the dots are tap claims, so the tap is not a pick of what is behind) and a second tap lets it go; while a knot away from the playhead is picked the gizmo sits on the control where it is at that frame, read by evaluating the rig there once and kept until the selection, the playhead or the history moves, and its drags preview and key at that frame. `pose_keyed` is `pose_at` for an edit still being dragged: the overrides count as keyed at one time and not held at every time, so each goes through its attribute's spline or samples, or through the animation layer mover that would take the key, and the pose is what the edit shows at that frame once it lands. While overrides are in force the ghosts and trails are drawn from such previews, kept apart from the cache and dropped when the drag ends, remade one a frame, the one made longest ago first, so the drag is never held up. An override that would need a new layer mover, or that its layer would refuse, shows only once it lands. |
 | Overrides | `set_overrides` hands values to RigExec's interactive overrides. They change the next pose and author nothing; clearing them restores the authored pose. A bad override fails the whole call. |
-| Edits | An edit is a transaction of value, target, define and remove operations, applied through the edit target. A failing commit rolls back what it applied. Every commit is one undo step that records each touched field or time sample (and a copy of a removed prim, with its place among its siblings), so undo and redo restore exactly what was there. The specs an edit had to make on its way go again with its undo, so a layer's text is back at what it was; they are removed empty and all at once, since anything more would have the stage compose the rig again. In a live session's layer they stay. A connection between two attributes whose values cannot be cast is refused. |
+| Edits | An edit is a transaction of value, target, define and remove operations, applied through the edit target. A failing commit rolls back what it applied. Numbers set and opinions cleared on several attributes reach the stage as one change, undone and redone as one, so keying a whole character does not have the rig look through its caches once a channel; keys that go to animation layers, and every other kind of operation, are applied one at a time, since each reads what the last one made. Every commit is one undo step that records each touched field or time sample (and a copy of a removed prim, with its place among its siblings), so undo and redo restore exactly what was there. The specs an edit had to make on its way go again with its undo, so a layer's text is back at what it was; they are removed empty and all at once, since anything more would have the stage compose the rig again. In a live session's layer they stay. A connection between two attributes whose values cannot be cast is refused. |
 | Layers | `ovrig_scene_layers` reads the root layer's sublayer tree, strongest first, with each layer's file name, parent, muted and hidden state, unsaved edits and whether it is the edit target. Muted layers stay in the tree, read on their own, so a layer index never moves; the edit target and muting take that index. Muting is session state, not an undo step: the muted layers stay open so their unsaved edits survive, and an edit target that muting turns off moves to the root layer. |
 | Files | `ovrig_scene_file_layers` lists every file the stage uses (the root layer first, then its layer stack, then the rest, muted layers among them; anonymous layers and the session layer are not files) with whether it has unsaved edits and whether a save can write it. A layer has unsaved edits while the last step standing on it is not the one it was last saved or opened at, so undoing back to the save leaves nothing unsaved. With no name `ovrig_scene_open` starts a new stage, an anonymous root layer called untitled.usda, 48 frames at 24 a second, Y up in centimetres; it is listed with a name and no path. `ovrig_scene_save_layers` saves the named ones that are dirty, each to its own file; one that cannot be written is named in the error and the others save all the same. `ovrig_scene_root_assets` counts the root layer's asset paths that are relative to it and those that name nothing. `ovrig_scene_export_root` writes a copy of the root layer, unsaved edits included, to a file, with its relative asset paths (sublayers, references, payloads, asset-valued attributes and metadata, time samples) written again for a layer kept at an anchor path; with no anchor a layer with relative paths is refused, and so is a usdz package. `ovrig_scene_adopt_root` is Save as: in one change block it writes the relative paths again for the new directory and gives the root layer the new identifier, then saves it; the stage, its prims and the undo stack carry on, the file type must stay the same, and a path open as another layer, or the root layer's own file by another path, is refused before anything is written, by `export_root` too when it is given the anchor. `ovrig_scene_drop_carried_edits` is for a stage opened on files another one still had edits in, which OpenUSD shares: once that one is closed it reads them again. None of these is an edit or an undo step. |
 | Opinions | `ovrig_scene_opinions` lists what each layer of a prim's spec stack says about it, strongest first: metadata fields, attribute defaults with their time-sample counts, connections and relationship targets, each as one clipped line, with the layer's tree index (none for the session layer and referenced layers) and whether it is the strongest of its kind and key. `ovrig_edit_clear_opinion` removes one of them from its own layer, whatever the edit target, inside an ordinary undoable edit. |
@@ -555,7 +555,7 @@ ring.
 
 | Workspace | Focus | Tools (see the [parity map](parity.md)) |
 |---|---|---|
-| Animate | Animation authoring in the viewport | gizmos, picker and hover picker, avar HUD, IK/FK and space match, touchPose, keying, animation layers, graph editor (overlay, or docked on the timeline), cache strip, playblast, onion skins, view cube and axis |
+| Animate | Animation authoring in the viewport | gizmos, picker and hover picker, avar HUD, IK/FK and space match, touchPose, keying, animation layers, graph editor (overlay, or docked on the timeline), cache strip, onion skins, and playblast once it is written (a stub so far), view cube and axis |
 | Rig: Prim and Layer | Prim and layer authoring | layer stack, layer opinions (the opinion debugger), the layer text editor, composition arcs, geometry subsets, prim outliner overlay, edit-target switcher |
 | Rig: Rig | Rig authoring | the text editor and the opinion debugger from File, adding operators to a mesh from its marking menu, mover and solver authoring, volume weights, weight painting and nudging, geometry subsets, shapeEditor and pose readers, deformer toggles, exec stack, profiler |
 | Rig: Graph | Graph authoring | the usdNoodles graph rebuilt on `ovrigGraph` as an overlay beside the outliner: prims as nodes, properties as pins, connections and relationship targets as wires; Tab makes a node |
@@ -904,6 +904,16 @@ between its buttons too, scales the tab about its handle and never moves the
 camera. Alt on a button whose control has no mirror in the picker's data (a
 biped's hand) says so and selects the one side.
 
+Ctrl+A selects every control the select buttons reach, over all panels and
+less the half of a limb that is not driving it, Ctrl+I the ones among them that
+are not selected, and Ctrl+Shift+A none. They work with the tabs hidden, and
+where the file has no picker they go over the controls that are drawn. The
+Picker ring has the three too. While the pointer is over a tab, 1 to 9 show
+that picker's panel of that number and fold its others; the tool notes on
+each hover which picker that is, and counts what was drawn ahead of it (the
+graph editor's panel) as in the way, so everywhere else 1 to 5 are the tangent
+keys.
+
 Command buttons run in the app. One the app does not run (the biped's Body,
 which the usdview plugin does not run either)
 is drawn faint, and a tap on it says so and leaves the selection alone. Zero
@@ -1090,7 +1100,11 @@ Ctrl+Shift ten times faster, as the usdview plugin's fields did, and the
 rig's own limits clamp it. A tap on a value opens a text field, as Text entry
 describes, and a tap on a switch flips it. Enter or a tap anywhere else
 takes what was typed, Escape leaves it, and Tab takes it and opens the next
-channel's. Driven channels, config channels
+channel's. A double tap on a channel's name puts that channel back to rest.
+With several controls selected the rows are the lead's, a tab over the panel
+says how many are edited together, and a scrub, a typed value, a switch and a
+reset go to every selected control that has a channel of that name and type, as one
+undo step; Enter on the value as it stands gives the others the lead's. Driven channels, config channels
 and values that are not numbers are drawn dimmed and take no edits. A drag
 that starts where nothing is edited (a channel's name, a dimmed row, the
 panel's edge) moves the HUD; it keeps that offset from the control, for
@@ -1098,8 +1112,13 @@ every control after, inside the viewport. The pin, a tab under the panel's
 bottom right corner, holds the HUD to its place on screen instead, whatever
 is selected and wherever the control goes; a drag then moves that place and
 a second tap on the pin lets the HUD follow the control again. The
-marking menu's Avars ring resets the control to its rest values as one undo
-step, hides or shows the HUD and puts a moved HUD back. Rows that do not fit
+marking menu's Avars ring hides or shows the HUD and puts a moved HUD back,
+and poses the selected controls through `ovrig-tools::pose`, each act one undo
+step: Reset to rest writes the rest values of the translates, rotates and
+scales and leaves the other dials (it does not switch a limb to FK), Zero pose
+clears every pose channel with its keys as the picker's Zero Ctrls does, and
+Select counterpart selects the same controls on the other side by the L and R
+in their names, and says which have none. Rows that do not fit
 the viewport scroll with the wheel. The HUD routes gestures before the gizmo,
 so a drag on it scrubs instead of starting a marquee.
 
@@ -1121,8 +1140,11 @@ as one undo step, and mute and solo also set the layers' movers'
 `inputs:enabled` so RigExec's live blend follows (a muted layer is off; while
 an unmuted layer is soloed only soloed layers play). A drag on the bar
 previews the influence and writes it on release as one undo step, keyed at the
-current frame when the influence is keyed. The marking menu's Anim Layers ring
-offers the same. The stack routes gestures before touch posing and the gizmo,
+current frame when the influence is keyed. The number beside the bar is the
+influence at the current frame; a tap on it or the bar types another, from 0
+to 1. The marking menu's Anim Layers ring offers the same, and Key influence,
+which keys the active layer's at what it shows, and Clear influence keys,
+which takes its keys away and leaves it at what it shows. The stack routes gestures before touch posing and the gizmo,
 so a drag on it never starts a marquee.
 
 Keys go to the active layer. The scene does it, so every tool that keys an
@@ -1748,6 +1770,8 @@ pressure, tilt, twist, hover and contact id, then into gestures:
 | Playback range | drag a range-bar handle, or its middle to slide it | one finger on the range bar | drag on the range bar |
 | Play, step, jump | Playback ring on the marking menu | Playback ring | Space; Left and Right step a frame; Home and End jump to the range ends; comma and full stop jump between keys |
 | Set key | Set key on the Playback ring | Set key on the Playback ring | S |
+| Select all, the rest, none (Animate) | Picker ring | Picker ring | Ctrl+A, Ctrl+I, Ctrl+Shift+A |
+| Show one panel of the picker | tap the tabs' handles | tap the tabs' handles | 1 to 9 with the pointer over a tab |
 | Paint, sculpt, touchPose | tip with pressure | finger with contact size | left button, fixed pressure |
 | Undo, redo | flick gestures on the workspace ring | two- and three-finger tap | Ctrl+Z, Ctrl+Shift+Z |
 
@@ -1810,7 +1834,8 @@ key can also mean one thing in an open editor and another in the viewport
 auto, spline, linear, flat or stepped and B breaks or unifies them, on the
 graph editor's selected keys while it is open and else on the motion
 trail knot's key, the picked knot's or the playhead's, of every spline
-curve the selected controls have keyed there. T steps the graph editor's
+curve the selected controls have keyed there. Over a tab of the picker the
+number keys show its panels first. T steps the graph editor's
 keys to the next type, and on a trail breaks or unifies as B does. Delete and
 Backspace remove the graph editor's selected keys, a trail's or a panel's
 own, and with none of those open the selected controls' keys at the current
@@ -1870,9 +1895,12 @@ and the other layers' are left out, and a channel the active layer does not
 move yet has none), which is also what the key jumps, the key drags and
 Delete keep to; the cache strip shows
 `Scene::frame_states` per frame in the old cache strip's colours: cached
-green, evaluating blue, stale red, not evaluated grey. Setting a key writes
-every transform avar of the selected controls at the current frame as one
-undo step.
+green, evaluating blue, stale red, not evaluated grey. Setting a key (S)
+writes every pose channel of the selected controls at the current frame, at
+what it shows, as one undo step: IK/FK, spaces, foot roll and the rig's own
+dials with the transforms. Config channels, channels a mover writes, switches
+and values that are not numbers are left out, and a proxy dial is keyed on
+its source, once.
 
 ### Background warming
 
@@ -1919,8 +1947,8 @@ the lane shows as one undo step, Move Keys or Copy Keys, with each key's
 value and tangents kept. It is all or nothing: a moved key may land on a
 frame another moved key leaves but on no other key, a copy on no key at
 all, and a refusal names the frame. A span moves with its keys. Pen and
-touch have no gesture for either yet. The outer handles that edit the
-scene's own range, and sound, come with milestone 3.
+touch have no gesture for either yet. The scene's own range is typed on the
+numbers at the ends of the range bar. Sound comes with milestone 3.
 
 ## Folder layout
 

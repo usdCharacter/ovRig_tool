@@ -696,6 +696,25 @@ CheckCurves(const char *layer)
               Curve(scene, ty).source == OVRIG_CURVE_NONE,
           "and undoes to no animation");
 
+    // Several channels in one edit, one cleared among them, reach the stage
+    // as one change. It lands, undoes and redoes as if each were its own.
+    const size_t rzKeys = CurveKeys(scene, rz).size();
+    edit = nullptr;
+    ovrig_scene_begin_edit(scene, Str("Key a pose"), &edit);
+    ovrig_edit_set_doubles(edit, ty, 3.0, &one, 1);
+    ovrig_edit_clear(edit, rz);
+    Check(ovrig_edit_commit(edit) == OVRIG_OK &&
+              CurveKeys(scene, ty).size() == 1 && CurveKeys(scene, rz).empty(),
+          "a pose's channels commit together");
+    Check(ovrig_scene_undo(scene) == OVRIG_OK &&
+              Curve(scene, ty).source == OVRIG_CURVE_NONE &&
+              CurveKeys(scene, rz).size() == rzKeys && rzKeys == 2,
+          "they undo together");
+    Check(ovrig_scene_redo(scene) == OVRIG_OK &&
+              CurveKeys(scene, ty).size() == 1 && CurveKeys(scene, rz).empty(),
+          "they redo together");
+    Check(ovrig_scene_undo(scene) == OVRIG_OK, "and undo again");
+
     // A key set on a straight segment curves through it; the segment's old
     // ends still leave and arrive along the lines to the new key.
     const double nine = 9.0, seven = 7.0, at1 = 1.0, at5 = 5.0;

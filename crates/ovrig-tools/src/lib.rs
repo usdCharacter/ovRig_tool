@@ -39,6 +39,7 @@ pub mod outliner;
 mod pane_field;
 pub mod picker;
 pub mod playblast;
+pub mod pose;
 pub mod profiler;
 pub mod shape_editor;
 pub mod space_switch;

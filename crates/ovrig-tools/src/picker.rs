@@ -31,7 +31,7 @@
 
 pub mod hover;
 
-use crate::{ikfk, switch_keys, Tool, ToolContext, ToolInfo};
+use crate::{ikfk, pose, switch_keys, Tool, ToolContext, ToolInfo};
 use hover::{Layout, TabLayout, HANDLE_RADIUS, KNOB_RADIUS};
 use ovrig_core::{Command, SelectMode, Session, Transaction};
 use ovrig_input::Gesture;
@@ -40,7 +40,7 @@ use ovrig_scene::Scene;
 use ovrig_types::draw::DrawList;
 use ovrig_types::{
     CurveSource, Modifiers, PathId, Picker, PickerButton, PickerButtonKind, PointerDevice, Rect,
-    Result, Rgba, RigRole, Vec2,
+    Result, Rgba, Vec2,
 };
 use ovrig_viewport::Viewport;
 use std::collections::HashMap;
@@ -134,22 +134,13 @@ impl Zeroed {
 /// at every frame. Nothing is recorded when nothing was authored.
 pub fn zero_controls(scene: &mut dyn Scene, session: &mut Session, rig: PathId) -> Result<Zeroed> {
     let controls = scene.controls(rig);
-    let mut joints = Vec::new();
-    for root in scene.rigs() {
-        joints.extend(
-            scene
-                .movers(root)
-                .into_iter()
-                .filter(|m| m.role == RigRole::Joint)
-                .map(|m| m.prim),
-        );
-    }
+    let posed = pose::posed_prims(scene);
     let picked: Vec<PathId> = session
         .selection
         .items()
         .iter()
         .copied()
-        .filter(|p| controls.contains(p) || joints.contains(p))
+        .filter(|p| posed.contains(p))
         .collect();
     let mut zeroed = Zeroed {
         whole: picked.is_empty(),
@@ -592,6 +583,12 @@ pub struct PickerTool {
     hovered: Option<String>,
     /// The button under the pointer and where the pointer is.
     over: Option<(usize, usize, Vec2)>,
+    /// The picker one of whose tabs the pointer was last seen over: it has
+    /// the number keys, also after one has folded that tab away.
+    pointed: Option<usize>,
+    /// What was drawn over the pane ahead of the tabs this frame, the graph
+    /// editor's panel: the pointer there is not on a tab behind it.
+    covered: Vec<Rect>,
     /// Whether each toggle-carrying picker's rig shows its controls, and
     /// the structure epoch, time and edit that was read at.
     shown: HashMap<PathId, bool>,
@@ -608,6 +605,7 @@ impl PickerTool {
         if self.epoch != Some(session.structure_epoch) {
             self.pickers = scene.pickers();
             self.over = None;
+            self.pointed = None;
             self.epoch = Some(session.structure_epoch);
         }
     }
@@ -634,6 +632,54 @@ impl PickerTool {
                     .insert(picker.rig, scene.controls_visible(picker.rig));
             }
         }
+    }
+
+    /// The controls Ctrl+A takes: those the pickers' buttons select, less
+    /// the half of a limb that is not driving it; in a file with no picker,
+    /// every control that is drawn.
+    fn live_controls(&mut self, scene: &mut dyn Scene) -> Vec<PathId> {
+        if self.pickers.is_empty() {
+            let mut controls = scene.controls(PathId::INVALID);
+            controls.retain(|c| scene.control_drawn(*c));
+            return controls;
+        }
+        let mut out = Vec::new();
+        for picker in &self.pickers {
+            let modes = modes(scene, picker);
+            for panel in 0..picker.panels.len() {
+                let mut buttons = visible(picker, panel, &modes);
+                buttons.retain(|b| b.kind == PickerButtonKind::Select && b.live);
+                for id in targets(picker, &buttons, false) {
+                    if !out.contains(&id) {
+                        out.push(id);
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// Opens panel `n`, counted from 1, of the picker under the pointer and
+    /// folds its others. Returns false with the pointer over none.
+    fn show_panel(&mut self, session: &mut Session, n: usize) -> bool {
+        let Some(picker) = self.pointed.and_then(|p| self.pickers.get(p)) else {
+            return false;
+        };
+        if !self.layout.enabled {
+            return false;
+        }
+        if n == 0 || n > picker.panels.len() {
+            session.said = Some(format!("{} has no panel {n}", picker.label));
+            return true;
+        }
+        for (i, panel) in picker.panels.iter().enumerate() {
+            let key = hover::tab_key(&picker.label, &panel.label);
+            if let Some(tab) = self.layout.tabs.get_mut(&key) {
+                tab.collapsed = i + 1 != n;
+            }
+        }
+        self.over = None;
+        true
     }
 
     fn run(&mut self, ctx: &mut ToolContext<'_>, rig: PathId, command: &str) -> Result<()> {
@@ -752,8 +798,9 @@ impl PickerTool {
     }
 
     /// The tab whose handle or buttons' box is under a point, the gaps
-    /// between the buttons with it: what the wheel goes to.
-    fn tab_at(&mut self, rect: Rect, point: Vec2) -> Option<String> {
+    /// between the buttons with it: what the wheel goes to. With the place
+    /// of its picker.
+    fn tab_at(&mut self, rect: Rect, point: Vec2) -> Option<(usize, String)> {
         let local = Self::local(rect, point);
         let tabs = self.tabs(rect);
         tabs.iter().rev().find_map(|tab| {
@@ -763,7 +810,7 @@ impl PickerTool {
                     && tab
                         .content
                         .contains(layout.to_panel(tab.content.min, local)));
-            on.then(|| tab.key.clone())
+            on.then(|| (tab.picker, tab.key.clone()))
         })
     }
 
@@ -1314,6 +1361,9 @@ impl Tool for PickerTool {
                 MenuItem::new("picker.toggle", show),
                 MenuItem::new("picker.opaque", "Full opacity"),
                 MenuItem::new("picker.reset", "Reset layout"),
+                MenuItem::new("picker.select_all", "Select all"),
+                MenuItem::new("picker.select_invert", "Invert selection"),
+                MenuItem::new("picker.select_none", "Select none"),
             ],
         )]
     }
@@ -1327,6 +1377,7 @@ impl Tool for PickerTool {
                 self.layout.enabled = !self.layout.enabled;
                 self.drag = None;
                 self.over = None;
+                self.pointed = None;
                 self.refresh(ctx.scene, ctx.session);
                 if self.layout.enabled && self.pickers.is_empty() {
                     ctx.session.said = Some(if ctx.scene.rigs().is_empty() {
@@ -1349,7 +1400,26 @@ impl Tool for PickerTool {
                     ..Layout::default()
                 };
             }
-            _ => return Ok(false),
+            "select_all" | "select_invert" => {
+                self.refresh(ctx.scene, ctx.session);
+                let mut controls = self.live_controls(ctx.scene);
+                if controls.is_empty() {
+                    ctx.session.said = Some("This file has no controls to select".into());
+                    return Ok(true);
+                }
+                if name == "select_invert" {
+                    let had = ctx.session.selection.items();
+                    controls.retain(|c| !had.contains(c));
+                }
+                ctx.session.selection.apply(SelectMode::Replace, &controls);
+            }
+            "select_none" => ctx.session.selection.apply(SelectMode::Replace, &[]),
+            _ => {
+                let Some(n) = name.strip_prefix("panel.").and_then(|n| n.parse().ok()) else {
+                    return Ok(false);
+                };
+                return Ok(self.show_panel(ctx.session, n));
+            }
         }
         Ok(true)
     }
@@ -1362,7 +1432,14 @@ impl Tool for PickerTool {
         let rect = ctx.view.rect;
         match gesture {
             Gesture::Hover { position, .. } => {
-                let target = self.target(ctx.scene, rect, *position);
+                let covered = self.covered.iter().any(|r| r.contains(*position));
+                let (target, tab) = if covered {
+                    (None, None)
+                } else {
+                    let target = self.target(ctx.scene, rect, *position);
+                    (target, self.tab_at(rect, *position))
+                };
+                self.pointed = tab.map(|(picker, _)| picker);
                 self.over = match target {
                     Some(Target::Button { picker, button, .. }) => {
                         Some((picker, button, *position))
@@ -1467,7 +1544,7 @@ impl Tool for PickerTool {
                 Ok(true)
             }
             Gesture::Scroll { position, lines } => {
-                let Some(key) = self.tab_at(rect, *position) else {
+                let Some((_, key)) = self.tab_at(rect, *position) else {
                     return Ok(false);
                 };
                 if let Some(tab) = self.layout.tabs.get_mut(&key) {
@@ -1492,6 +1569,7 @@ impl Tool for PickerTool {
         let selected = ctx.session.selection.items().to_vec();
         let mut list = std::mem::take(&mut viewport.editor_overlay);
         let mut claims = std::mem::take(&mut viewport.claims);
+        self.covered.clone_from(&claims);
         for tab in &tabs {
             self.draw_tab(&mut list, &mut claims, ctx.scene, &selected, rect, tab);
         }
@@ -2169,5 +2247,64 @@ mod tests {
         assert!(r.session.selection.items() == [hand], "still selected");
         assert_eq!(r.session.history.changes(), steps);
         assert!(r.session.said.take().unwrap().starts_with("Body is not"));
+    }
+
+    #[test]
+    fn all_none_and_the_rest_are_a_key_away() {
+        let mut r = rig();
+        let mut tool = shown(&mut r);
+        let mut run = |r: &mut Rig, name: &str| {
+            let command = format!("picker.select_{name}");
+            assert!(tool.on_command(&mut ctx(r), &command).unwrap());
+            r.session.selection.items().to_vec()
+        };
+        let all = run(&mut r, "all");
+        assert!(all.len() > 1);
+        assert!(run(&mut r, "none").is_empty());
+        r.session.selection.apply(SelectMode::Replace, &all[..1]);
+        assert_eq!(run(&mut r, "invert"), all[1..]);
+        assert_eq!(run(&mut r, "invert"), all[..1]);
+        // With no picker in the file, every control that is drawn.
+        tool.pickers.clear();
+        assert!(!tool.live_controls(&mut r.scene).is_empty());
+    }
+
+    #[test]
+    fn the_number_keys_are_the_pickers_only_over_a_tab() {
+        let mut r = rig();
+        let mut tool = shown(&mut r);
+        assert!(!tool.on_command(&mut ctx(&mut r), "picker.panel.1").unwrap());
+        let hover = |position| Gesture::Hover {
+            device: PointerDevice::Mouse,
+            position,
+        };
+        let on = centre(&mut tool, &r, "Zero Ctrls");
+        tool.on_gesture(&mut ctx(&mut r), &hover(on)).unwrap();
+        let folded = |tool: &PickerTool| -> Vec<bool> {
+            let picker = &tool.pickers[0];
+            let key = |p: &ovrig_types::PickerPanel| hover::tab_key(&picker.label, &p.label);
+            let tab = |p| tool.layout.tabs[&key(p)].collapsed;
+            picker.panels.iter().map(tab).collect()
+        };
+        let count = tool.pickers[0].panels.len();
+        for n in 1..=count {
+            let command = format!("picker.panel.{n}");
+            assert!(tool.on_command(&mut ctx(&mut r), &command).unwrap());
+            let want: Vec<bool> = (1..=count).map(|i| i != n).collect();
+            assert_eq!(folded(&tool), want);
+        }
+        assert!(tool.on_command(&mut ctx(&mut r), "picker.panel.9").unwrap());
+        assert!(r.session.said.take().unwrap().ends_with("no panel 9"));
+        // Behind the graph editor's panel the keys are its tangents.
+        let mut viewport = Viewport::new(Box::new(NullRenderer::new(800, 600)), 800, 600);
+        viewport.claims.push(r.view.rect);
+        let mut covered = ctx(&mut r);
+        tool.draw(&mut covered, &mut viewport).unwrap();
+        tool.on_gesture(&mut covered, &hover(on)).unwrap();
+        assert!(!tool.on_command(&mut covered, "picker.panel.1").unwrap());
+        tool.covered.clear();
+        tool.on_gesture(&mut ctx(&mut r), &hover(Vec2::new(790.0, 300.0)))
+            .unwrap();
+        assert!(!tool.on_command(&mut ctx(&mut r), "picker.panel.1").unwrap());
     }
 }

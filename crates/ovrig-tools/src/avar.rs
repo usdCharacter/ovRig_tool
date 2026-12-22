@@ -9,9 +9,14 @@
 //! scrubs ten times finer and Ctrl+Shift ten times faster, as the usdview
 //! plugin's fields did. A tap on the value types one in: Enter, Tab (which
 //! goes on to the next row) or a tap anywhere else sets it, and Escape
-//! leaves it. A tap on a switch turns it on or off. Where there is no room
-//! for every row the wheel scrolls them. Rows a mover drives, config channels and
+//! leaves it. A tap on a switch turns it on or off, and a double tap on a
+//! channel's name puts that channel back to its rest value. Where there is
+//! no room for every row the wheel scrolls them. Rows a mover drives, config channels and
 //! values that are not numbers are drawn dimmed and do not take edits.
+//!
+//! With several controls selected the rows are the lead's, and an edit goes
+//! to every selected control that has the channel, as one undo step. A tab
+//! over the rows says how many there are.
 //!
 //! The HUD finds its place in what the graph editor, the other panels and
 //! the buttons at the bottom right leave free: it goes to the side of them that is nearest and shows the
@@ -22,12 +27,13 @@
 //! the control, for every control after, until the marking menu puts it
 //! back.
 //!
-//! The marking menu resets the control's avars to their rest values, as one
-//! undo step, hides or shows the HUD and puts a moved HUD back.
+//! The marking menu's Avars ring puts the selected controls back to rest,
+//! zeroes them and selects the ones on the other side ([`crate::pose`]),
+//! hides or shows the HUD and puts a moved HUD back.
 //!
 //! Replaces: avarEditorModel, avarEditorUI, avarDock, avarWidgets.
 
-use crate::{Tool, ToolContext, ToolInfo};
+use crate::{pose, Tool, ToolContext, ToolInfo};
 use ovrig_core::{Command, Session, Transaction};
 use ovrig_input::{Gesture, TextInput};
 use ovrig_overlay::{layers, theme, MenuItem, TextField, TextOutcome};
@@ -60,6 +66,10 @@ const GAP: f32 = 140.0;
 const MARGIN: f32 = 16.0;
 const PIN_WIDTH: f32 = 20.0;
 const PIN_HEIGHT: f32 = 15.0;
+/// The tab over the panel that says how many controls an edit goes to.
+const COUNT_HEIGHT: f32 = 16.0;
+/// Two taps on a channel's name within this are a double tap.
+const DOUBLE_TAP_SECONDS: f32 = 0.4;
 const FIELD_WIDTH: f32 = 260.0;
 const FIELD_HEIGHT: f32 = 56.0;
 /// Pixels a drag travels to cover a channel's whole range.
@@ -331,15 +341,9 @@ fn tolerate_unavailable(result: Result<()>) -> Result<()> {
     }
 }
 
-/// The name a prim goes by in an undo label: its last path element.
-fn prim_name(scene: &dyn Scene, prim: PathId) -> String {
-    let path = scene.path_text(prim).unwrap_or_default();
-    path.rsplit('/').next().unwrap_or("control").to_string()
-}
-
 /// A channel's value now, previews included, or its rest value when the
 /// scene has none.
-fn current(scene: &dyn Scene, channel: &Channel) -> f64 {
+pub(crate) fn current(scene: &dyn Scene, channel: &Channel) -> f64 {
     scene
         .attribute_value(channel.attribute)
         .and_then(|v| v.first().copied())
@@ -380,27 +384,23 @@ pub fn write(
     Ok(true)
 }
 
-/// Resets a control's posable channels to their rest values as one undo
-/// step. Returns false when they already are.
-pub fn reset(
-    scene: &mut dyn Scene,
-    session: &mut Session,
-    prim: PathId,
-    channels: &[Channel],
-) -> Result<bool> {
-    let values: Vec<(PathId, f64)> = channels
+/// The same channel on each control an edit goes to, the lead's first.
+type Shared = Vec<(PathId, Channel)>;
+
+/// What `value` is on each of those channels: whole where the channel is,
+/// and inside its own limits.
+fn spread(shared: &Shared, value: f64) -> Vec<(PathId, f64)> {
+    shared
         .iter()
-        .filter(|c| takes_edits(c))
-        .filter(|c| (current(scene, c) - c.fallback).abs() > 1e-9)
-        .map(|c| (c.attribute, c.fallback))
-        .collect();
-    let label = format!("Reset avars on {}", prim_name(scene, prim));
-    write(scene, session, &values, label)
+        .map(|(_, c)| (c.attribute, c.coerce(c.limit(value))))
+        .collect()
 }
 
 #[derive(Clone, Debug)]
 struct Scrub {
     row: usize,
+    /// What it scrubs. The selection it began on is the one it edits.
+    shared: Shared,
     start_x: f32,
     start: f64,
     value: f64,
@@ -416,6 +416,9 @@ struct Moving {
 
 struct Typing {
     row: usize,
+    /// What it sets: the controls that were selected when it opened, as a
+    /// press that picks another is what closes it.
+    shared: Shared,
     field: TextField,
     /// What the field opened with: left as it was, it sets nothing.
     opened: String,
@@ -447,6 +450,12 @@ pub struct AvarHud {
     field_at: Rect,
     /// The selected controls, for where their gizmo is.
     group: Vec<PathId>,
+    /// How many selected controls an edit goes to, and the selection and
+    /// structure epoch they were counted at.
+    several: usize,
+    counted: Option<(Vec<PathId>, u64)>,
+    /// The last tapped name, for telling a second tap.
+    tapped: Option<(PathId, std::time::Instant)>,
     /// The first channel shown, where there is no room for all of them.
     first: usize,
     /// The pane, and the part of it the HUD has its home in, as last
@@ -473,6 +482,17 @@ impl AvarHud {
             self.prim = lead;
         }
         self.group = session.selection.items().to_vec();
+        let epoch = session.structure_epoch;
+        if !matches!(&self.counted, Some((of, at)) if *of == self.group && *at == epoch) {
+            self.several = match self.group.len() {
+                0 | 1 => self.group.len(),
+                _ => {
+                    let has = |p: &&PathId| scene.channels(**p).iter().any(takes_edits);
+                    self.group.iter().filter(has).count()
+                }
+            };
+            self.counted = Some((self.group.clone(), epoch));
+        }
         self.channels = match lead {
             Some(prim) => scene.channels(prim),
             None => Vec::new(),
@@ -494,7 +514,7 @@ impl AvarHud {
             .channels
             .get(typing.row)
             .map_or(String::new(), |c| c.short_name().to_string());
-        self.submit(ctx)?;
+        self.submit(ctx, false)?;
         if let Some(why) = self.typing.take().and_then(|t| t.note) {
             // Nobody is left in the field to read the note.
             ctx.session.said = Some(format!("{name} not set: {why}"));
@@ -539,6 +559,12 @@ impl AvarHud {
         // The buttons at the bottom right would be out of reach under it.
         if viewport.show_pucks {
             panels.push(crate::dock::pucks(viewport));
+        }
+        if self.several > 1 {
+            // The tab over the rows needs room under what is above it.
+            for p in &mut panels {
+                p.max.y += COUNT_HEIGHT;
+            }
         }
         let count = self.channels.len();
         let area = free_area(pane, &panels, self.anchor(view), self.middle(view), count);
@@ -644,12 +670,67 @@ impl AvarHud {
         self.offset = Vec2::new(now.min.x - home.min.x, now.min.y - home.min.y);
     }
 
-    fn label(&self, scene: &dyn Scene, row: usize) -> String {
-        let prim = prim_name(scene, self.prim.unwrap_or(PathId::INVALID));
-        format!("Set {} on {prim}", self.channels[row].short_name())
+    /// The channel in `row` on every selected control that has it: the same
+    /// name and type, and open to edits there. Two dials that are proxies
+    /// of one avar count once.
+    fn shared(&self, scene: &mut dyn Scene, row: usize) -> Shared {
+        let (Some(lead), Some(channel)) = (self.prim, self.channels.get(row)) else {
+            return Vec::new();
+        };
+        let mut seen = vec![scene.avar_source(channel.attribute)];
+        let mut shared = vec![(lead, channel.clone())];
+        for prim in self.group.iter().filter(|p| **p != lead) {
+            let peer = scene
+                .channels(*prim)
+                .into_iter()
+                .find(|c| c.name == channel.name);
+            let Some(peer) = peer.filter(|c| takes_edits(c) && c.value_type == channel.value_type)
+            else {
+                continue;
+            };
+            let source = scene.avar_source(peer.attribute);
+            if !seen.contains(&source) {
+                seen.push(source);
+                shared.push((*prim, peer));
+            }
+        }
+        shared
     }
 
-    fn begin_scrub(&mut self, scene: &dyn Scene, row: usize, x: f32, scale: f64) {
+    /// The undo label of an edit: `Set rz on hand_ctl`.
+    fn label(scene: &dyn Scene, verb: &str, shared: &Shared) -> String {
+        let prims: Vec<PathId> = shared.iter().map(|(prim, _)| *prim).collect();
+        let name = shared.first().map_or("", |(_, c)| c.short_name());
+        format!("{verb} {name} on {}", pose::who(scene, &prims))
+    }
+
+    /// A tap on a channel's name; a second one puts the channel back to
+    /// rest on every selected control that has it.
+    fn tap_name(&mut self, ctx: &mut ToolContext<'_>, row: usize) -> Result<()> {
+        let Some(channel) = self.channels.get(row).filter(|c| takes_edits(c)) else {
+            return Ok(());
+        };
+        let (id, name) = (channel.attribute, channel.short_name().to_string());
+        let again = self.tapped.take().is_some_and(|(last, when)| {
+            last == id && when.elapsed().as_secs_f32() <= DOUBLE_TAP_SECONDS
+        });
+        if !again {
+            self.tapped = Some((id, std::time::Instant::now()));
+            return Ok(());
+        }
+        let shared = self.shared(ctx.scene, row);
+        let values: Vec<(PathId, f64)> = shared
+            .iter()
+            .map(|(_, c)| (c.attribute, c.fallback))
+            .collect();
+        let label = Self::label(ctx.scene, "Reset", &shared);
+        if !write(ctx.scene, ctx.session, &values, label)? {
+            ctx.session.said = Some(format!("{name} is at its rest value already"));
+        }
+        Ok(())
+    }
+
+    fn begin_scrub(&mut self, scene: &mut dyn Scene, row: usize, x: f32, scale: f64) {
         let Some(channel) = self.channels.get(row) else {
             return;
         };
@@ -657,9 +738,11 @@ impl AvarHud {
             return;
         }
         let start = current(scene, channel);
+        let shared = self.shared(scene, row);
         self.typing = None;
         self.scrub = Some(Scrub {
             row,
+            shared,
             start_x: x,
             start,
             value: start,
@@ -673,7 +756,11 @@ impl AvarHud {
         };
         let channel = &self.channels[scrub.row];
         scrub.value = scrubbed(channel, scrub.start, x - scrub.start_x, scrub.scale);
-        tolerate_unavailable(scene.set_overrides(&[(channel.attribute, vec![scrub.value])]))
+        let held: Vec<(PathId, Vec<f64>)> = spread(&scrub.shared, scrub.value)
+            .into_iter()
+            .map(|(attribute, value)| (attribute, vec![value]))
+            .collect();
+        tolerate_unavailable(scene.set_overrides(&held))
     }
 
     fn commit(&mut self, ctx: &mut ToolContext<'_>, x: f32) -> Result<()> {
@@ -685,12 +772,16 @@ impl AvarHud {
             return tolerate_unavailable(ctx.scene.set_overrides(&[]));
         }
         // The preview stays up until the stage holds what it shows.
-        let label = self.label(ctx.scene, scrub.row);
-        let commands = vec![Command::SetValues {
-            attribute: self.channels[scrub.row].attribute,
-            time: write_time(ctx.session),
-            values: vec![scrub.value],
-        }];
+        let label = Self::label(ctx.scene, "Set", &scrub.shared);
+        let time = write_time(ctx.session);
+        let commands = spread(&scrub.shared, scrub.value)
+            .into_iter()
+            .map(|(attribute, value)| Command::SetValues {
+                attribute,
+                time,
+                values: vec![value],
+            })
+            .collect();
         ctx.session.commit(Transaction { label, commands }, true);
         Ok(())
     }
@@ -704,15 +795,11 @@ impl AvarHud {
             return Ok(());
         }
         let value = current(ctx.scene, &channel);
+        let shared = self.shared(ctx.scene, row);
         if channel.value_type == ChannelType::Bool {
-            let label = self.label(ctx.scene, row);
+            let label = Self::label(ctx.scene, "Set", &shared);
             let flipped = if value >= 0.5 { 0.0 } else { 1.0 };
-            write(
-                ctx.scene,
-                ctx.session,
-                &[(channel.attribute, flipped)],
-                label,
-            )?;
+            write(ctx.scene, ctx.session, &spread(&shared, flipped), label)?;
             return Ok(());
         }
         let unit = if channel.unit.is_empty() {
@@ -728,6 +815,7 @@ impl AvarHud {
         let text = channel.format(value);
         self.typing = Some(Typing {
             row,
+            shared,
             field: TextField::new(&prompt, &text),
             opened: text,
             time: ctx.session.time(),
@@ -737,7 +825,10 @@ impl AvarHud {
         Ok(())
     }
 
-    fn submit(&mut self, ctx: &mut ToolContext<'_>) -> Result<()> {
+    /// Sets what was typed. A field left as it opened sets nothing, unless
+    /// it was `entered` for several controls: that gives them all the
+    /// lead's value.
+    fn submit(&mut self, ctx: &mut ToolContext<'_>, entered: bool) -> Result<()> {
         let Some(typing) = self.typing.as_mut() else {
             return Ok(());
         };
@@ -747,32 +838,45 @@ impl AvarHud {
         };
         // An emptied field is given up, not a value that does not parse.
         let text = typing.field.text().trim();
-        if text.is_empty() || text == typing.opened {
+        let same = text == typing.opened;
+        let align = entered && typing.shared.len() > 1;
+        if text.is_empty() || (same && !align) {
             self.typing = None;
             return Ok(());
         }
         match channel.parse(text) {
             Err(why) => typing.note = Some(why),
             Ok(value) => {
-                let value = channel.limit(value);
-                let (row, time) = (typing.row, typing.time);
+                let time = typing.time;
+                let shared = std::mem::take(&mut typing.shared);
                 self.typing = None;
-                let label = self.label(ctx.scene, row);
+                let label = Self::label(ctx.scene, "Set", &shared);
+                // Entered as it was, the others take what the lead has, which
+                // may be more places than the field shows.
+                let value = if same {
+                    current(ctx.scene, &channel)
+                } else {
+                    value
+                };
+                let values = spread(&shared, value);
                 if time != ctx.session.time() && !write_time(ctx.session).is_nan() {
                     // The playhead moved on: the value goes where it was
                     // typed for.
-                    let commands = vec![Command::SetValues {
-                        attribute: channel.attribute,
-                        time,
-                        values: vec![value],
-                    }];
+                    let commands = values
+                        .into_iter()
+                        .map(|(attribute, value)| Command::SetValues {
+                            attribute,
+                            time,
+                            values: vec![value],
+                        })
+                        .collect();
                     ctx.scene.apply(&Transaction {
                         label: label.clone(),
                         commands,
                     })?;
                     ctx.session.history.record(label);
                 } else {
-                    write(ctx.scene, ctx.session, &[(channel.attribute, value)], label)?;
+                    write(ctx.scene, ctx.session, &values, label)?;
                 }
             }
         }
@@ -825,6 +929,18 @@ impl AvarHud {
         let tip = Vec2::new(c.x - lean, tab.max.y - 2.0);
         list.polyline(&[head, tip], 1.5, ink, LAYER + 1);
         list.disc(head, 3.0, ink, LAYER + 1);
+    }
+
+    /// The tab over the panel's top left corner that says how many controls
+    /// an edit goes to; none for one control.
+    fn count_tab(&self, panel: Rect) -> Option<(Rect, String)> {
+        let text = format!("{} controls, edited together", self.several);
+        let width = font::width(&text, 12.0) + 16.0;
+        let top = panel.min.y - COUNT_HEIGHT;
+        (self.several > 1).then(|| {
+            let tab = Rect::from_xywh(panel.min.x, top, width, COUNT_HEIGHT);
+            (tab, text)
+        })
     }
 
     fn draw_rows(&self, list: &mut DrawList, scene: &dyn Scene, panel: Rect, rows: usize) {
@@ -910,7 +1026,9 @@ impl Tool for AvarHud {
             "avar",
             "Avars",
             vec![
-                MenuItem::new("avar.reset", "Reset avars"),
+                MenuItem::new("avar.reset", "Reset to rest"),
+                MenuItem::new("avar.zero", "Zero pose"),
+                MenuItem::new("avar.select_counterpart", "Select counterpart"),
                 MenuItem::new("avar.toggle", toggle),
                 MenuItem::new(
                     "avar.pin",
@@ -952,19 +1070,15 @@ impl Tool for AvarHud {
                 Ok(true)
             }
             "avar.reset" => {
-                self.refresh(ctx.scene, ctx.session);
-                match self.prim {
-                    Some(prim) => {
-                        reset(ctx.scene, ctx.session, prim, &self.channels)?;
-                    }
-                    None => {
-                        ctx.session.said = Some(if ctx.scene.rigs().is_empty() {
-                            "No avars to reset: this file has no rig".into()
-                        } else {
-                            "No avars to reset: select a control first".into()
-                        });
-                    }
-                }
+                pose::reset(ctx.scene, ctx.session)?;
+                Ok(true)
+            }
+            "avar.zero" => {
+                pose::zero(ctx.scene, ctx.session)?;
+                Ok(true)
+            }
+            "avar.select_counterpart" => {
+                pose::select_counterpart(ctx.scene, ctx.session);
                 Ok(true)
             }
             _ => Ok(false),
@@ -1055,6 +1169,17 @@ impl Tool for AvarHud {
             }
             return Ok(true);
         }
+        if self
+            .count_tab(panel)
+            .is_some_and(|(tab, _)| tab.contains(position))
+        {
+            // Part of the panel's edge: a drag on it moves the HUD.
+            if drag.is_some() {
+                self.typing = None;
+                self.moving = Some(grabbed);
+            }
+            return Ok(true);
+        }
         let found = match hit(panel, self.rows(ctx.view), position) {
             None => return Ok(false),
             Some(Hit::Value(n)) => Hit::Value(self.channel_at(n)),
@@ -1070,6 +1195,9 @@ impl Tool for AvarHud {
                 self.begin_scrub(ctx.scene, row, position.x, scale);
             }
             (Hit::Value(row), None) => self.tap_value(ctx, row)?,
+            (Hit::Row(row), None) if position.x < panel.min.x + NAME_WIDTH => {
+                self.tap_name(ctx, row)?;
+            }
             _ => {}
         }
         Ok(true)
@@ -1139,6 +1267,12 @@ impl Tool for AvarHud {
         }
         viewport.claims.push(panel);
         viewport.claims.push(pin_rect(panel));
+        if let Some((tab, text)) = self.count_tab(panel) {
+            list.rect(tab, 4.0, theme::PANEL, theme::NONE, LAYER);
+            let at = Vec2::new(tab.min.x + 8.0, tab.min.y + 2.0);
+            list.text(at, 12.0, theme::ACTIVE, &text, LAYER + 1);
+            viewport.claims.push(tab);
+        }
         if let Some(typing) = &self.typing {
             let layout = typing
                 .field
@@ -1162,8 +1296,9 @@ impl Tool for AvarHud {
 
     fn describe(&self) -> Option<String> {
         Some(format!(
-            "rows={} offset={:.0},{:.0} moving={} pinned={}",
+            "rows={} controls={} offset={:.0},{:.0} moving={} pinned={}",
             self.channels.len(),
+            self.several,
             self.offset.x,
             self.offset.y,
             if self.moving.is_some() { "on" } else { "off" },
@@ -1183,7 +1318,7 @@ impl Tool for AvarHud {
         if matches!(input, TextInput::Complete) {
             // Tab sets the value and goes on, unless it does not parse.
             let row = typing.row;
-            self.submit(ctx)?;
+            self.submit(ctx, false)?;
             if self.typing.is_none() {
                 self.type_next(ctx, row)?;
             }
@@ -1191,7 +1326,7 @@ impl Tool for AvarHud {
         }
         match typing.field.apply(input) {
             TextOutcome::Editing => typing.note = None,
-            TextOutcome::Submitted(_) => self.submit(ctx)?,
+            TextOutcome::Submitted(_) => self.submit(ctx, true)?,
             TextOutcome::Cancelled => self.typing = None,
         }
         Ok(true)
@@ -1369,10 +1504,8 @@ mod tests {
         let mut viewport = Viewport::new(Box::new(NullRenderer::new(1200, 800)), 1200, 800);
         tool.draw(&mut ctx, &mut viewport).unwrap();
         assert!(viewport.claims.is_empty());
-        assert_eq!(
-            tool.menu_items(ctx.session)[0].children[1].label,
-            "Show avars"
-        );
+        let ring = tool.menu_items(ctx.session).remove(0).children;
+        assert!(ring.iter().any(|i| i.label == "Show avars"));
         tool.on_command(&mut ctx, "avar.toggle").unwrap();
 
         ctx.session.workspace = "rig.prim_layer";
@@ -1717,11 +1850,116 @@ mod tests {
             view: &view,
         };
         assert!(tool.on_command(&mut ctx, "avar.reset").unwrap());
-        assert_eq!(ctx.session.history.undo(), Some("Reset avars on hand_ctl"));
+        assert_eq!(ctx.session.history.undo(), Some("Reset hand_ctl to rest"));
         assert_eq!(ctx.scene.attribute_value(tx.attribute), Some(vec![0.0]));
         assert_eq!(ctx.scene.attribute_value(sx.attribute), Some(vec![1.0]));
         let depth = ctx.session.history.undo_depth();
         tool.on_command(&mut ctx, "avar.reset").unwrap();
         assert_eq!(ctx.session.history.undo_depth(), depth);
+    }
+
+    /// The hand, the lead, with the root control selected before it.
+    fn two() -> (NullScene, Session, PathId, PathId) {
+        let (mut scene, mut session, hand) = hand();
+        let root = scene.path_id("/Rig/Root_ctl").unwrap();
+        session.selection.apply(SelectMode::Replace, &[root, hand]);
+        (scene, session, hand, root)
+    }
+
+    fn attribute(scene: &mut NullScene, prim: PathId, name: &str) -> PathId {
+        let channels = scene.channels(prim);
+        channels.iter().find(|c| c.name == name).unwrap().attribute
+    }
+
+    #[test]
+    fn an_edit_goes_to_every_selected_control_as_one_step() {
+        let (mut scene, mut session, hand, root) = two();
+        let rows = panel(&mut scene, hand);
+        let ty = row_of(&mut scene, hand, "avars:ty");
+        let both = [hand, root].map(|p| attribute(&mut scene, p, "avars:ty"));
+        let before = both.map(|id| scene.attribute_value(id));
+        let row = row_rect(rows, ty);
+        let mut tool = AvarHud::default();
+        let view = view();
+        let mut viewport = Viewport::new(Box::new(NullRenderer::new(1200, 800)), 1200, 800);
+        let mut ctx = ToolContext {
+            session: &mut session,
+            scene: &mut scene,
+            view: &view,
+        };
+        tool.draw(&mut ctx, &mut viewport).unwrap();
+        let (tab, text) = tool.count_tab(tool.shown_at).unwrap();
+        assert_eq!(text, "2 controls, edited together");
+        assert!(viewport.claims.contains(&tab));
+
+        // A scrub previews on both, and keys both on release.
+        let start = Vec2::new(bar_rect(row).min.x, centre(row).y);
+        tool.on_gesture(&mut ctx, &begin(start, false)).unwrap();
+        let to = point(Vec2::new(start.x + 30.0, start.y));
+        let device = PointerDevice::Pen;
+        tool.on_gesture(&mut ctx, &Gesture::Drag { device, point: to })
+            .unwrap();
+        let shown = ctx.scene.attribute_value(both[0]).unwrap();
+        assert!(shown[0] > 0.0);
+        assert_eq!(ctx.scene.attribute_value(both[1]).unwrap(), shown);
+        let end = Gesture::DragEnd { device, point: to };
+        tool.on_gesture(&mut ctx, &end).unwrap();
+        ovrig_scene::land_here(ctx.scene, ctx.session).unwrap();
+        assert_eq!(ctx.session.history.undo_depth(), 1);
+        assert_eq!(ctx.session.history.undo(), Some("Set ty on 2 controls"));
+        ctx.scene.undo().unwrap();
+        assert_eq!(both.map(|id| ctx.scene.attribute_value(id)), before);
+
+        // So does a typed value, whatever is picked to close the field.
+        let value = centre(value_rect(row));
+        tool.on_gesture(&mut ctx, &tap(value)).unwrap();
+        tool.on_text(&mut ctx, &TextInput::Insert("7".into()))
+            .unwrap();
+        ctx.session.selection.apply(SelectMode::Replace, &[]);
+        tool.draw(&mut ctx, &mut viewport).unwrap();
+        for id in both {
+            assert_eq!(ctx.scene.attribute_value(id), Some(vec![7.0]));
+        }
+
+        // Enter on the lead's own value gives it to the other.
+        ctx.session
+            .selection
+            .apply(SelectMode::Replace, &[root, hand]);
+        write(ctx.scene, ctx.session, &[(both[1], 1.0)], "Pose".into()).unwrap();
+        tool.on_gesture(&mut ctx, &tap(value)).unwrap();
+        tool.on_text(&mut ctx, &TextInput::Submit).unwrap();
+        assert_eq!(ctx.scene.attribute_value(both[1]), Some(vec![7.0]));
+    }
+
+    #[test]
+    fn a_double_tap_on_a_name_resets_that_channel_alone() {
+        let (mut scene, mut session, hand, root) = two();
+        let rows = panel(&mut scene, hand);
+        let sx = row_of(&mut scene, hand, "avars:sx");
+        let ids = [hand, root].map(|p| attribute(&mut scene, p, "avars:sx"));
+        let tx = attribute(&mut scene, hand, "avars:tx");
+        let pose = [(ids[0], 2.0), (ids[1], 3.0), (tx, 4.0)];
+        write(&mut scene, &mut session, &pose, "Pose".into()).unwrap();
+        let row = row_rect(rows, sx);
+        let name = Vec2::new(row.min.x + 20.0, centre(row).y);
+        let mut tool = tool();
+        let view = view();
+        let mut ctx = ToolContext {
+            session: &mut session,
+            scene: &mut scene,
+            view: &view,
+        };
+        tool.on_gesture(&mut ctx, &tap(name)).unwrap();
+        assert_eq!(ctx.scene.attribute_value(ids[0]), Some(vec![2.0]));
+        tool.on_gesture(&mut ctx, &tap(name)).unwrap();
+        for id in ids {
+            assert_eq!(ctx.scene.attribute_value(id), Some(vec![1.0]));
+        }
+        assert_eq!(ctx.scene.attribute_value(tx), Some(vec![4.0]));
+        assert_eq!(ctx.session.history.undo(), Some("Reset sx on 2 controls"));
+        // Another pair says there is nothing to do.
+        tool.on_gesture(&mut ctx, &tap(name)).unwrap();
+        tool.on_gesture(&mut ctx, &tap(name)).unwrap();
+        assert!(ctx.session.said.take().unwrap().contains("rest value"));
     }
 }

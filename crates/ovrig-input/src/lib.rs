@@ -614,6 +614,23 @@ impl Default for InputMap {
         );
         // P shows or hides the picker, as the usdview plugin's shortcut did.
         keys.insert(KeyChord::plain("p"), Action::Tool("picker.toggle".into()));
+        // Every control, the ones that are not selected, and none, as in the
+        // plugin's picker.
+        keys.insert(
+            KeyChord::ctrl("a"),
+            Action::Tool("picker.select_all".into()),
+        );
+        keys.insert(
+            KeyChord::ctrl("i"),
+            Action::Tool("picker.select_invert".into()),
+        );
+        keys.insert(
+            KeyChord {
+                shift: true,
+                ..KeyChord::ctrl("a")
+            },
+            Action::Tool("picker.select_none".into()),
+        );
         // The gizmo's keys, the usdview plugin's: select, move, rotate,
         // scale, L between world and local axes, Escape to cancel a drag,
         // +/- for handle size and Shift+P to cycle the group pivot. J held
@@ -701,6 +718,8 @@ impl Default for InputMap {
         // unifies them, on the graph editor's selected keys while it is
         // open and else on the trail knot's key. T steps the graph editor's
         // to the next type; on a trail it breaks too, as the plugin's did.
+        // With the pointer over a tab of the picker 1 to 9 show its panels
+        // instead.
         for (key, command) in [
             ("1", "tangent.auto"),
             ("2", "tangent.spline"),
@@ -709,13 +728,18 @@ impl Default for InputMap {
             ("5", "tangent.step"),
             ("b", "break_toggle"),
         ] {
-            keys.insert(
-                KeyChord::plain(key),
-                Action::Tools(vec![
-                    format!("graph_editor.{command}"),
-                    format!("onion_skin.{command}"),
-                ]),
-            );
+            let mut commands = vec![
+                format!("graph_editor.{command}"),
+                format!("onion_skin.{command}"),
+            ];
+            if key != "b" {
+                commands.insert(0, format!("picker.panel.{key}"));
+            }
+            keys.insert(KeyChord::plain(key), Action::Tools(commands));
+        }
+        for key in ["6", "7", "8", "9"] {
+            let command = format!("picker.panel.{key}");
+            keys.insert(KeyChord::plain(key), Action::Tool(command));
         }
         keys.insert(
             KeyChord::plain("t"),
@@ -1104,10 +1128,28 @@ mod tests {
                 "{chord:?}"
             );
         }
+        // The picker's selection keys, and its panels on the number keys,
+        // which it leaves to the tangents unless the pointer is over it.
+        let both = KeyChord {
+            shift: true,
+            ..KeyChord::ctrl("a")
+        };
+        for (chord, command) in [
+            (KeyChord::ctrl("a"), "picker.select_all"),
+            (KeyChord::ctrl("i"), "picker.select_invert"),
+            (both, "picker.select_none"),
+            (KeyChord::plain("9"), "picker.panel.9"),
+        ] {
+            assert_eq!(
+                map.action_for_key(&chord),
+                Some(&Action::Tool(command.into()))
+            );
+        }
         // Tangent keys go to the graph editor first, then the trail.
         assert_eq!(
             map.action_for_key(&KeyChord::plain("4")),
             Some(&Action::Tools(vec![
+                "picker.panel.4".into(),
                 "graph_editor.tangent.flat".into(),
                 "onion_skin.tangent.flat".into()
             ]))
