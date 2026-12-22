@@ -3282,11 +3282,16 @@ impl Tool for GraphEditor {
             TextOutcome::Editing => self.note = None,
             TextOutcome::Submitted(text) => {
                 let same = text.trim() == typing.opened;
-                self.typing = None;
+                let kept = self.typing.take();
                 self.note = None;
                 if !same {
                     self.refresh(ctx.session, ctx.scene);
                     self.submit_field(ctx, field, &text);
+                    // What was refused stays, to be put right: with the
+                    // field gone, the next letters would be hotkeys.
+                    if self.note.is_some() {
+                        self.typing = kept;
+                    }
                 }
             }
             TextOutcome::Cancelled => self.typing = None,
@@ -4002,6 +4007,9 @@ mod tests {
         let insert = TextInput::Insert(text.to_string());
         assert!(tool.on_text(&mut ctx(r), &insert).unwrap());
         assert!(tool.on_text(&mut ctx(r), &TextInput::Submit).unwrap());
+        // What is refused stays, for the next letters not to be hotkeys.
+        assert_eq!(tool.wants_text(), tool.note().is_some());
+        tool.on_text(&mut ctx(r), &TextInput::Cancel).unwrap();
         assert!(!tool.wants_text());
     }
 

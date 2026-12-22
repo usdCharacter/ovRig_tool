@@ -41,12 +41,27 @@ pub fn middle(field: &TextField, pane: Rect) -> Vec2 {
     )
 }
 
-/// An open rename field.
+/// A rename field: open, or closed and waiting for the scene's answer. A
+/// name the scene refuses leaves it open, holding what was typed, for the
+/// notice to be read and the name put right.
 pub struct Naming {
     prim: PathId,
     was: String,
     /// What is typed.
     pub field: TextField,
+    sent: Option<Sent>,
+    /// The name refused last.
+    refused: Option<String>,
+    left: bool,
+}
+
+/// A name the scene has not answered for yet.
+struct Sent {
+    name: String,
+    /// `None` for a name that has no path, which is refused.
+    renamed: Option<Renamed>,
+    /// The undo steps there were: one more says it was taken.
+    depth: usize,
 }
 
 /// A rename on its way to the scene.
@@ -67,35 +82,86 @@ impl Naming {
             prim,
             was: was.to_string(),
             field: TextField::new(prompt, was),
+            sent: None,
+            refused: None,
+            left: false,
         }
     }
 
-    /// Gives the prim what was typed. A name left empty, or as it was,
-    /// renames nothing. None too for a name that has no path: the scene says
-    /// what is wrong with it.
-    pub fn take(self, ctx: &mut ToolContext<'_>) -> Option<Renamed> {
+    /// Whether the field is on show and has the keyboard. It keeps both
+    /// until the scene has answered, or what is typed next would go to the
+    /// hotkeys if the name is refused.
+    pub fn open(&self) -> bool {
+        !self.left
+    }
+
+    /// Sends the scene what was typed. Returns false when there is nothing
+    /// to send and the field is done with: a name left empty, or as it was,
+    /// renames nothing.
+    pub fn send(&mut self, ctx: &mut ToolContext<'_>) -> bool {
+        if self.sent.is_some() {
+            return true;
+        }
         let name = self.field.text().trim().to_string();
         if name.is_empty() || name == self.was {
-            return None;
+            return false;
         }
-        let path = ctx.scene.path_text(self.prim).ok()?;
+        let Ok(path) = ctx.scene.path_text(self.prim) else {
+            return false;
+        };
+        let parent = path.rsplit_once('/').map_or("", |(parent, _)| parent);
+        let renamed = ctx.scene.path_id(&format!("{parent}/{name}")).ok();
+        let renamed = renamed.map(|prim| Renamed {
+            was: self.prim,
+            prim,
+            name: name.clone(),
+        });
+        self.sent = Some(Sent {
+            name: name.clone(),
+            renamed,
+            depth: ctx.session.history.undo_depth(),
+        });
         ctx.session.commit(
             Transaction {
                 label: format!("Rename {} to {name}", self.was),
                 commands: vec![Command::RenamePrim {
                     prim: self.prim,
-                    name: name.clone(),
+                    name,
                 }],
             },
             false,
         );
-        let parent = path.rsplit_once('/').map_or("", |(parent, _)| parent);
-        let prim = ctx.scene.path_id(&format!("{parent}/{name}")).ok()?;
-        Some(Renamed {
-            was: self.prim,
-            prim,
-            name,
-        })
+        true
+    }
+
+    /// The pointer or the workspace went elsewhere: what was typed is sent,
+    /// unless it was refused before, and the field closes. Returns false
+    /// when it is done with.
+    pub fn leave(&mut self, ctx: &mut ToolContext<'_>) -> bool {
+        self.left = true;
+        self.refused.as_deref() != Some(self.field.text().trim()) && self.send(ctx)
+    }
+
+    /// Escape: a name already sent is still heard of. Returns false when
+    /// the field is done with.
+    pub fn cancel(&mut self) -> bool {
+        self.left = true;
+        self.sent.is_some()
+    }
+
+    /// The scene's answer to the name sent, once there is one. `None`
+    /// leaves the field as it is; else it is done with, and holds the
+    /// rename when it was taken.
+    pub fn answer(&mut self, session: &Session) -> Option<Option<Renamed>> {
+        if !session.outbox.is_empty() {
+            return None;
+        }
+        let sent = self.sent.take()?;
+        if session.history.undo_depth() != sent.depth {
+            return Some(sent.renamed);
+        }
+        self.refused = Some(sent.name);
+        self.left.then_some(None)
     }
 }
 

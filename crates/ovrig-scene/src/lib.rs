@@ -5380,9 +5380,7 @@ impl NullScene {
                         "edit: subsets: {mesh_name} already has a child named {to}"
                     ));
                 }
-                let mut renamed = self.subsets.remove(at);
-                renamed.name = to.clone();
-                self.subsets.push(renamed);
+                self.subsets[at].name = to.clone();
             }
             SubsetEdit::Delete => {
                 self.subsets.remove(at);

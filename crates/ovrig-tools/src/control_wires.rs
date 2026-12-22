@@ -300,6 +300,10 @@ impl Tool for ControlWires {
         &INFO
     }
 
+    fn in_scene(&self) -> bool {
+        true
+    }
+
     fn on_gesture(&mut self, ctx: &mut ToolContext<'_>, gesture: &Gesture) -> Result<bool> {
         if !active(ctx.session) || ctx.session.playing {
             return Ok(false);

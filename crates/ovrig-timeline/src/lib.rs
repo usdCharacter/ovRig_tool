@@ -316,7 +316,14 @@ impl Timeline {
         };
         match edit.field.apply(input) {
             TextOutcome::Editing => {}
-            TextOutcome::Submitted(_) => self.submit_range(session),
+            TextOutcome::Submitted(_) => {
+                // What makes no range stays, to be put right: with the field
+                // gone, the next keys would be hotkeys.
+                let kept = self.edit.clone();
+                if !self.submit_range(session) {
+                    self.edit = kept;
+                }
+            }
             TextOutcome::Cancelled => self.edit = None,
         }
         true
@@ -328,10 +335,10 @@ impl Timeline {
     }
 
     /// Authors what was typed into an end of the range, and closes it. What
-    /// makes no range leaves the old one, and says why.
-    fn submit_range(&mut self, session: &mut Session) {
+    /// makes no range leaves the old one, and says why; returns false for it.
+    fn submit_range(&mut self, session: &mut Session) -> bool {
         let Some(edit) = self.edit.take() else {
-            return;
+            return true;
         };
         let range = session.range;
         let text = edit.field.text().trim();
@@ -340,18 +347,18 @@ impl Timeline {
             RangeEnd::End => range.end,
         };
         if text == frame_text(shown) {
-            return;
+            return true;
         }
         let refused = |why: String| Some(format!("Frame range not changed: {why}"));
         let frame = match text.parse::<f64>() {
             Ok(frame) if frame.is_finite() => frame,
             _ if text.is_empty() => {
                 session.said = refused("no frame was typed".into());
-                return;
+                return false;
             }
             _ => {
                 session.said = refused(format!("\"{text}\" is not a frame"));
-                return;
+                return false;
             }
         };
         let (start, end) = match edit.end {
@@ -369,10 +376,10 @@ impl Timeline {
                     frame_text(start)
                 ),
             });
-            return;
+            return false;
         }
         if (start, end) == (range.start, range.end) {
-            return;
+            return true;
         }
         session.commit(
             Transaction {
@@ -381,6 +388,7 @@ impl Timeline {
             },
             false,
         );
+        true
     }
 
     /// The frame rate playback reached, measured over the last frames.
@@ -1004,6 +1012,9 @@ mod tests {
             assert!(timeline.text(&TextInput::Submit, &mut session));
             assert!(range_of(&mut session).is_empty(), "{text}");
             assert!(session.said.take().is_some(), "{text}");
+            // It stays to be put right.
+            assert!(timeline.editing_range());
+            assert!(timeline.text(&TextInput::Cancel, &mut session));
         }
         // Escape, or text that is no frame, changes nothing.
         assert!(tap(&mut timeline, &mut session, start));
@@ -1013,12 +1024,19 @@ mod tests {
         assert!(timeline.text(&TextInput::Backspace, &mut session));
         assert!(timeline.text(&TextInput::Submit, &mut session));
         assert!(range_of(&mut session).is_empty());
+        assert!(timeline.text(&TextInput::Cancel, &mut session));
         // Letters are no frame, and the refusal names them.
         assert!(tap(&mut timeline, &mut session, start));
         typed(&mut timeline, &mut session, "1x");
         assert!(timeline.text(&TextInput::Submit, &mut session));
         assert!(range_of(&mut session).is_empty());
         assert!(session.said.take().unwrap().contains("\"1x\""));
+        assert!(timeline.editing_range());
+        assert!(timeline.text(&TextInput::Backspace, &mut session));
+        typed(&mut timeline, &mut session, "2");
+        assert!(timeline.text(&TextInput::Submit, &mut session));
+        assert_eq!(range_of(&mut session).len(), 1);
+        assert!(!timeline.editing_range());
     }
 
     fn drag(timeline: &mut Timeline, session: &mut Session, y: f32, from: f32, to: f32) {

@@ -743,7 +743,7 @@ impl Tool for DeformerToggles {
                 .iter()
                 .filter(|d| d.toggled && !d.enabled)
                 .count();
-            viewport.huds.push(Hud {
+            let badge = Hud {
                 title: "Deformers".into(),
                 rows: vec![
                     ("toggles".into(), held.to_string()),
@@ -753,7 +753,9 @@ impl Tool for DeformerToggles {
                     viewport.cube.beside(viewport.rect, 200.0) - 16.0,
                     viewport.rect.min.y + 72.0,
                 )),
-            });
+            };
+            viewport.claims.push(badge.rect(viewport.rect));
+            viewport.huds.push(badge);
         }
         Ok(())
     }
@@ -1228,7 +1230,7 @@ mod tests {
         // Animating, the badge and the reset stay; the per-mesh acts go.
         session.workspace = "animate";
         let viewport = draw(&mut tool, &mut scene, &mut session);
-        assert!(viewport.claims.is_empty());
+        assert_eq!(viewport.claims, [viewport.huds[0].rect(viewport.rect)]);
         assert_eq!(viewport.huds.len(), 1);
         assert_eq!(viewport.huds[0].rows[0].1, "3");
         let menu = tool.menu_items(&session);

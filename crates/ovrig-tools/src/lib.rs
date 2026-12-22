@@ -77,6 +77,15 @@ pub struct ToolContext<'a> {
     pub view: &'a ViewState,
 }
 
+impl ToolContext<'_> {
+    /// Whether a window pixel is on a panel, a HUD or a chip as last drawn,
+    /// and so not on what the scene shows there.
+    pub fn over_panel(&self, position: ovrig_types::Vec2) -> bool {
+        let mut panels = self.session.panels.iter();
+        panels.any(|panel| panel.contains(position))
+    }
+}
+
 /// A tool.
 pub trait Tool {
     /// Catalogue entry.
@@ -116,6 +125,15 @@ pub trait Tool {
     /// A gesture the viewport did not consume. Returns true when consumed.
     fn on_gesture(&mut self, _ctx: &mut ToolContext<'_>, _gesture: &Gesture) -> Result<bool> {
         Ok(false)
+    }
+
+    /// Whether what the tool takes is all in the scene: wires, regions of
+    /// the character, handles, a marquee. The host then keeps from it every
+    /// tap and drag that begins on a panel, which is the panel's whichever
+    /// of the two comes first in the order. A tool with a panel as well
+    /// tells them apart itself ([`ToolContext::over_panel`]).
+    fn in_scene(&self) -> bool {
+        false
     }
 
     /// Whether a drag begun at `position` would take one of the tool's own

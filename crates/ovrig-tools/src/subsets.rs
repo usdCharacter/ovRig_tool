@@ -2378,7 +2378,8 @@ impl Tool for Subsets {
         match gesture {
             Gesture::Hover { position, .. } => {
                 self.hover = None;
-                if self.tags() && !layout.panel.contains(*position) {
+                let panelled = layout.panel.contains(*position) || ctx.over_panel(*position);
+                if self.tags() && !panelled {
                     self.under(ctx, *position);
                 }
                 Ok(false)
@@ -2413,6 +2414,10 @@ impl Tool for Subsets {
                         return Ok(true);
                     }
                     self.naming = None;
+                }
+                // A tap on another tool's panel is that tool's.
+                if ctx.over_panel(*position) {
+                    return Ok(false);
                 }
                 let remove = self.removes(device, modifiers);
                 Ok(self.tap_mesh(ctx, *position, remove))
@@ -2460,7 +2465,7 @@ impl Tool for Subsets {
                     return Ok(true);
                 }
                 // A drag begun on another tool's panel is that tool's.
-                let elsewhere = ctx.session.panels.iter().any(|panel| panel.contains(at));
+                let elsewhere = ctx.over_panel(at);
                 if buttons.tertiary || buttons.secondary || modifiers.alt || elsewhere {
                     return Ok(false);
                 }
@@ -3253,6 +3258,9 @@ mod tests {
         assert!(!r.said().contains("subset=cap:"));
         assert_eq!(r.tool.slot("crown"), colour);
         assert_eq!(r.indices("crown"), [1, 2]);
+        // And its place in the list.
+        let names = r.tool.list.iter().map(|e| e.subset.name.as_str());
+        assert_eq!(names.collect::<Vec<_>>(), ["crown", "pins"]);
         r.tap("rename");
         r.type_in("pins");
         assert!(r.says("said=Body_already_has_a_subset_pins"));

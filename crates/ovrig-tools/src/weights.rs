@@ -2976,7 +2976,8 @@ impl Tool for Weights {
                 self.cursor = None;
                 self.rim.clear();
                 let lassoing = self.selects() && self.lasso.armed;
-                if self.brushing() && !lassoing && !layout.panel.contains(*position) {
+                let panelled = layout.panel.contains(*position) || ctx.over_panel(*position);
+                if self.brushing() && !lassoing && !panelled {
                     self.radius(ctx);
                     self.dab(ctx, *position, 0.0);
                 }
@@ -3012,6 +3013,10 @@ impl Tool for Weights {
                         self.act(ctx, what)?;
                     }
                     return Ok(true);
+                }
+                // A tap on another tool's panel is that tool's.
+                if ctx.over_panel(*position) {
+                    return Ok(false);
                 }
                 if self.selects() {
                     let op = self.pick_op(device, modifiers);
@@ -3100,7 +3105,7 @@ impl Tool for Weights {
                     return Ok(true);
                 }
                 // A drag begun on another tool's panel is that tool's.
-                let elsewhere = ctx.session.panels.iter().any(|panel| panel.contains(at));
+                let elsewhere = ctx.over_panel(at);
                 if buttons.tertiary || elsewhere || !self.brushing() {
                     return Ok(false);
                 }
@@ -3936,6 +3941,11 @@ mod tests {
         r.session.over_handle = true;
         assert!(!r.drag(PointerDevice::Mouse, ON_MESH, ON_MESH, 1.0));
         r.session.over_handle = false;
+        // Nor is it painted through another tool's panel.
+        let panel = Rect::from_xywh(ON_MESH.x - 9.0, ON_MESH.y - 9.0, 18.0, 18.0);
+        r.session.panels.push(panel);
+        assert!(!r.drag(PointerDevice::Mouse, ON_MESH, ON_MESH, 1.0));
+        r.session.panels.retain(|p| *p != panel);
         // With the brush put down the mesh is not painted either.
         r.tap("paint");
         assert!(r.says("paint=off"));

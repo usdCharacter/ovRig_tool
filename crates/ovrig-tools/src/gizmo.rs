@@ -356,6 +356,9 @@ pub struct Gizmo {
     drawn: Option<(Vec2, f32)>,
     // The setting a number is being typed for, and its field.
     typing: Option<(&'static str, TextField)>,
+    // Rest values on their way to the scene, and how many steps there were
+    // to undo before them.
+    rested: Option<(Vec<(PathId, f64)>, usize)>,
 }
 
 fn handle_word(handle: Option<Handle>) -> String {
@@ -1169,13 +1172,15 @@ impl Gizmo {
             return Ok(());
         };
         // The rig workspaces author rest values; the animate workspace keys.
-        let time = if ctx.session.workspace.starts_with("rig") {
+        let resting = ctx.session.workspace.starts_with("rig");
+        let time = if resting {
             f64::NAN
         } else {
             drag.knot.unwrap_or(ctx.session.time())
         };
         let mut commands = Vec::new();
         let mut held = Vec::new();
+        let mut rested = Vec::new();
         for (target, avars) in drag.targets.iter().zip(&solved) {
             let before = target.ids.values(&target.avars);
             let at_playhead = target.ids.values(&target.held);
@@ -1184,6 +1189,7 @@ impl Gizmo {
             {
                 if (new - old).abs() > 1e-9 {
                     held.push((*id, hold));
+                    rested.push((*id, new));
                     commands.push(Command::SetValues {
                         attribute: *id,
                         time,
@@ -1216,8 +1222,49 @@ impl Gizmo {
         // The preview stays up until the stage holds what it shows: the
         // commit drops the overrides as it lands, away from this thread.
         let label = format!("{verb} {subject}");
+        self.rested = resting.then(|| (rested, ctx.session.history.undo_depth()));
         ctx.session.commit(Transaction { label, commands }, true);
         Ok(())
+    }
+
+    /// Once rest values set here have landed: says so where a channel's
+    /// animation goes on holding the control, which else jumps back from
+    /// where it was let go with nothing to tell why.
+    fn say_still_animated(&mut self, scene: &dyn Scene, session: &mut Session) {
+        if !session.outbox.is_empty() {
+            return;
+        }
+        let Some((rested, depth)) = self.rested.take() else {
+            return;
+        };
+        if session.history.undo_depth() == depth {
+            return;
+        }
+        let driven: Vec<PathId> = rested
+            .into_iter()
+            .filter(|(id, value)| {
+                let shown = scene.attribute_value(*id);
+                let shown = shown.and_then(|v| v.first().copied());
+                shown.is_some_and(|v| (v - value).abs() > 1e-6) && !scene.curve_keys(*id).is_empty()
+            })
+            .map(|(id, _)| id)
+            .collect();
+        if driven.is_empty() {
+            return;
+        }
+        let mut channels: Vec<String> = Vec::new();
+        for id in driven {
+            let path = scene.path_text(id).unwrap_or_default();
+            let name = path.rsplit(['.', ':']).next().unwrap_or("").to_string();
+            if !channels.contains(&name) {
+                channels.push(name);
+            }
+        }
+        session.said = Some(format!(
+            "The rest value is set, but animation still drives {} at this frame. \
+             Pose it in Animate to change the keys",
+            channels.join(", ")
+        ));
     }
 
     fn cancel(&mut self, scene: &mut dyn Scene) -> Result<bool> {
@@ -1238,16 +1285,16 @@ impl Gizmo {
     }
 
     /// Closes the number field and sets what was typed. What is no step
-    /// changes nothing and is said.
-    fn take_number(&mut self, session: &mut Session) {
+    /// changes nothing and is said; returns false for it.
+    fn take_number(&mut self, session: &mut Session) -> bool {
         let Some((name, field)) = self.typing.take() else {
-            return;
+            return true;
         };
         let typed = field.text().trim();
         let typed = typed.trim_end_matches("deg").trim_end_matches('\u{b0}');
         let typed = typed.trim();
         if typed.is_empty() {
-            return;
+            return true;
         }
         let (least, most) = NUMBER_RANGE;
         match typed
@@ -1259,6 +1306,7 @@ impl Gizmo {
                 if let Some(setting) = self.settings.number(name) {
                     *setting = value.clamp(least, most);
                 }
+                true
             }
             None => {
                 session.said = Some(format!(
@@ -1267,6 +1315,7 @@ impl Gizmo {
                         .number(name)
                         .map_or(String::new(), |v| plain(*v))
                 ));
+                false
             }
         }
     }
@@ -1495,6 +1544,11 @@ impl Tool for Gizmo {
         Ok(true)
     }
 
+    // A press on the field a number is typed in is the gizmo's too.
+    fn in_scene(&self) -> bool {
+        self.typing.is_none()
+    }
+
     // The ball inside the rotate rings is not a handle to reach for: it
     // covers everything near the control, so what is drawn there keeps its
     // own drags.
@@ -1515,7 +1569,14 @@ impl Tool for Gizmo {
         match field.apply(input) {
             TextOutcome::Editing => {}
             TextOutcome::Cancelled => self.typing = None,
-            TextOutcome::Submitted(_) => self.take_number(ctx.session),
+            TextOutcome::Submitted(_) => {
+                // What is no step stays, to be put right: with the field
+                // gone, the next keys would be hotkeys.
+                let kept = self.typing.clone();
+                if !self.take_number(ctx.session) {
+                    self.typing = kept;
+                }
+            }
         }
         Ok(true)
     }
@@ -1545,6 +1606,7 @@ impl Tool for Gizmo {
             Gesture::Hover { position, .. } => {
                 self.hover = self
                     .placement(ctx.scene, ctx.session, ctx.view)
+                    .filter(|_| !ctx.over_panel(*position))
                     .and_then(|g| handle_at(self.mode, &g, ctx.view, *position));
                 Ok(false)
             }
@@ -1609,6 +1671,12 @@ impl Tool for Gizmo {
             let fill = Rgba::new(theme::ACTIVE.r, theme::ACTIVE.g, theme::ACTIVE.b, 0.12);
             list.rect(marquee_rect(m), 0.0, fill, theme::ACTIVE, layers::HANDLES);
         }
+        // The rings reach furthest, and a handle is taken a little off it.
+        ctx.session.handle_reach = match self.mode {
+            Mode::Select => 0.0,
+            _ => VIEW_RING * self.settings.size + TOLERANCE,
+        };
+        self.say_still_animated(ctx.scene, ctx.session);
         self.drawn = None;
         if let Some(g) = self.placement(ctx.scene, ctx.session, ctx.view) {
             self.draw_handles(list, &g, ctx.view);
@@ -2014,7 +2082,6 @@ mod tests {
             assert!(gizmo.wants_text());
             gizmo.on_text(c, &TextInput::Insert(text.into())).unwrap();
             gizmo.on_text(c, &TextInput::Submit).unwrap();
-            assert!(!gizmo.wants_text());
         };
         set(&mut gizmo, &mut c, "gizmo.translate_step", "2.5");
         set(&mut gizmo, &mut c, "gizmo.angle_step", "30 deg");
@@ -2025,12 +2092,14 @@ mod tests {
             [s.translate_step, s.angle_step, s.scale_step, s.grid_size],
             [2.5, 30.0, 0.25, 10.0]
         );
-        assert!(c.session.said.is_none());
-        // What is no step stays out and is said.
+        assert!(c.session.said.is_none() && !gizmo.wants_text());
+        // What is no step stays out and is said, and the field stays.
         for wrong in ["0", "-3", "wide"] {
             set(&mut gizmo, &mut c, "gizmo.grid_size", wrong);
             assert_eq!(gizmo.settings.grid_size, 10.0);
             assert!(c.session.said.take().unwrap().contains("still 10"));
+            assert!(gizmo.wants_text());
+            gizmo.on_text(&mut c, &TextInput::Cancel).unwrap();
         }
         // A press elsewhere takes the value as Enter does.
         gizmo.on_command(&mut c, "gizmo.grid_size").unwrap();
@@ -2289,6 +2358,58 @@ mod tests {
                 math::axis(&before.world, 0)
             )) < 1e-9
         );
+    }
+
+    #[test]
+    fn a_rest_value_its_animation_hides_is_said() {
+        for keyed in [true, false] {
+            let mut r = rig();
+            let ids = AvarIds::of(&mut r.scene, r.hand).unwrap();
+            let time = r.session.time();
+            if keyed {
+                let key = |time, value| Command::SetValues {
+                    attribute: ids.translate[0],
+                    time,
+                    values: vec![value],
+                };
+                let keys = Transaction {
+                    label: "Key".into(),
+                    commands: vec![key(time, 0.0), key(time + 10.0, 0.0)],
+                };
+                r.scene.apply(&keys).unwrap();
+            }
+            r.session.workspace = "rig.rig";
+            let mut gizmo = Gizmo {
+                mode: Mode::Translate,
+                ..Gizmo::default()
+            };
+            let g = handles(&gizmo, &r);
+            let from = r.view.project(g.pivot).unwrap();
+            let to = Vec2::new(from.x + 60.0, from.y);
+            let begin = gizmo.begin(
+                &mut ctx(&mut r),
+                Handle::Axis(0),
+                g,
+                from,
+                Modifiers::default(),
+                false,
+            );
+            begin.unwrap();
+            gizmo.commit(&mut ctx(&mut r), to, 0.5).unwrap();
+            // Nothing is said before the scene has taken it.
+            let mut viewport = Viewport::new(
+                Box::new(ovrig_render::NullRenderer::new(800, 600)),
+                800,
+                600,
+            );
+            gizmo.draw(&mut ctx(&mut r), &mut viewport).unwrap();
+            assert_eq!(r.session.said, None);
+            ovrig_scene::land_here(&mut r.scene, &mut r.session).unwrap();
+            gizmo.draw(&mut ctx(&mut r), &mut viewport).unwrap();
+            let said = r.session.said.take();
+            assert_eq!(said.is_some(), keyed, "{said:?}");
+            assert!(said.is_none_or(|s| s.contains("still drives tx ")));
+        }
     }
 
     #[test]

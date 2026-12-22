@@ -460,6 +460,7 @@ fn influence_text(value: f64) -> String {
 }
 
 /// A field open over the panel, and the layer it is about.
+#[derive(Clone)]
 struct Field {
     layer: PathId,
     field: TextField,
@@ -599,36 +600,40 @@ impl AnimLayers {
     }
 
     /// Closes the field and gives the layer what was typed. One left empty,
-    /// or as it was, sets nothing.
-    fn take_typed(&mut self, scene: &mut dyn Scene, session: &mut Session) -> Result<()> {
+    /// or as it was, sets nothing. Returns false for what is no influence,
+    /// which is said.
+    fn take_typed(&mut self, scene: &mut dyn Scene, session: &mut Session) -> Result<bool> {
         self.left = false;
         let Some(typing) = self.typing.take() else {
-            return Ok(());
+            return Ok(true);
         };
         let (name, layer) = (typing.field.text().trim().to_string(), typing.layer);
         if name.is_empty() || name == typing.opened {
-            return Ok(());
+            return Ok(true);
         }
         if let Some(time) = typing.influence {
             let Some(value) = parse_influence(&name) else {
                 session.said = Some(format!("Influence not set: {name} is not a number"));
-                return Ok(());
+                return Ok(false);
             };
             let Some(layer) = scene.anim_layers().into_iter().find(|l| l.layer == layer) else {
-                return Ok(());
+                return Ok(true);
             };
             if layer.keyed && time != session.time() {
                 // The playhead moved on: the key goes where it was typed for.
                 let attribute = property(scene, layer.layer, "rigExec:influence")?;
                 let label = format!("Influence {}", name_of(scene, layer.layer));
                 let key = influence_at(attribute, time, value);
-                return record(scene, session, label, vec![key]);
+                record(scene, session, label, vec![key])?;
+                return Ok(true);
             }
-            return set_influence(scene, session, &layer, value);
+            set_influence(scene, session, &layer, value)?;
+            return Ok(true);
         }
         let was = name_of(scene, layer);
         let label = format!("Rename layer {was}");
-        commit(scene, session, layer, AnimLayerEdit::Rename { name }, label)
+        commit(scene, session, layer, AnimLayerEdit::Rename { name }, label)?;
+        Ok(true)
     }
 
     /// The stack panel, at the bottom left of the pane: the header, then
@@ -1151,7 +1156,16 @@ impl Tool for AnimLayers {
         match field.apply(input) {
             TextOutcome::Editing => {}
             TextOutcome::Cancelled => self.typing = None,
-            TextOutcome::Submitted(_) => self.take_typed(ctx.scene, ctx.session)?,
+            TextOutcome::Submitted(_) => {
+                // A name or a number that is refused stays, to be put right:
+                // with the field gone, the next letters would be hotkeys.
+                let kept = self.typing.clone();
+                let taken = self.take_typed(ctx.scene, ctx.session);
+                if !matches!(taken, Ok(true)) {
+                    self.typing = kept;
+                }
+                taken?;
+            }
         }
         Ok(true)
     }
@@ -1531,6 +1545,31 @@ mod tests {
         press(&mut tool, &mut r, StackEdit::Remove);
         assert_eq!(tool.stack().len(), 1);
         assert!(r.session.said.take().unwrap().contains("the only layer"));
+    }
+
+    #[test]
+    fn a_refused_influence_keeps_its_field_to_be_put_right() {
+        let mut r = rig();
+        let mut tool = AnimLayers::default();
+        drawn(&mut tool, &mut r);
+        let time = r.session.time();
+        tool.type_influence(0, time);
+        let submit = |tool: &mut AnimLayers, r: &mut Rig, text: &str| {
+            for input in [
+                TextInput::SelectAll,
+                TextInput::Insert(text.into()),
+                TextInput::Submit,
+            ] {
+                assert!(tool.on_text(&mut ctx(r), &input).unwrap());
+            }
+        };
+        submit(&mut tool, &mut r, "half");
+        assert!(tool.wants_text());
+        assert!(r.session.said.take().unwrap().contains("not a number"));
+        submit(&mut tool, &mut r, "0.5");
+        assert!(!tool.wants_text());
+        drawn(&mut tool, &mut r);
+        assert_eq!(tool.stack()[0].influence, 0.5);
     }
 
     #[test]

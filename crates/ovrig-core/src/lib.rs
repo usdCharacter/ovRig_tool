@@ -772,6 +772,9 @@ pub struct Session {
     /// The drag now beginning started on a manipulator's handle
     /// (`Tool::grabs`), which comes before whatever is drawn under it.
     pub over_handle: bool,
+    /// How far on screen the manipulator's handles reach from its centre,
+    /// for a HUD beside it to stay off them; 0 while it has none.
+    pub handle_reach: f32,
     /// Poses at other frames, for the ghosts and the trails.
     pub poses: PoseCache,
     /// Commits waiting for the scene to take them.
@@ -853,6 +856,7 @@ impl Session {
             edit_frame: None,
             holds: Holds::default(),
             over_handle: false,
+            handle_reach: 0.0,
             poses: PoseCache::default(),
             outbox: Vec::new(),
             stage_request: None,

@@ -490,12 +490,19 @@ impl Host {
                         scene: &mut *scene,
                         view,
                     };
+                    // What begins on a panel never reaches the scene behind.
+                    let panelled = match &gesture {
+                        Gesture::Tap { position, .. } => ctx.over_panel(*position),
+                        Gesture::DragBegin { point, .. } => ctx.over_panel(point.position),
+                        _ => false,
+                    };
                     if let Gesture::DragBegin { point, .. } = &gesture {
                         let mut over = false;
                         for tool in self
                             .tools
                             .iter_mut()
                             .filter(|t| active.tools.contains(&t.info().id))
+                            .filter(|t| !(panelled && t.in_scene()))
                         {
                             over = over || tool.grabs(&mut ctx, point.position);
                         }
@@ -509,6 +516,7 @@ impl Host {
                             .tools
                             .iter_mut()
                             .filter(|t| active.tools.contains(&t.info().id))
+                            .filter(|t| !(panelled && t.in_scene()))
                             .filter(|t| match (t.modal(), t.front()) {
                                 (true, _) => rank == 0,
                                 (false, true) => rank == 1,
@@ -921,6 +929,7 @@ mod tests {
     use super::*;
     use ovrig_core::{Command, Transaction};
     use ovrig_scene::NullScene;
+    use ovrig_types::{Rect, Vec2};
 
     #[test]
     fn with_no_field_open_text_reaches_no_tool() {
@@ -1037,6 +1046,55 @@ mod tests {
         .unwrap();
         assert_eq!(session.workspace, "animate");
         assert_eq!(session.indexed_space, None);
+    }
+
+    #[test]
+    fn a_press_on_a_panel_does_not_reach_the_control_behind_it() {
+        let mut scene = NullScene::new();
+        let mut host = Host::new(&scene).unwrap();
+        let mut session = Session::new(scene.time_range());
+        let hand = scene.path_id("/Rig/Arm_L/hand_ctl").unwrap();
+        session.selection.apply(SelectMode::Replace, &[hand]);
+        let world = scene.control_frame(hand).unwrap().world;
+        let origin = ovrig_types::math::translation(&world);
+        let mut camera = ovrig_viewport::OrbitCamera::default();
+        camera.frame_points(&[origin]);
+        camera.distance = 10.0;
+        let view = ViewState {
+            camera: camera.camera(),
+            rect: Rect::from_xywh(0.0, 0.0, 800.0, 600.0),
+            ..ViewState::default()
+        };
+        let at = view.project(origin).unwrap();
+        let point = ovrig_input::StrokePoint {
+            position: at,
+            pressure: 0.5,
+            tilt: Vec2::default(),
+            contact_size: 0.0,
+            time: 0.0,
+        };
+        let device = ovrig_types::PointerDevice::Mouse;
+        let begin = Gesture::DragBegin {
+            device,
+            point,
+            modifiers: Default::default(),
+            buttons: Default::default(),
+        };
+        // The gizmo's centre is under the pointer both times.
+        host.command("gizmo.translate", &mut session, &mut scene, &view)
+            .unwrap();
+        for covered in [true, false] {
+            session.panels = Vec::new();
+            if covered {
+                let panel = Rect::from_xywh(at.x - 50.0, at.y - 50.0, 100.0, 100.0);
+                session.panels.push(panel);
+            }
+            let events = vec![ViewportEvent::Gesture(begin.clone())];
+            let declined = host
+                .dispatch(events, &mut session, &mut scene, &view)
+                .unwrap();
+            assert_eq!(declined.len(), usize::from(covered));
+        }
     }
 
     #[test]

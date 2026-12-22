@@ -633,7 +633,12 @@ stroked edges). A tool that draws something it means to be pressed, such as a
 picker button, adds its rectangle to `Viewport::claims` while drawing. Taps and
 drags that start in a claim go to the tools instead of the viewport's pick and
 navigation, so a middle-drag on a picker tab fades it rather than panning;
-everywhere else the viewport keeps them.
+everywhere else the viewport keeps them. The last frame's claims are
+`Session::panels`, and what begins on one never reaches the scene behind it:
+the host does not offer such a tap or drag to a tool that works on the scene
+itself (`Tool::in_scene`: the control wires, touch posing, the gizmo and the
+motion trails), and the tools that have both a panel and a brush or a hover
+in the scene ask `ToolContext::over_panel`.
 
 ## The rigging menu
 
@@ -701,6 +706,11 @@ stack, follow it in the same undo step. It is all or nothing: the commit is
 refused, saying why, when another layer (the session's deformer toggles
 included) or a variant has a part of the prim, when an arc or a text value
 names it, when it is a root prim, or when the name is taken or no identifier.
+A name that is refused stays in its field under the notice that says why, to
+be put right, and the field has the keyboard until the scene has answered, so
+no letter of the next try is a hotkey; Escape or a tap elsewhere gives it up.
+The other fields that can be refused (a layer's name or influence, a gizmo
+step, the graph editor's, an end of the frame range) stay open the same way.
 Files the stage does not hold and muted layers are not looked at, which the
 notice says. On a rig of 30 deformers or more, where the rig takes seconds to
 build again, the tool says "Working..." (`ovrig_core::WORKING`) on the frame
@@ -1090,9 +1100,12 @@ describes, and every tap and drag on it.
 In Animate, `ovrig-tools::avar` draws the lead control's channels as a column
 of rows beside it, clear of its gizmo (to the left near the right edge), or at
 the right middle of the viewport when the control is off screen. It keeps to the
-part of the viewport that the graph editor, the layers panel, the other panels
-and the pucks leave free, on the side of them that is nearest and shows the
-most rows; where they leave nothing it stays where it would have been. Each row shows the value at the current time with previews, its
+part of the viewport that the graph editor, the layers panel, the space chip,
+the other panels, the pucks and the reach of the gizmo's handles
+(`Session::handle_reach`) leave free, on the side of them that is nearest and
+shows the most rows. In a small window it takes what room there is, down to
+one row that scrolls; only where there is not even that does it stay where it
+would have been. Each row shows the value at the current time with previews, its
 unit and a range bar. A drag along a row's value or bar scrubs the value through
 `set_overrides` and keys it at the current time on release as one undo step
 (rest values in the Rig workspaces); Ctrl scrubs ten times finer and
@@ -1575,7 +1588,8 @@ apart that takes the elements out of the first. The eye's column still
 drags the list along. A second tap on a row opens its name to be typed
 over, as Rename does. + Faces,
 + Edges and + Points make one, named in a field (blank for faces1, edges1,
-points1); Rename, Family and Delete act on the active one. A family is a
+points1); Rename, Family and Delete act on the active one, and a renamed
+subset keeps its place in the list and in the file. A family is a
 name typed in; with one, the row of types (Partition, No overlap,
 Unrestricted) sets `familyType` on the mesh, and the line under the list
 says what is wrong with it, a partition that leaves faces out for one.
@@ -1778,6 +1792,12 @@ pressure, tilt, twist, hover and contact id, then into gestures:
 Tools receive gestures, never raw devices, so a tool written once works with
 all three.
 
+A press of the left button that does not move is a click however long it is
+held, since the mouse has no long press. A pen or a finger, and Alt with the
+mouse, tap within `GestureConfig::tap_time`; the time is counted to the last
+frame that saw the contact down, so a frame that stalls does not turn a quick
+tap into a long one.
+
 The right button pressed during a drag calls the drag off, whatever is
 dragged, and opens no menu: the recognizer sends the tool the `Cancel` that
 Escape does.
@@ -1865,6 +1885,7 @@ default value.
 | Grid snap | While X is held a move lands the pivot on the world grid (1 unit, or what is typed in the Settings ring): an arrow along a world axis rounds that coordinate, a plane facing one rounds the other two, halves away from zero, and handles that are not the world's step the travel instead. It comes before step snap; rotating and scaling have no grid |
 | Settings | A ring in the Gizmo menu: the move, rotate and scale steps and the grid size, each typed in a field at the top of the pane, Negative scale, and Reset tool settings, which puts all of them, the snap switch, the orientation and the group pivot back to the defaults and leaves the handle size |
 | Handle size | + and - step it a tenth, between 20 and 400 px from 90 |
+| Rest values | In the Rig workspaces a drag writes the rest value, not a key. Where the channel is animated the control goes back to its animation when it is let go, and a notice names the channels and says why |
 | Cancel | Escape, the right button, or the platform cancelling the stroke, drops the preview |
 | Marquee | A drag that starts off the handles selects the controls whose origins fall inside, and in Animate the controls of the touch regions it covers; Shift toggles, Ctrl or the eraser removes |
 

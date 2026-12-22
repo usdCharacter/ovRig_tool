@@ -15,7 +15,9 @@ use std::collections::BTreeMap;
 pub struct GestureConfig {
     /// Movement under this is still a tap.
     pub tap_slop: f32,
-    /// A tap longer than this is not a tap.
+    /// A pen or finger held down longer than this is no tap. A mouse button
+    /// has no long press to tell a click from, so a click takes as long as
+    /// the hand does.
     pub tap_time: f64,
     /// A still contact held this long opens the marking menu.
     pub long_press_time: f64,
@@ -161,6 +163,8 @@ struct Contact {
     buttons: Buttons,
     dragging: bool,
     menu: bool,
+    /// The last frame that saw it still down.
+    seen: f64,
 }
 
 /// Turns pointer samples into gestures. Feed every sample in order and call
@@ -238,6 +242,7 @@ impl GestureRecognizer {
                         buttons: sample.buttons,
                         dragging: false,
                         menu,
+                        seen: point.time,
                     },
                 );
                 if sample.device == PointerDevice::Touch {
@@ -340,6 +345,15 @@ impl GestureRecognizer {
         out
     }
 
+    /// Whether a contact let go of without a stroke was a tap. A sample is
+    /// stamped as it is read, so after a frame that stalled the release of a
+    /// quick tap reads late: how long the contact was down goes by the frames
+    /// that saw it down. Alt with the mouse waits for the menu as a pen does.
+    fn is_tap(&self, contact: &Contact) -> bool {
+        let click = contact.device == PointerDevice::Mouse && !contact.modifiers.alt;
+        click || contact.seen - contact.down.time <= self.config.tap_time
+    }
+
     fn on_up(&mut self, sample: &PointerSample, point: StrokePoint) -> Vec<Gesture> {
         let mut out = Vec::new();
         let Some(contact) = self.contacts.remove(&key(sample)) else {
@@ -366,7 +380,7 @@ impl GestureRecognizer {
                 device: contact.device,
                 point,
             });
-        } else if point.time - contact.down.time <= self.config.tap_time {
+        } else if self.is_tap(&contact) {
             out.push(Gesture::Tap {
                 device: contact.device,
                 position: point.position,
@@ -382,6 +396,7 @@ impl GestureRecognizer {
         let mut out = Vec::new();
         let single_touch = self.touches().len() <= 1;
         for contact in self.contacts.values_mut() {
+            contact.seen = contact.seen.max(now);
             let eligible = contact.device != PointerDevice::Mouse || contact.modifiers.alt;
             if eligible
                 && single_touch
@@ -855,6 +870,50 @@ mod tests {
             10.0,
         ));
         assert!(matches!(end[0], Gesture::DragEnd { .. }));
+    }
+
+    #[test]
+    fn a_slow_click_of_the_mouse_is_still_a_click() {
+        let press = |device, alt| {
+            let mut rec = GestureRecognizer::default();
+            let mut down = sample(device, PointerPhase::Down, 0, 0.0, 10.0, 10.0);
+            down.modifiers.alt = alt;
+            rec.feed(&down);
+            for tick in 1..=40 {
+                assert!(rec.tick(tick as f64 * 0.01).is_empty());
+            }
+            rec.feed(&sample(device, PointerPhase::Up, 0, 0.41, 11.0, 10.0))
+        };
+        let slow = press(PointerDevice::Mouse, false);
+        assert!(matches!(slow[..], [Gesture::Tap { .. }]));
+        // A pen or finger held that long is on its way to the menu.
+        assert!(press(PointerDevice::Pen, false).is_empty());
+        assert!(press(PointerDevice::Touch, false).is_empty());
+        assert!(press(PointerDevice::Mouse, true).is_empty());
+
+        // However long the button is down, it opens no menu.
+        let mut rec = GestureRecognizer::default();
+        let mouse = PointerDevice::Mouse;
+        rec.feed(&sample(mouse, PointerPhase::Down, 0, 0.0, 10.0, 10.0));
+        assert!(rec.tick(5.0).is_empty());
+        let up = rec.feed(&sample(mouse, PointerPhase::Up, 0, 5.1, 10.0, 10.0));
+        assert!(matches!(up[..], [Gesture::Tap { .. }]));
+    }
+
+    #[test]
+    fn a_quick_tap_is_a_tap_after_a_frame_that_stalled() {
+        // The release is read, and stamped, when the frame is through.
+        for device in [
+            PointerDevice::Pen,
+            PointerDevice::Touch,
+            PointerDevice::Mouse,
+        ] {
+            let mut rec = GestureRecognizer::default();
+            rec.feed(&sample(device, PointerPhase::Down, 0, 0.0, 10.0, 10.0));
+            assert!(rec.tick(0.02).is_empty());
+            let up = rec.feed(&sample(device, PointerPhase::Up, 0, 0.8, 10.0, 10.0));
+            assert!(matches!(up[..], [Gesture::Tap { .. }]), "{device:?}");
+        }
     }
 
     #[test]

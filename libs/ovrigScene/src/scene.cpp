@@ -2826,6 +2826,22 @@ ApplySubset(ovrig_scene &scene, const PendingOp &op,
     edit.indices.assign(op.indices.begin(), op.indices.end());
     const SdfPath changed = scene.stage->GetEditTarget().MapToSpecPath(
         ovrig::SubsetEditPath(mesh, edit));
+    const std::string refused = "edit: subsets: ";
+    std::string why;
+    if (edit.op == ovrig::SubsetRename) {
+        if (!ovrig::ApplySubsetEdit(mesh, layer, edit, &why)) {
+            return Fail(OVRIG_INVALID_ARGUMENT, refused + why);
+        }
+        // Where it stands: the other subsets are listed in their order.
+        const SdfPath to = changed.ReplaceName(TfToken(edit.text));
+        if (!Change::Rename(layer, changed, to)) {
+            return Fail(OVRIG_ERROR, refused + "the layer did not take it");
+        }
+        out->layer = layer;
+        out->primPath = changed;
+        out->movedTo = to;
+        return OVRIG_OK;
+    }
     SdfPath root = changed;
     if (!changed.IsPropertyPath() ||
         !layer->GetPrimAtPath(changed.GetPrimPath())) {
@@ -2838,10 +2854,9 @@ ApplySubset(ovrig_scene &scene, const PendingOp &op,
         }
     }
     out->Begin(layer, root);
-    std::string why;
     if (!ovrig::ApplySubsetEdit(mesh, layer, edit, &why)) {
         return Fail(OVRIG_INVALID_ARGUMENT,
-                    "edit: subsets: " +
+                    refused +
                         (why.empty() ? "the layer did not take it" : why));
     }
     out->primAfter = PrimSnapshot::Take(layer, root);
@@ -8602,13 +8617,6 @@ ovrig_edit_subset(ovrig_edit_t *edit, ovrig_path_id_t mesh, ovrig_str_t name,
     pending.text = Text(name);
     pending.asset = Text(text);
     pending.indices.assign(indices, indices + count);
-    if (op == OVRIG_SUBSET_RENAME) {
-        // The new name's spec comes, then the old one's goes: two changes
-        // of the one step.
-        pending.index = uint32_t(ovrig::SubsetCopy);
-        edit->ops.push_back(pending);
-        pending.index = uint32_t(ovrig::SubsetDelete);
-    }
     edit->ops.push_back(std::move(pending));
     return OVRIG_OK;
 }

@@ -6408,6 +6408,25 @@ CheckSubsets(const char *scratch)
     ovrig_scene_undo(scene);
 
     // Rename and delete.
+    const auto order = [&]() {
+        std::string names;
+        for (const SubsetRead &subset : Subsets(scene, mesh)) {
+            names += subset.name + " ";
+        }
+        return names;
+    };
+    // One that others stand after, for its place to show.
+    const std::string before = order();
+    const std::string first = Subsets(scene, mesh)[0].name;
+    const std::string renamed = "moved" + before.substr(first.size());
+    Check(EditSubset(scene, mesh, first.c_str(), OVRIG_SUBSET_RENAME,
+                     "moved") == OVRIG_OK &&
+              order() == renamed,
+          "a renamed subset keeps its place among the others");
+    Check(ovrig_scene_undo(scene) == OVRIG_OK && order() == before &&
+              ovrig_scene_redo(scene) == OVRIG_OK && order() == renamed &&
+              ovrig_scene_undo(scene) == OVRIG_OK && order() == before,
+          "through undo and redo");
     Check(EditSubset(scene, mesh, "seam", OVRIG_SUBSET_RENAME, "crease") ==
               OVRIG_OK,
           "a subset is renamed");
