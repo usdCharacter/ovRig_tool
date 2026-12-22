@@ -4,44 +4,52 @@
     python tutorial/balltail/tools/make_starter.py tutorial/balltail/starter
 
 BallTail.usda is the character, the classic ball with a tail: a glossy red
-rubber ball with a white band round it, big eyes with a glint in each and
-brows over them, and a long tail of four pieces, pinched thin where it
-leaves the ball, that swells out fatter than the ball a little past
-halfway and tapers to a fine point, rigged with six controls. BallTailShot.usda is the
-shot the lessons open: the character on a floor in front of a wall, every
-channel of every control an empty curve, frames 1 to 70 at 24 fps. The
-floor is wide enough for the ball to hop across it, left to right.
+rubber ball with a white band round it and a long tail of four pieces,
+pinched thin where it grows out of the back of the ball, that swells out
+fatter than the ball a little past halfway and tapers to a fine point,
+rigged with six controls. BallTailShot.usda is the shot the lessons open:
+the character on a floor in front of a wall, every channel of every
+control an empty curve, frames 1 to 70 at 24 fps. The floor is wide enough
+for the ball to hop across it, left to right.
 
 Units are those of the beginner course's cube (metersPerUnit 0.01, Y up):
-the ball is 2 units across and sits on the floor, its base at y = 0, its
-front (the eyes) toward +Z but turned a little to its right (+X), the way
-it hops, so it looks where it goes. The tail comes out of its left side
-(-X).
+the ball is 2 units across and sits on the floor, its base at y = 0. It
+hops toward +X, so its back is -X, and the tail grows out of it there.
 
 The controls, nested as an animator wants them:
 
     Ball                  the whole character; its pivot is the middle of
                           the ball's base. A circle around the ball.
-      Squash              scales the ball (and the eyes) about that same
-                          base, so the contact never leaves the floor. A
-                          small diamond above the ball. The tail is not
-                          under it, so squash never bends the tail.
-      Tail1               the tail's root, inside the ball's left side
+      Squash              scales the ball about that same base, so the
+                          contact never leaves the floor. A small diamond
+                          above the ball. The tail is not under it, so
+                          squash never stretches the tail; only the part
+                          of the tail inside the ball goes with it.
+      Tail1               the tail's root, inside the back of the ball
         Tail2             each one a piece further along; turning one
           Tail3           carries every piece after it (FK), and turning
             Tail4         all four the same way curls the tail
 
 The tail is one smooth mesh traced from a side-on sketch: pinched thin
-where it leaves the ball's side, it swells to about 1.3 times the ball's
-height a little past halfway and tapers to a fine point about 2.8 ball
-widths out, held nearly level. One skin mover bends it: each stretch of it
+where it leaves the ball, it swells to about 1.3 times the ball's height a
+little past halfway and tapers to a fine point about 2.8 ball widths out,
+held nearly level. Right at the ball it widens a little into the ball's
+surface, and it carries on inside the ball, so it always grows out of it.
+One skin mover bends it: the part inside the ball follows Squash, so the
+tail stays joined to the ball however it squashes and stretches, and the
+weight slides from Squash to Tail1 along the neck; each stretch after that
 follows its tail control, and across each control's root the weight
 slides smoothly from the one before to it, so a curl bends the tail like
-rubber, with no seams. Each tail control's circle is drawn
-bigger than the tail, so it can be clicked above it. +rz on a tail control
-turns its piece's tip down. The body, band, eyes and tail have
-UsdPreviewSurface materials (glossy rubber, and gloss on the eyes)
-and a displayColor to match, for viewers without materials.
+rubber, with no seams. Each tail control's circle is drawn bigger than the
+tail, so it can be clicked above it. +rz on a tail control turns its
+piece's tip down.
+
+The ball, its band and the tail are Catmull-Clark subdivision surfaces
+that ask the renderer to refine them three times (refinementLevel 3, as
+OpenSubdiv's level 3), and their cages are fitted so that the smooth
+surface, not the cage, keeps the traced shape. They have UsdPreviewSurface
+materials (glossy rubber) and a displayColor to match, for viewers without
+materials.
 
 Stdlib only; run it again after changing a size here."""
 import math
@@ -54,14 +62,9 @@ ICONS = "@../../../extern/usdRig/icons/{}.png@"
 RED = (0.78, 0.04, 0.03)
 TAIL_RED = (0.74, 0.04, 0.03)
 BAND = (0.95, 0.93, 0.88)
-CREAM = (0.98, 0.9, 0.74)
-WHITE = (0.96, 0.96, 0.96)
-BLACK = (0.02, 0.02, 0.025)
-BROW = (0.08, 0.02, 0.02)
 FLOOR = (0.45, 0.47, 0.5)
 WALL = (0.72, 0.75, 0.8)
 
-EYE_TURN = 0.3                   # how far the eyes turn toward +X
 RADIUS = 1.0                     # the ball's
 CENTRE = (0.0, 1.0, 0.0)
 # The tail, side on, as drawn: its upper and lower edges as (s, height) in
@@ -81,6 +84,16 @@ LOWER = [(0.0, -0.05), (0.15, -0.057), (0.35, -0.126), (0.6, -0.231), (0.9, -0.3
          (5.52, -0.318)]
 TAIL_SIZE = 1.0
 IN_BALL = 0.15       # how far the root sits inside the ball's side
+# Where it meets the ball the tail widens, NECK_FLARE taller each side right
+# at the ball's surface, narrowing into the drawn neck FLARE_OUT out from it,
+# so it grows out of the ball and doesn't sit against it. It carries on
+# INSIDE past its root, into the ball, where it follows Squash; SQUASH_TO_TAIL
+# is the stretch of the neck (along the tail, from the root) over which its
+# weight slides from Squash to Tail1.
+NECK_FLARE = 0.05
+FLARE_OUT = 0.3
+INSIDE = 0.15
+SQUASH_TO_TAIL = (0.05, 0.65)
 DEPTH = 0.62         # the tail's thickness front to back, over its height
 DEPTH_MAX = 0.85
 # Where the tail leaves the ball: ROOT_HEIGHT above the ball's middle, and
@@ -139,6 +152,7 @@ BALL_GUIDE = 1.2                 # the ball's circle's radius
 FLOOR_BOX = (-10.5, 5.5, -1.5, 1.5)   # x0 x1 z0 z1
 WALL_TOP = 8.0
 FRAMES = (1, 70)
+REFINEMENT = 3       # how many times the renderer refines the ball and tail
 AVARS = ["rx", "ry", "rz", "sx", "sy", "sz", "tx", "ty", "tz"]
 
 
@@ -191,38 +205,28 @@ class Mesh:
             ids = tuple(reversed(ids))
         self.faces.append(ids)
 
-    def ellipsoid(self, centre, radii, around=32, down=20):
-        rx, ry, rz = radii
-        top = self.add((centre[0], centre[1] + ry, centre[2]), (0, 1, 0))
-        rings = []
-        for i in range(1, down):
-            phi = math.pi * i / down
-            ring = []
-            for j in range(around):
-                th = 2 * math.pi * j / around
-                d = (math.sin(phi) * math.cos(th), math.cos(phi), math.sin(phi) * math.sin(th))
-                p = (centre[0] + rx * d[0], centre[1] + ry * d[1], centre[2] + rz * d[2])
-                ring.append(self.add(p, (d[0] / rx, d[1] / ry, d[2] / rz)))
-            rings.append(ring)
-        bottom = self.add((centre[0], centre[1] - ry, centre[2]), (0, -1, 0))
-        for j in range(around):
-            k = (j + 1) % around
-            self.face(top, rings[0][j], rings[0][k])
-            for a, b in zip(rings, rings[1:]):
-                self.face(a[j], b[j], b[k], a[k])
-            self.face(bottom, rings[-1][k], rings[-1][j])
+    def ball(self, centre, radius, cells=8):
+        """A sphere: a cube of cells x cells quads a side, blown out round.
+        It has no poles, so it subdivides evenly all over."""
+        ids = {}
 
-    def turned(self, centre, radii, axes, around=20, down=12):
-        """An ellipsoid whose radii lie along the three given axes."""
-        first = len(self.points)
-        self.ellipsoid((0.0, 0.0, 0.0), radii, around, down)
-        u, v, w = (norm(a) for a in axes)
-        for i in range(first, len(self.points)):
-            p, n = self.points[i], self.normals[i]
-            self.points[i] = tuple(centre[k] + p[0] * u[k] + p[1] * v[k] + p[2] * w[k] for k in range(3))
-            self.normals[i] = norm(tuple(n[0] * u[k] + n[1] * v[k] + n[2] * w[k] for k in range(3)))
+        def at(key):
+            if key not in ids:
+                d = norm(tuple(math.tan((2 * v / cells - 1) * math.pi / 4) for v in key))
+                ids[key] = self.add(tuple(c + radius * k for c, k in zip(centre, d)), d)
+            return ids[key]
+        for axis in range(3):
+            for side in (0, cells):
+                for i in range(cells):
+                    for j in range(cells):
+                        corners = []
+                        for di, dj in ((0, 0), (1, 0), (1, 1), (0, 1)):
+                            key = [0, 0, 0]
+                            key[axis], key[(axis + 1) % 3], key[(axis + 2) % 3] = side, i + di, j + dj
+                            corners.append(at(tuple(key)))
+                        self.face(*corners)
 
-    def band(self, centre, radius, y0, y1, around=48, rows=4):
+    def band(self, centre, radius, y0, y1, around=32, rows=2):
         """The part of a sphere between heights y0 and y1 (from its centre),
         open at both edges, like a painted stripe round a ball."""
         rings = []
@@ -240,42 +244,26 @@ class Mesh:
                 k = (j + 1) % around
                 self.face(a[j], a[k], b[k], b[j])
 
-    def tube(self, root, length, r0, r1, around=20, along=4):
-        """A tapered tube from root along -X."""
-        slope = (r0 - r1) / length
-        rows = []
-        for i in range(along + 1):
-            s = length * i / along
-            r = r0 + (r1 - r0) * i / along
-            row = []
-            for j in range(around):
-                th = 2 * math.pi * j / around
-                c, n = math.cos(th), math.sin(th)
-                p = (root[0] - s, root[1] + r * c, root[2] + r * n)
-                row.append(self.add(p, (-slope, c, n)))
-            rows.append(row)
-        for a, b in zip(rows, rows[1:]):
-            for j in range(around):
-                k = (j + 1) % around
-                self.face(a[j], b[j], b[k], a[k])
-
-    def sweep(self, root, s0, s1, around=32, step=0.035):
-        """The tail from s0 to s1 along it, root the point on its line at
-        s0: rings of section() across tail_axis(), each normal worked out
-        from its neighbours. A ring that shrinks to nothing closes the end."""
-        n = max(2, math.ceil((s1 - s0) / step))
+    def sweep(self, root, s0, s1, around=16, step=0.06):
+        """The tail from s0 to its tip at s1 along it, root the point on its
+        line at s = 0: rings of section() across tail_axis(), each normal
+        worked out from its neighbours, closed at the inner end by a
+        rounded cap and at the tip by a single point. Returns each point's
+        s, for the skin's weights."""
+        last = s1 - step / 2                 # the last ring, just short of the tip
+        n = max(2, math.ceil((last - s0) / step))
         ax = tail_axis()
         up = (ax[1], -ax[0], 0.0)       # square to the axis, toward +Y
-        grid = []
+
+        def on_line(s, h=0.0, z=0.0):
+            return tuple(root[k] + s * ax[k] + h * up[k] for k in range(2)) + (root[2] + z,)
+        grid, where = [], []
         for i in range(n + 1):
-            s = s0 + (s1 - s0) * i / n
+            s = s0 + (last - s0) * i / n
             mid, half, depth = section(s)
-            ring = []
-            for j in range(around):
-                th = 2 * math.pi * j / around
-                h, z = mid + half * math.cos(th), depth * math.sin(th)
-                ring.append(tuple(root[k] + (s - s0) * ax[k] + h * up[k] for k in range(2)) + (root[2] + z,))
-            grid.append(ring)
+            grid.append([on_line(s, mid + half * math.cos(2 * math.pi * j / around),
+                                 depth * math.sin(2 * math.pi * j / around)) for j in range(around)])
+            where.append(s)
         ids = []
         for i, ring in enumerate(grid):
             row = []
@@ -293,16 +281,32 @@ class Mesh:
                     normal = sub(p, centre)
                 row.append(self.add(p, normal))
             ids.append(row)
+        s_of = [w for w, row in zip(where, ids) for _ in row]
         for a, b in zip(ids, ids[1:]):
             for j in range(around):
                 k = (j + 1) % around
                 self.face(a[j], b[j], b[k], a[k])
-        for row, out in ((ids[0], -1.0), (ids[-1], 1.0)):
-            ring = [self.points[i] for i in row]
-            c = tuple(sum(q[k] for q in ring) / around for k in range(3))
-            cap = self.add(c, tuple(out * v for v in ax))
+        # The inner end, deep in the ball, rounds off a little past its
+        # last ring; the tip is the drawing's point.
+        mid0, half0, _ = section(s0)
+        for row, at, out, s in ((ids[0], on_line(s0 - half0 / 2, mid0), -1.0, s0 - half0 / 2),
+                                (ids[-1], on_line(s1, section(s1)[0]), 1.0, s1)):
+            cap = self.add(at, tuple(out * v for v in ax))
+            s_of.append(s)
             for j in range(around):
                 self.face(cap, row[j], row[(j + 1) % around])
+        return s_of
+
+    def fit(self, rounds=16):
+        """Moves the cage's points so that its subdivision surface passes
+        through where they are now, the shape as built: subdivision rounds
+        a cage off and shrinks it a little, so each round moves every point
+        by how far its spot on the smooth surface falls short of it."""
+        target = list(self.points)
+        for _ in range(rounds):
+            reach = limit(self.points, self.faces)
+            self.points = [tuple(p[k] + t[k] - r[k] for k in range(3))
+                           for p, t, r in zip(self.points, target, reach)]
 
     def quad(self, corners, normal):
         ids = [self.add(p, normal) for p in corners]
@@ -313,7 +317,7 @@ class Mesh:
         hi = [max(p[k] for p in self.points) for k in range(3)]
         return lo, hi
 
-    def usda(self, name, colour, indent, doc=None, look=None):
+    def usda(self, name, colour, indent, doc=None, look=None, smooth=False):
         pad = " " * indent
         lo, hi = self.extent()
         if look:
@@ -329,15 +333,79 @@ class Mesh:
             f"{pad}    float3[] extent = [{vec(lo)}, {vec(hi)}]",
             f"{pad}    int[] faceVertexCounts = [{', '.join(str(len(f)) for f in self.faces)}]",
             f"{pad}    int[] faceVertexIndices = [{', '.join(str(i) for f in self.faces for i in f)}]",
-            f"{pad}    normal3f[] normals = [{', '.join(vec(n) for n in self.normals)}] (",
-            f'{pad}        interpolation = "vertex"',
-            f"{pad}    )",
+        ]
+        if not smooth:
+            lines += [
+                f"{pad}    normal3f[] normals = [{', '.join(vec(n) for n in self.normals)}] (",
+                f'{pad}        interpolation = "vertex"',
+                f"{pad}    )",
+            ]
+        lines += [
             f"{pad}    point3f[] points = [{', '.join(vec(p) for p in self.points)}]",
             f"{pad}    color3f[] primvars:displayColor = [{vec(colour)}]",
-            f'{pad}    uniform token subdivisionScheme = "none"',
-            f"{pad}}}",
         ]
+        if smooth:
+            # A subdivision surface takes its normals from the smooth
+            # surface. The refinement level asks the renderer (Omniverse
+            # RTX reads these two) to refine it three times, OpenSubdiv's
+            # level 3, whatever its own default.
+            lines += [
+                f"{pad}    bool refinementEnableOverride = 1",
+                f"{pad}    int refinementLevel = {REFINEMENT}",
+                f'{pad}    uniform token subdivisionScheme = "catmullClark"',
+            ]
+        else:
+            lines.append(f'{pad}    uniform token subdivisionScheme = "none"')
+        lines.append(f"{pad}}}")
         return lines
+
+
+def limit(points, faces):
+    """Where each point of a Catmull-Clark cage lands on its smooth (limit)
+    surface, with open edges kept as smooth curves, USD's default: one
+    round of subdivision, which leaves every face a quad, then the limit
+    rule for quads."""
+    n = len(points)
+    mean = lambda ps: tuple(sum(p[k] for p in ps) / len(ps) for k in range(3))
+    face_pts = [mean([points[i] for i in f]) for f in faces]
+    edge_faces, vert_faces, vert_edges = {}, [[] for _ in range(n)], [[] for _ in range(n)]
+    for fi, f in enumerate(faces):
+        for k, a in enumerate(f):
+            b = f[(k + 1) % len(f)]
+            key = (min(a, b), max(a, b))
+            if key not in edge_faces:
+                edge_faces[key] = []
+                vert_edges[a].append(key)
+                vert_edges[b].append(key)
+            edge_faces[key].append(fi)
+            vert_faces[a].append(fi)
+    edge_pts = {}
+    for (a, b), fs in edge_faces.items():
+        if len(fs) == 2:
+            edge_pts[(a, b)] = mean([points[a], points[b], face_pts[fs[0]], face_pts[fs[1]]])
+        else:
+            edge_pts[(a, b)] = mean([points[a], points[b]])
+    out = []
+    for v in range(n):
+        p, edges, fs = points[v], vert_edges[v], vert_faces[v]
+        rim = [e for e in edges if len(edge_faces[e]) == 1]
+        if not edges:
+            out.append(p)
+        elif rim:
+            # On an open edge the surface's edge is a cubic B-spline through
+            # the edge's points: (1 4 1) / 6 at the subdivided point.
+            ends = [e[0] if e[1] == v else e[1] for e in rim]
+            moved = tuple((points[ends[0]][k] + 6 * p[k] + points[ends[-1]][k]) / 8 for k in range(3))
+            out.append(tuple((edge_pts[rim[0]][k] + 4 * moved[k] + edge_pts[rim[-1]][k]) / 6 for k in range(3)))
+        else:
+            m = len(edges)
+            q = mean([face_pts[f] for f in fs])
+            r = mean([mean([points[a], points[b]]) for a, b in edges])
+            moved = tuple((q[k] + 2 * r[k] + (m - 3) * p[k]) / m for k in range(3))
+            e_sum = [sum(edge_pts[e][k] for e in edges) for k in range(3)]
+            f_sum = [sum(face_pts[f][k] for f in fs) for k in range(3)]
+            out.append(tuple((m * m * moved[k] + 4 * e_sum[k] + f_sum[k]) / (m * (m + 5)) for k in range(3)))
+    return out
 
 
 def matrix(t):
@@ -400,9 +468,27 @@ def smooth(u):
 
 
 def skin_weights(s):
-    """The two tail controls a point s along the tail follows, and how much:
-    its own stretch's control, blended over SKIN_BLEND either side of each
-    root into the next one's."""
+    """The two influences a point s along the tail follows, and how much,
+    as indices into Squash, Tail1 to Tail4: inside the ball and along the
+    neck, Squash sliding into Tail1 over SQUASH_TO_TAIL; then its own
+    stretch's control, blended over SKIN_BLEND either side of each root
+    into the next one's."""
+    a, b = SQUASH_TO_TAIL
+    assert b <= TAIL[0][2] - SKIN_BLEND, "the neck's blend runs into Tail2's"
+    if s < b:
+        # Eased out: the neck turns toward the tail as soon as it leaves the
+        # ball and runs smoothly into it, so a squash bends it once, not in
+        # an S.
+        u = min(max((s - a) / (b - a), 0.0), 1.0)
+        t = 1 - (1 - u) ** 2
+        return (0, 1), (1.0 - t, t)
+    ids, ws = tail_weights(s)
+    return tuple(i + 1 for i in ids), ws
+
+
+def tail_weights(s):
+    """The two tail controls a point s along the tail follows past the
+    neck, and how much."""
     bounds, b = [], 0.0
     for _name, _root, length, _ring in TAIL[:-1]:
         b += length
@@ -473,13 +559,15 @@ def edge(points, s):
 
 def section(s):
     """The tail's cross-section at s along it (in scene units from Tail1's
-    root): the height of its middle above the root's line, and its half
-    height and half depth, an ellipse."""
+    root, negative inside the ball past it): the height of its middle above
+    the root's line, and its half height and half depth, an ellipse. Out
+    from the ball's surface it widens by up to NECK_FLARE, most at the
+    surface and steeply there, the way a fillet grows out of a surface, and
+    inside the ball it keeps that size."""
     d = (s - IN_BALL) / TAIL_SIZE
-    if d <= 0:
-        return 0.0, 0.03, 0.03
     up, low = edge(UPPER, d) * TAIL_SIZE, edge(LOWER, d) * TAIL_SIZE
-    half = max(up - low, 0.0) / 2
+    u = min(max(d * TAIL_SIZE / FLARE_OUT, 0.0), 1.0)
+    half = max(up - low, 0.0) / 2 + NECK_FLARE * (1 - u) ** 2
     return (up + low) / 2, half, min(DEPTH * half, DEPTH_MAX)
 
 
@@ -497,21 +585,16 @@ def tail_roots():
 
 
 # The materials: name, base colour, roughness, clearcoat (the wet shine of
-# a rubber ball), glow (the eye glints light up a touch so they read).
+# a rubber ball).
 LOOKS = [
-    ("Rubber", RED, 0.32, 1.0, 0.0),
-    ("BandPaint", BAND, 0.35, 1.0, 0.0),
-    ("TailRubber", TAIL_RED, 0.36, 0.8, 0.0),
-    ("EyeWhite", WHITE, 0.15, 1.0, 0.0),
-    ("Pupil", BLACK, 0.12, 1.0, 0.0),
-    ("Glint", WHITE, 0.2, 0.0, 0.8),
-    ("Brow", BROW, 0.6, 0.0, 0.0),
+    ("Rubber", RED, 0.32, 1.0),
+    ("BandPaint", BAND, 0.35, 1.0),
+    ("TailRubber", TAIL_RED, 0.36, 0.8),
 ]
 
 
-def look(name, colour, rough, coat, glow):
+def look(name, colour, rough, coat):
     pad = " " * 8
-    glowing = tuple(glow * c for c in colour)
     return [
         f'{pad}def Material "{name}"',
         f"{pad}{{",
@@ -523,7 +606,6 @@ def look(name, colour, rough, coat, glow):
         f"{pad}        float inputs:clearcoat = {num(coat)}",
         f"{pad}        float inputs:clearcoatRoughness = 0.06",
         f"{pad}        color3f inputs:diffuseColor = {vec(colour)}",
-        f"{pad}        color3f inputs:emissiveColor = {vec(glowing)}",
         f"{pad}        float inputs:metallic = 0",
         f"{pad}        float inputs:roughness = {num(rough)}",
         f"{pad}        token outputs:surface",
@@ -549,33 +631,18 @@ def rig():
     for i, (name, *_rest) in enumerate(TAIL):
         paths.append("Ball/" + "/".join(t[0] for t in TAIL[: i + 1]))
 
+    paths.insert(0, "Ball/Squash")
+
     body = Mesh()
-    body.ellipsoid(CENTRE, (RADIUS,) * 3, 48, 32)
-    # The white band, a little below the middle, under the eyes: it shows
-    # the squash and the lean.
+    body.ball(CENTRE, RADIUS)
+    # The white band, a little below the middle: it shows the squash and
+    # the lean.
     band = Mesh()
     band.band(CENTRE, RADIUS * 1.006, -0.36, -0.14)
-    whites, pupils, glints, brows = Mesh(), Mesh(), Mesh(), Mesh()
-    for side in (-1, 1):
-        d = norm((0.3 * side + EYE_TURN, 0.32, 0.9))
-        at = tuple(c + 0.93 * RADIUS * k for c, k in zip(CENTRE, d))
-        whites.ellipsoid(at, (0.23, 0.29, 0.16), 24, 14)
-        # The pupils look where it hops (+X), a little past the middle.
-        gaze = norm((d[0] + 0.35, d[1] - 0.05, d[2]))
-        out = tuple(a + 0.12 * k for a, k in zip(at, gaze))
-        pupils.ellipsoid(out, (0.11, 0.14, 0.06), 18, 10)
-        glints.ellipsoid(tuple(o + k for o, k in zip(out, (-0.03, 0.05, 0.055))), (0.035,) * 3, 10, 6)
-        # A brow over each eye, level but for a touch of lift at its inner end: bright.
-        up = tuple(c + 1.02 * RADIUS * k for c, k in zip(CENTRE, norm((d[0], d[1] + 0.33, d[2]))))
-        tilt = math.radians(-3 * side)
-        brows.turned(up, (0.19, 0.045, 0.05),
-                     ((math.cos(tilt), math.sin(tilt), 0), (-math.sin(tilt), math.cos(tilt), 0), (0, 0, 1)))
     roots = tail_roots()
     tail = Mesh()
-    tail.sweep(roots[0], 0.0, tail_end())
+    along = tail.sweep(roots[0], -INSIDE, tail_end())
     indices, weights = [], []
-    ax = tail_axis()
-    along = [sum((p[k] - roots[0][k]) * ax[k] for k in range(3)) for p in tail.points]
     for s in along:
         ids, ws = skin_weights(s)
         indices += ids
@@ -590,28 +657,37 @@ def rig():
             continue
         reach = max(math.dist(p, at) for p, s in zip(tail.points, along) if abs(s - s0) < 0.06)
         assert ring > reach + 0.05, f"{name}'s circle ({ring}) is inside the tail ({reach:.3f})"
+    # The part of the tail that follows only Squash has to be inside the
+    # ball, where squashing can't pull it out of it.
+    for p, s in zip(tail.points, along):
+        if s <= SQUASH_TO_TAIL[0]:
+            assert math.dist(p, CENTRE) < RADIUS - 0.02, f"the tail at {s:.2f} pokes out of the ball"
+    for mesh in (body, band, tail):
+        mesh.fit()
 
     lines = [
         "#usda 1.0",
         "(",
         '    """',
         "    The ball-with-a-tail course's character: a glossy red ball with a",
-        "    white band, big eyes and brows, and a long tail that swells out",
-        "    fatter than the ball and tapers to a fine point, out of its left side, skinned to four",
-        "    tail controls. Written by",
-        "    tutorial/balltail/tools/make_starter.py.",
+        "    white band and a long tail that grows out of its back (-X), swells",
+        "    out fatter than the ball and tapers to a fine point, skinned to",
+        "    Squash, where it runs into the ball, and to four tail controls.",
+        "    Written by tutorial/balltail/tools/make_starter.py.",
         "",
         "    Ball is the whole character, its pivot the middle of the ball's",
-        "    base. Squash, under it, scales the ball, its band and its face about that",
-        "    base: sy down and sx up to squash, the other way to stretch. Tail1",
+        "    base. Squash, under it, scales the ball, its band and the root of",
+        "    the tail inside it about that base: sy down and sx up to squash,",
+        "    the other way to stretch. Tail1",
         "    to Tail4 are nested inside Ball, each carrying the ones after it,",
         "    so turning all four the same way curls the tail; +rz turns a",
         "    piece's tip down. Every control has nine channels: tx ty tz, rx ry",
         "    rz (degrees, XYZ order) and sx sy sz.",
         "",
-        "    The ball is 2 units across, on the ground at y = 0 (Y up), facing",
-        "    +Z, its eyes turned a little toward +X; the tail reaches to about",
-        "    x = -6.5.",
+        "    The ball is 2 units across, on the ground at y = 0 (Y up); the",
+        "    tail reaches to about x = -6.5. The ball, band and tail are",
+        "    Catmull-Clark subdivision surfaces, refined three times",
+        "    (refinementLevel 3) where the renderer reads it.",
         '    """',
         '    defaultPrim = "BallTailAsset"',
         f"    endTimeCode = {FRAMES[1]}",
@@ -635,8 +711,7 @@ def rig():
         '        def Scope "Movers"',
         "        {",
     ]
-    face = ["Body", "Band", "EyeWhites", "Pupils", "Glints", "Brows"]
-    movers = [(f"{m}Follow", m, "Ball/Squash") for m in face]
+    movers = [(f"{m}Follow", m, "Ball/Squash") for m in ("Body", "Band")]
     for k, (name, mesh, ctrl) in enumerate(movers):
         if k:
             lines.append("")
@@ -644,19 +719,17 @@ def rig():
     lines.append("")
     lines += skin_mover("TailSkin", "TailMesh", paths, indices, weights)
     lines += ["        }", "    }", "", '    def Scope "Looks"', "    {"]
-    for k, (name, colour, rough, coat, glow) in enumerate(LOOKS):
+    for k, (name, colour, rough, coat) in enumerate(LOOKS):
         if k:
             lines.append("")
-        lines += look(name, colour, rough, coat, glow)
+        lines += look(name, colour, rough, coat)
     lines += ["    }", "", '    def Scope "Geom"', "    {"]
     geoms = [("Body", body, RED, "Rubber"), ("Band", band, BAND, "BandPaint"),
-             ("EyeWhites", whites, WHITE, "EyeWhite"), ("Pupils", pupils, BLACK, "Pupil"),
-             ("Glints", glints, WHITE, "Glint"), ("Brows", brows, BROW, "Brow")]
-    geoms.append(("TailMesh", tail, TAIL_RED, "TailRubber"))
+             ("TailMesh", tail, TAIL_RED, "TailRubber")]
     for k, (name, mesh, colour, material) in enumerate(geoms):
         if k:
             lines.append("")
-        lines += mesh.usda(name, colour, 8, look=material)
+        lines += mesh.usda(name, colour, 8, look=material, smooth=True)
     lines += ["    }", "}", ""]
     return "\n".join(lines)
 

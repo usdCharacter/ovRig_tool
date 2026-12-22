@@ -17,7 +17,7 @@ import math
 import os
 
 MISSING = [
-    ("Modelling", "ovRig rigs and animates; it doesn't build geometry. The ball, its eyes and the four pieces of its tail come in the starter file, already rigged to their controls."),
+    ("Modelling", "ovRig rigs and animates; it doesn't build geometry. The ball and the four pieces of its tail come in the starter file, already rigged to their controls."),
 ]
 KEYS = [("Alt + drag", "Turn the camera"), ("F", "Frame the selection, or everything"),
         ("Scroll", "Zoom in and out"), ("Click", "Select a control"),
@@ -106,10 +106,6 @@ def hero():
   <clipPath id="ball"><circle cx="458" cy="224" r="44"/></clipPath>
   <rect x="410" y="232" width="96" height="13" fill="#f2eee4" clip-path="url(#ball)"/>
   <circle cx="444" cy="212" r="14" fill="#a40f0a" opacity="0.25"/>
-  <ellipse cx="470" cy="208" rx="10" ry="13" fill="#ffffff"/><ellipse cx="492" cy="208" rx="9" ry="13" fill="#ffffff"/>
-  <circle cx="475" cy="210" r="5.5" fill="#06222e"/><circle cx="496" cy="210" r="5.5" fill="#06222e"/>
-  <circle cx="473" cy="207" r="1.8" fill="#ffffff"/><circle cx="494" cy="207" r="1.8" fill="#ffffff"/>
-  <g stroke="#2a0705" stroke-width="3.5" stroke-linecap="round"><line x1="462" y1="191" x2="477" y2="189"/><line x1="486" y1="189" x2="499" y2="191"/></g>
   <circle cx="458" cy="224" r="54" fill="none" stroke="#ff2e7e" stroke-width="3"/>
 </svg>"""
 
@@ -177,7 +173,7 @@ footer{{padding:28px 20px 48px;color:var(--soft);font-size:14px}}
 <header><div class="hero">
  <div><h1>Animate a ball with a tail in ovRig</h1>
  <p>Make a ball crouch, hop across the floor, bounce and skid to a stop, then give it a big, swooping tail that drags behind it and, when the ball stops, keeps going and flips over its back, in {length}. Block the hops with keys typed in the avar panel, sharpen the bounces and steady the travel in the graph editor, add squash, stretch and a lean, turn the tail with the rotate gizmo and offset its keys so every swing rolls down to the tip. It's told by an animator new to ovRig, learning it as they go.</p>
- <p>The rigged ball comes in the starter file: a circle that moves it, a diamond that squashes it, and a circle on each of the four pieces of its tail. It's the classic ball with a tail: a glossy red rubber ball with a white band and big eyes, and a long red tail, pinched thin where it leaves the ball, that swells out fatter than the ball and tapers to a fine point. Nothing in it is animated.</p>{note}</div>
+ <p>The rigged ball comes in the starter file: a circle that moves it, a diamond that squashes it, and a circle on each of the four pieces of its tail. It's the classic ball with a tail: a glossy red rubber ball with a white band, and a long red tail, pinched thin where it leaves the back of the ball, that swells out fatter than the ball and tapers to a fine point. Nothing in it is animated.</p>{note}</div>
  {hero()}
 </div></header>
 <nav><div class="scroll"><a href="#setup">Setup</a>{nav}<a href="#keys">Keys</a><a href="#missing">Not yet in ovRig</a></div></nav>
@@ -185,7 +181,7 @@ footer{{padding:28px 20px 48px;color:var(--soft);font-size:14px}}
 <section id="setup"><h2>Open the ball</h2>
 <p>The course comes with a starter shot in the <code>ovrig/ball-tail-tutorial</code> branch of ovRig. Copy <code>tutorial/balltail/starter</code> somewhere to work in, so the starter stays clean, and open the copy in ovRig's Animate workspace:</p>
 <p><code>ovrig --layer BallTailShot.usda --workspace animate</code></p>
-<p>The shot runs from frame 1 to 70 at 24 frames a second, with Y up. The ball sits on a wide floor in front of a wall, facing you and glancing right, the way it will hop, with its tail pointing left. Its controls are Ball, which moves it; Squash, inside Ball, which squashes and stretches the body and eyes; and Tail1 to Tail4, each inside the one before, from the root of the tail to its tip.</p></section>
+<p>The shot runs from frame 1 to 70 at 24 frames a second, with Y up. The ball sits on a wide floor in front of a wall, with its tail pointing left, away from the way it will hop. Its controls are Ball, which moves it; Squash, inside Ball, which squashes and stretches the body, its band and the root of the tail; and Tail1 to Tail4, each inside the one before, from the root of the tail to its tip.</p></section>
 {body}
 <section id="keys"><h2>The keys you used</h2><div class="keys">{keys}</div></section>
 <section id="missing"><h2>Not yet in ovRig</h2><ul class="miss">{missing}</ul></section>
