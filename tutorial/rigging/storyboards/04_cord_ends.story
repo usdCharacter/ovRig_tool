@@ -23,7 +23,7 @@ say: ^I fold the mover's inputs so it's a size I can read,
 tap noodles fold:CordStrips_matrix.inputs 10
 hold 4
 say: ^and its transform pin goes onto ShoulderCtrl. Now this mover should copy whatever the shoulder does.
-wire noodles out:CordStrips_matrix.rigExec:transform node:ShoulderCtrl 30
+wire noodles out:CordStrips_matrix.rigExec:transform drop:ShoulderCtrl 30
 hold 6
 expect tool noodles seen:CordStrips_matrix.rigExec:transform>ShoulderCtrl.(prim)
 hold 6
@@ -78,7 +78,7 @@ typeslow ElbowCtrl
 key enter
 hold 4
 say: ^and drag this mover's transform pin onto it.
-wire noodles out:CordStrips_matrix2.rigExec:transform node:ElbowCtrl 30
+wire noodles out:CordStrips_matrix2.rigExec:transform drop:ElbowCtrl 30
 hold 6
 expect tool noodles seen:CordStrips_matrix2.rigExec:transform>ElbowCtrl.(prim)
 hold 6
@@ -126,7 +126,7 @@ tap menu wedge:noodles.bring
 typeslow WristCtrl
 key enter
 hold 4
-wire noodles out:CordStrips_matrix3.rigExec:transform node:WristCtrl 30
+wire noodles out:CordStrips_matrix3.rigExec:transform drop:WristCtrl 30
 hold 6
 expect tool noodles seen:CordStrips_matrix3.rigExec:transform>WristCtrl.(prim)
 hold 6

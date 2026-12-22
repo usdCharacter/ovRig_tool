@@ -565,6 +565,61 @@ pub struct Noodles {
 /// they were drawn to.
 const READABLE_ZOOM: f32 = 1.0;
 
+/// How the course videos draw a held pointer over the app's frames
+/// (tutorial/tools/assemble.py), in screen px: an arrow this wide and
+/// tall below and right of its tip, and a ring of this radius round the
+/// tip while a button is down. A wire let go in a lesson is judged
+/// against it, so the words of both its nodes stay readable.
+const HELD_ARROW: (f32, f32) = (21.0, 31.0);
+const HELD_RING: f32 = 22.0;
+
+/// Whether a held pointer with its tip at `tip`, drawn as the course
+/// videos draw it, hides any of `rect`, with a couple of px to spare.
+fn hides(tip: Vec2, rect: Rect) -> bool {
+    let spare = 2.0;
+    let arrow = Rect {
+        min: Vec2::new(tip.x - spare, tip.y - spare),
+        max: Vec2::new(tip.x + HELD_ARROW.0 + spare, tip.y + HELD_ARROW.1 + spare),
+    };
+    let near = Vec2::new(
+        tip.x.clamp(rect.min.x, rect.max.x),
+        tip.y.clamp(rect.min.y, rect.max.y),
+    );
+    near.distance(tip) <= HELD_RING + spare || cut(arrow, rect).is_some()
+}
+
+/// Where a node's title words go on screen: its name after the caret
+/// and icon, and the line under it on the right.
+struct TitleWords {
+    name: String,
+    name_at: Vec2,
+    kind: String,
+    kind_at: Vec2,
+    size: f32,
+}
+
+impl TitleWords {
+    /// The boxes the words fill on screen.
+    fn rects(&self) -> Vec<Rect> {
+        let mut rects = vec![Rect::from_xywh(
+            self.name_at.x,
+            self.name_at.y,
+            font::width(&self.name, self.size),
+            self.size * 1.2,
+        )];
+        if !self.kind.is_empty() && self.size * 0.65 >= 6.0 {
+            let small = self.size * 0.65;
+            rects.push(Rect::from_xywh(
+                self.kind_at.x,
+                self.kind_at.y,
+                font::width(&self.kind, small),
+                small * 1.2,
+            ));
+        }
+        rects
+    }
+}
+
 fn add(a: Vec2, b: Vec2) -> Vec2 {
     Vec2::new(a.x + b.x, a.y + b.y)
 }
@@ -1879,8 +1934,11 @@ impl Noodles {
     /// (`out:ElbowParent.rigExec:sources`, `in:Blend.sourceWeights`), or
     /// the folded header the row is under, `caret:NAME` for the caret
     /// that collapses its title, `fold:NAME.GROUP` for the header of one
-    /// of its groups (`fold:ElbowParent.inputs`), and `crumb:NAME` for a
-    /// breadcrumb. A node out of view is brought into it first.
+    /// of its groups (`fold:ElbowParent.inputs`), `drop:NAME` for where a
+    /// wire pulled in a recorded lesson is let go on a node's title (see
+    /// drop_spot; its title as `node:` where there is no such spot), and
+    /// `crumb:NAME` for a breadcrumb. A node out of view is brought into
+    /// it first.
     fn find(&mut self, what: &str) -> Option<Vec2> {
         if let Some(name) = what.strip_prefix("crumb:") {
             let index = self.crumbs.iter().position(|(crumb, _)| crumb == name)?;
@@ -1892,7 +1950,7 @@ impl Noodles {
         }
         let (kind, rest) = what.split_once(':')?;
         let (name, pin) = match kind {
-            "node" | "caret" => (rest, None),
+            "node" | "caret" | "drop" => (rest, None),
             "in" | "out" | "fold" => {
                 let (name, pin) = rest.split_once('.')?;
                 (name, Some(pin))
@@ -1917,6 +1975,11 @@ impl Noodles {
                     node.at.x + node.width * 0.5,
                     node.at.y + node.title() + (row as f32 + 0.5) * PIN_ROW,
                 )
+            }
+            None if kind == "drop" => {
+                let index = self.nodes.iter().position(|node| node.prim.name == name)?;
+                let shown = self.find(&format!("node:{name}"))?;
+                return Some(self.drop_spot(index).unwrap_or(shown));
             }
             None => {
                 let title = Vec2::new(node.at.x + node.width * 0.5, node.at.y + 12.0);
@@ -1970,6 +2033,107 @@ impl Noodles {
             );
         }
         self.to_screen(g)
+    }
+
+    /// A node's title bar on screen.
+    fn head_rect(&self, node: &Node) -> Rect {
+        let rect = self.screen_rect(node.rect());
+        Rect::from_xywh(
+            rect.min.x + 1.0,
+            rect.min.y + 1.0,
+            rect.width() - 2.0,
+            node.title() * self.scale - 1.0,
+        )
+    }
+
+    /// Where the words on a node's title bar `head` are drawn.
+    fn title_words(&self, node: &Node, head: Rect) -> TitleWords {
+        let size = TITLE_FONT * self.scale;
+        let margin = MARGIN_H * self.scale;
+        let icon = size;
+        let after = head.min.x + margin + size * 0.65;
+        let room = head.max.x - margin - after - icon - size * 0.15;
+        let name = font::fit(&node.prim.name, room, size);
+        let kind = font::fit(&node.subtitle(), head.width() - 2.0 * margin, size * 0.65);
+        TitleWords {
+            name_at: Vec2::new(
+                after + icon + size * 0.15,
+                head.min.y + (TITLE * self.scale - size * 1.2) * 0.5,
+            ),
+            name,
+            kind_at: Vec2::new(
+                head.max.x - margin - font::width(&kind, size * 0.65),
+                head.min.y + (TITLE - 6.0) * self.scale,
+            ),
+            kind,
+            size,
+        }
+    }
+
+    /// The boxes a node's title words fill on screen; none when zoomed
+    /// out too far for them.
+    fn title_rects(&self, node: &Node) -> Vec<Rect> {
+        if TITLE_FONT * self.scale < 7.0 {
+            return Vec::new();
+        }
+        self.title_words(node, self.head_rect(node)).rects()
+    }
+
+    /// Where a wire being pulled was pressed: its pin's port on screen.
+    fn pressed_at(&self) -> Option<(usize, Vec2)> {
+        match &self.drag {
+            Some(Drag::Wire { from, .. }) => {
+                let node = &self.nodes[from.node];
+                Some((
+                    from.node,
+                    self.to_screen(node.port(from.input, Some(from.pin))),
+                ))
+            }
+            _ => None,
+        }
+    }
+
+    /// Where to let go of a wire over node `index` in a recorded lesson:
+    /// on its title bar, where the held pointer, drawn as the course
+    /// videos draw it, hides no word of this node or of the node the wire
+    /// comes from, there or halfway along the drag; the spot nearest the
+    /// title's middle, and on top there, so the wire ends on this node.
+    /// `None` when no such spot is in the clear part of the pane.
+    fn drop_spot(&self, index: usize) -> Option<Vec2> {
+        let node = &self.nodes[index];
+        let rect = self.screen_rect(node.rect());
+        let pressed = self.pressed_at();
+        let mut words = self.title_rects(node);
+        if let Some((from, _)) = pressed {
+            words.extend(self.title_rects(&self.nodes[from]));
+        }
+        let goal = self.to_screen(Vec2::new(node.at.x + node.width * 0.5, node.at.y + 12.0));
+        let bottom = rect.min.y + node.title() * self.scale - 3.0;
+        let mut best: Option<(f32, Vec2)> = None;
+        let mut y = rect.min.y + 4.0;
+        while y <= bottom {
+            let mut x = rect.min.x + 4.0;
+            while x <= rect.max.x - 4.0 {
+                let tip = Vec2::new(x, y);
+                let halfway = pressed.map(|(_, at)| Vec2::new((at.x + x) * 0.5, (at.y + y) * 0.5));
+                let top = self
+                    .nodes
+                    .iter()
+                    .rposition(|other| other.rect().contains(self.to_graph(tip)));
+                let clean = self.in_clear(tip)
+                    && top == Some(index)
+                    && words.iter().all(|word| {
+                        !hides(tip, *word) && !halfway.is_some_and(|half| hides(half, *word))
+                    });
+                let far = tip.distance(goal);
+                if clean && !matches!(best, Some((nearest, _)) if nearest <= far) {
+                    best = Some((far, tip));
+                }
+                x += 3.0;
+            }
+            y += 3.0;
+        }
+        best.map(|(_, tip)| tip)
     }
 
     /// The part of the pane a script's target can be pressed in: inside
@@ -2274,30 +2438,22 @@ impl Noodles {
                     icon,
                     LAYER + 3,
                 );
-                let room = head.max.x - margin - after - icon - size * 0.15;
-                let name = font::fit(&node.prim.name, room, size);
+                let words = self.title_words(node, head);
                 list.text(
-                    Vec2::new(
-                        after + icon + size * 0.15,
-                        head.min.y + (TITLE * self.scale - size * 1.2) * 0.5,
-                    ),
+                    words.name_at,
                     size,
                     fade(theme::TEXT, live),
-                    &name,
+                    &words.name,
                     LAYER + 3,
                 );
                 // The schema type, under the title on the right; a guest
                 // says where on the stage it lives.
-                let kind = font::fit(&node.subtitle(), head.width() - 2.0 * margin, size * 0.65);
-                if !kind.is_empty() && size * 0.65 >= 6.0 {
+                if !words.kind.is_empty() && size * 0.65 >= 6.0 {
                     list.text(
-                        Vec2::new(
-                            head.max.x - margin - font::width(&kind, size * 0.65),
-                            head.min.y + (TITLE - 6.0) * self.scale,
-                        ),
+                        words.kind_at,
                         size * 0.65,
                         fade(theme::TEXT, 0.6 * live),
-                        &kind,
+                        &words.kind,
                         LAYER + 3,
                     );
                 }
@@ -2750,9 +2906,19 @@ impl Noodles {
     /// screen: both nodes wholly in the pane's clear part and off the
     /// minimap, the view where it was when the wire was picked up, at a
     /// zoom its labels read at, and the wire itself in view and over no
-    /// node. `to_pin` is the row let go on, or `None` for a relationship
-    /// let go over a node, which points at its prim.
-    fn judge(&mut self, from: PinRef, to: usize, to_pin: Option<usize>, view: (Vec2, f32)) {
+    /// node, and no word of either node's title hidden by the held
+    /// pointer, drawn as the course videos draw it, where it was let go
+    /// (`at`) or halfway there from the press. `to_pin` is the row let go
+    /// on, or `None` for a relationship let go over a node, which points
+    /// at its prim.
+    fn judge(
+        &mut self,
+        from: PinRef,
+        to: usize,
+        to_pin: Option<usize>,
+        view: (Vec2, f32),
+        at: Vec2,
+    ) {
         let (source, target) = (&self.nodes[from.node], &self.nodes[to]);
         // A pin pulled from an input runs the other way: name it as the
         // wire will be listed, from its output.
@@ -2810,6 +2976,17 @@ impl Noodles {
             .any(|p| !clear.contains(*p) || map.contains(*p))
         {
             why.push("off".to_string());
+        }
+        let press = self.to_screen(source.port(from.input, Some(from.pin)));
+        let halfway = Vec2::new((press.x + at.x) * 0.5, (press.y + at.y) * 0.5);
+        for node in [source, target] {
+            let hidden = self
+                .title_rects(node)
+                .iter()
+                .any(|word| hides(at, *word) || hides(halfway, *word));
+            if hidden {
+                why.push(format!("covered:{}", node.prim.name));
+            }
         }
         // Wires are drawn under the nodes, so one through a node is lost.
         for node in &self.nodes {
@@ -2876,11 +3053,11 @@ impl Noodles {
                 let over = self.nodes.iter().rposition(|node| node.rect().contains(g));
                 let source = self.nodes[from.node].rows[from.pin].clone();
                 match (to, over) {
-                    (Some(to), _) => self.judge(from, to.node, Some(to.pin), view),
+                    (Some(to), _) => self.judge(from, to.node, Some(to.pin), view, at),
                     (None, Some(node))
                         if source.relationship && !from.input && node != from.node =>
                     {
-                        self.judge(from, node, None, view)
+                        self.judge(from, node, None, view, at)
                     }
                     _ => {}
                 }
@@ -3425,6 +3602,10 @@ mod tests {
         }
 
         fn declare(&mut self, prim: &str, name: &str) -> PathId {
+            self.declare_as(prim, name, "double")
+        }
+
+        fn declare_as(&mut self, prim: &str, name: &str, type_name: &str) -> PathId {
             let prim = self.scene.path_id(prim).unwrap();
             self.scene
                 .apply(&Transaction {
@@ -3432,7 +3613,7 @@ mod tests {
                     commands: vec![Command::CreateAttribute {
                         prim,
                         name: name.into(),
-                        type_name: "double".into(),
+                        type_name: type_name.into(),
                     }],
                 })
                 .unwrap();
@@ -4137,6 +4318,98 @@ mod tests {
         let (end, up) = node.top(Vec2::new(rect.min.x, rect.min.y - 100.0));
         assert!(!up);
         assert_eq!(end.y, rect.min.y);
+    }
+
+    #[test]
+    fn a_wire_let_go_on_a_title_is_unseen_and_drop_finds_a_clear_spot() {
+        let mut rig = Rig::new();
+        let (a, an, bn) = (
+            rig.tool.nodes()[0].path.clone(),
+            rig.tool.nodes()[0].prim.name.clone(),
+            rig.tool.nodes()[1].prim.name.clone(),
+        );
+        rig.declare_as(&a, "rigExec:sources", "rel");
+        rig.draw();
+        let pane = view().rect;
+        // The two nodes at 100%, the target below and right of the source,
+        // the rest far away.
+        for i in 0..rig.tool.nodes().len() {
+            let name = rig.tool.nodes()[i].prim.name.clone();
+            let width = rig.tool.nodes()[i].width;
+            rig.tool.nodes[i].at = if name == an {
+                Vec2::new(0.0, 0.0)
+            } else if name == bn {
+                Vec2::new(width + 200.0, 260.0)
+            } else {
+                Vec2::new(50_000.0, 0.0)
+            };
+        }
+        rig.tool.scale = 1.0;
+        rig.tool.pan = Vec2::new(-80.0, -100.0);
+        rig.draw();
+        let from = rig.pin(&an, false, "rigExec:sources");
+        let point = |position| StrokePoint {
+            position,
+            pressure: 1.0,
+            tilt: Vec2::new(0.0, 0.0),
+            contact_size: 0.0,
+            time: 0.0,
+        };
+
+        // Let go on the middle of the target's name, the held pointer
+        // drawn over the video hides part of it: the wire is made, but
+        // not listed as seen.
+        let words = rig.tool.title_rects(rig.node(&bn));
+        assert!(!words.is_empty());
+        let on_name = Vec2::new(
+            (words[0].min.x + words[0].max.x) * 0.5,
+            (words[0].min.y + words[0].max.y) * 0.5,
+        );
+        rig.drag(from, on_name);
+        let said = rig.tool.describe().unwrap();
+        assert!(said.contains(&format!(":covered:{bn}")), "{said}");
+        rig.scene.undo().unwrap();
+        rig.draw();
+
+        // A script that lets go at drop:NAME lets go on the target's
+        // title where the pointer hides no word of either title, there or
+        // halfway along, and the wire is seen.
+        rig.gesture(Gesture::DragBegin {
+            device: PointerDevice::Mouse,
+            point: point(from),
+            modifiers: Modifiers::default(),
+            buttons: Buttons {
+                primary: true,
+                ..Default::default()
+            },
+        });
+        rig.gesture(Gesture::Drag {
+            device: PointerDevice::Mouse,
+            point: point(Vec2::new(from.x + 20.0, from.y + 20.0)),
+        });
+        let spot = rig.tool.target(pane, &format!("drop:{bn}")).unwrap();
+        let node = rig.node(&bn);
+        let head = rig.tool.head_rect(node);
+        assert!(head.contains(spot), "{spot:?} off the title bar {head:?}");
+        let halfway = Vec2::new((from.x + spot.x) * 0.5, (from.y + spot.y) * 0.5);
+        let mut words = rig.tool.title_rects(node);
+        words.extend(rig.tool.title_rects(rig.node(&an)));
+        for word in &words {
+            assert!(!hides(spot, *word) && !hides(halfway, *word), "{word:?}");
+        }
+        rig.gesture(Gesture::Drag {
+            device: PointerDevice::Mouse,
+            point: point(spot),
+        });
+        rig.gesture(Gesture::DragEnd {
+            device: PointerDevice::Mouse,
+            point: point(spot),
+        });
+        let said = rig.tool.describe().unwrap();
+        assert!(said.contains(&format!("seen:{an}.")), "{said}");
+        assert!(!said.contains("unseen:"), "{said}");
+        // Without a wire being pulled, drop:NAME is just on the node.
+        assert!(rig.tool.target(pane, &format!("drop:{bn}")).is_some());
     }
 
     #[test]

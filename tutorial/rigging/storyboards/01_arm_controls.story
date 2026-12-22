@@ -89,7 +89,7 @@ say: Its inputs group is long, and I won't touch it here. ^A tap on the inputs h
 tap noodles fold:ShoulderParent.inputs 10
 hold 4
 say: ^Now I drag from its sources pin onto the control. Now the constraint copies whatever the control does.
-wire noodles out:ShoulderParent.rigExec:sources node:ShoulderCtrl 30
+wire noodles out:ShoulderParent.rigExec:sources drop:ShoulderCtrl 30
 hold 6
 expect tool noodles ShoulderParent.rigExec:sources>ShoulderCtrl.(prim)
 expect tool noodles seen:ShoulderParent.rigExec:sources>ShoulderCtrl.(prim)
@@ -105,7 +105,7 @@ say: That brings the shoulder joint in as a guest, so I can wire to it from here
 tap noodles caret:Shoulder 10
 hold 4
 say: ^and then the constraint's moves pin goes onto it.
-wire noodles out:ShoulderParent.rigExec:moves node:Shoulder 30
+wire noodles out:ShoulderParent.rigExec:moves drop:Shoulder 30
 hold 6
 expect tool noodles ShoulderParent.rigExec:moves>Shoulder.(prim)
 expect tool noodles seen:ShoulderParent.rigExec:moves>Shoulder.(prim)
@@ -139,7 +139,7 @@ key enter
 hold 4
 tap noodles fold:ElbowParent.inputs 10
 hold 4
-wire noodles out:ElbowParent.rigExec:sources node:ElbowCtrl 30
+wire noodles out:ElbowParent.rigExec:sources drop:ElbowCtrl 30
 hold 6
 expect tool noodles ElbowParent.rigExec:sources>ElbowCtrl.(prim)
 expect tool noodles seen:ElbowParent.rigExec:sources>ElbowCtrl.(prim)
@@ -152,7 +152,7 @@ key enter
 hold 4
 tap noodles caret:Elbow 10
 hold 4
-wire noodles out:ElbowParent.rigExec:moves node:Elbow 30
+wire noodles out:ElbowParent.rigExec:moves drop:Elbow 30
 hold 6
 expect tool noodles ElbowParent.rigExec:moves>Elbow.(prim)
 expect tool noodles seen:ElbowParent.rigExec:moves>Elbow.(prim)
@@ -192,7 +192,7 @@ key enter
 hold 4
 tap noodles fold:WristParent.inputs 10
 hold 4
-wire noodles out:WristParent.rigExec:sources node:WristCtrl 30
+wire noodles out:WristParent.rigExec:sources drop:WristCtrl 30
 hold 6
 expect tool noodles WristParent.rigExec:sources>WristCtrl.(prim)
 expect tool noodles seen:WristParent.rigExec:sources>WristCtrl.(prim)
@@ -205,7 +205,7 @@ key enter
 hold 4
 tap noodles caret:Wrist 10
 hold 4
-wire noodles out:WristParent.rigExec:moves node:Wrist 30
+wire noodles out:WristParent.rigExec:moves drop:Wrist 30
 hold 6
 expect tool noodles WristParent.rigExec:moves>Wrist.(prim)
 expect tool noodles seen:WristParent.rigExec:moves>Wrist.(prim)

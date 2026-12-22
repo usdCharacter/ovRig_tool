@@ -52,7 +52,7 @@ key enter
 hold 4
 tap noodles fold:IndexProxParent.inputs 10
 hold 4
-wire noodles out:IndexProxParent.rigExec:sources node:IndexProxCtrl 30
+wire noodles out:IndexProxParent.rigExec:sources drop:IndexProxCtrl 30
 hold 6
 expect tool noodles IndexProxParent.rigExec:sources>IndexProxCtrl.(prim)
 expect tool noodles seen:IndexProxParent.rigExec:sources>IndexProxCtrl.(prim)
@@ -65,7 +65,7 @@ key enter
 hold 4
 tap noodles caret:Index_Proximal 10
 hold 4
-wire noodles out:IndexProxParent.rigExec:moves node:Index_Proximal 30
+wire noodles out:IndexProxParent.rigExec:moves drop:Index_Proximal 30
 hold 6
 expect tool noodles IndexProxParent.rigExec:moves>Index_Proximal.(prim)
 expect tool noodles seen:IndexProxParent.rigExec:moves>Index_Proximal.(prim)
@@ -95,7 +95,7 @@ key enter
 hold 4
 tap noodles fold:IndexMidParent.inputs 10
 hold 4
-wire noodles out:IndexMidParent.rigExec:sources node:IndexMidCtrl 30
+wire noodles out:IndexMidParent.rigExec:sources drop:IndexMidCtrl 30
 hold 6
 expect tool noodles IndexMidParent.rigExec:sources>IndexMidCtrl.(prim)
 expect tool noodles seen:IndexMidParent.rigExec:sources>IndexMidCtrl.(prim)
@@ -107,7 +107,7 @@ key enter
 hold 4
 tap noodles caret:Index_Middle 10
 hold 4
-wire noodles out:IndexMidParent.rigExec:moves node:Index_Middle 30
+wire noodles out:IndexMidParent.rigExec:moves drop:Index_Middle 30
 hold 6
 expect tool noodles IndexMidParent.rigExec:moves>Index_Middle.(prim)
 expect tool noodles seen:IndexMidParent.rigExec:moves>Index_Middle.(prim)
@@ -136,7 +136,7 @@ key enter
 hold 4
 tap noodles fold:IndexTipParent.inputs 10
 hold 4
-wire noodles out:IndexTipParent.rigExec:sources node:IndexTipCtrl 30
+wire noodles out:IndexTipParent.rigExec:sources drop:IndexTipCtrl 30
 hold 6
 expect tool noodles IndexTipParent.rigExec:sources>IndexTipCtrl.(prim)
 expect tool noodles seen:IndexTipParent.rigExec:sources>IndexTipCtrl.(prim)
@@ -148,7 +148,7 @@ key enter
 hold 4
 tap noodles caret:Index_Distal 10
 hold 4
-wire noodles out:IndexTipParent.rigExec:moves node:Index_Distal 30
+wire noodles out:IndexTipParent.rigExec:moves drop:Index_Distal 30
 hold 6
 expect tool noodles IndexTipParent.rigExec:moves>Index_Distal.(prim)
 expect tool noodles seen:IndexTipParent.rigExec:moves>Index_Distal.(prim)
@@ -186,7 +186,7 @@ key enter
 hold 4
 tap noodles fold:MiddleProxParent.inputs 10
 hold 4
-wire noodles out:MiddleProxParent.rigExec:sources node:MiddleProxCtrl 30
+wire noodles out:MiddleProxParent.rigExec:sources drop:MiddleProxCtrl 30
 hold 6
 expect tool noodles MiddleProxParent.rigExec:sources>MiddleProxCtrl.(prim)
 expect tool noodles seen:MiddleProxParent.rigExec:sources>MiddleProxCtrl.(prim)
@@ -198,7 +198,7 @@ key enter
 hold 4
 tap noodles caret:Middle_Proximal 10
 hold 4
-wire noodles out:MiddleProxParent.rigExec:moves node:Middle_Proximal 30
+wire noodles out:MiddleProxParent.rigExec:moves drop:Middle_Proximal 30
 hold 6
 expect tool noodles MiddleProxParent.rigExec:moves>Middle_Proximal.(prim)
 expect tool noodles seen:MiddleProxParent.rigExec:moves>Middle_Proximal.(prim)
@@ -226,7 +226,7 @@ key enter
 hold 4
 tap noodles fold:MiddleMidParent.inputs 10
 hold 4
-wire noodles out:MiddleMidParent.rigExec:sources node:MiddleMidCtrl 30
+wire noodles out:MiddleMidParent.rigExec:sources drop:MiddleMidCtrl 30
 hold 6
 expect tool noodles MiddleMidParent.rigExec:sources>MiddleMidCtrl.(prim)
 expect tool noodles seen:MiddleMidParent.rigExec:sources>MiddleMidCtrl.(prim)
@@ -238,7 +238,7 @@ key enter
 hold 4
 tap noodles caret:Middle_Middle 10
 hold 4
-wire noodles out:MiddleMidParent.rigExec:moves node:Middle_Middle 30
+wire noodles out:MiddleMidParent.rigExec:moves drop:Middle_Middle 30
 hold 6
 expect tool noodles MiddleMidParent.rigExec:moves>Middle_Middle.(prim)
 expect tool noodles seen:MiddleMidParent.rigExec:moves>Middle_Middle.(prim)
@@ -266,7 +266,7 @@ key enter
 hold 4
 tap noodles fold:MiddleTipParent.inputs 10
 hold 4
-wire noodles out:MiddleTipParent.rigExec:sources node:MiddleTipCtrl 30
+wire noodles out:MiddleTipParent.rigExec:sources drop:MiddleTipCtrl 30
 hold 6
 expect tool noodles MiddleTipParent.rigExec:sources>MiddleTipCtrl.(prim)
 expect tool noodles seen:MiddleTipParent.rigExec:sources>MiddleTipCtrl.(prim)
@@ -278,7 +278,7 @@ key enter
 hold 4
 tap noodles caret:Middle_Distal 10
 hold 4
-wire noodles out:MiddleTipParent.rigExec:moves node:Middle_Distal 30
+wire noodles out:MiddleTipParent.rigExec:moves drop:Middle_Distal 30
 hold 6
 expect tool noodles MiddleTipParent.rigExec:moves>Middle_Distal.(prim)
 expect tool noodles seen:MiddleTipParent.rigExec:moves>Middle_Distal.(prim)
@@ -317,7 +317,7 @@ key enter
 hold 4
 tap noodles fold:RingProxParent.inputs 10
 hold 4
-wire noodles out:RingProxParent.rigExec:sources node:RingProxCtrl 30
+wire noodles out:RingProxParent.rigExec:sources drop:RingProxCtrl 30
 hold 6
 expect tool noodles RingProxParent.rigExec:sources>RingProxCtrl.(prim)
 expect tool noodles seen:RingProxParent.rigExec:sources>RingProxCtrl.(prim)
@@ -329,7 +329,7 @@ key enter
 hold 4
 tap noodles caret:Ring_Proximal 10
 hold 4
-wire noodles out:RingProxParent.rigExec:moves node:Ring_Proximal 30
+wire noodles out:RingProxParent.rigExec:moves drop:Ring_Proximal 30
 hold 6
 expect tool noodles RingProxParent.rigExec:moves>Ring_Proximal.(prim)
 expect tool noodles seen:RingProxParent.rigExec:moves>Ring_Proximal.(prim)
@@ -357,7 +357,7 @@ key enter
 hold 4
 tap noodles fold:RingMidParent.inputs 10
 hold 4
-wire noodles out:RingMidParent.rigExec:sources node:RingMidCtrl 30
+wire noodles out:RingMidParent.rigExec:sources drop:RingMidCtrl 30
 hold 6
 expect tool noodles RingMidParent.rigExec:sources>RingMidCtrl.(prim)
 expect tool noodles seen:RingMidParent.rigExec:sources>RingMidCtrl.(prim)
@@ -369,7 +369,7 @@ key enter
 hold 4
 tap noodles caret:Ring_Middle 10
 hold 4
-wire noodles out:RingMidParent.rigExec:moves node:Ring_Middle 30
+wire noodles out:RingMidParent.rigExec:moves drop:Ring_Middle 30
 hold 6
 expect tool noodles RingMidParent.rigExec:moves>Ring_Middle.(prim)
 expect tool noodles seen:RingMidParent.rigExec:moves>Ring_Middle.(prim)
@@ -397,7 +397,7 @@ key enter
 hold 4
 tap noodles fold:RingTipParent.inputs 10
 hold 4
-wire noodles out:RingTipParent.rigExec:sources node:RingTipCtrl 30
+wire noodles out:RingTipParent.rigExec:sources drop:RingTipCtrl 30
 hold 6
 expect tool noodles RingTipParent.rigExec:sources>RingTipCtrl.(prim)
 expect tool noodles seen:RingTipParent.rigExec:sources>RingTipCtrl.(prim)
@@ -409,7 +409,7 @@ key enter
 hold 4
 tap noodles caret:Ring_Distal 10
 hold 4
-wire noodles out:RingTipParent.rigExec:moves node:Ring_Distal 30
+wire noodles out:RingTipParent.rigExec:moves drop:Ring_Distal 30
 hold 6
 expect tool noodles RingTipParent.rigExec:moves>Ring_Distal.(prim)
 expect tool noodles seen:RingTipParent.rigExec:moves>Ring_Distal.(prim)
@@ -448,7 +448,7 @@ key enter
 hold 4
 tap noodles fold:PinkyProxParent.inputs 10
 hold 4
-wire noodles out:PinkyProxParent.rigExec:sources node:PinkyProxCtrl 30
+wire noodles out:PinkyProxParent.rigExec:sources drop:PinkyProxCtrl 30
 hold 6
 expect tool noodles PinkyProxParent.rigExec:sources>PinkyProxCtrl.(prim)
 expect tool noodles seen:PinkyProxParent.rigExec:sources>PinkyProxCtrl.(prim)
@@ -460,7 +460,7 @@ key enter
 hold 4
 tap noodles caret:Pinky_Proximal 10
 hold 4
-wire noodles out:PinkyProxParent.rigExec:moves node:Pinky_Proximal 30
+wire noodles out:PinkyProxParent.rigExec:moves drop:Pinky_Proximal 30
 hold 6
 expect tool noodles PinkyProxParent.rigExec:moves>Pinky_Proximal.(prim)
 expect tool noodles seen:PinkyProxParent.rigExec:moves>Pinky_Proximal.(prim)
@@ -488,7 +488,7 @@ key enter
 hold 4
 tap noodles fold:PinkyMidParent.inputs 10
 hold 4
-wire noodles out:PinkyMidParent.rigExec:sources node:PinkyMidCtrl 30
+wire noodles out:PinkyMidParent.rigExec:sources drop:PinkyMidCtrl 30
 hold 6
 expect tool noodles PinkyMidParent.rigExec:sources>PinkyMidCtrl.(prim)
 expect tool noodles seen:PinkyMidParent.rigExec:sources>PinkyMidCtrl.(prim)
@@ -500,7 +500,7 @@ key enter
 hold 4
 tap noodles caret:Pinky_Middle 10
 hold 4
-wire noodles out:PinkyMidParent.rigExec:moves node:Pinky_Middle 30
+wire noodles out:PinkyMidParent.rigExec:moves drop:Pinky_Middle 30
 hold 6
 expect tool noodles PinkyMidParent.rigExec:moves>Pinky_Middle.(prim)
 expect tool noodles seen:PinkyMidParent.rigExec:moves>Pinky_Middle.(prim)
@@ -528,7 +528,7 @@ key enter
 hold 4
 tap noodles fold:PinkyTipParent.inputs 10
 hold 4
-wire noodles out:PinkyTipParent.rigExec:sources node:PinkyTipCtrl 30
+wire noodles out:PinkyTipParent.rigExec:sources drop:PinkyTipCtrl 30
 hold 6
 expect tool noodles PinkyTipParent.rigExec:sources>PinkyTipCtrl.(prim)
 expect tool noodles seen:PinkyTipParent.rigExec:sources>PinkyTipCtrl.(prim)
@@ -540,7 +540,7 @@ key enter
 hold 4
 tap noodles caret:Pinky_Distal 10
 hold 4
-wire noodles out:PinkyTipParent.rigExec:moves node:Pinky_Distal 30
+wire noodles out:PinkyTipParent.rigExec:moves drop:Pinky_Distal 30
 hold 6
 expect tool noodles PinkyTipParent.rigExec:moves>Pinky_Distal.(prim)
 expect tool noodles seen:PinkyTipParent.rigExec:moves>Pinky_Distal.(prim)
@@ -594,7 +594,7 @@ key enter
 hold 4
 tap noodles fold:ThumbBaseParent.inputs 10
 hold 4
-wire noodles out:ThumbBaseParent.rigExec:sources node:ThumbBaseCtrl 30
+wire noodles out:ThumbBaseParent.rigExec:sources drop:ThumbBaseCtrl 30
 hold 6
 expect tool noodles ThumbBaseParent.rigExec:sources>ThumbBaseCtrl.(prim)
 expect tool noodles seen:ThumbBaseParent.rigExec:sources>ThumbBaseCtrl.(prim)
@@ -606,7 +606,7 @@ key enter
 hold 4
 tap noodles caret:Thumb_Metacarpal 10
 hold 4
-wire noodles out:ThumbBaseParent.rigExec:moves node:Thumb_Metacarpal 30
+wire noodles out:ThumbBaseParent.rigExec:moves drop:Thumb_Metacarpal 30
 hold 6
 expect tool noodles ThumbBaseParent.rigExec:moves>Thumb_Metacarpal.(prim)
 expect tool noodles seen:ThumbBaseParent.rigExec:moves>Thumb_Metacarpal.(prim)
@@ -634,7 +634,7 @@ key enter
 hold 4
 tap noodles fold:ThumbMidParent.inputs 10
 hold 4
-wire noodles out:ThumbMidParent.rigExec:sources node:ThumbMidCtrl 30
+wire noodles out:ThumbMidParent.rigExec:sources drop:ThumbMidCtrl 30
 hold 6
 expect tool noodles ThumbMidParent.rigExec:sources>ThumbMidCtrl.(prim)
 expect tool noodles seen:ThumbMidParent.rigExec:sources>ThumbMidCtrl.(prim)
@@ -646,7 +646,7 @@ key enter
 hold 4
 tap noodles caret:Thumb_Proximal 10
 hold 4
-wire noodles out:ThumbMidParent.rigExec:moves node:Thumb_Proximal 30
+wire noodles out:ThumbMidParent.rigExec:moves drop:Thumb_Proximal 30
 hold 6
 expect tool noodles ThumbMidParent.rigExec:moves>Thumb_Proximal.(prim)
 expect tool noodles seen:ThumbMidParent.rigExec:moves>Thumb_Proximal.(prim)
@@ -674,7 +674,7 @@ key enter
 hold 4
 tap noodles fold:ThumbTipParent.inputs 10
 hold 4
-wire noodles out:ThumbTipParent.rigExec:sources node:ThumbTipCtrl 30
+wire noodles out:ThumbTipParent.rigExec:sources drop:ThumbTipCtrl 30
 hold 6
 expect tool noodles ThumbTipParent.rigExec:sources>ThumbTipCtrl.(prim)
 expect tool noodles seen:ThumbTipParent.rigExec:sources>ThumbTipCtrl.(prim)
@@ -686,7 +686,7 @@ key enter
 hold 4
 tap noodles caret:Thumb_Distal 10
 hold 4
-wire noodles out:ThumbTipParent.rigExec:moves node:Thumb_Distal 30
+wire noodles out:ThumbTipParent.rigExec:moves drop:Thumb_Distal 30
 hold 6
 expect tool noodles ThumbTipParent.rigExec:moves>Thumb_Distal.(prim)
 expect tool noodles seen:ThumbTipParent.rigExec:moves>Thumb_Distal.(prim)

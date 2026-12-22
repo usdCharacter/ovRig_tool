@@ -59,9 +59,13 @@ class Story:
         # seen: the graph says the drag was watchable from start to end:
         # both nodes whole on screen, at 100% or closer, the view still,
         # and the wire clear of the pane's edges, the minimap and other
-        # nodes. A run that fails it stops here, before anything is
-        # recorded past it.
-        self.add(f"wire noodles out:{src}.rigExec:{pin} node:{dst} 30", "hold 6")
+        # nodes, and no word of either node's title under the pointer
+        # (its arrow, or the ring a held button draws) where the drag is
+        # let go or halfway there. A run that fails it stops here, before
+        # anything is recorded past it.
+        # drop: lets go on the target's title bar at the spot the graph
+        # picks for that, clear of both titles' words.
+        self.add(f"wire noodles out:{src}.rigExec:{pin} drop:{dst} 30", "hold 6")
         if check:
             self.add(f"expect tool noodles {src}.rigExec:{pin}>{dst}.(prim)")
         self.add(f"expect tool noodles seen:{src}.rigExec:{pin}>{dst}.(prim)")
