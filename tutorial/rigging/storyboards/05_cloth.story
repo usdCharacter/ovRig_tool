@@ -19,7 +19,7 @@ erase 3
 typeslow 0
 key enter
 hold 3
-say: ^Then WristCtrl's avars rx goes back to 0 too.
+say: ^Then WristCtrl's avars rx goes back to zero as well.
 tap outliner row:WristCtrl 8
 tap outliner value:WristCtrl.avars:rx
 erase 3

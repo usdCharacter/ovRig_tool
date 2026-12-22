@@ -381,10 +381,13 @@ class Course:
         if not (self.rec and recorded) or skipped:
             if self.caption_left > 0:
                 self.caption_left -= 1
-            if not self.rec:
-                # Unrecorded setup keeps the pace of a recorded step, whose
-                # save takes a frame of its own: a tap one frame after the
-                # step before can find the outliner not yet drawn anew.
+            # Unrecorded setup, and a sped-up step that isn't saved, keep
+            # the pace of a recorded step, whose save takes a frame of its
+            # own: a tap one frame after the step before can find the
+            # outliner not yet drawn anew. (A sped-up value tap right after
+            # a Set Type once missed its field this way, and the Backspaces
+            # meant for the field went to the outliner instead.)
+            if not self.rec or skipped:
                 self.lines.append("wait 1")
             return
         frames = self.track[self.seg]

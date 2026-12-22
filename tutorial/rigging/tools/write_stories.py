@@ -697,7 +697,7 @@ to_graph(s)
 pick(s, "ShoulderCtrl", 8)
 s.add("tap outliner row:ElbowCtrl 8 shift")
 s.value("ShoulderCtrl", "avars:ry", "0", old=3)
-s.say("^Then WristCtrl's avars rx goes back to 0 too.")
+s.say("^Then WristCtrl's avars rx goes back to zero as well.")
 pick(s, "WristCtrl", 8)
 s.value("WristCtrl", "avars:rx", "0", old=3)
 s.add("expect value ShoulderCtrl avars:ry 0 0.01",
