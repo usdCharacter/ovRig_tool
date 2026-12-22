@@ -3185,6 +3185,17 @@ impl Tool for Weights {
         self.typing.is_some()
     }
 
+    fn leave(&mut self, ctx: &mut ToolContext<'_>, position: Option<Vec2>) {
+        // A press elsewhere is the gesture's.
+        if position.is_some() || self.typing.is_none() {
+            return;
+        }
+        self.submit(ctx);
+        if let Some(why) = self.typing.take().and_then(|t| t.note) {
+            ctx.session.said = Some(format!("The number typed is not set: {why}"));
+        }
+    }
+
     fn on_text(&mut self, ctx: &mut ToolContext<'_>, input: &TextInput) -> Result<bool> {
         let Some(typing) = self.typing.as_mut() else {
             return Ok(false);
