@@ -5,10 +5,10 @@
 #
 # Rows are 22 pixels from 102 down the pane, under the grip. With the rig open and Movers
 # selected the rows are the root, the rig, Movers, its three properties and
-# IkFkMatch. A drop on the lower half of a sibling's row lands after it and
-# on the upper half before it; it writes the parent's primOrder in the edit
-# target, one undo step. The readout's order= is the selected prim among its
-# siblings.
+# IkFkMatch. A drop on the lower quarter of a sibling's row lands after it and
+# on the upper quarter before it; it writes the parent's primOrder in the edit
+# target, one undo step. The middle of a row is a drop into that prim. The
+# readout's order= is the selected prim among its siblings.
 
 A = order=Movers,IkFkMatch,Main,Solvers,Weights,Curves,Shapes,PoseInterpolators,TouchPose,Uman,TouchPoseEyeL,TouchPoseEyeR,AutoClavicles,Spaces
 B = order=IkFkMatch,Movers,Main,Solvers,Weights,Curves,Shapes,PoseInterpolators,TouchPose,Uman,TouchPoseEyeL,TouchPoseEyeR,AutoClavicles,Spaces
@@ -25,17 +25,21 @@ wait 4
 expect selected Movers
 expect tool outliner $A
 
-# Held over the lower half of IkFkMatch, the place it would take is shown.
+# Held over the middle of IkFkMatch it would go in, and over the lower
+# quarter the place it would take is shown.
 press 0.66 0.1938
 move 0.66 0.2548
-move 0.66 0.3134
+move 0.66 0.3100
+wait 2
+expect tool outliner moving:Movers:into:IkFkMatch
+move 0.66 0.3206
 wait 2
 expect tool outliner moving:Movers:after:IkFkMatch
-release 0.66 0.3134
+release 0.66 0.3206
 wait 6
 expect tool outliner $B
 
-# Back to the front, from the upper half of IkFkMatch's row.
+# Back to the front, from the upper quarter of IkFkMatch's row.
 drag 0.66 0.2226 0.66 0.1865 10
 wait 6
 expect tool outliner $A
@@ -43,7 +47,7 @@ key ctrl+z
 wait 6
 expect tool outliner $B
 
-# The rig's own row is no sibling: dropped there the prim stays.
+# The rig is where the prim is already: dropped on its row the prim stays.
 drag 0.66 0.2226 0.66 0.1668 10
 wait 6
 expect tool outliner $B
