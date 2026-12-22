@@ -466,6 +466,9 @@ pub struct GraphEditor {
     // What the curves were last read for, and how many frames ago.
     seen: Option<Stamp>,
     age: u32,
+    // The pane, the plot and the part of the graph it showed when last
+    // drawn, for a `--script` to find a key or a button.
+    drawn: Option<(Rect, Rect, Frame)>,
 }
 
 /// What the curves on show depend on that is cheap to compare: the
@@ -1404,6 +1407,102 @@ impl GraphEditor {
             x += FIELD_WIDTH + 6.0;
             (field, rect)
         })
+    }
+
+    /// Where on screen something a script names is, as the editor was last
+    /// drawn: `key:Ball.ty@29`, the key at frame 29 on the curve `Ball ty`
+    /// (a dot for the space); `in:Ball.ty@29` and `out:Ball.ty@29`, the
+    /// ends of that key's tangent handles, which show while it is
+    /// selected; `bar:linear`, a button of the tangent bar (`auto`,
+    /// `spline`, `linear`, `flat`, `step`, `side`, `break`, `curvetype`,
+    /// `layers`); `field:frame`, a typed field (`frame`, `value`, `pre`);
+    /// `graph:26,2.4`, a frame and a value where the plot shows them;
+    /// `plot:0.5,0.9`, a point by its fractions of the plot across and down.
+    fn find(&self, what: &str) -> Option<Vec2> {
+        let (pane, plot, frame) = self.drawn?;
+        let (part, rest) = what.split_once(':')?;
+        let middle = |rect: Rect| {
+            Vec2::new(
+                (rect.min.x + rect.max.x) * 0.5,
+                (rect.min.y + rect.max.y) * 0.5,
+            )
+        };
+        let pair = |text: &str| -> Option<(f64, f64)> {
+            let (a, b) = text.split_once(',')?;
+            let a = a.trim().parse::<f64>().ok().filter(|a| a.is_finite())?;
+            let b = b.trim().parse::<f64>().ok().filter(|b| b.is_finite())?;
+            Some((a, b))
+        };
+        match part {
+            "key" | "in" | "out" => {
+                let (name, time) = rest.rsplit_once('@')?;
+                let time = time.parse::<f64>().ok().filter(|t| t.is_finite())?;
+                let curve = self
+                    .curves
+                    .iter()
+                    .filter(|c| c.shown())
+                    .find(|c| c.name.replace(' ', ".") == name)?;
+                let k = curve
+                    .keys
+                    .iter()
+                    .position(|k| (k.time - time).abs() < 0.5)?;
+                let key = &curve.keys[k];
+                let (t, v) = match part {
+                    "key" => (key.time, key.value),
+                    _ => {
+                        if !curve.info.tangents
+                            || !self.selected.contains(&(curve.attribute, key.time))
+                        {
+                            return None;
+                        }
+                        let (inn, out) = handle_ends(&curve.keys, k);
+                        if part == "in" {
+                            inn?
+                        } else {
+                            out?
+                        }
+                    }
+                };
+                let at = frame.to_screen(plot, t, v);
+                plot.contains(at).then_some(at)
+            }
+            "bar" => {
+                let button = match rest {
+                    "layers" => BarButton::Layers,
+                    "curvetype" => BarButton::CurveType,
+                    "side" => BarButton::Side,
+                    "break" | "unify" => BarButton::Break,
+                    name => {
+                        BarButton::Type(Tangent::ALL.into_iter().find(|t| tangent_id(*t) == name)?)
+                    }
+                };
+                let (_, rect) = Self::bar_rects(plot)
+                    .into_iter()
+                    .find(|(b, _)| *b == button)?;
+                Some(middle(rect))
+            }
+            "field" => {
+                let (_, rect) = Self::field_rects(pane, plot)
+                    .into_iter()
+                    .find(|(f, _)| f.label().eq_ignore_ascii_case(rest))?;
+                Some(middle(rect))
+            }
+            "graph" => {
+                let (time, value) = pair(rest)?;
+                Some(frame.to_screen(plot, time, value))
+            }
+            "plot" => {
+                let (u, v) = pair(rest)?;
+                if !(0.0..=1.0).contains(&u) || !(0.0..=1.0).contains(&v) {
+                    return None;
+                }
+                Some(Vec2::new(
+                    plot.min.x + u as f32 * plot.width(),
+                    plot.min.y + v as f32 * plot.height(),
+                ))
+            }
+            _ => None,
+        }
     }
 
     /// Where the tangent bar's buttons sit: in the plot's top right corner,
@@ -2701,6 +2800,7 @@ impl Tool for GraphEditor {
     }
 
     fn draw(&mut self, ctx: &mut ToolContext<'_>, viewport: &mut Viewport) -> Result<()> {
+        self.drawn = None;
         if !Self::on(ctx.session) || !self.open {
             if self.drag.take().is_some() {
                 let _ = ctx.scene.preview_curves(&[]);
@@ -2715,6 +2815,7 @@ impl Tool for GraphEditor {
         }
         let frame = self.frame_or_default(ctx.session);
         let (pane, plot) = self.layout(ctx.view.rect);
+        self.drawn = Some((pane, plot, frame));
         self.resample(ctx.scene, &frame, plot);
         self.draw_graph(ctx.session, &mut viewport.editor_overlay, pane, plot);
         viewport.claims.push(pane);
@@ -2741,6 +2842,10 @@ impl Tool for GraphEditor {
             TextOutcome::Cancelled => self.typing = None,
         }
         Ok(true)
+    }
+
+    fn target(&mut self, _pane: Rect, what: &str) -> Option<Vec2> {
+        self.find(what)
     }
 
     fn describe(&self) -> Option<String> {
@@ -2970,6 +3075,80 @@ mod tests {
         assert_eq!(moved[0].time, 1.0);
         assert_eq!(moved[1].time, 2.0);
         assert_eq!(moved[1].value, keys[1].value);
+    }
+
+    #[test]
+    fn a_script_finds_keys_and_bar_buttons_by_name() {
+        let mut r = rig();
+        let pane = r.view.rect;
+        // Nothing until the editor has been drawn.
+        assert_eq!(GraphEditor::default().target(pane, "bar:linear"), None);
+        let (mut tool, attribute) = keyed(&mut r);
+        let curve = tool
+            .curves()
+            .iter()
+            .find(|c| c.attribute == attribute)
+            .unwrap()
+            .name
+            .replace(' ', ".");
+        let at = tool.target(pane, &format!("key:{curve}@10")).unwrap();
+        assert_eq!(at, key_screen(&tool, &r, 10.0, 5.0));
+        assert_eq!(tool.target(pane, &format!("key:{curve}@5")), None);
+        assert_eq!(tool.target(pane, "key:Nobody.tx@10"), None);
+        let tap = |position| Gesture::Tap {
+            device: PointerDevice::Mouse,
+            position,
+            modifiers: Modifiers::default(),
+        };
+        assert!(tool.on_gesture(&mut ctx(&mut r), &tap(at)).unwrap());
+        assert_eq!(tool.selected(), &[(attribute, 10.0)]);
+        // Each bar button is found where the bar draws it.
+        let plot = plot_of(pane);
+        for (button, rect) in GraphEditor::bar_rects(plot) {
+            let name = match button {
+                BarButton::Layers => "layers",
+                BarButton::CurveType => "curvetype",
+                BarButton::Type(t) => tangent_id(t),
+                BarButton::Side => "side",
+                BarButton::Break => "break",
+            };
+            let found = tool.target(pane, &format!("bar:{name}")).unwrap();
+            assert!(rect.contains(found), "bar:{name}");
+        }
+        assert!(tool.summary().contains("side=both"));
+        let side = tool.target(pane, "bar:side").unwrap();
+        assert!(tool.on_gesture(&mut ctx(&mut r), &tap(side)).unwrap());
+        assert!(tool.summary().contains("side=in"), "{}", tool.summary());
+        // Time samples have no handles to find.
+        assert_eq!(tool.target(pane, &format!("in:{curve}@10")), None);
+        for (field, rect) in GraphEditor::field_rects(pane, plot) {
+            let found = tool
+                .target(pane, &format!("field:{}", field.label().to_lowercase()))
+                .unwrap();
+            assert!(rect.contains(found), "field:{}", field.label());
+        }
+        assert_eq!(
+            tool.target(pane, "graph:10,5"),
+            Some(key_screen(&tool, &r, 10.0, 5.0))
+        );
+        let middle = tool.target(pane, "plot:0.5,0.5").unwrap();
+        assert_eq!(
+            middle,
+            Vec2::new(
+                plot.min.x + 0.5 * plot.width(),
+                plot.min.y + 0.5 * plot.height()
+            )
+        );
+        for bad in [
+            "bar:bouncy",
+            "plot:2,0",
+            "key:x",
+            "graph:1",
+            "field:time",
+            "nothing",
+        ] {
+            assert_eq!(tool.target(pane, bad), None, "{bad}");
+        }
     }
 
     #[test]

@@ -1,0 +1,208 @@
+#usda 1.0
+(
+    """
+    The ball-with-a-tail course's shot: the character on a floor in front
+    of a wall. Every channel of every control is an empty curve, so keys
+    land as curve keys. Frames 1 to 70; the ball hops across the floor
+    from left to right.
+    Written by tutorial/balltail/tools/make_starter.py. Open it from the
+    repository root:
+
+        ovrig --layer ovrig/tutorial/balltail/starter/BallTailShot.usda --workspace animate
+    """
+    defaultPrim = "Shot"
+    endTimeCode = 70
+    metersPerUnit = 0.01
+    startTimeCode = 1
+    timeCodesPerSecond = 24
+    upAxis = "Y"
+)
+
+def Xform "Shot"
+{
+    def Xform "BallTail" (
+        prepend references = @./BallTail.usda@</BallTailAsset>
+    )
+    {
+        over "Rig"
+        {
+            over "Controls"
+            {
+                over "Ball"
+                {
+                    # Empty curves, so a key lands as a curve key the graph
+                    # editor can edit, not as a time sample.
+                    double avars:rx.spline = {
+                    }
+                    double avars:ry.spline = {
+                    }
+                    double avars:rz.spline = {
+                    }
+                    double avars:sx.spline = {
+                    }
+                    double avars:sy.spline = {
+                    }
+                    double avars:sz.spline = {
+                    }
+                    double avars:tx.spline = {
+                    }
+                    double avars:ty.spline = {
+                    }
+                    double avars:tz.spline = {
+                    }
+
+                    over "Squash"
+                    {
+                        # Empty curves, so a key lands as a curve key the graph
+                        # editor can edit, not as a time sample.
+                        double avars:rx.spline = {
+                        }
+                        double avars:ry.spline = {
+                        }
+                        double avars:rz.spline = {
+                        }
+                        double avars:sx.spline = {
+                        }
+                        double avars:sy.spline = {
+                        }
+                        double avars:sz.spline = {
+                        }
+                        double avars:tx.spline = {
+                        }
+                        double avars:ty.spline = {
+                        }
+                        double avars:tz.spline = {
+                        }
+                    }
+
+                    over "Tail1"
+                    {
+                        # Empty curves, so a key lands as a curve key the graph
+                        # editor can edit, not as a time sample.
+                        double avars:rx.spline = {
+                        }
+                        double avars:ry.spline = {
+                        }
+                        double avars:rz.spline = {
+                        }
+                        double avars:sx.spline = {
+                        }
+                        double avars:sy.spline = {
+                        }
+                        double avars:sz.spline = {
+                        }
+                        double avars:tx.spline = {
+                        }
+                        double avars:ty.spline = {
+                        }
+                        double avars:tz.spline = {
+                        }
+
+                        over "Tail2"
+                        {
+                            # Empty curves, so a key lands as a curve key the graph
+                            # editor can edit, not as a time sample.
+                            double avars:rx.spline = {
+                            }
+                            double avars:ry.spline = {
+                            }
+                            double avars:rz.spline = {
+                            }
+                            double avars:sx.spline = {
+                            }
+                            double avars:sy.spline = {
+                            }
+                            double avars:sz.spline = {
+                            }
+                            double avars:tx.spline = {
+                            }
+                            double avars:ty.spline = {
+                            }
+                            double avars:tz.spline = {
+                            }
+
+                            over "Tail3"
+                            {
+                                # Empty curves, so a key lands as a curve key the graph
+                                # editor can edit, not as a time sample.
+                                double avars:rx.spline = {
+                                }
+                                double avars:ry.spline = {
+                                }
+                                double avars:rz.spline = {
+                                }
+                                double avars:sx.spline = {
+                                }
+                                double avars:sy.spline = {
+                                }
+                                double avars:sz.spline = {
+                                }
+                                double avars:tx.spline = {
+                                }
+                                double avars:ty.spline = {
+                                }
+                                double avars:tz.spline = {
+                                }
+
+                                over "Tail4"
+                                {
+                                    # Empty curves, so a key lands as a curve key the graph
+                                    # editor can edit, not as a time sample.
+                                    double avars:rx.spline = {
+                                    }
+                                    double avars:ry.spline = {
+                                    }
+                                    double avars:rz.spline = {
+                                    }
+                                    double avars:sx.spline = {
+                                    }
+                                    double avars:sy.spline = {
+                                    }
+                                    double avars:sz.spline = {
+                                    }
+                                    double avars:tx.spline = {
+                                    }
+                                    double avars:ty.spline = {
+                                    }
+                                    double avars:tz.spline = {
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    def Scope "Set"
+    {
+        def Mesh "Floor"
+        {
+            float3[] extent = [(-10.5, 0, -1.5), (5.5, 0, 1.5)]
+            int[] faceVertexCounts = [4]
+            int[] faceVertexIndices = [3, 2, 1, 0]
+            normal3f[] normals = [(0, 1, 0), (0, 1, 0), (0, 1, 0), (0, 1, 0)] (
+                interpolation = "vertex"
+            )
+            point3f[] points = [(-10.5, 0, -1.5), (5.5, 0, -1.5), (5.5, 0, 1.5), (-10.5, 0, 1.5)]
+            color3f[] primvars:displayColor = [(0.45, 0.47, 0.5)]
+            uniform token subdivisionScheme = "none"
+        }
+
+        def Mesh "Wall"
+        {
+            # Behind the character, so the jump's height reads
+            # against it and Frame all takes it in.
+            float3[] extent = [(-10.5, 0, -1.5), (5.5, 8, -1.5)]
+            int[] faceVertexCounts = [4]
+            int[] faceVertexIndices = [0, 1, 2, 3]
+            normal3f[] normals = [(0, 0, 1), (0, 0, 1), (0, 0, 1), (0, 0, 1)] (
+                interpolation = "vertex"
+            )
+            point3f[] points = [(-10.5, 0, -1.5), (5.5, 0, -1.5), (5.5, 8, -1.5), (-10.5, 8, -1.5)]
+            color3f[] primvars:displayColor = [(0.72, 0.75, 0.8)]
+            uniform token subdivisionScheme = "none"
+        }
+    }
+}

@@ -161,6 +161,13 @@ fn value_rect(row: Rect) -> Rect {
     Rect::from_xywh(row.min.x + NAME_WIDTH, row.min.y, VALUE_WIDTH, ROW)
 }
 
+fn middle(rect: Rect) -> Vec2 {
+    Vec2::new(
+        (rect.min.x + rect.max.x) * 0.5,
+        (rect.min.y + rect.max.y) * 0.5,
+    )
+}
+
 fn bar_rect(row: Rect) -> Rect {
     let x = row.min.x + NAME_WIDTH + VALUE_WIDTH + UNIT_WIDTH;
     Rect::from_xywh(x, row.min.y + ROW * 0.5 - 2.0, row.max.x - 10.0 - x, 4.0)
@@ -343,12 +350,34 @@ pub struct AvarHud {
     /// selected and wherever the control goes.
     pinned: Option<Vec2>,
     moving: Option<Moving>,
-    /// Where the HUD was last drawn and how many rows it showed, for a
-    /// script's taps.
+    /// Where the panel was last drawn and how many rows it showed, for a
+    /// `--script` to find a row.
     drawn: Option<(Rect, usize)>,
 }
 
 impl AvarHud {
+    /// Where on screen a row a script names is, on the panel as it was
+    /// last drawn: `value:ty`, the Y move's value, which a tap types into;
+    /// `row:ty`, its range bar, where a drag scrubs it; `pin`, the pin.
+    fn find(&self, what: &str) -> Option<Vec2> {
+        let (panel, rows) = self.drawn?;
+        if what == "pin" {
+            return Some(middle(pin_rect(panel)));
+        }
+        let (part, name) = what.split_once(':')?;
+        let n = self
+            .channels
+            .iter()
+            .take(rows)
+            .position(|c| c.short_name() == name)?;
+        let row = row_rect(panel, n);
+        match part {
+            "value" => Some(middle(value_rect(row))),
+            "row" => Some(middle(bar_rect(row))),
+            _ => None,
+        }
+    }
+
     fn active(session: &Session) -> bool {
         session.workspace == INFO.workspaces[0]
     }
@@ -839,19 +868,8 @@ impl Tool for AvarHud {
         ))
     }
 
-    /// `value:NAME` is the value of the row of channel NAME (its short
-    /// name, `ry` for `avars:ry`), where a tap types a new one.
     fn target(&mut self, _pane: Rect, what: &str) -> Option<Vec2> {
-        let name = what.strip_prefix("value:")?;
-        let (panel, rows) = self.drawn?;
-        let n = self.channels[..rows.min(self.channels.len())]
-            .iter()
-            .position(|c| c.short_name() == name)?;
-        let value = value_rect(row_rect(panel, n));
-        Some(Vec2::new(
-            (value.min.x + value.max.x) * 0.5,
-            (value.min.y + value.max.y) * 0.5,
-        ))
+        self.find(what)
     }
 
     fn wants_text(&self) -> bool {
@@ -1248,6 +1266,42 @@ mod tests {
         assert!(!tool.wants_text());
         assert_eq!(ctx.session.history.undo(), Some("Set ty on hand_ctl"));
         assert_eq!(ctx.scene.attribute_value(attribute), Some(vec![12.5]));
+    }
+
+    #[test]
+    fn a_script_finds_rows_by_channel_name_where_they_were_drawn() {
+        let (mut scene, mut session, hand) = hand();
+        let panel = panel(&mut scene, hand);
+        let ty = row_of(&mut scene, hand, "avars:ty");
+        let attribute = scene.channels(hand)[ty].attribute;
+        let mut tool = tool();
+        let view = view();
+        let mut ctx = ToolContext {
+            session: &mut session,
+            scene: &mut scene,
+            view: &view,
+        };
+        // Nothing until the HUD has been drawn.
+        assert_eq!(tool.target(pane(), "value:ty"), None);
+        let mut viewport = Viewport::new(Box::new(NullRenderer::new(1200, 800)), 1200, 800);
+        tool.draw(&mut ctx, &mut viewport).unwrap();
+        let value = tool.target(pane(), "value:ty").unwrap();
+        assert_eq!(value, centre(value_rect(row_rect(panel, ty))));
+        assert_eq!(
+            tool.target(pane(), "row:ty"),
+            Some(centre(bar_rect(row_rect(panel, ty))))
+        );
+        assert_eq!(tool.target(pane(), "pin"), Some(centre(pin_rect(panel))));
+        for bad in ["value:nope", "ty", "cell:ty"] {
+            assert_eq!(tool.target(pane(), bad), None, "{bad}");
+        }
+        // The tap a script makes there types a key in at the frame.
+        tool.on_gesture(&mut ctx, &tap(value)).unwrap();
+        tool.on_text(&mut ctx, &TextInput::Insert("3.5".into()))
+            .unwrap();
+        tool.on_text(&mut ctx, &TextInput::Submit).unwrap();
+        assert_eq!(ctx.session.history.undo(), Some("Set ty on hand_ctl"));
+        assert_eq!(scene.value(attribute, 10.0), Some(&[3.5][..]));
     }
 
     #[test]

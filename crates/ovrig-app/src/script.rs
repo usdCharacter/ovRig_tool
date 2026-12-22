@@ -78,6 +78,22 @@
 //! hoverto at 0.4,0.25 0.5 # ... toward a point, by fractions of the viewport
 //! hoverto world -0.3,0,1 # ... toward a point of the scene where the camera
 //!                         # shows it, or a control's or joint's path
+//! tap world /Shot/Rig/Ball+0,2.5,0  # ... a point in that control's own
+//!                         # frame, which goes where it goes: on its shape
+//! presson gizmo ring:45   # the gizmo's handles as last drawn: `centre`,
+//!                         # `axis:y` (`axis:y:0.5` part of the way, past
+//!                         # its end above 1), `ring:45` round the rings'
+//!                         # circle from the screen's right, counterclock-
+//!                         # wise (the Z ring from the front), `view:45`
+//! tap avar value:ty       # the avar HUD's rows: `value:ty` types one in,
+//!                         # `row:ty` is its bar, which scrubs; `pin`
+//! tap graph_editor key:Ball.ty@29  # a key, by its curve's name (a dot
+//!                         # for the space) and frame; `in:`/`out:` the
+//!                         # same, a selected key's handle ends;
+//!                         # `bar:linear` and the tangent bar's other
+//!                         # buttons; `field:frame` (`value`, `pre`);
+//!                         # `graph:26,2.4` a frame and value;
+//!                         # `plot:0.5,0.9` fractions of the plot
 //! menuon world -0.3,0,1   # the marking menu opened on a named thing and
 //!                         # pinned, as `menu X Y` does at a point
 //! presson noodles out:ElbowParent.rigExec:moves  # the button goes down

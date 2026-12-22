@@ -24,9 +24,11 @@ script.rs) plus these directives:
     speed N                        from here every Nth recorded frame is
                                    saved, so the video runs N times as fast,
                                    with "Nx speed" on screen; speed 1 ends it
-    play N                         shows "Space" and steps N frames: playback
+    play N [K]                     shows "Space" and steps N frames: playback
                                    runs on the wall clock, which saving every
-                                   frame would make uneven, so it is stepped
+                                   frame would make uneven, so it is stepped;
+                                   K passes go back to the range's start
+                                   between them, as a looping playback does
 
     run: NAME                      the lessons after this go into build/NAME.script
                                    (one run of the app per starter shot)
@@ -98,7 +100,10 @@ assemble.py.
     wire TOOL FROM TO [N]          glides to FROM, presses, drags to TO over
                                    N frames (default 18) and lets go: a wire
                                    in the node graph, `wire noodles
-                                   out:ElbowParent.rigExec:moves node:Elbow`
+                                   out:ElbowParent.rigExec:moves node:Elbow`;
+                                   `... via WHAT` drags through WHAT on the
+                                   way, so a short turn still moves past
+                                   the tap slop
     typeslow TEXT                  types TEXT a couple of letters a frame,
                                    spaces and all, without Enter
     erase N                        presses Backspace N times, a frame each,
@@ -108,8 +113,13 @@ assemble.py.
 
 A glide to X Y after one of these goes there from wherever the app has
 the pointer. TOOL is at (a point: `at X,Y`), world (a point of the scene
-where the camera shows it: `world X,Y,Z`, or a control's path), file,
-layer_opinions, menu, noodles, outliner, subsets, view, weights or wrap. hoverto, dragto, presson,
+where the camera shows it: `world X,Y,Z`, a control's path, or
+`PATH+X,Y,Z`, a point in the control's own frame), avar (the panel beside
+the selected control: `value:ty`), file, gizmo (its drawn handles:
+`ring:45`, `axis:y`, `centre`), graph_editor (`key:Ball.ty@13`,
+`out:Ball.ty@13`, `bar:flat`, `field:frame`, `graph:15,1.75`,
+`plot:0.5,0.5`), layer_opinions, menu, noodles, outliner, subsets, view,
+weights or wrap. hoverto, dragto, presson,
 releaseon, pull, write, until and require pass through as they are, but
 for a $NAME word, which becomes its numbers from the calibration file
 (`pull subsets field:radius $RADIUS_DX 0`). Checks (expect, keep, probe,
@@ -131,12 +141,13 @@ KEY_LABELS = {
     "ctrl+shift+z": "Ctrl+Shift+Z", "s": "S (set key)", "w": "W (move)",
     "e": "E (rotate)", "r": "R (scale)", "f": "F (frame)", "g": "G (graph editor)",
     "a": "A (frame all)", "t": "T (next tangent type)", "b": "B (break / unify)",
-    "i": "I (insert key)", "l": "L (gizmo orientation)",
+    "i": "I (insert key)", "l": "L (gizmo orientation)", "q": "Q (select only)",
+    "shift+p": "Shift+P (gizmo pivot)",
 }
 MODS = {"shift", "ctrl", "alt", "middle"}
 # Tools whose panels name things for a script (Tool::target), and `at`.
-TARGET_TOOLS = {"at", "avar", "file", "layer_opinions", "menu", "noodles", "outliner", "touch_groups", "wrap",
-                "subsets", "view", "weights", "world"}
+TARGET_TOOLS = {"at", "avar", "file", "gizmo", "graph_editor", "layer_opinions", "menu",
+                "noodles", "outliner", "touch_groups", "wrap", "subsets", "view", "weights", "world"}
 # The cursor when the app, not this file, knows where the pointer is.
 APP = "app"
 KEY_LABELS.update({"tab": "Tab", "enter": "Enter", "backspace": "Backspace"})
@@ -605,8 +616,12 @@ class Course:
                 self.emit("key right")
         elif head == "play":
             self.set_caption("Space (play)")
-            for _ in range(int(words[1])):
-                self.emit("key right")
+            passes = int(words[2]) if len(words) > 2 else 1
+            for n in range(passes):
+                if n:
+                    self.emit("key home")
+                for _ in range(int(words[1])):
+                    self.emit("key right")
             self.set_caption("Space (stop)")
             self.emit("wait 1")
         elif head == "orbitfront":
@@ -733,10 +748,18 @@ class Course:
                 self.caption_left = 0
         elif head == "wire":
             tool, start, end = words[1], words[2], words[3]
-            count = int(words[4]) if len(words) > 4 else 18
+            rest = words[4:]
+            via = None
+            if "via" in rest:
+                at = rest.index("via")
+                via, rest = rest[at + 1], rest[:at] + rest[at + 2:]
+            count = int(rest[0]) if rest else 18
             self.toward("hoverto", tool, start, 14)
             self.down, self.mods = True, []
             self.emit(f"presson {tool} {start}")
+            if via is not None:
+                self.toward("dragto", tool, via, count // 2)
+                count -= count // 2
             self.toward("dragto", tool, end, count)
             self.emit(f"releaseon {tool} {end}")
             self.down = False
