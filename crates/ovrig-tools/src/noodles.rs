@@ -33,7 +33,7 @@ use ovrig_types::draw::DrawList;
 use ovrig_types::{font, PathId, PointerDevice, PrimInfo, PropertyInfo, Rect, Result, Rgba, Vec2};
 use ovrig_viewport::Viewport;
 use std::collections::{HashMap, HashSet};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// The tool's catalogue entry.
 pub const INFO: ToolInfo = ToolInfo {
@@ -77,7 +77,11 @@ const SPOT_GAP: f32 = 30.0;
 const COLUMN_GAP: f32 = 160.0;
 const ROW_GAP: f32 = 70.0;
 const MAP: (f32, f32) = (170.0, 110.0);
-const LAYER: u32 = layers::EDITOR;
+/// Over what the viewport shows, and under every panel that may stand on
+/// the graph: its own marks reach eight layers up.
+const LAYER: u32 = layers::HUD + 2;
+/// How long a note stands in the status line, as the app's notices do.
+const NOTE_TIME: Duration = Duration::from_secs(5);
 
 const BACK: Rgba = Rgba::new(0.075, 0.08, 0.09, 0.9);
 const GRID: Rgba = Rgba::new(1.0, 1.0, 1.0, 0.035);
@@ -521,7 +525,11 @@ pub struct Noodles {
     /// The link last walked along, as its owner and target, and whether
     /// that was with the wire: the way back takes the same one.
     walked: Option<((PathId, PathId), bool)>,
+    /// What could not be done, said in the status line until the next key
+    /// or tap, or for a while.
     note: Option<String>,
+    /// The note on show and since when.
+    noted: Option<(String, Instant)>,
     followed: Option<PathId>,
     area: Rect,
     shown: bool,
@@ -758,6 +766,7 @@ impl Noodles {
             renamed: None,
             walked: None,
             note: None,
+            noted: None,
             followed: None,
             area: Rect::from_xywh(0.0, 0.0, 0.0, 0.0),
             shown: false,
@@ -2221,7 +2230,8 @@ impl Noodles {
     /// The node under the pointer by its whole name, where the title is
     /// too small to hold it.
     fn draw_named(&self, list: &mut DrawList) {
-        if TITLE_FONT * self.scale >= NAME_FONT || self.drag.is_some() {
+        let busy = self.drag.is_some() || self.creating.is_some();
+        if TITLE_FONT * self.scale >= NAME_FONT || busy {
             return;
         }
         let Some(Hit::Node(index) | Hit::Caret(index) | Hit::Header(index, _)) =
@@ -2244,6 +2254,24 @@ impl Noodles {
         list.rect(plate, 5.0, BODY, theme::LINE, LAYER + 7);
         let at = Vec2::new(plate.min.x + 8.0, plate.min.y + 4.0);
         list.text(at, 13.0, theme::TEXT, &text, LAYER + 8);
+    }
+
+    /// Takes the note away once it has stood its time. One about what is
+    /// being typed stays with the field.
+    fn age_note(&mut self, now: Instant) {
+        let Some(note) = &self.note else {
+            self.noted = None;
+            return;
+        };
+        match &self.noted {
+            Some((text, since)) if text == note => {
+                let over = now.saturating_duration_since(*since) >= NOTE_TIME;
+                if over && self.creating.is_none() {
+                    self.note = None;
+                }
+            }
+            _ => self.noted = Some((note.clone(), now)),
+        }
     }
 
     fn draw_chrome(&self, list: &mut DrawList, selected: &[PathId]) {
@@ -2777,6 +2805,8 @@ impl Tool for Noodles {
         if !INFO.workspaces.contains(&ctx.session.workspace) {
             return Ok(false);
         }
+        // A key or a menu's choice goes on from what the note was about.
+        self.note = None;
         match command {
             "noodles.layout" => {
                 for node in &mut self.nodes {
@@ -3022,6 +3052,7 @@ impl Tool for Noodles {
             self.frame(None);
             self.frame_next = false;
         }
+        self.age_note(Instant::now());
         viewport.dim_scene = 0.6;
         let mut list = std::mem::take(&mut viewport.editor_overlay);
         self.draw_graph(&mut list, ctx.session.selection.items());
@@ -3656,6 +3687,22 @@ mod tests {
         assert_eq!(rig.session.selection.items(), [a.prim.path]);
         rig.command("noodles.back");
         assert_eq!(rig.tool.wire_selected, Some(0));
+    }
+
+    #[test]
+    fn a_note_goes_with_the_next_key_or_after_a_while() {
+        let mut rig = Rig::new();
+        rig.session.selection.apply(SelectMode::Replace, &[]);
+        rig.command("noodles.ahead");
+        assert!(rig.tool.note.is_some());
+        rig.command("noodles.frame");
+        assert!(rig.tool.note.is_none(), "the next key takes it away");
+        rig.command("noodles.ahead");
+        let now = Instant::now();
+        rig.tool.age_note(now + NOTE_TIME / 2);
+        assert!(rig.tool.note.is_some());
+        rig.tool.age_note(now + NOTE_TIME * 2);
+        assert!(rig.tool.note.is_none(), "and so does time");
     }
 
     #[test]

@@ -50,6 +50,17 @@ const LAYER: u32 = layers::EDITOR + 2;
 /// Height of a button: a pen's or a finger's target.
 const BUTTON: f32 = 40.0;
 const PAD: f32 = 8.0;
+/// The least kept at either side of a button's word.
+const WORD_PAD: f32 = 4.0;
+/// The buttons under the layer picker, by the longest word each shows, and
+/// how wide each is where there is room.
+const BUTTONS: [(&str, f32); 5] = [
+    ("Apply", 86.0),
+    ("Revert", 86.0),
+    ("Find", 72.0),
+    ("Save", 72.0),
+    ("Live: off", 118.0),
+];
 const BAR: f32 = 48.0;
 const PICK_ROW: f32 = 40.0;
 /// Layers a wheel notch scrolls the picker by.
@@ -233,7 +244,7 @@ fn button(list: &mut DrawList, rect: Rect, label: &str, lit: bool, on: bool) {
         (true, false) => theme::TEXT,
     };
     list.rect(rect, 6.0, fill, theme::NONE, LAYER + 5);
-    let label = font::fit(label, rect.width() - 10.0, 13.0);
+    let label = font::fit(label, rect.width() - 2.0 * WORD_PAD + 0.1, 13.0);
     let at = Vec2::new(
         rect.min.x + (rect.width() - font::width(&label, 13.0)) / 2.0,
         rect.min.y + (rect.height() - 13.0) / 2.0 - 1.0,
@@ -372,20 +383,20 @@ impl TextPanel {
         let close = Rect::from_xywh(x + w - 72.0, y, 72.0, BUTTON);
         let picker = Rect::from_xywh(x, y, w - 72.0 - PAD, BUTTON);
         let row = y + BUTTON + PAD;
-        // Narrower in a narrow panel, in the same proportions.
-        let fit = ((w - 4.0 * PAD) / (86.0 + 86.0 + 72.0 + 72.0 + 118.0)).min(1.0);
+        // In a narrow panel each gives up some of its width, but none of
+        // what its word needs.
+        let need = BUTTONS.map(|(word, _)| font::width(word, 13.0) + 2.0 * WORD_PAD);
+        let needed: f32 = need.iter().sum();
+        let wanted: f32 = BUTTONS.iter().map(|(_, wide)| wide).sum();
+        let gap = ((w - needed) / 4.0).clamp(2.0, PAD);
+        let share = ((w - 4.0 * gap - needed) / (wanted - needed)).clamp(0.0, 1.0);
         let mut at = x;
-        let mut next = |width: f32| {
-            let width = (width * fit).floor();
+        let [apply, revert, find, save, live] = std::array::from_fn(|i| {
+            let width = need[i] + (BUTTONS[i].1 - need[i]) * share;
             let rect = Rect::from_xywh(at, row, width, BUTTON);
-            at += width + PAD;
+            at += width + gap;
             rect
-        };
-        let apply = next(86.0);
-        let revert = next(86.0);
-        let find = next(72.0);
-        let save = next(72.0);
-        let live = next(118.0);
+        });
         let top = row + BUTTON + PAD;
         let mut bottom = panel.max.y;
         let message = (self.error.is_some() || self.ask.is_some()).then(|| {
@@ -1133,7 +1144,7 @@ impl TextPanel {
     /// Once a frame while a rigging workspace draws: the app's answers,
     /// the stage's changes and live apply.
     pub fn tick(&mut self, ctx: &mut ToolContext<'_>) -> Outcome {
-        self.narrow = ctx.session.workspace == "rig.prim_layer"
+        self.narrow = crate::outliner::shows(ctx.session.workspace)
             && !ctx.session.undocked.contains(Panel::Outliner);
         self.undocked = ctx.session.undocked.contains(Panel::Text);
         if let Some(target) = ctx.session.text_open.take() {
@@ -1943,13 +1954,34 @@ mod tests {
     fn docked_in_a_small_window_it_stops_at_the_outliner() {
         let mut bench = Bench::new();
         bench.open();
-        bench.session.workspace = "rig.prim_layer";
-        bench.frame();
-        for (width, height) in [(900.0, 560.0), (1100.0, 700.0), (1600.0, 804.0)] {
-            let pane = Rect::from_xywh(0.0, 0.0, width, height);
-            let rect = bench.panel.rect(pane);
-            let limit = crate::outliner::beside(pane).max.x;
-            assert!(rect.max.x <= limit + 0.5, "{width}: {rect:?} over {limit}");
+        for workspace in ["rig.prim_layer", "rig.graph"] {
+            bench.session.workspace = workspace;
+            bench.frame();
+            for (width, height) in [
+                (760.0, 410.0),
+                (900.0, 560.0),
+                (1100.0, 700.0),
+                (1600.0, 804.0),
+            ] {
+                let pane = Rect::from_xywh(0.0, 0.0, width, height);
+                let rect = bench.panel.rect(pane);
+                let limit = crate::outliner::beside(pane).max.x;
+                assert!(rect.max.x <= limit + 0.5, "{width}: {rect:?} over {limit}");
+                // Its buttons' words read whole there.
+                let layout = bench.panel.layout(pane);
+                let buttons = [
+                    layout.apply,
+                    layout.revert,
+                    layout.find,
+                    layout.save,
+                    layout.live,
+                ];
+                for (rect, (word, _)) in buttons.iter().zip(BUTTONS) {
+                    let room = rect.width() - 2.0 * WORD_PAD + 0.1;
+                    assert_eq!(font::fit(word, room, 13.0), word, "{width}");
+                    assert!(rect.max.x <= layout.panel.max.x - PAD + 0.1, "{width}");
+                }
+            }
         }
     }
 
