@@ -210,7 +210,8 @@ impl TextField {
             TextInput::Right => self.cursor = (self.cursor + 1).min(count),
             TextInput::Home => self.cursor = 0,
             TextInput::End => self.cursor = count,
-            TextInput::Complete => {
+            // A field on its own has none before it: both take a suggestion.
+            TextInput::Complete | TextInput::Previous => {
                 if let Some(&first) = self.suggestions().first() {
                     self.pick(first);
                 }

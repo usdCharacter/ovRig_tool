@@ -1409,7 +1409,8 @@ band runs either way through it: a "Full within" above its "Off beyond" is on
 above the plane and off below. The numbers behave alike: a drag previews through the rig's overrides, so the
 shells and the colours follow, and authors one edit when it ends; a tap
 types the number, held to what a drag can reach, as it does on every number
-of the panel. Tab takes the number being typed and opens the next one. A curve volume has no shells: the scene does not give the
+of the panel. Tab takes the number being typed and opens the next one,
+Shift+Tab the one before. A curve volume has no shells: the scene does not give the
 curve's points, so the panel names the curve it is measured from.
 
 **Skin.** A skin mover's panel shows its envelope composite like any
@@ -1734,7 +1735,8 @@ control polygon. A drag on an end sets the side's slope and, with weighted
 handles on (the default), its length; a unified key's other side turns with
 it, and Shift holds the handle to 45-degree steps on screen. The key row's
 Frame, Value and Pre fields show what the selected keys share and take a
-typed number, by Enter or a tap away; Pre makes keys dual-valued, and a dual
+typed number, by Enter or a tap away, or by Tab and Shift+Tab, which go on to
+the next field and back; Pre makes keys dual-valued, and a dual
 key draws a second mark for the value it arrives with, which drags on its own.
 
 A drag authors nothing until it is let go: each move asks
@@ -1863,7 +1865,8 @@ name. They show an `ovrig-overlay` `TextField` in their viewport panel: a
 single line with a caret and up to six completions under it, which a tap, a
 click or Tab picks. While an active tool's `wants_text` is true, the shell
 routes keys as `TextInput` (insert, backspace, delete, caret moves, Enter to
-submit, Escape to cancel, Tab to complete) to `Tool::on_text` instead of the
+submit, Escape to cancel, Tab to complete or go to the next field, Shift+Tab
+to go back) to `Tool::on_text` instead of the
 hotkey map, lets keys repeat, and turns on the platform IME so a pen or touch
 device shows its on-screen keyboard and committed IME text arrives as an
 insert. Ctrl and Alt chords, and keys that type nothing, stay hotkeys, so undo

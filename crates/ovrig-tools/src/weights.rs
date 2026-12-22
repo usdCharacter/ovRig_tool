@@ -1928,7 +1928,7 @@ impl Weights {
     /// Tab: goes on from a field to the next one the panel has, and from
     /// the last to the first, bringing its line into view. Invert is
     /// flipped, not typed, so it is passed over.
-    fn type_next(&mut self, pane: Rect, field: Field) {
+    fn type_next(&mut self, pane: Rect, field: Field, back: bool) {
         let whole = self.whole(pane);
         let fields: Vec<(Field, f32)> = whole
             .items
@@ -1941,7 +1941,8 @@ impl Weights {
         let Some(at) = fields.iter().position(|(f, _)| *f == field) else {
             return;
         };
-        let (next, y) = fields[(at + 1) % fields.len()];
+        let step = if back { fields.len() - 1 } else { 1 };
+        let (next, y) = fields[(at + step) % fields.len()];
         let line = ((y - whole.panel.min.y - PAD - ROW) / ROW).max(0.0) as usize;
         let [first, shown, _] = self.layout(pane).lines;
         self.first = first.clamp((line + 1).saturating_sub(shown), line);
@@ -3413,12 +3414,13 @@ impl Tool for Weights {
         let Some(typing) = self.typing.as_mut() else {
             return Ok(false);
         };
-        if matches!(input, TextInput::Complete) {
-            // Tab takes the number and goes on, unless it is none.
+        if matches!(input, TextInput::Complete | TextInput::Previous) {
+            // Tab takes the number and goes on, and Shift+Tab back, unless
+            // it is none.
             let field = typing.field;
             self.submit(ctx);
             if self.typing.is_none() {
-                self.type_next(ctx.view.rect, field);
+                self.type_next(ctx.view.rect, field, matches!(input, TextInput::Previous));
             }
             return Ok(true);
         }
@@ -3875,6 +3877,16 @@ mod tests {
         assert_eq!(at(&r), Some(Field::FalloffMax));
         assert_eq!(r.tool.typing.as_ref().unwrap().text.text(), "30.000");
         assert_eq!(r.session.history.undo_depth(), depth + 1);
+        // Shift+Tab goes back, round from the first to the last.
+        text(&mut r, TextInput::Previous);
+        assert_eq!(at(&r), Some(Field::FalloffMin));
+        let there = met.iter().position(|f| *f == Field::FalloffMin).unwrap();
+        for n in 1..=met.len() {
+            text(&mut r, TextInput::Previous);
+            let before = (there + met.len() - n) % met.len();
+            assert_eq!(at(&r), Some(met[before]));
+        }
+        text(&mut r, TextInput::Complete);
         // What is no number is not left behind.
         text(&mut r, TextInput::Insert("wide".into()));
         text(&mut r, TextInput::Complete);

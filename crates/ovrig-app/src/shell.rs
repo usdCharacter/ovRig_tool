@@ -155,7 +155,10 @@ pub fn text_input(key: &Key, text: Option<&str>, state: ModifiersState) -> Optio
             return Some(TextInput::Insert(" ".into()));
         }
         if let Some(input) = key_name(key).and_then(|name| TextInput::from_key(&name)) {
-            return Some(input);
+            return Some(match input {
+                TextInput::Complete if held.shift => TextInput::Previous,
+                input => input,
+            });
         }
     }
     let text = text?;
@@ -2802,6 +2805,13 @@ mod tests {
             text_input(&Key::Named(NamedKey::Backspace), None, none),
             Some(TextInput::Backspace)
         );
+        let tab = Key::Named(NamedKey::Tab);
+        for (held, input) in [
+            (none, TextInput::Complete),
+            (ModifiersState::SHIFT, TextInput::Previous),
+        ] {
+            assert_eq!(text_input(&tab, Some("\t"), held), Some(input));
+        }
         let ctrl = if cfg!(target_os = "macos") {
             ModifiersState::SUPER
         } else {

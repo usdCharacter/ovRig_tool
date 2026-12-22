@@ -443,8 +443,10 @@ pub enum TextInput {
     Submit,
     /// Leave the field without accepting (Escape).
     Cancel,
-    /// Take the next suggestion (Tab).
+    /// Take the next suggestion, or go on to the next field (Tab).
     Complete,
+    /// Go back to the field before (Shift+Tab).
+    Previous,
     /// Select the whole text, for the next edit to replace (Ctrl+A).
     SelectAll,
 }

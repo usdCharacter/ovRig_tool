@@ -1048,6 +1048,13 @@ impl TextPanel {
             TextInput::Home => self.key(ctx, &named("home")),
             TextInput::End => self.key(ctx, &named("end")),
             TextInput::Complete => self.key(ctx, &named("tab")),
+            TextInput::Previous => self.key(
+                ctx,
+                &KeyChord {
+                    shift: true,
+                    ..named("tab")
+                },
+            ),
             TextInput::SelectAll => self.key(ctx, &KeyChord::ctrl("a")),
         }
     }
