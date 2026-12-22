@@ -1,5 +1,7 @@
 # A key the gizmo sets is a spline key whose trail handles are the curve's
-# own tangents, and a drag on one starts from the slope it shows.
+# own tangents, and a drag on one starts from the slope it shows. With Ctrl
+# held at the press the end sets the slope; without, a pull along the
+# handle makes the tangent longer in time and keeps the slope.
 #
 #   ovrig --layer extern/usdRig/docs/examples/tutorial_rolling_ball.usda --size 1600x900 \
 #         --script checks/trail_tangents_gizmo_key.script
@@ -23,9 +25,9 @@ wait 20
 expect keys 1001 1025 1049
 expect tool onion_skin handles=2 in=0.17,0.00,0.00 out=0.17,0.00,0.00 broken=off
 
-# The in handle's end is in_at=801,434. A drag of eight pixels along the
-# path barely turns it: the drag starts from the slope the handle shows.
-drag 0.5006 0.5398 0.4956 0.5388 4
+# The in handle's end is in_at=801,426. A Ctrl drag of eight pixels
+# along the path barely turns it: the drag starts from the slope the handle shows.
+drag 0.5006 0.5398 0.4956 0.5388 4 ctrl
 wait 10
 expect tool onion_skin tangent_drag=off handles=2 in=0.19,-0.00,-0.01 out=0.19,-0.00,-0.01
 key ctrl+z
@@ -34,9 +36,19 @@ expect tool onion_skin in=0.17,0.00,0.00 out=0.17,0.00,0.00
 
 # Pulled further back it steepens both sides of the unified key, and one
 # undo puts the eased tangents back.
-drag 0.5006 0.5398 0.4881 0.5373 10
+drag 0.5006 0.5398 0.4881 0.5373 10 ctrl
 wait 10
 expect tool onion_skin handles=2 in=0.23,-0.01,-0.04 out=0.23,-0.01,-0.04
 key ctrl+z
 wait 10
 expect tool onion_skin in=0.17,0.00,0.00 out=0.17,0.00,0.00
+
+# The same pull without Ctrl: the end goes to the same place, and it is the
+# length that grew. The slope is the eased one, turned a little toward the
+# pointer.
+drag 0.5006 0.5398 0.4881 0.5373 10
+wait 10
+expect tool onion_skin handles=2 in=0.16,-0.01,-0.03 in_at=781,424 out=0.16,-0.01,-0.03 out_at=881,438
+key ctrl+z
+wait 10
+expect tool onion_skin in=0.17,0.00,0.00 in_at=801,426 out=0.17,0.00,0.00

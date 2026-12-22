@@ -665,6 +665,12 @@ the pointer's ray against every drawn mesh as posed, through the touch
 index and its per-pose BVH, and answers the mesh, the face, the nearest
 point of that face and the position.
 
+In Animate the wheel holds nine or more wedges: Graph editor, Picker, Avars,
+what the selected control has (Space, the IK/FK switch), Anim layers, Onion
+skin, Gizmo and File, with Playback and Workspace. Those two close its first
+page, before More, and what does not fit is on the next page, so going to
+another workspace never takes a page turn (`Host::menu`).
+
 In Rig: Rig the wheel on a mesh is Add operator, Shapes, Inspect (the exec
 stack and the profiler), Deformers, Gizmo, File, Playback and Workspace:
 eight wedges, so there is no second page. Rig: Prim and Layer has Layers,

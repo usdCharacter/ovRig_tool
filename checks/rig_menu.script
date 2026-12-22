@@ -14,11 +14,11 @@ scratch $D_shots
 
 wait 10
 
-# Animate's menu off every control is the scene's: no File wedge, no
-# Add operator, no list.
+# Animate's menu off every control is the scene's: Playback and Workspace on
+# its first page, no Add operator, no list.
 menu 0.5 0.95
 wait 3
-expect tool menu title=Scene wedges=graph_editor.toggle,picker,anim_layers,onion_skin,gizmo,playback,workspace rows=0
+expect tool menu title=Scene wedges=graph_editor.toggle,picker,avar,anim_layers,onion_skin,playback,workspace,more rows=0
 key escape
 wait 2
 

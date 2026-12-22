@@ -26,11 +26,11 @@ copy extern/usdRig/examples/ArmRig.usda $D/ArmRig.usda
 
 wait 10
 
-# 2. The workspace: the menu's Workspace wedge, then Rig: Rig. Animate's
-# menu has no File; Rig: Rig's has.
+# 2. The workspace: the menu's Workspace wedge, then Rig: Rig. It is on
+# the first page of Animate's menu.
 menu 0.15 0.5
 wait 3
-expect tool menu pinned=true title=Scene wedges=graph_editor.toggle,picker,anim_layers,onion_skin,gizmo,playback,workspace
+expect tool menu pinned=true title=Scene wedges=graph_editor.toggle,picker,avar,anim_layers,onion_skin,playback,workspace,more
 tap menu wedge:workspace
 wait 3
 tap menu wedge:workspace.rig.rig
@@ -197,7 +197,9 @@ tap menu wedge:operators.add
 wait 3
 tap menu wedge:operators.graph
 wait 10
-menu 0.5 0.5
+# On empty canvas: over a node the menu would be about that node, and
+# select it.
+menu 0.1 0.8
 wait 4
 expect tool menu wedges=noodles.create,noodles.frame,noodles.layout,noodles.up,noodles.node,file,playback,workspace
 tap menu wedge:workspace
@@ -222,8 +224,9 @@ until tool weights open=StripDqSkin influences=3 slots=2 influence=envelope pain
 expect tool menu closed
 expect heat on
 
-# The panel opens over the ribbon: a drag on its header moves it clear.
-pull weights header -0.21 0.42
+# A drag on the panel's header moves it. It stays near the top, where the
+# taller Select half, with the nudge strip, has room.
+pull weights header -0.21 0.02
 wait 3
 
 keep heat
@@ -608,8 +611,8 @@ tap menu wedge:file.save
 until notice Saved 1 layer
 until tool file job=none dirty=0
 
-# 12. A blend shape no pose drives: Edit shapes has nothing to list and
-# says so.
+# 12. A blend shape no pose drives: Edit shapes lists its two shapes, with
+# no interpolator under them, and Firing poses has none of them to keep.
 menu 0.80 0.80
 wait 3
 tap menu wedge:file
@@ -627,7 +630,16 @@ wait 3
 expect tool menu row=FaceShapes:BlendShape:on:open sub=Edit_shapes sub=Firing_poses sub=Weights
 tap menu row:Edit_shapes
 wait 4
-expect notice No pose drives FaceShapes
+expect tool menu closed
+expect tool shape_editor shown=true operator=FaceShapes firing=false lines=2 interpolators=0
+save $D_shots/12_shapes.ppm
+menu 0.5 0.45
+wait 4
+tap menu wedge:shape_editor
+wait 3
+tap menu wedge:shape_editor.toggle
+wait 4
+expect tool shape_editor shown=false
 
 # 13. Opinions, on a shot that references its rig. An operator turned on
 # by its dot has a session opinion over the rig file's.

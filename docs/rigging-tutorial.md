@@ -406,14 +406,13 @@ and **MidPlane** (a Plane) under it. The strip is tinted with the result.
 **+ Sphere** and **+ Plane** add volumes the same way; **Remove** takes
 the selected part out.
 
-## 12. When there is nothing to show
+## 12. Shapes no pose drives
 
 Open `04_BlendShapeFace.usda`, open the menu on the card, tap `FaceShapes`
-and then **Edit shapes**. This blend shape is driven straight from
-controls, with no pose interpolators, so there is nothing to list, and a
-note says so: `No pose drives FaceShapes: this stage has no pose
-interpolators to list`. A tap that cannot do anything tells you why; it
-does not fail silently.
+and then **Edit shapes**. This blend shape has no pose interpolators, so
+the list is its two shapes alone, `Smile` and `BrowRaise`, each with a dial
+that shows its weight. **Shapes**, **Hide shape editor** on the card's wheel
+puts the list away.
 
 ## 13. Whose opinion wins
 

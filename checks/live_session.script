@@ -16,18 +16,21 @@
 # only once a service has answered at it.
 #
 # The menu is opened at 0.15 0.5 of the viewport, where it is the scene's;
-# File is its third wedge and Live session the last of File's ring, at 300
-# degrees.
+# File is its third wedge and Live session the last of File's ring.
 
 SHOTS = $TMP/ovrig_live_session_shots
 scratch $SHOTS
 
 wait 10
 
-# Animate has no File, so no Live session: the command does nothing there.
+# Animate has File, and Live session with it: the command opens the panel
+# there too, and Escape puts it away.
+expect tool file panel=closed live=closed client=off
 command file.live
-wait 3
-expect tool file storage=off panel=closed live=closed client=off
+until tool file live=open conn=off joined=none
+key escape
+wait 2
+expect tool file panel=closed live=closed
 
 workspace rig.rig
 until tool file storage=ovstorage doc=simple_rig_anim.usd dirty=0
@@ -35,9 +38,9 @@ until tool file storage=ovstorage doc=simple_rig_anim.usd dirty=0
 menu 0.15 0.5
 wait 3
 expect tool menu title=Scene wedges=inspect,gizmo,file,playback,workspace
-click 0.1757 0.5704
+tap menu wedge:file
 wait 3
-click 0.1121 0.4565
+tap menu wedge:file.live
 wait 3
 expect tool menu closed
 require tool file live=open client=ovlive conn=off joined=none token=no

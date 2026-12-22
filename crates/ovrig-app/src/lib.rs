@@ -2623,10 +2623,12 @@ mod tests {
         let menu = app.viewport.describe_menu();
         assert!(menu.starts_with("open title=Scene "), "{menu}");
         assert!(menu.contains(" rows=0 "), "{menu}");
-        // The scene's ring in Animate: File saves there too, and no
-        // rigging tool's wedge is on it.
-        assert!(menu.contains(",file,"), "{menu}");
-        assert!(!menu.contains("operators"), "{menu}");
+        // The scene's ring in Animate, on either of its pages: File saves
+        // there too, and no rigging tool's wedge is on it.
+        assert!(menu.contains("playback,workspace,more"), "{menu}");
+        let ring = app.host.menu(&app.session);
+        assert_eq!(ring.iter().filter(|item| item.id == "file").count(), 1);
+        assert!(!ring.iter().any(|item| item.id.starts_with("operators")));
     }
 
     #[test]
