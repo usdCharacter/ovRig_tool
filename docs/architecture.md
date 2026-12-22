@@ -398,9 +398,13 @@ channel and no join on a thread that is still running.
 The scene has one owner at a time, and that owner is the only thread that
 touches the stage or an evaluator; ownership moves, it is never shared. The
 gizmo, the avar HUD's scrub, the motion trail's dots and the graph editor's
-key and tangent drags end this way. Edits that are not the end of a drag
-(a typed value, a menu command, undo and redo) are still applied where they
-are made. On the biped the frame a gizmo drag ends in went from 75 ms to
+key and tangent drags end this way, and so do undo and redo: an undo makes
+the rig rebuild as much as the edit did. `Session::step_back` leaves the step
+on the same outbox, so two quick presses undo two steps, in order with what
+else is waiting. A step that took the scene more than 0.4 seconds to make is
+marked slow in the history, and says "Working..." before it is undone or
+redone. Most edits that are not the end of a drag (a typed value, a menu
+command) are still applied where they are made. On the biped the frame a gizmo drag ends in went from 75 ms to
 7 ms, with the scene away for 5 to 8 frames and the frame it comes back in
 at 40 ms, which is what any frame that changes the pose and the overlay
 costs there.
@@ -656,7 +660,7 @@ stack and the profiler), Deformers, Gizmo, File, Playback and Workspace:
 eight wedges, so there is no second page. Rig: Prim and Layer has Layers,
 Opinions, Arcs, File, Playback and Workspace; Rig: Graph has Create node,
 Frame all, Layout, Up, Node (enter, collapse or deactivate the selected
-nodes), File, Playback and Workspace. The File wedge (`file`) is on every
+nodes, or rename one), File, Playback and Workspace. The File wedge (`file`) is on every
 workspace's menu: New, Open, Recent, Save, Save as, Edit as text, Opinions and
 Live session (Animate's without Opinions), as `file.new`, `file.open`,
 `file.recent`, `file.save`, `file.save_as`, `file.edit_text`,
@@ -947,7 +951,8 @@ frame.
 In Rig: Prim and Layer, `ovrig-tools::layer_stack` draws the sublayer tree
 in the viewport, one row per layer indented under its parent. The dot at the
 left of a row mutes or unmutes the layer and everything it sublayers, and a
-tap on the rest of the row makes it the edit target; the marking menu's
+tap on the rest of the row makes it the edit target; Unmute all in the
+marking menu's Layers ring turns every muted layer back on; the marking menu's
 Anim Layers ring does the same for pen and touch. The tree, the opinions
 and the arcs share the room the outliner leaves (`layer_stack::Column`):
 side by side in a wide window, one under the other in a narrow one, never
@@ -986,12 +991,20 @@ a key at the current time when the value is animated and the default
 otherwise. The wheel scrolls, and so does a drag that starts on a property's
 row, under the last row, or from a finger. A mouse or pen drag that starts
 on a prim's row picks the prim up, with the selected siblings when it is one
-of the selection: dropped on the upper half of a sibling's row it lands
-before it and on the lower half after it, as `Command::MoveChild`
+of the selection: dropped on the upper quarter of a sibling's row it lands
+before it and on the lower quarter after it, as `Command::MoveChild`
 (`ovrig_edit_move_child`), which writes the parent's `primOrder` in the edit
-target as one undo step named "Move X before Y" or "Move X after Y". A drop
-anywhere else leaves it, and when a stronger layer's `primOrder` keeps the
-prim where it was the edit is refused and the layer left as it was.
+target as one undo step named "Move X before Y" or "Move X after Y". When a
+stronger layer's `primOrder` keeps the prim where it was the edit is refused
+and the layer left as it was. Dropped anywhere else on another prim's row,
+which is then outlined, it goes into that prim as its last child
+(`Command::MoveInto`, `ovrig_edit_move_into`), one undo step named "Move X
+into Y". That is a rename to another path: what names the prim follows, and
+the scene refuses it, for the same reasons as a rename (see The
+rigging menu), and also when the edit target holds no spec for the new parent, or
+the new parent is an instance or has a child of that name. The prim keeps its
+own transform, so what stood under a moved parent moves with the new one, as
+in the usdview plugin. A drag held at the tree's first or last row scrolls it.
 The scene side is `prim_children`, `prim_info`, `visibility`, `properties`,
 `property_links` and `prim_types` on the `Scene` trait, backed by
 `ovrig_scene_prim_children` and its siblings in `ovrig/scene.h`.
@@ -1019,10 +1032,16 @@ the prim's name in the header removes its spec from the edit target. That
 takes the prim's children and properties in that layer along, so with any
 there the first tap says so and turns the x red, and a second within four
 seconds removes it; the note then says what went and that undo brings it
-back. A tap
-on an opinion shows its two buttons: Show in text opens the text editor on
-that layer with the caret on the spec's line (`Session::text_open`), and
-Edit here makes its layer the edit target. An x or a button that cannot
+back. A field at the top keeps the keys whose name, winning value, or any
+opinion's value or layer holds what is typed, opening those found by what is
+under them. A tap on an opinion shows its buttons: Show in text
+opens the text editor on that layer with the caret on the spec's line
+(`Session::text_open`), Edit here makes its layer the edit target, Copy value
+copies the whole value (`ovrig_scene_opinion_value`; the row shows one
+clipped line), Copy layer path copies the layer's identifier, and Delete all
+in this layer removes the prim's spec from that layer, which always asks for
+a second tap. Where the app does not reach the system's clipboard (anywhere
+but Windows) a copy is kept for the text editor here, and the note says so. An x or a button that cannot
 act is dimmed and says why when tapped: a fallback is nothing authored, the
 session layer and layers reached through an arc are not edited from here,
 a muted layer cannot be, and the edit target may have no spec for the
@@ -1261,11 +1280,13 @@ The scene reads the tree and edits it (`libs/ovrigScene/src/weights.cpp`):
 | `ovrig_scene_points_along` | the points of the posed mesh within a radius of a hit, measured along the surface, each with its distance, and the line where the radius falls, for a brush |
 | `ovrig_scene_skin_influences`, `ovrig_scene_skin_weights`, `ovrig_scene_skin_layout` | a skin mover's joints, what one of them (or all of them together) has on each point, and how many slots a point has |
 | `ovrig_scene_control_frame` | also answers for a placed volume (`WeightFrame`), so the gizmo moves and turns one |
-| `ovrig_edit_weight` | add a painted layer, a sphere or a plane; group, ungroup, remove; a combine's mode (add and subtract also clamp the result to 0 to 1, which painted layers leave at once); strength, invert, falloff; a static node's values. Each is one undo step. The rig is evaluated before the step is kept, and an edit that stops it from evaluating is refused and rolled back |
+| `ovrig_edit_weight` | add a painted layer, a sphere, a plane or a curve volume along a prim's points; group, ungroup, remove; a combine's mode (add and subtract also clamp the result to 0 to 1, which painted layers leave at once); strength, invert, falloff; a volume's shape (a sphere's or a curve's scales, a plane's extents) and whether a plane stops at its extents; a static node's values. Each is one undo step. The rig is evaluated before the step is kept, and an edit that stops it from evaluating is refused and rolled back |
 | `ovrig_edit_skin_weights` | one joint's weight on some points of a skin mover: the table is laid out again in the scene and written as one undo step, kept only if the rig still evaluates |
 
 A new node starts where it changes nothing: a painted layer at the fold's
-identity for the combine it joins, a volume as large as the mesh. New prims
+identity for the combine it joins, a volume as large as the mesh, a curve's
+tube wide enough to reach all of it. + Curve measures from the `BasisCurves`
+prim that is selected, and says so when none is. New prims
 go under `<rig>/Weights`.
 
 **Heat.** The field is drawn as colour a point on a copy of the mesh, not on
@@ -1325,8 +1346,11 @@ on the mesh is a dab; a tap off it still picks.
 **Volumes.** A selected volume is put in the selection, which gives it the
 gizmo, and its two shells are drawn in the scene: fully on within the
 first, off beyond the second (rings for a sphere, by its scales; its
-rectangle moved along the axis for a plane). Falloff, strength and invert
-are number fields: a drag previews through the rig's overrides, so the
+rectangle moved along the axis for a plane). Falloff, strength, invert, a
+sphere's or a curve's three scales and a plane's two extents are number
+fields, and Bounded makes a plane weigh nothing beyond its extents. A plane's
+band runs either way through it: a "Full within" above its "Off beyond" is on
+above the plane and off below. The numbers behave alike: a drag previews through the rig's overrides, so the
 shells and the colours follow, and authors one edit when it ends; a tap
 types the number, held to what a drag can reach, as it does on every number
 of the panel. A curve volume has no shells: the scene does not give the
@@ -1698,7 +1722,12 @@ relationship's arrow included, pulls off; a connection pulled off leaves a
 `None` in the edit target only where a weaker layer would connect the
 attribute again. A name stays readable however far
 out the graph is framed, over the node's body when its title is too small
-for it. Escape or a change of workspace puts back what a drag has moved.
+for it. Rename in the Node ring is the operators' (see The rigging menu), field and
+rules alike, and the node stays selected. The graph has keys of its own in
+this workspace (`ovrig_input::graph_key`): Tab makes a node, L lays the nodes
+out, and ] and [ walk on and back from the selected node to a wire of it and
+from the wire to the node at its other end, bringing each into view. Wires
+that lead out of the container are not walked. Escape or a change of workspace puts back what a drag has moved.
 
 ## Input
 
@@ -1804,11 +1833,12 @@ default value.
 | Modes | Select only, Move, Rotate, Scale: Q, W, E, R, or the marking menu's Gizmo ring |
 | Move | Axis arrows, plane squares and a screen-plane centre box; Ctrl on an axis moves in the plane across it |
 | Rotate | Axis rings and a view ring; the angle accumulates, so a drag can wind past half a turn. The inside of the rings is a ball: a drag there turns the controls about the axis across the pointer's move, half a turn for a drag as long as the ball is wide, composed in world space from the pose at the press; step snap rounds the whole turn's angle |
-| Scale | Axis boxes, by how far along the axis the cursor is from the pivot over how far it was at the press, and a uniform centre box, by sideways travel, right to grow and left to shrink, twice the size a handle's length to the right; negative scale is prevented by default |
+| Scale | Axis boxes, by how far along the axis the cursor is from the pivot over how far it was at the press; plane squares, both axes of the plane by one factor in the same way; and a uniform centre box, by sideways travel, right to grow and left to shrink, twice the size a handle's length to the right. A scale carried through the pivot mirrors, as in the plugin, unless Negative scale is switched off in the menu |
 | Orientation | World, Object (the lead control) or Parent (its channel space): L goes between World and Object, as the usdview plugin's L went between Global and Local, and the menu cycles all three |
 | Group pivot | Centre, Lead (the control picked last) or Individual origins: Shift+P cycles |
-| Step snap | In force while J is held, or switched on in the menu; a pen pressed firmly (pressure 0.9 and up) snaps for that drag. Steps are 1 unit and 15 degrees, the plugin's, and a tenth of a factor |
-| Grid snap | While X is held a move lands the pivot on the world grid (1 unit): an arrow along a world axis rounds that coordinate, a plane facing one rounds the other two, halves away from zero, and handles that are not the world's step the travel instead. It comes before step snap; rotating and scaling have no grid |
+| Step snap | In force while J is held, or switched on in the menu; a pen pressed firmly (pressure 0.9 and up) snaps for that drag. Steps start at 1 unit, 15 degrees and a tenth of a factor, and are typed in the menu's Settings ring |
+| Grid snap | While X is held a move lands the pivot on the world grid (1 unit, or what is typed in the Settings ring): an arrow along a world axis rounds that coordinate, a plane facing one rounds the other two, halves away from zero, and handles that are not the world's step the travel instead. It comes before step snap; rotating and scaling have no grid |
+| Settings | A ring in the Gizmo menu: the move, rotate and scale steps and the grid size, each typed in a field at the top of the pane, Negative scale, and Reset tool settings, which puts all of them, the snap switch, the orientation and the group pivot back to the defaults and leaves the handle size |
 | Handle size | + and - step it a tenth, between 20 and 400 px from 90 |
 | Cancel | Escape, the right button, or the platform cancelling the stroke, drops the preview |
 | Marquee | A drag that starts off the handles selects the controls whose origins fall inside, and in Animate the controls of the touch regions it covers; Shift toggles, Ctrl or the eraser removes |
