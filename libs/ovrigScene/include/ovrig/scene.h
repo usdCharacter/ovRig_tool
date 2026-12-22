@@ -312,8 +312,8 @@ OVRIG_API ovrig_status_t ovrig_scene_controls(ovrig_scene_t *scene,
  * namespaces (avars:, foot:, face:, spaces:), less the config channels
  * (avars:rotationOrder, avars:rotationSign, avars:unitScaleFactor,
  * avars:defaultSpace) and any property a mover writes through rigExec:moves.
- * With authored_only, just those the edit target gives a value, which is
- * what zeroing the control clears. *out_count as for ovrig_scene_controls. */
+ * With authored_only, just those that ovrig_edit_rest would change: the edit
+ * target gives them a value or another layer animates them. *out_count as for ovrig_scene_controls. */
 OVRIG_API ovrig_status_t ovrig_scene_pose_channels(
     ovrig_scene_t *scene, ovrig_path_id_t prim, bool authored_only,
     ovrig_path_id_t *out_attributes, uint32_t capacity, uint32_t *out_count);
@@ -998,6 +998,9 @@ typedef struct ovrig_layer_info {
     bool missing;           /* could not be opened */
     bool dirty;             /* has unsaved edits */
     bool edit_target;       /* edits go here */
+    uint32_t place;         /* among its parent's sublayers, from 0 */
+    double offset;          /* its times are scaled, then moved by this */
+    double scale;           /* the parent's: 0 and 1 for the root layer */
 } ovrig_layer_info_t;
 
 OVRIG_API ovrig_status_t ovrig_scene_layers(ovrig_scene_t *scene,
@@ -1790,6 +1793,55 @@ OVRIG_API ovrig_status_t ovrig_edit_set_targets(
  * say. */
 OVRIG_API ovrig_status_t ovrig_edit_clear(ovrig_edit_t *edit,
                                           ovrig_path_id_t attribute);
+/* Takes an attribute back to its rest value, unanimated. Where nothing but
+ * the edit target gives it a value this is ovrig_edit_clear; where a weaker
+ * layer animates it, the edit target also gets the attribute's composed
+ * default, which outranks that animation. Refused, naming the layer, when a
+ * stronger one holds a value. */
+OVRIG_API ovrig_status_t ovrig_edit_rest(ovrig_edit_t *edit,
+                                         ovrig_path_id_t attribute);
+/* What ovrig_edit_append_layer would do. */
+typedef struct ovrig_append_plan {
+    double start;      /* the frame of the first joined key */
+    double end;        /* and of the last */
+    uint32_t channels; /* attributes it would key */
+    uint32_t skipped;  /* those of prims the stage does not have */
+} ovrig_append_plan_t;
+OVRIG_API ovrig_status_t ovrig_scene_append_plan(ovrig_scene_t *scene,
+                                                 uint32_t layer_index,
+                                                 double time,
+                                                 ovrig_append_plan_t *out_plan);
+/* Joins a layer's animation, one of ovrig_scene_layers, muted or not, to what
+ * the stage shows without it, and writes the result to the edit target as one
+ * undo step. Sublayers never add up, the strongest one that animates an
+ * attribute wins at every frame, so this is how two takes play one after the
+ * other. The layer's first key lands at `time`; NaN puts it a frame after the
+ * last key of what it animates. Keys already in the frames it covers give way,
+ * and an attribute holds its value up to the join. The end of the stage's time
+ * range moves out to the last key. Refused when a stronger layer, the
+ * joined one among them, would hide the result. */
+OVRIG_API ovrig_status_t ovrig_edit_append_layer(ovrig_edit_t *edit,
+                                                 uint32_t layer_index,
+                                                 double time);
+
+typedef enum ovrig_sublayer_op {
+    OVRIG_SUBLAYER_ADD = 0,      /* a new strongest sublayer of the layer */
+    OVRIG_SUBLAYER_REMOVE = 1,   /* the layer goes from its parent's list */
+    OVRIG_SUBLAYER_STRONGER = 2, /* one place up in it */
+    OVRIG_SUBLAYER_WEAKER = 3,   /* one place down */
+    OVRIG_SUBLAYER_TIME = 4      /* takes `offset` and `scale` */
+} ovrig_sublayer_op_t;
+/* Changes the root layer's sublayer tree: `layer_index` is the parent for ADD
+ * and the sublayer itself for the others. ADD takes `path`, a USD file named
+ * from the parent layer or whole, and with TIME an offset in frames and a
+ * scale above 0. A removed layer stays open while an undo can bring it back
+ * with its unsaved edits; when it was the edit target, that becomes the root
+ * layer. */
+OVRIG_API ovrig_status_t ovrig_edit_sublayer(ovrig_edit_t *edit,
+                                             uint32_t layer_index,
+                                             ovrig_sublayer_op_t what,
+                                             ovrig_str_t path, double offset,
+                                             double scale);
 /* Removes one opinion, as ovrig_scene_opinions reports it, from a layer of
  * the tree, whatever the edit target: a metadata field, an attribute's
  * default and samples, its connections or a relationship's targets. The
@@ -2096,10 +2148,10 @@ typedef enum ovrig_curve_op_kind {
      * when it is not animated. A key already there stays as it is. */
     OVRIG_CURVE_INSERT_KEY = 2,
     /* Removes the keys at `times`. Removing the last key clears the edit
-     * target's animation, so a weaker layer's shows again. When every key
-     * is a weaker layer's, the channel is left unanimated at the value it
-     * shows at the scene's time, authored as the edit target's default;
-     * when they are a stronger layer's, OVRIG_NOT_FOUND. */
+     * target's animation. Where a weaker layer still animates the
+     * attribute, the channel is left unanimated at the value it shows at
+     * the scene's time, authored as the edit target's default; when the
+     * keys are a stronger layer's, OVRIG_NOT_FOUND. */
     OVRIG_CURVE_DELETE_KEYS = 3,
     /* Puts `tangent` on the `side` of the keys at `times`. Splines only. */
     OVRIG_CURVE_TANGENTS = 4,
@@ -2130,7 +2182,12 @@ typedef enum ovrig_curve_op_kind {
     OVRIG_CURVE_REPLACE = 12,
     /* Makes the spline's segments Hermite (`hermite`) or Bezier. Splines
      * only. */
-    OVRIG_CURVE_SET_TYPE = 13
+    OVRIG_CURVE_SET_TYPE = 13,
+    /* Moves the keys at `times` by `dt` frames, or copies them there with
+     * `copy`. For an attribute no curve can hold (a vector, a token, a
+     * bool), whose keys are time samples; DELETE_KEYS takes those too. A
+     * key that would land on one that stays refuses the edit. */
+    OVRIG_CURVE_SHIFT_KEYS = 14
 } ovrig_curve_op_kind_t;
 
 typedef enum ovrig_tangent {
@@ -2161,7 +2218,8 @@ typedef struct ovrig_curve_op {
     ovrig_extrapolation_t post_extrapolation;
     bool snap;    /* MOVE_KEYS, MOVE_PRE: whole frames */
     bool hermite; /* SET_TYPE */
-    uint8_t reserved[6];
+    bool copy;    /* SHIFT_KEYS */
+    uint8_t reserved[5];
     double width;            /* SET_TANGENT: frames, or NaN to keep */
     const ovrig_key_t *keys; /* REPLACE */
     uint32_t key_count;

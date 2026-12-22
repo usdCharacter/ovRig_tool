@@ -361,6 +361,7 @@ if (OVRIG_WITH_USD)
     ovrig_library(ovrigScene
         libs/ovrigScene/src/scene.cpp
         libs/ovrigScene/src/animLayers.cpp
+        libs/ovrigScene/src/appendLayer.cpp
         libs/ovrigScene/src/curves.cpp
         libs/ovrigScene/src/files.cpp
         libs/ovrigScene/src/guides.cpp

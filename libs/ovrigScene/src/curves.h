@@ -11,8 +11,10 @@
 #include "ovrig/scene.h"
 
 #include "pxr/base/ts/spline.h"
+#include "pxr/usd/sdf/layerOffset.h"
 #include "pxr/usd/usd/attribute.h"
 
+#include <map>
 #include <string>
 #include <vector>
 
@@ -34,6 +36,7 @@ struct CurveOp {
     ovrig_extrapolation_t post = OVRIG_EXTRAP_OTHER;
     bool snap = false;
     bool hermite = false;
+    bool copy = false;
     double width = 0.0;
     std::vector<ovrig_key_t> keys;
 };
@@ -41,6 +44,19 @@ struct CurveOp {
 // Copies a C op, its times and keys included. False when it names no curve
 // edit or its arrays are missing.
 bool ReadCurveOp(const ovrig_curve_op_t *raw, CurveOp *out);
+
+// Two keys no further apart than this are at one time: a sublayer's time
+// scale can put a whole frame a few ulps off.
+constexpr double kSameTime = 1e-6;
+
+// Sorts times and leaves one of each run that is one time.
+void UniqueTimes(std::vector<double> *times);
+
+// The spline with every value v as a * v + b and every time where `when`
+// takes it, in value type `type`: its knots, tangents, loops and
+// extrapolation as they were.
+TsSpline MappedSpline(const TsSpline &spline, const TfType &type, double a,
+                      double b, const SdfLayerOffset &when = SdfLayerOffset());
 
 // A varying float, double or half attribute: one a spline can animate.
 bool IsCurveAttribute(const UsdAttribute &attr);
@@ -68,6 +84,19 @@ double CurveValue(const TsSpline &spline, double time);
 // curved segment; a key already there keeps its shape and takes the value.
 void AuthorKey(TsSpline *spline, double time, double value);
 
+// Keys an attribute of any other animated type holds, by time.
+using Samples = std::map<double, VtValue>;
+
+// The attribute's samples, each value as the stage shows it.
+Samples ReadSamples(const UsdAttribute &attr);
+
+// Moves or copies (SHIFT_KEYS), or deletes (DELETE_KEYS), the samples an op
+// names. OVRIG_INVALID_ARGUMENT, with the reason, for any other op or where a
+// sample would land on one that stays; OVRIG_NOT_FOUND when none of its times
+// names a sample.
+ovrig_status_t ApplySampleOp(Samples *samples, const CurveOp &op,
+                             std::string *why);
+
 // Applies an edit to the spline. `fallback` is the value an insert keys an
 // empty spline at. OVRIG_INVALID_ARGUMENT, with the reason, when the op
 // does not apply; OVRIG_NOT_FOUND when none of its times names a key.
@@ -79,6 +108,9 @@ ovrig_status_t ApplyCurveOp(TsSpline *spline, bool sampled, const CurveOp &op,
 // target held before replaced. An empty spline clears the edit target's
 // animation, so a weaker layer's shows again.
 bool WriteCurve(const UsdAttribute &attr, bool sampled, const TsSpline &spline);
+
+// The same for samples of any type.
+bool WriteSamples(const UsdAttribute &attr, const Samples &samples);
 
 } // namespace ovrig
 
