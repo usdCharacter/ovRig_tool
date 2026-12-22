@@ -573,6 +573,7 @@ impl LayerOpinions {
                             }],
                         },
                         release: false,
+                        step: Default::default(),
                     });
                     self.picked = None;
                 }
@@ -607,6 +608,7 @@ impl LayerOpinions {
                             }],
                         },
                         release: false,
+                        step: Default::default(),
                     });
                     self.picked = None;
                 }

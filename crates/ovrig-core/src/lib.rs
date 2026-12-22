@@ -323,6 +323,18 @@ pub struct Transaction {
 /// commit has landed.
 pub const WORKING: &str = "Working\u{2026}";
 
+/// What a [`Commit`] asks of the scene.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Step {
+    /// Apply its transaction, a new step of the history.
+    #[default]
+    Do,
+    /// Take the last step back. The transaction is empty.
+    Undo,
+    /// Do the last undone step again. The transaction is empty.
+    Redo,
+}
+
 /// A transaction left for the scene to take once the interaction that made
 /// it is over. A drag previews through overrides and ends by leaving one of
 /// these on [`Session::outbox`]; the app applies it away from the thread
@@ -334,21 +346,25 @@ pub struct Commit {
     /// Drop the preview overrides first: the stage then holds what they
     /// showed.
     pub release: bool,
+    /// Whether it is a new step, or goes back or forward one. An undo can
+    /// take the scene as long as the edit did, so it goes the same way.
+    pub step: Step,
 }
 
 /// The Rust side of the undo history: labels for the HUD and the cursor. The
 /// scene keeps the actual inverse edits.
 #[derive(Clone, Debug, Default)]
 pub struct UndoHistory {
-    done: Vec<String>,
-    undone: Vec<String>,
+    // Each step's label and whether the scene took a while over it.
+    done: Vec<(String, bool)>,
+    undone: Vec<(String, bool)>,
     changes: u64,
 }
 
 impl UndoHistory {
     /// Records a committed transaction and drops the redo branch.
     pub fn record(&mut self, label: impl Into<String>) {
-        self.done.push(label.into());
+        self.done.push((label.into(), false));
         self.undone.clear();
         self.changes += 1;
     }
@@ -358,7 +374,7 @@ impl UndoHistory {
         let label = self.done.pop()?;
         self.undone.push(label);
         self.changes += 1;
-        self.undone.last().map(String::as_str)
+        self.undone.last().map(|step| step.0.as_str())
     }
 
     /// Moves one step forward; returns the label to show.
@@ -366,7 +382,36 @@ impl UndoHistory {
         let label = self.undone.pop()?;
         self.done.push(label);
         self.changes += 1;
-        self.done.last().map(String::as_str)
+        self.done.last().map(|step| step.0.as_str())
+    }
+
+    /// Follows the scene, which took a commit's step.
+    pub fn took(&mut self, step: Step, label: String) {
+        match step {
+            Step::Do => self.record(label),
+            Step::Undo => _ = self.undo(),
+            Step::Redo => _ = self.redo(),
+        }
+    }
+
+    /// Notes that the scene took a while over the step just recorded or
+    /// redone (`done`), or just undone: the way back will take as long.
+    pub fn was_slow(&mut self, done: bool) {
+        let steps = if done {
+            &mut self.done
+        } else {
+            &mut self.undone
+        };
+        if let Some(step) = steps.last_mut() {
+            step.1 = true;
+        }
+    }
+
+    /// Whether the step an undo, or with `redo` a redo, would take next is
+    /// one the scene took a while over.
+    pub fn next_is_slow(&self, redo: bool) -> bool {
+        let steps = if redo { &self.undone } else { &self.done };
+        steps.last().is_some_and(|step| step.1)
     }
 
     /// Steps that can be undone.
@@ -829,6 +874,24 @@ impl Session {
         self.outbox.push(Commit {
             transaction,
             release,
+            step: Step::Do,
+        });
+    }
+
+    /// Leaves an undo, or with `redo` a redo, for the scene to take, as an
+    /// edit is left: it can take as long. It says so first when the step
+    /// took the scene a while.
+    pub fn step_back(&mut self, redo: bool) {
+        if self.history.next_is_slow(redo) {
+            self.said = Some(WORKING.into());
+        }
+        self.outbox.push(Commit {
+            transaction: Transaction {
+                label: String::new(),
+                commands: Vec::new(),
+            },
+            release: false,
+            step: if redo { Step::Redo } else { Step::Undo },
         });
     }
 

@@ -6,7 +6,7 @@
 //! [`PosePacket`] per generation. [`NullScene`] is an in-memory stand-in with
 //! a small rig, so every crate above can be tested without USD or a GPU.
 
-use ovrig_core::{Command, Commit, Session, TextReply, TextRequest, Transaction};
+use ovrig_core::{Command, Commit, Session, Step, TextReply, TextRequest, Transaction};
 use ovrig_types::math::{self, Avars, RotationOrder};
 use ovrig_types::{
     AnimBlend, AnimLayer, AnimLayerEdit, ArcArm, ArcKind, Change, ChangeKind, Channel, ChannelKind,
@@ -1003,9 +1003,19 @@ pub trait Scene {
     }
 }
 
-/// Applies commits in order and settles the scene after them. Each gives
-/// its label and how it went; one that fails does not stop the rest.
-pub fn land(scene: &mut dyn Scene, commits: Vec<Commit>) -> Vec<(String, Result<()>)> {
+/// What became of a commit.
+pub struct Landed {
+    /// Its label: none for an undo or a redo.
+    pub label: String,
+    /// Whether it was a new step, an undo or a redo.
+    pub step: Step,
+    /// How it went.
+    pub result: Result<()>,
+}
+
+/// Applies commits in order and settles the scene after them. One that
+/// fails does not stop the rest.
+pub fn land(scene: &mut dyn Scene, commits: Vec<Commit>) -> Vec<Landed> {
     let landed = commits
         .into_iter()
         .map(|commit| {
@@ -1021,8 +1031,16 @@ pub fn land(scene: &mut dyn Scene, commits: Vec<Commit>) -> Vec<(String, Result<
             } else {
                 Ok(())
             };
-            let result = released.and_then(|()| scene.apply(&commit.transaction));
-            (commit.transaction.label, result)
+            let result = released.and_then(|()| match commit.step {
+                Step::Do => scene.apply(&commit.transaction),
+                Step::Undo => scene.undo(),
+                Step::Redo => scene.redo(),
+            });
+            Landed {
+                label: commit.transaction.label,
+                step: commit.step,
+                result,
+            }
         })
         .collect();
     scene.settle();
@@ -1071,9 +1089,9 @@ pub fn answer_text_here(scene: &mut dyn Scene, session: &mut Session) {
 /// tools run without the app, which lands them on a thread of their own.
 pub fn land_here(scene: &mut dyn Scene, session: &mut Session) -> Result<()> {
     let mut first = Ok(());
-    for (label, result) in land(scene, std::mem::take(&mut session.outbox)) {
-        match result {
-            Ok(()) => session.history.record(label),
+    for landed in land(scene, std::mem::take(&mut session.outbox)) {
+        match landed.result {
+            Ok(()) => session.history.took(landed.step, landed.label),
             Err(error) => first = first.and(Err(error)),
         }
     }

@@ -647,19 +647,18 @@ impl Default for InputMap {
         // on the weights panel first, then the subsets panel's. A keyboard
         // sends them as Shift with . and , or as themselves.
         for (keys_of, command) in [([".", ">"], "grow"), ([",", "<"], "shrink")] {
+            let action = Action::Tools(vec![
+                format!("weights.{command}"),
+                format!("subsets.{command}"),
+            ]);
             for key in keys_of {
-                keys.insert(
-                    KeyChord {
-                        shift: true,
-                        ..KeyChord::plain(key)
-                    },
-                    Action::Tools(vec![
-                        format!("weights.{command}"),
-                        format!("subsets.{command}"),
-                    ]),
-                );
+                let chord = KeyChord {
+                    shift: true,
+                    ..KeyChord::plain(key)
+                };
+                keys.insert(chord, action.clone());
             }
-            keys.insert(KeyChord::plain(keys_of[1]), Action::Tool(command.into()));
+            keys.insert(KeyChord::plain(keys_of[1]), action);
         }
         // The graph editor's: G opens and closes it; while it is open, A
         // frames every curve, I keys them at the current frame and Delete
@@ -1065,6 +1064,17 @@ mod tests {
             map.action_for_key(&KeyChord::plain("l")),
             Some(&Action::Tool("gizmo.space".into()))
         );
+        // A keyboard sends > with Shift held or as itself.
+        for chord in [KeyChord::plain(">"), shifted(">"), shifted(".")] {
+            assert_eq!(
+                map.action_for_key(&chord),
+                Some(&Action::Tools(vec![
+                    "weights.grow".into(),
+                    "subsets.grow".into()
+                ])),
+                "{chord:?}"
+            );
+        }
         // Tangent keys go to the graph editor first, then the trail.
         assert_eq!(
             map.action_for_key(&KeyChord::plain("4")),
