@@ -1028,7 +1028,7 @@ impl Noodles {
         }
         // A node the layout placed stays where it was while its container
         // is shown, whatever is added beside it.
-        let kept: HashMap<PathId, Vec2> = if self.laid_for == Some(self.container) {
+        let mut kept: HashMap<PathId, Vec2> = if self.laid_for == Some(self.container) {
             self.nodes
                 .iter()
                 .filter(|node| !node.placed)
@@ -1037,6 +1037,24 @@ impl Noodles {
         } else {
             HashMap::new()
         };
+        // One gone and one of its type come is a rename, here, in the
+        // outliner or by an undo: the node keeps its place.
+        let new_in = |some: &[Node], than: &[Node]| -> Vec<usize> {
+            let there: HashSet<PathId> = than.iter().map(|n| n.prim.path).collect();
+            let new = |&i: &usize| !there.contains(&some[i].prim.path);
+            (0..some.len()).filter(new).collect()
+        };
+        if let ([gone], [come]) = (
+            new_in(&self.nodes, &nodes).as_slice(),
+            new_in(&nodes, &self.nodes).as_slice(),
+        ) {
+            let (gone, come) = (&self.nodes[*gone], &nodes[*come]);
+            if gone.prim.type_name == come.prim.type_name {
+                if let Some(at) = kept.remove(&gone.prim.path) {
+                    kept.insert(come.prim.path, at);
+                }
+            }
+        }
         self.nodes = nodes;
         self.layout()?;
         for node in &mut self.nodes {
@@ -3746,6 +3764,60 @@ mod tests {
         rig.scene.undo().unwrap();
         rig.draw();
         assert!(rig.tool.nodes().iter().any(|n| n.prim.name == name));
+    }
+
+    #[test]
+    fn a_node_nobody_placed_stays_where_it_is_when_it_is_renamed() {
+        let mut rig = Rig::new();
+        let places = |rig: &Rig| -> Vec<(String, Vec2)> {
+            let mut all: Vec<_> = rig
+                .tool
+                .nodes()
+                .iter()
+                .map(|n| (n.prim.name.clone(), n.at))
+                .collect();
+            all.sort_by(|a, b| a.0.cmp(&b.0));
+            all
+        };
+        // Two prims made with no place of their own.
+        let made = |name: &str| Command::DefinePrim {
+            path: format!("/Rig/{name}"),
+            type_name: "Scope".into(),
+        };
+        rig.scene
+            .apply(&Transaction {
+                label: "Make".into(),
+                commands: vec![made("aa"), made("ab")],
+            })
+            .unwrap();
+        rig.session.history.record("Make");
+        rig.draw();
+        let before = places(&rig);
+        let node = rig.tool.nodes().iter().find(|n| n.prim.name == "aa");
+        let node = node.unwrap();
+        assert!(!node.placed);
+        let (old, path) = (node.prim.name.clone(), node.prim.path);
+        // Last by name, and so last in a layout by name.
+        let rename = Transaction {
+            label: "Rename".into(),
+            commands: vec![Command::RenamePrim {
+                prim: path,
+                name: "zz".into(),
+            }],
+        };
+        rig.session.commit(rename, false);
+        rig.land();
+        rig.draw();
+        assert!(rig.tool.nodes().iter().all(|n| n.prim.path != path));
+        for (name, at) in &before {
+            let name = if *name == old { "zz" } else { name };
+            let now = rig.tool.nodes().iter().find(|n| n.prim.name == name);
+            assert_eq!(now.unwrap().at, *at, "{name}");
+        }
+        rig.scene.undo().unwrap();
+        rig.session.history.undo();
+        rig.draw();
+        assert_eq!(places(&rig), before);
     }
 
     #[test]

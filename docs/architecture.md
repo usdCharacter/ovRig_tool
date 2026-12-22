@@ -1798,7 +1798,8 @@ relationship's arrow included, pulls off; a connection pulled off leaves a
 attribute again. A name stays readable however far
 out the graph is framed, over the node's body when its title is too small
 for it. Rename in the Node ring is the operators' (see The rigging menu), field and
-rules alike, and the node stays selected. The graph has keys of its own in
+rules alike, and the node stays selected and where it is, one that had no
+stored place included. The graph has keys of its own in
 this workspace (`ovrig_input::graph_key`): Tab makes a node, L lays the nodes
 out, and ] and [ walk on and back from the selected node to a wire of it and
 from the wire to the node at its other end, bringing each into view. Wires
