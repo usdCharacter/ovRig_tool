@@ -43,10 +43,14 @@ are what they are:
   the same rz on each curls the whole tail; +rz turns a piece's tip down.
   The tail does what the ball did a moment before: it winds up (up) in the
   crouch, is dragged down as the ball rises, trails up as it falls, and on
-  the stop swings on up to -48, curled over the ball's back, then flops
-  down. A swing down while the ball is on the ground stops at 6, the most
-  that keeps the tuft off the floor when all four turn together (lesson 4's
-  playback). Lesson 5 slides Tail2's keys 2 frames later, Tail3's 4 and
+  the stop swings on up to -34, which with all four pieces turned curls it
+  up over the ball's back, then flops down and settles level (0). The tail
+  is long (about 2.8 ball widths) and its belly hangs nearly to the floor,
+  so while the ball is on the ground it stays level or up (0 or less, as
+  on frames 1, 10, 13, 29, 39 and from 51): the swing down only starts once
+  the ball has left the floor (17), or the belly would go through it when
+  all four turn together (lesson 4's playback). The flip stops at -34: more
+  folds the fat middle in on itself. Lesson 5 slides Tail2's keys 2 frames later, Tail3's 4 and
   Tail4's 6, so every swing rolls from the root to the tip; the tip's last
   key is on frame 68 of 70.
 """
@@ -71,7 +75,7 @@ TAILS = [f"{BALL}/Tail1", f"{BALL}/Tail1/Tail2", f"{BALL}/Tail1/Tail2/Tail3",
 # ball and the tail: (radius, degrees from the control's +X).
 BALL_PT = f"world {BALL}+1.2,1,0"
 SQUASH_PT = f"world {SQUASH}+0.18,2.6,0"
-TAIL_SPOTS = [(0.85, 100), (0.7, 115), (0.9, 80), (0.85, 180)]
+TAIL_SPOTS = [(0.9, 150), (1.0, 59), (1.6, 55), (1.4, 138)]
 TAIL_PTS = [f"world {path}+{r * math.cos(math.radians(a)):.3f},{r * math.sin(math.radians(a)):.3f},0"
             for path, (r, a) in zip(TAILS, TAIL_SPOTS)]
 
@@ -90,9 +94,9 @@ IN_39 = (39 - SMALL, 0.56 * SMALL)
 # the gizmo's Z ring, the one facing the camera in the front view, centred
 # on 45 degrees so it stays clear of the X and Y rings, which show edge on
 # as the gizmo's vertical and horizontal lines.
-TAIL_KEYS = [(1, 4), (10, -12), (16, 18), (21, 0), (25, -16), (29, -14), (31, 10),
-             (34, 0), (37, -12), (39, -16), (41, -30), (44, -48), (48, -20), (51, 6),
-             (55, -14), (62, 4)]
+TAIL_KEYS = [(1, -2), (10, -8), (13, -3), (17, 12), (21, 0), (25, -14), (29, -10),
+             (31, 4), (34, 0), (37, -10), (39, -14), (41, -22), (44, -34), (48, -12),
+             (51, 0), (55, -6), (62, 0)]
 # Lesson 5: each piece's keys this many frames after Tail1's.
 OFFSETS = [("Tail2", 1, 2), ("Tail3", 2, 4), ("Tail4", 3, 6)]
 LAST = 70
@@ -175,8 +179,11 @@ s.say("First, a straight front view. ^I hold Alt and drag to turn the camera,")
 s.add("orbitfront", "hold 4")
 s.say("^press F to frame the whole scene,")
 s.add("key f", "hold 4")
-s.say("^and scroll in a touch.")
-s.add("scroll 0.5 0.45 2", "hold 10")
+s.say("^and scroll in closer.")
+# F frames the floor and wall, which run wide for the tail; seven notches in,
+# the whole hop, the tail at rest at the take-off spot and its flip over the
+# ball all stay in view.
+s.add("scroll 0.5 0.45 7", "hold 10")
 s.say("The ball has three kinds of handles. ^The big circle around it moves the whole ball,")
 s.add(f"glide {BALL_PT} 16", "hold 6")
 s.say("^the little diamond on top squashes and stretches it,")
@@ -323,9 +330,10 @@ s.write("03_squash_stretch_lean.story")
 
 # ---------------------------------------------------------------- lesson 4
 TURN_LINES = {
-    1: "^On frame 1 it droops a touch, 4 degrees. I drag counterclockwise on the blue ring, the one facing us, and the tail turns down.",
+    1: "^On frame 1 it perks up a touch. I drag clockwise on the blue ring, the one facing us, and the tail lifts, minus 2 degrees. Counterclockwise would turn it down.",
     10: "^Frame 10, the ball crouches, and the tail winds up, ready to go.",
-    16: "^Frame 16, the ball's shooting up, so the tail gets left behind, swinging down.",
+    13: "^Frame 13, the take-off. The tail's only just starting down. It's so long that if it swung down while the ball's still on the floor, it would dig right in.",
+    17: "^Frame 17, the ball's shooting up, so the tail gets left behind, swinging down.",
     21: "^Frame 21, at the top, it catches up and straightens out.",
     25: "^Frame 25, the ball's falling, so the tail trails up high.",
     29: "^Frame 29, the bounce, and it's still up there,",

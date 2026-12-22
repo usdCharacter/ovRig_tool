@@ -20,8 +20,8 @@ app or video.
 
 | Path | What it is |
 | --- | --- |
-| `starter/BallTail.usda` | The rigged ball, the classic ball with a tail: a glossy red rubber ball with a white band round it, big eyes with a glint in each and brows over them, and a big red tail of four pieces, traced from a side-on sketch: pinched where it leaves the ball's side, it flares out to nearly the ball's own height, its back rising high, and tapers to a hooked point that turns down, about a ball width and a bit out. Glossy rubber and eye materials (UsdPreviewSurface), with display colours to match. Controls: `Ball` (a circle round the body, moves it), `Squash` inside it (a diamond above the ball, its sx and sy squash and stretch the body, its band and its face about the ball's base) and `Tail1` to `Tail4`, each inside the one before, a circle at each piece's root. Matrix movers carry the ball and its face; one skin mover bends the tail, each stretch following its control and blending smoothly into the next across each root, so a curl bends like rubber with no seams. The tail circles are drawn bigger than the tail so they stay easy to click. Y up, the ball 2 units across, its base at the origin, its eyes turned a little toward plus X, the way it hops, the tail along minus X |
-| `starter/BallTailShot.usda` | The shot: the ball referenced in, a floor and a wall behind it, empty curves on all nine avars of the six controls, frames 1 to 70 at 24 fps. The floor runs from x = -7.5 to 5.5, wide enough for the hops |
+| `starter/BallTail.usda` | The rigged ball, the classic ball with a tail: a glossy red rubber ball with a white band round it, big eyes with a glint in each and brows over them, and a long red tail of four pieces, traced from a side-on sketch: pinched thin where it leaves the ball's side, it swells to about 1.3 times the ball's height a little past halfway and tapers to a fine point about 2.8 ball widths out. It leaves the ball a touch above its middle and is tipped up 6.5 degrees, so its belly, which hangs lower than the ball's base, clears the floor. Glossy rubber and eye materials (UsdPreviewSurface), with display colours to match. Controls: `Ball` (a circle round the body, moves it), `Squash` inside it (a diamond above the ball, its sx and sy squash and stretch the body, its band and its face about the ball's base) and `Tail1` to `Tail4`, each inside the one before, a circle at each piece's root. Matrix movers carry the ball and its face; one skin mover bends the tail, each stretch following its control and blending smoothly into the next across each root, so a curl bends like rubber with no seams. The tail circles are drawn bigger than the tail so they stay easy to click. Y up, the ball 2 units across, its base at the origin, its eyes turned a little toward plus X, the way it hops, the tail along minus X |
+| `starter/BallTailShot.usda` | The shot: the ball referenced in, a floor and a wall behind it, empty curves on all nine avars of the six controls, frames 1 to 70 at 24 fps. The floor runs from x = -10.5 to 5.5, under the tail's tip at the take-off spot and past the skid, and the wall stands 8 high, above the tail's highest swing |
 | `storyboards/0*.story` | The five lessons, one run (`run: balltail`) |
 | `tools/make_starter.py` | Writes both starter files (no OpenUSD needed); run it again after changing the ball |
 | `tools/write_stories.py` | Writes the five storyboards; the keys, and why they are what they are, are at its top |
@@ -40,7 +40,8 @@ branch adds those names to the app.
 
 ## The lessons
 
-1. **Block out the hops.** A front view (Alt-drag, F, a scroll in), a look
+1. **Block out the hops.** A front view (Alt-drag, F, seven notches of
+   scroll in, which keep the tail at the take-off spot and its flip in view), a look
    at the three kinds of handle, then `Ball` selected and keyed in the avar
    panel: tx -3 and ty 0 on 13 (the take-off spot), ty 3.5 on 21, tx 0.5
    and ty 0 on 29 (it lands and bounces), ty 1.4 on 34, tx 2.4 and ty 0 on
@@ -65,14 +66,15 @@ branch adds those names to the app.
    `Tail1` to `Tail4` selected root first (the first clicked leads, so
    `Tail1`, whose root stays put, leads and the avar panel sits clear of
    the gizmo), E, Shift+P twice for the Individual pivot, and rz keyed on
-   all four by dragging the gizmo's Z ring: 4, -12, 18, 0, -16, -14, 10, 0,
-   -12, -16, -30, -48, -20, 6, -14, 4 on frames 1, 10, 16, 21, 25, 29, 31,
-   34, 37, 39, 41, 44, 48, 51, 55, 62 (+rz turns a piece's tip down). The
-   tail winds up in the crouch, is dragged down as the ball rises, trails
-   up as it falls, and when the ball stops on 39 it keeps going, up to -48
-   on 44, curled over the ball's back, then flops down, bounces and
-   settles. A swing down while the ball is on the ground stops at 6, which
-   keeps the tail off the floor when all four turn together.
+   all four by dragging the gizmo's Z ring: -2, -8, -3, 12, 0, -14, -10, 4,
+   0, -10, -14, -22, -34, -12, 0, -6, 0 on frames 1, 10, 13, 17, 21, 25,
+   29, 31, 34, 37, 39, 41, 44, 48, 51, 55, 62 (+rz turns a piece's tip
+   down). The tail winds up in the crouch, is dragged down as the ball
+   rises, trails up as it falls, and when the ball stops on 39 it keeps
+   going, up to -34 on 44, curled up over the ball's back, then flops down,
+   bounces and settles level. The tail is long and its belly hangs nearly
+   to the floor, so while the ball is on the ground it stays level or up:
+   it only swings down once the ball is off the floor (frame 17).
 5. **Overlap.** Q, then for `Tail2`, `Tail3` and `Tail4` in turn: a click,
    G, A, a box round its keys and the Frame field set to 3, 5 and 7, so
    they start 2, 4 and 6 frames after `Tail1`'s and every swing rolls from
@@ -98,7 +100,7 @@ and the frames out of git.
    for %s in (01_block_the_hops 02_sharp_bounces 03_squash_stretch_lean 04_tail_drag 05_overlap) do mkdir D:\ovrig_balltail_frames\%s
    ovrig --layer D:/ovrig_balltail_work/BallTailShot.usda --size 1600x900 --workspace animate --script B/build/balltail.script > D:/ovrig_balltail_frames/run.log
    ```
-   About 3,550 frames. Look through the stills and the log (`ovrig:
+   About 3,580 frames. Look through the stills and the log (`ovrig:
    FAILED:` lines, and any step that found nothing to tap), go through the
    first-run checks below, then start from a fresh working copy for the
    real run.
@@ -116,24 +118,25 @@ and the frames out of git.
 
 ## First run checks
 
-The travelling shot has run in ovRig with the earlier, fluffy tail; the
-classic ball and its big swooping tail are new. The tail's motion was
-worked out in a small simulation of the same keys (joined by straight
-lines) and the same mesh and skin weights (blended linearly): its lowest point is
-0.19 above the floor before the overlap and 0.31 after, and only the
-tail's root, where it grows out of the ball, is ever inside it; the rest
-stays at least 0.07 clear of the ball all shot long. A run in ovRig
-showed the curl smooth, with a soft fold on the inside of the tightest
-bend. The tail's circles overlap each other and the
+The shot and the classic ball have run in ovRig; the long tail traced
+from the sketch is new. Its motion was worked out in a small simulation of
+the same keys, the same ball curves, mesh and skin weights (dual
+quaternion, as the skin mover blends): its lowest point is 0.12 above the
+floor in lessons 4 and 5 (its belly at rest), it tops out about 7.3 up in
+the big hop, and away from its root it stays at least 0.27 clear of the
+ball. The curl folds softly on the inside of the tightest bend (frames 42
+to 46). The tail's circles overlap each other and the
 ball's, so `write_stories.py` clicks each at a spot at least 0.2 from every
 other guide (`TAIL_SPOTS`). These need a look on each new run:
 
-- **The framing.** The floor is wider now. After the orbit, F and two
-  lines of scroll, the tail's tip at the start (about x = -6), the ball at
-  the top of the big hop (its diamond at 6.1 up) and the ball at the end
-  of the skid (x = 2.9, its right side near 4) should all be on screen,
-  with the avar panel, 140 px right of the selected control's root, clear
-  of the ball. Change the scroll's count if not.
+- **The framing.** The floor and wall are bigger for the long tail, so F
+  frames from further out; seven lines of scroll bring it back in (about
+  x = -14.6 to 9.6 and y = -2.1 to 10.1 on a 1600 by 804 viewport, the
+  ball's radius about 66 px). The tail's tip at the take-off spot
+  (about x = -9.5), the tail at its highest (about 7.3 up) and the ball at
+  the end of the skid (x = 2.9, its right side near 4.2) should all be on
+  screen, with the avar panel, right of the selected control's root,
+  clear of the ball. Change the scroll's count if not.
 - **The clicks on the guides.** Each should select its control (the
   `select` after each makes sure of it). Check the stills show the
   control picked and not the wall or the body. In lesson 4, `Tail1` must
@@ -157,9 +160,12 @@ other guide (`TAIL_SPOTS`). These need a look on each new run:
   a degree. If every check fails with the opposite sign, a
   counterclockwise drag turns the ring the other way: swap `a0` and `a1`
   in `turn()` in `write_stories.py` and change "counterclockwise" in its
-  first line. `expect tool gizmo mode=rotate pivot=Individual` checks
+  first line (frame 1 turns clockwise, to -2, and says counterclockwise
+  would turn it down). `expect tool gizmo mode=rotate pivot=Individual` checks
   Shift+P. Check the tail curls smoothly, bending at each control's root, and
-  on frame 44 curls over the ball's back without going into it.
+  on frame 44 curls up over the ball's back without going into it, and that
+  its belly never dips into the floor while the ball is down (frames 1 to
+  13, 29, and from 39).
 - **Lesson 5's box and Frame field.** The box drag starts in the plot's
   top left corner, which A leaves empty, and should select every key of
   the one piece; Frame then moves them all, keeping their spacing. Checks

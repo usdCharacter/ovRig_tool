@@ -53,7 +53,7 @@ def lesson_html(lesson, video):
 
 
 # The hero's tail: the starter's own outline (make_starter.py's traced
-# edges), swung up over the ball's back about its root, as on the stop.
+# edges), at rest behind the ball, the way it settles at the end of the shot.
 def _starter():
     spec = importlib.util.spec_from_file_location(
         "make_starter", os.path.join(os.path.dirname(os.path.abspath(__file__)), "make_starter.py"))
@@ -62,13 +62,14 @@ def _starter():
     return module
 
 
-def tail_outline(root=(420.6, 208.6), unit=44.0, swing=118.0, steps=60):
-    """The tail's outline as SVG points: the ball is 44 px in radius, so a
-    ball radius of the starter is 44 px; swing is how far it has turned
-    up from lying flat behind the ball."""
+def tail_outline(centre=(458.0, 224.0), unit=44.0, steps=90):
+    """The tail's outline as SVG points, at rest: the ball's middle is at
+    CENTRE and its radius, one unit of the starter, is UNIT px."""
     ms = _starter()
-    a = math.radians(swing)
-    along = (-math.cos(a), -math.sin(a))          # toward the tip
+    root = ms.tail_root()
+    at = (centre[0] + unit * root[0], centre[1] - unit * (root[1] - ms.CENTRE[1]))
+    a = math.radians(ms.PITCH)
+    along = (-math.cos(a), -math.sin(a))          # toward the tip, a touch up
     up = (math.sin(a), -math.cos(a))              # the tail's top edge
     end = ms.tail_end()
     top, bottom = [], []
@@ -76,8 +77,8 @@ def tail_outline(root=(420.6, 208.6), unit=44.0, swing=118.0, steps=60):
         s = end * i / steps
         mid, half, _ = ms.section(s)
         for h, out in ((mid + half, top), (mid - half, bottom)):
-            out.append((root[0] + unit * (s * along[0] + h * up[0]),
-                        root[1] + unit * (s * along[1] + h * up[1])))
+            out.append((at[0] + unit * (s * along[0] + h * up[0]),
+                        at[1] + unit * (s * along[1] + h * up[1])))
     return top + bottom[::-1]
 
 
@@ -90,16 +91,17 @@ def hop(x0, x1, top, ground=224, step=22):
 
 def hero():
     """The ball's two hops across the floor as dotted arcs, and the ball at
-    the end of its skid with its tail flipped up over its back."""
+    the end of its skid with its tail settled behind it, the path drawn
+    over the tail."""
     path = hop(40, 300, 60) + hop(300, 420, 172) + [(420 + 12 * i, 224) for i in range(3)]
     dots = "".join(f'<circle cx="{x:.0f}" cy="{y:.0f}" r="3"/>' for x, y in path)
     tail = " ".join(f"{x:.1f},{y:.1f}" for x, y in tail_outline())
-    return f"""<svg class="tl" viewBox="0 0 520 300" role="img" aria-label="Dotted arcs of a big hop and a small hop across the floor, ending at a red ball whose big tail has swung up over its back">
+    return f"""<svg class="tl" viewBox="0 0 520 300" role="img" aria-label="Dotted arcs of a big hop and a small hop across the floor, ending at a red ball with a long tail that swells out behind it and tapers to a point">
   <rect x="0" y="0" width="520" height="300" rx="14" fill="#0c3242"/>
   <g stroke="#174a5e">{''.join(f'<line x1="0" y1="{y}" x2="520" y2="{y}"/>' for y in range(40, 300, 40))}</g>
   <line x1="20" y1="268" x2="500" y2="268" stroke="#9fbac4" stroke-width="3"/>
-  <g fill="#ff9a2e" opacity="0.8">{dots}</g>
   <polygon points="{tail}" fill="#c8140e"/>
+  <g fill="#ff9a2e" opacity="0.8">{dots}</g>
   <circle cx="458" cy="224" r="44" fill="#d4170f"/>
   <clipPath id="ball"><circle cx="458" cy="224" r="44"/></clipPath>
   <rect x="410" y="232" width="96" height="13" fill="#f2eee4" clip-path="url(#ball)"/>
@@ -175,7 +177,7 @@ footer{{padding:28px 20px 48px;color:var(--soft);font-size:14px}}
 <header><div class="hero">
  <div><h1>Animate a ball with a tail in ovRig</h1>
  <p>Make a ball crouch, hop across the floor, bounce and skid to a stop, then give it a big, swooping tail that drags behind it and, when the ball stops, keeps going and flips over its back, in {length}. Block the hops with keys typed in the avar panel, sharpen the bounces and steady the travel in the graph editor, add squash, stretch and a lean, turn the tail with the rotate gizmo and offset its keys so every swing rolls down to the tip. It's told by an animator new to ovRig, learning it as they go.</p>
- <p>The rigged ball comes in the starter file: a circle that moves it, a diamond that squashes it, and a circle on each of the four pieces of its tail. It's the classic ball with a tail: a glossy red rubber ball with a white band and big eyes, and a big red tail, pinched where it leaves the ball, that flares out nearly as tall as the ball and tapers to a hooked point. Nothing in it is animated.</p>{note}</div>
+ <p>The rigged ball comes in the starter file: a circle that moves it, a diamond that squashes it, and a circle on each of the four pieces of its tail. It's the classic ball with a tail: a glossy red rubber ball with a white band and big eyes, and a long red tail, pinched thin where it leaves the ball, that swells out fatter than the ball and tapers to a fine point. Nothing in it is animated.</p>{note}</div>
  {hero()}
 </div></header>
 <nav><div class="scroll"><a href="#setup">Setup</a>{nav}<a href="#keys">Keys</a><a href="#missing">Not yet in ovRig</a></div></nav>

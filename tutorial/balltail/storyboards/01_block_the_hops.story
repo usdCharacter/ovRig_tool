@@ -15,8 +15,8 @@ hold 4
 say: ^press F to frame the whole scene,
 key f
 hold 4
-say: ^and scroll in a touch.
-scroll 0.5 0.45 2
+say: ^and scroll in closer.
+scroll 0.5 0.45 7
 hold 10
 say: The ball has three kinds of handles. ^The big circle around it moves the whole ball,
 glide world /Shot/BallTail/Rig/Controls/Ball+1.2,1,0 16
@@ -25,10 +25,10 @@ say: ^the little diamond on top squashes and stretches it,
 glide world /Shot/BallTail/Rig/Controls/Ball/Squash+0.18,2.6,0 16
 hold 6
 say: ^and the four circles along the tail bend it, one piece each.
-glide world /Shot/BallTail/Rig/Controls/Ball/Tail1+-0.148,0.837,0 14
-glide world /Shot/BallTail/Rig/Controls/Ball/Tail1/Tail2+-0.296,0.634,0 8
-glide world /Shot/BallTail/Rig/Controls/Ball/Tail1/Tail2/Tail3+0.156,0.886,0 8
-glide world /Shot/BallTail/Rig/Controls/Ball/Tail1/Tail2/Tail3/Tail4+-0.850,0.000,0 8
+glide world /Shot/BallTail/Rig/Controls/Ball/Tail1+-0.779,0.450,0 14
+glide world /Shot/BallTail/Rig/Controls/Ball/Tail1/Tail2+0.515,0.857,0 8
+glide world /Shot/BallTail/Rig/Controls/Ball/Tail1/Tail2/Tail3+0.918,1.311,0 8
+glide world /Shot/BallTail/Rig/Controls/Ball/Tail1/Tail2/Tail3/Tail4+-1.040,0.937,0 8
 hold 8
 say: Let's start with the ball itself. ^I click the big circle to select it.
 tap world /Shot/BallTail/Rig/Controls/Ball+1.2,1,0 10

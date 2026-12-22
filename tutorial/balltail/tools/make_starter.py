@@ -5,9 +5,9 @@
 
 BallTail.usda is the character, the classic ball with a tail: a glossy red
 rubber ball with a white band round it, big eyes with a glint in each and
-brows over them, and a big tail of four pieces, pinched where it leaves
-the ball, that flares out to nearly the ball's own height and tapers to a
-hooked point, rigged with six controls. BallTailShot.usda is the
+brows over them, and a long tail of four pieces, pinched thin where it
+leaves the ball, that swells out fatter than the ball a little past
+halfway and tapers to a fine point, rigged with six controls. BallTailShot.usda is the
 shot the lessons open: the character on a floor in front of a wall, every
 channel of every control an empty curve, frames 1 to 70 at 24 fps. The
 floor is wide enough for the ball to hop across it, left to right.
@@ -31,9 +31,10 @@ The controls, nested as an animator wants them:
           Tail3           carries every piece after it (FK), and turning
             Tail4         all four the same way curls the tail
 
-The tail is one smooth mesh traced from a side-on sketch: pinched where it
-leaves the ball's side, it flares out to nearly the ball's own height and
-tapers to a hooked point. One skin mover bends it: each stretch of it
+The tail is one smooth mesh traced from a side-on sketch: pinched thin
+where it leaves the ball's side, it swells to about 1.3 times the ball's
+height a little past halfway and tapers to a fine point about 2.8 ball
+widths out, held nearly level. One skin mover bends it: each stretch of it
 follows its tail control, and across each control's root the weight
 slides smoothly from the one before to it, so a curl bends the tail like
 rubber, with no seams. Each tail control's circle is drawn
@@ -63,39 +64,80 @@ WALL = (0.72, 0.75, 0.8)
 EYE_TURN = 0.3                   # how far the eyes turn toward +X
 RADIUS = 1.0                     # the ball's
 CENTRE = (0.0, 1.0, 0.0)
-# The tail: each piece's root (relative to the one before it; the first
-# relative to the ball's base), its length and its control circle's radius.
-# The circles clear the tail at each root (rig() checks), and the lessons
-# click each at a spot clear of the other guides, the ball and the tail
-# (write_stories.py's TAIL_PTS).
-TAIL = [
-    # name,   root,              length, circle
-    ("Tail1", (-0.85, 1.35, 0.0), 0.58, 0.85),
-    ("Tail2", (-0.58, 0.0, 0.0), 0.58, 0.7),
-    ("Tail3", (-0.58, 0.0, 0.0), 0.58, 0.9),
-    ("Tail4", (-0.58, 0.0, 0.0), 0.58, 0.85),
-]
-# The tail's outline, side on, traced off the sketch it was drawn from: its
-# upper and lower edges as (s, height) in ball radii, s along the tail from
-# where it leaves the ball's side, the heights from the line through its
-# root. Pinched where it leaves the ball, it flares out to about the ball's
-# own height, its top rising to a high back near the end, its underside
-# sweeping down and back up into a notch, and it ends in a hooked point
-# that turns down. TAIL_SIZE scales the drawing.
-UPPER = [(0.0, 0.03), (0.34, 0.12), (0.73, 0.40), (1.13, 0.67), (1.53, 0.85), (1.85, 0.88),
-         (2.04, 0.75), (2.24, 0.40), (2.36, 0.04), (2.41, -0.31)]
-LOWER = [(0.0, -0.03), (0.18, -0.08), (0.30, -0.40), (0.54, -0.67), (0.81, -0.87), (1.09, -0.95),
-         (1.37, -0.91), (1.65, -0.71), (1.81, -0.46), (1.92, -0.42), (2.06, -0.48), (2.15, -0.85),
-         (2.18, -0.89), (2.32, -0.56), (2.41, -0.31)]
-TAIL_SIZE = 0.85
+# The tail, side on, as drawn: its upper and lower edges as (s, height) in
+# ball radii, s along the tail from where it leaves the ball's side, the
+# heights from the line through its root. Pinched very thin where it leaves
+# the ball, it swells smoothly to fatter than the ball itself (2.6 radii tall)
+# a little past halfway, then narrows to a fine point 5.5 radii out, a touch
+# below the root's line, its outline curving in near both ends. TAIL_SIZE
+# scales the drawing.
+UPPER = [(0.0, 0.05), (0.15, 0.055), (0.35, 0.062), (0.6, 0.085), (0.9, 0.181), (1.25, 0.34),
+         (1.6, 0.594), (2.0, 0.882), (2.4, 1.093), (2.8, 1.233), (3.2, 1.271), (3.5, 1.223),
+         (3.8, 1.045), (4.1, 0.773), (4.4, 0.37), (4.7, 0.001), (5.0, -0.159), (5.25, -0.226),
+         (5.52, -0.318)]
+LOWER = [(0.0, -0.05), (0.15, -0.057), (0.35, -0.126), (0.6, -0.231), (0.9, -0.395), (1.25, -0.649),
+         (1.6, -0.84), (2.0, -1.038), (2.4, -1.204), (2.8, -1.304), (3.2, -1.342), (3.5, -1.342),
+         (3.8, -1.308), (4.1, -1.201), (4.4, -1.033), (4.7, -0.807), (5.0, -0.57), (5.25, -0.442),
+         (5.52, -0.318)]
+TAIL_SIZE = 1.0
 IN_BALL = 0.15       # how far the root sits inside the ball's side
 DEPTH = 0.62         # the tail's thickness front to back, over its height
-DEPTH_MAX = 0.5
+DEPTH_MAX = 0.85
+# Where the tail leaves the ball: ROOT_HEIGHT above the ball's middle, and
+# tipped up PITCH degrees, just enough that its belly, which hangs lower than
+# the ball's base, clears the floor at rest.
+ROOT_HEIGHT = 0.1
+PITCH = 6.5
+# The four tail controls: each piece's length along the tail and its
+# control circle's radius. The circles clear the tail at each root (rig()
+# checks), and the lessons click each at a spot clear of the other guides,
+# the ball and the tail (write_stories.py's TAIL_SPOTS).
+PIECES = [
+    # name,   length, circle
+    ("Tail1", 1.42, 0.9),
+    ("Tail2", 1.42, 1.0),
+    ("Tail3", 1.42, 1.6),
+    ("Tail4", 1.42, 1.4),
+]
+
+
+def tail_axis():
+    """The way the tail points at rest: out of the ball's left side (-X),
+    tipped up by PITCH."""
+    a = math.radians(PITCH)
+    return (-math.cos(a), math.sin(a), 0.0)
+
+
+def tail_root():
+    """Tail1's root: IN_BALL inside the ball's surface, ROOT_HEIGHT above
+    its middle, back along the tail's axis."""
+    side = -math.sqrt(RADIUS * RADIUS - ROOT_HEIGHT * ROOT_HEIGHT)
+    at = (side, CENTRE[1] + ROOT_HEIGHT, 0.0)
+    ax = tail_axis()
+    return tuple(p - IN_BALL * a for p, a in zip(at, ax))
+
+
+def tail_offsets():
+    """Each piece's root, relative to the one before it (Tail1's relative to
+    the ball's base): (name, root, length, circle), the way rig() reads it."""
+    out, ax = [], tail_axis()
+    prev = None
+    for name, length, circle in PIECES:
+        root = tail_root() if prev is None else tuple(round(prev * a, 6) for a in ax)
+        out.append((name, tuple(round(v, 6) for v in root), length, circle))
+        prev = length
+    return out
+
+
+TAIL = tail_offsets()
 SQUASH_GUIDE = (0.0, 2.6, 0.0)   # the diamond's middle, above the ball
 SQUASH_SIZE = 0.18
 BALL_GUIDE = 1.2                 # the ball's circle's radius
-FLOOR_BOX = (-7.5, 5.5, -1.5, 1.5)   # x0 x1 z0 z1
-WALL_TOP = 6.0
+# The floor runs under the tail's tip while the ball waits at tx -3 (about
+# x = -9.5) and past the end of the skid; the wall stands above the tail's
+# highest swing (about 7.3, in the big hop) so the tail never pokes over it.
+FLOOR_BOX = (-10.5, 5.5, -1.5, 1.5)   # x0 x1 z0 z1
+WALL_TOP = 8.0
 FRAMES = (1, 70)
 AVARS = ["rx", "ry", "rz", "sx", "sy", "sz", "tx", "ty", "tz"]
 
@@ -217,21 +259,27 @@ class Mesh:
                 k = (j + 1) % around
                 self.face(a[j], b[j], b[k], a[k])
 
-    def sweep(self, root, s0, s1, around=32, step=0.025):
+    def sweep(self, root, s0, s1, around=32, step=0.035):
         """The tail from s0 to s1 along it, root the point on its line at
-        s0: rings of section(), each normal worked out from its neighbours.
-        A ring that shrinks to nothing closes the end."""
+        s0: rings of section() across tail_axis(), each normal worked out
+        from its neighbours. A ring that shrinks to nothing closes the end."""
         n = max(2, math.ceil((s1 - s0) / step))
+        ax = tail_axis()
+        up = (ax[1], -ax[0], 0.0)       # square to the axis, toward +Y
         grid = []
         for i in range(n + 1):
             s = s0 + (s1 - s0) * i / n
             mid, half, depth = section(s)
-            x = root[0] - (s - s0)
-            grid.append([(x, root[1] + mid + half * math.cos(2 * math.pi * j / around),
-                          root[2] + depth * math.sin(2 * math.pi * j / around)) for j in range(around)])
+            ring = []
+            for j in range(around):
+                th = 2 * math.pi * j / around
+                h, z = mid + half * math.cos(th), depth * math.sin(th)
+                ring.append(tuple(root[k] + (s - s0) * ax[k] + h * up[k] for k in range(2)) + (root[2] + z,))
+            grid.append(ring)
         ids = []
         for i, ring in enumerate(grid):
             row = []
+            centre = tuple(sum(q[k] for q in ring) / around for k in range(3))
             for j, p in enumerate(ring):
                 a = grid[min(i + 1, n)][j]
                 b = grid[max(i - 1, 0)][j]
@@ -239,7 +287,6 @@ class Mesh:
                 d = ring[(j - 1) % around]
                 along, round_ = sub(a, b), sub(c, d)
                 normal = cross(round_, along)
-                centre = (p[0], sum(q[1] for q in ring) / around, root[2])
                 if dot(normal, sub(p, centre)) < 0:
                     normal = tuple(-v for v in normal)
                 if dot(normal, normal) < 1e-12:
@@ -250,10 +297,10 @@ class Mesh:
             for j in range(around):
                 k = (j + 1) % around
                 self.face(a[j], b[j], b[k], a[k])
-        for row, out in ((ids[0], 1.0), (ids[-1], -1.0)):
+        for row, out in ((ids[0], -1.0), (ids[-1], 1.0)):
             ring = [self.points[i] for i in row]
             c = tuple(sum(q[k] for q in ring) / around for k in range(3))
-            cap = self.add(c, (out, 0.0, 0.0))
+            cap = self.add(c, tuple(out * v for v in ax))
             for j in range(around):
                 self.face(cap, row[j], row[(j + 1) % around])
 
@@ -344,7 +391,7 @@ def mover(name, mesh, ctrl):
     ]
 
 
-SKIN_BLEND = 0.29    # half the length over which a joint's weight slides: half a piece, so it never stops sliding
+SKIN_BLEND = 0.71    # half the length over which a joint's weight slides: half a piece, so it never stops sliding
 
 
 def smooth(u):
@@ -527,17 +574,21 @@ def rig():
     tail = Mesh()
     tail.sweep(roots[0], 0.0, tail_end())
     indices, weights = [], []
-    for p in tail.points:
-        ids, ws = skin_weights(roots[0][0] - p[0])
+    ax = tail_axis()
+    along = [sum((p[k] - roots[0][k]) * ax[k] for k in range(3)) for p in tail.points]
+    for s in along:
+        ids, ws = skin_weights(s)
         indices += ids
         weights += ws
     # Every circle has to clear the tail at its root, or a click on it
     # would land on the tail.
-    for i, ((name, root, length, ring), at) in enumerate(zip(TAIL, roots)):
+    starts = [0.0]
+    for _name, _root, length, _ring in TAIL[:-1]:
+        starts.append(starts[-1] + length)
+    for i, ((name, root, length, ring), at, s0) in enumerate(zip(TAIL, roots, starts)):
         if i == 0:
             continue
-        reach = max(math.hypot(p[1] - at[1], p[2] - at[2])
-                    for p in tail.points if abs(p[0] - at[0]) < 0.06)
+        reach = max(math.dist(p, at) for p, s in zip(tail.points, along) if abs(s - s0) < 0.06)
         assert ring > reach + 0.05, f"{name}'s circle ({ring}) is inside the tail ({reach:.3f})"
 
     lines = [
@@ -545,8 +596,8 @@ def rig():
         "(",
         '    """',
         "    The ball-with-a-tail course's character: a glossy red ball with a",
-        "    white band, big eyes and brows, and a big tail that flares out",
-        "    and tapers to a hooked point, out of its left side, skinned to four",
+        "    white band, big eyes and brows, and a long tail that swells out",
+        "    fatter than the ball and tapers to a fine point, out of its left side, skinned to four",
         "    tail controls. Written by",
         "    tutorial/balltail/tools/make_starter.py.",
         "",
@@ -560,7 +611,7 @@ def rig():
         "",
         "    The ball is 2 units across, on the ground at y = 0 (Y up), facing",
         "    +Z, its eyes turned a little toward +X; the tail reaches to about",
-        "    x = -4.",
+        "    x = -6.5.",
         '    """',
         '    defaultPrim = "BallTailAsset"',
         f"    endTimeCode = {FRAMES[1]}",
