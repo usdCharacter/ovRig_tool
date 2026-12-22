@@ -9,7 +9,7 @@
 //! none. [`App::run_headless`]
 //! drives frames without a window, which is what CI and the tests use.
 
-use ovrig_core::{Session, StageRequest, Step, TextReply, TextRequest};
+use ovrig_core::{SelectMode, Session, StageRequest, Step, TextReply, TextRequest};
 use ovrig_input::{Action, Gesture, GestureRecognizer, InputMap, KeyChord, TextInput};
 use ovrig_overlay::DrawList;
 use ovrig_render::{raster, Backend, Image, NativeWindow, PresentApi, PresentOptions};
@@ -742,6 +742,9 @@ impl App {
                     if slow {
                         history.was_slow(landed.step != Step::Undo);
                     }
+                    if matches!(landed.step, Step::Undo | Step::Redo) {
+                        self.drop_gone();
+                    }
                     self.commits.landed += u64::from(new);
                 }
                 // An undo's refusal is a sentence of its own.
@@ -754,6 +757,14 @@ impl App {
         }
         self.replay();
         Ok(())
+    }
+
+    /// Takes out of the selection what an undo or a redo took off the
+    /// stage: a prim that is not there answers nothing asked of it.
+    fn drop_gone(&mut self) {
+        let mut gone = self.session.selection.items().to_vec();
+        gone.retain(|prim| self.scene.prim_info(*prim).is_none());
+        self.session.selection.apply(SelectMode::Remove, &gone);
     }
 
     /// Reports an input the app could not carry out and carries on: on
@@ -2499,9 +2510,16 @@ mod tests {
         let added = app.scene.path_id("/Rig/Deform/Body_smooth").unwrap();
         assert_eq!(app.session.selection.items(), &[added]);
         assert_eq!(app.session.history.undo_depth(), 1);
+        // Undone, it is gone from the selection too, and what is still
+        // there is not.
+        let hand = app.scene.path_id("/Rig/Arm_L/hand_ctl").unwrap();
+        app.session
+            .selection
+            .apply(ovrig_core::SelectMode::Replace, &[hand, added]);
         app.key(&KeyChord::ctrl("z")).unwrap();
         app.wait_for_commits().unwrap();
         assert_eq!(on_body(&mut app), 3);
+        assert_eq!(app.session.selection.items(), &[hand]);
     }
 
     #[test]
