@@ -1238,16 +1238,16 @@ impl Gizmo {
     }
 
     /// Closes the number field and sets what was typed. What is no step
-    /// changes nothing and is said.
-    fn take_number(&mut self, session: &mut Session) {
+    /// changes nothing and is said; returns false for it.
+    fn take_number(&mut self, session: &mut Session) -> bool {
         let Some((name, field)) = self.typing.take() else {
-            return;
+            return true;
         };
         let typed = field.text().trim();
         let typed = typed.trim_end_matches("deg").trim_end_matches('\u{b0}');
         let typed = typed.trim();
         if typed.is_empty() {
-            return;
+            return true;
         }
         let (least, most) = NUMBER_RANGE;
         match typed
@@ -1267,6 +1267,7 @@ impl Gizmo {
                         .number(name)
                         .map_or(String::new(), |v| plain(*v))
                 ));
+                false
             }
         }
     }
@@ -1299,6 +1300,7 @@ impl Gizmo {
                 {
                     hits.push(mover.prim);
                 }
+                true
             }
         }
         for control in crate::touch_pose::controls_in_rect(ctx.scene, ctx.session, ctx.view, rect) {
@@ -1520,7 +1522,14 @@ impl Tool for Gizmo {
         match field.apply(input) {
             TextOutcome::Editing => {}
             TextOutcome::Cancelled => self.typing = None,
-            TextOutcome::Submitted(_) => self.take_number(ctx.session),
+            TextOutcome::Submitted(_) => {
+                // What is no step stays, to be put right: with the field
+                // gone, the next keys would be hotkeys.
+                let kept = self.typing.clone();
+                if !self.take_number(ctx.session) {
+                    self.typing = kept;
+                }
+            }
         }
         Ok(true)
     }
@@ -2026,7 +2035,6 @@ mod tests {
             assert!(gizmo.wants_text());
             gizmo.on_text(c, &TextInput::Insert(text.into())).unwrap();
             gizmo.on_text(c, &TextInput::Submit).unwrap();
-            assert!(!gizmo.wants_text());
         };
         set(&mut gizmo, &mut c, "gizmo.translate_step", "2.5");
         set(&mut gizmo, &mut c, "gizmo.angle_step", "30 deg");
@@ -2037,12 +2045,14 @@ mod tests {
             [s.translate_step, s.angle_step, s.scale_step, s.grid_size],
             [2.5, 30.0, 0.25, 10.0]
         );
-        assert!(c.session.said.is_none());
-        // What is no step stays out and is said.
+        assert!(c.session.said.is_none() && !gizmo.wants_text());
+        // What is no step stays out and is said, and the field stays.
         for wrong in ["0", "-3", "wide"] {
             set(&mut gizmo, &mut c, "gizmo.grid_size", wrong);
             assert_eq!(gizmo.settings.grid_size, 10.0);
             assert!(c.session.said.take().unwrap().contains("still 10"));
+            assert!(gizmo.wants_text());
+            gizmo.on_text(&mut c, &TextInput::Cancel).unwrap();
         }
         // A press elsewhere takes the value as Enter does.
         gizmo.on_command(&mut c, "gizmo.grid_size").unwrap();

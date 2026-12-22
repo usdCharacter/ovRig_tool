@@ -37,7 +37,7 @@
 //! Replaces: the usdview prim menu's "Add mover" entries.
 
 use crate::deformer_toggles::{focus, short_type, Act};
-use crate::pane_field::{self, Naming, Renamed};
+use crate::pane_field::{self, Naming};
 use crate::{Tool, ToolContext, ToolInfo};
 use ovrig_core::{Command, SelectMode, Session, Transaction, WORKING};
 use ovrig_input::{Gesture, TextInput};
@@ -161,8 +161,6 @@ enum Sent {
         past: PathId,
         earlier: bool,
     },
-    /// One has another name, so another path.
-    Renamed(Renamed),
 }
 
 /// The tool: what the menu last read of the mesh it is about.
@@ -466,14 +464,35 @@ impl Operators {
         }
     }
 
-    /// Closes the rename field and gives the operator what was typed. A
-    /// name left empty, or as it was, renames nothing.
-    fn take_name(&mut self, ctx: &mut ToolContext<'_>) {
-        let Some(naming) = self.naming.take() else {
+    /// Gives the operator the name that was typed.
+    fn take_name(&mut self, ctx: &mut ToolContext<'_>, left: bool) {
+        let Some(naming) = self.naming.as_mut() else {
             return;
         };
-        if let Some(renamed) = naming.take(ctx) {
-            self.expect(ctx.session, Sent::Renamed(renamed));
+        let waits = if left {
+            naming.leave(ctx)
+        } else {
+            naming.send(ctx)
+        };
+        if !waits {
+            self.naming = None;
+        } else if self.deformers.len() >= MANY {
+            ctx.session.said = Some(WORKING.into());
+        }
+    }
+
+    /// Closes the rename field once the scene has taken the name.
+    fn name_answered(&mut self, session: &mut Session) {
+        let answer = self.naming.as_mut().and_then(|n| n.answer(session));
+        let Some(renamed) = answer else {
+            return;
+        };
+        self.naming = None;
+        if let Some(renamed) = renamed {
+            if self.open == Some(renamed.was) {
+                self.open = Some(renamed.prim);
+            }
+            renamed.landed(session);
         }
     }
 
@@ -523,12 +542,6 @@ impl Operators {
                 } else {
                     format!("{moved} was moved, but the rig still runs things in the order it did: Undo puts it back")
                 });
-            }
-            Sent::Renamed(renamed) => {
-                if self.open == Some(renamed.was) {
-                    self.open = Some(renamed.prim);
-                }
-                renamed.landed(session);
             }
         }
     }
@@ -676,6 +689,7 @@ impl Tool for Operators {
         Ok(self
             .naming
             .as_ref()
+            .filter(|n| n.open())
             .is_some_and(|n| pane_field::over(&n.field, ctx.view.rect, at)))
     }
 
@@ -688,27 +702,30 @@ impl Tool for Operators {
                 }
             }
         }
+        self.name_answered(ctx.session);
         if !Self::on(ctx.session) {
             self.naming = None;
         }
-        if let Some(naming) = &self.naming {
+        if let Some(naming) = self.naming.as_ref().filter(|n| n.open()) {
             pane_field::draw(&naming.field, ctx.view.rect, viewport);
         }
         Ok(())
     }
 
     fn wants_text(&self) -> bool {
-        self.naming.is_some()
+        self.naming.as_ref().is_some_and(Naming::open)
     }
 
     fn on_text(&mut self, ctx: &mut ToolContext<'_>, input: &TextInput) -> Result<bool> {
-        let Some(naming) = self.naming.as_mut() else {
+        self.name_answered(ctx.session);
+        let Some(naming) = self.naming.as_mut().filter(|n| n.open()) else {
             return Ok(false);
         };
         match naming.field.apply(input) {
             TextOutcome::Editing => {}
+            TextOutcome::Cancelled if naming.cancel() => {}
             TextOutcome::Cancelled => self.naming = None,
-            TextOutcome::Submitted(_) => self.take_name(ctx),
+            TextOutcome::Submitted(_) => self.take_name(ctx, false),
         }
         Ok(true)
     }
@@ -720,7 +737,7 @@ impl Tool for Operators {
             .zip(position)
             .is_some_and(|(n, at)| pane_field::over(&n.field, ctx.view.rect, at));
         if !on_it {
-            self.take_name(ctx);
+            self.take_name(ctx, true);
         }
     }
 
@@ -1103,12 +1120,14 @@ mod tests {
             &mut r,
             &[TextInput::Insert("swell".into()), TextInput::Submit],
         );
-        assert!(!r.tool.wants_text());
+        // The field has the keyboard until the scene has answered.
+        assert!(r.tool.wants_text());
         assert_eq!(
             r.session.outbox[0].transaction.label,
             "Rename bulge to swell"
         );
         land(&mut r).unwrap();
+        assert!(!r.tool.wants_text());
         let swell = r.scene.path_id("/Rig/Deform/swell").unwrap();
         assert_eq!(r.session.selection.items(), [swell]);
         assert!(r.session.said.take().unwrap().starts_with("Renamed to"));
@@ -1132,6 +1151,40 @@ mod tests {
         assert!(error.message.contains("there is a skin"), "{error:?}");
         assert_eq!(r.session.said, None);
         assert_eq!(listed(&mut r), ["skin", "swell", "smooth"]);
+        assert!(!r.tool.wants_text());
+    }
+
+    #[test]
+    fn a_refused_name_keeps_its_field_to_be_put_right() {
+        let mut r = rig();
+        aim(&mut r, "/Rig/Deform/bulge");
+        let rename = of(&mut r, "rename", "bulge");
+        for wrong in ["skin", "9 bad"] {
+            run(&mut r, &rename).unwrap();
+            typed(
+                &mut r,
+                &[TextInput::Insert(wrong.into()), TextInput::Submit],
+            );
+            land(&mut r).unwrap_err();
+            assert!(r.tool.wants_text());
+        }
+        // A press elsewhere drops the name that was refused.
+        let mut ctx = ToolContext {
+            session: &mut r.session,
+            scene: &mut r.scene,
+            view: &r.view,
+        };
+        r.tool.leave(&mut ctx, Some(Vec2::new(5.0, 500.0)));
+        assert!(r.session.outbox.is_empty() && !r.tool.wants_text());
+        // Put right, it is taken.
+        run(&mut r, &rename).unwrap();
+        let (skin, enter) = (TextInput::Insert("skin".into()), TextInput::Submit);
+        typed(&mut r, &[skin, enter.clone()]);
+        land(&mut r).unwrap_err();
+        typed(&mut r, &[TextInput::Insert("ny".into()), enter]);
+        land(&mut r).unwrap();
+        assert!(!r.tool.wants_text());
+        assert_eq!(listed(&mut r), ["skin", "skinny", "smooth"]);
     }
 
     #[test]

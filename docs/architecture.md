@@ -706,6 +706,11 @@ stack, follow it in the same undo step. It is all or nothing: the commit is
 refused, saying why, when another layer (the session's deformer toggles
 included) or a variant has a part of the prim, when an arc or a text value
 names it, when it is a root prim, or when the name is taken or no identifier.
+A name that is refused stays in its field under the notice that says why, to
+be put right, and the field has the keyboard until the scene has answered, so
+no letter of the next try is a hotkey; Escape or a tap elsewhere gives it up.
+The other fields that can be refused (a layer's name or influence, a gizmo
+step, the graph editor's, an end of the frame range) stay open the same way.
 Files the stage does not hold and muted layers are not looked at, which the
 notice says. On a rig of 30 deformers or more, where the rig takes seconds to
 build again, the tool says "Working..." (`ovrig_core::WORKING`) on the frame

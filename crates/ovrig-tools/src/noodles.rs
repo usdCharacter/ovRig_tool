@@ -20,7 +20,7 @@
 //! Replaces: plugin/usdNoodles (usdNoodles model, viewmodel, views, node
 //! libraries, hotbox, minimap, status; the GL renderer).
 
-use crate::pane_field::{self, Naming, Renamed};
+use crate::pane_field::{self, Naming};
 use crate::{dock, outliner};
 use crate::{Tool, ToolContext, ToolInfo};
 use ovrig_core::{Command, SelectMode, Session, Transaction};
@@ -515,9 +515,6 @@ pub struct Noodles {
     creating: Option<Creating>,
     /// The open rename field.
     naming: Option<Naming>,
-    /// A rename on its way to the scene, and how many steps there were to
-    /// undo before it.
-    renamed: Option<(Renamed, usize)>,
     /// The link last walked along, as its owner and target, and whether
     /// that was with the wire: the way back takes the same one.
     walked: Option<((PathId, PathId), bool)>,
@@ -755,7 +752,6 @@ impl Noodles {
             pointer: Vec2::new(0.0, 0.0),
             creating: None,
             naming: None,
-            renamed: None,
             walked: None,
             note: None,
             followed: None,
@@ -2513,24 +2509,31 @@ impl Noodles {
         ctx.session.selection.apply(SelectMode::Replace, &[]);
     }
 
-    /// Closes the rename field and gives the node what was typed.
-    fn take_name(&mut self, ctx: &mut ToolContext<'_>) {
-        let depth = ctx.session.history.undo_depth();
-        let naming = self.naming.take();
-        if let Some(renamed) = naming.and_then(|naming| naming.take(ctx)) {
-            self.renamed = Some((renamed, depth));
+    /// Gives the node the name that was typed.
+    fn take_name(&mut self, ctx: &mut ToolContext<'_>, left: bool) {
+        let waits = self.naming.as_mut().is_some_and(|naming| {
+            if left {
+                naming.leave(ctx)
+            } else {
+                naming.send(ctx)
+            }
+        });
+        if !waits {
+            self.naming = None;
         }
     }
 
-    /// The scene has taken the rename, or has said why not: what was kept
-    /// here about the node goes with its new name.
+    /// Closes the rename field once the scene has taken the name: what was
+    /// kept here about the node goes with its new name.
     fn name_landed(&mut self, session: &mut Session) {
-        let Some((renamed, depth)) = self.renamed.take() else {
+        let answer = self.naming.as_mut().and_then(|n| n.answer(session));
+        let Some(renamed) = answer else {
             return;
         };
-        if session.history.undo_depth() == depth {
+        self.naming = None;
+        let Some(renamed) = renamed else {
             return;
-        }
+        };
         let (was, now) = (renamed.was, renamed.prim);
         if let Some(shut) = self.collapsed.remove(&was) {
             self.collapsed.insert(now, shut);
@@ -2879,7 +2882,7 @@ impl Tool for Noodles {
         };
         let on_field = |at| {
             let naming = self.naming.as_ref();
-            naming.is_some_and(|n| pane_field::over(&n.field, area, at))
+            naming.is_some_and(|n| n.open() && pane_field::over(&n.field, area, at))
         };
         if pressed.is_some_and(on_field) {
             return Ok(true);
@@ -2992,9 +2995,7 @@ impl Tool for Noodles {
             return Ok(());
         }
         self.shown = true;
-        if ctx.session.outbox.is_empty() {
-            self.name_landed(ctx.session);
-        }
+        self.name_landed(ctx.session);
         // The outliner in a window of its own leaves the whole pane.
         self.area = if ctx.session.undocked.contains(ovrig_core::Panel::Outliner) {
             viewport.rect
@@ -3031,14 +3032,14 @@ impl Tool for Noodles {
         }
         viewport.editor_overlay = list;
         viewport.claims.push(self.area);
-        if let Some(naming) = &self.naming {
+        if let Some(naming) = self.naming.as_ref().filter(|n| n.open()) {
             pane_field::draw(&naming.field, self.area, viewport);
         }
         Ok(())
     }
 
     fn wants_text(&self) -> bool {
-        self.creating.is_some() || self.naming.is_some()
+        self.creating.is_some() || self.naming.as_ref().is_some_and(Naming::open)
     }
 
     fn leave(&mut self, ctx: &mut ToolContext<'_>, position: Option<Vec2>) {
@@ -3048,7 +3049,7 @@ impl Tool for Noodles {
             .zip(position)
             .is_some_and(|(n, at)| pane_field::over(&n.field, self.area, at));
         if !on_it {
-            self.take_name(ctx);
+            self.take_name(ctx, true);
         }
     }
 
@@ -3058,11 +3059,13 @@ impl Tool for Noodles {
     }
 
     fn on_text(&mut self, ctx: &mut ToolContext<'_>, input: &TextInput) -> Result<bool> {
-        if let Some(naming) = self.naming.as_mut() {
+        self.name_landed(ctx.session);
+        if let Some(naming) = self.naming.as_mut().filter(|n| n.open()) {
             match naming.field.apply(input) {
                 TextOutcome::Editing => {}
+                TextOutcome::Cancelled if naming.cancel() => {}
                 TextOutcome::Cancelled => self.naming = None,
-                TextOutcome::Submitted(_) => self.take_name(ctx),
+                TextOutcome::Submitted(_) => self.take_name(ctx, false),
             }
             return Ok(true);
         }
@@ -3623,6 +3626,43 @@ mod tests {
         rig.scene.undo().unwrap();
         rig.draw();
         assert!(rig.tool.nodes().iter().any(|n| n.prim.name == name));
+    }
+
+    #[test]
+    fn a_refused_name_keeps_its_field_to_be_put_right() {
+        let mut rig = Rig::new();
+        rig.command("noodles.create");
+        let mut ctx = ToolContext {
+            session: &mut rig.session,
+            scene: &mut rig.scene,
+            view: &view(),
+        };
+        rig.tool.create(&mut ctx, "Scope One").unwrap();
+        rig.draw();
+        assert!(rig.command("noodles.rename"));
+        let submit = |rig: &mut Rig, text: &str| {
+            for input in [
+                TextInput::SelectAll,
+                TextInput::Insert(text.into()),
+                TextInput::Submit,
+            ] {
+                let mut ctx = ToolContext {
+                    session: &mut rig.session,
+                    scene: &mut rig.scene,
+                    view: &view(),
+                };
+                assert!(rig.tool.on_text(&mut ctx, &input).unwrap());
+            }
+            let landed = ovrig_scene::land_here(&mut rig.scene, &mut rig.session);
+            rig.draw();
+            landed
+        };
+        assert!(submit(&mut rig, "9 bad").is_err());
+        assert!(rig.tool.wants_text());
+        submit(&mut rig, "Renamed").unwrap();
+        assert!(!rig.tool.wants_text());
+        let names = rig.tool.nodes().iter().map(|n| n.prim.name.clone());
+        assert!(names.into_iter().any(|name| name.ends_with("Renamed")));
     }
 
     #[test]
