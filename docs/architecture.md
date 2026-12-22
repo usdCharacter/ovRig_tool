@@ -1044,8 +1044,8 @@ written to the edit target, and the frame range grows to hold them. Time
 samples, splines with their tangents and loops, value clips and animation
 layers are all read. A channel the take holds still is keyed at the join
 where it differs; one it does not touch is left alone. The take's own file is
-not written. The edit target must be stronger than the take, so its own row
-is not in the ring. Arrays with no keys and prims the stage does not have are
+not written. The edit target must be stronger than the take, so neither its
+own row nor that of a layer holding it as a sublayer is in the ring. Arrays with no keys and prims the stage does not have are
 left out, and the notice counts them. `ovrig_scene_append_plan` answers what
 a join would do before it is made.
 

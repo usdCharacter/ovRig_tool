@@ -6,6 +6,7 @@
 #include "pxr/usd/sdf/changeBlock.h"
 #include "pxr/usd/sdf/layerUtils.h"
 #include "pxr/usd/usd/prim.h"
+#include "pxr/usd/usd/primDefinition.h"
 #include "pxr/usd/usd/primRange.h"
 #include "pxr/usd/usd/stagePopulationMask.h"
 #include "pxr/usd/usd/tokens.h"
@@ -211,71 +212,93 @@ Within(double time, double from, double to)
     return time >= from - kSameTime && time <= to + kSameTime;
 }
 
-// The spline with the repeats of its extrapolation between its last key and
-// `until` as keys, and nothing repeating.
+// The spline with the repeats of its extrapolation from `from` to `until` as
+// keys. A side with such repeats is left holding.
 TsSpline
-Unrolled(const TsSpline &spline, double until)
+Unrolled(const TsSpline &spline, double from, double until)
 {
-    if (spline.IsEmpty() || !spline.HasExtrapolatingLoops()) {
+    if (spline.IsEmpty()) {
+        return spline;
+    }
+    const double first = spline.GetKnots().begin()->GetTime();
+    const double last = spline.GetKnots().rbegin()->GetTime();
+    const bool pre = spline.GetPreExtrapolation().IsLooping() && from < first;
+    const bool post = spline.GetPostExtrapolation().IsLooping() && until > last;
+    if (!pre && !post) {
         return spline;
     }
     TsSpline out = spline;
-    const double first = spline.GetKnots().begin()->GetTime();
-    const double last = spline.GetKnots().rbegin()->GetTime();
-    if (spline.GetPostExtrapolation().IsLooping()) {
-        if (until > last) {
-            out.SetKnots(
-                spline.GetKnotsWithLoopsBaked(GfInterval(first, until)));
-        }
+    out.SetKnots(spline.GetKnotsWithLoopsBaked(
+        GfInterval(pre ? from : first, post ? until : last)));
+    if (pre) {
+        out.SetPreExtrapolation(TsExtrapolation(TsExtrapHeld));
+    }
+    if (post) {
         out.SetPostExtrapolation(TsExtrapolation(TsExtrapHeld));
     }
     return out;
 }
 
 // The curve below up to the frame before `start`, then the take, then what
-// the curve below holds past the take's end.
+// the curve below holds past the take's end. `begin` is the stage's first
+// frame.
 TsSpline
 JoinCurves(const Take &below, TsSpline take, double start, double end,
-           const TfType &type)
+           double begin, const TfType &type)
 {
     const double before = start - 1.0;
-    TsSpline out = Unrolled(AsSpline(below, type), before);
-    double value = out.IsEmpty() ? std::numeric_limits<double>::quiet_NaN()
-                                 : CurveValue(out, before);
-    if (out.IsEmpty() && !below.still.IsEmpty()) {
-        value = VtValue::Cast<double>(below.still)
-                    .GetWithDefault<double>(
-                        std::numeric_limits<double>::quiet_NaN());
+    TsSpline out = AsSpline(below, type);
+    if (!out.IsEmpty()) {
+        const double first = out.GetKnots().begin()->GetTime();
+        const double last = out.GetKnots().rbegin()->GetTime();
+        TsExtrapolation lead = out.GetPreExtrapolation();
+        // What repeats before the curve is the curve, not the take with it.
+        const bool whole = last < start - kSameTime;
+        out = Unrolled(out, whole ? std::min(before, first) : begin, before);
+        if (whole && lead.IsLooping() && before >= first) {
+            if (!lead.loopBoundaryTime) {
+                lead.loopBoundaryTime = last;
+            }
+            out.SetPreExtrapolation(lead);
+        }
+        EdgeKey(&out, before);
+    } else if (!below.still.IsEmpty()) {
+        const double value = VtValue::Cast<double>(below.still)
+                                 .GetWithDefault<double>(
+                                     std::numeric_limits<double>::quiet_NaN());
+        if (std::isfinite(value)) {
+            AuthorKey(&out, before, value);
+        }
     }
-    if (std::isfinite(value)) {
-        AuthorKey(&out, before, value);
+    const double first = take.GetKnots().begin()->GetTime();
+    TsExtrapolation after = take.GetPostExtrapolation();
+    const TsKnotMap stood = out.GetKnots();
+    const bool goesOn =
+        !stood.empty() && stood.rbegin()->GetTime() > end + kSameTime;
+    if (goesOn) {
+        EdgeKey(&out, stood.lower_bound(end + kSameTime)->GetTime());
     }
-    for (const TsKnot &knot : TsKnotMap(out.GetKnots())) {
+    for (const TsKnot &knot : stood) {
         if (Within(knot.GetTime(), start, end)) {
             out.RemoveKnot(knot.GetTime());
         }
     }
-    const bool goesOn =
-        !out.IsEmpty() && out.GetKnots().rbegin()->GetTime() > end;
-    const double first = take.GetKnots().begin()->GetTime();
-    const double last = take.GetKnots().rbegin()->GetTime();
     // The take is all there is between its first key and its last, on every
     // attribute it holds: one whose keys start later or stop sooner shows
     // what it does in the take, not a way there from the keys around it.
-    TsExtrapolation after = take.GetPostExtrapolation();
-    const double atStart = CurveValue(take, start);
-    const double atEnd = CurveValue(take, end);
-    if (first > start + kSameTime && std::isfinite(atStart)) {
-        AuthorKey(&take, start, atStart);
-    }
-    if (goesOn && last < end - kSameTime && std::isfinite(atEnd)) {
-        AuthorKey(&take, end, atEnd);
-    }
     if (out.IsEmpty()) {
         out.SetPreExtrapolation(take.GetPreExtrapolation());
+    } else {
+        take = Unrolled(take, start, goesOn ? end : start);
+        EdgeKey(&take, start);
+        if (goesOn) {
+            EdgeKey(&take, end);
+        }
     }
     for (const TsKnot &knot : take.GetKnots()) {
-        out.SetKnot(knot);
+        if (Within(knot.GetTime(), start, knot.GetTime())) {
+            out.SetKnot(knot);
+        }
     }
     if (!goesOn) {
         // What repeats after the take is the take.
@@ -410,8 +433,24 @@ PlanAppend(const UsdStageRefPtr &stage, const SdfLayerRefPtr &source,
                              nullptr) &&
             stage->GetPrimAtPath(path)) {
             const SdfPath at = path.AppendProperty(name);
-            Pair pair{at, ReadTake(prim.GetAttribute(name), when), Take()};
-            pair.below.still = off;
+            Pair pair{at, Take(), Take()};
+            if (paths.count(at)) {
+                pair.take = ReadTake(prim.GetAttribute(name), when);
+            } else {
+                // Nothing the stage says of it is the take's.
+                prim.GetPrimDefinition().GetAttributeFallbackValue(
+                    name, &pair.take.still);
+            }
+            // An earlier join left its own keys in a layer that stays.
+            const UsdPrim under = beside.without->GetPrimAtPath(path);
+            const UsdAttribute there =
+                under ? under.GetAttribute(name) : UsdAttribute();
+            if (there) {
+                pair.below = ReadTake(there);
+            }
+            if (!pair.below.Animated()) {
+                pair.below.still = off;
+            }
             switches.insert(at);
             switches.insert(path);
             pairs.push_back(std::move(pair));
@@ -479,10 +518,14 @@ PlanAppend(const UsdStageRefPtr &stage, const SdfLayerRefPtr &source,
         channel.variability = SdfVariabilityVarying;
         channel.custom = attr.IsCustom();
         channel.curve = pair.take.spline || pair.below.spline;
-        if (switches.count(pair.path) && shown > out->end + kSameTime) {
+        if (switches.count(pair.path) && !pair.below.spline &&
+            shown > out->end + kSameTime) {
             // What goes on after the take goes on without its layers.
-            pair.below.samples = {{out->start - 1.0, pair.below.still},
-                                  {out->end + 1.0, pair.below.still}};
+            Samples &keys = pair.below.samples;
+            for (const double edge : {out->start - 1.0, out->end + 1.0}) {
+                keys.emplace(edge, keys.empty() ? pair.below.still
+                                                : Between(attr, keys, edge));
+            }
         }
         if (!pair.take.Animated()) {
             // It holds while the take plays.
@@ -492,8 +535,8 @@ PlanAppend(const UsdStageRefPtr &stage, const SdfLayerRefPtr &source,
             const TfType type = channel.type.GetType();
             const TsSpline take =
                 MappedSpline(AsSpline(pair.take, type), type, 1.0, 0.0, shift);
-            channel.spline =
-                JoinCurves(pair.below, take, out->start, out->end, type);
+            channel.spline = JoinCurves(pair.below, take, out->start, out->end,
+                                        stage->GetStartTimeCode(), type);
         } else {
             Samples take;
             for (auto &[time, value] : pair.take.samples) {

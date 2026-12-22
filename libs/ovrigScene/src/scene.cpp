@@ -9271,6 +9271,21 @@ ovrig_scene_append_plan(ovrig_scene_t *scene, uint32_t layer_index, double time,
                     entry->name + " is the layer edits go to; send edits to "
                                   "another layer to append it there");
     }
+    // A layer that sublayers the edit target has the target's keys as its own.
+    for (uint32_t i = 0; const auto *row = scene->LayerAt(i); ++i) {
+        if (!row->info.edit_target) {
+            continue;
+        }
+        for (uint32_t up = row->info.parent;
+             const auto *over = scene->LayerAt(up); up = over->info.parent) {
+            if (up == layer_index) {
+                return Fail(OVRIG_INVALID_ARGUMENT,
+                            entry->name + " holds " + row->name +
+                                ", the layer edits go to; send edits to a "
+                                "layer outside it to append it there");
+            }
+        }
+    }
     ovrig::AppendPlan plan;
     std::string why;
     if (!ovrig::PlanAppend(scene->stage, entry->layer,

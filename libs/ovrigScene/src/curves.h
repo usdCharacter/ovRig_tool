@@ -84,6 +84,11 @@ double CurveValue(const TsSpline &spline, double time);
 // curved segment; a key already there keeps its shape and takes the value.
 void AuthorKey(TsSpline *spline, double time, double value);
 
+// Keys the curve at `time` where it is, keeping its shape, and fixes the
+// tangents beside the key: what is keyed or taken out past it moves nothing on
+// this side of it.
+void EdgeKey(TsSpline *spline, double time);
+
 // Keys an attribute of any other animated type holds, by time.
 using Samples = std::map<double, VtValue>;
 

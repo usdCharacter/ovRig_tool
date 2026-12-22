@@ -18,6 +18,7 @@
 #include <fstream>
 #include <functional>
 #include <limits>
+#include <map>
 #include <set>
 #include <sstream>
 #include <string>
@@ -1945,6 +1946,135 @@ CheckStackEdits(const char *scratchArg)
 // Joining takes that are more than keys on one set of attributes: channels
 // that start late, values with no keys, repeats, value clips, sublayers of the
 // take and animation layers. Then what leaves the stage with edits unsaved.
+// A join changes no frame before it, and plays the take as it is from it on:
+// curves of every kind, cut between keys, before them and after them.
+void
+CheckJoinedCurves(const char *scratchArg)
+{
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::u8path(scratchArg) / "joined_curves";
+    std::error_code ignored;
+    fs::remove_all(dir, ignored);
+    fs::create_directories(dir, ignored);
+    const auto write = [&](const char *name, const std::string &text) {
+        std::ofstream(dir / name, std::ios::binary) << text;
+    };
+    // Each attribute's curve below, and in the take.
+    const std::vector<std::array<std::string, 3>> curves = {
+        {"line", "1: 0; post linear,\n10: 3; post linear,\n20: 0,",
+         "1: 0; post linear,\n12: -2; post linear,\n24: -1,"},
+        {"runOn", "post: linear,\n1: 0; post linear,\n5: 1; post linear,",
+         "pre: linear,\n8: 0; post linear,\n12: 4; post linear,"},
+        {"loops", "post: loop reset,\n1: 0; post linear,\n5: 4,",
+         "pre: loop repeat,\npost: loop oscillate,\n8: 0; post linear,\n"
+         "12: 4,"},
+        {"leadIn", "pre: loop reset,\n4: 0; post linear,\n9: 5,",
+         "1: 2; post held,\n9: 7,"},
+        {"eased",
+         "1: 0; pre (1, 0, autoEase); post curve (1, 0, autoEase),\n"
+         "9: 5; pre (1, 0, autoEase); post curve (1, 0, autoEase),\n"
+         "14: 1; pre (1, 0, autoEase); post curve (1, 0, autoEase),\n"
+         "20: 8; pre (1, 0, autoEase); post curve (1, 0, autoEase),",
+         "3: 0; pre (1, 0, autoEase); post curve (1, 0, autoEase),\n"
+         "10: 6; pre (1, 0, autoEase); post curve (1, 0, autoEase),\n"
+         "20: 2; pre (1, 0, autoEase); post curve (1, 0, autoEase),"},
+        {"bezier", "1: 0; post curve (3, 1),\n20: 6; pre (4, -0.5),",
+         "2: 1; post curve (2, 2),\n22: 3; pre (5, 0),"},
+        {"late", "15: 1; post linear,\n20: 2,", "18: 4; post linear,\n24: 0,"},
+        {"stepped", "1: 0; post held,\n8: 3; post held,\n16: 5,",
+         "5: 1; post held,\n14: 2,"},
+    };
+    std::string under = "#usda 1.1\ndef Xform \"A\"\n{\n";
+    std::string take = "#usda 1.1\nover \"A\"\n{\n";
+    for (const auto &[name, below, own] : curves) {
+        under += "custom double " + name + ".spline = {\n" + below + "\n}\n";
+        take += "custom double " + name + ".spline = {\n" + own + "\n}\n";
+    }
+    write("polish.usda", "#usda 1.0\n");
+    write("under.usda", under + "}\n");
+    write("take.usda", take + "}\n");
+    write("root.usda",
+          "#usda 1.0\n(\n    startTimeCode = 1\n    endTimeCode = 24\n"
+          "    subLayers = [@./polish.usda@, @./take.usda@, @./under.usda@]\n"
+          ")\n");
+    ovrig_scene_desc_t desc;
+    std::memset(&desc, 0, sizeof(desc));
+    desc.abi_version = OVRIG_ABI_VERSION;
+    const std::string root = (dir / "root.usda").generic_u8string();
+    desc.root_layer = Str(root.c_str());
+    ovrig_scene_t *scene = nullptr;
+    if (ovrig_scene_open(&desc, &scene) != OVRIG_OK || !scene) {
+        Check(false, "the stage of curves opens");
+        return;
+    }
+    const auto index = [&](const char *name) {
+        uint32_t count = 0;
+        ovrig_scene_layers(scene, nullptr, 0, &count);
+        std::vector<ovrig_layer_info_t> all(count);
+        ovrig_scene_layers(scene, all.data(), count, &count);
+        for (uint32_t i = 0; i < all.size(); ++i) {
+            if (Of(all[i].name) == name) {
+                return i;
+            }
+        }
+        return UINT32_MAX;
+    };
+    // Every attribute from one frame on, a half frame apart.
+    const auto shown = [&](double from, double to) {
+        std::map<std::string, std::vector<double>> out;
+        for (double time = from; time <= to; time += 0.5) {
+            ovrig_scene_set_time(scene, time);
+            for (const auto &curve : curves) {
+                double v = std::nan("");
+                uint32_t n = 0;
+                ovrig_scene_attribute_value(
+                    scene, Id(scene, ("/A." + curve[0]).c_str()), &v, 1, &n);
+                out[curve[0]].push_back(v);
+            }
+        }
+        return out;
+    };
+    const auto same = [](const auto &a, const auto &b, double from) {
+        bool all = true;
+        for (const auto &[name, values] : a) {
+            for (size_t i = 0; i < values.size(); ++i) {
+                const double other = b.at(name)[i];
+                if (!(std::fabs(values[i] - other) < 1e-5)) {
+                    std::fprintf(stderr, "%s at %g is %g, not %g\n",
+                                 name.c_str(), from + 0.5 * double(i),
+                                 values[i], other);
+                    all = false;
+                    break;
+                }
+            }
+        }
+        return all;
+    };
+    const auto alone = shown(1.0, 40.0);
+    ovrig_scene_set_layer_muted(scene, index("take.usda"), true);
+    ovrig_scene_set_edit_target(scene, index("polish.usda"));
+    for (const double start : {25.0, 15.0, 12.0, 4.0, 30.0}) {
+        const auto before = shown(1.0, start - 1.0);
+        ovrig_edit_t *edit = nullptr;
+        ovrig_scene_begin_edit(scene, Str("Append"), &edit);
+        ovrig_edit_append_layer(edit, index("take.usda"), start);
+        Check(ovrig_edit_commit(edit) == OVRIG_OK, "a take of curves joins");
+        const std::string at = " joined at " + std::to_string(int(start));
+        Check(same(shown(1.0, start - 1.0), before, 1.0),
+              ("no frame before the take changes," + at).c_str());
+        // The curves below that go on past the take's end take over there.
+        const double run = start == 25.0 || start == 30.0 ? 40.0 : 24.0;
+        auto want = alone;
+        for (auto &[name, values] : want) {
+            values.resize(size_t((run - 1.0) * 2.0) + 1);
+        }
+        Check(same(shown(start, start + run - 1.0), want, start),
+              ("the take plays as it is," + at).c_str());
+        Check(ovrig_scene_undo(scene) == OVRIG_OK, "and undoes");
+    }
+    ovrig_scene_close(scene);
+}
+
 void
 CheckJoinedTakes(const char *scratchArg)
 {
@@ -2092,6 +2222,20 @@ CheckJoinedTakes(const char *scratchArg)
           "the clips of a take are part of it");
     Check(append("polish.usda", after) == OVRIG_INVALID_ARGUMENT,
           "a layer is not joined to itself");
+    Check(append("take.usda", after) == OVRIG_OK &&
+              append("take.usda", after) == OVRIG_OK &&
+              at("/AnimLayers/Fix.rigExec:influence", 20.0, 0.0) &&
+              at("/AnimLayers/Fix.rigExec:influence", 32.0, 1.0) &&
+              at("/AnimLayers/Fix.rigExec:influence", 45.0, 1.0) &&
+              ovrig_scene_undo(scene) == OVRIG_OK &&
+              ovrig_scene_undo(scene) == OVRIG_OK,
+          "a take joined twice keeps its animation layer on");
+    ovrig_scene_set_edit_target(scene, index("body.usda"));
+    Check(append("take.usda", after) == OVRIG_INVALID_ARGUMENT &&
+              Of(ovrig_scene_last_error()).find("take.usda holds body.usda") !=
+                  std::string::npos,
+          "nor to one it sublayers");
+    ovrig_scene_set_edit_target(scene, index("polish.usda"));
 
     const auto stack = [&](const char *name, ovrig_sublayer_op_t what,
                            const char *path = "") {
@@ -7907,6 +8051,7 @@ main(int argc, char **argv)
         CheckWeakerKeys(argv[10]);
         CheckStackEdits(argv[10]);
         CheckJoinedTakes(argv[10]);
+        CheckJoinedCurves(argv[10]);
         CheckUnderStronger(argv[10], argv[7]);
     }
     {

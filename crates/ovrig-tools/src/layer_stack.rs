@@ -637,9 +637,16 @@ impl LayerStack {
                 .map(|(act, label)| MenuItem::new(&format!("{id}.{act}.{i}"), label))
                 .collect::<Vec<_>>()
         };
-        // The layer edits go to is the one the rest are joined to.
+        // The layer edits go to is the one the rest are joined to; those
+        // that sublayer it already have its keys.
+        let mut into = Vec::new();
+        let mut up = self.layers.iter().position(|l| l.edit_target);
+        while let Some(i) = up {
+            into.push(i);
+            up = self.layers[i].parent;
+        }
         let takes: Vec<MenuItem> = subs()
-            .filter(|(_, l)| !l.missing && !l.edit_target)
+            .filter(|(i, l)| !l.missing && !into.contains(i))
             .map(|(i, l)| {
                 let when = [
                     ("append", "After the last key"),
@@ -1321,6 +1328,16 @@ mod tests {
             takes(tool.as_ref(), &session),
             ["rig.usda", "rig_face.usda", "model.usda"]
         );
+        // Nor one that sublayers it: rig.usda has the face layer's keys.
+        let mut ctx = ToolContext {
+            session: &mut session,
+            scene: &mut scene,
+            view: &Default::default(),
+        };
+        assert!(tool.on_command(&mut ctx, "layer_stack.target.3").unwrap());
+        ovrig_scene::land_here(&mut scene, &mut session).unwrap();
+        run(&mut tool, &mut scene, &mut session);
+        assert_eq!(takes(tool.as_ref(), &session), ["anim.usda", "model.usda"]);
     }
 
     #[test]

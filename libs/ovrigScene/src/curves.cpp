@@ -1110,6 +1110,77 @@ AuthorKey(TsSpline *spline, double time, double value)
     }
 }
 
+namespace {
+
+// Eased tangents as they stand now, so that no key put in or taken out next
+// to the knot moves them.
+void
+FixTangents(TsSpline *spline, double time)
+{
+    TsKnot knot;
+    if (!spline->GetKnot(time, &knot)) {
+        return;
+    }
+    if (knot.GetPreTanAlgorithm() == TsTangentAlgorithmAutoEase) {
+        const double slope = PreSlope(knot);
+        const TsTime width = knot.GetPreTanWidth();
+        knot.SetPreTanAlgorithm(TsTangentAlgorithmCustom);
+        SetPreSlope(&knot, slope);
+        knot.SetPreTanWidth(width);
+    }
+    if (knot.GetPostTanAlgorithm() == TsTangentAlgorithmAutoEase) {
+        const double slope = PostSlope(knot);
+        const TsTime width = knot.GetPostTanWidth();
+        knot.SetPostTanAlgorithm(TsTangentAlgorithmCustom);
+        SetPostSlope(&knot, slope);
+        knot.SetPostTanWidth(width);
+    }
+    spline->SetKnot(knot);
+}
+
+} // namespace
+
+void
+EdgeKey(TsSpline *spline, double time)
+{
+    const double value = CurveValue(*spline, time);
+    if (spline->IsEmpty() || !std::isfinite(value)) {
+        return;
+    }
+    TsKnot knot, before, after;
+    if (FindKnot(*spline, time, &knot)) {
+        FixTangents(spline, knot.GetTime());
+        return;
+    }
+    bool hasBefore = false, hasAfter = false;
+    Neighbours(*spline, time, &before, &hasBefore, &after, &hasAfter);
+    if (hasBefore) {
+        FixTangents(spline, before.GetTime());
+        spline->GetKnot(before.GetTime(), &before);
+    }
+    if (hasAfter) {
+        FixTangents(spline, after.GetTime());
+        spline->GetKnot(after.GetTime(), &after);
+    }
+    const bool between = hasBefore && hasAfter;
+    if (between && SplitCurve(spline, before, true, after, true, time, value)) {
+        FixTangents(spline, time);
+        return;
+    }
+    // Before the first key and after the last the curve runs straight; a
+    // stepped segment stays stepped.
+    const bool held = between && before.GetNextInterpolation() == TsInterpHeld;
+    if (hasBefore && !hasAfter) {
+        before.SetNextInterpolation(TsInterpLinear);
+        spline->SetKnot(before);
+    }
+    knot = TsKnot(spline->GetValueType());
+    knot.SetTime(time);
+    knot.SetNextInterpolation(held ? TsInterpHeld : TsInterpLinear);
+    SetKnotValue(&knot, value);
+    spline->SetKnot(knot);
+}
+
 bool
 ReadCurveOp(const ovrig_curve_op_t *raw, CurveOp *out)
 {
