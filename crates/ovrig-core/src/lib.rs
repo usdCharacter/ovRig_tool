@@ -342,6 +342,9 @@ pub enum Step {
     Undo,
     /// Do the last undone step again. The transaction is empty.
     Redo,
+    /// Mute the layer at an index of the scene's list, or bring it back.
+    /// No step of the history; the transaction is empty.
+    Mute(u32, bool),
 }
 
 /// A transaction left for the scene to take once the interaction that made
@@ -358,6 +361,41 @@ pub struct Commit {
     /// Whether it is a new step, or goes back or forward one. An undo can
     /// take the scene as long as the edit did, so it goes the same way.
     pub step: Step,
+}
+
+impl Commit {
+    /// Whether it changes what the stage is made of and not just its
+    /// values: a big rig is then built anew, which takes seconds.
+    pub fn rebuilds(&self) -> bool {
+        matches!(self.step, Step::Mute(..))
+            || self.transaction.commands.iter().any(|command| {
+                matches!(
+                    command,
+                    Command::SetTargets { .. }
+                        | Command::DefinePrim { .. }
+                        | Command::RemovePrim { .. }
+                        | Command::AddOperator { .. }
+                        | Command::RemovePrimSpec { .. }
+                        | Command::AddArc { .. }
+                        | Command::SetVariant { .. }
+                        | Command::RemoveArc { .. }
+                        | Command::MoveArc { .. }
+                        | Command::CreateAttribute { .. }
+                        | Command::SetActive { .. }
+                        | Command::MoveChild { .. }
+                        | Command::RenamePrim { .. }
+                        | Command::MoveInto { .. }
+                ) || matches!(
+                    command,
+                    Command::AnimLayer { edit, .. } if !matches!(
+                        edit,
+                        AnimLayerEdit::Activate
+                            | AnimLayerEdit::Rename { .. }
+                            | AnimLayerEdit::Color(_)
+                    )
+                )
+            })
+    }
 }
 
 /// The Rust side of the undo history: labels for the HUD and the cursor. The
@@ -400,6 +438,7 @@ impl UndoHistory {
             Step::Do => self.record(label),
             Step::Undo => _ = self.undo(),
             Step::Redo => _ = self.redo(),
+            Step::Mute(..) => self.touch(),
         }
     }
 
@@ -888,6 +927,19 @@ impl Session {
             transaction,
             release,
             step: Step::Do,
+        });
+    }
+
+    /// Leaves a layer for the scene to mute or to bring back, as an edit is
+    /// left: the stage composes anew without it.
+    pub fn mute_layer(&mut self, layer: u32, muted: bool) {
+        self.outbox.push(Commit {
+            transaction: Transaction {
+                label: String::new(),
+                commands: Vec::new(),
+            },
+            release: false,
+            step: Step::Mute(layer, muted),
         });
     }
 

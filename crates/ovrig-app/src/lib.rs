@@ -309,6 +309,11 @@ pub struct App {
     notice: Option<(String, f64)>,
     /// The note is a tool's word on what it did, not a refusal.
     notice_calm: bool,
+    /// What a tool said of the commit "Working…" stands for.
+    said_after: Option<String>,
+    /// The stage has had a rig that takes seconds to build: with it, or the
+    /// layer it is in, switched off nothing else tells that it comes back.
+    big_rig: bool,
     clock: f64,
     /// The panels in windows of their own, as the app keeps them.
     panels: std::collections::BTreeMap<Panel, panels::PanelView>,
@@ -399,6 +404,8 @@ impl App {
             chrome_list: DrawList::default(),
             notice: None,
             notice_calm: false,
+            said_after: None,
+            big_rig: false,
             clock: 0.0,
             panels: Default::default(),
             dock_hint: None,
@@ -429,14 +436,31 @@ impl App {
         }
     }
 
-    /// Hands over what an input committed, at once: but a commit whose
-    /// tool said it takes a while waits for the end of the next frame,
-    /// which draws that word. The frames after it are that one held.
+    /// Hands over what an input committed, at once: but one that builds a
+    /// big rig anew, or whose tool said it takes a while, waits for the end
+    /// of the next frame, which draws that word. The frames after it are
+    /// that one held.
     fn launch_input(&mut self) -> Result<()> {
+        self.warn_of_rebuild();
         if self.word_waits() {
             return Ok(());
         }
         self.launch()
+    }
+
+    /// Says "Working…" of a waiting commit that builds a big rig anew. What
+    /// its tool had to say of it instead is said once it has landed.
+    fn warn_of_rebuild(&mut self) {
+        if self.busy() || !self.session.outbox.iter().any(|c| c.rebuilds()) {
+            return;
+        }
+        self.big_rig |= self.scene.deformers().len() >= ovrig_tools::operators::MANY;
+        if self.big_rig {
+            let said = self.session.said.replace(ovrig_core::WORKING.into());
+            if let Some(said) = said.filter(|said| said != ovrig_core::WORKING) {
+                self.said_after = Some(said);
+            }
+        }
     }
 
     /// Whether a commit waits for the frame that draws "Working…".
@@ -682,6 +706,8 @@ impl App {
         self.key_lane = Default::default();
         self.recognizer = GestureRecognizer::default();
         self.held.clear();
+        self.said_after = None;
+        self.big_rig = false;
         // The new session has every panel docked.
         self.panels.clear();
         self.warmed = 0;
@@ -724,22 +750,31 @@ impl App {
             ovrig_scene::text_answered(&mut self.session, &request, reply);
         }
         self.commits.longest = self.commits.longest.max(since.elapsed().as_secs_f64());
-        if self.notice() == Some(ovrig_core::WORKING) {
+        let mut worked = self.notice() == Some(ovrig_core::WORKING);
+        if worked {
             self.notice = None;
         }
         // Landed with no frame between, as headless runs do.
         if self.session.said.as_deref() == Some(ovrig_core::WORKING) {
             self.session.said = None;
+            worked = true;
         }
-        // Steps that went together share the time, so none is blamed.
-        let slow = flight.landed.len() == 1 && since.elapsed().as_secs_f64() > SLOW_STEP_SECONDS;
+        // Steps that went together share the time, so none is blamed. One
+        // that said it takes a while may do so only on the way back, as a
+        // rig switched off does.
+        let slow = flight.landed.len() == 1
+            && (worked || since.elapsed().as_secs_f64() > SLOW_STEP_SECONDS);
+        let said = self.said_after.take();
+        if self.session.said.is_none() && flight.landed.iter().all(|l| l.result.is_ok()) {
+            self.session.said = said;
+        }
         for landed in flight.landed {
             let new = landed.step == Step::Do;
             match landed.result {
                 Ok(()) => {
                     let history = &mut self.session.history;
                     history.took(landed.step, landed.label);
-                    if slow {
+                    if slow && !matches!(landed.step, Step::Mute(..)) {
                         history.was_slow(landed.step != Step::Undo);
                     }
                     if matches!(landed.step, Step::Undo | Step::Redo) {
@@ -1894,6 +1929,7 @@ impl App {
         self.session.undocked.docked.clear();
         self.host
             .draw(&mut self.session, self.scene.as_mut(), &mut self.viewport)?;
+        self.warn_of_rebuild();
         if let Some(text) = self.session.said.take() {
             self.say(&text);
         }
@@ -2054,6 +2090,72 @@ mod tests {
         assert_eq!(app.notice(), None);
         assert_eq!(app.commit_log().landed, 1);
         assert_eq!(app.session.history.redo_depth(), 1, "the undo came after");
+    }
+
+    #[test]
+    fn a_commit_that_builds_a_big_rig_anew_says_working() {
+        let (mut app, body) = app_over_the_body("rig.rig");
+        let add = |name: usize| ovrig_core::Command::AddOperator {
+            path: format!("/Rig/Deform/more{name}"),
+            type_name: "RigExecSmoothMover".into(),
+            mesh: body,
+            after: None,
+        };
+        let switch = |app: &mut App| {
+            let skin = app.scene.path_id("/Rig/Deform/skin").unwrap();
+            app.session.commit(
+                ovrig_core::Transaction {
+                    label: "Deactivate skin".into(),
+                    commands: vec![ovrig_core::Command::SetActive {
+                        prim: skin,
+                        active: false,
+                    }],
+                },
+                false,
+            );
+            app.session.said = Some("skin is off".into());
+        };
+        // A small rig is quick, and what the tool says is said.
+        switch(&mut app);
+        app.launch_input().unwrap();
+        assert!(app.busy());
+        app.wait_for_commits().unwrap();
+        app.frame(0.1, 0.1).unwrap();
+        assert_eq!(app.notice(), Some("skin is off"));
+
+        app.scene
+            .apply(&ovrig_core::Transaction {
+                label: "Add".into(),
+                commands: (0..ovrig_tools::operators::MANY).map(add).collect(),
+            })
+            .unwrap();
+        app.session.history.record("Add");
+        switch(&mut app);
+        app.launch_input().unwrap();
+        assert!(!app.busy(), "the word is not drawn yet");
+        app.frame(0.2, 0.1).unwrap();
+        assert!(app.busy());
+        assert_eq!(app.notice(), Some(ovrig_core::WORKING));
+        app.wait_for_commits().unwrap();
+        app.frame(0.3, 0.1).unwrap();
+        assert_eq!(app.notice(), Some("skin is off"), "said once it is so");
+        // The way back takes as long, and says so.
+        app.key(&KeyChord::ctrl("z")).unwrap();
+        assert!(!app.busy());
+        app.frame(0.4, 0.1).unwrap();
+        assert_eq!(app.notice(), Some(ovrig_core::WORKING));
+        app.wait_for_commits().unwrap();
+        assert_eq!(app.notice(), None);
+
+        // A layer muted is no undo step, and as slow.
+        let steps = app.session.history.undo_depth();
+        app.session.mute_layer(1, true);
+        app.launch_input().unwrap();
+        app.frame(0.5, 0.1).unwrap();
+        assert_eq!(app.notice(), Some(ovrig_core::WORKING));
+        app.wait_for_commits().unwrap();
+        assert!(app.scene.layer_tree()[1].muted);
+        assert_eq!(app.session.history.undo_depth(), steps);
     }
 
     #[test]

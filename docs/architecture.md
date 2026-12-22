@@ -403,8 +403,19 @@ the rig rebuild as much as the edit did. `Session::step_back` leaves the step
 on the same outbox, so two quick presses undo two steps, in order with what
 else is waiting. A step that took the scene more than 0.4 seconds to make is
 marked slow in the history, and says "Working..." before it is undone or
-redone. Most edits that are not the end of a drag (a typed value, a menu
-command) are still applied where they are made. On the biped the frame a gizmo drag ends in went from 75 ms to
+redone. So does an edit that has a big rig built anew, whichever tool makes
+it: one that changes what the stage is made of and not just its values
+(`Commit::rebuilds`), on a stage that has had 30 deformers or more. The app
+says the word (`App::warn_of_rebuild`), draws it, and then lets the scene go;
+what the tool had to say of the edit is said once it has landed. Such edits
+all go on the outbox: an operator added, a prim removed, renamed, moved, put in another order or
+switched off, an arc, a variant, a connection, an edit of the animation layer
+stack, and a layer muted (`Session::mute_layer`, a commit that is no undo
+step). An edit that only writes a value (a field, a switch) is mostly still
+applied where it is made, and so is a new node of the graph, whose place
+hangs on how tall it turns out: beside a big rig the tool says the word and
+makes it on the next frame. A prim that an undo or a redo took off the stage
+leaves the selection too. On the biped the frame a gizmo drag ends in went from 75 ms to
 7 ms, with the scene away for 5 to 8 frames and the frame it comes back in
 at 40 ms, which is what any frame that changes the pose and the overlay
 costs there.
@@ -990,7 +1001,8 @@ In Rig: Prim and Layer, `ovrig-tools::layer_stack` draws the sublayer tree
 in the viewport, one row per layer indented under its parent. The dot at the
 left of a row mutes or unmutes the layer and everything it sublayers, and a
 tap on the rest of the row makes it the edit target; Unmute all in the
-marking menu's Layers ring turns every muted layer back on; the marking menu's
+marking menu's Layers ring turns every muted layer back on, those a layer
+brings with it included, and says how many once they are; the marking menu's
 Anim Layers ring does the same for pen and touch. The tree, the opinions
 and the arcs share the room the outliner leaves (`layer_stack::Column`):
 side by side in a wide window, one under the other in a narrow one, never
@@ -1111,8 +1123,9 @@ Next or Add, and a strongest or weakest toggle as buttons. A file or a prim
 that is not there, and a file with no default prim, are refused with the
 reason, and Next or Add once more keeps them anyway, since the target may be
 made later. A prim path typed without its leading slash is refused with
-that reason. The form takes the keyboard while it is open, as Text entry
-describes, and every tap and drag on it.
+that reason. The form closes when the scene has added the arc, and stays, to
+be put right, when it refuses it. The form takes the keyboard while it is
+open, as Text entry describes, and every tap and drag on it.
 
 ## Avar HUD
 

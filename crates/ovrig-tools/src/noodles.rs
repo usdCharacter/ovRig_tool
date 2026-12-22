@@ -20,10 +20,11 @@
 //! Replaces: plugin/usdNoodles (usdNoodles model, viewmodel, views, node
 //! libraries, hotbox, minimap, status; the GL renderer).
 
+use crate::operators::MANY;
 use crate::pane_field::{self, Naming};
 use crate::{dock, outliner};
 use crate::{Tool, ToolContext, ToolInfo};
-use ovrig_core::{Command, SelectMode, Session, Transaction};
+use ovrig_core::{Command, SelectMode, Session, Transaction, WORKING};
 use ovrig_graph::{Link, NodeGraph, NodeSpec};
 use ovrig_input::{Gesture, TextInput};
 use ovrig_overlay::text::{FieldHit, TextField, TextOutcome};
@@ -475,6 +476,9 @@ struct Creating {
     place: Vec2,
     /// Where the field is drawn.
     origin: Vec2,
+    /// The type to make once "Working…" is on the screen, and whether a
+    /// frame has drawn that.
+    waits: Option<(String, bool)>,
 }
 
 /// What is under a point.
@@ -1434,10 +1438,18 @@ impl Noodles {
             .map(Hit::Wire)
     }
 
+    /// Leaves an edit for the scene to take: one in a big rig takes a while.
+    /// What the graph shows stays as it was dragged until it has landed.
     fn apply(&mut self, ctx: &mut ToolContext<'_>, label: String, commands: Vec<Command>) {
         if commands.is_empty() {
             return;
         }
+        self.note = None;
+        ctx.session.commit(Transaction { label, commands }, false);
+    }
+
+    /// Makes an edit at once, for one that goes on from what it did.
+    fn apply_now(&mut self, ctx: &mut ToolContext<'_>, label: String, commands: Vec<Command>) {
         match ctx.scene.apply(&Transaction {
             label: label.clone(),
             commands,
@@ -1683,8 +1695,33 @@ impl Noodles {
                 at.y.min(self.area.max.y - 260.0)
                     .max(self.area.min.y + 44.0),
             ),
+            waits: None,
         });
         self.note = None;
+    }
+
+    /// Makes the node after a frame that says so, where the scene has a big
+    /// rig to build anew for it: it is made here and not on the outbox,
+    /// since where it goes shows only once it is there.
+    fn create_waiting(&mut self, ctx: &mut ToolContext<'_>) -> Result<()> {
+        let waits = self.creating.as_mut().and_then(|c| c.waits.as_mut());
+        let Some((typed, drawn)) = waits else {
+            return Ok(());
+        };
+        if !std::mem::replace(drawn, true) {
+            return Ok(());
+        }
+        let typed = typed.clone();
+        self.create(ctx, &typed)?;
+        // Takes "Working…" down, which an undo of it is to say as well.
+        ctx.session.said = Some(match &self.note {
+            Some(refused) => refused.clone(),
+            None => format!("Created {typed}"),
+        });
+        if self.note.is_none() {
+            ctx.session.history.was_slow(true);
+        }
+        Ok(())
     }
 
     fn create(&mut self, ctx: &mut ToolContext<'_>, typed: &str) -> Result<()> {
@@ -1707,6 +1744,13 @@ impl Noodles {
             self.note = Some(format!("no prim type like '{}'", typed.trim()));
             return Ok(());
         };
+        if creating.waits.is_none() && ctx.scene.deformers().len() >= MANY {
+            ctx.session.said = Some(WORKING.into());
+            if let Some(creating) = self.creating.as_mut() {
+                creating.waits = Some((type_name, false));
+            }
+            return Ok(());
+        }
         let place = creating.place;
         self.creating = None;
         let base = type_name
@@ -1733,7 +1777,7 @@ impl Noodles {
         // How tall a node is shows once its prim is there. Where it would
         // cover another it is made again at the nearest place it does not.
         let label = format!("Create {name}");
-        self.apply(ctx, label.clone(), commands);
+        self.apply_now(ctx, label.clone(), commands);
         if self.note.is_none() {
             self.rebuild(ctx.scene)?;
             let made = self.nodes.iter().position(|node| node.prim.path == prim);
@@ -1743,7 +1787,7 @@ impl Noodles {
                 ctx.session.history.undo();
                 let mut commands = define;
                 commands.extend(Self::place_commands(ctx.scene, prim, &path, false, spot)?);
-                self.apply(ctx, label, commands);
+                self.apply_now(ctx, label, commands);
             }
         }
         if self.note.is_none() {
@@ -3026,6 +3070,7 @@ impl Tool for Noodles {
         }
         self.shown = true;
         self.name_landed(ctx.session);
+        self.create_waiting(ctx)?;
         // The outliner in a window of its own leaves the whole pane.
         self.area = if ctx.session.undocked.contains(ovrig_core::Panel::Outliner) {
             viewport.rect
@@ -3253,8 +3298,14 @@ mod tests {
                     &gesture,
                 )
                 .unwrap();
+            self.land();
             self.draw();
             taken
+        }
+
+        /// Has the scene take what the tool left for it, as the app does.
+        fn land(&mut self) {
+            ovrig_scene::land_here(&mut self.scene, &mut self.session).unwrap();
         }
 
         fn command(&mut self, command: &str) -> bool {
@@ -3269,6 +3320,7 @@ mod tests {
                     command,
                 )
                 .unwrap();
+            self.land();
             self.draw();
             taken
         }
@@ -3554,6 +3606,43 @@ mod tests {
         rig.draw();
         assert_eq!(rig.node(&name).at, before);
         assert!(!rig.node(&name).placed);
+    }
+
+    #[test]
+    fn a_node_made_beside_a_big_rig_says_working_first() {
+        let mut rig = Rig::new();
+        let mesh = rig.scene.path_id("/Model/Body").unwrap();
+        let add = |i: usize| Command::AddOperator {
+            path: format!("/Rig/Deform/more{i}"),
+            type_name: "RigExecSmoothMover".into(),
+            mesh,
+            after: None,
+        };
+        rig.scene
+            .apply(&Transaction {
+                label: "Add".into(),
+                commands: (0..MANY).map(add).collect(),
+            })
+            .unwrap();
+        rig.draw();
+        let kind = rig.scene.prim_types()[0].clone();
+        rig.command("noodles.create");
+        let depth = rig.session.history.undo_depth();
+        let mut ctx = ToolContext {
+            session: &mut rig.session,
+            scene: &mut rig.scene,
+            view: &view(),
+        };
+        rig.tool.create(&mut ctx, &kind).unwrap();
+        assert_eq!(rig.session.said.take().as_deref(), Some(WORKING));
+        // The frame that draws the word makes nothing, the next one does.
+        rig.draw();
+        assert_eq!(rig.session.history.undo_depth(), depth);
+        rig.draw();
+        assert_eq!(rig.session.history.undo_depth(), depth + 1);
+        assert_ne!(rig.session.said.take().as_deref(), Some(WORKING));
+        assert!(rig.session.history.next_is_slow(false));
+        assert!(!rig.tool.wants_text());
     }
 
     #[test]

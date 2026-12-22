@@ -286,13 +286,7 @@ pub fn edit_label(arc: &CompositionArc, edit: ArcEdit) -> String {
 }
 
 /// Removes or moves one arc in its own layer as one undo step.
-pub fn edit_arc(
-    scene: &mut dyn Scene,
-    session: &mut Session,
-    prim: PathId,
-    arc: &CompositionArc,
-    edit: ArcEdit,
-) -> Result<()> {
+pub fn edit_arc(session: &mut Session, prim: PathId, arc: &CompositionArc, edit: ArcEdit) {
     let layer = arc.layer as u32;
     let command = match edit {
         ArcEdit::Remove => Command::RemoveArc {
@@ -311,33 +305,28 @@ pub fn edit_arc(
             stronger: edit == ArcEdit::Stronger,
         },
     };
-    let label = edit_label(arc, edit);
-    scene.apply(&Transaction {
-        label: label.clone(),
-        commands: vec![command],
-    })?;
-    session.history.record(label);
-    Ok(())
+    session.commit(
+        Transaction {
+            label: edit_label(arc, edit),
+            commands: vec![command],
+        },
+        false,
+    );
 }
 
 /// Selects a variant in the edit target as one undo step.
-pub fn choose(
-    scene: &mut dyn Scene,
-    session: &mut Session,
-    prim: PathId,
-    variant: &Variant,
-) -> Result<()> {
-    let label = format!("Set {} to {}", variant.set, variant.name);
-    scene.apply(&Transaction {
-        label: label.clone(),
-        commands: vec![Command::SetVariant {
-            prim,
-            set: variant.set.clone(),
-            variant: variant.name.clone(),
-        }],
-    })?;
-    session.history.record(label);
-    Ok(())
+pub fn choose(session: &mut Session, prim: PathId, variant: &Variant) {
+    session.commit(
+        Transaction {
+            label: format!("Set {} to {}", variant.set, variant.name),
+            commands: vec![Command::SetVariant {
+                prim,
+                set: variant.set.clone(),
+                variant: variant.name.clone(),
+            }],
+        },
+        false,
+    );
 }
 
 /// One field of the add form.
@@ -709,12 +698,12 @@ fn absent(form: &Form, scene: &mut dyn Scene, edit_layer: Option<&str>) -> Optio
 pub enum Submitted {
     /// The form stays open, on the same field or the next.
     Open,
-    /// The arc was added, with the undo label.
-    Added(String),
+    /// The arc is left for the scene to add, with the undo label.
+    Sent(String),
 }
 
-/// Accepts the field being typed: on to the next, or the arc is added to
-/// the edit target as one undo step.
+/// Accepts the field being typed: on to the next, or the arc is left for
+/// the scene to add to the edit target as one undo step.
 pub fn submit(form: &mut Form, scene: &mut dyn Scene, session: &mut Session) -> Submitted {
     if let Some(why) = form.problem() {
         form.note = Some(why);
@@ -788,23 +777,17 @@ pub fn submit(form: &mut Form, scene: &mut dyn Scene, session: &mut Session) -> 
         }
     };
     let label = format!("Add {} to {}", arc.kind.noun(), prim_name(&form.path));
-    let applied = scene.apply(&Transaction {
-        label: label.clone(),
-        commands: vec![Command::AddArc {
-            prim: form.prim,
-            arc,
-        }],
-    });
-    match applied {
-        Ok(()) => {
-            session.history.record(label.clone());
-            Submitted::Added(label)
-        }
-        Err(error) => {
-            form.note = Some(error.message);
-            Submitted::Open
-        }
-    }
+    session.commit(
+        Transaction {
+            label: label.clone(),
+            commands: vec![Command::AddArc {
+                prim: form.prim,
+                arc,
+            }],
+        },
+        false,
+    );
+    Submitted::Sent(label)
 }
 
 /// The tool. The lead selection's arcs are read every frame the panel
@@ -815,6 +798,9 @@ struct CompositionArcs {
     arcs: Vec<CompositionArc>,
     variants: Vec<Variant>,
     form: Option<Form>,
+    /// The form's arc is on its way to the scene: the undo steps there were
+    /// before it.
+    sent: Option<usize>,
     /// How many layers the tree above lists, which shares the room.
     layers: usize,
     /// The prim's name, for the header.
@@ -869,14 +855,12 @@ impl CompositionArcs {
     }
 
     /// Shows another variant; the one shown already is left as it is.
-    fn choose(&mut self, ctx: &mut ToolContext<'_>, index: usize) -> Result<()> {
+    fn choose(&mut self, ctx: &mut ToolContext<'_>, index: usize) {
         if let (Some(prim), Some(variant)) = (self.prim, self.variants.get(index)) {
             if !variant.selected {
-                choose(ctx.scene, ctx.session, prim, variant)?;
+                choose(ctx.session, prim, variant);
             }
         }
-        self.refresh(ctx.scene, ctx.session);
-        Ok(())
     }
 
     /// The panel's place.
@@ -889,12 +873,10 @@ impl CompositionArcs {
         self.top = top.clamp(0, last) as usize;
     }
 
-    fn edit(&mut self, ctx: &mut ToolContext<'_>, index: usize, edit: ArcEdit) -> Result<()> {
-        if let (Some(prim), Some(arc)) = (self.prim, self.arcs.get(index).cloned()) {
-            edit_arc(ctx.scene, ctx.session, prim, &arc, edit)?;
+    fn edit(&mut self, ctx: &mut ToolContext<'_>, index: usize, edit: ArcEdit) {
+        if let (Some(prim), Some(arc)) = (self.prim, self.arcs.get(index)) {
+            edit_arc(ctx.session, prim, arc, edit);
         }
-        self.refresh(ctx.scene, ctx.session);
-        Ok(())
     }
 
     fn open(&mut self, ctx: &mut ToolContext<'_>, kind: ArcKind) -> Result<()> {
@@ -934,9 +916,22 @@ impl CompositionArcs {
         let Some(form) = self.form.as_mut() else {
             return;
         };
-        if let Submitted::Added(_) = submit(form, ctx.scene, ctx.session) {
-            self.form = None;
-            self.refresh(ctx.scene, ctx.session);
+        let depth = ctx.session.history.undo_depth();
+        if let Submitted::Sent(_) = submit(form, ctx.scene, ctx.session) {
+            self.sent = Some(depth);
+        }
+    }
+
+    /// Closes the form once the scene has added its arc. One that was
+    /// refused stays to be put right: the notice says why.
+    fn arc_landed(&mut self, session: &Session) {
+        if !session.outbox.is_empty() {
+            return;
+        }
+        if let Some(depth) = self.sent.take() {
+            if session.history.undo_depth() != depth {
+                self.form = None;
+            }
         }
     }
 
@@ -1185,10 +1180,10 @@ impl Tool for CompositionArcs {
                 Some(kind) => self.open(ctx, *kind)?,
                 None => return Ok(false),
             },
-            "stronger" => self.edit(ctx, index, ArcEdit::Stronger)?,
-            "weaker" => self.edit(ctx, index, ArcEdit::Weaker)?,
-            "remove" => self.edit(ctx, index, ArcEdit::Remove)?,
-            "variant" => self.choose(ctx, index)?,
+            "stronger" => self.edit(ctx, index, ArcEdit::Stronger),
+            "weaker" => self.edit(ctx, index, ArcEdit::Weaker),
+            "remove" => self.edit(ctx, index, ArcEdit::Remove),
+            "variant" => self.choose(ctx, index),
             _ => return Ok(false),
         }
         Ok(true)
@@ -1241,7 +1236,7 @@ impl Tool for CompositionArcs {
             None => return Ok(false),
             Some(Hit::Panel) => return Ok(true),
             Some(Hit::Choice(i)) => {
-                self.choose(ctx, i)?;
+                self.choose(ctx, i);
                 return Ok(true);
             }
             Some(Hit::Arc(i)) => {
@@ -1255,7 +1250,7 @@ impl Tool for CompositionArcs {
             Some(Hit::Weaker(i)) => (i, ArcEdit::Weaker),
             Some(Hit::Remove(i)) => (i, ArcEdit::Remove),
         };
-        self.edit(ctx, edit.0, edit.1)?;
+        self.edit(ctx, edit.0, edit.1);
         Ok(true)
     }
 
@@ -1267,6 +1262,7 @@ impl Tool for CompositionArcs {
             self.form = None;
             return Ok(());
         }
+        self.arc_landed(ctx.session);
         self.refresh(ctx.scene, ctx.session);
         let pane = viewport.rect;
         let mut list = std::mem::take(&mut viewport.editor_overlay);
@@ -1295,6 +1291,7 @@ impl Tool for CompositionArcs {
     }
 
     fn on_text(&mut self, ctx: &mut ToolContext<'_>, input: &TextInput) -> Result<bool> {
+        self.arc_landed(ctx.session);
         let Some(form) = self.form.as_mut() else {
             return Ok(false);
         };
@@ -1359,6 +1356,13 @@ mod tests {
             (rect.min.x + rect.max.x) * 0.5,
             (rect.min.y + rect.max.y) * 0.5,
         )
+    }
+
+    /// What the app does after an edit: lands it, and draws a frame.
+    fn landed(tool: &mut Box<dyn Tool>, ctx: &mut ToolContext<'_>) {
+        let _ = ovrig_scene::land_here(ctx.scene, ctx.session);
+        let mut viewport = Viewport::new(Box::new(NullRenderer::new(1200, 800)), 1200, 800);
+        tool.draw(ctx, &mut viewport).unwrap();
     }
 
     fn typed(tool: &mut Box<dyn Tool>, ctx: &mut ToolContext<'_>, text: &str) {
@@ -1474,6 +1478,13 @@ mod tests {
         assert!(tool.wants_text());
         assert_eq!(targets(ctx.scene, hand), ["/Rig/_class_Ctrl"]);
         typed(&mut tool, &mut ctx, "");
+        // A scene that refuses it leaves the form open to be put right.
+        assert_eq!(ctx.session.outbox.len(), 1);
+        ctx.session.outbox.clear();
+        landed(&mut tool, &mut ctx);
+        assert!(tool.wants_text());
+        typed(&mut tool, &mut ctx, "");
+        landed(&mut tool, &mut ctx);
         assert!(!tool.wants_text(), "added and closed");
         assert_eq!(
             targets(ctx.scene, hand),
@@ -1510,8 +1521,9 @@ mod tests {
         form.arc.append = true;
         assert_eq!(
             submit(&mut form, &mut scene, &mut session),
-            Submitted::Added("Add reference to Body".into())
+            Submitted::Sent("Add reference to Body".into())
         );
+        ovrig_scene::land_here(&mut scene, &mut session).unwrap();
         let added = scene
             .arcs(body)
             .into_iter()
@@ -1547,6 +1559,7 @@ mod tests {
         assert!(tool
             .on_gesture(&mut ctx, &tap(centre(layout.next)))
             .unwrap());
+        landed(&mut tool, &mut ctx);
         assert!(!tool.wants_text());
         let set = ctx
             .scene
@@ -1613,6 +1626,7 @@ mod tests {
         assert!(tool
             .on_gesture(&mut ctx, &tap(centre(cell(first, 1))))
             .unwrap());
+        ovrig_scene::land_here(ctx.scene, ctx.session).unwrap();
         assert_eq!(
             targets(ctx.scene, hand),
             ["/Rig/_class_Ctrl", "/Rig/_class_Arm"]
@@ -1620,6 +1634,7 @@ mod tests {
         assert!(tool
             .on_gesture(&mut ctx, &tap(centre(cell(first, 0))))
             .unwrap());
+        ovrig_scene::land_here(ctx.scene, ctx.session).unwrap();
         assert_eq!(targets(ctx.scene, hand), ["/Rig/_class_Arm"]);
         assert_eq!(
             ctx.session.history.undo(),
@@ -1667,6 +1682,7 @@ mod tests {
         // The set's name, then red, then blue.
         let blue = centre(line_rect(panel, 2));
         assert!(tool.on_gesture(&mut ctx, &tap(blue)).unwrap());
+        ovrig_scene::land_here(ctx.scene, ctx.session).unwrap();
         assert_eq!(shown(ctx.scene), ["blue"]);
         assert_eq!(ctx.session.history.undo(), Some("Set look to blue"));
         ctx.scene.undo().unwrap();
@@ -1674,6 +1690,7 @@ mod tests {
         // The one shown already is no edit: the next undo is an older one.
         let red = centre(line_rect(panel, 1));
         assert!(tool.on_gesture(&mut ctx, &tap(red)).unwrap());
+        assert!(ctx.session.outbox.is_empty());
         assert_eq!(ctx.session.history.undo(), Some("Add"));
 
         let menu = tool.menu_items(ctx.session);
@@ -1685,6 +1702,7 @@ mod tests {
         let labels: Vec<&str> = ring.children.iter().map(|i| i.label.as_str()).collect();
         assert_eq!(labels, ["red (current)", "blue"]);
         assert!(tool.on_command(&mut ctx, &ring.children[1].id).unwrap());
+        ovrig_scene::land_here(ctx.scene, ctx.session).unwrap();
         assert_eq!(shown(ctx.scene), ["blue"]);
     }
 
