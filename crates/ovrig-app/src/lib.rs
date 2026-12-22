@@ -787,6 +787,14 @@ impl App {
                 Err(error) => {
                     self.note(&format!("{}: {error}", landed.label));
                     self.commits.refused += 1;
+                    // It may be the value a save or a close wrote first
+                    // ([`App::settle`]): whoever typed it sees this before
+                    // the stage is saved or left.
+                    self.held.retain(|held| match held {
+                        Held::Close => false,
+                        Held::Command(id) => !id.starts_with("file."),
+                        _ => true,
+                    });
                 }
             }
         }
@@ -3283,6 +3291,66 @@ mod tests {
             assert!(app.scene.file_layers().iter().all(|l| !l.dirty));
             let _ = std::fs::remove_dir_all(dir);
         }
+    }
+
+    #[test]
+    fn a_refused_value_keeps_the_window_open_and_the_file_unsaved() {
+        for close in [true, false] {
+            let (mut app, dir) = file_app("refused_close");
+            until_file(&mut app, "storage=files doc=shot.usda");
+            // What a field left by a close or a save sends, refused as one
+            // under a stronger layer is.
+            app.session.outbox.push(ovrig_core::Commit {
+                transaction: ovrig_core::Transaction {
+                    label: "Set".into(),
+                    commands: vec![ovrig_core::Command::ClearOpinion {
+                        layer: 99,
+                        prim: ovrig_types::PathId(1),
+                        kind: ovrig_types::OpinionKind::Metadata,
+                        key: "kind".into(),
+                    }],
+                },
+                release: false,
+                step: Step::Do,
+            });
+            if close {
+                app.close_requested().unwrap();
+            } else {
+                app.command("file.save").unwrap();
+            }
+            for frame in 0..60 {
+                app.wait_for_stage().unwrap();
+                app.frame(frame as f64 / 60.0, 1.0 / 60.0).unwrap();
+            }
+            assert!(!app.closed());
+            assert_eq!(app.session.saves, 0);
+            assert!(app.notice().is_some_and(|n| n.starts_with("Set: ")));
+            if close {
+                // Asked again, it goes.
+                app.close_requested().unwrap();
+                app.frame(2.0, 0.0).unwrap();
+                assert!(app.closed());
+            }
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    #[test]
+    fn the_window_closes_once_the_save_before_it_is_done() {
+        let (mut app, dir, _) = app_with_a_value_in_a_field("save_close");
+        app.command("file.save").unwrap();
+        app.close_requested().unwrap();
+        for frame in frames_for(SETTLE) {
+            app.wait_for_stage().unwrap();
+            app.frame(frame as f64 / 60.0, 1.0 / 60.0).unwrap();
+            if app.closed() {
+                break;
+            }
+            std::thread::yield_now();
+        }
+        assert!(app.closed());
+        assert_eq!(app.session.saves, 1);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

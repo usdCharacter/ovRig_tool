@@ -208,6 +208,9 @@ pub struct File {
     /// a stage that has no file yet.
     next: Option<Then>,
     deferred: Option<&'static str>,
+    /// The window's close button came while a save was on its way: the app
+    /// is left once it is done, unless it fails or asks something.
+    quit_next: bool,
     looked: u32,
     serial: u32,
     text: text_editor::TextPanel,
@@ -265,6 +268,7 @@ impl File {
             layers: Vec::new(),
             next: None,
             deferred: None,
+            quit_next: false,
             looked: 0,
             serial: 0,
             text: text_editor::TextPanel::new(),
@@ -327,6 +331,7 @@ impl File {
 
     /// Ends the job with what went wrong.
     fn fail(&mut self, session: &mut Session, why: &str) {
+        self.quit_next = false;
         self.job = Job::None;
         match self.panel() {
             Some(panel) => {
@@ -338,6 +343,7 @@ impl File {
     }
 
     fn ask(&mut self, ask: Ask, question: Question) {
+        self.quit_next = false;
         let panel = self
             .browser
             .get_or_insert_with(|| Browser::new(Purpose::Ask));
@@ -968,8 +974,11 @@ impl File {
                         return self.fail(ctx.session, &text);
                     }
                     ctx.session.said = Some(saved);
-                    if let Some(then) = then {
-                        self.go_on(ctx.session, then);
+                    let quit = std::mem::take(&mut self.quit_next);
+                    match then {
+                        Some(then) => self.go_on(ctx.session, then),
+                        None if quit => self.leave(ctx, Then::Quit),
+                        None => {}
                     }
                 }
                 Some(Err(why)) => {
@@ -1419,6 +1428,10 @@ impl Tool for File {
             "file.save" => self.run(ctx, "file.save"),
             "file.save_as" => self.run(ctx, "file.save_as"),
             // The window's close button.
+            "file.quit" if matches!(self.job, Job::SaveCheck { .. } | Job::Saving { .. }) => {
+                self.quit_next = true;
+                Ok(true)
+            }
             "file.quit" if self.busy() => {
                 ctx.session.said = Some("Still working on the last one".into());
                 Ok(true)
