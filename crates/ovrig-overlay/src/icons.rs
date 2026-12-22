@@ -90,7 +90,7 @@ impl Icon {
     /// The icon for a command id, from the words in it. The last matching
     /// word wins, so `graph_editor.delete` is a cross and not a curve.
     pub fn for_command(id: &str) -> Icon {
-        const WORDS: [(&str, Icon); 52] = [
+        const WORDS: [(&str, Icon); 56] = [
             ("gizmo", Icon::Move),
             ("playback", Icon::Play),
             ("workspace", Icon::Tiles),
@@ -113,6 +113,10 @@ impl Icon {
             ("snap", Icon::Magnet),
             ("pivot", Icon::Axes),
             ("orient", Icon::Axes),
+            ("angle", Icon::Rotate),
+            ("grid", Icon::Picker),
+            ("negative", Icon::Switch),
+            ("settings", Icon::Sliders),
             ("bigger", Icon::Plus),
             ("smaller", Icon::Minus),
             ("play", Icon::Play),
@@ -529,6 +533,8 @@ mod tests {
     fn commands_get_the_icon_of_their_last_word() {
         assert_eq!(Icon::for_command("gizmo.translate"), Icon::Move);
         assert_eq!(Icon::for_command("gizmo.rotate"), Icon::Rotate);
+        assert_eq!(Icon::for_command("gizmo.settings"), Icon::Sliders);
+        assert_eq!(Icon::for_command("gizmo.angle_step"), Icon::Rotate);
         assert_eq!(Icon::for_command("graph_editor.toggle"), Icon::Curve);
         assert_eq!(Icon::for_command("toggle"), Icon::Eye);
         assert_eq!(Icon::for_command("graph_editor.delete"), Icon::Cross);

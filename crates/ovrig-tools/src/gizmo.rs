@@ -20,15 +20,19 @@
 //! inside it, and in the animate workspace the controls of the touch
 //! regions it covers: Shift toggles, Ctrl or the eraser removes.
 //!
+//! A scale carried through the pivot mirrors the controls, unless the
+//! menu's Negative scale is off. The settings ring takes typed step sizes
+//! and the grid's, and puts them all back.
+//!
 //! In the animate workspace an edit keys the current frame; in the rig
 //! workspaces it sets the default (rest) value.
 //!
 //! Replaces: gizmoModel, gizmoUI, gizmoDrag, gizmoFrames, gizmoRotation, gizmoScreen, gizmoSnap, gizmoTargets, gizmoSettings, gizmoPreview, gizmoPerformance, gizmoWidgets, gizmoIcons, gizmoMarquee.
 
-use crate::{Tool, ToolContext, ToolInfo};
+use crate::{pane_field, Tool, ToolContext, ToolInfo};
 use ovrig_core::{Command, Holds, SelectMode, Session, Transaction};
-use ovrig_input::Gesture;
-use ovrig_overlay::{layers, theme, MenuItem};
+use ovrig_input::{Gesture, TextInput};
+use ovrig_overlay::{layers, theme, MenuItem, TextField, TextOutcome};
 use ovrig_scene::{AvarIds, Scene};
 use ovrig_types::draw::DrawList;
 use ovrig_types::math::{self, Avars, Vec3};
@@ -63,7 +67,7 @@ pub enum Mode {
     Translate,
     /// Axis rings and a view ring.
     Rotate,
-    /// Axis boxes and a uniform box.
+    /// Axis boxes, plane squares and a uniform box.
     Scale,
 }
 
@@ -146,8 +150,9 @@ pub struct Settings {
     pub grid_size: f64,
     /// Handle length in pixels.
     pub size: f32,
-    /// Keeps scale avars positive.
-    pub prevent_negative_scale: bool,
+    /// Lets a scale drag carried through the pivot mirror the controls;
+    /// off, it stops just above nothing.
+    pub negative_scale: bool,
 }
 
 impl Default for Settings {
@@ -161,9 +166,40 @@ impl Default for Settings {
             scale_step: 0.1,
             grid_size: 1.0,
             size: 90.0,
-            prevent_negative_scale: true,
+            negative_scale: true,
         }
     }
+}
+
+/// The settings a number is typed for in the menu: the command, what it is
+/// called and its unit.
+const NUMBERS: [(&str, &str, &str); 4] = [
+    ("translate_step", "Move step", ""),
+    ("angle_step", "Rotate step", " deg"),
+    ("scale_step", "Scale step", ""),
+    ("grid_size", "Grid size", ""),
+];
+/// The least and most a step or the grid can be, as in the usdview plugin.
+const NUMBER_RANGE: (f64, f64) = (1e-4, 1e5);
+
+impl Settings {
+    /// The number a command of [`NUMBERS`] sets.
+    fn number(&mut self, name: &str) -> Option<&mut f64> {
+        Some(match name {
+            "translate_step" => &mut self.translate_step,
+            "angle_step" => &mut self.angle_step,
+            "scale_step" => &mut self.scale_step,
+            "grid_size" => &mut self.grid_size,
+            _ => return None,
+        })
+    }
+}
+
+/// A number as the menu and its field show it: to four places, no zeros
+/// after them.
+fn plain(value: f64) -> String {
+    let text = format!("{value:.4}");
+    text.trim_end_matches('0').trim_end_matches('.').to_string()
 }
 
 /// The least a scale drag multiplies by while negative scale is prevented.
@@ -187,7 +223,8 @@ const RING_POINTS: usize = 48;
 pub enum Handle {
     /// Move or scale along an axis, or rotate about it.
     Axis(usize),
-    /// Move in the plane normal to an axis.
+    /// Move in the plane normal to an axis, or scale along the plane's two
+    /// axes.
     Plane(usize),
     /// Move in the screen plane, or scale uniformly.
     Centre,
@@ -232,11 +269,11 @@ enum Motion {
         screen: bool,
     },
     /// By how far along `along` (a screen direction, from the pivot) the
-    /// pointer is over how far it was at the press; with no axis, by how
+    /// pointer is over how far it was at the press; for all three axes, by how
     /// far right of the press it is in handle lengths, since the centre
     /// has no direction and no distance to divide by.
     Scale {
-        axis: Option<usize>,
+        axes: [bool; 3],
         press: Vec2,
         along: Vec2,
         size: f32,
@@ -317,6 +354,8 @@ pub struct Gizmo {
     // Where the handles were last drawn: their centre and the rings'
     // radius, in pixels of the viewport.
     drawn: Option<(Vec2, f32)>,
+    // The setting a number is being typed for, and its field.
+    typing: Option<(&'static str, TextField)>,
 }
 
 fn handle_word(handle: Option<Handle>) -> String {
@@ -490,16 +529,14 @@ pub fn handle_at(mode: Mode, g: &GizmoFrame, view: &ViewState, p: Vec2) -> Optio
             if best.is_some() {
                 return best.map(|(_, h)| h);
             }
-            if mode == Mode::Translate {
-                let eye = toward_eye(view, g.pivot);
-                for i in 0..3 {
-                    if math::dot(g.axes[i], eye).abs() < 0.2 {
-                        continue; // edge-on
-                    }
-                    if let Some(quad) = plane_quad(view, g, i) {
-                        if inside_polygon(p, &quad) {
-                            return Some(Handle::Plane(i));
-                        }
+            let eye = toward_eye(view, g.pivot);
+            for i in 0..3 {
+                if math::dot(g.axes[i], eye).abs() < 0.2 {
+                    continue; // edge-on
+                }
+                if let Some(quad) = plane_quad(view, g, i) {
+                    if inside_polygon(p, &quad) {
+                        return Some(Handle::Plane(i));
                     }
                 }
             }
@@ -696,16 +733,18 @@ pub fn rotated(frame: &ControlFrame, avars: &Avars, pivot: Vec3, rotation: &Matr
     out
 }
 
-/// The avars after scaling by `factor` on one avar axis, or all three.
-pub fn scaled(avars: &Avars, axis: Option<usize>, factor: f64, prevent_negative: bool) -> Avars {
+/// The avars after scaling by `factor` on the avar axes that are set.
+pub fn scaled(avars: &Avars, axes: [bool; 3], factor: f64, negative: bool) -> Avars {
     let mut out = *avars;
-    for i in 0..3 {
-        if axis.unwrap_or(i) == i {
-            let mut s = avars.scale[i] * factor;
-            if prevent_negative {
-                s = s.max(1e-3);
-            }
-            out.scale[i] = s;
+    for (scale, on) in out.scale.iter_mut().zip(axes) {
+        if on {
+            let s = *scale * factor;
+            // No scale of nothing, which has no way back.
+            *scale = if negative {
+                math::normalize_avar_scale(s)
+            } else {
+                s.max(MIN_SCALE_FACTOR)
+            };
         }
     }
     out
@@ -839,12 +878,14 @@ impl Gizmo {
                 screen: true,
             },
             (_, handle) => {
-                let axis = match handle {
-                    Handle::Axis(i) => Some(i),
-                    _ => None,
+                let axes = match handle {
+                    Handle::Axis(axis) => [0, 1, 2].map(|i| i == axis),
+                    Handle::Plane(normal) => [0, 1, 2].map(|i| i != normal),
+                    _ => [true; 3],
                 };
                 // The pressed box is on its axis, so the way to it from the
-                // pivot is the axis's own on screen.
+                // pivot is the axis's own on screen; a plane's square goes
+                // out from the pivot between its two.
                 let away = position.distance(centre);
                 let along = if away > 1.0 {
                     Vec2::new(
@@ -855,7 +896,7 @@ impl Gizmo {
                     Vec2::new(1.0, 0.0)
                 };
                 Motion::Scale {
-                    axis,
+                    axes,
                     press: position,
                     along,
                     size: (g.length / view.units_per_pixel(g.pivot)).max(20.0) as f32,
@@ -1058,22 +1099,22 @@ impl Gizmo {
                     .collect()
             }
             Motion::Scale {
-                axis,
+                axes,
                 press,
                 along,
                 size,
             } => {
-                let mut factor = f64::from(match axis {
-                    Some(_) => {
-                        let out = |p: Vec2| (p.x - centre.x) * along.x + (p.y - centre.y) * along.y;
-                        out(position) / out(*press).max(4.0)
-                    }
-                    None => 1.0 + (position.x - press.x) / *size,
+                let axes = *axes;
+                let mut factor = f64::from(if axes == [true; 3] {
+                    1.0 + (position.x - press.x) / *size
+                } else {
+                    let out = |p: Vec2| (p.x - centre.x) * along.x + (p.y - centre.y) * along.y;
+                    out(position) / out(*press).max(4.0)
                 });
                 if snapping {
                     factor = snap(factor, settings.scale_step);
                 }
-                if settings.prevent_negative_scale {
+                if !settings.negative_scale {
                     // Carried through the pivot it stays as small as it got.
                     factor = factor.max(if snapping {
                         settings.scale_step
@@ -1082,22 +1123,18 @@ impl Gizmo {
                     });
                 }
                 drag.readout = format!("x{factor:.3}");
-                let axis = *axis;
                 drag.targets
                     .iter()
                     .map(|t| {
-                        let mut avars =
-                            scaled(&t.avars, axis, factor, settings.prevent_negative_scale);
+                        let mut avars = scaled(&t.avars, axes, factor, settings.negative_scale);
                         if !individual {
                             // Spread the group about the pivot as well.
                             let offset = math::sub(math::translation(&t.frame.world), g.pivot);
-                            let push = match axis {
-                                Some(i) => math::scaled(
-                                    g.axes[i],
-                                    math::dot(offset, g.axes[i]) * (factor - 1.0),
-                                ),
-                                None => math::scaled(offset, factor - 1.0),
-                            };
+                            let mut push = [0.0; 3];
+                            for i in (0..3).filter(|&i| axes[i]) {
+                                let out = math::dot(offset, g.axes[i]) * (factor - 1.0);
+                                push = math::add(push, math::scaled(g.axes[i], out));
+                            }
                             avars = translated(&t.frame, &avars, push);
                         }
                         avars
@@ -1192,6 +1229,48 @@ impl Gizmo {
         Ok(active)
     }
 
+    /// Whether `at` is on the open number field.
+    fn on_field(&self, pane: Rect, at: Option<Vec2>) -> bool {
+        self.typing
+            .as_ref()
+            .zip(at)
+            .is_some_and(|((_, field), at)| pane_field::over(field, pane, at))
+    }
+
+    /// Closes the number field and sets what was typed. What is no step
+    /// changes nothing and is said.
+    fn take_number(&mut self, session: &mut Session) {
+        let Some((name, field)) = self.typing.take() else {
+            return;
+        };
+        let typed = field.text().trim();
+        let typed = typed.trim_end_matches("deg").trim_end_matches('\u{b0}');
+        let typed = typed.trim();
+        if typed.is_empty() {
+            return;
+        }
+        let (least, most) = NUMBER_RANGE;
+        match typed
+            .parse::<f64>()
+            .ok()
+            .filter(|v| v.is_finite() && *v > 0.0)
+        {
+            Some(value) => {
+                if let Some(setting) = self.settings.number(name) {
+                    *setting = value.clamp(least, most);
+                }
+            }
+            None => {
+                session.said = Some(format!(
+                    "\"{typed}\" is no step: type a number above 0 (it is still {})",
+                    self.settings
+                        .number(name)
+                        .map_or(String::new(), |v| plain(*v))
+                ));
+            }
+        }
+    }
+
     fn finish_marquee(&mut self, ctx: &mut ToolContext<'_>) {
         let Some(m) = self.marquee.take() else {
             return;
@@ -1266,13 +1345,11 @@ impl Gizmo {
                         list.rect(tip, 0.0, c, c, layers::HANDLES);
                     }
                 }
-                if self.mode == Mode::Translate {
-                    for (i, base) in AXIS_COLOURS.iter().enumerate() {
-                        if let Some(mut quad) = plane_quad(view, g, i) {
-                            quad.push(quad[0]);
-                            let c = colour(Handle::Plane(i), *base);
-                            list.polyline(&quad, 1.5, c, layers::HANDLES);
-                        }
+                for (i, base) in AXIS_COLOURS.iter().enumerate() {
+                    if let Some(mut quad) = plane_quad(view, g, i) {
+                        quad.push(quad[0]);
+                        let c = colour(Handle::Plane(i), *base);
+                        list.polyline(&quad, 1.5, c, layers::HANDLES);
                     }
                 }
                 let half = CENTRE_BOX * 0.6;
@@ -1331,6 +1408,26 @@ impl Tool for Gizmo {
         } else {
             "Step snap: off"
         };
+        let mut numbers = self.settings;
+        let mut settings: Vec<MenuItem> = NUMBERS
+            .iter()
+            .filter_map(|(name, label, unit)| {
+                let value = plain(*numbers.number(name)?);
+                let label = format!("{label}: {value}{unit}");
+                Some(MenuItem::new(&format!("gizmo.{name}"), &label))
+            })
+            .collect();
+        let negative = if self.settings.negative_scale {
+            "Negative scale: on"
+        } else {
+            "Negative scale: off"
+        };
+        settings.extend([
+            MenuItem::new("gizmo.negative_scale", negative),
+            MenuItem::new("gizmo.bigger", "Bigger handles"),
+            MenuItem::new("gizmo.smaller", "Smaller handles"),
+            MenuItem::new("gizmo.reset", "Reset tool settings"),
+        ]);
         vec![MenuItem::submenu(
             "gizmo",
             "Gizmo",
@@ -1342,8 +1439,7 @@ impl Tool for Gizmo {
                 MenuItem::new("gizmo.orient", &orient),
                 MenuItem::new("gizmo.pivot", &pivot),
                 MenuItem::new("gizmo.snap", snap),
-                MenuItem::new("gizmo.bigger", "Bigger handles"),
-                MenuItem::new("gizmo.smaller", "Smaller handles"),
+                MenuItem::submenu("gizmo.settings", "Settings", settings),
             ],
         )]
     }
@@ -1369,8 +1465,24 @@ impl Tool for Gizmo {
             "snap" => self.settings.snap = !self.settings.snap,
             "bigger" => self.settings.size = (self.settings.size * 1.1).min(400.0),
             "smaller" => self.settings.size = (self.settings.size / 1.1).max(20.0),
+            "negative_scale" => self.settings.negative_scale = !self.settings.negative_scale,
+            // The handles' size stays: it is the screen's, not a tool's.
+            "reset" => {
+                self.settings = Settings {
+                    size: self.settings.size,
+                    ..Settings::default()
+                };
+                ctx.session.said = Some("The gizmo's settings are the defaults again".into());
+            }
             "cancel" => {
                 self.cancel(ctx.scene)?;
+            }
+            _ if self.settings.number(name).is_some() => {
+                let number = NUMBERS.iter().find(|n| n.0 == name);
+                let value = self.settings.number(name).map(|v| plain(*v));
+                if let (Some((name, label, _)), Some(value)) = (number, value) {
+                    self.typing = Some((name, TextField::new(label, &value)));
+                }
             }
             _ => return Ok(false),
         }
@@ -1392,7 +1504,43 @@ impl Tool for Gizmo {
             .is_some_and(|handle| handle != Handle::Free)
     }
 
+    fn wants_text(&self) -> bool {
+        self.typing.is_some()
+    }
+
+    fn on_text(&mut self, ctx: &mut ToolContext<'_>, input: &TextInput) -> Result<bool> {
+        let Some((_, field)) = self.typing.as_mut() else {
+            return Ok(false);
+        };
+        match field.apply(input) {
+            TextOutcome::Editing => {}
+            TextOutcome::Cancelled => self.typing = None,
+            TextOutcome::Submitted(_) => self.take_number(ctx.session),
+        }
+        Ok(true)
+    }
+
+    fn leave(&mut self, ctx: &mut ToolContext<'_>, position: Option<Vec2>) {
+        if !self.on_field(ctx.view.rect, position) {
+            self.take_number(ctx.session);
+        }
+    }
+
+    fn target(&mut self, pane: Rect, what: &str) -> Option<Vec2> {
+        let (_, field) = self.typing.as_ref().filter(|_| what == "field:number")?;
+        Some(pane_field::middle(field, pane))
+    }
+
     fn on_gesture(&mut self, ctx: &mut ToolContext<'_>, gesture: &Gesture) -> Result<bool> {
+        // What lands on the field stays there.
+        let began = match gesture {
+            Gesture::Tap { position, .. } => Some(*position),
+            Gesture::DragBegin { point, .. } => Some(point.position),
+            _ => None,
+        };
+        if began.is_some() && self.on_field(ctx.view.rect, began) {
+            return Ok(true);
+        }
         match gesture {
             Gesture::Hover { position, .. } => {
                 self.hover = self
@@ -1466,6 +1614,9 @@ impl Tool for Gizmo {
             self.draw_handles(list, &g, ctx.view);
             let radius = (g.length / ctx.view.units_per_pixel(g.pivot)) as f32;
             self.drawn = ctx.view.project(g.pivot).map(|centre| (centre, radius));
+        }
+        if let Some((_, field)) = &self.typing {
+            pane_field::draw(field, ctx.view.rect, viewport);
         }
         Ok(())
     }
@@ -1769,7 +1920,7 @@ mod tests {
         // Wherever in the box it is pressed, a handle's length doubles.
         for x in [0.0, 6.0] {
             let from = Vec2::new(centre.x + x, centre.y);
-            for (dx, expected) in [(90.0, 2.0), (45.0, 1.5), (-45.0, 0.5), (-400.0, 1e-3)] {
+            for (dx, expected) in [(90.0, 2.0), (45.0, 1.5), (-45.0, 0.5), (-180.0, -1.0)] {
                 let to = Vec2::new(from.x + dx, from.y);
                 for s in scale_drag(&mut gizmo, &mut r, from, to) {
                     assert!((s - expected).abs() < 0.02, "{dx}: {s}");
@@ -1806,12 +1957,100 @@ mod tests {
         };
         let half = scale_drag(&mut gizmo, &mut r, tip, along(0.52))[i];
         assert!((half - 0.52).abs() < 1e-3, "{half}");
-        // Past the pivot it stays as small as it got.
+        // Past the pivot it mirrors, and with that off stays as small as
+        // it got.
+        let past = scale_drag(&mut gizmo, &mut r, tip, along(-1.5))[i];
+        assert!((past + 1.5).abs() < 1e-3, "{past}");
+        gizmo.settings.negative_scale = false;
         let past = scale_drag(&mut gizmo, &mut r, tip, along(-1.5))[i];
         assert!(past <= 1e-3 + 1e-9, "{past}");
         gizmo.settings.snap = true;
         let stepped = scale_drag(&mut gizmo, &mut r, tip, along(0.52))[i];
         assert!((stepped - 0.5).abs() < 1e-6, "{stepped}");
+    }
+
+    #[test]
+    fn a_plane_square_scales_its_two_axes() {
+        let mut r = rig();
+        let mut gizmo = Gizmo {
+            mode: Mode::Scale,
+            ..Gizmo::default()
+        };
+        let g = handles(&gizmo, &r);
+        let centre = r.view.project(g.pivot).unwrap();
+        // The square that faces the camera most.
+        let eye = toward_eye(&r.view, g.pivot);
+        let facing = |i: usize| math::dot(g.axes[i], eye).abs();
+        let normal = (0..3)
+            .max_by(|&a, &b| facing(a).total_cmp(&facing(b)))
+            .unwrap();
+        let quad = plane_quad(&r.view, &g, normal).unwrap();
+        let at = Vec2::new(
+            quad.iter().map(|p| p.x).sum::<f32>() / 4.0,
+            quad.iter().map(|p| p.y).sum::<f32>() / 4.0,
+        );
+        assert_eq!(
+            handle_at(Mode::Scale, &g, &r.view, at),
+            Some(Handle::Plane(normal))
+        );
+        let to = Vec2::new(
+            centre.x + (at.x - centre.x) * 2.0,
+            centre.y + (at.y - centre.y) * 2.0,
+        );
+        let scale = scale_drag(&mut gizmo, &mut r, at, to);
+        for (i, s) in scale.iter().enumerate() {
+            let expected = if i == normal { 1.0 } else { 2.0 };
+            assert!((s - expected).abs() < 1e-3, "{i}: {s}");
+        }
+    }
+
+    #[test]
+    fn the_settings_ring_takes_typed_steps_and_puts_them_back() {
+        let mut r = rig();
+        let mut gizmo = Gizmo::default();
+        let mut c = ctx(&mut r);
+        let set = |gizmo: &mut Gizmo, c: &mut ToolContext<'_>, name: &str, text: &str| {
+            assert!(gizmo.on_command(c, name).unwrap());
+            assert!(gizmo.wants_text());
+            gizmo.on_text(c, &TextInput::Insert(text.into())).unwrap();
+            gizmo.on_text(c, &TextInput::Submit).unwrap();
+            assert!(!gizmo.wants_text());
+        };
+        set(&mut gizmo, &mut c, "gizmo.translate_step", "2.5");
+        set(&mut gizmo, &mut c, "gizmo.angle_step", "30 deg");
+        set(&mut gizmo, &mut c, "gizmo.scale_step", "0.25");
+        set(&mut gizmo, &mut c, "gizmo.grid_size", "10");
+        let s = gizmo.settings;
+        assert_eq!(
+            [s.translate_step, s.angle_step, s.scale_step, s.grid_size],
+            [2.5, 30.0, 0.25, 10.0]
+        );
+        assert!(c.session.said.is_none());
+        // What is no step stays out and is said.
+        for wrong in ["0", "-3", "wide"] {
+            set(&mut gizmo, &mut c, "gizmo.grid_size", wrong);
+            assert_eq!(gizmo.settings.grid_size, 10.0);
+            assert!(c.session.said.take().unwrap().contains("still 10"));
+        }
+        // A press elsewhere takes the value as Enter does.
+        gizmo.on_command(&mut c, "gizmo.grid_size").unwrap();
+        gizmo
+            .on_text(&mut c, &TextInput::Insert("4".into()))
+            .unwrap();
+        gizmo.leave(&mut c, Some(Vec2::new(5.0, 500.0)));
+        assert_eq!(gizmo.settings.grid_size, 4.0);
+        gizmo.on_command(&mut c, "gizmo.negative_scale").unwrap();
+        assert!(!gizmo.settings.negative_scale);
+        gizmo.on_command(&mut c, "gizmo.bigger").unwrap();
+        let size = gizmo.settings.size;
+        gizmo.on_command(&mut c, "gizmo.reset").unwrap();
+        assert_eq!(
+            gizmo.settings,
+            Settings {
+                size,
+                ..Settings::default()
+            }
+        );
     }
 
     #[test]
