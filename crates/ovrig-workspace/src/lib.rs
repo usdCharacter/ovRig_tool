@@ -8,12 +8,12 @@
 //! HUDs name it. The [`Host`] routes viewport events to the active
 //! workspace's tools.
 
-use ovrig_core::{Command, Panel, PlaybackRate, SelectMode, Session, Transaction, WorkspaceId};
+use ovrig_core::{Panel, PlaybackRate, SelectMode, Session, WorkspaceId};
 use ovrig_input::{Gesture, TextInput};
 use ovrig_overlay::{MenuContent, MenuItem, MenuRow};
-use ovrig_scene::{AvarIds, Scene};
+use ovrig_scene::Scene;
 use ovrig_timeline::{Lane, Timeline};
-use ovrig_tools::{catalogue, Tool, ToolContext};
+use ovrig_tools::{catalogue, pose, Tool, ToolContext};
 use ovrig_types::{Error, PathId, Result, Status};
 use ovrig_viewport::{ViewState, Viewport, ViewportEvent};
 use std::collections::BTreeMap;
@@ -340,51 +340,6 @@ impl Host {
     }
 }
 
-/// Keys every transform avar of the selected controls at the current
-/// time, as one undo step. Prims that are not controls are skipped.
-pub fn set_key(session: &mut Session, scene: &mut dyn Scene) -> Result<()> {
-    let time = session.time();
-    let mut commands = Vec::new();
-    let mut keyed = Vec::new();
-    for &prim in session.selection.items() {
-        let Ok(frame) = scene.control_frame(prim) else {
-            continue;
-        };
-        let ids = AvarIds::of(scene, prim)?;
-        commands.extend(
-            ids.values(&frame.avars)
-                .map(|(attribute, value)| Command::SetValues {
-                    attribute,
-                    time,
-                    values: vec![value],
-                }),
-        );
-        keyed.push(prim);
-    }
-    let subject = match keyed.as_slice() {
-        [] => {
-            session.said = Some(if scene.rigs().is_empty() {
-                "Nothing to key: this file has no rig".into()
-            } else {
-                "Nothing to key: select a control first".into()
-            });
-            return Ok(());
-        }
-        [one] => {
-            let path = scene.path_text(*one).unwrap_or_default();
-            path.rsplit('/').next().unwrap_or("control").to_string()
-        }
-        many => format!("{} controls", many.len()),
-    };
-    let label = format!("Key {subject}");
-    scene.apply(&Transaction {
-        label: label.clone(),
-        commands,
-    })?;
-    session.history.record(label);
-    Ok(())
-}
-
 /// Playback items on the marking menu: play, loop, real time or every
 /// frame, and jumps to the playback range's ends.
 fn playback_menu(session: &Session) -> MenuItem {
@@ -411,7 +366,7 @@ fn playback_menu(session: &Session) -> MenuItem {
 /// Runs a playback menu command.
 fn playback_command(session: &mut Session, scene: &mut dyn Scene, id: &str) -> Result<()> {
     match id {
-        "playback.key" => set_key(session, scene)?,
+        "playback.key" => pose::key(scene, session)?,
         "playback.play" => session.toggle_play(),
         "playback.loop" => session.looping = !session.looping,
         "playback.rate" => {
@@ -583,15 +538,20 @@ impl Host {
     /// Reads the frame's change notices: a change to the stage's structure
     /// indexes the movers again and bumps the epoch tools cache on.
     fn absorb_changes(&mut self, session: &mut Session, scene: &mut dyn Scene) {
-        for change in session.changes.drain() {
-            // Muting a layer recomposes the stage, so it counts as structure.
-            if change.kind == ovrig_types::ChangeKind::Rig
-                || change.kind == ovrig_types::ChangeKind::Structure
-                || change.kind == ovrig_types::ChangeKind::Layers
-            {
-                self.index = MoverSpaceIndex::build(scene);
-                session.structure_epoch += 1;
-            }
+        // Muting a layer recomposes the stage, so it counts as structure. One
+        // edit can bring a change for every control it reached, and the index
+        // takes them all in one go.
+        let structural = session.changes.drain().into_iter().any(|change| {
+            matches!(
+                change.kind,
+                ovrig_types::ChangeKind::Rig
+                    | ovrig_types::ChangeKind::Structure
+                    | ovrig_types::ChangeKind::Layers
+            )
+        });
+        if structural {
+            self.index = MoverSpaceIndex::build(scene);
+            session.structure_epoch += 1;
         }
     }
 
@@ -961,6 +921,7 @@ impl Host {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ovrig_core::{Command, Transaction};
     use ovrig_scene::NullScene;
 
     #[test]

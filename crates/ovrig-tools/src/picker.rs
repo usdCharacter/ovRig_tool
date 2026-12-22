@@ -31,7 +31,7 @@
 
 pub mod hover;
 
-use crate::{ikfk, switch_keys, Tool, ToolContext, ToolInfo};
+use crate::{ikfk, pose, switch_keys, Tool, ToolContext, ToolInfo};
 use hover::{Layout, TabLayout, HANDLE_RADIUS, KNOB_RADIUS};
 use ovrig_core::{Command, SelectMode, Session, Transaction};
 use ovrig_input::Gesture;
@@ -40,7 +40,7 @@ use ovrig_scene::Scene;
 use ovrig_types::draw::DrawList;
 use ovrig_types::{
     CurveSource, Modifiers, PathId, Picker, PickerButton, PickerButtonKind, PointerDevice, Rect,
-    Result, Rgba, RigRole, Vec2,
+    Result, Rgba, Vec2,
 };
 use ovrig_viewport::Viewport;
 use std::collections::HashMap;
@@ -134,22 +134,13 @@ impl Zeroed {
 /// at every frame. Nothing is recorded when nothing was authored.
 pub fn zero_controls(scene: &mut dyn Scene, session: &mut Session, rig: PathId) -> Result<Zeroed> {
     let controls = scene.controls(rig);
-    let mut joints = Vec::new();
-    for root in scene.rigs() {
-        joints.extend(
-            scene
-                .movers(root)
-                .into_iter()
-                .filter(|m| m.role == RigRole::Joint)
-                .map(|m| m.prim),
-        );
-    }
+    let posed = pose::posed_prims(scene);
     let picked: Vec<PathId> = session
         .selection
         .items()
         .iter()
         .copied()
-        .filter(|p| controls.contains(p) || joints.contains(p))
+        .filter(|p| posed.contains(p))
         .collect();
     let mut zeroed = Zeroed {
         whole: picked.is_empty(),
