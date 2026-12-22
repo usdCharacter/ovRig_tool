@@ -1846,6 +1846,7 @@ mod tests {
             backend: Backend::Null,
             size: (1280, 720),
             workspace: workspace.into(),
+            demo: true,
             ..Options::default()
         };
         App::new(&options).unwrap()
@@ -2915,6 +2916,7 @@ mod tests {
         let options = Options {
             layer: Some("shot.usda".into()),
             backend: Backend::Null,
+            demo: true,
             ..Options::default()
         };
         assert!(App::new(&options).is_err());

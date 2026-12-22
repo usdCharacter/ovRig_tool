@@ -2486,7 +2486,7 @@ mod tests {
             .browser
             .as_mut()
             .unwrap()
-            .go(&format!("file://{shot}/"));
+            .go(&format!("file:///{}/", shot.trim_start_matches('/')));
         bench.frames(2);
         bench.tap("name");
         bench.type_text("first", true);
