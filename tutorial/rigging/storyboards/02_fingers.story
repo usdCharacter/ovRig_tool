@@ -756,13 +756,12 @@ key enter
 hold 3
 hold 6
 say: Last, each ring should sit in the middle of its bone, where a finger would grab it, and clear of the glowing knuckles. The bones get shorter toward the tips, so I do one row of knuckles at a time.
-say: ^The first knuckles and the thumb's base, offset 0 0 0.02.
+say: ^The first knuckles, offset 0 0 0.02.
 tap outliner row:IndexProxCtrl 10
 speed 2
 tap outliner row:MiddleProxCtrl 6 shift
 tap outliner row:RingProxCtrl 6 shift
 tap outliner row:PinkyProxCtrl 6 shift
-tap outliner row:ThumbBaseCtrl 6 shift
 speed 1
 hold 4
 tap outliner value:IndexProxCtrl.guide:offset
@@ -801,6 +800,27 @@ typeslow 0 0 0.011
 key enter
 hold 3
 expect tool outliner guide:offset=(0,0,0.011)
+hold 8
+say: The thumb's base is its thickest bone, and half buried in the palm. ^So I select it on its own, make its ring 0.024,
+tap outliner row:ThumbBaseCtrl 10
+hold 4
+tap outliner value:ThumbBaseCtrl.guide:scaleX
+erase 8
+typeslow 0.024
+key enter
+hold 3
+tap outliner value:ThumbBaseCtrl.guide:scaleY
+erase 8
+typeslow 0.024
+key enter
+hold 3
+say: ^and slide it out to 0 0 0.034, where the palm doesn't cover it.
+tap outliner value:ThumbBaseCtrl.guide:offset
+erase 16
+typeslow 0 0 0.034
+key enter
+hold 3
+expect tool outliner guide:offset=(0,0,0.034)
 hold 8
 # A fist: the four fingers curl about their own x.
 say: Now let's try a fist. The thumb bends its own way, so ^I select just the twelve finger controls, and leave the thumb out.

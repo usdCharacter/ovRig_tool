@@ -54,11 +54,15 @@ The kit uses the animation course's tools as they are:
    that, each with its constraint and joint), then middle, ring, pinky and
    the thumb (`ThumbBaseCtrl`, `ThumbMidCtrl`, `ThumbTipCtrl`) at 6x speed.
    All fifteen circles turned into green rings around their bones (0.013,
-   the thumb's 0.017, each in the middle of its bone), and a fist (avars rx
-   40 on the twelve finger controls). F frames the hand at the camera's
-   first angle, which looks along the row of fingers, so two Alt-drags turn
-   it: round to the fingertips for the fist, then, after undo, down along
-   the open fingers. Lesson 3 turns it back before it records.
+   the thumb's 0.017, each in the middle of its bone; the thumb's base,
+   its thickest bone and half in the palm, 0.024 and 0 0 0.034 out along
+   it), and a fist (avars rx 40 on the twelve finger controls). F frames
+   the hand at the camera's first angle, which looks along the row of
+   fingers, so two Alt-drags turn it: round to the fingertips for the
+   fist, then, after undo, down along the open fingers; eight wheel lines
+   zoom in. Lesson 3 turns it back and zooms out before it records.
+   ovRig hides a ring where the posed hand covers it (its touch meshes
+   follow the joints the rig turns), so each ring shows its near side.
 3. **Subsets for the cord ends.** The tubes are switched off in the
    outliner (the box on `CordTubes`' row) so the strips can be worked on.
    Subsets on `CordStrips`: point subsets

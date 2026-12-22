@@ -12,6 +12,7 @@
 
 #include "rigExecImaging/touchPoseMesh.h"
 
+#include "pxr/base/gf/matrix4d.h"
 #include "pxr/base/gf/vec3d.h"
 #include "pxr/base/gf/vec3f.h"
 #include "pxr/base/gf/vec4f.h"
@@ -63,6 +64,9 @@ struct TouchMesh {
 
 // Posed points for a mesh prim, or null when no rig moves its points.
 using MovedPoints = std::function<const VtVec3fArray *(const SdfPath &)>;
+// A mesh prim's posed local-to-world, or null when no rig moves the prim
+// or a prim above it.
+using PlacedMeshes = std::function<const GfMatrix4d *(const SdfPath &)>;
 
 class TouchIndex {
 public:
@@ -72,9 +76,12 @@ public:
     void Build(const UsdStageRefPtr &stage);
 
     // Puts each mesh in the pose: the rig's points when it moves them, the
-    // stage's at time otherwise, and the prim's local-to-world at time.
+    // stage's at time otherwise; and the rig's local-to-world when it moves
+    // the prim (a finger link under a joint a constraint turns), the
+    // prim's at time otherwise. What the viewport draws is what hides and
+    // what is touched.
     void Pose(const UsdStageRefPtr &stage, UsdTimeCode time,
-              const MovedPoints &moved);
+              const MovedPoints &moved, const PlacedMeshes &placed = {});
 
     const std::vector<TouchRegion> &Regions() const
     {

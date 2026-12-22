@@ -387,13 +387,13 @@ for axis in "XY":
     s.value("ThumbBaseCtrl", f"guide:scale{axis}", "0.017")
 s.add("hold 6")
 s.say("Last, each ring should sit in the middle of its bone, where a finger would grab it, and clear of the glowing knuckles. The bones get shorter toward the tips, so I do one row of knuckles at a time.")
-rows = (("Prox", "ThumbBaseCtrl", "0.02"), ("Mid", "ThumbMidCtrl", "0.014"), ("Tip", "ThumbTipCtrl", "0.011"))
-talks = ("^The first knuckles and the thumb's base, offset 0 0 0.02.",
+rows = (("Prox", None, "0.02"), ("Mid", "ThumbMidCtrl", "0.014"), ("Tip", "ThumbTipCtrl", "0.011"))
+talks = ("^The first knuckles, offset 0 0 0.02.",
          "^The middle knuckles, 0.014.",
          "^And the fingertips, 0.011.")
 for (level, thumb, along), talk in zip(rows, talks):
     s.say(talk)
-    ctrls = [f"{spec[0]}{level}Ctrl" for spec in FINGERS[:4]] + [thumb]
+    ctrls = [f"{spec[0]}{level}Ctrl" for spec in FINGERS[:4]] + ([thumb] if thumb else [])
     s.add(f"tap outliner row:{ctrls[0]} 10")
     s.add("speed 2")
     for ctrl in ctrls[1:]:
@@ -401,6 +401,18 @@ for (level, thumb, along), talk in zip(rows, talks):
     s.add("speed 1", "hold 4")
     s.value(ctrls[0], "guide:offset", f"0 0 {along}", old=16)
     s.add(f"expect tool outliner guide:offset=(0,0,{along})")
+s.add("hold 8")
+# The thumb's base: its link is the thickest (0.014 by 0.0145 from the bone,
+# its plate 0.0155 by 0.0145), so a 0.017 ring cut through its corners, and
+# the palm covers the bone's first half from the views below. 0.024 clears
+# the link and the plate, and 0.034 along (of 0.038) is past the palm.
+s.say("The thumb's base is its thickest bone, and half buried in the palm. ^So I select it on its own, make its ring 0.024,")
+s.add("tap outliner row:ThumbBaseCtrl 10", "hold 4")
+for axis in "XY":
+    s.value("ThumbBaseCtrl", f"guide:scale{axis}", "0.024", old=8)
+s.say("^and slide it out to 0 0 0.034, where the palm doesn't cover it.")
+s.value("ThumbBaseCtrl", "guide:offset", "0 0 0.034", old=16)
+s.add("expect tool outliner guide:offset=(0,0,0.034)")
 s.add("hold 8")
 s.add("# A fist: the four fingers curl about their own x.")
 s.say("Now let's try a fist. The thumb bends its own way, so ^I select just the twelve finger controls, and leave the thumb out.")
@@ -447,10 +459,14 @@ s.add("title: Lesson 3: Subsets for the cord ends",
       "summary: Switch off the round tube cords while the strips are worked on, open Subsets on the cord strips, make a point subset for the cord ends plugged into the socket, the upper arm, the forearm and the hand, with Through on to reach ends inside their jacks, then pour all four into one pins subset.",
       "# Lesson 2 left the app in Rig: Rig, close on the open hand, turned to",
       "# look down the fingers. Setup, not recorded: its two Alt-drags",
-      "# reversed, back to the camera's first angle (yaw 30, pitch 15), which",
-      "# the points on the arm in the lessons after this are measured from.",
+      "# reversed and its eight lines of zoom scrolled back out (a wheel line",
+      "# dollies by 1.1, so -4 undoes 4), back to the camera's first angle",
+      "# (yaw 30, pitch 15) and distance, which the points on the arm in the",
+      "# lessons after this are measured from.",
       f"dragby {back(ORBIT_OPEN)} 30 alt",
       f"dragby {back(ORBIT_FIST)} 40 alt",
+      "scroll $VIEW_EMPTY -4",
+      "scroll $VIEW_EMPTY -4",
       "wait 2",
       "rec on",
       "hold 8")

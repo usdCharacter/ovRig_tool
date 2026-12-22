@@ -2,10 +2,14 @@ title: Lesson 3: Subsets for the cord ends
 summary: Switch off the round tube cords while the strips are worked on, open Subsets on the cord strips, make a point subset for the cord ends plugged into the socket, the upper arm, the forearm and the hand, with Through on to reach ends inside their jacks, then pour all four into one pins subset.
 # Lesson 2 left the app in Rig: Rig, close on the open hand, turned to
 # look down the fingers. Setup, not recorded: its two Alt-drags
-# reversed, back to the camera's first angle (yaw 30, pitch 15), which
-# the points on the arm in the lessons after this are measured from.
+# reversed and its eight lines of zoom scrolled back out (a wheel line
+# dollies by 1.1, so -4 undoes 4), back to the camera's first angle
+# (yaw 30, pitch 15) and distance, which the points on the arm in the
+# lessons after this are measured from.
 dragby 0.1500 0.2055 0 -0.1055 30 alt
 dragby 0.4000 0.1633 -0.25 -0.0633 40 alt
+scroll $VIEW_EMPTY -4
+scroll $VIEW_EMPTY -4
 wait 2
 rec on
 hold 8

@@ -216,7 +216,7 @@ TouchIndex::Build(const UsdStageRefPtr &stage)
 
 void
 TouchIndex::Pose(const UsdStageRefPtr &stage, UsdTimeCode time,
-                 const MovedPoints &moved)
+                 const MovedPoints &moved, const PlacedMeshes &placed)
 {
     UsdGeomXformCache xforms(time);
     for (const std::unique_ptr<TouchMesh> &entry : _meshes) {
@@ -237,7 +237,9 @@ TouchIndex::Pose(const UsdStageRefPtr &stage, UsdTimeCode time,
             mesh.geometry.SetPoints(stagePoints);
             mesh.posed = true;
         }
-        mesh.geometry.SetTransform(xforms.GetLocalToWorldTransform(prim));
+        const GfMatrix4d *world = placed ? placed(mesh.path) : nullptr;
+        mesh.geometry.SetTransform(
+            world ? *world : xforms.GetLocalToWorldTransform(prim));
     }
 }
 

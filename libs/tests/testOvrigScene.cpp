@@ -3650,6 +3650,69 @@ CheckTouch(const char *layer)
               ovrig_scene_touch_cast(scene, behind, down, &hit) ==
                   OVRIG_NOT_FOUND,
           "and undo again leaves the visor out of every group");
+
+    // A constraint that carries the floor away carries what it hides and
+    // what is touched on it: the posed floor, where the viewport draws it,
+    // not where the stage left it.
+    {
+        const ovrig_path_id_t floorMesh = Id(scene, "/Touch/Props/floor");
+        edit = nullptr;
+        ovrig_scene_begin_edit(scene, Str("Carry the floor"), &edit);
+        Check(ovrig_edit_define_prim(edit, Str("/Touch/FloorRig"),
+                                     Str("RigExecRoot")) == OVRIG_OK &&
+                  ovrig_edit_define_prim(edit, Str("/Touch/FloorRig/FloorCtl"),
+                                         Str("RigExecControl")) == OVRIG_OK &&
+                  ovrig_edit_define_prim(
+                      edit, Str("/Touch/FloorRig/FloorParent"),
+                      Str("RigExecParentConstraint")) == OVRIG_OK &&
+                  ovrig_edit_commit(edit) == OVRIG_OK,
+              "a rig with a control and a constraint is defined");
+        const ovrig_path_id_t floorCtl = Id(scene, "/Touch/FloorRig/FloorCtl");
+        const double farX = -30.0;
+        edit = nullptr;
+        ovrig_scene_begin_edit(scene, Str("Wire the floor"), &edit);
+        Check(ovrig_edit_set_doubles(
+                  edit, Id(scene, "/Touch/FloorRig/FloorCtl.rest:tx"),
+                  std::nan(""), &farX, 1) == OVRIG_OK &&
+                  ovrig_edit_set_targets(
+                      edit,
+                      Id(scene, "/Touch/FloorRig/FloorParent.rigExec:sources"),
+                      &floorCtl, 1) == OVRIG_OK &&
+                  ovrig_edit_set_targets(
+                      edit,
+                      Id(scene, "/Touch/FloorRig/FloorParent.rigExec:moves"),
+                      &floorMesh, 1) == OVRIG_OK &&
+                  ovrig_edit_commit(edit) == OVRIG_OK,
+              "the constraint carries the floor to the control");
+        float corners[12] = {};
+        uint32_t cornerCount = 0;
+        Check(ovrig_scene_mesh_points(scene, floorMesh, corners, 4,
+                                      &cornerCount) == OVRIG_OK &&
+                  cornerCount == 4 &&
+                  std::fabs(corners[0] - float(farX - 1.0)) < 1e-4f &&
+                  std::fabs(corners[3] - float(farX + 1.0)) < 1e-4f,
+              "the floor's points are where the constraint put it");
+        const double carried[3] = {farX, 0, 5};
+        const double beneath[3] = {farX, 0, -3};
+        Check(ovrig_scene_touch_occluded(scene, over, under, 1, hidden) ==
+                      OVRIG_OK &&
+                  hidden[0] == 0,
+              "where the floor was hides nothing now");
+        Check(ovrig_scene_touch_occluded(scene, carried, beneath, 1, hidden) ==
+                      OVRIG_OK &&
+                  hidden[0] == 1,
+              "the carried floor hides what is under it");
+        ovrig_mesh_hit_t met;
+        Check(ovrig_scene_mesh_cast(scene, carried, down, &met) == OVRIG_OK &&
+                  met.mesh == floorMesh,
+              "a ray down where the floor went meets it");
+        Check(ovrig_scene_undo(scene) == OVRIG_OK &&
+                  ovrig_scene_touch_occluded(scene, over, under, 1, hidden) ==
+                      OVRIG_OK &&
+                  hidden[0] == 1,
+              "unwired, the floor hides from where it stands again");
+        Check(ovrig_scene_undo(scene) == OVRIG_OK, "the floor's rig undoes");
+    }
     ovrig_scene_close(scene);
 }
 

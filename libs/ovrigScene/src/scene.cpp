@@ -1423,12 +1423,29 @@ struct ovrig_scene : public TfWeakBase {
                     moved.emplace(path, i);
                 }
             }
-            touch.Pose(stage, UsdTimeCode(packetTime),
-                       [&](const SdfPath &mesh) -> const VtVec3fArray * {
-                           const auto it = moved.find(mesh);
-                           return it == moved.end() ? nullptr
-                                                    : &pointArrays[it->second];
-                       });
+            // The packet's world transforms, so a mesh riding on a joint
+            // a constraint turns hides and is touched where it is drawn.
+            std::map<SdfPath, GfMatrix4d> placed;
+            for (size_t i = 0; i < xformPrims.size(); ++i) {
+                SdfPath path;
+                if (Path(xformPrims[i], &path)) {
+                    GfMatrix4d world;
+                    std::memcpy(world.GetArray(), &xformMatrices[16 * i],
+                                16 * sizeof(double));
+                    placed[path] = world;
+                }
+            }
+            touch.Pose(
+                stage, UsdTimeCode(packetTime),
+                [&](const SdfPath &mesh) -> const VtVec3fArray * {
+                    const auto it = moved.find(mesh);
+                    return it == moved.end() ? nullptr
+                                             : &pointArrays[it->second];
+                },
+                [&](const SdfPath &mesh) -> const GfMatrix4d * {
+                    const auto it = placed.find(mesh);
+                    return it == placed.end() ? nullptr : &it->second;
+                });
             touchPosed = generation;
         }
         return touch;
