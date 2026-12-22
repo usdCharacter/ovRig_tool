@@ -550,9 +550,23 @@ impl Tool for LayerStack {
             if let Some(unsaved) = unsaved(&self.layers) {
                 rows.push(("unsaved".into(), unsaved));
             }
+            // The outliner docked in Rig: Graph begins right under the first
+            // row: the title says there what the others would.
+            let mut title = "Edits".to_string();
+            let under = ctx.session.workspace == "rig.graph"
+                && !ctx.session.undocked.contains(Panel::Outliner);
+            if under && rows.len() > 1 {
+                if rows.iter().any(|(key, _)| key == "unsaved") {
+                    title = "Unsaved".into();
+                }
+                if rows[1].0 == "live" {
+                    rows.swap(0, 1);
+                }
+                rows.truncate(1);
+            }
             // A notch at the top right; the view cube goes to its left.
             let hud = Hud {
-                title: "Edits".into(),
+                title,
                 rows,
                 anchor: Anchor::Notch,
             };
@@ -824,7 +838,13 @@ mod tests {
                 view: &view,
             };
             tool.draw(&mut ctx, &mut viewport).unwrap();
-            viewport.huds[0].rows.clone()
+            let hud = &viewport.huds[0];
+            let titled = hud.title != "Edits";
+            let title = titled.then(|| ("title".to_string(), hud.title.clone()));
+            title
+                .into_iter()
+                .chain(hud.rows.clone())
+                .collect::<Vec<_>>()
         };
         assert_eq!(rows(&mut scene, &mut session).len(), 1);
         let edit = ovrig_core::Transaction {
@@ -835,6 +855,14 @@ mod tests {
         session.history.record("Edit");
         let shown = rows(&mut scene, &mut session);
         assert_eq!(shown[1], ("unsaved".to_string(), "shot.usda".to_string()));
+        // Over the outliner of Rig: Graph there is room for one row.
+        session.workspace = "rig.graph";
+        assert_eq!(
+            rows(&mut scene, &mut session)[0],
+            ("title".to_string(), "Unsaved".to_string())
+        );
+        assert_eq!(rows(&mut scene, &mut session).len(), 2);
+        session.workspace = "rig.rig";
         // The File menu's save counts on the session; the mark goes.
         let files: Vec<String> = scene.file_layers().into_iter().map(|l| l.path).collect();
         scene.save_layers(&files).unwrap();

@@ -858,7 +858,7 @@ and the arcs share the room the outliner leaves (`layer_stack::Column`):
 side by side in a wide window, one under the other in a narrow one, never
 over each other, and one with more rows than room scrolls by the wheel or a
 drag. Every other workspace shows a
-badge naming the edit target. A layer change bumps the session's structure
+badge naming the edit target and what is unsaved. A layer change bumps the session's structure
 epoch, since muting recomposes the stage.
 
 ## Prim outliner
