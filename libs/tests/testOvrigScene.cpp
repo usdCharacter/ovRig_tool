@@ -4712,6 +4712,44 @@ CheckLayerText(const char *scratchArg, const char *bipedStack)
           "text that does not parse is refused with the line and column");
     Check(text(root) == original && ovrig_scene_undo(scene) == OVRIG_NOT_FOUND,
           "and the layer is as it was");
+    // In plain words: what was found there, never the parser's own types.
+    const struct {
+        const char *from, *to, *said;
+    } mistakes[] = {
+        {"#usda 1.0", "usda 1.0", "does not begin with #usda"},
+        {"def Xform \"Last\"", "de Xform \"Last\"", "unexpected de Xform"},
+        {"def Xform \"Last\"", "def Xform \"Last", "a \" is never closed"},
+        {"@./asset.usda@", "@./asset.usda", "an @ is never closed"},
+        {"double x = 1", "double x = one", "the value one does not fit"},
+        {"double x = 1", "double x 1", "unexpected double x 1"},
+        {"def Xform \"Last\"", "def Xform \"Other\"", "Duplicate prim"}};
+    for (const auto &mistake : mistakes) {
+        const ovrig_status_t status =
+            apply(root, swapped(original, mistake.from, mistake.to));
+        const std::string said = of(result.message);
+        const bool plain = status == OVRIG_INVALID_ARGUMENT &&
+                           result.line > 0 &&
+                           said.find(mistake.said) != std::string::npos &&
+                           said.find("pxr") == std::string::npos &&
+                           said.find("::") == std::string::npos;
+        if (!plain) {
+            std::fprintf(stderr, "  %u: %s\n", result.line, said.c_str());
+        }
+        Check(plain, "a mistake in the text is told in plain words");
+    }
+    {
+        const fs::path torn = scratch / "torn.usda";
+        write(torn, "#usda 1.0\n\ndef Xform \"A\"\n{\n    double x 1\n}\n");
+        const std::string tornFile = torn.generic_u8string();
+        ovrig_scene_desc_t bad = desc;
+        bad.root_layer = ovrig_str_t{tornFile.data(), tornFile.size()};
+        ovrig_scene_t *none = nullptr;
+        const bool opened = ovrig_scene_open(&bad, &none) == OVRIG_OK;
+        const std::string said = of(ovrig_scene_last_error());
+        Check(!opened && said.find("line 5: unexpected double x 1") !=
+                             std::string::npos,
+              "and so is one in a file that is opened");
+    }
 
     // Structure: a prim added first, one removed, a property added and
     // layer metadata, as one step that undo takes back whole.

@@ -364,6 +364,68 @@ Digits(const std::string &text, size_t *pos, uint32_t *out)
     return *pos > start;
 }
 
+// What the usda parser said, in words for whoever wrote the text. It words a
+// refusal as `<what> at '<the rest of the line>' in <path>`, and where USD
+// has no words for the rule that failed, `what` is that rule's C++ type.
+std::string
+PlainError(const std::string &said)
+{
+    const std::string message = TfStringTrim(said);
+    const size_t open = message.find(" at '");
+    const size_t close = message.rfind("' in <");
+    if (open == std::string::npos || close == std::string::npos ||
+        close < open + 5) {
+        return message;
+    }
+    const std::string what = message.substr(0, open);
+    std::string rest = TfStringTrim(message.substr(open + 5, close - open - 5));
+    std::string where = message.substr(close + 5);
+    where = where == "</>" ? "" : " in " + where;
+
+    const bool rule = what.find("parse error matching") != std::string::npos;
+    if (rest.empty()) {
+        // The line, or the text, ran out.
+        if (what == "Expected }") {
+            return "the text ends before the } that closes " +
+                   (where.empty() ? std::string("it") : where.substr(4));
+        }
+        const std::pair<const char *, const char *> marks[] = {
+            {"'\\\"'", "a \""},
+            {"'\\''", "a '"},
+            {"::At,", "an @"},
+            {"RightAngleBracket", "a <"}};
+        for (const auto &mark : marks) {
+            if (rule && what.find(mark.first) != std::string::npos) {
+                return std::string(mark.second) + " is never closed" + where;
+            }
+        }
+        return (rule ? "the line ends too early" : what) + where;
+    }
+    // Long enough to know the place by, and no more. Cut between letters.
+    if (rest.size() > 48) {
+        size_t cut = 45;
+        while (cut > 0 &&
+               (static_cast<unsigned char>(rest[cut]) & 0xC0) == 0x80) {
+            --cut;
+        }
+        rest = rest.substr(0, cut) + "...";
+    }
+    if (rule && what.find("one<'#'>") != std::string::npos) {
+        return "the text does not begin with #usda 1.0";
+    }
+    // USD asks for the } of a block at the first line it cannot read.
+    if (rule || what == "Expected }") {
+        return "unexpected " + rest + where;
+    }
+    if (what.compare(0, 13, "Error parsing") == 0) {
+        return "the value " + rest + " does not fit the type" + where;
+    }
+    if (what.compare(0, 9, "Expected ") == 0) {
+        return "expected " + what.substr(9) + ", not " + rest + where;
+    }
+    return what + where;
+}
+
 // The usda parser says `<layer>:<line>:<column>(<byte>): <message>`, the
 // layer empty for text and the byte count left out by some builds.
 bool
@@ -700,6 +762,7 @@ ReadErrors(TfErrorMark *mark, const std::string &fallback)
         found.message = fallback;
     }
     std::replace(found.message.begin(), found.message.end(), '\n', ' ');
+    found.message = PlainError(found.message);
     return found;
 }
 
