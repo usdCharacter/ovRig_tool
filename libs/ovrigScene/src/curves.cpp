@@ -582,14 +582,24 @@ SetTangents(TsSpline *spline, double time, ovrig_tangent_t tangent,
         SetSegments(spline, time, TsInterpLinear, side);
         return;
     }
+    const bool in = side != OVRIG_SIDE_OUT;
+    const bool out = side != OVRIG_SIDE_IN;
+    // A straight segment stays straight at its far end.
+    TsKnot knot, before, after;
+    bool hasBefore = false, hasAfter = false;
+    Neighbours(*spline, time, &before, &hasBefore, &after, &hasAfter);
+    if (in && hasBefore && before.GetNextInterpolation() == TsInterpLinear) {
+        CurveStraight(spline, before.GetTime(), time, true, false);
+    }
+    if (out && hasAfter && spline->GetKnot(time, &knot) &&
+        knot.GetNextInterpolation() == TsInterpLinear) {
+        CurveStraight(spline, time, after.GetTime(), false, true);
+    }
     SetSegments(spline, time, TsInterpCurve, side);
     // Read after the segment writes, or this SetKnot would undo them.
-    TsKnot knot;
     if (!spline->GetKnot(time, &knot)) {
         return;
     }
-    const bool in = side != OVRIG_SIDE_OUT;
-    const bool out = side != OVRIG_SIDE_IN;
     if (tangent == OVRIG_TANGENT_AUTO) {
         if (in) {
             knot.SetPreTanAlgorithm(TsTangentAlgorithmAutoEase);
@@ -601,13 +611,21 @@ SetTangents(TsSpline *spline, double time, ovrig_tangent_t tangent,
         const double slope = tangent == OVRIG_TANGENT_FLAT
                                  ? 0.0
                                  : CatmullRomSlope(*spline, time);
+        // A key that was linear or stepped has tangents of no length, and
+        // one of those bends nothing whatever its slope.
         if (in) {
             knot.SetPreTanAlgorithm(TsTangentAlgorithmCustom);
             SetPreSlope(&knot, slope);
+            if (hasBefore && !(knot.GetPreTanWidth() > 0.0)) {
+                knot.SetPreTanWidth((time - before.GetTime()) / 3.0);
+            }
         }
         if (out) {
             knot.SetPostTanAlgorithm(TsTangentAlgorithmCustom);
             SetPostSlope(&knot, slope);
+            if (hasAfter && !(knot.GetPostTanWidth() > 0.0)) {
+                knot.SetPostTanWidth((after.GetTime() - time) / 3.0);
+            }
         }
     }
     spline->SetKnot(knot);

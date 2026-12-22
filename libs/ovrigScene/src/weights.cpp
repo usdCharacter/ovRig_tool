@@ -51,6 +51,7 @@ struct Tokens {
     TfToken sparse{"sparse"};
     TfToken constant{"constant"};
     TfToken strict{"strict"};
+    TfToken clamp{"clamp"};
     TfToken scope{"Scope"};
     TfToken weights{"Weights"};
     TfToken staticType{"RigExecStaticWeight"};
@@ -592,6 +593,13 @@ ApplyWeightEdit(const UsdStagePtr &stage, const UsdPrim &rig,
             *why = entry.kind != WeightCombine
                        ? name + " is not a combine"
                        : edit.text + " is not a combine mode";
+            return false;
+        }
+        // Layers that overlap add up past one and subtract past zero, which
+        // a strict combine refuses to evaluate: these two clamp.
+        if ((edit.text == "add" || edit.text == "subtract") &&
+            !Set(node, t.rangePolicy, SdfValueTypeNames->Token,
+                 SdfVariabilityUniform, t.clamp)) {
             return false;
         }
         return Set(node, t.combineMode, SdfValueTypeNames->Token,

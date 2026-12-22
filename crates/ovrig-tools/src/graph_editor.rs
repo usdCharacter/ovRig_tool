@@ -688,7 +688,7 @@ impl GraphEditor {
             let Some(curve) = layer_curve_path(rig, &layer_path, &path) else {
                 continue;
             };
-            let name = layer_path.rsplit('/').next().unwrap_or("").to_string();
+            let name = scene.display_name(layer.layer);
             let found = scene
                 .path_id(&curve)
                 .ok()
@@ -725,7 +725,7 @@ impl GraphEditor {
                 continue;
             };
             if scene.curve(id).is_some_and(|info| info.editable) {
-                let name = layer_path.rsplit('/').next().unwrap_or("").to_string();
+                let name = scene.display_name(layer.layer);
                 found.push((id, name));
             }
         }

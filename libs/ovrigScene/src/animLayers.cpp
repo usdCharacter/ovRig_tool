@@ -518,7 +518,7 @@ PlanLayerKey(const UsdAttribute &avar, double time, double value, LayerKey *out,
     }
     const int index = stack.layers.size() == 1 ? 0 : stack.active;
     const AnimLayerInfo &own = stack.layers[size_t(index)];
-    const std::string name = own.prim.GetName().GetString();
+    const std::string name = AnimLayerName(own.prim);
     if (own.lock) {
         *why = "layer " + name + " is locked";
         return LayerKeyPlan::Blocked;
