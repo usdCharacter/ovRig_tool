@@ -1885,6 +1885,7 @@ default value.
 | Grid snap | While X is held a move lands the pivot on the world grid (1 unit, or what is typed in the Settings ring): an arrow along a world axis rounds that coordinate, a plane facing one rounds the other two, halves away from zero, and handles that are not the world's step the travel instead. It comes before step snap; rotating and scaling have no grid |
 | Settings | A ring in the Gizmo menu: the move, rotate and scale steps and the grid size, each typed in a field at the top of the pane, Negative scale, and Reset tool settings, which puts all of them, the snap switch, the orientation and the group pivot back to the defaults and leaves the handle size |
 | Handle size | + and - step it a tenth, between 20 and 400 px from 90 |
+| Rest values | In the Rig workspaces a drag writes the rest value, not a key. Where the channel is animated the control goes back to its animation when it is let go, and a notice names the channels and says why |
 | Cancel | Escape, the right button, or the platform cancelling the stroke, drops the preview |
 | Marquee | A drag that starts off the handles selects the controls whose origins fall inside, and in Animate the controls of the touch regions it covers; Shift toggles, Ctrl or the eraser removes |
 
