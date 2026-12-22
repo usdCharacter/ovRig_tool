@@ -144,7 +144,7 @@ pub(crate) fn parse_stroke(words: &[&str], steps: &mut Vec<Step>) -> Result<(), 
     };
     sample(PointerPhase::Down, 0.0, 0.0);
     let (mut x, mut y) = (0.0, 0.0);
-    for to in through.chunks_exact(2) {
+    for to in through.as_chunks::<2>().0.iter() {
         for n in 1..=count {
             let t = eased(n as f32 / count as f32);
             sample(PointerPhase::Move, x + (to[0] - x) * t, y + (to[1] - y) * t);

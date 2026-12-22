@@ -82,8 +82,10 @@ fn normals(solid: &Solid) -> Vec<V3> {
 fn renewed(before: &Solid, mut normals: Vec<V3>, solid: &Solid) -> Vec<V3> {
     let (old, new) = (&before.points[..], &solid.points[..]);
     let moved: Vec<bool> = old
-        .chunks_exact(3)
-        .zip(new.chunks_exact(3))
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .zip(new.as_chunks::<3>().0.iter())
         .map(|(a, b)| a != b)
         .collect();
     for t in solid.triangles.iter() {
@@ -249,7 +251,9 @@ impl<'a> Seen<'a> {
     fn new(solid: &'a Solid, normals: &[V3], projector: &Projector) -> Seen<'a> {
         let at = solid
             .points
-            .chunks_exact(3)
+            .as_chunks::<3>()
+            .0
+            .iter()
             .map(|p| {
                 let c = projector.to_camera([p[0], p[1], p[2]].map(f64::from));
                 match projector.to_pixel(c) {

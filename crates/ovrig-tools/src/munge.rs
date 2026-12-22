@@ -166,6 +166,8 @@ struct Munge {
     clock: Option<f64>,
     /// The hand on it: where, what it is and how it presses.
     hand: Option<(Vec2, PointerDevice, f32)>,
+    /// When the brush goes from the mesh, the hand that had it having lifted.
+    lifted: Option<f64>,
     /// Where a pen last pressed hard.
     firm: Option<Vec2>,
     /// What a wire would name if it were let go here.
@@ -202,6 +204,7 @@ impl Default for Munge {
             clock: None,
             hand: None,
             firm: None,
+            lifted: None,
             aim: None,
             note: None,
             front: Default::default(),
@@ -604,7 +607,7 @@ impl Munge {
         let Some((elements, values)) = pad.moved() else {
             return Ok(());
         };
-        if let Some(sculpt) = &mut self.sculpt {
+        if let (Some(sculpt), None) = (&mut self.sculpt, strip) {
             sculpt.lay(ctx.session, &elements, &values);
         } else if pad.property.name == "primvars:displayColor" && pad.info.length == 1 {
             if let ([r, g, b], Some(prim)) = (&values[..], self.prim) {
@@ -787,6 +790,7 @@ impl Munge {
                 return Ok(true);
             }
             self.typing = None;
+            self.lifted = None;
             self.drag = Some(Drag::Stroke);
             self.hand = Some((at, device, point.pressure));
             return Ok(true);
@@ -981,6 +985,13 @@ impl Munge {
             Some(Drag::Stroke) => {
                 let Some(sculpt) = &mut self.sculpt else {
                     return Ok(true);
+                };
+                // A mouse is still over the mesh. A finger is gone, and a pen
+                // is until it says it is near.
+                self.lifted = match device {
+                    PointerDevice::Mouse => None,
+                    PointerDevice::Touch => Some(f64::NEG_INFINITY),
+                    _ => Some(self.clock.unwrap_or(0.0) + 0.6),
                 };
                 let attribute = sculpt.attribute;
                 if let Some(moved) = sculpt.end(ctx.session) {
@@ -1371,6 +1382,7 @@ impl Munge {
                     camera: &ctx.view.camera.world_from_camera,
                     sculpt: self.sculpt.as_ref(),
                     keys: keys(ctx.session, &pad.property),
+                    view,
                     frame: if pad.property.name.starts_with("xformOp:") {
                         IDENTITY
                     } else {
@@ -1474,7 +1486,7 @@ impl Munge {
         let strip = &self.strips[n];
         // The open one shows what the pad has in hand.
         let pad = match &self.pad {
-            Some(pad) if open && !pad.ty.array => pad,
+            Some(pad) if open && (!pad.ty.array || pad.single()) => pad,
             _ => &strip.pad,
         };
         let property = &pad.property;
@@ -1701,9 +1713,14 @@ impl Munge {
     /// and the chosen point.
     fn draw_brush(&mut self, ctx: &mut ToolContext<'_>, list: &mut ovrig_types::draw::DrawList) {
         let chosen = self.pad.as_ref().map(|p| p.element as u32);
+        let gone = self.lifted.is_some_and(|at| at < self.clock.unwrap_or(0.0));
         let Some(sculpt) = &mut self.sculpt else {
             return;
         };
+        if gone {
+            self.lifted = None;
+            sculpt.over = None;
+        }
         let mut ink = Ink {
             list,
             alpha: 1.0,
@@ -1772,6 +1789,7 @@ impl Tool for Munge {
         }
         match gesture {
             Gesture::Hover { position, .. } => {
+                self.lifted = None;
                 if let Some(sculpt) = &mut self.sculpt {
                     let covered = ctx.session.panels.iter().any(|p| p.contains(*position));
                     if covered {

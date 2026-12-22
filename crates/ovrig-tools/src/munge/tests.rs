@@ -408,6 +408,22 @@ fn a_colour_goes_round_its_hues_and_is_picked_off_a_wheel() {
 }
 
 #[test]
+fn a_mesh_s_one_colour_goes_round_on_its_strip() {
+    let mut b = with("primvars:displayColor", "color3f[]", &[0.1, 0.2, 0.6]);
+    let at = b.find("strip:primvars:displayColor");
+    assert!(b.down(FINGER, at, 1.0));
+    b.to(FINGER, Vec2::new(at.x + 80.0, at.y), 1.0);
+    let shown = b.session.live.colour.expect("the mesh shows it").1;
+    assert!(shown[2] < 0.55 || shown[0] > 0.15, "{shown:?}");
+    b.up(FINGER, Vec2::new(at.x + 80.0, at.y), 1.0);
+    b.settle();
+    let v = b.numbers("primvars:displayColor");
+    assert_eq!(v.len(), 3);
+    assert!(!near(&v, &[0.1, 0.2, 0.6]), "{v:?}");
+    assert!(b.session.live.colour.is_none());
+}
+
+#[test]
 fn a_token_is_flicked_through_and_a_name_has_its_digits_turned() {
     let mut b = Bench::new(|scene| {
         let choices = ["none", "catmullClark", "loop", "bilinear"];
@@ -559,6 +575,8 @@ fn the_points_of_a_mesh_open_into_the_mesh() {
     assert!(b.numbers("points").chunks(3).all(|p| p[1] == 0.0));
     b.up(PEN, Vec2::new(on.x, on.y - 60.0), 0.5);
     b.settle();
+    // The finger is gone, and the ring with it.
+    assert!(b.munge.sculpt.as_ref().unwrap().over.is_none());
     let v = b.numbers("points");
     let moved = v
         .chunks(3)

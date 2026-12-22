@@ -971,10 +971,17 @@ impl Pad {
         feel
     }
 
+    /// Whether it is an array of one number, vector or colour, which is
+    /// moved as if it were that alone: a mesh's one display colour is.
+    pub fn single(&self) -> bool {
+        self.ty.array && self.ty.numeric() && self.info.length == 1
+    }
+
     /// Takes hold of a closed property's value where a hand came down on
     /// its strip: `along` is 0 to 1 across the value, below 0 on the name.
     pub fn begin_strip(&mut self, scene: &mut dyn Scene, along: f32, hand: &Hand<'_>) -> bool {
-        if !self.property.relationship && !self.links.is_empty() || self.ty.array {
+        let driven = !self.property.relationship && !self.links.is_empty();
+        if driven || self.ty.array && !self.single() {
             return false;
         }
         let at = hand.at;
@@ -1529,10 +1536,12 @@ impl Pad {
 
     /// The elements an open array's hand has moved so far.
     pub fn moved(&self) -> Option<(Vec<u32>, Vec<f64>)> {
-        let wave = self.wave.as_ref()?;
-        match &self.grip {
-            Some(Grip::Wave { pull, .. }) => Some(pull.changed(wave)),
-            Some(Grip::Scrub(_) | Grip::Figure { .. } | Grip::Wheel) => {
+        if !self.ty.array || self.wave.is_none() && !self.single() {
+            return None;
+        }
+        match (&self.grip, &self.wave) {
+            (Some(Grip::Wave { pull, .. }), Some(wave)) => Some(pull.changed(wave)),
+            (Some(Grip::Scrub(_) | Grip::Figure { .. } | Grip::Wheel | Grip::Hue { .. }), _) => {
                 Some((vec![self.element as u32], self.numbers.clone()))
             }
             _ => None,

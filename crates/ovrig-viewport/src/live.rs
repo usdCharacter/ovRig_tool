@@ -278,7 +278,13 @@ impl LiveScene {
                 .path_id(&format!("{path}.primvars:displayColor"))
                 .ok()
                 .and_then(|id| scene.value_triples(id))
-                .map(|c| c.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect())
+                .map(|c| {
+                    c.as_chunks::<3>()
+                        .0
+                        .iter()
+                        .map(|c| [c[0], c[1], c[2]])
+                        .collect()
+                })
                 .filter(|c: &Vec<[f32; 3]>| c.len() == 1 || c.len() * 3 == points.len())
                 .unwrap_or_default();
             // The same points stay the same allocation, so the renderer
@@ -303,7 +309,7 @@ impl LiveScene {
 fn moved(points: &[f32], by: &Matrix4) -> Vec<f32> {
     let mut out = points.to_vec();
     if *by != IDENTITY {
-        for p in out.chunks_exact_mut(3) {
+        for p in out.as_chunks_mut::<3>().0.iter_mut() {
             let at: Vec3 = [p[0], p[1], p[2]].map(f64::from);
             for (v, to) in p.iter_mut().zip(math::transform_point(by, at)) {
                 *v = to as f32;

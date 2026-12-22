@@ -186,10 +186,13 @@ impl Sculpt {
             .flatten()
             .fold(1.0f32, |most, v| most.max(v.abs()));
         let near = (size * 1e-5) as f64;
-        let still = shown.iter().zip(self.rest.chunks_exact(3)).all(|(p, r)| {
-            let at = math::transform_point(&self.world, to_f64([r[0], r[1], r[2]]));
-            (0..3).all(|k| (at[k] - f64::from(p[k])).abs() <= near)
-        });
+        let still = shown
+            .iter()
+            .zip(self.rest.as_chunks::<3>().0.iter())
+            .all(|(p, r)| {
+                let at = math::transform_point(&self.world, to_f64([r[0], r[1], r[2]]));
+                (0..3).all(|k| (at[k] - f64::from(p[k])).abs() <= near)
+            });
         if !still {
             let local = shown
                 .iter()
@@ -568,7 +571,7 @@ impl Sculpt {
             self.release(session);
             return None;
         }
-        for (i, to) in elements.iter().zip(values.chunks_exact(3)) {
+        for (i, to) in elements.iter().zip(values.as_chunks::<3>().0.iter()) {
             let slot = *i as usize * 3;
             for (held, to) in self.rest[slot..].iter_mut().zip(to) {
                 *held = *to as f32;
@@ -607,7 +610,7 @@ impl Sculpt {
             let slot = i as usize * 3;
             live.points[slot..slot + 3].copy_from_slice(&before);
         }
-        for (i, to) in elements.iter().zip(values.chunks_exact(3)) {
+        for (i, to) in elements.iter().zip(values.as_chunks::<3>().0.iter()) {
             let slot = *i as usize * 3;
             self.laid.push((*i, point(&live.points, *i)));
             for (held, to) in live.points[slot..].iter_mut().zip(to) {
@@ -629,7 +632,7 @@ impl Sculpt {
     /// Takes in points about to be authored, so the stage saying the same
     /// is no news.
     pub fn laid(&mut self, elements: &[u32], values: &[f64]) {
-        for (i, to) in elements.iter().zip(values.chunks_exact(3)) {
+        for (i, to) in elements.iter().zip(values.as_chunks::<3>().0.iter()) {
             let slot = *i as usize * 3;
             for (held, to) in self.rest[slot..].iter_mut().zip(to) {
                 *held = *to as f32;
@@ -956,7 +959,9 @@ mod tests {
         let top = |sculpt: &Sculpt| {
             sculpt
                 .authored()
-                .chunks_exact(3)
+                .as_chunks::<3>()
+                .0
+                .iter()
                 .fold(f32::MIN, |m, p| m.max(p[1]))
         };
         sculpt.brush = Brush::Puff;
@@ -980,7 +985,9 @@ mod tests {
         // at rest is -z in the pose.
         let turned: Vec<f32> = sculpt
             .rest
-            .chunks_exact(3)
+            .as_chunks::<3>()
+            .0
+            .iter()
             .flat_map(|p| [p[2], p[1], 20.0 - p[0]])
             .collect();
         sculpt.surface.as_mut().unwrap().refit(&turned);

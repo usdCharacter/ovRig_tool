@@ -4458,7 +4458,9 @@ impl Scene for NullScene {
                 .get(&format!("{path}.points"))
                 .and_then(|id| self.numbers(*id));
             return points.map_or(Vec::new(), |all| {
-                all.chunks_exact(3)
+                all.as_chunks::<3>()
+                    .0
+                    .iter()
                     .map(|p| math::transform_point(&world, [p[0], p[1], p[2]]).map(|v| v as f32))
                     .collect()
             });

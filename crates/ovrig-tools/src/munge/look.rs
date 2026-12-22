@@ -25,6 +25,8 @@ pub struct Scenery<'a> {
     pub keys: bool,
     /// The value's space in the world, turned only.
     pub frame: Matrix4,
+    /// Where the list is seen: a pad taller than that runs off its end.
+    pub view: Rect,
 }
 
 fn row_of(rect: Rect, top: f32, tall: f32) -> Rect {
@@ -78,26 +80,54 @@ impl Pad {
     /// Draws it in `rect` and says where its parts are.
     pub fn draw(&self, ink: &mut Ink<'_>, rect: Rect, around: &Scenery<'_>, parts: &mut Parts) {
         let mut top = rect.min.y;
+        // What does not fit in the list goes, before it is half off it.
+        let seen = |at: Rect| {
+            let over = at.max.y.min(around.view.max.y) - at.min.y.max(around.view.min.y);
+            ((over / at.height() - 0.75) / 0.25).clamp(0.0, 1.0)
+        };
+        let mut lit =
+            |ink: &mut Ink<'_>, at: Rect, draw: &mut dyn FnMut(&mut Ink<'_>, Rect, &mut Parts)| {
+                let light = seen(at);
+                if light > 0.01 {
+                    draw(&mut ink.over(0, light), at, parts);
+                }
+            };
         if let Some(sculpt) = around.sculpt {
-            self.draw_brushes(ink, row_of(rect, top, FIGURE), sculpt, parts);
+            lit(ink, row_of(rect, top, FIGURE), &mut |ink, at, parts| {
+                self.draw_brushes(ink, at, sculpt, parts);
+            });
             top += FIGURE + GAP;
         }
         if self.waves() {
             if let Some(wave) = &self.wave {
-                self.draw_wave(ink, row_of(rect, top, WAVE), wave, parts);
+                lit(ink, row_of(rect, top, WAVE), &mut |ink, at, parts| {
+                    self.draw_wave(ink, at, wave, parts);
+                });
                 top += WAVE + 4.0;
-                self.draw_window(ink, row_of(rect, top, 22.0), wave, parts);
+                lit(ink, row_of(rect, top, 22.0), &mut |ink, at, parts| {
+                    self.draw_window(ink, at, wave, parts);
+                });
                 top += 22.0 + GAP;
-                self.draw_index(ink, row_of(rect, top, LANE), wave, parts);
+                lit(ink, row_of(rect, top, LANE), &mut |ink, at, parts| {
+                    self.draw_index(ink, at, wave, parts);
+                });
                 top += LANE + GAP;
             }
         }
         if !self.waves() || self.wave.as_ref().is_some_and(|w| !w.is_empty()) {
             let body = row_of(rect, top, self.body_height());
-            self.draw_body(ink, body, around, parts);
+            lit(ink, body, &mut |ink, at, parts| {
+                self.draw_body(ink, at, around, parts);
+            });
             top = body.max.y + GAP;
         }
-        self.draw_foot(ink, row_of(rect, top, FOOT - 10.0), around, parts);
+        lit(
+            ink,
+            row_of(rect, top, FOOT - 10.0),
+            &mut |ink, at, parts| {
+                self.draw_foot(ink, at, around, parts);
+            },
+        );
     }
 
     fn draw_body(&self, ink: &mut Ink<'_>, rect: Rect, around: &Scenery<'_>, parts: &mut Parts) {
@@ -1002,7 +1032,7 @@ impl Pad {
         let driven = !self.property.relationship && !self.links.is_empty();
         let wide = if driven || self.body == Body::List && !self.ty.text() {
             text(self.links.first().map_or("", |l| l.name.as_str())) + 30.0
-        } else if self.ty.array && self.ty.numeric() {
+        } else if self.ty.array && self.ty.numeric() && !self.single() {
             110.0
         } else {
             match self.body {
@@ -1040,14 +1070,8 @@ impl Pad {
             let name = self.links.first().map_or("", |l| l.name.as_str());
             return line(ink, name, ink::DRIVEN);
         }
-        if self.ty.array {
-            let word = match self.info.length {
-                1 if self.ty.numeric() && self.figure == Some(Figure::Wheel) => {
-                    return self.draw_swatch(ink, rect);
-                }
-                1 if self.ty.numeric() => "1 value".to_string(),
-                n => format!("{} values", short(n as usize)),
-            };
+        if self.ty.array && !self.single() {
+            let word = format!("{} values", short(self.info.length as usize));
             if self.ty.text() && !self.texts.is_empty() {
                 return line(ink, &self.texts.join(", "), quiet);
             }
