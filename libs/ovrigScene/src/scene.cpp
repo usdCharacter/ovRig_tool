@@ -434,6 +434,13 @@ struct Change {
 
     void Undo() const
     {
+        // The opinion and the specs made for it go in one change: when an
+        // opinion that says what the prim is goes, the stage reads its
+        // siblings' order again, and specs still there would count in it.
+        std::optional<SdfChangeBlock> block;
+        if (movedTo.IsEmpty()) {
+            block.emplace();
+        }
         if (order) {
             ovrig::SetChildOrder(layer, primPath, orderBefore);
         } else if (prim) {
@@ -3164,7 +3171,6 @@ ApplySetVisible(ovrig_scene &scene, const PendingOp &op,
              attr.GetPropertyStack(UsdTimeCode(scene.time))) {
             stack.push_back(spec->GetLayer());
         }
-        out->field.Write(out->before);
         return Fail(OVRIG_ERROR, "edit: " + StrongerLayer(layer, stack) +
                                      " keeps the visibility of " +
                                      op.path.GetString() +
@@ -3207,7 +3213,6 @@ ApplySetVariant(ovrig_scene &scene, const PendingOp &op,
                 }
             }
         }
-        out->field.Write(out->before);
         return Fail(OVRIG_ERROR, "edit: " + StrongerLayer(layer, stack) +
                                      " selects the " + op.text + " of " +
                                      op.path.GetString() +
@@ -3253,7 +3258,6 @@ ApplyMoveChild(ovrig_scene &scene, const PendingOp &op,
         parent.SetChildrenReorder(order);
     }
     if (parent.GetAllChildrenNames() != order) {
-        out->field.Write(out->before);
         return Fail(OVRIG_ERROR,
                     "edit: a stronger layer orders the children of " +
                         op.path.GetString() + "; edit that layer to move " +
@@ -9233,7 +9237,7 @@ ovrig_edit_commit(ovrig_edit_t *edit)
             // Leave the layer as it was: undo what this edit already did.
             const std::string message = tLastError;
             try {
-                if (change.prim || change.whole.copy ||
+                if (change.prim || change.field.layer || change.whole.copy ||
                     (thrown && change.Began())) {
                     change.Undo();
                 }
