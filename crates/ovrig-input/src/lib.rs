@@ -213,6 +213,15 @@ impl GestureRecognizer {
                     position: sample.position,
                 });
             }
+            // The right button on top of the one that drags calls the drag
+            // off, and opens no menu.
+            PointerPhase::Down
+                if sample.buttons.secondary
+                    && (sample.buttons.primary || sample.buttons.tertiary)
+                    && self.contacts.contains_key(&key(sample)) =>
+            {
+                out.extend(self.abandon());
+            }
             PointerPhase::Down => {
                 // Alt with the right button is a dolly, as in Maya; without
                 // Alt the right button (or pen barrel) opens the menu.
@@ -257,8 +266,8 @@ impl GestureRecognizer {
         out
     }
 
-    /// Gives up the drag in progress, as Escape or a change of workspace
-    /// does: the samples left of it, its release too, are nothing more.
+    /// Gives up the drag in progress, as Escape, the right button or a
+    /// change of workspace does: the samples left of it, its release too, are nothing more.
     /// `None` when nothing is being dragged.
     pub fn abandon(&mut self) -> Option<Gesture> {
         if !self.contacts.values().any(|c| c.dragging && !c.menu) {
@@ -815,6 +824,35 @@ mod tests {
         // A press that has not moved is still a click.
         feed(PointerPhase::Down, 0.0);
         assert_eq!(rec.abandon(), None);
+    }
+
+    #[test]
+    fn the_right_button_on_top_of_a_drag_calls_it_off() {
+        let mut rec = GestureRecognizer::default();
+        let mut feed = |phase, x, primary, secondary| {
+            let mut s = sample(PointerDevice::Mouse, phase, 0, 0.0, x, 0.0);
+            s.buttons.primary = primary;
+            s.buttons.secondary = secondary;
+            rec.feed(&s)
+        };
+        feed(PointerPhase::Down, 0.0, true, false);
+        feed(PointerPhase::Move, 60.0, true, false);
+        assert_eq!(
+            feed(PointerPhase::Down, 60.0, true, true),
+            vec![Gesture::Cancel],
+            "and no menu opens"
+        );
+        // What is left of both buttons is nothing more.
+        assert!(feed(PointerPhase::Move, 90.0, true, true).is_empty());
+        assert!(feed(PointerPhase::Move, 95.0, false, true).is_empty());
+        assert!(feed(PointerPhase::Up, 95.0, false, true).is_empty());
+        // On top of a press that has not moved it is nothing.
+        feed(PointerPhase::Down, 0.0, true, false);
+        assert!(feed(PointerPhase::Down, 0.0, true, true).is_empty());
+        assert!(matches!(
+            feed(PointerPhase::Up, 0.0, true, false)[0],
+            Gesture::Tap { .. }
+        ));
     }
 
     #[test]

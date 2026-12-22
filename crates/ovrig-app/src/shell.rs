@@ -231,7 +231,9 @@ impl MouseState {
     }
 
     /// A button went down or up. Only the first button down starts a contact
-    /// and only the last one up ends it; the rest change the held set.
+    /// and only the last one up ends it; the rest change the held set. The
+    /// right button going down beside another is told too, with both held:
+    /// it calls off the drag the other is making.
     pub fn button(
         &mut self,
         button: MouseButton,
@@ -259,6 +261,9 @@ impl MouseState {
                     _ => sample.buttons.primary = true,
                 }
                 Some(sample)
+            }
+            (true, true) if down && button == MouseButton::Right => {
+                Some(self.sample(PointerPhase::Down, time, held))
             }
             _ => None,
         }
@@ -2846,8 +2851,17 @@ mod tests {
         let mut mouse = MouseState::default();
         mouse.button(MouseButton::Left, ElementState::Pressed, 0.0, NONE);
         assert!(mouse
-            .button(MouseButton::Right, ElementState::Pressed, 0.1, NONE)
+            .button(MouseButton::Middle, ElementState::Pressed, 0.05, NONE)
             .is_none());
+        assert!(mouse
+            .button(MouseButton::Middle, ElementState::Released, 0.08, NONE)
+            .is_none());
+        // The right one is told, to call off what the left one drags.
+        let both = mouse
+            .button(MouseButton::Right, ElementState::Pressed, 0.1, NONE)
+            .unwrap();
+        assert!(both.phase == PointerPhase::Down && both.buttons.primary);
+        assert!(both.buttons.secondary);
         assert!(mouse
             .button(MouseButton::Left, ElementState::Released, 0.2, NONE)
             .is_none());
