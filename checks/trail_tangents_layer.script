@@ -4,33 +4,34 @@
 #         --script checks/trail_tangents_layer.script
 #
 # A new layer and a scrub of ty in the avar HUD key HandIK's ty on the
-# layer (see graph_layer_curves.script). With the playhead on one of those
-# keys the trail's handles are the layer curve's, over the 0.02 a frame
-# that tx and tz move under the layer.
+# layer (see graph_layer_curves.script). The layer takes in the curve below
+# with its straight lines, so with the playhead on the key at 1024 the
+# trail's handles are the layer curve's, one along each line, over the 0.02
+# a frame that tx and tz move under the layer.
 wait 40
 select HandIK
 wait 4
 click 0.14125 0.9652
 wait 4
 expect tool anim_layers layers=1 [*Layer1:R:0]
-drag 0.9294 0.4005 0.9450 0.4005
+drag 0.9294 0.4005 0.9232 0.4005
 wait 4
 expect tool anim_layers layers=1 [*Layer1:R:1]
 command onion_skin.trails
 key home
 key .
 wait 40
-expect tool onion_skin trails=on handles=2 out=0.02,-0.25,-0.02 in=0.02,-0.25,-0.02
+expect tool onion_skin trails=on handles=2 out=0.02,-0.08,-0.02 in=0.02,0.42,-0.02 in_at=851,473
 
-# Pulling the out handle's end (out_at=888,368) up 59 px, with Ctrl held so
-# that the slopes alone change, edits the layer's curve and puts tx and tz
-# on the layer, keyed there and at the keys around; one undo puts all of it
-# back.
-drag 0.5556 0.4664 0.5556 0.3918 20 ctrl
+# Pulling the in handle's end up 59 px, with Ctrl held so that the slopes
+# alone change, edits the layer's curve and puts tx and tz on the layer,
+# keyed there and at the keys around. The out side keeps its slopes, now
+# those of tx and tz as they were below. One undo puts all of it back.
+drag 0.5319 0.5995 0.5319 0.5247 20 ctrl
 wait 40
-expect tool onion_skin handles=2 out=0.01,-0.17,-0.04 in=0.01,-0.17,-0.04 out_at=888,310
+expect tool onion_skin handles=2 out=0.12,-0.08,-0.12 in=0.03,0.33,0.01 in_at=851,414
 expect tool anim_layers layers=1 [*Layer1:R:3]
 key ctrl+z
 wait 40
-expect tool onion_skin out=0.02,-0.25,-0.02 in=0.02,-0.25,-0.02
+expect tool onion_skin out=0.02,-0.08,-0.02 in=0.02,0.42,-0.02
 expect tool anim_layers layers=1 [*Layer1:R:1]
