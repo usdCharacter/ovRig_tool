@@ -7,8 +7,8 @@
 //! values and authors them with the new switch value, as one undo step:
 //! keyed at the current frame in the animate workspace, rest values in the
 //! rig workspaces. Nothing is solved here and no rig is evaluated for it.
-//! A keyed switch also keys the frame before at what it showed there, held
-//! to the switch, so the frames before it stay as they were.
+//! A keyed switch changes the frames from there to its next key and no
+//! others: the frame before and that key hold what they showed.
 //!
 //! The marking menu on any control of a limb (its switch, FK and IK
 //! controls, the pole, or anything under the IK control) offers "Switch
@@ -166,26 +166,29 @@ pub fn label(scene: &dyn Scene, done: &[(Limb, bool)]) -> String {
 }
 
 /// Switches each limb to the half not driving it now, matched, as one undo
-/// step. Keys the current frame in the animate workspace, the frames before
-/// it left as they were, and authors rest values in the rig workspaces.
-/// Returns each limb with whether it went to
-/// IK. Nothing is authored when any limb has no published values.
+/// step. Keys the current frame in the animate workspace, held to each
+/// switch's next key, the frames before and after left as they were, and
+/// authors rest values in the rig workspaces. Returns each limb with whether
+/// it went to IK. Nothing is authored when any limb has no published values.
 pub fn switch_limbs(
     scene: &mut dyn Scene,
     session: &mut Session,
     limbs: &[Limb],
 ) -> Result<Vec<(Limb, bool)>> {
-    let mut values = Vec::new();
+    let mut switched = Vec::new();
     let mut done = Vec::new();
     for limb in limbs {
         let to_ik = !is_ik(scene, limb);
-        values.extend(plan(scene, limb, to_ik)?);
+        switched.push(switch_keys::Switched {
+            switch: limb.switch_attribute,
+            values: plan(scene, limb, to_ik)?,
+        });
         done.push((limb.clone(), to_ik));
     }
     if done.is_empty() {
         return Ok(done);
     }
-    let commands = switch_keys::commands(scene, session, &values);
+    let commands = switch_keys::commands(scene, session, &switched);
     let label = label(scene, &done);
     scene.apply(&Transaction {
         label: label.clone(),

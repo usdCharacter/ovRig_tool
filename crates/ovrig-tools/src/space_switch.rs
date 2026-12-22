@@ -7,9 +7,9 @@
 //! control where it is in each space. A switch authors the new space value
 //! and that space's row on the channels a switch may write, as one undo
 //! step: keyed at the current frame in the animate workspace, rest values in
-//! the rig workspaces. A keyed switch also keys the frame before at what it
-//! showed there, held to the switch, so the frames before it stay as they
-//! were. Scale is never written.
+//! the rig workspaces. A keyed switch changes the frames from there to its
+//! next key and no others: the frame before and that key hold what they
+//! showed. Scale is never written.
 //!
 //! The marking menu on a control with spaces offers a "Space" ring, one
 //! item per space with the current one marked. The chip beside the lead
@@ -143,8 +143,9 @@ pub fn label(scene: &dyn Scene, switch: &SpaceSwitch, space: usize) -> String {
 }
 
 /// Switches the control to `space`, matched, as one undo step. Keys the
-/// current frame in the animate workspace, the frames before it left as
-/// they were, and authors rest values in the rig workspaces. Nothing is
+/// current frame in the animate workspace, held to the switch's next key,
+/// the frames before and after left as they were, and authors rest values in
+/// the rig workspaces. Nothing is
 /// authored when the rig published no match.
 pub fn switch_space(
     scene: &mut dyn Scene,
@@ -153,7 +154,11 @@ pub fn switch_space(
     space: usize,
 ) -> Result<()> {
     let values = plan(scene, switch, space)?;
-    let commands = switch_keys::commands(scene, session, &values);
+    let switched = switch_keys::Switched {
+        switch: switch.active,
+        values,
+    };
+    let commands = switch_keys::commands(scene, session, &[switched]);
     let label = label(scene, switch, space);
     scene.apply(&Transaction {
         label: label.clone(),
@@ -192,15 +197,18 @@ impl Tool for Spaces {
     }
 
     fn menu_items(&self, session: &Session) -> Vec<MenuItem> {
-        let Some((lead, current)) = self.lead else {
+        let Some(lead) = session.selection.lead() else {
             return Vec::new();
         };
-        if session.selection.lead() != Some(lead) {
-            return Vec::new();
-        }
         let Some(switch) = switch_for(&self.switches, lead) else {
             return Vec::new();
         };
+        // A press that opens the menu on a control also selects it, before
+        // anything has drawn: the spaces are known, only not which it is in.
+        let current = self
+            .lead
+            .filter(|(read, _)| *read == lead)
+            .and_then(|(_, current)| current);
         let items = switch
             .labels
             .iter()
@@ -357,6 +365,13 @@ mod tests {
         session.selection.apply(SelectMode::Replace, &[spine]);
         draw(&mut tool, &mut scene, &mut session);
         assert!(tool.menu_items(&session).is_empty());
+
+        // The press that selects a control opens its menu before a draw:
+        // the ring is there, with no space marked.
+        let session = select_hand(&mut scene);
+        let items = tool.menu_items(&session);
+        let labels: Vec<&str> = items[0].children.iter().map(|i| i.label.as_str()).collect();
+        assert_eq!(labels, ["world", "clavicle", "chest"]);
     }
 
     #[test]

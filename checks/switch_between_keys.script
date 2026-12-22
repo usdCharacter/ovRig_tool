@@ -1,0 +1,63 @@
+# A space switch keeps the control where it is at the frame it is made, and
+# leaves every frame past the switch's next key as it was.
+#
+#   ovrig --layer extern/usdRig/docs/examples/space_switch.usda --size 1600x900 \
+#         --script checks/switch_between_keys.script
+#
+# The hand is in world to frame 1012, eases to the cart to 1024 and rides
+# it from there. Its pose channels have no key at all, so a pose keyed at
+# the switch alone would put it off the cart to the end of the shot. The
+# timeline is under the viewport: frame 1024 is at x 0.4895 and a frame is
+# 0.02096 wide.
+
+RULER = 1.018
+wait 10
+select Hand
+wait 3
+
+click 0.4895 $RULER
+wait 5
+keep Hand
+click 0.36375 $RULER
+wait 5
+command space_switch.0
+wait 10
+expect value Hand avars:space 0
+# Held up to the key at 1024, and there the hand is on the cart again.
+click 0.46854 $RULER
+wait 5
+expect value Hand avars:space 0
+click 0.4895 $RULER
+wait 5
+expect value Hand avars:space 1
+expect same Hand 0.001
+
+# The frames after, and the ones before.
+key ctrl+z
+wait 5
+click 0.8248 $RULER
+wait 5
+keep Hand
+key ctrl+shift+z
+wait 5
+expect same Hand 0.001
+key ctrl+z
+wait 5
+click 0.34279 $RULER
+wait 5
+keep Hand
+key ctrl+shift+z
+wait 5
+expect same Hand 0.001
+
+# At the switch itself the hand has not moved.
+key ctrl+z
+wait 5
+click 0.36375 $RULER
+wait 5
+keep Hand
+key ctrl+shift+z
+wait 5
+expect value Hand avars:space 0
+expect same Hand 0.001
+report

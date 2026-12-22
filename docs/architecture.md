@@ -615,8 +615,11 @@ by `ovrig-overlay` into the overlay draw list and composited by the renderer:
   elsewhere.
 * Big editors (graph editor, usdNoodles graph, layer stack, composition arcs)
   open as full-viewport overlays over a dimmed scene and close with the same
-  gesture. The animation graph editor can also dock as a timeline lane.
-* There are no floating windows and no docked panels.
+  gesture. The animation graph editor can also be made smaller and moved
+  over a lit scene, or dock as a timeline lane.
+* There are no windows of the system's own over the main one, and no docked
+  panels. The main window asks for at least 760 by 520 (`shell::MAIN_LEAST`):
+  in less than that the panels could only lie on each other.
 
 Tools draw into the overlay draw list with points, lines, rectangles, discs,
 text, icons and filled polygons (`OVRIG_OVERLAY_POLYGON`, even-odd fill with
@@ -844,9 +847,15 @@ removes, Alt adds the mirror side), a drag from a button marquees, and a switch
 button writes its next value through one transaction, keyed in Animate. The
 tool re-reads the pickers when `Session::structure_epoch` changes, which the
 workspace bumps on rig and structure edits. A button's text shrinks to fit it
-and is cut where it still does not.
+and, where that would still cut it, the button is drawn and taken wider, as
+far as the other buttons in its row leave room. A button under the pointer
+says its whole name and what it selects. The wheel over a tab, the gaps
+between its buttons too, scales the tab about its handle and never moves the
+camera. Alt on a button whose control has no mirror in the picker's data (a
+biped's hand) says so and selects the one side.
 
-Command buttons run in the app. One the app does not run (the biped's Body)
+Command buttons run in the app. One the app does not run (the biped's Body,
+which the usdview plugin does not run either)
 is drawn faint, and a tap on it says so and leaves the selection alone. Zero
 Ctrls clears every authored pose channel (`Scene::pose_channels`: the
 `avars:`, `foot:`, `face:` and `spaces:` attributes, less config channels and
@@ -854,6 +863,8 @@ anything a mover writes) of the selected controls and joints, or of every
 control in the picker's rig when none is selected, with `Command::Clear` in
 one transaction. Clearing rather than setting zero returns each channel to the
 rig's own value, so scale goes back to 1 and a space switch to its default.
+The keys go with it over the whole timeline, as in usdview, so a notice says
+how many controls and keys were cleared and that undo brings them back.
 Ctrl Vis hides or shows the rig's controls with a session-layer visibility
 opinion through `Scene::set_controls_visible`, so the rig's layers never
 change and it is not an undo step; its box is ticked while the controls show.
@@ -869,9 +880,13 @@ Rig workspaces; a switch to FK also zeroes the IK solve's pin and twist.
 Nothing is solved in the app. A keyed switch leaves the frames before it as
 they were: `switch_keys` first keys each channel on the frame before at what
 it shows there, in the same undo step, since a key at the current frame alone
-would reach back over every earlier one. Two plain keys do where nothing
-before them can bend; a curve that would bend is written whole, its shape
-before the switch kept and the frame before held to the switch. The marking
+would reach back over every earlier one. It also holds up to the next key of
+the switch and changes nothing from there on: the switch and the matched
+channels keep their values to the frame before, and each channel is keyed at
+that next key at what it showed, one with no key of its own included. A key
+that a matched channel already has in between stays as the animator set it.
+Plain keys do where no segment can bend; a curve that would bend is written
+whole, its shape outside the switch's frames kept. The marking
 menu on any control of a limb (the
 switch control, the FK and IK controls, the pole, or anything under the IK
 control) offers "Switch L_Arm to FK", and with several limbs selected it
@@ -988,7 +1003,10 @@ describes, and every tap and drag on it.
 
 In Animate, `ovrig-tools::avar` draws the lead control's channels as a column
 of rows beside it, clear of its gizmo (to the left near the right edge), or at
-the right middle of the viewport when the control is off screen. Each row shows the value at the current time with previews, its
+the right middle of the viewport when the control is off screen. It keeps to the
+part of the viewport that the graph editor, the layers panel, the other panels
+and the pucks leave free, on the side of them that is nearest and shows the
+most rows; where they leave nothing it stays where it would have been. Each row shows the value at the current time with previews, its
 unit and a range bar. A drag along a row's value or bar scrubs the value through
 `set_overrides` and keys it at the current time on release as one undo step
 (rest values in the Rig workspaces); Ctrl scrubs ten times finer and
@@ -1485,7 +1503,8 @@ evaluation, `<control>.spaces:matchValues`: six values (translate, rotate) per
 space that keep the control where it is in that space. `ovrig-tools::space_switch`
 writes the new selector value and that space's row on the writable channels
 in one transaction, keyed in Animate and as rest values in the Rig
-workspaces. A keyed switch leaves the frames before it as they were, as an
+workspaces. A keyed switch leaves the frames before it, and those from the
+selector's next key on, as they were, as an
 IK/FK switch does. Scale is never written. The marking menu on the lead
 control offers a Space ring with one item per labelled space and the current
 one marked, and the chip beside the control names its space and the rigExec
@@ -1574,6 +1593,17 @@ preview as it lands. A motion trail's tangent handles preview the same way. The 
 its curves when the selection or the undo history moves (and every
 `STALE_FRAMES` frames, for an edit the history never saw), not every frame,
 and keeps each curve's sampled values until the curve or the view changes.
+
+Along the top are the curves' names, as in the usdview editor's list. The
+mark before a name hides and shows its curve; a tap on the name shows that
+curve alone, a second one all of them again, and Shift adds or takes one out.
+A hidden curve has its name dimmed, and takes no picks and no edits. The wheel
+over the names goes through those there is no room for. A drag on the title,
+the strip along the top, moves the editor, one on its bottom right corner
+sizes it, and two taps on the title (or Reset size and place in Options) fill
+the viewport again; smaller than the viewport, it leaves the scene lit.
+Docked, the lane is as high as its top edge is dragged. All of it is kept
+until the app closes.
 
 With Active layer on, a channel is replaced by the curve the active
 animation layer holds for it (`layer_curve_path`: the layer's mover for

@@ -1774,6 +1774,9 @@ impl App {
         self.route(held)?;
         self.session.advance(dt);
         self.timeline.observe(now, &self.session);
+        // The tools read the scene as they draw, and what one keeps until
+        // the time moves again has to be the new time's.
+        self.scene.set_time(self.session.time())?;
         // The docked panels say where they are, and their grips, as they
         // draw.
         self.session.undocked.docked.clear();

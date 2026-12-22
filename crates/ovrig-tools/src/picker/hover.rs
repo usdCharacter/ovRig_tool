@@ -71,6 +71,9 @@ pub enum Vertical {
     Bottom,
 }
 
+/// How much a wheel line scales a tab.
+const WHEEL_STEP: f32 = 1.1;
+
 /// One tab's place on screen.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TabLayout {
@@ -210,6 +213,15 @@ impl TabLayout {
         // Bounded first: a drag far off screen must not overflow.
         let power = clamp(SCALE_RATE * (delta.x - delta.y), -50.0, 50.0);
         self.scale = clamp(start_scale * power.exp(), MIN_SCALE, MAX_SCALE);
+    }
+
+    /// The wheel over the tab: turned away it grows, about its handle. The
+    /// handle keeps its place, as when the handle scales it, so turning the
+    /// wheel back leaves the tab where it was; about the pointer, the pane's
+    /// edge would stop the handle and the tab would wander.
+    pub fn zoomed(&mut self, lines: f32) {
+        let by = WHEEL_STEP.powf(clamp(lines, -20.0, 20.0));
+        self.scale = clamp(self.scale * by, MIN_SCALE, MAX_SCALE);
     }
 
     /// Middle-drag from where it started: right is more opaque.
