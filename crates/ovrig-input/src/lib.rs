@@ -634,17 +634,20 @@ impl Default for InputMap {
             },
             Action::Tool("view.cube".into()),
         );
-        // The subsets panel's, as Maya grows and shrinks a selection: >
-        // and <, which a keyboard sends as Shift with . and , or as
-        // themselves.
-        for (keys_of, command) in [([".", ">"], "subsets.grow"), ([",", "<"], "subsets.shrink")] {
+        // As Maya grows and shrinks a selection, > and <: the points taken
+        // on the weights panel first, then the subsets panel's. A keyboard
+        // sends them as Shift with . and , or as themselves.
+        for (keys_of, command) in [([".", ">"], "grow"), ([",", "<"], "shrink")] {
             for key in keys_of {
                 keys.insert(
                     KeyChord {
                         shift: true,
                         ..KeyChord::plain(key)
                     },
-                    Action::Tool(command.into()),
+                    Action::Tools(vec![
+                        format!("weights.{command}"),
+                        format!("subsets.{command}"),
+                    ]),
                 );
             }
             keys.insert(KeyChord::plain(keys_of[1]), Action::Tool(command.into()));

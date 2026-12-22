@@ -962,8 +962,9 @@ impl App {
             return Ok(true);
         }
         // Then it calls off the drag in progress: what was being dragged
-        // goes back, and letting go does nothing.
-        if *chord == KeyChord::plain("escape") && self.abandon_drag()? {
+        // goes back, and letting go does nothing. A Shift or Ctrl held for
+        // what the drag does is still down then.
+        if chord.key == "escape" && self.abandon_drag()? {
             return Ok(true);
         }
         // A panel everything waits behind takes the keys: Escape puts it
@@ -2334,6 +2335,17 @@ mod tests {
         assert_ne!(app.session.time(), was);
         feed(&mut app, PointerPhase::Up, 1.2, rect.min.x + 400.0, y);
         assert!(!app.key(&KeyChord::plain("f5")).unwrap());
+        // Escape with the key a drag is held with, as Ctrl is to erase.
+        feed(&mut app, PointerPhase::Down, 2.0, rect.min.x + 400.0, y);
+        feed(&mut app, PointerPhase::Move, 2.1, rect.min.x + 500.0, y);
+        let escape = KeyChord {
+            ctrl: true,
+            ..KeyChord::plain("escape")
+        };
+        assert!(app.key(&escape).unwrap());
+        let was = app.session.time();
+        feed(&mut app, PointerPhase::Move, 2.2, rect.min.x + 700.0, y);
+        assert_eq!(app.session.time(), was);
     }
 
     #[test]
