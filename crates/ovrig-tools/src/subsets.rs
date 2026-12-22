@@ -3253,6 +3253,9 @@ mod tests {
         assert!(!r.said().contains("subset=cap:"));
         assert_eq!(r.tool.slot("crown"), colour);
         assert_eq!(r.indices("crown"), [1, 2]);
+        // And its place in the list.
+        let names = r.tool.list.iter().map(|e| e.subset.name.as_str());
+        assert_eq!(names.collect::<Vec<_>>(), ["crown", "pins"]);
         r.tap("rename");
         r.type_in("pins");
         assert!(r.says("said=Body_already_has_a_subset_pins"));

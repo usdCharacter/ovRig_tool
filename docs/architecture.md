@@ -1575,7 +1575,8 @@ apart that takes the elements out of the first. The eye's column still
 drags the list along. A second tap on a row opens its name to be typed
 over, as Rename does. + Faces,
 + Edges and + Points make one, named in a field (blank for faces1, edges1,
-points1); Rename, Family and Delete act on the active one. A family is a
+points1); Rename, Family and Delete act on the active one, and a renamed
+subset keeps its place in the list and in the file. A family is a
 name typed in; with one, the row of types (Partition, No overlap,
 Unrestricted) sets `familyType` on the mesh, and the line under the list
 says what is wrong with it, a partition that leaves faces out for one.
