@@ -662,6 +662,21 @@ CheckCurves(const char *layer)
               keys[1].post_slope == 2.0 &&
               std::abs(keys[2].pre_slope - 0.5) < 1e-9,
           "and the line becomes a curve, straight at its far end");
+    // Flat between two straight segments: the curve leaves the lines.
+    op = CurveOp(OVRIG_CURVE_TANGENTS, &at5, 1);
+    op.tangent = OVRIG_TANGENT_LINEAR;
+    EditCurve(scene, ty, op);
+    double line[2] = {}, flat[2] = {};
+    ovrig_scene_curve_values(scene, ty, 4.0, 6.0, 2, line);
+    op.tangent = OVRIG_TANGENT_FLAT;
+    Check(EditCurve(scene, ty, op) == OVRIG_OK &&
+              ovrig_scene_curve_values(scene, ty, 4.0, 6.0, 2, flat) ==
+                  OVRIG_OK,
+          "a key between lines is made flat");
+    keys = CurveKeys(scene, ty);
+    Check(keys[1].pre_slope == 0.0 && keys[1].post_slope == 0.0 &&
+              flat[0] > line[0] + 0.1 && flat[1] < line[1] - 0.1,
+          "and the curve bends on both sides of it");
     ovrig_scene_close(scene);
     scene = nullptr;
 
@@ -3006,6 +3021,20 @@ CheckWeights(const std::string &examples, const char *biped)
         Check(Near(tail.Field(skin), authored) &&
                   Shown(tail.scene, 1024.0).points == rest.points,
               "a new layer changes nothing until it is painted");
+        // Two layers of ones add past one, which the rig clamps.
+        Check(tail.Edit(skin, folded[0].raw.prim, OVRIG_WEIGHT_SET_MODE,
+                        "add") == OVRIG_OK &&
+                  Near(tail.Field(skin), std::vector<float>(10, 1.0f)),
+              "layers that overlap add, and stop at one");
+        Check(tail.Edit(skin, folded[0].raw.prim, OVRIG_WEIGHT_SET_MODE,
+                        "subtract") == OVRIG_OK &&
+                  Near(tail.Field(skin), std::vector<float>(10, 0.0f)),
+              "and subtract, and stop at zero");
+        ovrig_scene_undo(tail.scene);
+        ovrig_scene_undo(tail.scene);
+        Check(tail.Tree(skin)[0].mode == "multiply" &&
+                  Near(tail.Field(skin), authored),
+              "both modes undo");
         Check(ovrig_scene_undo(tail.scene) == OVRIG_OK &&
                   tail.Tree(skin).size() == 1 &&
                   Near(tail.Field(skin), authored),
