@@ -377,6 +377,8 @@ struct Lap {
     frames: u32,
     total: f64,
     worst: f64,
+    // The worst frame's own input, frame and panel windows.
+    worst_parts: [f64; 3],
     // Of the total: the script step's input, the app's frame and the panel
     // windows. The rest is the present.
     input: f64,
@@ -666,13 +668,21 @@ impl Shell {
         for index in 0..self.panels.len() {
             self.present_panel(index, false);
         }
-        self.lap.panels += panels.elapsed().as_secs_f64();
+        let panels = panels.elapsed().as_secs_f64();
+        self.lap.panels += panels;
         // A lap times the step's input, the frame and its present, and
         // leaves out reading the window back.
         let took = began.elapsed().as_secs_f64();
         self.lap.frames += 1;
         self.lap.total += took;
-        self.lap.worst = self.lap.worst.max(took);
+        if took > self.lap.worst {
+            self.lap.worst = took;
+            self.lap.worst_parts = [
+                (started - began).as_secs_f64(),
+                (framed - started).as_secs_f64(),
+                panels,
+            ];
+        }
         // A lap starts after the frame its step was played in.
         if std::mem::take(&mut self.lapped) {
             self.lap = Lap::default();
@@ -922,6 +932,15 @@ impl Shell {
                         each(lap.frame),
                         each(lap.panels),
                         each(lap.total - lap.input - lap.frame - lap.panels),
+                    );
+                    let [input, frame, panels] = lap.worst_parts;
+                    println!(
+                        "ovrig: lap {label}: the worst was {:.2} ms input, {:.2} ms frame, \
+                         {:.2} ms panel windows, {:.2} ms present",
+                        input * 1e3,
+                        frame * 1e3,
+                        panels * 1e3,
+                        (lap.worst - input - frame - panels) * 1e3,
                     );
                     if lap.panel_presents > 0 {
                         let latency = &lap.latencies;
