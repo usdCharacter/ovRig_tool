@@ -460,6 +460,13 @@ Warmer::Invalidate()
 }
 
 void
+Warmer::Forget()
+{
+    Invalidate();
+    _impl->frozen.clear();
+}
+
+void
 Warmer::Service(const std::vector<rigExec::RigExecRigEvaluator *> &rigs,
                 double time, double start, double end, size_t frameBytes,
                 double budgetMs, bool hold)

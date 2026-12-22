@@ -130,7 +130,8 @@ PXR_NAMESPACE_USING_DIRECTIVE
 
 namespace ovrig_scene_detail {
 
-// An opinion in one layer: a field of a spec, or one time sample.
+// An opinion in one layer: a field of a spec, or one time sample. The time is
+// the layer's own, which a sublayer's offset sets apart from the stage's.
 struct FieldOpinion {
     SdfLayerHandle layer;
     SdfPath spec;
@@ -1209,6 +1210,7 @@ struct ovrig_scene : public TfWeakBase {
     // read again after any change and at another time.
     ovrig::GuideIndex guides;
     bool guidesStale = true;
+    bool rigsStale = false; // a prim changed since FindRigs
     std::vector<ovrig::GuideLine> guideLines;
     bool guideLinesStale = true;
     double guideLinesTime = 0.0;
@@ -1460,7 +1462,8 @@ struct ovrig_scene : public TfWeakBase {
         return !out->IsEmpty();
     }
 
-    Rig *RigOf(const SdfPath &path)
+    // The rig that holds a prim, of the rigs last found.
+    Rig *KnownRigOf(const SdfPath &path)
     {
         for (Rig &rig : rigs) {
             if (path.HasPrefix(rig.path)) {
@@ -1468,6 +1471,13 @@ struct ovrig_scene : public TfWeakBase {
             }
         }
         return nullptr;
+    }
+
+    // The rig that holds a prim, on the stage as it stands.
+    Rig *RigOf(const SdfPath &path)
+    {
+        SettleRigs();
+        return KnownRigOf(path);
     }
 
     void Push(ovrig_change_kind_t kind, const SdfPath &path)
@@ -1515,10 +1525,11 @@ struct ovrig_scene : public TfWeakBase {
             if (!path.IsPropertyPath()) {
                 guidesStale = true;
                 deformersStale = true;
+                rigsStale = true;
             }
             drivenStale = true;
             touchStale = true;
-            Rig *rig = RigOf(path);
+            Rig *rig = KnownRigOf(path);
             if (rig) {
                 rig->moversBuilt = false;
             }
@@ -1548,24 +1559,59 @@ struct ovrig_scene : public TfWeakBase {
         }
     }
 
+    // The rigs the stage holds now. One that stays keeps its evaluator, and
+    // where none came or went no Rig moves: an edit may hold on to one.
     void FindRigs()
     {
+        rigsStale = false;
         ordinalsStale = true;
-        rigs.clear();
+        SdfPathVector roots;
         for (const UsdPrim &prim : stage->Traverse()) {
             if (prim.GetTypeName() == rigExec::SchemaType::RigExecRoot) {
-                Rig rig;
-                rig.path = prim.GetPath();
-                rig.evaluator = std::make_unique<rigExec::RigExecRigEvaluator>(
-                    stage, rig.path);
-                rigs.push_back(std::move(rig));
+                roots.push_back(prim.GetPath());
             }
+        }
+        if (std::equal(roots.begin(), roots.end(), rigs.begin(), rigs.end(),
+                       [](const SdfPath &path, const Rig &rig) {
+                           return rig.path == path;
+                       })) {
+            return;
+        }
+        std::vector<Rig> now;
+        now.reserve(roots.size());
+        for (const SdfPath &path : roots) {
+            const auto held = std::find_if(
+                rigs.begin(), rigs.end(),
+                [&](const Rig &rig) { return rig.path == path; });
+            if (held != rigs.end()) {
+                now.push_back(std::move(*held));
+                rigs.erase(held);
+                continue;
+            }
+            Rig rig;
+            rig.path = path;
+            rig.evaluator = std::make_unique<rigExec::RigExecRigEvaluator>(
+                stage, path);
+            now.push_back(std::move(rig));
+        }
+        rigs = std::move(now);
+        // The warmer knows a rig by where it stands among them.
+        warmer.Forget();
+    }
+
+    // Finds the rigs again where a composition arc, a variant or an edit
+    // may have brought one or taken one away.
+    void SettleRigs()
+    {
+        if (rigsStale) {
+            FindRigs();
         }
     }
 
     // Evaluates every rig at the displayed time and refills the packet.
     void Evaluate()
     {
+        SettleRigs();
         xformPrims.clear();
         xformMatrices.clear();
         pointArrays.clear();
@@ -3026,6 +3072,55 @@ RefuseUnderStronger(ovrig_scene &scene, const UsdAttribute &attr, bool keyed,
                                  "; edit that layer to change it");
 }
 
+// The time in the edit target's layer that `time` of the stage is.
+double
+LayerTime(const ovrig_scene &scene, double time)
+{
+    return scene.stage->GetEditTarget()
+               .GetMapFunction()
+               .GetTimeOffset()
+               .GetInverse() *
+           time;
+}
+
+// Sets one time sample. A layer's samples replace a weaker layer's outright,
+// so where the edit target holds none yet and weaker samples or a clip show,
+// it takes them all with the new one, as a spline does when it is keyed over
+// a weaker layer.
+bool
+SetSample(ovrig_scene &scene, const UsdAttribute &attr, const VtValue &value,
+          double time, const SdfLayerHandle &layer, const SdfPath &spec,
+          Change *out)
+{
+    std::vector<std::pair<double, VtValue>> under;
+    if (layer->ListTimeSamplesForPath(spec).empty() &&
+        ovrig::IsSampledCurve(attr)) {
+        std::vector<double> times;
+        attr.GetTimeSamples(&times);
+        under.reserve(times.size());
+        for (const double each : times) {
+            VtValue held;
+            if (!attr.Get(&held, UsdTimeCode(each))) {
+                held = VtValue(SdfValueBlock());
+            }
+            under.emplace_back(each, std::move(held));
+        }
+    }
+    if (under.empty()) {
+        out->Begin(FieldOpinion{layer, spec, SdfFieldKeys->Default, true,
+                                LayerTime(scene, time)});
+        return attr.Set(value, UsdTimeCode(time));
+    }
+    out->Begin(FieldOpinion{layer, spec, SdfFieldKeys->TimeSamples});
+    const SdfChangeBlock block;
+    for (const auto &[at, held] : under) {
+        if (at != time && !attr.Set(held, UsdTimeCode(at))) {
+            return false;
+        }
+    }
+    return attr.Set(value, UsdTimeCode(time));
+}
+
 ovrig_status_t
 ApplyValue(ovrig_scene &scene, const PendingOp &op, const SdfLayerHandle &layer,
            const SdfPath &spec, Change *out)
@@ -3098,10 +3193,11 @@ ApplyValue(ovrig_scene &scene, const PendingOp &op, const SdfLayerHandle &layer,
         out->after = out->field.Read();
         return OVRIG_OK;
     }
-    out->Begin(FieldOpinion{layer, spec, SdfFieldKeys->Default, sample,
-                            sample ? op.time : 0.0});
-    if (!attr.Set(value,
-                  sample ? UsdTimeCode(op.time) : UsdTimeCode::Default())) {
+    if (!sample) {
+        out->Begin(FieldOpinion{layer, spec, SdfFieldKeys->Default});
+    }
+    if (!(sample ? SetSample(scene, attr, value, op.time, layer, spec, out)
+                 : attr.Set(value))) {
         return Fail(OVRIG_ERROR, "edit: could not set " + op.path.GetString());
     }
     out->after = out->field.Read();
@@ -3343,22 +3439,24 @@ ApplySetVisible(ovrig_scene &scene, const PendingOp &op,
     // Over samples a default would say nothing.
     const bool sample =
         attr.GetResolveInfo().GetSource() == UsdResolveInfoSourceTimeSamples;
-    out->Begin(FieldOpinion{layer, target.MapToSpecPath(attr.GetPath()),
-                            SdfFieldKeys->Default, sample,
-                            sample ? scene.time : 0.0});
+    const SdfPath spec = target.MapToSpecPath(attr.GetPath());
+    if (!sample) {
+        out->Begin(FieldOpinion{layer, spec, SdfFieldKeys->Default});
+    }
     const TfToken &want =
         op.active ? UsdGeomTokens->inherited : UsdGeomTokens->invisible;
-    if (!attr.Set(want, sample ? UsdTimeCode(scene.time)
-                               : UsdTimeCode::Default())) {
+    if (!(sample ? SetSample(scene, attr, VtValue(want), scene.time, layer,
+                             spec, out)
+                 : attr.Set(want))) {
         return Fail(OVRIG_ERROR, "edit: could not set the visibility of " +
                                      op.path.GetString());
     }
     TfToken now;
     if (!attr.Get(&now, UsdTimeCode(scene.time)) || now != want) {
         SdfLayerHandleVector stack;
-        for (const SdfPropertySpecHandle &spec :
+        for (const SdfPropertySpecHandle &held :
              attr.GetPropertyStack(UsdTimeCode(scene.time))) {
-            stack.push_back(spec->GetLayer());
+            stack.push_back(held->GetLayer());
         }
         return Fail(OVRIG_ERROR, "edit: " + StrongerLayer(layer, stack) +
                                      " keeps the visibility of " +
@@ -4413,6 +4511,23 @@ Apply(ovrig_scene &scene, const PendingOp &op, Change *out)
     return Fail(OVRIG_INVALID_ARGUMENT, "edit: unknown operation");
 }
 
+// Points the edit target at its layer as the layer sits in the stack now. A
+// sublayer's offset is part of the target, and an edit of the layer above can
+// have changed it since.
+void
+AimAgain(ovrig_scene &scene)
+{
+    const UsdEditTarget &target = scene.stage->GetEditTarget();
+    const SdfLayerHandle layer = target.GetLayer();
+    if (!layer || !scene.stage->HasLocalLayer(layer)) {
+        return;
+    }
+    const UsdEditTarget now = scene.stage->GetEditTargetForLocalLayer(layer);
+    if (!(now == target)) {
+        scene.stage->SetEditTarget(now);
+    }
+}
+
 // Whether an edit can reach the stage as one change. The rig looks through
 // its caches at every change, so keying a whole character one attribute at a
 // time takes seconds. Only for numbers set and opinions cleared on attributes
@@ -5068,6 +5183,7 @@ EvaluateAside(ovrig_scene_t *scene, double time,
 {
     // Evaluate fills the displayed packet, so that one steps aside and
     // everything Evaluate moves is put back after.
+    scene->SettleRigs();
     std::vector<std::pair<rigExec::RigExecSharedFrame, GfMatrix4d>> shown;
     shown.reserve(scene->rigs.size());
     for (const Rig &rig : scene->rigs) {
@@ -7636,6 +7752,7 @@ ovrig_scene_rig_count(ovrig_scene_t *scene, uint32_t *out_count)
     if (!scene || !out_count) {
         return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_scene_rig_count: null");
     }
+    scene->SettleRigs();
     *out_count = uint32_t(scene->rigs.size());
     return OVRIG_OK;
 }
@@ -7647,6 +7764,7 @@ ovrig_scene_rig_root(ovrig_scene_t *scene, uint32_t index,
     if (!scene || !out_root) {
         return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_scene_rig_root: null");
     }
+    scene->SettleRigs();
     if (index >= scene->rigs.size()) {
         return Fail(OVRIG_NOT_FOUND, "ovrig_scene_rig_root: no such rig");
     }
@@ -8183,7 +8301,8 @@ ovrig_scene_set_edit_target(ovrig_scene_t *scene, uint32_t layer_index)
     }
     for (const SdfLayerHandle &layer : scene->stage->GetLayerStack(false)) {
         if (layer == SdfLayerHandle(entry->layer)) {
-            scene->stage->SetEditTarget(UsdEditTarget(layer));
+            scene->stage->SetEditTarget(
+                scene->stage->GetEditTargetForLocalLayer(layer));
             scene->Push(OVRIG_CHANGE_LAYERS, SdfPath::AbsoluteRootPath());
             return OVRIG_OK;
         }
@@ -8326,6 +8445,7 @@ ovrig_scene_drop_carried_edits(ovrig_scene_t *scene, uint32_t *out_count)
         }
     }
     if (count) {
+        scene->rigs.clear();
         scene->FindRigs();
         scene->RefreshLayers();
         scene->Push(OVRIG_CHANGE_LAYERS, SdfPath::AbsoluteRootPath());
@@ -8953,6 +9073,7 @@ MakePrimRow(ovrig_scene &scene, const UsdPrim &prim)
     row.raw.arcs = prim.HasAuthoredReferences() || prim.HasAuthoredPayloads() ||
                    prim.HasAuthoredInherits() ||
                    prim.HasAuthoredSpecializes() || prim.HasVariantSets();
+    scene.SettleRigs();
     row.raw.rig = std::any_of(
         scene.rigs.begin(), scene.rigs.end(), [&prim](const Rig &rig) {
             return rig.path == prim.GetPath() ||
@@ -9411,6 +9532,7 @@ ovrig_edit_commit(ovrig_edit_t *edit)
     }
     ovrig_scene &scene = *owned->scene;
     ovrig::ClaimLive(scene.live);
+    AimAgain(scene);
     Step step;
     step.label = owned->label;
     step.together = Together(scene, owned->ops);

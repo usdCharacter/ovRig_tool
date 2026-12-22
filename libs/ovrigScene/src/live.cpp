@@ -563,8 +563,9 @@ LeaveLive(const UsdStageRefPtr &stage, LiveLink *link)
                            std::find(stack.begin(), stack.end(),
                                      link->previousTarget) != stack.end();
         stage->SetEditTarget(
-            UsdEditTarget(there ? link->previousTarget
-                                : SdfLayerHandle(stage->GetRootLayer())));
+            stage->GetEditTargetForLocalLayer(
+                there ? link->previousTarget
+                      : SdfLayerHandle(stage->GetRootLayer())));
     }
     const SdfLayerHandle session = stage->GetSessionLayer();
     const std::vector<std::string> paths = session->GetSubLayerPaths();
