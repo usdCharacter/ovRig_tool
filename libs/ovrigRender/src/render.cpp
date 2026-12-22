@@ -366,6 +366,26 @@ ovrig_render_reload_stage(ovrig_renderer_t *renderer, ovrig_str_t usda)
         usda.size ? std::string(usda.data, usda.size) : std::string());
 }
 
+ovrig_status_t
+ovrig_render_open_stage(ovrig_renderer_t *renderer, ovrig_str_t root_layer)
+{
+    if (!renderer || (root_layer.size && !root_layer.data)) {
+        return OVRIG_INVALID_ARGUMENT;
+    }
+    const ovrig_status_t status =
+        renderer->backend->OpenStage(ToString(root_layer));
+    if (status != OVRIG_OK) {
+        return status;
+    }
+    // The ids, the generations and the hits were the old stage's. Tickets
+    // go on counting, so an old one never names a new pick.
+    renderer->paths.clear();
+    renderer->pickHits.clear();
+    renderer->generation = 0;
+    renderer->published = false;
+    return OVRIG_OK;
+}
+
 bool
 ovrig_render_reads_own_stage(const ovrig_renderer_t *renderer)
 {

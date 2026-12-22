@@ -53,6 +53,14 @@ public:
         return OVRIG_OK;
     }
 
+    ovrig_status_t OpenStage(const std::string &) override
+    {
+        _pendingGeneration = 0;
+        _picks.clear();
+        _selection.clear();
+        return OVRIG_OK;
+    }
+
     ovrig_status_t SetOverlay(const ovrig_overlay_draw_list_t &) override
     {
         return OVRIG_OK;

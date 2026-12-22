@@ -753,6 +753,48 @@ public:
     // are added again, and the render settings written onto them.
     ovrig_status_t ReloadStage(const std::string &usda) override
     {
+        ovrig_status_t status = ReplaceStage(usda, /*fromFile=*/false);
+        if (status != OVRIG_OK) {
+            return status;
+        }
+        for (auto [layer, path] : {std::make_pair(&_ghosts, kGhostsPath),
+                                   std::make_pair(&_heat, kHeatPath)}) {
+            const std::string text = layer->usda;
+            status = SetLayer(layer, path, text);
+            if (status != OVRIG_OK) {
+                return status;
+            }
+        }
+        return RestoreView();
+    }
+
+    // The renderer outlives the stage: making one again shuts ovrtx down
+    // and starts it, which has taken up to two and a half minutes with the
+    // window standing still.
+    ovrig_status_t OpenStage(const std::string &rootLayer) override
+    {
+        // The outline groups are the renderer's, kept by prim path: a prim
+        // of the new stage at an old path would be drawn selected.
+        for (const auto &entry : _selection) {
+            const ovrig_status_t status = SetSelection(entry.first, {});
+            if (status != OVRIG_OK) {
+                return status;
+            }
+        }
+        _selection.clear();
+        _pickQueue.clear();
+        _pickResults.clear();
+        _ghosts.usda.clear();
+        _heat.usda.clear();
+        const ovrig_status_t status =
+            ReplaceStage(rootLayer, /*fromFile=*/true);
+        return status == OVRIG_OK ? RestoreView() : status;
+    }
+
+    // Clears the stage and populates it from `source` (PopulateFrom), with
+    // the layers beside it gone and nothing yet written onto the view.
+    ovrig_status_t ReplaceStage(const std::string &source, bool fromFile)
+    {
         for (auto &entry : _queries) {
             ReleaseQuery(&entry.second);
         }
@@ -773,7 +815,9 @@ public:
         }
         _ghosts.present = false;
         _heat.present = false;
-        status = PopulateFrom(usda, /*fromFile=*/false);
+        // The camera is a new prim, not yet marked as placed in the world.
+        _cameraWorld = false;
+        status = PopulateFrom(source, fromFile);
         if (status != OVRIG_OK) {
             return status;
         }
@@ -781,16 +825,15 @@ public:
             !MakeQuery({kProductPath}, &_product)) {
             return OVRIG_ERROR;
         }
-        for (auto [layer, path] : {std::make_pair(&_ghosts, kGhostsPath),
-                                   std::make_pair(&_heat, kHeatPath)}) {
-            const std::string text = layer->usda;
-            status = SetLayer(layer, path, text);
-            if (status != OVRIG_OK) {
-                return status;
-            }
-        }
+        return OVRIG_OK;
+    }
+
+    // The render mode, resolution and camera, written onto a view that was
+    // just added again.
+    ovrig_status_t RestoreView()
+    {
         if (_hasMode) {
-            status = SetMode(_mode);
+            const ovrig_status_t status = SetMode(_mode);
             if (status != OVRIG_OK) {
                 return status;
             }

@@ -241,6 +241,19 @@ pub trait Renderer {
             "this renderer reads the app's stage",
         ))
     }
+    /// Draws the stage at `root_layer` (empty for an empty stage) in place
+    /// of the one on show and keeps everything else: the window, the size,
+    /// the scale. Bound paths, the published pose, picks, the selection,
+    /// ghosts and heat go with the old stage. Making a renderer again
+    /// starts its whole runtime, which for ovrtx can compile shaders for
+    /// minutes. `Unavailable` when it draws one stage in its life; after
+    /// any error, drop it and [`open`] one for the new stage.
+    fn open_stage(&mut self, _root_layer: &str) -> Result<()> {
+        Err(Error::new(
+            Status::Unavailable,
+            "this renderer draws one stage in its life",
+        ))
+    }
     /// The in-viewport UI for the next frame.
     fn set_overlay(&mut self, overlay: &DrawList) -> Result<()>;
     /// Selection outline group (0 clears).
@@ -347,6 +360,10 @@ pub struct NullRenderer {
 pub struct OwnStage {
     /// How many times the stage was read again.
     pub reloads: u64,
+    /// The stages opened in place of the first, by root layer.
+    pub opened: Vec<String>,
+    /// Set, another stage is refused, as by a renderer made for one.
+    pub one_stage: bool,
     /// The heat layer's colours as the last frame drew them: none until
     /// they are written after a reload.
     pub drawn: Vec<f32>,
@@ -461,6 +478,26 @@ impl Renderer for NullRenderer {
             own.reloads += 1;
         }
         self.colors.clear();
+        Ok(())
+    }
+
+    fn open_stage(&mut self, root_layer: &str) -> Result<()> {
+        if let Some(mut own) = self.own_stage.as_ref().and_then(|own| own.lock().ok()) {
+            if own.one_stage {
+                return Err(Error::new(Status::Unavailable, "made for one stage"));
+            }
+            own.opened.push(root_layer.to_string());
+        }
+        // The size, the tickets and the script stay.
+        *self = NullRenderer {
+            size: self.size,
+            camera: self.camera,
+            frames: self.frames,
+            next_ticket: self.next_ticket,
+            scripted_hits: std::mem::take(&mut self.scripted_hits),
+            own_stage: self.own_stage.take(),
+            ..NullRenderer::default()
+        };
         Ok(())
     }
 
@@ -606,6 +643,35 @@ mod tests {
         r.frame().unwrap();
         assert_eq!(r.fetch_pick(ticket).unwrap().len(), 1);
         assert_eq!(r.fetch_pick(ticket).unwrap_err().status, Status::NotFound);
+    }
+
+    #[test]
+    fn another_stage_starts_the_ids_and_generations_again() {
+        let mut r = NullRenderer::new(640, 360);
+        let bound = [(PathId(5), "/Rig/Root_ctl".to_string())];
+        r.bind_paths(&bound).unwrap();
+        r.publish_pose(&packet(7, 5)).unwrap();
+        r.set_selection(1, &["/Rig/Root_ctl".into()]).unwrap();
+        r.set_heat(Some("#usda 1.0")).unwrap();
+        let old = r
+            .enqueue_pick(Vec2::new(1.0, 1.0), Vec2::new(2.0, 2.0))
+            .unwrap();
+        r.open_stage("next.usda").unwrap();
+        assert_eq!(r.size(), (640, 360));
+        assert_eq!(r.published_generation(), None);
+        assert!(r.selection.is_empty() && !r.heat);
+        assert_eq!(r.fetch_pick(old).unwrap_err().status, Status::NotFound);
+        let new = r
+            .enqueue_pick(Vec2::new(1.0, 1.0), Vec2::new(2.0, 2.0))
+            .unwrap();
+        assert_ne!(old, new, "a ticket names one pick");
+        assert_eq!(
+            r.publish_pose(&packet(1, 5)).unwrap_err().status,
+            Status::NotFound,
+            "the ids were the old stage's"
+        );
+        r.bind_paths(&bound).unwrap();
+        r.publish_pose(&packet(1, 5)).unwrap();
     }
 
     #[test]

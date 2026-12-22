@@ -387,6 +387,17 @@ impl Renderer for NativeRenderer {
         )
     }
 
+    fn open_stage(&mut self, root_layer: &str) -> Result<()> {
+        // SAFETY: the view borrows `root_layer` for the call; the library
+        // copies it.
+        check(
+            unsafe {
+                sys::ovrig_render_open_stage(self.raw, sys::ovrig_str_t::borrowed(root_layer))
+            },
+            "open_stage",
+        )
+    }
+
     fn set_overlay(&mut self, overlay: &DrawList) -> Result<()> {
         let mut scaled = std::mem::take(&mut self.overlay);
         overlay.scale_into(self.scale, &mut scaled);

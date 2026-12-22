@@ -362,6 +362,11 @@ impl Viewport {
         }
     }
 
+    /// The renderer, for the viewport of another stage.
+    pub fn into_renderer(self) -> Box<dyn Renderer> {
+        self.renderer
+    }
+
     /// The view as of the last frame.
     pub fn view(&self) -> &ViewState {
         &self.view

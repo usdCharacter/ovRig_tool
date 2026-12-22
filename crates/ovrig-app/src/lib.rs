@@ -361,6 +361,10 @@ impl App {
         let scene = open_scene(options.layer.as_deref(), options.demo)?;
         let (width, height) = options.size;
         let view_height = view_height(height);
+        if options.backend == Backend::Ovrtx {
+            // No window is up yet to say it in.
+            eprintln!("ovrig: starting the RTX renderer; the first start compiles its shaders and can take a few minutes");
+        }
         let (renderer, renderer_note) = ovrig_render::open(
             options.backend,
             width,
@@ -628,10 +632,36 @@ impl App {
         Ok(())
     }
 
+    /// The renderer on show with the stage at `layer` in it, when it takes
+    /// another stage. The renderer that ran in place of the one asked for
+    /// goes, so the one asked for gets another chance to start.
+    fn keep_renderer(
+        &self,
+        mut renderer: Box<dyn ovrig_render::Renderer>,
+        size: (u32, u32),
+        layer: &str,
+    ) -> Option<Box<dyn ovrig_render::Renderer>> {
+        if renderer.backend() != self.backend {
+            return None;
+        }
+        let kept = renderer
+            .open_stage(layer)
+            .and_then(|()| renderer.resize(size.0, size.1));
+        match kept {
+            Ok(()) => Some(renderer),
+            Err(error) => {
+                if error.status != Status::Unavailable {
+                    eprintln!("ovrig: starting the renderer again: {error}");
+                }
+                None
+            }
+        }
+    }
+
     /// Puts the stage that finished loading in place of the one on show:
-    /// a renderer for it, a new session and tools. The File tool comes
-    /// along, with its storage. Never waits for the load; making the
-    /// renderer is the part that holds this thread.
+    /// the renderer is given it, and the session and tools are new. The
+    /// File tool comes along, with its storage. Never waits for the load;
+    /// the renderer's part holds this thread.
     fn reopen(&mut self) -> Result<()> {
         if self.busy() || !self.opening.as_ref().is_some_and(|o| o.0.is_finished()) {
             return Ok(());
@@ -658,16 +688,22 @@ impl App {
         let swap = std::time::Instant::now();
         let (width, height) = self.size;
         let view_height = view_height(height);
-        // The old renderer goes before the next is made, so the GPU never
-        // holds two stages.
         let (null, _) = ovrig_render::open(Backend::Null, width, view_height, "");
-        self.viewport = Viewport::new(null, width, view_height);
-        let (renderer, note) = ovrig_render::open(self.backend, width, view_height, &layer);
-        self.renderer_note = note;
+        let shown = std::mem::replace(&mut self.viewport, Viewport::new(null, width, view_height))
+            .into_renderer();
+        // One that does not take the stage is gone before the next is made,
+        // so the GPU never holds two.
+        let kept = self.keep_renderer(shown, (width, view_height), &layer);
+        let started = kept.is_none();
+        let renderer = kept.unwrap_or_else(|| {
+            let (renderer, note) = ovrig_render::open(self.backend, width, view_height, &layer);
+            self.renderer_note = note;
+            renderer
+        });
         self.viewport = Viewport::new(renderer, width, view_height);
         // A new stage has nothing to frame.
         self.viewport.frame_first_pose = !layer.is_empty();
-        if let Some((window, options)) = self.window {
+        if let Some((window, options)) = self.window.filter(|_| started) {
             let (width, height) = self.window_size();
             let attached = self
                 .viewport
@@ -715,9 +751,10 @@ impl App {
         // stage was on show.
         self.clock += swap.elapsed().as_secs_f64();
         eprintln!(
-            "ovrig: opened {}: the stage in {:.0} ms on a thread of its own, the renderer in {:.0} ms on the window's",
+            "ovrig: opened {}: the stage in {:.0} ms on a thread of its own, the renderer {} in {:.0} ms on the window's",
             if layer.is_empty() { "a new stage" } else { layer.as_str() },
             loaded * 1e3,
+            if started { "started" } else { "given it" },
             swap.elapsed().as_secs_f64() * 1e3
         );
         Ok(())
@@ -3451,6 +3488,44 @@ mod tests {
         app.text(&TextInput::Submit).unwrap();
         until_file(&mut app, "panel=open error=true job=none");
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn opening_a_stage_keeps_the_renderer_where_it_takes_another() {
+        for one_stage in [false, true] {
+            let (mut app, dir) = file_app(if one_stage { "one_stage" } else { "kept" });
+            std::fs::write(dir.join("next.usda"), "#usda 1.0\n").unwrap();
+            let own = std::sync::Arc::new(std::sync::Mutex::new(ovrig_render::OwnStage {
+                one_stage,
+                ..Default::default()
+            }));
+            let (width, height) = app.size;
+            let mut renderer = ovrig_render::NullRenderer::new(width, 77);
+            renderer.own_stage = Some(own.clone());
+            app.viewport = Viewport::new(Box::new(renderer), width, view_height(height));
+            until_file(&mut app, "storage=files doc=shot.usda");
+            app.command("file.open").unwrap();
+            until_file(&mut app, "panel=open listing=ready row=next.usda:usd");
+            let row = app.target("file", "row:next.usda").unwrap();
+            tap(&mut app, row).unwrap();
+            until_file(&mut app, "doc=next.usda panel=closed job=none");
+            app.frame(0.1, 0.1).unwrap();
+            let opened = own.lock().unwrap().opened.clone();
+            let reads_own = app.viewport.renderer_mut().reads_own_stage();
+            if one_stage {
+                assert!(opened.is_empty());
+                assert!(!reads_own, "a renderer of its own for the new stage");
+            } else {
+                assert_eq!(opened.len(), 1);
+                assert!(opened[0].ends_with("next.usda"), "{opened:?}");
+                assert!(reads_own, "the renderer that was on show");
+            }
+            let mut image = Image::default();
+            app.viewport.renderer_mut().read_color(&mut image).unwrap();
+            assert_eq!(image.width, width);
+            assert_ne!(image.height, 77, "the renderer has the pane's size");
+            let _ = std::fs::remove_dir_all(dir);
+        }
     }
 
     #[test]

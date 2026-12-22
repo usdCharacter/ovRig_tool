@@ -169,7 +169,9 @@ same for `CMAKE_CXX_COMPILER`.
 ovrtx warns `CUDA headers not found` when `CUDA_PATH` names a toolkit that is
 not installed; it then uses the headers it ships. Point `CUDA_PATH` at an
 installed toolkit to quiet it. The first start compiles ovrtx's shaders and
-takes about two minutes; later starts take a few seconds.
+takes about two minutes, before the window is up; later starts take a few
+seconds, though one now and then takes a minute or two again. Opening another
+stage keeps the renderer, so only a start pays for this.
 
 ## Running the app
 

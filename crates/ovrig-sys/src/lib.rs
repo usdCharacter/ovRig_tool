@@ -1862,6 +1862,10 @@ extern "C" {
         renderer: *mut ovrig_renderer_t,
         usda: ovrig_str_t,
     ) -> ovrig_status_t;
+    pub fn ovrig_render_open_stage(
+        renderer: *mut ovrig_renderer_t,
+        root_layer: ovrig_str_t,
+    ) -> ovrig_status_t;
     pub fn ovrig_render_reads_own_stage(renderer: *const ovrig_renderer_t) -> bool;
     pub fn ovrig_render_set_overlay(
         renderer: *mut ovrig_renderer_t,

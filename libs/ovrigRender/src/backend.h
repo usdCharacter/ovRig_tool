@@ -48,6 +48,15 @@ public:
         SetLastError("this backend reads the application's stage");
         return OVRIG_UNAVAILABLE;
     }
+    // Another stage in place of this one, its selection, picks, ghosts and
+    // heat dropped (ovrig_render_open_stage). The default is for a backend
+    // that is made again for each stage.
+    virtual ovrig_status_t OpenStage(const std::string &rootLayer)
+    {
+        (void)rootLayer;
+        SetLastError("this backend draws one stage in its life");
+        return OVRIG_UNAVAILABLE;
+    }
     // The onion skin's ghost layer (empty removes it), and points for bound
     // prims outside a pose. The defaults are for a backend that draws no
     // ghosts.

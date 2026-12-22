@@ -500,6 +500,7 @@ other hosts; ovRig does not link it.
 | `ovrig_render_set_selection` | `ovrtx_set_selection_outline_group_strings`, `ovrtx_set_selection_group_styles` |
 | `ovrig_render_notify_edits` | `ovstage_population_apply_usd_changes` at a fresh ordinal; structural edits also drop the cached prim queries |
 | `ovrig_render_reload_stage` | ovstage reads the stage with a USD of its own, from disk, so edits held in the app's memory (a prim deleted in the text editor) never reach `apply_usd_changes`. On a structure or layer change the viewport sends the stage flattened (`ovrig_scene_flattened_text`); the backend runs `ovstage_population_reset_usd`, `apply_usd_changes`, `open_usd_from_string`, then adds the view, lights and ghost and heat layers again and rewrites the render mode, resolution and camera. The viewport then writes the shown pose back. |
+| `ovrig_render_open_stage` | the same clearing, then `open_usd_from_file` on the new stage's root layer; the outline groups go back to 0 and the ghosts, heat and queued picks are dropped. The renderer, its presenter and its compiled shaders stay. The front end forgets the bound paths and starts the generations again |
 
 ovrtx is pre-release (0.7 at the time of writing) and licensed under NVIDIA's
 software license; ovRig loads it as an optional SDK (`OVRIG_WITH_OVRTX`) and
@@ -804,30 +805,32 @@ of the app with a `StageRequest` on the session, and reads the answer from
 `Session::stage_reply`; the app takes a request at the end of the frame
 that drew it, so "Saving..." is on screen first.
 
-* **Open.** The storage fetches the address to a local path and the app
-  opens that stage on a thread of its own while the one on show keeps
-  drawing. When it is loaded the app drops the old renderer, makes one for
-  the new stage and gives it the window again, with a new session, timeline
-  and tools; the File tool moves across with its storage
-  (`Host::keep_tool`), and the old stage is closed on another thread. Making
-  the renderer is the one part on the window's thread: it loads the stage
-  into ovrtx, three to five seconds for the examples, and the window does
-  not draw meanwhile. A file that is not there is said on the panel before
-  anything is asked, and one USD cannot read with USD's own reason, the line
-  it stopped at first. With unsaved edits Open asks first: Save, Discard or
-  Cancel. Text typed in Edit as text and not applied is asked about before
-  that, here and when the window closes: Back to the text or Discard. A
-  value still in a panel's field is written first, as a tap elsewhere would
-  (`Host::leave`), before any File command and before the window closes, so
-  it is saved or asked about with the rest. A
-  stage from a URL is one downloaded file in the storage's cache,
-  kept there by holding its fetch for as long as the stage is open. The
-  cache names an object by its hash, with no extension for USD to tell the
-  format by, so the stage is opened from a hard link to it (a copy where
-  links are refused) under its own name, in a directory of the storage's
-  state that goes when another stage takes its place. Layers it names by
-  relative path are not fetched, and the note after opening says how many
-  asset paths did not resolve.
+* **Open.** The storage fetches the address to a local path and the app opens
+  that stage on a thread of its own while the one on show keeps drawing. When
+  it is loaded the app gives the renderer the new stage
+  (`Renderer::open_stage`) and starts a new session, timeline and tools; the
+  File tool moves across with its storage (`Host::keep_tool`), and the old
+  stage is closed on another thread. The renderer's part is the one on the
+  window's thread: it loads the stage into ovrtx, and the window does not draw
+  meanwhile. The renderer is kept because starting one again starts all of
+  ovrtx again, which took the examples three to eight seconds and, now and
+  then, a minute and a half or more. A renderer that draws one stage in its
+  life (Metal), or that fails to take the new one, is dropped, and one is made
+  for the stage and given the window again. A file that is not there is said on
+  the panel before anything is asked, and one USD cannot read with USD's own
+  reason, the line it stopped at first. With unsaved edits Open asks first:
+  Save, Discard or Cancel. Text typed in Edit as text and not applied is asked
+  about before that, here and when the window closes: Back to the text or
+  Discard. A value still in a panel's field is written first, as a tap
+  elsewhere would (`Host::leave`), before any File command and before the
+  window closes, so it is saved or asked about with the rest. A stage from a
+  URL is one downloaded file in the storage's cache, kept there by holding its
+  fetch for as long as the stage is open. The cache names an object by its
+  hash, with no extension for USD to tell the format by, so the stage is opened
+  from a hard link to it (a copy where links are refused) under its own name,
+  in a directory of the storage's state that goes when another stage takes its
+  place. Layers it names by relative path are not fetched, and the note after
+  opening says how many asset paths did not resolve.
 * **New** starts a stage with no file, called untitled.usda, after the same
   questions Open asks. It is an Open with no address, the stage a start
   without `--layer` has, and it is refused while in a live session as Open

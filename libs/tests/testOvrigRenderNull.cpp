@@ -128,6 +128,35 @@ main()
                                   5, &mapped) == OVRIG_UNAVAILABLE,
           "null backend maps no points");
 
+    // Another stage: its ids, generations and picks start afresh.
+    Check(ovrig_render_open_stage(nullptr, Str("next.usda")) ==
+              OVRIG_INVALID_ARGUMENT,
+          "no renderer to open a stage in");
+    Check(ovrig_render_enqueue_pick(renderer, -0.1f, 0.1f, 0.1f, -0.1f,
+                                    &ticket) == OVRIG_OK,
+          "enqueue a pick the next stage drops");
+    Check(ovrig_render_open_stage(renderer, Str("next.usda")) == OVRIG_OK,
+          "open another stage");
+    Check(ovrig_render_fetch_pick(renderer, ticket, hits, 2, &hitCount) ==
+              OVRIG_NOT_FOUND,
+          "the old stage's pick is gone");
+    Check(ovrig_render_published_generation(renderer, &generation) ==
+              OVRIG_NOT_FOUND,
+          "nothing of the next stage is published yet");
+    Check(Publish(renderer, 1) == OVRIG_NOT_FOUND,
+          "the old stage's ids are unbound");
+    Check(ovrig_render_bind_paths(renderer, ids, paths, 1) == OVRIG_OK &&
+              Publish(renderer, 1) == OVRIG_OK,
+          "generations start again with the next stage");
+    const uint32_t oldTicket = ticket;
+    Check(ovrig_render_enqueue_pick(renderer, -0.1f, 0.1f, 0.1f, -0.1f,
+                                    &ticket) == OVRIG_OK &&
+              ticket != oldTicket,
+          "a new pick never takes an old ticket's number");
+    Check(ovrig_render_open_stage(renderer, ovrig_str_t{nullptr, 0}) ==
+              OVRIG_OK,
+          "open an empty stage");
+
     Check(ovrig_render_resize(renderer, 0, 10) == OVRIG_INVALID_ARGUMENT,
           "zero size refused");
     ovrig_render_destroy(renderer);
