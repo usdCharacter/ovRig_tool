@@ -1813,6 +1813,18 @@ OVRIG_API ovrig_status_t ovrig_edit_move_child(ovrig_edit_t *edit,
                                                ovrig_path_id_t prim,
                                                ovrig_path_id_t beside,
                                                bool after);
+/* Renames a prim where it stands among its siblings, in the edit target, and
+ * makes the relationships, connections and child orders in the stage's own
+ * layers that name it, or what is inside it, follow. The commit fails with
+ * OVRIG_INVALID_ARGUMENT or OVRIG_ERROR, saying why, and changes nothing when
+ * that would not be the whole of the prim or of what names it: another layer
+ * or a variant has a spec for it, an arc of the stage or a text value names
+ * it, it is a root prim, the name is taken or no identifier, or a layer to
+ * change is not editable or live. Muted layers and files the stage does not
+ * hold are not looked at. */
+OVRIG_API ovrig_status_t ovrig_edit_rename_prim(ovrig_edit_t *edit,
+                                                ovrig_path_id_t prim,
+                                                ovrig_str_t name);
 OVRIG_API ovrig_status_t ovrig_edit_commit(ovrig_edit_t *edit);
 OVRIG_API void ovrig_edit_cancel(ovrig_edit_t *edit);
 

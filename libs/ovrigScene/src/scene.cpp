@@ -116,6 +116,7 @@
 #include <limits>
 #include <map>
 #include <memory>
+#include <optional>
 #include <set>
 #include <sstream>
 #include <string>
@@ -303,6 +304,8 @@ struct Change {
     PrimSnapshot primAfter;
     // An order change: the children of primPath, or the root prims.
     bool order = false;
+    // A rename: the prim spec at primPath now stands at movedTo.
+    SdfPath movedTo;
     std::vector<TfToken> orderBefore;
     std::vector<TfToken> orderAfter;
     // The highest spec the operation makes, if it makes any, and all it
@@ -343,13 +346,13 @@ struct Change {
     // The layer the change is in.
     SdfLayerHandle Layer() const
     {
-        return order || prim ? layer : field.layer;
+        return order || prim || !movedTo.IsEmpty() ? layer : field.layer;
     }
 
     // Whether the operation got as far as naming what it changes.
     bool Began() const
     {
-        return order || prim || bool(field.layer);
+        return order || prim || !movedTo.IsEmpty() || bool(field.layer);
     }
 
     void Undo() const
@@ -358,6 +361,8 @@ struct Change {
             ovrig::SetChildOrder(layer, primPath, orderBefore);
         } else if (prim) {
             primBefore.Restore(layer, primPath);
+        } else if (!movedTo.IsEmpty()) {
+            Rename(layer, movedTo, primPath);
         } else {
             field.Write(before);
         }
@@ -374,9 +379,34 @@ struct Change {
             ovrig::SetChildOrder(layer, primPath, orderAfter);
         } else if (prim) {
             primAfter.Restore(layer, primPath);
+        } else if (!movedTo.IsEmpty()) {
+            Rename(layer, primPath, movedTo);
         } else {
             field.Write(after);
         }
+    }
+
+    // Gives a prim spec another name where it stands, all it holds with it.
+    // Sdf takes a renamed child out of its parent's child order, so that is
+    // written again with the new name.
+    static bool Rename(const SdfLayerHandle &layer, const SdfPath &from,
+                       const SdfPath &to)
+    {
+        const SdfPrimSpecHandle spec =
+            layer ? layer->GetPrimAtPath(from) : SdfPrimSpecHandle();
+        const SdfPath parent = from.GetParentPath();
+        TfTokenVector names;
+        const bool ordered =
+            layer && layer->HasField(parent, SdfFieldKeys->PrimOrder, &names);
+        if (!spec || !spec->SetName(to.GetName())) {
+            return false;
+        }
+        if (ordered) {
+            std::replace(names.begin(), names.end(), from.GetNameToken(),
+                         to.GetNameToken());
+            layer->SetField(parent, SdfFieldKeys->PrimOrder, names);
+        }
+        return true;
     }
 
 private:
@@ -429,6 +459,7 @@ struct PendingOp {
         CreateAttribute,
         SetActive,
         MoveChild,
+        Rename, // path: the prim; text: its new name
         Clear,
         ClearOpinion,
         RemoveSpec, // path: the prim; layer: the layer its spec goes from
@@ -3092,6 +3123,264 @@ ApplyRemoveSpec(ovrig_scene &scene, const PendingOp &op, Change *out)
     return OVRIG_OK;
 }
 
+// Whether a text names `path` or something inside it.
+bool
+NamesPath(const std::string &text, const std::string &path)
+{
+    for (size_t at = text.find(path); at != std::string::npos;
+         at = text.find(path, at + 1)) {
+        const size_t end = at + path.size();
+        const auto part = [&](size_t i) {
+            const unsigned char c = static_cast<unsigned char>(text[i]);
+            return std::isalnum(c) || c == '_' || c >= 0x80;
+        };
+        const bool starts = at == 0 || !part(at - 1);
+        if (starts && (end == text.size() || !part(end))) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// What of one layer names a prim: the fields that can follow a rename, each
+// with what it becomes, and the first thing found that cannot.
+struct Mentions {
+    std::vector<std::pair<FieldOpinion, VtValue>> follow;
+    std::string stuck;
+};
+
+Mentions
+FindMentions(const SdfLayerHandle &layer, const SdfPath &from,
+             const SdfPath &to)
+{
+    Mentions found;
+    const std::string text = from.GetString();
+    // A list op of paths, with what is at or under `from` moved.
+    const auto paths = [&](const SdfPath &spec, const TfToken &field) {
+        VtValue value = layer->GetField(spec, field);
+        if (!value.IsHolding<SdfPathListOp>()) {
+            return;
+        }
+        SdfPathListOp op = value.UncheckedGet<SdfPathListOp>();
+        const bool changed = op.ModifyOperations(
+            [&](const SdfPath &path) -> std::optional<SdfPath> {
+                return path.ReplacePrefix(from, to);
+            });
+        if (changed && VtValue(op) != value) {
+            found.follow.emplace_back(FieldOpinion{layer, spec, field},
+                                      VtValue(op));
+        }
+    };
+    const auto stuck = [&](const SdfPath &spec, const char *how) {
+        if (found.stuck.empty()) {
+            found.stuck = spec.GetString() + " in " + layer->GetDisplayName() +
+                          " " + how;
+        }
+    };
+    const auto arcs = [&](const SdfPath &spec) {
+        const auto within = [&](const SdfPath &path) {
+            return path.HasPrefix(from);
+        };
+        bool named = false;
+        for (const TfToken &field :
+             {SdfFieldKeys->InheritPaths, SdfFieldKeys->Specializes}) {
+            SdfPathListOp op;
+            if (layer->HasField(spec, field, &op)) {
+                op.ModifyOperations(
+                    [&](const SdfPath &path) -> std::optional<SdfPath> {
+                        named = named || within(path);
+                        return path;
+                    });
+            }
+        }
+        SdfReferenceListOp references;
+        if (layer->HasField(spec, SdfFieldKeys->References, &references)) {
+            references.ModifyOperations(
+                [&](const SdfReference &arc) -> std::optional<SdfReference> {
+                    named = named || (arc.GetAssetPath().empty() &&
+                                      within(arc.GetPrimPath()));
+                    return arc;
+                });
+        }
+        SdfPayloadListOp payloads;
+        if (layer->HasField(spec, SdfFieldKeys->Payload, &payloads)) {
+            payloads.ModifyOperations(
+                [&](const SdfPayload &arc) -> std::optional<SdfPayload> {
+                    named = named || (arc.GetAssetPath().empty() &&
+                                      within(arc.GetPrimPath()));
+                    return arc;
+                });
+        }
+        if (named) {
+            stuck(spec, "composes it through an arc");
+        }
+    };
+    const auto texts = [&](const SdfPath &spec) {
+        const VtValue value = layer->GetField(spec, SdfFieldKeys->Default);
+        bool named = false;
+        if (value.IsHolding<std::string>()) {
+            named = NamesPath(value.UncheckedGet<std::string>(), text);
+        } else if (value.IsHolding<TfToken>()) {
+            named = NamesPath(value.UncheckedGet<TfToken>().GetString(), text);
+        } else if (value.IsHolding<VtArray<std::string>>()) {
+            for (const std::string &each :
+                 value.UncheckedGet<VtArray<std::string>>()) {
+                named = named || NamesPath(each, text);
+            }
+        } else if (value.IsHolding<VtArray<TfToken>>()) {
+            for (const TfToken &each :
+                 value.UncheckedGet<VtArray<TfToken>>()) {
+                named = named || NamesPath(each.GetString(), text);
+            }
+        }
+        if (named) {
+            stuck(spec, "names it in its text");
+        }
+    };
+    const TfToken &order = SdfFieldKeys->PrimOrder;
+    layer->Traverse(SdfPath::AbsoluteRootPath(), [&](const SdfPath &spec) {
+        switch (layer->GetSpecType(spec)) {
+        case SdfSpecTypeRelationship:
+            paths(spec, SdfFieldKeys->TargetPaths);
+            break;
+        case SdfSpecTypeAttribute:
+            paths(spec, SdfFieldKeys->ConnectionPaths);
+            texts(spec);
+            break;
+        case SdfSpecTypePrim:
+        case SdfSpecTypeVariant:
+        case SdfSpecTypePseudoRoot: {
+            arcs(spec);
+            TfTokenVector names;
+            if (spec.StripAllVariantSelections() == from.GetParentPath() &&
+                layer->HasField(spec, order, &names)) {
+                const TfTokenVector before = names;
+                std::replace(names.begin(), names.end(), from.GetNameToken(),
+                             to.GetNameToken());
+                if (names != before) {
+                    found.follow.emplace_back(FieldOpinion{layer, spec, order},
+                                              VtValue(names));
+                }
+            }
+            break;
+        }
+        default:
+            break;
+        }
+    });
+    return found;
+}
+
+// Renames a prim whose whole spec is in the edit target, once everything in
+// the stage's layers that names it can follow. The fields that follow go to
+// `done`, each a change of its own; the rename itself, the last, to `out`.
+ovrig_status_t
+ApplyRename(ovrig_scene &scene, const PendingOp &op, std::vector<Change> *done,
+            Change *out)
+{
+    const UsdStageRefPtr &stage = scene.stage;
+    const std::string lead = "edit: ";
+    const SdfLayerHandle layer = stage->GetEditTarget().GetLayer();
+    const UsdPrim prim = stage->GetPrimAtPath(op.path);
+    if (!prim) {
+        return Fail(OVRIG_NOT_FOUND, "edit: no prim " + op.path.GetString());
+    }
+    if (!layer || ovrig::IsLiveLayer(layer)) {
+        return Fail(OVRIG_ERROR, lead + "a live session cannot carry a rename");
+    }
+    if (op.path.IsRootPrimPath()) {
+        return Fail(OVRIG_ERROR,
+                    lead + "it is a root prim, which other files name");
+    }
+    if (!SdfPath::IsValidIdentifier(op.text)) {
+        return Fail(OVRIG_INVALID_ARGUMENT,
+                    lead + "'" + op.text +
+                        "' is no prim name: letters, digits and _, not "
+                        "starting with a digit");
+    }
+    const SdfPath to = op.path.ReplaceName(TfToken(op.text));
+    if (to == op.path) {
+        return Fail(OVRIG_INVALID_ARGUMENT, lead + "that is its name");
+    }
+    // The prim is all in the edit target, or a rename there leaves the rest
+    // of it behind under the old name.
+    bool here = false;
+    for (const SdfPrimSpecHandle &spec : prim.GetPrimStack()) {
+        if (spec->GetLayer() == stage->GetSessionLayer() &&
+            layer != stage->GetSessionLayer()) {
+            return Fail(OVRIG_ERROR,
+                        lead + "the session holds a toggle or an edit on it; "
+                               "reset the deformer toggles first");
+        }
+        if (spec->GetLayer() != layer) {
+            return Fail(OVRIG_ERROR,
+                        lead + spec->GetLayer()->GetDisplayName() +
+                            " has a part of it, and only the layer you edit, " +
+                            layer->GetDisplayName() + ", would change");
+        }
+        if (spec->GetPath() != op.path) {
+            return Fail(OVRIG_ERROR,
+                        lead + "it comes through " +
+                            spec->GetPath().GetString() +
+                            ", an arc or a variant");
+        }
+        here = true;
+    }
+    if (!here) {
+        return Fail(OVRIG_ERROR, lead + "the layer you edit, " +
+                                     layer->GetDisplayName() +
+                                     ", does not hold it");
+    }
+    if (stage->GetPrimAtPath(to)) {
+        return Fail(OVRIG_INVALID_ARGUMENT,
+                    lead + "there is a " + op.text + " beside it");
+    }
+    Mentions all;
+    for (const SdfLayerHandle &each : stage->GetLayerStack(true)) {
+        if (each->HasSpec(to)) {
+            return Fail(OVRIG_INVALID_ARGUMENT, lead + each->GetDisplayName() +
+                                                    " already has a " +
+                                                    op.text + " there");
+        }
+        Mentions found = FindMentions(each, op.path, to);
+        if (!found.stuck.empty()) {
+            return Fail(OVRIG_ERROR, lead + found.stuck);
+        }
+        if (!found.follow.empty() &&
+            (!each->PermissionToEdit() || ovrig::IsLiveLayer(each))) {
+            return Fail(OVRIG_ERROR, lead + each->GetDisplayName() +
+                                         " names it and takes no edit");
+        }
+        for (auto &follow : found.follow) {
+            // The prim's own parent there is Change::Rename's to write.
+            if (each != layer || follow.first.field != SdfFieldKeys->PrimOrder ||
+                follow.first.spec != op.path.GetParentPath()) {
+                all.follow.push_back(std::move(follow));
+            }
+        }
+    }
+    if (!layer->PermissionToEdit()) {
+        return Fail(OVRIG_ERROR,
+                    lead + layer->GetDisplayName() + " takes no edit");
+    }
+    // One notice for all of it: the stage never holds a rig half renamed.
+    const SdfChangeBlock block;
+    for (const auto &[field, value] : all.follow) {
+        Change change;
+        change.Begin(field);
+        change.field.Write(value);
+        change.after = value;
+        done->push_back(std::move(change));
+    }
+    if (!Change::Rename(layer, op.path, to)) {
+        return Fail(OVRIG_ERROR, lead + "its layer refused");
+    }
+    out->layer = layer;
+    out->primPath = op.path;
+    out->movedTo = to;
+    return OVRIG_OK;
+}
+
 // Applies one operation in the edit target and records how to undo it.
 // ---- Composition arcs ------------------------------------------------------
 
@@ -3648,6 +3937,8 @@ Apply(ovrig_scene &scene, const PendingOp &op, Change *out)
     case PendingOp::MoveArc:
     case PendingOp::TimeCode:
         break; // handled above: each names its own layer
+    case PendingOp::Rename:
+        break; // ApplyRename: it is more than one change
     }
     return Fail(OVRIG_INVALID_ARGUMENT, "edit: unknown operation");
 }
@@ -8079,6 +8370,21 @@ ovrig_edit_move_child(ovrig_edit_t *edit, ovrig_path_id_t prim,
     return OVRIG_OK;
 }
 
+ovrig_status_t
+ovrig_edit_rename_prim(ovrig_edit_t *edit, ovrig_path_id_t prim,
+                       ovrig_str_t name)
+{
+    PendingOp op;
+    if (!edit || !edit->scene->Path(prim, &op.path) || !op.path.IsPrimPath()) {
+        return Fail(OVRIG_INVALID_ARGUMENT,
+                    "ovrig_edit_rename_prim: not a prim");
+    }
+    op.kind = PendingOp::Rename;
+    op.text = TfStringTrim(Text(name));
+    edit->ops.push_back(std::move(op));
+    return OVRIG_OK;
+}
+
 } // extern "C"
 
 namespace {
@@ -8533,7 +8839,9 @@ ovrig_edit_commit(ovrig_edit_t *edit)
         bool thrown = false;
         TfErrorMark mark;
         try {
-            status = Apply(scene, op, &change);
+            status = op.kind == PendingOp::Rename
+                         ? ApplyRename(scene, op, &step.changes, &change)
+                         : Apply(scene, op, &change);
         } catch (const std::exception &refusal) {
             // A session's layer refuses what its wire cannot carry by
             // throwing through the Sdf call, before it changes.

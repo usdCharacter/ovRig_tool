@@ -279,6 +279,15 @@ pub enum Command {
         /// Whether it lands after that sibling and not before it.
         after: bool,
     },
+    /// Renames a prim in the edit target, and makes what names it in the
+    /// stage's own layers follow (`ovrig_edit_rename_prim`). Refused when
+    /// the prim is not all in the edit target.
+    RenamePrim {
+        /// The prim.
+        prim: PathId,
+        /// Its new name.
+        name: String,
+    },
 }
 
 /// A labelled group of commands: one undo step.
@@ -289,6 +298,11 @@ pub struct Transaction {
     /// Applied in order.
     pub commands: Vec<Command>,
 }
+
+/// What a tool says ([`Session::said`]) as it commits an edit that builds
+/// a big rig anew, which takes seconds: the app takes it down when the
+/// commit has landed.
+pub const WORKING: &str = "Working\u{2026}";
 
 /// A transaction left for the scene to take once the interaction that made
 /// it is over. A drag previews through overrides and ends by leaving one of

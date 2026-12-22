@@ -1900,6 +1900,17 @@ impl NullScene {
                     enabled: true,
                     neutral: pose == "neutral",
                 });
+                // Where the pose was recorded: on the avar, but for the
+                // neutral, which holds nothing.
+                if pose != "neutral" {
+                    let controls = self.intern(&format!("{prim}.rigExec:poseControls"));
+                    let values = self.intern(&format!("{prim}.rigExec:poseControlValues"));
+                    let control = self.intern(&format!("{}.{}", avar.0, avar.1));
+                    let share = built.len() as f64 - 1.0;
+                    let at = scale * share / (poses.len() as f64 - 1.0);
+                    self.targets.insert(controls, vec![control]);
+                    self.values.insert((values, time_key(f64::NAN)), vec![at]);
+                }
                 let rotation = math::axis_rotation(turn, degrees);
                 readers.push(PoseReader {
                     pose: id,
@@ -3377,6 +3388,16 @@ impl Scene for NullScene {
                         prim: *prim,
                     });
                 }
+                Command::RenamePrim { prim, name } => {
+                    if let Err(error) = self.rename_operator(*prim, name) {
+                        self.restore_silently(before);
+                        return Err(error);
+                    }
+                    changes.push(Change {
+                        kind: ChangeKind::Structure,
+                        prim: *prim,
+                    });
+                }
                 Command::SetTimeRange { start, end } => {
                     if !(start.is_finite() && end.is_finite() && start <= end) {
                         self.restore_silently(before);
@@ -4843,6 +4864,17 @@ impl NullScene {
         let (parent, name) = path
             .rsplit_once('/')
             .ok_or_else(|| Error::new(Status::InvalidArgument, format!("{path} is not a prim")))?;
+        // The demo's operators are kept in the order they run, not among
+        // the prims. Of two siblings the later one runs first, as in a rig.
+        if let Some(beside) = beside {
+            let sibling = self.path_text(beside)?;
+            let known = |id: PathId| self.deformers.iter().any(|d| d.mover == id);
+            let together = sibling.rsplit_once('/').is_some_and(|(p, _)| p == parent);
+            if known(prim) && known(beside) && together {
+                self.run_beside(prim, beside, after);
+                return Ok(());
+            }
+        }
         let parent_id = (!parent.is_empty()).then(|| self.intern(parent));
         let mut order: Vec<String> = self
             .prim_children(parent_id)
@@ -4869,6 +4901,67 @@ impl NullScene {
         };
         order.insert(at, name.to_string());
         self.orders.insert(parent.to_string(), order);
+        Ok(())
+    }
+
+    /// Gives a running operator the place in the order just before another,
+    /// or just after it.
+    fn run_beside(&mut self, mover: PathId, beside: PathId, before: bool) {
+        let mut runs: Vec<(i32, PathId)> = self
+            .deformers
+            .iter()
+            .filter(|d| d.ordinal >= 0)
+            .map(|d| (d.ordinal, d.mover))
+            .collect();
+        runs.sort_unstable_by_key(|(ordinal, _)| *ordinal);
+        let mut order: Vec<PathId> = runs.into_iter().map(|(_, prim)| prim).collect();
+        let Some(from) = order.iter().position(|p| *p == mover) else {
+            return;
+        };
+        order.remove(from);
+        let Some(to) = order.iter().position(|p| *p == beside) else {
+            return;
+        };
+        order.insert(to + usize::from(!before), mover);
+        for d in &mut self.deformers {
+            if let Some(at) = order.iter().position(|p| *p == d.mover) {
+                d.ordinal = at as i32;
+            }
+        }
+    }
+
+    /// Renames one of the demo's operators, the only prims it can: the rest
+    /// are named by what the demo is made of.
+    fn rename_operator(&mut self, prim: PathId, name: &str) -> Result<()> {
+        let path = self.path_text(prim)?;
+        let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+        if name.is_empty()
+            || name.starts_with(|c: char| c.is_ascii_digit())
+            || !name.chars().all(word)
+        {
+            return Err(Error::new(
+                Status::InvalidArgument,
+                format!("{path} is not renamed: '{name}' is no prim name"),
+            ));
+        }
+        let parent = path.rsplit_once('/').map_or("", |(parent, _)| parent);
+        let now = self.intern(&format!("{parent}/{name}"));
+        if self.deformers.iter().any(|d| d.mover == now) {
+            return Err(Error::new(
+                Status::InvalidArgument,
+                format!("{path} is not renamed: there is a {name} beside it"),
+            ));
+        }
+        let Some(d) = self.deformers.iter_mut().find(|d| d.mover == prim) else {
+            return Err(Error::new(
+                Status::Unavailable,
+                format!("{path} is not renamed: the demo renames operators only"),
+            ));
+        };
+        d.mover = now;
+        if let Some(skin) = self.skins.remove(&prim) {
+            self.skins.insert(now, skin);
+        }
         Ok(())
     }
 
