@@ -332,8 +332,9 @@ struct LayerStack {
     /// An edit on its way to the scene: the undo steps there were before
     /// it, and what to say once it lands.
     sent: Option<(usize, String)>,
-    /// The layer edits went to when the tree was last read.
-    aimed: Option<(String, String)>,
+    /// The root layer when the tree was last read, and the layer edits went
+    /// to: its identifier and its name.
+    aimed: Option<(String, String, String)>,
     /// While every layer is brought back: how many have been so far, and
     /// how many times the tree was gone through.
     unmuting: Option<(usize, usize)>,
@@ -473,10 +474,14 @@ impl LayerStack {
         };
         session.edit_target = at as u32;
         let now = &self.layers[at];
+        let root = self.layers[0].identifier.clone();
         let was = self
             .aimed
-            .replace((now.identifier.clone(), now.name.clone()));
-        let Some((identifier, name)) = was.filter(|(id, _)| *id != now.identifier) else {
+            .replace((root.clone(), now.identifier.clone(), now.name.clone()));
+        // Another root is another stage, or this one saved under a new name.
+        let Some((_, identifier, name)) =
+            was.filter(|(under, id, _)| *under == root && *id != now.identifier)
+        else {
             return;
         };
         let why = match self.layers.iter().find(|l| l.identifier == identifier) {
@@ -1183,6 +1188,39 @@ mod tests {
             row_point(pane, &layers, 2, true)
         ));
         assert!(scene.layer_tree().iter().all(|l| l.active()));
+    }
+
+    #[test]
+    fn an_edit_target_that_moved_by_itself_is_named_but_not_for_another_root() {
+        let mut scene = NullScene::new();
+        let mut session = in_tree(&scene);
+        let mut stack = LayerStack::default();
+        let aim = |stack: &mut LayerStack, at: usize| {
+            for (i, layer) in stack.layers.iter_mut().enumerate() {
+                layer.edit_target = i == at;
+            }
+        };
+        stack.layers = scene.layer_tree();
+        aim(&mut stack, 1);
+        stack.follow(&mut session);
+        assert_eq!(session.said, None);
+
+        // The layer edits went to left the stack.
+        stack.layers.remove(1);
+        aim(&mut stack, 0);
+        stack.follow(&mut session);
+        let said = session.said.take().unwrap();
+        assert!(
+            said.starts_with("Edits go to shot.usda now, not anim.usda"),
+            "{said}"
+        );
+
+        // Save as and Open put another root there, and say so themselves.
+        stack.layers[0].identifier = "/shots/take2.usda".into();
+        stack.layers[0].name = "take2.usda".into();
+        session.said = Some("Saved as take2.usda".into());
+        stack.follow(&mut session);
+        assert_eq!(session.said.as_deref(), Some("Saved as take2.usda"));
     }
 
     #[test]
