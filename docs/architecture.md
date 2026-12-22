@@ -625,7 +625,12 @@ a click at the same place selects the mesh. One selection is kept: an
 operator that is selected and moves the mesh under the pen stays the
 selection, and the wheel is titled with both ("StripDqSkin on StripDq"),
 so its gizmo, its weights panel and its rows are still there when the
-menu is opened to reach another of that mesh's tools. `ovrig_scene_mesh_cast` casts
+menu is opened to reach another of that mesh's tools. The menu opens over
+a panel too: there it is about the prim the panel lists under the pen
+(`Tool::prim_at`, an outliner row), else about the selection. In Rig: Prim
+and Layer, whose prims need not be drawn at all, it is about the selection
+over empty space as well, so Opinions and Arcs can be reached; with nothing
+selected it is the scene's. `ovrig_scene_mesh_cast` casts
 the pointer's ray against every drawn mesh as posed, through the touch
 index and its per-pose BVH, and answers the mesh, the face, the nearest
 point of that face and the position.
@@ -722,7 +727,8 @@ that drew it, so "Saving..." is on screen first.
   the renderer is the one part on the window's thread: it loads the stage
   into ovrtx, three to five seconds for the examples, and the window does
   not draw meanwhile. With unsaved edits Open asks first: Save, Discard or
-  Cancel. A stage from a URL is one downloaded file in the storage's cache,
+  Cancel. Text typed in Edit as text and not applied is asked about before
+  that, here and when the window closes: Back to the text or Discard. A stage from a URL is one downloaded file in the storage's cache,
   kept there by holding its fetch for as long as the stage is open. The
   cache names an object by its hash, with no extension for USD to tell the
   format by, so the stage is opened from a hard link to it (a copy where
@@ -762,12 +768,14 @@ people edit with you: see Live sessions under Libraries.
 panel docked down the viewport's left, 45% of it between 520 and 760
 pixels, so the stage stays in view beside it. In Rig: Prim and Layer it
 is narrower, and says how wide it is in `Session::text_dock` so the
-opinions panel fits between it and the outliner. It is not modal: the
+opinions panel fits between it and the outliner, or is put away while
+there is no room for it. It is not modal: the
 viewport, the marking menu and the other panels work as before, and the
 notice moves over to the part of the viewport left clear. It opens on
 the edit target; the bar at its top names the layer, with a dot while
-the text is unapplied, and lists the stage's layers to change to. A
-layer that cannot be edited is shown read only. Changing layer with
+the text is unapplied, and lists the stage's layers to change to, a list
+that scrolls by the wheel or a drag. The Edits badge opens it on the layer
+being edited, whatever is selected. A layer that cannot be edited is shown read only. Changing layer with
 unapplied text is refused until it is applied or reverted.
 
 The text is an `ovrig-overlay` `CodeEditor`: caret, selection, word and
@@ -792,7 +800,8 @@ mostly a parse error, applies 0.6 seconds after the last key and marks
 an error without moving the caret. When the layer's revision moves under
 the editor (an undo, another tool's edit) clean text is read again and
 edited text asks: Keep mine or Take stage. Escape closes find first,
-then asks before unapplied text is dropped. The text, caret and scroll
+then asks before unapplied text is dropped: Apply there applies and
+closes, and stays open when the text does not parse. The text, caret and scroll
 are kept while the workspace is Animate, where the panel is not drawn.
 
 A script taps it by name under `text:` (`tap file text:apply`, `tap file
@@ -844,7 +853,11 @@ In Rig: Prim and Layer, `ovrig-tools::layer_stack` draws the sublayer tree
 in the viewport, one row per layer indented under its parent. The dot at the
 left of a row mutes or unmutes the layer and everything it sublayers, and a
 tap on the rest of the row makes it the edit target; the marking menu's
-Anim Layers ring does the same for pen and touch. Every other workspace shows a
+Anim Layers ring does the same for pen and touch. The tree, the opinions
+and the arcs share the room the outliner leaves (`layer_stack::Column`):
+side by side in a wide window, one under the other in a narrow one, never
+over each other, and one with more rows than room scrolls by the wheel or a
+drag. Every other workspace shows a
 badge naming the edit target. A layer change bumps the session's structure
 epoch, since muting recomposes the stage.
 
@@ -859,9 +872,16 @@ root is the axolotl). A prim's properties open under its row by the toggle at th
 its name, and the lead selection's open by themselves until its toggle
 closes them. Each shows its value at the current time and where the value
 comes from (fallback, default, samples, spline, clips); a connection or
-relationship shows its targets. A tap selects; a tap on a numeric value
-opens a field, and a drag across one scrubs it under a preview override,
-the edit leaving for the scene when the drag ends. Either is one undo step,
+relationship shows its targets. Class prims are listed dimmed after the
+others, with "class" as their set type. A tap selects; a tap on a value opens
+a field, and a drag across a number scrubs it under a preview override, of a
+vector the component it began on, the edit leaving for the scene when the
+drag ends; Escape in the middle puts the value back. A bool takes true, false,
+on, off, yes, no, 1 and 0. Tokens, strings and asset paths are typed too, and
+since the scene library's value edits carry numbers alone they are written
+through the edit target's text (`text_value.rs`); visibility and purpose
+suggest their values. A tap elsewhere and a change of workspace write what is
+in the field (`Tool::leave`) and Escape drops it. Either is one undo step,
 a key at the current time when the value is animated and the default
 otherwise. The wheel scrolls, and so does a drag that starts on a property's
 row, under the last row, or from a finger. A mouse or pen drag that starts
@@ -895,7 +915,11 @@ layer is marked. An x in front of each authored opinion clears it from its
 own layer, whatever the edit target, as one undo step through the outbox
 (`Command::Clear`); on a specifier's opinion the x removes the prim's spec
 from that layer instead (`Command::RemovePrimSpec`), and the x in front of
-the prim's name in the header removes its spec from the edit target. A tap
+the prim's name in the header removes its spec from the edit target. That
+takes the prim's children and properties in that layer along, so with any
+there the first tap says so and turns the x red, and a second within four
+seconds removes it; the note then says what went and that undo brings it
+back. A tap
 on an opinion shows its two buttons: Show in text opens the text editor on
 that layer with the caret on the spec's line (`Session::text_open`), and
 Edit here makes its layer the edit target. An x or a button that cannot
@@ -912,16 +936,19 @@ open key), `x:prim`, `show`, `edit`, `close`.
 ## Composition arcs
 
 In Rig: Prim and Layer, `ovrig-tools::composition_arcs` draws the lead
-selection's arcs at the bottom left of the viewport, a header per layer and a
-row per arc in list op order. A row's arrows move the arc stronger or weaker
+selection's arcs at the bottom left of the viewport, headed "Arcs of" the prim,
+a header per layer and a row per arc in list op order; a long list scrolls. A row's arrows move the arc stronger or weaker
 within its list op, and its cross removes it, in the arc's own layer as one
 undo step. The marking menu's Arcs ring adds an arc to the edit target and
 repeats the row actions for pen and touch. Adding opens a form at the top of
 the viewport that asks for one field at a time (asset, target, then offset
 and scale or the variants) with suggestions to tap, checks each field with
 the same rules the scene authors by (`NewArc::checked`), and has Cancel,
-Next or Add, and a strongest or weakest toggle as buttons. The form takes
-the keyboard while it is open, as Text entry describes.
+Next or Add, and a strongest or weakest toggle as buttons. A file or a prim
+that is not there, and a file with no default prim, are refused with the
+reason, and Next or Add once more keeps them anyway, since the target may be
+made later. The form takes the keyboard while it is open, as Text entry
+describes, and every tap and drag on it.
 
 ## Avar HUD
 
@@ -1327,8 +1354,8 @@ A tap on a row makes it the active subset, and a tap or a stroke on the
 mesh then tags what is under the pointer into it, or out of it with
 Remove, Ctrl or an eraser. Faces and points are taken as far as Radius
 reaches along the surface (`points_along`; a face is in when all its
-points are), and with the radius at nothing, as it starts, one face or
-the nearest point; an edge is the nearest edge of the face under the
+points are), a number to drag across or to tap and type, and with the
+radius at nothing, as it starts, one face or the nearest point; an edge is the nearest edge of the face under the
 pointer. What is drawn follows the stroke; the indices are authored once
 when it ends, away from the drawing thread, as one undo step ("Tag 12
 faces in cap"). "Use N pts" tags from the points last taken in the weights
