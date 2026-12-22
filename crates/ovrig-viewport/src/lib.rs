@@ -298,6 +298,10 @@ pub struct Viewport {
     /// weight nudge): it goes to the tools and does not pan. With Alt the
     /// middle button pans as ever. The host clears it with `claims`.
     pub middle_claim: bool,
+    /// Where the Edits box stands in the pane's top right corner. It is
+    /// drawn after the panels that keep clear of it, so it stays from one
+    /// frame to the next, unlike `claims`.
+    pub notch: Option<Rect>,
     bound: HashSet<PathId>,
     ghosts: ghosts::Ghosts,
     heat: heat::HeatMesh,
@@ -341,6 +345,7 @@ impl Viewport {
             claims: Vec::new(),
             tap_claims: Vec::new(),
             middle_claim: false,
+            notch: None,
             bound: HashSet::new(),
             ghosts: ghosts::Ghosts::default(),
             heat: heat::HeatMesh::default(),

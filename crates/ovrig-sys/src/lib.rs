@@ -2792,6 +2792,11 @@ extern "C" {
         beside: ovrig_path_id_t,
         after: bool,
     ) -> ovrig_status_t;
+    pub fn ovrig_edit_rename_prim(
+        edit: *mut ovrig_edit_t,
+        prim: ovrig_path_id_t,
+        name: ovrig_str_t,
+    ) -> ovrig_status_t;
     pub fn ovrig_scene_prim_children(
         scene: *mut ovrig_scene_t,
         parent: ovrig_path_id_t,

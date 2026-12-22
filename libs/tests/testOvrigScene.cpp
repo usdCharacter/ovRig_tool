@@ -3932,6 +3932,144 @@ CheckFiles(const char *scratchArg)
 
 } // namespace
 
+// A prim renamed where it stands: what names it in the stage's own layers
+// follows, one undo step brings all of it back, and a rename that would
+// leave a part of the prim or something that names it behind is refused.
+void
+CheckRename(const char *scratchArg)
+{
+    namespace fs = std::filesystem;
+    const fs::path scratch = fs::u8path(std::string(scratchArg) + "Rename");
+    std::error_code ignored;
+    fs::remove_all(scratch, ignored);
+    fs::create_directories(scratch);
+    auto write = [](const fs::path &file, const char *text) {
+        std::ofstream(file, std::ios::binary) << text;
+    };
+    write(scratch / "anim.usda",
+          "#usda 1.0\n\nover \"Rig\"\n{\n"
+          "    custom rel picks = [\n        </Rig/Two.size>,\n"
+          "        </Rig/Twofold>,\n    ]\n\n"
+          "    over \"Three\"\n    {\n        double size = 9\n    }\n}\n");
+    write(scratch / "root.usda",
+          "#usda 1.0\n(\n    defaultPrim = \"Rig\"\n    subLayers = [\n"
+          "        @./anim.usda@\n    ]\n)\n\ndef Xform \"Rig\"\n{\n"
+          "    reorder nameChildren = [\"One\", \"Two\", \"Three\"]\n"
+          "    custom double sum = 0\n"
+          "    double sum.connect = </Rig/Two/Deep.size>\n"
+          "    custom string note = \"/Rig/Named is the one\"\n\n"
+          "    def Xform \"One\"\n    {\n        double size = 1\n"
+          "        custom rel over = </Rig/Two>\n    }\n\n"
+          "    def Xform \"Two\"\n    {\n        double size = 2\n"
+          "        custom rel mine = </Rig/Two/Deep>\n\n"
+          "        def Xform \"Deep\"\n        {\n"
+          "            double size = 3\n        }\n    }\n\n"
+          "    def Xform \"Three\"\n    {\n        double size = 1\n    }\n\n"
+          "    def Xform \"Twofold\"\n    {\n    }\n\n"
+          "    def Xform \"Base\"\n    {\n    }\n\n"
+          "    def Xform \"Heir\" (\n        inherits = </Rig/Base>\n    )\n"
+          "    {\n    }\n\n"
+          "    def Xform \"Named\"\n    {\n    }\n}\n");
+
+    ovrig_scene_desc_t desc;
+    std::memset(&desc, 0, sizeof(desc));
+    desc.abi_version = OVRIG_ABI_VERSION;
+    desc.load_payloads = true;
+    const std::string rootFile = (scratch / "root.usda").generic_u8string();
+    desc.root_layer = ovrig_str_t{rootFile.data(), rootFile.size()};
+    ovrig_scene_t *scene = nullptr;
+    if (ovrig_scene_open(&desc, &scene) != OVRIG_OK || !scene) {
+        Check(false, "the rename stage opens");
+        return;
+    }
+    auto of = [](ovrig_str_t s) {
+        return s.data ? std::string(s.data, s.size) : std::string();
+    };
+    auto text = [&](const char *name) {
+        uint32_t count = 0;
+        ovrig_scene_text_layers(scene, nullptr, 0, &count);
+        std::vector<ovrig_text_layer_t> raw(count);
+        ovrig_scene_text_layers(scene, raw.data(), count, &count);
+        for (const ovrig_text_layer_t &layer : raw) {
+            if (of(layer.name) == name) {
+                const std::string id = of(layer.identifier);
+                ovrig_str_t out{nullptr, 0};
+                uint64_t revision = 0;
+                ovrig_scene_layer_text(scene, ovrig_str_t{id.data(), id.size()},
+                                       &out, &revision);
+                return of(out);
+            }
+        }
+        return std::string("no layer");
+    };
+    auto rename = [&](const char *prim, const char *name) {
+        ovrig_edit_t *edit = nullptr;
+        ovrig_scene_begin_edit(scene, Str("Rename"), &edit);
+        ovrig_edit_rename_prim(edit, Id(scene, prim), Str(name));
+        return ovrig_edit_commit(edit);
+    };
+    auto order = [&] {
+        const ovrig_path_id_t rig = Id(scene, "/Rig");
+        uint32_t count = 0;
+        ovrig_scene_prim_children(scene, rig, nullptr, 0, &count);
+        std::vector<ovrig_prim_info_t> raw(count);
+        ovrig_scene_prim_children(scene, rig, raw.data(), count, &count);
+        std::string names;
+        for (const ovrig_prim_info_t &prim : raw) {
+            names += of(prim.name) + " ";
+        }
+        return names;
+    };
+    auto has = [](const std::string &whole, const char *part) {
+        return whole.find(part) != std::string::npos;
+    };
+    const std::string root = text("root.usda"), anim = text("anim.usda");
+    Check(rename("/Rig/Two", "Second") == OVRIG_OK &&
+              order() == "One Second Twofold Base Heir Named Three ",
+          "a prim is renamed where it stands");
+    const std::string now = text("root.usda"), above = text("anim.usda");
+    Check(has(now, "</Rig/Second/Deep.size>") && has(now, "= </Rig/Second>") &&
+              has(now, "</Rig/Second/Deep>") && has(now, "\"Second\", ") &&
+              !has(now, "/Rig/Two/") && !has(now, "/Rig/Two>"),
+          "connections, targets and the child order follow it");
+    Check(has(above, "</Rig/Second.size>") && has(above, "</Rig/Twofold>"),
+          "those of another layer too, and a like name is left alone");
+    Check(ovrig_scene_undo(scene) == OVRIG_OK && text("root.usda") == root &&
+              text("anim.usda") == anim,
+          "one undo brings every layer back as it was");
+    Check(ovrig_scene_redo(scene) == OVRIG_OK && text("root.usda") == now &&
+              text("anim.usda") == above,
+          "and redo renames it again");
+    Check(ovrig_scene_undo(scene) == OVRIG_OK, "back once more");
+
+    Check(rename("/Rig/Three", "Third") == OVRIG_ERROR,
+          "a prim another layer has a part of is refused");
+    Check(rename("/Rig/Base", "Root") == OVRIG_ERROR,
+          "and one an arc names");
+    Check(rename("/Rig/Named", "Called") == OVRIG_ERROR,
+          "and one a text names");
+    Check(rename("/Rig/Two", "One") == OVRIG_INVALID_ARGUMENT &&
+              rename("/Rig/Two", "Two") == OVRIG_INVALID_ARGUMENT &&
+              rename("/Rig/Two", "2nd one") == OVRIG_INVALID_ARGUMENT &&
+              rename("/Rig/Two", "") == OVRIG_INVALID_ARGUMENT &&
+              rename("/Rig/None", "Some") == OVRIG_NOT_FOUND,
+          "a taken name, its own, one that is none and no prim are too");
+    Check(rename("/Rig", "Other") == OVRIG_ERROR, "and a root prim");
+    ovrig_scene_set_edit_target(scene, 1);
+    Check(rename("/Rig/Two", "Second") == OVRIG_ERROR,
+          "and one the edited layer does not hold");
+    ovrig_scene_set_edit_target(scene, 0);
+    ovrig_edit_t *edit = nullptr;
+    ovrig_scene_begin_edit(scene, Str("Both"), &edit);
+    ovrig_edit_rename_prim(edit, Id(scene, "/Rig/Two"), Str("Second"));
+    ovrig_edit_rename_prim(edit, Id(scene, "/Rig/Base"), Str("Root"));
+    Check(ovrig_edit_commit(edit) == OVRIG_ERROR,
+          "a commit with one that is refused fails");
+    Check(text("root.usda") == root && text("anim.usda") == anim,
+          "a refusal leaves every layer as it was");
+    ovrig_scene_close(scene);
+}
+
 // What the edits leave behind: a layer's text is as it was once they are
 // undone, a layer is unsaved only while it differs from its file, a muted
 // layer's edits are kept count of and saved, and no save as goes over a
@@ -6610,6 +6748,7 @@ main(int argc, char **argv)
     if (argc >= 11) {
         CheckFiles(argv[10]);
         CheckKeeping(argv[10]);
+        CheckRename(argv[10]);
     }
     if (argc >= 11) {
         CheckLayerText(argv[10], argv[3]);

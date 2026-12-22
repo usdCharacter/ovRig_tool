@@ -682,6 +682,26 @@ to, which opens the weights panel on it (see Weights). First of them, on
 every operator, is Remove operator: it deactivates the operator's prim as one
 undo step, which takes what adding it wired with it and leaves the file able
 to bring it back, and it refuses when another operator lives under that prim.
+Last are Move up, Move down and Rename. A rig runs the operators under one
+parent from the last child to the first, and what is inside a prim before the
+prim, so Move up and Move down swap the operator with the one that runs before
+or after it on the mesh as one `Command::MoveChild`. When one of the two is
+inside the other, or they have different parents, their own places do not
+decide which runs first, and the move is refused with what does. After it has
+landed the tool reads the compiled order and says which runs before which, or
+that the rig's order did not change. Rename opens a field at the top of the
+pane and is one `Command::RenamePrim` (`ovrig_edit_rename_prim`): the prim
+spec in the edit target takes the new name where it stands, and the targets,
+connections and child orders that name it, in every layer of the stage's own
+stack, follow it in the same undo step. It is all or nothing: the commit is
+refused, saying why, when another layer (the session's deformer toggles
+included) or a variant has a part of the prim, when an arc or a text value
+names it, when it is a root prim, or when the name is taken or no identifier.
+Files the stage does not hold and muted layers are not looked at, which the
+notice says. On a rig of 30 deformers or more, where the rig takes seconds to
+build again, the tool says "Working..." (`ovrig_core::WORKING`) on the frame
+that stands while the scene is away, and the app takes that down when the
+commit lands.
 A sub-row puts the menu away. There is no section of tools that are not an
 operator's: the exec stack and the deformer panel are on the wheel, under
 Inspect and Deformers.
@@ -1120,7 +1140,14 @@ at the top right of the viewport, under a line that counts interpolators,
 poses, the poses driving a corrective, those firing and the interpolators
 switched off. Each interpolator opens to its poses, the neutral first, each
 with a bar for its live weight (the value the rig published this
-evaluation), the corrective it drives and a switch. A tap on a name opens or
+evaluation), the corrective it drives, Go and a switch. Go takes the rig to
+the pose: it sets the controls the pose recorded (`rigExec:poseControls` and
+`rigExec:poseControlValues`) to the values recorded with them, keyed at the
+current time where a control is keyed already, puts the controls that only the
+interpolator's other poses move back to rest, selects the controls, and once
+the edit has landed says how much the pose weighs there. All of it is one undo
+step. The neutral's Go rests every control its siblings move. A pose that
+recorded no controls has nothing to be taken to and says so. A tap on a name opens or
 closes an interpolator and selects its driver joint; a tap on a switch turns
 the interpolator or pose on or off as one undo step. Find filters as you type
 by every word in any order, and Firing keeps only the poses whose weight
@@ -1136,8 +1163,9 @@ the operator and goes back to every interpolator when tapped. Above them are
 the operator's own shapes, each a dial: a drag previews its weight through
 the rig's overrides and sets it as one undo step when it ends, keyed at the
 current time when the weight is keyed already. A shape a pose or a connection
-sets shows its weight and does not drag. A blend shape with no interpolators
-opens the list for its dials alone.
+sets shows its weight and does not drag: a drag on one says which pose of
+which interpolator sets it, and its Go is that pose's. A blend shape with no
+interpolators opens the list for its dials alone.
 
 `shape_editor::pose_readers` draws what the poses measure, at each driver
 joint under the HUD: a cone for each swing or whole pose along its twist axis
@@ -1148,8 +1176,8 @@ off pose is barely drawn. The readers sit in the driver's parent's world
 frame, so they turn with the parent and stay put as the driver moves, and
 keep a fixed size on screen. They follow the selection and the open rows by
 default; the Shapes ring switches them to firing interpolators, all or none,
-and they stay drawn while the list is hidden. Sculpting correctives comes
-next.
+and they stay drawn while the list is hidden. Making poses and sculpting
+correctives come next.
 
 ## Control wires
 
@@ -1568,13 +1596,16 @@ set aside is selected its whole reason stands under the list. The Deformers grou
 writes points, simulated and surface-bound ones included. With more than one
 rig the title names the one listed, by as much of its path as tells it from
 the others. The list reads the stack again when the stage's structure, the
-undo history, the rig or the indexed space moves.
+undo history, the rig, the indexed space or a deformer's toggle moves.
 
 The exec stack, the profiler, the shape editor and the deformers' list each
 have a home in a corner of the pane, and `ovrig-tools::dock` keeps them off
-one another, off the weights and subsets panels and off the pucks: a panel
+one another, off the weights and subsets panels, off the pucks and out from
+under the Edits box, whose place is `Viewport::notch`: a panel
 shortens its list to the room over its home, then stands beside what is in
-its way. One that has been dragged stays where it was put. At 1000 by 600
+its way. One that has been dragged stays where it was put, and the others make
+way for it. The weights panel keeps off the Edits box and the pucks too, and
+scrolls under its header when that leaves it too little room. At 1000 by 600
 there is room for all four and the Paint half of the weights panel, not for
 its taller Select half.
 

@@ -354,7 +354,7 @@ impl App {
                 true
             }
         };
-        self.launch()?;
+        self.launch_input()?;
         Ok(taken)
     }
 

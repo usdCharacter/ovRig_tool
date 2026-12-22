@@ -663,6 +663,22 @@ fn cut(rect: Rect, area: Rect) -> Option<Rect> {
     (cut.min.x < cut.max.x && cut.min.y < cut.max.y).then_some(cut)
 }
 
+/// The letters of `text` that are whole between `left` and `right` when it
+/// starts at `x`, and where they start.
+fn text_inside(text: &str, x: f32, size: f32, left: f32, right: f32) -> Option<(f32, String)> {
+    let (mut at, mut from) = (x, None);
+    let mut kept = String::new();
+    for ch in text.chars() {
+        let end = at + font::advance(ch) * size;
+        if at >= left && end <= right {
+            from.get_or_insert(at);
+            kept.push(ch);
+        }
+        at = end;
+    }
+    from.map(|from| (from, kept))
+}
+
 /// The stretches of a line whose points are inside `area`.
 fn runs_inside(points: &[Vec2], area: Rect) -> Vec<Vec<Vec2>> {
     let mut runs = Vec::new();
@@ -2010,31 +2026,38 @@ impl Noodles {
                 let left = self.to_screen(node.port(true, Some(at)));
                 let right = self.to_screen(node.port(false, Some(at)));
                 let half = PIN_ROW * 0.5 * self.scale;
-                let band = Rect {
-                    min: Vec2::new(left.x - dot, left.y - half),
-                    max: Vec2::new(right.x + dot, left.y + half),
-                };
-                if !inside(&band) {
+                if left.y - half < area.min.y || left.y + half > area.max.y {
                     continue;
                 }
+                // A node cut by a side of the pane keeps its rows: the ends
+                // and the letters that are in it.
+                let shows = |x: f32| x - dot >= area.min.x && x + dot <= area.max.x;
+                let write = |list: &mut DrawList, at: Vec2, size: f32, colour, text: &str| {
+                    let cut = text_inside(text, at.x, size, area.min.x + 2.0, area.max.x - 2.0);
+                    if let Some((x, text)) = cut {
+                        list.text(Vec2::new(x, at.y), size, colour, &text, LAYER + 3);
+                    }
+                };
                 if row.relationship {
                     // A relationship points out of the right edge.
-                    list.polygon(
-                        &[
-                            Vec2::new(right.x + dot, right.y),
-                            Vec2::new(right.x - dot, right.y - dot),
-                            Vec2::new(right.x - dot, right.y + dot),
-                        ],
-                        fade(if row.linked_out { PORT_ON } else { PORT_OFF }, live),
-                        fade(PORT_ON, live),
-                        LAYER + 3,
-                    );
+                    if shows(right.x) {
+                        list.polygon(
+                            &[
+                                Vec2::new(right.x + dot, right.y),
+                                Vec2::new(right.x - dot, right.y - dot),
+                                Vec2::new(right.x - dot, right.y + dot),
+                            ],
+                            fade(if row.linked_out { PORT_ON } else { PORT_OFF }, live),
+                            fade(PORT_ON, live),
+                            LAYER + 3,
+                        );
+                    }
                 } else if row.kind != RowKind::Unfolded {
                     // An attribute's ports show once something is wired.
-                    if row.linked_in || pulled(Some(at), true) {
+                    if shows(left.x) && (row.linked_in || pulled(Some(at), true)) {
                         list.disc(left, dot, fade(PORT_ON, live), LAYER + 3);
                     }
-                    if row.linked_out || pulled(Some(at), false) {
+                    if shows(right.x) && (row.linked_out || pulled(Some(at), false)) {
                         list.disc(right, dot, fade(PORT_ON, live), LAYER + 3);
                     }
                 }
@@ -2043,21 +2066,23 @@ impl Noodles {
                 }
                 let start = rect.min.x + margin;
                 if matches!(row.kind, RowKind::Folded | RowKind::Unfolded) {
-                    caret(
-                        list,
-                        Vec2::new(start, left.y),
-                        text * 0.875,
-                        row.kind == RowKind::Folded,
-                        fade(theme::TEXT, 0.8 * live),
-                        LAYER + 3,
-                    );
+                    if shows(start) {
+                        caret(
+                            list,
+                            Vec2::new(start, left.y),
+                            text * 0.875,
+                            row.kind == RowKind::Folded,
+                            fade(theme::TEXT, 0.8 * live),
+                            LAYER + 3,
+                        );
+                    }
                     let label = font::fit(&row.label, rect.width() - 2.0 * margin - text, text);
-                    list.text(
+                    write(
+                        list,
                         Vec2::new(start + text * 1.025, left.y - text * 0.6),
                         text,
                         fade(theme::TEXT, live),
                         &label,
-                        LAYER + 3,
                     );
                     continue;
                 }
@@ -2079,20 +2104,20 @@ impl Noodles {
                         start + ROW_ICON * self.scale + indent
                     }
                 };
-                list.text(
+                write(
+                    list,
                     Vec2::new(place(font::width(&label, text)), top),
                     text,
                     fade(DIM, live),
                     &label,
-                    LAYER + 3,
                 );
                 if typed {
-                    list.text(
+                    write(
+                        list,
                         Vec2::new(place(font::width(&kind, small)), top + text * 1.15),
                         small,
                         fade(DIM, 0.7 * live),
                         &kind,
-                        LAYER + 3,
                     );
                 }
             }
@@ -3598,6 +3623,33 @@ mod tests {
         assert_eq!(runs.len(), 2);
         assert_eq!(runs[0], wire[1..3].to_vec());
         assert_eq!(runs[1], wire[4..6].to_vec());
+    }
+
+    #[test]
+    fn a_node_cut_by_the_side_of_the_pane_keeps_its_rows() {
+        // Whole letters of ten pixels: the ones that stand past the side go.
+        let wide = font::width("abcd", 10.0);
+        assert_eq!(
+            text_inside("abcd", 50.0, 10.0, 0.0, 500.0),
+            Some((50.0, "abcd".into()))
+        );
+        let (from, kept) = text_inside("abcd", 50.0, 10.0, 50.0 + wide * 0.5, 500.0).unwrap();
+        assert!(from > 50.0 && "abcd".ends_with(&kept), "{kept}");
+        let (from, kept) = text_inside("abcd", 50.0, 10.0, 0.0, 50.0 + wide * 0.5).unwrap();
+        assert!(from == 50.0 && "abcd".starts_with(&kept), "{kept}");
+        assert_eq!(text_inside("abcd", 50.0, 10.0, 200.0, 500.0), None);
+
+        let mut rig = Rig::new();
+        let path = rig.tool.nodes()[0].path.clone();
+        rig.declare(&path, "stretchy");
+        rig.draw();
+        let shown = |rig: &Rig| rig.viewport.editor_overlay.text.contains("chy");
+        assert!(shown(&rig));
+        // A few pixels of it past the left edge.
+        let at = rig.tool.to_screen(rig.tool.nodes()[0].at);
+        rig.tool.pan.x += (at.x + 6.0 - rig.tool.area.min.x) / rig.tool.scale;
+        rig.draw();
+        assert!(shown(&rig));
     }
 
     #[test]

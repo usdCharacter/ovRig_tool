@@ -66,8 +66,9 @@
 //!
 //! The panel opens where it covers least of the mesh on screen and of the
 //! other panels ([`crate::mesh_marks::clear_of`]), and stays where its
-//! header is dragged to after that. In a pane too short for it the wheel
-//! or a drag scrolls what is under its header.
+//! header is dragged to after that. Until then it keeps out from under the
+//! Edits box and off the undo, redo and camera pucks. In a pane too short
+//! for it the wheel or a drag scrolls what is under its header.
 //!
 //! [`Scene::points_along`]: ovrig_scene::Scene::points_along
 //! [`Scene::points_from`]: ovrig_scene::Scene::points_from
@@ -468,13 +469,19 @@ struct Layout {
 
 impl Layout {
     /// Makes room in a pane too short for the panel: it stands higher when
-    /// nobody has put it where it is, and what still does not fit is
-    /// scrolled, from line `first`, under a header that stays.
-    fn fit(&mut self, pane: Rect, lifts: bool, first: usize) {
-        let bottom = pane.max.y - PAD;
-        if lifts && self.panel.max.y > bottom {
-            let up = (self.panel.max.y - bottom).min(self.panel.min.y - pane.min.y - PAD);
-            let up = up.max(0.0);
+    /// nobody has put it where it is, between `kept`, the Edits box over it
+    /// and the pucks under it, and what still does not fit is scrolled,
+    /// from line `first`, under a header that stays.
+    fn fit(&mut self, pane: Rect, kept: Option<[Option<Rect>; 2]>, first: usize) {
+        let (mut top, mut bottom) = (pane.min.y + PAD, pane.max.y - PAD);
+        if let Some(kept) = kept {
+            let near = kept
+                .map(|r| r.filter(|r| r.max.x > self.panel.min.x && r.min.x < self.panel.max.x));
+            top = near[0].map_or(top, |edits| top.max(edits.max.y + PAD));
+            bottom = near[1].map_or(bottom, |pucks| bottom.min(pucks.min.y - PAD));
+            let up = (self.panel.max.y - bottom)
+                .max(0.0)
+                .min(self.panel.min.y - top);
             self.shift(up, 0.0);
             self.panel.min.y -= up;
             self.panel.max.y -= up;
@@ -674,6 +681,8 @@ enum PanelDrag {
 struct Typing {
     field: Field,
     text: TextField,
+    /// What the field opened with.
+    opened: String,
     /// Why what was typed was not taken.
     note: Option<String>,
 }
@@ -709,6 +718,9 @@ struct Weights {
     subject: Option<Subject>,
     /// The panel's corner in the pane, once it has been moved.
     corner: Option<Vec2>,
+    /// What a panel nobody has moved stands between: the Edits box and the
+    /// pucks, as last drawn.
+    kept: [Option<Rect>; 2],
     /// Where it opened, clear of the mesh, until it is moved.
     home: Option<Vec2>,
     tree: Vec<WeightNode>,
@@ -729,6 +741,9 @@ struct Weights {
     first: usize,
     wheel: f32,
     typing: Option<Typing>,
+    /// Where the tap or drag that closed the field began: off the panel it
+    /// only puts the field away.
+    put_away: Option<Vec2>,
     /// The curve a selected curve volume measures from, by name.
     along: String,
     display: Display,
@@ -893,6 +908,9 @@ impl Weights {
         };
         let name = leaf(&ctx.scene.path_text(deformer.mover)?).to_string();
         if self.subject.is_some() {
+            // Its own panel is no other to keep clear of.
+            let mine = ctx.session.mesh_panel_rect;
+            ctx.session.panels.retain(|panel| Some(*panel) != mine);
             self.close(ctx);
         }
         *self = Weights {
@@ -902,6 +920,7 @@ impl Weights {
                 name,
             }),
             corner: self.corner,
+            kept: self.kept,
             brush: Brush {
                 armed: false,
                 ..self.brush
@@ -1427,7 +1446,7 @@ impl Weights {
             items: b.items,
             lines: [0, lines, lines],
         };
-        layout.fit(pane, self.corner.is_none(), self.first);
+        layout.fit(pane, self.corner.is_none().then_some(self.kept), self.first);
         layout
     }
 
@@ -1720,9 +1739,11 @@ impl Weights {
                 if field == Field::Radius {
                     self.radius(ctx);
                 }
+                let opened = number(self.value(field));
                 self.typing = Some(Typing {
                     field,
-                    text: TextField::new(field.label(), &number(self.value(field))),
+                    text: TextField::new(field.label(), &opened),
+                    opened,
                     note: None,
                 });
             }
@@ -1836,6 +1857,24 @@ impl Weights {
                     self.set_number(ctx, field, value);
                 }
             }
+        }
+    }
+
+    /// Ends typing because the pointer or the workspace went elsewhere: a
+    /// number that was changed is taken, and what is no number is dropped
+    /// with a word on why.
+    fn finish(&mut self, ctx: &mut ToolContext<'_>) {
+        let Some(typing) = self.typing.as_ref() else {
+            return;
+        };
+        let label = typing.field.label();
+        if typing.text.text() == typing.opened {
+            self.typing = None;
+            return;
+        }
+        self.submit(ctx);
+        if let Some(why) = self.typing.take().and_then(|t| t.note) {
+            ctx.session.said = Some(format!("{label} is unchanged: {why}"));
         }
     }
 
@@ -2859,12 +2898,11 @@ impl Tool for Weights {
                     if field.is_some_and(|field| field.contains(*position)) {
                         return Ok(true);
                     }
-                    self.typing = None;
-                    // A tap off the panel only puts the field away: it is
-                    // not also a dab of the brush.
-                    if !layout.panel.contains(*position) {
-                        return Ok(true);
-                    }
+                }
+                // A tap off the panel only puts the field away: it is not
+                // also a dab of the brush.
+                if self.put_away.take() == Some(*position) && !layout.panel.contains(*position) {
+                    return Ok(true);
                 }
                 if layout.panel.contains(*position) {
                     let hit = layout
@@ -2908,7 +2946,7 @@ impl Tool for Weights {
                 buttons,
             } => {
                 let at = point.position;
-                self.typing = None;
+                self.put_away = None;
                 if buttons.tertiary && !modifiers.alt && self.nudges() {
                     return self.begin_nudge(ctx, at, modifiers.shift);
                 }
@@ -3150,6 +3188,10 @@ impl Tool for Weights {
             return Ok(());
         }
         self.refresh_soft(ctx);
+        self.kept = [
+            viewport.notch,
+            viewport.show_pucks.then(|| dock::pucks(viewport)),
+        ];
         let layout = self.layout(viewport.rect);
         self.first = layout.lines[0];
         let mut list = std::mem::take(&mut viewport.editor_overlay);
@@ -3186,13 +3228,19 @@ impl Tool for Weights {
     }
 
     fn leave(&mut self, ctx: &mut ToolContext<'_>, position: Option<Vec2>) {
-        // A press elsewhere is the gesture's.
-        if position.is_some() || self.typing.is_none() {
+        self.put_away = None;
+        if self.typing.is_none() {
             return;
         }
-        self.submit(ctx);
-        if let Some(why) = self.typing.take().and_then(|t| t.note) {
-            ctx.session.said = Some(format!("The number typed is not set: {why}"));
+        let pane = ctx.view.rect;
+        let field = self.typing_at(&self.layout(pane), pane).and_then(|at| {
+            let typing = self.typing.as_ref()?;
+            Some(typing.text.layout(at, TYPING_WIDTH).panel)
+        });
+        let on_it = position.zip(field).is_some_and(|(at, f)| f.contains(at));
+        if !on_it {
+            self.finish(ctx);
+            self.put_away = position;
         }
     }
 
@@ -3614,6 +3662,55 @@ mod tests {
         // What is typed is held to what a drag can reach.
         assert_eq!(Field::Flow.typed("7"), Ok(1.0));
         assert!(Field::Flow.typed("inf").is_err());
+    }
+
+    #[test]
+    fn a_number_typed_is_taken_by_a_click_away() {
+        let mut r = Rig::open();
+        r.tap("add:sphere");
+        let depth = r.session.history.undo_depth();
+        let typed = |r: &mut Rig, number: &str| {
+            r.tap("field:falloff_max");
+            let (mut ctx, tool) = r.ctx();
+            tool.on_text(&mut ctx, &TextInput::SelectAll).unwrap();
+            let number = TextInput::Insert(number.into());
+            tool.on_text(&mut ctx, &number).unwrap();
+        };
+        // As the host has it: every tool leaves, then the tap goes round.
+        let click = |r: &mut Rig, at: Vec2| {
+            let (mut ctx, tool) = r.ctx();
+            tool.leave(&mut ctx, Some(at));
+            r.gesture(Gesture::Tap {
+                device: PointerDevice::Mouse,
+                position: at,
+                modifiers: Modifiers::default(),
+            })
+        };
+        typed(&mut r, "9.25");
+        let away = Vec2::new(PANE.max.x - 5.0, PANE.max.y - 5.0);
+        assert!(click(&mut r, away), "it only puts the field away");
+        r.frame();
+        assert!(!r.tool.wants_text());
+        assert_eq!(r.tool.value(Field::FalloffMax), 9.25);
+        assert_eq!(r.session.history.undo_depth(), depth + 1);
+        // A click on another number takes this one and opens that.
+        typed(&mut r, "5.5");
+        let other = r.at("field:falloff_min");
+        assert!(click(&mut r, other));
+        r.frame();
+        assert!(r.tool.wants_text());
+        assert_eq!(r.tool.value(Field::FalloffMax), 5.5);
+        // What is no number is dropped, and the app says so.
+        typed(&mut r, "wide");
+        click(&mut r, away);
+        assert_eq!(r.tool.value(Field::FalloffMax), 5.5);
+        let said = r.session.said.take().unwrap();
+        assert!(said.contains("is unchanged"), "{said}");
+        // Untouched, it closes with no step.
+        r.frame();
+        r.tap("field:falloff_max");
+        click(&mut r, away);
+        assert_eq!(r.session.history.undo_depth(), depth + 2);
     }
 
     #[test]
@@ -4304,6 +4401,36 @@ mod tests {
     }
 
     #[test]
+    fn in_a_small_window_the_panel_keeps_off_the_edits_box_and_the_pucks() {
+        let mut r = Rig::new();
+        r.command("weights.open.0").unwrap();
+        r.tool.home = Some(Vec2::new(580.0, 40.0));
+        let mut viewport = Viewport::new(Box::new(NullRenderer::new(900, 460)), 900, 460);
+        let edits = Rect::from_xywh(700.0, 0.0, 200.0, 80.0);
+        viewport.notch = Some(edits);
+        let mut ctx = ToolContext {
+            session: &mut r.session,
+            scene: &mut r.scene,
+            view: &r.view,
+        };
+        r.tool.draw(&mut ctx, &mut viewport).unwrap();
+        let panel = viewport.claims[0];
+        let pucks = dock::pucks(&viewport);
+        assert!(panel.min.y >= edits.max.y, "{panel:?}");
+        assert!(panel.max.y <= pucks.min.y, "{panel:?} {pucks:?}");
+        // Put somewhere by hand it stays there.
+        r.tool.corner = Some(Vec2::new(580.0, 10.0));
+        viewport.claims.clear();
+        let mut ctx = ToolContext {
+            session: &mut r.session,
+            scene: &mut r.scene,
+            view: &r.view,
+        };
+        r.tool.draw(&mut ctx, &mut viewport).unwrap();
+        assert_eq!(viewport.claims[0].min, Vec2::new(580.0, 10.0));
+    }
+
+    #[test]
     fn the_panel_opens_clear_of_the_mesh_and_stays_where_it_is_moved_to() {
         let mut r = Rig::new();
         // The eye is moved until the ribbon's middle is where the panel
@@ -4331,6 +4458,10 @@ mod tests {
         r.command("weights.open.0").unwrap();
         let moved = r.frame().claims[0];
         assert_ne!(moved.min, panel.min);
+        // Its own panel does not send it on when it is opened again.
+        r.session.panels.push(moved);
+        r.command("weights.open.0").unwrap();
+        assert_eq!(r.frame().claims[0].min, moved.min);
         // Moved by its header it stays there, also when opened again.
         let header = r.at("header");
         assert!(r.drag(

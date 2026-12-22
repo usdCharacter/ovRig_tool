@@ -1275,11 +1275,14 @@ mod tests {
                 "Edit shapes",
                 "Firing poses",
                 "Weights",
+                "Move up",
+                "Move down",
+                "Rename…",
                 "smooth"
             ]
         );
         let rows = host.menu_rows(&session);
-        assert!(rows[4..8].iter().all(|row| row.sub) && !rows[8].sub);
+        assert!(rows[4..11].iter().all(|row| row.sub) && !rows[11].sub);
         assert_eq!(rows[3].open, Some(true));
         assert_eq!(rows[2].open, Some(false));
     }

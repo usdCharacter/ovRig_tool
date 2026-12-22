@@ -298,9 +298,20 @@ enum PanelDrag {
     },
 }
 
-/// What the rows were read at: the structure epoch, the undo and redo
-/// depths, the rig, the indexed space and the rig's last measurement.
-type ReadAt = (u64, usize, usize, usize, Option<PathId>, Option<u64>);
+/// What the rows were read at.
+#[derive(Clone, Debug, PartialEq)]
+struct ReadAt {
+    structure: u64,
+    /// The undo and redo depths.
+    history: (usize, usize),
+    rig: usize,
+    space: Option<PathId>,
+    /// The rig's last measurement.
+    profile: Option<u64>,
+    /// The deformers the session holds a toggle on, and whether each is
+    /// on. A toggle is no edit, so nothing above moves with it.
+    toggled: Vec<(PathId, bool)>,
+}
 
 /// The exec stack's state.
 #[derive(Default)]
@@ -359,20 +370,26 @@ impl ExecStack {
         self.rigs.get(self.rig).copied()
     }
 
-    /// Reads the stack again when the stage, the undo history, the rig or
-    /// the indexed space moved.
+    /// Reads the stack again when the stage, the undo history, the rig,
+    /// the indexed space or a deformer's toggle moved.
     fn refresh(&mut self, scene: &mut dyn Scene, session: &Session) {
-        let key = (
-            session.structure_epoch,
-            session.history.undo_depth(),
-            session.history.redo_depth(),
-            self.rig,
-            session.indexed_space,
-            self.rig()
+        let key = ReadAt {
+            structure: session.structure_epoch,
+            history: (session.history.undo_depth(), session.history.redo_depth()),
+            rig: self.rig,
+            space: session.indexed_space,
+            profile: self
+                .rig()
                 .and_then(|rig| scene.last_profile(rig))
                 .map(|report| report.serial),
-        );
-        if self.read_at == Some(key) {
+            toggled: scene
+                .deformers()
+                .iter()
+                .filter(|d| d.toggled)
+                .map(|d| (d.mover, d.enabled))
+                .collect(),
+        };
+        if self.read_at.as_ref() == Some(&key) {
             return;
         }
         self.read_at = Some(key);
@@ -1046,6 +1063,24 @@ mod tests {
         assert!(lines > 0);
         assert!(said.starts_with("shown=true "), "{said}");
         assert!(said.contains(&format!(" lines={lines} group=")), "{said}");
+    }
+
+    #[test]
+    fn a_deformers_toggle_reads_the_stack_again_both_ways() {
+        // A toggle is no edit: neither the history nor, after the first,
+        // the structure moves with it.
+        let mut r = rig();
+        let mut tool = opened(&mut r);
+        drawn(&mut tool, &mut r);
+        let mover = r.scene.deformers()[1].mover;
+        let first = tool.read_at.clone();
+        r.scene.set_deformers_enabled(&[(mover, false)]).unwrap();
+        drawn(&mut tool, &mut r);
+        let off = tool.read_at.clone();
+        assert_ne!(first, off);
+        r.scene.set_deformers_enabled(&[(mover, true)]).unwrap();
+        drawn(&mut tool, &mut r);
+        assert_ne!(off, tool.read_at);
     }
 
     #[test]

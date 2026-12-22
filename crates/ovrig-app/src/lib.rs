@@ -425,6 +425,21 @@ impl App {
         }
     }
 
+    /// Hands over what an input committed, at once: but a commit whose
+    /// tool said it takes a while waits for the end of the next frame,
+    /// which draws that word. The frames after it are that one held.
+    fn launch_input(&mut self) -> Result<()> {
+        if self.word_waits() {
+            return Ok(());
+        }
+        self.launch()
+    }
+
+    /// Whether a commit waits for the frame that draws "Working…".
+    fn word_waits(&self) -> bool {
+        !self.session.outbox.is_empty() && self.session.said.as_deref() == Some(ovrig_core::WORKING)
+    }
+
     /// Hands the scene and the waiting commits to a thread of their own.
     fn launch(&mut self) -> Result<()> {
         if self.busy() || self.session.outbox.is_empty() {
@@ -499,10 +514,11 @@ impl App {
         }
     }
 
-    /// Whether input waits: the scene is away, or the stage on show is
-    /// about to be replaced by the one loading.
+    /// Whether input waits: the scene is away or leaves after the next
+    /// frame, or the stage on show is about to be replaced by the one
+    /// loading.
     fn away(&self) -> bool {
-        self.busy() || self.opening.is_some()
+        self.busy() || self.word_waits() || self.opening.is_some()
     }
 
     /// Plays the input held while the scene was away.
@@ -704,6 +720,13 @@ impl App {
             ovrig_scene::text_answered(&mut self.session, &request, reply);
         }
         self.commits.longest = self.commits.longest.max(since.elapsed().as_secs_f64());
+        if self.notice() == Some(ovrig_core::WORKING) {
+            self.notice = None;
+        }
+        // Landed with no frame between, as headless runs do.
+        if self.session.said.as_deref() == Some(ovrig_core::WORKING) {
+            self.session.said = None;
+        }
         for (label, result) in flight.landed {
             match result {
                 Ok(()) => {
@@ -997,7 +1020,7 @@ impl App {
                 self.scene.as_mut(),
                 self.viewport.view(),
             )?;
-            self.launch()?;
+            self.launch_input()?;
             return Ok(true);
         }
         // A held key is in force at once, whatever else is going on.
@@ -1040,7 +1063,7 @@ impl App {
         if let Err(error) = self.run_action(&action) {
             self.note(&error.to_string());
         }
-        self.launch()?;
+        self.launch_input()?;
         Ok(true)
     }
 
@@ -1167,7 +1190,7 @@ impl App {
         }
         // An end of the timeline's range being typed takes the keyboard.
         if self.timeline.text(input, &mut self.session) {
-            self.launch()?;
+            self.launch_input()?;
             return Ok(true);
         }
         let taken = self.host.text(
@@ -1176,7 +1199,7 @@ impl App {
             self.scene.as_mut(),
             self.viewport.view(),
         )?;
-        self.launch()?;
+        self.launch_input()?;
         Ok(taken)
     }
 
@@ -1323,7 +1346,7 @@ impl App {
             return Ok(());
         }
         self.run_action(&Action::Tool(id.to_string()))?;
-        self.launch()
+        self.launch_input()
     }
 
     /// Mover prims whose name is `name`, in every rig.
@@ -1533,7 +1556,7 @@ impl App {
         }
         let gestures = self.recognizer.feed(sample);
         self.route(gestures)?;
-        self.launch()
+        self.launch_input()
     }
 
     /// Authors the key move a middle drag on the timeline finished with. A
@@ -1983,6 +2006,35 @@ mod tests {
     }
 
     #[test]
+    fn a_slow_commit_leaves_after_the_frame_that_says_working() {
+        let mut app = null_app("rig.rig");
+        let skin = app.scene.path_id("/Rig/Deform/skin").unwrap();
+        app.session.commit(
+            ovrig_core::Transaction {
+                label: "slow".into(),
+                commands: vec![ovrig_core::Command::RenamePrim {
+                    prim: skin,
+                    name: "hull".into(),
+                }],
+            },
+            false,
+        );
+        app.session.said = Some(ovrig_core::WORKING.into());
+        app.command("gizmo.rotate").unwrap();
+        assert!(!app.busy(), "the word is not drawn yet");
+        // What comes before that frame waits its turn all the same.
+        assert!(app.key(&KeyChord::ctrl("z")).unwrap());
+        assert_eq!(app.held.len(), 2, "the command and the undo");
+        app.frame(0.0, 0.0).unwrap();
+        assert!(app.busy());
+        assert_eq!(app.notice(), Some(ovrig_core::WORKING));
+        app.wait_for_commits().unwrap();
+        assert_eq!(app.notice(), None);
+        assert_eq!(app.commit_log().landed, 1);
+        assert_eq!(app.session.history.redo_depth(), 1, "the undo came after");
+    }
+
+    #[test]
     fn options_parse() {
         let options = Options::parse(
             [
@@ -2345,7 +2397,10 @@ mod tests {
         assert!(app.viewport.menu_open());
         let menu = app.viewport.describe_menu();
         assert!(
-            menu.contains(" row=skin:Matrix:on:open sub=Remove_operator sub=Weights row=bulge"),
+            menu.contains(
+                " row=skin:Matrix:on:open sub=Remove_operator sub=Weights sub=Move_up \
+                 sub=Move_down sub=Rename… row=bulge"
+            ),
             "{menu}"
         );
         let dot = list_line(&app, 2, 0.06);
