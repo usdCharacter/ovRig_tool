@@ -581,7 +581,21 @@ impl MarkingMenu {
     /// held, and on the hub while it is where the wheel moved under it.
     fn point_at(&mut self, position: Vec2) {
         if !self.pinned {
-            self.pointer = Vec2::new(position.x + self.slip.x, position.y + self.slip.y);
+            let along = Vec2::new(position.x + self.slip.x, position.y + self.slip.y);
+            let moved = self.slip != Vec2::default();
+            self.pointer = if moved && self.list_hit(position).is_some() {
+                // A row is aimed at by sight, not by a direction: the one
+                // chosen is the one under the pointer.
+                position
+            } else if moved && (self.list_hit(along).is_some() || self.toward_list(position)) {
+                // Not on the list yet, so still on the wedge it went over.
+                let d = along - self.center;
+                let far = d.length().max(1.0);
+                let by = far.min(self.rim()) / far;
+                Vec2::new(self.center.x + d.x * by, self.center.y + d.y * by)
+            } else {
+                along
+            };
         } else if self.still.is_some_and(|at| at.distance(position) < STILL) {
             self.pointer = self.center;
         } else {
@@ -597,8 +611,11 @@ impl MarkingMenu {
         self.turned = false;
         if self.pinned && std::mem::take(&mut self.moved) {
             self.slip = Vec2::default();
-            self.still = Some(position);
-            self.pointer = self.center;
+            // On a row it is on what it chose.
+            if self.list_hit(position).is_none() {
+                self.still = Some(position);
+                self.pointer = self.center;
+            }
         }
     }
 
@@ -2341,6 +2358,56 @@ mod tests {
             MenuOutcome::Applied("op.select.1".into())
         );
         assert!(m.pinned());
+    }
+
+    #[test]
+    fn the_row_chosen_is_the_one_under_the_pointer_also_where_the_wheel_moved() {
+        let pane = Rect::from_xywh(0.0, 0.0, 900.0, 700.0);
+        for press in [
+            Vec2::new(4.0, 300.0),
+            Vec2::new(896.0, 4.0),
+            Vec2::new(450.0, 690.0),
+            Vec2::new(4.0, 696.0),
+        ] {
+            for name in ["row:row2", "row:row4", "dot:row0"] {
+                let mut m = MarkingMenu::open(
+                    vec![
+                        MenuItem::submenu("up", "Up", vec![MenuItem::new("a", "A")]),
+                        MenuItem::submenu("down", "Down", vec![MenuItem::new("b", "B")]),
+                    ],
+                    press,
+                );
+                m.bounds = Some(pane);
+                let mut rows: Vec<MenuRow> = (0..5)
+                    .map(|i| MenuRow::new(&format!("id{i}"), &format!("row{i}")))
+                    .collect();
+                rows[0] = rows[0].clone().state(true).toggling("dot").staying();
+                m.set_rows(rows);
+                m.fit();
+                assert!(m.slip != Vec2::default(), "{press:?} moves the wheel");
+                let to = m.target(name).unwrap();
+                for step in 1..=40 {
+                    let t = step as f32 / 40.0;
+                    let at = Vec2::new(
+                        press.x + (to.x - press.x) * t,
+                        press.y + (to.y - press.y) * t,
+                    );
+                    m.handle(&Gesture::MenuTrack { position: at });
+                    assert!(m.path.is_empty(), "{press:?} to {name} opened a ring");
+                    let on = m.highlighted_row().is_some();
+                    assert!(!on || m.list_hit(at).is_some(), "lit from afar");
+                }
+                let outcome = m.handle(&Gesture::MenuRelease { position: to });
+                if name.starts_with("dot") {
+                    assert_eq!(outcome, MenuOutcome::Applied("dot".into()));
+                    // And a tap without moving flips it again.
+                    assert_eq!(tap(&mut m, to.x, to.y), MenuOutcome::Applied("dot".into()));
+                } else {
+                    let id = name.replace("row:row", "id");
+                    assert_eq!(outcome, MenuOutcome::Chosen(id), "{press:?}");
+                }
+            }
+        }
     }
 
     #[test]
