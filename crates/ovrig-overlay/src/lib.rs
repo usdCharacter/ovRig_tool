@@ -327,6 +327,8 @@ const LABEL_EDGE: f32 = 4.0;
 const LEAST_SCALE: f32 = 0.55;
 /// How far a pointer may drift, in pixels, and still count as still.
 const STILL: f32 = 4.0;
+/// The longest between the two clicks of a double click.
+const DOUBLE: std::time::Duration = std::time::Duration::from_millis(500);
 /// Room kept over the wheel for a label and the menu's title.
 const TITLE_ROOM: f32 = 62.0;
 /// Room kept under the wheel for a label.
@@ -488,6 +490,9 @@ pub struct MarkingMenu {
     /// Where the pointer was when the wheel moved under it with the menu
     /// pinned: there it counts as on the hub.
     still: Option<Vec2>,
+    /// Where the pointer was, and when, as the list put another row under
+    /// it: the second click of a double click is for the row that went.
+    swapped: Option<(Vec2, std::time::Instant)>,
     /// The size the rings are drawn at, as a part of their full size.
     scale: f32,
     /// What the menu is about, shown over the wheel: the control under the
@@ -518,6 +523,7 @@ impl MarkingMenu {
             slip: Vec2::default(),
             moved: false,
             still: None,
+            swapped: None,
             scale: 1.0,
             title: String::new(),
             dead_zone: 18.0,
@@ -790,9 +796,21 @@ impl MarkingMenu {
             Some(rows[at].id.clone())
         };
         let fresh = opened(&rows).filter(|id| opened(&self.rows).as_ref() != Some(id));
+        let was = self.row_at(self.pointer);
         self.rows = rows;
         if fresh.is_some() {
             self.reveal_open();
+        }
+        if was.is_some() && self.row_at(self.pointer) != was {
+            self.swapped = Some((self.pointer, std::time::Instant::now()));
+        }
+    }
+
+    /// The id of the list's row at `point`.
+    fn row_at(&self, point: Vec2) -> Option<String> {
+        match self.list_hit(point)? {
+            ListHit::Row(index) | ListHit::Dot(index) => Some(self.rows[index].id.clone()),
+            ListHit::Panel => None,
         }
     }
 
@@ -1001,6 +1019,8 @@ impl MarkingMenu {
     /// turns the wheel to reach it. `None` for what is not there.
     pub fn target(&mut self, what: &str) -> Option<Vec2> {
         let (kind, name) = what.split_once(':')?;
+        // A row asked for by its name is meant, wherever it stands.
+        self.swapped = None;
         if kind == "wedge" {
             // The outermost ring first: it is the one that was just opened.
             let (level, index) = (0..=self.path.len()).rev().find_map(|level| {
@@ -1322,6 +1342,11 @@ impl MarkingMenu {
                     // On what the wheel moved there, which nothing has lit
                     // yet: this tap lights it, and the next one picks it.
                     self.pointer = *position;
+                    return MenuOutcome::Open;
+                }
+                if self.swapped.is_some_and(|(at, since)| {
+                    at.distance(*position) < STILL && since.elapsed() < DOUBLE
+                }) {
                     return MenuOutcome::Open;
                 }
                 if let Some(hit) = self.list_hit(*position) {
@@ -2670,6 +2695,56 @@ mod tests {
         });
         assert_eq!(m.path, vec![1]);
         assert_eq!(m.list_rect(), None);
+    }
+
+    #[test]
+    fn a_double_click_on_a_folded_row_is_not_for_what_unfolds_under_it() {
+        let list = |open: bool| {
+            let mut rows: Vec<MenuRow> = (0..8)
+                .map(|i| {
+                    MenuRow::new(&format!("select.{i}"), "op")
+                        .staying()
+                        .opening(false)
+                })
+                .collect();
+            if open {
+                rows[7] = MenuRow::new("select.7", "op").staying().opening(true);
+                let subs = ["remove", "up", "down"];
+                rows.extend(subs.map(|id| MenuRow::new(id, id).sub()));
+            }
+            rows
+        };
+        let mut m = MarkingMenu::open(vec![MenuItem::new("a", "A")], Vec2::new(200.0, 200.0));
+        m.bounds = Some(Rect::from_xywh(0.0, 0.0, 900.0, 560.0));
+        m.set_rows(list(false));
+        m.fit();
+        pin(&mut m);
+        m.scroll_list(20);
+        let (rect, shown) = m.list_rect().unwrap();
+        let line = (7 - m.list_top()) as f32;
+        assert!((line as usize) < shown);
+        let at = Vec2::new(
+            rect.min.x + 150.0,
+            rect.min.y + LIST_PAD + LIST_ROW * (line + 0.5),
+        );
+        assert_eq!(
+            tap(&mut m, at.x, at.y),
+            MenuOutcome::Applied("select.7".into())
+        );
+        m.set_rows(list(true));
+        // The list scrolled: another row is there now, and stays as it is.
+        let now = m.highlighted_row().map(|(row, _)| m.rows()[row].id.clone());
+        assert!(
+            now.is_some() && now.as_deref() != Some("select.7"),
+            "{now:?}"
+        );
+        assert_eq!(tap(&mut m, at.x, at.y), MenuOutcome::Open);
+        assert_eq!(tap(&mut m, at.x + 1.0, at.y), MenuOutcome::Open);
+        // A click somewhere else is for what is there, and so is one later.
+        let up = m.target("row:up").unwrap();
+        assert_eq!(tap(&mut m, up.x, up.y), MenuOutcome::Chosen("up".into()));
+        m.swapped = Some((at, std::time::Instant::now() - DOUBLE));
+        assert_eq!(tap(&mut m, at.x, at.y), MenuOutcome::Chosen(now.unwrap()));
     }
 
     #[test]

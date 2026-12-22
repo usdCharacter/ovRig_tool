@@ -605,7 +605,9 @@ by `ovrig-overlay` into the overlay draw list and composited by the renderer:
   or an icon at its left; a header titles a section and is never chosen.
   The list works both ways the wheel does: press, drag from the hub onto a
   row and let go, or leave the menu pinned and tap. A row that is a setting
-  leaves the menu open. A row whose dot is a command of its own
+  leaves the menu open. The second click of a double click on a row that
+  unfolds is for that row: where the list put another under the pointer,
+  it does nothing. A row whose dot is a command of its own
   (`MenuRow::toggling`) has two targets: the dot, the row's left 44 pixels,
   and the rest of the row. Rows are 28 pixels high; two short ones marked
   `MenuRow::half` share a line. The list shows ten lines and scrolls past
