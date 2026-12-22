@@ -21,7 +21,7 @@ tap menu wedge:noodles.node
 tap menu wedge:noodles.enter
 hold 6
 say: I'll start with the index finger. Its first knuckle gets a control called IndexProxCtrl. Prox is short for proximal, which just means the knuckle nearest the hand. ^Tab, Control, IndexProxCtrl, folded to its name.
-glide $NODE_A
+glide $FINGER_CTRL
 key tab
 typeslow Control IndexProxCtrl
 key enter
@@ -57,8 +57,8 @@ hold 6
 expect tool noodles IndexProxParent.rigExec:sources>IndexProxCtrl.(prim)
 expect tool noodles seen:IndexProxParent.rigExec:sources>IndexProxCtrl.(prim)
 say: ^and the knuckle's joint, Index_Proximal, brought in, folded and wired to moves.
-glide $NODE_C
-menu $NODE_C
+glide $FINGER_JOINT
+menu $FINGER_JOINT
 tap menu wedge:noodles.bring
 typeslow Index_Proximal
 key enter
@@ -76,7 +76,7 @@ tap menu wedge:noodles.node
 tap menu wedge:noodles.enter
 hold 6
 say: ^and make IndexMidCtrl, resting 0.042 further along, with IndexMidParent and the Index_Middle joint.
-glide $NODE_A
+glide $FINGER_CTRL
 key tab
 typeslow Control IndexMidCtrl
 key enter
@@ -99,8 +99,8 @@ wire noodles out:IndexMidParent.rigExec:sources node:IndexMidCtrl 30
 hold 6
 expect tool noodles IndexMidParent.rigExec:sources>IndexMidCtrl.(prim)
 expect tool noodles seen:IndexMidParent.rigExec:sources>IndexMidCtrl.(prim)
-glide $NODE_C
-menu $NODE_C
+glide $FINGER_JOINT
+menu $FINGER_JOINT
 tap menu wedge:noodles.bring
 typeslow Index_Middle
 key enter
@@ -117,7 +117,7 @@ menuon noodles node:IndexMidCtrl
 tap menu wedge:noodles.node
 tap menu wedge:noodles.enter
 hold 6
-glide $NODE_A
+glide $FINGER_CTRL
 key tab
 typeslow Control IndexTipCtrl
 key enter
@@ -140,8 +140,8 @@ wire noodles out:IndexTipParent.rigExec:sources node:IndexTipCtrl 30
 hold 6
 expect tool noodles IndexTipParent.rigExec:sources>IndexTipCtrl.(prim)
 expect tool noodles seen:IndexTipParent.rigExec:sources>IndexTipCtrl.(prim)
-glide $NODE_C
-menu $NODE_C
+glide $FINGER_JOINT
+menu $FINGER_JOINT
 tap menu wedge:noodles.bring
 typeslow Index_Distal
 key enter
@@ -162,7 +162,7 @@ say: ^The middle finger,
 caption: Alt + drag: pan
 drag $PAN_FROM $PAN_TO 12 alt
 hold 4
-glide $NODE_A
+glide $FINGER_CTRL
 key tab
 typeslow Control MiddleProxCtrl
 key enter
@@ -190,8 +190,8 @@ wire noodles out:MiddleProxParent.rigExec:sources node:MiddleProxCtrl 30
 hold 6
 expect tool noodles MiddleProxParent.rigExec:sources>MiddleProxCtrl.(prim)
 expect tool noodles seen:MiddleProxParent.rigExec:sources>MiddleProxCtrl.(prim)
-glide $NODE_C
-menu $NODE_C
+glide $FINGER_JOINT
+menu $FINGER_JOINT
 tap menu wedge:noodles.bring
 typeslow Middle_Proximal
 key enter
@@ -207,7 +207,7 @@ menuon noodles node:MiddleProxCtrl
 tap menu wedge:noodles.node
 tap menu wedge:noodles.enter
 hold 6
-glide $NODE_A
+glide $FINGER_CTRL
 key tab
 typeslow Control MiddleMidCtrl
 key enter
@@ -230,8 +230,8 @@ wire noodles out:MiddleMidParent.rigExec:sources node:MiddleMidCtrl 30
 hold 6
 expect tool noodles MiddleMidParent.rigExec:sources>MiddleMidCtrl.(prim)
 expect tool noodles seen:MiddleMidParent.rigExec:sources>MiddleMidCtrl.(prim)
-glide $NODE_C
-menu $NODE_C
+glide $FINGER_JOINT
+menu $FINGER_JOINT
 tap menu wedge:noodles.bring
 typeslow Middle_Middle
 key enter
@@ -247,7 +247,7 @@ menuon noodles node:MiddleMidCtrl
 tap menu wedge:noodles.node
 tap menu wedge:noodles.enter
 hold 6
-glide $NODE_A
+glide $FINGER_CTRL
 key tab
 typeslow Control MiddleTipCtrl
 key enter
@@ -270,8 +270,8 @@ wire noodles out:MiddleTipParent.rigExec:sources node:MiddleTipCtrl 30
 hold 6
 expect tool noodles MiddleTipParent.rigExec:sources>MiddleTipCtrl.(prim)
 expect tool noodles seen:MiddleTipParent.rigExec:sources>MiddleTipCtrl.(prim)
-glide $NODE_C
-menu $NODE_C
+glide $FINGER_JOINT
+menu $FINGER_JOINT
 tap menu wedge:noodles.bring
 typeslow Middle_Distal
 key enter
@@ -288,7 +288,7 @@ say: ^the ring finger,
 caption: Alt + drag: pan
 drag $PAN_FROM $PAN_TO 12 alt
 hold 4
-glide $NODE_A
+glide $FINGER_CTRL
 key tab
 typeslow Control RingProxCtrl
 key enter
@@ -321,8 +321,8 @@ wire noodles out:RingProxParent.rigExec:sources node:RingProxCtrl 30
 hold 6
 expect tool noodles RingProxParent.rigExec:sources>RingProxCtrl.(prim)
 expect tool noodles seen:RingProxParent.rigExec:sources>RingProxCtrl.(prim)
-glide $NODE_C
-menu $NODE_C
+glide $FINGER_JOINT
+menu $FINGER_JOINT
 tap menu wedge:noodles.bring
 typeslow Ring_Proximal
 key enter
@@ -338,7 +338,7 @@ menuon noodles node:RingProxCtrl
 tap menu wedge:noodles.node
 tap menu wedge:noodles.enter
 hold 6
-glide $NODE_A
+glide $FINGER_CTRL
 key tab
 typeslow Control RingMidCtrl
 key enter
@@ -361,8 +361,8 @@ wire noodles out:RingMidParent.rigExec:sources node:RingMidCtrl 30
 hold 6
 expect tool noodles RingMidParent.rigExec:sources>RingMidCtrl.(prim)
 expect tool noodles seen:RingMidParent.rigExec:sources>RingMidCtrl.(prim)
-glide $NODE_C
-menu $NODE_C
+glide $FINGER_JOINT
+menu $FINGER_JOINT
 tap menu wedge:noodles.bring
 typeslow Ring_Middle
 key enter
@@ -378,7 +378,7 @@ menuon noodles node:RingMidCtrl
 tap menu wedge:noodles.node
 tap menu wedge:noodles.enter
 hold 6
-glide $NODE_A
+glide $FINGER_CTRL
 key tab
 typeslow Control RingTipCtrl
 key enter
@@ -401,8 +401,8 @@ wire noodles out:RingTipParent.rigExec:sources node:RingTipCtrl 30
 hold 6
 expect tool noodles RingTipParent.rigExec:sources>RingTipCtrl.(prim)
 expect tool noodles seen:RingTipParent.rigExec:sources>RingTipCtrl.(prim)
-glide $NODE_C
-menu $NODE_C
+glide $FINGER_JOINT
+menu $FINGER_JOINT
 tap menu wedge:noodles.bring
 typeslow Ring_Distal
 key enter
@@ -419,7 +419,7 @@ say: ^and the pinky.
 caption: Alt + drag: pan
 drag $PAN_FROM $PAN_TO 12 alt
 hold 4
-glide $NODE_A
+glide $FINGER_CTRL
 key tab
 typeslow Control PinkyProxCtrl
 key enter
@@ -452,8 +452,8 @@ wire noodles out:PinkyProxParent.rigExec:sources node:PinkyProxCtrl 30
 hold 6
 expect tool noodles PinkyProxParent.rigExec:sources>PinkyProxCtrl.(prim)
 expect tool noodles seen:PinkyProxParent.rigExec:sources>PinkyProxCtrl.(prim)
-glide $NODE_C
-menu $NODE_C
+glide $FINGER_JOINT
+menu $FINGER_JOINT
 tap menu wedge:noodles.bring
 typeslow Pinky_Proximal
 key enter
@@ -469,7 +469,7 @@ menuon noodles node:PinkyProxCtrl
 tap menu wedge:noodles.node
 tap menu wedge:noodles.enter
 hold 6
-glide $NODE_A
+glide $FINGER_CTRL
 key tab
 typeslow Control PinkyMidCtrl
 key enter
@@ -492,8 +492,8 @@ wire noodles out:PinkyMidParent.rigExec:sources node:PinkyMidCtrl 30
 hold 6
 expect tool noodles PinkyMidParent.rigExec:sources>PinkyMidCtrl.(prim)
 expect tool noodles seen:PinkyMidParent.rigExec:sources>PinkyMidCtrl.(prim)
-glide $NODE_C
-menu $NODE_C
+glide $FINGER_JOINT
+menu $FINGER_JOINT
 tap menu wedge:noodles.bring
 typeslow Pinky_Middle
 key enter
@@ -509,7 +509,7 @@ menuon noodles node:PinkyMidCtrl
 tap menu wedge:noodles.node
 tap menu wedge:noodles.enter
 hold 6
-glide $NODE_A
+glide $FINGER_CTRL
 key tab
 typeslow Control PinkyTipCtrl
 key enter
@@ -532,8 +532,8 @@ wire noodles out:PinkyTipParent.rigExec:sources node:PinkyTipCtrl 30
 hold 6
 expect tool noodles PinkyTipParent.rigExec:sources>PinkyTipCtrl.(prim)
 expect tool noodles seen:PinkyTipParent.rigExec:sources>PinkyTipCtrl.(prim)
-glide $NODE_C
-menu $NODE_C
+glide $FINGER_JOINT
+menu $FINGER_JOINT
 tap menu wedge:noodles.bring
 typeslow Pinky_Distal
 key enter
@@ -550,7 +550,7 @@ say: ^The thumb is the same chain of three. Its base sits at an angle, so it nee
 caption: Alt + drag: pan
 drag $PAN_FROM $PAN_TO 12 alt
 hold 4
-glide $NODE_A
+glide $FINGER_CTRL
 key tab
 typeslow Control ThumbBaseCtrl
 key enter
@@ -598,8 +598,8 @@ wire noodles out:ThumbBaseParent.rigExec:sources node:ThumbBaseCtrl 30
 hold 6
 expect tool noodles ThumbBaseParent.rigExec:sources>ThumbBaseCtrl.(prim)
 expect tool noodles seen:ThumbBaseParent.rigExec:sources>ThumbBaseCtrl.(prim)
-glide $NODE_C
-menu $NODE_C
+glide $FINGER_JOINT
+menu $FINGER_JOINT
 tap menu wedge:noodles.bring
 typeslow Thumb_Metacarpal
 key enter
@@ -615,7 +615,7 @@ menuon noodles node:ThumbBaseCtrl
 tap menu wedge:noodles.node
 tap menu wedge:noodles.enter
 hold 6
-glide $NODE_A
+glide $FINGER_CTRL
 key tab
 typeslow Control ThumbMidCtrl
 key enter
@@ -638,8 +638,8 @@ wire noodles out:ThumbMidParent.rigExec:sources node:ThumbMidCtrl 30
 hold 6
 expect tool noodles ThumbMidParent.rigExec:sources>ThumbMidCtrl.(prim)
 expect tool noodles seen:ThumbMidParent.rigExec:sources>ThumbMidCtrl.(prim)
-glide $NODE_C
-menu $NODE_C
+glide $FINGER_JOINT
+menu $FINGER_JOINT
 tap menu wedge:noodles.bring
 typeslow Thumb_Proximal
 key enter
@@ -655,7 +655,7 @@ menuon noodles node:ThumbMidCtrl
 tap menu wedge:noodles.node
 tap menu wedge:noodles.enter
 hold 6
-glide $NODE_A
+glide $FINGER_CTRL
 key tab
 typeslow Control ThumbTipCtrl
 key enter
@@ -678,8 +678,8 @@ wire noodles out:ThumbTipParent.rigExec:sources node:ThumbTipCtrl 30
 hold 6
 expect tool noodles ThumbTipParent.rigExec:sources>ThumbTipCtrl.(prim)
 expect tool noodles seen:ThumbTipParent.rigExec:sources>ThumbTipCtrl.(prim)
-glide $NODE_C
-menu $NODE_C
+glide $FINGER_JOINT
+menu $FINGER_JOINT
 tap menu wedge:noodles.bring
 typeslow Thumb_Distal
 key enter

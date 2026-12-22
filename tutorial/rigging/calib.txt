@@ -27,11 +27,19 @@ NODE_D = 0.10 0.60          # the rig root, inside CyborgArm
 # every control entered after.
 ZOOM_AT = 0.275 0.5063
 
-# Lesson 2, inside WristCtrl: each finger's first level goes at NODE_A..C
-# like the rest. Before fingers two to five, an Alt-drag from PAN_FROM to
-# PAN_TO slides the finger before up out of the pane.
-PAN_FROM = 0.275 0.8101
-PAN_TO = 0.275 0.1519
+# Lesson 2, the fingers: the constraint at NODE_B, the control above and
+# right of it, the joint below and right. A finger joint brought in as a
+# guest shows where it lives under its name ("Xform in Thumb_Metacarpal/
+# Thumb_Proximal"), so the deepest are up to 388 px wide at 121%: at
+# FINGER_JOINT the widest ends at 828 px, inside the pane's clear edge at
+# 846 and above the minimap. With the control up top, neither drag runs
+# under the other node.
+FINGER_CTRL = 0.2625 0.1899     # (420, 150 px)
+FINGER_JOINT = 0.275 0.7468     # (440, 590 px)
+# Inside WristCtrl, before fingers two to five, an Alt-drag from PAN_FROM to
+# PAN_TO (650 px) slides the finger before wholly up out of the pane.
+PAN_FROM = 0.10 0.92            # (160, 727 px), empty below the nodes
+PAN_TO = 0.10 0.0975            # (160, 77 px)
 
 # Empty space: in the graph (marking menus that switch workspace) and in
 # Rig: Rig's sky, away from the arm and the cords.

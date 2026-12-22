@@ -237,10 +237,11 @@ def finger(s, row, spec, talk):
     if row > 1:
         # The finger before is still on screen: slide the view up past it,
         # so this one is made, folded and wired in the same clear spots.
+        # (Its own spots: a finger joint's guest line is wide; see calib.)
         s.add("caption: Alt + drag: pan", f"drag $PAN_FROM $PAN_TO {16 if talk else 12} alt", "hold 4")
     if talk:
         s.say(f"I'll start with the index finger. Its first knuckle gets a control called IndexProxCtrl. Prox is short for proximal, which just means the knuckle nearest the hand. ^Tab, Control, IndexProxCtrl, folded to its name.")
-    s.make("NODE_A", "Control", ctrls[0])
+    s.make("FINGER_CTRL", "Control", ctrls[0])
     s.collapse(ctrls[0])
     if talk:
         s.say("From the wrist, it rests ^0.029 across, 0.094 along the hand, and turned minus 5 degrees, so the knuckles fan out a little.")
@@ -253,7 +254,7 @@ def finger(s, row, spec, talk):
     s.wire(parent_name(ctrls[0]), "sources", ctrls[0])
     if talk:
         s.say("^and the knuckle's joint, Index_Proximal, brought in, folded and wired to moves.")
-    s.bring("NODE_C", joints[0])
+    s.bring("FINGER_JOINT", joints[0])
     s.collapse(joints[0])
     s.wire(parent_name(ctrls[0]), "moves", joints[0])
     for level, (ctrl, joint, tz) in enumerate(((ctrls[1], joints[1], mid), (ctrls[2], joints[2], tip))):
@@ -264,13 +265,13 @@ def finger(s, row, spec, talk):
         s.enter(ctrls[level])
         if talk and level == 0:
             s.say("^and make IndexMidCtrl, resting 0.042 further along, with IndexMidParent and the Index_Middle joint.")
-        s.make("NODE_A", "Control", ctrl)
+        s.make("FINGER_CTRL", "Control", ctrl)
         s.collapse(ctrl)
         s.value(ctrl, "rest:tz", tz)
         s.make("NODE_B", "ParentConstraint", parent_name(ctrl))
         s.fold(parent_name(ctrl))
         s.wire(parent_name(ctrl), "sources", ctrl)
-        s.bring("NODE_C", joint)
+        s.bring("FINGER_JOINT", joint)
         s.collapse(joint)
         s.wire(parent_name(ctrl), "moves", joint)
     if talk:
