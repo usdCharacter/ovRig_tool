@@ -30,18 +30,22 @@ The controls, nested as an animator wants them:
           Tail3           carries every piece after it (FK), and turning
             Tail4         all four the same way curls the tail
 
-The tail is one smooth mesh traced from a side-on sketch: pinched thin
+The tail is one smooth mesh, sized from a side-on sketch: pinched thin
 where it leaves the ball, it swells to about 1.3 times the ball's height a
 little past halfway and tapers to a fine point about 2.8 ball widths out,
-held nearly level. Right at the ball it widens a little into the ball's
-surface, and it carries on inside the ball, so it always grows out of it.
-One skin mover bends it: the part inside the ball follows Squash, so the
-tail stays joined to the ball however it squashes and stretches, and the
-weight slides from Squash to Tail1 along the neck; each stretch after that
-follows its tail control, and across each control's root the weight
-slides smoothly from the one before to it, so a curl bends the tail like
-rubber, with no seams. Each tail control's circle is drawn bigger than the
-tail, so it can be clicked above it. +rz on a tail control turns its
+held nearly level, and it swells as much above its middle line as below
+it, one clean curve each side. Where it meets the ball it spreads into a
+rounded fillet that lies down along the ball's surface, and it carries on
+inside the ball, so it always grows out of it with no edge. One skin
+mover bends it, with six influences: Squash, Ball and Tail1 to Tail4. The
+fillet and the part inside the ball follow Squash, so the tail stays joined
+to the ball however it squashes and stretches, and along the neck the
+weight slides smoothly from Squash to Ball and on to the tail. Each tail
+control's turn is spread over the piece after its root, so a point follows
+it by how far past that root it lies: the tail bends evenly along its
+length, like rubber, with no seams, kinks or lumps, and it follows its
+controls a little softly. Each tail control's circle is drawn bigger than
+the tail, so it can be clicked above it. +rz on a tail control turns its
 piece's tip down.
 
 The ball, its band and the tail are Catmull-Clark subdivision surfaces
@@ -60,47 +64,47 @@ OUT = sys.argv[1] if len(sys.argv) > 1 else os.path.join(os.path.dirname(__file_
 
 ICONS = "@../../../extern/usdRig/icons/{}.png@"
 RED = (0.78, 0.04, 0.03)
-TAIL_RED = (0.74, 0.04, 0.03)
 BAND = (0.95, 0.93, 0.88)
 FLOOR = (0.45, 0.47, 0.5)
 WALL = (0.72, 0.75, 0.8)
 
 RADIUS = 1.0                     # the ball's
 CENTRE = (0.0, 1.0, 0.0)
-# The tail, side on, as drawn: its upper and lower edges as (s, height) in
-# ball radii, s along the tail from where it leaves the ball's side, the
-# heights from the line through its root. Pinched very thin where it leaves
-# the ball, it swells smoothly to fatter than the ball itself (2.6 radii tall)
-# a little past halfway, then narrows to a fine point 5.5 radii out, a touch
-# below the root's line, its outline curving in near both ends. TAIL_SIZE
-# scales the drawing.
-UPPER = [(0.0, 0.05), (0.15, 0.055), (0.35, 0.062), (0.6, 0.085), (0.9, 0.181), (1.25, 0.34),
-         (1.6, 0.594), (2.0, 0.882), (2.4, 1.093), (2.8, 1.233), (3.2, 1.271), (3.5, 1.223),
-         (3.8, 1.045), (4.1, 0.773), (4.4, 0.37), (4.7, 0.001), (5.0, -0.159), (5.25, -0.226),
-         (5.52, -0.318)]
-LOWER = [(0.0, -0.05), (0.15, -0.057), (0.35, -0.126), (0.6, -0.231), (0.9, -0.395), (1.25, -0.649),
-         (1.6, -0.84), (2.0, -1.038), (2.4, -1.204), (2.8, -1.304), (3.2, -1.342), (3.5, -1.342),
-         (3.8, -1.308), (4.1, -1.201), (4.4, -1.033), (4.7, -0.807), (5.0, -0.57), (5.25, -0.442),
-         (5.52, -0.318)]
+# The tail, side on: its half height at d along it, in ball radii from
+# where it leaves the ball's surface, the same above its middle line as
+# below it. With x = d / TAIL_LENGTH, it is NECK * (1 - x)^2, the pinched
+# neck, plus a single smooth swell that peaks at SWELL a little past
+# halfway, (x / m)^SWELL_RISE ((1 - x) / (1 - m))^SWELL_FALL with m where
+# it peaks: slow out of the neck, then a long taper to a fine point. Fitted
+# to the side-on sketch's outline. TAIL_SIZE scales it.
+TAIL_LENGTH = 5.52
+NECK = 0.05
+SWELL = 1.31
+SWELL_RISE, SWELL_FALL = 2.35, 1.85
 TAIL_SIZE = 1.0
 IN_BALL = 0.15       # how far the root sits inside the ball's side
-# Where it meets the ball the tail widens, NECK_FLARE taller each side right
-# at the ball's surface, narrowing into the drawn neck FLARE_OUT out from it,
-# so it grows out of the ball and doesn't sit against it. It carries on
-# INSIDE past its root, into the ball, where it follows Squash; SQUASH_TO_TAIL
-# is the stretch of the neck (along the tail, from the root) over which its
-# weight slides from Squash to Tail1.
-NECK_FLARE = 0.05
-FLARE_OUT = 0.3
+# Where it meets the ball the neck spreads into a fillet of radius FILLET,
+# which curves round to lie along the ball's surface, so the tail grows out
+# of the ball with no edge. Past the fillet's foot it runs on just inside
+# the ball, INSIDE past its root, and closes. NECK_BEND is the stretch of
+# the neck (along the tail, from the root) over which a turn of Tail1 bends
+# it, and SQUASH_FADE the stretch over which the ball's squash fades out of
+# it; short of both, fillet included, the tail follows Squash alone. The
+# neck is round where it leaves the ball and flattens to DEPTH over
+# ROUND_OUT.
+FILLET = 0.25
 INSIDE = 0.15
-SQUASH_TO_TAIL = (0.05, 0.65)
+NECK_BEND = (0.4, 1.3)
+SQUASH_FADE = (0.4, 2.0)
 DEPTH = 0.62         # the tail's thickness front to back, over its height
 DEPTH_MAX = 0.85
-# Where the tail leaves the ball: ROOT_HEIGHT above the ball's middle, and
-# tipped up PITCH degrees, just enough that its belly, which hangs lower than
-# the ball's base, clears the floor at rest.
-ROOT_HEIGHT = 0.1
+ROUND_OUT = 1.0
+# Where the tail leaves the ball: tipped up PITCH degrees, just enough that
+# its belly, which hangs lower than the ball's base, clears the floor at
+# rest, on a line straight out from the ball's middle, so the fillet meets
+# the ball the same all round.
 PITCH = 6.5
+ROOT_HEIGHT = 1.0 * math.sin(math.radians(PITCH))   # times RADIUS
 # The four tail controls: each piece's length along the tail and its
 # control circle's radius. The circles clear the tail at each root (rig()
 # checks), and the lessons click each at a spot clear of the other guides,
@@ -251,20 +255,19 @@ class Mesh:
         rounded cap and at the tip by a single point. Returns each point's
         s, for the skin's weights."""
         last = s1 - step / 2                 # the last ring, just short of the tip
-        n = max(2, math.ceil((last - s0) / step))
         ax = tail_axis()
         up = (ax[1], -ax[0], 0.0)       # square to the axis, toward +Y
 
         def on_line(s, h=0.0, z=0.0):
             return tuple(root[k] + s * ax[k] + h * up[k] for k in range(2)) + (root[2] + z,)
         grid, where = [], []
-        for i in range(n + 1):
-            s = s0 + (last - s0) * i / n
+        for s in ring_spots(s0, last, step):
             mid, half, depth = section(s)
             grid.append([on_line(s, mid + half * math.cos(2 * math.pi * j / around),
                                  depth * math.sin(2 * math.pi * j / around)) for j in range(around)])
             where.append(s)
         ids = []
+        n = len(grid) - 1
         for i, ring in enumerate(grid):
             row = []
             centre = tuple(sum(q[k] for q in ring) / around for k in range(3))
@@ -459,51 +462,58 @@ def mover(name, mesh, ctrl):
     ]
 
 
-SKIN_BLEND = 0.71    # half the length over which a joint's weight slides: half a piece, so it never stops sliding
+# The skin's influences, in order: Squash, Ball, then Tail1 to Tail4.
+SKIN_SIZE = 6
 
 
-def smooth(u):
+def ramp(u, smoother=False):
+    """How far a bend has turned, 0 to 1, u of the way through it: smooth at
+    both ends, so the tail's curve never kinks."""
     u = min(max(u, 0.0), 1.0)
-    return u * u * (3 - 2 * u)
+    return u ** 3 * (u * (6 * u - 15) + 10) if smoother else u * u * (3 - 2 * u)
+
+
+def turned(s, start, length, smoother=False):
+    """How far along a bend that starts at start and turns over length the
+    tail has come by s, summed: the integral of ramp() from start to s."""
+    if s <= start:
+        return 0.0
+    u = min((s - start) / length, 1.0)
+    whole = u ** 6 - 3 * u ** 5 + 2.5 * u ** 4 if smoother else u ** 3 - u ** 4 / 2
+    return length * whole + max(s - start - length, 0.0)
 
 
 def skin_weights(s):
-    """The two influences a point s along the tail follows, and how much,
-    as indices into Squash, Tail1 to Tail4: inside the ball and along the
-    neck, Squash sliding into Tail1 over SQUASH_TO_TAIL; then its own
-    stretch's control, blended over SKIN_BLEND either side of each root
-    into the next one's."""
-    a, b = SQUASH_TO_TAIL
-    assert b <= TAIL[0][2] - SKIN_BLEND, "the neck's blend runs into Tail2's"
-    if s < b:
-        # Eased out: the neck turns toward the tail as soon as it leaves the
-        # ball and runs smoothly into it, so a squash bends it once, not in
-        # an S.
-        u = min(max((s - a) / (b - a), 0.0), 1.0)
-        t = 1 - (1 - u) ** 2
-        return (0, 1), (1.0 - t, t)
-    ids, ws = tail_weights(s)
-    return tuple(i + 1 for i in ids), ws
-
-
-def tail_weights(s):
-    """The two tail controls a point s along the tail follows past the
-    neck, and how much."""
-    bounds, b = [], 0.0
+    """The weight a point s along the tail gives Squash, Ball and Tail1 to
+    Tail4 (indices 0 to 5). Each tail control bends the tail evenly over
+    the piece after its root, its turn ramping smoothly from nothing at the
+    root to all of it a piece further on (Tail1's over NECK_BEND, along the
+    neck): a point turned with weight w about a root d behind it moves w d
+    across, so w is how far the bend has carried it, over d. That keeps the
+    curve smooth through every root, with no kink and no lump. The fillet
+    and the inside of the ball follow Squash alone; along the neck the
+    squash fades out over SQUASH_FADE, Ball taking over."""
+    starts = [0.0]
     for _name, _root, length, _ring in TAIL[:-1]:
-        b += length
-        bounds.append(b)
-    for k, b in enumerate(bounds):
-        if s < b + SKIN_BLEND:
-            t = smooth((s - b + SKIN_BLEND) / (2 * SKIN_BLEND)) if k or s > SKIN_BLEND else 0.0
-            if s <= b - SKIN_BLEND:
-                return (k, k + 1), (1.0, 0.0)
-            return (k, k + 1), (1.0 - t, t)
-    n = len(TAIL) - 1
-    return (n - 1, n), (0.0, 1.0)
+        starts.append(starts[-1] + length)
+    a, b = NECK_BEND
+    reach = []                              # how much of each tail control's turn s gets
+    for k, (root, (_n, _r, length, _c)) in enumerate(zip(starts, TAIL)):
+        if k == 0:
+            reach.append(turned(s, a, b - a, smoother=True) / s if s > a else 0.0)
+        else:
+            reach.append(turned(s, root, length) / (s - root) if s > root else 0.0)
+    reach.append(0.0)
+    tails = [reach[k] - reach[k + 1] for k in range(len(TAIL))]
+    rest = 1.0 - reach[0]
+    f0, f1 = SQUASH_FADE
+    squash = rest * (1 - ramp((s - f0) / (f1 - f0), smoother=True))
+    out = (squash, rest - squash, *tails)
+    assert min(out) > -1e-9 and abs(sum(out) - 1) < 1e-9, (s, out)
+    return tuple(range(SKIN_SIZE)), tuple(max(w, 0.0) for w in out)
 
 
-def skin_mover(name, mesh, ctrls, indices, weights):
+def skin_mover(name, mesh, ctrls, indices, weights, size):
     pad = " " * 12
     paths = ",\n".join(f"{pad}        </BallTailAsset/Rig/Controls/{c}>" for c in ctrls)
 
@@ -517,7 +527,7 @@ def skin_mover(name, mesh, ctrls, indices, weights):
         f'{pad}    prepend apiSchemas = ["RigExecMoverAPI", "NodeGraphNodeAPI"]',
         f"{pad})",
         f"{pad}{{",
-        f"{pad}    uniform int rigExec:elementSize = 2",
+        f"{pad}    uniform int rigExec:elementSize = {size}",
         f"{pad}    rel rigExec:influences = [",
         paths + ",",
         f"{pad}    ] (",
@@ -536,43 +546,85 @@ def skin_mover(name, mesh, ctrls, indices, weights):
     ]
 
 
-def edge(points, s):
-    """A traced edge at s along the drawing: a monotone cubic through its
-    points (smooth, and never bulging past them)."""
-    s = min(max(s, points[0][0]), points[-1][0])
-    xs, ys = [p[0] for p in points], [p[1] for p in points]
-    n = len(points)
-    d = [(ys[i + 1] - ys[i]) / (xs[i + 1] - xs[i]) for i in range(n - 1)]
-    # Each point's slope: the harmonic mean of the slopes either side, 0
-    # where the edge turns (Fritsch and Carlson), so it never overshoots.
-    m = [d[0]] + [0.0 if d[i - 1] * d[i] <= 0 else 2 / (1 / d[i - 1] + 1 / d[i])
-                  for i in range(1, n - 1)] + [d[-1]]
-    for i in range(n - 1):
-        if s <= xs[i + 1]:
-            h = xs[i + 1] - xs[i]
-            u = (s - xs[i]) / h
-            h00, h10 = 2 * u ** 3 - 3 * u ** 2 + 1, u ** 3 - 2 * u ** 2 + u
-            h01, h11 = -2 * u ** 3 + 3 * u ** 2, u ** 3 - u ** 2
-            return h00 * ys[i] + h10 * h * m[i] + h01 * ys[i + 1] + h11 * h * m[i + 1]
-    return ys[-1]
+def thickness(d):
+    """The tail's half height d along it from the ball's surface, in ball
+    radii (the neck's inside the ball)."""
+    x = min(max(d / TAIL_LENGTH, 0.0), 1.0)
+    m = SWELL_RISE / (SWELL_RISE + SWELL_FALL)
+    swell = (x / m) ** SWELL_RISE * ((1 - x) / (1 - m)) ** SWELL_FALL
+    return SWELL * swell + NECK * (1 - x) ** 2
+
+
+def fillet():
+    """The fillet where the neck meets the ball, as distances from the
+    ball's middle along the tail's line (which runs through it): where the
+    fillet ends on the neck, where its foot lies on the ball, and the foot's
+    radius. A circle of radius FILLET touching both the neck and the ball."""
+    r, f = NECK * TAIL_SIZE, FILLET
+    end = math.sqrt((RADIUS + f) ** 2 - (r + f) ** 2)
+    return end, end * RADIUS / (RADIUS + f), (r + f) * RADIUS / (RADIUS + f)
+
+
+def from_middle(s):
+    """How far a point s along the tail's line lies from the ball's middle."""
+    return RADIUS - IN_BALL + s
 
 
 def section(s):
     """The tail's cross-section at s along it (in scene units from Tail1's
     root, negative inside the ball past it): the height of its middle above
-    the root's line, and its half height and half depth, an ellipse. Out
-    from the ball's surface it widens by up to NECK_FLARE, most at the
-    surface and steeply there, the way a fillet grows out of a surface, and
-    inside the ball it keeps that size."""
+    the root's line (always on it), and its half height and half depth, an
+    ellipse, round at the neck. Near the ball it spreads into the fillet,
+    and past the fillet's foot it runs on just inside the ball's surface,
+    closing as it goes in."""
     d = (s - IN_BALL) / TAIL_SIZE
-    up, low = edge(UPPER, d) * TAIL_SIZE, edge(LOWER, d) * TAIL_SIZE
-    u = min(max(d * TAIL_SIZE / FLARE_OUT, 0.0), 1.0)
-    half = max(up - low, 0.0) / 2 + NECK_FLARE * (1 - u) ** 2
-    return (up + low) / 2, half, min(DEPTH * half, DEPTH_MAX)
+    half = thickness(d) * TAIL_SIZE
+    end, foot, wide = fillet()
+    rho = from_middle(s)
+    if foot <= rho < end:
+        half += FILLET - math.sqrt(max(FILLET ** 2 - (end - rho) ** 2, 0.0))
+    elif rho < foot:
+        # Just under the ball's surface, tangent to it at the foot, and
+        # back down to the neck's size where it closes, INSIDE past the root.
+        deep = from_middle(-INSIDE)
+        k = (math.sqrt(RADIUS ** 2 - deep ** 2) - NECK * TAIL_SIZE) / (foot - deep) ** 2
+        half = math.sqrt(max(RADIUS ** 2 - rho ** 2, 0.0)) - k * (foot - rho) ** 2
+    u = min(max(d * TAIL_SIZE / ROUND_OUT, 0.0), 1.0)
+    flat = 1 - (1 - DEPTH) * u * u * (3 - 2 * u)
+    return 0.0, half, min(flat * half, DEPTH_MAX)
+
+
+def ring_spots(s0, s1, step):
+    """Where the tail's rings go between s0 and s1: evenly along its outline,
+    side on, step apart, and half that through the fillet and the inside,
+    where the outline turns fast."""
+    fine = fillet()[0] - from_middle(0) + 0.1
+    xs, cost = [s0], [0.0]
+    n = 4000
+    prev = (s0, section(s0)[1])
+    for i in range(1, n + 1):
+        s = s0 + (s1 - s0) * i / n
+        here = (s, section(s)[1])
+        gap = math.dist(prev, here) / (step / 2 if s < fine else step)
+        xs.append(s)
+        cost.append(cost[-1] + gap)
+        prev = here
+    rings = max(2, math.ceil(cost[-1]))
+    out, j = [], 0
+    for i in range(rings + 1):
+        want = cost[-1] * i / rings
+        while j < n and cost[j + 1] < want:
+            j += 1
+        if j >= n:
+            out.append(s1)
+            continue
+        f = (want - cost[j]) / max(cost[j + 1] - cost[j], 1e-12)
+        out.append(xs[j] + f * (xs[j + 1] - xs[j]))
+    return out
 
 
 def tail_end():
-    return IN_BALL + UPPER[-1][0] * TAIL_SIZE
+    return IN_BALL + TAIL_LENGTH * TAIL_SIZE
 
 
 def tail_roots():
@@ -589,7 +641,6 @@ def tail_roots():
 LOOKS = [
     ("Rubber", RED, 0.32, 1.0),
     ("BandPaint", BAND, 0.35, 1.0),
-    ("TailRubber", TAIL_RED, 0.36, 0.8),
 ]
 
 
@@ -631,7 +682,7 @@ def rig():
     for i, (name, *_rest) in enumerate(TAIL):
         paths.append("Ball/" + "/".join(t[0] for t in TAIL[: i + 1]))
 
-    paths.insert(0, "Ball/Squash")
+    paths[:0] = ["Ball/Squash", "Ball"]
 
     body = Mesh()
     body.ball(CENTRE, RADIUS)
@@ -645,6 +696,7 @@ def rig():
     indices, weights = [], []
     for s in along:
         ids, ws = skin_weights(s)
+        assert len(ids) == SKIN_SIZE
         indices += ids
         weights += ws
     # Every circle has to clear the tail at its root, or a click on it
@@ -657,11 +709,14 @@ def rig():
             continue
         reach = max(math.dist(p, at) for p, s in zip(tail.points, along) if abs(s - s0) < 0.06)
         assert ring > reach + 0.05, f"{name}'s circle ({ring}) is inside the tail ({reach:.3f})"
-    # The part of the tail that follows only Squash has to be inside the
-    # ball, where squashing can't pull it out of it.
+    # The fillet has to follow Squash alone, so that it stays lying on the
+    # ball however it squashes, and past its foot the tail has to stay
+    # inside the ball.
+    end, foot, _wide = fillet()
+    assert end - from_middle(0) <= min(NECK_BEND[0], SQUASH_FADE[0]), "the fillet runs into the tail's weights"
     for p, s in zip(tail.points, along):
-        if s <= SQUASH_TO_TAIL[0]:
-            assert math.dist(p, CENTRE) < RADIUS - 0.02, f"the tail at {s:.2f} pokes out of the ball"
+        if from_middle(s) < foot - 1e-9:
+            assert math.dist(p, CENTRE) < RADIUS + 1e-6, f"the tail at {s:.2f} pokes out of the ball"
     for mesh in (body, band, tail):
         mesh.fit()
 
@@ -670,8 +725,9 @@ def rig():
         "(",
         '    """',
         "    The ball-with-a-tail course's character: a glossy red ball with a",
-        "    white band and a long tail that grows out of its back (-X), swells",
-        "    out fatter than the ball and tapers to a fine point, skinned to",
+        "    white band and a long tail that grows out of its back (-X) through",
+        "    a rounded fillet, swells out fatter than the ball, as much above",
+        "    its middle line as below, and tapers to a fine point, skinned to",
         "    Squash, where it runs into the ball, and to four tail controls.",
         "    Written by tutorial/balltail/tools/make_starter.py.",
         "",
@@ -717,7 +773,7 @@ def rig():
             lines.append("")
         lines += mover(name, mesh, ctrl)
     lines.append("")
-    lines += skin_mover("TailSkin", "TailMesh", paths, indices, weights)
+    lines += skin_mover("TailSkin", "TailMesh", paths, indices, weights, SKIN_SIZE)
     lines += ["        }", "    }", "", '    def Scope "Looks"', "    {"]
     for k, (name, colour, rough, coat) in enumerate(LOOKS):
         if k:
@@ -725,7 +781,7 @@ def rig():
         lines += look(name, colour, rough, coat)
     lines += ["    }", "", '    def Scope "Geom"', "    {"]
     geoms = [("Body", body, RED, "Rubber"), ("Band", band, BAND, "BandPaint"),
-             ("TailMesh", tail, TAIL_RED, "TailRubber")]
+             ("TailMesh", tail, RED, "Rubber")]
     for k, (name, mesh, colour, material) in enumerate(geoms):
         if k:
             lines.append("")
