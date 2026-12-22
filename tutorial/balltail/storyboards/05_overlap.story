@@ -73,10 +73,12 @@ frame 57
 expect value Tail2 avars:rz -6 0.5
 frame 61
 expect value Tail4 avars:rz -6 0.5
-# The tip's avar panel would sit over the ball as it plays; the
-# ball's own panel sits clear of it, as in lessons 1 to 3.
-select Ball
-expect selected Ball
+# The tip's avar panel would sit over the ball as it plays, and the
+# ball's flips to its left at the end of the skid, over the tail.
+# Tail1's root is further back, so its panel stays right of the
+# ball all the way, as in lesson 4's plays.
+select Tail1
+expect selected Tail1
 rec on
 say: ^Here's the whole shot. Watch every swing roll from the root to the tip, and on the stop, the tip whip over last.
 key home
