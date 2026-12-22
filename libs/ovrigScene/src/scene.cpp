@@ -428,6 +428,8 @@ struct PendingOp {
         AddOperator, // typeName: the mover's type; targets: the mesh
         CreateAttribute,
         SetActive,
+        SetVisible, // active: whether it is visible
+        SetVariant, // text: the set; asset: the variant
         MoveChild,
         Clear,
         ClearOpinion,
@@ -1215,6 +1217,12 @@ struct ovrig_scene : public TfWeakBase {
         std::string layerName, asset, target, selection;
     };
     std::vector<ArcRecord> arcs;
+    // The last ovrig_scene_variants answer: set, variant, selected.
+    struct VariantRecord {
+        std::string set, name;
+        bool selected = false;
+    };
+    std::vector<VariantRecord> variants;
     // The last ovrig_scene_arc_targets answer.
     std::vector<std::string> arcTargets;
     // The last ovrig_scene_channels answer and the strings it points into.
@@ -2959,6 +2967,108 @@ ApplySetActive(ovrig_scene &scene, const PendingOp &op,
     return OVRIG_OK;
 }
 
+// The layer whose opinion on a prim's variant selection or an attribute's
+// value stands in the way of an edit in `layer`, for the message.
+std::string
+StrongerLayer(const SdfLayerHandle &layer, const SdfLayerHandleVector &stack)
+{
+    for (const SdfLayerHandle &above : stack) {
+        if (above != layer) {
+            return above->GetDisplayName();
+        }
+    }
+    return "a stronger layer";
+}
+
+ovrig_status_t
+ApplySetVisible(ovrig_scene &scene, const PendingOp &op,
+                const UsdEditTarget &target, const SdfLayerHandle &layer,
+                Change *out)
+{
+    const UsdPrim prim = scene.stage->GetPrimAtPath(op.path);
+    if (!prim) {
+        return Fail(OVRIG_NOT_FOUND, "edit: no prim " + op.path.GetString());
+    }
+    const UsdGeomImageable imageable(prim);
+    const UsdAttribute attr =
+        imageable ? imageable.GetVisibilityAttr() : UsdAttribute();
+    if (!attr) {
+        return Fail(OVRIG_INVALID_ARGUMENT,
+                    "edit: " + op.path.GetString() + " has no visibility");
+    }
+    // Over samples a default would say nothing.
+    const bool sample =
+        attr.GetResolveInfo().GetSource() == UsdResolveInfoSourceTimeSamples;
+    out->Begin(FieldOpinion{layer, target.MapToSpecPath(attr.GetPath()),
+                            SdfFieldKeys->Default, sample,
+                            sample ? scene.time : 0.0});
+    const TfToken &want =
+        op.active ? UsdGeomTokens->inherited : UsdGeomTokens->invisible;
+    if (!attr.Set(want, sample ? UsdTimeCode(scene.time)
+                               : UsdTimeCode::Default())) {
+        return Fail(OVRIG_ERROR, "edit: could not set the visibility of " +
+                                     op.path.GetString());
+    }
+    TfToken now;
+    if (!attr.Get(&now, UsdTimeCode(scene.time)) || now != want) {
+        SdfLayerHandleVector stack;
+        for (const SdfPropertySpecHandle &spec :
+             attr.GetPropertyStack(UsdTimeCode(scene.time))) {
+            stack.push_back(spec->GetLayer());
+        }
+        out->field.Write(out->before);
+        return Fail(OVRIG_ERROR, "edit: " + StrongerLayer(layer, stack) +
+                                     " keeps the visibility of " +
+                                     op.path.GetString() +
+                                     "; edit that layer to change it");
+    }
+    out->after = out->field.Read();
+    return OVRIG_OK;
+}
+
+ovrig_status_t
+ApplySetVariant(ovrig_scene &scene, const PendingOp &op,
+                const SdfLayerHandle &layer, const SdfPath &spec, Change *out)
+{
+    const UsdPrim prim = scene.stage->GetPrimAtPath(op.path);
+    if (!prim) {
+        return Fail(OVRIG_NOT_FOUND, "edit: no prim " + op.path.GetString());
+    }
+    if (!prim.GetVariantSets().HasVariantSet(op.text)) {
+        return Fail(OVRIG_NOT_FOUND, "edit: " + op.path.GetString() +
+                                         " has no variant set " + op.text);
+    }
+    UsdVariantSet set = prim.GetVariantSet(op.text);
+    if (!set.HasAuthoredVariant(op.asset)) {
+        return Fail(OVRIG_NOT_FOUND, "edit: the variant set " + op.text +
+                                         " has no variant " + op.asset);
+    }
+    out->Begin(FieldOpinion{layer, spec, SdfFieldKeys->VariantSelection});
+    if (!set.SetVariantSelection(op.asset)) {
+        return Fail(OVRIG_ERROR, "edit: could not select " + op.asset + " of " +
+                                     op.text + " on " + op.path.GetString());
+    }
+    const UsdPrim now = scene.stage->GetPrimAtPath(op.path);
+    if (!now ||
+        now.GetVariantSet(op.text).GetVariantSelection() != op.asset) {
+        SdfLayerHandleVector stack;
+        if (now) {
+            for (const SdfPrimSpecHandle &s : now.GetPrimStack()) {
+                if (s->GetVariantSelections().count(op.text)) {
+                    stack.push_back(s->GetLayer());
+                }
+            }
+        }
+        out->field.Write(out->before);
+        return Fail(OVRIG_ERROR, "edit: " + StrongerLayer(layer, stack) +
+                                     " selects the " + op.text + " of " +
+                                     op.path.GetString() +
+                                     "; edit that layer to change it");
+    }
+    out->after = out->field.Read();
+    return OVRIG_OK;
+}
+
 ovrig_status_t
 ApplyMoveChild(ovrig_scene &scene, const PendingOp &op,
                const SdfLayerHandle &layer, const SdfPath &spec, Change *out)
@@ -3622,6 +3732,10 @@ Apply(ovrig_scene &scene, const PendingOp &op, Change *out)
         return ApplyCreateAttribute(scene, op, layer, spec, out);
     case PendingOp::SetActive:
         return ApplySetActive(scene, op, layer, spec, out);
+    case PendingOp::SetVisible:
+        return ApplySetVisible(scene, op, target, layer, out);
+    case PendingOp::SetVariant:
+        return ApplySetVariant(scene, op, layer, spec, out);
     case PendingOp::MoveChild:
         return ApplyMoveChild(scene, op, layer, spec, out);
     case PendingOp::Clear:
@@ -8053,6 +8167,20 @@ ovrig_edit_set_active(ovrig_edit_t *edit, ovrig_path_id_t prim, bool active)
 }
 
 ovrig_status_t
+ovrig_edit_set_visible(ovrig_edit_t *edit, ovrig_path_id_t prim, bool visible)
+{
+    PendingOp op;
+    if (!edit || !edit->scene->Path(prim, &op.path) || !op.path.IsPrimPath()) {
+        return Fail(OVRIG_INVALID_ARGUMENT,
+                    "ovrig_edit_set_visible: not a prim");
+    }
+    op.kind = PendingOp::SetVisible;
+    op.active = visible;
+    edit->ops.push_back(std::move(op));
+    return OVRIG_OK;
+}
+
+ovrig_status_t
 ovrig_edit_move_child(ovrig_edit_t *edit, ovrig_path_id_t prim,
                       ovrig_path_id_t beside, bool after)
 {
@@ -8185,6 +8313,45 @@ ovrig_scene_prim_info(ovrig_scene_t *scene, ovrig_path_id_t prim,
     scene->primRows.clear();
     scene->primRows.push_back(MakePrimRow(*scene, usdPrim));
     *out_prim = Raw(scene->primRows.front());
+    return OVRIG_OK;
+}
+
+ovrig_status_t
+ovrig_scene_visibility(ovrig_scene_t *scene, ovrig_path_id_t prim,
+                       ovrig_visibility_t *out)
+{
+    if (!scene || !out) {
+        return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_scene_visibility: null");
+    }
+    *out = ovrig_visibility_t{};
+    SdfPath path;
+    if (const ovrig_status_t status =
+            NeedPath(scene, prim, &path, "ovrig_scene_visibility");
+        status != OVRIG_OK) {
+        return status;
+    }
+    const UsdPrim usdPrim =
+        path.IsPrimPath() ? scene->stage->GetPrimAtPath(path) : UsdPrim();
+    if (!usdPrim) {
+        return Fail(OVRIG_NOT_FOUND,
+                    "ovrig_scene_visibility: no prim at " + path.GetString());
+    }
+    const UsdTimeCode time(scene->time);
+    const auto invisible = [&time](const UsdPrim &at) {
+        const UsdGeomImageable imageable(at);
+        TfToken value;
+        return imageable && imageable.GetVisibilityAttr().Get(&value, time) &&
+               value == UsdGeomTokens->invisible;
+    };
+    out->imageable = bool(UsdGeomImageable(usdPrim));
+    if (!out->imageable) {
+        return OVRIG_OK;
+    }
+    out->invisible = invisible(usdPrim);
+    for (UsdPrim at = usdPrim.GetParent(); at && !out->hidden;
+         at = at.GetParent()) {
+        out->hidden = invisible(at);
+    }
     return OVRIG_OK;
 }
 
@@ -8596,6 +8763,65 @@ ovrig_scene_arcs(ovrig_scene_t *scene, ovrig_path_id_t prim,
     for (size_t i = 0; i < std::min<size_t>(arcs.size(), capacity); ++i) {
         out_arcs[i] = arcs[i].raw;
     }
+    return OVRIG_OK;
+}
+
+ovrig_status_t
+ovrig_scene_variants(ovrig_scene_t *scene, ovrig_path_id_t prim,
+                     ovrig_variant_t *out_variants, uint32_t capacity,
+                     uint32_t *out_count)
+{
+    if (!scene || !out_count || (capacity && !out_variants)) {
+        return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_scene_variants: null");
+    }
+    SdfPath path;
+    if (const ovrig_status_t status =
+            NeedPath(scene, prim, &path, "ovrig_scene_variants");
+        status != OVRIG_OK) {
+        return status;
+    }
+    const UsdPrim usdPrim =
+        path.IsPrimPath() ? scene->stage->GetPrimAtPath(path) : UsdPrim();
+    if (!usdPrim) {
+        return Fail(OVRIG_NOT_FOUND,
+                    "ovrig_scene_variants: no prim at " + path.GetString());
+    }
+    auto &variants = scene->variants;
+    variants.clear();
+    if (usdPrim.HasVariantSets()) {
+        for (const std::string &name : usdPrim.GetVariantSets().GetNames()) {
+            const UsdVariantSet set = usdPrim.GetVariantSet(name);
+            const std::string selected = set.GetVariantSelection();
+            for (const std::string &variant : set.GetVariantNames()) {
+                variants.push_back({name, variant, variant == selected});
+            }
+        }
+    }
+    *out_count = uint32_t(variants.size());
+    for (size_t i = 0; i < std::min<size_t>(variants.size(), capacity); ++i) {
+        out_variants[i] = {View(variants[i].set), View(variants[i].name),
+                           variants[i].selected};
+    }
+    return OVRIG_OK;
+}
+
+ovrig_status_t
+ovrig_edit_set_variant(ovrig_edit_t *edit, ovrig_path_id_t prim,
+                       ovrig_str_t set, ovrig_str_t variant)
+{
+    PendingOp op;
+    if (!edit || !edit->scene->Path(prim, &op.path) || !op.path.IsPrimPath()) {
+        return Fail(OVRIG_INVALID_ARGUMENT,
+                    "ovrig_edit_set_variant: not a prim");
+    }
+    op.kind = PendingOp::SetVariant;
+    op.text = Text(set);
+    op.asset = Text(variant);
+    if (op.text.empty() || op.asset.empty()) {
+        return Fail(OVRIG_INVALID_ARGUMENT,
+                    "ovrig_edit_set_variant: needs a set and a variant");
+    }
+    edit->ops.push_back(std::move(op));
     return OVRIG_OK;
 }
 

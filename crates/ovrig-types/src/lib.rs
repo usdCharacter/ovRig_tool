@@ -1801,27 +1801,51 @@ impl CompositionArc {
             ArcKind::VariantSet => format!("{} = \"{}\"", self.target, self.selection),
             ArcKind::Inherit | ArcKind::Specialize => format!("<{}>", self.target),
             ArcKind::Reference | ArcKind::Payload => {
-                let mut out = String::new();
-                if !self.asset.is_empty() {
-                    out.push_str(&format!("@{}@", self.asset));
-                }
-                if !self.target.is_empty() {
-                    out.push_str(&format!("<{}>", self.target));
-                }
-                let mut timing = Vec::new();
-                if self.offset != 0.0 {
-                    timing.push(format!("offset = {}", number(self.offset)));
-                }
-                if self.scale != 1.0 {
-                    timing.push(format!("scale = {}", number(self.scale)));
-                }
-                if !timing.is_empty() {
-                    out.push_str(&format!(" ({})", timing.join("; ")));
-                }
-                out
+                let asset = match self.asset.as_str() {
+                    "" => String::new(),
+                    asset => format!("@{asset}@"),
+                };
+                format!("{asset}{}", self.place())
             }
         }
     }
+
+    /// A reference's or payload's prim and time offset, the way usda writes
+    /// them after the asset: `</Hand> (offset = 5; scale = 2)`. Empty when
+    /// it composes the asset's default prim at its own time.
+    pub fn place(&self) -> String {
+        let target = match self.target.as_str() {
+            "" => String::new(),
+            target => format!("<{target}>"),
+        };
+        format!("{target}{}", self.timing())
+    }
+
+    /// The time offset and scale that are not the usual, ` (offset = 5)`.
+    pub fn timing(&self) -> String {
+        let mut timing = Vec::new();
+        if self.offset != 0.0 {
+            timing.push(format!("offset = {}", number(self.offset)));
+        }
+        if self.scale != 1.0 {
+            timing.push(format!("scale = {}", number(self.scale)));
+        }
+        if timing.is_empty() {
+            return String::new();
+        }
+        format!(" ({})", timing.join("; "))
+    }
+}
+
+/// One choice of a prim's variant sets (`ovrig_variant_t`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Variant {
+    /// The set's name.
+    pub set: String,
+    /// The choice.
+    pub name: String,
+    /// Whether it is the one the stage shows.
+    pub selected: bool,
 }
 
 /// An arc to add (`ovrig_new_arc_t`), into the edit target.
@@ -1965,6 +1989,12 @@ impl NewArc {
                 if has_prefix(prim, &path) {
                     return Err(format!(
                         "{path} is an ancestor of {prim}, which is a composition cycle."
+                    ));
+                }
+                if has_prefix(&path, prim) && !target.starts_with(['/', '.']) {
+                    return Err(format!(
+                        "A prim path must start with /, like /{target}: without it {target} \
+                         is a prim inside {prim}."
                     ));
                 }
                 if has_prefix(&path, prim) {
@@ -2219,6 +2249,17 @@ pub struct PrimInfo {
     /// Whether it is a rig, the root the evaluator compiles, or the prim
     /// that holds one: a character.
     pub rig: bool,
+}
+
+/// Whether a prim is drawn, at the scene's time (`ovrig_visibility_t`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Visibility {
+    /// Whether it has a visibility at all.
+    pub imageable: bool,
+    /// Whether its own visibility is invisible.
+    pub invisible: bool,
+    /// Whether a parent is invisible, whatever its own says.
+    pub hidden: bool,
 }
 
 /// Where a property's value comes from (`ovrig_value_source_t`).

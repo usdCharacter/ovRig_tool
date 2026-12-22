@@ -1349,6 +1349,19 @@ OVRIG_API ovrig_status_t ovrig_scene_prim_info(ovrig_scene_t *scene,
                                                ovrig_path_id_t prim,
                                                ovrig_prim_info_t *out_prim);
 
+/* Whether a prim is drawn, at the scene's time. */
+typedef struct ovrig_visibility {
+    bool imageable; /* has a visibility; the rest is false without */
+    bool invisible; /* its own visibility is invisible */
+    bool hidden;    /* a parent is invisible, whatever its own says */
+} ovrig_visibility_t;
+
+/* A prim's visibility. It is read apart from ovrig_prim_info_t, so a list
+ * asks for the rows it shows alone. OVRIG_NOT_FOUND with no prim there. */
+OVRIG_API ovrig_status_t ovrig_scene_visibility(ovrig_scene_t *scene,
+                                                ovrig_path_id_t prim,
+                                                ovrig_visibility_t *out);
+
 typedef enum ovrig_value_source {
     OVRIG_VALUE_NONE = 0,
     OVRIG_VALUE_FALLBACK = 1,
@@ -1796,15 +1809,22 @@ OVRIG_API ovrig_status_t ovrig_edit_create_attribute(ovrig_edit_t *edit,
                                                      ovrig_path_id_t prim,
                                                      ovrig_str_t name,
                                                      ovrig_str_t type_name);
-/* Activates or deactivates a prim in the edit target. */
 /* Sets the stage's frame range, its startTimeCode and endTimeCode, in the
  * root layer whatever the edit target: a stage reads its range from there
  * alone. start must not be after end (OVRIG_INVALID_ARGUMENT otherwise). */
 OVRIG_API ovrig_status_t ovrig_edit_set_time_range(ovrig_edit_t *edit,
                                                    double start, double end);
+/* Activates or deactivates a prim in the edit target. */
 OVRIG_API ovrig_status_t ovrig_edit_set_active(ovrig_edit_t *edit,
                                                ovrig_path_id_t prim,
                                                bool active);
+/* Makes a prim's own visibility inherited (visible) or invisible in the edit
+ * target: its default, or at the scene's time when it is animated. The
+ * commit fails with OVRIG_ERROR when a stronger layer keeps it as it was,
+ * and with OVRIG_INVALID_ARGUMENT for a prim that has no visibility. */
+OVRIG_API ovrig_status_t ovrig_edit_set_visible(ovrig_edit_t *edit,
+                                                ovrig_path_id_t prim,
+                                                bool visible);
 /* Moves a prim among its siblings: before or after `beside`, or to the end
  * when that is OVRIG_INVALID_PATH_ID. It writes the parent's primOrder in the
  * edit target; the commit fails with OVRIG_ERROR when a stronger layer's
@@ -1864,6 +1884,23 @@ OVRIG_API ovrig_status_t ovrig_scene_arcs(ovrig_scene_t *scene,
                                           uint32_t capacity,
                                           uint32_t *out_count);
 
+/* One choice of a prim's variant sets. */
+typedef struct ovrig_variant {
+    ovrig_str_t set;
+    ovrig_str_t name;
+    bool selected; /* the choice the stage shows */
+} ovrig_variant_t;
+
+/* Every choice of every variant set a prim has, whatever layer or arc
+ * brings the set: set by set, strongest first, each set's choices by name.
+ * A set with none selected has no selected choice. Strings stay valid until
+ * the next call into the scene. */
+OVRIG_API ovrig_status_t ovrig_scene_variants(ovrig_scene_t *scene,
+                                              ovrig_path_id_t prim,
+                                              ovrig_variant_t *out_variants,
+                                              uint32_t capacity,
+                                              uint32_t *out_count);
+
 /* Prim paths an arc can target, for completing a typed path. With an empty
  * asset, the stage's own prims (class_only: only class prims, the usual
  * target of an inherit or specialize); with an asset path, resolved against
@@ -1898,6 +1935,14 @@ typedef struct ovrig_new_arc {
 OVRIG_API ovrig_status_t ovrig_edit_add_arc(ovrig_edit_t *edit,
                                             ovrig_path_id_t prim,
                                             const ovrig_new_arc_t *arc);
+/* Selects a variant of one of the prim's variant sets in the edit target.
+ * The commit fails with OVRIG_NOT_FOUND when the prim has no such set or
+ * the set no such variant, and with OVRIG_ERROR when a stronger layer
+ * selects another. */
+OVRIG_API ovrig_status_t ovrig_edit_set_variant(ovrig_edit_t *edit,
+                                                ovrig_path_id_t prim,
+                                                ovrig_str_t set,
+                                                ovrig_str_t variant);
 /* Removes one arc, as ovrig_scene_arcs reports it, from its own layer.
  * Removing the last item of a list op clears the field: an empty explicit
  * list would still block every weaker arc. The commit fails with

@@ -3,8 +3,13 @@
 //! In the Rig: Prim and Layer workspace the selected prim's references,
 //! payloads, inherits, specializes and variant sets are drawn at the bottom
 //! left of the viewport, grouped by the layer that authors them, each list
-//! op in the order it composes. A list longer than its place scrolls, with
-//! the wheel or a drag. A row's arrows make an arc stronger or
+//! op in the order it composes. Above them each of the prim's variant sets
+//! lists its choices, whatever layer or arc brings the set, with the one the
+//! stage shows marked; a tap on another selects it in the edit target, as
+//! does the marking menu's Variants. A list longer than its place scrolls,
+//! with the wheel or a drag. An asset that is also given a prim or a time
+//! offset takes two rows, so neither hides the other, a long path gives up
+//! its beginning, and a tap on an arc says it in full. A row's arrows make an arc stronger or
 //! weaker within its list op and its cross removes it, each as one undo
 //! step in the arc's own layer, whatever the edit target.
 //!
@@ -21,8 +26,7 @@
 //! strongest (prepend) or weakest (append) in its list op.
 //!
 //! Replaces: compositionArcsModel, compositionArcsUI, outlinerArcMenu.
-//! Editing an arc in place, choosing another variant, sublayers and
-//! relocates are still to come.
+//! Editing an arc in place, sublayers and relocates are still to come.
 
 use crate::file::browser::wrap;
 use crate::layer_stack::{thumb, Column};
@@ -32,7 +36,9 @@ use ovrig_input::{Gesture, TextInput};
 use ovrig_overlay::{layers, theme, FieldHit, MenuItem, TextField, TextFieldLayout, TextOutcome};
 use ovrig_scene::Scene;
 use ovrig_types::draw::DrawList;
-use ovrig_types::{font, ArcKind, CompositionArc, NewArc, PathId, Rect, Result, Rgba, Vec2};
+use ovrig_types::{
+    font, ArcKind, CompositionArc, NewArc, PathId, Rect, Result, Rgba, Variant, Vec2,
+};
 use ovrig_viewport::Viewport;
 
 /// The tool's catalogue entry.
@@ -79,11 +85,26 @@ pub enum Line {
     Layer(String),
     /// An arc, by its index in the scene's answer.
     Arc(usize),
+    /// The prim and the time offset of the arc above it.
+    Place(usize),
+    /// A variant set's name, above its choices.
+    Set(String),
+    /// A choice, by its index in the scene's answer.
+    Choice(usize),
 }
 
-/// The panel's lines for arcs, grouped by layer.
-pub fn lines(arcs: &[CompositionArc]) -> Vec<Line> {
+/// The panel's lines: the variant sets' choices, then the arcs grouped by
+/// layer.
+pub fn lines(arcs: &[CompositionArc], variants: &[Variant]) -> Vec<Line> {
     let mut out = Vec::new();
+    let mut set = None;
+    for (i, variant) in variants.iter().enumerate() {
+        if set != Some(&variant.set) {
+            out.push(Line::Set(variant.set.clone()));
+            set = Some(&variant.set);
+        }
+        out.push(Line::Choice(i));
+    }
     let mut last = None;
     for (i, arc) in arcs.iter().enumerate() {
         if last != Some(arc.layer) {
@@ -91,15 +112,65 @@ pub fn lines(arcs: &[CompositionArc]) -> Vec<Line> {
             last = Some(arc.layer);
         }
         out.push(Line::Arc(i));
+        if !arc.asset.is_empty() && !arc.place().is_empty() {
+            out.push(Line::Place(i));
+        }
     }
     out
 }
 
+/// The end of `text` that fits in `width`, after an ellipsis when some of
+/// its beginning is cut: a path's last names say the most.
+fn fit_end(text: &str, width: f32) -> String {
+    if font::width(text, 13.0) <= width {
+        return text.to_string();
+    }
+    let backwards: String = text.chars().rev().collect();
+    let room = (width - font::width("\u{2026}", 13.0)).max(0.0);
+    let keep = font::fitting(&backwards, room, 13.0);
+    let end: Vec<char> = backwards.chars().take(keep).collect();
+    format!("\u{2026}{}", end.into_iter().rev().collect::<String>())
+}
+
+/// What an arc's own row says beside its label, in `width`.
+fn row_text(arc: &CompositionArc, width: f32) -> String {
+    let inside = |open: &str, path: &str, close: &str| {
+        let around = font::width(open, 13.0) + font::width(close, 13.0);
+        format!("{open}{}{close}", fit_end(path, width - around))
+    };
+    match arc.kind {
+        ArcKind::VariantSet => font::fit(&arc.summary(), width, 13.0),
+        _ if !arc.asset.is_empty() => inside("@", &arc.asset, "@"),
+        ArcKind::Inherit | ArcKind::Specialize => inside("<", &arc.target, ">"),
+        _ => {
+            let timing = arc.timing();
+            inside("<", &arc.target, &format!(">{timing}"))
+        }
+    }
+}
+
+/// What the row under an asset's says, in `width`: the prim, which gives
+/// up its beginning first, and the time offset.
+fn place_text(arc: &CompositionArc, width: f32) -> String {
+    let timing = arc.timing();
+    if arc.target.is_empty() {
+        return font::fit(timing.trim_start(), width, 13.0);
+    }
+    let around = font::width("<>", 13.0) + font::width(&timing, 13.0);
+    font::fit(
+        &format!("<{}>{timing}", fit_end(&arc.target, width - around)),
+        width,
+        13.0,
+    )
+}
+
 /// How many lines the panel has for the lead selection: none when it has
-/// no arcs, and then there is no panel.
+/// no arcs and no variants, and then there is no panel.
 pub fn line_count(scene: &mut dyn Scene, session: &Session) -> usize {
     let lead = session.selection.lead();
-    lead.map_or(0, |prim| lines(&scene.arcs(prim)).len())
+    lead.map_or(0, |prim| {
+        lines(&scene.arcs(prim), &scene.variants(prim)).len()
+    })
 }
 
 /// How high the panel is with every line on show.
@@ -144,19 +215,41 @@ pub enum Hit {
     Weaker(usize),
     /// An arc's cross.
     Remove(usize),
+    /// The rest of an arc's rows.
+    Arc(usize),
+    /// A variant, by its index.
+    Choice(usize),
     /// Anywhere else on the panel.
     Panel,
 }
 
-/// What a point lands on, for the arcs listed in `panel` from line `top`.
-pub fn hit(panel: Rect, arcs: &[CompositionArc], top: usize, point: Vec2) -> Option<Hit> {
+/// What a point lands on, for the arcs and variants listed in `panel` from
+/// line `top`.
+pub fn hit(
+    panel: Rect,
+    arcs: &[CompositionArc],
+    variants: &[Variant],
+    top: usize,
+    point: Vec2,
+) -> Option<Hit> {
     if !panel.contains(point) {
         return None;
     }
-    let shown = lines(arcs).into_iter().skip(top).take(room(panel));
+    let shown = lines(arcs, variants)
+        .into_iter()
+        .skip(top)
+        .take(room(panel));
     for (n, line) in shown.enumerate() {
-        let Line::Arc(i) = line else { continue };
         let row = line_rect(panel, n);
+        if !row.contains(point) {
+            continue;
+        }
+        let i = match line {
+            Line::Arc(i) => i,
+            Line::Place(i) => return Some(Hit::Arc(i)),
+            Line::Choice(i) => return Some(Hit::Choice(i)),
+            Line::Layer(_) | Line::Set(_) => return Some(Hit::Panel),
+        };
         if cell(row, 0).contains(point) {
             return Some(Hit::Remove(i));
         }
@@ -166,6 +259,7 @@ pub fn hit(panel: Rect, arcs: &[CompositionArc], top: usize, point: Vec2) -> Opt
         if cell(row, 2).contains(point) {
             return Some(Hit::Stronger(i));
         }
+        return Some(Hit::Arc(i));
     }
     Some(Hit::Panel)
 }
@@ -221,6 +315,26 @@ pub fn edit_arc(
     scene.apply(&Transaction {
         label: label.clone(),
         commands: vec![command],
+    })?;
+    session.history.record(label);
+    Ok(())
+}
+
+/// Selects a variant in the edit target as one undo step.
+pub fn choose(
+    scene: &mut dyn Scene,
+    session: &mut Session,
+    prim: PathId,
+    variant: &Variant,
+) -> Result<()> {
+    let label = format!("Set {} to {}", variant.set, variant.name);
+    scene.apply(&Transaction {
+        label: label.clone(),
+        commands: vec![Command::SetVariant {
+            prim,
+            set: variant.set.clone(),
+            variant: variant.name.clone(),
+        }],
     })?;
     session.history.record(label);
     Ok(())
@@ -699,6 +813,7 @@ pub fn submit(form: &mut Form, scene: &mut dyn Scene, session: &mut Session) -> 
 struct CompositionArcs {
     prim: Option<PathId>,
     arcs: Vec<CompositionArc>,
+    variants: Vec<Variant>,
     form: Option<Form>,
     /// How many layers the tree above lists, which shares the room.
     layers: usize,
@@ -743,15 +858,34 @@ impl CompositionArcs {
             Some(prim) => scene.arcs(prim),
             None => Vec::new(),
         };
+        self.variants = match self.prim {
+            Some(prim) => scene.variants(prim),
+            None => Vec::new(),
+        };
+    }
+
+    fn lines(&self) -> Vec<Line> {
+        lines(&self.arcs, &self.variants)
+    }
+
+    /// Shows another variant; the one shown already is left as it is.
+    fn choose(&mut self, ctx: &mut ToolContext<'_>, index: usize) -> Result<()> {
+        if let (Some(prim), Some(variant)) = (self.prim, self.variants.get(index)) {
+            if !variant.selected {
+                choose(ctx.scene, ctx.session, prim, variant)?;
+            }
+        }
+        self.refresh(ctx.scene, ctx.session);
+        Ok(())
     }
 
     /// The panel's place.
     fn panel(&self, pane: Rect, session: &Session) -> Rect {
-        Column::new(pane, session, self.layers, lines(&self.arcs).len()).arcs()
+        Column::new(pane, session, self.layers, self.lines().len()).arcs()
     }
 
     fn scroll_to(&mut self, panel: Rect, top: i64) {
-        let last = lines(&self.arcs).len().saturating_sub(room(panel)) as i64;
+        let last = self.lines().len().saturating_sub(room(panel)) as i64;
         self.top = top.clamp(0, last) as usize;
     }
 
@@ -851,7 +985,7 @@ impl CompositionArcs {
     }
 
     fn draw_panel(&self, list: &mut DrawList, panel: Rect, edit_target: u32) {
-        let lines = lines(&self.arcs);
+        let lines = self.lines();
         let shown = room(panel);
         list.rect(panel, 8.0, theme::PANEL, theme::NONE, LAYER);
         let title = format!("Arcs of {}", self.name);
@@ -891,6 +1025,44 @@ impl CompositionArcs {
                     let text = font::fit(&text, row.width() - 16.0, 13.0);
                     list.text(origin, 13.0, HEADER, &text, LAYER + 1);
                 }
+                Line::Place(i) => {
+                    let from = origin.x + 24.0;
+                    list.text(
+                        Vec2::new(from, origin.y),
+                        13.0,
+                        theme::TEXT,
+                        &place_text(&self.arcs[*i], row.max.x - 8.0 - from),
+                        LAYER + 1,
+                    );
+                }
+                Line::Set(name) => {
+                    let text = format!("variants of {name}");
+                    let text = font::fit(&text, row.width() - 16.0, 13.0);
+                    list.text(origin, 13.0, HEADER, &text, LAYER + 1);
+                }
+                Line::Choice(i) => {
+                    let variant = &self.variants[*i];
+                    let at = Vec2::new(origin.x + 14.0, row.min.y + ROW * 0.5);
+                    let colour = if variant.selected {
+                        theme::ACTIVE
+                    } else {
+                        theme::TEXT
+                    };
+                    // A ring for each choice, filled for the one shown.
+                    let ring = Rect::from_xywh(at.x - 5.0, at.y - 5.0, 10.0, 10.0);
+                    list.rect(ring, 5.0, theme::NONE, colour, LAYER + 1);
+                    if variant.selected {
+                        list.disc(at, 2.6, colour, LAYER + 1);
+                    }
+                    let from = at.x + 12.0;
+                    list.text(
+                        Vec2::new(from, origin.y),
+                        13.0,
+                        colour,
+                        &font::fit(&variant.name, row.max.x - 8.0 - from, 13.0),
+                        LAYER + 1,
+                    );
+                }
                 Line::Arc(i) => {
                     let arc = &self.arcs[*i];
                     list.text(
@@ -906,7 +1078,7 @@ impl CompositionArcs {
                         Vec2::new(from, origin.y),
                         13.0,
                         theme::TEXT,
-                        &font::fit(&arc.summary(), wide, 13.0),
+                        &row_text(arc, wide),
                         LAYER + 1,
                     );
                     for (from_right, glyph) in ["x", "v", "^"].iter().enumerate() {
@@ -945,6 +1117,27 @@ impl Tool for CompositionArcs {
             })
             .collect();
         let mut items = vec![MenuItem::submenu("composition_arcs.add", "Add", add)];
+        // Each variant set is a ring of its choices.
+        let mut sets: Vec<(&str, Vec<MenuItem>)> = Vec::new();
+        for (i, variant) in self.variants.iter().enumerate() {
+            let mut label = font::fit(&variant.name, 130.0, 13.0);
+            if variant.selected {
+                label.push_str(" (current)");
+            }
+            let choice = MenuItem::new(&format!("composition_arcs.variant.{i}"), &label);
+            match sets.last_mut() {
+                Some((set, choices)) if *set == variant.set => choices.push(choice),
+                _ => sets.push((&variant.set, vec![choice])),
+            }
+        }
+        for (n, (set, choices)) in sets.into_iter().enumerate() {
+            let label = format!("Variants of {}", font::fit(set, 100.0, 13.0));
+            items.push(MenuItem::submenu(
+                &format!("composition_arcs.set.{n}"),
+                &label,
+                choices,
+            ));
+        }
         for (i, arc) in self.arcs.iter().enumerate() {
             let edits = [
                 ("stronger", "Stronger"),
@@ -954,11 +1147,16 @@ impl Tool for CompositionArcs {
             .iter()
             .map(|(id, label)| MenuItem::new(&format!("composition_arcs.{id}.{i}"), label))
             .collect();
-            let label = format!(
-                "{} {}",
-                arc.kind.noun(),
-                font::fit(&arc.summary(), 130.0, 13.0)
-            );
+            // Two references into one file differ in their prims, so a label
+            // too long for the ring keeps the end of both.
+            let mut what = arc.summary();
+            if font::width(&what, 13.0) > 130.0 {
+                what = match arc.asset.is_empty() || arc.target.is_empty() {
+                    true => row_text(arc, 130.0),
+                    false => format!("{}<{}>", row_text(arc, 80.0), fit_end(&arc.target, 60.0)),
+                };
+            }
+            let label = format!("{} {what}", arc.kind.noun());
             items.push(MenuItem::submenu(
                 &format!("composition_arcs.arc.{i}"),
                 &label,
@@ -990,6 +1188,7 @@ impl Tool for CompositionArcs {
             "stronger" => self.edit(ctx, index, ArcEdit::Stronger)?,
             "weaker" => self.edit(ctx, index, ArcEdit::Weaker)?,
             "remove" => self.edit(ctx, index, ArcEdit::Remove)?,
+            "variant" => self.choose(ctx, index)?,
             _ => return Ok(false),
         }
         Ok(true)
@@ -1003,7 +1202,7 @@ impl Tool for CompositionArcs {
             return Ok(true);
         }
         self.refresh(ctx.scene, ctx.session);
-        if self.arcs.is_empty() {
+        if self.lines().is_empty() {
             return Ok(false);
         }
         let panel = self.panel(ctx.view.rect, ctx.session);
@@ -1037,9 +1236,20 @@ impl Tool for CompositionArcs {
             }
             _ => return Ok(false),
         };
-        let edit = match hit(panel, &self.arcs, self.top, *position) {
+        let edit = match hit(panel, &self.arcs, &self.variants, self.top, *position) {
             None => return Ok(false),
             Some(Hit::Panel) => return Ok(true),
+            Some(Hit::Choice(i)) => {
+                self.choose(ctx, i)?;
+                return Ok(true);
+            }
+            Some(Hit::Arc(i)) => {
+                // The row may cut it short: here it is in full.
+                if let Some(arc) = self.arcs.get(i) {
+                    ctx.session.said = Some(format!("{}: {}", arc.label(), arc.summary()));
+                }
+                return Ok(true);
+            }
             Some(Hit::Stronger(i)) => (i, ArcEdit::Stronger),
             Some(Hit::Weaker(i)) => (i, ArcEdit::Weaker),
             Some(Hit::Remove(i)) => (i, ArcEdit::Remove),
@@ -1052,13 +1262,14 @@ impl Tool for CompositionArcs {
         if ctx.session.workspace != INFO.workspaces[0] {
             self.prim = None;
             self.arcs.clear();
+            self.variants.clear();
             self.form = None;
             return Ok(());
         }
         self.refresh(ctx.scene, ctx.session);
         let pane = viewport.rect;
         let mut list = std::mem::take(&mut viewport.editor_overlay);
-        if !self.arcs.is_empty() {
+        if !self.lines().is_empty() {
             let panel = self.panel(pane, ctx.session);
             self.scroll_to(panel, self.top as i64);
             self.draw_panel(&mut list, panel, ctx.session.edit_target);
@@ -1176,7 +1387,7 @@ mod tests {
             arc(2, "rig.usda", ArcKind::Inherit, "/C"),
         ];
         assert_eq!(
-            lines(&arcs),
+            lines(&arcs, &[]),
             [
                 Line::Layer("shot.usda".into()),
                 Line::Arc(0),
@@ -1185,7 +1396,7 @@ mod tests {
                 Line::Arc(2),
             ]
         );
-        assert!(lines(&[]).is_empty());
+        assert!(lines(&[], &[]).is_empty());
     }
 
     #[test]
@@ -1387,10 +1598,10 @@ mod tests {
         let mut tool = tool();
         let view = view();
         let arcs = scene.arcs(hand);
-        let panel = place(pane(), lines(&arcs).len());
+        let panel = place(pane(), lines(&arcs, &[]).len());
         let first = line_rect(panel, 1);
         assert_eq!(
-            hit(panel, &arcs, 0, centre(cell(first, 1))),
+            hit(panel, &arcs, &[], 0, centre(cell(first, 1))),
             Some(Hit::Weaker(0))
         );
         let mut ctx = ToolContext {
@@ -1417,5 +1628,119 @@ mod tests {
         assert!(!tool
             .on_gesture(&mut ctx, &tap(Vec2::new(900.0, 400.0)))
             .unwrap());
+    }
+
+    #[test]
+    fn a_tap_on_another_variant_shows_it_and_undo_goes_back() {
+        let (mut scene, mut session, hand) = hand();
+        let set = NewArc {
+            kind: ArcKind::VariantSet,
+            target: "look".into(),
+            variants: vec!["red".into(), "blue".into()],
+            ..NewArc::default()
+        };
+        scene
+            .apply(&Transaction {
+                label: "Add".into(),
+                commands: vec![Command::AddArc {
+                    prim: hand,
+                    arc: set,
+                }],
+            })
+            .unwrap();
+        session.history.record("Add");
+        let shown = |scene: &mut dyn Scene| -> Vec<String> {
+            let on = scene.variants(hand).into_iter().filter(|v| v.selected);
+            on.map(|v| v.name).collect()
+        };
+        assert_eq!(shown(&mut scene), ["red"]);
+        let mut tool = tool();
+        let view = view();
+        let count = line_count(&mut scene, &session);
+        let panel = place(pane(), count);
+        let mut ctx = ToolContext {
+            session: &mut session,
+            scene: &mut scene,
+            view: &view,
+        };
+        // The set's name, then red, then blue.
+        let blue = centre(line_rect(panel, 2));
+        assert!(tool.on_gesture(&mut ctx, &tap(blue)).unwrap());
+        assert_eq!(shown(ctx.scene), ["blue"]);
+        assert_eq!(ctx.session.history.undo(), Some("Set look to blue"));
+        ctx.scene.undo().unwrap();
+        assert_eq!(shown(ctx.scene), ["red"]);
+        // The one shown already is no edit: the next undo is an older one.
+        let red = centre(line_rect(panel, 1));
+        assert!(tool.on_gesture(&mut ctx, &tap(red)).unwrap());
+        assert_eq!(ctx.session.history.undo(), Some("Add"));
+
+        let menu = tool.menu_items(ctx.session);
+        let ring = menu[0]
+            .children
+            .iter()
+            .find(|i| i.label == "Variants of look")
+            .unwrap();
+        let labels: Vec<&str> = ring.children.iter().map(|i| i.label.as_str()).collect();
+        assert_eq!(labels, ["red (current)", "blue"]);
+        assert!(tool.on_command(&mut ctx, &ring.children[1].id).unwrap());
+        assert_eq!(shown(ctx.scene), ["blue"]);
+    }
+
+    #[test]
+    fn a_long_asset_leaves_room_for_its_prim_and_offset() {
+        let long = CompositionArc {
+            asset: "../../assets/characters/biped/rigs/hand_left_v012.usda".into(),
+            target: "/Character/Rig/Hands/Hand_L".into(),
+            offset: 5.0,
+            scale: 2.0,
+            ..arc(0, "shot.usda", ArcKind::Reference, "")
+        };
+        assert_eq!(
+            lines(std::slice::from_ref(&long), &[]),
+            [
+                Line::Layer("shot.usda".into()),
+                Line::Arc(0),
+                Line::Place(0)
+            ]
+        );
+        let row = row_text(&long, 180.0);
+        assert!(row.ends_with("hand_left_v012.usda@"), "{row}");
+        assert!(font::width(&row, 13.0) <= 180.0);
+        let place = place_text(&long, 240.0);
+        assert!(
+            place.ends_with("Hand_L> (offset = 5; scale = 2)"),
+            "{place}"
+        );
+        assert!(font::width(&place, 13.0) <= 240.0);
+        // A tap on either row says it all.
+        let panel = place_of(3);
+        let arcs = [long];
+        for line in [1, 2] {
+            let at = centre(line_rect(panel, line));
+            assert_eq!(hit(panel, &arcs, &[], 0, at), Some(Hit::Arc(0)));
+        }
+    }
+
+    fn place_of(lines: usize) -> Rect {
+        place(pane(), lines)
+    }
+
+    #[test]
+    fn a_target_typed_without_a_slash_is_told_it_needs_one() {
+        let inherit = NewArc {
+            kind: ArcKind::Inherit,
+            target: "_class_Ctrl".into(),
+            ..NewArc::default()
+        };
+        let why = inherit.checked("/Rig/Arm_L/hand_ctl").unwrap_err();
+        assert!(why.contains("must start with /"), "{why}");
+        assert!(!why.contains("cycle"), "{why}");
+        let below = NewArc {
+            target: "./Child".into(),
+            ..inherit
+        };
+        let why = below.checked("/Rig/Arm_L/hand_ctl").unwrap_err();
+        assert!(why.contains("cycle"), "{why}");
     }
 }

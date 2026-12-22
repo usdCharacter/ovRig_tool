@@ -1927,6 +1927,109 @@ CheckSpaces(const char *layer)
     ovrig_scene_close(scene);
 }
 
+// libs/tests/arcs.usda: a model with a variant set, and a part whose
+// visibility its parent can take away.
+void
+CheckVariantsAndVisibility(const char *layer)
+{
+    ovrig_scene_desc_t desc;
+    std::memset(&desc, 0, sizeof(desc));
+    desc.abi_version = OVRIG_ABI_VERSION;
+    desc.root_layer = Str(layer);
+    ovrig_scene_t *scene = nullptr;
+    if (ovrig_scene_open(&desc, &scene) != OVRIG_OK || !scene) {
+        Check(false, "the shot opens for its variants");
+        return;
+    }
+    // Each choice as set/name, the selected one starred.
+    auto read = [&](const char *path) {
+        std::string out;
+        uint32_t count = 0;
+        std::vector<ovrig_variant_t> variants(8);
+        if (ovrig_scene_variants(scene, Id(scene, path), variants.data(), 8,
+                                 &count) != OVRIG_OK ||
+            count > 8) {
+            return std::string("?");
+        }
+        for (uint32_t i = 0; i < count; ++i) {
+            out += Of(variants[i].set) + "/" + Of(variants[i].name) +
+                   (variants[i].selected ? "* " : " ");
+        }
+        return out;
+    };
+    auto shade = [&]() {
+        double v = 0.0;
+        uint32_t n = 0;
+        const ovrig_status_t status = ovrig_scene_attribute_value(
+            scene, Id(scene, "/Model.shade"), &v, 1, &n);
+        return status == OVRIG_OK && n == 1 ? v : -1.0;
+    };
+    auto choose = [&](const char *set, const char *variant) {
+        ovrig_edit_t *edit = nullptr;
+        if (ovrig_scene_begin_edit(scene, Str("Variant"), &edit) != OVRIG_OK) {
+            return OVRIG_ERROR;
+        }
+        const ovrig_status_t status = ovrig_edit_set_variant(
+            edit, Id(scene, "/Model"), Str(set), Str(variant));
+        if (status != OVRIG_OK) {
+            ovrig_edit_cancel(edit);
+            return status;
+        }
+        return ovrig_edit_commit(edit);
+    };
+    Check(read("/Model") == "look/blue* look/red " && shade() == 1.0 &&
+              read("/Shot").empty(),
+          "a prim lists its variants with the one selected");
+    Check(choose("look", "red") == OVRIG_OK &&
+              read("/Model") == "look/blue look/red* " && shade() == 2.0,
+          "choosing another variant composes it");
+    Check(ovrig_scene_undo(scene) == OVRIG_OK &&
+              read("/Model") == "look/blue* look/red " && shade() == 1.0 &&
+              ovrig_scene_redo(scene) == OVRIG_OK && shade() == 2.0,
+          "undo and redo switch it back and forth");
+    Check(choose("look", "green") == OVRIG_NOT_FOUND &&
+              choose("lod", "red") == OVRIG_NOT_FOUND &&
+              choose("look", "") == OVRIG_INVALID_ARGUMENT && shade() == 2.0,
+          "a variant or a set that is not there is refused");
+
+    auto seen = [&](const char *path) {
+        ovrig_visibility_t v;
+        if (ovrig_scene_visibility(scene, Id(scene, path), &v) != OVRIG_OK) {
+            return std::string("?");
+        }
+        return std::string(v.imageable ? "i" : "-") +
+               (v.invisible ? "x" : "-") + (v.hidden ? "h" : "-");
+    };
+    auto show = [&](const char *path, bool visible) {
+        ovrig_edit_t *edit = nullptr;
+        if (ovrig_scene_begin_edit(scene, Str("Hide"), &edit) != OVRIG_OK) {
+            return OVRIG_ERROR;
+        }
+        const ovrig_status_t status =
+            ovrig_edit_set_visible(edit, Id(scene, path), visible);
+        if (status != OVRIG_OK) {
+            ovrig_edit_cancel(edit);
+            return status;
+        }
+        return ovrig_edit_commit(edit);
+    };
+    Check(seen("/Model") == "i--" && seen("/Model/Part") == "i--" &&
+              seen("/_class_Prop") == "---",
+          "a prim starts visible, and an untyped one has no visibility");
+    Check(show("/Model", false) == OVRIG_OK && seen("/Model") == "ix-" &&
+              seen("/Model/Part") == "i-h",
+          "hiding a prim hides what is under it");
+    Check(ovrig_scene_undo(scene) == OVRIG_OK && seen("/Model") == "i--" &&
+              seen("/Model/Part") == "i--" &&
+              ovrig_scene_redo(scene) == OVRIG_OK && seen("/Model") == "ix-",
+          "undo and redo show and hide it");
+    Check(show("/Model", true) == OVRIG_OK && seen("/Model/Part") == "i--",
+          "it is shown again");
+    Check(show("/_class_Prop", false) == OVRIG_INVALID_ARGUMENT,
+          "a prim with no visibility is refused");
+    ovrig_scene_close(scene);
+}
+
 // libs/tests/arcs.usda: a shot whose hand references an asset.
 void
 CheckArcs(const char *layer)
@@ -6235,6 +6338,7 @@ main(int argc, char **argv)
     }
     if (argc >= 6) {
         CheckArcs(argv[5]);
+        CheckVariantsAndVisibility(argv[5]);
     }
     if (argc >= 7) {
         CheckTouch(argv[6]);
