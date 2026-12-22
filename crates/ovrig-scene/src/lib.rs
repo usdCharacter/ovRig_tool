@@ -1595,6 +1595,8 @@ struct DemoWeight {
     strength: f64,
     invert: f64,
     falloff: (f64, f64),
+    shape: [f64; 3],
+    bounded: bool,
     values: Vec<f32>,
     inputs: Vec<PathId>,
 }
@@ -4341,7 +4343,9 @@ impl Scene for NullScene {
                 invert: node.invert,
                 falloff_min: node.falloff.0,
                 falloff_max: node.falloff.1,
-                shape: [1.0; 3],
+                shape: node.shape,
+                shape_plain: volume,
+                bounded: node.bounded,
                 value_count: node.values.len() as u32,
             });
             for input in node.inputs.iter().rev() {
@@ -5462,6 +5466,8 @@ impl NullScene {
                 strength: 1.0,
                 invert: 0.0,
                 falloff: (16.0, 24.0),
+                shape: [1.0; 3],
+                bounded: false,
                 values: Vec::new(),
                 inputs: Vec::new(),
             });
@@ -5490,7 +5496,12 @@ impl NullScene {
                 }
                 "sphere" => define(self, "sphere", WeightKind::Sphere),
                 "plane" => define(self, "plane", WeightKind::Plane),
-                _ => return Err(invalid("a new weight is painted, sphere or plane")),
+                kind if kind.starts_with("curve:/") => define(self, "curve", WeightKind::Curve),
+                _ => {
+                    return Err(invalid(
+                        "a new weight is painted, sphere, plane or curve: and a curve's path",
+                    ))
+                }
             };
             match (combine, root) {
                 (Some((combine, after)), _) => {
@@ -5601,8 +5612,28 @@ impl NullScene {
                 if !volume {
                     return Err(invalid("it has no falloff"));
                 }
-                let lo = lo.max(0.0);
-                self.weights[at].falloff = (lo, hi.max(lo));
+                // A plane's band has a side below it and runs either way.
+                self.weights[at].falloff = if kind == WeightKind::Plane {
+                    (*lo, *hi)
+                } else {
+                    (lo.max(0.0), hi.max(lo.max(0.0)))
+                };
+            }
+            WeightEdit::Shape(shape) => {
+                if !volume {
+                    return Err(invalid("it has no shape"));
+                }
+                // A plane's third number is its axis, which stays.
+                let sizes = if kind == WeightKind::Plane { 2 } else { 3 };
+                for (held, size) in self.weights[at].shape.iter_mut().zip(shape).take(sizes) {
+                    *held = size.max(1e-4);
+                }
+            }
+            WeightEdit::Bounded(on) => {
+                if kind != WeightKind::Plane {
+                    return Err(invalid("it is no plane"));
+                }
+                self.weights[at].bounded = *on;
             }
             WeightEdit::Values(values) => {
                 if kind != WeightKind::Static || values.len() != DEMO_POINTS {

@@ -3464,7 +3464,42 @@ CheckWeights(const std::string &examples, const char *biped)
                   volumes.Tree(mid).size() == 4 &&
                   volumes.Tree(mid)[3].raw.kind == OVRIG_WEIGHT_PLANE && same(),
               "a plane is added and starts with every point on");
+        // Its sheet covers the mesh, so stopping at its edges cuts nothing
+        // off until they are pulled in.
+        const ovrig_path_id_t sheet = volumes.Tree(mid)[3].raw.prim;
+        Check(!(volumes.Tree(mid)[3].raw.flags & OVRIG_WEIGHT_BOUNDED) &&
+                  volumes.Edit(mid, sheet, OVRIG_WEIGHT_SET_BOUNDED, "",
+                               {1.0}) == OVRIG_OK &&
+                  (volumes.Tree(mid)[3].raw.flags & OVRIG_WEIGHT_BOUNDED) &&
+                  same(),
+              "a plane stops at its extents, which cover the mesh");
+        Check(volumes.Edit(mid, sheet, OVRIG_WEIGHT_SET_SHAPE, "",
+                           {0.01, 0.01}) == OVRIG_OK &&
+                  std::abs(volumes.Tree(mid)[3].raw.shape[0] - 0.01) < 1e-6 &&
+                  volumes.Tree(mid)[3].raw.shape[2] == 1.0 && !same(),
+              "and smaller ones leave points out");
+        ovrig_scene_undo(volumes.scene);
+        ovrig_scene_undo(volumes.scene);
+        Check(volumes.Edit(mid, sheet, OVRIG_WEIGHT_SET_FALLOFF, "",
+                           {2.0, -1.0}) == OVRIG_OK &&
+                  volumes.Tree(mid)[3].raw.falloff_min == 2.0 &&
+                  volumes.Tree(mid)[3].raw.falloff_max == -1.0,
+              "a plane's band runs either way through it");
+        ovrig_scene_undo(volumes.scene);
         Check(undone(3), "the plane undoes");
+        // A curve weight needs its curve, and starts as the others do.
+        const std::string drivers = "/VolumeAsset/Drivers/";
+        Check(volumes.Edit(mid, none, OVRIG_WEIGHT_ADD,
+                           ("curve:" + drivers + "TipCurve").c_str()) ==
+                      OVRIG_OK &&
+                  volumes.Tree(mid).size() == 4 &&
+                  volumes.Tree(mid)[3].type == "RigExecCurveWeight" && same(),
+              "a curve weight measures from the curve it is given");
+        ovrig_scene_undo(volumes.scene);
+        Check(volumes.Edit(mid, none, OVRIG_WEIGHT_ADD,
+                           ("curve:" + drivers).c_str()) != OVRIG_OK &&
+                  volumes.Tree(mid).size() == 3,
+              "and nothing else will do for one");
         Check(volumes.Edit(mid, none, OVRIG_WEIGHT_ADD, "cube") ==
                       OVRIG_INVALID_ARGUMENT &&
                   volumes.Tree(mid).size() == 3 && kept(),

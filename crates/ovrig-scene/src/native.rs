@@ -878,6 +878,14 @@ impl NativeScene {
                         values.extend([*lo, *hi]);
                         (sys::OVRIG_WEIGHT_SET_FALLOFF, "")
                     }
+                    WeightEdit::Shape(shape) => {
+                        values.extend(shape);
+                        (sys::OVRIG_WEIGHT_SET_SHAPE, "")
+                    }
+                    WeightEdit::Bounded(on) => {
+                        values.push(f64::from(u8::from(*on)));
+                        (sys::OVRIG_WEIGHT_SET_BOUNDED, "")
+                    }
                     WeightEdit::Values(weights) => {
                         values.extend(weights.iter().map(|w| f64::from(*w)));
                         (sys::OVRIG_WEIGHT_SET_VALUES, "")
@@ -2355,6 +2363,8 @@ impl Scene for NativeScene {
                     falloff_min: raw.falloff_min,
                     falloff_max: raw.falloff_max,
                     shape: raw.shape,
+                    shape_plain: has(sys::OVRIG_WEIGHT_SHAPE),
+                    bounded: has(sys::OVRIG_WEIGHT_BOUNDED),
                     value_count: raw.value_count,
                 }
             })

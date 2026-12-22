@@ -10,9 +10,11 @@
 #include "pxr/usd/usd/primRange.h"
 #include "pxr/usd/usd/relationship.h"
 #include "pxr/usd/usd/resolveInfo.h"
+#include "pxr/usd/usdGeom/pointBased.h"
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <map>
 #include <set>
 
@@ -45,6 +47,8 @@ struct Tokens {
     TfToken extentU{"inputs:extentU"};
     TfToken extentV{"inputs:extentV"};
     TfToken planeAxis{"rigExec:planeAxis"};
+    TfToken planeBounds{"rigExec:planeBounds"};
+    TfToken curve{"rigExec:curve"};
     TfToken display{"guide:weightDisplay"};
     TfToken restSpace{"rest:space"};
     TfToken dense{"dense"};
@@ -153,11 +157,21 @@ Walk(const UsdPrim &prim, int parent, int depth, UsdTimeCode time,
         for (int i = 0; i < 3; ++i) {
             node.shape[i] = Number(prim, T().scale[i], time, 1.0);
         }
+        if (Plain(prim, T().scale[0]) && Plain(prim, T().scale[1]) &&
+            Plain(prim, T().scale[2])) {
+            node.flags |= WeightShape;
+        }
     } else if (node.kind == WeightPlane) {
         node.shape[0] = Number(prim, T().extentU, time, 1.0);
         node.shape[1] = Number(prim, T().extentV, time, 1.0);
         const std::string axis = Word(prim, T().planeAxis, "y");
         node.shape[2] = axis == "x" ? 0.0 : axis == "z" ? 2.0 : 1.0;
+        if (Plain(prim, T().extentU) && Plain(prim, T().extentV)) {
+            node.flags |= WeightShape;
+        }
+        if (Word(prim, T().planeBounds, "unbounded") == "bounded") {
+            node.flags |= WeightBounded;
+        }
     } else if (node.kind == WeightStatic) {
         node.flags |= WeightField;
         node.mode = Word(prim, T().representation, "constant");
@@ -356,6 +370,8 @@ Add(const UsdStagePtr &stage, const UsdPrim &rig, const UsdPrim &mover,
     }
     const std::string mode =
         combine >= 0 ? tree[size_t(combine)].mode : "multiply";
+    const std::string curve = "curve:";
+    const bool along = edit.text.compare(0, curve.size(), curve) == 0;
     UsdPrim made;
     if (edit.text == "painted") {
         made = Define(stage, NewPath(stage, rig, mover, "painted"),
@@ -370,24 +386,60 @@ Add(const UsdStagePtr &stage, const UsdPrim &rig, const UsdPrim &mover,
             *why = "could not make a painted weight";
             return false;
         }
-    } else if (edit.text == "sphere" || edit.text == "plane") {
-        const bool sphere = edit.text == "sphere";
-        made = Define(stage, NewPath(stage, rig, mover, edit.text),
-                      sphere ? T().sphereType : T().planeType, target);
-        GfMatrix4d rest(1.0);
-        rest.SetTranslateOnly(edit.centre);
+    } else if (edit.text == "sphere" || edit.text == "plane" || along) {
+        const std::string kind = along ? "curve" : edit.text;
         // Fully on out to the mesh's farthest point: the field is 1 on
         // all of it until the band is pulled in.
+        double reach = edit.radius;
+        SdfPath line;
+        if (along) {
+            const std::string at = edit.text.substr(curve.size());
+            const UsdGeomPointBased points(
+                SdfPath::IsValidPathString(at)
+                    ? stage->GetPrimAtPath(SdfPath(at).GetPrimPath())
+                    : UsdPrim());
+            VtVec3fArray places;
+            if (!points ||
+                !points.GetPointsAttr().Get(&places,
+                                            UsdTimeCode::EarliestTime()) ||
+                places.empty()) {
+                *why = "a curve weight is measured from a curve's points: " +
+                       (at.empty() ? "none was named" : at + " has none");
+                return false;
+            }
+            line = points.GetPointsAttr().GetPath();
+            // The curve is somewhere else than the middle of the mesh, so
+            // the reach takes in the way from there.
+            double away = std::numeric_limits<double>::max();
+            for (const GfVec3f &place : places) {
+                away =
+                    std::min(away, (GfVec3d(place) - edit.centre).GetLength());
+            }
+            reach += away;
+        }
+        made = Define(stage, NewPath(stage, rig, mover, kind),
+                      kind == "sphere"  ? T().sphereType
+                      : kind == "plane" ? T().planeType
+                                        : T().curveType,
+                      target);
+        GfMatrix4d rest(1.0);
+        rest.SetTranslateOnly(edit.centre);
         if (!made ||
             !Set(made, T().restSpace, SdfValueTypeNames->Matrix4d,
                  SdfVariabilityVarying, rest) ||
-            !SetFloat(made, T().falloffMin, edit.radius) ||
-            !SetFloat(made, T().falloffMax, edit.radius * 1.5)) {
-            *why = "could not make a " + edit.text + " weight";
+            !SetFloat(made, T().falloffMin, reach) ||
+            !SetFloat(made, T().falloffMax, reach * 1.5) ||
+            (along && !SetTargets(made, T().curve, {line})) ||
+            // A plane's sheet is drawn, and bounded cuts nothing off, over
+            // the whole mesh.
+            (kind == "plane" && (!SetFloat(made, T().extentU, reach) ||
+                                 !SetFloat(made, T().extentV, reach)))) {
+            *why = "could not make a " + kind + " weight";
             return false;
         }
     } else {
-        *why = "a new weight is painted, sphere or plane, not " + edit.text;
+        *why =
+            "a new weight is painted, sphere, plane or curve, not " + edit.text;
         return false;
     }
     const SdfPath path = made.GetPath();
@@ -622,10 +674,40 @@ ApplyWeightEdit(const UsdStagePtr &stage, const UsdPrim &rig,
                           : name + " has no falloff";
             return false;
         }
-        const double lo = std::max(value(0), 0.0);
-        const double hi = std::max(value(1), lo);
+        // Nothing is nearer than a sphere's middle or a curve's line. A
+        // plane has a side below it, and its band runs either way: on above
+        // and off below is a min over its max.
+        const bool sided = entry.kind == WeightPlane;
+        const double lo = sided ? value(0) : std::max(value(0), 0.0);
+        const double hi = sided ? value(1) : std::max(value(1), lo);
         return SetFloat(node, t.falloffMin, lo) &&
                SetFloat(node, t.falloffMax, hi);
+    }
+    case 10: { // shape
+        if (!volume || !(entry.flags & WeightShape)) {
+            *why = volume ? name + "'s shape is animated or wired"
+                          : name + " has no shape";
+            return false;
+        }
+        const auto size = [&value](size_t i) {
+            return std::max(value(i), 1e-4);
+        };
+        if (entry.kind == WeightPlane) {
+            return SetFloat(node, t.extentU, size(0)) &&
+                   SetFloat(node, t.extentV, size(1));
+        }
+        return SetFloat(node, t.scale[0], size(0)) &&
+               SetFloat(node, t.scale[1], size(1)) &&
+               SetFloat(node, t.scale[2], size(2));
+    }
+    case 11: { // bounded
+        if (entry.kind != WeightPlane) {
+            *why = name + " is no plane, so it has no bounds";
+            return false;
+        }
+        return Set(node, t.planeBounds, SdfValueTypeNames->Token,
+                   SdfVariabilityUniform,
+                   TfToken(value(0) != 0.0 ? "bounded" : "unbounded"));
     }
     case 8: { // dense values
         if (entry.kind != WeightStatic ||

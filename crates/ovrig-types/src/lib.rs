@@ -671,8 +671,13 @@ pub struct WeightNode {
     pub falloff_min: f64,
     /// The distance beyond which it is fully off.
     pub falloff_max: f64,
-    /// A sphere's scales; a plane's two extents and its axis (0, 1, 2).
+    /// A sphere's or a curve's scales; a plane's two extents and its axis
+    /// (0, 1, 2).
     pub shape: [f64; 3],
+    /// Its shape is plain values an edit can set.
+    pub shape_plain: bool,
+    /// A plane that stops at its extents.
+    pub bounded: bool,
     /// How many values a static weight has authored.
     pub value_count: u32,
 }
@@ -680,8 +685,8 @@ pub struct WeightNode {
 /// An edit of a mover's weight composite (`ovrig_weight_op_t`).
 #[derive(Clone, Debug, PartialEq)]
 pub enum WeightEdit {
-    /// A new weight object, `painted`, `sphere` or `plane`, beside the
-    /// node: bound to the mover when it has none, added to the combine the
+    /// A new weight object, `painted`, `sphere`, `plane` or `curve:` and
+    /// the path of the curve it measures from, beside the node: bound to the mover when it has none, added to the combine the
     /// node is or is in, else folded with the mover's weight under a new
     /// combine. It starts where it changes nothing.
     Add(String),
@@ -700,6 +705,10 @@ pub enum WeightEdit {
     Invert(f64),
     /// The falloff band: fully on within the first, off beyond the second.
     Falloff(f64, f64),
+    /// A sphere's or a curve's three scales, or a plane's two extents.
+    Shape([f64; 3]),
+    /// Whether a plane stops at its extents.
+    Bounded(bool),
     /// A static weight's values, one a point: it becomes dense.
     Values(Vec<f32>),
     /// A static weight's values at some points and the weight of the rest:

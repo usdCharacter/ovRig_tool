@@ -808,6 +808,10 @@ pub const OVRIG_WEIGHT_STRENGTH: u32 = 1 << 2;
 pub const OVRIG_WEIGHT_FALLOFF: u32 = 1 << 3;
 /// `ovrig_weight_flag_t`: the node has a field of its own.
 pub const OVRIG_WEIGHT_FIELD: u32 = 1 << 4;
+/// `ovrig_weight_flag_t`: the shape is plain values.
+pub const OVRIG_WEIGHT_SHAPE: u32 = 1 << 5;
+/// `ovrig_weight_flag_t`: a plane that stops at its extents.
+pub const OVRIG_WEIGHT_BOUNDED: u32 = 1 << 6;
 
 /// `OVRIG_SKIN_ALL_INFLUENCES`: every influence at once.
 pub const OVRIG_SKIN_ALL_INFLUENCES: u32 = 0xffff_ffff;
@@ -869,6 +873,10 @@ pub const OVRIG_WEIGHT_SET_FALLOFF: ovrig_weight_op_t = 7;
 pub const OVRIG_WEIGHT_SET_VALUES: ovrig_weight_op_t = 8;
 /// A static weight's sparse values.
 pub const OVRIG_WEIGHT_SET_SPARSE: ovrig_weight_op_t = 9;
+/// A volume's scales or a plane's extents.
+pub const OVRIG_WEIGHT_SET_SHAPE: ovrig_weight_op_t = 10;
+/// Whether a plane stops at its extents.
+pub const OVRIG_WEIGHT_SET_BOUNDED: ovrig_weight_op_t = 11;
 
 /// The drawn mesh a ray met first (`ovrig_mesh_hit_t`).
 #[repr(C)]

@@ -8452,7 +8452,7 @@ ovrig_edit_weight(ovrig_edit_t *edit, ovrig_path_id_t mover,
     PendingOp pending;
     if (!edit || !edit->scene->Path(mover, &pending.path) ||
         !pending.path.IsPrimPath() || op < OVRIG_WEIGHT_ADD ||
-        op > OVRIG_WEIGHT_SET_SPARSE || (count && !values)) {
+        op > OVRIG_WEIGHT_SET_BOUNDED || (count && !values)) {
         return Fail(OVRIG_INVALID_ARGUMENT,
                     "ovrig_edit_weight: not a mover and a weight edit");
     }
