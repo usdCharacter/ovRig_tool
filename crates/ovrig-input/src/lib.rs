@@ -257,6 +257,18 @@ impl GestureRecognizer {
         out
     }
 
+    /// Gives up the drag in progress, as Escape or a change of workspace
+    /// does: the samples left of it, its release too, are nothing more.
+    /// `None` when nothing is being dragged.
+    pub fn abandon(&mut self) -> Option<Gesture> {
+        if !self.contacts.values().any(|c| c.dragging && !c.menu) {
+            return None;
+        }
+        self.contacts.clear();
+        self.max_touch_fingers = 0;
+        Some(Gesture::Cancel)
+    }
+
     fn on_move(&mut self, sample: &PointerSample, point: StrokePoint) -> Vec<Gesture> {
         let mut out = Vec::new();
         let touches_before = self.touches();
@@ -409,6 +421,8 @@ pub enum TextInput {
     Cancel,
     /// Take the next suggestion (Tab).
     Complete,
+    /// Select the whole text, for the next edit to replace (Ctrl+A).
+    SelectAll,
 }
 
 impl TextInput {
@@ -452,8 +466,10 @@ pub enum Action {
     PrevKey,
     /// Frame the selection.
     FrameSelection,
-    /// Open the workspace ring.
+    /// Step to the next workspace.
     WorkspaceRing,
+    /// Step to the workspace before this one.
+    WorkspaceBack,
     /// Open the marking menu at the pointer.
     MarkingMenu,
     /// A tool's own action, by id.
@@ -553,7 +569,24 @@ impl Default for InputMap {
                 shift: true,
                 ..KeyChord::plain("tab")
             },
-            Action::WorkspaceRing,
+            Action::WorkspaceBack,
+        );
+        keys.insert(
+            KeyChord {
+                shift: true,
+                ..KeyChord::ctrl("tab")
+            },
+            Action::WorkspaceBack,
+        );
+        // The File tool's, where no focused editor takes them first.
+        keys.insert(KeyChord::ctrl("s"), Action::Tool("file.save".into()));
+        keys.insert(KeyChord::ctrl("o"), Action::Tool("file.open".into()));
+        keys.insert(
+            KeyChord {
+                shift: true,
+                ..KeyChord::ctrl("s")
+            },
+            Action::Tool("file.save_as".into()),
         );
         // P shows or hides the picker, as the usdview plugin's shortcut did.
         keys.insert(KeyChord::plain("p"), Action::Tool("picker.toggle".into()));
@@ -741,6 +774,27 @@ mod tests {
             10.0,
         ));
         assert!(matches!(end[0], Gesture::DragEnd { .. }));
+    }
+
+    #[test]
+    fn an_abandoned_drag_ends_there() {
+        let mut rec = GestureRecognizer::default();
+        let mut feed = |phase, x| {
+            let mut s = sample(PointerDevice::Mouse, phase, 0, 0.0, x, 0.0);
+            s.buttons.primary = true;
+            rec.feed(&s)
+        };
+        feed(PointerPhase::Down, 0.0);
+        let begun = feed(PointerPhase::Move, 60.0);
+        assert!(matches!(begun[0], Gesture::DragBegin { .. }));
+        assert_eq!(rec.abandon(), Some(Gesture::Cancel));
+        assert_eq!(rec.abandon(), None);
+        let mut feed = |phase, x| rec.feed(&sample(PointerDevice::Mouse, phase, 0, 0.0, x, 0.0));
+        assert!(feed(PointerPhase::Move, 90.0).is_empty());
+        assert!(feed(PointerPhase::Up, 90.0).is_empty());
+        // A press that has not moved is still a click.
+        feed(PointerPhase::Down, 0.0);
+        assert_eq!(rec.abandon(), None);
     }
 
     #[test]

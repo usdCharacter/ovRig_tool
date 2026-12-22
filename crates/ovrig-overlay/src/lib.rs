@@ -307,6 +307,12 @@ pub const LIST_PAD: f32 = 4.0;
 pub const LIST_SUB: f32 = 18.0;
 /// The gap kept between the list and the pane's edge.
 const LIST_EDGE: f32 = 8.0;
+/// Room kept beside the wheel for the labels at its sides.
+const SIDE_ROOM: f32 = 84.0;
+/// Room kept over the wheel for a label and the menu's title.
+const TITLE_ROOM: f32 = 62.0;
+/// Room kept under the wheel for a label.
+const LABEL_ROOM: f32 = 34.0;
 /// Rows a wheel notch scrolls.
 const LIST_WHEEL_ROWS: f32 = 3.0;
 
@@ -357,8 +363,12 @@ pub struct MarkingMenu {
     wheel: f32,
     /// A drag pulling the list: where it began and the first row then.
     pull: Option<(f32, usize)>,
-    /// The pane the list is kept inside; anywhere when `None`.
+    /// The pane the wheel and the list are kept inside; anywhere when
+    /// `None`.
     pub bounds: Option<Rect>,
+    /// The wheel was moved off the pointer to fit the pane, and the pointer
+    /// has not been on it since: until it has, it counts as on the hub.
+    apart: bool,
     /// What the menu is about, shown over the wheel: the control under the
     /// pen, or the scene.
     pub title: String,
@@ -382,9 +392,62 @@ impl MarkingMenu {
             wheel: 0.0,
             pull: None,
             bounds: None,
+            apart: false,
             title: String::new(),
             dead_zone: 18.0,
             radius: 110.0,
+        }
+    }
+
+    /// Moves the wheel so its open rings and their labels are inside the
+    /// pane, as near the pointer as that allows. In a pane too small for
+    /// them it is centred.
+    pub fn fit(&mut self) {
+        let Some(pane) = self.bounds else {
+            return;
+        };
+        let room = self.rim();
+        let place = |at: f32, lo: f32, hi: f32, before: f32, after: f32| {
+            let (lo, hi) = (lo + room + before, hi - room - after);
+            if lo > hi {
+                (lo + hi) * 0.5
+            } else {
+                at.clamp(lo, hi)
+            }
+        };
+        let moved = Vec2::new(
+            place(self.center.x, pane.min.x, pane.max.x, SIDE_ROOM, SIDE_ROOM),
+            place(
+                self.center.y,
+                pane.min.y,
+                pane.max.y,
+                TITLE_ROOM,
+                LABEL_ROOM,
+            ),
+        );
+        if moved == self.center {
+            return;
+        }
+        let on_hub = self.pointer.distance(self.center) < self.dead_zone;
+        self.center = moved;
+        if on_hub {
+            // Pressed where the wheel could not go: not a flick yet.
+            self.apart = !self.pinned;
+            self.pointer = self.center;
+        }
+    }
+
+    /// The pointer moved to `position`. While the wheel is apart from it,
+    /// it is on the hub until it reaches the wheel or the list.
+    fn point_at(&mut self, position: Vec2) {
+        self.pointer = position;
+        if self.apart {
+            let on = position.distance(self.center) <= self.span(0).1;
+            if on || self.list_hit(position).is_some() {
+                self.apart = false;
+            } else {
+                self.pointer = self.center;
+            }
         }
     }
 
@@ -758,6 +821,7 @@ impl MarkingMenu {
             MenuOutcome::Chosen(self.ring()[index].id.clone())
         } else {
             self.path.push(index);
+            self.fit();
             self.pointer = self.center;
             MenuOutcome::Open
         }
@@ -767,7 +831,7 @@ impl MarkingMenu {
     pub fn handle(&mut self, gesture: &Gesture) -> MenuOutcome {
         match gesture {
             Gesture::MenuTrack { position } => {
-                self.pointer = *position;
+                self.point_at(*position);
                 if let Some((level, index)) = self.hot() {
                     // Back on another wedge of an inner ring: what was
                     // open past it closes.
@@ -781,12 +845,14 @@ impl MarkingMenu {
                         && !self.toward_list(self.pointer)
                     {
                         self.path.push(index);
+                        self.fit();
                     }
                 }
                 MenuOutcome::Open
             }
             Gesture::MenuRelease { position } => {
-                self.pointer = *position;
+                self.point_at(*position);
+                self.apart = false;
                 if let Some(hit) = self.list_hit(*position) {
                     return self.choose(hit);
                 }
@@ -795,6 +861,14 @@ impl MarkingMenu {
                         let leaf = self.ring_at(level)[index].children.is_empty();
                         if leaf || (self.pinned && !self.beyond()) {
                             self.pick_at(level, index)
+                        } else if !self.pinned {
+                            // Let go on a wedge with a ring behind it: that
+                            // ring opens and waits for a tap.
+                            self.pinned = true;
+                            self.path.truncate(level);
+                            self.path.push(index);
+                            self.fit();
+                            MenuOutcome::Open
                         } else {
                             MenuOutcome::Dismissed
                         }
@@ -1325,6 +1399,63 @@ mod tests {
             ],
             Vec2::new(200.0, 200.0),
         )
+    }
+
+    #[test]
+    fn the_wheel_stays_in_the_pane_and_waits_for_the_pointer() {
+        let pane = Rect::from_xywh(0.0, 0.0, 1000.0, 700.0);
+        let mut m = menu();
+        m.center = Vec2::new(4.0, 4.0);
+        m.pointer = m.center;
+        m.bounds = Some(pane);
+        m.fit();
+        let at = m.center;
+        assert!(at.x - m.radius >= SIDE_ROOM && at.y - m.radius >= TITLE_ROOM);
+        // Still by the corner: on the hub, whatever lies that way.
+        m.handle(&Gesture::MenuTrack {
+            position: Vec2::new(20.0, 30.0),
+        });
+        assert_eq!(m.highlighted(), None);
+        assert_eq!(m.rings(), 1);
+        // Let go there and it stays open.
+        let mut left = m.clone();
+        let release = Gesture::MenuRelease {
+            position: Vec2::new(20.0, 30.0),
+        };
+        assert_eq!(left.handle(&release), MenuOutcome::Open);
+        assert!(left.pinned());
+        // Dragged onto it, the wedge under the pointer is the one lit.
+        m.handle(&Gesture::MenuTrack {
+            position: Vec2::new(at.x, at.y + 60.0),
+        });
+        assert_eq!(m.highlighted(), Some(2));
+        // A ring opened by an edge moves the wheel to fit it.
+        let mut m = menu();
+        m.center = Vec2::new(990.0, 350.0);
+        m.pointer = m.center;
+        m.bounds = Some(pane);
+        m.fit();
+        m.pinned = true;
+        let space = m.target("wedge:space").unwrap();
+        let tap = Gesture::Tap {
+            device: ovrig_types::PointerDevice::Mouse,
+            position: space,
+            modifiers: Default::default(),
+        };
+        assert_eq!(m.handle(&tap), MenuOutcome::Open);
+        assert_eq!(m.rings(), 2);
+        assert!(m.center.x + m.rim() + SIDE_ROOM <= pane.max.x);
+    }
+
+    #[test]
+    fn letting_go_on_a_wedge_with_a_ring_opens_it() {
+        let mut m = menu();
+        let space = m.target("wedge:space").unwrap();
+        m.handle(&Gesture::MenuTrack { position: space });
+        assert_eq!(m.rings(), 1);
+        let up = Gesture::MenuRelease { position: space };
+        assert_eq!(m.handle(&up), MenuOutcome::Open);
+        assert!(m.pinned() && m.rings() == 2);
     }
 
     #[test]

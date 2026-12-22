@@ -540,7 +540,10 @@ impl Host {
                                 (false, false) => rank == 2,
                             })
                         {
-                            if !taken && tool.on_gesture(&mut ctx, &gesture)? {
+                            // A cancel is every tool's: whichever has a drag
+                            // puts it back.
+                            let offered = !taken || matches!(gesture, Gesture::Cancel);
+                            if offered && tool.on_gesture(&mut ctx, &gesture)? {
                                 taken = true;
                             }
                         }

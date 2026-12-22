@@ -144,6 +144,9 @@ pub fn chord(key: &Key, state: ModifiersState) -> Option<KeyChord> {
 /// do nothing while a field is open rather than reach the scene.
 pub fn text_input(key: &Key, text: Option<&str>, state: ModifiersState) -> Option<TextInput> {
     let held = modifiers(state);
+    if held.ctrl && !held.alt && !held.shift && key_name(key).as_deref() == Some("a") {
+        return Some(TextInput::SelectAll);
+    }
     if held.ctrl || held.alt {
         return None;
     }
@@ -2453,7 +2456,7 @@ impl ApplicationHandler for Shell {
         let time = self.now();
         let held = modifiers(self.held);
         match event {
-            WindowEvent::CloseRequested => event_loop.exit(),
+            WindowEvent::CloseRequested => self.closing = true,
             WindowEvent::Resized(size) => {
                 if size.width > 0 && size.height > 0 {
                     let (width, height) = (self.points(size.width), self.points(size.height));
@@ -2639,8 +2642,14 @@ impl ApplicationHandler for Shell {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
-        // The strip's close button, as the OS's close button would.
-        if self.closing {
+        // The strip's close button, as the OS's close button would. Edits no
+        // file holds are asked about first.
+        if std::mem::take(&mut self.closing) {
+            if let Err(error) = self.app.close_requested() {
+                return self.fail(event_loop, error);
+            }
+        }
+        if self.app.closed() {
             return event_loop.exit();
         }
         self.follow_carry();
@@ -2781,7 +2790,9 @@ mod tests {
         } else {
             ModifiersState::CONTROL
         };
-        assert_eq!(text_input(&a, Some("a"), ctrl), None);
+        assert_eq!(text_input(&a, Some("a"), ctrl), Some(TextInput::SelectAll));
+        let z = Key::Character(SmolStr::new("z"));
+        assert_eq!(text_input(&z, Some("z"), ctrl), None);
         assert_eq!(text_input(&a, Some("a"), ModifiersState::ALT), None);
         assert_eq!(text_input(&Key::Named(NamedKey::F1), None, none), None);
     }

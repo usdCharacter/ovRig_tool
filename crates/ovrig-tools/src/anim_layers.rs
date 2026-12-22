@@ -1052,7 +1052,11 @@ mod tests {
             .on_command(&mut ctx(&mut r), "anim_layers.rename")
             .unwrap());
         assert!(tool.wants_text());
-        for input in [TextInput::Insert(" 2".into()), TextInput::Submit] {
+        for input in [
+            TextInput::End,
+            TextInput::Insert(" 2".into()),
+            TextInput::Submit,
+        ] {
             assert!(tool.on_text(&mut ctx(&mut r), &input).unwrap());
         }
         drawn(&mut tool, &mut r);

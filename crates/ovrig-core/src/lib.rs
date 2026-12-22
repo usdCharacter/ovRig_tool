@@ -689,6 +689,8 @@ pub struct Session {
     pub outbox: Vec<Commit>,
     /// What the File menu wants done with the stage's files.
     pub stage_request: Option<StageRequest>,
+    /// The window may close: nothing is unsaved, or its edits were given up.
+    pub quit: bool,
     /// How the last [`StageRequest`] went: done, or why not.
     pub stage_reply: Option<std::result::Result<(), String>>,
     /// What the text editor is asking of the app.
@@ -765,6 +767,7 @@ impl Session {
             poses: PoseCache::default(),
             outbox: Vec::new(),
             stage_request: None,
+            quit: false,
             stage_reply: None,
             text_request: None,
             text_reply: None,

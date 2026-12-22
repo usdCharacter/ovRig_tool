@@ -687,6 +687,12 @@ impl Viewport {
             && !self.claims.iter().any(|claim| claim.contains(position))
     }
 
+    /// Whether `position` is over the scene itself: in the pane and off
+    /// every panel.
+    pub fn open_at(&self, position: Vec2) -> bool {
+        self.rect.contains(position) && !self.claims.iter().any(|claim| claim.contains(position))
+    }
+
     /// Draws the open menu, if there is one.
     pub fn draw_menu(&self, overlay: &mut DrawList) {
         if let Some(menu) = &self.menu {
@@ -977,6 +983,7 @@ impl Viewport {
                 let mut menu = MarkingMenu::open(content.items, *position);
                 menu.set_rows(content.rows);
                 menu.bounds = Some(self.rect);
+                menu.fit();
                 self.menu = Some(menu);
             }
             Gesture::Navigate {
@@ -1020,7 +1027,9 @@ impl Viewport {
                     self.navigate(mode, point.position - last);
                 }
             }
-            Gesture::DragEnd { .. } if self.navigating.is_some() => self.navigating = None,
+            Gesture::DragEnd { .. } | Gesture::Cancel if self.navigating.is_some() => {
+                self.navigating = None
+            }
             Gesture::Tap { position, .. } if self.puck_at(*position).is_some() => {}
             Gesture::Tap {
                 device,

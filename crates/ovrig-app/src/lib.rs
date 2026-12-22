@@ -190,6 +190,7 @@ enum Held {
     Key(KeyChord),
     Text(TextInput),
     Scroll(f32),
+    Close,
     Command(String),
     Panel(Panel, PanelInput),
 }
@@ -506,6 +507,7 @@ impl App {
                 Held::Key(chord) => self.key(&chord).map(|_| ()),
                 Held::Text(input) => self.text(&input).map(|_| ()),
                 Held::Scroll(lines) => self.scroll(lines),
+                Held::Close => self.close_requested(),
                 Held::Command(id) => self.command(&id),
                 Held::Panel(panel, input) => self.panel_input(panel, input).map(|_| ()),
             };
@@ -959,6 +961,11 @@ impl App {
         if *chord == KeyChord::plain("escape") && self.viewport.close_menu() {
             return Ok(true);
         }
+        // Then it calls off the drag in progress: what was being dragged
+        // goes back, and letting go does nothing.
+        if *chord == KeyChord::plain("escape") && self.abandon_drag()? {
+            return Ok(true);
+        }
         // A panel everything waits behind takes the keys: Escape puts it
         // away and the others do nothing under it.
         if self.host.modal(&self.session) {
@@ -978,10 +985,52 @@ impl App {
             };
             action
         };
-        // Nothing to undo is not an error worth stopping the frame.
-        let _ = self.run_action(&action);
+        // A key that could not do its work says why; it does not stop the
+        // frame.
+        if let Err(error) = self.run_action(&action) {
+            self.note(&error.to_string());
+        }
         self.launch()?;
         Ok(true)
+    }
+
+    /// Calls off the drag in progress, whoever has it: the timeline, the
+    /// viewport and every tool put back what it was changing, and the rest
+    /// of the drag is nothing. Returns whether there was one.
+    fn abandon_drag(&mut self) -> Result<bool> {
+        let Some(cancel) = self.recognizer.abandon() else {
+            return Ok(false);
+        };
+        self.route(vec![cancel])?;
+        Ok(true)
+    }
+
+    /// The window was asked to close. It closes at once when every edit is
+    /// saved; else the File tool asks what to do with the ones that are not
+    /// ([`App::closed`]).
+    pub fn close_requested(&mut self) -> Result<()> {
+        if self.away() {
+            // The stage is with a commit or a save: asked when it is back.
+            self.held.push(Held::Close);
+            return Ok(());
+        }
+        self.abandon_drag()?;
+        let taken = self.host.command(
+            "file.quit",
+            &mut self.session,
+            self.scene.as_mut(),
+            self.viewport.view(),
+        )?;
+        if !taken {
+            self.session.quit = true;
+        }
+        Ok(())
+    }
+
+    /// Whether the window may go: it was asked to close and nothing is left
+    /// to ask.
+    pub fn closed(&self) -> bool {
+        self.session.quit
     }
 
     fn hold(&mut self, hold: ovrig_input::Hold, down: bool) {
@@ -1068,7 +1117,9 @@ impl App {
             self.scene.as_mut(),
             self.viewport.view(),
         )?;
-        if !declined.is_empty() {
+        // Over a panel that has nothing to scroll the wheel does nothing;
+        // only over the scene is it the camera's.
+        if !declined.is_empty() && self.viewport.open_at(self.pointer_at) {
             self.viewport.camera.dolly(1.1f32.powf(lines));
         }
         Ok(())
@@ -1305,11 +1356,18 @@ impl App {
                         .frame_selection(self.scene.as_mut(), &self.session);
                 }
             }
-            Action::WorkspaceRing => {
-                // The hotkey steps round the ring, as a flick on it would.
+            Action::WorkspaceRing | Action::WorkspaceBack => {
+                // The hotkeys step round the ring, as a flick on it would.
+                // A drag's preview does not come along.
+                self.abandon_drag()?;
                 let ids: Vec<&'static str> = self.host.workspaces().iter().map(|w| w.id).collect();
                 let at = ids.iter().position(|id| *id == self.session.workspace);
-                let next = ids[at.map_or(0, |i| (i + 1) % ids.len())];
+                let by = if *action == Action::WorkspaceBack {
+                    ids.len() - 1
+                } else {
+                    1
+                };
+                let next = ids[at.map_or(0, |i| (i + by) % ids.len())];
                 self.host.switch(&mut self.session, next)?;
             }
             Action::Tool(command) if self.viewport.command(command) => {}
@@ -2227,7 +2285,7 @@ mod tests {
     }
 
     #[test]
-    fn shift_tab_steps_round_the_workspaces_through_the_node_graph() {
+    fn shift_tab_steps_back_round_the_workspaces_through_the_node_graph() {
         let mut app = null_app("animate");
         let shift_tab = KeyChord {
             shift: true,
@@ -2235,10 +2293,68 @@ mod tests {
         };
         let ids: Vec<&str> = app.host.workspaces().iter().map(|w| w.id).collect();
         assert!(ids.contains(&"rig.graph"));
-        for expected in ids.iter().cycle().skip(1).take(ids.len()) {
+        for expected in ids.iter().rev() {
             assert!(app.key(&shift_tab).unwrap());
             assert_eq!(app.session.workspace, *expected);
         }
+        assert_eq!(app.session.workspace, "animate");
+    }
+
+    #[test]
+    fn escape_calls_off_a_drag_and_its_release_does_nothing() {
+        use ovrig_types::{Buttons, PointerDevice, PointerPhase, PointerSample};
+        let mut app = null_app("animate");
+        let rect = app.timeline.rect;
+        let y = rect.min.y + rect.height() * 0.5;
+        let feed = |app: &mut App, phase, time: f64, x: f32, y: f32| {
+            let mut s = PointerSample::new(PointerDevice::Mouse, phase, 0, time, x, y);
+            s.buttons = Buttons {
+                primary: true,
+                ..Buttons::default()
+            };
+            app.pointer(&s).unwrap();
+        };
+        // The camera: an alt drag is the viewport's own; here a puck's.
+        let eye = app.viewport.view().eye();
+        let puck = app.viewport.pucks()[0].1;
+        feed(&mut app, PointerPhase::Down, 0.0, puck.x, puck.y);
+        feed(&mut app, PointerPhase::Move, 0.1, puck.x - 40.0, puck.y);
+        assert!(app.key(&KeyChord::plain("escape")).unwrap());
+        app.frame(0.0, 0.0).unwrap();
+        let held = app.viewport.view().eye();
+        assert_ne!(held, eye);
+        feed(&mut app, PointerPhase::Move, 0.2, puck.x - 200.0, puck.y);
+        feed(&mut app, PointerPhase::Up, 0.3, puck.x - 200.0, puck.y);
+        app.frame(0.0, 0.0).unwrap();
+        assert_eq!(app.viewport.view().eye(), held);
+        // The next drag is a new one.
+        let was = app.session.time();
+        feed(&mut app, PointerPhase::Down, 1.0, rect.min.x + 200.0, y);
+        feed(&mut app, PointerPhase::Move, 1.1, rect.min.x + 400.0, y);
+        assert_ne!(app.session.time(), was);
+        feed(&mut app, PointerPhase::Up, 1.2, rect.min.x + 400.0, y);
+        assert!(!app.key(&KeyChord::plain("f5")).unwrap());
+    }
+
+    #[test]
+    fn the_wheel_over_a_panel_leaves_the_camera_alone() {
+        let mut app = null_app("animate");
+        app.frame(0.0, 0.0).unwrap();
+        let mid = |r: ovrig_types::Rect| {
+            ovrig_types::Vec2::new((r.min.x + r.max.x) * 0.5, (r.min.y + r.max.y) * 0.5)
+        };
+        let eye = |app: &App| app.viewport.view().eye();
+        let before = eye(&app);
+        // Off the viewport, over the timeline.
+        app.pointer_at = mid(app.timeline.rect);
+        app.scroll(3.0).unwrap();
+        app.frame(0.0, 0.0).unwrap();
+        assert_eq!(eye(&app), before);
+        // Over the scene it dollies.
+        app.pointer_at = mid(app.viewport.view().rect);
+        app.scroll(3.0).unwrap();
+        app.frame(0.0, 0.0).unwrap();
+        assert_ne!(eye(&app), before);
     }
 
     #[test]

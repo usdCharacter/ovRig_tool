@@ -99,17 +99,26 @@ struct Doc {
     stats: Vec<(Ticket, String)>,
 }
 
+/// What a save goes on to once it is done.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Then {
+    /// Open this stage.
+    Open(String),
+    /// Close the app.
+    Quit,
+}
+
 enum Job {
     None,
     SaveCheck {
         stats: Vec<(Ticket, String)>,
         layers: Vec<String>,
         changed: Vec<String>,
-        then: Option<String>,
+        then: Option<Then>,
     },
     Saving {
         count: usize,
-        then: Option<String>,
+        then: Option<Then>,
     },
     Fetching {
         ticket: Ticket,
@@ -153,7 +162,7 @@ impl Job {
 /// What a question on show is about.
 enum Ask {
     Unsaved {
-        address: String,
+        then: Then,
     },
     Overwrite {
         address: String,
@@ -161,7 +170,7 @@ enum Ask {
     },
     Changed {
         layers: Vec<String>,
-        then: Option<String>,
+        then: Option<Then>,
     },
     Remote,
 }
@@ -551,6 +560,12 @@ impl File {
 
     /// Open: asks first when the stage has unsaved edits.
     fn begin_open(&mut self, ctx: &mut ToolContext<'_>, address: String) {
+        self.leave(ctx, Then::Open(address));
+    }
+
+    /// Leaves the stage for `then`, after asking what to do with the edits
+    /// no file holds yet.
+    fn leave(&mut self, ctx: &mut ToolContext<'_>, then: Then) {
         let dirty: Vec<String> = ctx
             .scene
             .file_layers()
@@ -559,19 +574,27 @@ impl File {
             .map(|l| l.name)
             .collect();
         if dirty.is_empty() {
-            return self.fetch(ctx.session, address);
+            return self.go_on(ctx.session, then);
         }
+        let discard = match &then {
+            Then::Open(address) => format!("opens {} without them", address::name(address)),
+            Then::Quit => "closes ovRig and loses them".to_string(),
+        };
         let question = Question {
             kind: "unsaved",
             text: format!("Save the edits to {} first?", self.doc.name),
-            detail: format!(
-                "Unsaved: {}. Discard opens {} without them.",
-                dirty.join(", "),
-                address::name(&address)
-            ),
+            detail: format!("Unsaved: {}. Discard {discard}.", dirty.join(", ")),
             answers: vec!["Save", "Discard", "Cancel"],
         };
-        self.ask(Ask::Unsaved { address }, question);
+        self.ask(Ask::Unsaved { then }, question);
+    }
+
+    /// Does what the stage was left for.
+    fn go_on(&mut self, session: &mut Session, then: Then) {
+        match then {
+            Then::Open(address) => self.fetch(session, address),
+            Then::Quit => session.quit = true,
+        }
     }
 
     fn fetch(&mut self, session: &mut Session, address: String) {
@@ -591,12 +614,12 @@ impl File {
     /// Save: every layer with unsaved edits, after asking the storage
     /// whether each file is still the one that was opened. `then` is the
     /// stage to open once they are saved.
-    fn start_save(&mut self, ctx: &mut ToolContext<'_>, then: Option<String>) {
+    fn start_save(&mut self, ctx: &mut ToolContext<'_>, then: Option<Then>) {
         let layers = ctx.scene.file_layers();
         let dirty: Vec<&FileLayer> = layers.iter().filter(|l| l.dirty).collect();
         if dirty.is_empty() {
             match then {
-                Some(address) => self.fetch(ctx.session, address),
+                Some(then) => self.go_on(ctx.session, then),
                 None if self.live.joined().is_some() => {
                     ctx.session.said = Some(
                         "Nothing to save: edits made in the session stay in the session".into(),
@@ -644,7 +667,7 @@ impl File {
         };
     }
 
-    fn send_save(&mut self, session: &mut Session, layers: Vec<String>, then: Option<String>) {
+    fn send_save(&mut self, session: &mut Session, layers: Vec<String>, then: Option<Then>) {
         self.job = Job::Saving {
             count: layers.len(),
             then,
@@ -754,8 +777,8 @@ impl File {
             _ => self.browser = None,
         }
         match (ask, index) {
-            (Ask::Unsaved { address }, 0) => self.start_save(ctx, Some(address)),
-            (Ask::Unsaved { address }, 1) => self.fetch(ctx.session, address),
+            (Ask::Unsaved { then }, 0) => self.start_save(ctx, Some(then)),
+            (Ask::Unsaved { then }, 1) => self.go_on(ctx.session, then),
             (Ask::Overwrite { address, temp }, 0) => self.put(ctx.session, address, temp, false),
             (Ask::Overwrite { temp, .. }, _) => {
                 let _ = std::fs::remove_file(temp);
@@ -824,8 +847,8 @@ impl File {
                     self.looked = 0;
                     ctx.session.saves += 1;
                     ctx.session.said = Some(format!("Saved {}", count(saved, "layer")));
-                    if let Some(address) = then {
-                        self.fetch(ctx.session, address);
+                    if let Some(then) = then {
+                        self.go_on(ctx.session, then);
                     }
                 }
                 Some(Err(why)) => self.fail(ctx.session, &why),
@@ -1198,6 +1221,18 @@ impl Tool for File {
             "file.open" => self.run(ctx, "file.open"),
             "file.save" => self.run(ctx, "file.save"),
             "file.save_as" => self.run(ctx, "file.save_as"),
+            // The window's close button.
+            "file.quit" if self.busy() => {
+                ctx.session.said = Some("Still working on the last one".into());
+                Ok(true)
+            }
+            "file.quit" => {
+                if self.ask.is_none() {
+                    self.close();
+                    self.leave(ctx, Then::Quit);
+                }
+                Ok(true)
+            }
             "file.edit_text" => {
                 if self.text.is_open() && self.text.undocked() {
                     // In a window of its own: that window comes forward.
@@ -2234,6 +2269,35 @@ mod tests {
         );
         assert!(bench.dirty().is_empty());
         assert!(bench.has("doc=anim.usda panel=closed"));
+    }
+
+    #[test]
+    fn closing_the_window_asks_about_unsaved_edits() {
+        // Nothing unsaved: it closes.
+        let mut bench = Bench::new("quit");
+        bench.command("file.quit").unwrap();
+        assert!(bench.session.quit);
+        // Cancel stays, and nothing is written.
+        let mut bench = Bench::new("quit_cancel");
+        bench.edit();
+        bench.command("file.quit").unwrap();
+        assert!(bench.has("question=unsaved panel=ask"), "{}", bench.line());
+        assert!(!bench.session.quit);
+        bench.tap("answer:2");
+        assert!(!bench.session.quit && bench.requests.is_empty());
+        assert_eq!(bench.dirty(), ["shot.usda"]);
+        // Save writes the layer, then closes.
+        bench.command("file.quit").unwrap();
+        bench.tap("answer:0");
+        bench.frames(4);
+        assert!(matches!(&bench.requests[0], StageRequest::Save { layers } if layers.len() == 1));
+        assert!(bench.session.quit && bench.dirty().is_empty());
+        // Discard closes without writing.
+        let mut bench = Bench::new("quit_discard");
+        bench.edit();
+        bench.command("file.quit").unwrap();
+        bench.tap("answer:1");
+        assert!(bench.session.quit && bench.requests.is_empty());
     }
 
     #[test]

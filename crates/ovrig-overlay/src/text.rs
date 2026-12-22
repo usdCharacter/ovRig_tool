@@ -61,18 +61,23 @@ pub struct TextField {
     text: String,
     /// The caret, in characters from the start.
     cursor: usize,
+    /// The whole text is selected: the next edit replaces it.
+    all: bool,
     completions: Vec<String>,
     /// How many suggestions to show at most.
     pub shown: usize,
 }
 
 impl TextField {
-    /// A field asking for `label`, holding `text` with the caret at its end.
+    /// A field asking for `label`, holding `text` with the caret at its end
+    /// and all of it selected, so typing replaces it and an arrow key edits
+    /// it.
     pub fn new(label: &str, text: &str) -> TextField {
         TextField {
             label: label.to_string(),
             text: text.to_string(),
             cursor: text.chars().count(),
+            all: !text.is_empty(),
             completions: Vec::new(),
             shown: 6,
         }
@@ -92,6 +97,12 @@ impl TextField {
     pub fn set_text(&mut self, text: &str) {
         self.text = text.to_string();
         self.cursor = text.chars().count();
+        self.all = false;
+    }
+
+    /// Whether the whole text is selected.
+    pub fn all_selected(&self) -> bool {
+        self.all
     }
 
     /// The candidates suggestions are drawn from, in the caller's order.
@@ -142,7 +153,32 @@ impl TextField {
     /// Applies one edit.
     pub fn apply(&mut self, input: &TextInput) -> TextOutcome {
         let count = self.text.chars().count();
+        // A selection is replaced by what is typed, taken out by either
+        // delete key, and dropped by anything else.
+        let selected = std::mem::take(&mut self.all);
+        if selected {
+            match input {
+                TextInput::Insert(_) => self.set_text(""),
+                TextInput::Backspace | TextInput::Delete => {
+                    self.set_text("");
+                    return TextOutcome::Editing;
+                }
+                TextInput::Left => {
+                    self.cursor = 0;
+                    return TextOutcome::Editing;
+                }
+                TextInput::Right => {
+                    self.cursor = count;
+                    return TextOutcome::Editing;
+                }
+                _ => {}
+            }
+        }
         match input {
+            TextInput::SelectAll => {
+                self.all = count > 0;
+                self.cursor = count;
+            }
             TextInput::Insert(text) => {
                 // A field is one line: an input method's newline is not text.
                 let clean: String = text.chars().filter(|c| !c.is_control()).collect();
@@ -260,6 +296,17 @@ impl TextField {
         let width = layout.field.max.x - layout.field.min.x;
         let (shown, caret) = self.visible(width);
         let origin = Vec2::new(layout.field.min.x + 8.0, layout.field.min.y + 6.0);
+        if self.all {
+            // What the next edit replaces, behind it.
+            let lit = Rgba::new(theme::ACTIVE.r, theme::ACTIVE.g, theme::ACTIVE.b, 0.35);
+            let marked = Rect::from_xywh(
+                origin.x - 1.0,
+                layout.field.min.y + 4.0,
+                font::width(&shown, SIZE) + 2.0,
+                ROW - 8.0,
+            );
+            list.rect(marked, 2.0, lit, theme::NONE, layer + 1);
+        }
         list.text(origin, SIZE, theme::TEXT, &shown, layer + 2);
         let before: String = shown.chars().take(caret).collect();
         let x = origin.x + font::width(&before, SIZE);
@@ -295,6 +342,33 @@ mod tests {
 
     fn typed(field: &mut TextField, text: &str) {
         field.apply(&TextInput::Insert(text.into()));
+    }
+
+    #[test]
+    fn a_field_opened_on_a_value_replaces_it_or_edits_it() {
+        let mut field = TextField::new("Value", "12.5");
+        assert!(field.all_selected());
+        typed(&mut field, "3");
+        assert_eq!(field.text(), "3");
+        assert!(!field.all_selected());
+        // An arrow keeps the text, at the end it points to.
+        let mut field = TextField::new("Value", "12.5");
+        field.apply(&TextInput::Right);
+        typed(&mut field, "1");
+        assert_eq!(field.text(), "12.51");
+        let mut field = TextField::new("Value", "12.5");
+        field.apply(&TextInput::Left);
+        typed(&mut field, "-");
+        assert_eq!(field.text(), "-12.5");
+        // Ctrl+A takes it all again; either delete key empties it.
+        for key in [TextInput::Backspace, TextInput::Delete] {
+            let mut field = field.clone();
+            field.apply(&TextInput::SelectAll);
+            field.apply(&key);
+            assert_eq!(field.text(), "");
+            field.apply(&TextInput::SelectAll);
+            assert!(!field.all_selected());
+        }
     }
 
     #[test]
