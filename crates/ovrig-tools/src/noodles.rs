@@ -2505,11 +2505,7 @@ impl Tool for Noodles {
         }
         self.shown = true;
         // The outliner in a window of its own leaves the whole pane.
-        self.area = if ctx.session.undocked.contains(ovrig_core::Panel::Outliner) {
-            viewport.rect
-        } else {
-            outliner::beside(viewport.rect)
-        };
+        self.area = outliner::clear_of(viewport.rect, &ctx.session.undocked);
         if !self.started {
             self.start(ctx);
         }

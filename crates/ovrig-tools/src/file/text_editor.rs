@@ -191,6 +191,8 @@ pub struct TextPanel {
     /// In a window of its own, which it fills, and not docked down the
     /// left of the viewport.
     undocked: bool,
+    /// Its place in the slot it is docked in; `None` at home.
+    slotted: Option<Rect>,
     /// Who had the keyboard when the panel's window lost it.
     kept_keys: Keys,
     /// The pointer is on the docked panel's grip, or holds it.
@@ -272,6 +274,7 @@ impl TextPanel {
             clip: String::new(),
             followed: None,
             undocked: false,
+            slotted: None,
             kept_keys: Keys::Editor,
             grip_hot: false,
             close_hot: false,
@@ -309,6 +312,9 @@ impl TextPanel {
 
     /// The panel's place in its dock.
     fn docked(&self, pane: Rect) -> Rect {
+        if let Some(place) = self.slotted {
+            return place;
+        }
         let mut width = (pane.width() * 0.45)
             .clamp(520.0, 760.0)
             .min(pane.width() - 80.0);
@@ -968,13 +974,16 @@ impl TextPanel {
     /// the stage's changes and live apply.
     pub fn tick(&mut self, ctx: &mut ToolContext<'_>) -> Outcome {
         self.narrow = ctx.session.workspace == "rig.prim_layer"
-            && !ctx.session.undocked.contains(Panel::Outliner);
+            && ctx.session.undocked.at_home(Panel::Outliner);
         self.undocked = ctx.session.undocked.contains(Panel::Text);
+        self.slotted = ctx.session.undocked.placed(Panel::Text, ctx.view.rect);
         if let Some(target) = ctx.session.text_open.take() {
             self.open(ctx, Some(target));
         }
-        // In its own window, the panel takes no room from the viewport.
-        ctx.session.text_dock = match self.open && !self.undocked {
+        // Only down the left does the panel take room from what is there.
+        let left = ctx.session.undocked.slot(Panel::Text);
+        let left = left.is_none_or(|slot| slot.cell().0 == 0);
+        ctx.session.text_dock = match self.open && !self.undocked && left {
             true => self.rect(ctx.view.rect).width(),
             false => 0.0,
         };

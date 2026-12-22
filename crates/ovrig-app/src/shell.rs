@@ -57,7 +57,8 @@ macro_rules! trace {
 }
 
 use crate::script::{self, Step, WindowState};
-use crate::{write_ppm, App, Options, Panel, PanelInput, Present};
+use crate::{write_ppm, App, DockTarget, Options, Panel, PanelInput, Present};
+use ovrig_core::Berth;
 use ovrig_input::{KeyChord, TextInput};
 use ovrig_render::{raster, Image, NativeWindow, PresentOptions};
 use ovrig_types::draw::DrawList;
@@ -420,6 +421,8 @@ struct PanelWin {
     anchor: (f64, f64),
     /// Its flight into its place: from where, to where, and when it left.
     flight: Option<(Place, Place, f64)>,
+    /// The place it flies to.
+    berth: Berth,
     /// The pointer is on the grip.
     hot: bool,
     /// The pointer is on the x.
@@ -434,11 +437,16 @@ struct PanelWin {
 #[derive(Clone, Copy, Debug)]
 struct Carry {
     panel: Panel,
-    /// The pointer has been off the panel's place since it was taken up:
-    /// a window taken up on its place does not lift there at once.
+    /// The pointer has been off the place it was taken up at: a window
+    /// taken up on a place it could dock in does not lift there at once.
     armed: bool,
-    /// Over the panel's place: let go here, it docks.
-    over: bool,
+    /// That place.
+    start: Option<DockTarget>,
+    /// Over a place it docks in when it is let go here.
+    over: Option<Berth>,
+    /// The pointer is on the bar of places: the window hangs under it, its
+    /// top no higher than this on the desktop.
+    under: Option<i32>,
     /// A script carries it: the pointer on the desktop is someone else's.
     scripted: bool,
     /// It was pulled out of the main window by the docked panel's grip:
@@ -844,7 +852,7 @@ impl Shell {
                     self.ledger.failed += 1;
                 }
             }
-            Step::Close | Step::Grab | Step::Carry(..) | Step::Drop => {
+            Step::Close | Step::Grab | Step::Carry(..) | Step::CarryTo(_) | Step::Drop => {
                 println!(
                     "ovrig: FAILED: that step is for a panel's window: name one with `window`"
                 );
@@ -1350,7 +1358,10 @@ impl Shell {
         );
         let icon = Icon::from_rgba(crate::icon::rgba(32), 32, 32).ok();
         let attributes = Window::default_attributes()
-            .with_title(format!("{} \u{2014} ovRig", want.panel.title()))
+            .with_title(format!(
+                "{} \u{2014} ovRig",
+                self.app.session.undocked.title(want.panel)
+            ))
             .with_window_icon(icon)
             .with_decorations(false)
             .with_inner_size(size)
@@ -1416,6 +1427,7 @@ impl Shell {
             grab: (0.0, 0.0),
             anchor: (0.0, 0.0),
             flight: None,
+            berth: Berth::Home,
             hot: false,
             close_hot: false,
             pointer: Vec2::new(0.0, 0.0),
@@ -1590,7 +1602,7 @@ impl Shell {
         let lift = win.lift.at(now);
         let look = GripLook {
             width: full.0,
-            title: win.panel.title(),
+            title: self.app.session.undocked.title(win.panel).to_string(),
             lift: lift.clamp(0.0, 1.0),
             hot: win.hot,
             close: win.panel.closes().then_some(win.close_hot),
@@ -1705,10 +1717,26 @@ impl Shell {
         ))
     }
 
-    /// Where a panel docks, on the desktop: its place in the main window.
-    fn dock_place(&self, panel: Panel) -> Option<Place> {
+    /// A point on the desktop, in the viewport's pixels.
+    fn in_main(&self, at: (f64, f64)) -> Option<Vec2> {
         let main = self.main_place()?;
-        let rect = self.app.dock_place(panel)?;
+        let s = f64::from(self.scale);
+        Some(Vec2::new(
+            ((at.0 - f64::from(main.0)) / s) as f32,
+            ((at.1 - f64::from(main.1)) / s) as f32,
+        ))
+    }
+
+    /// Where a panel would dock with the pointer at `anchor` on the
+    /// desktop.
+    fn dock_target(&self, panel: Panel, anchor: (f64, f64)) -> Option<DockTarget> {
+        self.app.dock_target(panel, self.in_main(anchor)?)
+    }
+
+    /// A place a panel docks in, on the desktop.
+    fn dock_place(&self, panel: Panel, berth: Berth) -> Option<Place> {
+        let main = self.main_place()?;
+        let rect = self.app.dock_place(panel, berth)?;
         let s = self.scale;
         Some((
             main.0 + (rect.min.x * s).round() as i32,
@@ -1758,9 +1786,7 @@ impl Shell {
                 }
             }
         }
-        let armed = self
-            .dock_place(panel)
-            .is_none_or(|place| !chrome::over(place, anchor, chrome::SLOT_MARGIN));
+        let start = self.dock_target(panel, anchor);
         let win = &mut self.panels[index];
         win.grab = grab;
         win.anchor = anchor;
@@ -1771,8 +1797,10 @@ impl Shell {
         win.window.set_min_inner_size(None::<PhysicalSize<u32>>);
         self.carry = Some(Carry {
             panel,
-            armed,
-            over: false,
+            armed: start.is_none(),
+            start,
+            over: None,
+            under: None,
             scripted,
             main: false,
             contact: None,
@@ -1787,36 +1815,41 @@ impl Shell {
             return;
         };
         let panel = self.panels[index].panel;
-        let place = self.dock_place(panel);
-        let on_place = place.is_some_and(|p| chrome::over(p, anchor, chrome::SLOT_MARGIN));
-        carry.armed |= !on_place;
-        let over = carry.armed && on_place;
+        let target = self.dock_target(panel, anchor);
+        // Along the bar it was taken up on is not off it yet.
+        carry.armed |= match (target, carry.start) {
+            (Some(now), Some(start)) => now != start && !(now.by_bar && start.by_bar),
+            _ => true,
+        };
+        let over = target.filter(|_| carry.armed).map(|t| t.berth);
+        let bar = self.app.dock_bar();
+        let on_bar = |at: Vec2| at.x >= bar.min.x && at.x < bar.max.x && at.y < bar.max.y + 8.0;
+        let under = self.in_main(anchor).filter(|at| carry.armed && on_bar(*at));
+        let main = self.main_place();
+        carry.under = main
+            .filter(|_| under.is_some())
+            .map(|m| m.1 + ((bar.max.y + 8.0) * self.scale).round() as i32);
         let on_main = self
             .main_place()
             .is_some_and(|p| chrome::over(p, anchor, 0.0));
         let win = &mut self.panels[index];
         win.anchor = anchor;
-        if over != carry.over {
-            carry.over = over;
-            let (to, seconds, ease) = if over {
+        let lifted = over.is_some();
+        let was = std::mem::replace(&mut carry.over, over);
+        if lifted != was.is_some() {
+            let (to, seconds, ease) = if lifted {
                 (1.0, chrome::LIFT_SECONDS, Ease::Out)
             } else {
                 (0.0, chrome::SPRING_SECONDS, Ease::Spring)
             };
             win.lift = win.lift.toward(to, now, seconds, ease);
             if win.hwnd != 0 {
-                os::border(win.hwnd, !over);
+                os::border(win.hwnd, !lifted);
             }
         }
         self.carry = Some(carry);
-        let hint = if over {
-            Some((panel, 1.0))
-        } else if on_main {
-            Some((panel, 0.0))
-        } else {
-            None
-        };
-        self.app.set_dock_hint(hint);
+        let shown = on_main || lifted;
+        self.app.set_dock_hint(shown.then_some((panel, over)));
         self.place_panel(index, now);
     }
 
@@ -1828,20 +1861,23 @@ impl Shell {
         let Some(carry) = self.carry.take() else {
             return;
         };
-        let to = self.dock_place(carry.panel);
+        let to = carry
+            .over
+            .and_then(|berth| Some((berth, self.dock_place(carry.panel, berth)?)));
         let win = &mut self.panels[index];
         win.hot = false;
         win.cursor = CursorIcon::Default;
         win.window.set_cursor(CursorIcon::Default);
         match to {
-            Some(to) if carry.over => {
+            Some((berth, to)) => {
                 let full = self.panel_full(carry.panel);
                 let win = &mut self.panels[index];
                 let from = win.place.unwrap_or_else(|| {
                     chrome::carried(win.anchor, win.grab, full, chrome::scale(win.lift.at(now)))
                 });
                 win.flight = Some((from, to, now));
-                self.app.set_dock_hint(Some((carry.panel, 1.0)));
+                win.berth = berth;
+                self.app.set_dock_hint(Some((carry.panel, Some(berth))));
             }
             _ => {
                 win.lift = win
@@ -1862,13 +1898,18 @@ impl Shell {
     fn place_panel(&mut self, index: usize, now: f64) {
         let full = self.panel_full(self.panels[index].panel);
         let win = &self.panels[index];
-        let carried = self.carry.is_some_and(|c| c.panel == win.panel);
-        let place = match win.flight {
+        let carry = self.carry.filter(|c| c.panel == win.panel);
+        let carried = carry.is_some();
+        let mut place = match win.flight {
             Some((from, to, start)) => {
                 chrome::between(from, to, ((now - start) / chrome::FLIGHT_SECONDS) as f32)
             }
             None => chrome::carried(win.anchor, win.grab, full, chrome::scale(win.lift.at(now))),
         };
+        // It does not cover the tiles it is to be let go on.
+        if let Some(under) = carry.and_then(|c| c.under) {
+            place.1 = place.1.max(under);
+        }
         let resting = win.flight.is_none() && !win.lift.moving(now) && win.lift.target() == 0.0;
         if !carried && resting && win.place.is_none() {
             // Put down at its own size: it was never lifted.
@@ -1904,7 +1945,9 @@ impl Shell {
             if let Some((_, _, start)) = win.flight {
                 if now - start >= chrome::FLIGHT_SECONDS {
                     self.app.set_dock_hint(None);
+                    let (panel, berth) = (win.panel, win.berth);
                     self.close_panel(index);
+                    self.app.dock_in(panel, berth);
                     continue;
                 }
             } else if !win.lift.moving(now) && win.place.is_none() {
@@ -2003,7 +2046,7 @@ impl Shell {
                 if carried && event.logical_key == Key::Named(NamedKey::Escape) {
                     // Escape puts it down where it is.
                     if let Some(carry) = self.carry.as_mut() {
-                        carry.over = false;
+                        carry.over = None;
                     }
                     return self.let_go(index);
                 }
@@ -2204,6 +2247,15 @@ impl Shell {
                     Err(_) => grab,
                 };
                 self.take_up(index, grab, anchor, true);
+            }
+            Step::CarryTo(berth) => {
+                let tile = self.app.dock_tile(*berth);
+                let pane = self.app.view_size();
+                let step = Step::Carry(
+                    (tile.min.x + tile.max.x) / 2.0 / pane.0 as f32,
+                    (tile.min.y + tile.max.y) / 2.0 / pane.1 as f32,
+                );
+                return self.play_in_panel(now, panel, &step);
             }
             Step::Carry(x, y) => match (self.carry, self.main_place()) {
                 (Some(carry), Some(main)) if carry.panel == panel => {

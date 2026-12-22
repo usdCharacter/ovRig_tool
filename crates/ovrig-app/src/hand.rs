@@ -463,7 +463,10 @@ impl App {
         // Hidden with its workspace, a panel's window takes nothing.
         if let Some(panel) = window {
             let shown = |w: &crate::PanelWindow| w.panel == panel && w.shown;
-            if !self.panel_windows().iter().any(shown) {
+            // One that is docked can be docked elsewhere.
+            let docked = &self.session.undocked.docked;
+            let docks = matches!(hand.act, Act::Dock(_)) && docked.iter().any(|d| d.panel == panel);
+            if !docks && !self.panel_windows().iter().any(shown) {
                 return Err(format!("There is no {} window on show.", panel.name()));
             }
         }
@@ -544,9 +547,9 @@ impl App {
                 }
                 self.press(window, chord)?;
             }
-            Act::Dock => {
+            Act::Dock(berth) => {
                 if let Some(panel) = window {
-                    self.dock(panel);
+                    self.dock_in(panel, *berth);
                 }
             }
         }
@@ -737,7 +740,7 @@ mod tests {
     fn change(bench: &mut Bench, given: &str) -> Said<String> {
         let order = ovrig_tools::remodel::read(&Json::parse(given).unwrap())?;
         let app = &mut bench.app;
-        let done = app.host.order(&order, &app.session, &app.viewport);
+        let done = app.host.order(&order, &mut app.session, &app.viewport);
         app.viewport.remodel.clone_from(app.host.remodel());
         bench.frames(3);
         done

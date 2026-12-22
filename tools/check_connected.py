@@ -2,7 +2,7 @@
 """Hold every interaction to a connection the assistant and its panels have.
 
 What a user can do in ovRig the assistant can do, and a panel it builds can be
-wired to; and the UI it finds there it can change. Four rules, each stated in docs/architecture.md:
+wired to; and the UI it finds there it can change. Five rules, each stated in docs/architecture.md:
 
 * Stage edits. Every variant of ovrig-core's `Command`, and of each `*Edit`
   enum in ovrig-types, is made by an op of `edit_stage`
@@ -18,6 +18,11 @@ wired to; and the UI it finds there it can change. Four rules, each stated in do
   viewport's buttons puts the assistant's changes in it (`changed.drew`,
   `drew_window` or `remodel`), hotkeys are read as changed, and every field of
   a change is one of `change_ui`.
+* Panes. What a tool puts over the viewport has the frame every pane has: a
+  `Panel` of ovrig-core that the tool gives in `windows`, shows docked with
+  `show_docked` (its grip, which pulls it out, and its x) and has in the slot
+  it is docked in with `placed`. `frameless` in connections.json names those
+  that go without.
 
 connections.json names what is left out on purpose, each with its reason. One
 that no longer leaves anything out is an error.
@@ -65,6 +70,8 @@ VARIANT_RE = re.compile(r"(?m)^    ([A-Z]\w*)")
 METHOD_RE = re.compile(r"(?m)^    pub fn (\w+)\s*\(([^{;]*?)\)\s*(?:->[^{;]*)?\{")
 INPUT_RE = re.compile(r"\b(PointerSample|KeyChord|TextInput|PanelInput|Gesture)\b|\blines: f32")
 COMMAND_RE = re.compile(r'"([a-z_]+(?:\.[a-z_0-9]+)+)(\.?)"')
+CLAIM_RE = re.compile(r"\bclaims\.(?:push|extend)\(")
+FRAME = ("fn windows(", ".show_docked(", ".placed(")
 ON_COMMAND_RE = re.compile(r"(?m)^    fn on_command\b")
 
 
@@ -161,9 +168,26 @@ def check_ui(root: Path) -> list[tuple[str, str]]:
     return errors
 
 
+def check_panes(root: Path) -> list[tuple[str, str]]:
+    """The tools that take room over the viewport without the frame of a pane."""
+    errors = []
+    base = root / TOOLS
+    for path in sorted(base.glob("*.rs")):
+        # A tool's own files are part of it.
+        parts = [path, *sorted((base / path.stem).glob("*.rs"))]
+        text = "\n".join(source(root, p.relative_to(root).as_posix()) for p in parts)
+        if not CLAIM_RE.search(text) or not re.search(r"(?m)^impl Tool for", text):
+            continue
+        missing = [word for word in FRAME if word not in text]
+        if missing:
+            errors.append((path.stem, "is a pane without the frame of the others: it has no " + ", ".join(missing)))
+    return errors
+
+
 def audit(root: Path) -> list[str]:
-    exempt = json.loads((root / "connections.json").read_text(encoding="utf-8"))["exempt"]
-    found = check_edits(root) + check_input(root) + check_commands(root) + check_ui(root)
+    left_out = json.loads((root / "connections.json").read_text(encoding="utf-8"))
+    exempt = {**left_out["exempt"], **left_out.get("frameless", {})}
+    found = check_panes(root) + check_edits(root) + check_input(root) + check_commands(root) + check_ui(root)
     errors = [f"{name}: {why}" for name, why in found if name not in exempt]
     for name, reason in exempt.items():
         if not reason.strip():
@@ -171,6 +195,9 @@ def audit(root: Path) -> list[str]:
         if name not in dict(found):
             errors.append(f"connections.json leaves out {name}, which is connected or gone")
     return errors
+
+
+PANE = "impl Tool for B {\n    fn draw(&mut self) { viewport.claims.push(r); }\n}\n"
 
 
 def self_test() -> int:
@@ -207,6 +234,9 @@ def self_test() -> int:
         "button without a name": ({REMODEL: 'pub const VIEW: [&str; 1] = ["undo"];\n'}, 1),
         "hotkeys as made": ({HOST: "impl Host {\n    fn k(&self) { InputMap::default(); }\n}\n"}, 1),
         "change not taken": ({GIVEN: "pub struct Given {\n    pub hide: bool,\n    pub font: u32,\n}\n"}, 1),
+        "pane without the frame": ({f"{TOOLS}/b.rs": PANE}, 1),
+        "pane without it for a reason": ({f"{TOOLS}/b.rs": PANE, "connections.json": '{"exempt": {}, "frameless": {"b": "why"}}'}, 0),
+        "pane with the frame": ({f"{TOOLS}/b.rs": PANE + "impl B {\n    fn windows(&self) { p.placed(b); p.show_docked(b); }\n}\n"}, 0),
         "left out for nothing": ({"connections.json": '{"exempt": {"a.key": "why"}}'}, 1),
     }
     failures = 0

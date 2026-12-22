@@ -36,15 +36,18 @@
 //! curves keep each curve as it was before its first edit here: shown,
 //! they draw grey beneath the curves, and Swap exchanges the two.
 //!
+//! Like every pane it has a grip across its top, which pulls it out into a
+//! window of its own and docks it again, and an x on the grip's line.
+//!
 //! Splines keep tangents and extrapolation; time samples move, key and
 //! delete but have neither, and stay samples ([`Scene::curve`]).
 //!
 //! Replaces: graphEditorModel, graphEditorUI, graphModel, graphCanvas, graphScreen, pathCurveModel.
 
 use crate::{picker, Tool, ToolContext, ToolInfo};
-use ovrig_core::{Command, SelectMode, Session, Transaction};
+use ovrig_core::{Command, Panel, SelectMode, Session, Transaction};
 use ovrig_input::{Gesture, TextInput};
-use ovrig_overlay::{layers, theme, MenuItem, TextField, TextOutcome};
+use ovrig_overlay::{grip, layers, theme, MenuItem, TextField, TextOutcome};
 use ovrig_scene::Scene;
 use ovrig_types::draw::DrawList;
 use ovrig_types::{
@@ -453,6 +456,14 @@ pub struct GraphEditor {
     missing: usize,
     // Sits in a lane on the timeline's frame axis and leaves the scene.
     docked: bool,
+    // In a window of its own, which it fills.
+    undocked: bool,
+    // Its place in the slot it is docked in, and whether that is a lane all
+    // along the timeline; `None` at home, floating or in its lane.
+    slotted: Option<(Rect, bool)>,
+    // The pointer is on the docked editor's grip, or on its x.
+    grip_hot: bool,
+    close_hot: bool,
     buffers: Vec<Buffer>,
     show_buffers: bool,
     samples: Vec<Samples>,
@@ -542,6 +553,25 @@ pub fn dock_plot(pane: Rect) -> Rect {
         min: Vec2::new(pane.min.x + ovrig_timeline::EDGE, pane.min.y + TOP),
         max: Vec2::new(pane.max.x - ovrig_timeline::EDGE, pane.max.y - 6.0),
     }
+}
+
+/// The docked editor's place: its lane, and its grip on top of that.
+fn dock_place(view: Rect) -> Rect {
+    let mut place = dock_pane(view);
+    place.min.y = (place.min.y - grip::HEIGHT).max(view.min.y);
+    place
+}
+
+/// The floating editor's place: the whole viewport, below the main
+/// window's tab, which hangs over the corner.
+fn float_place(view: Rect) -> Rect {
+    let top = grip::TAB_DROP.min(view.height() / 2.0);
+    Rect::from_xywh(
+        view.min.x,
+        view.min.y + top,
+        view.width(),
+        view.height() - top,
+    )
 }
 
 fn span(a: Vec2, b: Vec2) -> Rect {
@@ -659,13 +689,116 @@ impl GraphEditor {
         self.note.as_deref()
     }
 
-    /// The editor's pane and the plot in it, for a viewport `view`.
+    /// Whether it is in a lane all along the timeline, whose frame axis is
+    /// then its own.
+    fn lane(&self) -> bool {
+        !self.undocked && self.slotted.map_or(self.docked, |(_, lane)| lane)
+    }
+
+    /// Whether it floats over the whole viewport.
+    fn floats(&self) -> bool {
+        !self.undocked && !self.docked && self.slotted.is_none()
+    }
+
+    /// The editor's place in a viewport `view`, its grip across the top; in
+    /// a window of its own, `view` is that window's room.
+    fn place(&self, view: Rect) -> Rect {
+        match self.slotted {
+            _ if self.undocked => view,
+            Some((place, _)) => place,
+            None if self.docked => dock_place(view),
+            None => float_place(view),
+        }
+    }
+
+    /// The editor's pane under its grip and the plot in it, for a viewport
+    /// or a window `view`.
     pub fn layout(&self, view: Rect) -> (Rect, Rect) {
-        if self.docked {
-            let pane = dock_pane(view);
-            (pane, dock_plot(pane))
-        } else {
-            (view, plot_of(view))
+        let place = self.place(view);
+        // The window shell draws a window's grip.
+        let pane = match self.undocked {
+            true => place,
+            false => grip::split(place).1,
+        };
+        let plot = match self.lane() {
+            true => dock_plot(pane),
+            false => plot_of(pane),
+        };
+        (pane, plot)
+    }
+
+    /// Reads where the editor is from the session.
+    fn settle(&mut self, session: &Session, view: Rect) {
+        let panels = &session.undocked;
+        let was = (self.undocked, self.lane());
+        self.undocked = panels.contains(Panel::Graph);
+        self.grip_hot = panels.hot == Some(Panel::Graph);
+        self.close_hot = panels.close_hot == Some(Panel::Graph);
+        if !self.undocked {
+            self.slotted = panels.placed(Panel::Graph, view).map(|place| {
+                let along = place.width() >= view.width() - 1.0;
+                (place, along && place.max.y >= view.max.y - 1.0)
+            });
+        }
+        if was != (self.undocked, self.lane()) {
+            self.moved();
+        }
+    }
+
+    /// It is somewhere else: what was laid out there is not any more.
+    fn moved(&mut self) {
+        self.drag = None;
+        self.typing = None;
+        self.frame = None;
+        self.preview.clear();
+        self.samples.clear();
+        self.buffer_samples.clear();
+    }
+
+    fn toggle(&mut self) {
+        self.open = !self.open;
+        self.drag = None;
+        self.note = None;
+        self.frame = None;
+        self.typing = None;
+        self.preview.clear();
+        self.framed_for.clear();
+    }
+
+    /// The plot is wide enough for the tangent bar, and it is not in the
+    /// low lane.
+    fn has_bar(&self, plot: Rect) -> bool {
+        let last = Self::bar_rects(plot).last().map_or(0.0, |(_, r)| r.max.x);
+        !self.lane() && last <= plot.max.x
+    }
+
+    /// Reads the curves where they may have changed, and draws the editor.
+    fn paint(&mut self, ctx: &mut ToolContext<'_>, list: &mut DrawList) {
+        // A drag holds the curves still: see `gesture`.
+        if self.drag.is_none() {
+            self.refresh_if_stale(ctx.session, ctx.scene);
+        }
+        let frame = self.frame_or_default(ctx.session);
+        let (pane, plot) = self.layout(ctx.view.rect);
+        self.resample(ctx.scene, &frame, plot);
+        self.draw_graph(ctx.session, list, pane, plot);
+    }
+
+    /// Where something on the editor laid out in `view` is: `grip` and
+    /// `close`.
+    fn find(&self, view: Rect, what: &str) -> Option<Vec2> {
+        if !self.open {
+            return None;
+        }
+        let (pane, _) = self.layout(view);
+        let close = grip::close_over(pane);
+        match what {
+            "grip" if !self.undocked => Some(grip::pill(self.place(view))),
+            "close" => Some(Vec2::new(
+                (close.min.x + close.max.x) / 2.0,
+                (close.min.y + close.max.y) / 2.0,
+            )),
+            _ => None,
         }
     }
 
@@ -885,7 +1018,7 @@ impl GraphEditor {
         let mut frame = self
             .frame
             .unwrap_or_else(|| Frame::around(0.0, 1.0, -1.0, 1.0));
-        if self.docked {
+        if self.lane() {
             // Docked, the frames across are the timeline's, always.
             frame.t0 = session.range.start;
             frame.t1 = session.range.end.max(session.range.start + 1.0);
@@ -1950,12 +2083,31 @@ impl GraphEditor {
         let Some(frame) = self.frame else {
             return;
         };
-        if !self.docked {
+        if self.floats() {
             list.dim_scene = list.dim_scene.max(0.6);
+            // Up to the viewport's top, whose corners the tab hangs over.
+            let over = pane.min.y - grip::HEIGHT - grip::TAB_DROP;
+            let over = Rect::from_xywh(pane.min.x, over, pane.width(), grip::TAB_DROP);
+            list.rect(over, 0.0, theme::PANEL, theme::NONE, LAYER);
         }
         list.rect(pane, 0.0, theme::PANEL, theme::NONE, LAYER);
+        if !self.undocked {
+            let look = grip::Look {
+                title: Panel::Graph.title(),
+                hot: self.grip_hot,
+                lift: 0.0,
+                close: Some(self.close_hot),
+            };
+            let strip = Rect::from_xywh(
+                pane.min.x,
+                pane.min.y - grip::HEIGHT,
+                pane.width(),
+                grip::HEIGHT,
+            );
+            grip::draw(list, strip, 0.0, &look, LAYER + 1);
+        }
         list.rect(plot, 0.0, theme::NONE, theme::LINE, LAYER + 1);
-        Self::draw_grid(list, &frame, pane, plot, self.docked);
+        Self::draw_grid(list, &frame, pane, plot, self.lane());
         // The current frame.
         let now = session.time();
         if now >= frame.t0 && now <= frame.t1 {
@@ -2080,7 +2232,7 @@ impl GraphEditor {
             );
             list.text(at, 11.0, theme::TEXT, &text, LAYER + 3);
         }
-        if !self.docked {
+        if self.has_bar(plot) {
             self.draw_bar(list, plot);
         }
         if let Some(typing) = &self.typing {
@@ -2162,13 +2314,13 @@ impl GraphEditor {
             },
             Drag::Pan { last } => {
                 // Docked, the frames across are the timeline's to move.
-                let across = if self.docked { 0.0 } else { at.x - last.x };
+                let across = if self.lane() { 0.0 } else { at.x - last.x };
                 frame.pan(plot, Vec2::new(across, at.y - last.y));
                 self.frame = Some(*frame);
                 Drag::Pan { last: at }
             }
             Drag::Zoom { start, last } => {
-                let time_scale = if self.docked {
+                let time_scale = if self.lane() {
                     1.0
                 } else {
                     (-f64::from(at.x - last.x) * 0.01).exp()
@@ -2197,7 +2349,13 @@ impl GraphEditor {
         let typing = self.typing.as_ref().map_or("none", |t| t.field.label());
         let mut words = vec![
             if self.open { "open" } else { "closed" }.to_string(),
-            if self.docked { "docked" } else { "floating" }.to_string(),
+            match self.slotted {
+                _ if self.undocked => "window",
+                Some(_) => "slot",
+                None if self.docked => "docked",
+                None => "floating",
+            }
+            .to_string(),
             format!("curves={}", names.len()),
             format!("keys={keys}"),
             format!("selected={}", selected.len()),
@@ -2395,7 +2553,7 @@ impl Tool for GraphEditor {
                 ),
                 MenuItem::new(
                     "graph_editor.dock",
-                    pick(self.docked, "Float over the scene", "Dock on the timeline"),
+                    pick(self.lane(), "Float over the scene", "Dock on the timeline"),
                 ),
             ],
         ));
@@ -2411,13 +2569,7 @@ impl Tool for GraphEditor {
             return Ok(false);
         }
         if rest == "toggle" {
-            self.open = !self.open;
-            self.drag = None;
-            self.note = None;
-            self.frame = None;
-            self.typing = None;
-            self.preview.clear();
-            self.framed_for.clear();
+            self.toggle();
             return Ok(true);
         }
         if !self.open {
@@ -2507,13 +2659,14 @@ impl Tool for GraphEditor {
             "weighted" => self.fixed_length = !self.fixed_length,
             "active_layer" => self.press_bar(ctx, BarButton::Layers),
             "dock" => {
-                self.docked = !self.docked;
-                self.drag = None;
-                self.typing = None;
-                self.frame = None;
-                self.preview.clear();
-                self.samples.clear();
-                self.buffer_samples.clear();
+                // Out of its window or its slot too, to the lane or to
+                // float.
+                self.docked = !self.lane();
+                ctx.session.undocked.dock(Panel::Graph);
+                ctx.session.undocked.set_slot(Panel::Graph, None);
+                self.undocked = false;
+                self.slotted = None;
+                self.moved();
             }
             _ => return Ok(false),
         }
@@ -2522,10 +2675,145 @@ impl Tool for GraphEditor {
     }
 
     fn on_gesture(&mut self, ctx: &mut ToolContext<'_>, gesture: &Gesture) -> Result<bool> {
+        self.settle(ctx.session, ctx.view.rect);
+        if self.undocked {
+            return Ok(false);
+        }
+        self.gesture(ctx, gesture)
+    }
+
+    fn windows(&self) -> &'static [Panel] {
+        &[Panel::Graph]
+    }
+
+    fn window_shown(&self, session: &Session, panel: Panel) -> bool {
+        panel == Panel::Graph && self.open && Self::on(session)
+    }
+
+    fn draw_window(
+        &mut self,
+        ctx: &mut ToolContext<'_>,
+        panel: Panel,
+        list: &mut DrawList,
+    ) -> Result<()> {
+        if panel == Panel::Graph && self.undocked && self.open && Self::on(ctx.session) {
+            self.paint(ctx, list);
+        }
+        Ok(())
+    }
+
+    fn window_gesture(
+        &mut self,
+        ctx: &mut ToolContext<'_>,
+        panel: Panel,
+        gesture: &Gesture,
+    ) -> Result<bool> {
+        if panel != Panel::Graph || !self.undocked {
+            return Ok(false);
+        }
+        self.gesture(ctx, gesture)
+    }
+
+    fn window_wants_text(&self, panel: Panel) -> bool {
+        panel == Panel::Graph && self.undocked && self.typing.is_some()
+    }
+
+    fn window_text(
+        &mut self,
+        ctx: &mut ToolContext<'_>,
+        panel: Panel,
+        input: &TextInput,
+    ) -> Result<bool> {
+        if panel != Panel::Graph || !self.undocked {
+            return Ok(false);
+        }
+        self.typed(ctx, input)
+    }
+
+    fn window_target(&mut self, panel: Panel, rect: Rect, what: &str) -> Option<Vec2> {
+        (panel == Panel::Graph && self.undocked)
+            .then(|| self.find(rect, what))
+            .flatten()
+    }
+
+    fn target(&mut self, pane: Rect, what: &str) -> Option<Vec2> {
+        (!self.undocked).then(|| self.find(pane, what)).flatten()
+    }
+
+    fn draw(&mut self, ctx: &mut ToolContext<'_>, viewport: &mut Viewport) -> Result<()> {
+        let view = ctx.view.rect;
+        self.settle(ctx.session, view);
+        if !Self::on(ctx.session) || !self.open {
+            if self.drag.take().is_some() {
+                let _ = ctx.scene.preview_curves(&[]);
+            }
+            self.typing = None;
+            self.preview.clear();
+            return Ok(());
+        }
+        // In its own window it is drawn there.
+        if self.undocked {
+            return Ok(());
+        }
+        self.paint(ctx, &mut viewport.editor_overlay);
+        let place = self.place(view);
+        let mut opens = place;
+        if self.floats() {
+            // It covers the scene: the strip over its grip is not free.
+            viewport.claims.push(view);
+            opens.max = Vec2::new(
+                place.min.x + place.width() * 0.6,
+                place.min.y + place.height() * 0.6,
+            );
+        } else {
+            viewport.claims.push(place);
+        }
+        ctx.session.undocked.show_docked(Panel::Graph, place, opens);
+        Ok(())
+    }
+
+    fn wants_text(&self) -> bool {
+        self.typing.is_some() && !self.undocked
+    }
+
+    fn on_text(&mut self, ctx: &mut ToolContext<'_>, input: &TextInput) -> Result<bool> {
+        self.typed(ctx, input)
+    }
+
+    fn describe(&self) -> Option<String> {
+        Some(self.summary())
+    }
+}
+
+impl GraphEditor {
+    /// A gesture in the viewport or in the editor's own window.
+    fn gesture(&mut self, ctx: &mut ToolContext<'_>, gesture: &Gesture) -> Result<bool> {
         if !Self::on(ctx.session) || !self.open {
             return Ok(false);
         }
         let (pane, plot) = self.layout(ctx.view.rect);
+        // Its grip's x closes it, and nothing goes through the rest of the
+        // strip to the scene.
+        let strip = match self.floats() {
+            true => ctx.view.rect,
+            false => self.place(ctx.view.rect),
+        };
+        if let Gesture::Tap { position, .. } = gesture {
+            if grip::close_over(pane).contains(*position) {
+                self.toggle();
+                return Ok(true);
+            }
+        }
+        if let Gesture::Tap { position, .. }
+        | Gesture::DragBegin {
+            point: ovrig_input::StrokePoint { position, .. },
+            ..
+        } = gesture
+        {
+            if strip.contains(*position) && !pane.contains(*position) {
+                return Ok(true);
+            }
+        }
         // Nothing but this drag changes the curves while it lasts, so the
         // scene is not asked for them again on every move of the pen.
         let moving = self.drag.is_some() && matches!(gesture, Gesture::Drag { .. });
@@ -2557,7 +2845,7 @@ impl Tool for GraphEditor {
                     self.open_field(field);
                     return Ok(true);
                 }
-                if !self.docked {
+                if self.has_bar(plot) {
                     if let Some((button, _)) = Self::bar_rects(plot)
                         .into_iter()
                         .find(|(_, rect)| rect.contains(*position))
@@ -2681,7 +2969,7 @@ impl Tool for GraphEditor {
                     return Ok(false);
                 }
                 let s = 1.0 / f64::from(scale.max(0.01));
-                if self.docked {
+                if self.lane() {
                     frame.pan(plot, Vec2::new(0.0, pan.y));
                     frame.zoom(plot, *center, 1.0, s);
                 } else {
@@ -2700,32 +2988,8 @@ impl Tool for GraphEditor {
         }
     }
 
-    fn draw(&mut self, ctx: &mut ToolContext<'_>, viewport: &mut Viewport) -> Result<()> {
-        if !Self::on(ctx.session) || !self.open {
-            if self.drag.take().is_some() {
-                let _ = ctx.scene.preview_curves(&[]);
-            }
-            self.typing = None;
-            self.preview.clear();
-            return Ok(());
-        }
-        // A drag holds the curves still: see `on_gesture`.
-        if self.drag.is_none() {
-            self.refresh_if_stale(ctx.session, ctx.scene);
-        }
-        let frame = self.frame_or_default(ctx.session);
-        let (pane, plot) = self.layout(ctx.view.rect);
-        self.resample(ctx.scene, &frame, plot);
-        self.draw_graph(ctx.session, &mut viewport.editor_overlay, pane, plot);
-        viewport.claims.push(pane);
-        Ok(())
-    }
-
-    fn wants_text(&self) -> bool {
-        self.typing.is_some()
-    }
-
-    fn on_text(&mut self, ctx: &mut ToolContext<'_>, input: &TextInput) -> Result<bool> {
+    /// What the keyboard typed into the open field.
+    fn typed(&mut self, ctx: &mut ToolContext<'_>, input: &TextInput) -> Result<bool> {
         let Some(typing) = self.typing.as_mut() else {
             return Ok(false);
         };
@@ -2741,10 +3005,6 @@ impl Tool for GraphEditor {
             TextOutcome::Cancelled => self.typing = None,
         }
         Ok(true)
-    }
-
-    fn describe(&self) -> Option<String> {
-        Some(self.summary())
     }
 }
 
@@ -2854,9 +3114,11 @@ mod tests {
     }
 
     fn key_screen(tool: &GraphEditor, r: &Rig, time: f64, value: f64) -> Vec2 {
-        tool.frame()
-            .unwrap()
-            .to_screen(plot_of(r.view.rect), time, value)
+        tool.frame().unwrap().to_screen(
+            plot_of(grip::split(float_place(r.view.rect)).1),
+            time,
+            value,
+        )
     }
 
     #[test]
@@ -2947,7 +3209,10 @@ mod tests {
         assert!(tool.on_gesture(&mut ctx(&mut r), &tap).unwrap());
         assert_eq!(tool.selected(), &[(attribute, 10.0)]);
         // About three frames right and one value unit down.
-        let (ft, fv) = tool.frame().unwrap().per_pixel(plot_of(r.view.rect));
+        let (ft, fv) = tool
+            .frame()
+            .unwrap()
+            .per_pixel(plot_of(grip::split(float_place(r.view.rect)).1));
         let to = Vec2::new(at.x + (3.2 / ft) as f32, at.y + (1.0 / fv) as f32);
         drag(&mut tool, &mut r, at, to, Modifiers::default());
         let keys = r.scene.curve_keys(attribute);
@@ -2958,7 +3223,10 @@ mod tests {
         // Far left with Shift: only along time, and it stops a frame after
         // the first key.
         assert!(command(&mut tool, &mut r, "graph_editor.frame_all"));
-        let (ft, _) = tool.frame().unwrap().per_pixel(plot_of(r.view.rect));
+        let (ft, _) = tool
+            .frame()
+            .unwrap()
+            .per_pixel(plot_of(grip::split(float_place(r.view.rect)).1));
         let at = key_screen(&tool, &r, 13.0, keys[1].value);
         let to = Vec2::new(at.x - (30.0 / ft) as f32, at.y + 3.0);
         let shift = Modifiers {
@@ -2976,7 +3244,7 @@ mod tests {
     fn a_marquee_selects_and_delete_removes() {
         let mut r = rig();
         let (mut tool, attribute) = keyed(&mut r);
-        let plot = plot_of(r.view.rect);
+        let plot = plot_of(grip::split(float_place(r.view.rect)).1);
         drag(
             &mut tool,
             &mut r,
@@ -2997,7 +3265,7 @@ mod tests {
         let mut r = rig();
         let (mut tool, attribute) = keyed(&mut r);
         tool.select(SelectMode::Replace, &[(attribute, 1.0)]);
-        let plot = plot_of(r.view.rect);
+        let plot = plot_of(grip::split(float_place(r.view.rect)).1);
         let bar = GraphEditor::bar_rects(plot);
         assert_eq!(bar.len(), Tangent::ALL.len() + 4);
         let centre = |button: BarButton| {
@@ -3291,7 +3559,10 @@ mod tests {
         let mut r = rig();
         let (mut tool, attribute) = keyed(&mut r);
         let from = key_screen(&tool, &r, 10.0, 5.0);
-        let (ft, fv) = tool.frame().unwrap().per_pixel(plot_of(r.view.rect));
+        let (ft, fv) = tool
+            .frame()
+            .unwrap()
+            .per_pixel(plot_of(grip::split(float_place(r.view.rect)).1));
         let to = Vec2::new(from.x - (3.0 / ft) as f32, from.y - (1.0 / fv) as f32);
         let begin = Gesture::DragBegin {
             device: PointerDevice::Pen,

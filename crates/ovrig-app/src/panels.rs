@@ -21,11 +21,15 @@
 //! undocked editor shows without waiting for the main window's next
 //! frame.
 //!
-//! A window carried by its grip back onto its panel's place docks the
-//! panel, and so does closing the window ([`App::dock`]).
+//! A window carried by its grip over the main one can dock in any of its
+//! slots ([`ovrig_core::Slot`]): a bar across the viewport's top has a
+//! tile for each and one for the panel's home, and the viewport's sides
+//! and the home itself take it too ([`App::dock_target`]). Where it would
+//! go lights up, and let go there it docks ([`App::dock_in`]). Closing the
+//! window docks the panel where it last was ([`App::dock`]).
 
 use crate::{App, Held};
-use ovrig_core::Panel;
+use ovrig_core::{Berth, Panel, Slot};
 use ovrig_input::{Gesture, GestureRecognizer, KeyChord, TextInput};
 use ovrig_overlay::grip;
 use ovrig_types::draw::DrawList;
@@ -64,6 +68,39 @@ pub struct PanelWindow {
 /// How far, in pixels, the pointer takes a docked panel's grip before the
 /// panel comes away from its place.
 const PULL_SLOP: f32 = 6.0;
+
+/// A tile of the dock bar, and the room between two.
+const TILE: Vec2 = Vec2 { x: 50.0, y: 32.0 };
+const GAP: f32 = 8.0;
+/// How far the bar is from the viewport's top.
+const BAR_TOP: f32 = 14.0;
+/// How near a side of the viewport docks along that side, and how near a
+/// panel's home docks it there.
+const SIDE: f32 = 28.0;
+const NEAR_HOME: f32 = 24.0;
+
+/// Where a carried panel would dock.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DockTarget {
+    /// The place.
+    pub berth: Berth,
+    /// The pointer is on the bar, and not on the place itself.
+    pub by_bar: bool,
+}
+
+/// The tiles of the dock bar: home first, then the slots.
+fn berths() -> impl Iterator<Item = Berth> {
+    std::iter::once(Berth::Home).chain(Slot::ALL.map(Berth::Slot))
+}
+
+fn grown(r: Rect, by: f32) -> Rect {
+    Rect::from_xywh(
+        r.min.x - by,
+        r.min.y - by,
+        r.width() + 2.0 * by,
+        r.height() + 2.0 * by,
+    )
+}
 
 /// A docked panel's grip held in the main window.
 #[derive(Clone, Copy, Debug)]
@@ -196,7 +233,11 @@ impl App {
             } else if sample.phase == PointerPhase::Move
                 && (at.x - hold.from.x).hypot(at.y - hold.from.y) > PULL_SLOP
             {
-                self.session.undocked.undock(hold.panel, hold.opens);
+                let panels = &mut self.session.undocked;
+                panels.undock(hold.panel, hold.opens);
+                if panels.slot(hold.panel).is_none() {
+                    panels.set_home(hold.panel, hold.place);
+                }
                 self.session.undocked.hot = None;
                 hold.out = true;
             }
@@ -208,10 +249,16 @@ impl App {
                 let Some(docked) = self.grip_free(at) else {
                     return false;
                 };
+                // A window narrower than the place opens under the pointer.
+                let (place, mut opens) = (docked.place, docked.opens);
+                let spare = (place.width() - opens.width()).max(0.0);
+                let along = (at.x - place.min.x) / place.width().max(1.0);
+                opens.min.x += spare * along;
+                opens.max.x += spare * along;
                 self.grip = Some(GripHold {
                     panel: docked.panel,
-                    place: docked.place,
-                    opens: docked.opens,
+                    place,
+                    opens,
                     from: at,
                     at,
                     out: false,
@@ -267,8 +314,8 @@ impl App {
         Some(Pulled {
             panel: hold.panel,
             grab: Vec2::new(
-                hold.from.x - hold.place.min.x,
-                hold.from.y - hold.place.min.y,
+                hold.from.x - hold.opens.min.x,
+                hold.from.y - hold.opens.min.y,
             ),
             at: hold.at,
             held: hold.held,
@@ -285,6 +332,12 @@ impl App {
         if self.dock_hint.is_some_and(|(p, _)| p == panel) {
             self.dock_hint = None;
         }
+    }
+
+    /// Puts a panel back in the main window, in a slot or at home.
+    pub fn dock_in(&mut self, panel: Panel, berth: Berth) {
+        self.host.berth(&mut self.session, panel, berth);
+        self.dock(panel);
     }
 
     /// Forgets the window of a panel that is no longer undocked.
@@ -410,58 +463,150 @@ impl App {
         Ok(Some(&view.list))
     }
 
-    /// Shows where a panel carried over the main window would dock:
-    /// `strength` 0..1, faint while it is anywhere over the window and full
-    /// while it is over the place itself. `None` shows nothing.
-    pub fn set_dock_hint(&mut self, hint: Option<(Panel, f32)>) {
+    /// Shows where a panel carried over the main window can dock, and what
+    /// of that the pointer is on. `None` shows nothing.
+    pub fn set_dock_hint(&mut self, hint: Option<(Panel, Option<Berth>)>) {
         self.dock_hint = hint.filter(|(panel, _)| self.session.undocked.contains(*panel));
     }
 
-    /// Where a panel docks in the main window, in its pixels.
-    pub fn dock_place(&self, panel: Panel) -> Option<Rect> {
-        self.session.undocked.from(panel)
+    /// Where a panel is when it is docked, in the main window's pixels.
+    pub fn dock_place(&self, panel: Panel, berth: Berth) -> Option<Rect> {
+        let panels = &self.session.undocked;
+        match berth {
+            Berth::Home => panels.home(panel).or_else(|| panels.from(panel)),
+            Berth::Slot(slot) => panels.would_be(panel, slot, self.viewport.view().rect),
+        }
     }
 
-    /// Draws the place a carried panel would dock in, over the viewport.
+    /// The bar with the dock's tiles, at the top of the viewport.
+    pub fn dock_bar(&self) -> Rect {
+        let pane = self.viewport.view().rect;
+        let count = berths().count() as f32;
+        let width = count * (TILE.x + GAP) + GAP;
+        let x = (pane.min.x + pane.max.x - width) / 2.0;
+        Rect::from_xywh(x, pane.min.y + BAR_TOP, width, TILE.y + 2.0 * GAP)
+    }
+
+    /// Where the tile of a place is on the bar.
+    pub fn dock_tile(&self, berth: Berth) -> Rect {
+        let bar = self.dock_bar();
+        let index = berths().position(|b| b == berth).unwrap_or(0) as f32;
+        let x = bar.min.x + GAP + index * (TILE.x + GAP);
+        Rect::from_xywh(x, bar.min.y + GAP, TILE.x, TILE.y)
+    }
+
+    /// Where a panel carried with the pointer at `at` would dock: by the
+    /// bar's tiles, else at its home, else along the side the pointer is
+    /// at.
+    pub fn dock_target(&self, panel: Panel, at: Vec2) -> Option<DockTarget> {
+        if grown(self.dock_bar(), GAP / 2.0).contains(at) {
+            let on = |b: &Berth| grown(self.dock_tile(*b), GAP / 2.0).contains(at);
+            let berth = berths().find(on)?;
+            return Some(DockTarget {
+                berth,
+                by_bar: true,
+            });
+        }
+        let to = |berth| {
+            Some(DockTarget {
+                berth,
+                by_bar: false,
+            })
+        };
+        let pane = self.viewport.view().rect;
+        // A home that is most of the viewport would leave nowhere to carry
+        // a window to: that one is on the bar only.
+        let home = self.dock_place(panel, Berth::Home);
+        let home = home
+            .filter(|h| h.width() < pane.width() * 0.8 || h.height() < pane.height() * 0.8)
+            .filter(|h| grown(*h, NEAR_HOME).contains(at));
+        if home.is_some() {
+            return to(Berth::Home);
+        }
+        if !grown(pane, 8.0).contains(at) {
+            return None;
+        }
+        let sides = [
+            (at.x - pane.min.x, Slot::Left),
+            (pane.max.x - at.x, Slot::Right),
+            (pane.max.y - at.y, Slot::Bottom),
+        ];
+        let near = sides.into_iter().filter(|(d, _)| *d < SIDE);
+        let slot = near.min_by(|a, b| a.0.total_cmp(&b.0))?.1;
+        to(Berth::Slot(slot))
+    }
+
+    /// Draws where a carried panel can dock, over the viewport: the bar,
+    /// and the place the pointer is on.
     pub(crate) fn draw_dock_hint(&mut self) {
-        let Some((panel, strength)) = self.dock_hint else {
+        let Some((panel, on)) = self.dock_hint else {
             return;
         };
-        let Some(place) = self.dock_place(panel) else {
-            return;
-        };
-        let strength = strength.clamp(0.0, 1.0);
         let accent = ovrig_overlay::theme::ACTIVE;
-        let fill = Rgba::new(accent.r, accent.g, accent.b, 0.03 + 0.09 * strength);
-        let line = Rgba::new(accent.r, accent.g, accent.b, 0.35 + 0.6 * strength);
-        // Over the panels docked there: the place is where this one goes,
+        let ink = |alpha: f32| Rgba::new(accent.r, accent.g, accent.b, alpha);
+        let none = ovrig_overlay::theme::NONE;
+        // Over all that is docked: the place is where this one goes,
         // whatever is there now.
-        let layer = ovrig_overlay::layers::EDITOR + 5;
-        let inset = 6.0 - 3.0 * strength;
-        let rect = Rect::from_xywh(
-            place.min.x + inset,
-            place.min.y + inset,
-            place.width() - 2.0 * inset,
-            place.height() - 2.0 * inset,
-        );
-        let list = &mut self.viewport.editor_overlay;
-        list.rect(rect, 12.0, fill, line, layer);
-        if strength > 0.5 {
-            let label = format!("Dock {}", panel.title());
+        let layer = ovrig_overlay::layers::MENU + 5;
+        let pane = self.viewport.view().rect;
+        let bar = self.dock_bar();
+        let mut list = std::mem::take(&mut self.viewport.editor_overlay);
+        if let Some(place) = on.and_then(|berth| self.dock_place(panel, berth)) {
+            let rect = grown(place, -3.0);
+            list.rect(rect, 12.0, ink(0.14), ink(0.95), layer);
+            let name = match on {
+                Some(Berth::Slot(slot)) => slot.name().replace('_', " "),
+                _ => "in its own place".into(),
+            };
+            let label = format!("Dock {} {name}", self.session.undocked.title(panel));
             let size = 14.0;
             let width = ovrig_types::font::width(&label, size) + 28.0;
             let pill = Rect::from_xywh(
                 (rect.min.x + rect.max.x - width) / 2.0,
-                (rect.min.y + rect.max.y) / 2.0 - 16.0,
+                ((rect.min.y + rect.max.y) / 2.0 - 16.0).max(bar.max.y + 8.0),
                 width,
                 32.0,
             );
             let back = ovrig_overlay::theme::PANEL;
-            list.rect(pill, 16.0, back, line, layer + 1);
+            list.rect(pill, 16.0, back, ink(0.95), layer + 1);
             let text = Rgba::new(1.0, 1.0, 1.0, 0.95);
             let at = Vec2::new(pill.min.x + 14.0, pill.min.y + 16.0 - size / 2.0 - 1.0);
             list.text(at, size, text, &label, layer + 2);
         }
+        let back = Rgba::new(0.08, 0.09, 0.1, 0.96);
+        let line = Rgba::new(1.0, 1.0, 1.0, 0.28);
+        list.rect(bar, 10.0, back, line, layer + 3);
+        for berth in berths() {
+            // Each tile is the viewport, with the place lit in it.
+            let tile = self.dock_tile(berth);
+            let lit = on == Some(berth);
+            let edge = if lit { ink(0.95) } else { line };
+            let dim = Rgba::new(1.0, 1.0, 1.0, 0.06);
+            list.rect(tile, 4.0, dim, edge, layer + 4);
+            let Some(place) = self.dock_place(panel, berth) else {
+                continue;
+            };
+            let across = |x: f32| ((x - pane.min.x) / pane.width()).clamp(0.0, 1.0);
+            let down = |y: f32| ((y - pane.min.y) / pane.height()).clamp(0.0, 1.0);
+            let (w, h) = (tile.width() - 4.0, tile.height() - 4.0);
+            let mini = Rect {
+                min: Vec2::new(
+                    tile.min.x + 2.0 + across(place.min.x) * w,
+                    tile.min.y + 2.0 + down(place.min.y) * h,
+                ),
+                max: Vec2::new(
+                    tile.min.x + 2.0 + across(place.max.x) * w,
+                    tile.min.y + 2.0 + down(place.max.y) * h,
+                ),
+            };
+            let fill = match (lit, berth) {
+                (true, _) => ink(0.95),
+                (_, Berth::Home) => ink(0.45),
+                _ => Rgba::new(1.0, 1.0, 1.0, 0.4),
+            };
+            list.rect(mini, 2.0, fill, none, layer + 5);
+        }
+        self.viewport.editor_overlay = list;
     }
 
     /// Where something on a panel is in its window, for a script to tap.
@@ -657,5 +802,102 @@ mod tests {
         app.frame(0.4, 1.0 / 60.0).unwrap();
         assert!(app.panel_windows().is_empty());
         assert!(app.target("outliner", "grip").is_some());
+    }
+
+    #[test]
+    fn a_carried_panel_docks_in_any_slot_and_makes_the_others_way() {
+        let mut app = app();
+        app.frame(0.0, 1.0 / 60.0).unwrap();
+        let home = app.session.undocked.docked[0].place;
+        pull_out(&mut app, "outliner", "grip");
+        app.frame(0.1, 1.0 / 60.0).unwrap();
+        let panel = Panel::Outliner;
+        let middle = |r: Rect| Vec2::new((r.min.x + r.max.x) / 2.0, (r.min.y + r.max.y) / 2.0);
+        assert_eq!(app.dock_place(panel, Berth::Home), Some(home));
+        for berth in berths() {
+            let on = app.dock_target(panel, middle(app.dock_tile(berth)));
+            assert_eq!(on.unwrap().berth, berth);
+            assert!(on.unwrap().by_bar);
+        }
+        let pane = app.viewport.view().rect;
+        let on = |app: &App, x, y| app.dock_target(panel, Vec2::new(x, y)).map(|t| t.berth);
+        assert_eq!(on(&app, 5.0, 300.0), Some(Berth::Slot(Slot::Left)));
+        let low = pane.max.y - 5.0;
+        assert_eq!(on(&app, 300.0, low), Some(Berth::Slot(Slot::Bottom)));
+        assert_eq!(on(&app, 300.0, 300.0), None);
+        assert_eq!(on(&app, middle(home).x, 300.0), Some(Berth::Home));
+
+        // The hint draws, and the panel is where it said.
+        let to = Berth::Slot(Slot::Left);
+        app.set_dock_hint(Some((panel, Some(to))));
+        app.frame(0.2, 1.0 / 60.0).unwrap();
+        let said = app.dock_place(panel, to).unwrap();
+        app.dock_in(panel, to);
+        app.frame(0.3, 1.0 / 60.0).unwrap();
+        app.frame(0.4, 1.0 / 60.0).unwrap();
+        let docked = app.session.undocked.docked.iter();
+        let at = docked.clone().find(|d| d.panel == panel).unwrap().place;
+        assert_eq!(at, said);
+        // Out again, closing the window puts it back in its slot.
+        pull_out(&mut app, "outliner", "grip");
+        app.dock(panel);
+        assert_eq!(app.session.undocked.slot(panel), Some(Slot::Left));
+        app.dock_in(panel, Berth::Home);
+        assert!(app.session.undocked.at_home(panel));
+    }
+
+    #[test]
+    fn the_graph_editor_leaves_by_its_grip_and_docks_in_a_slot() {
+        let options = Options {
+            backend: Backend::Null,
+            size: (1280, 720),
+            workspace: "animate".into(),
+            ..Options::default()
+        };
+        let mut app = App::new(&options).unwrap();
+        app.command("graph_editor.toggle").unwrap();
+        app.frame(0.0, 1.0 / 60.0).unwrap();
+        let pulled = pull_out(&mut app, "graph_editor", "grip");
+        assert_eq!(pulled.panel, Panel::Graph);
+        app.panel_resize(Panel::Graph, 700, 400);
+        app.frame(0.1, 1.0 / 60.0).unwrap();
+        assert_eq!(app.viewport.editor_overlay.dim_scene, 0.0);
+        assert!(app.panel_draw(Panel::Graph).unwrap().is_some());
+        // Floating it covers the viewport, which is no place to aim for.
+        let middle = Vec2::new(640.0, 300.0);
+        assert_eq!(app.dock_target(Panel::Graph, middle), None);
+        app.dock_in(Panel::Graph, Berth::Slot(Slot::Bottom));
+        app.frame(0.2, 1.0 / 60.0).unwrap();
+        assert!(app.target("graph_editor", "grip").is_some());
+        // Its x closes it.
+        let close = app.target("graph_editor", "close").unwrap();
+        mouse(&mut app, PointerPhase::Down, close);
+        mouse(&mut app, PointerPhase::Up, close);
+        app.frame(0.3, 1.0 / 60.0).unwrap();
+        assert!(app.target("graph_editor", "grip").is_none());
+    }
+
+    #[test]
+    fn the_assistant_docks_a_pane_by_its_side_and_by_hand() {
+        use ovrig_tools::remodel::{Given, Order, Side};
+        let mut app = app();
+        app.frame(0.0, 1.0 / 60.0).unwrap();
+        let order = |app: &mut App, order: Order| {
+            let done = app.host.order(&order, &mut app.session, &app.viewport);
+            done.unwrap();
+            app.session.undocked.slot(Panel::Outliner)
+        };
+        let to = |side| Given {
+            side: Some(side),
+            ..Given::default()
+        };
+        let left = Order::Set("outliner".into(), Box::new(to(Side::Left)));
+        assert_eq!(order(&mut app, left), Some(Slot::Left));
+        app.frame(0.1, 1.0 / 60.0).unwrap();
+        let docked = app.session.undocked.docked.iter();
+        let place = docked.clone().find(|d| d.panel == Panel::Outliner);
+        assert_eq!(place.unwrap().place.min.x, 0.0);
+        let back = Order::Reset(Some("outliner".into()));
+        assert_eq!(order(&mut app, back), None);
     }
 }

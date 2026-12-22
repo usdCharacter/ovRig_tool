@@ -237,6 +237,8 @@ pub enum Check {
     /// An undocked panel's window is on show, made but hidden, or not
     /// there.
     Window(ovrig_core::Panel, WindowState),
+    /// A panel is docked at home or in a slot, on show.
+    Docked(ovrig_core::Panel, Option<ovrig_core::Slot>),
     /// Since the last lap, input to a panel's window was presented in it
     /// in less than this many milliseconds on average.
     Latency(f64),
@@ -538,6 +540,23 @@ impl Ledger {
                     Err(format!("{warmed} frames warmed, fewer than {least}"))
                 }
             }
+            Check::Docked(panel, slot) => {
+                let panels = &app.session.undocked;
+                let place = panels.docked.iter().find(|d| d.panel == *panel);
+                let named = |s: Option<ovrig_core::Slot>| s.map_or("home", |s| s.name());
+                let now = named(panels.slot(*panel));
+                match place {
+                    None => Err(format!("the {} panel is not docked", panel.name())),
+                    Some(_) if now == named(*slot) => {
+                        Ok(format!("the {} panel is docked: {now}", panel.name()))
+                    }
+                    Some(_) => Err(format!(
+                        "the {} panel is docked: {now}, not {}",
+                        panel.name(),
+                        named(*slot)
+                    )),
+                }
+            }
             Check::Notice(words) => {
                 let line = app.notice().unwrap_or("");
                 match words.iter().find(|w| !line.contains(w.as_str())) {
@@ -759,6 +778,8 @@ pub enum Step {
     Grab,
     /// Carry it with the pointer at fractions of the main window.
     Carry(f32, f32),
+    /// Carry it with the pointer on the dock bar's tile for a place.
+    CarryTo(ovrig_core::Berth),
     /// Let go of it.
     Drop,
 }
@@ -1099,6 +1120,15 @@ fn parse_line(line: &str, steps: &mut Vec<Step>) -> Result<(), String> {
         }
         "grab" => steps.push(Step::Grab),
         "drop" => steps.push(Step::Drop),
+        "carry" if words.len() == 2 => {
+            let berth = match words[1] {
+                "home" => ovrig_core::Berth::Home,
+                name => ovrig_core::Berth::Slot(
+                    ovrig_core::Slot::named(name).ok_or(format!("no slot named {name}"))?,
+                ),
+            };
+            steps.push(Step::CarryTo(berth));
+        }
         "carry" => {
             let at: Vec<f32> = words
                 .iter()
@@ -1166,6 +1196,13 @@ fn expectation(words: &[&str]) -> Result<Check, String> {
             Ok(Check::Range(range, play))
         }
         ["cached", count] => Ok(Check::Cached(number(count)? as usize)),
+        ["docked", name, place] => Ok(Check::Docked(
+            ovrig_core::Panel::named(name).ok_or(format!("no panel named {name}"))?,
+            match *place {
+                "home" => None,
+                slot => Some(ovrig_core::Slot::named(slot).ok_or(format!("no slot named {slot}"))?),
+            },
+        )),
         ["window", name, state] => Ok(Check::Window(
             ovrig_core::Panel::named(name).ok_or(format!("no panel named {name}"))?,
             match *state {

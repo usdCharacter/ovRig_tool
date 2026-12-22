@@ -62,6 +62,14 @@ bin/run_ovrig.sh --layer extern/usdRig/examples/ArmShotAnim.usda --workspace ani
 [docs/building.md](docs/building.md) has the details, the Windows scripts and
 the options for the ovrtx, Metal and Vulkan backends.
 
+## Panes
+
+Edit as text, the opinions, the outliner, the graph editor and the panels the
+assistant builds each have a grip across the top. Drag it to pull the pane out
+into a window of its own. Carry that window back over the main one and a bar of
+places appears at the top: left, right, top, bottom, the four corners, or where
+the pane started. Let go on one and it docks there. The window's edges work too.
+
 ## The assistant
 
 Shift+~ drops a console from the top of the viewport. Ask about the stage or
@@ -76,6 +84,7 @@ or on whatever is selected. Its buttons can select prims too, and it can have a
 field that takes the prim you click next in the viewport.
 A panel can float or fill a side of the viewport, and its sliders can go up and
 down. It lasts until you close it or the app.
+It has the grip and x of the app's own panes; ask for one without if you like.
 
 It can put handles of its own in the viewport, too: an arrow, a ring or a dot
 on a prim or on whatever is selected, which you drag to drive an avar or an

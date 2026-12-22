@@ -23,7 +23,7 @@ lap open
 expect lap 40
 
 lap
-drag 0.9412 0.115 0.8 0.3 60
+drag 0.9412 0.162444 0.8 0.337166 60
 lap drag
 expect lap 90
 expect tool graph_editor selected=1 buffers=1

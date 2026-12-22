@@ -9,7 +9,7 @@
 //! none. [`App::run_headless`]
 //! drives frames without a window, which is what CI and the tests use.
 
-use ovrig_core::{Session, StageRequest, TextReply, TextRequest};
+use ovrig_core::{Berth, Session, StageRequest, TextReply, TextRequest};
 use ovrig_input::{Action, Gesture, GestureRecognizer, KeyChord, TextInput};
 use ovrig_overlay::remodel::Side;
 use ovrig_overlay::DrawList;
@@ -21,7 +21,7 @@ use ovrig_viewport::Viewport;
 use ovrig_workspace::Host;
 
 pub use ovrig_core::Panel;
-pub use panels::{PanelInput, PanelWindow, Pulled};
+pub use panels::{DockTarget, PanelInput, PanelWindow, Pulled};
 
 #[cfg(feature = "window")]
 mod chrome;
@@ -316,7 +316,7 @@ pub struct App {
     panels: std::collections::BTreeMap<Panel, panels::PanelView>,
     /// A panel's window carried over the main one: where the panel would
     /// dock, and how strongly to show it.
-    dock_hint: Option<(Panel, f32)>,
+    dock_hint: Option<(Panel, Option<Berth>)>,
     /// A docked panel's grip the pointer holds in the main window.
     grip: Option<panels::GripHold>,
     /// What the assistant asked of the app, while it is done.
@@ -1713,7 +1713,8 @@ impl App {
         self.timeline.observe(now, &self.session);
         // The docked panels say where they are, and their grips, as they
         // draw.
-        self.session.undocked.docked.clear();
+        let pane = self.viewport.view().rect;
+        self.session.undocked.begin_frame(pane);
         let (x, y) = self.view_origin();
         let (width, height) = self.size;
         self.host.window = Rect::from_xywh(-(x as f32), -(y as f32), width as f32, height as f32);

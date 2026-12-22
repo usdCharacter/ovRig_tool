@@ -10,7 +10,7 @@
 
 use crate::assistant::json::Json;
 use crate::assistant::toolbox::prim_at;
-use ovrig_core::{Holds, Panel, Session};
+use ovrig_core::{Berth, Holds, Panel, Session, Slot};
 use ovrig_input::KeyChord;
 use ovrig_scene::Scene;
 use ovrig_types::{Modifiers, PathId, Vec2};
@@ -46,7 +46,7 @@ pub enum Act {
     /// Presses a key.
     Key(KeyChord),
     /// Puts a panel's window back in the main one.
-    Dock,
+    Dock(Berth),
 }
 
 /// Something a hand does, and how.
@@ -138,7 +138,12 @@ pub fn read(scene: &mut dyn Scene, given: &Json) -> Result<Hand, String> {
                 .and_then(chord)
                 .ok_or("key is missing: such as space, f or ctrl+z.")?,
         ),
-        "dock" => Act::Dock,
+        "dock" => Act::Dock(match text("to").filter(|t| !["", "home"].contains(t)) {
+            Some(name) => {
+                Berth::Slot(Slot::named(name).ok_or_else(|| format!("There is no slot {name:?}."))?)
+            }
+            None => Berth::Home,
+        }),
         other => return Err(format!("There is no action {other:?}.")),
     };
     let mut hand = Hand {
@@ -168,7 +173,7 @@ pub fn read(scene: &mut dyn Scene, given: &Json) -> Result<Hand, String> {
             other => return Err(format!("{other:?} cannot be held.")),
         }
     }
-    if hand.act == Act::Dock && hand.window.is_none() {
+    if matches!(hand.act, Act::Dock(_)) && hand.window.is_none() {
         return Err("window is missing: the one to dock.".into());
     }
     Ok(hand)

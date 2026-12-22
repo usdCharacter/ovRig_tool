@@ -3,7 +3,7 @@
 //! in what is drawn.
 
 use crate::{Host, ASSISTANT, FRAME};
-use ovrig_core::{Panel, Session};
+use ovrig_core::{Berth, Panel, Session, Slot};
 use ovrig_input::{Action, Gesture, InputMap, KeyChord};
 use ovrig_overlay::remodel::{
     place_of, words, Change, Fit, MenuChange, Reach, Remodel, Shift, SCALES, THEME, VIEW,
@@ -255,18 +255,65 @@ impl Host {
     }
 
     /// Carries out an order, and says what came of it.
-    pub fn order(&mut self, order: &Order, session: &Session, viewport: &Viewport) -> Said<String> {
+    pub fn order(
+        &mut self,
+        order: &Order,
+        session: &mut Session,
+        viewport: &Viewport,
+    ) -> Said<String> {
+        let mut freed = false;
+        if let Order::Reset(target) = order {
+            // Its slot is a change too.
+            let which = target.as_deref().map(|t| self.pane_named(t));
+            for panel in Panel::ALL {
+                if which.is_none_or(|w| w == Some(panel)) {
+                    freed |= session.undocked.slot(panel).is_some();
+                    session.undocked.set_slot(panel, None);
+                }
+            }
+        }
         let done = match order {
             Order::Tell => return Ok(self.tell(session, viewport)),
             Order::Reset(None) => {
                 self.changed.model = Remodel::default();
                 "The UI is as it was made.".to_string()
             }
-            Order::Reset(Some(target)) => self.reset(target)?,
+            Order::Reset(Some(target)) => match self.reset(target) {
+                Err(_) if freed => format!("{target} is at home again."),
+                done => done?,
+            },
             Order::Set(target, given) => self.set(target, given, session, viewport)?,
         };
         self.keys = self.changed.model.input_map();
         Ok(done)
+    }
+
+    /// The pane that is all of the tool a target names.
+    fn pane_named(&self, target: &str) -> Option<Panel> {
+        let id = self.tool_named(target).ok()?;
+        let tool = self.tools.iter().find(|t| t.info().id == id)?;
+        match tool.windows() {
+            [panel] => Some(*panel),
+            _ => None,
+        }
+    }
+
+    /// Has a pane dock at home or in a slot, where it is then whatever it
+    /// was moved to before.
+    pub fn berth(&mut self, session: &mut Session, panel: Panel, berth: Berth) {
+        let slot = match berth {
+            Berth::Slot(slot) => Some(slot),
+            Berth::Home => None,
+        };
+        session.undocked.set_slot(panel, slot);
+        let id = self.tools.iter().find(|t| t.windows() == [panel]);
+        if let (Some(id), Some(_)) = (id.map(|t| t.info().id), slot) {
+            let pieces = &mut self.changed.model.pieces;
+            if let Some(change) = pieces.get_mut(id) {
+                change.at = None;
+            }
+            pieces.retain(|_, c| *c != Change::default());
+        }
     }
 
     /// The tool a target names, by its id or its name.
@@ -409,7 +456,7 @@ impl Host {
         &mut self,
         target: &str,
         given: &Given,
-        session: &Session,
+        session: &mut Session,
         viewport: &Viewport,
     ) -> Said<String> {
         let only = |allowed: &[&str]| -> Said<()> {
@@ -489,7 +536,21 @@ impl Host {
             self.control_named(tool, label, viewport)?
         } else {
             only(&["hide", "x", "y", "side", "scale"])?;
-            self.tool_named(target)?.to_string()
+            let id = self.tool_named(target)?;
+            if let Some(panel) = self.pane_named(target) {
+                if let Some(side) = given.side {
+                    // A pane docks there, and the others make room.
+                    let slot = Slot::named(side.name()).ok_or("There is no such side.")?;
+                    session.undocked.dock(panel);
+                    self.berth(session, panel, Berth::Slot(slot));
+                    if given.hide.is_none() && given.scale.is_none() {
+                        return done;
+                    }
+                } else if given.x.is_some() || given.y.is_some() {
+                    session.undocked.set_slot(panel, None);
+                }
+            }
+            id.to_string()
         };
         if let Some(scale) = given.scale {
             if !(SCALES.0..=SCALES.1).contains(&scale) {
@@ -517,6 +578,7 @@ impl Host {
             None => (given_x, given_y),
         };
         let spot = match (x, y) {
+            _ if given.side.is_some() && self.pane_named(target).is_some() => (None, None),
             (Some(x), None) if now.is_some() => (Some(x), now.map(|n| n.y)),
             (None, Some(y)) if now.is_some() => (now.map(|n| n.x), Some(y)),
             given => given,

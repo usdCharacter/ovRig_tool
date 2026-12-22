@@ -24,6 +24,7 @@
 //! Replaces: assistantUI, usdRigAssistant.
 
 use crate::{hand, remodel, AppAnswer, AppRequest, Tool, ToolContext, ToolInfo};
+use ovrig_core::{Panel, Session};
 use ovrig_input::{Gesture, KeyChord, TextInput};
 use ovrig_overlay::{layers, theme, TextField, TextOutcome};
 use ovrig_render::{clipboard, Image};
@@ -468,7 +469,7 @@ impl Assistant {
             }
             "look_ui" => {
                 let window = word("window");
-                let panel = ovrig_core::Panel::named(&window);
+                let panel = ovrig_core::Panel::named(&window).or(self.panels.window_of(&window));
                 if panel.is_none() && !["", "main"].contains(&window.as_str()) {
                     Err(match self.panels.has(&window) {
                         true => format!("{window} is a panel you built, in the main window: list_ui tells of it."),
@@ -487,7 +488,12 @@ impl Assistant {
                 // One it built is its own to change, and not the host's.
                 Ok(order) if self.panels.has(&word("target")) => self
                     .panels
-                    .change(ctx.view.rect, &word("target"), &order)
+                    .change(
+                        &mut ctx.session.undocked,
+                        ctx.view.rect,
+                        &word("target"),
+                        &order,
+                    )
                     .unwrap_or_else(|| Err("There is no such panel.".into())),
                 Ok(order) => {
                     self.asks
@@ -1006,6 +1012,8 @@ impl Tool for Assistant {
 
     fn on_gesture(&mut self, ctx: &mut ToolContext<'_>, gesture: &Gesture) -> Result<bool> {
         let pane = ctx.view.rect;
+        self.panels.settle(&mut ctx.session.undocked, pane);
+        self.panels.work_in(None);
         // The panels are in front of the console.
         if self.drag.is_none() {
             let (taken, asked) = self.panels.gesture(ctx, gesture)?;
@@ -1150,7 +1158,10 @@ impl Tool for Assistant {
         let handles = self.handles.draw(list, ctx.scene, ctx.session, ctx.view);
         viewport.claims.extend(handles);
         let list = &mut viewport.editor_overlay;
-        let rects = self.panels.draw(list, ctx.scene, pane, panel.max.y, LAYER);
+        let panels = &mut ctx.session.undocked;
+        self.panels.settle(panels, pane);
+        self.panels.work_in(None);
+        let rects = (self.panels).draw(list, ctx.scene, panels, pane, panel.max.y, LAYER);
         viewport.claims.extend(rects);
         Ok(())
     }
@@ -1229,6 +1240,53 @@ impl Tool for Assistant {
     /// Its panel is in front of everything.
     fn front(&self) -> bool {
         true
+    }
+
+    fn windows(&self) -> &'static [Panel] {
+        &[
+            Panel::Built(0),
+            Panel::Built(1),
+            Panel::Built(2),
+            Panel::Built(3),
+        ]
+    }
+
+    fn window_shown(&self, _session: &Session, panel: Panel) -> bool {
+        self.panels.shows(panel)
+    }
+
+    fn draw_window(
+        &mut self,
+        ctx: &mut ToolContext<'_>,
+        panel: Panel,
+        list: &mut DrawList,
+    ) -> Result<()> {
+        self.panels.work_in(Some(panel));
+        let (room, panels) = (ctx.view.rect, &mut ctx.session.undocked);
+        let _ = (self.panels).draw(list, ctx.scene, panels, room, 0.0, LAYER);
+        self.panels.work_in(None);
+        Ok(())
+    }
+
+    fn window_gesture(
+        &mut self,
+        ctx: &mut ToolContext<'_>,
+        panel: Panel,
+        gesture: &Gesture,
+    ) -> Result<bool> {
+        self.panels.work_in(Some(panel));
+        let done = self.panels.gesture(ctx, gesture);
+        self.panels.work_in(None);
+        let (taken, asked) = done?;
+        self.asks.extend(asked.into_iter().map(|ask| (ask, None)));
+        Ok(taken)
+    }
+
+    fn window_target(&mut self, panel: Panel, rect: Rect, what: &str) -> Option<Vec2> {
+        self.panels.work_in(Some(panel));
+        let found = self.panels.target(rect, what);
+        self.panels.work_in(None);
+        found.map(|r| Vec2::new((r.min.x + r.max.x) / 2.0, (r.min.y + r.max.y) / 2.0))
     }
 
     fn target(&mut self, pane: Rect, what: &str) -> Option<Vec2> {

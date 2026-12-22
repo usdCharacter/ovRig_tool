@@ -605,7 +605,8 @@ by `ovrig-overlay` into the overlay draw list and composited by the renderer:
 * Big editors (graph editor, usdNoodles graph, layer stack, composition arcs)
   open as full-viewport overlays over a dimmed scene and close with the same
   gesture. The animation graph editor can also dock as a timeline lane.
-* There are no floating windows and no docked panels.
+* A pane that is more than a small readout has the frame every pane has: see
+  Panes.
 
 Tools draw into the overlay draw list with points, lines, rectangles, discs,
 text, icons and filled polygons (`OVRIG_OVERLAY_POLYGON`, even-odd fill with
@@ -756,6 +757,38 @@ save`, `tap file answer:0`), which presses and releases at the place
 Live session opens the panel that joins the stage to a session other
 people edit with you: see Live sessions under Libraries.
 
+### Panes
+
+A pane has a grip across its top (`ovrig-overlay` `grip`): a pill to take it
+by, its title, and an x where it closes. Edit as text, the opinions, the
+outliner, the graph editor and every panel the assistant builds have it.
+Dragged by the grip a pane leaves for an OS window of its own
+(`ovrig_core::Undocked`, `ovrig-app/src/panels.rs`). It docks at home, its
+own place, or in a `Slot`: down the left or the right, across the top or the
+bottom, or in a corner.
+
+While its window is carried over the main one, a bar across the top of the
+viewport has a tile for each place, a small picture of the viewport with the
+place lit (`App::dock_bar`). On a tile the window hangs under the bar, so it
+does not cover what it is let go on, and the place itself lights up. The
+left, right and bottom edges of the viewport and the pane's own home take it
+without the bar. A window that is closed goes back to where the pane last was.
+
+`ovrig-core/src/slots.rs` lays the slots out together: rows run across the
+top and the bottom, columns down the sides between them, and panes in one
+slot share it, so none lies over another. `Undocked::begin_frame` moves a
+pane at home that would be under one in a slot into the slot nearest it, and
+puts it back when its home is free. The graph editor alone across the bottom
+is the lane on the timeline's frame axis. The assistant docks panes with
+`change_ui`'s `side` and `use_ui`'s `dock`.
+
+A new pane is a variant of `Panel` that its tool gives in `Tool::windows`,
+draws at `Undocked::placed` or else at its home, and reports with
+`Undocked::show_docked`. `tools/check_connected.py` fails for a tool that
+claims room over the viewport without; `frameless` in `connections.json`
+names those that go without, each with its reason. `show_panel` gives a
+panel the frame unless `frame` is false, which is for when the user asks.
+
 ### Edit as text
 
 `file.edit_text` opens a layer's usda text (`file/text_editor.rs`) in a
@@ -876,6 +909,10 @@ The scene side is `prim_children`, `prim_info`, `properties`,
 `property_links` and `prim_types` on the `Scene` trait, backed by
 `ovrig_scene_prim_children` and its siblings in `ovrig/scene.h`.
 
+The columns follow the panel's width: a wide one gives Value the most of the
+rest, and a narrow one leaves out Type, then Set Type. When the panel gets
+shorter the selected prim stays on show if it was.
+
 ## Layer opinions
 
 `ovrig-tools::layer_opinions` is the opinion debugger: a panel at the
@@ -887,7 +924,9 @@ selection.
 
 A row per key, the prim's own (specifier, type, schemas, arcs, metadata)
 and then its properties, shows the winning value and how many opinions
-there are. A tap opens the key: every opinion strongest first, each with
+there are. The x at the row's right end erases the strongest of them that
+can be cleared, so the next one wins, and the message bar says from which
+layer. A tap elsewhere on the row opens the key: every opinion strongest first, each with
 its layer, the arc that brought it and the prim that introduces the arc,
 its value, and "Wins" or the sentence that says what it loses to; the
 schema's fallback is the last row where it applies, and the edit target's
@@ -907,7 +946,7 @@ the edit target's opinions.
 
 A script taps it by name: `tap layer_opinions key:avars:rz`, `opinion:<layer>`
 (or `opinion:fallback`), `x:<layer>` (or `x:<n>`, the opinion's place in the
-open key), `x:prim`, `show`, `edit`, `close`.
+open key), `erase:avars:rz` for the x on a key's own row, `x:prim`, `show`, `edit`, `close`.
 
 ## Composition arcs
 
@@ -1482,7 +1521,8 @@ animation layer holds for it (`layer_curve_path`: the layer's mover for
 that avar, `inputs:value`), so keys land on the layer and not on the
 blended result. Buffer curves keep each curve as it was before the editor
 first changed it; they draw grey beneath the curves and Swap exchanges the
-two (`CurveEdit::Replace`). Docked, the editor is a lane along the
+two (`CurveEdit::Replace`). It has the grip of every pane and docks in any
+slot (see Panes). Docked on the timeline, the editor is a lane along the
 viewport's bottom whose frame axis is the timeline's (`dock_plot`), and the
 scene stays lit above it.
 

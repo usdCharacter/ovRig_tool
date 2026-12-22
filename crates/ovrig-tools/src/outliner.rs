@@ -55,6 +55,14 @@ const CHECK: f32 = 24.0;
 const VALUE: f32 = 150.0;
 const SET: f32 = 76.0;
 const TYPE: f32 = 140.0;
+/// Narrower than these, the panel leaves out its Type column, and then its
+/// Set Type column too, so names and values keep their room.
+const TYPE_FROM: f32 = 620.0;
+const SET_FROM: f32 = 460.0;
+/// How much of a panel's width past [`WIDTH`] the Value column takes, and
+/// the most of a narrow one's it has.
+const VALUE_GROWS: f32 = 0.6;
+const VALUE_SHARE: f32 = 0.36;
 const TOGGLE: f32 = 16.0;
 /// How far a scrub moves a value per pixel, as a share of its size (or of
 /// one, for a small value); Shift makes it a tenth of that.
@@ -109,6 +117,15 @@ pub fn beside(pane: Rect) -> Rect {
         (panel_rect(pane).min.x - 8.0 - pane.min.x).max(0.0),
         pane.height(),
     )
+}
+
+/// The part of a pane the outliner and the panels in slots leave.
+pub fn clear_of(pane: Rect, panels: &ovrig_core::Undocked) -> Rect {
+    let mut room = panels.room(pane);
+    if panels.at_home(Panel::Outliner) {
+        room.max.x = room.max.x.min(beside(pane).max.x).max(room.min.x);
+    }
+    room
 }
 
 /// How many rows a panel has room for, under its header.
@@ -200,10 +217,22 @@ fn row_rect(panel: Rect, line: usize) -> Rect {
     )
 }
 
-/// The left edges of the Value, Set Type and Type columns.
+/// The left edges of the Value, Set Type and Type columns. One the panel is
+/// too narrow for has no width: it starts where the next does, or at the
+/// panel's right edge.
 fn columns(panel: Rect) -> (f32, f32, f32) {
-    let kind = panel.max.x - TYPE;
-    (kind - SET - VALUE, kind - SET, kind)
+    let width = panel.width();
+    let kind = panel.max.x - if width < TYPE_FROM { 0.0 } else { TYPE };
+    let set = kind - if width < SET_FROM { 0.0 } else { SET };
+    let value = (VALUE + (width - WIDTH).max(0.0) * VALUE_GROWS).min(width * VALUE_SHARE);
+    (set - value, set, kind)
+}
+
+/// How wide the field a value is typed in is: the Value and Set Type
+/// columns.
+fn field_width(panel: Rect) -> f32 {
+    let (value, _, kind) = columns(panel);
+    kind - value
 }
 
 /// The left edge of a prim row's attributes toggle, at the end of the Name
@@ -214,7 +243,8 @@ fn toggle_x(panel: Rect) -> f32 {
 
 fn arrow_x(panel: Rect, depth: u32) -> f32 {
     let depth = depth as f32;
-    panel.min.x + CHECK + 4.0 + (INDENT * depth).min(INDENT_ROOM + depth * 3.0)
+    let room = INDENT_ROOM.min(panel.width() * 0.15);
+    panel.min.x + CHECK + 4.0 + (INDENT * depth).min(room + depth * 3.0)
 }
 
 /// What a point on the panel lands on. Rows are counted in the whole list,
@@ -775,6 +805,8 @@ type Stamp = (u64, u64, Option<PathId>, u64);
 /// The tool.
 #[derive(Default)]
 struct Outliner {
+    /// How many rows the panel had room for when last fitted.
+    room: usize,
     expanded: HashSet<PathId>,
     /// Counts changes to `expanded`.
     opened: u64,
@@ -795,6 +827,8 @@ struct Outliner {
     /// In a window of its own, which it fills, and not docked down the
     /// right of the viewport.
     undocked: bool,
+    /// Its place in the slot it is docked in; `None` at home.
+    slotted: Option<Rect>,
     /// That window's client area, as last seen.
     window: Rect,
     /// The pointer is on the docked panel's grip, or holds it.
@@ -868,8 +902,13 @@ impl Outliner {
         if self.undocked {
             pane
         } else {
-            grip::split(panel_rect(pane)).1
+            grip::split(self.docked(pane)).1
         }
+    }
+
+    /// The panel's place in its dock, the grip across its top.
+    fn docked(&self, pane: Rect) -> Rect {
+        self.slotted.unwrap_or_else(|| panel_rect(pane))
     }
 
     fn refresh(&mut self, scene: &mut dyn Scene, session: &Session, pane: Rect) {
@@ -891,8 +930,24 @@ impl Outliner {
         if self.stamp != Some(stamp) || scene.overriding() {
             self.read(scene, session);
         }
-        let last = self.rows.len().saturating_sub(room(self.panel(pane)));
+        self.fit(self.panel(pane));
+    }
+
+    /// Fits the list to the panel: no space is left past its end, and when
+    /// the panel became shorter the selected prim, if it was on show, stays
+    /// on show.
+    fn fit(&mut self, panel: Rect) {
+        let now = room(panel);
+        let before = std::mem::replace(&mut self.room, now);
+        let last = self.rows.len().saturating_sub(now);
         self.top = self.top.min(last);
+        if now < before {
+            if let Some(at) = self.revealed.and_then(|prim| self.row_of(prim)) {
+                if at >= self.top + now && at < self.top + before {
+                    self.top = at.saturating_sub(now / 3).min(last);
+                }
+            }
+        }
     }
 
     fn stamp_for(&self, scene: &dyn Scene, session: &Session) -> Stamp {
@@ -1164,11 +1219,13 @@ impl Outliner {
     fn draw_panel(&self, list: &mut DrawList, pane: Rect, selection: &[PathId]) {
         let panel = self.panel(pane);
         let (value, set, kind) = columns(panel);
+        let (has_set, has_kind) = (kind > set, panel.max.x > kind);
+        let value_room = set - value - 10.0;
         if self.undocked {
             list.rect(panel, 0.0, FILL, theme::LINE, LAYER);
         } else {
             // Docked, the grip is across the top of its place.
-            let place = panel_rect(pane);
+            let place = self.docked(pane);
             list.rect(place, 6.0, FILL, theme::LINE, LAYER);
             let look = grip::Look {
                 title: Panel::Outliner.title(),
@@ -1186,6 +1243,10 @@ impl Outliner {
             (set + 6.0, "Set Type"),
             (kind + 6.0, "Type"),
         ] {
+            // A column with no room has no title.
+            if (title == "Set Type" && !has_set) || (title == "Type" && !has_kind) {
+                continue;
+            }
             list.text(
                 Vec2::new(x, panel.min.y + 5.0),
                 SIZE,
@@ -1291,16 +1352,18 @@ impl Outliner {
                         Vec2::new(value + 6.0, y),
                         SIZE,
                         text(DIM),
-                        &font::fit(&prim.kind, VALUE - 10.0, SIZE),
+                        &font::fit(&prim.kind, value_room, SIZE),
                         LAYER + 2,
                     );
-                    list.text(
-                        Vec2::new(kind + 6.0, y),
-                        SIZE,
-                        text(theme::TEXT),
-                        &font::fit(&prim.type_name, TYPE - 10.0, SIZE),
-                        LAYER + 2,
-                    );
+                    if has_kind {
+                        list.text(
+                            Vec2::new(kind + 6.0, y),
+                            SIZE,
+                            text(theme::TEXT),
+                            &font::fit(&prim.type_name, TYPE - 10.0, SIZE),
+                            LAYER + 2,
+                        );
+                    }
                 }
                 Row::Property { property, .. } => {
                     draw_property_mark(
@@ -1332,7 +1395,12 @@ impl Outliner {
                     };
                     if scrubbing.is_some() {
                         list.rect(
-                            Rect::from_xywh(value + 1.0, rect.min.y + 1.0, VALUE - 2.0, ROW - 2.0),
+                            Rect::from_xywh(
+                                value + 1.0,
+                                rect.min.y + 1.0,
+                                set - value - 2.0,
+                                ROW - 2.0,
+                            ),
                             3.0,
                             theme::NONE,
                             theme::ACTIVE,
@@ -1343,16 +1411,18 @@ impl Outliner {
                         Vec2::new(value + 6.0, y),
                         SIZE,
                         value_colour(property),
-                        &font::fit(&shown, VALUE - 10.0, SIZE),
+                        &font::fit(&shown, value_room, SIZE),
                         LAYER + 2,
                     );
-                    list.text(
-                        Vec2::new(kind + 6.0, y),
-                        SIZE,
-                        DIM,
-                        &font::fit(&property.type_name, TYPE - 10.0, SIZE),
-                        LAYER + 2,
-                    );
+                    if has_kind {
+                        list.text(
+                            Vec2::new(kind + 6.0, y),
+                            SIZE,
+                            DIM,
+                            &font::fit(&property.type_name, TYPE - 10.0, SIZE),
+                            LAYER + 2,
+                        );
+                    }
                 }
             }
             // A property whose edits were switched says where they go.
@@ -1365,10 +1435,15 @@ impl Outliner {
                 Some(false) => ("default", theme::ACTIVE),
                 None => (set_type(row), text(DIM)),
             };
-            list.text(Vec2::new(set + 6.0, y), SIZE, colour, label, LAYER + 2);
+            if has_set {
+                list.text(Vec2::new(set + 6.0, y), SIZE, colour, label, LAYER + 2);
+            }
         }
         let bottom = panel.max.y - 2.0;
         for x in [panel.min.x + CHECK, value, set, kind] {
+            if x >= panel.max.x {
+                continue;
+            }
             list.polyline(
                 &[Vec2::new(x, panel.min.y + 2.0), Vec2::new(x, bottom)],
                 1.0,
@@ -1435,6 +1510,7 @@ impl Tool for Outliner {
             }
         }
         self.undocked = undocked;
+        self.slotted = (ctx.session.undocked).placed(Panel::Outliner, viewport.rect);
         self.grip_hot = ctx.session.undocked.hot == Some(Panel::Outliner);
         if !shows(ctx.session.workspace) {
             self.stamp = None;
@@ -1458,7 +1534,7 @@ impl Tool for Outliner {
         let mut list = std::mem::take(&mut viewport.editor_overlay);
         self.draw_rows(&mut list, pane, ctx.session.selection.items());
         viewport.editor_overlay = list;
-        let place = panel_rect(pane);
+        let place = self.docked(pane);
         viewport.claims.push(place);
         ctx.session
             .undocked
@@ -1502,8 +1578,7 @@ impl Tool for Outliner {
         if pane != self.window {
             // The window was sized: the list keeps its rows in view.
             self.window = pane;
-            let last = self.rows.len().saturating_sub(room(pane));
-            self.top = self.top.min(last);
+            self.fit(self.panel(pane));
         }
         self.draw_rows(list, pane, ctx.session.selection.items());
         Ok(())
@@ -1569,7 +1644,7 @@ impl Outliner {
     fn find(&mut self, pane: Rect, what: &str) -> Option<Vec2> {
         let panel = self.panel(pane);
         if what == "grip" {
-            return (!self.undocked).then(|| grip::pill(panel_rect(pane)));
+            return (!self.undocked).then(|| grip::pill(self.docked(pane)));
         }
         let name = what.strip_prefix("row:")?;
         let index = self
@@ -1699,7 +1774,7 @@ impl Outliner {
                         .map_or(0, |at| at.saturating_sub(self.top));
                     let layout = typing
                         .field
-                        .layout(self.field_origin(pane, line), VALUE + SET);
+                        .layout(self.field_origin(pane, line), field_width(self.panel(pane)));
                     if layout.panel.contains(*position) {
                         return Ok(true);
                     }
@@ -1813,7 +1888,7 @@ impl Outliner {
                 .map_or(0, |at| at.saturating_sub(self.top));
             let layout = typing
                 .field
-                .layout(self.field_origin(pane, line), VALUE + SET);
+                .layout(self.field_origin(pane, line), field_width(self.panel(pane)));
             typing.field.draw(list, &layout, LAYER + 5);
             if let Some(note) = &typing.note {
                 list.text(
@@ -1992,6 +2067,53 @@ mod tests {
                 Row::Property { property, depth } => format!("{depth}.{}", property.name),
             })
             .collect()
+    }
+
+    #[test]
+    fn the_columns_fit_a_panel_of_any_width() {
+        for width in [330.0, 459.0, 460.0, 619.0, 620.0, 700.0, 1600.0] {
+            let panel = Rect::from_xywh(40.0, 0.0, width, 400.0);
+            let (value, set, kind) = columns(panel);
+            assert!(
+                value < set && set <= kind && kind <= panel.max.x,
+                "{width}: {value} {set} {kind}"
+            );
+            // A deep row still has room for a name before its value.
+            let name = value - (arrow_x(panel, 8) + 35.0);
+            assert!(name >= 40.0, "{width}: a name has {name}");
+            assert_eq!(kind > set, width >= SET_FROM);
+            assert_eq!(panel.max.x > kind, width >= TYPE_FROM);
+        }
+        // At home it is laid out as ever, and a wide one gives its values
+        // the most of the rest.
+        let (value, set, kind) = columns(Rect::from_xywh(0.0, 0.0, WIDTH, 400.0));
+        assert_eq!((value, set, kind), (334.0, 484.0, 560.0));
+        let (value, set, _) = columns(Rect::from_xywh(0.0, 0.0, 1600.0, 400.0));
+        assert!(set - value > 500.0);
+    }
+
+    #[test]
+    fn a_shorter_panel_keeps_the_selected_prim_on_show() {
+        let mut scene = NullScene::new();
+        let rig = scene.path_id("/Rig").unwrap();
+        let arm = scene.path_id("/Rig/Arm_L").unwrap();
+        let hand = scene.path_id("/Rig/Arm_L/hand_ctl").unwrap();
+        let mut tool = Outliner {
+            rows: rows(&mut scene, &HashSet::from([rig, arm]), &HashSet::new()),
+            revealed: Some(hand),
+            ..Outliner::default()
+        };
+        let at = tool.row_of(hand).unwrap();
+        let tall = Rect::from_xywh(0.0, 0.0, 600.0, 800.0);
+        let short = Rect::from_xywh(0.0, 0.0, 600.0, ROW * 5.0 + 8.0);
+        tool.fit(tall);
+        assert_eq!(tool.top, 0);
+        tool.fit(short);
+        assert!((tool.top..tool.top + room(short)).contains(&at));
+        // Scrolled away from by hand, it is left there.
+        tool.top = 0;
+        tool.fit(Rect::from_xywh(0.0, 0.0, 600.0, ROW * 4.0 + 8.0));
+        assert_eq!(tool.top, 0);
     }
 
     #[test]

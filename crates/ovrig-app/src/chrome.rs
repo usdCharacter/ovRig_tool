@@ -39,8 +39,6 @@ pub const LIFT_SECONDS: f64 = 0.18;
 pub const SPRING_SECONDS: f64 = 0.24;
 /// How long the flight into the panel's place takes.
 pub const FLIGHT_SECONDS: f64 = 0.22;
-/// How far round the panel's place the window still lifts over it.
-pub const SLOT_MARGIN: f32 = 24.0;
 
 /// Under the panel.
 pub const BACK: u32 = grip::BACK;
@@ -245,7 +243,7 @@ pub struct GripLook {
     /// The window's full width.
     pub width: u32,
     /// The panel's name.
-    pub title: &'static str,
+    pub title: String,
     /// 0..1: how far it has faded into the panel.
     pub lift: f32,
     /// The pointer is on it, or is carrying it.
@@ -270,7 +268,7 @@ pub fn draw_grip(image: &mut Image, list: &mut DrawList, look: &GripLook) {
     list.clear();
     let strip = Rect::from_xywh(0.0, 0.0, width as f32, GRIP as f32);
     let marks = grip::Look {
-        title: look.title,
+        title: &look.title,
         hot: look.hot,
         lift,
         close: look.close,
@@ -879,8 +877,8 @@ mod tests {
         let place = (10, 40, 320, 700);
         assert_eq!(between(lifted, place, 0.0), lifted);
         assert_eq!(between(lifted, place, 1.0), place);
-        assert!(over(place, (5.0, 40.0), SLOT_MARGIN));
-        assert!(!over(place, (400.0, 40.0), SLOT_MARGIN));
+        assert!(over(place, (5.0, 40.0), 24.0));
+        assert!(!over(place, (400.0, 40.0), 24.0));
     }
 
     #[test]
@@ -911,7 +909,7 @@ mod tests {
         let mut list = DrawList::default();
         let look = GripLook {
             width: 200,
-            title: "Outliner",
+            title: "Outliner".into(),
             lift: 0.0,
             hot: false,
             close: Some(true),

@@ -1,7 +1,21 @@
 {
-  "about": "Interactions the assistant and its panels are kept from on purpose, each with the reason. tools/check_connected.py holds every other one to a connection.",
+  "about": "Interactions the assistant and its panels are kept from on purpose, each with the reason. tools/check_connected.py holds every other one to a connection. frameless names the tools whose place over the viewport has no grip and x; a new pane has them unless it was asked for without.",
   "exempt": {
     "assistant.stop": "The user's way to stop the assistant: it does not work its own console.",
     "assistant.stage_changed": "The app's word to the assistant that another stage is open, which no user gives."
+  },
+  "frameless": {
+    "anim_layers": "A small readout in its own corner of the viewport, older than the frame.",
+    "avar": "Floats beside what is selected and goes with it.",
+    "composition_arcs": "A small readout in its own corner of the viewport, older than the frame.",
+    "deformer_toggles": "A small readout in its own corner of the viewport, older than the frame.",
+    "exec_stack": "A small readout in its own corner of the viewport, older than the frame.",
+    "layer_stack": "A small readout in its own corner of the viewport, older than the frame.",
+    "noodles": "The workspace's canvas: it fills what the panes leave.",
+    "picker": "Tabs that hang off their own handles.",
+    "profiler": "A small readout in its own corner of the viewport, older than the frame.",
+    "shape_editor": "A small readout in its own corner of the viewport, older than the frame.",
+    "subsets": "A small readout in its own corner of the viewport, older than the frame.",
+    "weights": "A small readout in its own corner of the viewport, older than the frame."
   }
 }

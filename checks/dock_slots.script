@@ -1,0 +1,142 @@
+# A panel's window carried by its grip over the main window shows a bar of
+# places to dock in, each tile a small picture of the viewport with the
+# place lit: home, the four sides and the four corners. The tile under the
+# pointer lights its place, and let go there the panel docks. Panels in
+# slots share the viewport: none lies over another, and one at home makes
+# way and goes home again. The graph editor has the same grip as the rest.
+#
+#   ovrig --layer checks/text_shot.usda --size 1600x900 \
+#         --script checks/dock_slots.script
+#
+# Opens and closes windows of its own and writes pictures under the
+# temporary directory. Nothing is edited.
+
+wait 20
+workspace animate
+wait 6
+select ElbowFK
+wait 6
+
+# Floating, the graph editor's grip pulls it out into a window.
+command graph_editor.toggle
+wait 6
+expect docked graph home
+expect tool graph_editor open floating
+save $TMP/ovrig_slots_graph_float.ppm
+pull graph_editor grip 0.1 0.3
+wait 6
+expect window graph open
+expect tool graph_editor open window
+save $TMP/ovrig_slots_graph_out.ppm
+
+# Over the main window the places show; off the bar it is let go as it is.
+window graph
+save $TMP/ovrig_slots_graph_window.ppm
+grab
+carry 0.3 0.6
+wait 2
+window main
+save $TMP/ovrig_slots_bar.ppm
+window graph
+expect window graph open
+drop
+wait 20
+expect window graph open
+
+# Every tile, and the graph docked down the left.
+grab
+carry 0.3 0.6
+wait 1
+carry bottom_right
+wait 2
+expect window graph lifted
+carry left
+wait 12
+window main
+save $TMP/ovrig_slots_left_lit.ppm
+window graph
+drop
+wait 40
+expect window graph closed
+expect docked graph left
+expect tool graph_editor open slot
+save $TMP/ovrig_slots_graph_left.ppm
+
+# Along the bottom it is the timeline's lane.
+pull graph_editor grip 0.1 0.3
+wait 3
+window graph
+grab
+carry 0.4 0.6
+wait 1
+carry bottom
+wait 12
+drop
+wait 40
+expect docked graph bottom
+save $TMP/ovrig_slots_graph_bottom.ppm
+
+# Its x closes it, and it comes back where it was.
+tap graph_editor close
+wait 2
+expect tool graph_editor closed
+command graph_editor.toggle
+wait 2
+expect docked graph bottom
+command graph_editor.dock
+wait 2
+expect docked graph home
+expect tool graph_editor open floating
+command graph_editor.toggle
+
+# In Rig: Prim and Layer the outliner makes way for the text editor on its
+# side, and goes home when that is gone.
+workspace rig.prim_layer
+wait 6
+command file.edit_text
+until tool file line=over_"ElbowFK"
+expect docked text home
+expect docked outliner home
+pull file text:grip 0.25 0.05
+wait 3
+window text
+grab
+carry 0.4 0.6
+wait 1
+carry top_right
+wait 12
+drop
+wait 40
+expect docked text top_right
+expect docked outliner right
+save $TMP/ovrig_slots_shared.ppm
+tap file text:close
+wait 3
+expect docked outliner home
+
+# The outliner itself across the top.
+pull outliner grip -0.45 0.3
+wait 3
+window outliner
+grab
+carry 0.3 0.6
+wait 1
+carry top
+wait 12
+drop
+wait 40
+expect docked outliner top
+save $TMP/ovrig_slots_outliner_top.ppm
+
+# Home again by its tile.
+pull outliner grip -0.2 0.4
+wait 3
+window outliner
+grab
+carry 0.3 0.6
+wait 1
+carry home
+wait 12
+drop
+wait 40
+expect docked outliner home

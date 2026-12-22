@@ -96,6 +96,16 @@ wait 10
 expect value ElbowFK avars:rz 45
 expect tool layer_opinions order=text_shot.usda>text_anim.usda>fallback wins=text_shot.usda
 
+# The x at the right of the key's own row erases the opinion that wins.
+tap layer_opinions erase:avars:rz
+wait 10
+expect value ElbowFK avars:rz 30
+expect tool layer_opinions order=text_anim.usda>fallback wins=text_anim.usda
+save $D_shots/erased.ppm
+key ctrl+z
+wait 10
+expect value ElbowFK avars:rz 45
+
 # The panel follows the selection. The wrist's guide has a sublayer's
 # opinion over one that comes through the reference.
 select WristFK

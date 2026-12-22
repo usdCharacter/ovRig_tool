@@ -296,6 +296,7 @@ pub fn describe() -> Json {
             vec![
                 ("title", field("string", "Its title")),
                 ("side", field("string", "left, right, top or bottom: puts it all along that side of the viewport. Without it the panel floats")),
+                ("frame", field("boolean", "false only when the user asks for one without the grip bar and x that every pane has: the user pulls it out and docks it by them")),
                 ("items", items()),
             ],
             &["title", "items"],
@@ -358,7 +359,7 @@ pub fn describe() -> Json {
                 ("color", field("string", "#rrggbb")),
                 ("x", field("number", "Its left edge, 0 to 1 of the window, as look_ui gives them")),
                 ("y", field("number", "Its top edge, 0 to 1")),
-                ("side", field("string", "left, right, top or bottom, rather than x and y. The timeline docks there; at left or right its frames run top to bottom")),
+                ("side", field("string", "left, right, top or bottom, rather than x and y: a panel or the timeline docks there; at left or right the timeline's frames run top to bottom")),
                 ("scale", field("number", "How many times its own size, 0.5 to 3")),
                 ("under", field("string", "menu: the id of the ring to put it on, or top")),
                 ("place", field("integer", "menu: its place on the ring, from 0")),
@@ -390,7 +391,7 @@ pub fn describe() -> Json {
 fn window() -> Json {
     field(
         "string",
-        "A panel in a window of its own: text, opinions or outliner; the main window without it",
+        "A panel in a window of its own: text, opinions, outliner, graph, or built1 to built4 for yours; the main window without it",
     )
 }
 
@@ -417,7 +418,7 @@ fn hand_fields() -> Vec<(&'static str, Json)> {
                 ("enum", acts.into()),
                 (
                     "description",
-                    "menu opens the marking menu there; dock puts a panel's window back".into(),
+                    "menu opens the marking menu there; dock puts a panel, in a window or not, to left, right, top, bottom, top_left, top_right, bottom_left or bottom_right, or home without to".into(),
                 ),
             ]),
         ),
@@ -430,7 +431,7 @@ fn hand_fields() -> Vec<(&'static str, Json)> {
         ),
         ("x", field("number", "Or where, 0 to 1, from look_ui")),
         ("y", field("number", "0 to 1")),
-        ("to", field("string", "drag: where to, as on")),
+        ("to", field("string", "drag: where to, as on; dock: the slot")),
         ("to_x", field("number", "drag: or where to, 0 to 1")),
         ("to_y", field("number", "0 to 1")),
         ("lines", field("number", "scroll: below 0 is down")),

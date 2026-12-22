@@ -21,9 +21,9 @@ use crate::avar::{tolerate_unavailable, write_time};
 use crate::hand::{self, Dial};
 use crate::remodel::{Order, Side};
 use crate::{AppRequest, ToolContext};
-use ovrig_core::{Command, SelectMode, Session, Transaction};
+use ovrig_core::{Command, Panel as Pane, SelectMode, Session, Transaction, Undocked};
 use ovrig_input::Gesture;
-use ovrig_overlay::theme;
+use ovrig_overlay::{grip, theme};
 use ovrig_scene::Scene;
 use ovrig_types::draw::DrawList;
 use ovrig_types::{font, PathId, Rect, Result, Rgba, Vec2};
@@ -40,7 +40,8 @@ const UPRIGHT: f32 = 180.0;
 /// What a panel at a side leaves free of the pane above and under it: the
 /// viewport's buttons are there.
 const ENDS: (f32, f32) = (12.0, 60.0);
-const HEAD: f32 = 28.0;
+/// The grip every pane has across its top.
+const HEAD: f32 = grip::HEIGHT;
 const PAD: f32 = 10.0;
 const SIZE: f32 = 13.0;
 const DIM: Rgba = Rgba::new(0.58, 0.6, 0.64, 1.0);
@@ -229,6 +230,8 @@ fn held(picks: &[(String, PathId)], label: &str) -> Option<PathId> {
 
 #[derive(Clone, Debug)]
 struct Panel {
+    /// Which of the session's panes it is, as long as it is open.
+    id: u8,
     title: String,
     items: Vec<Item>,
     at: Vec2,
@@ -236,9 +239,25 @@ struct Panel {
     moved: bool,
     /// The side of the viewport it is at.
     side: Option<Side>,
+    /// It has the frame of the app's own panes: the grip and the x. Without
+    /// it there is nothing to pull it out by.
+    framed: bool,
 }
 
 impl Panel {
+    fn pane(&self) -> Pane {
+        Pane::Built(self.id)
+    }
+
+    /// How high what is over the items is.
+    fn head(&self) -> f32 {
+        if self.framed {
+            HEAD
+        } else {
+            PAD
+        }
+    }
+
     /// The prims its picks hold, by label.
     fn picks(&self) -> Vec<(String, PathId)> {
         let held = |item: &Item| match item.what {
@@ -270,7 +289,7 @@ impl Panel {
 
     fn height(&self) -> f32 {
         let groups = self.groups();
-        HEAD + groups.iter().map(|g| g[0].height()).sum::<f32>() + PAD
+        self.head() + groups.iter().map(|g| g[0].height()).sum::<f32>() + PAD
     }
 
     /// The items by row: sliders that go up and down are next to each other.
@@ -333,19 +352,48 @@ impl Panel {
     }
 
     /// The items, each with its place. Sliders that go up and down share
-    /// what height is left over.
+    /// what height is left over. In a place with less height than they
+    /// need, they are in as many columns as fit them; what is left over
+    /// even so is not there.
     fn rows(&self, rect: Rect) -> Vec<(&Item, Rect)> {
         let groups = self.groups();
+        let room = rect.height() - self.head() - PAD + 0.5;
+        // How many columns they take at this height.
+        let columns = |room: f32| {
+            let (mut columns, mut used) = (1, 0.0);
+            for group in &groups {
+                let height = group[0].height();
+                if used > 0.0 && used + height > room {
+                    columns += 1;
+                    used = 0.0;
+                }
+                used += height;
+            }
+            columns
+        };
+        let most = ((rect.width() / COLUMN / 1.5) as usize).max(1);
+        let columns = columns(room).min(most);
         let tall = groups.iter().filter(|g| g[0].upright()).count().max(1);
-        let spare = (rect.height() - self.height()).max(0.0) / tall as f32;
-        let (wide, mut y) = (rect.width() - 2.0 * PAD, rect.min.y + HEAD);
+        let spare = match columns {
+            1 => (rect.height() - self.height()).max(0.0) / tall as f32,
+            _ => 0.0,
+        };
+        let wide = (rect.width() - PAD) / columns as f32 - PAD;
+        let top = rect.min.y + self.head();
+        let (mut left, mut y, mut column) = (rect.min.x + PAD, top, 1);
         let mut out = Vec::new();
         for group in groups {
             let grow = if group[0].upright() { spare } else { 0.0 };
             let height = group[0].height() + grow;
+            if y > top && y + height > top + room && column < columns {
+                (left, y, column) = (left + wide + PAD, top, column + 1);
+            }
+            if y + height > rect.max.y + 1.0 {
+                break;
+            }
             let each = wide / group.len() as f32;
             for (i, item) in group.iter().enumerate() {
-                let x = rect.min.x + PAD + each * i as f32;
+                let x = left + each * i as f32;
                 out.push((item, Rect::from_xywh(x, y, each, height)));
             }
             y += height;
@@ -377,16 +425,18 @@ fn falls(avar: &Avar) -> bool {
 }
 
 fn close_box(rect: Rect) -> Rect {
-    Rect::from_xywh(rect.max.x - HEAD, rect.min.y, HEAD, HEAD)
+    grip::close(grip::split(rect).0)
 }
+
+/// Nowhere: the place of a panel that is not in the window at hand.
+const AWAY: Rect = Rect {
+    min: Vec2 { x: -1e6, y: -1e6 },
+    max: Vec2 { x: -1e6, y: -1e6 },
+};
 
 /// A drag on a panel, by the panel's place in the list.
 #[derive(Clone, Copy, Debug)]
 enum Held {
-    Title {
-        panel: usize,
-        grip: Vec2,
-    },
     Slider {
         panel: usize,
         item: usize,
@@ -407,6 +457,18 @@ pub struct Panels {
     /// What the app's dials are, and what they are to be.
     dials: Vec<(Dial, f64)>,
     turned: Vec<(Dial, f64)>,
+    /// The panels in windows of their own, and the places of those in
+    /// slots.
+    out: Vec<Pane>,
+    slotted: Vec<(Pane, Rect)>,
+    /// The window at hand: the main one, or a panel's.
+    window: Option<Pane>,
+}
+
+/// Takes a pane out of its window or its slot.
+fn go_home(panels: &mut Undocked, pane: Pane) {
+    panels.dock(pane);
+    panels.set_slot(pane, None);
 }
 
 fn word<'a>(item: &'a Json, key: &str) -> Option<&'a str> {
@@ -676,6 +738,7 @@ impl Panels {
             Some(side) => Some(Side::named(side)?),
             None => None,
         };
+        let framed = arguments.get("frame").bool();
         self.held = None;
         self.found = None;
         if let Some(old) = self.open.iter_mut().find(|p| p.title == title) {
@@ -686,7 +749,11 @@ impl Panels {
                 }
             }
             old.items = items;
-            old.side = side.or(old.side);
+            old.framed = framed.unwrap_or(old.framed);
+            if side.is_some() {
+                old.side = side;
+                go_home(&mut ctx.session.undocked, old.pane());
+            }
             let place = old.whereabouts();
             return Ok(format!("Changed the panel {title} ({count} items){place}"));
         }
@@ -697,7 +764,13 @@ impl Panels {
             ));
         }
         let across = (WIDTH + 12.0) * self.open.len() as f32;
+        let free = |id: &u8| self.open.iter().all(|p| p.id != *id);
+        let id = (0..MOST_PANELS as u8).find(free).unwrap_or(0);
+        // Nothing of a closed one's is this one's.
+        ctx.session.undocked.forget(Pane::Built(id));
         self.open.push(Panel {
+            id,
+            framed: framed.unwrap_or(true),
             title,
             items,
             at: Vec2::new(16.0 + across, 48.0),
@@ -793,6 +866,44 @@ impl Panels {
         self.open.len()
     }
 
+    /// Whether a pane is one of these.
+    pub fn shows(&self, pane: Pane) -> bool {
+        self.open.iter().any(|p| p.pane() == pane)
+    }
+
+    /// The window of the panel with a title, when it is in one.
+    pub fn window_of(&self, title: &str) -> Option<Pane> {
+        let named = |p: &&Panel| p.title.eq_ignore_ascii_case(title.trim());
+        let pane = self.open.iter().find(named)?.pane();
+        self.out.contains(&pane).then_some(pane)
+    }
+
+    /// Works in a window from here: the main one, or a panel's.
+    pub fn work_in(&mut self, window: Option<Pane>) {
+        self.window = window;
+    }
+
+    /// Reads where the panels are docked from the session, and tells it
+    /// their titles and which are gone.
+    pub fn settle(&mut self, panels: &mut Undocked, pane: Rect) {
+        for id in 0..MOST_PANELS as u8 {
+            match self.open.iter().find(|p| p.id == id) {
+                Some(panel) => {
+                    if !panel.framed {
+                        go_home(panels, panel.pane());
+                    }
+                    panels.set_title(panel.pane(), &panel.title);
+                }
+                None => panels.forget(Pane::Built(id)),
+            }
+        }
+        let open = || self.open.iter().map(Panel::pane);
+        self.out = open().filter(|p| panels.contains(*p)).collect();
+        self.slotted = open()
+            .filter_map(|p| Some((p, panels.placed(p, pane)?)))
+            .collect();
+    }
+
     /// Their titles.
     pub fn titles(&self) -> String {
         let titles: Vec<&str> = self.open.iter().map(|p| p.title.as_str()).collect();
@@ -850,6 +961,19 @@ impl Panels {
     fn rects(&self, pane: Rect) -> Vec<Rect> {
         let mut taken = [0.0f32; 4];
         let place = |panel: &Panel| {
+            let own = panel.pane();
+            if let Some(window) = self.window {
+                // The window's shell draws the grip, over its room.
+                let mut whole = pane;
+                whole.min.y -= HEAD;
+                return if window == own { whole } else { AWAY };
+            }
+            if self.out.contains(&own) {
+                return AWAY;
+            }
+            if let Some((_, slot)) = self.slotted.iter().find(|(p, _)| *p == own) {
+                return *slot;
+            }
             let Some(side) = panel.side else {
                 return panel.rect(pane, self.top);
             };
@@ -877,7 +1001,13 @@ impl Panels {
 
     /// Changes one of these panels as `change_ui` is asked to, when `target`
     /// names one.
-    pub fn change(&mut self, pane: Rect, target: &str, given: &Order) -> Option<Said<String>> {
+    pub fn change(
+        &mut self,
+        panels: &mut Undocked,
+        pane: Rect,
+        target: &str,
+        given: &Order,
+    ) -> Option<Said<String>> {
         let name = target.split('/').next().unwrap_or(target);
         let index = self
             .open
@@ -894,6 +1024,7 @@ impl Panels {
             Order::Set(_, given) => given,
             _ => {
                 (panel.side, panel.moved) = (None, false);
+                go_home(panels, panel.pane());
                 return Some(Ok(format!("{name} is at the top left again.")));
             }
         };
@@ -904,6 +1035,9 @@ impl Panels {
         }
         if let Some(label) = &given.label {
             panel.title = super::plain(label).chars().take(40).collect();
+        }
+        if given.side.is_some() || given.x.is_some() || given.y.is_some() {
+            go_home(panels, panel.pane());
         }
         if given.side.is_some() {
             panel.side = given.side;
@@ -1048,13 +1182,6 @@ impl Panels {
         };
         if let Some((held, over)) = over {
             match held {
-                Held::Title { panel, grip } => {
-                    if let Some(panel) = self.open.get_mut(panel) {
-                        panel.moved = true;
-                        panel.side = None;
-                        panel.at = Vec2::new(at.x - grip.x, at.y - grip.y);
-                    }
-                }
                 Held::Slider { panel, item } => {
                     if let Some((label, attribute, value)) = self.slid(pane, panel, item, at) {
                         let sets = [(attribute.id, vec![value])];
@@ -1092,7 +1219,7 @@ impl Panels {
         let tap = matches!(gesture, Gesture::Tap { .. });
         let panel = &self.open[index];
         let rect = self.rect(pane, index);
-        if close_box(rect).contains(at) {
+        if panel.framed && close_box(rect).contains(at) {
             if tap {
                 self.open.remove(index);
             }
@@ -1107,14 +1234,6 @@ impl Panels {
             .map(|(i, (item, _))| (i, item.clone()));
         if !tap {
             self.held = Some(match hit {
-                _ if at.y < rect.min.y + HEAD => Held::Title {
-                    panel: index,
-                    // It may be less wide once it is off its side.
-                    grip: Vec2::new(
-                        (at.x - rect.min.x).min(panel.width() - HEAD - 4.0),
-                        at.y - rect.min.y,
-                    ),
-                },
                 Some((
                     item,
                     Item {
@@ -1203,7 +1322,8 @@ impl Panels {
         Ok((true, Vec::new()))
     }
 
-    /// Where something is, for a script: `item:LABEL`, or `close:TITLE`.
+    /// Where something is, for a script: `item:LABEL`, `close:TITLE` or
+    /// `grip:TITLE`.
     pub fn target(&self, pane: Rect, what: &str) -> Option<Rect> {
         let (kind, name) = what.split_once(':')?;
         let rects = self.rects(pane);
@@ -1211,7 +1331,10 @@ impl Panels {
             .iter()
             .zip(rects)
             .find_map(|(panel, rect)| match kind {
+                _ if rect == AWAY => None,
                 "close" => (panel.title == name).then(|| close_box(rect)),
+                "grip" => (panel.title == name && panel.framed && self.window.is_none())
+                    .then(|| grip::split(rect).0),
                 "item" => panel
                     .rows(rect)
                     .into_iter()
@@ -1221,12 +1344,14 @@ impl Panels {
             })
     }
 
-    /// Draws them and returns where they are. `top` is the bottom of the
-    /// console.
+    /// Draws those in the window at hand, in the frame every pane has, and
+    /// returns where they are. In the main one it says they are docked
+    /// there. `top` is the bottom of the console.
     pub fn draw(
         &mut self,
         list: &mut DrawList,
         scene: &dyn Scene,
+        panels: &mut Undocked,
         pane: Rect,
         top: f32,
         layer: u32,
@@ -1234,14 +1359,26 @@ impl Panels {
         self.top = top;
         let mut rects = Vec::new();
         for (panel, rect) in self.open.iter().zip(self.rects(pane)) {
+            if rect == AWAY {
+                continue;
+            }
             rects.push(rect);
-            list.rect(rect, 8.0, BACK, theme::LINE, layer);
-            let title = font::fit(&panel.title, rect.width() - HEAD - PAD, SIZE);
-            let at = Vec2::new(rect.min.x + PAD, rect.min.y + 6.0);
-            list.text(at, SIZE, theme::ACTIVE, &title, layer);
-            let close = close_box(rect);
-            let at = Vec2::new(close.min.x + 10.0, close.min.y + 6.0);
-            list.text(at, SIZE, DIM, "x", layer);
+            let own = panel.pane();
+            if self.window.is_some() {
+                list.rect(pane, 0.0, BACK, theme::NONE, layer);
+            } else {
+                list.rect(rect, 8.0, BACK, theme::LINE, layer);
+            }
+            if self.window.is_none() && panel.framed {
+                let look = grip::Look {
+                    title: &panel.title,
+                    hot: panels.hot == Some(own),
+                    lift: 0.0,
+                    close: Some(panels.close_hot == Some(own)),
+                };
+                grip::draw(list, grip::split(rect).0, 8.0, &look, layer);
+                panels.show_docked(own, rect, rect);
+            }
             for (item, row) in panel.rows(rect) {
                 draw_item(
                     list,
@@ -1377,7 +1514,7 @@ fn draw_item(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ovrig_core::Session;
+    use ovrig_core::{Session, Slot};
     use ovrig_input::StrokePoint;
     use ovrig_scene::NullScene;
     use ovrig_types::{Buttons, Modifiers, PointerDevice};
@@ -1623,6 +1760,8 @@ mod tests {
             },
         };
         let panel = |side: Option<Side>, items: Vec<Item>| Panel {
+            id: 0,
+            framed: true,
             title: "Time".into(),
             items,
             at: Vec2::new(16.0, 48.0),
@@ -1657,7 +1796,8 @@ mod tests {
         assert_eq!(at(&panels, 1, 1, false), 100.0);
 
         let order = |text: &str| crate::remodel::read(&Json::parse(text).unwrap()).unwrap();
-        let mut change = |text: &str| panels.change(pane, "time", &order(text));
+        let mut change =
+            |text: &str| panels.change(&mut Undocked::default(), pane, "time", &order(text));
         let moved = change(r#"{"target":"Time","side":"right"}"#);
         assert!(moved.unwrap().unwrap().contains("right"));
         assert!(change(r#"{"target":"Time","hide":true}"#).unwrap().is_err());
@@ -1665,8 +1805,60 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(panels.rect(pane, 0).min, Vec2::new(500.0, 100.0));
-        let other = panels.change(pane, "outliner", &order("{}"));
+        let other = panels.change(&mut Undocked::default(), pane, "outliner", &order("{}"));
         assert!(other.is_none(), "one of the app's own");
+    }
+
+    #[test]
+    fn a_panel_has_the_frame_of_every_pane_and_works_in_a_window() {
+        let mut bench = Bench::new();
+        bench.build(SLIDER).unwrap();
+        let own = Pane::Built(0);
+        let mut list = DrawList::default();
+        let mut draw = |bench: &mut Bench, window: Option<Pane>, pane: Rect| {
+            list.clear();
+            bench.panels.settle(&mut bench.session.undocked, PANE);
+            bench.panels.work_in(window);
+            let undocked = &mut bench.session.undocked;
+            undocked.docked.clear();
+            let scene = &bench.scene;
+            (bench.panels).draw(&mut list, scene, undocked, pane, 0.0, 1)
+        };
+        let place = draw(&mut bench, None, PANE)[0];
+        assert_eq!(bench.session.undocked.docked[0].panel, own);
+        assert_eq!(bench.session.undocked.title(own), "Arm");
+        // In a slot it fills that, and in a window that.
+        bench.session.undocked.set_slot(own, Some(Slot::Left));
+        let slot = draw(&mut bench, None, PANE)[0];
+        assert!(slot.min.x == 0.0 && slot.height() > place.height());
+        bench.session.undocked.undock(own, place);
+        assert!(draw(&mut bench, None, PANE).is_empty());
+        assert!(bench.panels.target(PANE, "item:Height").is_none());
+        assert_eq!(bench.panels.window_of("arm"), Some(own));
+        let room = Rect::from_xywh(0.0, 0.0, 300.0, 200.0);
+        assert_eq!(draw(&mut bench, Some(own), room).len(), 1);
+        let row = bench.panels.target(room, "item:Height").unwrap();
+        assert!(row.min.y >= 0.0 && row.max.x < 300.0, "{row:?}");
+        // Closed, nothing of it is left for the next.
+        bench.panels.close("Arm");
+        bench.panels.settle(&mut bench.session.undocked, PANE);
+        assert!(!bench.session.undocked.contains(own));
+        assert_eq!(bench.session.undocked.slot(own), None);
+    }
+
+    #[test]
+    fn a_low_panel_has_its_items_in_columns() {
+        let mut bench = Bench::new();
+        let item = |i: usize| SLIDER.replace("Height", &format!("H{i}"));
+        let items: Vec<String> = (0..12).map(item).collect();
+        bench.build(&items.join(",")).unwrap();
+        let place = Rect::from_xywh(0.0, 0.0, 800.0, 268.0);
+        let rows = bench.panels.open[0].rows(place);
+        assert_eq!(rows.len(), 12);
+        for (i, (_, row)) in rows.iter().enumerate() {
+            assert!(row.max.x <= 800.0 && row.max.y <= 268.0, "{i}: {row:?}");
+        }
+        assert!(rows[11].1.min.x > rows[0].1.max.x);
     }
 
     #[test]
