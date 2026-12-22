@@ -2804,6 +2804,13 @@ extern "C" {
         capacity: u32,
         out_count: *mut u32,
     ) -> ovrig_status_t;
+    pub fn ovrig_scene_allowed_tokens(
+        scene: *mut ovrig_scene_t,
+        attribute: ovrig_path_id_t,
+        out_tokens: *mut ovrig_str_t,
+        capacity: u32,
+        out_count: *mut u32,
+    ) -> ovrig_status_t;
     pub fn ovrig_scene_arcs(
         scene: *mut ovrig_scene_t,
         prim: ovrig_path_id_t,

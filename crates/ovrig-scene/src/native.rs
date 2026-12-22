@@ -1908,6 +1908,18 @@ impl Scene for NativeScene {
         .collect()
     }
 
+    fn allowed_tokens(&mut self, attribute: PathId) -> Vec<String> {
+        filled(empty_str(), |out, capacity, total| {
+            // SAFETY: out holds capacity views; total outlives the call.
+            unsafe { sys::ovrig_scene_allowed_tokens(self.raw, attribute.0, out, capacity, total) }
+        })
+        .unwrap_or_default()
+        .iter()
+        // SAFETY: the views stay valid until the next call into the scene.
+        .map(|t| unsafe { t.to_string_lossy() })
+        .collect()
+    }
+
     fn opinions(&mut self, prim: PathId) -> Vec<Opinion> {
         let raws = filled(sys::ovrig_opinion_t::default(), |out, capacity, total| {
             // SAFETY: out holds capacity opinions; total outlives the call.

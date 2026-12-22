@@ -645,6 +645,13 @@ pub trait Scene {
         Vec::new()
     }
 
+    /// The words a token attribute's schema allows it, in the schema's
+    /// order; none when it lists none, or the attribute is not a token.
+    fn allowed_tokens(&mut self, attribute: PathId) -> Vec<String> {
+        let _ = attribute;
+        Vec::new()
+    }
+
     /// The composition arcs a prim's specs author in the layers of the tree,
     /// strongest layer first; in a layer, references, payloads, inherits,
     /// specializes, then variant sets, each in list-op order. Arcs in the
@@ -4048,6 +4055,8 @@ impl Scene for NullScene {
                 let value = self.current(id);
                 let declared = self.declared.iter().find(|(a, _)| *a == id);
                 let links = self.targets.get(&id).map_or(0, |t| t.len() as u32);
+                let text = self.texts.contains_key(&id)
+                    || declared.is_some_and(|(_, t)| t == "token" || t == "string");
                 // A relationship is one with targets, or one declared as
                 // one before anything is wired to it, as a schema lists it.
                 let relationship = (links > 0 && value.is_none() && declared.is_none())
@@ -4078,7 +4087,9 @@ impl Scene for NullScene {
                     custom: false,
                     authored: true,
                     links,
-                    components: u32::from(!relationship),
+                    // Text has no numbers to type, as a stage's tokens and
+                    // strings have none.
+                    components: u32::from(!relationship && !text),
                 }
             })
             .collect()
@@ -4093,6 +4104,23 @@ impl Scene for NullScene {
             .iter()
             .map(|t| t.to_string())
             .collect()
+    }
+
+    /// The demo's stand-in for the schemas' allowed words, by name.
+    fn allowed_tokens(&mut self, attribute: PathId) -> Vec<String> {
+        let Ok(path) = self.path_text(attribute) else {
+            return Vec::new();
+        };
+        let words: &[&str] = match path.rsplit_once('.').map(|(_, name)| name) {
+            Some("visibility") => &["inherited", "invisible"],
+            Some("guide:shape") => &[
+                "sphere", "circle", "box", "cube", "diamond", "pyramid", "custom",
+            ],
+            Some("guide:planeNormal") => &["X", "Y", "Z"],
+            Some("guide:drawMode") => &["wire", "geometry"],
+            _ => &[],
+        };
+        words.iter().map(|w| w.to_string()).collect()
     }
 
     fn arcs(&mut self, prim: PathId) -> Vec<CompositionArc> {

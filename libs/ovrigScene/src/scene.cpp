@@ -962,6 +962,7 @@ struct ovrig_scene : public TfWeakBase {
     };
     std::vector<PropertyRow> propertyRows;
     std::vector<std::string> primTypes;
+    std::vector<std::string> allowedTokens;
     // ovrig_scene_operator_types' answer: type, name and family, and
     // whether the type waits for wiring.
     struct OperatorTypeRow {
@@ -8410,6 +8411,45 @@ ovrig_scene_prim_types(ovrig_scene_t *scene, ovrig_str_t *out_types,
     *out_count = uint32_t(types.size());
     for (size_t i = 0; i < std::min<size_t>(types.size(), capacity); ++i) {
         out_types[i] = View(types[i]);
+    }
+    return OVRIG_OK;
+}
+
+ovrig_status_t
+ovrig_scene_allowed_tokens(ovrig_scene_t *scene, ovrig_path_id_t attribute,
+                           ovrig_str_t *out_tokens, uint32_t capacity,
+                           uint32_t *out_count)
+{
+    if (!scene || !out_count || (capacity && !out_tokens)) {
+        return Fail(OVRIG_INVALID_ARGUMENT,
+                    "ovrig_scene_allowed_tokens: null");
+    }
+    SdfPath path;
+    if (const ovrig_status_t status =
+            NeedPath(scene, attribute, &path, "ovrig_scene_allowed_tokens");
+        status != OVRIG_OK) {
+        return status;
+    }
+    const UsdAttribute attr = path.IsPropertyPath()
+                                  ? scene->stage->GetAttributeAtPath(path)
+                                  : UsdAttribute();
+    if (!attr) {
+        return Fail(OVRIG_NOT_FOUND,
+                    "ovrig_scene_allowed_tokens: no attribute at " +
+                        path.GetString());
+    }
+    auto &words = scene->allowedTokens;
+    words.clear();
+    VtTokenArray allowed;
+    if (attr.GetTypeName() == SdfValueTypeNames->Token &&
+        attr.GetMetadata(SdfFieldKeys->AllowedTokens, &allowed)) {
+        for (const TfToken &word : allowed) {
+            words.push_back(word.GetString());
+        }
+    }
+    *out_count = uint32_t(words.size());
+    for (size_t i = 0; i < std::min<size_t>(words.size(), capacity); ++i) {
+        out_tokens[i] = View(words[i]);
     }
     return OVRIG_OK;
 }

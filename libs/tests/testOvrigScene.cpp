@@ -1756,6 +1756,35 @@ CheckPrims(const char *layer)
         mesh = mesh || Of(type) == "Mesh";
     }
     Check(scope && mesh, "the concrete prim types are listed");
+
+    auto allowed = [&](const char *attribute) {
+        std::vector<std::string> out;
+        uint32_t count = 0;
+        if (ovrig_scene_allowed_tokens(scene, Id(scene, attribute), nullptr, 0,
+                                       &count) != OVRIG_OK) {
+            out.push_back("(failed)");
+            return out;
+        }
+        std::vector<ovrig_str_t> raw(count);
+        ovrig_scene_allowed_tokens(scene, Id(scene, attribute), raw.data(),
+                                   count, &count);
+        for (const ovrig_str_t &word : raw) {
+            out.push_back(Of(word));
+        }
+        return out;
+    };
+    const std::vector<std::string> shown =
+        allowed("/Biped/Rig/Solvers.visibility");
+    Check(std::find(shown.begin(), shown.end(), "inherited") != shown.end() &&
+              std::find(shown.begin(), shown.end(), "invisible") !=
+                  shown.end(),
+          "a token's allowed words are listed");
+    Check(allowed("/Biped/Rig/Solvers.ui:nodegraph:node:pos").empty(),
+          "a value that is not a token allows any");
+    uint32_t none = 0;
+    Check(ovrig_scene_allowed_tokens(scene, Id(scene, "/Biped/Rig/Solvers"),
+                                     nullptr, 0, &none) == OVRIG_NOT_FOUND,
+          "a prim has no allowed words");
     ovrig_scene_close(scene);
 }
 

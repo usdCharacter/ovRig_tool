@@ -1384,6 +1384,14 @@ OVRIG_API ovrig_status_t ovrig_scene_prim_types(ovrig_scene_t *scene,
                                                 ovrig_str_t *out_types,
                                                 uint32_t capacity,
                                                 uint32_t *out_count);
+/* The words a token attribute's schema allows (its allowedTokens), in the
+ * order the schema lists them; none when it lists none. Strings stay valid
+ * until the next call into the scene. */
+OVRIG_API ovrig_status_t ovrig_scene_allowed_tokens(ovrig_scene_t *scene,
+                                                    ovrig_path_id_t attribute,
+                                                    ovrig_str_t *out_tokens,
+                                                    uint32_t capacity,
+                                                    uint32_t *out_count);
 
 /* What an operator of a type supports, as bits of
  * ovrig_operator_type_t::capabilities. */

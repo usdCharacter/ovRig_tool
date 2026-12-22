@@ -49,7 +49,8 @@
 //! tap outliner value:Elbow.rest:tz  # ... the outliner's `row:`, `arrow:`
 //!                         # and `attrs:` of a prim by name, and the value
 //!                         # (`value:`) or Set Type (`settype:`) of a
-//!                         # property shown under it
+//!                         # property shown under it, and a word under the
+//!                         # open chooser of a token's value (`choice:Z`)
 //! tap outliner row:Wrist shift  # ... with keys held (shift, ctrl, alt):
 //!                         # Shift adds the row to the selection
 //! tap noodles node:ElbowCtrl  # ... the graph's node titles, the ports of
