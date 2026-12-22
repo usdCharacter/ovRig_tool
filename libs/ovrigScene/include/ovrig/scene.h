@@ -1864,6 +1864,15 @@ OVRIG_API ovrig_status_t ovrig_edit_move_child(ovrig_edit_t *edit,
 OVRIG_API ovrig_status_t ovrig_edit_rename_prim(ovrig_edit_t *edit,
                                                 ovrig_path_id_t prim,
                                                 ovrig_str_t name);
+/* Moves a prim, with all in it, to be the last child of `parent`, in the edit
+ * target, under the name it has. What names it follows, and the commit is
+ * refused, as with ovrig_edit_rename_prim; also when the edit target has no
+ * spec for `parent`, and when `parent` is an instance, the prim itself or
+ * inside it, or has a child of that name. The prim keeps its own transform,
+ * which the new parent's now moves. */
+OVRIG_API ovrig_status_t ovrig_edit_move_into(ovrig_edit_t *edit,
+                                              ovrig_path_id_t prim,
+                                              ovrig_path_id_t parent);
 OVRIG_API ovrig_status_t ovrig_edit_commit(ovrig_edit_t *edit);
 OVRIG_API void ovrig_edit_cancel(ovrig_edit_t *edit);
 

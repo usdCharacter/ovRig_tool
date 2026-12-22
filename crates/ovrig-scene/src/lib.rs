@@ -3448,6 +3448,16 @@ impl Scene for NullScene {
                         prim: *prim,
                     });
                 }
+                Command::MoveInto { prim, parent } => {
+                    if let Err(error) = self.move_into(*prim, *parent) {
+                        self.restore_silently(before);
+                        return Err(error);
+                    }
+                    changes.push(Change {
+                        kind: ChangeKind::Structure,
+                        prim: *prim,
+                    });
+                }
                 Command::RenamePrim { prim, name } => {
                     if let Err(error) = self.rename(*prim, name) {
                         self.restore_silently(before);
@@ -5097,6 +5107,30 @@ impl NullScene {
             self.skins.insert(now, skin);
         }
         Ok(())
+    }
+
+    /// Puts a made prim into another: the demo's own prims stay where its
+    /// code looks for them.
+    fn move_into(&mut self, prim: PathId, parent: PathId) -> Result<()> {
+        let (path, into) = (self.path_text(prim)?, self.path_text(parent)?);
+        let name = path.rsplit('/').next().unwrap_or_default();
+        let to = format!("{into}/{name}");
+        let why = if to == path {
+            "it is there already".to_string()
+        } else if format!("{into}/").starts_with(&format!("{path}/")) {
+            "it cannot go into itself".to_string()
+        } else if self.prims.iter().any(|(p, _)| *p == to) {
+            format!("there is a {name} in it")
+        } else if !self.prims.iter().any(|(p, _)| *p == path) {
+            "the demo moves only prims made in it".to_string()
+        } else {
+            self.rename_made(&path, &to);
+            return Ok(());
+        };
+        Err(Error::new(
+            Status::InvalidArgument,
+            format!("{path} is not moved: {why}"),
+        ))
     }
 
     /// Gives a made prim, what is inside it and what they hold another path.

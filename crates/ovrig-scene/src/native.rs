@@ -1008,6 +1008,10 @@ impl NativeScene {
                     *after,
                 )
             },
+            // SAFETY: as above.
+            Command::MoveInto { prim, parent } => unsafe {
+                sys::ovrig_edit_move_into(edit, prim.0, parent.0)
+            },
             // SAFETY: as above; the name is borrowed for the call.
             Command::RenamePrim { prim, name } => unsafe {
                 sys::ovrig_edit_rename_prim(edit, prim.0, sys::ovrig_str_t::borrowed(name))

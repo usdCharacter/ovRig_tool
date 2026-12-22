@@ -307,6 +307,15 @@ pub enum Command {
         /// Its new name.
         name: String,
     },
+    /// Moves a prim, with all in it, to be the last child of another prim
+    /// in the edit target, and makes what names it follow as a rename does
+    /// (`ovrig_edit_move_into`).
+    MoveInto {
+        /// The prim.
+        prim: PathId,
+        /// The prim it goes into.
+        parent: PathId,
+    },
 }
 
 /// A labelled group of commands: one undo step.

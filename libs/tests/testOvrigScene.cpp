@@ -4090,6 +4090,35 @@ CheckRename(const char *scratchArg)
               rename("/Rig/None", "Some") == OVRIG_NOT_FOUND,
           "a taken name, its own, one that is none and no prim are too");
     Check(rename("/Rig", "Other") == OVRIG_ERROR, "and a root prim");
+
+    // Into another parent it goes by the same rules.
+    auto into = [&](const char *prim, const char *parent) {
+        ovrig_edit_t *edit = nullptr;
+        ovrig_scene_begin_edit(scene, Str("Move"), &edit);
+        ovrig_edit_move_into(edit, Id(scene, prim), Id(scene, parent));
+        return ovrig_edit_commit(edit);
+    };
+    Check(into("/Rig/Two", "/Rig/Twofold") == OVRIG_OK &&
+              order() == "One Twofold Base Heir Named Three ",
+          "a prim goes into another");
+    const std::string moved = text("root.usda"), over = text("anim.usda");
+    Check(has(moved, "</Rig/Twofold/Two/Deep.size>") &&
+              has(moved, "= </Rig/Twofold/Two>") && !has(moved, "/Rig/Two/") &&
+              !has(moved, "/Rig/Two>") && has(over, "</Rig/Twofold/Two.size>"),
+          "and what names it follows");
+    Check(ovrig_scene_undo(scene) == OVRIG_OK && text("root.usda") == root &&
+              text("anim.usda") == anim,
+          "undone it stands where it stood, in every layer's text");
+    Check(ovrig_scene_redo(scene) == OVRIG_OK && text("root.usda") == moved &&
+              text("anim.usda") == over && ovrig_scene_undo(scene) == OVRIG_OK,
+          "and redo moves it again");
+    Check(into("/Rig/Two", "/Rig/Two/Deep") == OVRIG_INVALID_ARGUMENT &&
+              into("/Rig/Two", "/Rig") == OVRIG_INVALID_ARGUMENT &&
+              into("/Rig/Three", "/Rig/Two") == OVRIG_ERROR &&
+              into("/Rig/Base", "/Rig/Two") == OVRIG_ERROR &&
+              into("/Rig", "/Rig/Two") == OVRIG_ERROR &&
+              text("root.usda") == root && text("anim.usda") == anim,
+          "it is refused into itself, where it is, and where a rename is");
     ovrig_scene_set_edit_target(scene, 1);
     Check(rename("/Rig/Two", "Second") == OVRIG_ERROR,
           "and one the edited layer does not hold");

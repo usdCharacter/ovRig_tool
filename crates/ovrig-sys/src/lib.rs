@@ -2813,6 +2813,11 @@ extern "C" {
         prim: ovrig_path_id_t,
         name: ovrig_str_t,
     ) -> ovrig_status_t;
+    pub fn ovrig_edit_move_into(
+        edit: *mut ovrig_edit_t,
+        prim: ovrig_path_id_t,
+        parent: ovrig_path_id_t,
+    ) -> ovrig_status_t;
     pub fn ovrig_scene_prim_children(
         scene: *mut ovrig_scene_t,
         parent: ovrig_path_id_t,
