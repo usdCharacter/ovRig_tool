@@ -518,7 +518,9 @@ CurveStraight(TsSpline *spline, double from, double to, bool fromEnd,
     if (fromEnd) {
         first.SetPostTanAlgorithm(TsTangentAlgorithmCustom);
         SetPostSlope(&first, chord);
-        if (!(first.GetPostTanWidth() > 0.0)) {
+        // Nor one from a longer segment, which would reach past the far key.
+        const double width = first.GetPostTanWidth();
+        if (!(width > 0.0) || width > span) {
             first.SetPostTanWidth(span / 3.0);
         }
     }
@@ -526,11 +528,65 @@ CurveStraight(TsSpline *spline, double from, double to, bool fromEnd,
     if (toEnd && spline->GetKnot(to, &last)) {
         last.SetPreTanAlgorithm(TsTangentAlgorithmCustom);
         SetPreSlope(&last, chord);
-        if (!(last.GetPreTanWidth() > 0.0)) {
+        const double width = last.GetPreTanWidth();
+        if (!(width > 0.0) || width > span) {
             last.SetPreTanWidth(span / 3.0);
         }
         spline->SetKnot(last);
     }
+}
+
+// Splits the curved segment between two keys at `time`, where either end has
+// a tangent someone shaped: one of those keeps its length whatever comes
+// between, reaches past a key set nearer than that, and bends the curve
+// there. The ends' tangents are shortened so the two halves run as the whole
+// did, and the new key gets the tangents that takes. A value off the curve
+// gets the new key eased tangents instead, since the curve moves there
+// anyway. Returns whether it made the key; between two eased ends, whose
+// tangents fit themselves to their neighbours, it does not.
+bool
+SplitCurve(TsSpline *spline, const TsKnot &before, bool hasBefore,
+           const TsKnot &after, bool hasAfter, double time, double value)
+{
+    if (!hasBefore || !hasAfter ||
+        before.GetNextInterpolation() != TsInterpCurve ||
+        (before.GetPostTanAlgorithm() == TsTangentAlgorithmAutoEase &&
+         after.GetPreTanAlgorithm() == TsTangentAlgorithmAutoEase) ||
+        !spline->CanBreakdown(time) || !spline->Breakdown(time)) {
+        return false;
+    }
+    TsKnot first, knot, last;
+    if (!spline->GetKnot(before.GetTime(), &first) ||
+        !spline->GetKnot(time, &knot) ||
+        !spline->GetKnot(after.GetTime(), &last)) {
+        return false;
+    }
+    const double was = KnotValue(knot);
+    const bool onCurve =
+        std::abs(value - was) <= 1e-6 * std::max(1.0, std::abs(was));
+    const TsTangentAlgorithm own =
+        onCurve ? TsTangentAlgorithmCustom : TsTangentAlgorithmAutoEase;
+    first.SetPostTanAlgorithm(TsTangentAlgorithmCustom);
+    last.SetPreTanAlgorithm(TsTangentAlgorithmCustom);
+    // An eased end eases by its neighbours, of which the new key is one now:
+    // its far side is held where it was, or the segment beyond would move.
+    if (before.GetPreTanAlgorithm() == TsTangentAlgorithmAutoEase) {
+        first.SetPreTanAlgorithm(TsTangentAlgorithmCustom);
+        SetPreSlope(&first, PreSlope(before));
+        first.SetPreTanWidth(before.GetPreTanWidth());
+    }
+    if (after.GetPostTanAlgorithm() == TsTangentAlgorithmAutoEase) {
+        last.SetPostTanAlgorithm(TsTangentAlgorithmCustom);
+        SetPostSlope(&last, PostSlope(after));
+        last.SetPostTanWidth(after.GetPostTanWidth());
+    }
+    knot.SetPreTanAlgorithm(own);
+    knot.SetPostTanAlgorithm(own);
+    SetKnotValue(&knot, value);
+    spline->SetKnot(first);
+    spline->SetKnot(last);
+    spline->SetKnot(knot);
+    return true;
 }
 
 // The knots before and after `time`, where there are any.
@@ -972,6 +1028,9 @@ AuthorKey(TsSpline *spline, double time, double value)
         hasBefore && before.GetNextInterpolation() == TsInterpLinear;
     const bool held =
         hasBefore && before.GetNextInterpolation() == TsInterpHeld;
+    if (SplitCurve(spline, before, hasBefore, after, hasAfter, time, value)) {
+        return;
+    }
     knot = TsKnot(spline->GetValueType());
     knot.SetTime(time);
     // A key on a stepped segment steps; any other eases through.

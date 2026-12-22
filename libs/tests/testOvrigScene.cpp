@@ -230,6 +230,60 @@ CurveOp(ovrig_curve_op_kind_t kind, const double *times = nullptr,
     return op;
 }
 
+// Keys beside flat and spline keys, on an avar with no curve yet: the curve
+// runs as it did after each.
+void
+CheckInsertKeepsShape(ovrig_scene_t *scene)
+{
+    const ovrig_path_id_t rx =
+        Id(scene, "/ArmAsset/Rig/Controls/ShoulderFK.avars:rx");
+    const double frames[] = {0.0, 10.0, 20.0, 30.0};
+    const double heights[] = {0.0, 30.0, -10.0, 5.0};
+    const auto set = [&](double time, double value) {
+        ovrig_edit_t *edit = nullptr;
+        ovrig_scene_begin_edit(scene, Str("Key rx"), &edit);
+        ovrig_edit_set_doubles(edit, rx, time, &value, 1);
+        return ovrig_edit_commit(edit) == OVRIG_OK;
+    };
+    const auto sampled = [&] {
+        std::vector<double> values(301);
+        ovrig_scene_curve_values(scene, rx, 0.0, 30.0, 301, values.data());
+        return values;
+    };
+    for (int i = 0; i < 4; ++i) {
+        Check(set(frames[i], heights[i]), "a key is set");
+    }
+    for (const ovrig_tangent_t shape :
+         {OVRIG_TANGENT_FLAT, OVRIG_TANGENT_SPLINE}) {
+        ovrig_curve_op_t op = CurveOp(OVRIG_CURVE_TANGENTS, &frames[1], 1);
+        op.tangent = shape;
+        Check(EditCurve(scene, rx, op) == OVRIG_OK, "a key is shaped");
+        const std::vector<double> whole = sampled();
+        // Near the shaped key, in the middle, and past the next key's side.
+        for (const double at : {11.0, 15.0, 19.0, 9.0, 1.0}) {
+            op = CurveOp(OVRIG_CURVE_INSERT_KEY);
+            op.time = at;
+            Check(EditCurve(scene, rx, op) == OVRIG_OK, "a key is inserted");
+            const std::vector<double> split = sampled();
+            double most = 0.0;
+            for (size_t i = 0; i < whole.size(); ++i) {
+                most = std::max(most, std::abs(split[i] - whole[i]));
+            }
+            if (most > 1e-3) {
+                std::fprintf(stderr, "  tangent %d, key at %g: off by %g\n",
+                             int(shape), at, most);
+            }
+            Check(most <= 1e-3, "an inserted key keeps the curve's shape");
+            // The Set key command writes the value it reads there.
+            ovrig_scene_undo(scene);
+            Check(set(at, whole[size_t(at * 10.0 + 0.5)]) &&
+                      Near(sampled().data(), whole.data(), 301, 1e-3),
+                  "and so does a key set at the value it has");
+            ovrig_scene_undo(scene);
+        }
+    }
+}
+
 // The graph editor's edits on examples/ArmRig.usda: a spline made from
 // nothing and keyed, moved, shaped and cleared; time samples that stay
 // samples.
@@ -730,6 +784,10 @@ CheckCurves(const char *layer)
               keys[0].next_interp == OVRIG_INTERP_LINEAR,
           "the moved sample is still a sample");
     Check(Has(Keys(scene, shoulder), 7.0), "the control's keys follow");
+
+    // A key put on the curve keeps its shape, whatever its neighbours'
+    // tangents are.
+    CheckInsertKeepsShape(scene);
 
     op = CurveOp(OVRIG_CURVE_INSERT_KEY);
     op.time = 1.0;
