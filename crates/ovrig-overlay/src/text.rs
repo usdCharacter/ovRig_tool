@@ -118,18 +118,20 @@ impl TextField {
     /// The suggestions for the text so far, by index in the completions:
     /// those that start with it first, then those that hold it anywhere,
     /// ignoring case, each in the caller's order, at most [`Self::shown`].
-    /// A candidate equal to the text is not suggested.
+    /// A candidate equal to the text is not suggested. While the whole text
+    /// is selected the next edit replaces it, so the others are all offered.
     pub fn suggestions(&self) -> Vec<usize> {
-        let needle = self.text.to_lowercase();
+        let text = self.text.to_lowercase();
+        let needle = if self.all { "" } else { text.as_str() };
         let lowered: Vec<String> = self.completions.iter().map(|c| c.to_lowercase()).collect();
-        let fits = |c: &String| *c != needle;
+        let fits = |c: &String| *c != text;
         let mut out: Vec<usize> = (0..lowered.len())
-            .filter(|&i| fits(&lowered[i]) && lowered[i].starts_with(&needle))
+            .filter(|&i| fits(&lowered[i]) && lowered[i].starts_with(needle))
             .collect();
         out.extend(
             (0..lowered.len())
                 .filter(|&i| fits(&lowered[i]))
-                .filter(|&i| !lowered[i].starts_with(&needle) && lowered[i].contains(&needle)),
+                .filter(|&i| !lowered[i].starts_with(needle) && lowered[i].contains(needle)),
         );
         out.truncate(self.shown);
         out
@@ -415,6 +417,11 @@ mod tests {
         assert_eq!(field.suggestions(), [1, 2], "held anywhere, ignoring case");
         field.set_text("/model");
         assert_eq!(field.suggestions(), [2], "the text itself is not suggested");
+        let mut opened = TextField::new("Prim", "/Rig");
+        opened.set_completions(field.completions().to_vec());
+        assert_eq!(opened.suggestions(), [1, 2, 3], "all but the one it holds");
+        opened.apply(&TextInput::Right);
+        assert_eq!(opened.suggestions(), [1]);
         field.set_text("/R");
         field.apply(&TextInput::Complete);
         assert_eq!(field.text(), "/Rig");

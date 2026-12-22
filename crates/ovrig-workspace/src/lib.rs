@@ -488,6 +488,7 @@ impl Host {
         for event in events {
             match event {
                 ViewportEvent::MenuChosen(id) if id.starts_with("workspace.") => {
+                    self.leave(session, scene, view, None);
                     self.switch(session, &id["workspace.".len()..])?;
                 }
                 ViewportEvent::MenuChosen(id) if id.starts_with("playback.") => {
@@ -650,6 +651,44 @@ impl Host {
         {
             tool.blur(pane, position);
         }
+    }
+
+    /// A tap or a drag began at `position`, or the workspace is about to
+    /// change: a value being typed elsewhere is written ([`Tool::leave`]).
+    pub fn leave(
+        &mut self,
+        session: &mut Session,
+        scene: &mut dyn Scene,
+        view: &ViewState,
+        position: Option<ovrig_types::Vec2>,
+    ) {
+        let active = self.active(session).clone();
+        let mut ctx = ToolContext {
+            session,
+            scene,
+            view,
+        };
+        for tool in self
+            .tools
+            .iter_mut()
+            .filter(|t| active.tools.contains(&t.info().id))
+        {
+            tool.leave(&mut ctx, position);
+        }
+    }
+
+    /// The prim an active tool lists at `position` ([`Tool::prim_at`]).
+    pub fn prim_at(
+        &self,
+        session: &Session,
+        pane: ovrig_types::Rect,
+        position: ovrig_types::Vec2,
+    ) -> Option<PathId> {
+        let active = self.active(session);
+        self.tools
+            .iter()
+            .filter(|t| active.tools.contains(&t.info().id))
+            .find_map(|t| t.prim_at(pane, position))
     }
 
     /// Whether an active tool has an editor focused that takes every key

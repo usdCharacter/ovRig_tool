@@ -39,8 +39,9 @@ pub(super) const STATUS: f32 = 30.0;
 pub(super) const PAD: f32 = 8.0;
 /// Rows a wheel notch scrolls.
 const WHEEL_ROWS: f32 = 3.0;
-/// The layer the panel draws on, over the other editors' panels.
-pub const LAYER: u32 = layers::EDITOR + 5;
+/// The layer the panel draws on, over the other editors' panels, the text
+/// editor and all that is on it too.
+pub const LAYER: u32 = layers::EDITOR + 9;
 
 pub(super) const BACK: Rgba = Rgba::new(0.07, 0.08, 0.09, 0.97);
 pub(super) const DIM: Rgba = Rgba::new(0.55, 0.56, 0.6, 1.0);

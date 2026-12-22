@@ -702,13 +702,12 @@ impl Viewport {
     }
 
     /// Whether a menu gesture at `position` would open the viewport's own
-    /// menu: none is open, the camera is not moving, and no panel claims
-    /// the spot.
+    /// menu: none is open and the camera is not moving. One opens over a
+    /// panel too.
     pub fn offers_menu(&self, position: Vec2) -> bool {
         !self.menu.as_ref().is_some_and(|menu| !menu.pinned())
             && self.navigating.is_none()
             && self.rect.contains(position)
-            && !self.claims.iter().any(|claim| claim.contains(position))
     }
 
     /// Whether `position` is over the scene itself: in the pane and off

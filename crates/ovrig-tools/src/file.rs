@@ -161,6 +161,10 @@ impl Job {
 
 /// What a question on show is about.
 enum Ask {
+    /// The text editor has text that is not on the stage.
+    Unapplied {
+        then: Then,
+    },
     Unsaved {
         then: Then,
     },
@@ -606,6 +610,18 @@ impl File {
     /// Leaves the stage for `then`, after asking what to do with the edits
     /// no file holds yet.
     fn leave(&mut self, ctx: &mut ToolContext<'_>, then: Then) {
+        // Text typed and not applied is in no layer: saving would lose it.
+        if self.text.unapplied() {
+            let question = Question {
+                kind: "unapplied",
+                text: format!("Apply the text of {} first?", self.text.layer_name()),
+                detail: "The text editor has changes that are not on the stage. \
+                         Discard loses them."
+                    .to_string(),
+                answers: vec!["Back to the text", "Discard"],
+            };
+            return self.ask(Ask::Unapplied { then }, question);
+        }
         let dirty: Vec<String> = ctx
             .scene
             .file_layers()
@@ -824,6 +840,10 @@ impl File {
             _ => self.browser = None,
         }
         match (ask, index) {
+            (Ask::Unapplied { then }, 1) => {
+                self.text.close();
+                self.leave(ctx, then);
+            }
             (Ask::Unsaved { then }, 0) => self.start_save(ctx, Some(then)),
             (Ask::Unsaved { then }, 1) => self.go_on(ctx.session, then),
             (Ask::Overwrite { address, temp }, 0) => self.put(ctx.session, address, temp, false),
@@ -2368,6 +2388,37 @@ mod tests {
         bench.command("file.quit").unwrap();
         bench.tap("answer:1");
         assert!(bench.session.quit && bench.requests.is_empty());
+    }
+
+    #[test]
+    fn closing_the_window_asks_about_text_that_is_not_applied() {
+        let mut bench = Bench::new("quit_text");
+        bench.command("file.edit_text").unwrap();
+        let view = bench.viewport.view().clone();
+        let mut ctx = ToolContext {
+            session: &mut bench.session,
+            scene: &mut bench.scene,
+            view: &view,
+        };
+        bench
+            .tool
+            .on_text(&mut ctx, &TextInput::Insert("# a note\n".into()))
+            .unwrap();
+        assert!(bench.tool.text.unapplied());
+        // Back to the text keeps the window and the words.
+        bench.command("file.quit").unwrap();
+        assert!(bench.has("question=unapplied"), "{}", bench.line());
+        bench.tap("answer:0");
+        assert!(!bench.session.quit && bench.tool.text.unapplied());
+        // Discard goes on to the edits no file holds, which it still asks
+        // about.
+        bench.edit();
+        bench.command("file.quit").unwrap();
+        bench.tap("answer:1");
+        assert!(!bench.tool.text.is_open() && !bench.session.quit);
+        assert!(bench.has("question=unsaved"), "{}", bench.line());
+        bench.tap("answer:1");
+        assert!(bench.session.quit);
     }
 
     #[test]

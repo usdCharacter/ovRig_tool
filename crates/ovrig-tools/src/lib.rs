@@ -42,6 +42,7 @@ pub mod shape_editor;
 pub mod space_switch;
 pub mod subsets;
 mod switch_keys;
+mod text_value;
 pub mod touch_pose;
 pub mod weights;
 
@@ -147,6 +148,22 @@ pub trait Tool {
     /// focused editor is not under it gives the keyboard up: the viewport
     /// takes a tap on the scene before any tool is offered it.
     fn blur(&mut self, _pane: ovrig_types::Rect, _position: ovrig_types::Vec2) {}
+
+    /// A tap or a drag began at `position` in the pane, or, with none, the
+    /// workspace is about to change. A tool with a value being typed in a
+    /// field away from there writes it and closes the field, so the field
+    /// is not left open with the keyboard.
+    fn leave(&mut self, _ctx: &mut ToolContext<'_>, _position: Option<ovrig_types::Vec2>) {}
+
+    /// The prim listed at `position` on the tool's panel, which a menu
+    /// opened there is about.
+    fn prim_at(
+        &self,
+        _pane: ovrig_types::Rect,
+        _position: ovrig_types::Vec2,
+    ) -> Option<ovrig_types::PathId> {
+        None
+    }
 
     /// Whether the tool has a panel open in front of the scene and of the
     /// other tools' panels. Such a tool is offered every gesture before

@@ -3,7 +3,8 @@
 //! In the Rig: Prim and Layer workspace the selected prim's references,
 //! payloads, inherits, specializes and variant sets are drawn at the bottom
 //! left of the viewport, grouped by the layer that authors them, each list
-//! op in the order it composes. A row's arrows make an arc stronger or
+//! op in the order it composes. A list longer than its place scrolls, with
+//! the wheel or a drag. A row's arrows make an arc stronger or
 //! weaker within its list op and its cross removes it, each as one undo
 //! step in the arc's own layer, whatever the edit target.
 //!
@@ -13,15 +14,20 @@
 //! compose, with the asset's or the stage's prims as suggestions; then the
 //! time offset and scale, or a variant set's variants. The form says what
 //! is wrong while it is typed, with the same rules the scene authors by,
-//! and asks once more before it keeps an asset that does not open. Its
+//! and asks once more before it keeps an asset that does not open or a
+//! prim that is not there. While it is open it is in front of every panel
+//! and takes whatever is done on it. Its
 //! buttons step, add and cancel for pen and touch; a toggle puts the arc
 //! strongest (prepend) or weakest (append) in its list op.
 //!
 //! Replaces: compositionArcsModel, compositionArcsUI, outlinerArcMenu.
-//! Editing an arc in place, sublayers and relocates are still to come.
+//! Editing an arc in place, choosing another variant, sublayers and
+//! relocates are still to come.
 
+use crate::file::browser::wrap;
+use crate::layer_stack::{thumb, Column};
 use crate::{Tool, ToolContext, ToolInfo};
-use ovrig_core::{Command, Session, Transaction};
+use ovrig_core::{Command, Panel, Session, Transaction};
 use ovrig_input::{Gesture, TextInput};
 use ovrig_overlay::{layers, theme, FieldHit, MenuItem, TextField, TextFieldLayout, TextOutcome};
 use ovrig_scene::Scene;
@@ -40,15 +46,22 @@ pub const INFO: ToolInfo = ToolInfo {
 };
 
 const ROW: f32 = 22.0;
-const WIDTH: f32 = 360.0;
-const LABEL_WIDTH: f32 = 150.0;
+/// The panel's width, in a pane with room for it.
+pub const WIDTH: f32 = 360.0;
+/// The panel's header, which names the prim.
+const HEAD: f32 = 24.0;
+/// Rows a wheel notch scrolls.
+const WHEEL: f32 = 3.0;
 const CELL: f32 = 22.0;
 const FORM_WIDTH: f32 = 400.0;
 const BUTTON: f32 = 64.0;
 const LAYER: u32 = layers::EDITOR;
-const LABEL_CHARS: usize = 20;
-const SUMMARY_CHARS: usize = 16;
-const NOTE_CHARS: usize = 52;
+/// The form is in front of every panel, and shows none of them through.
+const FORM: u32 = LAYER + 9;
+const FORM_BACK: Rgba = Rgba::new(0.1, 0.11, 0.12, 1.0);
+/// The height of a line of the form's note, and the most it has.
+const NOTE_LINE: f32 = 17.0;
+const NOTE_LINES: usize = 4;
 
 const DIM: Rgba = Rgba::new(0.55, 0.56, 0.6, 1.0);
 const HEADER: Rgba = Rgba::new(0.95, 0.62, 0.18, 1.0);
@@ -66,12 +79,10 @@ pub enum Line {
     Layer(String),
     /// An arc, by its index in the scene's answer.
     Arc(usize),
-    /// The count of arcs the pane has no room for.
-    More(usize),
 }
 
-/// The panel's lines for arcs, grouped by layer, at most `room` of them.
-pub fn lines(arcs: &[CompositionArc], room: usize) -> Vec<Line> {
+/// The panel's lines for arcs, grouped by layer.
+pub fn lines(arcs: &[CompositionArc]) -> Vec<Line> {
     let mut out = Vec::new();
     let mut last = None;
     for (i, arc) in arcs.iter().enumerate() {
@@ -81,31 +92,35 @@ pub fn lines(arcs: &[CompositionArc], room: usize) -> Vec<Line> {
         }
         out.push(Line::Arc(i));
     }
-    if out.len() > room {
-        out.truncate(room.saturating_sub(1));
-        let shown = out.iter().filter(|l| matches!(l, Line::Arc(_))).count();
-        out.push(Line::More(arcs.len() - shown));
-    }
     out
 }
 
-/// How many lines a pane has room for: the lower half, under the layer
-/// stack.
-fn room(pane: Rect) -> usize {
-    (((pane.max.y - pane.min.y) * 0.5 - 28.0) / ROW).max(2.0) as usize
+/// How many lines the panel has for the lead selection: none when it has
+/// no arcs, and then there is no panel.
+pub fn line_count(scene: &mut dyn Scene, session: &Session) -> usize {
+    let lead = session.selection.lead();
+    lead.map_or(0, |prim| lines(&scene.arcs(prim)).len())
 }
 
-/// Where the panel sits in a pane.
-pub fn panel_rect(pane: Rect, lines: usize) -> Rect {
-    let height = ROW * lines as f32 + 12.0;
-    Rect::from_xywh(pane.min.x + 16.0, pane.max.y - 16.0 - height, WIDTH, height)
+/// How high the panel is with every line on show.
+pub fn height(lines: usize) -> f32 {
+    match lines {
+        0 => 0.0,
+        n => HEAD + ROW * n as f32 + 8.0,
+    }
 }
 
+/// How many lines a panel has room for.
+fn room(panel: Rect) -> usize {
+    (((panel.height() - HEAD - 8.0 + 0.5) / ROW).floor()).max(1.0) as usize
+}
+
+/// The place of a line on the panel, counted from the first shown.
 fn line_rect(panel: Rect, line: usize) -> Rect {
     Rect::from_xywh(
         panel.min.x + 4.0,
-        panel.min.y + 6.0 + ROW * line as f32,
-        WIDTH - 8.0,
+        panel.min.y + HEAD + ROW * line as f32,
+        panel.width() - 8.0,
         ROW,
     )
 }
@@ -133,24 +148,23 @@ pub enum Hit {
     Panel,
 }
 
-/// What a point in the pane lands on, for the panel as drawn.
-pub fn hit(pane: Rect, arcs: &[CompositionArc], point: Vec2) -> Option<Hit> {
-    let lines = lines(arcs, room(pane));
-    let panel = panel_rect(pane, lines.len());
+/// What a point lands on, for the arcs listed in `panel` from line `top`.
+pub fn hit(panel: Rect, arcs: &[CompositionArc], top: usize, point: Vec2) -> Option<Hit> {
     if !panel.contains(point) {
         return None;
     }
-    for (n, line) in lines.iter().enumerate() {
+    let shown = lines(arcs).into_iter().skip(top).take(room(panel));
+    for (n, line) in shown.enumerate() {
         let Line::Arc(i) = line else { continue };
         let row = line_rect(panel, n);
         if cell(row, 0).contains(point) {
-            return Some(Hit::Remove(*i));
+            return Some(Hit::Remove(i));
         }
         if cell(row, 1).contains(point) {
-            return Some(Hit::Weaker(*i));
+            return Some(Hit::Weaker(i));
         }
         if cell(row, 2).contains(point) {
-            return Some(Hit::Stronger(*i));
+            return Some(Hit::Stronger(i));
         }
     }
     Some(Hit::Panel)
@@ -332,13 +346,16 @@ pub struct Form {
     pub field: TextField,
     /// What is wrong with the field, or a warning.
     pub note: Option<String>,
-    /// The asset that did not open, once the form has said so.
+    /// The asset that did not open, or the prim that is not there, once the
+    /// form has said so.
     missing: Option<String>,
 }
 
 /// Where the form's parts sit.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FormLayout {
+    /// What is being added, to which prim.
+    pub title: Rect,
     /// The field and its suggestions.
     pub field: TextFieldLayout,
     /// The strongest or weakest toggle.
@@ -412,30 +429,36 @@ impl Form {
         arc.checked(&self.path).err()
     }
 
-    /// Lays the form out across the top of a pane.
-    pub fn layout(&self, pane: Rect) -> FormLayout {
-        let centre = (pane.min.x + pane.max.x) * 0.5;
-        let origin = Vec2::new(centre - FORM_WIDTH * 0.5, pane.min.y + 48.0);
-        let field = self.field.layout(origin, FORM_WIDTH);
+    /// The note's lines, as wide as the form.
+    fn note_lines(&self, width: f32) -> Vec<String> {
+        let note = self.note.as_deref().unwrap_or_default();
+        let mut lines = match note {
+            "" => Vec::new(),
+            note => wrap(note, width, 12.0),
+        };
+        lines.truncate(NOTE_LINES);
+        lines
+    }
+
+    /// Lays the form out across the top of the room it has.
+    pub fn layout(&self, room: Rect) -> FormLayout {
+        let centre = (room.min.x + room.max.x) * 0.5;
+        let wide = FORM_WIDTH.min(room.width() - 16.0).max(260.0);
+        let title = Rect::from_xywh(centre - wide * 0.5, room.min.y + 48.0, wide, ROW);
+        let origin = Vec2::new(title.min.x, title.max.y - 2.0);
+        let field = self.field.layout(origin, wide);
         let top = field.panel.max.y;
         let x = field.field.min.x;
         let right = field.field.max.x;
         let next = Rect::from_xywh(right - BUTTON, top, BUTTON, ROW + 4.0);
         let cancel = Rect::from_xywh(right - BUTTON * 2.0 - 6.0, top, BUTTON, ROW + 4.0);
         let strength = Rect::from_xywh(x, top, cancel.min.x - x - 6.0, ROW + 4.0);
-        let note = Rect::from_xywh(x, top + ROW + 8.0, right - x, ROW);
-        let bottom = if self.note.is_some() {
-            note.max.y
-        } else {
-            next.max.y
-        };
-        let panel = Rect::from_xywh(
-            field.panel.min.x,
-            field.panel.min.y,
-            FORM_WIDTH,
-            bottom - field.panel.min.y + 6.0,
-        );
+        let lines = self.note_lines(right - x - 4.0).len() as f32;
+        let note = Rect::from_xywh(x, top + ROW + 10.0, right - x, NOTE_LINE * lines);
+        let bottom = if lines > 0.0 { note.max.y } else { next.max.y };
+        let panel = Rect::from_xywh(title.min.x, title.min.y, wide, bottom - title.min.y + 6.0);
         FormLayout {
+            title,
             field,
             strength,
             cancel,
@@ -474,16 +497,24 @@ impl Form {
     }
 
     fn draw(&self, list: &mut DrawList, layout: &FormLayout) {
-        list.rect(layout.panel, 8.0, theme::PANEL, theme::NONE, LAYER);
-        self.field.draw(list, &layout.field, LAYER);
+        list.rect(layout.panel, 8.0, FORM_BACK, theme::LINE, FORM);
+        let title = format!("Add {} to {}", self.arc.kind.noun(), prim_name(&self.path));
+        list.text(
+            Vec2::new(layout.title.min.x + 8.0, layout.title.min.y + 6.0),
+            13.0,
+            HEADER,
+            &font::fit(&title, layout.title.width() - 16.0, 13.0),
+            FORM + 1,
+        );
+        self.field.draw(list, &layout.field, FORM);
         let button = |list: &mut DrawList, rect: Rect, text: &str, colour: Rgba| {
-            list.rect(rect, 4.0, theme::NONE, theme::LINE, LAYER + 1);
+            list.rect(rect, 4.0, theme::NONE, theme::LINE, FORM + 1);
             list.text(
                 Vec2::new(rect.min.x + 8.0, rect.min.y + 7.0),
                 13.0,
                 colour,
-                text,
-                LAYER + 2,
+                &font::fit(text, rect.width() - 12.0, 13.0),
+                FORM + 2,
             );
         };
         button(list, layout.strength, self.strength_text(), theme::TEXT);
@@ -495,26 +526,68 @@ impl Form {
             theme::ACTIVE
         };
         button(list, layout.next, next, colour);
-        if let Some(note) = &self.note {
+        let lines = self.note_lines(layout.note.width() - 4.0);
+        for (n, line) in lines.iter().enumerate() {
             list.text(
-                Vec2::new(layout.note.min.x + 2.0, layout.note.min.y + 5.0),
+                Vec2::new(
+                    layout.note.min.x + 2.0,
+                    layout.note.min.y + 2.0 + NOTE_LINE * n as f32,
+                ),
                 12.0,
                 WARN,
-                &clipped(note, NOTE_CHARS),
-                LAYER + 2,
+                line,
+                FORM + 2,
             );
         }
     }
 }
 
-fn clipped(text: &str, chars: usize) -> String {
-    // The columns were laid out in characters of about half the text size.
-    font::fit(text, chars as f32 * 13.0 * 0.55, 13.0)
-}
-
 /// The name a prim goes by in an undo label: its last path element.
 fn prim_name(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
+}
+
+/// Whether the usda file an asset path opens names a default prim: `None`
+/// when that cannot be told, as for a binary file.
+fn has_default(layer_path: &str, asset: &str) -> Option<bool> {
+    let file = std::path::Path::new(layer_path).parent()?.join(asset);
+    let text = std::fs::read_to_string(file).ok()?;
+    if !text.starts_with("#usda") {
+        return None;
+    }
+    // The layer's own metadata comes before its first prim.
+    let head = text
+        .lines()
+        .take_while(|l| !["def ", "over ", "class "].iter().any(|w| l.starts_with(w)));
+    Some(
+        head.into_iter()
+            .any(|l| l.trim().starts_with("defaultPrim")),
+    )
+}
+
+/// Why the prim a form names is not there to compose, or `None` when it is
+/// or that cannot be told.
+fn absent(form: &Form, scene: &mut dyn Scene, edit_layer: Option<&str>) -> Option<String> {
+    let target = form.arc.target.as_str();
+    let asset = form.arc.asset.as_str();
+    if form.arc.kind == ArcKind::VariantSet {
+        return None;
+    }
+    if asset.is_empty() {
+        let prim = scene.path_id(target).ok()?;
+        return scene
+            .prim_info(prim)
+            .is_none()
+            .then(|| format!("The stage has no prim {target}."));
+    }
+    if target.is_empty() {
+        let named = has_default(edit_layer?, asset)?;
+        return (!named).then(|| format!("{asset} names no default prim: give a prim in it."));
+    }
+    // An asset that did not open was kept already; a long list is cut off.
+    let prims = scene.arc_targets(asset, false).ok()?;
+    let known = prims.iter().any(|p| p == target) || prims.len() >= 500;
+    (!known).then(|| format!("{asset} has no prim {target}."))
 }
 
 /// What a submit did to the form.
@@ -538,6 +611,23 @@ pub fn submit(form: &mut Form, scene: &mut dyn Scene, session: &mut Session) -> 
     if store(&mut form.arc, step, &text).is_err() {
         return Submitted::Open;
     }
+    let edit_layer = scene
+        .layer_tree()
+        .into_iter()
+        .find(|l| l.edit_target)
+        .map(|l| l.identifier);
+    let again = if form.last() { "Add" } else { "Next" };
+    if step == Step::Target {
+        // Said once: a prim still to be made may be named ahead of time.
+        let named = format!("{}<{}>", form.arc.asset, form.arc.target);
+        if form.missing.as_deref() != Some(named.as_str()) {
+            if let Some(why) = absent(form, scene, edit_layer.as_deref()) {
+                form.note = Some(format!("{why} {again} once more keeps it anyway."));
+                form.missing = Some(named);
+                return Submitted::Open;
+            }
+        }
+    }
     let mut completions = Vec::new();
     if step == Step::Asset && !form.arc.asset.is_empty() {
         match scene.arc_targets(&form.arc.asset, false) {
@@ -545,8 +635,12 @@ pub fn submit(form: &mut Form, scene: &mut dyn Scene, session: &mut Session) -> 
             Err(_) if form.missing.as_deref() == Some(form.arc.asset.as_str()) => {}
             Err(_) => {
                 form.note = Some(format!(
-                    "{} does not open from the edit target. Next again keeps it.",
-                    form.arc.asset
+                    "{} does not open from {}. Next once more keeps it anyway.",
+                    form.arc.asset,
+                    edit_layer
+                        .as_deref()
+                        .and_then(|l| l.rsplit(['/', '\\']).next())
+                        .unwrap_or("the edit target")
                 ));
                 form.missing = Some(form.arc.asset.clone());
                 return Submitted::Open;
@@ -606,15 +700,59 @@ struct CompositionArcs {
     prim: Option<PathId>,
     arcs: Vec<CompositionArc>,
     form: Option<Form>,
+    /// How many layers the tree above lists, which shares the room.
+    layers: usize,
+    /// The prim's name, for the header.
+    name: String,
+    /// The first line shown.
+    top: usize,
+    /// A drag that scrolls: where it began, and the first line then.
+    drag: Option<(f32, usize)>,
+    /// A drag that began on the form, which has nothing to drag.
+    held: bool,
+}
+
+/// The room the form has: beside the docked outliner and text editor.
+fn form_room(pane: Rect, session: &Session) -> Rect {
+    let room = if session.undocked.contains(Panel::Outliner) {
+        pane
+    } else {
+        crate::outliner::beside(pane)
+    };
+    let left = room.min.x + session.text_dock;
+    // Between two docks there may be no room: then over the pane's middle.
+    if room.max.x - left < 280.0 {
+        return pane;
+    }
+    Rect::from_xywh(left, room.min.y, room.max.x - left, room.height())
 }
 
 impl CompositionArcs {
     fn refresh(&mut self, scene: &mut dyn Scene, session: &Session) {
-        self.prim = session.selection.lead();
+        let lead = session.selection.lead();
+        if lead != self.prim {
+            self.top = 0;
+            self.drag = None;
+        }
+        self.prim = lead;
+        self.layers = scene.layer_tree().len();
+        self.name = lead
+            .and_then(|prim| scene.path_text(prim).ok())
+            .map_or(String::new(), |path| prim_name(&path).to_string());
         self.arcs = match self.prim {
             Some(prim) => scene.arcs(prim),
             None => Vec::new(),
         };
+    }
+
+    /// The panel's place.
+    fn panel(&self, pane: Rect, session: &Session) -> Rect {
+        Column::new(pane, session, self.layers, lines(&self.arcs).len()).arcs()
+    }
+
+    fn scroll_to(&mut self, panel: Rect, top: i64) {
+        let last = lines(&self.arcs).len().saturating_sub(room(panel)) as i64;
+        self.top = top.clamp(0, last) as usize;
     }
 
     fn edit(&mut self, ctx: &mut ToolContext<'_>, index: usize, edit: ArcEdit) -> Result<()> {
@@ -668,12 +806,37 @@ impl CompositionArcs {
         }
     }
 
-    fn form_tap(&mut self, ctx: &mut ToolContext<'_>, point: Vec2) -> bool {
+    /// A gesture while the form is open: everything on it is its own, and
+    /// what is off it goes on to the rest.
+    fn form_gesture(&mut self, ctx: &mut ToolContext<'_>, gesture: &Gesture) -> bool {
+        let Some(form) = &self.form else {
+            return false;
+        };
+        let layout = form.layout(form_room(ctx.view.rect, ctx.session));
+        match gesture {
+            Gesture::Tap { position, .. } => self.form_tap(ctx, &layout, *position),
+            Gesture::DragBegin { point, .. } => {
+                self.held = layout.panel.contains(point.position);
+                self.held
+            }
+            Gesture::Drag { .. } => self.held,
+            Gesture::DragEnd { .. } => std::mem::take(&mut self.held),
+            Gesture::Scroll { position, .. } | Gesture::Hover { position, .. } => {
+                layout.panel.contains(*position)
+            }
+            Gesture::Cancel => {
+                self.held = false;
+                false
+            }
+            _ => false,
+        }
+    }
+
+    fn form_tap(&mut self, ctx: &mut ToolContext<'_>, layout: &FormLayout, point: Vec2) -> bool {
         let Some(form) = self.form.as_mut() else {
             return false;
         };
-        let layout = form.layout(ctx.view.rect);
-        match Form::hit(&layout, point) {
+        match Form::hit(layout, point) {
             None => return false,
             Some(FormHit::Field(FieldHit::Suggestion(i))) => {
                 form.field.pick(i);
@@ -687,11 +850,31 @@ impl CompositionArcs {
         true
     }
 
-    fn draw_panel(&self, list: &mut DrawList, pane: Rect, edit_target: u32) {
-        let lines = lines(&self.arcs, room(pane));
-        let panel = panel_rect(pane, lines.len());
+    fn draw_panel(&self, list: &mut DrawList, panel: Rect, edit_target: u32) {
+        let lines = lines(&self.arcs);
+        let shown = room(panel);
         list.rect(panel, 8.0, theme::PANEL, theme::NONE, LAYER);
-        for (n, line) in lines.iter().enumerate() {
+        let title = format!("Arcs of {}", self.name);
+        list.text(
+            Vec2::new(panel.min.x + 12.0, panel.min.y + 6.0),
+            13.0,
+            theme::TEXT,
+            &font::fit(&title, panel.width() - 24.0, 13.0),
+            LAYER + 1,
+        );
+        // The targets line up after the longest label.
+        let wide = |arc: &CompositionArc| font::width(&arc.label(), 13.0);
+        let label = self.arcs.iter().map(wide).fold(0.0, f32::max);
+        let track = Rect::from_xywh(
+            panel.min.x,
+            panel.min.y + HEAD,
+            panel.width(),
+            panel.height() - HEAD - 8.0,
+        );
+        if let Some(thumb) = thumb(track, lines.len(), shown, self.top) {
+            list.rect(thumb, 1.5, theme::LINE, theme::NONE, LAYER + 1);
+        }
+        for (n, line) in lines.iter().skip(self.top).take(shown).enumerate() {
             let row = line_rect(panel, n);
             let origin = Vec2::new(row.min.x + 8.0, row.min.y + 4.0);
             match line {
@@ -705,6 +888,7 @@ impl CompositionArcs {
                     } else {
                         name.clone()
                     };
+                    let text = font::fit(&text, row.width() - 16.0, 13.0);
                     list.text(origin, 13.0, HEADER, &text, LAYER + 1);
                 }
                 Line::Arc(i) => {
@@ -713,14 +897,16 @@ impl CompositionArcs {
                         Vec2::new(origin.x + 8.0, origin.y),
                         13.0,
                         DIM,
-                        &clipped(&arc.label(), LABEL_CHARS),
+                        &arc.label(),
                         LAYER + 1,
                     );
+                    let from = origin.x + label + 10.0;
+                    let wide = (cell(row, 2).min.x - 4.0 - from).max(20.0);
                     list.text(
-                        Vec2::new(row.min.x + LABEL_WIDTH + 8.0, origin.y),
+                        Vec2::new(from, origin.y),
                         13.0,
                         theme::TEXT,
-                        &clipped(&arc.summary(), SUMMARY_CHARS),
+                        &font::fit(&arc.summary(), wide, 13.0),
                         LAYER + 1,
                     );
                     for (from_right, glyph) in ["x", "v", "^"].iter().enumerate() {
@@ -733,10 +919,6 @@ impl CompositionArcs {
                             LAYER + 1,
                         );
                     }
-                }
-                Line::More(count) => {
-                    let text = format!("{count} more");
-                    list.text(origin, 13.0, DIM, &text, LAYER + 1);
                 }
             }
         }
@@ -763,7 +945,7 @@ impl Tool for CompositionArcs {
             })
             .collect();
         let mut items = vec![MenuItem::submenu("composition_arcs.add", "Add", add)];
-        for (i, arc) in self.arcs.iter().enumerate().take(6) {
+        for (i, arc) in self.arcs.iter().enumerate() {
             let edits = [
                 ("stronger", "Stronger"),
                 ("weaker", "Weaker"),
@@ -772,7 +954,11 @@ impl Tool for CompositionArcs {
             .iter()
             .map(|(id, label)| MenuItem::new(&format!("composition_arcs.{id}.{i}"), label))
             .collect();
-            let label = format!("{} {}", arc.kind.noun(), clipped(&arc.summary(), 18));
+            let label = format!(
+                "{} {}",
+                arc.kind.noun(),
+                font::fit(&arc.summary(), 130.0, 13.0)
+            );
             items.push(MenuItem::submenu(
                 &format!("composition_arcs.arc.{i}"),
                 &label,
@@ -783,6 +969,9 @@ impl Tool for CompositionArcs {
     }
 
     fn on_command(&mut self, ctx: &mut ToolContext<'_>, command: &str) -> Result<bool> {
+        if command == "dismiss" {
+            return Ok(self.form.take().is_some());
+        }
         let Some(rest) = command.strip_prefix("composition_arcs.") else {
             return Ok(false);
         };
@@ -810,17 +999,45 @@ impl Tool for CompositionArcs {
         if ctx.session.workspace != INFO.workspaces[0] {
             return Ok(false);
         }
-        let Gesture::Tap { position, .. } = gesture else {
-            return Ok(false);
-        };
-        if self.form_tap(ctx, *position) {
+        if self.form_gesture(ctx, gesture) {
             return Ok(true);
         }
         self.refresh(ctx.scene, ctx.session);
         if self.arcs.is_empty() {
             return Ok(false);
         }
-        let edit = match hit(ctx.view.rect, &self.arcs, *position) {
+        let panel = self.panel(ctx.view.rect, ctx.session);
+        let position = match gesture {
+            Gesture::Tap { position, .. } => position,
+            Gesture::Scroll { position, lines } if panel.contains(*position) => {
+                self.scroll_to(panel, self.top as i64 - (lines * WHEEL).round() as i64);
+                return Ok(true);
+            }
+            Gesture::DragBegin { point, .. } if panel.contains(point.position) => {
+                self.drag = Some((point.position.y, self.top));
+                return Ok(true);
+            }
+            Gesture::Drag { point, .. } | Gesture::DragEnd { point, .. } => {
+                let Some((from, top)) = self.drag else {
+                    return Ok(false);
+                };
+                let by = ((from - point.position.y) / ROW).round() as i64;
+                self.scroll_to(panel, top as i64 + by);
+                if matches!(gesture, Gesture::DragEnd { .. }) {
+                    self.drag = None;
+                }
+                return Ok(true);
+            }
+            Gesture::Cancel => {
+                let Some((_, top)) = self.drag.take() else {
+                    return Ok(false);
+                };
+                self.top = top;
+                return Ok(true);
+            }
+            _ => return Ok(false),
+        };
+        let edit = match hit(panel, &self.arcs, self.top, *position) {
             None => return Ok(false),
             Some(Hit::Panel) => return Ok(true),
             Some(Hit::Stronger(i)) => (i, ArcEdit::Stronger),
@@ -842,12 +1059,13 @@ impl Tool for CompositionArcs {
         let pane = viewport.rect;
         let mut list = std::mem::take(&mut viewport.editor_overlay);
         if !self.arcs.is_empty() {
-            self.draw_panel(&mut list, pane, ctx.session.edit_target);
-            let count = lines(&self.arcs, room(pane)).len();
-            viewport.claims.push(panel_rect(pane, count));
+            let panel = self.panel(pane, ctx.session);
+            self.scroll_to(panel, self.top as i64);
+            self.draw_panel(&mut list, panel, ctx.session.edit_target);
+            viewport.claims.push(panel);
         }
         if let Some(form) = &self.form {
-            let layout = form.layout(pane);
+            let layout = form.layout(form_room(pane, ctx.session));
             form.draw(&mut list, &layout);
             viewport.claims.push(layout.panel);
         }
@@ -856,6 +1074,11 @@ impl Tool for CompositionArcs {
     }
 
     fn wants_text(&self) -> bool {
+        self.form.is_some()
+    }
+
+    /// The form is in front of whatever panel it opened over.
+    fn modal(&self) -> bool {
         self.form.is_some()
     }
 
@@ -905,6 +1128,12 @@ mod tests {
         (scene, session, hand)
     }
 
+    /// Where the panel with `lines` is, under the demo's five layers.
+    fn place(pane: Rect, lines: usize) -> Rect {
+        let session = Session::new(NullScene::new().time_range());
+        Column::new(pane, &session, 5, lines).arcs()
+    }
+
     fn tap(at: Vec2) -> Gesture {
         Gesture::Tap {
             device: PointerDevice::Pen,
@@ -940,14 +1169,14 @@ mod tests {
     }
 
     #[test]
-    fn lines_group_by_layer_and_count_what_does_not_fit() {
+    fn lines_group_by_layer() {
         let arcs = [
             arc(0, "shot.usda", ArcKind::Reference, "/A"),
             arc(2, "rig.usda", ArcKind::Inherit, "/B"),
             arc(2, "rig.usda", ArcKind::Inherit, "/C"),
         ];
         assert_eq!(
-            lines(&arcs, 10),
+            lines(&arcs),
             [
                 Line::Layer("shot.usda".into()),
                 Line::Arc(0),
@@ -956,10 +1185,7 @@ mod tests {
                 Line::Arc(2),
             ]
         );
-        assert_eq!(
-            lines(&arcs, 3),
-            [Line::Layer("shot.usda".into()), Line::Arc(0), Line::More(2)]
-        );
+        assert!(lines(&[]).is_empty());
     }
 
     #[test]
@@ -999,7 +1225,7 @@ mod tests {
         };
         let mut viewport = Viewport::new(Box::new(NullRenderer::new(1200, 800)), 1200, 800);
         tool.draw(&mut ctx, &mut viewport).unwrap();
-        assert_eq!(viewport.claims, vec![panel_rect(viewport.rect, 2)]);
+        assert_eq!(viewport.claims, vec![place(viewport.rect, 2)]);
         assert!(!viewport.editor_overlay.prims.is_empty());
         let menu = tool.menu_items(ctx.session);
         assert_eq!(menu[0].label, "Arcs");
@@ -1031,7 +1257,11 @@ mod tests {
         for _ in 0..4 {
             tool.on_text(&mut ctx, &TextInput::Backspace).unwrap();
         }
+        // A class the stage does not have yet is asked about once.
         typed(&mut tool, &mut ctx, "/Rig/_class_Arm");
+        assert!(tool.wants_text());
+        assert_eq!(targets(ctx.scene, hand), ["/Rig/_class_Ctrl"]);
+        typed(&mut tool, &mut ctx, "");
         assert!(!tool.wants_text(), "added and closed");
         assert_eq!(
             targets(ctx.scene, hand),
@@ -1098,7 +1328,7 @@ mod tests {
         // note, so a twin of it lays out the same.
         let mut twin = Form::new(ArcKind::VariantSet, hand, "/Rig/Arm_L/hand_ctl");
         twin.step = 1;
-        let layout = twin.layout(pane());
+        let layout = twin.layout(crate::outliner::beside(pane()));
         assert!(tool
             .on_gesture(&mut ctx, &tap(centre(layout.strength)))
             .unwrap());
@@ -1120,12 +1350,15 @@ mod tests {
         let mut classes = ctx.scene.arc_targets("", false).unwrap();
         classes.retain(|p| p != "/Rig/Arm_L/hand_ctl");
         twin.field.set_completions(classes);
-        let (first, row) = twin.layout(pane()).field.suggestions[0];
+        let (first, row) = twin
+            .layout(crate::outliner::beside(pane()))
+            .field
+            .suggestions[0];
         assert!(tool.on_gesture(&mut ctx, &tap(centre(row))).unwrap());
         assert!(tool.wants_text());
         twin.field.pick(first);
         twin.note = twin.problem();
-        let cancel = twin.layout(pane()).cancel;
+        let cancel = twin.layout(crate::outliner::beside(pane())).cancel;
         assert!(tool.on_gesture(&mut ctx, &tap(centre(cancel))).unwrap());
         assert!(!tool.wants_text());
         assert_eq!(ctx.scene.arcs(hand).len(), 2, "nothing added on cancel");
@@ -1154,10 +1387,10 @@ mod tests {
         let mut tool = tool();
         let view = view();
         let arcs = scene.arcs(hand);
-        let shown = lines(&arcs, room(pane()));
-        let first = line_rect(panel_rect(pane(), shown.len()), 1);
+        let panel = place(pane(), lines(&arcs).len());
+        let first = line_rect(panel, 1);
         assert_eq!(
-            hit(pane(), &arcs, centre(cell(first, 1))),
+            hit(panel, &arcs, 0, centre(cell(first, 1))),
             Some(Hit::Weaker(0))
         );
         let mut ctx = ToolContext {

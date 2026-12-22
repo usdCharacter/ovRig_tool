@@ -282,6 +282,8 @@ enum Naming {
     Rename(String),
     /// The family of the subset named.
     Family(String),
+    /// The brush's radius.
+    Radius,
 }
 
 /// Something on the panel.
@@ -1386,7 +1388,15 @@ impl Subsets {
             What::Ring(shrink) => self.ring(ctx, shrink),
             What::Mirror(add) => self.mirror(ctx, add),
             What::Axis(axis) => self.axis = axis.min(2),
-            What::Header | What::Label | What::Wrong | What::Radius => {}
+            What::Radius => {
+                let now = match self.radius > 0.0 {
+                    true => format!("{:.3}", self.radius),
+                    false => "0".to_string(),
+                };
+                let field = TextField::new("Radius of the brush (0: what is under it)", &now);
+                self.naming = Some((Naming::Radius, field));
+            }
+            What::Header | What::Label | What::Wrong => {}
         }
     }
 
@@ -1457,6 +1467,10 @@ impl Subsets {
                 };
                 self.edit(ctx, label, &name, SubsetEdit::Family(text));
             }
+            Naming::Radius => match text.parse::<f64>() {
+                Ok(radius) if radius.is_finite() && radius >= 0.0 => self.radius = radius,
+                _ => self.said = format!("'{text}' is not a radius: type a number, 0 or more"),
+            },
         }
     }
 
@@ -2114,6 +2128,7 @@ impl Tool for Subsets {
                     Some(Naming::New(_)) => "new",
                     Some(Naming::Rename(_)) => "rename",
                     Some(Naming::Family(_)) => "family",
+                    Some(Naming::Radius) => "radius",
                 }
             ),
             format!("said={}", word(&self.said)),
@@ -2236,6 +2251,26 @@ impl Tool for Subsets {
 
     fn wants_text(&self) -> bool {
         self.naming.is_some()
+    }
+
+    fn leave(&mut self, ctx: &mut ToolContext<'_>, position: Option<Vec2>) {
+        let Some((naming, field)) = &self.naming else {
+            return;
+        };
+        let layout = self.layout(ctx.view.rect);
+        let place = field.layout(Subsets::field_origin(&layout), WIDTH).panel;
+        if position.is_some_and(|at| place.contains(at)) {
+            return;
+        }
+        if *naming == Naming::Radius {
+            // A number that was typed is kept, as Enter would keep it.
+            let text = field.text().to_string();
+            self.named(ctx, Naming::Radius, text);
+            self.naming = None;
+        } else if position.is_none() {
+            // A name goes, as it does at a tap elsewhere.
+            self.naming = None;
+        }
     }
 
     fn on_text(&mut self, ctx: &mut ToolContext<'_>, input: &TextInput) -> Result<bool> {
@@ -2465,7 +2500,13 @@ impl Tool for Subsets {
                     }
                 }
                 let lasso = self.lasso.cancel() | self.boxed.take().is_some();
-                Ok(stroke.is_some() || self.drag.take().is_some() || lasso)
+                let drag = self.drag.take();
+                match drag {
+                    Some(PanelDrag::Radius { start, .. }) => self.radius = start,
+                    Some(PanelDrag::Scroll { top, .. }) => self.top = top,
+                    _ => {}
+                }
+                Ok(stroke.is_some() || drag.is_some() || lasso)
             }
             _ => Ok(false),
         }
@@ -2917,7 +2958,16 @@ mod tests {
             point: Rig::point(Vec2::new(at.x + 40.0, at.y)),
         });
         assert!(r.tool.radius > 0.0);
-        r.tool.radius = 2.0;
+        // A tap on it types it; a click elsewhere keeps what was typed.
+        for (typed, wants, open) in [("2", 2.0, false), ("wide", 2.0, true)] {
+            r.tap("field:radius");
+            assert!(r.says("naming=radius"));
+            r.type_in(typed);
+            assert_eq!((r.tool.radius, r.tool.wants_text()), (wants, open));
+            let (mut ctx, tool) = r.ctx();
+            tool.leave(&mut ctx, Some(Vec2::new(900.0, 500.0)));
+            assert!(!r.tool.wants_text());
+        }
         // Round point 3 the brush reaches points 1 to 5: the faces all of
         // whose corners those are, and the one under the pointer.
         r.aim(0, 3, [0, 1]);
