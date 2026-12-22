@@ -383,9 +383,12 @@ struct Lap {
 
 /// The least room a panel's window gives its panel.
 const PANEL_LEAST: (u32, u32) = (300, 200);
-/// The least the main window is sized to: its strip's tab, pill and
-/// buttons side by side, and a viewport over the timeline.
-const MAIN_LEAST: (u32, u32) = (420, 320);
+/// The least the main window is sized to. In less than this the viewport
+/// over the timeline is lower than an avar HUD or a layers panel with a few
+/// rows, and the strip's tabs and the window's buttons meet, so the panels
+/// could only lie on each other. A window manager may still make it
+/// smaller, which leaves things out of sight and nothing worse.
+const MAIN_LEAST: (u32, u32) = (760, 520);
 
 /// A panel in a window of its own.
 struct PanelWin {
@@ -2382,7 +2385,10 @@ impl ApplicationHandler for Shell {
             .with_title("ovRig")
             .with_window_icon(icon(32))
             .with_decorations(cfg!(target_os = "macos"))
-            .with_min_inner_size(PhysicalSize::new(MAIN_LEAST.0, MAIN_LEAST.1))
+            .with_min_inner_size(PhysicalSize::new(
+                (MAIN_LEAST.0 as f32 * guess).round() as u32,
+                (MAIN_LEAST.1 as f32 * guess).round() as u32,
+            ))
             .with_inner_size(PhysicalSize::new(width, height));
         // On a Mac the window keeps a title bar from the system, see-through,
         // so the system minimizes, zooms and sizes it (it does none of that

@@ -132,7 +132,7 @@ impl Dock {
 }
 
 /// The strip of the pane the undo, redo and camera pucks are in.
-fn pucks(viewport: &Viewport) -> Rect {
+pub(crate) fn pucks(viewport: &Viewport) -> Rect {
     let left = viewport.history_pucks()[0].1;
     let right = viewport.pucks()[2].1;
     Rect {

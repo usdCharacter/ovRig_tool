@@ -9,9 +9,13 @@
 //! scrubs ten times finer and Ctrl+Shift ten times faster, as the usdview
 //! plugin's fields did. A tap on the value types one in: Enter, Tab (which
 //! goes on to the next row) or a tap anywhere else sets it, and Escape
-//! leaves it. A tap on a switch turns it on or off. In a pane too low for
-//! every row the wheel scrolls them. Rows a mover drives, config channels and
+//! leaves it. A tap on a switch turns it on or off. Where there is no room
+//! for every row the wheel scrolls them. Rows a mover drives, config channels and
 //! values that are not numbers are drawn dimmed and do not take edits.
+//!
+//! The HUD finds its place in what the graph editor, the other panels and
+//! the buttons at the bottom right leave free: it goes to the side of them that is nearest and shows the
+//! most rows. Where they leave nothing it stays where it would have been.
 //!
 //! A drag that starts where nothing is edited, on a channel's name, a
 //! dimmed row or the panel's edge, moves the HUD. It keeps that offset from
@@ -64,6 +68,12 @@ const SCRUB_PIXELS: f32 = 300.0;
 /// takes a press before.
 const LAYER: u32 = layers::HUD + 4;
 
+/// What stands in the HUD's way: a panel at least this big. The picker's
+/// buttons and the other small claims are not worth moving for.
+const IN_THE_WAY: Vec2 = Vec2::new(120.0, 40.0);
+/// The fewest rows worth moving the HUD for.
+const LEAST_ROWS: f32 = 3.0;
+
 const DIM: Rgba = Rgba::new(0.55, 0.56, 0.6, 1.0);
 const KEYED: Rgba = Rgba::new(0.95, 0.62, 0.18, 1.0);
 const DRIVEN: Rgba = Rgba::new(0.45, 0.7, 0.95, 1.0);
@@ -109,6 +119,19 @@ pub fn placed(
     rows: usize,
     offset: Vec2,
 ) -> Rect {
+    let home = placed_in(pane, pane, anchor, middle, rows);
+    let at = Vec2::new(home.min.x + offset.x, home.min.y + offset.y);
+    pinned_rect(pane, at, rows)
+}
+
+/// Where the HUD sits in `area`, the part of `pane` that is free.
+fn placed_in(
+    pane: Rect,
+    area: Rect,
+    anchor: Option<Vec2>,
+    middle: Option<Vec2>,
+    rows: usize,
+) -> Rect {
     let height = rows as f32 * ROW + 8.0;
     let (x, y) = match anchor {
         Some(p) if pane.contains(p) => {
@@ -121,7 +144,7 @@ pub fn placed(
                 gizmo.x + GAP,
                 gizmo.x - GAP - WIDTH,
             ];
-            let fits = |x: f32| x >= pane.min.x + MARGIN && x + WIDTH <= pane.max.x - MARGIN;
+            let fits = |x: f32| x >= area.min.x + MARGIN && x + WIDTH <= area.max.x - MARGIN;
             let x = sides
                 .into_iter()
                 .find(|x| fits(*x))
@@ -129,19 +152,68 @@ pub fn placed(
             (x, p.y - height * 0.5)
         }
         _ => (
-            pane.max.x - MARGIN - WIDTH,
-            (pane.min.y + pane.max.y - height) * 0.5,
+            area.max.x - MARGIN - WIDTH,
+            (area.min.y + area.max.y - height) * 0.5,
         ),
     };
-    let x = x.min(pane.max.x - MARGIN - WIDTH).max(pane.min.x + MARGIN);
-    let y = y.min(pane.max.y - MARGIN - height).max(pane.min.y + MARGIN);
-    let x = (x + offset.x)
-        .min(pane.max.x - MARGIN - WIDTH)
-        .max(pane.min.x + MARGIN);
-    let y = (y + offset.y)
-        .min(pane.max.y - MARGIN - height)
-        .max(pane.min.y + MARGIN);
-    Rect::from_xywh(x, y, WIDTH, height)
+    pinned_rect(area, Vec2::new(x, y), rows)
+}
+
+fn overlaps(a: &Rect, b: &Rect) -> bool {
+    a.min.x < b.max.x && b.min.x < a.max.x && a.min.y < b.max.y && b.min.y < a.max.y
+}
+
+/// The part of `pane` the HUD goes in, clear of `panels`: the whole of it
+/// when nothing is in the way of its home, else what is free to one side of
+/// the panels, taken for the most rows and then for being nearest. The
+/// whole pane as well when they leave nothing big enough.
+fn free_area(
+    pane: Rect,
+    panels: &[Rect],
+    anchor: Option<Vec2>,
+    middle: Option<Vec2>,
+    count: usize,
+) -> Rect {
+    let place = |area: Rect| placed_in(pane, area, anchor, middle, count.min(room(area)));
+    let home = place(pane);
+    let whole = |rect: &Rect| {
+        // The pin's tab hangs below the rows, in the margin.
+        let mut rect = *rect;
+        rect.max.y += PIN_HEIGHT;
+        rect
+    };
+    if !panels.iter().any(|p| overlaps(p, &whole(&home))) {
+        return pane;
+    }
+    let wide = |a: &Rect| {
+        a.width() >= WIDTH + 2.0 * MARGIN && a.height() >= LEAST_ROWS * ROW + 8.0 + 2.0 * MARGIN
+    };
+    let mut areas = vec![pane];
+    for p in panels {
+        let (hit, mut free): (Vec<Rect>, Vec<Rect>) =
+            areas.into_iter().partition(|a| overlaps(a, p));
+        for a in hit {
+            let mut cuts = [a; 4];
+            cuts[0].max.x = p.min.x;
+            cuts[1].min.x = p.max.x;
+            cuts[2].max.y = p.min.y;
+            cuts[3].min.y = p.max.y;
+            free.extend(cuts.into_iter().filter(wide));
+        }
+        areas = free;
+    }
+    let cost = |area: &Rect| {
+        let at = place(*area);
+        let away = (at.min.x - home.min.x).abs() + (at.min.y - home.min.y).abs();
+        // A row out of sight is as bad as a step of a few rows' height; the
+        // control under the HUD is worse than either.
+        let covers = [anchor, middle].iter().flatten().any(|p| at.contains(*p));
+        (home.height() - at.height()) * 4.0 + away + if covers { 1000.0 } else { 0.0 }
+    };
+    areas
+        .into_iter()
+        .min_by(|a, b| cost(a).total_cmp(&cost(b)))
+        .unwrap_or(pane)
 }
 
 /// The HUD with its corner at `at`, a place on screen, still inside the
@@ -371,10 +443,18 @@ pub struct AvarHud {
     moving: Option<Moving>,
     /// Where the panel was last drawn.
     shown_at: Rect,
+    /// Where the field a value is typed in was last drawn.
+    field_at: Rect,
     /// The selected controls, for where their gizmo is.
     group: Vec<PathId>,
-    /// The first channel shown, in a pane too low for all of them.
+    /// The first channel shown, where there is no room for all of them.
     first: usize,
+    /// The pane, and the part of it the HUD has its home in, as last
+    /// drawn: what the other panels leave free.
+    free: Option<(Rect, Rect)>,
+    /// The pane without what is docked across its bottom, which is where
+    /// the HUD can be put by hand.
+    bounds: Rect,
 }
 
 impl AvarHud {
@@ -422,8 +502,61 @@ impl AvarHud {
         Ok(())
     }
 
-    fn rows(&self, pane: Rect) -> usize {
-        self.channels.len().min(room(pane))
+    /// The part of the pane the HUD has its home in.
+    fn area(&self, view: &ViewState) -> Rect {
+        match self.free {
+            Some((pane, area)) if pane == view.rect => area,
+            _ => view.rect,
+        }
+    }
+
+    /// Where in the pane the HUD can be put by hand.
+    fn bounds(&self, view: &ViewState) -> Rect {
+        match self.free {
+            Some((pane, _)) if pane == view.rect => self.bounds,
+            _ => view.rect,
+        }
+    }
+
+    /// Looks for the HUD's room among the panels: the ones drawn before it
+    /// this frame, and for the ones drawn after it where they were in the
+    /// last. Not while the pen is down on it, when a row would move from
+    /// under the pen.
+    fn find_room(&mut self, view: &ViewState, session: &Session, viewport: &Viewport) {
+        let same = matches!(self.free, Some((pane, _)) if pane == view.rect);
+        if same && (self.scrub.is_some() || self.moving.is_some()) {
+            return;
+        }
+        let pane = view.rect;
+        let own = [self.shown_at, self.field_at];
+        let mut panels: Vec<Rect> = viewport
+            .claims
+            .iter()
+            .chain(&session.panels)
+            .filter(|p| !own.contains(p) && p.width() >= IN_THE_WAY.x && p.height() >= IN_THE_WAY.y)
+            .copied()
+            .collect();
+        // The buttons at the bottom right would be out of reach under it.
+        if viewport.show_pucks {
+            panels.push(crate::dock::pucks(viewport));
+        }
+        let count = self.channels.len();
+        let area = free_area(pane, &panels, self.anchor(view), self.middle(view), count);
+        self.free = Some((pane, area));
+        // What spans the pane at its bottom is a lane of its own, and the
+        // HUD has no business under it wherever it was put.
+        self.bounds = pane;
+        let least = LEAST_ROWS * ROW + 8.0 + 2.0 * MARGIN;
+        for p in panels {
+            let lane = p.width() >= pane.width() - 2.0 && p.max.y >= pane.max.y - 2.0;
+            if lane && p.min.y - pane.min.y >= least {
+                self.bounds.max.y = self.bounds.max.y.min(p.min.y);
+            }
+        }
+    }
+
+    fn rows(&self, view: &ViewState) -> usize {
+        self.channels.len().min(room(self.area(view)))
     }
 
     fn anchor(&self, view: &ViewState) -> Option<Vec2> {
@@ -450,17 +583,23 @@ impl AvarHud {
         view.project(math::scaled(sum, 1.0 / points.len() as f64))
     }
 
+    /// Where the HUD sits before its offset.
+    fn home(&self, view: &ViewState) -> Rect {
+        let (anchor, middle) = (self.anchor(view), self.middle(view));
+        placed_in(view.rect, self.area(view), anchor, middle, self.rows(view))
+    }
+
     fn panel(&self, view: &ViewState) -> Rect {
+        let bounds = self.bounds(view);
         if let Some(at) = self.pinned {
-            return pinned_rect(view.rect, at, self.rows(view.rect));
+            return pinned_rect(bounds, at, self.rows(view));
         }
-        placed(
-            view.rect,
-            self.anchor(view),
-            self.middle(view),
-            self.rows(view.rect),
-            self.offset,
-        )
+        let home = self.home(view);
+        if self.offset == Vec2::default() {
+            return home;
+        }
+        let at = Vec2::new(home.min.x + self.offset.x, home.min.y + self.offset.y);
+        pinned_rect(bounds, at, self.rows(view))
     }
 
     /// Whether a drag from `found` moves the HUD and edits nothing.
@@ -493,19 +632,14 @@ impl AvarHud {
                 moving.offset.x + at.x - moving.from.x,
                 moving.offset.y + at.y - moving.from.y,
             );
-            self.pinned = Some(pinned_rect(view.rect, at, self.rows(view.rect)).min);
+            self.pinned = Some(pinned_rect(self.bounds(view), at, self.rows(view)).min);
             return;
         }
         self.offset = Vec2::new(
             moving.offset.x + at.x - moving.from.x,
             moving.offset.y + at.y - moving.from.y,
         );
-        let home = panel_rect(
-            view.rect,
-            self.anchor(view),
-            self.middle(view),
-            self.rows(view.rect),
-        );
+        let home = self.home(view);
         let now = self.panel(view);
         self.offset = Vec2::new(now.min.x - home.min.x, now.min.y - home.min.y);
     }
@@ -656,7 +790,7 @@ impl AvarHud {
         let Some(next) = next else {
             return Ok(());
         };
-        let rows = self.rows(ctx.view.rect);
+        let rows = self.rows(ctx.view);
         if next < self.first {
             self.first = next;
         } else if next >= self.first + rows {
@@ -845,7 +979,7 @@ impl Tool for AvarHud {
         match gesture {
             Gesture::Scroll { position, lines } => {
                 self.refresh(ctx.scene, ctx.session);
-                let rows = self.rows(ctx.view.rect);
+                let rows = self.rows(ctx.view);
                 if self.channels.len() <= rows || !self.panel(ctx.view).contains(*position) {
                     return Ok(false);
                 }
@@ -898,7 +1032,7 @@ impl Tool for AvarHud {
         if self.channels.is_empty() {
             return Ok(false);
         }
-        let pane = ctx.view.rect;
+        let pane = self.bounds(ctx.view);
         let panel = self.panel(ctx.view);
         if let Some(typing) = &self.typing {
             let layout = typing
@@ -921,7 +1055,7 @@ impl Tool for AvarHud {
             }
             return Ok(true);
         }
-        let found = match hit(panel, self.rows(pane), position) {
+        let found = match hit(panel, self.rows(ctx.view), position) {
             None => return Ok(false),
             Some(Hit::Value(n)) => Hit::Value(self.channel_at(n)),
             Some(Hit::Row(n)) => Hit::Row(self.channel_at(n)),
@@ -942,6 +1076,10 @@ impl Tool for AvarHud {
     }
 
     fn blur(&mut self, pane: Rect, position: Vec2) {
+        let pane = match self.free {
+            Some((drawn, _)) if drawn == pane => self.bounds,
+            _ => pane,
+        };
         let panel = self.shown_at;
         if let Some(typing) = self.typing.as_mut() {
             let layout = typing
@@ -964,8 +1102,9 @@ impl Tool for AvarHud {
         if self.channels.is_empty() {
             return Ok(());
         }
-        let pane = ctx.view.rect;
-        let rows = self.rows(pane);
+        self.find_room(ctx.view, ctx.session, viewport);
+        let pane = self.bounds(ctx.view);
+        let rows = self.rows(ctx.view);
         self.first = self.first.min(self.channels.len() - rows);
         let panel = self.panel(ctx.view);
         self.shown_at = panel;
@@ -1001,6 +1140,7 @@ impl Tool for AvarHud {
                 );
             }
             viewport.claims.push(layout.panel);
+            self.field_at = layout.panel;
         }
         viewport.editor_overlay = list;
         Ok(())
@@ -1421,6 +1561,59 @@ mod tests {
         assert!(!tool.wants_text());
         assert_eq!(ctx.session.history.undo(), Some("Set ty on hand_ctl"));
         assert_eq!(ctx.scene.attribute_value(attribute), Some(vec![12.5]));
+    }
+
+    #[test]
+    fn the_hud_goes_where_the_other_panels_leave_room() {
+        // Clear of its home, a panel changes nothing.
+        let lead = Some(Vec2::new(600.0, 300.0));
+        let corner = Rect::from_xywh(0.0, 600.0, 280.0, 200.0);
+        assert_eq!(free_area(pane(), &[corner], lead, None, 10), pane());
+
+        // Over a lane docked along the bottom, with fewer rows if need be.
+        let lane = Rect::from_xywh(0.0, 560.0, 1200.0, 240.0);
+        let low = Vec2::new(600.0, 500.0);
+        let area = free_area(pane(), &[lane], Some(low), None, 40);
+        assert_eq!(area, Rect::from_xywh(0.0, 0.0, 1200.0, 560.0));
+        let hud = placed_in(pane(), area, Some(low), None, room(area));
+        assert!(!overlaps(&hud, &lane) && !hud.contains(low));
+
+        // Beside or over the layers panel in a small window, whichever
+        // shows it all.
+        let small = Rect::from_xywh(0.0, 0.0, 700.0, 420.0);
+        let layers = Rect::from_xywh(16.0, 200.0, 280.0, 204.0);
+        let lead = Some(Vec2::new(620.0, 300.0));
+        let area = free_area(small, &[layers], lead, None, 12);
+        let hud = placed_in(small, area, lead, None, 12.min(room(area)));
+        assert!(!overlaps(&hud, &layers));
+
+        // Under a panel that covers the pane there is nowhere to go.
+        assert_eq!(free_area(small, &[small], lead, None, 12), small);
+    }
+
+    #[test]
+    fn the_hud_keeps_off_a_docked_lane_wherever_it_was_put() {
+        let (mut scene, mut session, _) = hand();
+        let mut tool = AvarHud::default();
+        let view = view();
+        let mut viewport = Viewport::new(Box::new(NullRenderer::new(1280, 800)), 1280, 800);
+        let lane = Rect::from_xywh(0.0, 560.0, 1200.0, 240.0);
+        let mut ctx = ToolContext {
+            session: &mut session,
+            scene: &mut scene,
+            view: &view,
+        };
+        tool.pinned = Some(Vec2::new(40.0, 700.0));
+        tool.draw(&mut ctx, &mut viewport).unwrap();
+        let free = tool.shown_at;
+        assert!(free.max.y > lane.min.y);
+        viewport.claims = vec![lane];
+        tool.draw(&mut ctx, &mut viewport).unwrap();
+        assert!(!overlaps(&tool.shown_at, &lane));
+        // The place it was put is kept for when the lane has gone.
+        viewport.claims.clear();
+        tool.draw(&mut ctx, &mut viewport).unwrap();
+        assert_eq!(tool.shown_at, free);
     }
 
     #[test]
