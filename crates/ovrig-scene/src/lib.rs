@@ -3447,7 +3447,7 @@ impl Scene for NullScene {
                     });
                 }
                 Command::RenamePrim { prim, name } => {
-                    if let Err(error) = self.rename_operator(*prim, name) {
+                    if let Err(error) = self.rename(*prim, name) {
                         self.restore_silently(before);
                         return Err(error);
                     }
@@ -5053,9 +5053,9 @@ impl NullScene {
         }
     }
 
-    /// Renames one of the demo's operators, the only prims it can: the rest
-    /// are named by what the demo is made of.
-    fn rename_operator(&mut self, prim: PathId, name: &str) -> Result<()> {
+    /// Renames one of the demo's operators or a prim that was made in it, the
+    /// only ones it can: the rest are named by what the demo is made of.
+    fn rename(&mut self, prim: PathId, name: &str) -> Result<()> {
         let path = self.path_text(prim)?;
         let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
         if name.is_empty()
@@ -5069,16 +5069,23 @@ impl NullScene {
         }
         let parent = path.rsplit_once('/').map_or("", |(parent, _)| parent);
         let now = self.intern(&format!("{parent}/{name}"));
-        if self.deformers.iter().any(|d| d.mover == now) {
+        let taken = format!("{parent}/{name}");
+        if self.deformers.iter().any(|d| d.mover == now)
+            || self.prims.iter().any(|(p, _)| *p == taken)
+        {
             return Err(Error::new(
                 Status::InvalidArgument,
                 format!("{path} is not renamed: there is a {name} beside it"),
             ));
         }
+        if self.prims.iter().any(|(p, _)| *p == path) {
+            self.rename_made(&path, &taken);
+            return Ok(());
+        }
         let Some(d) = self.deformers.iter_mut().find(|d| d.mover == prim) else {
             return Err(Error::new(
                 Status::Unavailable,
-                format!("{path} is not renamed: the demo renames operators only"),
+                format!("{path} is not renamed: the demo renames operators and prims made in it"),
             ));
         };
         d.mover = now;
@@ -5086,6 +5093,41 @@ impl NullScene {
             self.skins.insert(now, skin);
         }
         Ok(())
+    }
+
+    /// Gives a made prim, what is inside it and what they hold another path.
+    fn rename_made(&mut self, was: &str, now: &str) {
+        let moved = |path: &str| -> Option<String> {
+            let rest = path.strip_prefix(was)?;
+            (rest.is_empty() || rest.starts_with(['/', '.'])).then(|| format!("{now}{rest}"))
+        };
+        for (path, _) in &mut self.prims {
+            *path = moved(path).unwrap_or_else(|| path.clone());
+        }
+        let paths = self
+            .paths
+            .iter()
+            .map(|path| moved(path))
+            .collect::<Vec<_>>();
+        let mut ids = HashMap::new();
+        for (id, path) in paths.iter().enumerate() {
+            if let Some(path) = path {
+                ids.insert(PathId(id as u64 + 1), self.intern(path));
+            }
+        }
+        let of = |id: PathId| ids.get(&id).copied().unwrap_or(id);
+        let values = std::mem::take(&mut self.values).into_iter();
+        self.values = values.map(|((id, t), v)| ((of(id), t), v)).collect();
+        for (id, _) in &mut self.declared {
+            *id = of(*id);
+        }
+        let targets = std::mem::take(&mut self.targets).into_iter();
+        self.targets = targets
+            .map(|(id, to)| (of(id), to.into_iter().map(of).collect()))
+            .collect();
+        for id in &mut self.inactive {
+            *id = of(*id);
+        }
     }
 
     fn restore_silently(&mut self, snapshot: Snapshot) {

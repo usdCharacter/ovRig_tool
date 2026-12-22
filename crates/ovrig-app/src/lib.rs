@@ -1061,10 +1061,10 @@ impl App {
             }
             return Ok(true);
         }
-        // In the node graph Tab makes a node, as it did in UsdNoodles.
-        let creates = *chord == KeyChord::plain("tab") && self.session.workspace == "rig.graph";
-        let action = if creates {
-            ovrig_input::Action::Tool("noodles.create".into())
+        // The node graph has keys of its own, those of UsdNoodles.
+        let graph = self.session.workspace == "rig.graph";
+        let action = if let Some(action) = graph.then(|| ovrig_input::graph_key(chord)).flatten() {
+            action
         } else {
             let Some(action) = self.input_map.action_for_key(chord).cloned() else {
                 return Ok(false);
