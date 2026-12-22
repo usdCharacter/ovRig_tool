@@ -78,6 +78,7 @@ hold 4
 say: ^I drag from its sources pin onto the control. Now the constraint copies whatever the control does.
 wire noodles out:ShoulderParent.rigExec:sources node:ShoulderCtrl
 hold 4
+expect tool noodles ShoulderParent.rigExec:sources>ShoulderCtrl.(prim)
 hold 4
 say: Next, it needs a joint to move. The joint lives over in the arm's chain, so ^I right-click an empty spot, pick Bring in, and type Shoulder.
 glide $NODE_C
@@ -89,6 +90,7 @@ hold 4
 say: That brings the shoulder joint in as a guest, so I can wire to it from here. ^Then the constraint's moves pin goes onto it.
 wire noodles out:ShoulderParent.rigExec:moves node:Shoulder
 hold 4
+expect tool noodles ShoulderParent.rigExec:moves>Shoulder.(prim)
 hold 12
 # The elbow, inside the shoulder's control.
 say: Here's the trick for a chain: the elbow's control goes inside the shoulder's, so it rides along whenever the shoulder turns. ^So I step into ShoulderCtrl.
@@ -118,6 +120,7 @@ key enter
 hold 4
 wire noodles out:ElbowParent.rigExec:sources node:ElbowCtrl
 hold 4
+expect tool noodles ElbowParent.rigExec:sources>ElbowCtrl.(prim)
 say: ^and the elbow joint, brought in and wired to the moves pin.
 glide $NODE_C
 menu $NODE_C
@@ -127,6 +130,7 @@ key enter
 hold 4
 wire noodles out:ElbowParent.rigExec:moves node:Elbow
 hold 4
+expect tool noodles ElbowParent.rigExec:moves>Elbow.(prim)
 hold 10
 # The wrist, inside the elbow's control.
 say: Same again for the wrist, one level deeper. I'm starting to get the hang of this. ^Into ElbowCtrl,
@@ -162,6 +166,7 @@ key enter
 hold 4
 wire noodles out:WristParent.rigExec:sources node:WristCtrl
 hold 4
+expect tool noodles WristParent.rigExec:sources>WristCtrl.(prim)
 say: ^and the wrist joint, brought in and wired up.
 glide $NODE_C
 menu $NODE_C
@@ -171,6 +176,7 @@ key enter
 hold 4
 wire noodles out:WristParent.rigExec:moves node:Wrist
 hold 4
+expect tool noodles WristParent.rigExec:moves>Wrist.(prim)
 hold 12
 # Smaller circles: the guide is a circle of radius 1, a metre across the arm.
 say: One thing I noticed: a control's circle starts out a metre across, way too big for this arm. ^I select ShoulderCtrl in the outliner, then Shift-tap ElbowCtrl and WristCtrl to add them.

@@ -1871,14 +1871,16 @@ impl Noodles {
         let g = match pin {
             None => {
                 let title = Vec2::new(node.at.x + node.width * 0.5, node.at.y + 12.0);
-                // With its title out of view, a node in view is found on
-                // its body, which a tap selects and a wire is let go over
-                // just as well. Moving the view to the title instead would
-                // carry the graph under a drag's pointer, which then stays
-                // put and lets go as a tap: a tall node beside a tall
-                // constraint is often like this.
+                // With the middle of its title out of view or under the
+                // minimap, a node in view is found on the rest of its
+                // title, or else on its body: a tap selects it there and
+                // a wire is let go over it just as well. Moving the view
+                // to the title instead would carry the graph under a
+                // drag's pointer, which then stays put and lets go as a
+                // tap: a tall node beside a tall constraint is often like
+                // this, and so is one brought in near the minimap.
                 if !self.in_clear(self.to_screen(title)) {
-                    if let Some(at) = self.visible_body(node) {
+                    if let Some(at) = self.clear_title(node).or_else(|| self.visible_body(node)) {
                         return Some(at);
                     }
                 }
@@ -1934,6 +1936,37 @@ impl Noodles {
 
     fn in_clear(&self, at: Vec2) -> bool {
         self.clear_rect().contains(at) && !self.map_rect().contains(at)
+    }
+
+    /// A point along a node's title that is on screen and clear, with room
+    /// either side of it, nearest the title's middle: past the fold caret,
+    /// which a tap folds the node on, in from the right edge, and not under
+    /// another node. `None` when no such point is in view.
+    fn clear_title(&self, node: &Node) -> Option<Vec2> {
+        let y = node.at.y + 12.0;
+        let left = self.to_screen(Vec2::new(node.at.x + MARGIN_H + TITLE_FONT * 0.75 + 8.0, y));
+        let right = self.to_screen(Vec2::new(node.at.x + node.width - 12.0, y));
+        let middle = self.to_screen(Vec2::new(node.at.x + node.width * 0.5, y)).x;
+        let steps = ((right.x - left.x) / 4.0).floor();
+        if steps < 0.0 {
+            return None;
+        }
+        (0..=steps as usize)
+            .map(|i| left.x + i as f32 * 4.0)
+            .filter(|x| {
+                [x - 12.0, *x, x + 12.0]
+                    .iter()
+                    .all(|x| self.in_clear(Vec2::new(*x, left.y)))
+            })
+            .filter(|x| {
+                let g = self.to_graph(Vec2::new(*x, left.y));
+                self.nodes
+                    .iter()
+                    .rfind(|other| other.rect().contains(g))
+                    .is_some_and(|top| top.prim.path == node.prim.path)
+            })
+            .map(|x| Vec2::new(x, left.y))
+            .min_by(|p, q| (p.x - middle).abs().total_cmp(&(q.x - middle).abs()))
     }
 
     /// A point on a node's body that is on screen and clear: the middle of
@@ -3492,6 +3525,41 @@ mod tests {
         assert!(
             matches!(rig.tool.hit(at), Some(Hit::Node(index)) if index == ctrl),
             "a tap there selects the node"
+        );
+        // A node brought in with the middle of its title under the minimap
+        // and its body under it too is found on the clear part of its
+        // title, past the fold caret, and the view stays put. (Control1
+        // went under Elbow_Ctrl's title before Elbow_Ctrl grew; it moves
+        // aside first, so nothing covers that title.)
+        let made = rig
+            .tool
+            .nodes()
+            .iter()
+            .position(|n| n.prim.name == "Control1")
+            .unwrap();
+        rig.tool.nodes[made].at.x += 2000.0;
+        let map = rig.tool.map_rect();
+        let scale = rig.tool.scale;
+        let width = rig.tool.nodes()[ctrl].width;
+        let caret = (MARGIN_H + TITLE_FONT * 0.75) * scale;
+        let shown = Vec2::new(map.min.x - caret - 40.0, map.min.y + 4.0);
+        assert!(width * scale * 0.5 > caret + 40.0, "{width}");
+        let pan = Vec2::new(
+            rect.min.x - (shown.x - rig.tool.area.min.x) / scale,
+            rect.min.y - (shown.y - rig.tool.area.min.y) / scale,
+        );
+        rig.tool.pan = pan;
+        let title = Vec2::new(rect.min.x + width * 0.5, rect.min.y + 12.0);
+        assert!(map.contains(rig.tool.to_screen(title)));
+        assert_eq!(rig.tool.visible_body(&rig.tool.nodes()[ctrl]), None);
+        let at = rig.tool.target(pane, "node:Elbow_Ctrl").unwrap();
+        assert_eq!(rig.tool.pan, pan);
+        assert!(rig.tool.in_clear(at), "{at:?}");
+        assert!(at.x < map.min.x - 12.0, "{at:?} {map:?}");
+        assert_eq!(at.y, rig.tool.to_screen(title).y);
+        assert!(
+            matches!(rig.tool.hit(at), Some(Hit::Node(index)) if index == ctrl),
+            "a tap there selects the node, not its fold caret"
         );
     }
 

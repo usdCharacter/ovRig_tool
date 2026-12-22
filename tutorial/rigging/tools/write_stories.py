@@ -52,8 +52,13 @@ class Story:
         self.add(f"glide ${spot}", f"menu ${spot}", "tap menu wedge:noodles.bring",
                  f"typeslow {joint}", "key enter", "hold 4")
 
-    def wire(self, src, pin, dst):
+    def wire(self, src, pin, dst, check=True):
+        # check: stop the run here if the wire wasn't made, rather than
+        # lessons later when a control moves nothing (a drag let go over
+        # the minimap once dropped the thumb's base joint this way).
         self.add(f"wire noodles out:{src}.rigExec:{pin} node:{dst}", "hold 4")
+        if check:
+            self.add(f"expect tool noodles {src}.rigExec:{pin}>{dst}.(prim)")
 
     def workspace(self, where, ws, more=True):
         # where: a $SPOT, or `noodles node:NAME` for a menu on a node. In
@@ -423,7 +428,7 @@ add_mover(s, "bind", "RigExecMatrixMover")
 s.say("ovRig jumps to the graph with the new mover selected. ^I right-click it and pick Frame all, so I can see the rig's controls too.")
 frame_all(s, "CordStrips_matrix")
 s.say("^Its transform pin goes onto ShoulderCtrl. Now this mover should copy whatever the shoulder does.")
-s.wire("CordStrips_matrix", "transform", "ShoulderCtrl")
+s.wire("CordStrips_matrix", "transform", "ShoulderCtrl", check=False)
 s.add("hold 6")
 s.say("Let's test that. ^I select ShoulderCtrl in the outliner and set avars ry to 30 to raise the shoulder.")
 pick(s, "ShoulderCtrl")
@@ -446,7 +451,7 @@ frame_all(s, "CordStrips_matrix2")
 s.say("ElbowCtrl lives inside the shoulder's control, so ^I bring it in as a guest,")
 s.bring("GUEST_1", "ElbowCtrl")
 s.say("^and drag this mover's transform pin onto it.")
-s.wire("CordStrips_matrix2", "transform", "ElbowCtrl")
+s.wire("CordStrips_matrix2", "transform", "ElbowCtrl", check=False)
 s.add("hold 6")
 s.say("^Select ElbowCtrl, and bend the elbow to 50.")
 pick(s, "ElbowCtrl")
@@ -466,7 +471,7 @@ add_mover(s, "bind", "RigExecMatrixMover")
 frame_all(s, "CordStrips_matrix3")
 s.say("^Bring in WristCtrl and wire it up.")
 s.bring("GUEST_2", "WristCtrl")
-s.wire("CordStrips_matrix3", "transform", "WristCtrl")
+s.wire("CordStrips_matrix3", "transform", "WristCtrl", check=False)
 s.add("hold 6")
 s.say("^Select WristCtrl, and bend the wrist: avars rx, 30.")
 pick(s, "WristCtrl")

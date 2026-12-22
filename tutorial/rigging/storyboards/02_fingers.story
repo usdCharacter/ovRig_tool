@@ -51,6 +51,7 @@ key enter
 hold 4
 wire noodles out:IndexProxParent.rigExec:sources node:IndexProxCtrl
 hold 4
+expect tool noodles IndexProxParent.rigExec:sources>IndexProxCtrl.(prim)
 say: ^and the knuckle's joint, Index_Proximal, brought in and wired to moves.
 glide $F1_C
 menu $F1_C
@@ -60,6 +61,7 @@ key enter
 hold 4
 wire noodles out:IndexProxParent.rigExec:moves node:Index_Proximal
 hold 4
+expect tool noodles IndexProxParent.rigExec:moves>Index_Proximal.(prim)
 say: The middle knuckle's control goes inside this one, just like the elbow went inside the shoulder. ^Into IndexProxCtrl,
 tap noodles node:IndexProxCtrl
 menuon noodles node:IndexProxCtrl
@@ -85,6 +87,7 @@ key enter
 hold 4
 wire noodles out:IndexMidParent.rigExec:sources node:IndexMidCtrl
 hold 4
+expect tool noodles IndexMidParent.rigExec:sources>IndexMidCtrl.(prim)
 glide $NODE_C
 menu $NODE_C
 tap menu wedge:noodles.bring
@@ -93,6 +96,7 @@ key enter
 hold 4
 wire noodles out:IndexMidParent.rigExec:moves node:Index_Middle
 hold 4
+expect tool noodles IndexMidParent.rigExec:moves>Index_Middle.(prim)
 say: ^One more level for the fingertip. IndexTipCtrl, 0.026 along, its constraint, and Index_Distal.
 tap noodles node:IndexMidCtrl
 menuon noodles node:IndexMidCtrl
@@ -117,6 +121,7 @@ key enter
 hold 4
 wire noodles out:IndexTipParent.rigExec:sources node:IndexTipCtrl
 hold 4
+expect tool noodles IndexTipParent.rigExec:sources>IndexTipCtrl.(prim)
 glide $NODE_C
 menu $NODE_C
 tap menu wedge:noodles.bring
@@ -125,6 +130,7 @@ key enter
 hold 4
 wire noodles out:IndexTipParent.rigExec:moves node:Index_Distal
 hold 4
+expect tool noodles IndexTipParent.rigExec:moves>Index_Distal.(prim)
 say: That's one whole finger! ^I tap WristCtrl in the breadcrumbs to climb back up to the hand.
 tap noodles crumb:WristCtrl 12
 hold 8
@@ -155,6 +161,7 @@ key enter
 hold 4
 wire noodles out:MiddleProxParent.rigExec:sources node:MiddleProxCtrl
 hold 4
+expect tool noodles MiddleProxParent.rigExec:sources>MiddleProxCtrl.(prim)
 glide $F2_C
 menu $F2_C
 tap menu wedge:noodles.bring
@@ -163,6 +170,7 @@ key enter
 hold 4
 wire noodles out:MiddleProxParent.rigExec:moves node:Middle_Proximal
 hold 4
+expect tool noodles MiddleProxParent.rigExec:moves>Middle_Proximal.(prim)
 tap noodles node:MiddleProxCtrl
 menuon noodles node:MiddleProxCtrl
 tap menu wedge:noodles.node
@@ -186,6 +194,7 @@ key enter
 hold 4
 wire noodles out:MiddleMidParent.rigExec:sources node:MiddleMidCtrl
 hold 4
+expect tool noodles MiddleMidParent.rigExec:sources>MiddleMidCtrl.(prim)
 glide $NODE_C
 menu $NODE_C
 tap menu wedge:noodles.bring
@@ -194,6 +203,7 @@ key enter
 hold 4
 wire noodles out:MiddleMidParent.rigExec:moves node:Middle_Middle
 hold 4
+expect tool noodles MiddleMidParent.rigExec:moves>Middle_Middle.(prim)
 tap noodles node:MiddleMidCtrl
 menuon noodles node:MiddleMidCtrl
 tap menu wedge:noodles.node
@@ -217,6 +227,7 @@ key enter
 hold 4
 wire noodles out:MiddleTipParent.rigExec:sources node:MiddleTipCtrl
 hold 4
+expect tool noodles MiddleTipParent.rigExec:sources>MiddleTipCtrl.(prim)
 glide $NODE_C
 menu $NODE_C
 tap menu wedge:noodles.bring
@@ -225,6 +236,7 @@ key enter
 hold 4
 wire noodles out:MiddleTipParent.rigExec:moves node:Middle_Distal
 hold 4
+expect tool noodles MiddleTipParent.rigExec:moves>Middle_Distal.(prim)
 tap noodles crumb:WristCtrl 12
 hold 8
 say: ^the ring finger,
@@ -256,6 +268,7 @@ key enter
 hold 4
 wire noodles out:RingProxParent.rigExec:sources node:RingProxCtrl
 hold 4
+expect tool noodles RingProxParent.rigExec:sources>RingProxCtrl.(prim)
 glide $F3_C
 menu $F3_C
 tap menu wedge:noodles.bring
@@ -264,6 +277,7 @@ key enter
 hold 4
 wire noodles out:RingProxParent.rigExec:moves node:Ring_Proximal
 hold 4
+expect tool noodles RingProxParent.rigExec:moves>Ring_Proximal.(prim)
 tap noodles node:RingProxCtrl
 menuon noodles node:RingProxCtrl
 tap menu wedge:noodles.node
@@ -287,6 +301,7 @@ key enter
 hold 4
 wire noodles out:RingMidParent.rigExec:sources node:RingMidCtrl
 hold 4
+expect tool noodles RingMidParent.rigExec:sources>RingMidCtrl.(prim)
 glide $NODE_C
 menu $NODE_C
 tap menu wedge:noodles.bring
@@ -295,6 +310,7 @@ key enter
 hold 4
 wire noodles out:RingMidParent.rigExec:moves node:Ring_Middle
 hold 4
+expect tool noodles RingMidParent.rigExec:moves>Ring_Middle.(prim)
 tap noodles node:RingMidCtrl
 menuon noodles node:RingMidCtrl
 tap menu wedge:noodles.node
@@ -318,6 +334,7 @@ key enter
 hold 4
 wire noodles out:RingTipParent.rigExec:sources node:RingTipCtrl
 hold 4
+expect tool noodles RingTipParent.rigExec:sources>RingTipCtrl.(prim)
 glide $NODE_C
 menu $NODE_C
 tap menu wedge:noodles.bring
@@ -326,6 +343,7 @@ key enter
 hold 4
 wire noodles out:RingTipParent.rigExec:moves node:Ring_Distal
 hold 4
+expect tool noodles RingTipParent.rigExec:moves>Ring_Distal.(prim)
 tap noodles crumb:WristCtrl 12
 hold 8
 say: ^and the pinky.
@@ -357,6 +375,7 @@ key enter
 hold 4
 wire noodles out:PinkyProxParent.rigExec:sources node:PinkyProxCtrl
 hold 4
+expect tool noodles PinkyProxParent.rigExec:sources>PinkyProxCtrl.(prim)
 glide $F4_C
 menu $F4_C
 tap menu wedge:noodles.bring
@@ -365,6 +384,7 @@ key enter
 hold 4
 wire noodles out:PinkyProxParent.rigExec:moves node:Pinky_Proximal
 hold 4
+expect tool noodles PinkyProxParent.rigExec:moves>Pinky_Proximal.(prim)
 tap noodles node:PinkyProxCtrl
 menuon noodles node:PinkyProxCtrl
 tap menu wedge:noodles.node
@@ -388,6 +408,7 @@ key enter
 hold 4
 wire noodles out:PinkyMidParent.rigExec:sources node:PinkyMidCtrl
 hold 4
+expect tool noodles PinkyMidParent.rigExec:sources>PinkyMidCtrl.(prim)
 glide $NODE_C
 menu $NODE_C
 tap menu wedge:noodles.bring
@@ -396,6 +417,7 @@ key enter
 hold 4
 wire noodles out:PinkyMidParent.rigExec:moves node:Pinky_Middle
 hold 4
+expect tool noodles PinkyMidParent.rigExec:moves>Pinky_Middle.(prim)
 tap noodles node:PinkyMidCtrl
 menuon noodles node:PinkyMidCtrl
 tap menu wedge:noodles.node
@@ -419,6 +441,7 @@ key enter
 hold 4
 wire noodles out:PinkyTipParent.rigExec:sources node:PinkyTipCtrl
 hold 4
+expect tool noodles PinkyTipParent.rigExec:sources>PinkyTipCtrl.(prim)
 glide $NODE_C
 menu $NODE_C
 tap menu wedge:noodles.bring
@@ -427,6 +450,7 @@ key enter
 hold 4
 wire noodles out:PinkyTipParent.rigExec:moves node:Pinky_Distal
 hold 4
+expect tool noodles PinkyTipParent.rigExec:moves>Pinky_Distal.(prim)
 tap noodles crumb:WristCtrl 12
 hold 8
 say: ^The thumb is the same chain of three. Its base sits at an angle, so it needs all six rest values.
@@ -473,6 +497,7 @@ key enter
 hold 4
 wire noodles out:ThumbBaseParent.rigExec:sources node:ThumbBaseCtrl
 hold 4
+expect tool noodles ThumbBaseParent.rigExec:sources>ThumbBaseCtrl.(prim)
 glide $F5_C
 menu $F5_C
 tap menu wedge:noodles.bring
@@ -481,6 +506,7 @@ key enter
 hold 4
 wire noodles out:ThumbBaseParent.rigExec:moves node:Thumb_Metacarpal
 hold 4
+expect tool noodles ThumbBaseParent.rigExec:moves>Thumb_Metacarpal.(prim)
 tap noodles node:ThumbBaseCtrl
 menuon noodles node:ThumbBaseCtrl
 tap menu wedge:noodles.node
@@ -504,6 +530,7 @@ key enter
 hold 4
 wire noodles out:ThumbMidParent.rigExec:sources node:ThumbMidCtrl
 hold 4
+expect tool noodles ThumbMidParent.rigExec:sources>ThumbMidCtrl.(prim)
 glide $NODE_C
 menu $NODE_C
 tap menu wedge:noodles.bring
@@ -512,6 +539,7 @@ key enter
 hold 4
 wire noodles out:ThumbMidParent.rigExec:moves node:Thumb_Proximal
 hold 4
+expect tool noodles ThumbMidParent.rigExec:moves>Thumb_Proximal.(prim)
 tap noodles node:ThumbMidCtrl
 menuon noodles node:ThumbMidCtrl
 tap menu wedge:noodles.node
@@ -535,6 +563,7 @@ key enter
 hold 4
 wire noodles out:ThumbTipParent.rigExec:sources node:ThumbTipCtrl
 hold 4
+expect tool noodles ThumbTipParent.rigExec:sources>ThumbTipCtrl.(prim)
 glide $NODE_C
 menu $NODE_C
 tap menu wedge:noodles.bring
@@ -543,6 +572,7 @@ key enter
 hold 4
 wire noodles out:ThumbTipParent.rigExec:moves node:Thumb_Distal
 hold 4
+expect tool noodles ThumbTipParent.rigExec:moves>Thumb_Distal.(prim)
 tap noodles crumb:WristCtrl 12
 hold 8
 speed 1

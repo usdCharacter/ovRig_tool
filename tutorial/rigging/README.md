@@ -159,8 +159,15 @@ and the frames out of git.
 
 ## First run notes
 
-Lessons 1 to 5 and the finale (then lesson 6, now 7) have run in ovRig;
-lesson 6, Touch Pose, is new and has not. Since then the starter's strips keep a
+All seven lessons have run in ovRig. The last run stopped at lesson 6's
+touch group check (17 groups, not 18): back in lesson 2 the drag that wires
+the thumb's base joint had been let go as a tap, so ThumbBaseCtrl moved
+nothing and the joint's two parts fell to WristCtrl. That joint is brought
+in by the graph's minimap, with the middle of its title under it, and a
+script's target there moved the view mid-drag. The graph now aims at the
+clear part of a node's title first, and every wire in lessons 1 and 2 is
+followed by an `expect` that names it, so a missed wire stops the run
+where it happens. Since the run before that, the starter's strips keep a
 straight rest shape, lesson 5 sets tether slack 0.2, lesson 3 taps the cord
 ends at new spots and grows and shrinks each subset (four of the old taps
 landed on a cord in front of the end they aimed at), and the strips hang
@@ -171,6 +178,9 @@ folder (`narrate.py` keeps WAVs that are already there); the other
 lessons' lines are unchanged.
 Check:
 
+- **Lessons 1 and 2's wires.** Each drag from a constraint's pin should
+  end on the node it names (the `expect` after it fails otherwise); watch
+  the thumb's base joint, at the bottom of the hand's graph.
 - **Each switch back to Rig: Rig** opens the workspace ring on a node by
   name (the control just posed, or `CordStrips_cloth`), so it never lands
   on a node by accident. Lesson 5's setup and the keys before lesson 7 use
