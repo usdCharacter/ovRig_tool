@@ -6,9 +6,11 @@
 //! its home, and when that is not enough stands beside what is in the way.
 //! The pucks at the bottom right and the Edits box at the top right count
 //! as in the way, so no row is under them. Once it has a place a panel
-//! keeps it while the pane and the others stay as they are: a list that
-//! gets longer or shorter does it there. A panel the user has dragged
-//! stays where it was put.
+//! keeps it for as long as it fits there: a list that gets longer or
+//! shorter does it there, and so does one beside a panel that grows or
+//! shrinks. One that is grown over moves no further than it has to. It
+//! looks for a place from home again when the pane changes or one of the
+//! others is gone. A panel the user has dragged stays where it was put.
 
 use ovrig_overlay::{theme, wheel_step};
 use ovrig_scene::Scene;
@@ -81,11 +83,14 @@ impl Dock {
         let least = LEAST.min(wants.most).max(1);
         let mut among = vec![pane];
         among.extend(&others);
-        let kept = self.found.take().filter(|(was, _)| *was == among);
-        if let Some((_, count)) = kept {
-            // A list that is longer than when its place was found has to
-            // show enough of itself there, any other a row.
-            let few = if wants.count > count {
+        let stays = |was: &Vec<Rect>| was[0] == pane && was.len() <= among.len();
+        let kept = self.found.take().filter(|(was, _)| stays(was));
+        let stood = kept.is_some().then_some(self.aside);
+        if let Some((was, count)) = kept {
+            // A list that is longer than when its place was found, or has
+            // others about it now, has to show enough of itself there, any
+            // other a row.
+            let few = if wants.count > count || was != among {
                 wants.count.min(least)
             } else {
                 1
@@ -129,31 +134,49 @@ impl Dock {
         }
         let fits = ((bottom - top - head) / wants.row).floor().max(0.0) as usize;
         let most = fits.clamp(least, wants.most.max(least));
-        let at = |rows: usize| {
+        // With its left at `x`, hanging from `foot` or standing on it.
+        let at = |x: f32, foot: f32, rows: usize| {
             let height = head + wants.row * wants.count.clamp(1, rows) as f32;
-            let y = if wants.hangs { top } else { bottom - height };
-            let want = Rect::from_xywh(wants.home.min.x, y, wants.home.width(), height);
+            let y = if wants.hangs { foot } else { foot - height };
+            let want = Rect::from_xywh(x, y, wants.home.width(), height);
             settle(want, pane, &others)
+        };
+        let aside = |place: Rect| {
+            let x = place.min.x - wants.home.min.x;
+            if wants.hangs {
+                Vec2::new(x, place.min.y - wants.home.min.y)
+            } else {
+                Vec2::new(x, place.max.y - wants.home.max.y)
+            }
         };
         // Where nowhere is free for it whole, a shorter one may still fit.
         let clear = |place: &Rect| others.iter().all(|other| shared(place, other) < 0.5);
-        let (rows, place) = (least..=most)
-            .rev()
-            .map(|rows| (rows, at(rows)))
-            .find(|(_, place)| clear(place))
-            .unwrap_or_else(|| (most, at(most)));
-        self.room = Some(rows);
-        self.aside = if wants.hangs {
-            Vec2::new(
-                place.min.x - wants.home.min.x,
-                place.min.y - wants.home.min.y,
-            )
-        } else {
-            Vec2::new(
-                place.min.x - wants.home.min.x,
-                place.max.y - wants.home.max.y,
-            )
+        let find = |x: f32, foot: f32, most: usize| {
+            (least..=most)
+                .rev()
+                .map(|rows| (rows, at(x, foot, rows)))
+                .find(|(_, place)| clear(place))
         };
+        let foot = if wants.hangs { top } else { bottom };
+        let home = find(wants.home.min.x, foot, most);
+        let (rows, place) = home.unwrap_or_else(|| (most, at(wants.home.min.x, foot, most)));
+        self.room = Some(rows);
+        self.aside = aside(place);
+        // What grew over it moves it no further than it has to.
+        if let Some(stood) = stood {
+            let foot = if wants.hangs {
+                wants.home.min.y + stood.y
+            } else {
+                wants.home.max.y + stood.y
+            };
+            let near = find(wants.home.min.x + stood.x, foot, wants.most.max(least));
+            if let Some((rows, place)) = near {
+                if aside(place).distance(stood) < self.aside.distance(stood) {
+                    self.room = Some(rows);
+                    self.aside = aside(place);
+                }
+            }
+        }
         if let Some(rows) = self.fill(pane, &others, wants) {
             self.room = Some(rows);
         }
@@ -465,6 +488,51 @@ mod tests {
         viewport.claims.clear();
         dock.find(&viewport, None, &hung(20, false));
         assert_eq!(dock.aside, Vec2::default());
+    }
+
+    #[test]
+    fn a_panel_stays_while_one_beside_it_grows_and_shrinks() {
+        let mut viewport = viewport();
+        let mut dock = Dock::default();
+        let list = wants(6);
+        // Tall enough to be stood beside, then so short that the home has
+        // room again: the panel fits where it is all along.
+        let mesh = |height: f32| Rect::from_xywh(600.0, 460.0 - height, 380.0, height);
+        viewport.claims.push(mesh(400.0));
+        dock.find(&viewport, Some(mesh(400.0)), &list);
+        let first = stood(&dock, &list);
+        assert_ne!(dock.aside, Vec2::default());
+        for height in [300.0, 60.0, 400.0] {
+            viewport.claims[0] = mesh(height);
+            for _ in 0..3 {
+                dock.find(&viewport, Some(mesh(height)), &list);
+                assert_eq!(stood(&dock, &list), first, "{height} high");
+            }
+        }
+        // One that grows over it moves it.
+        viewport.claims[0] = Rect::from_xywh(0.0, 60.0, 300.0, 400.0);
+        dock.find(&viewport, None, &list);
+        assert_eq!(shared(&stood(&dock, &list), &viewport.claims[0]), 0.0);
+    }
+
+    #[test]
+    fn a_panel_grown_over_moves_no_further_than_it_has_to() {
+        // As the shape editor under the weights, which get a field under
+        // them: from home beside them would be nearer, from there it is not.
+        let mut viewport = viewport();
+        let mut dock = Dock::default();
+        let list = Wants {
+            home: Rect::from_xywh(664.0, 16.0, 320.0, 86.0),
+            hangs: true,
+            ..wants(2)
+        };
+        let mesh = |height: f32| Rect::from_xywh(680.0, 16.0, 304.0, height);
+        viewport.claims.push(mesh(270.0));
+        dock.find(&viewport, None, &list);
+        assert_eq!(dock.aside, Vec2::new(0.0, 270.0 + GAP));
+        viewport.claims[0] = mesh(310.0);
+        dock.find(&viewport, None, &list);
+        assert_eq!(dock.aside, Vec2::new(0.0, 310.0 + GAP));
     }
 
     #[test]

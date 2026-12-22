@@ -1684,9 +1684,12 @@ have a home in a corner of the pane, and `ovrig-tools::dock` keeps them off
 one another, off the weights and subsets panels, off the pucks and out from
 under the Edits box, whose place is `Viewport::notch`: a panel
 shortens its list to the room over its home, then stands beside what is in
-its way. A panel keeps the place it was given while the pane and the other
-panels stay as they are: opening Find or a list that gets longer or shorter
-changes its height and never moves it sideways. One that has been dragged
+its way. A panel keeps the place it was given for as long as it fits there:
+opening Find, a list that gets longer or shorter, or a panel beside it that
+grows or shrinks changes its height at most and never moves it sideways. One
+that another has grown over goes to the nearest place that is free, from
+where it stands or from home, whichever is nearer. It looks for a place from
+home again when the pane changes size or another panel is gone. One that has been dragged
 stays where it was put, and the others make way for it. The weights panel keeps off the Edits box and the pucks too, and
 scrolls under its header when that leaves it too little room. At 1000 by 600
 there is room for all four and the Paint half of the weights panel, not for
