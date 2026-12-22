@@ -426,6 +426,10 @@ struct Subsets {
     /// The colour each subset has, by name: its place in [`PALETTE`].
     slots: Vec<(String, usize)>,
     active: Option<String>,
+    /// The active subset the list last brought into its view: a new or
+    /// renamed subset is scrolled to once, and a scroll by hand stays
+    /// until another subset becomes the active one.
+    in_view: Option<String>,
     removing: bool,
     /// How far the brush reaches along the surface, in scene units; none
     /// takes the one face or point under the pointer.
@@ -685,6 +689,24 @@ impl Subsets {
         if self.seen.replace(now) != Some(now) {
             self.read(ctx);
         }
+        self.keep_active_in_view();
+    }
+
+    /// Scrolls the list to the active subset when it has just become the
+    /// active one, so a subset made or renamed past the list's last row
+    /// shows, lit, while its points are tapped.
+    fn keep_active_in_view(&mut self) {
+        if self.in_view == self.active {
+            return;
+        }
+        // A new subset is active before the scene has it: wait for it.
+        let Some(at) = self.active.as_deref().and_then(|name| self.entry(name)) else {
+            return;
+        };
+        if at < self.top || at >= self.top + LIST_ROWS {
+            self.top = at.min(self.list.len().saturating_sub(LIST_ROWS));
+        }
+        self.in_view = self.active.clone();
     }
 
     /// Puts the flat copy on the mesh, each face in its subset's colour
@@ -3028,6 +3050,40 @@ mod tests {
         // With no mesh under the menu there is no row.
         r.session.selection.apply(SelectMode::Replace, &[]);
         assert!(rows(&mut r).is_empty());
+    }
+
+    #[test]
+    fn a_new_subset_past_the_last_row_is_scrolled_to_and_a_scroll_by_hand_stays() {
+        let mut r = Rig::open();
+        let in_view = |r: &Rig, name: &str| {
+            let at = r.tool.entry(name).unwrap();
+            at >= r.tool.top && at < r.tool.top + LIST_ROWS
+        };
+        for n in 0..LIST_ROWS + 3 {
+            let name = format!("ends{n:02}");
+            r.add("point", &name);
+            assert!(r.says(&format!("active={name}")));
+            assert!(in_view(&r, &name), "{name} is out of sight: {}", r.said());
+        }
+        assert!(r.tool.top > 0);
+        // Scrolled back up by hand, the list stays there while the same
+        // subset is active, however often it is read again.
+        r.tool.top = 0;
+        r.frame();
+        r.tap("through");
+        r.frame();
+        assert_eq!(r.tool.top, 0);
+        // A rename makes it the active one under a new name: back to it.
+        r.tool.top = 0;
+        let last = format!("ends{:02}", LIST_ROWS + 2);
+        r.tap("rename");
+        r.type_in("hand_ends");
+        assert!(r.says("active=hand_ends"), "{}", r.said());
+        assert!(
+            in_view(&r, "hand_ends") && !in_view(&r, "ends00"),
+            "{last}: {}",
+            r.said()
+        );
     }
 
     #[test]

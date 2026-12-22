@@ -9,7 +9,7 @@ say: That's a job for a matrix mover. As I understand it, it moves points exactl
 hold 20
 # Matrix mover one: the upper arm.
 say: ^I right-click a strip, open Add operator, then Bind, and pick Matrix.
-menuon world -0.011,0.060,0.243
+menuon world -0.011,0.060,0.243 14 as:a_cord_strip
 tap menu wedge:operators.add
 tap menu wedge:operators.family.bind
 tap menu wedge:operators.add.RigExecMatrixMover
@@ -55,7 +55,7 @@ glide world -0.011,0.060,0.243 16
 hold 30
 # Matrix mover two: the forearm. The shoulder stays raised.
 say: Next, the forearm. ^I right-click a strip and add another matrix mover the same way.
-menuon world -0.011,0.060,0.243
+menuon world -0.011,0.060,0.243 14 as:a_cord_strip
 tap menu wedge:operators.add
 tap menu wedge:operators.family.bind
 tap menu wedge:operators.add.RigExecMatrixMover
@@ -106,7 +106,7 @@ say: Now the forearm's seven ends follow the forearm, and the upper arm's ends s
 hold 30
 # Matrix mover three: the hand. The shoulder and the elbow stay posed.
 say: ^And one more, for the hand.
-menuon world -0.011,0.060,0.243
+menuon world -0.011,0.060,0.243 14 as:a_cord_strip
 tap menu wedge:operators.add
 tap menu wedge:operators.family.bind
 tap menu wedge:operators.add.RigExecMatrixMover

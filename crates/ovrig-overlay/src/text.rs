@@ -271,11 +271,14 @@ impl TextField {
             layer + 2,
         );
         for (i, row) in &layout.suggestions {
+            // A path longer than the row would run out past the panel, over
+            // whatever is beside it: its end, the name it leads to, shows.
+            let room = row.max.x - row.min.x - 16.0;
             list.text(
                 Vec2::new(row.min.x + 8.0, row.min.y + 6.0),
                 SIZE,
                 theme::TEXT,
-                &self.completions[*i],
+                &font::fit_end(&self.completions[*i], room, SIZE),
                 layer + 2,
             );
             list.rect(

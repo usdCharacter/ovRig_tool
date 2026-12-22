@@ -155,10 +155,11 @@ expect tool noodles seen:IndexTipParent.rigExec:moves>Index_Distal.(prim)
 say: That's one whole finger! ^I tap WristCtrl in the breadcrumbs to climb back up to the hand.
 tap noodles crumb:WristCtrl 12
 hold 8
-say: The other fingers work exactly the same way, just with their own numbers, so I'll speed through them. Before each one, I hold Alt and drag to slide the view up, so the new nodes get a clear spot.
+say: The other fingers work exactly the same way, just with their own numbers, so I'll speed through them. Each finger's names and numbers are in the box at the bottom, and in the written steps under the video, so pause whenever you need to. Before each one, I hold Alt and drag to slide the view up, so the new nodes get a clear spot.
 hold 20
-speed 6
+speed 4
 say: ^The middle finger,
+card: Middle finger, 4x speed: the same steps as the index finger, with these names and numbers | MiddleProxCtrl in WristCtrl ; rest tx 0.0095, tz 0.098 ; MiddleProxParent ; joint Middle_Proximal | MiddleMidCtrl in MiddleProxCtrl ; rest tz 0.046 ; MiddleMidParent ; joint Middle_Middle | MiddleTipCtrl in MiddleMidCtrl ; rest tz 0.03 ; MiddleTipParent ; joint Middle_Distal
 caption: Alt + drag: pan
 drag $PAN_FROM $PAN_TO 12 alt
 hold 4
@@ -285,6 +286,7 @@ expect tool noodles seen:MiddleTipParent.rigExec:moves>Middle_Distal.(prim)
 tap noodles crumb:WristCtrl 12
 hold 8
 say: ^the ring finger,
+card: Ring finger, 4x speed: the same steps as the index finger, with these names and numbers | RingProxCtrl in WristCtrl ; rest tx -0.0105, tz 0.095, ry 4 ; RingProxParent ; joint Ring_Proximal | RingMidCtrl in RingProxCtrl ; rest tz 0.043 ; RingMidParent ; joint Ring_Middle | RingTipCtrl in RingMidCtrl ; rest tz 0.028 ; RingTipParent ; joint Ring_Distal
 caption: Alt + drag: pan
 drag $PAN_FROM $PAN_TO 12 alt
 hold 4
@@ -416,6 +418,7 @@ expect tool noodles seen:RingTipParent.rigExec:moves>Ring_Distal.(prim)
 tap noodles crumb:WristCtrl 12
 hold 8
 say: ^and the pinky.
+card: Pinky finger, 4x speed: the same steps as the index finger, with these names and numbers | PinkyProxCtrl in WristCtrl ; rest tx -0.0295, tz 0.087, ry 9 ; PinkyProxParent ; joint Pinky_Proximal | PinkyMidCtrl in PinkyProxCtrl ; rest tz 0.034 ; PinkyMidParent ; joint Pinky_Middle | PinkyTipCtrl in PinkyMidCtrl ; rest tz 0.021 ; PinkyTipParent ; joint Pinky_Distal
 caption: Alt + drag: pan
 drag $PAN_FROM $PAN_TO 12 alt
 hold 4
@@ -547,6 +550,7 @@ expect tool noodles seen:PinkyTipParent.rigExec:moves>Pinky_Distal.(prim)
 tap noodles crumb:WristCtrl 12
 hold 8
 say: ^The thumb is the same chain of three. Its base sits at an angle, so it needs all six rest values.
+card: Thumb, 4x speed: the same steps as the index finger, with these names and numbers | ThumbBaseCtrl in WristCtrl ; rest tx 0.03, ty -0.006, tz 0.022, rx -26.9609, ry 26.1681, rz -72.6498 ; ThumbBaseParent ; joint Thumb_Metacarpal | ThumbMidCtrl in ThumbBaseCtrl ; rest tz 0.04 ; ThumbMidParent ; joint Thumb_Proximal | ThumbTipCtrl in ThumbMidCtrl ; rest tz 0.032 ; ThumbTipParent ; joint Thumb_Distal
 caption: Alt + drag: pan
 drag $PAN_FROM $PAN_TO 12 alt
 hold 4
@@ -693,6 +697,7 @@ expect tool noodles seen:ThumbTipParent.rigExec:moves>Thumb_Distal.(prim)
 tap noodles crumb:WristCtrl 12
 hold 8
 speed 1
+card: off
 hold 10
 # Rings for all fifteen finger controls: around each bone, green, and in its middle.
 say: That's all fifteen. Their circles start out just as big and flat as the arm's did, so they get the same treatment. ^I select IndexProxCtrl, then Shift-tap every other finger control to add it.

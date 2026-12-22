@@ -1,9 +1,12 @@
 title: Lesson 5: Cloth that hangs, swings and settles
 summary: Add a cloth mover after the matrix movers, pin it with the pins subset, and give it gravity for an arm in metres with Z up, so the cords hang still in their starting shape. See the straight rest shape the strips keep and give the tethers some slack. Key a bend of the elbow, see how the cloth's window keeps each frame's swing going, and tune damping while the cords swing and settle. Then switch the round tube cords back on and wrap them to the strips, so they ride on the cloth.
 # Lesson 4 left the shoulder, the elbow and the wrist posed in Rig: Rig.
-# Setup, not recorded: put them back at rest. With both selected, one
-# value goes to the shoulder's and the elbow's avars ry.
 wait 4
+rec on
+hold 8
+say: Welcome back! The cord ends follow the arm now. Today I'm trying a cloth mover, to make the rest of each strip hang and swing, and then I'll tune how it settles.
+hold 15
+say: First, my tests from last time left the arm bent, so I'll put it back at rest. ^In the graph, I select ShoulderCtrl in the outliner, Shift-click ElbowCtrl, and type 0 into avars ry. That sets both at once.
 glide $VIEW_EMPTY
 menu $VIEW_EMPTY
 tap menu wedge:workspace
@@ -16,6 +19,7 @@ erase 3
 typeslow 0
 key enter
 hold 3
+say: ^Then WristCtrl's avars rx goes back to 0 too.
 tap outliner row:WristCtrl 8
 tap outliner value:WristCtrl.avars:rx
 erase 3
@@ -25,20 +29,17 @@ hold 3
 expect value ShoulderCtrl avars:ry 0 0.01
 expect value ElbowCtrl avars:ry 0 0.01
 expect value WristCtrl avars:rx 0 0.01
+say: ^And back to the Rig workspace.
 glide $GRAPH_EMPTY
 menu $GRAPH_EMPTY
 tap menu wedge:more
 tap menu wedge:workspace
 tap menu wedge:workspace.rig.rig
 hold 10
-wait 10
-rec on
-hold 8
-say: Welcome back! The cord ends follow the arm now. Today I'm trying a cloth mover, to make the rest of each strip hang and swing, and then I'll tune how it settles.
-hold 15
+hold 10
 # The cloth mover.
 say: ^I right-click a strip, open Add operator, then Simulate, and pick Cloth.
-menuon world -0.011,0.060,0.243
+menuon world -0.011,0.060,0.243 14 as:a_cord_strip
 tap menu wedge:operators.add
 tap menu wedge:operators.family.simulate
 tap menu wedge:operators.add.RigExecClothMover
@@ -310,7 +311,7 @@ hold 6
 say: Gluing one mesh onto another is what a Wrap is for. ^I right-click a tube. There's no Wrap on its menu yet, because the tubes don't have a wrap mover.
 key home
 hold 4
-menuon world -0.019,0.050,0.254
+menuon world -0.019,0.050,0.254 14 as:a_round_cord
 hold 16
 say: A Wrap is a mover, like the cloth, ^so I add it the same way: Add operator, Bind, then Wrap.
 tap menu wedge:operators.add 10
@@ -322,6 +323,7 @@ say: Its panel opens straight away. It lists the meshes nearby that the tubes co
 tap wrap row:CordStrips 12
 hold 8
 say: ^Each piece is on, and that matters here. Every separate bit of the tubes follows its own nearest strip, instead of all of them grabbing one.
+step: Wrap: leave Each piece follows its nearest piece ticked (it starts ticked)
 glide wrap pieces 12
 hold 20
 say: ^Then Bind.
@@ -347,7 +349,7 @@ hold 30
 say: ^I close Wrap. Now a right-click on a tube does show a Wrap row, since the tubes have their wrap mover, and it says they're on CordStrips.
 tap wrap close 10
 hold 4
-menuon world -0.019,0.050,0.254
+menuon world -0.019,0.050,0.254 14 as:a_round_cord
 hold 20
 key escape
 hold 6

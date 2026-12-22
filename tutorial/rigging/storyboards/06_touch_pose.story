@@ -15,7 +15,7 @@ hold 8
 say: So far I've picked controls from the outliner, or by their little circles. But when I'm animating, I'd much rather just grab the arm itself. That's what Touch Pose is for: tap a part, and you get the control that moves it.
 hold 15
 say: First, I have to tell ovRig which parts pick which control. Those are called touch groups. ^I right-click the shoulder's armour plate,
-menuon world -0.032,-0.064,1.018
+menuon world -0.032,-0.064,1.018 14 as:the_shoulder's_armour_plate
 hold 10
 say: ^and pick Touch groups.
 tap menu row:Touch_groups 10
@@ -26,10 +26,10 @@ tap touch_groups row:ShoulderCtrl 12
 hold 6
 expect tool touch_groups current=ShoulderCtrl
 say: ^then tap parts of the arm to put them in its group. The armour plate,
-tap world -0.032,-0.064,1.018 12
+tap world -0.032,-0.064,1.018 12 as:the_shoulder's_armour_plate
 hold 8
 say: ^and the plate on the front of the upper arm. Each one lights up as it goes in.
-tap world -0.172,-0.063,1.021 10
+tap world -0.172,-0.063,1.021 10 as:the_upper_arm's_front_plate
 hold 10
 expect tool touch_groups current=ShoulderCtrl parts=2
 say: Tapping every single part would take forever, though. ^Add the parts it moves does it for me. It follows the constraint I wired up in the first lesson, and takes every part that turns with the shoulder, but not the forearm, since the elbow handles that.
@@ -44,17 +44,17 @@ tap touch_groups moves 12
 hold 15
 expect tool touch_groups current=ElbowCtrl parts=11
 say: Now I want to see what happens when I get one wrong. ^With the elbow's group still picked, I tap the shoulder plate.
-tap world -0.032,-0.064,1.018 12
+tap world -0.032,-0.064,1.018 12 as:the_shoulder's_armour_plate
 hold 12
 expect tool touch_groups current=ElbowCtrl parts=12
 say: It moves over to the elbow's group, and the panel tells me it picks ElbowCtrl now, not ShoulderCtrl. So a part only ever picks one control. ^Tap it again, and it's out of the group altogether.
-tap world -0.032,-0.064,1.018 8
+tap world -0.032,-0.064,1.018 8 as:the_shoulder's_armour_plate
 hold 12
 expect tool touch_groups current=ElbowCtrl parts=11
 say: ^To put it back, I pick ShoulderCtrl, ^and tap the plate once more.
 tap touch_groups row:ShoulderCtrl 12
 hold 4
-tap world -0.032,-0.064,1.018 12
+tap world -0.032,-0.064,1.018 12 as:the_shoulder's_armour_plate
 hold 12
 expect tool touch_groups current=ShoulderCtrl parts=17
 say: The wrist and the fingers have lots of small parts, so ^Every control gives each of the other controls the parts it moves, all in one go.
@@ -76,10 +76,11 @@ tap menu wedge:workspace
 tap menu wedge:workspace.animate
 hold 10
 say: ^When I move over the shoulder plate, the whole upper arm lights up. That's the group I just made.
+step: Move the pointer over the shoulder's armour plate
 glide world -0.032,-0.064,1.018 16
 hold 15
 say: ^One tap, and I've got ShoulderCtrl, no hunting for its circle.
-tap world -0.032,-0.064,1.018 6
+tap world -0.032,-0.064,1.018 6 as:the_shoulder's_armour_plate
 hold 8
 expect selected ShoulderCtrl
 say: Its values pop up right beside it. ^I tap ry and type 30,
@@ -94,10 +95,11 @@ hold 10
 tap view undo 12
 hold 10
 say: ^The forearm works the same way. Over it, the forearm lights up,
+step: Move the pointer over the forearm
 glide world -0.423,-0.035,0.996 16
 hold 12
 say: ^and a tap gives me ElbowCtrl.
-tap world -0.423,-0.035,0.996 6
+tap world -0.423,-0.035,0.996 6 as:the_forearm
 hold 8
 expect selected ElbowCtrl
 say: ^Ry, 60,

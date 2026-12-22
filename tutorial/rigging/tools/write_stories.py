@@ -287,9 +287,29 @@ def parent_name(ctrl):
     return ctrl.replace("Ctrl", "Parent")
 
 
+SPED = 4  # how much faster the fingers after the index play
+
+
+def finger_card(spec):
+    """The box of a sped-up finger's names and numbers, under the picture
+    while it is made: a row per control, its rest values, its constraint
+    and its joint (cells split by ;, see assemble.py)."""
+    name, joints, ctrls, prox, mid, tip = spec
+    what = "Thumb" if name == "Thumb" else f"{name} finger"
+    lines = [f"{what}, {SPED}x speed: the same steps as the index finger, with these names and numbers"]
+    values = ", ".join(f"{prop.split(':')[1]} {v}" for prop, v in prox)
+    lines.append(f"{ctrls[0]} in WristCtrl ; rest {values} ; {parent_name(ctrls[0])} ; joint {joints[0]}")
+    for level, tz in ((1, mid), (2, tip)):
+        lines.append(f"{ctrls[level]} in {ctrls[level - 1]} ; rest tz {tz} ; "
+                     f"{parent_name(ctrls[level])} ; joint {joints[level]}")
+    return "card: " + " | ".join(lines)
+
+
 def finger(s, row, spec, talk):
     """One finger's chain. talk: narrate every step (the index finger)."""
     name, joints, ctrls, prox, mid, tip = spec
+    if not talk:
+        s.add(finger_card(spec))
     if row > 1:
         # The finger before is still on screen: slide the view up past it,
         # so this one is made, folded and wired in the same clear spots.
@@ -350,8 +370,8 @@ s.add("tap outliner row:WristCtrl 14", "hold 8")
 s.say("^And in I go.")
 s.enter("WristCtrl")
 finger(s, 1, FINGERS[0], True)
-s.say("The other fingers work exactly the same way, just with their own numbers, so I'll speed through them. Before each one, I hold Alt and drag to slide the view up, so the new nodes get a clear spot.")
-s.add("hold 20", "speed 6")
+s.say("The other fingers work exactly the same way, just with their own numbers, so I'll speed through them. Each finger's names and numbers are in the box at the bottom, and in the written steps under the video, so pause whenever you need to. Before each one, I hold Alt and drag to slide the view up, so the new nodes get a clear spot.")
+s.add("hold 20", f"speed {SPED}")
 s.say("^The middle finger,")
 finger(s, 2, FINGERS[1], False)
 s.say("^the ring finger,")
@@ -360,7 +380,7 @@ s.say("^and the pinky.")
 finger(s, 4, FINGERS[3], False)
 s.say("^The thumb is the same chain of three. Its base sits at an angle, so it needs all six rest values.")
 finger(s, 5, FINGERS[4], False)
-s.add("speed 1", "hold 10")
+s.add("speed 1", "card: off", "hold 10")
 s.add("# Rings for all fifteen finger controls: around each bone, green, and in its middle.")
 s.say("That's all fifteen. Their circles start out just as big and flat as the arm's did, so they get the same treatment. ^I select IndexProxCtrl, then Shift-tap every other finger control to add it.")
 s.add("tap outliner row:IndexProxCtrl 12")
@@ -490,17 +510,18 @@ s.add("glide $VIEW_EMPTY", "click $VIEW_EMPTY", "key f", "hold 8")
 s.say("And there are the strips, all in one mesh called CordStrips. ^Later on, a cloth mover will make them swing.")
 s.add(f"glide {LOW} 16", "hold 10")
 s.say("But first, ovRig needs to know which points are plugged in, the ends that sit in a jack. You mark those with geom subsets, which turned out to be just named groups of points on a mesh. ^I right-click a strip and open Subsets.")
-s.add(f"menuon {LOW}", "tap menu row:Subsets 10", "hold 10")
+s.add(f"menuon {LOW} 14 as:a_cord_strip", "tap menu row:Subsets 10", "hold 10")
 s.say("The subsets already here are the strips' materials. ^I tap Add point subset and call it socket_ends.")
 s.add("tap subsets add:point 12", "typeslow socket_ends", "key enter", "hold 6")
 s.say("A lot of these ends are tucked inside their jacks, behind the arm's shell, so at first I couldn't tap them. ^Turning on Through fixes that. A tap reaches the nearest strip point even when something's in front of it.")
 s.add("tap subsets through 12", "hold 6")
-s.say("^Then I drag the radius out a few centimetres, so one tap grabs the last few rows of a strip's end.")
-s.add("glide subsets field:radius 12")
+s.say("^Then I drag the radius out to 0.044, a few centimetres, so one tap grabs the last few rows of a strip's end.")
+s.add("step: Subsets: drag Radius to the right, to 0.044", "glide subsets field:radius 12")
 for _ in range(6):
     s.add("pull subsets field:radius $RADIUS_STEP 4")
 s.add("hold 6")
 s.say("Now ^I tap each end plugged into the shoulder socket. There are nine of them.")
+s.add("step: Tap each strip end plugged into the shoulder socket (9 ends)")
 for p in SOCKET:
     s.add(f"tap world {p} 6")
 s.add("hold 12")
@@ -509,16 +530,19 @@ s.add("tap subsets grow 10", "hold 8")
 s.add("tap subsets shrink 10", "hold 12")
 s.say("Next, ^a subset called upper_arm_ends, for the eight ends plugged into the upper arm. Every new subset gets the same Grow and Shrink once its ends are in.")
 s.add("tap subsets add:point 12", "typeslow upper_arm_ends", "key enter", "hold 4")
+s.add("step: Tap each strip end plugged into the upper arm (8 ends)")
 for p in UPPER:
     s.add(f"tap world {p} 6")
 s.add("tap subsets grow 10", "tap subsets shrink 10", "hold 10")
 s.say("^Then forearm_ends, seven of them around the forearm,")
 s.add("tap subsets add:point 12", "typeslow forearm_ends", "key enter", "hold 4")
+s.add("step: Tap each strip end plugged into the forearm (7 ends)")
 for p in FORE:
     s.add(f"tap world {p} 6")
 s.add("tap subsets grow 10", "tap subsets shrink 10", "hold 8")
 s.say("^and hand_ends, just the two at the back of the hand.")
 s.add("tap subsets add:point 12", "typeslow hand_ends", "key enter", "hold 4")
+s.add("step: Tap the 2 strip ends at the back of the hand")
 for p in HAND:
     s.add(f"tap world {p} 6")
 s.add("tap subsets grow 10", "tap subsets shrink 10", "hold 12")
@@ -541,7 +565,7 @@ FINGER_CTRLS = [c for spec in FINGERS[:4] for c in spec[2]]   # the twelve that 
 
 
 def add_mover(s, family, op):
-    s.add(f"menuon {LOW}", "tap menu wedge:operators.add",
+    s.add(f"menuon {LOW} 14 as:a_cord_strip", "tap menu wedge:operators.add",
           f"tap menu wedge:operators.family.{family}",
           f"tap menu wedge:operators.add.{op}", "hold 10")
 
@@ -660,24 +684,28 @@ s = Story()
 s.add("title: Lesson 5: Cloth that hangs, swings and settles",
       "summary: Add a cloth mover after the matrix movers, pin it with the pins subset, and give it gravity for an arm in metres with Z up, so the cords hang still in their starting shape. See the straight rest shape the strips keep and give the tethers some slack. Key a bend of the elbow, see how the cloth's window keeps each frame's swing going, and tune damping while the cords swing and settle. Then switch the round tube cords back on and wrap them to the strips, so they ride on the cloth.",
       "# Lesson 4 left the shoulder, the elbow and the wrist posed in Rig: Rig.",
-      "# Setup, not recorded: put them back at rest. With both selected, one",
-      "# value goes to the shoulder's and the elbow's avars ry.",
-      "wait 4")
+      "wait 4",
+      "rec on",
+      "hold 8")
+s.say("Welcome back! The cord ends follow the arm now. Today I'm trying a cloth mover, to make the rest of each strip hang and swing, and then I'll tune how it settles.")
+s.add("hold 15")
+# Lesson 4's tests left the arm posed: put it back at rest, on camera, so
+# a viewer following along starts from the same arm. With both selected,
+# one value goes to the shoulder's and the elbow's avars ry.
+s.say("First, my tests from last time left the arm bent, so I'll put it back at rest. ^In the graph, I select ShoulderCtrl in the outliner, Shift-click ElbowCtrl, and type 0 into avars ry. That sets both at once.")
 to_graph(s)
 pick(s, "ShoulderCtrl", 8)
 s.add("tap outliner row:ElbowCtrl 8 shift")
 s.value("ShoulderCtrl", "avars:ry", "0", old=3)
+s.say("^Then WristCtrl's avars rx goes back to 0 too.")
 pick(s, "WristCtrl", 8)
 s.value("WristCtrl", "avars:rx", "0", old=3)
 s.add("expect value ShoulderCtrl avars:ry 0 0.01",
       "expect value ElbowCtrl avars:ry 0 0.01",
       "expect value WristCtrl avars:rx 0 0.01")
+s.say("^And back to the Rig workspace.")
 s.workspace("$GRAPH_EMPTY", "rig.rig")
-s.add("wait 10",
-      "rec on",
-      "hold 8")
-s.say("Welcome back! The cord ends follow the arm now. Today I'm trying a cloth mover, to make the rest of each strip hang and swing, and then I'll tune how it settles.")
-s.add("hold 15")
+s.add("hold 10")
 s.add("# The cloth mover.")
 s.say("^I right-click a strip, open Add operator, then Simulate, and pick Cloth.")
 add_mover(s, "simulate", "RigExecClothMover")
@@ -803,7 +831,7 @@ play(s, 110, 12)
 s.say("I'm done with Subsets for now, ^so I close it to make some room.")
 s.add("tap subsets close 10", "hold 6")
 s.say("Gluing one mesh onto another is what a Wrap is for. ^I right-click a tube. There's no Wrap on its menu yet, because the tubes don't have a wrap mover.")
-s.add("key home", "hold 4", f"menuon {TUBE_LOW}", "hold 16")
+s.add("key home", "hold 4", f"menuon {TUBE_LOW} 14 as:a_round_cord", "hold 16")
 s.say("A Wrap is a mover, like the cloth, ^so I add it the same way: Add operator, Bind, then Wrap.")
 s.add("tap menu wedge:operators.add 10", "tap menu wedge:operators.family.bind 10",
       "tap menu wedge:operators.add.RigExecSurfaceBindingMover 10", "hold 10",
@@ -811,7 +839,8 @@ s.add("tap menu wedge:operators.add 10", "tap menu wedge:operators.family.bind 1
 s.say("Its panel opens straight away. It lists the meshes nearby that the tubes could follow, nearest first. ^CordStrips is the one I want.")
 s.add("tap wrap row:CordStrips 12", "hold 8")
 s.say("^Each piece is on, and that matters here. Every separate bit of the tubes follows its own nearest strip, instead of all of them grabbing one.")
-s.add("glide wrap pieces 12", "hold 20")
+s.add("step: Wrap: leave Each piece follows its nearest piece ticked (it starts ticked)",
+      "glide wrap pieces 12", "hold 20")
 s.say("^Then Bind.")
 s.add("tap wrap bind 12", "hold 10", "report", "expect tool wrap bound=CordStrips mover=yes")
 s.say("And the tubes land right on the strips! Each tube point is tied to a spot on a strip's triangles, so it rides wherever the strip goes.")
@@ -823,7 +852,7 @@ play(s, 119, 12)
 s.say("^They swing and settle just like the strips did, because they're riding on them.")
 play(s, 119, 30)
 s.say("^I close Wrap. Now a right-click on a tube does show a Wrap row, since the tubes have their wrap mover, and it says they're on CordStrips.")
-s.add("tap wrap close 10", "hold 4", f"menuon {TUBE_LOW}", "hold 20", "key escape", "hold 6")
+s.add("tap wrap close 10", "hold 4", f"menuon {TUBE_LOW} 14 as:a_round_cord", "hold 20", "key escape", "hold 6")
 s.say("And that's the cords done! Next time, I'll put the whole arm through its paces.")
 s.add("hold 30")
 s.write("05_cloth.story")
@@ -859,15 +888,15 @@ s.add("title: Lesson 6: Touch Pose",
 s.say("So far I've picked controls from the outliner, or by their little circles. But when I'm animating, I'd much rather just grab the arm itself. That's what Touch Pose is for: tap a part, and you get the control that moves it.")
 s.add("hold 15")
 s.say("First, I have to tell ovRig which parts pick which control. Those are called touch groups. ^I right-click the shoulder's armour plate,")
-s.add(f"menuon {PAULDRON}", "hold 10")
+s.add(f"menuon {PAULDRON} 14 as:the_shoulder's_armour_plate", "hold 10")
 s.say("^and pick Touch groups.")
 s.add("tap menu row:Touch_groups 10", "hold 8", "expect tool touch_groups open=yes")
 s.say("The panel lists one group for every control in the rig, and they're all empty for now. ^I pick ShoulderCtrl,")
 s.add("tap touch_groups row:ShoulderCtrl 12", "hold 6", "expect tool touch_groups current=ShoulderCtrl")
 s.say("^then tap parts of the arm to put them in its group. The armour plate,")
-s.add(f"tap {PAULDRON} 12", "hold 8")
+s.add(f"tap {PAULDRON} 12 as:the_shoulder's_armour_plate", "hold 8")
 s.say("^and the plate on the front of the upper arm. Each one lights up as it goes in.")
-s.add(f"tap {FRONT_PLATE} 10", "hold 10",
+s.add(f"tap {FRONT_PLATE} 10 as:the_upper_arm's_front_plate", "hold 10",
       "expect tool touch_groups current=ShoulderCtrl parts=2")
 s.say("Tapping every single part would take forever, though. ^Add the parts it moves does it for me. It follows the constraint I wired up in the first lesson, and takes every part that turns with the shoulder, but not the forearm, since the elbow handles that.")
 s.add("tap touch_groups moves 12", "hold 20",
@@ -878,13 +907,13 @@ s.say("^and the same button gives it the forearm.")
 s.add("tap touch_groups moves 12", "hold 15",
       "expect tool touch_groups current=ElbowCtrl parts=11")
 s.say("Now I want to see what happens when I get one wrong. ^With the elbow's group still picked, I tap the shoulder plate.")
-s.add(f"tap {PAULDRON} 12", "hold 12",
+s.add(f"tap {PAULDRON} 12 as:the_shoulder's_armour_plate", "hold 12",
       "expect tool touch_groups current=ElbowCtrl parts=12")
 s.say("It moves over to the elbow's group, and the panel tells me it picks ElbowCtrl now, not ShoulderCtrl. So a part only ever picks one control. ^Tap it again, and it's out of the group altogether.")
-s.add(f"tap {PAULDRON} 8", "hold 12",
+s.add(f"tap {PAULDRON} 8 as:the_shoulder's_armour_plate", "hold 12",
       "expect tool touch_groups current=ElbowCtrl parts=11")
 s.say("^To put it back, I pick ShoulderCtrl, ^and tap the plate once more.")
-s.add("tap touch_groups row:ShoulderCtrl 12", "hold 4", f"tap {PAULDRON} 12", "hold 12",
+s.add("tap touch_groups row:ShoulderCtrl 12", "hold 4", f"tap {PAULDRON} 12 as:the_shoulder's_armour_plate", "hold 12",
       "expect tool touch_groups current=ShoulderCtrl parts=17")
 s.say("The wrist and the fingers have lots of small parts, so ^Every control gives each of the other controls the parts it moves, all in one go.")
 s.add("tap touch_groups every 12", "hold 15",
@@ -897,18 +926,18 @@ s.add("tap touch_groups close 10", "hold 6", "expect tool touch_groups open=none
 s.say("Now for the fun part. Touch Pose lives in the Animate workspace, ^so I switch over.")
 s.workspace("$VIEW_EMPTY", "animate", more=False)
 s.say("^When I move over the shoulder plate, the whole upper arm lights up. That's the group I just made.")
-s.add(f"glide {PAULDRON} 16", "hold 15")
+s.add("step: Move the pointer over the shoulder's armour plate", f"glide {PAULDRON} 16", "hold 15")
 s.say("^One tap, and I've got ShoulderCtrl, no hunting for its circle.")
-s.add(f"tap {PAULDRON} 6", "hold 8", "expect selected ShoulderCtrl")
+s.add(f"tap {PAULDRON} 6 as:the_shoulder's_armour_plate", "hold 8", "expect selected ShoulderCtrl")
 s.say("Its values pop up right beside it. ^I tap ry and type 30,")
 s.add("tap avar value:ry 12", "hold 4", "typeslow 30", "key enter", "hold 6",
       "expect value ShoulderCtrl avars:ry 30 0.01")
 s.say("and the whole arm swings from the shoulder. ^Undo puts it back.")
 s.add("hold 10", "tap view undo 12", "hold 10")
 s.say("^The forearm works the same way. Over it, the forearm lights up,")
-s.add(f"glide {FOREARM} 16", "hold 12")
+s.add("step: Move the pointer over the forearm", f"glide {FOREARM} 16", "hold 12")
 s.say("^and a tap gives me ElbowCtrl.")
-s.add(f"tap {FOREARM} 6", "hold 8", "expect selected ElbowCtrl")
+s.add(f"tap {FOREARM} 6 as:the_forearm", "hold 8", "expect selected ElbowCtrl")
 s.say("^Ry, 60,")
 s.add("tap avar value:ry 12", "hold 4", "typeslow 60", "key enter", "hold 6",
       "expect value ElbowCtrl avars:ry 60 0.01")
@@ -926,13 +955,13 @@ s.write("06_touch_pose.story")
 # ---------------------------------------------------------------- lesson 7
 s = Story()
 s.add("title: Lesson 7: The cyborg arm in motion",
-      "summary: The finished rig at work: a short move keyed on the shoulder, the elbow, the wrist and the fingers, played from two angles while the round cords swing and settle on their strips.",
+      "summary: The finished rig at work: key a short move on the shoulder, the wrist and the fingers, the same way as the elbow in lesson 5 (sped up, with every key in a box), then play it from two angles while the round cords swing and settle on their strips.",
       "# Lesson 6 left the app in Rig: Rig with nothing selected, Subsets, Wrap",
-      "# and Touch groups closed and the strips hidden. Setup, not recorded: key the move in",
-      "# the graph. Keys go in by time, so the value a field shows before",
-      "# typing is the last key's, held. ElbowCtrl's avars ry has keys from",
-      "# lesson 5 (1, 30 and 60), so it keys without its Set Type; tapping",
-      "# that would switch it back to the default.",
+      "# and Touch groups closed and the strips hidden. Setup, not recorded:",
+      "# the graph, with every control's row open. Keys go in by time, so the",
+      "# value a field shows before typing is the last key's, held. ElbowCtrl's",
+      "# avars ry has keys from lesson 5 (1, 30 and 60), so it keys without its",
+      "# Set Type; tapping that would switch it back to the default.",
       "wait 4",
       "key home",
       "hold 4")
@@ -942,16 +971,12 @@ to_graph(s)
 # it, so select the wrist and each finger's tip to open every control's row.
 for ctrl in ["WristCtrl"] + [spec[2][-1] for spec in FINGERS[:4]]:
     s.add(f"select {ctrl}", "wait 2")
-# Frame 1: switch the shoulder, the wrist and the fingers to keys, and key 0.
-pick(s, "ShoulderCtrl", 8)
-s.add("tap outliner settype:ShoulderCtrl.avars:ry 8", "hold 6")
-s.value("ShoulderCtrl", "avars:ry", "0", old=3)
-pick(s, "WristCtrl", 8)
-s.add("tap outliner settype:WristCtrl.avars:rx 8", "hold 6")
-s.value("WristCtrl", "avars:rx", "0", old=3)
-pick_fingers(s)
-s.add(f"tap outliner settype:{FINGER_CTRLS[0]}.avars:rx 8", "hold 6")
-s.value(FINGER_CTRLS[0], "avars:rx", "0", old=3)
+s.add("glide $GRAPH_EMPTY", "click $GRAPH_EMPTY", "wait 4",
+      "rec on",
+      "hold 8")
+s.say("Welcome to the last lesson! My rig is done, so let's put it to work. I'm in the graph workspace, with the outliner open down to each finger.")
+s.add("step: Right-click empty space > Workspace > Rig: Graph, and open the outliner's rows down to each finger",
+      "hold 12")
 # (frame, control or "fingers", property, value, characters shown before)
 # The wrist dips the hand first (rx 25), then lifts it (rx -20). The other
 # way round, lifting first while the elbow and the shoulder come up, folds
@@ -971,9 +996,56 @@ MOVE = [
     (120, "ElbowCtrl", "avars:ry", "0", 3),
     (120, "WristCtrl", "avars:rx", "0", 3),
 ]
+FINGERS_WORDS = "12 finger controls"   # Index to Pinky, three each
+ELBOW_KEPT = {30: "ElbowCtrl ry 70, from lesson 5", 60: "ElbowCtrl ry 0, from lesson 5"}
+
+
+def move_row(frame):
+    """A frame's keys as a row of the box: the frame, then each key."""
+    cells = [f"Frame {frame}"]
+    for f, who, prop, v, _ in MOVE:
+        if f == frame:
+            name = FINGERS_WORDS if who == "fingers" else who
+            cells.append(f"{name} {prop.split(':')[1]} {v}")
+    if frame in ELBOW_KEPT:
+        cells.append(f"({ELBOW_KEPT[frame]})")
+    return " ; ".join(cells)
+
+
+FIRST = (f"Frame 1 ; ShoulderCtrl ry 0 ; WristCtrl rx 0 ; {FINGERS_WORDS} rx 0")
+MOVE_CARDS = [
+    [f"The move, {SPED}x speed: at frame 1, tap each Set Type so it reads key, then type 0",
+     FIRST, move_row(30), move_row(40)],
+    [f"The move, {SPED}x speed: Right arrow to the frame, select the control, type the value",
+     move_row(50), move_row(60), move_row(70)],
+    [f"The move, {SPED}x speed: Right arrow to the frame, select the control, type the value",
+     move_row(90), move_row(100), move_row(120)],
+]
+s.say("First, a short move to show it off. I key it the same way I keyed the elbow in the cloth lesson: select a control, go to a frame, and type a value. The elbow already has its bend from then. It's a lot of keys, so I'll speed this part up. Every key is in the box at the bottom, and in the written steps under the video, so pause whenever you need to.")
+s.add("hold 20", f"speed {SPED}", "card: " + " | ".join(MOVE_CARDS[0]))
+# Frame 1: switch the shoulder, the wrist and the fingers to keys, and key 0.
+s.say("^Frame 1: the shoulder, the wrist, and all twelve finger controls at once each get Set Type, then a zero.")
+s.add("key home", "hold 4")
+pick(s, "ShoulderCtrl", 8)
+s.add("tap outliner settype:ShoulderCtrl.avars:ry 8", "hold 6")
+s.value("ShoulderCtrl", "avars:ry", "0", old=3)
+pick(s, "WristCtrl", 8)
+s.add("tap outliner settype:WristCtrl.avars:rx 8", "hold 6")
+s.value("WristCtrl", "avars:rx", "0", old=3)
+pick_fingers(s)
+s.add(f"tap outliner settype:{FINGER_CTRLS[0]}.avars:rx 8", "hold 6")
+s.value(FINGER_CTRLS[0], "avars:rx", "0", old=3)
+TALK = {30: "^At 30 the wrist dips, and at 40 the shoulder lifts.",
+        50: "^Then the fingers open at 50, the wrist lifts at 60, and the fingers curl at 70.",
+        90: "^At 90 the arm reaches up, at 100 the fingers open again, and at 120 everything comes back to zero."}
+CARD_AT = {50: 1, 90: 2}
 now = 1
 for frame, who, prop, v, old in MOVE:
     if frame > now:
+        if frame in CARD_AT:
+            s.add("card: " + " | ".join(MOVE_CARDS[CARD_AT[frame]]))
+        if frame in TALK:
+            s.say(TALK[frame])
         s.add(f"step {frame - now}")
         now = frame
     if who == "fingers":
@@ -982,22 +1054,10 @@ for frame, who, prop, v, old in MOVE:
     else:
         pick(s, who, 8)
         s.value(who, prop, v, old=old)
-# Check the keys, at frames between them.
-s.add("key home", "step 39",
-      "expect value ShoulderCtrl avars:ry 30 0.01",
-      "step 30",
-      "expect value MiddleProxCtrl avars:rx 45 0.01",
-      "step 20",
-      "expect value ElbowCtrl avars:ry 45 0.01",
-      "key home")
+s.add("hold 8", "speed 1", "card: off")
+s.say("^That's every key. Back to the Rig workspace to watch it.")
 s.workspace("$GRAPH_EMPTY", "rig.rig")
-s.add("glide $VIEW_EMPTY", "click $VIEW_EMPTY", "key f quiet", "wait 10",
-      "rec on",
-      "hold 8")
-s.say("Welcome to the last lesson! My rig is done, so let's put it to work.")
-s.add("hold 12")
-s.say("I keyed a short move on the shoulder, the elbow, the wrist and the fingers, the same way I keyed the elbow in the cloth lesson.")
-s.add("hold 20")
+s.add("glide $VIEW_EMPTY", "click $VIEW_EMPTY", "key f quiet", "hold 10")
 s.say("^Here it is. Watch the cords.")
 play(s, 119, 15)
 s.say("^The arm reaches up, the hand flicks, and the fingers curl and open.")
@@ -1009,6 +1069,15 @@ play(s, 119, 15)
 s.say("^Every end stays plugged in the whole way through.")
 play(s, 119, 20)
 s.say("And that's my cyborg arm, fully rigged in ovRig: controls for the arm and every finger, subsets for the cord ends, matrix movers to carry them, cloth to swing the strips, a wrap so the round cords ride along, and touch groups so an animator can just grab the arm. Not bad for a beginner! Thanks for learning along with me.")
-s.add("hold 40")
+s.add("hold 40",
+      "rec off",
+      "# Not recorded: check the keys, at frames between them.",
+      "key home", "step 39",
+      "expect value ShoulderCtrl avars:ry 30 0.01",
+      "step 30",
+      "expect value MiddleProxCtrl avars:rx 45 0.01",
+      "step 20",
+      "expect value ElbowCtrl avars:ry 45 0.01",
+      "key home")
 s.write("07_finale.story")
 print("wrote 7 storyboards")

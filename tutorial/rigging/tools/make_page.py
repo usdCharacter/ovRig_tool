@@ -8,6 +8,11 @@ as wide as the page so the node graph's names and pins can be read.
 Without OUT/lessons.json the page shows the lessons with their narration and
 a note where each video will go, so it can be published as a draft. It looks
 like the animation course's page (tutorial/tools/make_page.py).
+
+Under each video are the lesson's written steps, the same words the video
+shows at the bottom left (BUILD/track.json, see expand.py), with the names
+and numbers of the parts it speeds through, so every step can be followed
+at the reader's own pace.
 """
 import argparse
 import html
@@ -30,12 +35,55 @@ def esc(s):
     return html.escape(s, quote=True)
 
 
-def lesson_html(lesson, video):
+def finishes(step, before):
+    """Whether `step` is `before` carried on: a menu's row after the menu,
+    a typed value after its field, the name typed after Tab."""
+    if step.startswith(before) and step[len(before):len(before) + 1] in (" ", ":", ","):
+        return True
+    return before.startswith("Tab:") and step.startswith("Tab, type")
+
+
+def written_steps(frames, cards):
+    """The steps a lesson shows, in order, once each: a step that the next
+    one finishes (a menu opened, then its row picked; a value tapped, then
+    typed) is left to that one. A card stands for the steps it speeds by."""
+    seq = []
+    for rec in frames:
+        if rec.get("card") is not None and rec["card"] < len(cards):
+            item = ("card", rec["card"])
+        elif rec.get("step"):
+            item = ("step", rec["step"])
+        else:
+            continue
+        if seq and seq[-1] == item:
+            continue
+        if seq and item[0] == "step" and seq[-1][0] == "step" and finishes(item[1], seq[-1][1]):
+            seq[-1] = item
+            continue
+        seq.append(item)
+    out = []
+    for kind, what in seq:
+        if kind == "step":
+            out.append(f"<li>{esc(what.replace(' > ', ' \u203a '))}</li>")
+            continue
+        card = cards[what]
+        rows = "".join("<tr>" + "".join(f"<td>{esc(c.strip())}</td>" for c in line.split(";")) + "</tr>"
+                       for line in card[1:])
+        out.append(f'<li class="card"><b>{esc(card[0])}</b><table class="vals"><tbody>{rows}</tbody></table></li>')
+    return out
+
+
+def lesson_html(lesson, video, frames):
     cues = "".join(f"<li>{esc(c['text'])}</li>" for c in lesson["cues"])
+    steps = written_steps(frames, lesson.get("cards", []))
+    written = (f'<details class="steps"><summary>Written steps ({len(steps)})</summary>'
+               f'<ol>{"".join(steps)}</ol></details>') if steps else ""
     if video:
         media = (f'<video controls preload="metadata" playsinline poster="{esc(video["poster"])}" '
                  f'src="{esc(video["video"])}"></video>'
-                 f'<p class="len">{video["seconds"]:.0f} seconds, narrated</p>')
+                 f'<p class="len">{video["seconds"]:.0f} seconds, narrated. Each step is written at the '
+                 f'bottom left as it happens. Watch full screen to read the names and values; on a '
+                 f'phone, turn it sideways.</p>')
     else:
         media = ('<div class="todo"><b>Video to come.</b> It is recorded from the real app '
                  'on the RTX PC and narrated there, from the script on the right.</div>')
@@ -44,7 +92,7 @@ def lesson_html(lesson, video):
   <h2>{esc(lesson.get('title', lesson['id']))}</h2>
   <p class="sum">{esc(lesson.get('summary', ''))}</p>
   <div class="two">
-    <div class="media">{media}</div>
+    <div class="media">{media}{written}</div>
     <div><h3>Narration</h3><ol class="say">{cues}</ol></div>
   </div>
 </section>"""
@@ -74,6 +122,8 @@ def main():
     ap.add_argument("--out", default="site")
     a = ap.parse_args()
     lessons = json.load(open(os.path.join(a.build, "narration.json"), encoding="utf-8"))
+    tpath = os.path.join(a.build, "track.json")
+    track = json.load(open(tpath, encoding="utf-8")) if os.path.exists(tpath) else {}
     videos = {}
     vpath = os.path.join(a.out, "lessons.json")
     if os.path.exists(vpath):
@@ -82,7 +132,7 @@ def main():
     nav = "".join(f'<a href="#{esc(l["id"])}">{esc(l.get("title", l["id"]).split(":")[0])}</a>' for l in lessons)
     missing = "".join(f"<li><b>{esc(b)}.</b> {esc(n)}</li>" for b, n in MISSING)
     keys = "".join(f"<div><kbd>{esc(k)}</kbd><span>{esc(v)}</span></div>" for k, v in KEYS)
-    body = "".join(lesson_html(l, videos.get(l["id"])) for l in lessons)
+    body = "".join(lesson_html(l, videos.get(l["id"]), track.get(l["id"], [])) for l in lessons)
     total = sum(v["seconds"] for v in videos.values())
     length = f"{round(total / 60)} minutes of narrated video" if videos else "seven narrated lessons"
     note = ('<p class="note">Draft: the written course is complete; the lesson videos are recorded next, '
@@ -119,6 +169,11 @@ video{{width:100%;border-radius:10px;background:#000;display:block}}
 .len{{color:var(--soft);font-size:14px;margin:.4em 0}}
 .todo{{aspect-ratio:16/9;border:2px dashed var(--line);border-radius:10px;display:grid;place-content:center;text-align:center;padding:20px;background:var(--card)}}
 ol.say{{padding-left:1.3em;margin:0}}ol.say li{{margin:0 0 .7em}}
+details.steps{{margin:14px 0 0;background:var(--card);border-radius:10px;padding:12px 16px}}
+details.steps summary{{cursor:pointer;font:600 17px "Space Grotesk",sans-serif;padding:4px 0}}
+details.steps ol{{padding-left:1.6em;margin:.6em 0 0}}details.steps li{{margin:0 0 .35em}}
+details.steps li.card{{margin:.8em 0}}table.vals{{margin-top:.4em;font-size:14px}}table.vals td{{padding:6px 8px}}
+@media(max-width:600px){{table.vals td{{display:block;border:0;padding:2px 0}}table.vals tr{{display:block;border-bottom:1px solid var(--line);padding:6px 0}}}}
 table{{width:100%;border-collapse:collapse;background:var(--card);border-radius:10px;overflow:hidden}}
 th,td{{text-align:left;padding:10px 12px;border-bottom:1px solid var(--line);vertical-align:top}}
 th{{font-family:"Space Grotesk",sans-serif}}td:nth-child(2){{font-weight:600}}td:nth-child(3){{color:var(--soft)}}

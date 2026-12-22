@@ -52,7 +52,7 @@ say: And there are the strips, all in one mesh called CordStrips. ^Later on, a c
 glide world -0.011,0.060,0.243 16
 hold 10
 say: But first, ovRig needs to know which points are plugged in, the ends that sit in a jack. You mark those with geom subsets, which turned out to be just named groups of points on a mesh. ^I right-click a strip and open Subsets.
-menuon world -0.011,0.060,0.243
+menuon world -0.011,0.060,0.243 14 as:a_cord_strip
 tap menu row:Subsets 10
 hold 10
 say: The subsets already here are the strips' materials. ^I tap Add point subset and call it socket_ends.
@@ -63,7 +63,8 @@ hold 6
 say: A lot of these ends are tucked inside their jacks, behind the arm's shell, so at first I couldn't tap them. ^Turning on Through fixes that. A tap reaches the nearest strip point even when something's in front of it.
 tap subsets through 12
 hold 6
-say: ^Then I drag the radius out a few centimetres, so one tap grabs the last few rows of a strip's end.
+say: ^Then I drag the radius out to 0.044, a few centimetres, so one tap grabs the last few rows of a strip's end.
+step: Subsets: drag Radius to the right, to 0.044
 glide subsets field:radius 12
 pull subsets field:radius $RADIUS_STEP 4
 pull subsets field:radius $RADIUS_STEP 4
@@ -73,6 +74,7 @@ pull subsets field:radius $RADIUS_STEP 4
 pull subsets field:radius $RADIUS_STEP 4
 hold 6
 say: Now ^I tap each end plugged into the shoulder socket. There are nine of them.
+step: Tap each strip end plugged into the shoulder socket (9 ends)
 tap world 0.145,0.000,0.995 6
 tap world 0.152,-0.043,0.974 6
 tap world 0.155,-0.044,1.006 6
@@ -93,6 +95,7 @@ tap subsets add:point 12
 typeslow upper_arm_ends
 key enter
 hold 4
+step: Tap each strip end plugged into the upper arm (8 ends)
 tap world -0.200,0.088,0.984 6
 tap world -0.155,-0.090,0.933 6
 tap world -0.218,0.051,0.911 6
@@ -109,6 +112,7 @@ tap subsets add:point 12
 typeslow forearm_ends
 key enter
 hold 4
+step: Tap each strip end plugged into the forearm (7 ends)
 tap world -0.450,0.050,0.929 6
 tap world -0.494,0.065,1.037 6
 tap world -0.468,0.064,0.920 6
@@ -124,6 +128,7 @@ tap subsets add:point 12
 typeslow hand_ends
 key enter
 hold 4
+step: Tap the 2 strip ends at the back of the hand
 tap world -0.598,0.105,1.003 6
 tap world -0.641,-0.021,1.067 6
 tap subsets grow 10

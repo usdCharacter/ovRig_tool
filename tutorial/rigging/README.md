@@ -37,8 +37,8 @@ before they're pinned) are met as discoveries.
 | `tools/make_page.py` | The course page, with videos once they exist |
 
 The kit uses the animation course's tools as they are:
-`tutorial/tools/expand.py`, `narrate.py`, `pointer_track.py` and
-`assemble.py`.
+`tutorial/tools/expand.py`, `narrate.py`, `reuse_voice.py`,
+`pointer_track.py` and `assemble.py`.
 
 ## The lessons
 
@@ -52,7 +52,9 @@ The kit uses the animation course's tools as they are:
 2. **Controls for the fingers.** Inside `WristCtrl`, the index finger in
    full (`IndexProxCtrl`, `IndexMidCtrl` inside it, `IndexTipCtrl` inside
    that, each with its constraint and joint), then middle, ring, pinky and
-   the thumb (`ThumbBaseCtrl`, `ThumbMidCtrl`, `ThumbTipCtrl`) at 6x speed.
+   the thumb (`ThumbBaseCtrl`, `ThumbMidCtrl`, `ThumbTipCtrl`) at 4x speed,
+   each with a box under the picture of its names, rest values,
+   constraint and joint (the same box is in the page's written steps).
    All fifteen circles turned into green rings around their bones (0.013,
    the thumb's 0.017, each in the middle of its bone; the thumb's base,
    its thickest bone and half in the palm, 0.024 and 0 0 0.034 out along
@@ -82,8 +84,9 @@ The kit uses the animation course's tools as they are:
    whole mesh, then Subsets' Weight cell gives it its subset
    (`upper_arm_ends`, `forearm_ends`, `hand_ends`) and only those ends
    ride along.
-5. **Cloth that hangs, swings and settles.** Setup, not recorded, puts the
-   three controls back at rest. A cloth mover (`CordStrips_cloth`) after the
+5. **Cloth that hangs, swings and settles.** It opens by putting the
+   three controls back at rest on camera (`ShoulderCtrl` and `ElbowCtrl`
+   selected together, avars ry 0; then `WristCtrl` avars rx 0). A cloth mover (`CordStrips_cloth`) after the
    matrix movers, pinned by `pins`; its default gravity pulls the cords
    along Y too hard, so gravity becomes (0, 0, -9.81), and the cords hang
    still where the starter has them: ovRig points the cloth's
@@ -119,8 +122,9 @@ The kit uses the animation course's tools as they are:
    arm, a tap picks `ShoulderCtrl`, the Avar HUD's ry takes 30, undo; the
    forearm picks `ElbowCtrl`, ry 60, undo. Unrecorded, back to Rig: Rig
    with nothing selected.
-7. **The cyborg arm in motion.** Setup, not recorded, keys a move in the
-   graph: shoulder avars ry 0, 30, 10, 0 at 1, 40, 90,
+7. **The cyborg arm in motion.** Keys a move in the graph on camera, at
+   4x speed with the keys in a box under the picture (three boxes, also
+   in the page's written steps): shoulder avars ry 0, 30, 10, 0 at 1, 40, 90,
    120; elbow adds 45 at 90 and 0 at 120 to lesson 5's keys; wrist avars rx
    0, 25, -20, 20, 0 at 1, 30, 60, 90, 120 (the hand dips first, then
    lifts); the twelve curling finger
@@ -156,16 +160,45 @@ and the frames out of git.
    again after one), then expand again, start
    from a fresh working copy and run again.
 4. **Pointer track.** `python T/pointer_track.py D:/ovrig_rig_frames/run.log --track R/build/track.json`
-5. **Narrate.** `python T/narrate.py --engine chatterbox R/build/narration.json R/build/voice`
+5. **Narrate.** To keep the voice of lines that haven't changed, first copy
+   their takes into a new, empty folder:
+   `python T/reuse_voice.py --old-narration OLD/narration.json --old-voice OLD/voice R/build/narration.json R/build/voice`
+   (it lists the lines still to say). Then
+   `python T/narrate.py --engine chatterbox R/build/narration.json R/build/voice`
    on the GPU, with a deep male reference voice (not the animation
    course's), then check every cue with Whisper against its text and redo
    any take that comes out wrong by deleting its WAV and running again. The
    storyboards spell ovRig as it's written; `narrate.py` has the voice say
    "O V rig".
-6. **Assemble.** `python T/assemble.py --frames D:/ovrig_rig_frames --build R/build --voice R/build/voice --out R/site`
+6. **Assemble.** `python T/assemble.py --frames D:/ovrig_rig_frames --build R/build --voice R/build/voice --out R/site --steps --zoom --crf 20 --max-mb 30`
+   `--steps` writes each step at the bottom left as it happens (or at
+   the top while the pointer works down there), `--zoom` moves in on the
+   pointer's work (both nodes and the whole drag of a wire stay in view)
+   and shows the whole window while a play runs, and the boxes of a
+   sped-up stretch go in a band under the picture. `--max-mb 30` keeps
+   each video under the page's 32 MiB a file.
 7. **Page.** `python R/tools/make_page.py --build R/build --out R/site`, then
    publish `index.html` with every `*.mp4` and `*.jpg` in `R/site` as a new
    draft page. It is not the animation course's page.
+
+## Legibility pass
+
+Watched as a beginner, the last run's videos were hard to follow in
+places: the 1600x900 window scaled to a phone made names and values
+too small, lesson 2 sped four fingers by at 6x with none of their values
+said, lesson 3's new subsets were added below the list's last row, out
+of sight, the chooser's long paths ran over the outliner in lesson 2,
+lesson 5 started from a reset done off camera, and lesson 7's keys were
+all set off camera. So: the outliner keeps a new or renamed subset in
+view and the chooser keeps a path's end; every step (taps on the arm
+included, by name) is written on screen and in the page's written steps;
+the video moves in on the pointer's work; the fingers play at 4x with
+their values in a box; lesson 5's reset and lesson 7's keys are recorded;
+lesson 3 says the radius (0.044). Reading the written steps alone, each
+lesson's rig can be rebuilt from the starter (lesson 7's move from its
+three boxes). The app changed, so run all seven again from a fresh copy
+of the starter. Lessons 2, 3, 5 and 7 have new lines: copy the other
+takes over with `reuse_voice.py` and narrate the rest.
 
 ## First run notes
 
