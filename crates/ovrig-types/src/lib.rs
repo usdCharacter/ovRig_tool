@@ -1909,8 +1909,15 @@ impl NewArc {
         out.asset = self.asset.trim().to_string();
         let target = self.target.trim();
         if self.kind == ArcKind::VariantSet {
-            if !is_identifier(target) {
+            if target.is_empty() {
                 return Err("A variant set needs a name, like lod.".into());
+            }
+            if !is_identifier(target) {
+                return Err(
+                    "A variant set's name has letters, digits and _ only, no spaces, \
+                     and does not begin with a digit."
+                        .into(),
+                );
             }
             out.variants = self
                 .variants
