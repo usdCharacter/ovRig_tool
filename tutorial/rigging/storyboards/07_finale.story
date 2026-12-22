@@ -63,7 +63,7 @@ step 29
 tap outliner row:WristCtrl 8
 tap outliner value:WristCtrl.avars:rx
 erase 2
-typeslow -25
+typeslow 25
 key enter
 hold 3
 step 10
@@ -94,8 +94,8 @@ hold 3
 step 10
 tap outliner row:WristCtrl 8
 tap outliner value:WristCtrl.avars:rx
-erase 4
-typeslow 20
+erase 3
+typeslow -20
 key enter
 hold 3
 step 10
@@ -131,8 +131,8 @@ key enter
 hold 3
 tap outliner row:WristCtrl 8
 tap outliner value:WristCtrl.avars:rx
-erase 3
-typeslow -20
+erase 4
+typeslow 20
 key enter
 hold 3
 step 10
@@ -168,7 +168,7 @@ key enter
 hold 3
 tap outliner row:WristCtrl 8
 tap outliner value:WristCtrl.avars:rx
-erase 4
+erase 3
 typeslow 0
 key enter
 hold 3

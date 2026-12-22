@@ -787,19 +787,23 @@ pick_fingers(s)
 s.add(f"tap outliner settype:{FINGER_CTRLS[0]}.avars:rx 8", "hold 6")
 s.value(FINGER_CTRLS[0], "avars:rx", "0", old=3)
 # (frame, control or "fingers", property, value, characters shown before)
+# The wrist dips the hand first (rx 25), then lifts it (rx -20). The other
+# way round, lifting first while the elbow and the shoulder come up, folds
+# the free part of WristFiber over near the hand and it flicks back on
+# frames 33 to 55 (0.95 mm wobble against the 0.5 mm check).
 MOVE = [
-    (30, "WristCtrl", "avars:rx", "-25", 2),
+    (30, "WristCtrl", "avars:rx", "25", 2),
     (40, "ShoulderCtrl", "avars:ry", "30", 2),
     (50, "fingers", "avars:rx", "0", 2),
-    (60, "WristCtrl", "avars:rx", "20", 4),
+    (60, "WristCtrl", "avars:rx", "-20", 3),
     (70, "fingers", "avars:rx", "45", 2),
     (90, "ShoulderCtrl", "avars:ry", "10", 3),
     (90, "ElbowCtrl", "avars:ry", "45", 2),
-    (90, "WristCtrl", "avars:rx", "-20", 3),
+    (90, "WristCtrl", "avars:rx", "20", 4),
     (100, "fingers", "avars:rx", "0", 3),
     (120, "ShoulderCtrl", "avars:ry", "0", 3),
     (120, "ElbowCtrl", "avars:ry", "0", 3),
-    (120, "WristCtrl", "avars:rx", "0", 4),
+    (120, "WristCtrl", "avars:rx", "0", 3),
 ]
 now = 1
 for frame, who, prop, v, old in MOVE:

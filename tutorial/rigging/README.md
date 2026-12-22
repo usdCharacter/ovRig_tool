@@ -113,7 +113,8 @@ The kit uses the animation course's tools as they are:
 7. **The cyborg arm in motion.** Setup, not recorded, keys a move in the
    graph: shoulder avars ry 0, 30, 10, 0 at 1, 40, 90,
    120; elbow adds 45 at 90 and 0 at 120 to lesson 5's keys; wrist avars rx
-   0, -25, 20, -20, 0 at 1, 30, 60, 90, 120; the twelve curling finger
+   0, 25, -20, 20, 0 at 1, 30, 60, 90, 120 (the hand dips first, then
+   lifts); the twelve curling finger
    controls avars rx 0, 0, 45, 0 at 1, 50, 70, 100. Then it plays twice,
    orbits with Alt-drag and plays twice more.
 
@@ -159,7 +160,17 @@ and the frames out of git.
 
 ## First run notes
 
-All seven lessons have run in ovRig. The last run stopped at lesson 6's
+All seven lessons have run in ovRig, and the last run passed every
+`expect`. Its cord check failed in lesson 7 only: WristFiber, the cord that
+crosses the wrist, wobbled 0.95 mm on its strip and 1.16 mm on its tube
+around frames 33 to 55. The wrist lifted the hand first (rx -25) while the
+shoulder and the elbow came up, which folded the cord's free part over near
+the hand until it flicked back. The wrist now dips the hand first (rx 25,
+then -20 and 20); in the lab, which now bends the wrist about the same axis
+as the app (it had turned the hand sideways, so it missed this) and gives
+0.95 and 1.16 mm for the old keys, the largest wobble in lesson 7 is
+0.43 mm on the strips and 0.32 mm on the tubes. Lesson 7's lines are
+unchanged. The run before that stopped at lesson 6's
 touch group check (17 groups, not 18): back in lesson 2 the drag that wires
 the thumb's base joint had been let go as a tap, so ThumbBaseCtrl moved
 nothing and the joint's two parts fell to WristCtrl. That joint is brought
@@ -167,7 +178,7 @@ in by the graph's minimap, with the middle of its title under it, and a
 script's target there moved the view mid-drag. The graph now aims at the
 clear part of a node's title first, and every wire in lessons 1 and 2 is
 followed by an `expect` that names it, so a missed wire stops the run
-where it happens. Since the run before that, the starter's strips keep a
+where it happens. Since the earlier runs, the starter's strips keep a
 straight rest shape, lesson 5 sets tether slack 0.2, lesson 3 taps the cord
 ends at new spots and grows and shrinks each subset (four of the old taps
 landed on a cord in front of the end they aimed at), and the strips hang
@@ -211,9 +222,8 @@ Check:
   from the one before and no shiver: no point of a strip or a tube should
   wobble back and forth from frame to frame (in the lab, with ovRig's
   kernel, the largest such wobble, a fourth difference over 16, is under
-  0.5 mm on the strips in lessons 5 and 7, 0.6 mm on the wrapped tubes in
-  lesson 5 and 1 mm, under half a pixel, on the tubes in lesson 7's faster
-  moves), and no strip
+  0.5 mm on the strips and on the wrapped tubes in lessons 5 and 7: 0.37
+  and 0.18 mm in lesson 5, 0.43 and 0.32 mm in lesson 7), and no strip
   should stretch more than a fifth past its rest length; with damping 0.5 still sway at frame 120; with 8 be
   still by about frame 75. Each frame solves the whole shot up to it, so
   the cloth takes a moment to draw.
