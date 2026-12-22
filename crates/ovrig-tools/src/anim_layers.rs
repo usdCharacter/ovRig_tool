@@ -13,8 +13,8 @@
 //! active layer, and the two arrows move it up and down the stack. A rig
 //! with no layers shows the header alone, and its first layer makes the
 //! stack. Each row shows the layer's colour, name, blend (R for replace,
-//! C for combine), its Mute, Solo and Lock switches and its influence bar,
-//! with a diamond when the influence is keyed. A tap on the name makes the
+//! C for combine), its Mute, Solo and Lock switches and its influence as a
+//! bar and a number, with a diamond when the influence is keyed. A tap on the name makes the
 //! layer active, which the stack keeps, and a second one renames it; a tap
 //! on the blend letter changes the blend; a tap on a switch flips it. Each
 //! is one undo step. A stack taller than the viewport scrolls under its
@@ -30,7 +30,11 @@
 //! influence and writes it on release as one undo step, keyed at the
 //! current frame when the influence is keyed; Shift drags ten times faster
 //! and Ctrl ten times finer, as the usdview plugin's field did, and Escape
-//! drops the preview. The marking menu's Anim Layers ring picks the
+//! drops the preview. A tap on the bar or the number types an influence,
+//! from 0 to 1. The ring's Key influence keys the active layer's influence
+//! at the current frame, so it can rise and fall over the shot, and Clear
+//! influence keys drops those keys and keeps the value they gave there. The
+//! marking menu's Anim Layers ring picks the
 //! active layer, adds, removes and moves layers, flips the active layer's
 //! blend and switches and hides the stack.
 //!
@@ -81,7 +85,9 @@ const SWITCH: f32 = 20.0;
 const BLEND_X: f32 = 118.0;
 const MUTE_X: f32 = 150.0;
 const BAR_X: f32 = 226.0;
-const BAR_WIDTH: f32 = 64.0;
+const BAR_WIDTH: f32 = 34.0;
+/// Where a row's influence is written as a number.
+const NUMBER_X: f32 = BAR_X + BAR_WIDTH + 4.0;
 /// Where a row's name starts, and the most of the row it fills: up to the
 /// blend letter.
 const NAME_X: f32 = 24.0;
@@ -385,16 +391,83 @@ pub fn set_influence(
     } else {
         f64::NAN
     };
+    let set = influence_at(attribute, time, influence);
+    record(scene, session, label, vec![set])
+}
+
+fn influence_at(attribute: PathId, time: f64, influence: f64) -> Command {
+    Command::SetValues {
+        attribute,
+        time,
+        values: vec![influence.clamp(0.0, 1.0)],
+    }
+}
+
+fn record(
+    scene: &mut dyn Scene,
+    session: &mut Session,
+    label: String,
+    commands: Vec<Command>,
+) -> Result<()> {
     scene.apply(&Transaction {
         label: label.clone(),
-        commands: vec![Command::SetValues {
-            attribute,
-            time,
-            values: vec![influence.clamp(0.0, 1.0)],
-        }],
+        commands,
     })?;
     session.history.record(label);
     Ok(())
+}
+
+/// Keys a layer's influence at the current time at the value it has there,
+/// as one undo step. The first key makes the influence animated.
+pub fn key_influence(
+    scene: &mut dyn Scene,
+    session: &mut Session,
+    layer: &AnimLayer,
+) -> Result<()> {
+    let attribute = property(scene, layer.layer, "rigExec:influence")?;
+    let label = format!("Key influence {}", name_of(scene, layer.layer));
+    let key = influence_at(attribute, session.time(), layer.influence);
+    record(scene, session, label, vec![key])
+}
+
+/// Drops a layer's influence keys, keeping the value they give at the
+/// current time, as one undo step.
+pub fn clear_influence(
+    scene: &mut dyn Scene,
+    session: &mut Session,
+    layer: &AnimLayer,
+) -> Result<()> {
+    let attribute = property(scene, layer.layer, "rigExec:influence")?;
+    let label = format!("Clear influence keys {}", name_of(scene, layer.layer));
+    let keep = influence_at(attribute, f64::NAN, layer.influence);
+    record(
+        scene,
+        session,
+        label,
+        vec![Command::Clear { attribute }, keep],
+    )
+}
+
+/// The influence `text` spells: a number, kept inside 0 to 1.
+fn parse_influence(text: &str) -> Option<f64> {
+    let value: f64 = text.trim().parse().ok()?;
+    (!value.is_nan()).then(|| value.clamp(0.0, 1.0))
+}
+
+fn influence_text(value: f64) -> String {
+    let text = format!("{value:.3}");
+    text.trim_end_matches('0').trim_end_matches('.').to_string()
+}
+
+/// A field open over the panel, and the layer it is about.
+struct Field {
+    layer: PathId,
+    field: TextField,
+    /// What it opened with: left as it was, it sets nothing.
+    opened: String,
+    /// The frame it opened on, when it types an influence; else it is the
+    /// layer's name.
+    influence: Option<f64>,
 }
 
 /// An influence drag in progress.
@@ -416,8 +489,8 @@ pub struct AnimLayers {
     names: Vec<String>,
     /// The rig the stack belongs to, or would.
     rig: Option<PathId>,
-    /// The rename field, while it is open, and the layer it names.
-    naming: Option<(PathId, TextField)>,
+    /// The field a name or an influence is typed in, while it is open.
+    typing: Option<Field>,
     /// The field lost the keyboard to a press elsewhere.
     left: bool,
     drag: Option<Drag>,
@@ -502,22 +575,58 @@ impl AnimLayers {
 
     /// Opens the rename field on a layer.
     fn rename(&mut self, index: usize) {
-        let field = TextField::new("Layer name", &self.names[index]);
-        self.naming = Some((self.stack[index].layer, field));
+        let name = self.names[index].clone();
+        self.typing = Some(Field {
+            layer: self.stack[index].layer,
+            field: TextField::new("Layer name", &name),
+            opened: name,
+            influence: None,
+        });
         self.left = false;
     }
 
-    /// Closes the rename field and gives the layer what was typed. One left
-    /// empty, or as it was, renames nothing.
-    fn take_name(&mut self, scene: &mut dyn Scene, session: &mut Session) -> Result<()> {
+    /// Opens the influence field on a layer.
+    fn type_influence(&mut self, index: usize, time: f64) {
+        let text = influence_text(self.stack[index].influence);
+        let label = format!("{} influence, 0 to 1", self.names[index]);
+        self.typing = Some(Field {
+            layer: self.stack[index].layer,
+            field: TextField::new(&label, &text),
+            opened: text,
+            influence: Some(time),
+        });
         self.left = false;
-        let Some((layer, field)) = self.naming.take() else {
+    }
+
+    /// Closes the field and gives the layer what was typed. One left empty,
+    /// or as it was, sets nothing.
+    fn take_typed(&mut self, scene: &mut dyn Scene, session: &mut Session) -> Result<()> {
+        self.left = false;
+        let Some(typing) = self.typing.take() else {
             return Ok(());
         };
-        let (name, was) = (field.text().trim().to_string(), name_of(scene, layer));
-        if name.is_empty() || name == was {
+        let (name, layer) = (typing.field.text().trim().to_string(), typing.layer);
+        if name.is_empty() || name == typing.opened {
             return Ok(());
         }
+        if let Some(time) = typing.influence {
+            let Some(value) = parse_influence(&name) else {
+                session.said = Some(format!("Influence not set: {name} is not a number"));
+                return Ok(());
+            };
+            let Some(layer) = scene.anim_layers().into_iter().find(|l| l.layer == layer) else {
+                return Ok(());
+            };
+            if layer.keyed && time != session.time() {
+                // The playhead moved on: the key goes where it was typed for.
+                let attribute = property(scene, layer.layer, "rigExec:influence")?;
+                let label = format!("Influence {}", name_of(scene, layer.layer));
+                let key = influence_at(attribute, time, value);
+                return record(scene, session, label, vec![key]);
+            }
+            return set_influence(scene, session, &layer, value);
+        }
+        let was = name_of(scene, layer);
         let label = format!("Rename layer {was}");
         commit(scene, session, layer, AnimLayerEdit::Rename { name }, label)
     }
@@ -613,7 +722,7 @@ impl AnimLayers {
         Ok(())
     }
 
-    /// Where the rename field opens: over the panel.
+    /// Where a field opens: over the panel.
     fn field_origin(&self, pane: Rect) -> Vec2 {
         let panel = self.panel(pane);
         Vec2::new(panel.min.x, panel.min.y - FIELD_ROOM)
@@ -706,8 +815,11 @@ impl AnimLayers {
             let share = layer.influence.clamp(0.0, 1.0) as f32;
             let filled = Rect::from_xywh(bar.min.x, bar.min.y, BAR_WIDTH * share, 8.0);
             list.rect(filled, 3.0, layer.color, theme::NONE, LAYER + 3);
+            let at = Vec2::new(panel.min.x + NUMBER_X, y + 6.0);
+            let number = format!("{:.2}", layer.influence);
+            list.text(at, 11.0, text, &number, LAYER + 3);
             if layer.keyed {
-                let at = Vec2::new(bar.max.x + 2.0, y + 4.0);
+                let at = Vec2::new(panel.max.x - 12.0, y + 5.0);
                 list.text(at, 11.0, ON, "◆", LAYER + 3);
             }
         }
@@ -794,6 +906,13 @@ impl Tool for AnimLayers {
                     &format!("Merge {name} down"),
                 ));
             }
+            items.push(MenuItem::new("anim_layers.influence_key", "Key influence"));
+            if self.stack[i].keyed {
+                items.push(MenuItem::new(
+                    "anim_layers.influence_clear",
+                    "Clear influence keys",
+                ));
+            }
             for switch in Switch::ALL {
                 let on = !switch.get(&self.stack[i]);
                 items.push(MenuItem::new(
@@ -840,6 +959,16 @@ impl Tool for AnimLayers {
         if rest == "rename" {
             if let Some(i) = self.active_index() {
                 self.rename(i);
+            }
+            return Ok(true);
+        }
+        if let "influence_key" | "influence_clear" = rest {
+            match self.active_index().map(|i| &self.stack[i]) {
+                Some(layer) if rest == "influence_key" => {
+                    key_influence(ctx.scene, ctx.session, layer)?;
+                }
+                Some(layer) if layer.keyed => clear_influence(ctx.scene, ctx.session, layer)?,
+                _ => {}
             }
             return Ok(true);
         }
@@ -907,7 +1036,10 @@ impl Tool for AnimLayers {
                     set_switch(ctx.scene, ctx.session, &self.stack, i, switch, on)?;
                     Ok(true)
                 }
-                Some(Part::Influence(_)) => Ok(true),
+                Some(Part::Influence(i)) => {
+                    self.type_influence(i, ctx.session.time());
+                    Ok(true)
+                }
                 None => Ok(false),
             },
             Gesture::DragBegin {
@@ -969,7 +1101,7 @@ impl Tool for AnimLayers {
     }
 
     fn blur(&mut self, pane: Rect, position: Vec2) {
-        if let Some((_, field)) = &self.naming {
+        if let Some(Field { field, .. }) = &self.typing {
             let layout = field.layout(self.field_origin(pane), WIDTH);
             self.left = !layout.panel.contains(position);
         }
@@ -978,7 +1110,7 @@ impl Tool for AnimLayers {
     fn leave(&mut self, ctx: &mut ToolContext<'_>, position: Option<Vec2>) {
         // A press elsewhere is `blur`'s.
         if position.is_none() {
-            if let Err(error) = self.take_name(ctx.scene, ctx.session) {
+            if let Err(error) = self.take_typed(ctx.scene, ctx.session) {
                 ctx.session.said = Some(error.to_string());
             }
         }
@@ -986,7 +1118,7 @@ impl Tool for AnimLayers {
 
     fn draw(&mut self, ctx: &mut ToolContext<'_>, viewport: &mut Viewport) -> Result<()> {
         if self.left {
-            self.take_name(ctx.scene, ctx.session)?;
+            self.take_typed(ctx.scene, ctx.session)?;
         }
         if !Self::on(ctx.session) || self.hidden {
             self.cancel(ctx.scene);
@@ -1000,7 +1132,7 @@ impl Tool for AnimLayers {
         self.follow(pane);
         self.draw_stack(&mut viewport.editor_overlay, pane);
         let panel = self.panel(pane);
-        if let Some((_, field)) = &self.naming {
+        if let Some(Field { field, .. }) = &self.typing {
             let layout = field.layout(self.field_origin(pane), WIDTH);
             field.draw(&mut viewport.editor_overlay, &layout, LAYER + 6);
         }
@@ -1009,17 +1141,17 @@ impl Tool for AnimLayers {
     }
 
     fn wants_text(&self) -> bool {
-        self.naming.is_some()
+        self.typing.is_some()
     }
 
     fn on_text(&mut self, ctx: &mut ToolContext<'_>, input: &TextInput) -> Result<bool> {
-        let Some((_, field)) = self.naming.as_mut() else {
+        let Some(Field { field, .. }) = self.typing.as_mut() else {
             return Ok(false);
         };
         match field.apply(input) {
             TextOutcome::Editing => {}
-            TextOutcome::Cancelled => self.naming = None,
-            TextOutcome::Submitted(_) => self.take_name(ctx.scene, ctx.session)?,
+            TextOutcome::Cancelled => self.typing = None,
+            TextOutcome::Submitted(_) => self.take_typed(ctx.scene, ctx.session)?,
         }
         Ok(true)
     }
@@ -1038,7 +1170,11 @@ impl Tool for AnimLayers {
                 format!("{mark}{}:{blend}:{}", name.replace(' ', "_"), l.movers)
             })
             .collect();
-        let naming = if self.naming.is_some() { " naming" } else { "" };
+        let naming = match &self.typing {
+            Some(typing) if typing.influence.is_some() => " influence",
+            Some(_) => " naming",
+            None => "",
+        };
         Some(format!(
             "layers={} [{}]{naming}",
             self.stack.len(),
@@ -1414,5 +1550,57 @@ mod tests {
         assert!(!tool.wants_text());
         drawn(&mut tool, &mut r);
         assert_eq!(tool.names[0], "Swing");
+    }
+
+    #[test]
+    fn an_influence_is_typed_keyed_and_its_keys_cleared() {
+        let mut r = rig();
+        r.session.set_time(5.0);
+        r.scene.set_time(5.0).unwrap();
+        let mut tool = AnimLayers::default();
+        drawn(&mut tool, &mut r);
+        let number = at(&tool, &r, 1, NUMBER_X + 4.0);
+        let typed = |tool: &mut AnimLayers, r: &mut Rig, text: &str| {
+            assert!(tool.on_gesture(&mut ctx(r), &tap(number)).unwrap());
+            assert!(tool.wants_text());
+            for input in [TextInput::Insert(text.into()), TextInput::Submit] {
+                tool.on_text(&mut ctx(r), &input).unwrap();
+            }
+            drawn(tool, r);
+            tool.stack()[1].influence
+        };
+        let before = tool.stack()[1].influence;
+        assert_eq!(typed(&mut tool, &mut r, "half"), before);
+        assert!(r.session.said.take().unwrap().contains("not a number"));
+        assert_eq!(typed(&mut tool, &mut r, "0.25"), 0.25);
+        assert_eq!(typed(&mut tool, &mut r, "7"), 1.0);
+        assert_eq!(typed(&mut tool, &mut r, "0.5"), 0.5);
+        assert!(!tool.stack()[1].keyed);
+
+        // Keyed here at what it is, then at another frame at what is typed.
+        let run = |tool: &mut AnimLayers, r: &mut Rig, command: &str| {
+            assert!(tool.on_command(&mut ctx(r), command).unwrap());
+            drawn(tool, r);
+        };
+        run(&mut tool, &mut r, "anim_layers.influence_key");
+        assert!(tool.stack()[1].keyed);
+        assert_eq!(r.session.history.undo(), Some("Key influence Base"));
+        let id = property(&mut r.scene, tool.stack()[1].layer, "rigExec:influence").unwrap();
+        assert_eq!(r.scene.value(id, 5.0), Some(&[0.5][..]));
+        r.session.set_time(9.0);
+        r.scene.set_time(9.0).unwrap();
+        assert_eq!(typed(&mut tool, &mut r, "0.75"), 0.75);
+        assert_eq!(r.scene.value(id, 9.0), Some(&[0.75][..]));
+
+        // Cleared, it stays at what it was here, and one undo has them back.
+        let menu = tool.menu_items(&r.session);
+        let has = |id: &str| menu[0].children.iter().any(|i| i.id == id);
+        assert!(has("anim_layers.influence_clear"));
+        run(&mut tool, &mut r, "anim_layers.influence_clear");
+        assert!(!tool.stack()[1].keyed);
+        assert_eq!(tool.stack()[1].influence, 0.75);
+        assert_eq!(r.scene.value(id, 5.0), None);
+        r.scene.undo().unwrap();
+        assert_eq!(r.scene.value(id, 5.0), Some(&[0.5][..]));
     }
 }
