@@ -62,10 +62,12 @@ branch adds those names to the app.
    0.72 on 39; 1, 1 on 45. Then `Ball` selected again and its rz keyed so
    it rocks as it skids to a stop: 0 on 39, -12 on 43 (forward), 4 on 47,
    0 on 51.
-4. **Make the tail drag and follow through.** The tail played stiff, then
-   `Tail1` to `Tail4` selected root first (the first clicked leads, so
-   `Tail1`, whose root stays put, leads and the avar panel sits clear of
-   the gizmo), E, Shift+P twice for the Individual pivot, and rz keyed on
+4. **Make the tail drag and follow through.** Off the recording, the avar
+   panel is hidden for lessons 4 and 5 (`command avar.toggle`: they key
+   with the gizmo and the graph editor, and beside the ball or the outer
+   tail pieces the panel lands over the tail or the ball) and the ball is
+   let go. The tail played stiff, then `Tail1` to `Tail4` selected root
+   first (the first clicked leads, so the gizmo sits at `Tail1`'s root), E, Shift+P twice for the Individual pivot, and rz keyed on
    all four by dragging the gizmo's Z ring: -2, -8, -3, 12, 0, -14, -10, 4,
    0, -10, -14, -22, -34, -12, 0, -6, 0 on frames 1, 10, 13, 17, 21, 25,
    29, 31, 34, 37, 39, 41, 44, 48, 51, 55, 62 (+rz turns a piece's tip
@@ -74,12 +76,15 @@ branch adds those names to the app.
    going, up to -34 on 44, curled up over the ball's back, then flops down,
    bounces and settles level. The tail is long and its belly hangs nearly
    to the floor, so while the ball is on the ground it stays level or up:
-   it only swings down once the ball is off the floor (frame 17).
+   it only swings down once the ball is off the floor (frame 17). The
+   tail is let go for the last play, which runs on four times under the
+   closing line, then picked up again off the recording for lesson 5.
 5. **Overlap.** Q, then for `Tail2`, `Tail3` and `Tail4` in turn: a click,
    G, A, a box round its keys and the Frame field set to 3, 5 and 7, so
    they start 2, 4 and 6 frames after `Tail1`'s and every swing rolls from
-   the root to the tip. The tip's last key is on 68; the whole shot plays
-   twice.
+   the root to the tip. The tip's last key is on 68. With nothing
+   selected, the whole shot plays three times, then six more under the
+   closing line, so the lesson ends on it playing, not on a held frame.
 
 ## Steps
 
@@ -100,7 +105,7 @@ and the frames out of git.
    for %s in (01_block_the_hops 02_sharp_bounces 03_squash_stretch_lean 04_tail_drag 05_overlap) do mkdir D:\ovrig_balltail_frames\%s
    ovrig --layer D:/ovrig_balltail_work/BallTailShot.usda --size 1600x900 --workspace animate --script B/build/balltail.script > D:/ovrig_balltail_frames/run.log
    ```
-   About 3,580 frames. Look through the stills and the log (`ovrig:
+   About 4,280 frames. Look through the stills and the log (`ovrig:
    FAILED:` lines, and any step that found nothing to tap), go through the
    first-run checks below, then start from a fresh working copy for the
    real run.
@@ -135,7 +140,7 @@ other guide (`TAIL_SPOTS`). These need a look on each new run:
   (about x = -9.5), the tail at its highest (about 7.3 up) and the ball at
   the end of the skid (x = 2.9, its right side near 4.2) should all be on
   screen, with the avar panel, right of the selected control's root,
-  clear of the ball. Change the scroll's count if not.
+  clear of the ball in lessons 1 to 3 (it is hidden in 4 and 5). Change the scroll's count if not.
 - **The clicks on the guides.** Each should select its control (the
   `select` after each makes sure of it). Check the stills show the
   control picked and not the wall or the body. In lesson 4, `Tail1` must
@@ -178,4 +183,7 @@ other guide (`TAIL_SPOTS`). These need a look on each new run:
   at frames 57 and 61 follow.
 - **Plays at their recorded speed.** `assemble.py` slows a cue's steps when
   its words outlast them, so each line said over a play is short or has
-  more than one pass. If a take comes out longer, trim the words.
+  more than one pass. If a take comes out longer, trim the words. The
+  closing lines of lessons 4 and 5 play the shot on under them (9.4 and
+  14.1 seconds of playing); if a take outlasts that less the 0.45 second
+  gap, add a pass in `write_stories.py`.

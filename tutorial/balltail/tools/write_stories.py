@@ -351,14 +351,24 @@ TURN_LINES = {
 s = Story()
 s.add("title: Lesson 4: Make the tail drag and follow through",
       "summary: Select the four tail controls, set the rotate gizmo to turn each about its own root, and key the tail doing what the ball did a moment before: wound up in the crouch, dragged down as the ball rises, trailing up as it falls, and on the stop it keeps going, flips over the ball's back, flops down and settles.",
+      "# Not recorded: lessons 4 and 5 key the tail with the gizmo and the",
+      "# graph editor, not the avar panel, and the panel got in the way of",
+      "# the tail: beside the ball, still selected from lesson 3, it flips",
+      "# left over the tail at the end of the skid, and beside Tail2 to Tail4",
+      "# it sits over the ball. So it is hidden for both lessons (the gizmo",
+      "# shows each turn's degrees as it is dragged), and the ball is let",
+      "# go, so the lesson opens on the whole ball and tail.",
+      "command avar.toggle",
+      "select",
+      "expect selected",
       "rec on",
       "hold 8")
 s.say("Now for my favorite part, the tail.")
 s.add("hold 8")
 s.say("^Right now it just sticks straight out, like a stick glued on.")
 s.add("key home", "hold 4", f"play {LAST - 1}")
-# The first control clicked leads: the avar panel sits beside it, and
-# beside Tail4 it covered the gizmo's ring. Tail1, at the root, leads.
+# The first control clicked leads, and the gizmo sits at its root:
+# Tail1, at the tail's root, leads.
 s.say("A tail is loose, so it should drag behind whatever the ball does. I want to bend all four pieces at once. ^I click the circle at the root,")
 s.pick(TAIL_PTS[0], "Tail1")
 s.say("^then hold Shift and click the other three, working out to the tip.")
@@ -382,11 +392,22 @@ for frame, value in TAIL_KEYS:
     held = value
     if frame == 1:
         s.add("hold 6")
-s.add("hold 8")
+s.add("hold 8",
+      "# Not recorded: the tail is let go for the playback, so no gizmo",
+      "# sits on it, and picked up again after, for lesson 5's Q.",
+      "rec off",
+      "select",
+      "expect selected",
+      "rec on")
 s.say("^Let's see it.")
 s.add("key home", "hold 4", f"play {LAST - 1}")
+# The shot plays on under the closing words, in real time, not a held
+# frame: four passes outlast them.
 s.say("It's alive! It drags through the hops and flips over when the ball stops. But it bends all at once, like a stiff paddle. One more trick fixes that.")
-s.add("hold 30")
+s.add("key home", f"play {LAST - 1} 4",
+      "rec off",
+      "select Tail1 Tail2 Tail3 Tail4",
+      "expect selected Tail1 Tail2 Tail3 Tail4")
 s.write("04_tail_drag.story")
 
 # ---------------------------------------------------------------- lesson 5
@@ -431,16 +452,16 @@ s.add("# Not recorded: the second piece's and the tip's keys after the flop",
       f"expect value Tail2 avars:rz {flop[1]} 0.5",
       f"frame {flop[0] + 6}",
       f"expect value Tail4 avars:rz {flop[1]} 0.5",
-      "# The tip's avar panel would sit over the ball as it plays, and the",
-      "# ball's flips to its left at the end of the skid, over the tail.",
-      "# Tail1's root is further back, so its panel stays right of the",
-      "# ball all the way, as in lesson 4's plays.",
-      "select Tail1",
-      "expect selected Tail1",
+      "# The avar panel is hidden since lesson 4; the tip is let go too,",
+      "# so nothing is drawn on the ball or the tail as the shot plays.",
+      "select",
+      "expect selected",
       "rec on")
+# The shot plays in real time under both lines, not a held frame: three
+# passes outlast the first and six the closing words.
 s.say("^Here's the whole shot. Watch every swing roll from the root to the tip, and on the stop, the tip whip over last.")
-s.add("key home", "hold 4", f"play {LAST - 1} 2")
+s.add("key home", "hold 4", f"play {LAST - 1} 3")
 s.say("And that's a ball with a tail, animated in ovRig. We blocked the hops, sharpened them in the graph editor, added squash, stretch and a lean, made the tail drag and follow through, and rolled it with overlap. Thanks for animating along with me!")
-s.add("hold 40")
+s.add("key home", f"play {LAST - 1} 6")
 s.write("05_overlap.story")
 print("wrote 5 storyboards")

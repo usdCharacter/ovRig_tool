@@ -1,5 +1,15 @@
 title: Lesson 4: Make the tail drag and follow through
 summary: Select the four tail controls, set the rotate gizmo to turn each about its own root, and key the tail doing what the ball did a moment before: wound up in the crouch, dragged down as the ball rises, trailing up as it falls, and on the stop it keeps going, flips over the ball's back, flops down and settles.
+# Not recorded: lessons 4 and 5 key the tail with the gizmo and the
+# graph editor, not the avar panel, and the panel got in the way of
+# the tail: beside the ball, still selected from lesson 3, it flips
+# left over the tail at the end of the skid, and beside Tail2 to Tail4
+# it sits over the ball. So it is hidden for both lessons (the gizmo
+# shows each turn's degrees as it is dragged), and the ball is let
+# go, so the lesson opens on the whole ball and tail.
+command avar.toggle
+select
+expect selected
 rec on
 hold 8
 say: Now for my favorite part, the tail.
@@ -159,9 +169,19 @@ hold 4
 expect value Tail1 avars:rz 0 0.5
 expect value Tail4 avars:rz 0 0.5
 hold 8
+# Not recorded: the tail is let go for the playback, so no gizmo
+# sits on it, and picked up again after, for lesson 5's Q.
+rec off
+select
+expect selected
+rec on
 say: ^Let's see it.
 key home
 hold 4
 play 69
 say: It's alive! It drags through the hops and flips over when the ball stops. But it bends all at once, like a stiff paddle. One more trick fixes that.
-hold 30
+key home
+play 69 4
+rec off
+select Tail1 Tail2 Tail3 Tail4
+expect selected Tail1 Tail2 Tail3 Tail4

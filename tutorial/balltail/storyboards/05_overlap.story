@@ -73,16 +73,15 @@ frame 57
 expect value Tail2 avars:rz -6 0.5
 frame 61
 expect value Tail4 avars:rz -6 0.5
-# The tip's avar panel would sit over the ball as it plays, and the
-# ball's flips to its left at the end of the skid, over the tail.
-# Tail1's root is further back, so its panel stays right of the
-# ball all the way, as in lesson 4's plays.
-select Tail1
-expect selected Tail1
+# The avar panel is hidden since lesson 4; the tip is let go too,
+# so nothing is drawn on the ball or the tail as the shot plays.
+select
+expect selected
 rec on
 say: ^Here's the whole shot. Watch every swing roll from the root to the tip, and on the stop, the tip whip over last.
 key home
 hold 4
-play 69 2
+play 69 3
 say: And that's a ball with a tail, animated in ovRig. We blocked the hops, sharpened them in the graph editor, added squash, stretch and a lean, made the tail drag and follow through, and rolled it with overlap. Thanks for animating along with me!
-hold 40
+key home
+play 69 6
