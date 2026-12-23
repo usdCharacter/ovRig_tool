@@ -367,6 +367,7 @@ if (OVRIG_WITH_USD)
         libs/ovrigScene/src/guides.cpp
         libs/ovrigScene/src/layerText.cpp
         libs/ovrigScene/src/live.cpp
+        libs/ovrigScene/src/moving.cpp
         libs/ovrigScene/src/opinionStack.cpp
         libs/ovrigScene/src/select.cpp
         libs/ovrigScene/src/subsets.cpp

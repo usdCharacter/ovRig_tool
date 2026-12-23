@@ -196,6 +196,21 @@ pub trait Renderer {
     fn bind_paths(&mut self, paths: &[(PathId, String)]) -> Result<()>;
     /// Publishes a generation's poses. Generations must increase.
     fn publish_pose(&mut self, packet: &PosePacket) -> Result<()>;
+    /// Writes a pose already published again, whatever its generation:
+    /// after [`Renderer::reload_stage`] or [`Renderer::set_stage_time`],
+    /// which put what it moved back to what the stage says.
+    fn rewrite_pose(&mut self, _packet: &PosePacket) -> Result<()> {
+        Ok(())
+    }
+    /// Shows what is authored on the stage at a time in time codes, of
+    /// which the stage has `per_second`; until the first call that is time
+    /// 0. `prims` are those it moves (`Scene::moving_prims`), for a renderer
+    /// that reads the app's stage; one that
+    /// [reads its own](Renderer::reads_own_stage) finds them itself. A pose
+    /// over any of them has to be written after it.
+    fn set_stage_time(&mut self, _time: f64, _per_second: f64, _prims: &[String]) -> Result<()> {
+        Ok(())
+    }
     /// The newest published generation.
     fn published_generation(&self) -> Option<Generation>;
     /// Replaces the onion skin's ghosts with a layer the scene wrote
@@ -331,6 +346,8 @@ pub struct NullRenderer {
     generation: Option<Generation>,
     /// The last pose published.
     pub last_pose: Option<PosePacket>,
+    /// What poses have written since a reload or a stage time put it back.
+    posed: Option<PosePacket>,
     /// The last overlay.
     pub last_overlay: DrawList,
     /// Selection groups.
@@ -349,6 +366,8 @@ pub struct NullRenderer {
     pub colors: Vec<f32>,
     /// Writes outside a pose: colours, points, placements.
     pub writes: (u64, u64, u64),
+    /// The stage times set, with the prims each was said to move.
+    pub stage_times: Vec<(f64, Vec<String>)>,
     /// Set, it stands in for a renderer with a USD of its own, whose reload
     /// puts the layers beside the stage back as they were written.
     pub own_stage: Option<Arc<Mutex<OwnStage>>>,
@@ -367,6 +386,13 @@ pub struct OwnStage {
     /// The heat layer's colours as the last frame drew them: none until
     /// they are written after a reload.
     pub drawn: Vec<f32>,
+    /// The pose as the last frame drew it: none until one is written after
+    /// a reload or a new stage time.
+    pub posed: Option<PosePacket>,
+    /// How many times a pose was written, new or again.
+    pub poses: u64,
+    /// The stage times set, in seconds.
+    pub seconds: Vec<f64>,
 }
 
 impl NullRenderer {
@@ -462,6 +488,23 @@ impl Renderer for NullRenderer {
         }
         self.generation = Some(packet.generation);
         self.last_pose = Some(packet.clone());
+        self.rewrite_pose(packet)
+    }
+
+    fn rewrite_pose(&mut self, packet: &PosePacket) -> Result<()> {
+        self.posed = Some(packet.clone());
+        if let Some(mut own) = self.own_stage.as_ref().and_then(|own| own.lock().ok()) {
+            own.poses += 1;
+        }
+        Ok(())
+    }
+
+    fn set_stage_time(&mut self, time: f64, per_second: f64, prims: &[String]) -> Result<()> {
+        self.posed = None;
+        self.stage_times.push((time, prims.to_vec()));
+        if let Some(mut own) = self.own_stage.as_ref().and_then(|own| own.lock().ok()) {
+            own.seconds.push(time / per_second);
+        }
         Ok(())
     }
 
@@ -478,6 +521,7 @@ impl Renderer for NullRenderer {
             own.reloads += 1;
         }
         self.colors.clear();
+        self.posed = None;
         Ok(())
     }
 
@@ -547,6 +591,7 @@ impl Renderer for NullRenderer {
         self.frames += 1;
         if let Some(mut own) = self.own_stage.as_ref().and_then(|own| own.lock().ok()) {
             own.drawn.clone_from(&self.colors);
+            own.posed.clone_from(&self.posed);
         }
         Ok(())
     }

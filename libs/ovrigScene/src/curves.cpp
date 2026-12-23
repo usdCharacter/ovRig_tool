@@ -1236,13 +1236,13 @@ ApplySampleOp(Samples *samples, const CurveOp &op, std::string *why)
         *why = "needs a finite move";
         return OVRIG_INVALID_ARGUMENT;
     }
-    const auto near = [](const Samples &in, double time) {
+    const auto keyAt = [](const Samples &in, double time) {
         const auto it = in.lower_bound(time - kSameTime);
         return it != in.end() && it->first <= time + kSameTime ? it : in.end();
     };
     Samples going;
     for (const double time : op.times) {
-        const auto it = near(*samples, time);
+        const auto it = keyAt(*samples, time);
         if (it != samples->end()) {
             going.insert(*it);
         }
@@ -1261,7 +1261,7 @@ ApplySampleOp(Samples *samples, const CurveOp &op, std::string *why)
     }
     Samples landed;
     for (const auto &[time, value] : going) {
-        if (near(*samples, time + op.dt) != samples->end()) {
+        if (keyAt(*samples, time + op.dt) != samples->end()) {
             *why = "already has a key at frame " + TfStringify(time + op.dt);
             return OVRIG_INVALID_ARGUMENT;
         }

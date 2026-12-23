@@ -140,6 +140,13 @@ pub trait Scene {
     fn path_text(&self, id: PathId) -> Result<String>;
     /// The stage's frame range.
     fn time_range(&self) -> TimeRange;
+    /// The prims outside the rigs that what is authored on them moves in
+    /// time: a keyed transform or radius, points from a cache. No pose
+    /// carries them; a renderer shows them at another time when it is told
+    /// of it. An instance stands for its prototype.
+    fn moving_prims(&mut self) -> Vec<PathId> {
+        Vec::new()
+    }
     /// Asks for evaluation at a time. The pose arrives on a later poll.
     fn set_time(&mut self, time: f64) -> Result<()>;
     /// The newest evaluated pose, if a newer one than the last taken exists.
@@ -657,6 +664,24 @@ pub trait Scene {
     fn properties(&mut self, prim: PathId) -> Vec<PropertyInfo> {
         let _ = prim;
         Vec::new()
+    }
+
+    /// The attributes of a prim that samples, a spline or clips move, the
+    /// connected ones left out (`ovrig_scene_animated_properties`). It reads
+    /// no value, so it costs far less than [`Scene::properties`].
+    fn animated_properties(&mut self, prim: PathId) -> Vec<PathId> {
+        self.properties(prim)
+            .into_iter()
+            .filter(|p| {
+                !p.relationship
+                    && p.links == 0
+                    && matches!(
+                        p.source,
+                        ValueSource::Samples | ValueSource::Spline | ValueSource::Clips
+                    )
+            })
+            .map(|p| p.path)
+            .collect()
     }
 
     /// The properties a prim's type and applied schemas declare, in the
@@ -1376,6 +1401,8 @@ pub struct NullScene {
     root_file: Option<String>,
     /// Demo layers whose files are read-only.
     pub locked: Vec<usize>,
+    /// What [`Scene::moving_prims`] answers.
+    pub moving: Vec<PathId>,
     saves: u32,
     undo: Vec<(String, Snapshot)>,
     redo: Vec<(String, Snapshot)>,
@@ -1723,6 +1750,7 @@ impl NullScene {
             files: None,
             root_file: None,
             locked: Vec::new(),
+            moving: Vec::new(),
             saves: 0,
             undo: Vec::new(),
             redo: Vec::new(),
@@ -2975,6 +3003,10 @@ impl Scene for NullScene {
 
     fn time_range(&self) -> TimeRange {
         self.range
+    }
+
+    fn moving_prims(&mut self) -> Vec<PathId> {
+        self.moving.clone()
     }
 
     fn set_time(&mut self, time: f64) -> Result<()> {

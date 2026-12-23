@@ -148,6 +148,33 @@ HasValue(const SdfLayerHandle &layer, const SdfPath &path)
            layer->HasField(path, SdfFieldKeys->Spline);
 }
 
+bool
+Moves(const UsdAttribute &attr)
+{
+    const UsdResolveInfoSource source = attr.GetResolveInfo().GetSource();
+    return source == UsdResolveInfoSourceTimeSamples ||
+           source == UsdResolveInfoSourceSpline ||
+           source == UsdResolveInfoSourceValueClips;
+}
+
+// Whether what an attribute shows is the source's, over other animation:
+// `there` is the attribute without the source.
+bool
+Covers(const UsdAttribute &attr, const UsdAttribute &there,
+       const SdfLayerRefPtrVector &source)
+{
+    if (!attr || !there || !Moves(there)) {
+        return false;
+    }
+    for (const SdfPropertySpecHandle &spec : attr.GetPropertyStack()) {
+        if (HasValue(spec->GetLayer(), spec->GetPath())) {
+            return std::find(source.begin(), source.end(), spec->GetLayer()) !=
+                   source.end();
+        }
+    }
+    return false;
+}
+
 // The last key of the stage's own layers but `source`, where it shows.
 double
 LastKey(const UsdStageRefPtr &stage, const SdfLayerRefPtrVector &source)
@@ -420,10 +447,19 @@ PlanAppend(const UsdStageRefPtr &stage, const SdfLayerRefPtr &source,
     double first = std::numeric_limits<double>::infinity();
     double last = -first;
     double shown = LastKey(stage, layers);
-    // An animation layer the take brings, or adds a mover to, mixes with the
-    // frames before it too: it is off until the take starts.
+    // Where the take shows over other animation, the frames before the join
+    // are the others'. An animation layer it brings, or adds a mover to,
+    // mixes with those too, so it is off until the take starts. A take that
+    // covers nothing leaves what shows before the join as it is.
+    const SdfLayerHandleVector on = stage->GetLayerStack(false);
+    const bool shows = std::find(on.begin(), on.end(), source) != on.end();
+    const bool covers =
+        shows && std::any_of(paths.begin(), paths.end(), [&](const auto &path) {
+            return Covers(stage->GetAttributeAtPath(path),
+                          beside.without->GetAttributeAtPath(path), layers);
+        });
     std::set<SdfPath> switches;
-    for (const SdfPath &path : prims) {
+    for (const SdfPath &path : covers ? prims : std::set<SdfPath>()) {
         TfToken name;
         VtValue off;
         const UsdPrim prim = beside.with->GetPrimAtPath(path);
@@ -475,6 +511,11 @@ PlanAppend(const UsdStageRefPtr &stage, const SdfLayerRefPtr &source,
         const UsdAttribute there =
             under ? under.GetAttribute(path.GetNameToken()) : UsdAttribute();
         Take below = there ? ReadTake(there) : Take();
+        if (shows && !below.Animated()) {
+            // Moved by nothing but the take, it moves up to the join as it
+            // does now.
+            below = ReadTake(prim.GetAttribute(path.GetNameToken()));
+        }
         if (!take.Animated()) {
             // A value with no keys is part of the take where the stage says
             // another without it. One of a prim the layer itself makes is

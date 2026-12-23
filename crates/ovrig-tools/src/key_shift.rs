@@ -13,7 +13,7 @@
 use crate::graph_editor::GraphEditor;
 use ovrig_core::{Command, Session, Transaction};
 use ovrig_scene::Scene;
-use ovrig_types::{ChannelType, CurveEdit, Error, Key, PathId, Result, Status, ValueSource};
+use ovrig_types::{ChannelType, CurveEdit, Error, Key, PathId, Result, Status};
 
 /// The undo label of a move.
 pub const MOVE_LABEL: &str = "Move Keys";
@@ -95,17 +95,9 @@ impl LaneKeys {
             } else {
                 // Whatever else of the prim is animated shows in the lane
                 // too: a plain prim's transform, its visibility.
-                for property in scene.properties(prim) {
-                    let animated = matches!(
-                        property.source,
-                        ValueSource::Samples | ValueSource::Spline | ValueSource::Clips
-                    );
-                    if animated
-                        && !property.relationship
-                        && property.links == 0
-                        && !own.contains(&property.path)
-                    {
-                        own.push(property.path);
+                for path in scene.animated_properties(prim) {
+                    if !own.contains(&path) {
+                        own.push(path);
                     }
                 }
                 out.timed.push(prim);

@@ -1856,6 +1856,17 @@ extern "C" {
         renderer: *mut ovrig_renderer_t,
         packet: *const ovrig_pose_packet_t,
     ) -> ovrig_status_t;
+    pub fn ovrig_render_rewrite_pose(
+        renderer: *mut ovrig_renderer_t,
+        packet: *const ovrig_pose_packet_t,
+    ) -> ovrig_status_t;
+    pub fn ovrig_render_set_stage_time(
+        renderer: *mut ovrig_renderer_t,
+        time: f64,
+        codes_per_second: f64,
+        prims: *const ovrig_str_t,
+        count: u32,
+    ) -> ovrig_status_t;
     pub fn ovrig_render_set_ghosts(
         renderer: *mut ovrig_renderer_t,
         usda: ovrig_str_t,
@@ -2130,6 +2141,12 @@ extern "C" {
     pub fn ovrig_scene_time_range(
         scene: *mut ovrig_scene_t,
         out: *mut ovrig_time_range_t,
+    ) -> ovrig_status_t;
+    pub fn ovrig_scene_moving_prims(
+        scene: *mut ovrig_scene_t,
+        out_prims: *mut ovrig_path_id_t,
+        capacity: u32,
+        out_count: *mut u32,
     ) -> ovrig_status_t;
     pub fn ovrig_scene_set_time(scene: *mut ovrig_scene_t, time: f64) -> ovrig_status_t;
     pub fn ovrig_scene_bounds(
@@ -2897,6 +2914,13 @@ extern "C" {
     pub fn ovrig_scene_property_links(
         scene: *mut ovrig_scene_t,
         property: ovrig_path_id_t,
+        out_paths: *mut ovrig_path_id_t,
+        capacity: u32,
+        out_count: *mut u32,
+    ) -> ovrig_status_t;
+    pub fn ovrig_scene_animated_properties(
+        scene: *mut ovrig_scene_t,
+        prim: ovrig_path_id_t,
         out_paths: *mut ovrig_path_id_t,
         capacity: u32,
         out_count: *mut u32,

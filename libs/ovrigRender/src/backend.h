@@ -33,6 +33,17 @@ public:
     // the packet is in `paths` before this call.
     virtual ovrig_status_t PublishPose(const ovrig_pose_packet_t &packet,
                                        const PathTable &paths) = 0;
+    // What is authored on the stage at a time in time codes
+    // (ovrig_render_set_stage_time). The default is for a backend that draws
+    // nothing.
+    virtual ovrig_status_t SetStageTime(double time, double codesPerSecond,
+                                        const std::vector<std::string> &prims)
+    {
+        (void)time;
+        (void)codesPerSecond;
+        (void)prims;
+        return OVRIG_OK;
+    }
     virtual ovrig_status_t
     NotifyEdits(const std::vector<std::string> &primPaths, bool structural) = 0;
     // The application's stage flattened, for a backend with a USD of its

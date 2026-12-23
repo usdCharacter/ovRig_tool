@@ -59,6 +59,15 @@ typedef struct ovrig_time_range {
 
 OVRIG_API ovrig_status_t ovrig_scene_time_range(ovrig_scene_t *scene,
                                                 ovrig_time_range_t *out_range);
+/* The prims outside the rigs that what is authored on them moves in time: a
+ * keyed transform or radius, points from a cache. Poses do not carry them, so
+ * a renderer shows them at another time only when it is told of it
+ * (ovrig_render_set_stage_time). An instance stands for its prototype.
+ * *out_count is the total; when it exceeds capacity, call again with more. */
+OVRIG_API ovrig_status_t ovrig_scene_moving_prims(ovrig_scene_t *scene,
+                                                  ovrig_path_id_t *out_prims,
+                                                  uint32_t capacity,
+                                                  uint32_t *out_count);
 /* Requests the displayed time. The background scheduler warms around it. */
 OVRIG_API ovrig_status_t ovrig_scene_set_time(ovrig_scene_t *scene,
                                               double time);
@@ -1405,6 +1414,12 @@ OVRIG_API ovrig_status_t
 ovrig_scene_properties(ovrig_scene_t *scene, ovrig_path_id_t prim,
                        ovrig_property_info_t *out_properties, uint32_t capacity,
                        uint32_t *out_count);
+/* The attributes of a prim whose value at the scene's time comes from time
+ * samples, a spline or value clips, without the connected ones, in the order
+ * ovrig_scene_properties lists them. Reads no value. */
+OVRIG_API ovrig_status_t ovrig_scene_animated_properties(
+    ovrig_scene_t *scene, ovrig_path_id_t prim, ovrig_path_id_t *out_paths,
+    uint32_t capacity, uint32_t *out_count);
 /* An attribute's connections or a relationship's targets, in order. */
 OVRIG_API ovrig_status_t ovrig_scene_property_links(ovrig_scene_t *scene,
                                                     ovrig_path_id_t property,

@@ -674,6 +674,13 @@ public:
         return SetSide(&_heat, kHeatPath, usda);
     }
 
+    ovrig_status_t SetStageTime(double time, double,
+                                const std::vector<std::string> &prims) override
+    {
+        _main.data.time = time;
+        return NotifyEdits(prims, /*structural=*/false);
+    }
+
     ovrig_status_t NotifyEdits(const std::vector<std::string> &primPaths,
                                bool structural) override
     {

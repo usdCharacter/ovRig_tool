@@ -1201,6 +1201,17 @@ impl Scene for NativeScene {
         self.read_range().unwrap_or(self.range)
     }
 
+    fn moving_prims(&mut self) -> Vec<PathId> {
+        filled(0u64, |out, capacity, total| {
+            // SAFETY: out holds capacity ids; total outlives the call.
+            unsafe { sys::ovrig_scene_moving_prims(self.raw, out, capacity, total) }
+        })
+        .unwrap_or_default()
+        .into_iter()
+        .map(PathId)
+        .collect()
+    }
+
     fn set_time(&mut self, time: f64) -> Result<()> {
         // SAFETY: plain value call on a live scene.
         check(
@@ -1981,6 +1992,17 @@ impl Scene for NativeScene {
         )
         .unwrap_or_default();
         raws.iter().map(property_info).collect()
+    }
+
+    fn animated_properties(&mut self, prim: PathId) -> Vec<PathId> {
+        filled(0u64, |out, capacity, total| {
+            // SAFETY: out holds capacity ids; total outlives the call.
+            unsafe { sys::ovrig_scene_animated_properties(self.raw, prim.0, out, capacity, total) }
+        })
+        .unwrap_or_default()
+        .into_iter()
+        .map(PathId)
+        .collect()
     }
 
     fn schema_properties(&mut self, prim: PathId) -> Vec<PathId> {

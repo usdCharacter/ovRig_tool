@@ -102,6 +102,23 @@ OVRIG_API ovrig_status_t ovrig_render_write_xforms(ovrig_renderer_t *renderer,
                                                    const double *matrices,
                                                    uint32_t count);
 
+/* Writes a pose already published again, on whatever generation: after
+ * ovrig_render_reload_stage or ovrig_render_set_stage_time, which put what it
+ * moved back to what the stage says. */
+OVRIG_API ovrig_status_t ovrig_render_rewrite_pose(
+    ovrig_renderer_t *renderer, const ovrig_pose_packet_t *packet);
+
+/* Shows what is authored on the stage at a time, in time codes, of which the
+ * stage has `codes_per_second`; until the first call that is time 0. `prims`
+ * are the paths of those it moves (ovrig_scene_moving_prims), for a backend
+ * that reads the application's stage; one with a USD of its own finds them
+ * itself. A pose over any of them has to be written after it. */
+OVRIG_API ovrig_status_t ovrig_render_set_stage_time(ovrig_renderer_t *renderer,
+                                                     double time,
+                                                     double codes_per_second,
+                                                     const ovrig_str_t *prims,
+                                                     uint32_t count);
+
 /* Tells the renderer which authored prims changed (from the scene's change
  * notices) so it reloads them from the stage. */
 OVRIG_API ovrig_status_t ovrig_render_notify_edits(

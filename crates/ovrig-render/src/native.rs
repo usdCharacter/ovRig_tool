@@ -147,6 +147,54 @@ impl Drop for NativeRenderer {
     }
 }
 
+/// Lays `packet` out for the library, which reads it during `call` alone.
+fn with_raw(
+    packet: &PosePacket,
+    call: impl FnOnce(*const sys::ovrig_pose_packet_t) -> sys::ovrig_status_t,
+) -> sys::ovrig_status_t {
+    let prims: Vec<u64> = packet.xforms.iter().map(|(id, _)| id.0).collect();
+    let matrices: Vec<f64> = packet
+        .xforms
+        .iter()
+        .flat_map(|(_, m)| m.iter().copied())
+        .collect();
+    let points: Vec<sys::ovrig_points_span_t> = packet
+        .points
+        .iter()
+        .map(|(id, p)| sys::ovrig_points_span_t {
+            prim: id.0,
+            points: p.as_ptr(),
+            point_count: (p.len() / 3) as u32,
+        })
+        .collect();
+    let primvars: Vec<sys::ovrig_primvar_span_t> = packet
+        .primvars
+        .iter()
+        .map(|p| sys::ovrig_primvar_span_t {
+            prim: p.prim.0,
+            name: sys::ovrig_str_t {
+                data: p.name.as_ptr().cast(),
+                size: p.name.len(),
+            },
+            values: p.values.as_ptr(),
+            value_count: (p.values.len() / p.components.max(1) as usize) as u32,
+            components: p.components,
+        })
+        .collect();
+    let raw = sys::ovrig_pose_packet_t {
+        generation: packet.generation,
+        time: packet.time,
+        xform_count: prims.len() as u32,
+        xform_prims: prims.as_ptr(),
+        xform_matrices: matrices.as_ptr(),
+        points_count: points.len() as u32,
+        points: points.as_ptr(),
+        primvar_count: primvars.len() as u32,
+        primvars: primvars.as_ptr(),
+    };
+    call(&raw)
+}
+
 impl Renderer for NativeRenderer {
     fn backend(&self) -> Backend {
         self.backend
@@ -225,50 +273,38 @@ impl Renderer for NativeRenderer {
     }
 
     fn publish_pose(&mut self, packet: &PosePacket) -> Result<()> {
-        let prims: Vec<u64> = packet.xforms.iter().map(|(id, _)| id.0).collect();
-        let matrices: Vec<f64> = packet
-            .xforms
+        // SAFETY: every array the packet names lives until the call returns.
+        let status = with_raw(packet, |raw| unsafe {
+            sys::ovrig_render_publish_pose(self.raw, raw)
+        });
+        check(status, "publish_pose")
+    }
+
+    fn rewrite_pose(&mut self, packet: &PosePacket) -> Result<()> {
+        // SAFETY: every array the packet names lives until the call returns.
+        let status = with_raw(packet, |raw| unsafe {
+            sys::ovrig_render_rewrite_pose(self.raw, raw)
+        });
+        check(status, "rewrite_pose")
+    }
+
+    fn set_stage_time(&mut self, time: f64, per_second: f64, prims: &[String]) -> Result<()> {
+        let texts: Vec<sys::ovrig_str_t> = prims
             .iter()
-            .flat_map(|(_, m)| m.iter().copied())
+            .map(|p| sys::ovrig_str_t::borrowed(p))
             .collect();
-        let points: Vec<sys::ovrig_points_span_t> = packet
-            .points
-            .iter()
-            .map(|(id, p)| sys::ovrig_points_span_t {
-                prim: id.0,
-                points: p.as_ptr(),
-                point_count: (p.len() / 3) as u32,
-            })
-            .collect();
-        let primvars: Vec<sys::ovrig_primvar_span_t> = packet
-            .primvars
-            .iter()
-            .map(|p| sys::ovrig_primvar_span_t {
-                prim: p.prim.0,
-                name: sys::ovrig_str_t {
-                    data: p.name.as_ptr().cast(),
-                    size: p.name.len(),
-                },
-                values: p.values.as_ptr(),
-                value_count: (p.values.len() / p.components.max(1) as usize) as u32,
-                components: p.components,
-            })
-            .collect();
-        let raw = sys::ovrig_pose_packet_t {
-            generation: packet.generation,
-            time: packet.time,
-            xform_count: prims.len() as u32,
-            xform_prims: prims.as_ptr(),
-            xform_matrices: matrices.as_ptr(),
-            points_count: points.len() as u32,
-            points: points.as_ptr(),
-            primvar_count: primvars.len() as u32,
-            primvars: primvars.as_ptr(),
-        };
-        // SAFETY: every array named by `raw` lives until the call returns.
+        // SAFETY: the array outlives the call; the library copies the paths.
         check(
-            unsafe { sys::ovrig_render_publish_pose(self.raw, &raw) },
-            "publish_pose",
+            unsafe {
+                sys::ovrig_render_set_stage_time(
+                    self.raw,
+                    time,
+                    per_second,
+                    texts.as_ptr(),
+                    texts.len() as u32,
+                )
+            },
+            "set_stage_time",
         )
     }
 

@@ -22,6 +22,7 @@
 #include "guides.h"
 #include "layerText.h"
 #include "live.h"
+#include "moving.h"
 #include "opinionStack.h"
 #include "touch.h"
 #include "warm.h"
@@ -1190,6 +1191,11 @@ struct ovrig_scene : public TfWeakBase {
     // Path table: id - 1 indexes texts; 0 stays invalid.
     std::vector<std::string> texts;
     std::unordered_map<std::string, ovrig_path_id_t> ids;
+    // The same table by SdfPath. Parsing a path and spelling one out are
+    // both dear next to the calls that take or give an id, and a panel makes
+    // thousands of those a frame.
+    mutable std::vector<SdfPath> parsed;
+    std::unordered_map<SdfPath, ovrig_path_id_t, SdfPath::Hash> pathIds;
 
     std::vector<Rig> rigs;
     ovrig::Warmer warmer;
@@ -1446,6 +1452,7 @@ struct ovrig_scene : public TfWeakBase {
     };
     std::vector<OperatorTypeRow> operatorTypes;
     TfNotice::Key noticeKey;
+    ovrig::MovingPrims moving;
     std::vector<Picker> pickers;
     bool pickersStale = true;
     std::set<SdfPath> driven;
@@ -1506,8 +1513,16 @@ struct ovrig_scene : public TfWeakBase {
 
     ovrig_path_id_t InternPath(const SdfPath &path)
     {
-        return path.IsEmpty() ? OVRIG_INVALID_PATH_ID
-                              : Intern(path.GetString());
+        if (path.IsEmpty()) {
+            return OVRIG_INVALID_PATH_ID;
+        }
+        const auto it = pathIds.find(path);
+        if (it != pathIds.end()) {
+            return it->second;
+        }
+        const ovrig_path_id_t id = Intern(path.GetString());
+        pathIds.emplace(path, id);
+        return id;
     }
 
     bool Path(ovrig_path_id_t id, SdfPath *out) const
@@ -1515,7 +1530,14 @@ struct ovrig_scene : public TfWeakBase {
         if (id == OVRIG_INVALID_PATH_ID || id > texts.size()) {
             return false;
         }
-        *out = SdfPath(texts[id - 1]);
+        if (parsed.size() < texts.size()) {
+            parsed.resize(texts.size());
+        }
+        SdfPath &path = parsed[id - 1];
+        if (path.IsEmpty()) {
+            path = SdfPath(texts[id - 1]);
+        }
+        *out = path;
         return !out->IsEmpty();
     }
 
@@ -1560,6 +1582,7 @@ struct ovrig_scene : public TfWeakBase {
         pickersStale = true;
         guideLinesStale = true;
         ordinalsStale = true;
+        deformerRowsStale = true;
         limbsStale = true;
         spaceSwitchesStale = true;
         static const TfToken kMoves("rigExec:moves");
@@ -1584,6 +1607,7 @@ struct ovrig_scene : public TfWeakBase {
                 deformersStale = true;
                 rigsStale = true;
             }
+            moving.Changed(path, !path.IsPropertyPath());
             drivenStale = true;
             touchStale = true;
             Rig *rig = KnownRigOf(path);
@@ -1603,6 +1627,7 @@ struct ovrig_scene : public TfWeakBase {
                  path.GetNameToken() == UsdGeomTokens->faceVertexIndices)) {
                 touchStale = true;
             }
+            moving.Changed(path, false);
             Push(OVRIG_CHANGE_VALUE, path);
         }
     }
@@ -1622,6 +1647,7 @@ struct ovrig_scene : public TfWeakBase {
     {
         rigsStale = false;
         ordinalsStale = true;
+        deformerRowsStale = true;
         SdfPathVector roots;
         for (const UsdPrim &prim : stage->Traverse()) {
             if (prim.GetTypeName() == rigExec::SchemaType::RigExecRoot) {
@@ -2432,6 +2458,10 @@ struct ovrig_scene : public TfWeakBase {
     };
     std::vector<Deformer> foundDeformers;
     bool deformersStale = true;
+    // The rows ovrig_scene_deformers gives, and the time they were read at.
+    // A panel asks for them every frame.
+    bool deformerRowsStale = true;
+    double deformerRowsTime = 0.0;
 
     // Where each compiled mover runs in its rig: a later one has the
     // higher ordinal. A rig only compiles again after the stage changes.
@@ -3341,18 +3371,18 @@ SetSample(ovrig_scene &scene, const UsdAttribute &attr, const VtValue &value,
           Change *out)
 {
     const double own = LayerTime(scene, time);
-    std::vector<double> near;
+    std::vector<double> beside;
     const std::set<double> held = layer->ListTimeSamplesForPath(spec);
     for (auto it = held.lower_bound(own - ovrig::kSameTime);
          it != held.end() && *it <= own + ovrig::kSameTime; ++it) {
         if (*it != own) {
-            near.push_back(*it);
+            beside.push_back(*it);
         }
     }
-    if (!near.empty()) {
+    if (!beside.empty()) {
         out->Begin(FieldOpinion{layer, spec, SdfFieldKeys->TimeSamples});
         const SdfChangeBlock block;
-        for (const double each : near) {
+        for (const double each : beside) {
             layer->EraseTimeSample(spec, each);
         }
         return attr.Set(value, UsdTimeCode(time));
@@ -5513,6 +5543,24 @@ ovrig_scene_time_range(ovrig_scene_t *scene, ovrig_time_range_t *out_range)
     return OVRIG_OK;
 }
 
+ovrig_status_t
+ovrig_scene_moving_prims(ovrig_scene_t *scene, ovrig_path_id_t *out_prims,
+                         uint32_t capacity, uint32_t *out_count)
+{
+    if (!scene || !out_count || (capacity && !out_prims)) {
+        return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_scene_moving_prims: null");
+    }
+    uint32_t count = 0;
+    for (const SdfPath &path : scene->moving.Read(scene->stage)) {
+        if (count < capacity) {
+            out_prims[count] = scene->InternPath(path);
+        }
+        ++count;
+    }
+    *out_count = count;
+    return OVRIG_OK;
+}
+
 extern "C++" {
 namespace {
 
@@ -7435,6 +7483,18 @@ ovrig_scene_deformers(ovrig_scene_t *scene, ovrig_deformer_t *out_deformers,
     if (!scene || !out_count || (capacity && !out_deformers)) {
         return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_scene_deformers: null");
     }
+    const auto give = [&] {
+        *out_count = uint32_t(scene->deformers.size());
+        std::copy_n(scene->deformers.begin(),
+                    std::min<size_t>(scene->deformers.size(), capacity),
+                    out_deformers);
+        return OVRIG_OK;
+    };
+    if (!scene->deformerRowsStale && !scene->deformersStale &&
+        !scene->ordinalsStale && !scene->dirty &&
+        scene->deformerRowsTime == scene->time) {
+        return give();
+    }
     const SdfLayerHandle session = scene->stage->GetSessionLayer();
     const std::vector<ovrig_scene::Deformer> &found = scene->FindDeformers();
     scene->deformers.clear();
@@ -7460,11 +7520,9 @@ ovrig_scene_deformers(ovrig_scene_t *scene, ovrig_deformer_t *out_deformers,
             mover.GetPath().AppendProperty(EnabledToken())));
         scene->deformers.push_back(raw);
     }
-    *out_count = uint32_t(scene->deformers.size());
-    std::copy_n(scene->deformers.begin(),
-                std::min<size_t>(scene->deformers.size(), capacity),
-                out_deformers);
-    return OVRIG_OK;
+    scene->deformerRowsStale = false;
+    scene->deformerRowsTime = scene->time;
+    return give();
 }
 
 ovrig_status_t
@@ -10072,6 +10130,55 @@ ovrig_scene_properties(ovrig_scene_t *scene, ovrig_path_id_t prim,
         raw.value = View(rows[i].value);
         out_properties[i] = raw;
     }
+    return OVRIG_OK;
+}
+
+ovrig_status_t
+ovrig_scene_animated_properties(ovrig_scene_t *scene, ovrig_path_id_t prim,
+                                ovrig_path_id_t *out_paths, uint32_t capacity,
+                                uint32_t *out_count)
+{
+    if (!scene || !out_count || (capacity && !out_paths)) {
+        return Fail(OVRIG_INVALID_ARGUMENT,
+                    "ovrig_scene_animated_properties: null");
+    }
+    SdfPath path;
+    if (const ovrig_status_t status =
+            NeedPath(scene, prim, &path, "ovrig_scene_animated_properties");
+        status != OVRIG_OK) {
+        return status;
+    }
+    const UsdPrim usdPrim =
+        path.IsPrimPath() ? scene->stage->GetPrimAtPath(path) : UsdPrim();
+    if (!usdPrim) {
+        return Fail(OVRIG_NOT_FOUND,
+                    "ovrig_scene_animated_properties: no prim at " +
+                        path.GetString());
+    }
+    uint32_t count = 0;
+    for (const UsdProperty &property : usdPrim.GetProperties()) {
+        const UsdAttribute attr = property.As<UsdAttribute>();
+        if (!attr) {
+            continue;
+        }
+        const UsdResolveInfoSource source =
+            attr.GetResolveInfo(UsdTimeCode(scene->time)).GetSource();
+        if (source != UsdResolveInfoSourceTimeSamples &&
+            source != UsdResolveInfoSourceSpline &&
+            source != UsdResolveInfoSourceValueClips) {
+            continue;
+        }
+        SdfPathVector links;
+        if (attr.HasAuthoredConnections() && attr.GetConnections(&links) &&
+            !links.empty()) {
+            continue;
+        }
+        if (count < capacity) {
+            out_paths[count] = scene->InternPath(attr.GetPath());
+        }
+        ++count;
+    }
+    *out_count = count;
     return OVRIG_OK;
 }
 

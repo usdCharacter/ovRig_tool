@@ -493,13 +493,15 @@ other hosts; ovRig does not link it.
 | `ovrig_render_set_heat` / `write_colors` | the weight heat mesh: a layer added at `/OvRig/Heat` as the ghosts' is, and `ovstage_write_attribute` of `primvars:displayColor` (float3, colour semantic) on its mesh |
 | `ovrig_render_write_points` / `write_xforms` | the two halves of `publish_pose` on their own: points and world matrices for prims outside the pose packet, which is how the ghosts are posed and set back from the eye |
 | `ovrig_render_map_points` / `unmap_points` | map: `ovstage_read_attributes` seeds a buffer of ours with the prim's points, in host memory or a CUDA allocation (driver API, loaded at run time); unmap: `ovstage_write_attribute` from that buffer, synced on the caller's CUDA stream. ovstage 0.4 maps arrays only on the host (`map_attribute_on_device` answers `OVSTAGE_ERROR_NOT_SUPPORTED` for them), so a mapping is ours, not ovstage's. Mapping seals pending writes first, since reads see sealed data only |
+| `ovrig_render_rewrite_pose` | the attribute writes of `publish_pose` for a pose already shown, with no new generation. ovstage's own population can write a posed prim's authored values over the pose, so the viewport gives the pose again on the frame after a stage's first one and after each reload |
+| `ovrig_render_set_stage_time` | `ovstage_population_apply_usd_time` at a fresh ordinal, in seconds (the time code over the stage's codes per second). It moves what the stage animates by itself, with no rig: samples, splines, value clips, instances. The viewport calls it when the time changes and the stage has such a prim (`ovrig_scene_moving_prims`), and after a reload |
 | `ovrig_render_frame` | `ovstage_advance_write_floor` to the newest ordinal, `ovrtx_update_from_stage`, `ovrtx_step_with_stage`, `ovrtx_fetch_results`, then `LdrColor` mapped to the CPU for `read_color` (skipped while a presenter takes the colour without `keep_cpu_color`) |
 | `ovrig_render_read_color` | the last frame's `LdrColor` as 8-bit RGBA rows; `OVRIG_UNAVAILABLE` while a presenter takes the colour without `keep_cpu_color` |
 | `ovrig_presenter_create` / `present` | with a presenter attached, `frame` also maps `LdrColor` as `OVRTX_MAP_DEVICE_TYPE_CUDA_ARRAY` with the presenter's CUDA stream as `sync_stream`; the presenter copies it into its shared image (`cuMemcpy2DAsync`), signals the imported fence or timeline semaphore, and the mapping is unmapped with that stream as `before_destroy_cuda_sync` |
 | `ovrig_render_enqueue_pick` / `fetch_pick` | `ovrtx_enqueue_pick_query` with an NDC rectangle, then the `OVRTX_RENDER_VAR_PICK_HIT` output |
 | `ovrig_render_set_selection` | `ovrtx_set_selection_outline_group_strings`, `ovrtx_set_selection_group_styles` |
 | `ovrig_render_notify_edits` | `ovstage_population_apply_usd_changes` at a fresh ordinal; structural edits also drop the cached prim queries |
-| `ovrig_render_reload_stage` | ovstage reads the stage with a USD of its own, from disk, so edits held in the app's memory (a prim deleted in the text editor) never reach `apply_usd_changes`. On a structure or layer change the viewport sends the stage flattened (`ovrig_scene_flattened_text`); the backend runs `ovstage_population_reset_usd`, `apply_usd_changes`, `open_usd_from_string`, then adds the view, lights and ghost and heat layers again and rewrites the render mode, resolution and camera. The viewport then writes the shown pose back. |
+| `ovrig_render_reload_stage` | ovstage reads the stage with a USD of its own, from disk, so edits held in the app's memory (a prim deleted in the text editor) never reach `apply_usd_changes`. On a structure or layer change the viewport sends the stage flattened (`ovrig_scene_flattened_text`); the backend runs `ovstage_population_reset_usd`, `apply_usd_changes`, `open_usd_from_string`, then adds the view, lights and ghost and heat layers again and rewrites the render mode, resolution and camera. The stage opens at the time last set. The viewport then writes the shown pose back. |
 | `ovrig_render_open_stage` | the same clearing, then `open_usd_from_file` on the new stage's root layer; the outline groups go back to 0 and the ghosts, heat and queued picks are dropped. The renderer, its presenter and its compiled shaders stay. The front end forgets the bound paths and starts the generations again |
 
 ovrtx is pre-release (0.7 at the time of writing) and licensed under NVIDIA's
@@ -1038,11 +1040,16 @@ where nobody sees it.
 
 Append take joins a sublayer's animation on to the edit target's
 (`ovrig_edit_append_layer`, `libs/ovrigScene/src/appendLayer.cpp`), after the
-stage's last key or at the current frame. Each channel gets the keys the
-stage shows up to the join and the take's from there on, moved in time and
-written to the edit target, and the frame range grows to hold them. Time
-samples, splines with their tangents and loops, value clips and animation
-layers are all read. A channel the take holds still is keyed at the join
+stage's last key or at the current frame. From the join on, each channel gets
+the take's keys, moved in time and written to the edit target, and the frame
+range grows to hold them. Before the join, what other layers animate shows as
+it does without the take, and what the take alone animates moves as it did.
+So a take that lies over no other motion changes no frame before the join,
+and one that lies over another plays after it. Mute the take first to see it
+from the join on only. After the last key means the last one of the other
+layers, or the take's own where its motion shows for longer. Time samples,
+splines with their tangents and loops, value clips and animation layers are
+all read. A channel the take holds still is keyed at the join
 where it differs; one it does not touch is left alone. The take's own file is
 not written. The edit target must be stronger than the take, so neither its
 own row nor that of a layer holding it as a sublayer is in the ring. Arrays with no keys and prims the stage does not have are

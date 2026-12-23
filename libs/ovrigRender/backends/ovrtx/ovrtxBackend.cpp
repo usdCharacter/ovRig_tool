@@ -721,6 +721,18 @@ public:
             "apply a layer beside the stage");
     }
 
+    // ovstage moves no authored animation by itself: it reads every sampled
+    // attribute again at the time it is told, in seconds, which puts what a
+    // pose wrote over one back to the stage's value.
+    ovrig_status_t SetStageTime(double time, double codesPerSecond,
+                                const std::vector<std::string> &) override
+    {
+        _stageSeconds = time / codesPerSecond;
+        return WaitPopulation(ovstage_population_apply_usd_time(
+                                  _stage, NextOrdinal(), _stageSeconds),
+                              "apply the stage's time");
+    }
+
     ovrig_status_t NotifyEdits(const std::vector<std::string> &primPaths,
                                bool structural) override
     {
@@ -786,6 +798,7 @@ public:
         _pickResults.clear();
         _ghosts.usda.clear();
         _heat.usda.clear();
+        _stageSeconds = 0.0;
         const ovrig_status_t status =
             ReplaceStage(rootLayer, /*fromFile=*/true);
         return status == OVRIG_OK ? RestoreView() : status;
@@ -1359,13 +1372,11 @@ private:
         const ovstage_population_enqueue_result_t opened =
             fromFile && !source.empty()
                 ? ovstage_population_open_usd_from_file(
-                      _stage, Ovx(source), ordinal,
-                      OVSTAGE_POPULATION_DEFAULT_TIME,
+                      _stage, Ovx(source), ordinal, _stageSeconds,
                       OVSTAGE_POPULATION_DOMAIN_RENDERING)
                 : ovstage_population_open_usd_from_string(
                       _stage, Ovx(source.empty() ? empty : source), ordinal,
-                      OVSTAGE_POPULATION_DEFAULT_TIME,
-                      OVSTAGE_POPULATION_DOMAIN_RENDERING);
+                      _stageSeconds, OVSTAGE_POPULATION_DOMAIN_RENDERING);
         ovrig_status_t status = WaitPopulation(opened, "open the root layer");
         if (status != OVRIG_OK) {
             return status;
@@ -1919,6 +1930,9 @@ private:
     ovrig_render_mode_t _mode{};
     bool _hasMode = false;
     bool _cameraWorld = false;
+    // The time the stage is shown at. A number from the start: at ovstage's
+    // default time, a mesh whose points are all samples has none.
+    double _stageSeconds = 0.0;
     // Meshes that have been sent rig primvars.
     std::set<std::string> _shaded;
     Beside _ghosts;
