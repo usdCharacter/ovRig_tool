@@ -752,6 +752,8 @@ mod tests {
     #[test]
     fn every_method_of_a_scene_is_passed_on() {
         let methods = |text: &str, from: &str, to: &str| -> BTreeSet<String> {
+            // A checkout on Windows ends its lines the other way.
+            let text = text.replace("\r\n", "\n");
             let start = text.find(from).expect(from) + from.len();
             let end = start + text[start..].find(to).expect(to);
             text[start..end]
