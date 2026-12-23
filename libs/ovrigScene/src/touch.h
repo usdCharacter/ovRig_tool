@@ -142,6 +142,9 @@ public:
 
 private:
     GfVec3d _WorldPoint(const TouchMesh &mesh, int point) const;
+    // Whether the mesh is placed by a negative scale, which turns its
+    // winding inside out in the world.
+    bool _Mirrored(const TouchMesh &mesh) const;
 
     std::vector<TouchRegion> _regions;
     std::vector<std::unique_ptr<TouchMesh>> _meshes;

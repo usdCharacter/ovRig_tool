@@ -49,6 +49,7 @@
 #include "pxr/base/gf/vec2f.h"
 #include "pxr/base/gf/vec3d.h"
 #include "pxr/base/gf/vec3f.h"
+#include "pxr/base/gf/vec3h.h"
 #include "pxr/base/gf/vec4d.h"
 #include "pxr/base/gf/vec4f.h"
 #include "pxr/base/plug/registry.h"
@@ -56,6 +57,7 @@
 #include "pxr/base/tf/fileUtils.h"
 #include "pxr/base/tf/hash.h"
 #include "pxr/base/tf/notice.h"
+#include "pxr/base/tf/pathUtils.h"
 #include "pxr/base/tf/stringUtils.h"
 #include "pxr/base/tf/weakBase.h"
 #include "pxr/base/tf/weakPtr.h"
@@ -225,6 +227,11 @@ struct Change {
     FieldOpinion field;
     VtValue before;
     VtValue after;
+    // A second field of the same change, written with the first: a
+    // sublayer's path and its offset are two fields that must agree.
+    FieldOpinion field2;
+    VtValue before2;
+    VtValue after2;
     // A prim change: the prim spec before and after.
     bool prim = false;
     SdfLayerHandle layer;
@@ -248,6 +255,10 @@ struct Change {
             ovrig::SetChildOrder(layer, primPath, orderBefore);
         } else if (prim) {
             primBefore.Restore(layer, primPath);
+        } else if (field2.layer) {
+            SdfChangeBlock block;
+            field.Write(before);
+            field2.Write(before2);
         } else {
             field.Write(before);
         }
@@ -259,9 +270,19 @@ struct Change {
             ovrig::SetChildOrder(layer, primPath, orderAfter);
         } else if (prim) {
             primAfter.Restore(layer, primPath);
+        } else if (field2.layer) {
+            SdfChangeBlock block;
+            field.Write(after);
+            field2.Write(after2);
         } else {
             field.Write(after);
         }
+    }
+
+    // Whether the change adds or takes away a sublayer.
+    bool Sublayers() const
+    {
+        return !order && !prim && field.field == SdfFieldKeys->SubLayers;
     }
 };
 
@@ -305,7 +326,13 @@ struct PendingOp {
         // path: the surface binding mover, made when there is none;
         // targets: the mesh, then the driver; active: each piece follows
         // its own nearest piece
-        Wrap
+        Wrap,
+        // layer: the layer it goes in; asset: the sublayer's path as
+        // typed; append: whether it goes in weakest, not strongest
+        Sublayer,
+        // path: the prim; values: its translate, rotate in degrees about
+        // X, Y then Z, and scale, three each
+        Xform
     } kind = Doubles;
     SdfPath path;
     TfToken field; // Clear, ClearOpinion: the field it erases
@@ -922,6 +949,9 @@ struct ovrig_scene : public TfWeakBase {
     // Muted layers and everything they sublayer, kept open so unsaved
     // edits and the undo steps that reach them survive the mute.
     std::map<std::string, std::vector<SdfLayerRefPtr>> heldMuted;
+    // The layers a sublayer edit made or opened, kept open so an undo and
+    // a redo find the same layer and its unsaved edits.
+    std::vector<SdfLayerRefPtr> madeLayers;
     // The last ovrig_scene_opinions answer and the strings it points into.
     struct Opinion {
         ovrig_opinion_t raw{};
@@ -3066,6 +3096,187 @@ ApplyTimeCode(ovrig_scene &scene, const PendingOp &op, Change *out)
     return OVRIG_OK;
 }
 
+// Whether a layer sublayers, at any depth, one of the identifiers.
+bool
+SublayersAny(const SdfLayerRefPtr &layer, const std::set<std::string> &among,
+             std::set<std::string> *seen)
+{
+    for (const std::string &sub : layer->GetSubLayerPaths()) {
+        const std::string child = SdfComputeAssetPathRelativeToLayer(layer, sub);
+        if (among.count(child)) {
+            return true;
+        }
+        if (!seen->insert(child).second) {
+            continue;
+        }
+        if (const SdfLayerRefPtr next = SdfLayer::FindOrOpen(child);
+            next && SublayersAny(next, among, seen)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// A layer's sublayers are two fields of its pseudo-root, the paths and
+// their offsets, which change together.
+ovrig_status_t
+ApplySublayer(ovrig_scene &scene, const PendingOp &op, Change *out)
+{
+    const SdfLayerHandle parent = op.layer;
+    if (!parent) {
+        return Fail(OVRIG_NOT_FOUND, "edit: that layer is no longer open");
+    }
+    if (scene.live) {
+        return Fail(OVRIG_ERROR, "Layers are added outside a live session");
+    }
+    const std::string identifier =
+        SdfComputeAssetPathRelativeToLayer(parent, op.asset);
+    const std::string name = TfGetBaseName(op.asset);
+    if (identifier.empty()) {
+        return Fail(OVRIG_INVALID_ARGUMENT,
+                    "edit: " + op.asset + " is no layer path");
+    }
+    scene.RefreshLayers();
+    std::set<std::string> stack;
+    for (const auto &entry : scene.layerTree) {
+        stack.insert(entry.identifier);
+    }
+    if (stack.count(identifier)) {
+        return Fail(OVRIG_INVALID_ARGUMENT,
+                    name + " is in the layer stack already");
+    }
+    SdfLayerRefPtr layer = SdfLayer::FindOrOpen(identifier);
+    if (layer) {
+        std::set<std::string> seen;
+        if (SublayersAny(layer, stack, &seen)) {
+            return Fail(OVRIG_INVALID_ARGUMENT,
+                        name + " sublayers a layer of this stack, which "
+                               "would sublayer itself");
+        }
+    } else if (TfPathExists(identifier)) {
+        return Fail(OVRIG_ERROR, name + " does not open as a layer");
+    } else {
+        layer = SdfLayer::CreateNew(identifier);
+        if (!layer) {
+            return Fail(OVRIG_ERROR, "Could not make " + identifier);
+        }
+    }
+    scene.madeLayers.push_back(layer);
+    const SdfPath root = SdfPath::AbsoluteRootPath();
+    out->field = FieldOpinion{parent, root, SdfFieldKeys->SubLayers};
+    out->field2 = FieldOpinion{parent, root, SdfFieldKeys->SubLayerOffsets};
+    out->before = out->field.Read();
+    out->before2 = out->field2.Read();
+    {
+        SdfChangeBlock block;
+        parent->InsertSubLayerPath(op.asset, op.append ? -1 : 0);
+    }
+    out->after = out->field.Read();
+    out->after2 = out->field2.Read();
+    return OVRIG_OK;
+}
+
+// Sets one transform operation's value at its own precision.
+bool
+SetOpValue(const UsdGeomXformOp &xformOp, const GfVec3d &value)
+{
+    switch (xformOp.GetPrecision()) {
+    case UsdGeomXformOp::PrecisionDouble:
+        return xformOp.Set(value);
+    case UsdGeomXformOp::PrecisionFloat:
+        return xformOp.Set(GfVec3f(value));
+    case UsdGeomXformOp::PrecisionHalf:
+        return xformOp.Set(GfVec3h(GfVec3f(value)));
+    }
+    return false;
+}
+
+ovrig_status_t
+ApplyXform(ovrig_scene &scene, const PendingOp &op, const SdfLayerHandle &layer,
+           const SdfPath &spec, Change *out)
+{
+    const UsdPrim prim = scene.stage->GetPrimAtPath(op.path);
+    if (!prim) {
+        return Fail(OVRIG_NOT_FOUND, "edit: no prim " + op.path.GetString());
+    }
+    const UsdGeomXformable xformable(prim);
+    if (!xformable) {
+        return Fail(OVRIG_INVALID_ARGUMENT,
+                    op.path.GetName() + " takes no transform");
+    }
+    static const UsdGeomXformOp::Type kKinds[3] = {
+        UsdGeomXformOp::TypeTranslate, UsdGeomXformOp::TypeRotateXYZ,
+        UsdGeomXformOp::TypeScale};
+    bool resets = false;
+    std::vector<UsdGeomXformOp> ops = xformable.GetOrderedXformOps(&resets);
+    if (!ops.empty()) {
+        bool plain = ops.size() == 3 && !resets;
+        for (size_t i = 0; plain && i < 3; ++i) {
+            plain = ops[i].GetOpType() == kKinds[i] && !ops[i].IsInverseOp() &&
+                    ops[i].GetOpName() ==
+                        UsdGeomXformOp::GetOpName(kKinds[i]);
+        }
+        if (!plain) {
+            return Fail(OVRIG_INVALID_ARGUMENT,
+                        op.path.GetName() +
+                            "'s transform is not a translate, rotate and "
+                            "scale; edit its values instead");
+        }
+        for (const UsdGeomXformOp &xformOp : ops) {
+            if (xformOp.GetNumTimeSamples() > 0) {
+                return Fail(OVRIG_INVALID_ARGUMENT,
+                            op.path.GetName() +
+                                "'s transform is keyed; key it instead");
+            }
+        }
+    }
+    SdfPath root = spec.GetPrimPath();
+    while (!layer->GetPrimAtPath(root) &&
+           root.GetParentPath() != SdfPath::AbsoluteRootPath() &&
+           root.GetParentPath().IsPrimPath() &&
+           !layer->GetPrimAtPath(root.GetParentPath())) {
+        root = root.GetParentPath();
+    }
+    out->prim = true;
+    out->layer = layer;
+    out->primPath = root;
+    out->primBefore = PrimSnapshot::Take(layer, root);
+    if (ops.empty()) {
+        ops = {xformable.AddTranslateOp(UsdGeomXformOp::PrecisionDouble),
+               xformable.AddRotateXYZOp(UsdGeomXformOp::PrecisionFloat),
+               xformable.AddScaleOp(UsdGeomXformOp::PrecisionFloat)};
+    }
+    for (size_t i = 0; i < 3; ++i) {
+        const GfVec3d value(op.values.at(i * 3), op.values.at(i * 3 + 1),
+                            op.values.at(i * 3 + 2));
+        if (!ops[i] || !SetOpValue(ops[i], value)) {
+            return Fail(OVRIG_ERROR, "edit: could not set the transform of " +
+                                         op.path.GetString() + " in " +
+                                         layer->GetDisplayName());
+        }
+    }
+    out->primAfter = PrimSnapshot::Take(layer, root);
+    return OVRIG_OK;
+}
+
+// After sublayers come or go the tree is read again, and edits never go to
+// a layer the stage no longer composes.
+void
+AfterSublayers(ovrig_scene &scene, const Step &step)
+{
+    if (std::none_of(step.changes.begin(), step.changes.end(),
+                     [](const Change &change) { return change.Sublayers(); })) {
+        return;
+    }
+    const SdfLayerHandle target = scene.stage->GetEditTarget().GetLayer();
+    const SdfLayerHandleVector stack = scene.stage->GetLayerStack(false);
+    if (std::find(stack.begin(), stack.end(), target) == stack.end()) {
+        scene.stage->SetEditTarget(UsdEditTarget(scene.stage->GetRootLayer()));
+    }
+    scene.RefreshLayers();
+    scene.Push(OVRIG_CHANGE_LAYERS, SdfPath::AbsoluteRootPath());
+}
+
 ovrig_status_t
 ApplySetActive(ovrig_scene &scene, const PendingOp &op,
                const SdfLayerHandle &layer, const SdfPath &spec, Change *out)
@@ -3737,6 +3948,9 @@ Apply(ovrig_scene &scene, const PendingOp &op, Change *out)
     if (op.kind == PendingOp::TimeCode) {
         return ApplyTimeCode(scene, op, out);
     }
+    if (op.kind == PendingOp::Sublayer) {
+        return ApplySublayer(scene, op, out);
+    }
     if (op.kind == PendingOp::RemoveArc || op.kind == PendingOp::MoveArc) {
         return ApplyArcItem(scene, op, out);
     }
@@ -3784,11 +3998,14 @@ Apply(ovrig_scene &scene, const PendingOp &op, Change *out)
         return ApplySubset(scene, op, layer, out);
     case PendingOp::Wrap:
         return ApplyWrap(scene, op, layer, out);
+    case PendingOp::Xform:
+        return ApplyXform(scene, op, layer, spec, out);
     case PendingOp::ClearOpinion:
     case PendingOp::RemoveSpec:
     case PendingOp::RemoveArc:
     case PendingOp::MoveArc:
     case PendingOp::TimeCode:
+    case PendingOp::Sublayer:
         break; // handled above: each names its own layer
     }
     return Fail(OVRIG_INVALID_ARGUMENT, "edit: unknown operation");
@@ -8114,6 +8331,71 @@ ovrig_edit_set_time_range(ovrig_edit_t *edit, double start, double end)
 }
 
 ovrig_status_t
+ovrig_edit_add_sublayer(ovrig_edit_t *edit, uint32_t layer_index,
+                        ovrig_str_t asset, bool weakest)
+{
+    const std::string call = "ovrig_edit_add_sublayer: ";
+    if (!edit) {
+        return Fail(OVRIG_INVALID_ARGUMENT, call + "null");
+    }
+    PendingOp op;
+    op.asset = TfStringTrim(Text(asset));
+    if (op.asset.empty()) {
+        return Fail(OVRIG_INVALID_ARGUMENT, call + "no layer named");
+    }
+    // A bare name is a search path to the resolver, which anchors a file
+    // that is not there yet nowhere: a name is the layer's neighbour.
+    if (TfIsRelativePath(op.asset) && !TfStringStartsWith(op.asset, "./") &&
+        !TfStringStartsWith(op.asset, "../")) {
+        op.asset = "./" + op.asset;
+    }
+    ovrig_scene &scene = *edit->scene;
+    scene.RefreshLayers();
+    const auto *entry = scene.LayerAt(layer_index);
+    if (!entry) {
+        return Fail(OVRIG_NOT_FOUND, call + "no layer");
+    }
+    if (entry->info.muted || entry->info.hidden || entry->info.missing) {
+        return Fail(OVRIG_INVALID_ARGUMENT,
+                    call + entry->name + " is muted or missing");
+    }
+    op.kind = PendingOp::Sublayer;
+    op.path = SdfPath::AbsoluteRootPath();
+    op.layer = entry->layer;
+    op.append = weakest;
+    edit->ops.push_back(std::move(op));
+    return OVRIG_OK;
+}
+
+ovrig_status_t
+ovrig_edit_set_xform(ovrig_edit_t *edit, ovrig_path_id_t prim,
+                     const double translate[3], const double rotate[3],
+                     const double scale[3])
+{
+    PendingOp op;
+    if (!edit || !translate || !rotate || !scale ||
+        !edit->scene->Path(prim, &op.path) || !op.path.IsPrimPath()) {
+        return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_edit_set_xform: not a prim");
+    }
+    for (const double *three : {translate, rotate, scale}) {
+        for (int i = 0; i < 3; ++i) {
+            if (!std::isfinite(three[i])) {
+                return Fail(OVRIG_INVALID_ARGUMENT,
+                            "ovrig_edit_set_xform: a value is not a number");
+            }
+            if (three == scale && three[i] == 0.0) {
+                return Fail(OVRIG_INVALID_ARGUMENT,
+                            "A scale of 0 flattens the prim to nothing");
+            }
+            op.values.push_back(three[i]);
+        }
+    }
+    op.kind = PendingOp::Xform;
+    edit->ops.push_back(std::move(op));
+    return OVRIG_OK;
+}
+
+ovrig_status_t
 ovrig_edit_wrap(ovrig_edit_t *edit, ovrig_path_id_t mover, ovrig_path_id_t mesh,
                 ovrig_path_id_t driver, uint32_t flags)
 {
@@ -8695,11 +8977,13 @@ ovrig_edit_commit(ovrig_edit_t *edit)
                 }
             } catch (const std::exception &) {
             }
+            AfterSublayers(scene, step);
             return Fail(status, message);
         }
         step.changes.push_back(std::move(change));
     }
     if (!step.changes.empty()) {
+        AfterSublayers(scene, step);
         scene.undo.push_back(std::move(step));
         scene.redo.clear();
     }
@@ -8964,6 +9248,7 @@ ovrig_scene_undo(ovrig_scene_t *scene)
     } catch (const std::exception &refusal) {
         return RefusedByLive(SdfPath(), Said(&mark, refusal));
     }
+    AfterSublayers(*scene, step);
     scene->redo.push_back(std::move(step));
     return OVRIG_OK;
 }
@@ -8988,6 +9273,7 @@ ovrig_scene_redo(ovrig_scene_t *scene)
     } catch (const std::exception &refusal) {
         return RefusedByLive(SdfPath(), Said(&mark, refusal));
     }
+    AfterSublayers(*scene, step);
     scene->undo.push_back(std::move(step));
     return OVRIG_OK;
 }

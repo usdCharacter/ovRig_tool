@@ -969,6 +969,34 @@ impl NativeScene {
             Command::SetTimeRange { start, end } => unsafe {
                 sys::ovrig_edit_set_time_range(edit, *start, *end)
             },
+            // SAFETY: as above; the text is borrowed for the call.
+            Command::AddSublayer {
+                layer,
+                asset,
+                weakest,
+            } => unsafe {
+                sys::ovrig_edit_add_sublayer(
+                    edit,
+                    *layer,
+                    sys::ovrig_str_t::borrowed(asset),
+                    *weakest,
+                )
+            },
+            // SAFETY: as above; the three arrays are read for the call.
+            Command::SetXform {
+                prim,
+                translate,
+                rotate,
+                scale,
+            } => unsafe {
+                sys::ovrig_edit_set_xform(
+                    edit,
+                    prim.0,
+                    translate.as_ptr(),
+                    rotate.as_ptr(),
+                    scale.as_ptr(),
+                )
+            },
             // SAFETY: as above.
             Command::SetActive { prim, active } => unsafe {
                 sys::ovrig_edit_set_active(edit, prim.0, *active)

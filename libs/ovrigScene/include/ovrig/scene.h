@@ -1835,6 +1835,36 @@ OVRIG_API ovrig_status_t ovrig_edit_create_attribute(ovrig_edit_t *edit,
  * alone. start must not be after end (OVRIG_INVALID_ARGUMENT otherwise). */
 OVRIG_API ovrig_status_t ovrig_edit_set_time_range(ovrig_edit_t *edit,
                                                    double start, double end);
+/* Adds a sublayer to a layer of the root layer's tree (layer_index, as
+ * ovrig_scene_layers numbers it), whatever the edit target. asset is the
+ * sublayer's path as the layer is to hold it, relative to that layer; a
+ * file that is not there is made, empty, and written at once, so the new
+ * layer can hold edits before the next save. It goes in strongest, above
+ * the layer's other sublayers, or weakest, below them. The edit target
+ * stays where it is: set it to the new layer to author there. Undo takes
+ * the sublayer out of the layer again and leaves the file, and an edit
+ * target the stack no longer holds moves to the root layer.
+ * OVRIG_INVALID_ARGUMENT when the layer is muted or missing, the asset is
+ * already in the stack or would sublayer a layer of it (a cycle);
+ * OVRIG_ERROR in a live session, or when the file cannot be made or does
+ * not open as a layer. */
+OVRIG_API ovrig_status_t ovrig_edit_add_sublayer(ovrig_edit_t *edit,
+                                                 uint32_t layer_index,
+                                                 ovrig_str_t asset,
+                                                 bool weakest);
+/* Sets a prim's transform in the edit target to a translate, a rotate in
+ * degrees about X, then Y, then Z, and a scale, each three values, as
+ * xformOp:translate, xformOp:rotateXYZ and xformOp:scale in that order. A
+ * prim with no transform gets those three; one whose transform is already
+ * those three has their values set. A negative scale on one axis mirrors
+ * the prim and everything under it, a reference included. The commit fails
+ * with OVRIG_INVALID_ARGUMENT for a prim that takes no transform, or whose
+ * transform is other operations or is keyed. */
+OVRIG_API ovrig_status_t ovrig_edit_set_xform(ovrig_edit_t *edit,
+                                              ovrig_path_id_t prim,
+                                              const double translate[3],
+                                              const double rotate[3],
+                                              const double scale[3]);
 OVRIG_API ovrig_status_t ovrig_edit_set_active(ovrig_edit_t *edit,
                                                ovrig_path_id_t prim,
                                                bool active);

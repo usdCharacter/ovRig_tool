@@ -20,6 +20,13 @@
 //! window's grip carried back onto the place, or closing the window, puts
 //! it back.
 //!
+//! Add transform, on Rig: Prim and Layer's marking menu while a prim is
+//! selected, gives a plain Xform its move, turn and scale: a translate, a
+//! rotateXYZ and a scale, written to the edit target as one undo step at
+//! what the prim has now (0 0 0, 0 0 0 and 1 1 1 for a prim with none), so
+//! the values then show in its properties to be typed. A scale with a
+//! negative number mirrors the prim and all under it.
+//!
 //! Replaces: usdview's prim browser and property browser, as the rig
 //! workspaces used them.
 
@@ -27,7 +34,7 @@ use crate::{Tool, ToolContext, ToolInfo};
 use ovrig_core::{Command, Panel, SelectMode, Session, Transaction};
 use ovrig_input::{Gesture, TextInput};
 use ovrig_overlay::text::{FieldHit, TextField, TextFieldLayout, TextOutcome};
-use ovrig_overlay::{grip, layers, theme};
+use ovrig_overlay::{grip, layers, theme, MenuItem};
 use ovrig_scene::Scene;
 use ovrig_types::draw::DrawList;
 use ovrig_types::{
@@ -1693,6 +1700,55 @@ impl Tool for Outliner {
     fn describe(&self) -> Option<String> {
         self.describe_rows()
     }
+
+    fn menu_items(&self, session: &Session) -> Vec<MenuItem> {
+        // Rig: Prim and Layer only: the graph's menu is full.
+        if session.workspace != INFO.workspaces[0] || session.selection.lead().is_none() {
+            return Vec::new();
+        }
+        vec![MenuItem::new("outliner.add_transform", "Add transform")]
+    }
+
+    fn on_command(&mut self, ctx: &mut ToolContext<'_>, command: &str) -> Result<bool> {
+        if command != "outliner.add_transform" {
+            return Ok(false);
+        }
+        let Some(prim) = ctx.session.selection.lead() else {
+            ctx.session.said = Some("Select a prim to give it a transform".into());
+            return Ok(true);
+        };
+        let path = ctx.scene.path_text(prim)?;
+        let mut current = |op: &str, default: [f64; 3]| -> [f64; 3] {
+            ctx.scene
+                .path_id(&format!("{path}.xformOp:{op}"))
+                .ok()
+                .and_then(|id| ctx.scene.attribute_value(id))
+                .and_then(|v| <[f64; 3]>::try_from(v.as_slice()).ok())
+                .unwrap_or(default)
+        };
+        let translate = current("translate", [0.0; 3]);
+        let rotate = current("rotateXYZ", [0.0; 3]);
+        let scale = current("scale", [1.0; 3]);
+        let name = path.rsplit('/').next().unwrap_or(&path).to_string();
+        let label = format!("Add transform to {name}");
+        let applied = ctx.scene.apply(&Transaction {
+            label: label.clone(),
+            commands: vec![Command::SetXform {
+                prim,
+                translate,
+                rotate,
+                scale,
+            }],
+        });
+        match applied {
+            Ok(_) => {
+                ctx.session.history.record(label);
+                self.stamp = None;
+            }
+            Err(error) => ctx.session.said = Some(error.message),
+        }
+        Ok(true)
+    }
 }
 
 impl Outliner {
@@ -2217,6 +2273,46 @@ mod tests {
                 Row::Property { property, depth } => format!("{depth}.{}", property.name),
             })
             .collect()
+    }
+
+    #[test]
+    fn add_transform_gives_the_lead_prim_a_move_turn_and_scale_as_one_step() {
+        let (mut scene, mut session) = setup();
+        let mut tool = tool();
+        assert!(tool.menu_items(&session).is_empty(), "nothing selected");
+        let arm = scene.path_id("/Rig/Arm_L").unwrap();
+        session.selection.apply(SelectMode::Replace, &[arm]);
+        let items = tool.menu_items(&session);
+        assert_eq!(items[0].id, "outliner.add_transform");
+        let mut ctx = ToolContext {
+            session: &mut session,
+            scene: &mut scene,
+            view: &view(),
+        };
+        assert!(tool.on_command(&mut ctx, "outliner.add_transform").unwrap());
+        assert_eq!(session.history.undo_depth(), 1);
+        let scale = scene.path_id("/Rig/Arm_L.xformOp:scale").unwrap();
+        assert_eq!(scene.attribute_value(scale), Some(vec![1.0, 1.0, 1.0]));
+        let translate = scene.path_id("/Rig/Arm_L.xformOp:translate").unwrap();
+        assert_eq!(scene.attribute_value(translate), Some(vec![0.0, 0.0, 0.0]));
+        // Again keeps what it has: a mirrored scale stays mirrored.
+        scene
+            .apply(&Transaction {
+                label: "Mirror".into(),
+                commands: vec![Command::SetValues {
+                    attribute: scale,
+                    time: f64::NAN,
+                    values: vec![-1.0, 1.0, 1.0],
+                }],
+            })
+            .unwrap();
+        let mut ctx = ToolContext {
+            session: &mut session,
+            scene: &mut scene,
+            view: &view(),
+        };
+        assert!(tool.on_command(&mut ctx, "outliner.add_transform").unwrap());
+        assert_eq!(scene.attribute_value(scale), Some(vec![-1.0, 1.0, 1.0]));
     }
 
     #[test]

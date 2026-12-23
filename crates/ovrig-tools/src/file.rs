@@ -22,7 +22,11 @@
 //! download, which Save as turns into a file of the user's.
 //!
 //! Edit as text shows a layer's usda in the [`text_editor`], docked beside
-//! the stage. Opinions belongs to the layer opinions tool, which takes the
+//! the stage. New scene shows the browser to choose a folder and a name,
+//! writes an empty stage there that takes the open stage's frame range,
+//! frame rate, up axis and units, so an asset referenced into it fits,
+//! and opens it, asking first about unsaved edits as Open does. It never
+//! replaces a file that is there. Opinions belongs to the layer opinions tool, which takes the
 //! command. Live session shows the [`live`] panel: the stage's sessions on
 //! a Live Edit service, to create, join and leave. While the stage is in a
 //! session its edits go to the session and no file changes, so Open asks
@@ -57,8 +61,9 @@ pub const INFO: ToolInfo = ToolInfo {
 };
 
 /// The File wedge's items: command id and label.
-pub const ITEMS: [(&str, &str); 6] = [
+pub const ITEMS: [(&str, &str); 7] = [
     ("file.open", "Open\u{2026}"),
+    ("file.new", "New scene\u{2026}"),
     ("file.save", "Save"),
     ("file.save_as", "Save as\u{2026}"),
     ("file.edit_text", "Edit as text"),
@@ -128,6 +133,9 @@ enum Job {
         ticket: Ticket,
         address: String,
         temp: String,
+        /// Whether it is a new scene, to open once it is written, and not
+        /// a copy of the root layer, to carry on under.
+        fresh: bool,
     },
     Adopting {
         address: String,
@@ -186,6 +194,52 @@ pub struct File {
     serial: u32,
     text: text_editor::TextPanel,
     live: live::LivePanel,
+}
+
+/// The lines of a usda layer's header that say which way is up and how
+/// long a unit is, as written: `upAxis = "Z"`, `metersPerUnit = 0.01`.
+fn stage_header(text: &str) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut open = false;
+    for line in text.lines() {
+        let line = line.trim();
+        if !open {
+            if line.starts_with('(') {
+                open = true;
+            } else if !line.is_empty() && !line.starts_with('#') {
+                break;
+            }
+            continue;
+        }
+        if line.starts_with(')') {
+            break;
+        }
+        let key = line.split('=').next().unwrap_or("").trim();
+        if key == "upAxis" || key == "metersPerUnit" {
+            lines.push(line.to_string());
+        }
+    }
+    lines
+}
+
+/// An empty stage's usda: the frame range and rate, and the header lines
+/// kept from the open stage.
+fn new_stage_text(range: ovrig_types::TimeRange, header: &[String]) -> String {
+    let mut lines = vec![
+        format!("endTimeCode = {}", range.end),
+        format!("startTimeCode = {}", range.start),
+        format!("timeCodesPerSecond = {}", range.fps),
+    ];
+    lines.extend(header.iter().cloned());
+    lines.sort();
+    let mut text = String::from("#usda 1.0\n(\n");
+    for line in lines {
+        text.push_str("    ");
+        text.push_str(&line);
+        text.push('\n');
+    }
+    text.push_str(")\n\n");
+    text
 }
 
 fn names(layers: &[String]) -> String {
@@ -498,6 +552,9 @@ impl File {
         if purpose == Purpose::SaveAs {
             panel.name.set_text(&self.doc.name);
         }
+        if purpose == Purpose::New {
+            panel.name.set_text("shot.usda");
+        }
         panel.note = match (&self.desk, &self.fallback) {
             (_, Some(why)) => why.clone(),
             (Desk::Open(store), None) => store.name().to_string(),
@@ -722,7 +779,74 @@ impl File {
         self.working(ctx.session, "Saving\u{2026}");
     }
 
-    fn put(&mut self, session: &mut Session, address: String, temp: String, no_overwrite: bool) {
+    /// New scene: writes an empty stage under the name typed, in the
+    /// folder on show, then opens it as Open does. It takes the open
+    /// stage's frame range and rate, and its up axis and units when the
+    /// root layer states them, so what is referenced into it fits.
+    fn confirm_new(&mut self, ctx: &mut ToolContext<'_>) {
+        if self.busy() {
+            return;
+        }
+        let header = match ctx.scene.file_layers().into_iter().find(|l| l.root) {
+            Some(root) => ctx
+                .scene
+                .layer_text(&root.path, None)
+                .map(|text| stage_header(&text.text))
+                .unwrap_or_default(),
+            None => Vec::new(),
+        };
+        let range = ctx.scene.time_range();
+        let Some(panel) = self.panel() else {
+            return;
+        };
+        let refuse = |panel: &mut Browser, why: &str| panel.error = Some(why.to_string());
+        if panel.location.is_empty() {
+            return refuse(panel, "Choose a folder first");
+        }
+        let mut name = panel.name.text().trim().to_string();
+        if name.is_empty() {
+            panel.focus = Focus::Name;
+            return refuse(panel, "Type a file name");
+        }
+        if name.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|']) {
+            return refuse(panel, "A file name cannot hold / \\ : * ? \" < > |");
+        }
+        match address::extension(&name) {
+            Some(kind) if kind == "usda" => {}
+            Some(_) if address::is_usd(&name) => {
+                return refuse(panel, "A new scene is a .usda file");
+            }
+            _ => name = format!("{name}.usda"),
+        }
+        panel.name.set_text(&name);
+        panel.focus = Focus::None;
+        let target = address::join(&panel.location, &name, false);
+        self.serial += 1;
+        let _ = std::fs::create_dir_all(&self.dirs.state);
+        let temp = self
+            .dirs
+            .state
+            .join(format!("new-{}-{}.usda", std::process::id(), self.serial))
+            .to_string_lossy()
+            .replace('\\', "/");
+        let text = new_stage_text(range, &header);
+        if let Err(error) = std::fs::write(&temp, text) {
+            return self.fail(
+                ctx.session,
+                &format!("could not write the new scene: {error}"),
+            );
+        }
+        self.put(ctx.session, target, temp, true, true);
+    }
+
+    fn put(
+        &mut self,
+        session: &mut Session,
+        address: String,
+        temp: String,
+        no_overwrite: bool,
+        fresh: bool,
+    ) {
         let asked = match self.store() {
             Some(store) => store
                 .put(&address, &temp, "", no_overwrite)
@@ -735,6 +859,7 @@ impl File {
                     ticket,
                     address,
                     temp,
+                    fresh,
                 };
                 self.working(session, "Saving\u{2026}");
             }
@@ -756,7 +881,9 @@ impl File {
         match (ask, index) {
             (Ask::Unsaved { address }, 0) => self.start_save(ctx, Some(address)),
             (Ask::Unsaved { address }, 1) => self.fetch(ctx.session, address),
-            (Ask::Overwrite { address, temp }, 0) => self.put(ctx.session, address, temp, false),
+            (Ask::Overwrite { address, temp }, 0) => {
+                self.put(ctx.session, address, temp, false, false)
+            }
             (Ask::Overwrite { temp, .. }, _) => {
                 let _ = std::fs::remove_file(temp);
             }
@@ -933,7 +1060,7 @@ impl File {
             },
             Job::Exporting { address, temp } => match ctx.session.stage_reply.take() {
                 None => self.job = Job::Exporting { address, temp },
-                Some(Ok(())) => self.put(ctx.session, address, temp, true),
+                Some(Ok(())) => self.put(ctx.session, address, temp, true, false),
                 Some(Err(why)) => {
                     let _ = std::fs::remove_file(temp);
                     self.fail(ctx.session, &why);
@@ -943,6 +1070,7 @@ impl File {
                 ticket,
                 address,
                 temp,
+                fresh,
             } => {
                 let Desk::Open(store) = &mut self.desk else {
                     return;
@@ -953,10 +1081,29 @@ impl File {
                         ticket,
                         address,
                         temp,
+                        fresh,
                     };
                     return;
                 }
                 store.release(ticket);
+                if fresh {
+                    let _ = std::fs::remove_file(&temp);
+                    return match poll {
+                        Poll::Failed(failure) if failure.detail == Detail::AlreadyExists => self
+                            .fail(
+                                ctx.session,
+                                &format!(
+                                    "{} is there already: open it, or type another name",
+                                    address::name(&address)
+                                ),
+                            ),
+                        Poll::Failed(failure) => self.fail(ctx.session, &failure.message),
+                        _ => {
+                            self.close();
+                            self.begin_open(ctx, address);
+                        }
+                    };
+                }
                 match poll {
                     Poll::Failed(failure) if failure.detail == Detail::AlreadyExists => {
                         let question = Question {
@@ -1069,7 +1216,7 @@ impl File {
             return self.go(&directory);
         }
         match purpose {
-            Purpose::SaveAs => {
+            Purpose::SaveAs | Purpose::New => {
                 self.go(&address::parent(&found).unwrap_or_default());
                 if let Some(panel) = self.panel() {
                     panel.name.set_text(&name);
@@ -1100,7 +1247,7 @@ impl File {
                 let Some(row) = panel.rows().get(index).cloned() else {
                     return;
                 };
-                if panel.purpose == Purpose::SaveAs {
+                if panel.purpose.names_a_file() {
                     panel.name.set_text(&row.name);
                     panel.error = None;
                 } else if !self.busy() {
@@ -1117,7 +1264,10 @@ impl File {
                     panel.open_field(Focus::Name);
                 }
             }
-            Act::Confirm => self.confirm_save_as(ctx),
+            Act::Confirm => match self.browser.as_ref().map(|b| b.purpose) {
+                Some(Purpose::New) => self.confirm_new(ctx),
+                _ => self.confirm_save_as(ctx),
+            },
             Act::Answer(index) => self.answer(ctx, index),
         }
     }
@@ -1128,11 +1278,12 @@ impl File {
             return Ok(true);
         }
         match command {
-            "file.open" if self.live.holds_stage() => {
+            "file.open" | "file.new" if self.live.holds_stage() => {
                 ctx.session.said =
                     Some("Leave the live session before opening another stage".into())
             }
             "file.open" => self.open_panel(Purpose::Open),
+            "file.new" => self.open_panel(Purpose::New),
             "file.save_as" => self.open_panel(Purpose::SaveAs),
             _ if !matches!(self.desk, Desk::Open(_)) => self.deferred = Some(command),
             _ => {
@@ -1195,6 +1346,7 @@ impl Tool for File {
 
     fn on_command(&mut self, ctx: &mut ToolContext<'_>, command: &str) -> Result<bool> {
         match command {
+            "file.new" => self.run(ctx, "file.new"),
             "file.open" => self.run(ctx, "file.open"),
             "file.save" => self.run(ctx, "file.save"),
             "file.save_as" => self.run(ctx, "file.save_as"),
@@ -1332,7 +1484,10 @@ impl Tool for File {
         match panel.text(input) {
             Typed::Editing => {}
             Typed::Cancel => self.close(),
-            Typed::Name => self.confirm_save_as(ctx),
+            Typed::Name => match self.panel().map(|p| p.purpose) {
+                Some(Purpose::New) => self.confirm_new(ctx),
+                _ => self.confirm_save_as(ctx),
+            },
             Typed::Address(text) => self.typed_address(ctx, &text),
         }
         Ok(true)
@@ -1808,6 +1963,7 @@ mod tests {
                 ids,
                 [
                     "file.open",
+                    "file.new",
                     "file.save",
                     "file.save_as",
                     "file.edit_text",
@@ -1823,6 +1979,7 @@ mod tests {
             ids,
             [
                 "file.open",
+                "file.new",
                 "file.save",
                 "file.save_as",
                 "file.edit_text",
@@ -2245,7 +2402,7 @@ mod tests {
         bench.frames(LOOK_EVERY as usize);
         assert!(bench.has("dirty=1"));
         let items = bench.tool.menu_items(&bench.session);
-        assert_eq!(items[0].children[1].label, "Save shot.usda");
+        assert_eq!(items[0].children[2].label, "Save shot.usda");
         bench.command("file.save").unwrap();
         assert!(matches!(&bench.requests[0], StageRequest::Save { layers } if layers.len() == 1));
         assert_eq!(bench.said(), "Saved 1 layer");
@@ -2271,6 +2428,65 @@ mod tests {
         bench.command("file.save").unwrap();
         assert_eq!(bench.requests.len(), 3);
         assert!(bench.has("panel=closed"));
+    }
+
+    #[test]
+    fn new_scene_writes_an_empty_stage_beside_and_opens_it() {
+        let mut bench = Bench::new("new_scene");
+        assert!(bench.command("file.new").unwrap());
+        assert!(
+            bench.has("panel=new at=shot name=shot.usda"),
+            "{}",
+            bench.line()
+        );
+        assert!(bench.drawn().iter().any(|t| t == "New scene"));
+        assert!(bench.drawn().iter().any(|t| t == "Create"));
+        // A name that is there already is refused: New never overwrites.
+        bench.tap("save");
+        assert!(bench.has("error=true"), "{}", bench.line());
+        assert!(bench.requests.is_empty());
+        bench.tap("name");
+        bench.type_text("take.usdc", false);
+        bench.tap("save");
+        assert!(bench.has("error=true") && bench.requests.is_empty());
+        // A bare name becomes a .usda beside the stage, and opens.
+        bench.tap("name");
+        bench.type_text("Arms_shot", true);
+        let made = bench.dir.join("shot/Arms_shot.usda");
+        let text = std::fs::read_to_string(&made).unwrap();
+        assert!(text.starts_with("#usda 1.0"), "{text}");
+        assert!(text.contains("startTimeCode = 1"), "{text}");
+        assert!(!text.contains("def "), "an empty stage: {text}");
+        let made = made.to_string_lossy().replace('\\', "/");
+        assert!(
+            bench
+                .requests
+                .iter()
+                .any(|r| matches!(r, StageRequest::Open { layer } if *layer == made)),
+            "{:?}",
+            bench.requests
+        );
+        assert!(bench.has("panel=closed"), "{}", bench.line());
+    }
+
+    #[test]
+    fn a_new_stage_keeps_the_open_stages_time_and_axis() {
+        let header = stage_header(
+            "#usda 1.0\n(\n    defaultPrim = \"Arm\"\n    metersPerUnit = 0.01\n    upAxis = \"Z\"\n)\n\ndef Xform \"Arm\" {}\n",
+        );
+        assert_eq!(header, ["metersPerUnit = 0.01", "upAxis = \"Z\""]);
+        let text = new_stage_text(
+            TimeRange {
+                start: 1.0,
+                end: 120.0,
+                fps: 24.0,
+            },
+            &header,
+        );
+        assert_eq!(
+            text,
+            "#usda 1.0\n(\n    endTimeCode = 120\n    metersPerUnit = 0.01\n    startTimeCode = 1\n    timeCodesPerSecond = 24\n    upAxis = \"Z\"\n)\n\n"
+        );
     }
 
     #[test]

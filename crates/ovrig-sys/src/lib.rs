@@ -2755,6 +2755,19 @@ extern "C" {
         start: f64,
         end: f64,
     ) -> ovrig_status_t;
+    pub fn ovrig_edit_add_sublayer(
+        edit: *mut ovrig_edit_t,
+        layer_index: u32,
+        asset: ovrig_str_t,
+        weakest: bool,
+    ) -> ovrig_status_t;
+    pub fn ovrig_edit_set_xform(
+        edit: *mut ovrig_edit_t,
+        prim: ovrig_path_id_t,
+        translate: *const f64,
+        rotate: *const f64,
+        scale: *const f64,
+    ) -> ovrig_status_t;
     pub fn ovrig_edit_set_active(
         edit: *mut ovrig_edit_t,
         prim: ovrig_path_id_t,

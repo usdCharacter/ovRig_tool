@@ -268,6 +268,31 @@ pub enum Command {
         /// The last frame, not before the first.
         end: f64,
     },
+    /// Adds a sublayer to a layer of the root layer's tree, whatever the
+    /// edit target (`ovrig_edit_add_sublayer`). A file that is not there
+    /// is made, empty. The edit target stays where it is.
+    AddSublayer {
+        /// The layer it goes in, by its place in the layer tree.
+        layer: u32,
+        /// The sublayer's path as the layer holds it, relative to it.
+        asset: String,
+        /// Whether it goes in weakest, below the other sublayers, and not
+        /// strongest, above them.
+        weakest: bool,
+    },
+    /// Sets a prim's transform in the edit target to a translate, a rotate
+    /// in degrees about X, then Y, then Z, and a scale
+    /// (`ovrig_edit_set_xform`). A negative scale on one axis mirrors it.
+    SetXform {
+        /// The prim.
+        prim: PathId,
+        /// Where it sits.
+        translate: [f64; 3],
+        /// Its turn, in degrees about X, then Y, then Z.
+        rotate: [f64; 3],
+        /// Its scale; one axis negative mirrors it.
+        scale: [f64; 3],
+    },
     /// Activates or deactivates a prim in the edit target
     /// (`ovrig_edit_set_active`).
     SetActive {

@@ -3556,6 +3556,61 @@ impl Scene for NullScene {
                         prim: PathId::INVALID,
                     });
                 }
+                Command::AddSublayer { .. } => {
+                    self.restore_silently(before);
+                    return Err(Error::new(
+                        Status::Unavailable,
+                        "the stand-in scene has a fixed layer stack",
+                    ));
+                }
+                Command::SetXform {
+                    prim,
+                    translate,
+                    rotate,
+                    scale,
+                } => {
+                    let all = translate.iter().chain(rotate).chain(scale);
+                    if all.clone().any(|v| !v.is_finite()) || scale.contains(&0.0) {
+                        self.restore_silently(before);
+                        return Err(Error::new(
+                            Status::InvalidArgument,
+                            "a transform needs finite values and no scale of 0",
+                        ));
+                    }
+                    let path = match self.path_text(*prim) {
+                        Ok(path) => path,
+                        Err(error) => {
+                            self.restore_silently(before);
+                            return Err(error);
+                        }
+                    };
+                    let ops = [
+                        ("xformOp:translate", "double3", translate),
+                        ("xformOp:rotateXYZ", "float3", rotate),
+                        ("xformOp:scale", "float3", scale),
+                    ];
+                    for (name, type_name, values) in ops {
+                        let attribute = self.intern(&format!("{path}.{name}"));
+                        if !self.declared.iter().any(|(a, _)| *a == attribute) {
+                            self.declared.push((attribute, type_name.to_string()));
+                        }
+                        self.values
+                            .insert((attribute, time_key(f64::NAN)), values.to_vec());
+                        self.value_layers.insert(attribute, self.edit_target);
+                    }
+                    let order = self.intern(&format!("{path}.xformOpOrder"));
+                    if !self.declared.iter().any(|(a, _)| *a == order) {
+                        self.declared.push((order, "token[]".to_string()));
+                    }
+                    self.texts.insert(
+                        order,
+                        "xformOp:translate xformOp:rotateXYZ xformOp:scale".to_string(),
+                    );
+                    changes.push(Change {
+                        kind: ChangeKind::Structure,
+                        prim: *prim,
+                    });
+                }
                 Command::SetActive { prim, active } => {
                     self.inactive.retain(|p| p != prim);
                     if !*active {
@@ -3690,6 +3745,14 @@ impl Scene for NullScene {
     }
 
     fn attribute_value(&self, attribute: PathId) -> Option<Vec<f64>> {
+        // A tuple's default reads whole, as the stage reads a vector.
+        if !self.overrides.contains_key(&attribute) {
+            if let Some(tuple) = self.values.get(&(attribute, time_key(f64::NAN))) {
+                if tuple.len() > 1 && self.demo_keys(attribute).is_empty() {
+                    return Some(tuple.clone());
+                }
+            }
+        }
         self.current(attribute).map(|v| vec![v])
     }
 

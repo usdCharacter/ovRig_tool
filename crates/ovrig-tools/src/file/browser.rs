@@ -57,9 +57,18 @@ pub enum Purpose {
     Open,
     /// Choose a directory and a name to save the root layer under.
     SaveAs,
+    /// Choose a directory and a name for a new, empty stage to open.
+    New,
     /// No browser: a question on its own, such as Save's about a file
     /// that changed on disk.
     Ask,
+}
+
+impl Purpose {
+    /// Whether the panel takes a file name: Save as's and New scene's.
+    pub fn names_a_file(self) -> bool {
+        matches!(self, Purpose::SaveAs | Purpose::New)
+    }
 }
 
 /// What a row of the list is.
@@ -204,7 +213,7 @@ pub struct Layout {
 /// Where the panel sits in `room`, and how many rows it shows: centred, as
 /// high as its rows need.
 pub fn panel_rect(room: Rect, purpose: Purpose) -> (Rect, usize) {
-    let save_bar = if purpose == Purpose::SaveAs {
+    let save_bar = if purpose.names_a_file() {
         FIELD + PAD
     } else {
         0.0
@@ -392,7 +401,7 @@ impl Browser {
         }
         let list = Rect::from_xywh(left, y, inner, ROW * rows as f32);
         y += list.height();
-        let (name, confirm) = if self.purpose == Purpose::SaveAs {
+        let (name, confirm) = if self.purpose.names_a_file() {
             y += PAD;
             let field = self
                 .name
@@ -622,6 +631,7 @@ impl Browser {
             match self.purpose {
                 Purpose::Open => "open",
                 Purpose::SaveAs => "save_as",
+                Purpose::New => "new",
                 Purpose::Ask => "ask",
             },
             if self.location.is_empty() {
@@ -642,7 +652,7 @@ impl Browser {
                 Focus::Name => "name",
             },
         );
-        if self.purpose == Purpose::SaveAs {
+        if self.purpose.names_a_file() {
             out.push_str(&format!(" name={}", word(self.name.text())));
         }
         for row in self.rows().iter().take(60) {
@@ -838,6 +848,7 @@ impl Browser {
         let title = match self.purpose {
             Purpose::Open => "Open",
             Purpose::SaveAs => "Save as",
+            Purpose::New => "New scene",
             Purpose::Ask => "File",
         };
         let at = Vec2::new(panel.min.x + PAD + 6.0, panel.min.y + 13.0);
@@ -867,7 +878,12 @@ impl Browser {
 
         if let (Some(name), Some(confirm)) = (&layout.name, layout.confirm) {
             Self::draw_field(list, &self.name, name, self.focus == Focus::Name);
-            Self::draw_button(list, confirm, "Save", true, free);
+            let label = if self.purpose == Purpose::New {
+                "Create"
+            } else {
+                "Save"
+            };
+            Self::draw_button(list, confirm, label, true, free);
         }
         let (text, colour) = match (&self.busy, &self.error) {
             (Some(busy), _) => (busy.clone(), theme::ACTIVE),

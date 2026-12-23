@@ -10,12 +10,22 @@
 //! unsaved edits. The marking menu carries the same two acts for pen and
 //! touch, and every workspace shows a badge naming the edit target.
 //!
+//! New layer, on the same menu, splits work into layers: a form under the
+//! tree takes a file name, and a new, empty layer of that name is made
+//! beside the edit target's file and sublayered inside it, on top of its
+//! other sublayers or, toggled, under them, as one undo step. The new
+//! layer becomes the edit target, so what is authored next goes there.
+//! A name already in the stack, or a file that is not a USD layer, is
+//! refused on the form.
+//!
 //! Replaces: layerStackModel, layerStackUI.
 
 use crate::{Tool, ToolContext, ToolInfo};
-use ovrig_core::{Session, TextOpen};
-use ovrig_input::Gesture;
-use ovrig_overlay::{layers, theme, Anchor, Hud, MenuItem};
+use ovrig_core::{Command, Session, TextOpen, Transaction};
+use ovrig_input::{Gesture, TextInput};
+use ovrig_overlay::{
+    layers, theme, Anchor, FieldHit, Hud, MenuItem, TextField, TextFieldLayout, TextOutcome,
+};
 use ovrig_scene::Scene;
 use ovrig_types::draw::DrawList;
 use ovrig_types::{font, LayerInfo, Rect, Result, Rgba, Vec2};
@@ -142,6 +152,231 @@ pub fn target(scene: &mut dyn Scene, session: &mut Session, index: usize) -> Res
     Ok(())
 }
 
+/// The New layer form: the name of a layer to make inside the edit target.
+#[derive(Clone, Debug)]
+pub struct NewLayer {
+    /// The layer it goes in, by its place in the tree: the edit target.
+    pub parent: usize,
+    parent_name: String,
+    /// The name being typed.
+    pub field: TextField,
+    /// Whether it goes under the parent's other sublayers, not on top.
+    pub weakest: bool,
+    /// Why the name will not do.
+    pub note: Option<String>,
+}
+
+/// Where the form's parts sit.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NewLayerLayout {
+    /// The field.
+    pub field: TextFieldLayout,
+    /// The on top or underneath toggle.
+    pub place: Rect,
+    /// Cancel.
+    pub cancel: Rect,
+    /// Add.
+    pub add: Rect,
+    /// The line for the note.
+    pub note: Rect,
+    /// Everything.
+    pub panel: Rect,
+}
+
+/// What a tap on the form lands on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FormHit {
+    /// The field.
+    Field,
+    /// The place toggle.
+    Place,
+    /// Cancel.
+    Cancel,
+    /// Add.
+    Add,
+    /// Elsewhere on the form.
+    Panel,
+}
+
+const BUTTON: f32 = 70.0;
+
+/// The file name a typed name makes: `.usda` when it has no extension.
+/// Refused with the reason when it is no name for a layer of its own, or
+/// a layer of that name is in the stack.
+pub fn layer_name(typed: &str, layers: &[LayerInfo]) -> std::result::Result<String, String> {
+    let typed = typed.trim();
+    if typed.is_empty() {
+        return Err("Type a name for the layer".into());
+    }
+    if typed.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|']) {
+        return Err("A layer name cannot hold / \\ : * ? \" < > |".into());
+    }
+    let name = match typed.rsplit_once('.') {
+        Some((stem, kind)) if !stem.is_empty() => {
+            if !["usda", "usd", "usdc"].contains(&kind.to_ascii_lowercase().as_str()) {
+                return Err("A layer is a .usda, .usd or .usdc file".into());
+            }
+            typed.to_string()
+        }
+        _ => format!("{typed}.usda"),
+    };
+    if layers.iter().any(|l| l.name.eq_ignore_ascii_case(&name)) {
+        return Err(format!("{name} is in the stack already"));
+    }
+    Ok(name)
+}
+
+impl NewLayer {
+    /// A form for a layer inside `layers[parent]`.
+    pub fn new(parent: usize, layers: &[LayerInfo]) -> NewLayer {
+        let parent_name = layers.get(parent).map_or(String::new(), |l| l.name.clone());
+        NewLayer {
+            parent,
+            field: TextField::new(&format!("New layer inside {parent_name}"), ""),
+            parent_name,
+            weakest: false,
+            note: None,
+        }
+    }
+
+    /// Lays the form out under the tree's panel.
+    pub fn layout(&self, tree: Rect) -> NewLayerLayout {
+        let field = self
+            .field
+            .layout(Vec2::new(tree.min.x, tree.max.y + 8.0), WIDTH + 60.0);
+        let top = field.panel.max.y;
+        let x = field.field.min.x;
+        let right = field.field.max.x;
+        let add = Rect::from_xywh(right - BUTTON, top, BUTTON, ROW + 4.0);
+        let cancel = Rect::from_xywh(right - BUTTON * 2.0 - 6.0, top, BUTTON, ROW + 4.0);
+        let place = Rect::from_xywh(x, top, cancel.min.x - x - 6.0, ROW + 4.0);
+        let note = Rect::from_xywh(x, top + ROW + 8.0, right - x, ROW);
+        let bottom = if self.note.is_some() {
+            note.max.y
+        } else {
+            add.max.y
+        };
+        let panel = Rect::from_xywh(
+            field.panel.min.x,
+            field.panel.min.y,
+            WIDTH + 60.0,
+            bottom - field.panel.min.y + 6.0,
+        );
+        NewLayerLayout {
+            field,
+            place,
+            cancel,
+            add,
+            note,
+            panel,
+        }
+    }
+
+    /// What `point` lands on.
+    pub fn hit(layout: &NewLayerLayout, point: Vec2) -> Option<FormHit> {
+        if !layout.panel.contains(point) {
+            return None;
+        }
+        Some(if layout.add.contains(point) {
+            FormHit::Add
+        } else if layout.cancel.contains(point) {
+            FormHit::Cancel
+        } else if layout.place.contains(point) {
+            FormHit::Place
+        } else if matches!(TextField::hit(&layout.field, point), Some(FieldHit::Field)) {
+            FormHit::Field
+        } else {
+            FormHit::Panel
+        })
+    }
+
+    fn place_text(&self) -> String {
+        if self.weakest {
+            format!("Under {}'s others", self.parent_name)
+        } else {
+            "On top (strongest)".to_string()
+        }
+    }
+
+    fn draw(&self, list: &mut DrawList, layout: &NewLayerLayout) {
+        list.rect(layout.panel, 8.0, theme::PANEL, theme::NONE, LAYER);
+        self.field.draw(list, &layout.field, LAYER);
+        let button = |list: &mut DrawList, rect: Rect, text: &str, colour: Rgba| {
+            list.rect(rect, 4.0, theme::NONE, theme::LINE, LAYER + 1);
+            let text = font::fit(text, rect.width() - 12.0, 13.0);
+            list.text(
+                Vec2::new(rect.min.x + 8.0, rect.min.y + 7.0),
+                13.0,
+                colour,
+                &text,
+                LAYER + 2,
+            );
+        };
+        button(list, layout.place, &self.place_text(), theme::TEXT);
+        button(list, layout.cancel, "Cancel", DIM);
+        let colour = if self.note.is_some() {
+            DIM
+        } else {
+            theme::ACTIVE
+        };
+        button(list, layout.add, "Add", colour);
+        if let Some(note) = &self.note {
+            let text = font::fit(note, layout.note.width() - 4.0, 12.0);
+            list.text(
+                Vec2::new(layout.note.min.x + 2.0, layout.note.min.y + 5.0),
+                12.0,
+                WARN,
+                &text,
+                LAYER + 2,
+            );
+        }
+    }
+}
+
+const WARN: Rgba = Rgba::new(0.95, 0.62, 0.18, 1.0);
+
+/// Makes the layer the form names inside its parent, as one undo step,
+/// and makes it the edit target. Refused, with the reason on the form,
+/// when the name will not do or the scene cannot make it.
+pub fn add_layer(
+    form: &mut NewLayer,
+    scene: &mut dyn Scene,
+    session: &mut Session,
+) -> Option<String> {
+    let layers = scene.layer_tree();
+    let name = match layer_name(form.field.text(), &layers) {
+        Ok(name) => name,
+        Err(why) => {
+            form.note = Some(why);
+            return None;
+        }
+    };
+    let label = format!("New layer {name}");
+    let applied = scene.apply(&Transaction {
+        label: label.clone(),
+        commands: vec![Command::AddSublayer {
+            layer: form.parent as u32,
+            asset: format!("./{name}"),
+            weakest: form.weakest,
+        }],
+    });
+    if let Err(error) = applied {
+        form.note = Some(error.message);
+        return None;
+    }
+    session.history.record(label);
+    let layers = scene.layer_tree();
+    if let Some(index) = layers
+        .iter()
+        .position(|l| l.parent == Some(form.parent) && l.name == name)
+    {
+        if let Err(error) = target(scene, session, index) {
+            session.said = Some(error.message);
+        }
+    }
+    Some(name)
+}
+
 /// The tool. The tree is read when the stage's structure changes, after
 /// the tool's own acts and every frame the tree shows, since unsaved-edit
 /// marks change with any edit.
@@ -155,6 +390,8 @@ struct LayerStack {
     /// What the layers were read at: the structure, the edits and the
     /// saves, each of which moves a layer's unsaved mark.
     epoch: Option<(u64, u64, u64)>,
+    /// The New layer form, while it is open.
+    form: Option<NewLayer>,
 }
 
 /// The longest between two taps on the Edits notch that open the edit
@@ -162,6 +399,41 @@ struct LayerStack {
 const DOUBLE_TAP: f64 = 0.4;
 
 impl LayerStack {
+    fn open_form(&mut self, session: &mut Session) {
+        match self.layers.iter().position(|l| l.edit_target) {
+            Some(parent) => self.form = Some(NewLayer::new(parent, &self.layers)),
+            None => {
+                session.said =
+                    Some("A new layer goes inside the edit target, and there is none".into())
+            }
+        }
+    }
+
+    fn submit(&mut self, ctx: &mut ToolContext<'_>) {
+        let Some(form) = self.form.as_mut() else {
+            return;
+        };
+        if add_layer(form, ctx.scene, ctx.session).is_some() {
+            self.form = None;
+        }
+        self.refresh(ctx.scene, ctx.session, true);
+    }
+
+    fn form_tap(&mut self, ctx: &mut ToolContext<'_>, point: Vec2) -> bool {
+        let tree = panel_rect(ctx.view.rect, self.layers.len());
+        let Some(form) = self.form.as_mut() else {
+            return false;
+        };
+        match NewLayer::hit(&form.layout(tree), point) {
+            None => return false,
+            Some(FormHit::Place) => form.weakest = !form.weakest,
+            Some(FormHit::Cancel) => self.form = None,
+            Some(FormHit::Add) => self.submit(ctx),
+            Some(FormHit::Field | FormHit::Panel) => {}
+        }
+        true
+    }
+
     /// A tap on the Edits notch is its own; a second soon after the first
     /// opens the layer edits go to in the text editor.
     fn notch_gesture(&mut self, ctx: &mut ToolContext<'_>, gesture: &Gesture) -> Result<bool> {
@@ -285,6 +557,7 @@ impl Tool for LayerStack {
             vec![
                 MenuItem::submenu("layer_stack.target", "Edit target", targets),
                 MenuItem::submenu("layer_stack.mute", "Mute", mutes),
+                MenuItem::new("layer_stack.new", "New layer\u{2026}"),
             ],
         )]
     }
@@ -293,6 +566,11 @@ impl Tool for LayerStack {
         let Some(rest) = command.strip_prefix("layer_stack.") else {
             return Ok(false);
         };
+        if rest == "new" {
+            self.refresh(ctx.scene, ctx.session, true);
+            self.open_form(ctx.session);
+            return Ok(true);
+        }
         let (act, index) = match rest.split_once('.') {
             Some((act, index)) => match index.parse::<usize>() {
                 Ok(index) => (act, index),
@@ -318,6 +596,9 @@ impl Tool for LayerStack {
             return Ok(false);
         };
         self.refresh(ctx.scene, ctx.session, true);
+        if self.form_tap(ctx, *position) {
+            return Ok(true);
+        }
         match hit(ctx.view.rect, &self.layers, *position) {
             None => return Ok(false),
             Some(Hit::Panel) => {}
@@ -332,13 +613,95 @@ impl Tool for LayerStack {
         Ok(true)
     }
 
+    fn wants_text(&self) -> bool {
+        self.form.is_some()
+    }
+
+    fn on_text(&mut self, ctx: &mut ToolContext<'_>, input: &TextInput) -> Result<bool> {
+        let Some(form) = self.form.as_mut() else {
+            return Ok(false);
+        };
+        match form.field.apply(input) {
+            TextOutcome::Editing => {
+                form.note = None;
+            }
+            TextOutcome::Submitted(_) => self.submit(ctx),
+            TextOutcome::Cancelled => self.form = None,
+        }
+        Ok(true)
+    }
+
+    /// `row:NAME` for a layer's row (a tap makes it the edit target),
+    /// `dot:NAME` for its mute dot, and on the New layer form `form:name`,
+    /// `form:place`, `form:cancel` and `form:add`.
+    fn target(&mut self, pane: Rect, what: &str) -> Option<Vec2> {
+        let centre = |r: Rect| Vec2::new((r.min.x + r.max.x) * 0.5, (r.min.y + r.max.y) * 0.5);
+        let panel = panel_rect(pane, self.layers.len());
+        if let Some(part) = what.strip_prefix("form:") {
+            let layout = self.form.as_ref()?.layout(panel);
+            return Some(match part {
+                "name" => centre(layout.field.field),
+                "place" => centre(layout.place),
+                "cancel" => centre(layout.cancel),
+                "add" => centre(layout.add),
+                _ => return None,
+            });
+        }
+        let (kind, name) = what.split_once(':')?;
+        let index = self.layers.iter().position(|l| l.name == name)?;
+        let row = row_rect(panel, index);
+        match kind {
+            "row" => Some(Vec2::new(
+                dot_center(row, &self.layers[index]).x + DOT + 60.0,
+                centre(row).y,
+            )),
+            "dot" => Some(dot_center(row, &self.layers[index])),
+            _ => None,
+        }
+    }
+
+    /// `target=NAME` (the edit target), `layers=N`, `layer=NAME@DEPTH` for
+    /// each, strongest first, `unsaved=NAME` for each with unsaved edits,
+    /// and `form=open|none`, with `note=yes` when the form refuses.
+    fn describe(&self) -> Option<String> {
+        let mut words = vec![
+            format!(
+                "target={}",
+                edit_target_name(&self.layers).unwrap_or("none")
+            ),
+            format!("layers={}", self.layers.len()),
+        ];
+        for layer in &self.layers {
+            words.push(format!("layer={}@{}", layer.name, layer.depth));
+            if layer.dirty {
+                words.push(format!("unsaved={}", layer.name));
+            }
+        }
+        words.push(format!(
+            "form={}",
+            if self.form.is_some() { "open" } else { "none" }
+        ));
+        if self.form.as_ref().is_some_and(|f| f.note.is_some()) {
+            words.push("note=yes".into());
+        }
+        Some(words.join(" "))
+    }
+
     fn draw(&mut self, ctx: &mut ToolContext<'_>, viewport: &mut Viewport) -> Result<()> {
         let tree = ctx.session.workspace == TREE_WORKSPACE;
         self.refresh(ctx.scene, ctx.session, tree);
+        if !tree {
+            self.form = None;
+        }
         if tree && !self.layers.is_empty() {
             let panel = panel_rect(viewport.rect, self.layers.len());
             let mut list = std::mem::take(&mut viewport.editor_overlay);
             self.draw_tree(&mut list, panel);
+            if let Some(form) = &self.form {
+                let layout = form.layout(panel);
+                form.draw(&mut list, &layout);
+                viewport.claims.push(layout.panel);
+            }
             viewport.editor_overlay = list;
             viewport.claims.push(panel);
             return Ok(());
@@ -439,6 +802,122 @@ mod tests {
         } else {
             Vec2::new(row.max.x - 20.0, row.min.y + ROW * 0.5)
         }
+    }
+
+    fn command(tool: &mut Box<dyn Tool>, scene: &mut NullScene, session: &mut Session, id: &str) {
+        assert!(tool
+            .on_command(
+                &mut ToolContext {
+                    session,
+                    scene,
+                    view: &Default::default(),
+                },
+                id,
+            )
+            .unwrap());
+    }
+
+    fn typed(tool: &mut Box<dyn Tool>, scene: &mut NullScene, session: &mut Session, text: &str) {
+        let mut ctx = ToolContext {
+            session,
+            scene,
+            view: &Default::default(),
+        };
+        assert!(tool.wants_text());
+        tool.on_text(&mut ctx, &TextInput::Insert(text.into()))
+            .unwrap();
+    }
+
+    #[test]
+    fn a_layer_name_gets_usda_and_must_be_new_to_the_stack() {
+        let mut scene = NullScene::new();
+        let layers = scene.layer_tree();
+        assert_eq!(
+            layer_name(" CyborgArm_rig ", &layers).unwrap(),
+            "CyborgArm_rig.usda"
+        );
+        assert_eq!(layer_name("deform.usdc", &layers).unwrap(), "deform.usdc");
+        assert!(layer_name("", &layers).is_err());
+        assert!(layer_name("rigs/arm", &layers).is_err());
+        assert!(layer_name("notes.txt", &layers).is_err());
+        assert_eq!(
+            layer_name("Anim.usda", &layers).unwrap_err(),
+            "Anim.usda is in the stack already"
+        );
+        assert_eq!(
+            layer_name("anim", &layers).unwrap_err(),
+            "anim.usda is in the stack already"
+        );
+    }
+
+    #[test]
+    fn new_layer_opens_a_form_under_the_tree_for_the_edit_target() {
+        let mut scene = NullScene::new();
+        let mut session = in_tree(&scene);
+        let mut tool = tool();
+        run(&mut tool, &mut scene, &mut session);
+        let items = tool.menu_items(&session);
+        assert!(items[0].children.iter().any(|i| i.id == "layer_stack.new"));
+        command(&mut tool, &mut scene, &mut session, "layer_stack.new");
+        assert!(tool.wants_text());
+        let line = tool.describe().unwrap();
+        assert!(
+            line.contains("target=shot.usda") && line.contains("form=open"),
+            "{line}"
+        );
+        assert!(line.contains("layer=rig_face.usda@2"), "{line}");
+        let (viewport, pane) = run(&mut tool, &mut scene, &mut session);
+        assert_eq!(viewport.claims.len(), 2, "the form claims its panel too");
+        let drawn = |viewport: &Viewport| -> Vec<String> {
+            let list = &viewport.editor_overlay;
+            list.prims
+                .iter()
+                .filter(|p| p.kind == ovrig_types::draw::PrimKind::Text)
+                .map(|p| list.text[p.first as usize..(p.first + p.count) as usize].to_string())
+                .collect()
+        };
+        assert!(drawn(&viewport)
+            .iter()
+            .any(|t| t == "New layer inside shot.usda"));
+        assert!(drawn(&viewport).iter().any(|t| t == "On top (strongest)"));
+        // The place toggle flips; a name in the stack is refused on the form.
+        let place = tool.target(pane, "form:place").unwrap();
+        assert!(tap(&mut tool, &mut scene, &mut session, pane, place));
+        let (viewport, _) = run(&mut tool, &mut scene, &mut session);
+        assert!(drawn(&viewport)
+            .iter()
+            .any(|t| t.starts_with("Under shot.usda")));
+        typed(&mut tool, &mut scene, &mut session, "anim");
+        let add = tool.target(pane, "form:add").unwrap();
+        assert!(tap(&mut tool, &mut scene, &mut session, pane, add));
+        assert!(tool.describe().unwrap().contains("note=yes"));
+        let (viewport, _) = run(&mut tool, &mut scene, &mut session);
+        assert!(drawn(&viewport)
+            .iter()
+            .any(|t| t.contains("in the stack already")));
+        // Cancel closes it; so does leaving the workspace.
+        let cancel = tool.target(pane, "form:cancel").unwrap();
+        assert!(tap(&mut tool, &mut scene, &mut session, pane, cancel));
+        assert!(!tool.wants_text());
+        command(&mut tool, &mut scene, &mut session, "layer_stack.new");
+        session.workspace = "rig.rig";
+        run(&mut tool, &mut scene, &mut session);
+        assert!(!tool.wants_text());
+    }
+
+    #[test]
+    fn a_layer_row_and_dot_are_script_targets() {
+        let mut scene = NullScene::new();
+        let mut session = in_tree(&scene);
+        let mut tool = tool();
+        let (_, pane) = run(&mut tool, &mut scene, &mut session);
+        let row = tool.target(pane, "row:rig_face.usda").unwrap();
+        assert!(tap(&mut tool, &mut scene, &mut session, pane, row));
+        assert!(tool.describe().unwrap().contains("target=rig_face.usda"));
+        let dot = tool.target(pane, "dot:rig.usda").unwrap();
+        assert!(tap(&mut tool, &mut scene, &mut session, pane, dot));
+        assert!(scene.layer_tree()[2].muted);
+        assert!(tool.target(pane, "row:nothing.usda").is_none());
     }
 
     #[test]

@@ -18,7 +18,8 @@
 //! strongest (prepend) or weakest (append) in its list op.
 //!
 //! Replaces: compositionArcsModel, compositionArcsUI, outlinerArcMenu.
-//! Editing an arc in place, sublayers and relocates are still to come.
+//! Editing an arc in place and relocates are still to come; a new
+//! sublayer is made from the Layers menu (New layer).
 
 use crate::{Tool, ToolContext, ToolInfo};
 use ovrig_core::{Command, Session, Transaction};
