@@ -51,11 +51,14 @@ SMOOTH = 0.35         # seconds: how gently the view moves
 # pointer passes there; shown STEP_HOLD seconds, or while the step is done.
 STEP_TOP = 86
 STEP_HOLD = 6.0
-# A card's names and numbers go in a band under the picture, made this much
-# smaller while the card shows, so the card covers nothing of the app.
-CARD_SHRINK = 0.8
+# A card's names and numbers go in a box over the picture, which stays its
+# full size all the time (a picture that shrank to make room read as a zoom
+# out and back in): at the bottom left above the timeline, or under the
+# title while the pointer works down there. It takes at most CARD_MAX_H of
+# the frame's height.
 CARD_PAD = 14
 CARD_GAP = 40
+CARD_MAX_H = 0.26
 
 
 def font(size):
@@ -128,7 +131,7 @@ def step_box(text, step_font, size, top):
 def card_lines(card, card_font, room, room_h):
     """A card's heading and rows of cells (split by ;), with each column's
     width, in a font no bigger than card_font that fits `room` across and
-    `room_h` down: the band under the picture holds them."""
+    `room_h` down: the card's box holds them."""
     d = ImageDraw.Draw(Image.new("RGB", (8, 8)))
     rows = [[c.strip() for c in line.split(";")] for line in card[1:]]
     cols = max((len(r) for r in rows), default=0)
@@ -144,33 +147,44 @@ def card_lines(card, card_font, room, room_h):
         size -= 1
 
 
-def overlay(im, rec, title, card, fonts, steps, shrink, step_top):
+def card_box(card, card_font, size, top):
+    """Where a card goes over the picture: its font, rows, column widths and
+    box, at the bottom left above the timeline, or with `top` under the
+    title, where the pointer is not."""
+    w, h = size
+    f, rows, widths, box_h = card_lines(card, card_font, w - 48 - 2 * CARD_PAD, round(h * CARD_MAX_H))
+    d = ImageDraw.Draw(Image.new("RGB", (8, 8)))
+    across = max(sum(widths) + CARD_GAP * max(0, len(widths) - 1), d.textlength(card[0], font=f))
+    y0 = STEP_TOP if top else h - TIMELINE_HEIGHT - 16 - box_h
+    return f, rows, widths, (24, y0, 24 + across + 2 * CARD_PAD, y0 + box_h)
+
+
+def overlay(im, rec, title, card, fonts, steps, card_top, step_top):
     """The words over the frame, after any zoom: the title, the key
-    caption, and with --steps the step, the card and the speed. With a
-    card the picture is `shrink` of its size at the top, and the card sits
-    in the band under it, so it hides nothing of the app."""
+    caption, and with --steps the step, the card and the speed. A card is a
+    box over the full-size picture (see card_box)."""
     big, step_font, card_font = fonts
     w, h = im.size
     d = ImageDraw.Draw(im, "RGBA")
-    picture_h = round(h * shrink)
     caption_y = h - TIMELINE_HEIGHT - 86
     if title:
         d.rounded_rectangle([24, 20, 24 + d.textlength(title, font=big) + 32, 74],
                             12, fill=(10, 12, 16, 200))
         d.text((40, 28), title, font=big, fill=(255, 255, 255, 255))
-    if steps and card and shrink < 0.999:
-        caption_y = picture_h - 70
-        card_font, rows, widths, box_h = card_lines(card, card_font, w - 48, h - picture_h - 8)
-        if h - picture_h >= box_h + 8:
-            line = card_font.size + 12
-            y0 = picture_h + (h - picture_h - box_h) // 2 + CARD_PAD
-            d.text((24, y0), card[0], font=card_font, fill=(255, 214, 90, 255))
-            for n, r in enumerate(rows):
-                x = 24
-                for c, cell in enumerate(r):
-                    d.text((x, y0 + line * (n + 1)), cell, font=card_font,
-                           fill=(255, 255, 255, 255) if c == 0 else (205, 220, 235, 255))
-                    x += widths[c] + CARD_GAP
+    if steps and card:
+        f, rows, widths, box = card_box(card, card_font, (w, h), card_top)
+        d.rounded_rectangle(box, 14, fill=(10, 12, 16, 215))
+        line = f.size + 12
+        x0, y0 = box[0] + CARD_PAD, box[1] + CARD_PAD
+        d.text((x0, y0), card[0], font=f, fill=(255, 214, 90, 255))
+        for n, r in enumerate(rows):
+            x = x0
+            for c, cell in enumerate(r):
+                d.text((x, y0 + line * (n + 1)), cell, font=f,
+                       fill=(255, 255, 255, 255) if c == 0 else (205, 220, 235, 255))
+                x += widths[c] + CARD_GAP
+        if not card_top:
+            caption_y = box[1] - 70
     elif steps and rec.get("step"):
         text = rec["step"].replace(" > ", " \u203a ")
         f, box = step_box(text, step_font, (w, h), step_top)
@@ -179,9 +193,8 @@ def overlay(im, rec, title, card, fonts, steps, shrink, step_top):
     if steps and rec.get("speed"):
         text = f"{rec['speed']}x speed"
         tw = d.textlength(text, font=big)
-        # Beside the smaller picture, or else at the top in the middle.
-        side = (w - round(w * shrink)) / 2
-        x0 = w - side + (side - tw - 40) / 2 if side >= tw + 52 else (w - tw) / 2 - 20
+        # At the top in the middle.
+        x0 = (w - tw) / 2 - 20
         d.rounded_rectangle([x0, 16, x0 + tw + 40, 70], 12, fill=(10, 12, 16, 215))
         d.text((x0 + 20, 24), text, font=big, fill=(255, 214, 90, 255))
     if rec.get("caption") and not (steps and rec.get("speed") and rec["caption"].endswith("x speed")):
@@ -191,17 +204,6 @@ def overlay(im, rec, title, card, fonts, steps, shrink, step_top):
         d.rounded_rectangle([x0, caption_y, x0 + tw + 44, caption_y + 56], 14, fill=(10, 12, 16, 215))
         d.text((x0 + 22, caption_y + 8), text, font=big, fill=(255, 214, 90, 255))
     return im
-
-
-def eased(target, tau):
-    """target, moved toward gently both ways (tau seconds)."""
-    a = 1.0 - math.exp(-1.0 / (FPS * tau))
-    out = list(target)
-    for k in range(1, len(out)):
-        out[k] = out[k - 1] + (out[k] - out[k - 1]) * a
-    for k in range(len(out) - 2, -1, -1):
-        out[k] = out[k + 1] + (out[k] - out[k + 1]) * a
-    return out
 
 
 def step_places(frames, at, shown, size, step_font):
@@ -245,6 +247,40 @@ def step_places(frames, at, shown, size, step_font):
                 show[j], top[j] = True, up
         k = end
     return show, top
+
+
+def card_places(frames, at, shown, size, cards, card_font):
+    """--steps: for each output frame, whether its card goes under the
+    title: it does for all of a card's time if the pointer, where the frame
+    shows it, passes under the card at the bottom less often there."""
+    w, h = size
+    view_h = h - TIMELINE_HEIGHT
+    top = [False] * len(at)
+    k = 0
+    while k < len(at):
+        index = frames[at[k]].get("card")
+        end = k
+        while end < len(at) and frames[at[end]].get("card") == index:
+            end += 1
+        if index is not None and index < len(cards):
+            spots = []
+            for j in range(k, end):
+                cur = frames[at[j]].get("cursor")
+                if cur:
+                    cx, cy, vw = shown[j]
+                    z = w / vw
+                    spots.append(((cur[0] * w - cx) * z + w / 2, (cur[1] * view_h - cy) * z + h / 2))
+
+            def under(on_top):
+                x0, y0, x1, y1 = card_box(cards[index], card_font, size, on_top)[3]
+                return sum(1 for x, y in spots if x0 - 30 <= x <= x1 + 30 and y0 - 30 <= y <= y1 + 30)
+
+            low = under(False)
+            up = low > 0 and under(True) < low
+            for j in range(k, end):
+                top[j] = up
+        k = end
+    return top
 
 
 def views(frames, starts, durations, size, total):
@@ -407,11 +443,11 @@ def lesson(seg, frames, meta, a):
         "-preset", "slow", "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart",
         "-shortest", out], stdin=subprocess.PIPE)
     at = [min(len(frames) - 1, max(0, bisect.bisect_right(starts, (k + 0.5) / FPS) - 1)) for k in range(count)]
-    shrink = eased([CARD_SHRINK if a.steps and frames[i].get("card") is not None else 1.0 for i in at], 0.25)
     if a.steps:
         step_show, step_top = step_places(frames, at, shown, size, fonts[1])
+        card_top = card_places(frames, at, shown, size, cards, fonts[2])
     else:
-        step_show, step_top = [False] * count, [False] * count
+        step_show, step_top, card_top = [False] * count, [False] * count, [False] * count
     held, base, last_key, last_bytes = None, None, None, None
     for k in range(count):
         t = (k + 0.5) / FPS
@@ -422,22 +458,16 @@ def lesson(seg, frames, meta, a):
         cx, cy, vw = shown[k]
         show_title = title if t < 2.0 else None
         card = cards[rec["card"]] if rec.get("card") is not None and rec["card"] < len(cards) else None
-        s = 1.0 if shrink[k] > 0.995 else shrink[k]
-        key = (i, round(cx * 2), round(cy * 2), round(vw * 2), show_title is None, round(s * 400),
-               step_show[k], step_top[k])
+        key = (i, round(cx * 2), round(cy * 2), round(vw * 2), show_title is None,
+               card_top[k], step_show[k], step_top[k])
         if key != last_key:
             if vw >= size[0] - 0.5:
                 im = base.copy()
             else:
                 vh = vw * size[1] / size[0]
                 im = base.resize(size, Image.BICUBIC, box=(cx - vw / 2, cy - vh / 2, cx + vw / 2, cy + vh / 2))
-            if s < 1.0:
-                small_w, small_h = round(size[0] * s), round(size[1] * s)
-                canvas = Image.new("RGB", size, (14, 16, 20))
-                canvas.paste(im.resize((small_w, small_h), Image.BICUBIC), ((size[0] - small_w) // 2, 0))
-                im = canvas
             shown_rec = rec if step_show[k] else {**rec, "step": None}
-            im = overlay(im, shown_rec, show_title, card, fonts, a.steps, s, step_top[k])
+            im = overlay(im, shown_rec, show_title, card, fonts, a.steps, card_top[k], step_top[k])
             last_key, last_bytes = key, im.tobytes()
         if k == min(count - 1, 3 * FPS):
             # The poster is the picture at 3 s, whether or not it changed there.

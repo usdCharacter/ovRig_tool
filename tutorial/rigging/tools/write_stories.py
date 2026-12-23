@@ -383,7 +383,7 @@ SPED = 4  # how much faster the fingers after the index play
 
 
 def finger_card(spec):
-    """The box of a sped-up finger's names and numbers, under the picture
+    """The box of a sped-up finger's names and numbers, over the picture
     while it is made: a row per control, its rest values and its joint
     (cells split by ;, see assemble.py)."""
     name, joints, prox, mid, tip = spec

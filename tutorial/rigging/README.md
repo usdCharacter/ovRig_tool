@@ -69,7 +69,7 @@ The kit uses the animation course's tools as they are:
    `Index > ProxCtrl`, `Index > ProxCtrl > MidCtrl` and
    `Index > ProxCtrl > MidCtrl > TipCtrl`, and each constraint's joint
    brought in and wired to its moves pin. Middle, ring, pinky and the
-   thumb follow at 4x speed, each with a box under the picture of its
+   thumb follow at 4x speed, each with a box over the picture of its
    rest values and joints (the same box is in the page's written steps).
    The thumb fits the same class: its `ProxCtrl` is its base, on
    `Thumb_Metacarpal`, with all six rest values. The rings are set once,
@@ -153,7 +153,7 @@ The kit uses the animation course's tools as they are:
    forearm picks `ElbowCtrl`, ry 60, undo. Unrecorded, back to Rig: Rig
    with nothing selected.
 7. **The cyborg arm in motion.** Keys a move in the graph on camera, at
-   4x speed with the keys in a box under the picture (three boxes, also
+   4x speed with the keys in a box over the picture (three boxes, also
    in the page's written steps): shoulder avars ry 0, 30, 10, 0 at 1, 40, 90,
    120; elbow adds 45 at 90 and 0 at 120 to lesson 5's keys; wrist avars rx
    0, 25, -20, 20, 0 at 1, 30, 60, 90, 120 (the hand dips first, then
@@ -206,7 +206,9 @@ and the frames out of git.
 6. **Assemble.** `python T/assemble.py --frames D:/ovrig_rig_frames --build R/build --voice R/build/voice --out R/site --steps --crf 20 --max-mb 30`
    `--steps` writes each step at the bottom left as it happens (or at
    the top while the pointer works down there), and the boxes of a
-   sped-up stretch go in a band under the picture. Leave `--zoom` off:
+   sped-up stretch go over the picture the same way, which stays its full
+   size (it no longer shrinks to make room for them, which read as a zoom
+   out and back in). Leave `--zoom` off:
    moving in and out on the pointer's work was hard to watch, so the
    videos show the whole window all the way through, and the step box
    writes out every name the pointer works on. `--max-mb 30` keeps
