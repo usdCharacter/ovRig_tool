@@ -180,3 +180,14 @@ until tool file unapplied=0
 tap file text:close
 wait 2
 expect tool file editor=closed
+
+# The x on the grip's line closes a panel in a window of its own too.
+command file.edit_text
+until tool file editor=open line=over_"ElbowFK"
+pull file text:grip 0.25 0.05
+wait 3
+window text
+tap file text:close
+wait 3
+window main
+expect tool file editor=closed

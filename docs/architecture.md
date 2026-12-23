@@ -474,7 +474,7 @@ other hosts; ovRig does not link it.
 | `ovrig_render_write_points` / `write_xforms` | the two halves of `publish_pose` on their own: points and world matrices for prims outside the pose packet, which is how the ghosts are posed and set back from the eye |
 | `ovrig_render_map_points` / `unmap_points` | map: `ovstage_read_attributes` seeds a buffer of ours with the prim's points, in host memory or a CUDA allocation (driver API, loaded at run time); unmap: `ovstage_write_attribute` from that buffer, synced on the caller's CUDA stream. ovstage 0.4 maps arrays only on the host (`map_attribute_on_device` answers `OVSTAGE_ERROR_NOT_SUPPORTED` for them), so a mapping is ours, not ovstage's. Mapping seals pending writes first, since reads see sealed data only |
 | `ovrig_render_frame` | `ovstage_advance_write_floor` to the newest ordinal, `ovrtx_update_from_stage`, `ovrtx_step_with_stage`, `ovrtx_fetch_results`, then `LdrColor` mapped to the CPU for `read_color` (skipped while a presenter takes the colour without `keep_cpu_color`) |
-| `ovrig_render_read_color` | the last frame's `LdrColor` as 8-bit RGBA rows; `OVRIG_UNAVAILABLE` while a presenter takes the colour without `keep_cpu_color` |
+| `ovrig_render_read_color` | the last frame's `LdrColor` as 8-bit RGBA rows; `OVRIG_UNAVAILABLE` while a presenter takes the colour without `keep_cpu_color`, unless `ovrig_render_request_color` asked for that one frame |
 | `ovrig_presenter_create` / `present` | with a presenter attached, `frame` also maps `LdrColor` as `OVRTX_MAP_DEVICE_TYPE_CUDA_ARRAY` with the presenter's CUDA stream as `sync_stream`; the presenter copies it into its shared image (`cuMemcpy2DAsync`), signals the imported fence or timeline semaphore, and the mapping is unmapped with that stream as `before_destroy_cuda_sync` |
 | `ovrig_render_enqueue_pick` / `fetch_pick` | `ovrtx_enqueue_pick_query` with an NDC rectangle, then the `OVRTX_RENDER_VAR_PICK_HIT` output |
 | `ovrig_render_set_selection` | `ovrtx_set_selection_outline_group_strings`, `ovrtx_set_selection_group_styles` |
@@ -605,7 +605,8 @@ by `ovrig-overlay` into the overlay draw list and composited by the renderer:
 * Big editors (graph editor, usdNoodles graph, layer stack, composition arcs)
   open as full-viewport overlays over a dimmed scene and close with the same
   gesture. The animation graph editor can also dock as a timeline lane.
-* There are no floating windows and no docked panels.
+* A pane that is more than a small readout has the frame every pane has: see
+  Panes.
 
 Tools draw into the overlay draw list with points, lines, rectangles, discs,
 text, icons and filled polygons (`OVRIG_OVERLAY_POLYGON`, even-odd fill with
@@ -756,6 +757,38 @@ save`, `tap file answer:0`), which presses and releases at the place
 Live session opens the panel that joins the stage to a session other
 people edit with you: see Live sessions under Libraries.
 
+### Panes
+
+A pane has a grip across its top (`ovrig-overlay` `grip`): a pill to take it
+by, its title, and an x where it closes. Edit as text, the opinions, the
+outliner, the graph editor and every panel the assistant builds have it.
+Dragged by the grip a pane leaves for an OS window of its own
+(`ovrig_core::Undocked`, `ovrig-app/src/panels.rs`). It docks at home, its
+own place, or in a `Slot`: down the left or the right, across the top or the
+bottom, or in a corner.
+
+While its window is carried over the main one, a bar across the top of the
+viewport has a tile for each place, a small picture of the viewport with the
+place lit (`App::dock_bar`). On a tile the window hangs under the bar, so it
+does not cover what it is let go on, and the place itself lights up. The
+left, right and bottom edges of the viewport and the pane's own home take it
+without the bar. A window that is closed goes back to where the pane last was.
+
+`ovrig-core/src/slots.rs` lays the slots out together: rows run across the
+top and the bottom, columns down the sides between them, and panes in one
+slot share it, so none lies over another. `Undocked::begin_frame` moves a
+pane at home that would be under one in a slot into the slot nearest it, and
+puts it back when its home is free. The graph editor alone across the bottom
+is the lane on the timeline's frame axis. The assistant docks panes with
+`change_ui`'s `side` and `use_ui`'s `dock`.
+
+A new pane is a variant of `Panel` that its tool gives in `Tool::windows`,
+draws at `Undocked::placed` or else at its home, and reports with
+`Undocked::show_docked`. `tools/check_connected.py` fails for a tool that
+claims room over the viewport without; `frameless` in `connections.json`
+names those that go without, each with its reason. `show_panel` gives a
+panel the frame unless `frame` is false, which is for when the user asks.
+
 ### Edit as text
 
 `file.edit_text` opens a layer's usda text (`file/text_editor.rs`) in a
@@ -876,6 +909,10 @@ The scene side is `prim_children`, `prim_info`, `properties`,
 `property_links` and `prim_types` on the `Scene` trait, backed by
 `ovrig_scene_prim_children` and its siblings in `ovrig/scene.h`.
 
+The columns follow the panel's width: a wide one gives Value the most of the
+rest, and a narrow one leaves out Type, then Set Type. When the panel gets
+shorter the selected prim stays on show if it was.
+
 ## Layer opinions
 
 `ovrig-tools::layer_opinions` is the opinion debugger: a panel at the
@@ -887,7 +924,9 @@ selection.
 
 A row per key, the prim's own (specifier, type, schemas, arcs, metadata)
 and then its properties, shows the winning value and how many opinions
-there are. A tap opens the key: every opinion strongest first, each with
+there are. The x at the row's right end erases the strongest of them that
+can be cleared, so the next one wins, and the message bar says from which
+layer. A tap elsewhere on the row opens the key: every opinion strongest first, each with
 its layer, the arc that brought it and the prim that introduces the arc,
 its value, and "Wins" or the sentence that says what it loses to; the
 schema's fallback is the last row where it applies, and the edit target's
@@ -907,7 +946,7 @@ the edit target's opinions.
 
 A script taps it by name: `tap layer_opinions key:avars:rz`, `opinion:<layer>`
 (or `opinion:fallback`), `x:<layer>` (or `x:<n>`, the opinion's place in the
-open key), `x:prim`, `show`, `edit`, `close`.
+open key), `erase:avars:rz` for the x on a key's own row, `x:prim`, `show`, `edit`, `close`.
 
 ## Composition arcs
 
@@ -1482,7 +1521,8 @@ animation layer holds for it (`layer_curve_path`: the layer's mover for
 that avar, `inputs:value`), so keys land on the layer and not on the
 blended result. Buffer curves keep each curve as it was before the editor
 first changed it; they draw grey beneath the curves and Swap exchanges the
-two (`CurveEdit::Replace`). Docked, the editor is a lane along the
+two (`CurveEdit::Replace`). It has the grip of every pane and docks in any
+slot (see Panes). Docked on the timeline, the editor is a lane along the
 viewport's bottom whose frame axis is the timeline's (`dock_plot`), and the
 scene stays lit above it.
 
@@ -1691,7 +1731,9 @@ ovRig_tool/
     ovrig-scene  ovrig-render  ovrig-deform  ovrig-graph  ovrig-live
     ovrig-viewport  ovrig-timeline  ovrig-tools  ovrig-workspace  ovrig-app
   tools/check_layers.py   the boundary check (run by CI)
+  tools/check_connected.py  every interaction reaches the assistant (run by CI)
   layers.json             the allowed crate edges, unsafe files, header includes and library links
+  connections.json        the interactions left out on purpose, with the reason
 ```
 
 ## Building
@@ -1764,3 +1806,81 @@ which renderer it used and why, which is how CI runs it. Building with
    interactive and path-traced modes and a GPU presenter. What it does not
    draw yet is listed in [metal.md](metal.md).
 6. **Assistant.** The AI Assistant's local MCP server, hosted by the app.
+
+   A console that drops from the viewport's top on Shift+~.
+   `assistant/claude.rs` runs the user's own Claude Code headless, one
+   process a reply, with every built-in tool off; `assistant/server.rs` is
+   an MCP server on 127.0.0.1 that lives as long as the reply and takes a key
+   made for it; `assistant/toolbox.rs` is what it may do. The calls run in
+   `Tool::serve`, between two frames on the app's thread, and wait while a
+   drag holds the stage. An edit needs the Edits switch, on at each start,
+   and is one undo step: `set_value` for one value, which is what a small
+   model gets right, `edit_stage` for many values, keys, connections and
+   prims, checked whole before anything is written, and `edit_usda` for
+   everything else, through the same call as the text editor. Without a
+   gateway the API keys in the environment are taken out, so the sign in is
+   used; with one (`/server`, or ANTHROPIC_BASE_URL) they are the gateway's
+   and stay. The system prompt is kept to three short paragraphs.
+
+   What the app can do is asked for rather than told: `list_ui` searches
+   the menus, hotkeys and tools as they are at that moment and `run_command`
+   runs one, through `Tool::asks_app` and `Host::run`, and answers with the
+   menu label before and after, which is how the model sees a switch's
+   state. It cannot save. `show_panel` builds a panel of sliders, switches
+   and buttons (`assistant/panel.rs`) that edits as any tool does: a preview
+   while dragged and one undo step when let go. Items can be on a fixed prim,
+   on the selection's lead or on what a pick item holds; `Panels::follow`
+   finds their attributes again when that changes. Panels are not saved.
+   `show_gizmo` puts a handle in the viewport at a prim (`assistant/handles.rs`):
+   an arrow along a world axis, a ring about one or a dot, driving a usdRig
+   avar or a USD attribute, one component of a vector along the arrow's
+   axis. It edits the same way as a panel's slider: `Scene::set_overrides`
+   while dragged, so RigExec evaluates the pose, and one `SetValues` when let
+   go. Its claims are small boxes along the shape, so the rest of the scene
+   is still picked. `show_debug` draws live debug info at a prim, made again
+   every frame: values as evaluated now (previews included) or published by
+   a rig, its channels, its world position and speed, axes, the box round its
+   points, a trail of where it has been, the frame's cache state and the
+   rig's last profile. `close_panel` takes either away; both may be on
+   `selected`, and neither is saved.
+
+   Every interaction is connected to it, and `tools/check_connected.py`
+   fails when one is not:
+   - Every edit of the stage. Each variant of `Command` and of the `*Edit`
+     enums has an op of `edit_stage` (`assistant/ops.rs`), which a panel's
+     button takes too. An op sent alone answers with its fields, so the tool's
+     description stays short.
+   - All input. `use_ui` is a `hand::Hand`, which `ovrig-app/src/hand.rs`
+     plays through the entry points the shell feeds (`App::pointer`, `key`,
+     `text`, `scroll`, `panel_input`), so a new panel is reached with nothing
+     written for it. It finds its way by the text in the overlay's draw list
+     (`look_ui`). The assistant's own console is not there for it, and it waits
+     while the user drags.
+   - Every command. What no menu and no hotkey names is in `UNLISTED`.
+   - The app's own UI. `change_ui` hides, moves, sizes, renames, recolours and
+     adds to what is there: panels by tool id, a control by `tool/label`, the
+     viewport's buttons and cube, the timeline, the menu, the hotkeys and the
+     theme. The changes are a `Remodel` (`ovrig-overlay/src/remodel.rs`) the
+     host holds. `Host::draw` applies it to the prims and claims a tool just
+     appended and maps the pointer back through the resulting `Fit`, so a tool
+     knows nothing of it and a new panel can be changed with nothing written
+     for it. A control is found by its text; one that shows only an icon
+     cannot be. The timeline docks along any side of the window
+     (`Change::side`): the app lays the viewport out in the rest
+     (`App::view_origin`), and pointer samples, the hand's places and the
+     presenter all start from the viewport's top-left, so the timeline down
+     the left is at negative x. Down a side it is `Timeline::upright`: it
+     works out everything on itself laid flat and turns it, so scrubbing,
+     keys, the range bar and its typed ends are the same code; only text
+     still lies level, which a wider ruler and range bar make room for.
+
+   A `Remodel` outlives the stage and not the app. The assistant's console,
+   its key and Escape cannot be changed, nor a modal panel, and `/ui reset`
+   undoes it all. `users_own` is asked through the same map, so a Save that
+   was moved or renamed is still the user's.
+
+   What is left out is in `connections.json` with its reason. Refused as it
+   runs: saving, the clipboard, and what `Tool::users_own` claims, the file
+   browser and the live panel. The camera and the time are `set_app`, or
+   `path: "app"` on a panel. The check reads source: it sees that an edit or
+   an input is used there, and the tests see that it works.

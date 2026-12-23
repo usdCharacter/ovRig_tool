@@ -1827,6 +1827,7 @@ extern "C" {
         overlay: *const ovrig_overlay_draw_list_t,
     ) -> ovrig_status_t;
     pub fn ovrig_render_frame(renderer: *mut ovrig_renderer_t) -> ovrig_status_t;
+    pub fn ovrig_render_request_color(renderer: *mut ovrig_renderer_t) -> ovrig_status_t;
     pub fn ovrig_render_read_color(
         renderer: *mut ovrig_renderer_t,
         out_pixels: *mut u8,

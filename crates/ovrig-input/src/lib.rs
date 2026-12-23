@@ -202,6 +202,11 @@ impl GestureRecognizer {
             .collect()
     }
 
+    /// Whether a button, a pen or a finger is down.
+    pub fn touching(&self) -> bool {
+        !self.contacts.is_empty()
+    }
+
     /// Feeds one sample.
     pub fn feed(&mut self, sample: &PointerSample) -> Vec<Gesture> {
         let mut out = Vec::new();
@@ -601,6 +606,17 @@ impl Default for InputMap {
             },
             Action::Tool("view.cube".into()),
         );
+        // Shift+~ drops the assistant's console, as Quake's. A keyboard
+        // names the key by what it types or by what it types unshifted.
+        for key in ["~", "`"] {
+            keys.insert(
+                KeyChord {
+                    shift: true,
+                    ..KeyChord::plain(key)
+                },
+                Action::Tool("assistant.toggle".into()),
+            );
+        }
         // The subsets panel's, as Maya grows and shrinks a selection: >
         // and <, which a keyboard sends as Shift with . and , or as
         // themselves.
@@ -661,6 +677,16 @@ impl InputMap {
     /// Binds a chord, replacing any earlier binding.
     pub fn bind(&mut self, chord: KeyChord, action: Action) {
         self.keys.insert(chord, action);
+    }
+
+    /// Takes a chord's binding away.
+    pub fn unbind(&mut self, chord: &KeyChord) {
+        self.keys.remove(chord);
+    }
+
+    /// Every binding: the keys to press and what they do.
+    pub fn bindings(&self) -> impl Iterator<Item = (&KeyChord, &Action)> {
+        self.keys.iter()
     }
 
     /// The action for a gesture that is a command by itself.

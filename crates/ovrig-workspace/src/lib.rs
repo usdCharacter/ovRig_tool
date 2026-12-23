@@ -8,14 +8,19 @@
 //! HUDs name it. The [`Host`] routes viewport events to the active
 //! workspace's tools.
 
+mod remodel;
+pub use remodel::{TIMELINE, VIEWPORT};
+
 use ovrig_core::{Command, Panel, PlaybackRate, SelectMode, Session, Transaction, WorkspaceId};
-use ovrig_input::{Gesture, TextInput};
+use ovrig_input::{Gesture, InputMap, TextInput};
 use ovrig_overlay::{MenuContent, MenuItem, MenuRow};
 use ovrig_scene::{AvarIds, Scene};
 use ovrig_timeline::{Lane, Timeline};
-use ovrig_tools::{catalogue, Tool, ToolContext};
+use ovrig_tools::assistant::toolbox::NEVER_RUN;
+use ovrig_tools::{catalogue, AppAnswer, AppRequest, Tool, ToolContext, UNLISTED};
 use ovrig_types::{Error, PathId, Result, Status};
 use ovrig_viewport::{ViewState, Viewport, ViewportEvent};
+use remodel::Aim;
 use std::collections::BTreeMap;
 
 /// What a workspace is for.
@@ -147,6 +152,8 @@ pub fn builtin() -> Vec<Workspace> {
 /// The tool whose rows are the operators on the menu's mesh.
 /// The wedge that adds an operator.
 const ADD_OPERATOR: &str = "operators.add";
+/// Frames the selection: the F key, which no tool owns.
+const FRAME: &str = "view.frame";
 /// The wedges that share the Inspect wedge.
 const INSPECTED: [&str; 2] = ["exec_stack", "profiler"];
 
@@ -197,7 +204,23 @@ pub struct Host {
     workspaces: Vec<Workspace>,
     tools: Vec<Box<dyn Tool>>,
     index: MoverSpaceIndex,
+    /// The workspaces without the assistant, which its own hand works in.
+    without: Vec<Workspace>,
+    /// What is done now is done by the assistant's hand.
+    hand: bool,
+    /// The assistant's claims on the viewport in the last frame.
+    consoles: Vec<ovrig_types::Rect>,
+    /// What a tool asked that the app itself answers, and which tool.
+    wanted: Option<(usize, AppRequest)>,
+    /// The UI as the assistant changed it, and the hotkeys with that.
+    changed: remodel::Changed,
+    keys: InputMap,
+    /// The app's room, the viewport and the timeline together, in the
+    /// viewport's pixels: what places are told in, 0 to 1 across and down.
+    pub window: ovrig_types::Rect,
 }
+
+const ASSISTANT: &str = "assistant";
 
 impl Host {
     /// A host with the built-in workspaces and every tool. Fails if a
@@ -215,10 +238,21 @@ impl Host {
                 }
             }
         }
+        let mut without = workspaces.clone();
+        for workspace in &mut without {
+            workspace.tools.retain(|id| *id != ASSISTANT);
+        }
         Ok(Host {
             workspaces,
             tools,
             index: MoverSpaceIndex::build(scene),
+            without,
+            hand: false,
+            consoles: Vec::new(),
+            wanted: None,
+            changed: remodel::Changed::default(),
+            keys: InputMap::default(),
+            window: ovrig_types::Rect::default(),
         })
     }
 
@@ -228,10 +262,77 @@ impl Host {
     }
 
     fn active(&self, session: &Session) -> &Workspace {
-        self.workspaces
+        let workspaces = match self.hand {
+            true => &self.without,
+            false => &self.workspaces,
+        };
+        workspaces
             .iter()
             .find(|w| w.id == session.workspace)
-            .unwrap_or(&self.workspaces[0])
+            .unwrap_or(&workspaces[0])
+    }
+
+    /// Says whose input comes next: the assistant's hand or the user's. Its
+    /// own console is not there for the hand, neither to press nor to type
+    /// into, so it cannot turn its own Edits switch on.
+    pub fn set_hand(&mut self, on: bool) {
+        self.hand = on;
+    }
+
+    /// Where the assistant's console and panels are.
+    pub fn consoles(&self) -> &[ovrig_types::Rect] {
+        &self.consoles
+    }
+
+    /// Whether only the user may press at `at`, or type when there is no
+    /// `at` ([`Tool::users_own`]).
+    pub fn users_own(
+        &self,
+        session: &Session,
+        window: Option<Panel>,
+        pane: ovrig_types::Rect,
+        at: Option<ovrig_types::Vec2>,
+    ) -> bool {
+        let active = self.active(session);
+        self.tools
+            .iter()
+            .filter(|t| active.tools.contains(&t.info().id))
+            .any(|t| {
+                // Wherever it was moved to and whatever it says now.
+                let laid = at.map(|at| self.changed.inward(t.info().id, window, at));
+                match laid {
+                    Some(None) => false,
+                    Some(at) => t.users_own(window, pane, at),
+                    None => t.users_own(window, pane, None),
+                }
+            })
+    }
+
+    /// What a tool has asked that the app answers, with
+    /// [`Host::answer_wanted`].
+    pub fn wanted(&self) -> Option<&AppRequest> {
+        self.wanted.as_ref().map(|(_, request)| request)
+    }
+
+    /// Answers [`Host::wanted`], unless the tool has given up on it.
+    pub fn answer_wanted(
+        &mut self,
+        session: &mut Session,
+        scene: &mut dyn Scene,
+        view: &ViewState,
+        answer: std::result::Result<AppAnswer, String>,
+    ) {
+        let Some((i, request)) = self.wanted.take() else {
+            return;
+        };
+        if self.tools[i].asks_app() == Some(request) {
+            let mut ctx = ToolContext {
+                session,
+                scene,
+                view,
+            };
+            self.tools[i].app_answers(&mut ctx, answer);
+        }
     }
 
     /// Switches workspace; leaving a Rig workspace drops the space index.
@@ -254,6 +355,11 @@ impl Host {
     /// and the exec stack and the profiler, which are read more than they
     /// are reached for, share the Inspect wedge.
     pub fn menu(&self, session: &Session) -> Vec<MenuItem> {
+        self.changed.model.menu(self.built_menu(session))
+    }
+
+    /// The menu as the app has it, before any change to it.
+    fn built_menu(&self, session: &Session) -> Vec<MenuItem> {
         let active = self.active(session);
         let mut items: Vec<MenuItem> = self
             .tools
@@ -291,6 +397,10 @@ impl Host {
     /// catalogue order. In Rig: Rig that is the operators on the mesh the
     /// menu is about, each with the tools its type supports under it.
     pub fn menu_rows(&self, session: &Session) -> Vec<MenuRow> {
+        self.changed.model.rows(self.built_rows(session))
+    }
+
+    fn built_rows(&self, session: &Session) -> Vec<MenuRow> {
         let active = self.active(session);
         self.tools
             .iter()
@@ -480,6 +590,9 @@ impl Host {
         let active = self.active(session).clone();
         for event in events {
             match event {
+                ViewportEvent::MenuChosen(id) if self.hand && NEVER_RUN.contains(&id.as_str()) => {
+                    session.said = Some("Saving is for you: the assistant leaves it".into());
+                }
                 ViewportEvent::MenuChosen(id) if id.starts_with("workspace.") => {
                     self.switch(session, &id["workspace.".len()..])?;
                 }
@@ -522,7 +635,9 @@ impl Host {
                             .iter_mut()
                             .filter(|t| active.tools.contains(&t.info().id))
                         {
-                            over = over || tool.grabs(&mut ctx, point.position);
+                            let id = tool.info().id;
+                            let at = self.changed.inward(id, None, point.position);
+                            over = over || at.is_some_and(|at| tool.grabs(&mut ctx, at));
                         }
                         ctx.session.over_handle = over;
                     }
@@ -540,9 +655,14 @@ impl Host {
                                 (false, false) => rank == 2,
                             })
                         {
-                            if !taken && tool.on_gesture(&mut ctx, &gesture)? {
-                                taken = true;
+                            if taken {
+                                continue;
                             }
+                            taken = match self.changed.aim(tool.info().id, &gesture) {
+                                Aim::Give(gesture) => tool.on_gesture(&mut ctx, &gesture)?,
+                                Aim::Take => true,
+                                Aim::Skip => false,
+                            };
                         }
                     }
                     if !taken {
@@ -619,9 +739,12 @@ impl Host {
     /// type into it rather than run hotkeys.
     pub fn wants_text(&self, session: &Session) -> bool {
         let active = self.active(session);
-        self.tools
-            .iter()
-            .any(|t| active.tools.contains(&t.info().id) && (t.wants_text() || t.wants_keys()))
+        self.tools.iter().any(|t| {
+            let id = t.info().id;
+            active.tools.contains(&id)
+                && !self.changed.hides(t.as_ref())
+                && (t.wants_text() || t.wants_keys())
+        })
     }
 
     /// A tap or a drag began at `position`: an active tool whose focused
@@ -638,7 +761,10 @@ impl Host {
             .iter_mut()
             .filter(|t| active.tools.contains(&t.info().id))
         {
-            tool.blur(pane, position);
+            let at = self.changed.inward(tool.info().id, None, position);
+            // Off it, it is told of a place that is none of its own.
+            let away = ovrig_types::Vec2::new(-1e6, -1e6);
+            tool.blur(pane, at.unwrap_or(away));
         }
     }
 
@@ -646,9 +772,19 @@ impl Host {
     /// ([`Tool::wants_keys`]).
     pub fn wants_keys(&self, session: &Session) -> bool {
         let active = self.active(session);
-        self.tools
-            .iter()
-            .any(|t| active.tools.contains(&t.info().id) && t.wants_keys())
+        self.tools.iter().any(|t| {
+            let id = t.info().id;
+            active.tools.contains(&id) && !self.changed.hides(t.as_ref()) && t.wants_keys()
+        })
+    }
+
+    /// Whether the active tool `id` has the keyboard.
+    pub fn typing_in(&self, session: &Session, id: &str) -> bool {
+        self.active(session).tools.contains(&id)
+            && self
+                .tools
+                .iter()
+                .any(|t| t.info().id == id && (t.wants_text() || t.wants_keys()))
     }
 
     /// Sends a key press to the active tool whose editor is focused.
@@ -660,6 +796,8 @@ impl Host {
         view: &ViewState,
     ) -> Result<()> {
         let active = self.active(session).clone();
+        // An editor the assistant opens leaves the console the keyboard.
+        let console = self.typing_in(session, ASSISTANT);
         let mut ctx = ToolContext {
             session,
             scene,
@@ -669,6 +807,8 @@ impl Host {
             .tools
             .iter_mut()
             .filter(|t| active.tools.contains(&t.info().id) && t.wants_keys())
+            .filter(|t| !self.changed.hides(t.as_ref()))
+            .filter(|t| !console || t.info().id == ASSISTANT)
         {
             tool.on_key(&mut ctx, chord)?;
         }
@@ -695,6 +835,7 @@ impl Host {
             .iter_mut()
             .find(|t| t.info().id == id)
             .and_then(|t| t.target(pane, what))
+            .and_then(|at| self.changed.outward(id, None, at))
     }
 
     /// Sends a text edit to the active tool whose field is open. Returns
@@ -707,6 +848,8 @@ impl Host {
         view: &ViewState,
     ) -> Result<bool> {
         let active = self.active(session).clone();
+        // An editor the assistant opens leaves the console the keyboard.
+        let console = self.typing_in(session, ASSISTANT);
         let mut ctx = ToolContext {
             session,
             scene,
@@ -716,6 +859,8 @@ impl Host {
             .tools
             .iter_mut()
             .filter(|t| active.tools.contains(&t.info().id) && (t.wants_text() || t.wants_keys()))
+            .filter(|t| !self.changed.hides(t.as_ref()))
+            .filter(|t| !console || t.info().id == ASSISTANT)
         {
             if tool.on_text(&mut ctx, input)? {
                 return Ok(true);
@@ -743,8 +888,9 @@ impl Host {
     /// Whether `panel` has anything to show in its own window: its tool is
     /// in the workspace and the panel is open.
     pub fn window_shown(&self, session: &Session, panel: Panel) -> bool {
-        self.owner_ref(session, panel)
-            .is_some_and(|t| t.window_shown(session, panel))
+        self.owner_ref(session, panel).is_some_and(|t| {
+            t.window_shown(session, panel) && !self.changed.model.hides(t.info().id)
+        })
     }
 
     /// Draws `panel` over the whole of its window, `view.rect`.
@@ -764,7 +910,10 @@ impl Host {
             scene,
             view,
         };
-        tool.draw_window(&mut ctx, panel, list)
+        tool.draw_window(&mut ctx, panel, list)?;
+        let id = tool.info().id;
+        self.changed.drew_window(id, panel, list, view.rect);
+        Ok(())
     }
 
     /// Sends a gesture in `panel`'s window to its tool. Returns whether it
@@ -777,6 +926,14 @@ impl Host {
         scene: &mut dyn Scene,
         view: &ViewState,
     ) -> Result<bool> {
+        let Some(id) = self.owner_ref(session, panel).map(|t| t.info().id) else {
+            return Ok(false);
+        };
+        let gesture = match self.changed.aim_window(id, panel, gesture) {
+            Aim::Give(gesture) => gesture,
+            Aim::Take => return Ok(true),
+            Aim::Skip => return Ok(false),
+        };
         let Some(tool) = self.owner(session, panel) else {
             return Ok(false);
         };
@@ -785,7 +942,7 @@ impl Host {
             scene: &mut *scene,
             view,
         };
-        let taken = tool.window_gesture(&mut ctx, panel, gesture)?;
+        let taken = tool.window_gesture(&mut ctx, panel, &gesture)?;
         self.absorb_changes(session, scene);
         Ok(taken)
     }
@@ -862,7 +1019,206 @@ impl Host {
         rect: ovrig_types::Rect,
         what: &str,
     ) -> Option<ovrig_types::Vec2> {
-        self.owner(session, panel)?.window_target(panel, rect, what)
+        let tool = self.owner(session, panel)?;
+        let (id, at) = (tool.info().id, tool.window_target(panel, rect, what)?);
+        self.changed.outward(id, Some(panel), at)
+    }
+
+    /// Lets the active tools do what waits on no input, between frames.
+    pub fn serve(
+        &mut self,
+        session: &mut Session,
+        scene: &mut dyn Scene,
+        viewport: &mut Viewport,
+    ) -> Result<()> {
+        let active = self.active(session).clone();
+        let view = viewport.view().clone();
+        let mut ctx = ToolContext {
+            session,
+            scene,
+            view: &view,
+        };
+        for tool in self
+            .tools
+            .iter_mut()
+            .filter(|t| active.tools.contains(&t.info().id))
+        {
+            tool.serve(&mut ctx, viewport)?;
+        }
+        for i in 0..self.tools.len() {
+            while let Some(request) = self.tools[i].asks_app() {
+                let answer = match request {
+                    AppRequest::Survey => Ok(self.survey(session, scene, &view)),
+                    AppRequest::Run(id) => self.run(&id, session, scene, viewport),
+                    AppRequest::Remodel(order) => {
+                        self.menu_opening(session, scene, &view);
+                        let done = self.order(&order, session, viewport);
+                        viewport.remodel.clone_from(&self.changed.model);
+                        done
+                    }
+                    // The rest takes the app itself, and some frames.
+                    request => {
+                        if self.wanted.is_none() {
+                            self.wanted = Some((i, request));
+                        }
+                        break;
+                    }
+                };
+                let mut ctx = ToolContext {
+                    session: &mut *session,
+                    scene: &mut *scene,
+                    view: &view,
+                };
+                self.tools[i].app_answers(&mut ctx, answer.map(AppAnswer::from));
+            }
+        }
+        // One given up on is not done.
+        if let Some((i, request)) = &self.wanted {
+            if self.tools[*i].asks_app().as_ref() != Some(request) {
+                self.wanted = None;
+            }
+        }
+        Ok(())
+    }
+
+    /// The commands there are now, each with where the user finds it.
+    fn commands(&self, session: &Session) -> Vec<(String, String)> {
+        fn walk(items: &[MenuItem], above: &str, out: &mut Vec<(String, String)>) {
+            for item in items {
+                let label = format!("{above}{}", item.label);
+                if item.children.is_empty() {
+                    out.push((item.id.clone(), label));
+                } else {
+                    walk(&item.children, &format!("{label} > "), out);
+                }
+            }
+        }
+        let mut out = Vec::new();
+        // One hidden from the menu runs all the same.
+        walk(&self.built_menu(session), "", &mut out);
+        for row in self.built_rows(session) {
+            let label = format!("{} {}", row.label, row.detail);
+            out.push((row.id, label.trim().to_string()));
+            out.push((row.toggle, format!("{} on or off", row.label)));
+        }
+        for (id, label) in [
+            (FRAME, "Frame the selection in the view, or everything"),
+            (ovrig_viewport::UNDO, "Undo"),
+            (ovrig_viewport::REDO, "Redo"),
+        ] {
+            out.push((id.to_string(), label.to_string()));
+        }
+        let active = self.active(session);
+        for (id, label) in UNLISTED {
+            let tool = id.split('.').next().unwrap_or(id);
+            if active.tools.contains(&tool) {
+                out.push((id.to_string(), label.to_string()));
+            }
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        out.retain(|(id, _)| {
+            !id.is_empty() && !id.starts_with("assistant.") && seen.insert(id.clone())
+        });
+        out
+    }
+
+    /// What the user can do now, in words, one thing a line.
+    pub fn survey(
+        &mut self,
+        session: &mut Session,
+        scene: &mut dyn Scene,
+        view: &ViewState,
+    ) -> String {
+        self.menu_opening(session, scene, view);
+        let active = self.active(session).clone();
+        let mut out = String::from("Workspaces:\n");
+        for w in &self.workspaces {
+            let now = if w.id == active.id { " [now]" } else { "" };
+            out += &format!("workspace.{} - {}{now}\n", w.id, w.name);
+        }
+        out += "Tools here, and their state:\n";
+        for tool in &self.tools {
+            let info = tool.info();
+            if active.tools.contains(&info.id) && info.id != "assistant" {
+                let state = tool.describe().map_or(String::new(), |s| format!(" [{s}]"));
+                out += &format!("{} - {}{state}\n", info.name, info.surface);
+            }
+        }
+        out += "Commands, with their place in the marking menu (right click):\n";
+        for (id, label) in self.commands(session) {
+            if !id.starts_with("workspace.") {
+                out += &format!("{id} - {label}\n");
+            }
+        }
+        out += "Hotkeys:\n";
+        for (chord, action) in self.keys.bindings() {
+            let does = remodel::action_text(action);
+            out += &format!("{} - {does}\n", remodel::chord_text(chord));
+        }
+        out
+    }
+
+    /// Runs a command by its id. Says what state it left its tool in, or
+    /// why it did nothing.
+    pub fn run(
+        &mut self,
+        id: &str,
+        session: &mut Session,
+        scene: &mut dyn Scene,
+        viewport: &mut Viewport,
+    ) -> std::result::Result<String, String> {
+        let view = viewport.view().clone();
+        self.menu_opening(session, scene, &view);
+        let hotkey = remodel::has_hotkey(id);
+        let label = |host: &Host, session: &Session| {
+            let commands = host.commands(session);
+            let found = commands.into_iter().find(|(known, _)| known == id);
+            found.map(|(_, label)| label)
+        };
+        let was = label(self, session);
+        // A tool says itself whether it takes a command that is listed
+        // nowhere now.
+        let group = id.split('.').next().unwrap_or(id);
+        let tools = || self.active(session).tools.contains(&group) && id != group;
+        if group == ASSISTANT || !(hotkey || was.is_some() || tools()) {
+            return Err(format!(
+                "There is no command {id:?} now. Some depend on the workspace and the selection."
+            ));
+        }
+        let before = session.said.take();
+        let wrong = |e: Error| e.message;
+        let ours = ["workspace.", "playback.", "edit."];
+        if id == FRAME {
+            viewport.frame_selection(scene, session);
+        } else if ours.iter().any(|group| id.starts_with(group)) {
+            let chosen = vec![ViewportEvent::MenuChosen(id.to_string())];
+            self.dispatch(chosen, session, scene, &view)
+                .map_err(wrong)?;
+        } else if !viewport.command(id) {
+            let taken = self.command(id, session, scene, &view).map_err(wrong)?;
+            self.absorb_changes(session, scene);
+            if !taken {
+                return Err(format!("{id} has nothing to work on now."));
+            }
+        }
+        let mut out = format!("Ran {id}.");
+        // What the app would tell the user of it, it still does.
+        match &session.said {
+            Some(said) => out += &format!(" The app says: {said}"),
+            None => session.said = before,
+        }
+        // A menu's label tells the state: on from off, shown from hidden.
+        self.menu_opening(session, scene, &view);
+        if let (Some(was), Some(is)) = (was, label(self, session)) {
+            if was != is {
+                out += &format!(" Its menu entry was {was:?} and is now {is:?}.");
+            }
+        }
+        let tool = id.split('.').next().unwrap_or(id);
+        if let Some(state) = self.describe(tool) {
+            out += &format!(" Now: {state}");
+        }
+        Ok(out)
     }
 
     /// Lets the active tools draw.
@@ -877,6 +1233,7 @@ impl Host {
         viewport.claims.clear();
         viewport.tap_claims.clear();
         viewport.middle_claim = false;
+        self.changed.clear();
         let view = viewport.view().clone();
         let mut ctx = ToolContext {
             session,
@@ -888,7 +1245,25 @@ impl Host {
             .iter_mut()
             .filter(|t| active.tools.contains(&t.info().id))
         {
+            let claims = viewport.claims.len();
+            let before = (
+                viewport.editor_overlay.prims.len(),
+                claims,
+                viewport.tap_claims.len(),
+            );
+            let dim = viewport.dim_scene;
             tool.draw(&mut ctx, viewport)?;
+            let id = tool.info().id;
+            if id == ASSISTANT {
+                self.consoles = viewport.claims[claims..].to_vec();
+            } else if !tool.modal() {
+                // What everything waits behind is always all there.
+                self.changed
+                    .drew(id, tool.windows(), viewport, ctx.session, before);
+                if self.changed.model.hides(id) {
+                    viewport.dim_scene = dim;
+                }
+            }
         }
         ctx.session.panels.clone_from(&viewport.claims);
         Ok(())

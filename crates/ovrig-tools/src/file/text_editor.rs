@@ -191,10 +191,14 @@ pub struct TextPanel {
     /// In a window of its own, which it fills, and not docked down the
     /// left of the viewport.
     undocked: bool,
+    /// Its place in the slot it is docked in; `None` at home.
+    slotted: Option<Rect>,
     /// Who had the keyboard when the panel's window lost it.
     kept_keys: Keys,
     /// The pointer is on the docked panel's grip, or holds it.
     grip_hot: bool,
+    /// The pointer is on its x.
+    close_hot: bool,
 }
 
 impl Default for TextPanel {
@@ -270,8 +274,10 @@ impl TextPanel {
             clip: String::new(),
             followed: None,
             undocked: false,
+            slotted: None,
             kept_keys: Keys::Editor,
             grip_hot: false,
+            close_hot: false,
         }
     }
 
@@ -306,6 +312,9 @@ impl TextPanel {
 
     /// The panel's place in its dock.
     fn docked(&self, pane: Rect) -> Rect {
+        if let Some(place) = self.slotted {
+            return place;
+        }
         let mut width = (pane.width() * 0.45)
             .clamp(520.0, 760.0)
             .min(pane.width() - 80.0);
@@ -324,6 +333,11 @@ impl TextPanel {
         self.undocked
     }
 
+    /// Whether a press at `at` saves.
+    pub fn saves_at(&self, pane: Rect, at: Vec2) -> bool {
+        self.open && self.layout(pane).save.contains(at)
+    }
+
     fn layout(&self, pane: Rect) -> Layout {
         let place = self.rect(pane);
         // Docked, the grip is across the top of the place and the panel is
@@ -339,8 +353,8 @@ impl TextPanel {
             panel.min.y + PAD,
             panel.width() - 2.0 * PAD,
         );
-        let close = Rect::from_xywh(x + w - 72.0, y, 72.0, BUTTON);
-        let picker = Rect::from_xywh(x, y, w - 72.0 - PAD, BUTTON);
+        let close = grip::close_over(panel);
+        let picker = Rect::from_xywh(x, y, w, BUTTON);
         let row = y + BUTTON + PAD;
         let mut at = x;
         let mut next = |width: f32| {
@@ -440,6 +454,10 @@ impl TextPanel {
 
     fn hit(&self, pane: Rect, at: Vec2) -> Option<Hit> {
         let layout = self.layout(pane);
+        // On the grip's line, over the panel.
+        if layout.close.contains(at) {
+            return Some(Hit::Close);
+        }
         if !layout.panel.contains(at) {
             return None;
         }
@@ -454,7 +472,6 @@ impl TextPanel {
         }
         let buttons = [
             (layout.picker, Hit::Picker),
-            (layout.close, Hit::Close),
             (layout.apply, Hit::Apply),
             (layout.revert, Hit::Revert),
             (layout.find, Hit::Find),
@@ -609,7 +626,7 @@ impl TextPanel {
         }
     }
 
-    /// Escape, or Close: the find bar goes first, then a question is
+    /// Escape, or the x: the find bar goes first, then a question is
     /// asked when there are unapplied changes.
     fn dismiss(&mut self, escape: bool) {
         if escape && self.picker {
@@ -773,7 +790,7 @@ impl TextPanel {
                     self.editor.gesture(gesture, &code, now);
                     return true;
                 }
-                layout.panel.contains(point.position)
+                layout.panel.contains(point.position) || layout.close.contains(point.position)
             }
             Gesture::Drag { .. } | Gesture::DragEnd { .. } => {
                 self.editor.gesture(gesture, &code, now)
@@ -957,13 +974,16 @@ impl TextPanel {
     /// the stage's changes and live apply.
     pub fn tick(&mut self, ctx: &mut ToolContext<'_>) -> Outcome {
         self.narrow = ctx.session.workspace == "rig.prim_layer"
-            && !ctx.session.undocked.contains(Panel::Outliner);
+            && ctx.session.undocked.at_home(Panel::Outliner);
         self.undocked = ctx.session.undocked.contains(Panel::Text);
+        self.slotted = ctx.session.undocked.placed(Panel::Text, ctx.view.rect);
         if let Some(target) = ctx.session.text_open.take() {
             self.open(ctx, Some(target));
         }
-        // In its own window, the panel takes no room from the viewport.
-        ctx.session.text_dock = match self.open && !self.undocked {
+        // Only down the left does the panel take room from what is there.
+        let left = ctx.session.undocked.slot(Panel::Text);
+        let left = left.is_none_or(|slot| slot.cell().0 == 0);
+        ctx.session.text_dock = match self.open && !self.undocked && left {
             true => self.rect(ctx.view.rect).width(),
             false => 0.0,
         };
@@ -1106,6 +1126,7 @@ impl TextPanel {
             return;
         }
         self.grip_hot = undocked.hot == Some(Panel::Text);
+        self.close_hot = undocked.close_hot == Some(Panel::Text);
         let layout = self.layout(pane);
         let place = self.rect(pane);
         claims.push(place);
@@ -1160,6 +1181,7 @@ impl TextPanel {
                 title: Panel::Text.title(),
                 hot: self.grip_hot,
                 lift: 0.0,
+                close: Some(self.close_hot),
             };
             grip::draw(list, strip, 0.0, &look, LAYER + 1);
         }
@@ -1234,7 +1256,6 @@ impl TextPanel {
             arrow,
             LAYER + 6,
         );
-        button(list, layout.close, "Close", false, true);
         let can = self.writable && self.pending.is_none();
         button(list, layout.apply, "Apply", self.unapplied() && can, can);
         button(list, layout.revert, "Revert", false, self.unapplied());
@@ -1789,7 +1810,8 @@ mod tests {
             bench.has("editor=open ask=none unapplied=1"),
             "Escape again keeps editing"
         );
-        bench.key("escape", false);
+        bench.tap_on("text:close");
+        assert!(bench.has("editor=open ask=close"), "so does the x");
         bench.tap_on("text:discard");
         assert!(bench.has("editor=closed"));
         bench.open();

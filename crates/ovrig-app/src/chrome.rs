@@ -39,8 +39,6 @@ pub const LIFT_SECONDS: f64 = 0.18;
 pub const SPRING_SECONDS: f64 = 0.24;
 /// How long the flight into the panel's place takes.
 pub const FLIGHT_SECONDS: f64 = 0.22;
-/// How far round the panel's place the window still lifts over it.
-pub const SLOT_MARGIN: f32 = 24.0;
 
 /// Under the panel.
 pub const BACK: u32 = grip::BACK;
@@ -192,6 +190,8 @@ pub enum Zone {
     Panel,
     /// The grip: the window moves.
     Grip,
+    /// The x on the grip's line: the panel closes.
+    Close,
     /// An edge or a corner: the window sizes. East, south, west, north.
     Edge {
         east: bool,
@@ -201,8 +201,9 @@ pub enum Zone {
     },
 }
 
-/// What is at `at` in a window of `size`.
-pub fn zone(at: Vec2, size: (u32, u32)) -> Zone {
+/// What is at `at` in a window of `size`, whose grip has an x when
+/// `closes`.
+pub fn zone(at: Vec2, size: (u32, u32), closes: bool) -> Zone {
     let (w, h) = (size.0 as f32, size.1 as f32);
     let east = at.x >= w - EDGE;
     let west = at.x < EDGE;
@@ -217,7 +218,10 @@ pub fn zone(at: Vec2, size: (u32, u32)) -> Zone {
             north,
         };
     }
-    if at.y < GRIP as f32 {
+    let strip = Rect::from_xywh(0.0, 0.0, w, GRIP as f32);
+    if closes && grip::close(strip).contains(at) {
+        Zone::Close
+    } else if at.y < GRIP as f32 {
         Zone::Grip
     } else {
         Zone::Panel
@@ -239,11 +243,13 @@ pub struct GripLook {
     /// The window's full width.
     pub width: u32,
     /// The panel's name.
-    pub title: &'static str,
+    pub title: String,
     /// 0..1: how far it has faded into the panel.
     pub lift: f32,
     /// The pointer is on it, or is carrying it.
     pub hot: bool,
+    /// Whether it has an x, and then whether the pointer is on that.
+    pub close: Option<bool>,
 }
 
 /// Draws the grip strip into `image`, as wide as the window and [`GRIP`]
@@ -262,9 +268,10 @@ pub fn draw_grip(image: &mut Image, list: &mut DrawList, look: &GripLook) {
     list.clear();
     let strip = Rect::from_xywh(0.0, 0.0, width as f32, GRIP as f32);
     let marks = grip::Look {
-        title: look.title,
+        title: &look.title,
         hot: look.hot,
         lift,
+        close: look.close,
     };
     grip::marks(list, strip, &marks, 1);
     raster::draw(image, list);
@@ -494,7 +501,7 @@ pub fn main_zone_in(at: Vec2, size: (u32, u32), maximized: bool, style: Style) -
 /// What is at `at` in the main window of `size`. Maximized, it has no
 /// edges to size it by: the strip and the room reach the screen's edges.
 pub fn main_zone(at: Vec2, size: (u32, u32), maximized: bool) -> MainZone {
-    let zone = zone(at, size);
+    let zone = zone(at, size, false);
     if let (Zone::Edge { .. }, false) = (zone, maximized) {
         return MainZone::Edge(zone);
     }
@@ -870,17 +877,20 @@ mod tests {
         let place = (10, 40, 320, 700);
         assert_eq!(between(lifted, place, 0.0), lifted);
         assert_eq!(between(lifted, place, 1.0), place);
-        assert!(over(place, (5.0, 40.0), SLOT_MARGIN));
-        assert!(!over(place, (400.0, 40.0), SLOT_MARGIN));
+        assert!(over(place, (5.0, 40.0), 24.0));
+        assert!(!over(place, (400.0, 40.0), 24.0));
     }
 
     #[test]
     fn the_grip_is_across_the_top_and_the_edges_size() {
         let size = (500, 800);
-        assert_eq!(zone(Vec2::new(250.0, 14.0), size), Zone::Grip);
-        assert_eq!(zone(Vec2::new(250.0, 400.0), size), Zone::Panel);
+        assert_eq!(zone(Vec2::new(250.0, 14.0), size, false), Zone::Grip);
+        let x = Vec2::new(size.0 as f32 - 18.0, 14.0);
+        assert_eq!(zone(x, size, true), Zone::Close);
+        assert_eq!(zone(x, size, false), Zone::Grip);
+        assert_eq!(zone(Vec2::new(250.0, 400.0), size, false), Zone::Panel);
         assert!(matches!(
-            zone(Vec2::new(498.0, 798.0), size),
+            zone(Vec2::new(498.0, 798.0), size, false),
             Zone::Edge {
                 east: true,
                 south: true,
@@ -888,7 +898,7 @@ mod tests {
             }
         ));
         assert!(matches!(
-            zone(Vec2::new(2.0, 400.0), size),
+            zone(Vec2::new(2.0, 400.0), size, false),
             Zone::Edge { west: true, .. }
         ));
     }
@@ -899,9 +909,10 @@ mod tests {
         let mut list = DrawList::default();
         let look = GripLook {
             width: 200,
-            title: "Outliner",
+            title: "Outliner".into(),
             lift: 0.0,
             hot: false,
+            close: Some(true),
         };
         draw_grip(&mut grip, &mut list, &look);
         assert_eq!((grip.width, grip.height), (200, GRIP));

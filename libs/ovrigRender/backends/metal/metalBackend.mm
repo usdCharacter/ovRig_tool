@@ -726,7 +726,12 @@ public:
     ovrig_status_t ReadColor(std::vector<uint8_t> *rgba, uint32_t *width,
                              uint32_t *height) override
     {
-        if (_presenting && !_keepCpuColor) {
+        if (_colorWanted) {
+            SetLastError("metal backend: the colour asked for is not "
+                         "rendered yet");
+            return OVRIG_PENDING;
+        }
+        if (_presenting && !_keepCpuColor && !_colorKept) {
             SetLastError("metal backend: a presenter takes the colour on the "
                          "GPU and no CPU copy was asked for");
             return OVRIG_UNAVAILABLE;
@@ -741,10 +746,16 @@ public:
         return OVRIG_OK;
     }
 
+    void RequestColor() override
+    {
+        _colorWanted = true;
+    }
+
     ovrig_status_t AttachDeviceColor(void *stream, bool keepCpuColor) override
     {
         _presenting = stream != nullptr;
         _keepCpuColor = !stream || keepCpuColor;
+        _colorKept = false;
         return OVRIG_OK;
     }
 
@@ -2351,8 +2362,17 @@ private:
         [encoder setFragmentBytes:&u length:sizeof(u) atIndex:0];
         [encoder setFragmentBuffer:_materials offset:0 atIndex:1];
         [encoder setFragmentBuffer:_geomTable offset:0 atIndex:3];
-        DrawGeoms(encoder, opaque, true);
-        DrawGeoms(encoder, translucent, true);
+        // A ghost is not a thing to pick: the pick is of what is behind.
+        const auto things = [this](std::vector<uint32_t> order) {
+            order.erase(std::remove_if(order.begin(), order.end(),
+                                       [this](uint32_t d) {
+                                           return _draws[d].store == &_ghosts;
+                                       }),
+                        order.end());
+            return order;
+        };
+        DrawGeoms(encoder, things(opaque), true);
+        DrawGeoms(encoder, things(translucent), true);
         [encoder endEncoding];
     }
 
@@ -2683,7 +2703,9 @@ private:
             reads.push_back(r);
         }
         id<MTLBuffer> colorCopy;
-        if (_keepCpuColor) {
+        _colorKept = _keepCpuColor || _colorWanted;
+        _colorWanted = false;
+        if (_colorKept) {
             const NSUInteger bytes = NSUInteger(_width) * _height * 4;
             colorCopy = [_device newBufferWithLength:bytes options:MTLResourceStorageModeShared];
             [blit copyFromTexture:_color sourceSlice:0 sourceLevel:0
@@ -2857,6 +2879,9 @@ private:
     uint64_t _nextMapping = 1;
     bool _presenting = false;
     bool _keepCpuColor = true;
+    // One frame's colour was asked for; the last frame's was kept.
+    bool _colorWanted = false;
+    bool _colorKept = false;
     bool _rendered = false;
     std::vector<uint8_t> _cpuColor;
     uint32_t _cpuWidth = 0;

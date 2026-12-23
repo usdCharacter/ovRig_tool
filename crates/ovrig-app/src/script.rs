@@ -41,6 +41,8 @@
 //! value L_Arm avars:ikfk  # print an attribute of a mover, or of a prim by path
 //! select L_Hand R_Hand    # set the selection by mover name (setup, not input)
 //! save shot.ppm           # save the window as the presenter shows it
+//! record build/clip 4      # save every 4th frame there, 00000.ppm on, for a video
+//! record off               # stop saving them
 //! tap file row:shot.usda  # press and release on something a tool's panel
 //!                         # names: the file browser's rows, `up`, `places`,
 //!                         # `address`, `name`, `save`, `close`, `answer:0`
@@ -235,6 +237,8 @@ pub enum Check {
     /// An undocked panel's window is on show, made but hidden, or not
     /// there.
     Window(ovrig_core::Panel, WindowState),
+    /// A panel is docked at home or in a slot, on show.
+    Docked(ovrig_core::Panel, Option<ovrig_core::Slot>),
     /// Since the last lap, input to a panel's window was presented in it
     /// in less than this many milliseconds on average.
     Latency(f64),
@@ -536,6 +540,23 @@ impl Ledger {
                     Err(format!("{warmed} frames warmed, fewer than {least}"))
                 }
             }
+            Check::Docked(panel, slot) => {
+                let panels = &app.session.undocked;
+                let place = panels.docked.iter().find(|d| d.panel == *panel);
+                let named = |s: Option<ovrig_core::Slot>| s.map_or("home", |s| s.name());
+                let now = named(panels.slot(*panel));
+                match place {
+                    None => Err(format!("the {} panel is not docked", panel.name())),
+                    Some(_) if now == named(*slot) => {
+                        Ok(format!("the {} panel is docked: {now}", panel.name()))
+                    }
+                    Some(_) => Err(format!(
+                        "the {} panel is docked: {now}, not {}",
+                        panel.name(),
+                        named(*slot)
+                    )),
+                }
+            }
             Check::Notice(words) => {
                 let line = app.notice().unwrap_or("");
                 match words.iter().find(|w| !line.contains(w.as_str())) {
@@ -721,6 +742,9 @@ pub enum Step {
     Report,
     /// Save the window to a PPM file.
     Save(String),
+    /// Save every so many frames to numbered PPM files in a folder, or
+    /// stop.
+    Record(Option<(String, u32)>),
     /// A mouse sample on something a tool's panel names: the tool's id,
     /// the tool's name for it, and down or up.
     TapOn(String, String, PointerPhase),
@@ -754,6 +778,8 @@ pub enum Step {
     Grab,
     /// Carry it with the pointer at fractions of the main window.
     Carry(f32, f32),
+    /// Carry it with the pointer on the dock bar's tile for a place.
+    CarryTo(ovrig_core::Berth),
     /// Let go of it.
     Drop,
 }
@@ -1012,6 +1038,20 @@ fn parse_line(line: &str, steps: &mut Vec<Step>) -> Result<(), String> {
             steps.push(Step::Sample(name.to_string(), p[0], p[1]));
         }
         "report" => steps.push(Step::Report),
+        "record" => steps.push(Step::Record(match words.get(1).copied() {
+            None => return Err("record needs a folder, or off".into()),
+            Some("off") => None,
+            Some(dir) => {
+                let every = match words.get(2) {
+                    Some(word) => word
+                        .parse::<u32>()
+                        .map_err(|_| format!("not a count of frames: {word}"))?
+                        .max(1),
+                    None => 1,
+                };
+                Some((dir.to_string(), every))
+            }
+        })),
         "save" => steps.push(Step::Save(
             words.get(1).ok_or("save needs a file")?.to_string(),
         )),
@@ -1080,6 +1120,15 @@ fn parse_line(line: &str, steps: &mut Vec<Step>) -> Result<(), String> {
         }
         "grab" => steps.push(Step::Grab),
         "drop" => steps.push(Step::Drop),
+        "carry" if words.len() == 2 => {
+            let berth = match words[1] {
+                "home" => ovrig_core::Berth::Home,
+                name => ovrig_core::Berth::Slot(
+                    ovrig_core::Slot::named(name).ok_or(format!("no slot named {name}"))?,
+                ),
+            };
+            steps.push(Step::CarryTo(berth));
+        }
         "carry" => {
             let at: Vec<f32> = words
                 .iter()
@@ -1147,6 +1196,13 @@ fn expectation(words: &[&str]) -> Result<Check, String> {
             Ok(Check::Range(range, play))
         }
         ["cached", count] => Ok(Check::Cached(number(count)? as usize)),
+        ["docked", name, place] => Ok(Check::Docked(
+            ovrig_core::Panel::named(name).ok_or(format!("no panel named {name}"))?,
+            match *place {
+                "home" => None,
+                slot => Some(ovrig_core::Slot::named(slot).ok_or(format!("no slot named {slot}"))?),
+            },
+        )),
         ["window", name, state] => Ok(Check::Window(
             ovrig_core::Panel::named(name).ok_or(format!("no panel named {name}"))?,
             match *state {
@@ -1238,6 +1294,21 @@ mod tests {
         );
         assert_eq!(steps[6], Step::Report);
         assert_eq!(steps[7], Step::Save("a.ppm".into()));
+    }
+
+    #[test]
+    fn a_recording_saves_every_so_many_frames_until_it_is_stopped() {
+        let steps = parse("record build/clip 4\nrecord out\nrecord off").unwrap();
+        assert_eq!(
+            steps,
+            [
+                Step::Record(Some(("build/clip".into(), 4))),
+                Step::Record(Some(("out".into(), 1))),
+                Step::Record(None),
+            ]
+        );
+        assert!(parse("record").is_err());
+        assert!(parse("record out many").is_err());
     }
 
     #[test]

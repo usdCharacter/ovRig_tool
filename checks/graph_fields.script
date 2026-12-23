@@ -6,9 +6,9 @@
 # graph_tangents.script for where keys fall; HandIK tx, ty and tz are each
 # keyed at 1001, 1024 and 1048.
 
-KEY = 0.5046 0.115
-FRAME = 0.8225 0.0187
-VALUE = 0.89 0.0187
+KEY = 0.5046 0.162444
+FRAME = 0.8225 0.07038
+VALUE = 0.89 0.07038
 wait 10
 select HandIK
 wait 3
@@ -48,14 +48,14 @@ wait 2
 expect tool graph_editor value=2.5 frame=1020
 
 # The Pre field gives the key a value to arrive with: it is dual-valued,
-# with a second mark in its column at 1020, 1 (0.4319 0.426).
+# with a second mark in its column at 1020, 1 (0.4319 0.456166).
 command graph_editor.field.pre
 type 1
 wait 2
 expect tool graph_editor dual=true pre=1 value=2.5 frame=1020
 
 # A drag from the arriving mark moves only that value: 40 px down is 0.32.
-drag 0.4319 0.426 0.4319 0.47575 20
+drag 0.4319 0.456166 0.4319 0.503152 20
 expect tool graph_editor dual=true value=2.5 frame=1020 pre=0.68
 key ctrl+z
 wait 2

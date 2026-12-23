@@ -35,6 +35,10 @@ jobs:
         run: |
           python3 tools/check_layers.py --self-test
           python3 tools/check_layers.py
+      - name: Check that every interaction is connected
+        run: |
+          python3 tools/check_connected.py --self-test
+          python3 tools/check_connected.py
 
   # macOS runs nightly and on manual runs, not on pull requests or pushes:
   # GitHub often has no macOS runner to give, and cancels a job that has

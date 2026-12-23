@@ -9,6 +9,9 @@
 //! value, and for a weaker one a line on why it loses. An attribute's
 //! opinions end in its schema fallback.
 //!
+//! The x at the right of a key's row erases the key's strongest opinion that
+//! can be, so the next one wins.
+//!
 //! A tap on an opinion shows what can be done with it: Show in text opens
 //! the text editor on its layer with the caret on its spec; Clear removes
 //! it from its layer as one undo step, whatever the edit target; Edit here
@@ -205,6 +208,29 @@ fn x_rect(row: Rect) -> Rect {
     Rect::from_xywh(row.min.x + 4.0, row.min.y + 2.0, 26.0, 26.0)
 }
 
+/// The x at the right end of a key's row, which erases its opinion.
+fn key_x_rect(row: Rect) -> Rect {
+    let (x, y) = (row.max.x - 38.0, row.min.y + (KEY - 26.0) / 2.0);
+    Rect::from_xywh(x, y, 26.0, 26.0)
+}
+
+/// Which of a key's opinions the x on its row erases: the strongest that can
+/// be cleared, by its place in `run`. When none can, why the strongest
+/// cannot.
+pub fn erasable(run: &[StackOpinion]) -> std::result::Result<usize, String> {
+    if run.iter().any(is_spec) {
+        return Err("A prim spec keeps its specifier: open it to remove the spec".into());
+    }
+    let mut why = None;
+    for (place, opinion) in run.iter().enumerate() {
+        match refusal(Action::Clear, opinion) {
+            None => return Ok(place),
+            Some(reason) => why = why.or(Some(reason)),
+        }
+    }
+    Err(why.unwrap_or_else(|| "It has no opinion to erase".into()))
+}
+
 /// Draws an x in `rect`: bright when it can be used, faint when not.
 fn draw_x(list: &mut DrawList, rect: Rect, can: bool, layer: u32) {
     let (fill, colour) = if can {
@@ -272,11 +298,15 @@ struct LayerOpinions {
     /// In a window of its own, which it fills, and not docked at the right
     /// of the viewport.
     undocked: bool,
-    /// The outliner is in a window of its own: its place at the right of
+    /// Its place in the slot it is docked in; `None` at home.
+    slotted: Option<Rect>,
+    /// The outliner is not at home: its place at the right of
     /// the viewport is free.
     outliner_out: bool,
     /// The pointer is on the docked panel's grip, or holds it.
     grip_hot: bool,
+    /// The pointer is on its x.
+    close_hot: bool,
 }
 
 impl LayerOpinions {
@@ -381,6 +411,9 @@ impl LayerOpinions {
     /// of the pane, left of the outliner where there is one, as tall as
     /// its rows up to the pane's room.
     fn docked(&self, pane: Rect, workspace: &str) -> Rect {
+        if let Some(place) = self.slotted {
+            return place;
+        }
         // In Rig: Rig the edit target's readout is in the corner above.
         let (pane, top) = if workspace == "rig.rig" {
             let pane = Rect::from_xywh(pane.min.x, pane.min.y, pane.width() - 8.0, pane.height());
@@ -413,15 +446,6 @@ impl LayerOpinions {
                 (row, rect)
             })
             .collect()
-    }
-
-    fn close_rect(panel: Rect) -> Rect {
-        Rect::from_xywh(
-            panel.max.x - 2.0 - BUTTON,
-            panel.min.y + 2.0,
-            BUTTON,
-            BUTTON,
-        )
     }
 
     /// The x in front of the prim's name in the header: it removes the
@@ -526,7 +550,7 @@ impl LayerOpinions {
     }
 
     fn tap(&mut self, ctx: &mut ToolContext<'_>, panel: Rect, at: Vec2) -> Result<()> {
-        if Self::close_rect(panel).contains(at) {
+        if grip::close_over(panel).contains(at) {
             self.shown = Some(false);
             return Ok(());
         }
@@ -545,6 +569,19 @@ impl LayerOpinions {
         };
         match row {
             Row::Section(_) => {}
+            Row::Key(index) if key_x_rect(rect).contains(at) => {
+                let group = &self.groups[index];
+                let first = group.first;
+                match erasable(&self.opinions[first..first + group.count]) {
+                    Ok(place) => {
+                        let opinion = &self.opinions[first + place];
+                        let said = format!("Erased {} from {}", opinion.key, opinion.layer_name);
+                        self.act(ctx, Action::Clear, first + place)?;
+                        ctx.session.said = Some(said);
+                    }
+                    Err(why) => ctx.session.said = Some(why),
+                }
+            }
             Row::Key(index) => {
                 let group = &self.groups[index];
                 let key = (group.kind, group.key.clone());
@@ -593,7 +630,10 @@ impl LayerOpinions {
             1 => "1 opinion".to_string(),
             n => format!("{n} opinions"),
         };
-        let count_x = rect.max.x - 14.0 - font::width(&count, 12.0);
+        // The x at its right end erases the opinion.
+        let x = key_x_rect(rect);
+        draw_x(list, x, erasable(run).is_ok(), LAYER + 2);
+        let count_x = x.min.x - 10.0 - font::width(&count, 12.0);
         list.text(Vec2::new(count_x, y + 1.0), 12.0, DIM, &count, LAYER + 2);
         let key_x = rect.min.x + 30.0;
         let key_room = (rect.width() * 0.42).min(count_x - 12.0 - key_x);
@@ -661,6 +701,7 @@ impl LayerOpinions {
                     title: Panel::Opinions.title(),
                     hot: self.grip_hot,
                     lift: 0.0,
+                    close: Some(self.close_hot),
                 };
                 grip::draw(list, grip::split(place).0, 8.0, &look, LAYER + 1);
             }
@@ -675,9 +716,8 @@ impl LayerOpinions {
             draw_x(list, prim_x, self.target_spec().is_ok(), LAYER + 3);
         }
         let name_x = prim_x.max.x + 8.0;
-        let close = Self::close_rect(panel);
         let short = self.name.rsplit('/').next().unwrap_or("");
-        let room = close.min.x - 8.0 - name_x;
+        let room = panel.max.x - 14.0 - name_x;
         let name = if self.prim.is_none() {
             "Nothing selected".to_string()
         } else if font::width(&self.name, 13.0) <= room {
@@ -690,13 +730,6 @@ impl LayerOpinions {
             13.0,
             theme::TEXT,
             &name,
-            LAYER + 3,
-        );
-        list.text(
-            Vec2::new(close.min.x + 15.0, close.min.y + 12.0),
-            14.0,
-            DIM,
-            "x",
             LAYER + 3,
         );
         let (top, bottom) = (panel.min.y + HEADER, panel.max.y - PAD);
@@ -760,8 +793,12 @@ impl LayerOpinions {
     /// or its own window.
     fn gesture(&mut self, ctx: &mut ToolContext<'_>, gesture: &Gesture) -> Result<bool> {
         let panel = self.panel(ctx.view.rect, ctx.session.workspace);
+        // The x is on the grip's line, over the panel.
+        let close = grip::close_over(panel);
         match gesture {
-            Gesture::Tap { position, .. } if panel.contains(*position) => {
+            Gesture::Tap { position, .. }
+                if panel.contains(*position) || close.contains(*position) =>
+            {
                 self.tap(ctx, panel, *position)?;
                 Ok(true)
             }
@@ -770,6 +807,7 @@ impl LayerOpinions {
                 self.scroll = (self.scroll - lines * KEY).clamp(0.0, most);
                 Ok(true)
             }
+            Gesture::DragBegin { point, .. } if close.contains(point.position) => Ok(true),
             Gesture::DragBegin { point, .. } if panel.contains(point.position) => {
                 self.drag = Some(point.position.y);
                 Ok(true)
@@ -921,7 +959,9 @@ impl Tool for LayerOpinions {
         }
         self.undocked = undocked;
         self.grip_hot = ctx.session.undocked.hot == Some(Panel::Opinions);
-        self.outliner_out = ctx.session.undocked.contains(Panel::Outliner);
+        self.close_hot = ctx.session.undocked.close_hot == Some(Panel::Opinions);
+        self.slotted = ctx.session.undocked.placed(Panel::Opinions, viewport.rect);
+        self.outliner_out = !ctx.session.undocked.at_home(Panel::Outliner);
         if !self.showing(ctx.session) {
             self.prim = None;
             self.opinions.clear();
@@ -982,14 +1022,14 @@ impl Tool for LayerOpinions {
 
 impl LayerOpinions {
     /// Where something on the panel is, laid out in `pane`: `close`,
-    /// `grip`, `x:prim` for the prim's x, `key:NAME`, `opinion:LAYER` and
-    /// `x:LAYER` (or `x:N`, its place) for an opinion of the key last
+    /// `grip`, `x:prim` for the prim's x, `key:NAME`, `erase:NAME` for the
+    /// x on a key's row, `opinion:LAYER` and `x:LAYER` (or `x:N`, its place) for an opinion of the key last
     /// opened and its x, and `show` and `edit` under the picked opinion.
     fn find(&mut self, pane: Rect, what: &str) -> Option<Vec2> {
         let panel = self.panel(pane, self.workspace);
         let middle = |r: Rect| Vec2::new((r.min.x + r.max.x) / 2.0, (r.min.y + r.max.y) / 2.0);
         if what == "close" {
-            return Some(middle(Self::close_rect(panel)));
+            return Some(middle(grip::close_over(panel)));
         }
         if what == "grip" {
             let place = self.docked(pane, self.workspace);
@@ -1004,7 +1044,7 @@ impl LayerOpinions {
                 .map(|g| index - g.first)
         };
         let wanted = |row: &Row| match (row, what.split_once(':')) {
-            (Row::Key(index), Some(("key", key))) => self.groups[*index].key == key,
+            (Row::Key(index), Some(("key" | "erase", key))) => self.groups[*index].key == key,
             (Row::Opinion(index), Some(("opinion" | "x", layer))) => match told(*index) {
                 Some(place) => {
                     layer_word(&self.opinions[*index]) == layer
@@ -1033,6 +1073,9 @@ impl LayerOpinions {
         if let Row::Actions(_) = row {
             let which = ["show", "edit"].iter().position(|w| *w == what)?;
             return Some(middle(Self::action_rects(rect)[which]));
+        }
+        if what.starts_with("erase:") {
+            return Some(middle(key_x_rect(rect)));
         }
         if what.starts_with("x:") {
             return Some(middle(x_rect(rect)));
@@ -1412,6 +1455,45 @@ mod tests {
     }
 
     #[test]
+    fn the_x_on_a_keys_row_erases_its_opinion_as_one_undo_step() {
+        let mut bench = Bench::new();
+        let steps = bench.session.history.undo_depth();
+        bench.tap_on("erase:avars:tx");
+        assert_eq!(
+            bench.session.said.as_deref(),
+            Some("Erased avars:tx from anim.usda")
+        );
+        bench.draw();
+        assert_eq!(bench.session.history.undo_depth(), steps + 1);
+        assert!(bench.has("keys=1"), "{}", bench.line());
+        assert!(!bench.has("key=avars:tx"), "the x does not open the row");
+        bench.scene.undo().unwrap();
+        bench.draw();
+        assert!(bench.has("keys=2"));
+    }
+
+    #[test]
+    fn a_rows_x_takes_the_strongest_opinion_that_can_be_erased_or_says_why_not() {
+        let reference = StackOpinion {
+            arc: StackArc::Reference,
+            ..opinion("size", "asset.usda", true)
+        };
+        let fallback = StackOpinion {
+            arc: StackArc::Fallback,
+            ..opinion("size", "", false)
+        };
+        let run = [reference.clone(), opinion("size", "shot.usda", false)];
+        assert_eq!(erasable(&run), Ok(1));
+        let why = erasable(&[reference, fallback]).unwrap_err();
+        assert!(why.contains("asset.usda comes in by a"), "{why}");
+        let spec = StackOpinion {
+            kind: OpinionKind::Metadata,
+            ..opinion("specifier", "shot.usda", true)
+        };
+        assert!(erasable(&[spec]).unwrap_err().contains("open it"));
+    }
+
+    #[test]
     fn a_fallbacks_actions_are_dimmed_and_a_tap_says_why() {
         let mut bench = Bench::new();
         bench.tap_on("key:avars:tx");
@@ -1529,6 +1611,10 @@ mod tests {
         let panel = viewport.claims[0];
         assert!(panel.max.y <= pane().max.y - 72.0);
         for prim in &viewport.editor_overlay.prims {
+            // The grip's x: lines have no bounds.
+            if prim.kind == ovrig_types::draw::PrimKind::Polyline {
+                continue;
+            }
             assert!(
                 prim.bounds[1] >= panel.min.y - 0.5
                     && prim.bounds[1] + prim.bounds[3] <= panel.max.y + 0.5,

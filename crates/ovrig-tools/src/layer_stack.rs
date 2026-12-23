@@ -318,7 +318,8 @@ impl Tool for LayerStack {
             return Ok(false);
         };
         self.refresh(ctx.scene, ctx.session, true);
-        match hit(ctx.view.rect, &self.layers, *position) {
+        let room = ctx.session.undocked.room(ctx.view.rect);
+        match hit(room, &self.layers, *position) {
             None => return Ok(false),
             Some(Hit::Panel) => {}
             Some(Hit::Mute(i)) => toggle_mute(ctx.scene, &self.layers, i)?,
@@ -336,7 +337,9 @@ impl Tool for LayerStack {
         let tree = ctx.session.workspace == TREE_WORKSPACE;
         self.refresh(ctx.scene, ctx.session, tree);
         if tree && !self.layers.is_empty() {
-            let panel = panel_rect(viewport.rect, self.layers.len());
+            // Beside what is docked down the left or across the top.
+            let room = ctx.session.undocked.room(viewport.rect);
+            let panel = panel_rect(room, self.layers.len());
             let mut list = std::mem::take(&mut viewport.editor_overlay);
             self.draw_tree(&mut list, panel);
             viewport.editor_overlay = list;

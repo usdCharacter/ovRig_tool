@@ -24,6 +24,7 @@ pub mod exec_stack;
 pub mod file;
 pub mod gizmo;
 pub mod graph_editor;
+pub mod hand;
 pub mod ikfk;
 pub mod key_shift;
 mod lasso;
@@ -38,6 +39,7 @@ pub mod outliner;
 pub mod picker;
 pub mod playblast;
 pub mod profiler;
+pub mod remodel;
 pub mod shape_editor;
 pub mod space_switch;
 pub mod subsets;
@@ -60,6 +62,60 @@ pub struct ToolInfo {
     /// The usdview modules it replaces.
     pub replaces: &'static str,
 }
+
+/// Something a tool asks of the whole app, which it cannot see from where it
+/// is: the host answers between frames.
+#[derive(Clone, Debug, PartialEq)]
+pub enum AppRequest {
+    /// What the user can do now: the workspaces, the tools with their state,
+    /// and every command and hotkey there is.
+    Survey,
+    /// Run a command, as choosing it from the marking menu does.
+    Run(String),
+    /// Say what a window shows: the main one, or a panel's own.
+    Look(Option<Panel>),
+    /// A picture of that window, as the user sees it.
+    Picture(Option<Panel>),
+    /// Press, drag, type or scroll in the app, as the user's own hand does.
+    Hand(hand::Hand),
+    /// Change the app's own UI while it runs, or say what there is of it.
+    Remodel(remodel::Order),
+}
+
+/// What the app answers an [`AppRequest`] with.
+#[derive(Clone, Debug, Default)]
+pub struct AppAnswer {
+    /// In words.
+    pub text: String,
+    /// The picture, when one was asked for.
+    pub picture: Option<ovrig_render::Image>,
+}
+
+impl From<String> for AppAnswer {
+    fn from(text: String) -> AppAnswer {
+        AppAnswer {
+            text,
+            picture: None,
+        }
+    }
+}
+
+/// Commands that are on no menu and no key, which a panel's own controls
+/// or Escape run: the assistant is told of them with the rest.
+/// `tools/check_connected.py` fails when a tool takes one listed nowhere.
+pub const UNLISTED: [(&str, &str); 8] = [
+    ("noodles.frame_selected", "Frame the selected nodes"),
+    ("onion_skin.opacity.less", "Onion skin: fainter ghosts"),
+    ("onion_skin.opacity.more", "Onion skin: stronger ghosts"),
+    ("subsets.close", "Close the subsets panel"),
+    (
+        "subsets.frame_selected",
+        "Frame what the active subset holds",
+    ),
+    ("subsets.texture", "Subsets panel: texture on or off"),
+    ("subsets.wire", "Subsets panel: wireframe on or off"),
+    ("weights.close", "Close the weights panel"),
+];
 
 /// What a tool works with during one call.
 pub struct ToolContext<'a> {
@@ -110,6 +166,35 @@ pub trait Tool {
     /// drag and puts the answer in `Session::over_handle`, so a tool
     /// earlier in the order can leave what it draws under a handle alone.
     fn grabs(&mut self, _ctx: &mut ToolContext<'_>, _position: ovrig_types::Vec2) -> bool {
+        false
+    }
+
+    /// Does what waits on no input, between two frames: it may change the
+    /// stage, which drawing a frame may not.
+    fn serve(&mut self, _ctx: &mut ToolContext<'_>, _viewport: &mut Viewport) -> Result<()> {
+        Ok(())
+    }
+
+    /// What the tool wants of the app next. The host asks after
+    /// [`Tool::serve`] until there is nothing, and gives each answer to
+    /// [`Tool::app_answers`].
+    fn asks_app(&mut self) -> Option<AppRequest> {
+        None
+    }
+
+    /// The answer to the tool's last request, or why there is none.
+    fn app_answers(
+        &mut self,
+        _ctx: &mut ToolContext<'_>,
+        _answer: std::result::Result<AppAnswer, String>,
+    ) {
+    }
+
+    /// Whether only the user may press at `at`, or type when it is `None`:
+    /// what is there writes their files, or takes what is private to them.
+    /// A [`hand::Hand`] is kept off it. `window` is the panel's window `pane`
+    /// is of, if it is not the viewport.
+    fn users_own(&self, _window: Option<Panel>, _pane: Rect, _at: Option<Vec2>) -> bool {
         false
     }
 

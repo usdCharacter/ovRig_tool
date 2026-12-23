@@ -13,7 +13,9 @@ use ovrig_types::{
 use std::collections::{BTreeSet, VecDeque};
 
 pub mod onion;
+pub mod slots;
 pub use onion::{OnionSkin, PoseCache};
+pub use slots::{Berth, Slot};
 
 /// What is selected, in pick order. The first entry is the lead.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -499,18 +501,37 @@ pub enum Panel {
     Opinions,
     /// The prim outliner.
     Outliner,
+    /// The graph editor.
+    Graph,
+    /// One of the panels the assistant built, by its place among them.
+    Built(u8),
 }
 
 impl Panel {
     /// Every panel that can have a window.
-    pub const ALL: [Panel; 3] = [Panel::Text, Panel::Opinions, Panel::Outliner];
+    pub const ALL: [Panel; 8] = [
+        Panel::Text,
+        Panel::Opinions,
+        Panel::Outliner,
+        Panel::Graph,
+        Panel::Built(0),
+        Panel::Built(1),
+        Panel::Built(2),
+        Panel::Built(3),
+    ];
 
-    /// The panel's name in scripts: `text`, `opinions`, `outliner`.
+    /// The panel's name in scripts: `text`, `opinions`, `outliner`,
+    /// `graph`, and `built1` for the assistant's first.
     pub fn name(self) -> &'static str {
         match self {
             Panel::Text => "text",
             Panel::Opinions => "opinions",
             Panel::Outliner => "outliner",
+            Panel::Graph => "graph",
+            Panel::Built(0) => "built1",
+            Panel::Built(1) => "built2",
+            Panel::Built(2) => "built3",
+            Panel::Built(_) => "built4",
         }
     }
 
@@ -519,12 +540,20 @@ impl Panel {
         Panel::ALL.into_iter().find(|p| p.name() == name)
     }
 
+    /// Whether its grip has an x that closes it. The outliner is part of
+    /// its workspace and is always open.
+    pub fn closes(self) -> bool {
+        self != Panel::Outliner
+    }
+
     /// The title of its window.
     pub fn title(self) -> &'static str {
         match self {
             Panel::Text => "Edit as text",
             Panel::Opinions => "Opinions",
             Panel::Outliner => "Outliner",
+            Panel::Graph => "Graph editor",
+            Panel::Built(_) => "Panel",
         }
     }
 }
@@ -539,6 +568,17 @@ impl Panel {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Undocked {
     panels: Vec<(Panel, ovrig_types::Rect)>,
+    /// The slot each panel docks in, those not at home, in the order they
+    /// were put there. One in a window keeps the slot it goes back to.
+    slots: Vec<(Panel, Slot)>,
+    /// Each panel's home, as last seen when it left it.
+    homes: Vec<(Panel, ovrig_types::Rect)>,
+    /// Those in a slot only to make way for another.
+    pushed: Vec<Panel>,
+    /// The titles of the panels that have their own.
+    titles: Vec<(Panel, String)>,
+    /// The panels docked in the last frame: only those share the slots.
+    shown: Vec<Panel>,
     /// A panel whose window should come to the front: the menu asked for
     /// a panel that is already in a window.
     pub raise: Option<Panel>,
@@ -548,6 +588,8 @@ pub struct Undocked {
     /// The docked panel whose grip the pointer is on or holds: its pill is
     /// lit.
     pub hot: Option<Panel>,
+    /// The docked panel whose x the pointer is on.
+    pub close_hot: Option<Panel>,
 }
 
 /// A panel docked in the main window, as drawn this frame.
@@ -561,6 +603,8 @@ pub struct Docked {
     /// taller where the panel wants more room in a window than its dock
     /// gives it.
     pub opens: ovrig_types::Rect,
+    /// How many times its own size it is drawn.
+    pub scale: f32,
 }
 
 impl Undocked {
@@ -577,6 +621,7 @@ impl Undocked {
             panel,
             place,
             opens,
+            scale: 1.0,
         });
     }
 
@@ -585,7 +630,7 @@ impl Undocked {
         // Drawn last is on top.
         self.docked.iter().rev().copied().find(|d| {
             let p = d.place;
-            at.x >= p.min.x && at.x < p.max.x && at.y >= p.min.y && at.y < p.min.y + grip
+            at.x >= p.min.x && at.x < p.max.x && at.y >= p.min.y && at.y < p.min.y + grip * d.scale
         })
     }
 
@@ -599,7 +644,173 @@ impl Undocked {
     pub fn undock(&mut self, panel: Panel, from: ovrig_types::Rect) {
         if !self.contains(panel) {
             self.panels.push((panel, from));
+            if self.slot(panel).is_none() {
+                self.set_home(panel, from);
+            }
         }
+    }
+
+    /// Starts a frame, in which the panels say again where they are. One at
+    /// home that a panel in a slot would lie over makes way for it, into
+    /// the slot nearest its home, and goes home once that is free again.
+    pub fn begin_frame(&mut self, pane: ovrig_types::Rect) {
+        let docked = std::mem::take(&mut self.docked);
+        self.shown = docked.iter().map(|d| d.panel).collect();
+        let mut members: Vec<(Panel, Slot)> = self
+            .slots
+            .iter()
+            .copied()
+            .filter(|(p, _)| {
+                self.shown.contains(p) && !self.contains(*p) && !self.pushed.contains(p)
+            })
+            .collect();
+        let mut home = Vec::new();
+        for one in docked {
+            if self.slot(one.panel).is_none() {
+                self.set_home(one.panel, one.place);
+            } else if !self.pushed.contains(&one.panel) {
+                continue;
+            }
+            // One the assistant built floats over the rest.
+            if !matches!(one.panel, Panel::Built(_)) {
+                home.extend(self.home(one.panel).map(|r| (one.panel, r)));
+            }
+        }
+        let mut pushed = Vec::new();
+        while !members.is_empty() {
+            let covered = |r: ovrig_types::Rect| {
+                members
+                    .iter()
+                    .filter_map(|(q, _)| slots::place(*q, &members, pane))
+                    .any(|q| slots::overlap(r, q))
+            };
+            let next = home.iter().enumerate().find_map(|(i, (p, r))| {
+                let slot = Slot::nearest(*r, pane)?;
+                covered(*r).then_some((i, *p, slot))
+            });
+            let Some((i, panel, slot)) = next else {
+                break;
+            };
+            home.remove(i);
+            members.push((panel, slot));
+            pushed.push((panel, slot));
+        }
+        let gone = std::mem::take(&mut self.pushed);
+        self.slots
+            .retain(|s| !gone.contains(&s.0) || pushed.contains(s));
+        for one in pushed {
+            if !self.slots.contains(&one) {
+                self.slots.push(one);
+            }
+            self.pushed.push(one.0);
+        }
+    }
+
+    /// Whether a panel is docked at home.
+    pub fn at_home(&self, panel: Panel) -> bool {
+        !self.contains(panel) && self.slot(panel).is_none()
+    }
+
+    /// The slot a panel docks in; `None` at home.
+    pub fn slot(&self, panel: Panel) -> Option<Slot> {
+        self.slots
+            .iter()
+            .find(|(p, _)| *p == panel)
+            .map(|(_, s)| *s)
+    }
+
+    /// Has a panel dock in a slot, or at home.
+    pub fn set_slot(&mut self, panel: Panel, slot: Option<Slot>) {
+        self.pushed.retain(|p| *p != panel);
+        if self.slot(panel) != slot {
+            self.slots.retain(|(p, _)| *p != panel);
+            self.slots.extend(slot.map(|s| (panel, s)));
+        }
+    }
+
+    /// Where a panel docked in a slot is in `pane`, its grip across the
+    /// top; `None` for one at home or in a window.
+    pub fn placed(&self, panel: Panel, pane: ovrig_types::Rect) -> Option<ovrig_types::Rect> {
+        let slot = self.slot(panel).filter(|_| !self.contains(panel))?;
+        self.would_be(panel, slot, pane)
+    }
+
+    /// What the panels in slots leave of `pane`.
+    pub fn room(&self, pane: ovrig_types::Rect) -> ovrig_types::Rect {
+        let mut room = pane;
+        for (panel, slot) in &self.slots {
+            let place = self.placed(*panel, pane);
+            let Some(place) = place.filter(|_| self.shown.contains(panel)) else {
+                continue;
+            };
+            match slot.cell() {
+                (0, _) => room.min.x = room.min.x.max(place.max.x),
+                (2, _) => room.max.x = room.max.x.min(place.min.x),
+                (_, 0) => room.min.y = room.min.y.max(place.max.y),
+                _ => room.max.y = room.max.y.min(place.min.y),
+            }
+        }
+        room
+    }
+
+    /// Where a panel would be in a slot, with what else is docked now.
+    pub fn would_be(
+        &self,
+        panel: Panel,
+        slot: Slot,
+        pane: ovrig_types::Rect,
+    ) -> Option<ovrig_types::Rect> {
+        let here = |p: &Panel| *p == panel || (self.shown.contains(p) && !self.contains(*p));
+        let mut members = self.slots.clone();
+        members.retain(|(p, _)| here(p));
+        match members.iter().find(|(p, _)| *p == panel) {
+            Some(own) if own.1 == slot => {}
+            _ => {
+                members.retain(|(p, _)| *p != panel);
+                members.push((panel, slot));
+            }
+        }
+        slots::place(panel, &members, pane)
+    }
+
+    /// Says where a panel's home is.
+    pub fn set_home(&mut self, panel: Panel, home: ovrig_types::Rect) {
+        self.homes.retain(|(p, _)| *p != panel);
+        self.homes.push((panel, home));
+    }
+
+    /// Where a panel's home is, once it has left it.
+    pub fn home(&self, panel: Panel) -> Option<ovrig_types::Rect> {
+        self.homes
+            .iter()
+            .find(|(p, _)| *p == panel)
+            .map(|(_, r)| *r)
+    }
+
+    /// Gives a panel a title of its own.
+    pub fn set_title(&mut self, panel: Panel, title: &str) {
+        match self.titles.iter_mut().find(|(p, _)| *p == panel) {
+            Some((_, old)) if old == title => {}
+            Some((_, old)) => *old = title.to_string(),
+            None => self.titles.push((panel, title.to_string())),
+        }
+    }
+
+    /// A panel's title.
+    pub fn title(&self, panel: Panel) -> &str {
+        self.titles
+            .iter()
+            .find(|(p, _)| *p == panel)
+            .map_or(panel.title(), |(_, t)| t)
+    }
+
+    /// Forgets a panel that is gone for good: its window, slot and title.
+    pub fn forget(&mut self, panel: Panel) {
+        self.panels.retain(|(p, _)| *p != panel);
+        self.slots.retain(|(p, _)| *p != panel);
+        self.pushed.retain(|p| *p != panel);
+        self.homes.retain(|(p, _)| *p != panel);
+        self.titles.retain(|(p, _)| *p != panel);
     }
 
     /// Puts the panel back in the main window. Returns whether it was out.

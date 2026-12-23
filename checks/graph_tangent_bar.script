@@ -6,12 +6,12 @@
 # Heights are a share of the 804 px viewport. The bar is in the plot's top
 # right corner: Auto, Spline, Linear, Flat, Step, the side, Break or Unify.
 
-KEY = 0.5046 0.115
-AUTO = 0.7681 0.0547
-LINEAR = 0.8356 0.0547
-FLAT = 0.8694 0.0547
-SIDE = 0.9369 0.0547
-BREAK = 0.9725 0.0547
+KEY = 0.5046 0.162444
+AUTO = 0.7681 0.10638
+LINEAR = 0.8356 0.10638
+FLAT = 0.8694 0.10638
+SIDE = 0.9369 0.10638
+BREAK = 0.9725 0.10638
 
 wait 10
 select HandIK

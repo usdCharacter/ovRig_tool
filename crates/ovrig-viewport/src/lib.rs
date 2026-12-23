@@ -13,6 +13,7 @@ pub mod view_cube;
 
 use ovrig_core::{SelectMode, Session};
 use ovrig_input::Gesture;
+use ovrig_overlay::remodel::Remodel;
 use ovrig_overlay::{layers, theme, DrawList, Hud, MarkingMenu, MenuContent, MenuOutcome};
 use ovrig_render::raster::Projector;
 use ovrig_render::{PickTicket, Renderer};
@@ -178,6 +179,17 @@ pub enum NavMode {
     Dolly,
 }
 
+impl NavMode {
+    /// Its button's name among what can be changed ([`ovrig_overlay::remodel::VIEW`]).
+    pub fn name(self) -> &'static str {
+        match self {
+            NavMode::Orbit => "orbit",
+            NavMode::Pan => "pan",
+            NavMode::Dolly => "dolly",
+        }
+    }
+}
+
 /// The navigation a drag starts, if any: Maya's Alt combinations on the
 /// mouse (left orbits, middle pans, right dollies) and the middle button
 /// alone for pan.
@@ -289,6 +301,8 @@ pub struct Viewport {
     /// tap or drag that starts inside one goes to the tools instead of
     /// picking or navigating. The host clears them before tools draw.
     pub claims: Vec<Rect>,
+    /// The UI as the assistant changed it.
+    pub remodel: Remodel,
     /// Screen areas a tool offers to read taps in this frame (a touch
     /// mesh's bounds). A tap inside one goes to the tools first, and picks
     /// as usual when none takes it (see [`Viewport::decline`]); drags and
@@ -313,6 +327,8 @@ pub struct Viewport {
     pub cube: ViewCube,
     /// The host's clock in seconds, which times the cube's orbits.
     pub clock: f64,
+    /// All that was drawn over the scene in the last frame.
+    shown: DrawList,
 }
 
 fn select_mode(device: PointerDevice, modifiers: Modifiers) -> SelectMode {
@@ -339,6 +355,7 @@ impl Viewport {
             dim_scene: 0.0,
             editor_overlay: DrawList::default(),
             claims: Vec::new(),
+            remodel: Remodel::default(),
             tap_claims: Vec::new(),
             middle_claim: false,
             bound: HashSet::new(),
@@ -354,6 +371,7 @@ impl Viewport {
             frame_first_pose: false,
             cube: ViewCube::default(),
             clock: 0.0,
+            shown: DrawList::default(),
         }
     }
 
@@ -365,7 +383,7 @@ impl Viewport {
     /// The navigation pucks, right to left in the pane's bottom-right
     /// corner: orbit, pan, dolly. Dragging from one navigates with any
     /// device, which is how a pen alone reaches all three.
-    pub fn pucks(&self) -> [(NavMode, Vec2); 3] {
+    pub fn pucks(&self) -> Vec<(NavMode, Vec2)> {
         let y = self.rect.max.y - PUCK_RADIUS - 12.0;
         let x = |i: f32| self.rect.max.x - PUCK_RADIUS - 12.0 - i * (PUCK_RADIUS * 2.0 + 8.0);
         [
@@ -373,15 +391,41 @@ impl Viewport {
             (NavMode::Pan, Vec2::new(x(1.0), y)),
             (NavMode::Dolly, Vec2::new(x(0.0), y)),
         ]
+        .into_iter()
+        .filter_map(|(mode, at)| Some((mode, self.piece(mode.name(), at)?)))
+        .collect()
+    }
+
+    /// Where one of the viewport's own buttons is: `at`, where it was moved,
+    /// or nowhere.
+    fn piece(&self, name: &str, at: Vec2) -> Option<Vec2> {
+        let piece = format!("view/{name}");
+        if self.remodel.hides(&piece) {
+            return None;
+        }
+        let Some(to) = self.remodel.at(&piece, self.rect) else {
+            return Some(at);
+        };
+        let inside = |v: f32, lo: f32, hi: f32| v.clamp(lo, (hi - PUCK_RADIUS * 2.0).max(lo));
+        Some(Vec2::new(
+            inside(to.x, self.rect.min.x, self.rect.max.x) + PUCK_RADIUS,
+            inside(to.y, self.rect.min.y, self.rect.max.y) + PUCK_RADIUS,
+        ))
     }
 
     /// The history pucks, left of the navigation ones with a gap between:
     /// undo, then redo. A tap on one is that command, so a hand that is
     /// painting takes a stroke back without leaving the mesh for a menu.
-    pub fn history_pucks(&self) -> [(&'static str, Vec2); 2] {
+    pub fn history_pucks(&self) -> Vec<(&'static str, Vec2)> {
         let y = self.rect.max.y - PUCK_RADIUS - 12.0;
         let x = |i: f32| self.rect.max.x - PUCK_RADIUS - 12.0 - i * (PUCK_RADIUS * 2.0 + 8.0);
-        [(UNDO, Vec2::new(x(4.5), y)), (REDO, Vec2::new(x(3.5), y))]
+        [
+            (UNDO, "undo", Vec2::new(x(4.5), y)),
+            (REDO, "redo", Vec2::new(x(3.5), y)),
+        ]
+        .into_iter()
+        .filter_map(|(id, name, at)| Some((id, self.piece(name, at)?)))
+        .collect()
     }
 
     /// Where a hand would tap for something the viewport itself shows, for
@@ -672,6 +716,29 @@ impl Viewport {
         self.renderer.read_color(image)
     }
 
+    /// Asks for a picture of the scene in the next frame, for
+    /// [`Viewport::read_scene`].
+    pub fn want_scene(&mut self) -> Result<()> {
+        self.renderer.want_scene()
+    }
+
+    /// Reads the scene of the last frame without what is drawn over it.
+    /// `Pending` until the frame [`Viewport::want_scene`] asked for is
+    /// rendered.
+    pub fn read_scene(&mut self, image: &mut ovrig_render::Image) -> Result<()> {
+        self.renderer.read_scene(image)
+    }
+
+    /// All that the last frame drew over the scene, in the pane's pixels.
+    pub fn shown(&self) -> &DrawList {
+        &self.shown
+    }
+
+    /// Whether a pick is still on its way to the selection.
+    pub fn picking(&self) -> bool {
+        !self.picks.is_empty()
+    }
+
     /// True while a marking menu is open.
     pub fn menu_open(&self) -> bool {
         self.menu.is_some()
@@ -691,6 +758,7 @@ impl Viewport {
     pub fn draw_menu(&self, overlay: &mut DrawList) {
         if let Some(menu) = &self.menu {
             menu.draw(overlay, layers::MENU);
+            self.remodel.paint(overlay, 0);
         }
     }
 
@@ -1137,12 +1205,17 @@ impl Viewport {
             hud.draw(&mut overlay, self.rect, layers::HUD);
         }
         self.draw_pucks(&mut overlay, &session.history);
-        self.cube.covered = !self.cube.place(self.rect, &self.claims) || overlay.dim_scene > 0.0;
+        self.cube.at = self.remodel.at("view/cube", self.rect);
+        self.cube.covered = !self.cube.place(self.rect, &self.claims)
+            || overlay.dim_scene > 0.0
+            || self.remodel.hides("view/cube");
         self.cube.draw(&self.camera, self.rect, &mut overlay);
         if let Some(menu) = &self.menu {
             menu.draw(&mut overlay, layers::MENU);
         }
+        self.remodel.paint(&mut overlay, 0);
         self.renderer.set_overlay(&overlay)?;
+        self.shown = overlay;
         self.huds.clear();
         self.renderer.frame()?;
 
@@ -1152,7 +1225,15 @@ impl Viewport {
             match self.renderer.fetch_pick(ticket) {
                 Ok(hits) => {
                     let mut prims = Vec::new();
-                    for hit in hits {
+                    // A ghost is a picture of another frame and not a thing
+                    // on the stage. A renderer that can leaves them out, so
+                    // the pick is of what is behind.
+                    let ghost = |hit: &ovrig_render::PickHit| {
+                        hit.prim_path
+                            .strip_prefix(ovrig_render::GHOSTS_ROOT)
+                            .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+                    };
+                    for hit in hits.iter().filter(|hit| !ghost(hit)) {
                         prims.push(scene.path_id(&hit.prim_path)?);
                     }
                     session.selection.apply(mode, &prims);
@@ -1209,6 +1290,29 @@ mod tests {
             }]
         );
         assert_eq!(session.selection.lead(), Some(hand));
+    }
+
+    #[test]
+    fn an_onion_skin_ghost_is_not_selected() {
+        let mut scene = NullScene::new();
+        let mut session = Session::new(scene.time_range());
+        let mut renderer = NullRenderer::new(800, 450);
+        renderer.scripted_hits = ["/OvRig/Ghosts/g0/m1", "/Rig/Arm_L/hand_ctl"]
+            .map(|path| PickHit {
+                prim_path: path.into(),
+                world_position: [0.0; 3],
+            })
+            .into();
+        let mut viewport = Viewport::new(Box::new(renderer), 800, 450);
+        let tap = Gesture::Tap {
+            device: PointerDevice::Pen,
+            position: Vec2::new(100.0, 100.0),
+            modifiers: Modifiers::default(),
+        };
+        viewport.handle(&tap, &session, &menu).unwrap();
+        viewport.frame(&mut scene, &mut session).unwrap();
+        let hand = scene.path_id("/Rig/Arm_L/hand_ctl").unwrap();
+        assert_eq!(session.selection.items(), [hand], "what is behind it is");
     }
 
     #[test]

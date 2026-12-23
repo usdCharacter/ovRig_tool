@@ -1,0 +1,63 @@
+# The assistant's console: dropped and put away by Shift+~,
+# its keyboard, its commands and its switch. Nothing is asked, so it needs
+# no Claude Code and no network.
+#
+#   ovrig --layer extern/usdRig/docs/examples/tutorial_rolling_ball.usda --size 1600x900 \
+#         --script checks/assistant.script
+
+wait 20
+expect tool assistant closed keys=no edits=on reply=none
+
+# Shift+~ brings it down with the keyboard, and the same key puts it away.
+key shift+~
+wait 20
+expect tool assistant open keys=yes
+key shift+~
+wait 20
+expect tool assistant closed keys=no
+
+# A tap on the scene gives the keyboard back and
+# leaves the console down.
+key shift+~
+wait 20
+expect tool assistant open keys=yes
+click 0.2 0.9
+wait 5
+expect tool assistant open keys=no
+tap assistant input
+wait 5
+expect tool assistant keys=yes
+
+# Its commands are not questions.
+write /edits off
+key enter
+wait 5
+expect tool assistant edits=off reply=none asked=0
+tap assistant edits
+wait 5
+expect tool assistant edits=on
+type /help
+wait 5
+expect tool assistant asked=0 errors=0
+write /effort low
+key enter
+wait 5
+expect tool assistant effort=low asked=0 panels=0
+
+# Typed keys are the console's: space does not play.
+write two words
+wait 5
+expect tool assistant open asked=0
+
+# Escape puts it away, and it is the same in the rig workspaces.
+key escape
+wait 20
+expect tool assistant closed keys=no
+workspace rig.rig
+wait 10
+key shift+~
+wait 20
+expect tool assistant open keys=yes edits=on
+key escape
+wait 20
+expect tool assistant closed

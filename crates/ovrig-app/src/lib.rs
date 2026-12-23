@@ -9,8 +9,9 @@
 //! none. [`App::run_headless`]
 //! drives frames without a window, which is what CI and the tests use.
 
-use ovrig_core::{Session, StageRequest, TextReply, TextRequest};
-use ovrig_input::{Action, Gesture, GestureRecognizer, InputMap, KeyChord, TextInput};
+use ovrig_core::{Berth, Session, StageRequest, TextReply, TextRequest};
+use ovrig_input::{Action, Gesture, GestureRecognizer, KeyChord, TextInput};
+use ovrig_overlay::remodel::Side;
 use ovrig_overlay::DrawList;
 use ovrig_render::{raster, Backend, Image, NativeWindow, PresentApi, PresentOptions};
 use ovrig_scene::{Away, NullScene, Scene};
@@ -20,10 +21,11 @@ use ovrig_viewport::Viewport;
 use ovrig_workspace::Host;
 
 pub use ovrig_core::Panel;
-pub use panels::{PanelInput, PanelWindow, Pulled};
+pub use panels::{DockTarget, PanelInput, PanelWindow, Pulled};
 
 #[cfg(feature = "window")]
 mod chrome;
+mod hand;
 pub mod icon;
 #[cfg(feature = "window")]
 #[allow(unsafe_code)]
@@ -158,6 +160,9 @@ pub fn write_ppm(image: &Image, path: &str) -> std::io::Result<()> {
 
 /// Height of the timeline pane.
 pub const TIMELINE_HEIGHT: u32 = 96;
+/// Width of the timeline pane down a side of the window, where its ruler
+/// and range bar are wider to write frame numbers level.
+pub const TIMELINE_WIDTH: u32 = 120;
 
 /// The scene and how its commits went, as the commit thread hands them
 /// back.
@@ -242,6 +247,9 @@ fn notice_text(error: &str) -> String {
     text
 }
 
+/// The command that drops the assistant's console and puts it away.
+const CONSOLE: &str = "assistant.toggle";
+
 /// The running app.
 pub struct App {
     /// The scene. While a commit has it this is a stand-in that knows
@@ -279,7 +287,6 @@ pub struct App {
     recognizer: GestureRecognizer,
     /// Where the pointer last was, which is where the wheel scrolls.
     pointer_at: ovrig_types::Vec2,
-    input_map: InputMap,
     /// Why the requested renderer was not used, for the status corner.
     pub renderer_note: Option<String>,
     /// Pixels to a point in the window ([`App::set_ui_scale`]).
@@ -288,6 +295,11 @@ pub struct App {
     size: (u32, u32),
     view_image: Image,
     timeline_list: DrawList,
+    /// How deep the timeline is, across its frame axis: none when it was
+    /// taken away.
+    timeline_height: u32,
+    /// The side of the app's room the timeline runs along.
+    timeline_side: Side,
     /// The strip the shell draws across the window's top, over the app's
     /// room, in window pixels, and how high it is: none, headless.
     strip: DrawList,
@@ -304,23 +316,57 @@ pub struct App {
     panels: std::collections::BTreeMap<Panel, panels::PanelView>,
     /// A panel's window carried over the main one: where the panel would
     /// dock, and how strongly to show it.
-    dock_hint: Option<(Panel, f32)>,
+    dock_hint: Option<(Panel, Option<Berth>)>,
     /// A docked panel's grip the pointer holds in the main window.
     grip: Option<panels::GripHold>,
+    /// What the assistant asked of the app, while it is done.
+    turn: Option<hand::Turn>,
 }
 
-fn timeline_rect(width: u32, height: u32) -> Rect {
-    let view_height = view_height(height);
-    Rect::from_xywh(
-        0.0,
-        view_height as f32,
-        width as f32,
-        height.saturating_sub(view_height) as f32,
-    )
+/// Where the viewport and the timeline go in the app's room.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Layout {
+    /// The viewport's top-left in the room.
+    origin: (u32, u32),
+    /// The viewport's size.
+    view: (u32, u32),
+    /// The timeline's pane, in the viewport's pixels as everything in the
+    /// app is: left of or over the viewport it is at less than zero.
+    timeline: Rect,
 }
 
-fn view_height(height: u32) -> u32 {
-    height.saturating_sub(TIMELINE_HEIGHT).max(1)
+/// Lays out a room `width` by `height` with the timeline `depth` deep
+/// along `side`, and the viewport in the rest.
+fn lay(width: u32, height: u32, side: Side, depth: u32) -> Layout {
+    let (w, h) = (width as f32, height as f32);
+    match side {
+        Side::Bottom | Side::Top => {
+            let view = height.saturating_sub(depth).max(1);
+            let deep = height.saturating_sub(view) as f32;
+            let top = side == Side::Top;
+            Layout {
+                origin: (0, if top { height - view } else { 0 }),
+                view: (width, view),
+                timeline: match top {
+                    true => Rect::from_xywh(0.0, -deep, w, deep),
+                    false => Rect::from_xywh(0.0, view as f32, w, deep),
+                },
+            }
+        }
+        Side::Left | Side::Right => {
+            let view = width.saturating_sub(depth).max(1);
+            let deep = width.saturating_sub(view) as f32;
+            let left = side == Side::Left;
+            Layout {
+                origin: (if left { width - view } else { 0 }, 0),
+                view: (view, height),
+                timeline: match left {
+                    true => Rect::from_xywh(-deep, 0.0, deep, h),
+                    false => Rect::from_xywh(view as f32, 0.0, deep, h),
+                },
+            }
+        }
+    }
 }
 
 fn open_scene(layer: Option<&str>) -> Result<Box<dyn Scene + Send>> {
@@ -341,18 +387,19 @@ impl App {
     pub fn new(options: &Options) -> Result<App> {
         let scene = open_scene(options.layer.as_deref())?;
         let (width, height) = options.size;
-        let view_height = view_height(height);
+        let layout = lay(width, height, Side::Bottom, TIMELINE_HEIGHT);
+        let (view_width, view_height) = layout.view;
         let (renderer, renderer_note) = ovrig_render::open(
             options.backend,
-            width,
+            view_width,
             view_height,
             options.layer.as_deref().unwrap_or(""),
         );
         let mut session = Session::new(scene.time_range().working());
         let mut host = Host::new(scene.as_ref())?;
         host.switch(&mut session, &options.workspace)?;
-        let timeline = Timeline::new(timeline_rect(width, height));
-        let mut viewport = Viewport::new(renderer, width, view_height);
+        let timeline = Timeline::new(layout.timeline);
+        let mut viewport = Viewport::new(renderer, view_width, view_height);
         viewport.frame_first_pose = options.layer.is_some();
         Ok(App {
             scene,
@@ -374,12 +421,13 @@ impl App {
             host,
             recognizer: GestureRecognizer::default(),
             pointer_at: ovrig_types::Vec2::new(0.0, 0.0),
-            input_map: InputMap::default(),
             renderer_note,
             ui_scale: 1.0,
             size: (width, height),
             view_image: Image::default(),
             timeline_list: DrawList::default(),
+            timeline_height: TIMELINE_HEIGHT,
+            timeline_side: Side::Bottom,
             strip: DrawList::default(),
             strip_height: 0,
             chrome_list: DrawList::default(),
@@ -389,6 +437,7 @@ impl App {
             panels: Default::default(),
             dock_hint: None,
             grip: None,
+            turn: None,
         })
     }
 
@@ -601,15 +650,15 @@ impl App {
         };
         let loaded = since.elapsed().as_secs_f64();
         let swap = std::time::Instant::now();
-        let (width, height) = self.size;
-        let view_height = view_height(height);
+        let layout = self.layout();
+        let (width, height) = layout.view;
         // The old renderer goes before the next is made, so the GPU never
         // holds two stages.
-        let (null, _) = ovrig_render::open(Backend::Null, width, view_height, "");
-        self.viewport = Viewport::new(null, width, view_height);
-        let (renderer, note) = ovrig_render::open(self.backend, width, view_height, &layer);
+        let (null, _) = ovrig_render::open(Backend::Null, width, height, "");
+        self.viewport = Viewport::new(null, width, height);
+        let (renderer, note) = ovrig_render::open(self.backend, width, height, &layer);
         self.renderer_note = note;
-        self.viewport = Viewport::new(renderer, width, view_height);
+        self.viewport = Viewport::new(renderer, width, height);
         self.viewport.frame_first_pose = true;
         if let Some((window, options)) = self.window {
             let (width, height) = self.window_size();
@@ -634,10 +683,21 @@ impl App {
         let mut host = Host::new(self.scene.as_ref())?;
         host.switch(&mut session, self.session.workspace)?;
         host.keep_tool(&mut self.host, "file");
+        host.keep_tool(&mut self.host, "assistant");
+        host.keep_remodel(&mut self.host);
+        self.viewport.remodel.clone_from(host.remodel());
         session.stage_reply = Some(Ok(()));
         self.session = session;
         self.host = host;
-        self.timeline = Timeline::new(timeline_rect(width, height));
+        // A reply about the last stage must not act on this one.
+        self.host.command(
+            "assistant.stage_changed",
+            &mut self.session,
+            self.scene.as_mut(),
+            self.viewport.view(),
+        )?;
+        self.timeline = Timeline::new(layout.timeline);
+        self.timeline.upright = layout.timeline.height() > layout.timeline.width();
         self.key_lane = Default::default();
         self.recognizer = GestureRecognizer::default();
         self.held.clear();
@@ -801,9 +861,21 @@ impl App {
         self.reopen()
     }
 
-    /// The viewport's size in pixels: the app's room above the timeline.
+    /// The viewport's size in pixels: the app's room beside the timeline.
     pub fn view_size(&self) -> (u32, u32) {
-        (self.size.0, view_height(self.size.1))
+        self.layout().view
+    }
+
+    /// Where the viewport's top-left is in the app's room: away from the
+    /// room's when the timeline is along its top or its left. Pointer
+    /// samples are in the viewport's pixels, from there.
+    pub fn view_origin(&self) -> (u32, u32) {
+        self.layout().origin
+    }
+
+    fn layout(&self) -> Layout {
+        let (width, height) = self.size;
+        lay(width, height, self.timeline_side, self.timeline_height)
     }
 
     /// One line on the state a script checks: the time, the workspace and
@@ -865,7 +937,8 @@ impl App {
     }
 
     /// The size the panes are laid out in: the window under its strip.
-    /// Pointer samples are in these pixels, from its top-left.
+    /// Pointer samples are in these pixels, from the viewport's top-left
+    /// ([`App::view_origin`]).
     pub fn size(&self) -> (u32, u32) {
         self.size
     }
@@ -876,17 +949,26 @@ impl App {
     }
 
     /// Lays the panes out for a new window size: under the strip, the
-    /// viewport above and the timeline across the bottom.
+    /// viewport and the timeline along the side it is on, the bottom until
+    /// it is moved.
     pub fn resize(&mut self, width: u32, height: u32) -> Result<()> {
         let width = width.max(1);
         let room = height.saturating_sub(self.strip_height).max(1);
-        self.viewport.resize(width, view_height(room))?;
+        let layout = lay(width, room, self.timeline_side, self.timeline_height);
+        self.viewport.resize(layout.view.0, layout.view.1)?;
         self.viewport
             .renderer_mut()
             .resize_window(width, room + self.strip_height)?;
-        self.timeline.rect = timeline_rect(width, room);
+        self.timeline.rect = layout.timeline;
+        self.timeline.upright = matches!(self.timeline_side, Side::Left | Side::Right);
         self.size = (width, room);
         Ok(())
+    }
+
+    /// Where the viewport's top-left is in the window.
+    fn view_corner(&self) -> (u32, u32) {
+        let (x, y) = self.view_origin();
+        (x, y + self.strip_height)
     }
 
     /// The strip the shell draws across the main window's top, `height`
@@ -913,9 +995,13 @@ impl App {
     /// The strip and the timeline under it, in window pixels.
     fn draw_chrome(&mut self) {
         self.timeline_list.clear();
-        self.timeline.draw(&self.session, &mut self.timeline_list);
+        if self.timeline_height > 0 {
+            self.timeline.draw(&self.session, &mut self.timeline_list);
+        }
+        self.host.remodel().paint(&mut self.timeline_list, 0);
         self.chrome_list.clear();
-        let top = ovrig_types::Vec2::new(0.0, self.strip_height as f32);
+        let (x, y) = self.view_corner();
+        let top = ovrig_types::Vec2::new(x as f32, y as f32);
         self.chrome_list
             .append(&self.strip, ovrig_types::Vec2::new(0.0, 0.0));
         self.chrome_list.append(&self.timeline_list, top);
@@ -923,6 +1009,14 @@ impl App {
 
     /// Feeds one key press from the shell. Returns whether it was bound.
     pub fn key(&mut self, chord: &KeyChord) -> Result<bool> {
+        // The assistant's console has one key to drop it and put it away,
+        // so it works with the console typing. Another open field or editor
+        // gets the character instead.
+        if self.host.input_map().action_for_key(chord)
+            == Some(&ovrig_input::Action::Tool(CONSOLE.to_string()))
+        {
+            return self.console_key(chord);
+        }
         // A focused editor takes every key. One that types a character
         // is left for the shell to send as text.
         if self.host.wants_keys(&self.session) {
@@ -946,7 +1040,7 @@ impl App {
             return Ok(true);
         }
         // A held key is in force at once, whatever else is going on.
-        if let Some(ovrig_input::Action::Hold(hold)) = self.input_map.action_for_key(chord) {
+        if let Some(ovrig_input::Action::Hold(hold)) = self.host.input_map().action_for_key(chord) {
             let hold = *hold;
             self.hold(hold, true);
             return Ok(true);
@@ -973,7 +1067,7 @@ impl App {
         let action = if creates {
             ovrig_input::Action::Tool("noodles.create".into())
         } else {
-            let Some(action) = self.input_map.action_for_key(chord).cloned() else {
+            let Some(action) = self.host.input_map().action_for_key(chord).cloned() else {
                 return Ok(false);
             };
             action
@@ -981,6 +1075,20 @@ impl App {
         // Nothing to undo is not an error worth stopping the frame.
         let _ = self.run_action(&action);
         self.launch()?;
+        Ok(true)
+    }
+
+    fn console_key(&mut self, chord: &KeyChord) -> Result<bool> {
+        let typing = self.wants_text() && !self.host.typing_in(&self.session, "assistant");
+        if typing {
+            return Ok(false);
+        }
+        if self.away() {
+            self.held.push(Held::Key(chord.clone()));
+        } else if !self.host.modal(&self.session) {
+            self.viewport.close_menu();
+            self.command(CONSOLE)?;
+        }
         Ok(true)
     }
 
@@ -995,7 +1103,7 @@ impl App {
     /// went down with may have gone first, so they do not count.
     pub fn key_up(&mut self, key: &str) {
         if let Some(ovrig_input::Action::Hold(hold)) =
-            self.input_map.action_for_key(&KeyChord::plain(key))
+            self.host.input_map().action_for_key(&KeyChord::plain(key))
         {
             let hold = *hold;
             self.hold(hold, false);
@@ -1084,7 +1192,10 @@ impl App {
             window.resize(width, height);
         }
         match self.viewport.read_color(&mut self.view_image) {
-            Ok(()) => raster::blit(window, &self.view_image, 0, self.strip_height),
+            Ok(()) => {
+                let (x, y) = self.view_corner();
+                raster::blit(window, &self.view_image, x, y)
+            }
             Err(error) if error.status == ovrig_types::Status::Unavailable => {
                 raster::backdrop(window)
             }
@@ -1151,11 +1262,10 @@ impl App {
     /// [`App::read_presented`].
     pub fn present_window(&mut self, read_back: bool) -> Result<()> {
         self.draw_chrome();
-        self.viewport.renderer_mut().present_window(
-            (0, self.strip_height),
-            &self.chrome_list,
-            read_back,
-        )
+        let corner = self.view_corner();
+        self.viewport
+            .renderer_mut()
+            .present_window(corner, &self.chrome_list, read_back)
     }
 
     /// The frames in the timeline's key lane, or none when the workspace
@@ -1378,12 +1488,15 @@ impl App {
     fn route(&mut self, gestures: Vec<Gesture>) -> Result<()> {
         let pane = self.viewport.view().rect;
         for gesture in gestures {
-            if let Some(action) = self.input_map.action_for_gesture(&gesture) {
+            if let Some(action) = self.host.input_map().action_for_gesture(&gesture) {
                 // Nothing to undo is not an error worth stopping the frame.
                 let _ = self.run_action(&action);
                 continue;
             }
-            if !self.viewport.menu_open() && self.timeline.handle(&gesture, &mut self.session) {
+            if self.timeline_height > 0
+                && !self.viewport.menu_open()
+                && self.timeline.handle(&gesture, &mut self.session)
+            {
                 self.move_timeline_keys();
                 continue;
             }
@@ -1600,7 +1713,11 @@ impl App {
         self.timeline.observe(now, &self.session);
         // The docked panels say where they are, and their grips, as they
         // draw.
-        self.session.undocked.docked.clear();
+        let pane = self.viewport.view().rect;
+        self.session.undocked.begin_frame(pane);
+        let (x, y) = self.view_origin();
+        let (width, height) = self.size;
+        self.host.window = Rect::from_xywh(-(x as f32), -(y as f32), width as f32, height as f32);
         self.host
             .draw(&mut self.session, self.scene.as_mut(), &mut self.viewport)?;
         if let Some(text) = self.session.said.take() {
@@ -1633,6 +1750,41 @@ impl App {
         self.launch_stage()
     }
 
+    /// Lets the tools do what waits on no input (the assistant's edits):
+    /// between frames, so a frame itself never writes to the stage.
+    pub fn serve(&mut self) -> Result<()> {
+        if self.away() {
+            return Ok(());
+        }
+        self.host
+            .serve(&mut self.session, self.scene.as_mut(), &mut self.viewport)?;
+        self.lay_out()?;
+        self.serve_hand()
+    }
+
+    /// Gives the timeline the side and the size it was changed to.
+    fn lay_out(&mut self) -> Result<()> {
+        let change = self.host.remodel().pieces.get(ovrig_workspace::TIMELINE);
+        let scale = match change {
+            Some(change) if change.hide => 0.0,
+            Some(change) => change.scale.unwrap_or(1.0),
+            None => 1.0,
+        };
+        let side = change.and_then(|c| c.side).unwrap_or(Side::Bottom);
+        let depth = match side {
+            Side::Left | Side::Right => TIMELINE_WIDTH,
+            Side::Top | Side::Bottom => TIMELINE_HEIGHT,
+        };
+        let depth = (depth as f32 * scale).round() as u32;
+        if (depth, side) != (self.timeline_height, self.timeline_side) {
+            self.timeline_height = depth;
+            self.timeline_side = side;
+            let (width, window) = self.window_size();
+            self.resize(width, window)?;
+        }
+        Ok(())
+    }
+
     /// How many frames the scene's background workers have warmed.
     pub fn warmed(&self) -> u64 {
         self.warmed
@@ -1644,6 +1796,7 @@ impl App {
         self.session.playing = true;
         for i in 0..frames {
             self.wait_for_commits()?;
+            self.serve()?;
             self.frame(i as f64 * dt, dt)?;
         }
         Ok(())
@@ -1654,6 +1807,56 @@ impl App {
 mod tests {
     use super::*;
     use ovrig_types::{PointerDevice, PointerPhase};
+
+    #[test]
+    fn the_app_tells_what_it_can_do_and_runs_it() {
+        let mut scene = ovrig_scene::NullScene::new();
+        let mut host = Host::new(&scene).unwrap();
+        let mut session = Session::new(ovrig_scene::Scene::time_range(&scene));
+        let renderer = Box::new(ovrig_render::NullRenderer::new(800, 450));
+        let mut viewport = Viewport::new(renderer, 800, 450);
+        let view = viewport.view().clone();
+        let told = host.survey(&mut session, &mut scene, &view);
+        for line in [
+            "workspace.animate - Animate [now]",
+            "onion_skin.toggle - ",
+            "Shift+v - view.cube",
+            "view.frame - ",
+        ] {
+            assert!(told.contains(line), "{line} in {told}");
+        }
+        assert!(!told.contains("assistant.stop"));
+        let mut run =
+            |id: &str, session: &mut Session| host.run(id, session, &mut scene, &mut viewport);
+        let said = run("onion_skin.toggle", &mut session).unwrap();
+        assert!(said.contains("is now"), "{said}");
+        assert!(session.onion.enabled);
+        run("view.frame", &mut session).unwrap();
+        run("workspace.rig.graph", &mut session).unwrap();
+        assert_eq!(session.workspace, "rig.graph");
+        for unknown in ["onion_skin.toggle", "assistant.toggle", "rm -rf", ""] {
+            let why = run(unknown, &mut session).unwrap_err();
+            assert!(why.contains("no command"), "{why}");
+        }
+    }
+
+    #[test]
+    fn shift_tilde_drops_the_console_and_puts_it_away() {
+        let mut app = App::new(&Options::default()).unwrap();
+        for key in ["~", "`"] {
+            let chord = KeyChord {
+                shift: true,
+                ..KeyChord::plain(key)
+            };
+            assert!(app.key(&chord).unwrap());
+            assert!(app.wants_keys() && app.wants_text());
+            // Its keys are its own: no hotkey runs under it.
+            assert!(!app.key(&KeyChord::plain("space")).unwrap());
+            assert!(!app.session.playing);
+            assert!(app.key(&chord).unwrap());
+            assert!(!app.wants_keys());
+        }
+    }
 
     #[test]
     fn a_notice_is_the_reason_without_the_plumbing() {

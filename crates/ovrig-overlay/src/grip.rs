@@ -38,6 +38,9 @@ pub struct Look<'a> {
     /// 0..1: how far the strip has faded into the panel, as a window
     /// lifted over its place does.
     pub lift: f32,
+    /// Whether there is an x at its right that closes the panel, and then
+    /// whether the pointer is on it.
+    pub close: Option<bool>,
 }
 
 /// A colour as `0x00RRGGBB`, opaque.
@@ -58,6 +61,19 @@ pub fn split(place: Rect) -> (Rect, Rect) {
             place.height() - strip,
         ),
     )
+}
+
+/// Where the x that closes the panel is in its strip.
+pub fn close(strip: Rect) -> Rect {
+    let x = strip.max.x - strip.height() - 4.0;
+    Rect::from_xywh(x, strip.min.y, strip.height(), strip.height())
+}
+
+/// Where the x is as the panel sees it: in the strip over its `room`, which
+/// is outside the panel's own pixels in a window of its own.
+pub fn close_over(room: Rect) -> Rect {
+    let y = room.min.y - HEIGHT;
+    close(Rect::from_xywh(room.min.x, y, room.width(), HEIGHT))
 }
 
 /// The middle of the strip across the top of `place`, where its pill is:
@@ -94,8 +110,9 @@ pub fn draw(list: &mut DrawList, rect: Rect, corner: f32, look: &Look<'_>, layer
     marks(list, rect, look, layer + 1);
 }
 
-/// The pill in the middle of the strip over `rect` and the panel's name at
-/// its left, both fading out as the strip fades into the panel.
+/// The pill in the middle of the strip over `rect`, the panel's name at its
+/// left and the x at its right, fading out as the strip fades into the
+/// panel.
 pub fn marks(list: &mut DrawList, rect: Rect, look: &Look<'_>, layer: u32) {
     let lift = look.lift.clamp(0.0, 1.0);
     draw_pill(list, rect, look.hot, layer);
@@ -105,6 +122,25 @@ pub fn marks(list: &mut DrawList, rect: Rect, look: &Look<'_>, layer: u32) {
         let colour = Rgba::new(0.92, 0.93, 0.95, 0.6 * (1.0 - lift));
         let at = Vec2::new(rect.min.x + 12.0, rect.min.y + 8.0);
         list.text(at, 12.0, colour, &title, layer + 1);
+    }
+    if let Some(hot) = look.close.filter(|_| lift < 1.0) {
+        let close = close(rect);
+        let middle = Vec2::new(
+            (close.min.x + close.max.x) / 2.0,
+            (close.min.y + close.max.y) / 2.0,
+        );
+        let none = Rgba::new(0.0, 0.0, 0.0, 0.0);
+        let white = |alpha: f32| Rgba::new(1.0, 1.0, 1.0, alpha * (1.0 - lift));
+        let under = Rect::from_xywh(middle.x - 10.0, middle.y - 10.0, 20.0, 20.0);
+        let back = if hot { 0.16 } else { 0.05 };
+        list.rect(under, 5.0, white(back), none, layer);
+        let arm = 4.5;
+        let colour = white(if hot { 1.0 } else { 0.7 });
+        for turn in [-arm, arm] {
+            let from = Vec2::new(middle.x - arm, middle.y - turn);
+            let to = Vec2::new(middle.x + arm, middle.y + turn);
+            list.polyline(&[from, to], 1.5, colour, layer + 1);
+        }
     }
 }
 
@@ -148,9 +184,17 @@ mod tests {
             title: "Outliner",
             hot: false,
             lift: 0.0,
+            close: None,
         };
         draw(&mut list, strip, 6.0, &look, 10);
         assert!(!list.prims.is_empty());
+        let without = list.prims.len();
+        list.clear();
+        let close = Some(false);
+        draw(&mut list, strip, 6.0, &Look { close, ..look }, 10);
+        assert!(list.prims.len() > without, "with an x");
+        assert_eq!(super::close(strip), close_over(body));
+        assert!(super::close(strip).max.x <= strip.max.x);
         assert_eq!(colour(0x00_ff_00_00), Rgba::new(1.0, 0.0, 0.0, 1.0));
     }
 }

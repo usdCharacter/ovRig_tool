@@ -1342,6 +1342,13 @@ impl Tool for File {
         self.browser.is_some() || self.live.is_open()
     }
 
+    /// The browser and the live panel are the user's, and so is the text
+    /// editor's Save.
+    fn users_own(&self, window: Option<Panel>, pane: Rect, at: Option<Vec2>) -> bool {
+        let here = self.text.undocked() == (window == Some(Panel::Text));
+        self.modal() || at.is_some_and(|at| here && self.text.saves_at(pane, at))
+    }
+
     fn target(&mut self, pane: Rect, what: &str) -> Option<Vec2> {
         if what.starts_with("text:") {
             // In its own window the panel is reached there.

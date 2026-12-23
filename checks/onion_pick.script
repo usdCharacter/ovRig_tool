@@ -1,0 +1,35 @@
+# An onion skin ghost is a picture of another frame: a click never selects
+# it, and goes through it to what is behind.
+#
+#   ovrig --layer extern/usdRig/examples/biped/Biped_walk_anim.usda --size 1600x900 \
+#         --script checks/onion_pick.script
+#
+# The places are onion_look.script's: at frame 49, framed, ghosts are
+# between the eye and the chest (0.494 0.348), and one is over the backdrop
+# beside the character (0.44 0.6).
+
+wait 20
+click 0.5 1.012
+wait 10
+key f
+wait 10
+command onion_skin.step.more
+command onion_skin.step.more
+command onion_skin.step.more
+wait 10
+click 0.494 0.348
+wait 10
+report
+click 0.44 0.6
+wait 10
+expect selected
+
+command onion_skin.toggle
+wait 60
+expect tool onion_skin onion=on ghosts=4 drawn=4
+click 0.494 0.348
+wait 10
+report
+click 0.44 0.6
+wait 10
+expect selected

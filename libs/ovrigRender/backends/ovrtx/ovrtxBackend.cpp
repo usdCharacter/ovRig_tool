@@ -33,6 +33,7 @@
 #include <map>
 #include <mutex>
 #include <set>
+#include <sstream>
 #include <string>
 #include <utility>
 #include <vector>
@@ -667,7 +668,58 @@ public:
     // and go without touching it.
     ovrig_status_t SetGhosts(const std::string &usda) override
     {
-        return SetLayer(&_ghosts, kGhostsPath, usda);
+        const ovrig_status_t status = SetLayer(&_ghosts, kGhostsPath, usda);
+        if (status == OVRIG_OK && _ghosts.present) {
+            LeaveOutOfPicks(GhostMeshes(usda));
+        }
+        return status;
+    }
+
+    // The meshes a ghost layer draws: an m in each g.
+    static std::vector<std::string> GhostMeshes(const std::string &usda)
+    {
+        std::vector<std::string> paths;
+        std::string ghost;
+        std::istringstream lines(usda);
+        for (std::string line; std::getline(lines, line);) {
+            const size_t at = line.find_first_not_of(' ');
+            if (at == std::string::npos || line.compare(at, 4, "def ") != 0) {
+                continue;
+            }
+            const size_t open = line.find('"', at);
+            const size_t close = open == std::string::npos
+                                     ? open
+                                     : line.find('"', open + 1);
+            if (close == std::string::npos || close < open + 2) {
+                continue;
+            }
+            const std::string name = line.substr(open + 1, close - open - 1);
+            if (name[0] == 'g') {
+                ghost = std::string(kGhostsPath) + "/" + name;
+            } else if (name[0] == 'm' && !ghost.empty()) {
+                paths.push_back(ghost + "/" + name);
+            }
+        }
+        return paths;
+    }
+
+    // Picks go through these prims to what is behind them. A renderer that
+    // will not is no failure: the viewport drops a ghost that is hit.
+    void LeaveOutOfPicks(const std::vector<std::string> &paths)
+    {
+        if (paths.empty()) {
+            return;
+        }
+        std::vector<ovx_string_t> texts;
+        for (const std::string &path : paths) {
+            texts.push_back(Ovx(path));
+        }
+        const std::unique_ptr<bool[]> pickable(new bool[texts.size()]());
+        const ovrtx_enqueue_result_t result = ovrtx_set_pickable_strings(
+            _renderer, texts.data(), texts.size(), pickable.get());
+        if (result.status == OVRTX_API_SUCCESS) {
+            WaitRenderer(result.op_index, "set_pickable");
+        }
     }
 
     // As is the weight heat mesh.
@@ -867,7 +919,12 @@ public:
     ovrig_status_t ReadColor(std::vector<uint8_t> *rgba, uint32_t *width,
                              uint32_t *height) override
     {
-        if (_presentStream && !_keepCpuColor) {
+        if (_colorWanted) {
+            SetLastError("ovrtx backend: the colour asked for is not "
+                         "rendered yet");
+            return OVRIG_PENDING;
+        }
+        if (_presentStream && !_keepCpuColor && !_colorKept) {
             SetLastError("ovrtx backend: a presenter takes the colour on the "
                          "GPU and no CPU copy was asked for");
             return OVRIG_UNAVAILABLE;
@@ -882,6 +939,11 @@ public:
         return OVRIG_OK;
     }
 
+    void RequestColor() override
+    {
+        _colorWanted = true;
+    }
+
     ovrig_status_t AttachDeviceColor(void *stream, bool keepCpuColor) override
     {
         if (!stream) {
@@ -889,6 +951,7 @@ public:
         }
         _presentStream = stream;
         _keepCpuColor = !stream || keepCpuColor;
+        _colorKept = false;
         return OVRIG_OK;
     }
 
@@ -1630,8 +1693,10 @@ private:
                 const std::string source = FromOvx(var.source_name);
                 ovrig_status_t status = OVRIG_OK;
                 if (path == kColorVarPath) {
-                    if (_keepCpuColor) {
+                    _colorKept = _keepCpuColor || _colorWanted;
+                    if (_colorKept) {
                         status = ReadColorVar(var.output_handle);
+                        _colorWanted = false;
                     }
                     if (status == OVRIG_OK && _presentStream) {
                         status = MapDeviceColor(var.output_handle);
@@ -1889,6 +1954,9 @@ private:
     uint64_t _nextMapping = 1;
     void *_presentStream = nullptr;
     bool _keepCpuColor = true;
+    // One frame's colour was asked for; the last frame's was kept.
+    bool _colorWanted = false;
+    bool _colorKept = false;
     bool _deviceColorHeld = false;
     DeviceColor _deviceColor;
     ovrtx_render_var_output_map_handle_t _deviceColorMap{};
