@@ -8,6 +8,7 @@
 #ifndef OVRIG_SCENE_ANIM_LAYERS_H
 #define OVRIG_SCENE_ANIM_LAYERS_H
 
+#include "pxr/base/ts/spline.h"
 #include "pxr/usd/sdf/path.h"
 #include "pxr/usd/usd/attribute.h"
 #include "pxr/usd/usd/prim.h"
@@ -52,6 +53,10 @@ SdfPathVector LayerMoverWeights(const UsdAttribute &avar);
 // The inputs:value of every mover on the avar: where its layers key it.
 SdfPathVector LayerMoverValues(const UsdAttribute &avar);
 
+// Whether `prim` is an animation layer or a mover of one, and then which of
+// its attributes turns it off, at what value. Either out may be null.
+bool AnimLayerSwitch(const UsdPrim &prim, TfToken *attribute, VtValue *off);
+
 // A layer's name as the stack shows it: its displayName, else its name.
 std::string AnimLayerName(const UsdPrim &layer);
 
@@ -68,6 +73,10 @@ struct LayerKey {
     // (time, value) for the mover's inputs:value. A new replace mover also
     // takes in what the avar shows at each time it is keyed below.
     std::vector<std::pair<double, double>> keys;
+    // What a new replace mover starts from where one curve below makes all
+    // of what the avar shows: that curve, in the mover's own values. Empty
+    // when `keys` stand for what is below instead.
+    TsSpline curve;
 };
 
 enum class LayerKeyPlan { Unlayered, Blocked, Planned };

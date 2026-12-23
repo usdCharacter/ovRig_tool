@@ -721,6 +721,18 @@ public:
             "apply a layer beside the stage");
     }
 
+    // ovstage moves no authored animation by itself: it reads every sampled
+    // attribute again at the time it is told, in seconds, which puts what a
+    // pose wrote over one back to the stage's value.
+    ovrig_status_t SetStageTime(double time, double codesPerSecond,
+                                const std::vector<std::string> &) override
+    {
+        _stageSeconds = time / codesPerSecond;
+        return WaitPopulation(ovstage_population_apply_usd_time(
+                                  _stage, NextOrdinal(), _stageSeconds),
+                              "apply the stage's time");
+    }
+
     ovrig_status_t NotifyEdits(const std::vector<std::string> &primPaths,
                                bool structural) override
     {
@@ -753,6 +765,49 @@ public:
     // are added again, and the render settings written onto them.
     ovrig_status_t ReloadStage(const std::string &usda) override
     {
+        ovrig_status_t status = ReplaceStage(usda, /*fromFile=*/false);
+        if (status != OVRIG_OK) {
+            return status;
+        }
+        for (auto [layer, path] : {std::make_pair(&_ghosts, kGhostsPath),
+                                   std::make_pair(&_heat, kHeatPath)}) {
+            const std::string text = layer->usda;
+            status = SetLayer(layer, path, text);
+            if (status != OVRIG_OK) {
+                return status;
+            }
+        }
+        return RestoreView();
+    }
+
+    // The renderer outlives the stage: making one again shuts ovrtx down
+    // and starts it, which has taken up to two and a half minutes with the
+    // window standing still.
+    ovrig_status_t OpenStage(const std::string &rootLayer) override
+    {
+        // The outline groups are the renderer's, kept by prim path: a prim
+        // of the new stage at an old path would be drawn selected.
+        for (const auto &entry : _selection) {
+            const ovrig_status_t status = SetSelection(entry.first, {});
+            if (status != OVRIG_OK) {
+                return status;
+            }
+        }
+        _selection.clear();
+        _pickQueue.clear();
+        _pickResults.clear();
+        _ghosts.usda.clear();
+        _heat.usda.clear();
+        _stageSeconds = 0.0;
+        const ovrig_status_t status =
+            ReplaceStage(rootLayer, /*fromFile=*/true);
+        return status == OVRIG_OK ? RestoreView() : status;
+    }
+
+    // Clears the stage and populates it from `source` (PopulateFrom), with
+    // the layers beside it gone and nothing yet written onto the view.
+    ovrig_status_t ReplaceStage(const std::string &source, bool fromFile)
+    {
         for (auto &entry : _queries) {
             ReleaseQuery(&entry.second);
         }
@@ -773,7 +828,9 @@ public:
         }
         _ghosts.present = false;
         _heat.present = false;
-        status = PopulateFrom(usda, /*fromFile=*/false);
+        // The camera is a new prim, not yet marked as placed in the world.
+        _cameraWorld = false;
+        status = PopulateFrom(source, fromFile);
         if (status != OVRIG_OK) {
             return status;
         }
@@ -781,16 +838,15 @@ public:
             !MakeQuery({kProductPath}, &_product)) {
             return OVRIG_ERROR;
         }
-        for (auto [layer, path] : {std::make_pair(&_ghosts, kGhostsPath),
-                                   std::make_pair(&_heat, kHeatPath)}) {
-            const std::string text = layer->usda;
-            status = SetLayer(layer, path, text);
-            if (status != OVRIG_OK) {
-                return status;
-            }
-        }
+        return OVRIG_OK;
+    }
+
+    // The render mode, resolution and camera, written onto a view that was
+    // just added again.
+    ovrig_status_t RestoreView()
+    {
         if (_hasMode) {
-            status = SetMode(_mode);
+            const ovrig_status_t status = SetMode(_mode);
             if (status != OVRIG_OK) {
                 return status;
             }
@@ -1316,13 +1372,11 @@ private:
         const ovstage_population_enqueue_result_t opened =
             fromFile && !source.empty()
                 ? ovstage_population_open_usd_from_file(
-                      _stage, Ovx(source), ordinal,
-                      OVSTAGE_POPULATION_DEFAULT_TIME,
+                      _stage, Ovx(source), ordinal, _stageSeconds,
                       OVSTAGE_POPULATION_DOMAIN_RENDERING)
                 : ovstage_population_open_usd_from_string(
                       _stage, Ovx(source.empty() ? empty : source), ordinal,
-                      OVSTAGE_POPULATION_DEFAULT_TIME,
-                      OVSTAGE_POPULATION_DOMAIN_RENDERING);
+                      _stageSeconds, OVSTAGE_POPULATION_DOMAIN_RENDERING);
         ovrig_status_t status = WaitPopulation(opened, "open the root layer");
         if (status != OVRIG_OK) {
             return status;
@@ -1876,6 +1930,9 @@ private:
     ovrig_render_mode_t _mode{};
     bool _hasMode = false;
     bool _cameraWorld = false;
+    // The time the stage is shown at. A number from the start: at ovstage's
+    // default time, a mesh whose points are all samples has none.
+    double _stageSeconds = 0.0;
     // Meshes that have been sent rig primvars.
     std::set<std::string> _shaded;
     Beside _ghosts;

@@ -38,6 +38,9 @@ public:
     // The stage changed: every kept frame and every job in flight is void.
     void Invalidate();
 
+    // The rigs are others than before: what was frozen of them is void too.
+    void Forget();
+
     // Collects finished frames and queues more around `time`, nearest
     // first and ahead before behind, inside [start, end]. While the shown
     // time moves a frame or a few at a time (playback), the frames ahead of

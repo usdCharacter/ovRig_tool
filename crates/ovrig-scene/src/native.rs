@@ -7,16 +7,17 @@ use ovrig_core::{Command, Transaction};
 use ovrig_sys as sys;
 use ovrig_types::math::{self, Avars, RotationOrder};
 use ovrig_types::{
-    AnimBlend, AnimLayer, AnimLayerEdit, ArcArm, ArcKind, Change, ChangeKind, Channel, ChannelKind,
-    ChannelType, CompositionArc, ControlFrame, CurveEdit, CurveInfo, CurveSource, Deformer, Error,
-    ExecKind, ExecOp, Extrapolation, FileLayer, FrameState, GuideLine, Interp, Key, KeySide,
-    LayerInfo, LayerText, Limb, MeshHit, MeshTopology, MoverInfo, OperatorCaps, OperatorType,
-    Opinion, OpinionKind, PathId, Picker, PickerButton, PickerButtonKind, PickerPanel, Pose,
-    PoseInterpolator, PoseReader, PoseType, PrimInfo, Primvar, ProfileOp, ProfileReport,
-    ProfileScope, PropertyInfo, Result, Rgba, RigRole, RootAssets, SkinLayout, SpaceSwitch,
-    StackArc, StackOpinion, Status, Subset, SubsetEdit, SubsetElement, SurfaceReach, Tangent,
-    TextError, TextLayer, TimeRange, TouchFace, TouchHit, TouchMesh, TouchRegion, ValueSource,
-    Vec2, WeightEdit, WeightKind, WeightNode, ABI_VERSION,
+    AnimBlend, AnimLayer, AnimLayerEdit, AppendPlan, ArcArm, ArcKind, Change, ChangeKind, Channel,
+    ChannelKind, ChannelType, CompositionArc, ControlFrame, CurveEdit, CurveInfo, CurveSource,
+    Deformer, Error, ExecKind, ExecOp, Extrapolation, FileLayer, FrameState, GuideLine, Interp,
+    Key, KeySide, LayerInfo, LayerText, Limb, MeshHit, MeshTopology, MoverInfo, OperatorCaps,
+    OperatorType, Opinion, OpinionKind, PathId, Picker, PickerButton, PickerButtonKind,
+    PickerPanel, Pose, PoseInterpolator, PoseReader, PoseType, PrimInfo, Primvar, ProfileOp,
+    ProfileReport, ProfileScope, PropertyInfo, Result, Rgba, RigRole, RootAssets, SkinLayout,
+    SpaceSwitch, StackArc, StackOpinion, Status, SublayerEdit, Subset, SubsetEdit, SubsetElement,
+    SurfaceReach, Tangent, TextError, TextLayer, TimeRange, TouchFace, TouchHit, TouchMesh,
+    TouchRegion, ValueSource, Variant, Vec2, Visibility, WeightEdit, WeightKind, WeightNode,
+    ABI_VERSION,
 };
 
 fn last_error(context: &str) -> String {
@@ -31,6 +32,15 @@ fn check(raw: i32, context: &str) -> Result<()> {
         Status::Ok => Ok(()),
         status => Err(Error::new(status, last_error(context))),
     }
+}
+
+/// [`check`] for the calls whose refusals are written for the user: the
+/// message alone, with no name of the call in front.
+fn check_said(raw: i32) -> Result<()> {
+    check(raw, "").map_err(|error| {
+        let message = error.message.trim_start_matches(": ");
+        Error::new(error.status, message)
+    })
 }
 
 fn count(len: usize, context: &str) -> Result<u32> {
@@ -65,7 +75,7 @@ fn filled<T: Clone>(
     empty: T,
     mut call: impl FnMut(*mut T, u32, *mut u32) -> sys::ovrig_status_t,
 ) -> Option<Vec<T>> {
-    let mut buffer = vec![empty.clone(); 64];
+    let mut buffer = vec![empty.clone(); 256];
     loop {
         let capacity = u32::try_from(buffer.len()).unwrap_or(u32::MAX);
         let mut total = 0;
@@ -382,6 +392,12 @@ fn raw_curve_op(edit: &CurveEdit) -> RawCurveOp<'_> {
         }
         CurveEdit::DeleteKeys { times } => {
             op.kind = sys::OVRIG_CURVE_DELETE_KEYS;
+            times
+        }
+        CurveEdit::ShiftKeys { times, dt, copy } => {
+            op.kind = sys::OVRIG_CURVE_SHIFT_KEYS;
+            op.dt = *dt;
+            op.copy = u8::from(*copy);
             times
         }
         CurveEdit::Tangents {
@@ -715,7 +731,8 @@ pub struct NativeScene {
 }
 
 impl NativeScene {
-    /// Opens a root layer.
+    /// Opens a root layer; an empty name starts a new stage, which has no
+    /// file until a save as.
     pub fn open(root_layer: &str) -> Result<NativeScene> {
         let desc = sys::ovrig_scene_desc_t {
             abi_version: ABI_VERSION,
@@ -725,7 +742,7 @@ impl NativeScene {
         };
         let mut raw = std::ptr::null_mut();
         // SAFETY: desc and raw outlive the call; the library copies the path.
-        check(unsafe { sys::ovrig_scene_open(&desc, &mut raw) }, "open")?;
+        check_said(unsafe { sys::ovrig_scene_open(&desc, &mut raw) })?;
         let mut scene = NativeScene {
             raw,
             range: TimeRange::default(),
@@ -868,6 +885,14 @@ impl NativeScene {
                         values.extend([*lo, *hi]);
                         (sys::OVRIG_WEIGHT_SET_FALLOFF, "")
                     }
+                    WeightEdit::Shape(shape) => {
+                        values.extend(shape);
+                        (sys::OVRIG_WEIGHT_SET_SHAPE, "")
+                    }
+                    WeightEdit::Bounded(on) => {
+                        values.push(f64::from(u8::from(*on)));
+                        (sys::OVRIG_WEIGHT_SET_BOUNDED, "")
+                    }
                     WeightEdit::Values(weights) => {
                         values.extend(weights.iter().map(|w| f64::from(*w)));
                         (sys::OVRIG_WEIGHT_SET_VALUES, "")
@@ -965,6 +990,19 @@ impl NativeScene {
                 sys::ovrig_edit_set_active(edit, prim.0, *active)
             },
             // SAFETY: as above.
+            Command::SetVisible { prim, visible } => unsafe {
+                sys::ovrig_edit_set_visible(edit, prim.0, *visible)
+            },
+            // SAFETY: as above; the names are borrowed for the call.
+            Command::SetVariant { prim, set, variant } => unsafe {
+                sys::ovrig_edit_set_variant(
+                    edit,
+                    prim.0,
+                    sys::ovrig_str_t::borrowed(set),
+                    sys::ovrig_str_t::borrowed(variant),
+                )
+            },
+            // SAFETY: as above.
             Command::MoveChild {
                 prim,
                 beside,
@@ -978,7 +1016,50 @@ impl NativeScene {
                 )
             },
             // SAFETY: as above.
+            Command::MoveInto { prim, parent } => unsafe {
+                sys::ovrig_edit_move_into(edit, prim.0, parent.0)
+            },
+            // SAFETY: as above; the name is borrowed for the call.
+            Command::RenamePrim { prim, name } => unsafe {
+                sys::ovrig_edit_rename_prim(edit, prim.0, sys::ovrig_str_t::borrowed(name))
+            },
+            // SAFETY: as above.
             Command::Clear { attribute } => unsafe { sys::ovrig_edit_clear(edit, attribute.0) },
+            // SAFETY: as above.
+            Command::Rest { attribute } => unsafe { sys::ovrig_edit_rest(edit, attribute.0) },
+            // SAFETY: as above.
+            Command::AppendLayer { layer, time } => unsafe {
+                sys::ovrig_edit_append_layer(edit, *layer, time.unwrap_or(f64::NAN))
+            },
+            Command::Sublayer {
+                layer,
+                edit: change,
+            } => {
+                let (what, path, offset, scale) = match change {
+                    SublayerEdit::Add {
+                        path,
+                        offset,
+                        scale,
+                    } => (sys::OVRIG_SUBLAYER_ADD, path.as_str(), *offset, *scale),
+                    SublayerEdit::Remove => (sys::OVRIG_SUBLAYER_REMOVE, "", 0.0, 1.0),
+                    SublayerEdit::Stronger => (sys::OVRIG_SUBLAYER_STRONGER, "", 0.0, 1.0),
+                    SublayerEdit::Weaker => (sys::OVRIG_SUBLAYER_WEAKER, "", 0.0, 1.0),
+                    SublayerEdit::Time { offset, scale } => {
+                        (sys::OVRIG_SUBLAYER_TIME, "", *offset, *scale)
+                    }
+                };
+                // SAFETY: as above; the path is borrowed for the call.
+                unsafe {
+                    sys::ovrig_edit_sublayer(
+                        edit,
+                        *layer,
+                        what,
+                        sys::ovrig_str_t::borrowed(path),
+                        offset,
+                        scale,
+                    )
+                }
+            }
             // SAFETY: as above; the key is borrowed for the call.
             Command::ClearOpinion {
                 layer,
@@ -1118,6 +1199,17 @@ impl Scene for NativeScene {
         // Read afresh: the range opened with is stale once the text editor,
         // an undo or a live session changes startTimeCode or endTimeCode.
         self.read_range().unwrap_or(self.range)
+    }
+
+    fn moving_prims(&mut self) -> Vec<PathId> {
+        filled(0u64, |out, capacity, total| {
+            // SAFETY: out holds capacity ids; total outlives the call.
+            unsafe { sys::ovrig_scene_moving_prims(self.raw, out, capacity, total) }
+        })
+        .unwrap_or_default()
+        .into_iter()
+        .map(PathId)
+        .collect()
     }
 
     fn set_time(&mut self, time: f64) -> Result<()> {
@@ -1310,13 +1402,13 @@ impl Scene for NativeScene {
     fn undo(&mut self) -> Result<()> {
         self.authored += 1;
         // SAFETY: plain call on a live scene.
-        check(unsafe { sys::ovrig_scene_undo(self.raw) }, "undo")
+        check_said(unsafe { sys::ovrig_scene_undo(self.raw) })
     }
 
     fn redo(&mut self) -> Result<()> {
         self.authored += 1;
         // SAFETY: plain call on a live scene.
-        check(unsafe { sys::ovrig_scene_redo(self.raw) }, "redo")
+        check_said(unsafe { sys::ovrig_scene_redo(self.raw) })
     }
 
     fn poll_changes(&mut self) -> Vec<Change> {
@@ -1632,6 +1724,9 @@ impl Scene for NativeScene {
                 missing: raw.missing,
                 dirty: raw.dirty,
                 edit_target: raw.edit_target,
+                place: raw.place as usize,
+                offset: raw.offset,
+                scale: raw.scale,
             })
             .collect()
     }
@@ -1665,10 +1760,15 @@ impl Scene for NativeScene {
             .collect();
         let count = count(views.len(), "save_layers")?;
         // SAFETY: the views borrow `paths`, which outlives the call.
-        check(
-            unsafe { sys::ovrig_scene_save_layers(self.raw, views.as_ptr(), count) },
-            "save_layers",
-        )
+        check_said(unsafe { sys::ovrig_scene_save_layers(self.raw, views.as_ptr(), count) })
+    }
+
+    fn drop_carried_edits(&mut self) -> Result<u32> {
+        let mut read = 0;
+        // SAFETY: read outlives the call.
+        check_said(unsafe { sys::ovrig_scene_drop_carried_edits(self.raw, &mut read) })?;
+        self.range = self.read_range()?;
+        Ok(read)
     }
 
     fn root_assets(&mut self) -> RootAssets {
@@ -1685,25 +1785,21 @@ impl Scene for NativeScene {
 
     fn export_root(&mut self, to: &str, anchor: &str) -> Result<()> {
         // SAFETY: the strings are borrowed for the call.
-        check(
-            unsafe {
-                sys::ovrig_scene_export_root(
-                    self.raw,
-                    sys::ovrig_str_t::borrowed(to),
-                    sys::ovrig_str_t::borrowed(anchor),
-                )
-            },
-            "export_root",
-        )
+        check_said(unsafe {
+            sys::ovrig_scene_export_root(
+                self.raw,
+                sys::ovrig_str_t::borrowed(to),
+                sys::ovrig_str_t::borrowed(anchor),
+            )
+        })
     }
 
     fn adopt_root(&mut self, path: &str) -> Result<()> {
         self.authored += 1;
         // SAFETY: the string is borrowed for the call.
-        check(
-            unsafe { sys::ovrig_scene_adopt_root(self.raw, sys::ovrig_str_t::borrowed(path)) },
-            "adopt_root",
-        )
+        check_said(unsafe {
+            sys::ovrig_scene_adopt_root(self.raw, sys::ovrig_str_t::borrowed(path))
+        })
     }
 
     fn live_supported(&self) -> bool {
@@ -1773,6 +1869,24 @@ impl Scene for NativeScene {
         self.live && self.live_curves
     }
 
+    fn append_plan(&mut self, layer: u32, time: Option<f64>) -> Result<AppendPlan> {
+        let mut raw = sys::ovrig_append_plan_t::default();
+        // SAFETY: raw outlives the call.
+        check(
+            unsafe {
+                sys::ovrig_scene_append_plan(self.raw, layer, time.unwrap_or(f64::NAN), &mut raw)
+            },
+            "append_plan",
+        )?;
+        Ok(AppendPlan {
+            start: raw.start,
+            end: raw.end,
+            channels: raw.channels as usize,
+            skipped: raw.skipped as usize,
+            arrays: raw.arrays as usize,
+        })
+    }
+
     fn set_layer_muted(&mut self, layer: u32, muted: bool) -> Result<()> {
         self.authored += 1;
         // SAFETY: plain value call on a live scene.
@@ -1789,6 +1903,23 @@ impl Scene for NativeScene {
         })
         .unwrap_or_default();
         raws.iter().map(arc).collect()
+    }
+
+    fn variants(&mut self, prim: PathId) -> Vec<Variant> {
+        let raws = filled(sys::ovrig_variant_t::default(), |out, capacity, total| {
+            // SAFETY: out holds capacity variants; total outlives the call.
+            unsafe { sys::ovrig_scene_variants(self.raw, prim.0, out, capacity, total) }
+        })
+        .unwrap_or_default();
+        raws.iter()
+            .map(|raw| Variant {
+                // SAFETY: the views stay valid until the next call into the
+                // scene; they are copied here.
+                set: unsafe { raw.set.to_string_lossy() },
+                name: unsafe { raw.name.to_string_lossy() },
+                selected: raw.selected,
+            })
+            .collect()
     }
 
     fn arc_targets(&mut self, asset: &str, class_only: bool) -> Result<Vec<String>> {
@@ -1836,6 +1967,20 @@ impl Scene for NativeScene {
         (status == 0).then(|| prim_info(&raw))
     }
 
+    fn visibility(&mut self, prim: PathId) -> Visibility {
+        let mut raw = sys::ovrig_visibility_t::default();
+        // SAFETY: raw outlives the call.
+        let status = unsafe { sys::ovrig_scene_visibility(self.raw, prim.0, &mut raw) };
+        if status != 0 {
+            return Visibility::default();
+        }
+        Visibility {
+            imageable: raw.imageable,
+            invisible: raw.invisible,
+            hidden: raw.hidden,
+        }
+    }
+
     fn properties(&mut self, prim: PathId) -> Vec<PropertyInfo> {
         let raws = filled(
             sys::ovrig_property_info_t::default(),
@@ -1847,6 +1992,17 @@ impl Scene for NativeScene {
         )
         .unwrap_or_default();
         raws.iter().map(property_info).collect()
+    }
+
+    fn animated_properties(&mut self, prim: PathId) -> Vec<PathId> {
+        filled(0u64, |out, capacity, total| {
+            // SAFETY: out holds capacity ids; total outlives the call.
+            unsafe { sys::ovrig_scene_animated_properties(self.raw, prim.0, out, capacity, total) }
+        })
+        .unwrap_or_default()
+        .into_iter()
+        .map(PathId)
+        .collect()
     }
 
     fn schema_properties(&mut self, prim: PathId) -> Vec<PathId> {
@@ -1902,6 +2058,31 @@ impl Scene for NativeScene {
         )
         .unwrap_or_default();
         raws.iter().map(stack_opinion).collect()
+    }
+
+    fn opinion_value(&mut self, opinion: &StackOpinion) -> Result<String> {
+        if opinion.layer_identifier.is_empty() {
+            return Ok(opinion.value.clone());
+        }
+        let mut view = sys::ovrig_str_t::borrowed("");
+        // SAFETY: the views borrow strings that outlive the call; the out
+        // outlives it.
+        check(
+            unsafe {
+                sys::ovrig_scene_opinion_value(
+                    self.raw,
+                    sys::ovrig_str_t::borrowed(&opinion.layer_identifier),
+                    sys::ovrig_str_t::borrowed(&opinion.spec_path),
+                    opinion_kind(opinion.kind),
+                    sys::ovrig_str_t::borrowed(&opinion.key),
+                    &mut view,
+                )
+            },
+            "opinion_value",
+        )?;
+        // SAFETY: the text stays valid until the next call for it; it is
+        // copied here.
+        Ok(unsafe { view.to_string_lossy() })
     }
 
     fn text_layers(&mut self) -> Vec<TextLayer> {
@@ -2271,6 +2452,8 @@ impl Scene for NativeScene {
                     falloff_min: raw.falloff_min,
                     falloff_max: raw.falloff_max,
                     shape: raw.shape,
+                    shape_plain: has(sys::OVRIG_WEIGHT_SHAPE),
+                    bounded: has(sys::OVRIG_WEIGHT_BOUNDED),
                     value_count: raw.value_count,
                 }
             })

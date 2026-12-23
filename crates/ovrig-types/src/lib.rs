@@ -73,6 +73,36 @@ impl Error {
             message: message.into(),
         }
     }
+
+    /// The message for somebody at the screen ([`reason`]).
+    pub fn reason(&self) -> String {
+        reason(&self.message)
+    }
+}
+
+/// An error's text as the app shows it: without the status and the calls it
+/// came through, and each path as its last prim and property. The whole of
+/// it is in the log.
+pub fn reason(error: &str) -> String {
+    let mut text = error.to_string();
+    for lead in [
+        "InvalidArgument: ",
+        "NotFound: ",
+        "Error: ",
+        "commit: ",
+        "edit: ",
+        "append_plan: ",
+        "animation layers: ",
+    ] {
+        text = text.replace(lead, "");
+    }
+    text.split(' ')
+        .map(|word| match word.rsplit_once('/') {
+            Some((_, last)) if word.starts_with('/') => last,
+            _ => word,
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 impl fmt::Display for Error {
@@ -510,7 +540,7 @@ pub struct RootAssets {
 /// One layer of the root layer's sublayer tree, strongest first, depth
 /// first (`ovrig_layer_info_t`). Muted layers stay in the tree, so a
 /// layer's index never moves when another is muted.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct LayerInfo {
     /// What the stage mutes by.
     pub identifier: String,
@@ -530,6 +560,56 @@ pub struct LayerInfo {
     pub dirty: bool,
     /// Edits go here.
     pub edit_target: bool,
+    /// Its place among its parent's sublayers, strongest first.
+    pub place: usize,
+    /// Its times are scaled, then moved by this many frames, to be its
+    /// parent's.
+    pub offset: f64,
+    /// 1 for a layer that is not timed.
+    pub scale: f64,
+}
+
+/// What joining a layer's animation to the stage's would do
+/// (`ovrig_append_plan_t`).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct AppendPlan {
+    /// The frame of the first joined key.
+    pub start: f64,
+    /// The frame of the last.
+    pub end: f64,
+    /// The attributes it keys.
+    pub channels: usize,
+    /// Animated attributes whose prims the stage does not have.
+    pub skipped: usize,
+    /// Arrays the layer sets with no keys, which are left out.
+    pub arrays: usize,
+}
+
+/// A change to a layer's list of sublayers (`ovrig_edit_sublayer`).
+#[derive(Clone, Debug, PartialEq)]
+pub enum SublayerEdit {
+    /// A new strongest sublayer of the layer.
+    Add {
+        /// The USD file, named from the layer or whole.
+        path: String,
+        /// Frames its times move by.
+        offset: f64,
+        /// What its times are scaled by first.
+        scale: f64,
+    },
+    /// The layer goes from its parent's list; its file stays.
+    Remove,
+    /// One place up in it.
+    Stronger,
+    /// One place down.
+    Weaker,
+    /// Plays at another time.
+    Time {
+        /// Frames its times move by.
+        offset: f64,
+        /// What its times are scaled by first.
+        scale: f64,
+    },
 }
 
 impl LayerInfo {
@@ -671,8 +751,13 @@ pub struct WeightNode {
     pub falloff_min: f64,
     /// The distance beyond which it is fully off.
     pub falloff_max: f64,
-    /// A sphere's scales; a plane's two extents and its axis (0, 1, 2).
+    /// A sphere's or a curve's scales; a plane's two extents and its axis
+    /// (0, 1, 2).
     pub shape: [f64; 3],
+    /// Its shape is plain values an edit can set.
+    pub shape_plain: bool,
+    /// A plane that stops at its extents.
+    pub bounded: bool,
     /// How many values a static weight has authored.
     pub value_count: u32,
 }
@@ -680,8 +765,8 @@ pub struct WeightNode {
 /// An edit of a mover's weight composite (`ovrig_weight_op_t`).
 #[derive(Clone, Debug, PartialEq)]
 pub enum WeightEdit {
-    /// A new weight object, `painted`, `sphere` or `plane`, beside the
-    /// node: bound to the mover when it has none, added to the combine the
+    /// A new weight object, `painted`, `sphere`, `plane` or `curve:` and
+    /// the path of the curve it measures from, beside the node: bound to the mover when it has none, added to the combine the
     /// node is or is in, else folded with the mover's weight under a new
     /// combine. It starts where it changes nothing.
     Add(String),
@@ -700,6 +785,10 @@ pub enum WeightEdit {
     Invert(f64),
     /// The falloff band: fully on within the first, off beyond the second.
     Falloff(f64, f64),
+    /// A sphere's or a curve's three scales, or a plane's two extents.
+    Shape([f64; 3]),
+    /// Whether a plane stops at its extents.
+    Bounded(bool),
     /// A static weight's values, one a point: it becomes dense.
     Values(Vec<f32>),
     /// A static weight's values at some points and the weight of the rest:
@@ -1384,6 +1473,16 @@ pub enum CurveEdit {
         /// The keys.
         times: Vec<f64>,
     },
+    /// Moves time samples of any type by `dt` frames; what they land on
+    /// gives way. For attributes the graph editor draws no curve of.
+    ShiftKeys {
+        /// The keys.
+        times: Vec<f64>,
+        /// Frames to move by.
+        dt: f64,
+        /// Leaves the keys where they were too.
+        copy: bool,
+    },
     /// Puts a tangent type on a side of keys. Splines only.
     Tangents {
         /// The keys.
@@ -1801,27 +1900,51 @@ impl CompositionArc {
             ArcKind::VariantSet => format!("{} = \"{}\"", self.target, self.selection),
             ArcKind::Inherit | ArcKind::Specialize => format!("<{}>", self.target),
             ArcKind::Reference | ArcKind::Payload => {
-                let mut out = String::new();
-                if !self.asset.is_empty() {
-                    out.push_str(&format!("@{}@", self.asset));
-                }
-                if !self.target.is_empty() {
-                    out.push_str(&format!("<{}>", self.target));
-                }
-                let mut timing = Vec::new();
-                if self.offset != 0.0 {
-                    timing.push(format!("offset = {}", number(self.offset)));
-                }
-                if self.scale != 1.0 {
-                    timing.push(format!("scale = {}", number(self.scale)));
-                }
-                if !timing.is_empty() {
-                    out.push_str(&format!(" ({})", timing.join("; ")));
-                }
-                out
+                let asset = match self.asset.as_str() {
+                    "" => String::new(),
+                    asset => format!("@{asset}@"),
+                };
+                format!("{asset}{}", self.place())
             }
         }
     }
+
+    /// A reference's or payload's prim and time offset, the way usda writes
+    /// them after the asset: `</Hand> (offset = 5; scale = 2)`. Empty when
+    /// it composes the asset's default prim at its own time.
+    pub fn place(&self) -> String {
+        let target = match self.target.as_str() {
+            "" => String::new(),
+            target => format!("<{target}>"),
+        };
+        format!("{target}{}", self.timing())
+    }
+
+    /// The time offset and scale that are not the usual, ` (offset = 5)`.
+    pub fn timing(&self) -> String {
+        let mut timing = Vec::new();
+        if self.offset != 0.0 {
+            timing.push(format!("offset = {}", number(self.offset)));
+        }
+        if self.scale != 1.0 {
+            timing.push(format!("scale = {}", number(self.scale)));
+        }
+        if timing.is_empty() {
+            return String::new();
+        }
+        format!(" ({})", timing.join("; "))
+    }
+}
+
+/// One choice of a prim's variant sets (`ovrig_variant_t`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Variant {
+    /// The set's name.
+    pub set: String,
+    /// The choice.
+    pub name: String,
+    /// Whether it is the one the stage shows.
+    pub selected: bool,
 }
 
 /// An arc to add (`ovrig_new_arc_t`), into the edit target.
@@ -1909,8 +2032,15 @@ impl NewArc {
         out.asset = self.asset.trim().to_string();
         let target = self.target.trim();
         if self.kind == ArcKind::VariantSet {
-            if !is_identifier(target) {
+            if target.is_empty() {
                 return Err("A variant set needs a name, like lod.".into());
+            }
+            if !is_identifier(target) {
+                return Err(
+                    "A variant set's name has letters, digits and _ only, no spaces, \
+                     and does not begin with a digit."
+                        .into(),
+                );
             }
             out.variants = self
                 .variants
@@ -1958,6 +2088,12 @@ impl NewArc {
                 if has_prefix(prim, &path) {
                     return Err(format!(
                         "{path} is an ancestor of {prim}, which is a composition cycle."
+                    ));
+                }
+                if has_prefix(&path, prim) && !target.starts_with(['/', '.']) {
+                    return Err(format!(
+                        "A prim path must start with /, like /{target}: without it {target} \
+                         is a prim inside {prim}."
                     ));
                 }
                 if has_prefix(&path, prim) {
@@ -2214,6 +2350,17 @@ pub struct PrimInfo {
     pub rig: bool,
 }
 
+/// Whether a prim is drawn, at the scene's time (`ovrig_visibility_t`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Visibility {
+    /// Whether it has a visibility at all.
+    pub imageable: bool,
+    /// Whether its own visibility is invisible.
+    pub invisible: bool,
+    /// Whether a parent is invisible, whatever its own says.
+    pub hidden: bool,
+}
+
 /// Where a property's value comes from (`ovrig_value_source_t`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ValueSource {
@@ -2454,6 +2601,9 @@ pub enum ChangeKind {
     Rig = 2,
     /// The layer stack, muting or edit target changed.
     Layers = 3,
+    /// A value a renderer draws as authored changed: a visibility, a
+    /// sphere's radius, a colour. No rig's, so no pose carries it.
+    Drawn = 4,
 }
 
 impl ChangeKind {
@@ -2464,6 +2614,7 @@ impl ChangeKind {
             0 => ChangeKind::Values,
             2 => ChangeKind::Rig,
             3 => ChangeKind::Layers,
+            4 => ChangeKind::Drawn,
             _ => ChangeKind::Structure,
         }
     }
@@ -2993,6 +3144,18 @@ pub struct Primvar {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_reason_drops_the_calls_an_error_came_through() {
+        assert_eq!(
+            super::reason("InvalidArgument: append_plan: /Rig/arm.rx is in shot.usda"),
+            "arm.rx is in shot.usda"
+        );
+        assert_eq!(
+            super::reason("Error: commit: animation layers: polish is locked"),
+            "polish is locked"
+        );
+    }
+
     #[test]
     fn a_scaled_list_is_longer_and_keeps_its_angles() {
         use draw::{DrawList, Glass, PrimKind};

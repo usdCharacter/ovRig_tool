@@ -19,6 +19,11 @@
 //! each apply recomposes the stage. On, it applies 0.6 s after the last
 //! key and shows a parse error without moving the caret.
 //!
+//! Text that is on no layer yet is never dropped without a word. When its
+//! layer leaves the stage (an undo took out the reference that brought it)
+//! the panel stays with the text, says so, and takes up again when the
+//! layer is back; Save as moves it to the root layer's new file.
+//!
 //! Leaving for Animate hides the panel and keeps its text, the unapplied
 //! edits too; it is as it was on the way back.
 //!
@@ -30,10 +35,13 @@
 //! or closing the window, puts it back with its text, caret and folds as
 //! they were.
 
+use super::browser::wrap;
+use crate::layer_stack::thumb;
 use crate::ToolContext;
 use ovrig_core::{Panel, Session, TextOpen, TextReply, TextRequest, Undocked};
 use ovrig_input::{Gesture, KeyChord, TextInput};
 use ovrig_overlay::code::{CodeEditor, CodeLayout, Pos};
+use ovrig_overlay::text::{TextField, TextFieldLayout, TextOutcome, ROW as FIELD_ROW};
 use ovrig_overlay::{grip, layers, theme};
 use ovrig_types::draw::DrawList;
 use ovrig_types::{font, PathId, Rect, Rgba, TextError, TextLayer, Vec2};
@@ -42,8 +50,23 @@ const LAYER: u32 = layers::EDITOR + 2;
 /// Height of a button: a pen's or a finger's target.
 const BUTTON: f32 = 40.0;
 const PAD: f32 = 8.0;
+/// The least kept at either side of a button's word.
+const WORD_PAD: f32 = 4.0;
+/// The buttons under the layer picker, by the longest word each shows, and
+/// how wide each is where there is room.
+const BUTTONS: [(&str, f32); 5] = [
+    ("Apply", 86.0),
+    ("Revert", 86.0),
+    ("Find", 72.0),
+    ("Save", 72.0),
+    ("Live: off", 118.0),
+];
 const BAR: f32 = 48.0;
 const PICK_ROW: f32 = 40.0;
+/// Layers a wheel notch scrolls the picker by.
+const PICK_WHEEL: f32 = 2.0;
+/// The least room a note is worth writing in, in two lines.
+const NOTE_ROOM: f32 = 90.0;
 /// Frames between two looks at the stage's layers.
 const LOOK_EVERY: u32 = 10;
 /// How long after the last edit live apply waits, in seconds.
@@ -157,6 +180,9 @@ pub struct TextPanel {
     layer: Option<String>,
     name: String,
     writable: bool,
+    /// The stage uses the layer no more, and the text here was never
+    /// applied to it.
+    gone: bool,
     /// The layer's revision the text was read at, or applied to.
     base: u64,
     /// The editor's version that is the stage's content.
@@ -168,7 +194,14 @@ pub struct TextPanel {
     /// A request to send when the session's slot is free.
     queued: Option<(TextRequest, Pending)>,
     picker: bool,
-    find: Option<String>,
+    /// The first layer the picker lists, and what a drag on it began at:
+    /// where, and the first layer then.
+    pick_top: usize,
+    pick_drag: Option<(f32, usize)>,
+    /// The close question was answered with Apply: the panel closes once
+    /// the text is on the stage.
+    closing: bool,
+    find: Option<TextField>,
     error: Option<TextError>,
     ask: Option<Ask>,
     live: bool,
@@ -211,7 +244,7 @@ fn button(list: &mut DrawList, rect: Rect, label: &str, lit: bool, on: bool) {
         (true, false) => theme::TEXT,
     };
     list.rect(rect, 6.0, fill, theme::NONE, LAYER + 5);
-    let label = font::fit(label, rect.width() - 10.0, 13.0);
+    let label = font::fit(label, rect.width() - 2.0 * WORD_PAD + 0.1, 13.0);
     let at = Vec2::new(
         rect.min.x + (rect.width() - font::width(&label, 13.0)) / 2.0,
         rect.min.y + (rect.height() - 13.0) / 2.0 - 1.0,
@@ -250,12 +283,16 @@ impl TextPanel {
             layer: None,
             name: String::new(),
             writable: false,
+            gone: false,
             base: 0,
             clean: 0,
             adopt: false,
             pending: None,
             queued: None,
             picker: false,
+            pick_top: 0,
+            pick_drag: None,
+            closing: false,
             find: None,
             error: None,
             ask: None,
@@ -286,6 +323,8 @@ impl TextPanel {
     }
 
     /// Whether the text differs from the stage's.
+    ///
+    /// The app asks before it leaves the stage with some.
     pub fn unapplied(&self) -> bool {
         self.layer.is_some() && self.editor.version() != self.clean
     }
@@ -313,6 +352,8 @@ impl TextPanel {
             // Room is left for the opinions between this and the outliner.
             let room = crate::outliner::beside(pane).width() - 356.0;
             width = width.min(room.max(420.0));
+            // In a small window the two overlap; the outliner never does.
+            width = width.min(crate::outliner::beside(pane).width());
         }
         // Below the main window's tab, which hangs over the pane's corner.
         let top = grip::TAB_DROP.min(pane.height() / 2.0);
@@ -342,17 +383,20 @@ impl TextPanel {
         let close = Rect::from_xywh(x + w - 72.0, y, 72.0, BUTTON);
         let picker = Rect::from_xywh(x, y, w - 72.0 - PAD, BUTTON);
         let row = y + BUTTON + PAD;
+        // In a narrow panel each gives up some of its width, but none of
+        // what its word needs.
+        let need = BUTTONS.map(|(word, _)| font::width(word, 13.0) + 2.0 * WORD_PAD);
+        let needed: f32 = need.iter().sum();
+        let wanted: f32 = BUTTONS.iter().map(|(_, wide)| wide).sum();
+        let gap = ((w - needed) / 4.0).clamp(2.0, PAD);
+        let share = ((w - 4.0 * gap - needed) / (wanted - needed)).clamp(0.0, 1.0);
         let mut at = x;
-        let mut next = |width: f32| {
+        let [apply, revert, find, save, live] = std::array::from_fn(|i| {
+            let width = need[i] + (BUTTONS[i].1 - need[i]) * share;
             let rect = Rect::from_xywh(at, row, width, BUTTON);
-            at += width + PAD;
+            at += width + gap;
             rect
-        };
-        let apply = next(86.0);
-        let revert = next(86.0);
-        let find = next(72.0);
-        let save = next(72.0);
-        let live = next(118.0);
+        });
         let top = row + BUTTON + PAD;
         let mut bottom = panel.max.y;
         let message = (self.error.is_some() || self.ask.is_some()).then(|| {
@@ -400,6 +444,7 @@ impl TextPanel {
     fn answers(&self) -> &'static [&'static str] {
         match self.ask {
             Some(Ask::Conflict) => &["Keep mine", "Take stage"],
+            Some(Ask::Close) if self.gone => &["Keep editing", "Discard"],
             Some(Ask::Close) => &["Apply", "Discard", "Keep editing"],
             None => &[],
         }
@@ -424,9 +469,34 @@ impl TextPanel {
         out
     }
 
+    /// How many layers the picker has room for.
+    fn picker_room(layout: &Layout) -> usize {
+        let room = (layout.panel.max.y - layout.picker.max.y - PAD) / PICK_ROW;
+        room.floor().max(1.0) as usize
+    }
+
+    /// Scrolls the picker so that it begins at a layer.
+    fn pick_from(&mut self, layout: &Layout, top: i64) {
+        let last = self.layers.len().saturating_sub(Self::picker_room(layout));
+        self.pick_top = top.clamp(0, last as i64) as usize;
+    }
+
+    /// The place of the whole list of layers.
+    fn picker_list(&self, layout: &Layout) -> Option<Rect> {
+        let rows = self.picker_rows(layout);
+        let (first, last) = (rows.first()?, rows.last()?);
+        let height = last.max.y - first.min.y;
+        Some(Rect::from_xywh(
+            first.min.x,
+            first.min.y,
+            first.width(),
+            height,
+        ))
+    }
+
+    /// The places of the layers on show, from `pick_top` on.
     fn picker_rows(&self, layout: &Layout) -> Vec<Rect> {
-        let room = ((layout.panel.max.y - layout.picker.max.y - PAD) / PICK_ROW).floor() as usize;
-        (0..self.layers.len().min(room))
+        (0..self.layers.len().min(Self::picker_room(layout)))
             .map(|i| {
                 Rect::from_xywh(
                     layout.picker.min.x,
@@ -449,7 +519,7 @@ impl TextPanel {
                 .iter()
                 .position(|r| r.contains(at))
             {
-                return Some(Hit::Pick(index));
+                return Some(Hit::Pick(self.pick_top + index));
             }
         }
         let buttons = [
@@ -512,6 +582,7 @@ impl TextPanel {
         self.layer = Some(layer.identifier.clone());
         self.name = layer.name.clone();
         self.writable = layer.writable;
+        self.gone = false;
         self.editor.read_only = true;
         self.error = None;
         self.ask = None;
@@ -524,11 +595,12 @@ impl TextPanel {
     pub fn open(&mut self, ctx: &mut ToolContext<'_>, target: Option<TextOpen>) {
         self.open = true;
         self.keys = Keys::Editor;
-        // A spec another tool asked for wins over the selection; with none,
-        // the text goes to the selection once it is read.
+        // What another tool asked for wins over the selection, a layer
+        // with no spec in it too; with nothing asked for, the text goes to
+        // the selection once it is read.
         self.followed = match &target {
-            Some(t) if !t.spec.is_empty() => ctx.session.selection.lead(),
-            _ => None,
+            Some(_) => ctx.session.selection.lead(),
+            None => None,
         };
         self.layers = ctx.scene.text_layers();
         self.looked = 0;
@@ -557,6 +629,12 @@ impl TextPanel {
                 .or_else(|| self.layers.iter().find(|l| !l.session))
                 .or(self.layers.first()),
         };
+        if ctx.scene.is_demo() {
+            ctx.session.said = Some(
+                "The built-in demo is no file and has no text: only values set on it show here"
+                    .into(),
+            );
+        }
         let Some(layer) = layer.cloned() else {
             self.open = false;
             ctx.session.said = Some("The stage has no layer to show as text".into());
@@ -566,11 +644,33 @@ impl TextPanel {
         self.show(ctx.session, &layer, spec);
     }
 
+    /// The name of the layer on show.
+    pub fn layer_name(&self) -> &str {
+        &self.name
+    }
+
+    /// Save as gave the root layer another file: a panel on that layer goes
+    /// on under the new name with its text, applied or not.
+    pub fn root_moved(&mut self, layers: Vec<TextLayer>) {
+        let root = |layers: &[TextLayer]| layers.iter().find(|l| l.layer == Some(0)).cloned();
+        let (was, now) = (root(&self.layers), root(&layers));
+        if let (Some(was), Some(now)) = (was, now) {
+            if self.layer.as_ref() == Some(&was.identifier) {
+                self.name = now.name;
+                self.layer = Some(now.identifier);
+                // Its content is the same one.
+                self.adopt = true;
+            }
+        }
+        self.layers = layers;
+    }
+
     /// Puts the panel away and forgets its text.
-    fn close(&mut self) {
+    pub fn close(&mut self) {
         self.open = false;
         self.keys = Keys::None;
         self.layer = None;
+        self.gone = false;
         self.editor.set_text("");
         self.clean = self.editor.version();
         self.error = None;
@@ -578,6 +678,7 @@ impl TextPanel {
         self.find = None;
         self.picker = false;
         self.queued = None;
+        self.closing = false;
         self.note.clear();
     }
 
@@ -585,6 +686,10 @@ impl TextPanel {
         let Some(layer) = self.layer.clone() else {
             return;
         };
+        if self.gone {
+            session.said = Some(self.gone_note());
+            return;
+        }
         if !self.writable {
             session.said = Some(format!("{} is read-only", self.name));
             return;
@@ -601,7 +706,18 @@ impl TextPanel {
         );
     }
 
+    fn gone_note(&self) -> String {
+        format!(
+            "The stage no longer uses {}: its text is kept here, and nothing can apply it",
+            self.name
+        )
+    }
+
     fn revert(&mut self, session: &mut Session) {
+        if self.gone {
+            session.said = Some(self.gone_note());
+            return;
+        }
         if let Some(layer) = self.layer.clone() {
             self.error = None;
             self.ask = None;
@@ -630,10 +746,10 @@ impl TextPanel {
             .editor
             .copy()
             .filter(|s| !s.contains('\n'))
-            .or_else(|| self.find.clone())
+            .or_else(|| self.find.as_ref().map(|f| f.text().to_string()))
             .unwrap_or_default();
         self.editor.set_query(&seed);
-        self.find = Some(seed);
+        self.find = Some(TextField::new("", &seed));
         self.keys = Keys::Find;
     }
 
@@ -681,6 +797,12 @@ impl TextPanel {
             Hit::Picker => {
                 self.layers = ctx.scene.text_layers();
                 self.picker = !self.picker;
+                // The layer on show is in view, with some before it.
+                let here = |l: &TextLayer| Some(&l.identifier) == self.layer.as_ref();
+                let at = self.layers.iter().position(here).unwrap_or(0) as i64;
+                let layout = self.layout(ctx.view.rect);
+                let middle = Self::picker_room(&layout) as i64 / 2;
+                self.pick_from(&layout, at - middle);
             }
             Hit::Pick(index) => {
                 self.picker = false;
@@ -701,10 +823,21 @@ impl TextPanel {
             Hit::Previous => {
                 self.editor.find_step(false);
             }
+            // With its layer gone there is no Apply to offer, so the first
+            // answer, the bright one, keeps the text.
+            Hit::Answer(index) if self.gone && self.ask == Some(Ask::Close) => {
+                self.ask = None;
+                if index == 1 {
+                    self.close();
+                }
+            }
             Hit::Answer(index) => match (self.ask.take(), index) {
                 (Some(Ask::Conflict), 0) => {}
                 (Some(Ask::Conflict), _) => self.revert(ctx.session),
-                (Some(Ask::Close), 0) => self.apply(ctx.session, false, false),
+                (Some(Ask::Close), 0) => {
+                    self.closing = self.writable;
+                    self.apply(ctx.session, false, false);
+                }
                 (Some(Ask::Close), 1) => self.close(),
                 _ => {}
             },
@@ -734,6 +867,10 @@ impl TextPanel {
             self.keys = Keys::None;
             self.picker = false;
         }
+    }
+
+    fn in_picker(&self, layout: &Layout, at: Vec2) -> bool {
+        self.picker_list(layout).is_some_and(|r| r.contains(at))
     }
 
     /// A gesture, in the viewport or, with `window`, in the panel's own
@@ -768,6 +905,11 @@ impl TextPanel {
                 true
             }
             Gesture::DragBegin { point, .. } => {
+                self.pick_drag = None;
+                if self.picker && self.in_picker(&layout, point.position) {
+                    self.pick_drag = Some((point.position.y, self.pick_top));
+                    return true;
+                }
                 if self.hit(pane, point.position) == Some(Hit::Editor) && !self.picker {
                     self.keys = Keys::Editor;
                     self.editor.gesture(gesture, &code, now);
@@ -775,17 +917,31 @@ impl TextPanel {
                 }
                 layout.panel.contains(point.position)
             }
-            Gesture::Drag { .. } | Gesture::DragEnd { .. } => {
-                self.editor.gesture(gesture, &code, now)
+            Gesture::Drag { point, .. } | Gesture::DragEnd { point, .. } => {
+                let Some((from, top)) = self.pick_drag else {
+                    return self.editor.gesture(gesture, &code, now);
+                };
+                let by = ((from - point.position.y) / PICK_ROW).round() as i64;
+                self.pick_from(&layout, top as i64 + by);
+                if matches!(gesture, Gesture::DragEnd { .. }) {
+                    self.pick_drag = None;
+                }
+                true
             }
-            Gesture::Scroll { position, .. } => {
-                if layout.code.contains(*position) {
+            Gesture::Scroll { position, lines } => {
+                if self.picker && self.in_picker(&layout, *position) {
+                    let by = (lines * PICK_WHEEL).round() as i64;
+                    self.pick_from(&layout, self.pick_top as i64 - by);
+                } else if layout.code.contains(*position) {
                     self.editor.gesture(gesture, &code, now);
                 }
                 layout.panel.contains(*position)
             }
             Gesture::Hover { position, .. } => layout.panel.contains(*position),
             Gesture::Cancel => {
+                if let Some((_, top)) = self.pick_drag.take() {
+                    self.pick_top = top;
+                }
                 self.editor.gesture(gesture, &code, now);
                 false
             }
@@ -804,9 +960,6 @@ impl TextPanel {
             _ => {}
         }
         if self.keys == Keys::Find {
-            let Some(query) = self.find.as_mut() else {
-                return;
-            };
             match chord.key.as_str() {
                 "enter" if plain => {
                     self.editor.find_step(!chord.shift);
@@ -817,14 +970,26 @@ impl TextPanel {
                 "down" => {
                     self.editor.find_step(true);
                 }
-                "backspace" => {
-                    query.pop();
-                    let query = query.clone();
-                    self.editor.set_query(&query);
-                }
                 "v" if chord.ctrl => {
                     let pasted = self.clipboard();
                     self.type_text(pasted.lines().next().unwrap_or(""));
+                }
+                "c" | "x" if chord.ctrl => {
+                    // A one-line field selects all of its text or none.
+                    let taken = self.find.as_ref().filter(|f| f.all_selected());
+                    if let Some(text) = taken.map(|f| f.text().to_string()) {
+                        self.copy_out(Some(text));
+                        if chord.key == "x" {
+                            self.edit_find(&TextInput::Delete);
+                        }
+                    }
+                }
+                "a" if chord.ctrl => self.edit_find(&TextInput::SelectAll),
+                "tab" => {}
+                key if plain => {
+                    if let Some(input) = TextInput::from_key(key) {
+                        self.edit_find(&input);
+                    }
                 }
                 _ => {}
             }
@@ -850,14 +1015,22 @@ impl TextPanel {
     }
 
     fn type_text(&mut self, text: &str) {
-        match (self.keys, self.find.as_mut()) {
-            (Keys::Find, Some(query)) => {
-                query.push_str(text);
-                let query = query.clone();
-                self.editor.set_query(&query);
-            }
-            (Keys::Editor, _) => self.editor.insert(text),
-            _ => {}
+        match self.keys {
+            Keys::Find => self.edit_find(&TextInput::Insert(text.to_string())),
+            Keys::Editor => self.editor.insert(text),
+            Keys::None => {}
+        }
+    }
+
+    /// An edit to the find field; the matches follow what it holds.
+    fn edit_find(&mut self, input: &TextInput) {
+        let Some(field) = self.find.as_mut() else {
+            return;
+        };
+        let before = field.text().to_string();
+        if field.apply(input) == TextOutcome::Editing && field.text() != before {
+            let query = field.text().to_string();
+            self.editor.set_query(&query);
         }
     }
 
@@ -875,6 +1048,14 @@ impl TextPanel {
             TextInput::Home => self.key(ctx, &named("home")),
             TextInput::End => self.key(ctx, &named("end")),
             TextInput::Complete => self.key(ctx, &named("tab")),
+            TextInput::Previous => self.key(
+                ctx,
+                &KeyChord {
+                    shift: true,
+                    ..named("tab")
+                },
+            ),
+            TextInput::SelectAll => self.key(ctx, &KeyChord::ctrl("a")),
         }
     }
 
@@ -912,6 +1093,7 @@ impl TextPanel {
                 }
             }
             (Pending::Apply { save, .. }, TextReply::Applied(Ok(changed))) => {
+                let edited = self.unapplied();
                 self.clean = self.editor.version();
                 // The edit moved the layer's revision; that is no change
                 // from elsewhere.
@@ -923,10 +1105,22 @@ impl TextPanel {
                     self.ask = None;
                 }
                 self.note = match changed {
+                    // Text that differs and changes nothing is comments
+                    // and spacing, which a layer has no place for.
+                    0 if edited => "No changes: comments are not kept".into(),
                     0 => "No changes".into(),
                     1 => "Applied: 1 spec changed".into(),
                     n => format!("Applied: {n} specs changed"),
                 };
+                if std::mem::take(&mut self.closing) {
+                    // Typed since the question was answered: asked again.
+                    if self.unapplied() {
+                        self.ask = Some(Ask::Close);
+                    } else {
+                        ctx.session.said = Some(format!("{}: {}", self.name, self.note));
+                        self.close();
+                    }
+                }
                 if save {
                     return Outcome::Save;
                 }
@@ -945,6 +1139,7 @@ impl TextPanel {
                 // The mark goes on after the jump: moving the caret is no
                 // edit, so it stays.
                 self.editor.set_error(at);
+                self.closing = false;
                 self.note.clear();
                 self.error = Some(error);
             }
@@ -956,7 +1151,7 @@ impl TextPanel {
     /// Once a frame while a rigging workspace draws: the app's answers,
     /// the stage's changes and live apply.
     pub fn tick(&mut self, ctx: &mut ToolContext<'_>) -> Outcome {
-        self.narrow = ctx.session.workspace == "rig.prim_layer"
+        self.narrow = crate::outliner::shows(ctx.session.workspace)
             && !ctx.session.undocked.contains(Panel::Outliner);
         self.undocked = ctx.session.undocked.contains(Panel::Text);
         if let Some(target) = ctx.session.text_open.take() {
@@ -995,7 +1190,7 @@ impl TextPanel {
         if self.pending.is_none() {
             self.follow(ctx);
         }
-        if self.live && self.writable && self.unapplied() && self.pending.is_none() {
+        if self.live && self.writable && !self.gone && self.unapplied() && self.pending.is_none() {
             let (version, now) = (self.editor.version(), self.now());
             if self.typed.0 != version {
                 self.typed = (version, now);
@@ -1074,10 +1269,20 @@ impl TextPanel {
             return;
         };
         let Some(layer) = self.layers.iter().find(|l| l.identifier == id).cloned() else {
-            // Another stage is on show: this layer is not one of its.
-            self.close();
+            // Another stage is on show, or an undo took the layer out of
+            // this one. Text that was never applied is only here, so it
+            // stays to be copied or for the layer to come back to.
+            if !self.unapplied() {
+                self.close();
+            } else if !self.gone {
+                self.gone = true;
+                self.ask = None;
+                self.error = None;
+                ctx.session.said = Some(self.gone_note());
+            }
             return;
         };
+        self.gone = false;
         self.writable = layer.writable;
         self.editor.read_only = !layer.writable;
         if std::mem::take(&mut self.adopt) {
@@ -1202,6 +1407,9 @@ impl TextPanel {
         if self.unapplied() {
             say("unapplied");
         }
+        if self.gone {
+            say("no longer used by the stage");
+        }
         if let Some(layer) = current {
             if layer.edit_target {
                 say("edit target");
@@ -1215,7 +1423,14 @@ impl TextPanel {
                 say("referenced");
             }
         }
+        // What came of an apply is said beside Live, or here when a narrow
+        // panel has no place for it there.
+        let beside = layout.panel.max.x - PAD - layout.live.max.x - 12.0;
+        if beside < NOTE_ROOM && !self.note.is_empty() && !self.unapplied() {
+            detail = self.note.clone();
+        }
         let arrow = "\u{25be}";
+        let detail = font::fit(&detail, layout.picker.width() * 0.7, 12.0);
         let detail_width = font::width(&detail, 12.0);
         let room = layout.picker.max.x - 34.0 - detail_width - 12.0 - x;
         let name = font::fit(&self.name, room.max(40.0), 14.0);
@@ -1235,46 +1450,59 @@ impl TextPanel {
             LAYER + 6,
         );
         button(list, layout.close, "Close", false, true);
-        let can = self.writable && self.pending.is_none();
+        let can = self.writable && !self.gone && self.pending.is_none();
         button(list, layout.apply, "Apply", self.unapplied() && can, can);
-        button(list, layout.revert, "Revert", false, self.unapplied());
+        button(
+            list,
+            layout.revert,
+            "Revert",
+            false,
+            self.unapplied() && !self.gone,
+        );
         button(list, layout.find, "Find", self.find.is_some(), true);
         button(list, layout.save, "Save", false, can);
         let live = if self.live { "Live: on" } else { "Live: off" };
         button(list, layout.live, live, self.live, self.writable);
-        if !self.note.is_empty() {
+        if !self.note.is_empty() && beside >= NOTE_ROOM {
             let at = Vec2::new(
                 layout.live.max.x + 12.0,
                 layout.live.min.y + (BUTTON - 12.0) / 2.0,
             );
             let room = layout.panel.max.x - PAD - at.x;
-            let note = font::fit(&self.note, room, 12.0);
-            list.text(at, 12.0, DIM, &note, LAYER + 6);
+            // Two lines where one is too short for it.
+            let lines = wrap(&self.note, room, 12.0);
+            let up = if lines.len() > 1 { 8.0 } else { 0.0 };
+            for (n, line) in lines.iter().take(2).enumerate() {
+                let at = Vec2::new(at.x, at.y - up + 16.0 * n as f32);
+                let line = font::fit(line, room, 12.0);
+                list.text(at, 12.0, DIM, &line, LAYER + 6);
+            }
         }
 
-        if let (Some(bar), Some(query)) = (layout.find_bar, self.find.clone()) {
+        if let (Some(bar), Some(find)) = (layout.find_bar, self.find.clone()) {
+            let query = find.text();
             list.rect(bar, 0.0, BACK, theme::LINE, LAYER + 5);
             let (field, previous, next) = Self::find_parts(bar);
             let focused = self.keys == Keys::Find;
-            let line = if focused { theme::ACTIVE } else { theme::LINE };
-            list.rect(field, 4.0, BOX, line, LAYER + 6);
-            let text_at = Vec2::new(
-                field.min.x + 10.0,
-                field.min.y + (BUTTON - 13.0) / 2.0 - 1.0,
-            );
+            let text_at = Vec2::new(field.min.x + 8.0, field.min.y + (BUTTON - 13.0) / 2.0 - 1.0);
+            if focused {
+                // The box is the field's own; the bar has no room for the
+                // label a field draws above it.
+                let top = field.min.y + (BUTTON - FIELD_ROW) / 2.0;
+                let place = Rect::from_xywh(field.min.x, top, field.width(), FIELD_ROW);
+                let layout = TextFieldLayout {
+                    panel: place,
+                    field: place,
+                    suggestions: Vec::new(),
+                };
+                find.draw(list, &layout, LAYER + 6);
+            } else {
+                list.rect(field, 4.0, BOX, theme::LINE, LAYER + 6);
+                let shown = font::fit(query, field.width() - 24.0, 13.0);
+                list.text(text_at, 13.0, theme::TEXT, &shown, LAYER + 7);
+            }
             if query.is_empty() {
                 list.text(text_at, 13.0, FAINT, "Find", LAYER + 7);
-            }
-            let shown = font::fit(&query, field.width() - 24.0, 13.0);
-            list.text(text_at, 13.0, theme::TEXT, &shown, LAYER + 7);
-            if focused {
-                let caret = Rect::from_xywh(
-                    text_at.x + font::width(&shown, 13.0) + 1.0,
-                    field.min.y + 10.0,
-                    2.0,
-                    BUTTON - 20.0,
-                );
-                list.rect(caret, 0.0, theme::ACTIVE, theme::NONE, LAYER + 7);
             }
             let (current, total) = self.editor.find_count();
             self.found = (current, total);
@@ -1331,17 +1559,14 @@ impl TextPanel {
 
         if self.picker {
             let rows = self.picker_rows(&layout);
-            if let (Some(first), Some(last)) = (rows.first(), rows.last()) {
-                let all = Rect::from_xywh(
-                    first.min.x,
-                    first.min.y,
-                    first.width(),
-                    last.max.y - first.min.y,
-                );
+            if let Some(all) = self.picker_list(&layout) {
                 let fill = Rgba::new(0.12, 0.13, 0.15, 1.0);
                 list.rect(all, 6.0, fill, theme::LINE, LAYER + 8);
+                if let Some(thumb) = thumb(all, self.layers.len(), rows.len(), self.pick_top) {
+                    list.rect(thumb, 1.5, DIM, theme::NONE, LAYER + 10);
+                }
             }
-            for (rect, layer) in rows.iter().zip(&self.layers) {
+            for (rect, layer) in rows.iter().zip(&self.layers[self.pick_top..]) {
                 let here = Some(&layer.identifier) == self.layer.as_ref();
                 let colour = if here { theme::ACTIVE } else { theme::TEXT };
                 let y = rect.min.y + (PICK_ROW - 14.0) / 2.0 - 1.0;
@@ -1383,7 +1608,12 @@ impl TextPanel {
         let middle = |r: Rect| Vec2::new((r.min.x + r.max.x) / 2.0, (r.min.y + r.max.y) / 2.0);
         if let Some(name) = what.strip_prefix("layer:") {
             let index = self.layers.iter().position(|l| l.name == name)?;
-            return self.picker_rows(&layout).get(index).map(|r| middle(*r));
+            // Scrolled into view first, as a hand would.
+            if index < self.pick_top || index >= self.pick_top + Self::picker_room(&layout) {
+                self.pick_from(&layout, index as i64);
+            }
+            let row = index - self.pick_top;
+            return self.picker_rows(&layout).get(row).map(|r| middle(*r));
         }
         if let Some(line) = what.strip_prefix("line:") {
             let line = line.parse::<usize>().ok()?.checked_sub(1)?;
@@ -1668,6 +1898,101 @@ mod tests {
     }
 
     #[test]
+    fn text_whose_layer_leaves_the_stage_is_kept_until_it_is_discarded() {
+        let mut bench = Bench::new();
+        bench.open();
+        bench.replace("avars:tx = 2", "avars:tx = 7");
+        assert!(bench.panel.unapplied());
+        // The stage goes on without the layer, as after the undo of the
+        // reference that brought it.
+        bench.panel.layer = Some("gone.usda".into());
+        bench.panel.name = "gone.usda".into();
+        bench.frames(LOOK_EVERY as usize + 2);
+        assert!(bench.panel.is_open() && bench.panel.gone);
+        assert!(bench.panel.editor.text().contains("avars:tx = 7"));
+        let said = bench.session.said.take().unwrap_or_default();
+        assert!(said.contains("no longer uses gone.usda"), "{said}");
+        // Apply says why it cannot, and Close asks.
+        bench.key("s", true);
+        assert!(bench.panel.unapplied() && bench.panel.is_open());
+        bench.tap_on("text:close");
+        assert_eq!(bench.panel.answers(), ["Keep editing", "Discard"]);
+        bench.tap_on("text:keep_editing");
+        assert!(bench.panel.is_open() && bench.panel.unapplied());
+        // The layer comes back with a redo: the text can be applied again.
+        bench.panel.layer = Some("shot.usda".into());
+        bench.frames(LOOK_EVERY as usize + 2);
+        assert!(!bench.panel.gone);
+        bench.panel.layer = Some("gone.usda".into());
+        bench.frames(LOOK_EVERY as usize + 2);
+        bench.tap_on("text:close");
+        bench.tap_on("text:discard");
+        assert!(!bench.panel.is_open());
+        // With nothing typed it closes by itself, as before.
+        bench.open();
+        bench.panel.layer = Some("gone.usda".into());
+        bench.frames(LOOK_EVERY as usize + 2);
+        assert!(!bench.panel.is_open());
+    }
+
+    #[test]
+    fn the_find_field_edits_like_any_other_and_ctrl_a_takes_all_of_it() {
+        let mut bench = Bench::new();
+        bench.open();
+        bench.key("f", true);
+        bench.typed("avrs");
+        bench.key("left", false);
+        bench.key("left", false);
+        bench.typed("a");
+        let find = |bench: &Bench| bench.panel.find.as_ref().unwrap().text().to_string();
+        assert_eq!(find(&bench), "avars");
+        bench.key("home", false);
+        bench.key("delete", false);
+        assert_eq!(find(&bench), "vars");
+        bench.key("a", true);
+        bench.typed("Rig");
+        assert_eq!(find(&bench), "Rig", "typed over all of it");
+        bench.key("a", true);
+        bench.key("backspace", false);
+        assert_eq!(find(&bench), "");
+    }
+
+    #[test]
+    fn docked_in_a_small_window_it_stops_at_the_outliner() {
+        let mut bench = Bench::new();
+        bench.open();
+        for workspace in ["rig.prim_layer", "rig.graph"] {
+            bench.session.workspace = workspace;
+            bench.frame();
+            for (width, height) in [
+                (760.0, 410.0),
+                (900.0, 560.0),
+                (1100.0, 700.0),
+                (1600.0, 804.0),
+            ] {
+                let pane = Rect::from_xywh(0.0, 0.0, width, height);
+                let rect = bench.panel.rect(pane);
+                let limit = crate::outliner::beside(pane).max.x;
+                assert!(rect.max.x <= limit + 0.5, "{width}: {rect:?} over {limit}");
+                // Its buttons' words read whole there.
+                let layout = bench.panel.layout(pane);
+                let buttons = [
+                    layout.apply,
+                    layout.revert,
+                    layout.find,
+                    layout.save,
+                    layout.live,
+                ];
+                for (rect, (word, _)) in buttons.iter().zip(BUTTONS) {
+                    let room = rect.width() - 2.0 * WORD_PAD + 0.1;
+                    assert_eq!(font::fit(word, room, 13.0), word, "{width}");
+                    assert!(rect.max.x <= layout.panel.max.x - PAD + 0.1, "{width}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn apply_changes_the_stage_as_one_undo_step_and_the_scenes_undo_refreshes_the_text() {
         let mut bench = Bench::new();
         bench.open();
@@ -1816,6 +2141,56 @@ mod tests {
             "{}",
             bench.panel.describe()
         );
+    }
+
+    #[test]
+    fn apply_from_the_close_question_closes_and_an_error_keeps_the_panel_open() {
+        let mut bench = Bench::new();
+        bench.open();
+        bench.replace("= 2", "= 4.5");
+        bench.tap_on("text:close");
+        bench.tap_on("text:apply_and_close");
+        bench.frames(3);
+        assert!(!bench.panel.is_open(), "applied, then closed");
+        assert_eq!(bench.value(), 4.5);
+        let said = bench.session.said.clone().unwrap_or_default();
+        assert!(said.contains("Applied: 1 spec changed"), "{said}");
+
+        bench.open();
+        bench.replace("= 4.5", "= {");
+        bench.tap_on("text:close");
+        bench.tap_on("text:apply_and_close");
+        bench.frames(3);
+        assert!(bench.panel.is_open(), "the text did not go on");
+        assert!(bench.panel.unapplied());
+    }
+
+    #[test]
+    fn a_picker_with_more_layers_than_room_scrolls_and_keeps_the_wheel() {
+        let mut bench = Bench::new();
+        bench.open();
+        let one = bench.panel.layers[0].clone();
+        bench.panel.layers = (0..40)
+            .map(|i| TextLayer {
+                identifier: format!("{i}.usda"),
+                name: format!("{i}.usda"),
+                ..one.clone()
+            })
+            .collect();
+        bench.panel.picker = true;
+        let layout = bench.panel.layout(pane());
+        let room = TextPanel::picker_room(&layout);
+        assert!(room < 40);
+        let at = bench.panel.picker_list(&layout).unwrap();
+        let wheel = Gesture::Scroll {
+            position: Vec2::new(at.min.x + 20.0, at.min.y + 60.0),
+            lines: -100.0,
+        };
+        let (panel, mut ctx) = bench.ctx();
+        assert!(panel.gesture(&mut ctx, &wheel, false));
+        assert_eq!(panel.pick_top, 40 - room);
+        let last = Vec2::new(at.min.x + 20.0, at.max.y - 4.0);
+        assert_eq!(panel.hit(pane(), last), Some(Hit::Pick(39)));
     }
 
     #[test]

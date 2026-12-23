@@ -20,6 +20,7 @@ pub mod avar;
 pub mod composition_arcs;
 pub mod control_wires;
 pub mod deformer_toggles;
+mod dock;
 pub mod exec_stack;
 pub mod file;
 pub mod gizmo;
@@ -27,6 +28,7 @@ pub mod graph_editor;
 pub mod ikfk;
 pub mod key_shift;
 mod lasso;
+pub mod layer_form;
 pub mod layer_opinions;
 pub mod layer_stack;
 mod mesh_loops;
@@ -35,12 +37,16 @@ pub mod noodles;
 pub mod onion_skin;
 pub mod operators;
 pub mod outliner;
+mod pane_field;
 pub mod picker;
 pub mod playblast;
+pub mod pose;
 pub mod profiler;
 pub mod shape_editor;
 pub mod space_switch;
 pub mod subsets;
+mod switch_keys;
+mod text_value;
 pub mod touch_pose;
 pub mod weights;
 
@@ -72,6 +78,15 @@ pub struct ToolContext<'a> {
     pub view: &'a ViewState,
 }
 
+impl ToolContext<'_> {
+    /// Whether a window pixel is on a panel, a HUD or a chip as last drawn,
+    /// and so not on what the scene shows there.
+    pub fn over_panel(&self, position: ovrig_types::Vec2) -> bool {
+        let mut panels = self.session.panels.iter();
+        panels.any(|panel| panel.contains(position))
+    }
+}
+
 /// A tool.
 pub trait Tool {
     /// Catalogue entry.
@@ -94,6 +109,14 @@ pub trait Tool {
     /// rows say about the selection, which is what the menu was aimed at.
     fn menu_opening(&mut self, _ctx: &mut ToolContext<'_>) {}
 
+    /// The prim at `position` on the tool's own panel, for a menu about to
+    /// open there: the menu is then about that prim, as one in the scene
+    /// is about what is under the pen. `None` leaves the menu to the
+    /// selection.
+    fn menu_over(&mut self, _position: ovrig_types::Vec2) -> Option<ovrig_types::PathId> {
+        None
+    }
+
     /// A marking-menu command addressed to this tool. Returns true when the
     /// tool handled it.
     fn on_command(&mut self, _ctx: &mut ToolContext<'_>, _command: &str) -> Result<bool> {
@@ -103,6 +126,15 @@ pub trait Tool {
     /// A gesture the viewport did not consume. Returns true when consumed.
     fn on_gesture(&mut self, _ctx: &mut ToolContext<'_>, _gesture: &Gesture) -> Result<bool> {
         Ok(false)
+    }
+
+    /// Whether what the tool takes is all in the scene: wires, regions of
+    /// the character, handles, a marquee. The host then keeps from it every
+    /// tap and drag that begins on a panel, which is the panel's whichever
+    /// of the two comes first in the order. A tool with a panel as well
+    /// tells them apart itself ([`ToolContext::over_panel`]).
+    fn in_scene(&self) -> bool {
+        false
     }
 
     /// Whether a drag begun at `position` would take one of the tool's own
@@ -146,6 +178,22 @@ pub trait Tool {
     /// focused editor is not under it gives the keyboard up: the viewport
     /// takes a tap on the scene before any tool is offered it.
     fn blur(&mut self, _pane: ovrig_types::Rect, _position: ovrig_types::Vec2) {}
+
+    /// A tap or a drag began at `position` in the pane, or, with none, the
+    /// workspace is about to change. A tool with a value being typed in a
+    /// field away from there writes it and closes the field, so the field
+    /// is not left open with the keyboard.
+    fn leave(&mut self, _ctx: &mut ToolContext<'_>, _position: Option<ovrig_types::Vec2>) {}
+
+    /// The prim listed at `position` on the tool's panel, which a menu
+    /// opened there is about.
+    fn prim_at(
+        &self,
+        _pane: ovrig_types::Rect,
+        _position: ovrig_types::Vec2,
+    ) -> Option<ovrig_types::PathId> {
+        None
+    }
 
     /// Whether the tool has a panel open in front of the scene and of the
     /// other tools' panels. Such a tool is offered every gesture before

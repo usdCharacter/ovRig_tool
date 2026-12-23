@@ -7,8 +7,8 @@
 //! `ovrig_edit_commit`), so undo and redo stay the scene's.
 
 use ovrig_types::{
-    AnimLayerEdit, ArcArm, ArcKind, Change, CurveEdit, NewArc, OpinionKind, PathId, SubsetEdit,
-    TimeRange, WeightEdit,
+    AnimLayerEdit, ArcArm, ArcKind, Change, CurveEdit, NewArc, OpinionKind, PathId, SublayerEdit,
+    SubsetEdit, TimeRange, WeightEdit,
 };
 use std::collections::{BTreeSet, VecDeque};
 
@@ -35,14 +35,16 @@ pub enum SelectMode {
 }
 
 impl Selection {
-    /// The selected prims, lead first.
+    /// The selected prims in the order they were picked, lead last.
     pub fn items(&self) -> &[PathId] {
         &self.items
     }
 
-    /// The lead item.
+    /// The lead item: the one picked last, as in the usdview plugin. The
+    /// gizmo's Lead pivot and Object axes, the avar rows, the space chip
+    /// and the panels all follow it.
     pub fn lead(&self) -> Option<PathId> {
-        self.items.first().copied()
+        self.items.last().copied()
     }
 
     /// True when nothing is selected.
@@ -132,6 +134,29 @@ pub enum Command {
         /// The attribute.
         attribute: PathId,
     },
+    /// Take an attribute back to its rest value: [`Command::Clear`], and
+    /// where a weaker layer animates it still, the rest value over that
+    /// (`ovrig_edit_rest`). Refused where a stronger layer keeps a value.
+    Rest {
+        /// The attribute.
+        attribute: PathId,
+    },
+    /// Join a layer's animation to what the stage shows without it, in the
+    /// edit target (`ovrig_edit_append_layer`).
+    AppendLayer {
+        /// The layer's index, muted or not.
+        layer: u32,
+        /// The frame its first key lands on; `None` for the one after the
+        /// last key it follows.
+        time: Option<f64>,
+    },
+    /// Change the root layer's sublayer tree (`ovrig_edit_sublayer`).
+    Sublayer {
+        /// The parent to add to, and otherwise the sublayer.
+        layer: u32,
+        /// The change.
+        edit: SublayerEdit,
+    },
     /// Remove one opinion from a layer of the tree, whatever the edit
     /// target, as the scene reports it (`ovrig_edit_clear_opinion`).
     ClearOpinion {
@@ -160,6 +185,16 @@ pub enum Command {
         prim: PathId,
         /// The arc.
         arc: NewArc,
+    },
+    /// Selects a variant of one of a prim's variant sets in the edit target
+    /// (`ovrig_edit_set_variant`).
+    SetVariant {
+        /// The prim.
+        prim: PathId,
+        /// The set's name.
+        set: String,
+        /// The choice.
+        variant: String,
     },
     /// Remove one arc, as the scene lists it, from its own layer; the last
     /// one of a list op clears the field (`ovrig_edit_remove_arc`).
@@ -267,6 +302,15 @@ pub enum Command {
         /// Whether it is active.
         active: bool,
     },
+    /// Makes a prim's own visibility inherited or invisible in the edit
+    /// target, at the scene's time when it is animated
+    /// (`ovrig_edit_set_visible`).
+    SetVisible {
+        /// The prim.
+        prim: PathId,
+        /// Whether it is visible.
+        visible: bool,
+    },
     /// Moves a prim among its siblings by writing the parent's `primOrder`
     /// in the edit target (`ovrig_edit_move_child`).
     MoveChild {
@@ -277,6 +321,24 @@ pub enum Command {
         /// Whether it lands after that sibling and not before it.
         after: bool,
     },
+    /// Renames a prim in the edit target, and makes what names it in the
+    /// stage's own layers follow (`ovrig_edit_rename_prim`). Refused when
+    /// the prim is not all in the edit target.
+    RenamePrim {
+        /// The prim.
+        prim: PathId,
+        /// Its new name.
+        name: String,
+    },
+    /// Moves a prim, with all in it, to be the last child of another prim
+    /// in the edit target, and makes what names it follow as a rename does
+    /// (`ovrig_edit_move_into`).
+    MoveInto {
+        /// The prim.
+        prim: PathId,
+        /// The prim it goes into.
+        parent: PathId,
+    },
 }
 
 /// A labelled group of commands: one undo step.
@@ -286,6 +348,26 @@ pub struct Transaction {
     pub label: String,
     /// Applied in order.
     pub commands: Vec<Command>,
+}
+
+/// What a tool says ([`Session::said`]) as it commits an edit that builds
+/// a big rig anew, which takes seconds: the app takes it down when the
+/// commit has landed.
+pub const WORKING: &str = "Working\u{2026}";
+
+/// What a [`Commit`] asks of the scene.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Step {
+    /// Apply its transaction, a new step of the history.
+    #[default]
+    Do,
+    /// Take the last step back. The transaction is empty.
+    Undo,
+    /// Do the last undone step again. The transaction is empty.
+    Redo,
+    /// Mute the layer at an index of the scene's list, or bring it back.
+    /// No step of the history; the transaction is empty.
+    Mute(u32, bool),
 }
 
 /// A transaction left for the scene to take once the interaction that made
@@ -299,21 +381,62 @@ pub struct Commit {
     /// Drop the preview overrides first: the stage then holds what they
     /// showed.
     pub release: bool,
+    /// Whether it is a new step, or goes back or forward one. An undo can
+    /// take the scene as long as the edit did, so it goes the same way.
+    pub step: Step,
+}
+
+impl Commit {
+    /// Whether it changes what the stage is made of and not just its
+    /// values: a big rig is then built anew, which takes seconds.
+    pub fn rebuilds(&self) -> bool {
+        matches!(self.step, Step::Mute(..))
+            || self.transaction.commands.iter().any(|command| {
+                matches!(
+                    command,
+                    Command::SetTargets { .. }
+                        | Command::DefinePrim { .. }
+                        | Command::RemovePrim { .. }
+                        | Command::AddOperator { .. }
+                        | Command::RemovePrimSpec { .. }
+                        | Command::AddArc { .. }
+                        | Command::SetVariant { .. }
+                        | Command::RemoveArc { .. }
+                        | Command::AppendLayer { .. }
+                        | Command::Sublayer { .. }
+                        | Command::MoveArc { .. }
+                        | Command::CreateAttribute { .. }
+                        | Command::SetActive { .. }
+                        | Command::MoveChild { .. }
+                        | Command::RenamePrim { .. }
+                        | Command::MoveInto { .. }
+                ) || matches!(
+                    command,
+                    Command::AnimLayer { edit, .. } if !matches!(
+                        edit,
+                        AnimLayerEdit::Activate
+                            | AnimLayerEdit::Rename { .. }
+                            | AnimLayerEdit::Color(_)
+                    )
+                )
+            })
+    }
 }
 
 /// The Rust side of the undo history: labels for the HUD and the cursor. The
 /// scene keeps the actual inverse edits.
 #[derive(Clone, Debug, Default)]
 pub struct UndoHistory {
-    done: Vec<String>,
-    undone: Vec<String>,
+    // Each step's label and whether the scene took a while over it.
+    done: Vec<(String, bool)>,
+    undone: Vec<(String, bool)>,
     changes: u64,
 }
 
 impl UndoHistory {
     /// Records a committed transaction and drops the redo branch.
     pub fn record(&mut self, label: impl Into<String>) {
-        self.done.push(label.into());
+        self.done.push((label.into(), false));
         self.undone.clear();
         self.changes += 1;
     }
@@ -323,7 +446,7 @@ impl UndoHistory {
         let label = self.done.pop()?;
         self.undone.push(label);
         self.changes += 1;
-        self.undone.last().map(String::as_str)
+        self.undone.last().map(|step| step.0.as_str())
     }
 
     /// Moves one step forward; returns the label to show.
@@ -331,7 +454,37 @@ impl UndoHistory {
         let label = self.undone.pop()?;
         self.done.push(label);
         self.changes += 1;
-        self.done.last().map(String::as_str)
+        self.done.last().map(|step| step.0.as_str())
+    }
+
+    /// Follows the scene, which took a commit's step.
+    pub fn took(&mut self, step: Step, label: String) {
+        match step {
+            Step::Do => self.record(label),
+            Step::Undo => _ = self.undo(),
+            Step::Redo => _ = self.redo(),
+            Step::Mute(..) => self.touch(),
+        }
+    }
+
+    /// Notes that the scene took a while over the step just recorded or
+    /// redone (`done`), or just undone: the way back will take as long.
+    pub fn was_slow(&mut self, done: bool) {
+        let steps = if done {
+            &mut self.done
+        } else {
+            &mut self.undone
+        };
+        if let Some(step) = steps.last_mut() {
+            step.1 = true;
+        }
+    }
+
+    /// Whether the step an undo, or with `redo` a redo, would take next is
+    /// one the scene took a while over.
+    pub fn next_is_slow(&self, redo: bool) -> bool {
+        let steps = if redo { &self.undone } else { &self.done };
+        steps.last().is_some_and(|step| step.1)
     }
 
     /// Steps that can be undone.
@@ -414,9 +567,9 @@ pub struct Holds {
 /// from the thread that draws, and answers in [`Session::stage_reply`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum StageRequest {
-    /// Replace the stage with the one in this local file.
+    /// Replace the stage with the one in this local file, or a new one.
     Open {
-        /// The root layer's file.
+        /// The root layer's file; empty for a new stage, with no file yet.
         layer: String,
     },
     /// Save these layers' unsaved edits, each to its own file.
@@ -683,12 +836,17 @@ pub struct Session {
     /// The drag now beginning started on a manipulator's handle
     /// (`Tool::grabs`), which comes before whatever is drawn under it.
     pub over_handle: bool,
+    /// How far on screen the manipulator's handles reach from its centre,
+    /// for a HUD beside it to stay off them; 0 while it has none.
+    pub handle_reach: f32,
     /// Poses at other frames, for the ghosts and the trails.
     pub poses: PoseCache,
     /// Commits waiting for the scene to take them.
     pub outbox: Vec<Commit>,
     /// What the File menu wants done with the stage's files.
     pub stage_request: Option<StageRequest>,
+    /// The window may close: nothing is unsaved, or its edits were given up.
+    pub quit: bool,
     /// How the last [`StageRequest`] went: done, or why not.
     pub stage_reply: Option<std::result::Result<(), String>>,
     /// What the text editor is asking of the app.
@@ -762,9 +920,11 @@ impl Session {
             edit_frame: None,
             holds: Holds::default(),
             over_handle: false,
+            handle_reach: 0.0,
             poses: PoseCache::default(),
             outbox: Vec::new(),
             stage_request: None,
+            quit: false,
             stage_reply: None,
             text_request: None,
             text_reply: None,
@@ -791,6 +951,37 @@ impl Session {
         self.outbox.push(Commit {
             transaction,
             release,
+            step: Step::Do,
+        });
+    }
+
+    /// Leaves a layer for the scene to mute or to bring back, as an edit is
+    /// left: the stage composes anew without it.
+    pub fn mute_layer(&mut self, layer: u32, muted: bool) {
+        self.outbox.push(Commit {
+            transaction: Transaction {
+                label: String::new(),
+                commands: Vec::new(),
+            },
+            release: false,
+            step: Step::Mute(layer, muted),
+        });
+    }
+
+    /// Leaves an undo, or with `redo` a redo, for the scene to take, as an
+    /// edit is left: it can take as long. It says so first when the step
+    /// took the scene a while.
+    pub fn step_back(&mut self, redo: bool) {
+        if self.history.next_is_slow(redo) {
+            self.said = Some(WORKING.into());
+        }
+        self.outbox.push(Commit {
+            transaction: Transaction {
+                label: String::new(),
+                commands: Vec::new(),
+            },
+            release: false,
+            step: if redo { Step::Redo } else { Step::Undo },
         });
     }
 
@@ -998,7 +1189,7 @@ mod tests {
     fn selection_modes() {
         let mut sel = Selection::default();
         sel.apply(SelectMode::Replace, &[id(1), id(2)]);
-        assert_eq!(sel.lead(), Some(id(1)));
+        assert_eq!(sel.lead(), Some(id(2)));
         sel.apply(SelectMode::Add, &[id(2), id(3)]);
         assert_eq!(sel.items(), &[id(1), id(2), id(3)]);
         sel.apply(SelectMode::Toggle, &[id(1), id(4)]);

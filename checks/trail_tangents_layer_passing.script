@@ -23,32 +23,32 @@ command onion_skin.trails.whole
 wait 80
 drag 0.5 0.4776 0.5 0.40 12
 wait 20
-expect tool onion_skin handles=2 in=0.17,0.00,0.00 in_at=762,367
+expect tool onion_skin handles=2 in=0.17,0.00,0.00 in_at=763,361
 click 0.5369 0.4739
 wait 10
-expect tool gizmo centre=859,381
+expect tool gizmo centre=858,374
 drag 0.5369 0.4117 0.5369 0.36 8
 wait 20
 expect keys 1025 1037
 expect tool anim_layers layers=1 [*Layer1:R:1]
-expect tool onion_skin handles=2 in=0.17,0.00,0.00 in_at=839,338 out=0.17,0.00,0.00
+expect tool onion_skin handles=2 in=0.17,0.00,0.00 in_at=839,332 out=0.17,0.00,0.00
 
-# The in handle pulled to 800,370 ends there, and stays there once let go:
+# The in handle pulled to 800,363 ends there, and stays there once let go:
 # the drag puts tx and tz on the layer, keyed at the knot and the key
 # before, and turns all three.
 press 0.5244 0.4204
 move 0.515 0.43
 move 0.50 0.4602
 wait 5
-expect tool onion_skin tangent_drag=on in_at=800,370
+expect tool onion_skin tangent_drag=on in_at=800,363
 release 0.50 0.4602
 wait 30
-expect tool onion_skin tangent_drag=off in=0.39,0.23,-0.18 in_at=800,370 out=0.39,0.23,-0.18
+expect tool onion_skin tangent_drag=off in=0.13,0.08,-0.06 in_at=800,363 out=0.13,0.08,-0.06
 expect tool anim_layers layers=1 [*Layer1:R:3]
 
 # One undo takes the layer's new channels and the slopes back.
 key ctrl+z
 wait 30
-expect tool onion_skin in=0.17,0.00,0.00 in_at=839,338 out=0.17,0.00,0.00
+expect tool onion_skin in=0.17,0.00,0.00 in_at=839,332 out=0.17,0.00,0.00
 expect tool anim_layers layers=1 [*Layer1:R:1]
 expect keys 1025 1037

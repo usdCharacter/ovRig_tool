@@ -691,6 +691,45 @@ main(int argc, char **argv)
         SavePpm(frame, dir + "/ovrigSmokePathTraced.ppm");
     }
 
+    // Another file in the same renderer: the cube is green in it, still
+    // where the camera looks, and nothing is outlined.
+    const std::string nextPath = dir + "/ovrigSmokeNext.usda";
+    {
+        const std::string red = "(0.9, 0.05, 0.05)";
+        std::string text = kStage;
+        text.replace(text.find(red), red.size(), "(0.05, 0.8, 0.05)");
+        std::ofstream stage(nextPath);
+        stage << text;
+    }
+    Ok(ovrig_render_set_mode(renderer, OVRIG_RENDER_MODE_INTERACTIVE),
+       "switch back to real time");
+    const auto opened = std::chrono::steady_clock::now();
+    if (Ok(ovrig_render_open_stage(renderer, Str(nextPath)),
+           "open another stage")) {
+        std::printf("      opened in %.1f s\n",
+                    std::chrono::duration<double>(
+                        std::chrono::steady_clock::now() - opened)
+                        .count());
+        if (Frames(renderer, 16, "frames of the next stage") &&
+            Read(renderer, &frame)) {
+            Check(frame.width == 320 && frame.height == 240,
+                  "the next stage keeps the size");
+            Check(Redness(frame, frame.width / 2, frame.height / 2) < 0.0,
+                  "the next stage's cube is green");
+            SavePpm(frame, dir + "/ovrigSmokeNext.ppm");
+        }
+        Check(Pick(renderer, 0.0f, 0.0f, "pick in the next stage") ==
+                  "/World/Cube",
+              "a pick hits the next stage's cube");
+    }
+    if (Ok(ovrig_render_open_stage(renderer, ovrig_str_t{nullptr, 0}),
+           "open an empty stage")) {
+        Frames(renderer, 4, "frames of the empty stage");
+        Check(Pick(renderer, 0.0f, 0.0f, "pick in the empty stage") ==
+                  "(nothing)",
+              "nothing of the old stage is left to pick");
+    }
+
     ovrig_render_destroy(renderer);
     std::printf("%s: %d failure(s)\n", gFailures ? "FAILED" : "PASSED",
                 gFailures);

@@ -12,6 +12,7 @@ use ovrig_types::draw::DrawList;
 use ovrig_types::{Camera, Error, Generation, Matrix4, PathId, PosePacket, Result, Status, Vec2};
 pub use raster::Image;
 use std::collections::{BTreeMap, HashMap};
+use std::sync::{Arc, Mutex};
 
 mod font_data;
 pub mod raster;
@@ -22,16 +23,25 @@ mod native;
 pub use native::NativeRenderer;
 
 /// The system clipboard's text, for a tool's text editor. Tools reach the
-/// window system through this crate.
+/// window system through this crate. Where the app does not reach the
+/// system's clipboard, a copy is kept here for its own editor to paste.
 pub mod clipboard {
+    use std::sync::Mutex;
+
+    static KEPT: Mutex<Option<String>> = Mutex::new(None);
+
     /// The text on the clipboard, when it holds some.
     pub fn read() -> Option<String> {
-        ovrig_sys::clipboard::read()
+        ovrig_sys::clipboard::read().or_else(|| KEPT.lock().ok()?.clone())
     }
 
-    /// Puts text on the clipboard. Returns whether it is there.
+    /// Puts text on the clipboard. Returns whether other programs have it.
     pub fn write(text: &str) -> bool {
-        ovrig_sys::clipboard::write(text)
+        let there = ovrig_sys::clipboard::write(text);
+        if let Ok(mut kept) = KEPT.lock() {
+            *kept = (!there).then(|| text.to_string());
+        }
+        there
     }
 }
 
@@ -186,6 +196,21 @@ pub trait Renderer {
     fn bind_paths(&mut self, paths: &[(PathId, String)]) -> Result<()>;
     /// Publishes a generation's poses. Generations must increase.
     fn publish_pose(&mut self, packet: &PosePacket) -> Result<()>;
+    /// Writes a pose already published again, whatever its generation:
+    /// after [`Renderer::reload_stage`] or [`Renderer::set_stage_time`],
+    /// which put what it moved back to what the stage says.
+    fn rewrite_pose(&mut self, _packet: &PosePacket) -> Result<()> {
+        Ok(())
+    }
+    /// Shows what is authored on the stage at a time in time codes, of
+    /// which the stage has `per_second`; until the first call that is time
+    /// 0. `prims` are those it moves (`Scene::moving_prims`), for a renderer
+    /// that reads the app's stage; one that
+    /// [reads its own](Renderer::reads_own_stage) finds them itself. A pose
+    /// over any of them has to be written after it.
+    fn set_stage_time(&mut self, _time: f64, _per_second: f64, _prims: &[String]) -> Result<()> {
+        Ok(())
+    }
     /// The newest published generation.
     fn published_generation(&self) -> Option<Generation>;
     /// Replaces the onion skin's ghosts with a layer the scene wrote
@@ -229,6 +254,19 @@ pub trait Renderer {
         Err(Error::new(
             Status::Unavailable,
             "this renderer reads the app's stage",
+        ))
+    }
+    /// Draws the stage at `root_layer` (empty for an empty stage) in place
+    /// of the one on show and keeps everything else: the window, the size,
+    /// the scale. Bound paths, the published pose, picks, the selection,
+    /// ghosts and heat go with the old stage. Making a renderer again
+    /// starts its whole runtime, which for ovrtx can compile shaders for
+    /// minutes. `Unavailable` when it draws one stage in its life; after
+    /// any error, drop it and [`open`] one for the new stage.
+    fn open_stage(&mut self, _root_layer: &str) -> Result<()> {
+        Err(Error::new(
+            Status::Unavailable,
+            "this renderer draws one stage in its life",
         ))
     }
     /// The in-viewport UI for the next frame.
@@ -308,6 +346,8 @@ pub struct NullRenderer {
     generation: Option<Generation>,
     /// The last pose published.
     pub last_pose: Option<PosePacket>,
+    /// What poses have written since a reload or a stage time put it back.
+    posed: Option<PosePacket>,
     /// The last overlay.
     pub last_overlay: DrawList,
     /// Selection groups.
@@ -326,6 +366,33 @@ pub struct NullRenderer {
     pub colors: Vec<f32>,
     /// Writes outside a pose: colours, points, placements.
     pub writes: (u64, u64, u64),
+    /// The stage times set, with the prims each was said to move.
+    pub stage_times: Vec<(f64, Vec<String>)>,
+    /// Set, it stands in for a renderer with a USD of its own, whose reload
+    /// puts the layers beside the stage back as they were written.
+    pub own_stage: Option<Arc<Mutex<OwnStage>>>,
+}
+
+/// What a [`NullRenderer`] standing in for one with a USD of its own drew,
+/// kept where a test still sees it once a viewport has the renderer.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct OwnStage {
+    /// How many times the stage was read again.
+    pub reloads: u64,
+    /// The stages opened in place of the first, by root layer.
+    pub opened: Vec<String>,
+    /// Set, another stage is refused, as by a renderer made for one.
+    pub one_stage: bool,
+    /// The heat layer's colours as the last frame drew them: none until
+    /// they are written after a reload.
+    pub drawn: Vec<f32>,
+    /// The pose as the last frame drew it: none until one is written after
+    /// a reload or a new stage time.
+    pub posed: Option<PosePacket>,
+    /// How many times a pose was written, new or again.
+    pub poses: u64,
+    /// The stage times set, in seconds.
+    pub seconds: Vec<f64>,
 }
 
 impl NullRenderer {
@@ -421,11 +488,61 @@ impl Renderer for NullRenderer {
         }
         self.generation = Some(packet.generation);
         self.last_pose = Some(packet.clone());
+        self.rewrite_pose(packet)
+    }
+
+    fn rewrite_pose(&mut self, packet: &PosePacket) -> Result<()> {
+        self.posed = Some(packet.clone());
+        if let Some(mut own) = self.own_stage.as_ref().and_then(|own| own.lock().ok()) {
+            own.poses += 1;
+        }
+        Ok(())
+    }
+
+    fn set_stage_time(&mut self, time: f64, per_second: f64, prims: &[String]) -> Result<()> {
+        self.posed = None;
+        self.stage_times.push((time, prims.to_vec()));
+        if let Some(mut own) = self.own_stage.as_ref().and_then(|own| own.lock().ok()) {
+            own.seconds.push(time / per_second);
+        }
         Ok(())
     }
 
     fn published_generation(&self) -> Option<Generation> {
         self.generation
+    }
+
+    fn reads_own_stage(&self) -> bool {
+        self.own_stage.is_some()
+    }
+
+    fn reload_stage(&mut self, _usda: &str) -> Result<()> {
+        if let Some(mut own) = self.own_stage.as_ref().and_then(|own| own.lock().ok()) {
+            own.reloads += 1;
+        }
+        self.colors.clear();
+        self.posed = None;
+        Ok(())
+    }
+
+    fn open_stage(&mut self, root_layer: &str) -> Result<()> {
+        if let Some(mut own) = self.own_stage.as_ref().and_then(|own| own.lock().ok()) {
+            if own.one_stage {
+                return Err(Error::new(Status::Unavailable, "made for one stage"));
+            }
+            own.opened.push(root_layer.to_string());
+        }
+        // The size, the tickets and the script stay.
+        *self = NullRenderer {
+            size: self.size,
+            camera: self.camera,
+            frames: self.frames,
+            next_ticket: self.next_ticket,
+            scripted_hits: std::mem::take(&mut self.scripted_hits),
+            own_stage: self.own_stage.take(),
+            ..NullRenderer::default()
+        };
+        Ok(())
     }
 
     fn notify_edits(&mut self, _prim_paths: &[String], _structural: bool) -> Result<()> {
@@ -472,6 +589,10 @@ impl Renderer for NullRenderer {
     fn frame(&mut self) -> Result<()> {
         self.served.append(&mut self.queued);
         self.frames += 1;
+        if let Some(mut own) = self.own_stage.as_ref().and_then(|own| own.lock().ok()) {
+            own.drawn.clone_from(&self.colors);
+            own.posed.clone_from(&self.posed);
+        }
         Ok(())
     }
 
@@ -567,6 +688,35 @@ mod tests {
         r.frame().unwrap();
         assert_eq!(r.fetch_pick(ticket).unwrap().len(), 1);
         assert_eq!(r.fetch_pick(ticket).unwrap_err().status, Status::NotFound);
+    }
+
+    #[test]
+    fn another_stage_starts_the_ids_and_generations_again() {
+        let mut r = NullRenderer::new(640, 360);
+        let bound = [(PathId(5), "/Rig/Root_ctl".to_string())];
+        r.bind_paths(&bound).unwrap();
+        r.publish_pose(&packet(7, 5)).unwrap();
+        r.set_selection(1, &["/Rig/Root_ctl".into()]).unwrap();
+        r.set_heat(Some("#usda 1.0")).unwrap();
+        let old = r
+            .enqueue_pick(Vec2::new(1.0, 1.0), Vec2::new(2.0, 2.0))
+            .unwrap();
+        r.open_stage("next.usda").unwrap();
+        assert_eq!(r.size(), (640, 360));
+        assert_eq!(r.published_generation(), None);
+        assert!(r.selection.is_empty() && !r.heat);
+        assert_eq!(r.fetch_pick(old).unwrap_err().status, Status::NotFound);
+        let new = r
+            .enqueue_pick(Vec2::new(1.0, 1.0), Vec2::new(2.0, 2.0))
+            .unwrap();
+        assert_ne!(old, new, "a ticket names one pick");
+        assert_eq!(
+            r.publish_pose(&packet(1, 5)).unwrap_err().status,
+            Status::NotFound,
+            "the ids were the old stage's"
+        );
+        r.bind_paths(&bound).unwrap();
+        r.publish_pose(&packet(1, 5)).unwrap();
     }
 
     #[test]

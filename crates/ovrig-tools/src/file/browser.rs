@@ -17,7 +17,7 @@
 
 use ovrig_input::TextInput;
 use ovrig_overlay::text::{TextField, TextFieldLayout, TextOutcome};
-use ovrig_overlay::{layers, theme};
+use ovrig_overlay::{layers, theme, wheel_step};
 use ovrig_storage::address;
 use ovrig_types::draw::DrawList;
 use ovrig_types::{font, Rect, Rgba, Vec2};
@@ -37,10 +37,9 @@ const NAV: f32 = 44.0;
 pub(super) const BUTTON: f32 = 34.0;
 pub(super) const STATUS: f32 = 30.0;
 pub(super) const PAD: f32 = 8.0;
-/// Rows a wheel notch scrolls.
-const WHEEL_ROWS: f32 = 3.0;
-/// The layer the panel draws on, over the other editors' panels.
-pub const LAYER: u32 = layers::EDITOR + 5;
+/// The layer the panel draws on, over the other editors' panels, the text
+/// editor and all that is on it too.
+pub const LAYER: u32 = layers::EDITOR + 9;
 
 pub(super) const BACK: Rgba = Rgba::new(0.07, 0.08, 0.09, 0.97);
 pub(super) const DIM: Rgba = Rgba::new(0.55, 0.56, 0.6, 1.0);
@@ -285,9 +284,6 @@ pub struct Browser {
     pub name: TextField,
     /// Which field is typed into.
     pub focus: Focus,
-    /// The field was just opened: what is typed first takes the place of
-    /// what it holds, as if that were selected.
-    replace: bool,
     /// What is going on that the panel waits for; only Close acts meanwhile.
     pub busy: Option<String>,
     /// What went wrong last.
@@ -311,7 +307,6 @@ impl Browser {
             address: TextField::new("Address  (tap to type a path or a URL)", ""),
             name: TextField::new("File name", ""),
             focus: Focus::None,
-            replace: false,
             busy: None,
             error: None,
             note: String::new(),
@@ -334,11 +329,31 @@ impl Browser {
         }
     }
 
-    /// Opens a field for typing. What is typed or pasted first replaces
-    /// what the field holds; an arrow or a backspace edits it instead.
+    /// Opens a field for typing with all it holds selected, so what is
+    /// typed or pasted replaces it and an arrow edits it instead. A field
+    /// already open stays as it is.
     pub fn open_field(&mut self, focus: Focus) {
-        self.replace = focus != Focus::None && focus != self.focus;
+        if focus == self.focus {
+            return;
+        }
         self.focus = focus;
+        match focus {
+            Focus::None => return,
+            Focus::Address => &mut self.address,
+            Focus::Name => &mut self.name,
+        }
+        .apply(&TextInput::SelectAll);
+    }
+
+    /// Puts the typing in the name of a Save as, all of it selected: when it
+    /// opens, and again after a tap went to a folder, took a file's name or
+    /// kept a file from being replaced. Return then saves, and what is typed
+    /// is a new name.
+    pub fn ask_name(&mut self) {
+        if self.purpose == Purpose::SaveAs {
+            self.focus = Focus::None;
+            self.open_field(Focus::Name);
+        }
     }
 
     /// The rows listed.
@@ -543,10 +558,10 @@ impl Browser {
         }
     }
 
-    /// The wheel over the panel: three rows a notch.
+    /// The wheel over the panel: three rows a notch, less where few show.
     pub fn scroll(&mut self, pane: Rect, lines: f32) {
         let shown = self.layout(pane).rows;
-        self.wheel -= lines * WHEEL_ROWS;
+        self.wheel -= lines * wheel_step(shown);
         let whole = self.wheel.trunc();
         self.wheel -= whole;
         self.top = (self.top as i64 + whole as i64).max(0) as usize;
@@ -588,8 +603,10 @@ impl Browser {
             Focus::Address => &mut self.address,
             Focus::Name => &mut self.name,
         };
-        if std::mem::take(&mut self.replace) && matches!(input, TextInput::Insert(_)) {
-            field.set_text("");
+        // Save as opens on its name, so Escape before anything was typed
+        // there closes the panel at once.
+        if self.focus == Focus::Name && field.all_selected() && *input == TextInput::Cancel {
+            return Typed::Cancel;
         }
         match field.apply(input) {
             TextOutcome::Editing => Typed::Editing,
@@ -1055,9 +1072,17 @@ mod tests {
         assert_eq!(browser.name.text(), "take3.usda");
         browser.focus = Focus::None;
         browser.open_field(Focus::Name);
+        assert!(browser.name.all_selected());
+        browser.text(&TextInput::Right);
         browser.text(&TextInput::Backspace);
         browser.text(&TextInput::Insert("c".into()));
         assert_eq!(browser.name.text(), "take3.usdc");
+        // Escape gives up what was typed first, and closes the panel from
+        // a name that is as it opened.
+        assert_eq!(browser.text(&TextInput::Cancel), Typed::Editing);
+        assert_eq!(browser.focus, Focus::None);
+        browser.open_field(Focus::Name);
+        assert_eq!(browser.text(&TextInput::Cancel), Typed::Cancel);
         browser.focus = Focus::Address;
         browser.text(&TextInput::Insert("zzz".into()));
         assert_eq!(browser.text(&TextInput::Cancel), Typed::Editing);

@@ -19,7 +19,8 @@ use ovrig_render::{PickTicket, Renderer};
 use ovrig_scene::Scene;
 use ovrig_types::math::{self, Vec3};
 use ovrig_types::{
-    Buttons, Camera, Matrix4, Modifiers, PathId, PointerDevice, Rect, Result, Rgba, Status, Vec2,
+    Buttons, Camera, ChangeKind, Matrix4, Modifiers, PathId, PointerDevice, PosePacket, Primvar,
+    Rect, Result, Rgba, Status, Vec2,
 };
 use std::collections::{HashMap, HashSet};
 use view_cube::ViewCube;
@@ -272,6 +273,24 @@ pub struct Viewport {
     renderer: Box<dyn Renderer>,
     /// Each mesh's points as last published to the renderer.
     shown_points: HashMap<PathId, Vec<f32>>,
+    /// Each value a rig computes for a mesh's shader, as last published.
+    shown_primvars: HashMap<(PathId, String), Primvar>,
+    /// The prims authored animation moves, by path: `None` until read, and
+    /// again once the stage changed.
+    moving: Option<Vec<String>>,
+    /// The time the renderer shows that animation at, in time codes, and how
+    /// many of them a second has.
+    stage_time: Option<(f64, f64)>,
+    /// How many of the next frames write the pose again
+    /// ([`settle_pose`](Self::settle_pose)), after a stage was opened or
+    /// reloaded.
+    settle: u8,
+    /// Whether a value drawn as authored changed since a renderer with a USD
+    /// of its own last read the stage.
+    unread: bool,
+    /// The mesh whose subsets, painted since then, put their materials on
+    /// other faces behind the copy that shows them in colours.
+    unread_behind: Option<PathId>,
     /// The camera.
     pub camera: OrbitCamera,
     /// Pane rectangle in window pixels.
@@ -298,6 +317,10 @@ pub struct Viewport {
     /// weight nudge): it goes to the tools and does not pan. With Alt the
     /// middle button pans as ever. The host clears it with `claims`.
     pub middle_claim: bool,
+    /// Where the Edits box stands in the pane's top right corner. It is
+    /// drawn after the panels that keep clear of it, so it stays from one
+    /// frame to the next, unlike `claims`.
+    pub notch: Option<Rect>,
     bound: HashSet<PathId>,
     ghosts: ghosts::Ghosts,
     heat: heat::HeatMesh,
@@ -325,12 +348,40 @@ fn select_mode(device: PointerDevice, modifiers: Modifiers) -> SelectMode {
     }
 }
 
+/// The frames that write the pose again after a stage was read; even, so
+/// that the last of them writes it exact.
+const SETTLE_FRAMES: u8 = 4;
+
+/// How far beside the time on show another time is told, in time codes: too
+/// little to see.
+const HAIR_OF_A_FRAME: f64 = 1e-3;
+
+/// Moves the first of `points` by a ten-thousandth of what they span, or as
+/// little as its own size lets it: enough to differ, too little to see.
+fn move_by_a_hair(points: &mut [f32]) {
+    let mut low = f32::INFINITY;
+    let mut high = f32::NEG_INFINITY;
+    for x in points.iter().step_by(3) {
+        low = low.min(*x);
+        high = high.max(*x);
+    }
+    if let Some(x) = points.first_mut() {
+        *x += (1e-4 * (high - low)).max(1e-6 * x.abs()).max(1e-6);
+    }
+}
+
 impl Viewport {
     /// A viewport drawing through `renderer`.
     pub fn new(renderer: Box<dyn Renderer>, width: u32, height: u32) -> Viewport {
         Viewport {
             renderer,
             shown_points: HashMap::new(),
+            shown_primvars: HashMap::new(),
+            moving: None,
+            stage_time: None,
+            settle: 0,
+            unread: false,
+            unread_behind: None,
             camera: OrbitCamera::default(),
             rect: Rect::from_xywh(0.0, 0.0, width as f32, height as f32),
             menu: None,
@@ -341,6 +392,7 @@ impl Viewport {
             claims: Vec::new(),
             tap_claims: Vec::new(),
             middle_claim: false,
+            notch: None,
             bound: HashSet::new(),
             ghosts: ghosts::Ghosts::default(),
             heat: heat::HeatMesh::default(),
@@ -355,6 +407,11 @@ impl Viewport {
             cube: ViewCube::default(),
             clock: 0.0,
         }
+    }
+
+    /// The renderer, for the viewport of another stage.
+    pub fn into_renderer(self) -> Box<dyn Renderer> {
+        self.renderer
     }
 
     /// The view as of the last frame.
@@ -438,22 +495,53 @@ impl Viewport {
     /// files from disk and so never sees an edit held here: when prims come
     /// or go or the layers change it is handed the whole stage flattened,
     /// and then the pose shown so far, which the reload put back to rest.
-    /// Values alone it does not get: a drag's commit would cost a reload.
-    fn notify_renderer(&mut self, scene: &mut dyn Scene, changes: &[ovrig_types::Change]) {
+    /// A rig's values it does not get, since the poses carry what they do; a
+    /// value drawn as authored, such as a visibility, it gets the same way
+    /// once a frame brings no other, so that a value being dragged does not
+    /// cost a reload a frame. What a mesh's subsets hold waits for as long as
+    /// a copy of the mesh in their colours hides it (`painted`), so that
+    /// painting them is not held up after each stroke.
+    fn notify_renderer(
+        &mut self,
+        scene: &mut dyn Scene,
+        changes: &[ovrig_types::Change],
+        time: f64,
+        painted: Option<PathId>,
+    ) {
         let structural = changes
             .iter()
-            .any(|change| change.kind != ovrig_types::ChangeKind::Values);
+            .any(|change| !matches!(change.kind, ChangeKind::Values | ChangeKind::Drawn));
         if self.renderer.reads_own_stage() {
             // A rig recompiled alone changes no prim the renderer draws: its
             // outputs come with the poses.
-            let reshaped = changes.iter().any(|change| {
-                matches!(
-                    change.kind,
-                    ovrig_types::ChangeKind::Structure | ovrig_types::ChangeKind::Layers
-                )
-            });
-            if reshaped {
-                self.reload_renderer_stage(scene);
+            let reshaped = changes
+                .iter()
+                .any(|change| matches!(change.kind, ChangeKind::Structure | ChangeKind::Layers));
+            let behind = painted
+                .and_then(|mesh| scene.path_text(mesh).ok())
+                .map(|mesh| mesh + "/");
+            let mut drawn = false;
+            for change in changes {
+                if change.kind != ChangeKind::Drawn {
+                    continue;
+                }
+                let hidden = behind.as_ref().is_some_and(|mesh| {
+                    scene
+                        .path_text(change.prim)
+                        .is_ok_and(|path| path.starts_with(mesh))
+                });
+                if hidden {
+                    self.unread_behind = painted;
+                } else {
+                    drawn = true;
+                }
+            }
+            if reshaped || (self.unread && !drawn) {
+                self.reload_renderer_stage(scene, time);
+                self.unread = false;
+                self.unread_behind = None;
+            } else {
+                self.unread |= drawn;
             }
             return;
         }
@@ -469,9 +557,11 @@ impl Viewport {
         }
     }
 
-    /// Hands a renderer with a USD of its own the stage as it is now, and
-    /// writes the shown pose back over it.
-    fn reload_renderer_stage(&mut self, scene: &mut dyn Scene) {
+    /// Hands a renderer with a USD of its own the stage as it is now, has it
+    /// show the time on show and writes the shown pose back over it. What it
+    /// was told of the time went with the stage it had: some of what it reads
+    /// comes in at the time it was opened at and some at its default.
+    fn reload_renderer_stage(&mut self, scene: &mut dyn Scene, time: f64) {
         let reloaded = scene
             .flattened_text()
             .and_then(|usda| self.renderer.reload_stage(&usda));
@@ -479,31 +569,135 @@ impl Viewport {
             eprintln!("ovrig: the renderer did not take the stage's edits: {error}");
             return;
         }
+        self.ghosts.reloaded();
+        self.heat.reloaded();
+        // First beside the time it was opened at, which it may take for no
+        // news (`settle_pose`).
+        self.stage_time = None;
+        if self.show_stage_time(scene, time + HAIR_OF_A_FRAME) {
+            self.show_stage_time(scene, time);
+        }
         // The prims an edit took away stay out of what is shown.
         self.view
             .world
             .retain(|id, _| scene.prim_info(*id).is_some());
         self.shown_points
             .retain(|id, _| scene.prim_info(*id).is_some());
-        let xforms: Vec<(PathId, Matrix4)> =
-            self.view.world.iter().map(|(id, m)| (*id, *m)).collect();
-        let points: Vec<(PathId, &[f32])> = self
-            .shown_points
-            .iter()
-            .map(|(id, p)| (*id, p.as_slice()))
-            .collect();
-        let restored = self
-            .renderer
-            .write_xforms(&xforms)
-            .and_then(|()| self.renderer.write_points(&points));
-        if let Err(error) = restored {
-            eprintln!("ovrig: the reloaded stage did not take the shown pose: {error}");
+        self.shown_primvars
+            .retain(|(id, _), _| scene.prim_info(*id).is_some());
+        self.rewrite_shown_pose(time);
+        self.settle = SETTLE_FRAMES;
+    }
+
+    /// Writes the pose shown so far over what a reload or another stage time
+    /// put back.
+    fn rewrite_shown_pose(&mut self, time: f64) {
+        let shown = self.shown_pose(time);
+        self.rewrite_pose(&shown);
+    }
+
+    /// Has a renderer that just read the stage light the posed meshes by
+    /// their pose. A pose writes points and no normals. Going by what it
+    /// draws, ovrtx makes a mesh's normals from its points once those change,
+    /// but lights one it has just read by the normals on the stage, which
+    /// belong to the mesh at rest, and the same points written again are no
+    /// change to it. So the frames after a read write the pose with one point
+    /// of each mesh moved by a hair, then as it is, and so once more; the
+    /// last write is exact.
+    ///
+    /// The stage's own animation needs the same: opened at a time, ovstage
+    /// reads some of it, a cylinder's height, at its default, and a time that
+    /// is the one it was opened at may be no change to it either.
+    fn settle_pose(&mut self, time: f64) {
+        self.settle -= 1;
+        let aside = self.settle % 2 == 1;
+        if let Some((at, per_second)) = self.stage_time {
+            let at = if aside { at + HAIR_OF_A_FRAME } else { at };
+            self.tell_stage_time(at, per_second);
+        }
+        let mut shown = self.shown_pose(time);
+        if aside {
+            for (_, points) in &mut shown.points {
+                move_by_a_hair(points);
+            }
+        }
+        self.rewrite_pose(&shown);
+    }
+
+    fn shown_pose(&self, time: f64) -> PosePacket {
+        PosePacket {
+            generation: self.renderer.published_generation().unwrap_or_default(),
+            time,
+            xforms: self.view.world.iter().map(|(id, m)| (*id, *m)).collect(),
+            points: self
+                .shown_points
+                .iter()
+                .map(|(id, p)| (*id, p.clone()))
+                .collect(),
+            primvars: self.shown_primvars.values().cloned().collect(),
         }
     }
 
+    fn rewrite_pose(&mut self, shown: &PosePacket) {
+        if let Err(error) = self.renderer.rewrite_pose(shown) {
+            eprintln!("ovrig: the renderer did not take the shown pose again: {error}");
+        }
+    }
+
+    /// Writes the points shown that `pose` leaves out, since they stay where
+    /// they are: another stage time put them back.
+    fn write_still_points(&mut self, pose: &PosePacket) -> Result<()> {
+        let sent: HashSet<PathId> = pose.points.iter().map(|(id, _)| *id).collect();
+        let still: Vec<(PathId, &[f32])> = self
+            .shown_points
+            .iter()
+            .filter(|(id, _)| !sent.contains(id))
+            .map(|(id, p)| (*id, p.as_slice()))
+            .collect();
+        if still.is_empty() {
+            return Ok(());
+        }
+        self.renderer.write_points(&still)
+    }
+
+    /// Shows the stage's own animation at `time`: a keyed transform or
+    /// radius, points from a cache, which no pose carries. Returns whether
+    /// the renderer was told, which puts what a pose wrote over any of it
+    /// back to the stage's value.
+    fn show_stage_time(&mut self, scene: &mut dyn Scene, time: f64) -> bool {
+        if self.moving.is_none() {
+            let moving = scene.moving_prims();
+            self.moving = Some(
+                moving
+                    .into_iter()
+                    .filter_map(|id| scene.path_text(id).ok())
+                    .collect(),
+            );
+        }
+        let moving = self.moving.as_deref().unwrap_or_default();
+        if moving.is_empty() {
+            return false;
+        }
+        let per_second = scene.time_range().fps;
+        if self.stage_time == Some((time, per_second)) {
+            return false;
+        }
+        self.stage_time = Some((time, per_second));
+        self.tell_stage_time(time, per_second)
+    }
+
+    fn tell_stage_time(&mut self, time: f64, per_second: f64) -> bool {
+        let moving = self.moving.as_deref().unwrap_or_default();
+        if let Err(error) = self.renderer.set_stage_time(time, per_second, moving) {
+            eprintln!("ovrig: the renderer did not take the stage's time: {error}");
+            return false;
+        }
+        true
+    }
+
     /// The points that stand for the selection: a control's or a joint's
-    /// origin, the box around a drawn mesh's posed points, and for any
-    /// other prim (a group, a rig) the origins of the controls and joints
+    /// origin, the box around a drawn mesh's posed points, and for any other
+    /// prim (a group, a rig) the origins of the controls and joints
     /// under it.
     fn selection_points(&self, scene: &mut dyn Scene, session: &Session) -> Vec<Vec3> {
         let mut points = Vec::new();
@@ -576,8 +770,32 @@ impl Viewport {
             } else {
                 0.0
             };
-            self.camera.frame_points_within(&selected, least);
+            // A control's ring can be far wider than that, which would
+            // leave the camera inside it.
+            let reach = self.wire_reach(scene, session, &selected);
+            self.camera.frame_points_within(&selected, least.max(reach));
         }
+    }
+
+    /// How far the selected controls' own wires go from the centre of
+    /// `points`, which the camera aims at.
+    fn wire_reach(&self, scene: &mut dyn Scene, session: &Session, points: &[Vec3]) -> f64 {
+        let sum = points.iter().fold([0.0; 3], |sum, p| math::add(sum, *p));
+        let centre = math::scaled(sum, 1.0 / points.len().max(1) as f64);
+        let mut reach = 0.0f64;
+        for line in scene.guide_lines() {
+            if !session.selection.items().contains(&line.control) {
+                continue;
+            }
+            let Some(world) = self.view.world.get(&line.control) else {
+                continue;
+            };
+            for point in &line.points {
+                let at = math::transform_point(world, *point);
+                reach = reach.max(math::length(math::sub(at, centre)));
+            }
+        }
+        reach
     }
 
     /// The points a camera has to keep in view to see the whole scene: the
@@ -678,13 +896,18 @@ impl Viewport {
     }
 
     /// Whether a menu gesture at `position` would open the viewport's own
-    /// menu: none is open, the camera is not moving, and no panel claims
-    /// the spot.
+    /// menu: none is open and the camera is not moving. One opens over a
+    /// panel too.
     pub fn offers_menu(&self, position: Vec2) -> bool {
         !self.menu.as_ref().is_some_and(|menu| !menu.pinned())
             && self.navigating.is_none()
             && self.rect.contains(position)
-            && !self.claims.iter().any(|claim| claim.contains(position))
+    }
+
+    /// Whether `position` is over the scene itself: in the pane and off
+    /// every panel.
+    pub fn open_at(&self, position: Vec2) -> bool {
+        self.rect.contains(position) && !self.claims.iter().any(|claim| claim.contains(position))
     }
 
     /// Draws the open menu, if there is one.
@@ -738,7 +961,7 @@ impl Viewport {
             return "closed".to_string();
         };
         let word = |text: &str| text.replace(' ', "_");
-        let wedges: Vec<&str> = menu.wedges().iter().map(|w| w.id.as_str()).collect();
+        let wedges = menu.wedges();
         let mut line = format!(
             "open title={} pinned={} wedges={} rows={} lines={} top={}",
             word(&menu.title),
@@ -977,6 +1200,7 @@ impl Viewport {
                 let mut menu = MarkingMenu::open(content.items, *position);
                 menu.set_rows(content.rows);
                 menu.bounds = Some(self.rect);
+                menu.fit();
                 self.menu = Some(menu);
             }
             Gesture::Navigate {
@@ -1020,7 +1244,9 @@ impl Viewport {
                     self.navigate(mode, point.position - last);
                 }
             }
-            Gesture::DragEnd { .. } if self.navigating.is_some() => self.navigating = None,
+            Gesture::DragEnd { .. } | Gesture::Cancel if self.navigating.is_some() => {
+                self.navigating = None
+            }
             Gesture::Tap { position, .. } if self.puck_at(*position).is_some() => {}
             Gesture::Tap {
                 device,
@@ -1067,6 +1293,8 @@ impl Viewport {
     ) -> Result<Vec<ViewportEvent>> {
         scene.set_time(session.time())?;
         let pose = scene.take_pose();
+        // Before the pose, which goes over it.
+        let moved = self.show_stage_time(scene, session.time());
         if let Some(pose) = &pose {
             let ids: Vec<PathId> = pose
                 .xforms
@@ -1075,11 +1303,52 @@ impl Viewport {
                 .chain(pose.points.iter().map(|(id, _)| *id))
                 .collect();
             self.bind_new_paths(scene, ids.into_iter())?;
+            let first = self.renderer.published_generation().is_none();
             self.renderer.publish_pose(pose)?;
+            if first && self.renderer.reads_own_stage() {
+                self.settle = SETTLE_FRAMES;
+            }
+            if moved {
+                self.write_still_points(pose)?;
+            }
             self.view.world.extend(pose.xforms.iter().copied());
+            for primvar in &pose.primvars {
+                self.shown_primvars
+                    .insert((primvar.prim, primvar.name.clone()), primvar.clone());
+            }
             if self.frame_first_pose && self.frame_all(scene) {
                 self.frame_first_pose = false;
             }
+        } else if self.settle > 0 {
+            self.settle_pose(session.time());
+        } else if moved {
+            self.rewrite_shown_pose(session.time());
+        }
+        // Before the ghosts and the heat: a renderer that reads the stage
+        // again starts their layers over, and the same frame fills them.
+        let changes = scene.poll_changes();
+        let painted = session
+            .heat
+            .as_ref()
+            .filter(|heat| heat.per_face && heat.workspace == session.workspace)
+            .map(|heat| heat.mesh);
+        if self.unread_behind.is_some() && self.unread_behind != painted {
+            self.unread_behind = None;
+            self.unread = true;
+        }
+        if !changes.is_empty() || self.unread {
+            if let Some(pose) = &pose {
+                self.shown_points.extend(pose.points.iter().cloned());
+            }
+            self.moving = None;
+            self.notify_renderer(scene, &changes, session.time(), painted);
+            // What an edit animates is read at the time on show: the
+            // renderer has not been told it while nothing moved. One that
+            // read the stage again just was.
+            if self.show_stage_time(scene, session.time()) {
+                self.rewrite_shown_pose(session.time());
+            }
+            session.changes.push(changes);
         }
         self.ghosts.update(
             scene,
@@ -1104,11 +1373,6 @@ impl Viewport {
                 eye: math::translation(&self.camera.world_from_camera()),
             },
         );
-        let changes = scene.poll_changes();
-        if !changes.is_empty() {
-            self.notify_renderer(scene, &changes);
-            session.changes.push(changes);
-        }
 
         let selected: Vec<String> = session
             .selection
@@ -1171,8 +1435,9 @@ impl Viewport {
 mod tests {
     use super::*;
     use ovrig_overlay::MenuItem;
-    use ovrig_render::{NullRenderer, PickHit};
+    use ovrig_render::{NullRenderer, OwnStage, PickHit};
     use ovrig_scene::NullScene;
+    use std::sync::{Arc, Mutex};
 
     fn viewport_with_hit(path: &str) -> Viewport {
         let mut renderer = NullRenderer::new(800, 450);
@@ -1741,6 +2006,262 @@ mod tests {
     }
 
     #[test]
+    fn a_stage_read_again_keeps_the_heat_drawn_on_a_mesh() {
+        let mut scene = NullScene::new();
+        let mut session = Session::new(scene.time_range());
+        let own = Arc::new(Mutex::new(OwnStage::default()));
+        let mut renderer = NullRenderer::new(640, 360);
+        renderer.own_stage = Some(own.clone());
+        let mut viewport = Viewport::new(Box::new(renderer), 640, 360);
+        let colors = vec![0.5; ovrig_scene::DEMO_FACES * 3];
+        session.heat = Some(ovrig_core::Heat {
+            mesh: scene.path_id("/Model/Body").unwrap(),
+            colors: colors.clone(),
+            per_face: true,
+            stamp: 1,
+            workspace: session.workspace,
+        });
+        viewport.frame(&mut scene, &mut session).unwrap();
+        let before = own.lock().unwrap().clone();
+        assert_eq!(before.drawn, colors);
+        // A subset made is a prim more: the renderer reads the stage again,
+        // and the colours it lost with it are back in the same frame,
+        // though the field and its stamp are the ones they were.
+        scene
+            .apply(&ovrig_core::Transaction {
+                label: "Add a subset".into(),
+                commands: vec![ovrig_core::Command::DefinePrim {
+                    path: "/Model/Body/fresh".into(),
+                    type_name: "GeomSubset".into(),
+                }],
+            })
+            .unwrap();
+        viewport.frame(&mut scene, &mut session).unwrap();
+        let after = own.lock().unwrap().clone();
+        assert_eq!(after.reloads, before.reloads + 1);
+        assert_eq!(after.drawn, colors);
+    }
+
+    /// A viewport on a renderer with a USD of its own, and what it drew.
+    fn own_stage_viewport() -> (Viewport, Arc<Mutex<OwnStage>>) {
+        let own = Arc::new(Mutex::new(OwnStage::default()));
+        let mut renderer = NullRenderer::new(640, 360);
+        renderer.own_stage = Some(own.clone());
+        (Viewport::new(Box::new(renderer), 640, 360), own)
+    }
+
+    #[test]
+    fn a_stage_read_again_keeps_the_pose_drawn() {
+        let mut scene = NullScene::new();
+        let mut session = Session::new(scene.time_range());
+        let (mut viewport, own) = own_stage_viewport();
+        viewport.frame(&mut scene, &mut session).unwrap();
+        // The demo's poses hold no points: a mesh of the test's own stands
+        // among those shown.
+        let mesh = viewport.view.world.keys().next().copied().unwrap();
+        let at = vec![2.0_f32, 0.0, 0.0, 4.0, 0.0, 0.0, 4.0, 1.0, 0.0];
+        viewport.shown_points.insert(mesh, at.clone());
+        let drawn = |own: &Arc<Mutex<OwnStage>>| {
+            let pose = own.lock().unwrap().posed.clone().unwrap();
+            pose.points.iter().find(|(id, _)| *id == mesh).cloned()
+        };
+        let first = own.lock().unwrap().clone();
+        assert!(!first.posed.unwrap().xforms.is_empty());
+        assert_eq!(first.poses, 1);
+        // Each write over a stage just read differs from the one before, or
+        // ovrtx keeps the light it gave the mesh at rest; none is off by as
+        // much as could be seen, the last not at all, and then they stop.
+        let settles = |viewport: &mut Viewport,
+                       scene: &mut NullScene,
+                       session: &mut Session,
+                       mut last: Vec<f32>| {
+            let before = own.lock().unwrap().poses;
+            for _ in 0..SETTLE_FRAMES {
+                viewport.frame(scene, session).unwrap();
+                let (_, now) = drawn(&own).unwrap();
+                assert_ne!(now, last);
+                assert!(now.iter().zip(&at).all(|(a, b)| (a - b).abs() < 1e-3));
+                last = now;
+            }
+            assert_eq!(last, at);
+            for _ in 0..3 {
+                viewport.frame(scene, session).unwrap();
+            }
+            assert_eq!(own.lock().unwrap().poses, before + u64::from(SETTLE_FRAMES));
+            assert_eq!(drawn(&own).unwrap().1, at);
+        };
+        settles(&mut viewport, &mut scene, &mut session, at.clone());
+        let posed = own.lock().unwrap().posed.clone().unwrap();
+        // A muted layer has the stage read again: the pose, the points and
+        // the shader's values it lost are back in the same frame.
+        scene.set_layer_muted(1, true).unwrap();
+        viewport.frame(&mut scene, &mut session).unwrap();
+        let after = own.lock().unwrap().clone();
+        assert_eq!(after.reloads, first.reloads + 1);
+        let again = after.posed.clone().unwrap();
+        let sorted = |mut pose: PosePacket| {
+            pose.xforms.sort_by_key(|(id, _)| *id);
+            pose.points.sort_by_key(|(id, _)| *id);
+            pose.primvars
+                .sort_by(|a, b| (a.prim, &a.name).cmp(&(b.prim, &b.name)));
+            (pose.xforms, pose.points, pose.primvars)
+        };
+        assert_eq!(sorted(again), sorted(posed));
+        settles(&mut viewport, &mut scene, &mut session, at.clone());
+    }
+
+    #[test]
+    fn a_hair_differs_at_any_size() {
+        for (x, span) in [(0.0_f32, 0.0_f32), (0.0, 8.0), (1e6, 1e-3), (-3e7, 0.0)] {
+            let mut points = [x, 0.0, 0.0, x + span, 0.0, 0.0];
+            move_by_a_hair(&mut points);
+            assert_ne!(points[0], x);
+            assert!((points[0] - x).abs() <= 1e-4 * span + 2e-6 * x.abs() + 1e-6);
+        }
+        move_by_a_hair(&mut []);
+    }
+
+    #[test]
+    fn the_stages_own_animation_follows_the_time() {
+        let mut scene = NullScene::new();
+        let mut session = Session::new(scene.time_range());
+        let (mut viewport, own) = own_stage_viewport();
+        let fps = scene.time_range().fps;
+        // Rigs alone come with their poses: the stage's time is not asked.
+        viewport.frame(&mut scene, &mut session).unwrap();
+        session.set_time(5.0);
+        viewport.frame(&mut scene, &mut session).unwrap();
+        assert!(own.lock().unwrap().seconds.is_empty());
+        // An edit animates a prim: it is shown at the time on show, and at
+        // each new one, with the pose over it every time.
+        scene.moving = vec![scene.path_id("/Model/Ball").unwrap()];
+        scene
+            .apply(&ovrig_core::Transaction {
+                label: "Add a ball".into(),
+                commands: vec![ovrig_core::Command::DefinePrim {
+                    path: "/Model/Ball".into(),
+                    type_name: "Sphere".into(),
+                }],
+            })
+            .unwrap();
+        // The renderer has just read the stage at the time it stood at,
+        // which was another, and some of it at its default: it is told the
+        // time beside the one on show and then that one, now and over the
+        // frames after, the last time exactly.
+        let settles =
+            |viewport: &mut Viewport, scene: &mut NullScene, session: &mut Session, at: f64| {
+                for _ in 0..=SETTLE_FRAMES + 3 {
+                    viewport.frame(scene, session).unwrap();
+                    assert!(own.lock().unwrap().posed.is_some());
+                }
+                let told = std::mem::take(&mut own.lock().unwrap().seconds);
+                assert_eq!(told.len(), 2 + usize::from(SETTLE_FRAMES));
+                assert_ne!(told[0], at / fps);
+                assert_eq!(told[1], at / fps);
+                assert!(told.iter().all(|s| (s - at / fps).abs() < 1e-3));
+                assert!(told.windows(2).all(|pair| pair[0] != pair[1]));
+                assert_eq!(*told.last().unwrap(), at / fps);
+            };
+        settles(&mut viewport, &mut scene, &mut session, 5.0);
+        session.set_time(12.0);
+        viewport.frame(&mut scene, &mut session).unwrap();
+        viewport.frame(&mut scene, &mut session).unwrap();
+        let after = own.lock().unwrap().clone();
+        assert_eq!(after.seconds, [12.0 / fps]);
+        assert!(after.posed.is_some());
+        own.lock().unwrap().seconds.clear();
+        // Read again with the time where it was, it is told it again: the
+        // reload left some of the stage at its default.
+        scene.set_layer_muted(1, true).unwrap();
+        settles(&mut viewport, &mut scene, &mut session, 12.0);
+        // Nothing moves while the layer with the animation is muted, whatever
+        // the time; heard again, it is shown at the time on show.
+        let ball = std::mem::take(&mut scene.moving);
+        scene.set_layer_muted(1, false).unwrap();
+        viewport.frame(&mut scene, &mut session).unwrap();
+        session.set_time(20.0);
+        viewport.frame(&mut scene, &mut session).unwrap();
+        assert!(own.lock().unwrap().seconds.is_empty());
+        scene.moving = ball;
+        scene.set_layer_muted(1, true).unwrap();
+        settles(&mut viewport, &mut scene, &mut session, 20.0);
+    }
+
+    #[test]
+    fn a_value_drawn_as_authored_has_the_stage_read_again() {
+        let mut scene = NullScene::new();
+        let mut session = Session::new(scene.time_range());
+        let (mut viewport, own) = own_stage_viewport();
+        viewport.frame(&mut scene, &mut session).unwrap();
+        let mut frame = |kinds: &[ChangeKind]| {
+            let prim = scene.path_id("/Model/Body").unwrap();
+            scene
+                .changes
+                .extend(kinds.iter().map(|&kind| ovrig_types::Change { kind, prim }));
+            viewport.frame(&mut scene, &mut session).unwrap();
+            own.lock().unwrap().reloads
+        };
+        // A rig's values come with its poses.
+        assert_eq!(frame(&[ChangeKind::Values]), 0);
+        assert_eq!(frame(&[]), 0);
+        // One being dragged waits for the first frame without another; what
+        // a rig does meanwhile does not hold it up.
+        for _ in 0..5 {
+            assert_eq!(frame(&[ChangeKind::Values, ChangeKind::Drawn]), 0);
+        }
+        assert_eq!(frame(&[ChangeKind::Values]), 1);
+        assert_eq!(frame(&[]), 1);
+        // A stage read again for another reason has it.
+        assert_eq!(frame(&[ChangeKind::Drawn]), 1);
+        assert_eq!(frame(&[ChangeKind::Drawn, ChangeKind::Structure]), 2);
+        assert_eq!(frame(&[]), 2);
+    }
+
+    #[test]
+    fn subsets_painted_behind_their_colours_wait_for_the_copy_to_go() {
+        let mut scene = NullScene::new();
+        let mut session = Session::new(scene.time_range());
+        let (mut viewport, own) = own_stage_viewport();
+        viewport.frame(&mut scene, &mut session).unwrap();
+        let mesh = scene.path_id("/Model/Body").unwrap();
+        let subset = scene.path_id("/Model/Body/Face.indices").unwrap();
+        let mut frame = |painted: bool, changed: Option<PathId>| {
+            session.heat = painted.then(|| ovrig_core::Heat {
+                mesh,
+                per_face: true,
+                colors: Vec::new(),
+                stamp: 1,
+                workspace: session.workspace,
+            });
+            scene
+                .changes
+                .extend(changed.map(|prim| ovrig_types::Change {
+                    kind: ChangeKind::Drawn,
+                    prim,
+                }));
+            viewport.frame(&mut scene, &mut session).unwrap();
+            own.lock().unwrap().reloads
+        };
+        for _ in 0..3 {
+            assert_eq!(frame(true, Some(subset)), 0);
+            assert_eq!(frame(true, None), 0);
+        }
+        // A value of another prim, or of the mesh itself, does not wait.
+        assert_eq!(frame(true, Some(mesh)), 0);
+        assert_eq!(frame(true, None), 1);
+        // Read again with it, the subsets have nothing left to show.
+        assert_eq!(frame(false, None), 1);
+        assert_eq!(frame(true, Some(subset)), 1);
+        assert_eq!(frame(true, None), 1);
+        // The copy gone, the mesh shows them once.
+        assert_eq!(frame(false, None), 2);
+        assert_eq!(frame(false, None), 2);
+        // With no copy over it each is shown after its stroke.
+        assert_eq!(frame(false, Some(subset)), 2);
+        assert_eq!(frame(false, None), 3);
+    }
+
+    #[test]
     fn a_pen_drag_from_a_puck_navigates() {
         let session = Session::new(Default::default());
         let mut viewport = Viewport::new(Box::new(NullRenderer::new(640, 360)), 640, 360);
@@ -1875,12 +2396,15 @@ mod tests {
         let mut viewport = Viewport::new(Box::new(NullRenderer::new(640, 360)), 640, 360);
         viewport.frame(&mut scene, &mut session).unwrap();
         let hand = scene.path_id("/Rig/Arm_L/hand_ctl").unwrap();
-        // A rig in centimetres: the same control, a hundred times the size.
-        let points: Vec<Vec3> = viewport
-            .view()
-            .world
-            .values()
-            .map(math::translation)
+        // The whole rig, its controls' wires and all.
+        let points: Vec<Vec3> = scene
+            .guide_lines()
+            .iter()
+            .flat_map(|line| {
+                let world = viewport.view().world[&line.control];
+                let at = move |p: &Vec3| math::transform_point(&world, *p);
+                line.points.iter().map(at).collect::<Vec<_>>()
+            })
             .collect();
         viewport.camera.frame_points(&points);
         let whole = viewport.camera.distance;
@@ -1912,5 +2436,25 @@ mod tests {
         };
         viewport.handle(&pinch, &session, &menu).unwrap();
         assert!((viewport.camera.distance - before / 2.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn framing_a_control_takes_in_its_whole_wire() {
+        let mut scene = NullScene::new();
+        let mut session = Session::new(scene.time_range());
+        let mut viewport = Viewport::new(Box::new(NullRenderer::new(640, 360)), 640, 360);
+        viewport.frame(&mut scene, &mut session).unwrap();
+        let line = scene.guide_lines().remove(0);
+        let world = viewport.view().world[&line.control];
+        session
+            .selection
+            .apply(SelectMode::Replace, &[line.control]);
+        viewport.frame_selection(&mut scene, &session);
+        viewport.frame(&mut scene, &mut session).unwrap();
+        for point in &line.points {
+            let at = math::transform_point(&world, *point);
+            let p = viewport.view().project(at).expect("in front");
+            assert!(p.x > 0.0 && p.x < 640.0 && p.y > 0.0 && p.y < 360.0);
+        }
     }
 }

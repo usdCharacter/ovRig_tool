@@ -11,7 +11,8 @@
 //! the exec stack on the right, listing the mesh's deformers by name. The dot at the left of a row turns that deformer on or off;
 //! tapping the rest of the row, or Alt and a tap anywhere on it, solos it,
 //! turning off every other deformer on the mesh, which is the gesture the
-//! bisect is really made of. A mark after a name says the session holds
+//! bisect is really made of; the same again puts the others back as they
+//! were. A mark after a name says the session holds
 //! that toggle. The buttons along the bottom turn the mesh's deformers all
 //! on, all off, invert them, or reset every toggle on the stage back to
 //! what the asset says, so a deformer the asset ships off stays off. The
@@ -21,7 +22,8 @@
 //! then stops at the bottom of the pane and scrolls: the wheel over it
 //! moves three rows a notch, and a drag on it with the mouse, a finger or
 //! the pen pulls the list along. A bar at its right edge shows where in the
-//! list the rows are. The buttons stay on the last line.
+//! list the rows are. The buttons stay on the last line. A panel the user
+//! has dragged to its place, or the Edits box, is stood beside.
 //!
 //! A session toggle is easy to forget, so while any is held, the Rig: Rig
 //! and Animate workspaces show a badge counting them, and their marking
@@ -30,10 +32,11 @@
 //! Replaces: deformerTogglesUI. Its text filter is replaced by scoping the
 //! panel to the selected mesh.
 
+use crate::dock::{Dock, Wants};
 use crate::{Tool, ToolContext, ToolInfo};
 use ovrig_core::Session;
 use ovrig_input::Gesture;
-use ovrig_overlay::{layers, theme, Anchor, Hud, MenuItem};
+use ovrig_overlay::{layers, theme, wheel_step, Anchor, Hud, MenuItem};
 use ovrig_scene::Scene;
 use ovrig_types::draw::DrawList;
 use ovrig_types::{font, Deformer, PathId, Rect, Result, Rgba, Vec2};
@@ -60,8 +63,6 @@ const DOT: f32 = 6.0;
 const TOP: f32 = 48.0;
 /// The gap kept under the panel.
 const BOTTOM: f32 = 16.0;
-/// Rows a wheel notch scrolls.
-const WHEEL_ROWS: f32 = 3.0;
 const LAYER: u32 = layers::EDITOR;
 
 const DIM: Rgba = Rgba::new(0.55, 0.56, 0.6, 1.0);
@@ -79,7 +80,8 @@ pub fn tool() -> Box<dyn Tool> {
 pub enum Act {
     /// Turn one deformer, by its index in the scene's list, on or off.
     Toggle(usize),
-    /// Keep one deformer on and turn every other on its mesh off.
+    /// Keep one deformer on and turn every other on its mesh off, or, when
+    /// it is already alone, put the others back.
     Solo(usize),
     /// Turn every deformer on the mesh on.
     AllOn,
@@ -174,6 +176,19 @@ pub fn toggles(deformers: &[Deformer], mesh: PathId, act: Act) -> Vec<(PathId, b
     }
 }
 
+/// Whether deformer `index` is the only one on its mesh that is on, and not
+/// the only one there is.
+fn alone(deformers: &[Deformer], index: usize) -> bool {
+    let Some(kept) = deformers.get(index) else {
+        return false;
+    };
+    let mut others = deformers
+        .iter()
+        .filter(|d| d.mesh == kept.mesh && d.mover != kept.mover)
+        .peekable();
+    kept.enabled && others.peek().is_some() && others.all(|d| !d.enabled)
+}
+
 /// Carries out an act. Toggles go to the session layer, so nothing here is
 /// an undo step.
 pub fn act(scene: &mut dyn Scene, deformers: &[Deformer], mesh: PathId, act: Act) -> Result<()> {
@@ -260,11 +275,11 @@ pub fn rows(deformers: &[Deformer], mesh: PathId) -> Vec<usize> {
         .collect()
 }
 
-/// What a tap at `point` does, for the panel of `mesh` as drawn with its
-/// list scrolled to start at row `top`. `None` when it misses the panel;
+/// What a tap at `point` does, for the panel of `mesh` as drawn at `panel`
+/// with `shown` rows, its list scrolled to start at row `top`. `None` when it misses the panel;
 /// `Some(None)` when it lands on the panel and does nothing.
 pub fn hit(
-    pane: Rect,
+    (panel, shown): (Rect, usize),
     deformers: &[Deformer],
     mesh: PathId,
     top: usize,
@@ -272,9 +287,7 @@ pub fn hit(
     alt: bool,
 ) -> Option<Option<Act>> {
     let rows = rows(deformers, mesh);
-    let shown = rows.len().min(capacity(pane));
     let top = clamp_top(top, rows.len(), shown);
-    let panel = panel_rect(pane, shown);
     if !panel.contains(point) {
         return None;
     }
@@ -304,6 +317,16 @@ struct Scroll {
     start: usize,
 }
 
+/// What a mesh's deformers were before one was soloed.
+#[derive(Clone, Debug)]
+struct Soloed {
+    mesh: PathId,
+    /// Each deformer, and whether it was on.
+    before: Vec<(PathId, bool)>,
+    /// No toggle was held on the stage: a reset is the way back.
+    clean: bool,
+}
+
 /// The tool. The stage's deformers are read every frame either workspace
 /// shows, since any edit or a toggle from elsewhere can change them, and
 /// after the tool's own acts.
@@ -321,6 +344,10 @@ struct DeformerToggles {
     scroll: Option<Scroll>,
     /// The panel is put away; the toggles still run from the menu.
     hidden: bool,
+    /// What a second tap on a soloed row goes back to.
+    soloed: Option<Soloed>,
+    /// Where the panel stands to be clear of the others.
+    dock: Dock,
 }
 
 impl DeformerToggles {
@@ -361,6 +388,13 @@ impl DeformerToggles {
     }
 
     fn run(&mut self, ctx: &mut ToolContext<'_>, chosen: Act) -> Result<()> {
+        if let Act::Solo(index) = chosen {
+            self.solo(ctx.scene, index)?;
+            self.refresh(ctx.scene, ctx.session);
+            return Ok(());
+        }
+        // Any other act is a new state to solo from.
+        self.soloed = None;
         match self.mesh {
             Some(mesh) => act(ctx.scene, &self.deformers, mesh, chosen)?,
             None if chosen == Act::Reset => ctx.scene.reset_deformers()?,
@@ -370,13 +404,58 @@ impl DeformerToggles {
         Ok(())
     }
 
+    /// Solos a deformer, or puts its mesh back as it was before the solo
+    /// when it is alone already. One that was left alone by hand has
+    /// nothing to go back to and stays so.
+    fn solo(&mut self, scene: &mut dyn Scene, index: usize) -> Result<()> {
+        let Some(mesh) = self.deformers.get(index).map(|d| d.mesh) else {
+            return Ok(());
+        };
+        if !alone(&self.deformers, index) {
+            // Going from one solo to another keeps what was there first.
+            let soloed = rows(&self.deformers, mesh)
+                .into_iter()
+                .any(|i| alone(&self.deformers, i));
+            if !soloed || self.soloed.as_ref().map(|s| s.mesh) != Some(mesh) {
+                self.soloed = Some(Soloed {
+                    mesh,
+                    before: self
+                        .deformers
+                        .iter()
+                        .filter(|d| d.mesh == mesh)
+                        .map(|d| (d.mover, d.enabled))
+                        .collect(),
+                    clean: self.held() == 0,
+                });
+            }
+            return act(scene, &self.deformers, mesh, Act::Solo(index));
+        }
+        match self.soloed.take().filter(|s| s.mesh == mesh) {
+            Some(soloed) if soloed.clean => scene.reset_deformers(),
+            Some(soloed) => scene.set_deformers_enabled(&soloed.before),
+            None => Ok(()),
+        }
+    }
+
     /// The mesh's row count and how many of them the pane shows, with the
     /// scroll kept inside the list.
     fn fit(&mut self, pane: Rect, mesh: PathId) -> (usize, usize) {
         let count = rows(&self.deformers, mesh).len();
-        let shown = count.min(capacity(pane));
+        let shown = count.min(self.dock.rows(capacity(pane)));
         self.top = clamp_top(self.top, count, shown);
         (count, shown)
+    }
+
+    /// The panel with `shown` rows, where it stands now.
+    fn panel(&self, pane: Rect, shown: usize) -> Rect {
+        let home = panel_rect(pane, shown);
+        let aside = self.dock.aside;
+        Rect::from_xywh(
+            home.min.x + aside.x,
+            home.min.y + aside.y,
+            home.width(),
+            home.height(),
+        )
     }
 
     /// Moves the list by `by` rows, down the list when positive.
@@ -386,11 +465,9 @@ impl DeformerToggles {
         self.top = clamp_top(top, count, shown);
     }
 
-    fn draw_panel(&self, list: &mut DrawList, pane: Rect, mesh: PathId) {
+    fn draw_panel(&self, list: &mut DrawList, panel: Rect, shown: usize, mesh: PathId) {
         let rows = rows(&self.deformers, mesh);
-        let shown = rows.len().min(capacity(pane));
         let top = clamp_top(self.top, rows.len(), shown);
-        let panel = panel_rect(pane, shown);
         list.rect(panel, 8.0, theme::PANEL, theme::NONE, LAYER);
         let header = line_rect(panel, 0);
         let on = rows.iter().filter(|&&i| self.deformers[i].enabled).count();
@@ -562,12 +639,12 @@ impl Tool for DeformerToggles {
                     return Ok(false);
                 };
                 let (_, shown) = self.fit(pane, mesh);
-                if !panel_rect(pane, shown).contains(*position) {
+                if !self.panel(pane, shown).contains(*position) {
                     return Ok(false);
                 }
                 // Wheel up brings the rows above into view. A trackpad
                 // sends fractions of a line, which add up to rows.
-                self.wheel -= lines * WHEEL_ROWS;
+                self.wheel -= lines * wheel_step(shown);
                 let whole = self.wheel.trunc();
                 self.wheel -= whole;
                 self.scroll_by(pane, mesh, whole as i64);
@@ -579,7 +656,7 @@ impl Tool for DeformerToggles {
                     return Ok(false);
                 };
                 let (_, shown) = self.fit(pane, mesh);
-                if !panel_rect(pane, shown).contains(point.position) {
+                if !self.panel(pane, shown).contains(point.position) {
                     return Ok(false);
                 }
                 self.scroll = Some(Scroll {
@@ -601,15 +678,23 @@ impl Tool for DeformerToggles {
                 }
                 return Ok(true);
             }
-            Gesture::Cancel => return Ok(self.scroll.take().is_some()),
+            // The list goes back to where the drag found it.
+            Gesture::Cancel => {
+                let Some(scroll) = self.scroll.take() else {
+                    return Ok(false);
+                };
+                self.top = scroll.start;
+                return Ok(true);
+            }
             _ => return Ok(false),
         };
         self.refresh(ctx.scene, ctx.session);
         let Some(mesh) = self.mesh else {
             return Ok(false);
         };
+        let (_, shown) = self.fit(pane, mesh);
         match hit(
-            pane,
+            (self.panel(pane, shown), shown),
             &self.deformers,
             mesh,
             self.top,
@@ -628,11 +713,25 @@ impl Tool for DeformerToggles {
     fn draw(&mut self, ctx: &mut ToolContext<'_>, viewport: &mut Viewport) -> Result<()> {
         self.refresh(ctx.scene, ctx.session);
         if let Some(mesh) = self.mesh.filter(|_| !self.hidden) {
+            let pane = viewport.rect;
+            let (count, most) = (rows(&self.deformers, mesh).len(), capacity(pane));
+            let wants = Wants {
+                home: panel_rect(pane, count.min(most)),
+                rows: count.min(most),
+                count,
+                most,
+                row: ROW,
+                spare: 0.0,
+                hangs: true,
+            };
+            self.dock
+                .find(viewport, ctx.session.mesh_panel_rect, &wants);
+            let (_, shown) = self.fit(pane, mesh);
+            let panel = self.panel(pane, shown);
             let mut list = std::mem::take(&mut viewport.editor_overlay);
-            let (_, shown) = self.fit(viewport.rect, mesh);
-            self.draw_panel(&mut list, viewport.rect, mesh);
+            self.draw_panel(&mut list, panel, shown, mesh);
             viewport.editor_overlay = list;
-            viewport.claims.push(panel_rect(viewport.rect, shown));
+            viewport.claims.push(panel);
             return Ok(());
         }
         self.scroll = None;
@@ -643,7 +742,7 @@ impl Tool for DeformerToggles {
                 .iter()
                 .filter(|d| d.toggled && !d.enabled)
                 .count();
-            viewport.huds.push(Hud {
+            let badge = Hud {
                 title: "Deformers".into(),
                 rows: vec![
                     ("toggles".into(), held.to_string()),
@@ -651,9 +750,16 @@ impl Tool for DeformerToggles {
                 ],
                 anchor: Anchor::Beside(Vec2::new(
                     viewport.cube.beside(viewport.rect, 200.0) - 16.0,
-                    viewport.rect.min.y + 72.0,
+                    // The view cube is as low as this; the Edits notch is
+                    // lower once it says what is unsaved.
+                    viewport
+                        .notch
+                        .map_or(0.0, |notch| notch.max.y + 8.0)
+                        .max(viewport.rect.min.y + 72.0),
                 )),
-            });
+            };
+            viewport.claims.push(badge.rect(viewport.rect));
+            viewport.huds.push(badge);
         }
         Ok(())
     }
@@ -1038,6 +1144,61 @@ mod tests {
     }
 
     #[test]
+    fn the_panel_steps_aside_for_one_dragged_over_its_home() {
+        let mut scene = NullScene::new();
+        let mut session = session(&scene, PANEL_WORKSPACE);
+        let mut tool = tool();
+        select(&mut scene, &mut session, "/Model/Body");
+        let mut viewport = Viewport::new(Box::new(NullRenderer::new(1200, 700)), 1200, 700);
+        let exec_stack = Rect::from_xywh(60.0, 40.0, 520.0, 400.0);
+        viewport.claims.push(exec_stack);
+        let mut ctx = ToolContext {
+            session: &mut session,
+            scene: &mut scene,
+            view: &Default::default(),
+        };
+        tool.draw(&mut ctx, &mut viewport).unwrap();
+        let panel = viewport.claims[1];
+        assert!(
+            panel.min.x >= exec_stack.max.x || panel.min.y >= exec_stack.max.y,
+            "{panel:?} is over {exec_stack:?}"
+        );
+        // Its rows are where it stands, not at its home.
+        let pane = viewport.rect;
+        let skin = dot_center(line_rect(panel, 2));
+        assert!(tap(&mut tool, &mut scene, &mut session, pane, skin, false));
+        assert_eq!(enabled(&mut scene), [false, false, true, true]);
+    }
+
+    #[test]
+    fn soloing_again_puts_the_others_back_as_they_were() {
+        let mut scene = NullScene::new();
+        let mut session = session(&scene, PANEL_WORKSPACE);
+        let mut tool = tool();
+        select(&mut scene, &mut session, "/Model/Body");
+        let mut run = |scene: &mut NullScene, command: &str| {
+            let mut ctx = ToolContext {
+                session: &mut session,
+                scene,
+                view: &Default::default(),
+            };
+            assert!(tool.on_command(&mut ctx, command).unwrap());
+        };
+        // From one solo to the next, then back to what the asset ships.
+        run(&mut scene, "deformer_toggles.solo.0");
+        run(&mut scene, "deformer_toggles.solo.1");
+        assert_eq!(enabled(&mut scene), [false, true, false, true]);
+        run(&mut scene, "deformer_toggles.solo.1");
+        assert_eq!(enabled(&mut scene), [false, true, true, true]);
+        assert!(scene.deformers().iter().all(|d| !d.toggled));
+        // Toggles made before the solo come back too.
+        run(&mut scene, "deformer_toggles.toggle.1");
+        run(&mut scene, "deformer_toggles.solo.0");
+        run(&mut scene, "deformer_toggles.solo.0");
+        assert_eq!(enabled(&mut scene), [false, false, true, true]);
+    }
+
+    #[test]
     fn the_marking_menu_carries_the_acts_and_the_reset() {
         let mut scene = NullScene::new();
         let mut session = session(&scene, PANEL_WORKSPACE);
@@ -1073,7 +1234,7 @@ mod tests {
         // Animating, the badge and the reset stay; the per-mesh acts go.
         session.workspace = "animate";
         let viewport = draw(&mut tool, &mut scene, &mut session);
-        assert!(viewport.claims.is_empty());
+        assert_eq!(viewport.claims, [viewport.huds[0].rect(viewport.rect)]);
         assert_eq!(viewport.huds.len(), 1);
         assert_eq!(viewport.huds[0].rows[0].1, "3");
         let menu = tool.menu_items(&session);

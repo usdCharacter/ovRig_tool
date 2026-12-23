@@ -361,11 +361,13 @@ if (OVRIG_WITH_USD)
     ovrig_library(ovrigScene
         libs/ovrigScene/src/scene.cpp
         libs/ovrigScene/src/animLayers.cpp
+        libs/ovrigScene/src/appendLayer.cpp
         libs/ovrigScene/src/curves.cpp
         libs/ovrigScene/src/files.cpp
         libs/ovrigScene/src/guides.cpp
         libs/ovrigScene/src/layerText.cpp
         libs/ovrigScene/src/live.cpp
+        libs/ovrigScene/src/moving.cpp
         libs/ovrigScene/src/opinionStack.cpp
         libs/ovrigScene/src/select.cpp
         libs/ovrigScene/src/subsets.cpp
@@ -376,7 +378,7 @@ if (OVRIG_WITH_USD)
         ${_ovrig_touch_mesh})
     # rigExecScene's interface source registers the USD scene translation in
     # this library, so RigExec evaluates stage rigs here.
-    target_link_libraries(ovrigScene PRIVATE rigExec::rigExec rigExec::rigExecScene work)
+    target_link_libraries(ovrigScene PRIVATE rigExec::rigExec rigExec::rigExecScene usdShade work)
     # VtValue tells held types apart by their type_info. With hidden
     # visibility, macOS gives this library its own type_info for OpenUSD's
     # templates and enums (SdfListOp<SdfReference>, SdfSpecifier), so the
@@ -417,8 +419,19 @@ if (OVRIG_BUILD_TESTS)
         C_EXTENSIONS OFF)
     add_test(NAME testOvrigHeaders COMMAND testOvrigHeaders)
 
+    # What a test prints when it dies.
+    add_library(ovrigCrashReport STATIC libs/tests/crashReport.cpp)
+    target_include_directories(ovrigCrashReport PUBLIC libs/tests)
+    if (WIN32)
+        target_link_libraries(ovrigCrashReport PUBLIC dbghelp)
+    endif()
+    find_package(Threads REQUIRED)
+    add_executable(testOvrigCrashReport libs/tests/testOvrigCrashReport.cpp)
+    target_link_libraries(testOvrigCrashReport PRIVATE ovrigCrashReport Threads::Threads)
+    add_test(NAME testOvrigCrashReport COMMAND testOvrigCrashReport)
+
     add_executable(testOvrigGraph libs/tests/testOvrigGraph.cpp)
-    target_link_libraries(testOvrigGraph PRIVATE ovrigGraph)
+    target_link_libraries(testOvrigGraph PRIVATE ovrigGraph ovrigCrashReport)
     add_test(NAME testOvrigGraph COMMAND testOvrigGraph)
 
     add_executable(testOvrigRenderNull libs/tests/testOvrigRenderNull.cpp)
@@ -458,7 +471,7 @@ if (OVRIG_BUILD_TESTS)
         # picker example, the biped's IK/FK limbs, the space switch example
         # and a small shot for composition arcs.
         add_executable(testOvrigScene libs/tests/testOvrigScene.cpp)
-        target_link_libraries(testOvrigScene PRIVATE ovrigScene)
+        target_link_libraries(testOvrigScene PRIVATE ovrigScene ovrigCrashReport)
         set_target_properties(testOvrigScene PROPERTIES
             RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/ovrig/lib)
         add_test(NAME testOvrigScene COMMAND testOvrigScene

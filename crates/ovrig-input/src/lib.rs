@@ -15,7 +15,9 @@ use std::collections::BTreeMap;
 pub struct GestureConfig {
     /// Movement under this is still a tap.
     pub tap_slop: f32,
-    /// A tap longer than this is not a tap.
+    /// A pen or finger held down longer than this is no tap. A mouse button
+    /// has no long press to tell a click from, so a click takes as long as
+    /// the hand does.
     pub tap_time: f64,
     /// A still contact held this long opens the marking menu.
     pub long_press_time: f64,
@@ -161,6 +163,8 @@ struct Contact {
     buttons: Buttons,
     dragging: bool,
     menu: bool,
+    /// The last frame that saw it still down.
+    seen: f64,
 }
 
 /// Turns pointer samples into gestures. Feed every sample in order and call
@@ -213,6 +217,15 @@ impl GestureRecognizer {
                     position: sample.position,
                 });
             }
+            // The right button on top of the one that drags calls the drag
+            // off, and opens no menu.
+            PointerPhase::Down
+                if sample.buttons.secondary
+                    && (sample.buttons.primary || sample.buttons.tertiary)
+                    && self.contacts.contains_key(&key(sample)) =>
+            {
+                out.extend(self.abandon());
+            }
             PointerPhase::Down => {
                 // Alt with the right button is a dolly, as in Maya; without
                 // Alt the right button (or pen barrel) opens the menu.
@@ -229,6 +242,7 @@ impl GestureRecognizer {
                         buttons: sample.buttons,
                         dragging: false,
                         menu,
+                        seen: point.time,
                     },
                 );
                 if sample.device == PointerDevice::Touch {
@@ -255,6 +269,18 @@ impl GestureRecognizer {
             }
         }
         out
+    }
+
+    /// Gives up the drag in progress, as Escape, the right button or a
+    /// change of workspace does: the samples left of it, its release too, are nothing more.
+    /// `None` when nothing is being dragged.
+    pub fn abandon(&mut self) -> Option<Gesture> {
+        if !self.contacts.values().any(|c| c.dragging && !c.menu) {
+            return None;
+        }
+        self.contacts.clear();
+        self.max_touch_fingers = 0;
+        Some(Gesture::Cancel)
     }
 
     fn on_move(&mut self, sample: &PointerSample, point: StrokePoint) -> Vec<Gesture> {
@@ -319,6 +345,15 @@ impl GestureRecognizer {
         out
     }
 
+    /// Whether a contact let go of without a stroke was a tap. A sample is
+    /// stamped as it is read, so after a frame that stalled the release of a
+    /// quick tap reads late: how long the contact was down goes by the frames
+    /// that saw it down. Alt with the mouse waits for the menu as a pen does.
+    fn is_tap(&self, contact: &Contact) -> bool {
+        let click = contact.device == PointerDevice::Mouse && !contact.modifiers.alt;
+        click || contact.seen - contact.down.time <= self.config.tap_time
+    }
+
     fn on_up(&mut self, sample: &PointerSample, point: StrokePoint) -> Vec<Gesture> {
         let mut out = Vec::new();
         let Some(contact) = self.contacts.remove(&key(sample)) else {
@@ -345,7 +380,7 @@ impl GestureRecognizer {
                 device: contact.device,
                 point,
             });
-        } else if point.time - contact.down.time <= self.config.tap_time {
+        } else if self.is_tap(&contact) {
             out.push(Gesture::Tap {
                 device: contact.device,
                 position: point.position,
@@ -361,6 +396,7 @@ impl GestureRecognizer {
         let mut out = Vec::new();
         let single_touch = self.touches().len() <= 1;
         for contact in self.contacts.values_mut() {
+            contact.seen = contact.seen.max(now);
             let eligible = contact.device != PointerDevice::Mouse || contact.modifiers.alt;
             if eligible
                 && single_touch
@@ -407,8 +443,12 @@ pub enum TextInput {
     Submit,
     /// Leave the field without accepting (Escape).
     Cancel,
-    /// Take the next suggestion (Tab).
+    /// Take the next suggestion, or go on to the next field (Tab).
     Complete,
+    /// Go back to the field before (Shift+Tab).
+    Previous,
+    /// Select the whole text, for the next edit to replace (Ctrl+A).
+    SelectAll,
 }
 
 impl TextInput {
@@ -452,8 +492,10 @@ pub enum Action {
     PrevKey,
     /// Frame the selection.
     FrameSelection,
-    /// Open the workspace ring.
+    /// Step to the next workspace.
     WorkspaceRing,
+    /// Step to the workspace before this one.
+    WorkspaceBack,
     /// Open the marking menu at the pointer.
     MarkingMenu,
     /// A tool's own action, by id.
@@ -507,8 +549,23 @@ impl KeyChord {
     }
 }
 
-/// Hotkeys and multi-finger taps to actions. Users rebind through the
-/// marking menu's settings ring; nothing here is a dialog.
+/// What a key does in the node graph, over what it does everywhere else, as
+/// in UsdNoodles: Tab makes a node, L lays the graph out, `[` and `]` walk
+/// along the wires.
+pub fn graph_key(chord: &KeyChord) -> Option<Action> {
+    let command = match chord.key.as_str() {
+        "tab" => "noodles.create",
+        "l" => "noodles.layout",
+        "[" => "noodles.back",
+        "]" => "noodles.ahead",
+        _ => return None,
+    };
+    (*chord == KeyChord::plain(&chord.key)).then(|| Action::Tool(command.into()))
+}
+
+/// Hotkeys and multi-finger taps to actions. The bindings are the ones
+/// below: there is no way yet to change them in the app
+/// ([`InputMap::bind`] is what one would use).
 #[derive(Clone, Debug)]
 pub struct InputMap {
     keys: BTreeMap<KeyChord, Action>,
@@ -553,10 +610,44 @@ impl Default for InputMap {
                 shift: true,
                 ..KeyChord::plain("tab")
             },
-            Action::WorkspaceRing,
+            Action::WorkspaceBack,
+        );
+        keys.insert(
+            KeyChord {
+                shift: true,
+                ..KeyChord::ctrl("tab")
+            },
+            Action::WorkspaceBack,
+        );
+        // The File tool's, where no focused editor takes them first.
+        keys.insert(KeyChord::ctrl("s"), Action::Tool("file.save".into()));
+        keys.insert(KeyChord::ctrl("o"), Action::Tool("file.open".into()));
+        keys.insert(
+            KeyChord {
+                shift: true,
+                ..KeyChord::ctrl("s")
+            },
+            Action::Tool("file.save_as".into()),
         );
         // P shows or hides the picker, as the usdview plugin's shortcut did.
         keys.insert(KeyChord::plain("p"), Action::Tool("picker.toggle".into()));
+        // Every control, the ones that are not selected, and none, as in the
+        // plugin's picker.
+        keys.insert(
+            KeyChord::ctrl("a"),
+            Action::Tool("picker.select_all".into()),
+        );
+        keys.insert(
+            KeyChord::ctrl("i"),
+            Action::Tool("picker.select_invert".into()),
+        );
+        keys.insert(
+            KeyChord {
+                shift: true,
+                ..KeyChord::ctrl("a")
+            },
+            Action::Tool("picker.select_none".into()),
+        );
         // The gizmo's keys, the usdview plugin's: select, move, rotate,
         // scale, L between world and local axes, Escape to cancel a drag,
         // +/- for handle size and Shift+P to cycle the group pivot. J held
@@ -601,20 +692,22 @@ impl Default for InputMap {
             },
             Action::Tool("view.cube".into()),
         );
-        // The subsets panel's, as Maya grows and shrinks a selection: >
-        // and <, which a keyboard sends as Shift with . and , or as
-        // themselves.
-        for (keys_of, command) in [([".", ">"], "subsets.grow"), ([",", "<"], "subsets.shrink")] {
+        // As Maya grows and shrinks a selection, > and <: the points taken
+        // on the weights panel first, then the subsets panel's. A keyboard
+        // sends them as Shift with . and , or as themselves.
+        for (keys_of, command) in [([".", ">"], "grow"), ([",", "<"], "shrink")] {
+            let action = Action::Tools(vec![
+                format!("weights.{command}"),
+                format!("subsets.{command}"),
+            ]);
             for key in keys_of {
-                keys.insert(
-                    KeyChord {
-                        shift: true,
-                        ..KeyChord::plain(key)
-                    },
-                    Action::Tool(command.into()),
-                );
+                let chord = KeyChord {
+                    shift: true,
+                    ..KeyChord::plain(key)
+                };
+                keys.insert(chord, action.clone());
             }
-            keys.insert(KeyChord::plain(keys_of[1]), Action::Tool(command.into()));
+            keys.insert(KeyChord::plain(keys_of[1]), action);
         }
         // The graph editor's: G opens and closes it; while it is open, A
         // frames every curve, I keys them at the current frame and Delete
@@ -623,31 +716,55 @@ impl Default for InputMap {
             ("g", "graph_editor.toggle"),
             ("a", "graph_editor.frame_all"),
             ("i", "graph_editor.insert"),
-            ("delete", "graph_editor.delete"),
-            ("backspace", "graph_editor.delete"),
         ] {
             keys.insert(KeyChord::plain(key), Action::Tool(command.into()));
         }
+        // With no editor to take them, the selected controls' keys go: those
+        // of the timeline's selected span, or at the current frame.
+        for key in ["delete", "backspace"] {
+            keys.insert(
+                KeyChord::plain(key),
+                Action::Tools(vec![
+                    "graph_editor.delete".into(),
+                    "timeline.delete_keys".into(),
+                ]),
+            );
+        }
         // Tangents, as on the usdview plugin's motion trails: 1 to 5 make
-        // them auto, spline, linear, flat or stepped and T breaks or
+        // them auto, spline, linear, flat or stepped and B breaks or
         // unifies them, on the graph editor's selected keys while it is
-        // open and else on the trail knot's key.
+        // open and else on the trail knot's key. T steps the graph editor's
+        // to the next type; on a trail it breaks too, as the plugin's did.
+        // With the pointer over a tab of the picker 1 to 9 show its panels
+        // instead.
         for (key, command) in [
             ("1", "tangent.auto"),
             ("2", "tangent.spline"),
             ("3", "tangent.linear"),
             ("4", "tangent.flat"),
             ("5", "tangent.step"),
-            ("t", "break_toggle"),
+            ("b", "break_toggle"),
         ] {
-            keys.insert(
-                KeyChord::plain(key),
-                Action::Tools(vec![
-                    format!("graph_editor.{command}"),
-                    format!("onion_skin.{command}"),
-                ]),
-            );
+            let mut commands = vec![
+                format!("graph_editor.{command}"),
+                format!("onion_skin.{command}"),
+            ];
+            if key != "b" {
+                commands.insert(0, format!("picker.panel.{key}"));
+            }
+            keys.insert(KeyChord::plain(key), Action::Tools(commands));
         }
+        for key in ["6", "7", "8", "9"] {
+            let command = format!("picker.panel.{key}");
+            keys.insert(KeyChord::plain(key), Action::Tool(command));
+        }
+        keys.insert(
+            KeyChord::plain("t"),
+            Action::Tools(vec![
+                "graph_editor.tangent_cycle".into(),
+                "onion_skin.break_toggle".into(),
+            ]),
+        );
         InputMap { keys }
     }
 }
@@ -677,6 +794,20 @@ impl InputMap {
 mod tests {
     use super::*;
     use ovrig_types::PointerSample as S;
+
+    #[test]
+    fn the_node_graph_has_its_own_plain_keys() {
+        let graph = |chord: KeyChord| graph_key(&chord);
+        let tool = |command: &str| Some(Action::Tool(command.into()));
+        assert_eq!(graph(KeyChord::plain("tab")), tool("noodles.create"));
+        assert_eq!(graph(KeyChord::plain("l")), tool("noodles.layout"));
+        assert_eq!(graph(KeyChord::plain("[")), tool("noodles.back"));
+        assert_eq!(graph(KeyChord::plain("]")), tool("noodles.ahead"));
+        // Ctrl+Tab still goes round the workspaces, and other keys are not
+        // the graph's.
+        assert_eq!(graph(KeyChord::ctrl("tab")), None);
+        assert_eq!(graph(KeyChord::plain("a")), None);
+    }
 
     fn sample(
         device: PointerDevice,
@@ -741,6 +872,100 @@ mod tests {
             10.0,
         ));
         assert!(matches!(end[0], Gesture::DragEnd { .. }));
+    }
+
+    #[test]
+    fn a_slow_click_of_the_mouse_is_still_a_click() {
+        let press = |device, alt| {
+            let mut rec = GestureRecognizer::default();
+            let mut down = sample(device, PointerPhase::Down, 0, 0.0, 10.0, 10.0);
+            down.modifiers.alt = alt;
+            rec.feed(&down);
+            for tick in 1..=40 {
+                assert!(rec.tick(tick as f64 * 0.01).is_empty());
+            }
+            rec.feed(&sample(device, PointerPhase::Up, 0, 0.41, 11.0, 10.0))
+        };
+        let slow = press(PointerDevice::Mouse, false);
+        assert!(matches!(slow[..], [Gesture::Tap { .. }]));
+        // A pen or finger held that long is on its way to the menu.
+        assert!(press(PointerDevice::Pen, false).is_empty());
+        assert!(press(PointerDevice::Touch, false).is_empty());
+        assert!(press(PointerDevice::Mouse, true).is_empty());
+
+        // However long the button is down, it opens no menu.
+        let mut rec = GestureRecognizer::default();
+        let mouse = PointerDevice::Mouse;
+        rec.feed(&sample(mouse, PointerPhase::Down, 0, 0.0, 10.0, 10.0));
+        assert!(rec.tick(5.0).is_empty());
+        let up = rec.feed(&sample(mouse, PointerPhase::Up, 0, 5.1, 10.0, 10.0));
+        assert!(matches!(up[..], [Gesture::Tap { .. }]));
+    }
+
+    #[test]
+    fn a_quick_tap_is_a_tap_after_a_frame_that_stalled() {
+        // The release is read, and stamped, when the frame is through.
+        for device in [
+            PointerDevice::Pen,
+            PointerDevice::Touch,
+            PointerDevice::Mouse,
+        ] {
+            let mut rec = GestureRecognizer::default();
+            rec.feed(&sample(device, PointerPhase::Down, 0, 0.0, 10.0, 10.0));
+            assert!(rec.tick(0.02).is_empty());
+            let up = rec.feed(&sample(device, PointerPhase::Up, 0, 0.8, 10.0, 10.0));
+            assert!(matches!(up[..], [Gesture::Tap { .. }]), "{device:?}");
+        }
+    }
+
+    #[test]
+    fn an_abandoned_drag_ends_there() {
+        let mut rec = GestureRecognizer::default();
+        let mut feed = |phase, x| {
+            let mut s = sample(PointerDevice::Mouse, phase, 0, 0.0, x, 0.0);
+            s.buttons.primary = true;
+            rec.feed(&s)
+        };
+        feed(PointerPhase::Down, 0.0);
+        let begun = feed(PointerPhase::Move, 60.0);
+        assert!(matches!(begun[0], Gesture::DragBegin { .. }));
+        assert_eq!(rec.abandon(), Some(Gesture::Cancel));
+        assert_eq!(rec.abandon(), None);
+        let mut feed = |phase, x| rec.feed(&sample(PointerDevice::Mouse, phase, 0, 0.0, x, 0.0));
+        assert!(feed(PointerPhase::Move, 90.0).is_empty());
+        assert!(feed(PointerPhase::Up, 90.0).is_empty());
+        // A press that has not moved is still a click.
+        feed(PointerPhase::Down, 0.0);
+        assert_eq!(rec.abandon(), None);
+    }
+
+    #[test]
+    fn the_right_button_on_top_of_a_drag_calls_it_off() {
+        let mut rec = GestureRecognizer::default();
+        let mut feed = |phase, x, primary, secondary| {
+            let mut s = sample(PointerDevice::Mouse, phase, 0, 0.0, x, 0.0);
+            s.buttons.primary = primary;
+            s.buttons.secondary = secondary;
+            rec.feed(&s)
+        };
+        feed(PointerPhase::Down, 0.0, true, false);
+        feed(PointerPhase::Move, 60.0, true, false);
+        assert_eq!(
+            feed(PointerPhase::Down, 60.0, true, true),
+            vec![Gesture::Cancel],
+            "and no menu opens"
+        );
+        // What is left of both buttons is nothing more.
+        assert!(feed(PointerPhase::Move, 90.0, true, true).is_empty());
+        assert!(feed(PointerPhase::Move, 95.0, false, true).is_empty());
+        assert!(feed(PointerPhase::Up, 95.0, false, true).is_empty());
+        // On top of a press that has not moved it is nothing.
+        feed(PointerPhase::Down, 0.0, true, false);
+        assert!(feed(PointerPhase::Down, 0.0, true, true).is_empty());
+        assert!(matches!(
+            feed(PointerPhase::Up, 0.0, true, false)[0],
+            Gesture::Tap { .. }
+        ));
     }
 
     #[test]
@@ -953,19 +1178,63 @@ mod tests {
             map.action_for_key(&KeyChord::plain("l")),
             Some(&Action::Tool("gizmo.space".into()))
         );
+        // A keyboard sends > with Shift held or as itself.
+        for chord in [KeyChord::plain(">"), shifted(">"), shifted(".")] {
+            assert_eq!(
+                map.action_for_key(&chord),
+                Some(&Action::Tools(vec![
+                    "weights.grow".into(),
+                    "subsets.grow".into()
+                ])),
+                "{chord:?}"
+            );
+        }
+        // The picker's selection keys, and its panels on the number keys,
+        // which it leaves to the tangents unless the pointer is over it.
+        let both = KeyChord {
+            shift: true,
+            ..KeyChord::ctrl("a")
+        };
+        for (chord, command) in [
+            (KeyChord::ctrl("a"), "picker.select_all"),
+            (KeyChord::ctrl("i"), "picker.select_invert"),
+            (both, "picker.select_none"),
+            (KeyChord::plain("9"), "picker.panel.9"),
+        ] {
+            assert_eq!(
+                map.action_for_key(&chord),
+                Some(&Action::Tool(command.into()))
+            );
+        }
         // Tangent keys go to the graph editor first, then the trail.
         assert_eq!(
             map.action_for_key(&KeyChord::plain("4")),
             Some(&Action::Tools(vec![
+                "picker.panel.4".into(),
                 "graph_editor.tangent.flat".into(),
                 "onion_skin.tangent.flat".into()
             ]))
         );
         assert_eq!(
-            map.action_for_key(&KeyChord::plain("t")),
+            map.action_for_key(&KeyChord::plain("b")),
             Some(&Action::Tools(vec![
                 "graph_editor.break_toggle".into(),
                 "onion_skin.break_toggle".into()
+            ]))
+        );
+        assert_eq!(
+            map.action_for_key(&KeyChord::plain("t")),
+            Some(&Action::Tools(vec![
+                "graph_editor.tangent_cycle".into(),
+                "onion_skin.break_toggle".into()
+            ]))
+        );
+        // Delete goes to an editor first, then to the timeline's keys.
+        assert_eq!(
+            map.action_for_key(&KeyChord::plain("delete")),
+            Some(&Action::Tools(vec![
+                "graph_editor.delete".into(),
+                "timeline.delete_keys".into()
             ]))
         );
     }

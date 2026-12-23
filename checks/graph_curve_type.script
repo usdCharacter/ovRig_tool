@@ -7,9 +7,9 @@
 # Heights are a share of the 804 px viewport. The curve type is the first
 # button of the bar in the plot's top right corner.
 
-TYPE = 0.7306 0.0547
-ON_TY = 0.2865 0.3583
-OFF = 0.2865 0.8
+TYPE = 0.7306 0.0696
+ON_TY = 0.2865 0.3681
+OFF = 0.2865 0.8027
 
 wait 10
 select HandIK

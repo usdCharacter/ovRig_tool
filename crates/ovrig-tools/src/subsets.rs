@@ -91,6 +91,18 @@ pub const INFO: ToolInfo = ToolInfo {
     replaces: "usdview prim browser (GeomSubset children, read only)",
 };
 
+/// Frames after a change of workspace in which the panel goes out of the
+/// way of the others: some, such as the opinions, show only once they have
+/// read the stage.
+const SETTLE_FRAMES: u8 = 60;
+/// Frames until the others that need no reading have drawn.
+const DRAWN_FRAMES: u8 = 2;
+
+/// Whether two rectangles share any area.
+fn overlap(a: &Rect, b: &Rect) -> bool {
+    a.min.x < b.max.x && b.min.x < a.max.x && a.min.y < b.max.y && b.min.y < a.max.y
+}
+
 /// The tool.
 pub fn tool() -> Box<dyn Tool> {
     Box::new(Subsets::default())
@@ -282,6 +294,8 @@ enum Naming {
     Rename(String),
     /// The family of the subset named.
     Family(String),
+    /// The brush's radius.
+    Radius,
 }
 
 /// Something on the panel.
@@ -425,6 +439,12 @@ struct Subsets {
     axis: u32,
     /// Where the panel opened, clear of the mesh, until it is moved.
     home: Option<Vec2>,
+    /// The workspace and the pane's size `home` is for, and the frames left
+    /// until another one's panels are all in their places.
+    homed: Option<(WorkspaceId, Vec2)>,
+    settling: u8,
+    /// Where it was moved to, in each workspace it was moved in.
+    moved: Vec<(WorkspaceId, Vec2)>,
     /// What the list was read at: authored count, structure, time.
     seen: Option<(u64, u64, u64)>,
     /// An edit is on its way to the scene: the list waits for it.
@@ -493,6 +513,7 @@ impl Subsets {
             mesh: Some(mesh),
             mesh_name: name,
             corner: self.corner,
+            moved: std::mem::take(&mut self.moved),
             radius: self.radius,
             lasso: self.lasso.kept(),
             through: self.through,
@@ -501,7 +522,36 @@ impl Subsets {
             wire: self.wire,
             ..Subsets::default()
         };
+        self.homed = Some(Self::place(ctx));
+        self.go_home(ctx, mesh);
+        // The colours another tool left on the mesh go with its panel.
+        ctx.session.mesh_panel = INFO.id;
+        ctx.session.heat = None;
+        self.read(ctx);
+        self.active = self.list.first().map(|e| e.subset.name.clone());
+        Ok(())
+    }
+
+    /// What a home is found for: other workspaces have other panels, and
+    /// they stand elsewhere in a pane of another size.
+    fn place(ctx: &ToolContext<'_>) -> (WorkspaceId, Vec2) {
         let pane = ctx.view.rect;
+        (
+            ctx.session.workspace,
+            Vec2::new(pane.width(), pane.height()),
+        )
+    }
+
+    /// Finds the panel's place among this workspace's panels: where it was
+    /// moved to here, else clear of them and of the mesh.
+    fn go_home(&mut self, ctx: &mut ToolContext<'_>, mesh: PathId) {
+        let pane = ctx.view.rect;
+        let here = ctx.session.workspace;
+        self.corner = self
+            .moved
+            .iter()
+            .find(|(w, _)| *w == here)
+            .map(|(_, at)| *at);
         self.home = mesh_marks::clear_of(
             ctx,
             mesh,
@@ -509,12 +559,30 @@ impl Subsets {
             Vec2::new(WIDTH, TALL),
             &mesh_marks::homes(pane, WIDTH),
         );
-        // The colours another tool left on the mesh go with its panel.
-        ctx.session.mesh_panel = INFO.id;
-        ctx.session.heat = None;
-        self.read(ctx);
-        self.active = self.list.first().map(|e| e.subset.name.clone());
-        Ok(())
+    }
+
+    /// Goes to a new home when the workspace or the window's size changed,
+    /// once the other panels have drawn in it, and again when one that came
+    /// later is over it.
+    fn follow_workspace(&mut self, ctx: &mut ToolContext<'_>, mesh: PathId) {
+        let place = Self::place(ctx);
+        if self.homed != Some(place) {
+            self.homed = Some(place);
+            self.settling = SETTLE_FRAMES;
+        } else if self.settling > 0 {
+            self.settling -= 1;
+            let waited = SETTLE_FRAMES - self.settling;
+            let covered = || {
+                let own = ctx.session.mesh_panel_rect;
+                let mut others = ctx.session.panels.iter();
+                others.any(|p| Some(*p) != own && own.is_some_and(|own| overlap(&own, p)))
+            };
+            if waited == DRAWN_FRAMES
+                || (waited > DRAWN_FRAMES && self.naming.is_none() && covered())
+            {
+                self.go_home(ctx, mesh);
+            }
+        }
     }
 
     fn close(&mut self, ctx: &mut ToolContext<'_>) {
@@ -526,6 +594,7 @@ impl Subsets {
         *self = Subsets {
             menu: self.menu.take(),
             corner: self.corner,
+            moved: std::mem::take(&mut self.moved),
             radius: self.radius,
             lasso: self.lasso.kept(),
             through: self.through,
@@ -1386,7 +1455,15 @@ impl Subsets {
             What::Ring(shrink) => self.ring(ctx, shrink),
             What::Mirror(add) => self.mirror(ctx, add),
             What::Axis(axis) => self.axis = axis.min(2),
-            What::Header | What::Label | What::Wrong | What::Radius => {}
+            What::Radius => {
+                let now = match self.radius > 0.0 {
+                    true => format!("{:.3}", self.radius),
+                    false => "0".to_string(),
+                };
+                let field = TextField::new("Radius of the brush (0: what is under it)", &now);
+                self.naming = Some((Naming::Radius, field));
+            }
+            What::Header | What::Label | What::Wrong => {}
         }
     }
 
@@ -1457,6 +1534,10 @@ impl Subsets {
                 };
                 self.edit(ctx, label, &name, SubsetEdit::Family(text));
             }
+            Naming::Radius => match text.parse::<f64>() {
+                Ok(radius) if radius.is_finite() && radius >= 0.0 => self.radius = radius,
+                _ => self.said = format!("'{text}' is not a radius: type a number, 0 or more"),
+            },
         }
     }
 
@@ -2114,6 +2195,7 @@ impl Tool for Subsets {
                     Some(Naming::New(_)) => "new",
                     Some(Naming::Rename(_)) => "rename",
                     Some(Naming::Family(_)) => "family",
+                    Some(Naming::Radius) => "radius",
                 }
             ),
             format!("said={}", word(&self.said)),
@@ -2238,6 +2320,35 @@ impl Tool for Subsets {
         self.naming.is_some()
     }
 
+    fn leave(&mut self, ctx: &mut ToolContext<'_>, position: Option<Vec2>) {
+        let Some((naming, field)) = &self.naming else {
+            return;
+        };
+        let layout = self.layout(ctx.view.rect);
+        let place = field.layout(Subsets::field_origin(&layout), WIDTH).panel;
+        if position.is_some_and(|at| place.contains(at)) {
+            return;
+        }
+        // A number that was typed is kept, as Enter would keep it, and so is
+        // a name for what is already there. A subset not made yet is not
+        // made by going away.
+        let keeps = match naming {
+            Naming::Radius => true,
+            Naming::Rename(_) | Naming::Family(_) => position.is_none(),
+            Naming::New(_) => false,
+        };
+        if keeps {
+            let (naming, text) = (naming.clone(), field.text().to_string());
+            self.named(ctx, naming, text);
+            if position.is_none() && !self.said.is_empty() {
+                ctx.session.said = Some(self.said.clone());
+            }
+            self.naming = None;
+        } else if position.is_none() {
+            self.naming = None;
+        }
+    }
+
     fn on_text(&mut self, ctx: &mut ToolContext<'_>, input: &TextInput) -> Result<bool> {
         let Some((naming, field)) = self.naming.as_mut() else {
             return Ok(false);
@@ -2267,7 +2378,8 @@ impl Tool for Subsets {
         match gesture {
             Gesture::Hover { position, .. } => {
                 self.hover = None;
-                if self.tags() && !layout.panel.contains(*position) {
+                let panelled = layout.panel.contains(*position) || ctx.over_panel(*position);
+                if self.tags() && !panelled {
                     self.under(ctx, *position);
                 }
                 Ok(false)
@@ -2303,6 +2415,10 @@ impl Tool for Subsets {
                     }
                     self.naming = None;
                 }
+                // A tap on another tool's panel is that tool's.
+                if ctx.over_panel(*position) {
+                    return Ok(false);
+                }
                 let remove = self.removes(device, modifiers);
                 Ok(self.tap_mesh(ctx, *position, remove))
             }
@@ -2323,6 +2439,7 @@ impl Tool for Subsets {
                 buttons,
             } => {
                 let at = point.position;
+                self.lasso.rest();
                 if layout.panel.contains(at) {
                     let hit = layout
                         .items
@@ -2349,7 +2466,7 @@ impl Tool for Subsets {
                     return Ok(true);
                 }
                 // A drag begun on another tool's panel is that tool's.
-                let elsewhere = ctx.session.panels.iter().any(|panel| panel.contains(at));
+                let elsewhere = ctx.over_panel(at);
                 if buttons.tertiary || buttons.secondary || modifiers.alt || elsewhere {
                     return Ok(false);
                 }
@@ -2418,7 +2535,10 @@ impl Tool for Subsets {
                             .clamp(0.0, (pane.width() - WIDTH).max(0.0));
                         let y = (at.y - grip.y - pane.min.y)
                             .clamp(0.0, (pane.height() - ROW * 2.0).max(0.0));
-                        self.corner = Some(Vec2::new(x, y));
+                        let at = Vec2::new(x, y);
+                        self.corner = Some(at);
+                        self.moved.retain(|(w, _)| *w != ctx.session.workspace);
+                        self.moved.push((ctx.session.workspace, at));
                     }
                     PanelDrag::Radius { from, start } => {
                         // A pixel is a two-thousandth of the scene across.
@@ -2465,7 +2585,15 @@ impl Tool for Subsets {
                     }
                 }
                 let lasso = self.lasso.cancel() | self.boxed.take().is_some();
-                Ok(stroke.is_some() || self.drag.take().is_some() || lasso)
+                // No more of the drag comes after this.
+                self.lasso.rest();
+                let drag = self.drag.take();
+                match drag {
+                    Some(PanelDrag::Radius { start, .. }) => self.radius = start,
+                    Some(PanelDrag::Scroll { top, .. }) => self.top = top,
+                    _ => {}
+                }
+                Ok(stroke.is_some() || drag.is_some() || lasso)
             }
             _ => Ok(false),
         }
@@ -2477,9 +2605,10 @@ impl Tool for Subsets {
             return Ok(());
         }
         self.refresh(ctx);
-        if self.mesh.is_none() {
+        let Some(mesh) = self.mesh else {
             return Ok(());
-        }
+        };
+        self.follow_workspace(ctx, mesh);
         self.paint(ctx);
         let layout = self.layout(viewport.rect);
         let mut list = std::mem::take(&mut viewport.editor_overlay);
@@ -2917,7 +3046,16 @@ mod tests {
             point: Rig::point(Vec2::new(at.x + 40.0, at.y)),
         });
         assert!(r.tool.radius > 0.0);
-        r.tool.radius = 2.0;
+        // A tap on it types it; a click elsewhere keeps what was typed.
+        for (typed, wants, open) in [("2", 2.0, false), ("wide", 2.0, true)] {
+            r.tap("field:radius");
+            assert!(r.says("naming=radius"));
+            r.type_in(typed);
+            assert_eq!((r.tool.radius, r.tool.wants_text()), (wants, open));
+            let (mut ctx, tool) = r.ctx();
+            tool.leave(&mut ctx, Some(Vec2::new(900.0, 500.0)));
+            assert!(!r.tool.wants_text());
+        }
         // Round point 3 the brush reaches points 1 to 5: the faces all of
         // whose corners those are, and the one under the pointer.
         r.aim(0, 3, [0, 1]);
@@ -3123,6 +3261,9 @@ mod tests {
         assert!(!r.said().contains("subset=cap:"));
         assert_eq!(r.tool.slot("crown"), colour);
         assert_eq!(r.indices("crown"), [1, 2]);
+        // And its place in the list.
+        let names = r.tool.list.iter().map(|e| e.subset.name.as_str());
+        assert_eq!(names.collect::<Vec<_>>(), ["crown", "pins"]);
         r.tap("rename");
         r.type_in("pins");
         assert!(r.says("said=Body_already_has_a_subset_pins"));
@@ -3298,6 +3439,23 @@ mod tests {
         r.frame();
         assert_eq!(r.indices("pins"), [5, 6]);
         assert!(r.says("lasso=on") && !r.command("gizmo.cancel"));
+        // Where Escape ends the drag as well, its end never comes, and the
+        // next drag is an outline all the same.
+        r.gesture(Gesture::DragBegin {
+            device: PointerDevice::Mouse,
+            point: Rig::point(outline[0]),
+            modifiers: Modifiers::default(),
+            buttons: Default::default(),
+        });
+        r.gesture(Gesture::Drag {
+            device: PointerDevice::Mouse,
+            point: Rig::point(outline[1]),
+        });
+        assert!(r.command("gizmo.cancel"));
+        r.gesture(Gesture::Cancel);
+        assert!(r.trace(&r.around(1.5, 3.5), false));
+        assert_eq!(r.indices("pins"), [2, 3, 5, 6]);
+        r.undo();
         // Put away, a drag off the mesh is no one's here, and one begun
         // on another tool's panel never was.
         r.tap("lasso");
@@ -3734,6 +3892,57 @@ mod tests {
             );
         }
         assert_eq!(r.session.mesh_panel_rect, Some(panel));
+    }
+
+    #[test]
+    fn the_panel_finds_its_place_in_each_workspace() {
+        let mut r = Rig::open();
+        let first = r.frame().claims[0];
+        // Another workspace has a panel where this one stands.
+        r.session.workspace = "rig.prim_layer";
+        let other = Rect::from_xywh(first.min.x, first.min.y, 300.0, 500.0);
+        for _ in 0..4 {
+            r.frame();
+            r.session.panels = vec![other];
+        }
+        let second = r.frame().claims[0];
+        assert_ne!(second.min, first.min);
+        assert!(!other.contains(second.min));
+        // One that comes some frames later is made room for too.
+        for _ in 0..10 {
+            r.frame();
+        }
+        let late = Rect::from_xywh(second.min.x, second.min.y, 300.0, 60.0);
+        r.session.panels = vec![other, late];
+        r.frame();
+        let second = r.frame().claims[0];
+        assert!(!overlap(&second, &late) && !overlap(&second, &other));
+        // Moved by hand it stays there, in that workspace.
+        let head = r.tool.target(PANE, "header").unwrap();
+        let point = |at| Rig::point(at);
+        r.gesture(Gesture::DragBegin {
+            device: PointerDevice::Mouse,
+            point: point(head),
+            modifiers: Modifiers::default(),
+            buttons: Default::default(),
+        });
+        r.gesture(Gesture::DragEnd {
+            device: PointerDevice::Mouse,
+            point: point(Vec2::new(head.x + 40.0, head.y + 60.0)),
+        });
+        let moved = r.frame().claims[0];
+        assert_ne!(moved.min, second.min);
+        r.session.workspace = "rig.rig";
+        for _ in 0..4 {
+            r.frame();
+            r.session.panels.clear();
+        }
+        assert_eq!(r.frame().claims[0].min, first.min);
+        r.session.workspace = "rig.prim_layer";
+        for _ in 0..4 {
+            r.frame();
+        }
+        assert_eq!(r.frame().claims[0].min, moved.min);
     }
 
     #[test]

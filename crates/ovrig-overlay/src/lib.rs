@@ -9,6 +9,7 @@
 
 use ovrig_input::Gesture;
 use ovrig_types::{font, Rect, Vec2};
+use std::borrow::Cow;
 use std::f32::consts::{PI, TAU};
 
 pub use ovrig_types::draw::{DrawList, Prim, PrimKind};
@@ -280,8 +281,11 @@ pub enum MenuOutcome {
     Dismissed,
 }
 
-/// The most wedges a ring shows; a longer menu keeps the rest under "More".
+/// The most wedges a ring shows. A longer one shows its items a page at a
+/// time, with the last wedge, "More", for the next page.
 pub const MAX_WEDGES: usize = 8;
+/// The items on each page of such a ring.
+const PAGE: usize = MAX_WEDGES - 1;
 
 /// How wide a ring past the first is, in pixels.
 pub const RING_BAND: f32 = 62.0;
@@ -307,20 +311,120 @@ pub const LIST_PAD: f32 = 4.0;
 pub const LIST_SUB: f32 = 18.0;
 /// The gap kept between the list and the pane's edge.
 const LIST_EDGE: f32 = 8.0;
-/// Rows a wheel notch scrolls.
-const LIST_WHEEL_ROWS: f32 = 3.0;
+/// Room kept beside the wheel for the labels at its sides, or what they
+/// take when that is more.
+const SIDE_ROOM: f32 = 84.0;
+/// The gap between the outermost ring and its labels.
+const LABEL_GAP: f32 = 14.0;
+/// The margin round a label's text, on its plate.
+const LABEL_PAD: f32 = 7.0;
+/// The size of a label's text.
+const LABEL_SIZE: f32 = 13.0;
+/// The gap kept between a label's plate and the pane's edge.
+const LABEL_EDGE: f32 = 4.0;
+/// The smallest the rings are drawn to fit a small pane, as a part of their
+/// full size.
+const LEAST_SCALE: f32 = 0.55;
+/// How far a pointer may drift, in pixels, and still count as still.
+const STILL: f32 = 4.0;
+/// The longest between the two clicks of a double click.
+const DOUBLE: std::time::Duration = std::time::Duration::from_millis(500);
+/// Room kept over the wheel for a label and the menu's title.
+const TITLE_ROOM: f32 = 62.0;
+/// Room kept under the wheel for a label.
+const LABEL_ROOM: f32 = 34.0;
+/// Rows a wheel notch scrolls where the list shows more than that.
+const LIST_WHEEL_ROWS: usize = 3;
+/// Fewest lines of a longer list that show in a small pane.
+const LIST_LEAST: usize = 3;
 
-/// Folds a long list into rings of at most [`MAX_WEDGES`], the overflow
-/// nested under a last "More" wedge.
-fn folded(mut items: Vec<MenuItem>) -> Vec<MenuItem> {
-    for item in &mut items {
-        item.children = folded(std::mem::take(&mut item.children));
+/// The rows a wheel's notch moves a list that shows `shown` of them: never
+/// so many that a row is gone past without having been seen.
+pub fn wheel_step(shown: usize) -> f32 {
+    LIST_WHEEL_ROWS.min(shown.saturating_sub(1)).max(1) as f32
+}
+
+/// A wedge a ring shows: one of its items, the way to its next page, or
+/// nothing.
+struct Wedge<'a> {
+    /// The item, by its place among the ring's items; `None` for "More".
+    item: Option<usize>,
+    /// Nothing at all: a place on the last page past the last item.
+    blank: bool,
+    id: &'a str,
+    label: Cow<'a, str>,
+    icon: Icon,
+    /// Whether it has a ring of its own.
+    opens: bool,
+    stays: bool,
+}
+
+/// The height of a list that shows `lines`.
+fn list_height(lines: usize) -> f32 {
+    lines as f32 * LIST_ROW + 2.0 * LIST_PAD
+}
+
+/// The lines a list that is `room` high shows.
+fn list_fits(room: f32) -> usize {
+    ((room - 2.0 * LIST_PAD) / LIST_ROW).floor().max(0.0) as usize
+}
+
+/// How many pages `count` items take.
+fn pages(count: usize) -> usize {
+    if count <= MAX_WEDGES {
+        1
+    } else {
+        count.div_ceil(PAGE)
     }
-    if items.len() > MAX_WEDGES {
-        let rest = items.split_off(MAX_WEDGES - 1);
-        items.push(MenuItem::submenu("more", "More", folded(rest)));
+}
+
+/// The wedges of page `page` of a ring of `items`. Every page of a ring
+/// has as many, blank ones past the last item, so "More" stays under a
+/// pointer that goes through them.
+fn page_of(items: &[MenuItem], page: usize) -> Vec<Wedge<'_>> {
+    let wedge = |at: usize| Wedge {
+        item: Some(at),
+        blank: false,
+        id: &items[at].id,
+        label: Cow::Borrowed(items[at].label.as_str()),
+        icon: items[at].icon,
+        opens: !items[at].children.is_empty(),
+        stays: items[at].stays,
+    };
+    let count = pages(items.len());
+    if count == 1 {
+        return (0..items.len()).map(wedge).collect();
     }
-    items
+    let page = page.min(count - 1);
+    let first = page * PAGE;
+    let last = items.len().min(first + PAGE);
+    let other = |id: &'static str, label: String| Wedge {
+        item: None,
+        blank: id.is_empty(),
+        id,
+        label: Cow::Owned(label),
+        icon: Icon::More,
+        opens: false,
+        stays: false,
+    };
+    let mut wedges: Vec<Wedge> = (first..last).map(wedge).collect();
+    wedges.resize_with(PAGE, || other("", String::new()));
+    wedges.push(other("more", format!("More {}/{count}", page + 1)));
+    wedges
+}
+
+/// Where the text of a label `width` wide starts, across from the wheel's
+/// centre: past the ring on the side its wedge points to, or centred on a
+/// wedge that points up or down.
+fn label_start(cos: f32, reach: f32, width: f32) -> f32 {
+    cos * reach
+        - if cos > 0.3 {
+            0.0
+        } else if cos < -0.3 {
+            width
+        } else {
+            width * 0.5
+        }
 }
 
 /// A pie menu. Items sit on wedges, each with its icon, the first at the
@@ -331,6 +435,17 @@ fn folded(mut items: Vec<MenuItem>) -> Vec<MenuItem> {
 /// of a ring through such a wedge opens its ring under the pointer, so
 /// expert flicks chain, and coming back onto another wedge of an inner ring
 /// closes what was open past it.
+///
+/// A ring with more than [`MAX_WEDGES`] items turns its page in place: its
+/// last wedge, "More", brings the next items onto the same ring, the first
+/// after the last, and says which page it is. A tap on the hub goes back a
+/// page before it goes back a ring.
+///
+/// A wheel opened by an edge is moved to fit the pane, away from the
+/// pointer. While the pointer is held it is measured from where it was
+/// pressed, so the direction flicked chooses and a pointer that has not
+/// moved is on the hub. Once the menu is pinned, a pointer the wheel has
+/// moved under lights nothing until it moves.
 ///
 /// Releasing on the hub without moving pins the menu open, for a pen or a
 /// finger that would rather look first: hovering highlights, a tap on a
@@ -346,7 +461,13 @@ fn folded(mut items: Vec<MenuItem>) -> Vec<MenuItem> {
 #[derive(Clone, Debug)]
 pub struct MarkingMenu {
     root: Vec<MenuItem>,
+    /// The item whose ring is open on each ring but the outermost.
     path: Vec<usize>,
+    /// The page each ring shows; the first where there is no entry.
+    pages: Vec<usize>,
+    /// A held pointer has turned the page and is past the ring still: it
+    /// turns the next one after it has been back on the ring.
+    turned: bool,
     center: Vec2,
     pointer: Vec2,
     pinned: bool,
@@ -357,8 +478,23 @@ pub struct MarkingMenu {
     wheel: f32,
     /// A drag pulling the list: where it began and the first row then.
     pull: Option<(f32, usize)>,
-    /// The pane the list is kept inside; anywhere when `None`.
+    /// The pane the wheel and the list are kept inside; anywhere when
+    /// `None`.
     pub bounds: Option<Rect>,
+    /// How far the wheel was moved from under a held pointer to fit the
+    /// pane.
+    slip: Vec2,
+    /// The wheel was moved or drawn at another size since the pointer was
+    /// last let go of.
+    moved: bool,
+    /// Where the pointer was when the wheel moved under it with the menu
+    /// pinned: there it counts as on the hub.
+    still: Option<Vec2>,
+    /// Where the pointer was, and when, as the list put another row under
+    /// it: the second click of a double click is for the row that went.
+    swapped: Option<(Vec2, std::time::Instant)>,
+    /// The size the rings are drawn at, as a part of their full size.
+    scale: f32,
     /// What the menu is about, shown over the wheel: the control under the
     /// pen, or the scene.
     pub title: String,
@@ -372,8 +508,10 @@ impl MarkingMenu {
     /// A menu opened at `center`.
     pub fn open(items: Vec<MenuItem>, center: Vec2) -> MarkingMenu {
         MarkingMenu {
-            root: folded(items),
+            root: items,
             path: Vec::new(),
+            pages: Vec::new(),
+            turned: false,
             center,
             pointer: center,
             pinned: false,
@@ -382,9 +520,268 @@ impl MarkingMenu {
             wheel: 0.0,
             pull: None,
             bounds: None,
+            slip: Vec2::default(),
+            moved: false,
+            still: None,
+            swapped: None,
+            scale: 1.0,
             title: String::new(),
             dead_zone: 18.0,
             radius: 110.0,
+        }
+    }
+
+    /// Moves the wheel so its open rings and their labels are inside the
+    /// pane, as near the pointer as that allows. Rings that are too tall or
+    /// too wide for the pane are drawn smaller, and labels too long for it
+    /// share what room there is. A list under or over the wheel gets room
+    /// for a few of its lines too.
+    pub fn fit(&mut self) {
+        let Some(pane) = self.bounds else {
+            return;
+        };
+        let was = (self.center, self.scale);
+        self.settle_in(pane, 1.0);
+        if !self.listed_well() {
+            self.make_room(pane);
+        }
+        let by = self.center - was.0;
+        let along = |at: Vec2| Vec2::new(at.x + by.x, at.y + by.y);
+        self.pointer = along(self.pointer);
+        self.slip = along(self.slip);
+        self.moved |= (self.center, self.scale) != was;
+    }
+
+    /// Moves the wheel into the pane, drawn no larger than `most` of its
+    /// full size.
+    fn settle_in(&mut self, pane: Rect, most: f32) {
+        self.scale = 1.0;
+        let rim = self.rim();
+        let across = (pane.width() - 2.0 * SIDE_ROOM) / (2.0 * rim);
+        let down = (pane.height() - TITLE_ROOM - LABEL_ROOM) / (2.0 * rim);
+        self.scale = across.min(down).min(most).clamp(LEAST_SCALE, 1.0);
+        let rim = self.rim();
+        let (left, right) = self.side_room(pane);
+        let place = |at: f32, lo: f32, hi: f32, before: f32, after: f32| {
+            let (lo, hi) = (lo + rim + before, hi - rim - after);
+            if lo > hi {
+                (lo + hi) * 0.5
+            } else {
+                at.clamp(lo, hi)
+            }
+        };
+        self.center = Vec2::new(
+            place(self.center.x, pane.min.x, pane.max.x, left, right),
+            place(
+                self.center.y,
+                pane.min.y,
+                pane.max.y,
+                TITLE_ROOM,
+                LABEL_ROOM,
+            ),
+        );
+    }
+
+    /// Fewest lines the list is to show: all of a short one. A list with a
+    /// row that opens may grow, and is given the room beforehand, so it
+    /// stays where it is when it does.
+    fn least_lines(&self) -> usize {
+        if self.rows.iter().any(|row| row.open.is_some()) {
+            LIST_LEAST
+        } else {
+            self.list_lines().min(LIST_LEAST)
+        }
+    }
+
+    /// Whether the list, if there is one, has room for its fewest lines.
+    fn listed_well(&self) -> bool {
+        let Some((least, pane)) = self.list_needs() else {
+            return true;
+        };
+        let (under, over) = self.list_room(pane);
+        under.max(over) >= least || self.list_beside(pane).is_some()
+    }
+
+    /// The fewest lines of the list and the pane it is in; `None` where it
+    /// has all the room it wants or does not show.
+    fn list_needs(&self) -> Option<(usize, Rect)> {
+        if !self.path.is_empty() || self.rows.is_empty() {
+            return None;
+        }
+        Some((self.least_lines(), self.bounds?))
+    }
+
+    /// Moves the wheel up or down as little as gives the list its fewest
+    /// lines under or over it. Where the pane is too low for that the wheel
+    /// goes aside and the list stands beside it, and where it is too narrow
+    /// as well the wheel is drawn smaller.
+    fn make_room(&mut self, pane: Rect) {
+        let least = self.least_lines();
+        let before = self.center;
+        let up_or_down = |menu: &MarkingMenu| {
+            let rim = menu.rim();
+            let list = list_height(least) + LIST_EDGE;
+            let highest = pane.min.y + rim + TITLE_ROOM;
+            let lowest = pane.max.y - rim - LABEL_ROOM;
+            let under = pane.max.y - list - LIST_BELOW - rim;
+            let over = pane.min.y + list + LIST_ABOVE + rim;
+            // Half a pixel, so the room is not a rounding short of it.
+            let near = |y: f32| (y - before.y).abs();
+            let under = (under >= highest).then(|| under.min(before.y).max(highest) - 0.5);
+            let over = (over <= lowest).then(|| over.max(before.y).min(lowest) + 0.5);
+            match (under, over) {
+                (Some(a), Some(b)) => Some(if near(a) <= near(b) { a } else { b }),
+                (a, b) => a.or(b),
+            }
+        };
+        if let Some(y) = up_or_down(self) {
+            self.center.y = y;
+            return;
+        }
+        let rim = self.rim();
+        let (left, right) = self.side_room(pane);
+        let beside = LIST_WIDTH + LIST_EDGE;
+        if 2.0 * rim + left + right + beside <= pane.width() {
+            // The list goes to the side the wheel has to move least for.
+            let first = pane.max.x - beside - right - rim;
+            let last = pane.min.x + beside + left + rim;
+            let x = self.center.x;
+            self.center.x = if (x - first).max(0.0) <= (last - x).max(0.0) {
+                x.min(first)
+            } else {
+                x.max(last)
+            };
+            return;
+        }
+        let list = list_height(least) + LIST_EDGE;
+        let room = pane.height() - TITLE_ROOM - LIST_BELOW - list - 1.0;
+        self.settle_in(pane, room / (2.0 * self.radius));
+        if let Some(y) = up_or_down(self) {
+            self.center.y = y;
+        }
+    }
+
+    /// The room for labels at the wheel's left and right: what neither side
+    /// can have whole is shared.
+    fn side_room(&self, pane: Rect) -> (f32, f32) {
+        let (left, right) = self.label_room();
+        let spare = (pane.width() - 2.0 * self.rim()).max(0.0);
+        let half = spare * 0.5;
+        (
+            left.min(half.max(spare - right)),
+            right.min(half.max(spare - left)),
+        )
+    }
+
+    /// How many lines of the list there is room for under the wheel, and
+    /// over it.
+    fn list_room(&self, pane: Rect) -> (usize, usize) {
+        let below = self.center.y + self.span(0).1 + LIST_BELOW;
+        let above = self.center.y - self.span(0).1 - LIST_ABOVE;
+        (
+            list_fits(pane.max.y - LIST_EDGE - below),
+            list_fits(above - pane.min.y - LIST_EDGE),
+        )
+    }
+
+    /// Where the list stands beside the wheel, clear of the labels there,
+    /// and how many lines it shows; `None` without the room.
+    fn list_beside(&self, pane: Rect) -> Option<(Rect, usize)> {
+        let rim = self.span(0).1;
+        let (left, right) = self.side_room(pane);
+        let after = self.center.x + rim + right;
+        let before = self.center.x - rim - left - LIST_WIDTH;
+        // A hair of play: the wheel was put just far enough aside.
+        let x = if after + LIST_WIDTH + LIST_EDGE <= pane.max.x + 0.5 {
+            after
+        } else if before >= pane.min.x + LIST_EDGE - 0.5 {
+            before
+        } else {
+            return None;
+        };
+        let shown = list_fits(pane.height() - 2.0 * LIST_EDGE)
+            .min(self.list_lines())
+            .clamp(1, LIST_ROWS);
+        // It stands as it is with every row closed, and high enough to have
+        // room for one that opens: the rows stay under the pointer then.
+        let lines = self.lines();
+        let closed = lines.iter().filter(|(row, _)| !self.rows[*row].sub).count();
+        let most = if self.rows.iter().any(|row| row.open.is_some()) {
+            LIST_ROWS
+        } else {
+            shown
+        };
+        let y = (self.center.y - list_height(closed.min(LIST_ROWS)) * 0.5)
+            .min(pane.max.y - LIST_EDGE - list_height(most))
+            .max(pane.min.y + LIST_EDGE);
+        Some((Rect::from_xywh(x, y, LIST_WIDTH, list_height(shown)), shown))
+    }
+
+    /// The room the outermost ring's labels need past its rim, at its left
+    /// and at its right, on whichever of its pages needs the most.
+    fn label_room(&self) -> (f32, f32) {
+        let items = self.items_at(self.path.len());
+        let rim = self.rim();
+        let mut room = (SIDE_ROOM, SIDE_ROOM);
+        for page in 0..pages(items.len()) {
+            let wedges = page_of(items, page);
+            let wedge = TAU / wedges.len().max(1) as f32;
+            for (index, each) in wedges.iter().enumerate() {
+                let cos = (index as f32 * wedge - PI * 0.5).cos();
+                let width = font::width(&each.label, LABEL_SIZE);
+                let start = label_start(cos, rim + LABEL_GAP, width);
+                let edge = LABEL_PAD + LABEL_EDGE;
+                room.0 = room.0.max(edge - start - rim);
+                room.1 = room.1.max(start + width + edge - rim);
+            }
+        }
+        room
+    }
+
+    /// The pointer moved to `position`: measured from the press while it is
+    /// held, and on the hub while it is where the wheel moved under it.
+    fn point_at(&mut self, position: Vec2) {
+        if !self.pinned {
+            let along = Vec2::new(position.x + self.slip.x, position.y + self.slip.y);
+            let moved = self.slip != Vec2::default();
+            self.pointer = if moved && self.list_hit(position).is_some() {
+                // A row is aimed at by sight, not by a direction: the one
+                // chosen is the one under the pointer.
+                position
+            } else if moved && (self.list_hit(along).is_some() || self.toward_list(position)) {
+                // Not on the list yet, so still on the wedge it went over.
+                let d = along - self.center;
+                let far = d.length().max(1.0);
+                let by = far.min(self.rim()) / far;
+                Vec2::new(self.center.x + d.x * by, self.center.y + d.y * by)
+            } else {
+                along
+            };
+        } else if self.still.is_some_and(|at| at.distance(position) < STILL) {
+            self.pointer = self.center;
+        } else {
+            self.still = None;
+            self.pointer = position;
+        }
+    }
+
+    /// The menu stays open with nothing held, the pointer at `position`.
+    /// The wheel may have moved under it, and then it is on the hub until
+    /// it moves: what is under it was not what it pointed at.
+    fn settle(&mut self, position: Vec2) {
+        self.turned = false;
+        if self.pinned && !self.listed_well() {
+            // Back from a ring that had moved the wheel to where the list
+            // has no room.
+            self.fit();
+        }
+        if self.pinned && std::mem::take(&mut self.moved) {
+            self.slip = Vec2::default();
+            // On a row it is on what it chose.
+            if self.list_hit(position).is_none() {
+                self.still = Some(position);
+                self.pointer = self.center;
+            }
         }
     }
 
@@ -399,9 +796,21 @@ impl MarkingMenu {
             Some(rows[at].id.clone())
         };
         let fresh = opened(&rows).filter(|id| opened(&self.rows).as_ref() != Some(id));
+        let was = self.row_at(self.pointer);
         self.rows = rows;
         if fresh.is_some() {
             self.reveal_open();
+        }
+        if was.is_some() && self.row_at(self.pointer) != was {
+            self.swapped = Some((self.pointer, std::time::Instant::now()));
+        }
+    }
+
+    /// The id of the list's row at `point`.
+    fn row_at(&self, point: Vec2) -> Option<String> {
+        match self.list_hit(point)? {
+            ListHit::Row(index) | ListHit::Dot(index) => Some(self.rows[index].id.clone()),
+            ListHit::Panel => None,
         }
     }
 
@@ -435,9 +844,13 @@ impl MarkingMenu {
         &self.rows
     }
 
-    /// The first ring's wedges, as folded.
-    pub fn wedges(&self) -> &[MenuItem] {
-        &self.root
+    /// The ids of the wedges the first ring shows.
+    pub fn wedges(&self) -> Vec<&str> {
+        self.ring_at(0)
+            .iter()
+            .filter(|wedge| !wedge.blank)
+            .map(|wedge| wedge.id)
+            .collect()
     }
 
     /// The list's lines: each a row, or two half-width rows side by side.
@@ -471,16 +884,17 @@ impl MarkingMenu {
     }
 
     /// Where the list is drawn and how many lines it shows: under the
-    /// wheel, above it when the pane has no room below, and never off the
-    /// pane. `None` when there is no list or a nested ring is open.
+    /// wheel, above it when the pane has no room below, beside it when there
+    /// is next to none above either, and never off the pane. `None` when
+    /// there is no list or a nested ring is open.
     pub fn list_rect(&self) -> Option<(Rect, usize)> {
         if !self.path.is_empty() || self.rows.is_empty() {
             return None;
         }
         let want = self.list_lines().min(LIST_ROWS);
-        let height = |rows: usize| rows as f32 * LIST_ROW + 2.0 * LIST_PAD;
-        let below = self.center.y + self.radius + LIST_BELOW;
-        let above = self.center.y - self.radius - LIST_ABOVE;
+        let height = list_height;
+        let below = self.center.y + self.span(0).1 + LIST_BELOW;
+        let above = self.center.y - self.span(0).1 - LIST_ABOVE;
         let mut x = self.center.x - LIST_WIDTH * 0.5;
         let (y, shown) = match self.bounds {
             None => (below, want),
@@ -488,9 +902,12 @@ impl MarkingMenu {
                 x = x
                     .min(pane.max.x - LIST_WIDTH - LIST_EDGE)
                     .max(pane.min.x + LIST_EDGE);
-                let fits = |room: f32| ((room - 2.0 * LIST_PAD) / LIST_ROW).floor().max(0.0);
-                let under = fits(pane.max.y - LIST_EDGE - below) as usize;
-                let over = fits(above - pane.min.y - LIST_EDGE) as usize;
+                let (under, over) = self.list_room(pane);
+                if under.max(over) < self.least_lines() {
+                    if let Some(beside) = self.list_beside(pane) {
+                        return Some(beside);
+                    }
+                }
                 if under >= want {
                     (below, want)
                 } else if over >= want {
@@ -509,7 +926,7 @@ impl MarkingMenu {
     /// still inside its radius.
     fn list_hit(&self, point: Vec2) -> Option<ListHit> {
         let (rect, shown) = self.list_rect()?;
-        if point.distance(self.center) <= self.radius || !rect.contains(point) {
+        if point.distance(self.center) <= self.span(0).1 || !rect.contains(point) {
             return None;
         }
         let line = ((point.y - rect.min.y - LIST_PAD) / LIST_ROW).floor();
@@ -549,6 +966,16 @@ impl MarkingMenu {
         let Some((rect, _)) = self.list_rect() else {
             return false;
         };
+        if rect.min.x > self.center.x || rect.max.x < self.center.x {
+            // Beside the wheel, the way there is across.
+            let (left, right) = if rect.min.x > self.center.x {
+                (self.center.x, rect.max.x)
+            } else {
+                (rect.min.x, self.center.x)
+            };
+            let (top, foot) = (rect.min.y.min(self.center.y), rect.max.y.max(self.center.y));
+            return point.x >= left && point.x <= right && point.y >= top && point.y <= foot;
+        }
         let (lo, hi) = if rect.min.y > self.center.y {
             (self.center.y, rect.max.y)
         } else {
@@ -592,6 +1019,8 @@ impl MarkingMenu {
     /// turns the wheel to reach it. `None` for what is not there.
     pub fn target(&mut self, what: &str) -> Option<Vec2> {
         let (kind, name) = what.split_once(':')?;
+        // A row asked for by its name is meant, wherever it stands.
+        self.swapped = None;
         if kind == "wedge" {
             // The outermost ring first: it is the one that was just opened.
             let (level, index) = (0..=self.path.len()).rev().find_map(|level| {
@@ -639,19 +1068,67 @@ impl MarkingMenu {
         self.pinned
     }
 
-    /// The outermost ring: the one last opened.
-    fn ring(&self) -> &[MenuItem] {
+    /// The wedges of the outermost ring: the one last opened.
+    fn ring(&self) -> Vec<Wedge<'_>> {
         self.ring_at(self.path.len())
     }
 
-    /// The items of ring `level`: 0 is the first, round the hub, and each
-    /// one after it is what the open wedge of the ring before holds.
-    fn ring_at(&self, level: usize) -> &[MenuItem] {
+    /// The wedges ring `level` shows, on the page it is on.
+    fn ring_at(&self, level: usize) -> Vec<Wedge<'_>> {
+        page_of(self.items_at(level), self.page(level))
+    }
+
+    /// The items of ring `level`, on all its pages: 0 is the first, round
+    /// the hub, and each one after it is what the open wedge of the ring
+    /// before holds.
+    fn items_at(&self, level: usize) -> &[MenuItem] {
         let mut items: &[MenuItem] = &self.root;
         for index in self.path.iter().take(level) {
             items = &items[*index].children;
         }
         items
+    }
+
+    /// The page ring `level` is on, from 0.
+    fn page(&self, level: usize) -> usize {
+        self.pages.get(level).copied().unwrap_or(0)
+    }
+
+    /// Closes the rings past `level`, which stays on its page.
+    fn close_past(&mut self, level: usize) {
+        self.path.truncate(level);
+        self.pages.truncate(level + 1);
+    }
+
+    /// Opens the ring of item `index` of the outermost ring round it.
+    fn open_ring(&mut self, index: usize) {
+        self.pages.resize(self.path.len() + 1, 0);
+        self.path.push(index);
+        self.fit();
+    }
+
+    /// Turns the outermost ring to its next page, after the last to the
+    /// first. The wheel stays where it is.
+    fn next_page(&mut self) {
+        let level = self.path.len();
+        let count = pages(self.items_at(level).len());
+        self.pages.resize(level + 1, 0);
+        self.pages[level] = (self.pages[level] + 1) % count;
+    }
+
+    /// Goes back a page of the outermost ring, else closes that ring.
+    /// Returns whether there was anything to go back from.
+    fn go_back(&mut self) -> bool {
+        let level = self.path.len();
+        if self.page(level) > 0 {
+            self.pages[level] -= 1;
+            true
+        } else if level > 0 {
+            self.close_past(level - 1);
+            true
+        } else {
+            false
+        }
     }
 
     /// How many rings are showing.
@@ -661,12 +1138,10 @@ impl MarkingMenu {
 
     /// The radii ring `level` lies between.
     fn span(&self, level: usize) -> (f32, f32) {
+        let rim = |level: usize| (self.radius + level as f32 * RING_BAND) * self.scale;
         match level {
-            0 => (self.dead_zone, self.radius),
-            _ => (
-                self.radius + (level - 1) as f32 * RING_BAND,
-                self.radius + level as f32 * RING_BAND,
-            ),
+            0 => (self.dead_zone, rim(0)),
+            _ => (rim(level - 1), rim(level)),
         }
     }
 
@@ -702,7 +1177,7 @@ impl MarkingMenu {
     /// dead zone and on no ring inside that one.
     pub fn highlighted(&self) -> Option<usize> {
         let (level, index) = self.hot()?;
-        (level == self.path.len()).then_some(index)
+        (level == self.path.len() && !self.ring()[index].blank).then_some(index)
     }
 
     /// Whether the pointer is well outside the wheel and its labels.
@@ -721,7 +1196,7 @@ impl MarkingMenu {
             ids.push(ring[*index].id.clone());
             ring = &ring[*index].children;
         }
-        self.root = folded(items);
+        self.root = items;
         let mut ring: &[MenuItem] = &self.root;
         let mut path = Vec::new();
         for id in &ids {
@@ -734,14 +1209,21 @@ impl MarkingMenu {
             path.push(index);
             ring = &ring[index].children;
         }
+        self.close_past(path.len());
         self.path = path;
+        // A ring that has got shorter shows its last page.
+        for level in 0..self.pages.len() {
+            let last = pages(self.items_at(level).len()) - 1;
+            self.pages[level] = self.pages[level].min(last);
+        }
     }
 
     /// Picks a wedge of ring `level`. The rings past that one close first;
     /// the wedge whose ring was open only closes it.
     fn pick_at(&mut self, level: usize, index: usize) -> MenuOutcome {
-        let was_open = self.path.get(level) == Some(&index);
-        self.path.truncate(level);
+        let item = self.ring_at(level)[index].item;
+        let was_open = item.is_some() && self.path.get(level).copied() == item;
+        self.close_past(level);
         if was_open {
             self.pointer = self.center;
             return MenuOutcome::Open;
@@ -749,17 +1231,90 @@ impl MarkingMenu {
         self.pick(index)
     }
 
-    /// Picks a wedge of the outermost ring, or opens its ring round it.
+    /// Picks a wedge of the outermost ring: turns its page, or opens the
+    /// wedge's ring round it.
     fn pick(&mut self, index: usize) -> MenuOutcome {
-        if self.ring()[index].stays {
-            self.pinned = true;
-            MenuOutcome::Applied(self.ring()[index].id.clone())
-        } else if self.ring()[index].children.is_empty() {
-            MenuOutcome::Chosen(self.ring()[index].id.clone())
-        } else {
-            self.path.push(index);
-            self.pointer = self.center;
-            MenuOutcome::Open
+        let ring = self.ring();
+        let wedge = &ring[index];
+        let id = wedge.id.to_string();
+        match wedge.item {
+            None if wedge.blank => MenuOutcome::Open,
+            None => {
+                self.next_page();
+                MenuOutcome::Open
+            }
+            Some(_) if wedge.stays => {
+                self.pinned = true;
+                MenuOutcome::Applied(id)
+            }
+            Some(_) if !wedge.opens => MenuOutcome::Chosen(id),
+            Some(item) => {
+                self.open_ring(item);
+                self.pointer = self.center;
+                MenuOutcome::Open
+            }
+        }
+    }
+
+    /// Follows a held pointer over the rings: back on another wedge of an
+    /// inner ring, what was open past it closes, and out through a wedge
+    /// that holds more, its ring opens or the page turns.
+    fn track(&mut self) {
+        let Some((level, index)) = self.hot() else {
+            self.turned = false;
+            return;
+        };
+        let wedge = &self.ring_at(level)[index];
+        let (item, opens, blank) = (wedge.item, wedge.opens, wedge.blank);
+        if self.path.get(level).is_some_and(|open| Some(*open) != item) {
+            self.close_past(level);
+        }
+        let flicked_out = self.pointer.distance(self.center) > self.span(level).1;
+        if !flicked_out {
+            self.turned = false;
+        } else if level == self.path.len() && !self.toward_list(self.pointer) {
+            match item {
+                Some(item) if opens => self.open_ring(item),
+                None if !self.turned && !blank => {
+                    self.next_page();
+                    self.turned = true;
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// The held pointer was let go of.
+    fn release(&mut self) -> MenuOutcome {
+        if let Some(hit) = self.list_hit(self.pointer) {
+            return self.choose(hit);
+        }
+        match self.hot() {
+            Some(_) if self.pinned && self.beyond() => MenuOutcome::Dismissed,
+            Some((level, index)) => {
+                let wedge = &self.ring_at(level)[index];
+                let (item, opens, blank) = (wedge.item, wedge.opens, wedge.blank);
+                if !self.pinned && (opens || item.is_none()) {
+                    // Let go on a wedge with a ring or a page behind it:
+                    // that opens and waits for a tap.
+                    self.pinned = true;
+                    self.close_past(level);
+                    match item {
+                        Some(item) => self.open_ring(item),
+                        None if !self.turned && !blank => self.next_page(),
+                        None => {}
+                    }
+                    return MenuOutcome::Open;
+                }
+                self.pick_at(level, index)
+            }
+            None if self.still.is_some() => MenuOutcome::Open,
+            // Let go on the hub of the first ring: stay open.
+            None if self.path.is_empty() && !self.pinned => {
+                self.pinned = true;
+                MenuOutcome::Open
+            }
+            None => MenuOutcome::Dismissed,
         }
     }
 
@@ -767,66 +1322,50 @@ impl MarkingMenu {
     pub fn handle(&mut self, gesture: &Gesture) -> MenuOutcome {
         match gesture {
             Gesture::MenuTrack { position } => {
-                self.pointer = *position;
-                if let Some((level, index)) = self.hot() {
-                    // Back on another wedge of an inner ring: what was
-                    // open past it closes.
-                    if self.path.get(level).is_some_and(|open| *open != index) {
-                        self.path.truncate(level);
-                    }
-                    let flicked_out = self.pointer.distance(self.center) > self.span(level).1;
-                    if level == self.path.len()
-                        && flicked_out
-                        && !self.ring()[index].children.is_empty()
-                        && !self.toward_list(self.pointer)
-                    {
-                        self.path.push(index);
-                    }
-                }
+                self.point_at(*position);
+                self.track();
                 MenuOutcome::Open
             }
             Gesture::MenuRelease { position } => {
-                self.pointer = *position;
-                if let Some(hit) = self.list_hit(*position) {
-                    return self.choose(hit);
-                }
-                match self.hot() {
-                    Some((level, index)) => {
-                        let leaf = self.ring_at(level)[index].children.is_empty();
-                        if leaf || (self.pinned && !self.beyond()) {
-                            self.pick_at(level, index)
-                        } else {
-                            MenuOutcome::Dismissed
-                        }
-                    }
-                    // Let go on the hub of the first ring: stay open.
-                    None if self.path.is_empty() && !self.pinned => {
-                        self.pinned = true;
-                        MenuOutcome::Open
-                    }
-                    None => MenuOutcome::Dismissed,
-                }
+                self.point_at(*position);
+                let outcome = self.release();
+                self.settle(*position);
+                outcome
             }
             Gesture::Hover { position, .. } if self.pinned => {
-                self.pointer = *position;
+                self.point_at(*position);
                 MenuOutcome::Open
             }
             Gesture::Tap { position, .. } if self.pinned => {
-                self.pointer = *position;
+                self.point_at(*position);
+                if self.still.take().is_some() {
+                    // On what the wheel moved there, which nothing has lit
+                    // yet: this tap lights it, and the next one picks it.
+                    self.pointer = *position;
+                    return MenuOutcome::Open;
+                }
+                if self.swapped.is_some_and(|(at, since)| {
+                    at.distance(*position) < STILL && since.elapsed() < DOUBLE
+                }) {
+                    return MenuOutcome::Open;
+                }
                 if let Some(hit) = self.list_hit(*position) {
                     return self.choose(hit);
                 }
-                match self.hot() {
+                let outcome = match self.hot() {
                     Some(_) if self.beyond() => MenuOutcome::Dismissed,
                     Some((level, index)) => self.pick_at(level, index),
-                    None if self.path.pop().is_some() => MenuOutcome::Open,
+                    None if self.go_back() => MenuOutcome::Open,
                     None => MenuOutcome::Dismissed,
-                }
+                };
+                self.settle(*position);
+                outcome
             }
             Gesture::Scroll { lines, .. } => {
                 // Wheel up brings the rows above into view. A trackpad
                 // sends fractions of a line, which add up to rows.
-                self.wheel -= lines * LIST_WHEEL_ROWS;
+                let shown = self.list_rect().map_or(0, |(_, shown)| shown);
+                self.wheel -= lines * wheel_step(shown);
                 let whole = self.wheel.trunc();
                 self.wheel -= whole;
                 self.scroll_list(whole as i64);
@@ -835,6 +1374,7 @@ impl MarkingMenu {
             Gesture::DragBegin { point, .. }
                 if self.pinned && self.list_hit(point.position).is_some() =>
             {
+                self.still = None;
                 self.pointer = point.position;
                 self.pull = Some((point.position.y, self.list_top()));
                 MenuOutcome::Open
@@ -1026,6 +1566,43 @@ impl MarkingMenu {
         }
     }
 
+    /// A label at `reach` from the centre towards `cos`, and where it
+    /// starts: inside the pane, and shortened where even that has no room
+    /// for all of it.
+    fn label_at(&self, cos: f32, reach: f32, label: &str) -> (String, f32) {
+        let start =
+            |label: &str| self.center.x + label_start(cos, reach, font::width(label, LABEL_SIZE));
+        let Some(pane) = self.bounds else {
+            return (label.to_string(), start(label));
+        };
+        let edge = LABEL_PAD + LABEL_EDGE;
+        let (lo, hi) = (pane.min.x + edge, pane.max.x - edge);
+        let anchor = self.center.x + cos * reach;
+        let room = if cos > 0.3 {
+            hi - anchor
+        } else if cos < -0.3 {
+            anchor - lo
+        } else {
+            hi - lo
+        };
+        // The wheel is placed to leave a label just the room it needs, so
+        // what rounding takes from that must not cut it.
+        let label = font::fit(label, room.max(0.0) + 0.5, LABEL_SIZE);
+        let most = (hi - font::width(&label, LABEL_SIZE)).max(lo);
+        let x = start(&label).clamp(lo, most);
+        (label, x)
+    }
+
+    /// The top of a line of text `size` high, moved from `y` into the pane.
+    fn inside(&self, y: f32, size: f32) -> f32 {
+        match self.bounds {
+            Some(pane) => y
+                .min(pane.max.y - size - 2.0 * LABEL_EDGE)
+                .max(pane.min.y + 2.0 * LABEL_EDGE),
+            None => y,
+        }
+    }
+
     /// Draws the rings: a wedge and an icon for each item, the outermost
     /// ring's labels outside the wheel on their sides, and what the menu is
     /// about above it. A ring with another round it keeps its icons and
@@ -1048,10 +1625,10 @@ impl MarkingMenu {
             list.glass_arc(self.center, inner, outer, 0.0, TAU, &theme::GLASS, layer);
         }
         list.glass_disc(self.center, self.dead_zone, &theme::GLASS_HUB, layer);
-        if self.path.is_empty() {
+        if self.path.is_empty() && self.page(0) == 0 {
             list.disc(self.center, 3.0, theme::LINE, layer + 1);
         } else {
-            // A way back, on the hub once a ring is open.
+            // A way back, on the hub once a ring is open or a page turned.
             let c = self.center;
             let back = [
                 Vec2::new(c.x + 3.0, c.y - 6.0),
@@ -1068,7 +1645,7 @@ impl MarkingMenu {
             let wedge = TAU / items.len() as f32;
             // A sliver between wedges, none when there is only one.
             let gap = if items.len() > 1 {
-                0.025 * self.radius / self.span(level).1
+                0.025 * self.span(0).1 / self.span(level).1
             } else {
                 0.0
             };
@@ -1080,11 +1657,14 @@ impl MarkingMenu {
             for (index, item) in items.iter().enumerate() {
                 let mid = index as f32 * wedge - PI * 0.5;
                 let lit = hot == Some((level, index));
-                let open = self.path.get(level) == Some(&index);
+                let open = item.item.is_some() && self.path.get(level).copied() == item.item;
                 let (a0, a1) = (mid - wedge * 0.5 + gap, mid + wedge * 0.5 - gap);
                 list.arc(self.center, inner, outer, a0, a1, WEDGE, layer);
                 if let Some(arc) = list.prims.last_mut() {
                     arc.stroke = EDGE;
+                }
+                if item.blank {
+                    continue;
                 }
                 if lit || open {
                     // A lozenge of brighter glass, inset from the wedge.
@@ -1097,7 +1677,7 @@ impl MarkingMenu {
                     let (g0, g1) = (a0 + inset, a1 - inset);
                     list.glass_arc(self.center, inner + 2.0, outer - 2.0, g0, g1, glass, layer);
                 }
-                if !item.children.is_empty() && level == last {
+                if (item.opens || item.item.is_none()) && level == last {
                     // A rim marks a wedge with a ring behind it.
                     let rim = if lit { theme::ACTIVE } else { theme::LINE };
                     list.arc(self.center, outer + 3.0, outer + 6.0, a0, a1, rim, layer);
@@ -1111,56 +1691,53 @@ impl MarkingMenu {
                 if level < last {
                     continue;
                 }
-                // The label sits outside the wheel, growing away from it.
-                let size = 13.0;
-                let width = font::width(&item.label, size);
-                let reach = outer + 14.0;
-                let x = self.center.x + cos * reach
-                    - if cos > 0.3 {
-                        0.0
-                    } else if cos < -0.3 {
-                        width
-                    } else {
-                        width * 0.5
-                    };
-                let y = self.center.y + sin * reach - size * 0.5 + sin * size * 0.6;
+                // The label sits outside the wheel, growing away from it as
+                // far as the pane goes.
+                let size = LABEL_SIZE;
+                let reach = outer + LABEL_GAP;
+                let (label, x) = self.label_at(cos, reach, &item.label);
+                let width = font::width(&label, size);
+                let y = self.inside(
+                    self.center.y + sin * reach - size * 0.5 + sin * size * 0.6,
+                    size,
+                );
                 let colour = if lit { theme::ACTIVE } else { theme::TEXT };
-                let plate = Rect::from_xywh(x - 7.0, y - 3.0, width + 14.0, size + 7.0);
+                let plate =
+                    Rect::from_xywh(x - LABEL_PAD, y - 3.0, width + 2.0 * LABEL_PAD, size + 7.0);
                 list.glass_rect(plate, plate.height() * 0.5, &theme::GLASS_PILL, layer);
                 list.text(
                     Vec2::new(x + 1.0, y + 1.0),
                     size,
                     theme::HALO,
-                    &item.label,
+                    &label,
                     layer + 1,
                 );
-                list.text(Vec2::new(x, y), size, colour, &item.label, layer + 1);
+                list.text(Vec2::new(x, y), size, colour, &label, layer + 1);
             }
         }
         // Over the wheel: the wedge of an inner ring under the pointer, whose
         // own label gave way to the ring round it; else the wedge the
         // outermost ring came from; else what the menu is about.
+        let named = |level: usize, item: usize| self.items_at(level)[item].label.clone();
         let heading = match hot.filter(|(level, _)| *level < last) {
-            Some((level, index)) => self.ring_at(level)[index].label.as_str(),
+            Some((level, index)) => self.ring_at(level)[index].label.to_string(),
             None => match self.path.last() {
-                Some(index) => self.ring_at(last - 1)[*index].label.as_str(),
-                None => self.title.as_str(),
+                Some(item) => named(last - 1, *item),
+                None => self.title.clone(),
             },
         };
         if !heading.is_empty() {
-            let size = 13.0;
-            let width = font::width(heading, size);
+            let size = LABEL_SIZE;
             // Clear of the top wedge's own label.
             let lift = 58.0;
-            let at = Vec2::new(
-                self.center.x - width * 0.5,
-                self.center.y - self.rim() - lift,
-            );
+            let (heading, x) = self.label_at(0.0, 0.0, &heading);
+            let width = font::width(&heading, size);
+            let at = Vec2::new(x, self.inside(self.center.y - self.rim() - lift, size));
             let plate = Rect::from_xywh(at.x - 9.0, at.y - 3.0, width + 18.0, size + 7.0);
             list.glass_rect(plate, plate.height() * 0.5, &theme::GLASS_PILL, layer);
             let shade = Vec2::new(at.x + 1.0, at.y + 1.0);
-            list.text(shade, size, theme::HALO, heading, layer + 1);
-            list.text(at, size, theme::ACTIVE, heading, layer + 1);
+            list.text(shade, size, theme::HALO, &heading, layer + 1);
+            list.text(at, size, theme::ACTIVE, &heading, layer + 1);
         }
         if !self.pinned {
             list.polyline(&[self.center, self.pointer], 1.5, theme::ACTIVE, layer + 1);
@@ -1328,6 +1905,63 @@ mod tests {
     }
 
     #[test]
+    fn the_wheel_stays_in_the_pane_and_waits_for_the_pointer() {
+        let pane = Rect::from_xywh(0.0, 0.0, 1000.0, 700.0);
+        let mut m = menu();
+        m.center = Vec2::new(4.0, 4.0);
+        m.pointer = m.center;
+        m.bounds = Some(pane);
+        m.fit();
+        let at = m.center;
+        assert!(at.x - m.radius >= SIDE_ROOM && at.y - m.radius >= TITLE_ROOM);
+        // Still by the corner: on the hub, whatever lies that way.
+        m.handle(&Gesture::MenuTrack {
+            position: Vec2::new(10.0, 14.0),
+        });
+        assert_eq!(m.highlighted(), None);
+        assert_eq!(m.rings(), 1);
+        // Let go there and it stays open.
+        let mut left = m.clone();
+        let release = Gesture::MenuRelease {
+            position: Vec2::new(10.0, 14.0),
+        };
+        assert_eq!(left.handle(&release), MenuOutcome::Open);
+        assert!(left.pinned());
+        // Dragged down from where it was pressed, the wedge below is lit.
+        m.handle(&Gesture::MenuTrack {
+            position: Vec2::new(4.0, 64.0),
+        });
+        assert_eq!(m.highlighted(), Some(2));
+        // A ring opened by an edge moves the wheel to fit it.
+        let mut m = menu();
+        m.center = Vec2::new(990.0, 350.0);
+        m.pointer = m.center;
+        m.bounds = Some(pane);
+        m.fit();
+        m.pinned = true;
+        let space = m.target("wedge:space").unwrap();
+        let tap = Gesture::Tap {
+            device: ovrig_types::PointerDevice::Mouse,
+            position: space,
+            modifiers: Default::default(),
+        };
+        assert_eq!(m.handle(&tap), MenuOutcome::Open);
+        assert_eq!(m.rings(), 2);
+        assert!(m.center.x + m.rim() + SIDE_ROOM <= pane.max.x);
+    }
+
+    #[test]
+    fn letting_go_on_a_wedge_with_a_ring_opens_it() {
+        let mut m = menu();
+        let space = m.target("wedge:space").unwrap();
+        m.handle(&Gesture::MenuTrack { position: space });
+        assert_eq!(m.rings(), 1);
+        let up = Gesture::MenuRelease { position: space };
+        assert_eq!(m.handle(&up), MenuOutcome::Open);
+        assert!(m.pinned() && m.rings() == 2);
+    }
+
+    #[test]
     fn wedges_go_clockwise_from_the_top() {
         let mut m = menu();
         m.handle(&Gesture::MenuTrack {
@@ -1407,22 +2041,242 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_long_menu_folds_into_rings_of_eight() {
-        let items: Vec<MenuItem> = (0..19)
-            .map(|i| MenuItem::new(&format!("tool.{i}"), "x"))
+    fn long(count: usize) -> MarkingMenu {
+        let items: Vec<MenuItem> = (0..count)
+            .map(|i| MenuItem::new(&format!("tool.{i}"), &format!("Tool {i}")))
             .collect();
-        let m = MarkingMenu::open(items, Vec2::new(0.0, 0.0));
-        assert_eq!(m.ring().len(), MAX_WEDGES);
-        let more = &m.ring()[MAX_WEDGES - 1];
-        assert_eq!((more.id.as_str(), more.icon), ("more", Icon::More));
-        assert_eq!(more.children.len(), MAX_WEDGES);
-        assert_eq!(more.children[MAX_WEDGES - 1].children.len(), 5);
-        let short = MarkingMenu::open(vec![MenuItem::new("a", "A"); 8], Vec2::new(0.0, 0.0));
-        assert!(
-            short.ring().iter().all(|i| i.id == "a"),
-            "eight fit without folding"
+        MarkingMenu::open(items, Vec2::new(200.0, 200.0))
+    }
+
+    #[test]
+    fn more_turns_the_page_of_a_long_ring_in_place() {
+        let mut m = long(46);
+        pin(&mut m);
+        let more = m.target("wedge:more").unwrap();
+        let mut seen = std::collections::BTreeSet::new();
+        let mut labels = Vec::new();
+        for _ in 0..7 {
+            assert_eq!(m.rings(), 1, "no page is a ring of its own");
+            assert_eq!(m.ring().len(), MAX_WEDGES, "every page has as many");
+            seen.extend(m.wedges().iter().map(|id| id.to_string()));
+            labels.push(m.ring()[PAGE].label.to_string());
+            // The same tap again and again: More is where it was.
+            assert_eq!(m.target("wedge:more").unwrap(), more);
+            assert_eq!(tap(&mut m, more.x, more.y), MenuOutcome::Open);
+        }
+        assert_eq!(seen.len(), 47, "every item and More");
+        assert_eq!(
+            (labels[0].as_str(), labels[6].as_str()),
+            ("More 1/7", "More 7/7")
         );
+        assert_eq!(m.page(0), 0, "after the last page comes the first");
+        // The last page's empty places are nothing to light or to choose.
+        m.pages[0] = 6;
+        assert_eq!(
+            m.wedges(),
+            ["tool.42", "tool.43", "tool.44", "tool.45", "more"]
+        );
+        assert_eq!(tap(&mut m, 140.0, 200.0), MenuOutcome::Open);
+        assert_eq!((m.page(0), m.highlighted()), (6, None));
+        m.pages[0] = 0;
+        // The hub goes back a page, and from the first one closes.
+        tap(&mut m, more.x, more.y);
+        tap(&mut m, more.x, more.y);
+        let third = m.target("wedge:tool.14").unwrap();
+        assert_eq!(tap(&mut m, 200.0, 200.0), MenuOutcome::Open);
+        assert_eq!(m.page(0), 1);
+        tap(&mut m, more.x, more.y);
+        assert_eq!(
+            tap(&mut m, third.x, third.y),
+            MenuOutcome::Chosen("tool.14".into())
+        );
+        assert_eq!(long(8).wedges().len(), 8, "eight fit on one page");
+        assert!(!long(8).wedges().contains(&"more"));
+    }
+
+    #[test]
+    fn a_held_pointer_turns_one_page_each_time_it_goes_out_through_more() {
+        let mut m = long(20);
+        let more = m.target("wedge:more").unwrap();
+        let out = Vec2::new(
+            200.0 + (more.x - 200.0) * 2.5,
+            200.0 + (more.y - 200.0) * 2.5,
+        );
+        let track = |m: &mut MarkingMenu, position: Vec2| {
+            m.handle(&Gesture::MenuTrack { position });
+        };
+        track(&mut m, more);
+        assert_eq!(m.page(0), 0);
+        track(&mut m, out);
+        track(&mut m, Vec2::new(out.x - 3.0, out.y));
+        assert_eq!(m.page(0), 1, "past the ring it turns once");
+        track(&mut m, more);
+        track(&mut m, out);
+        assert_eq!(m.page(0), 2);
+        // Let go on the wheel, More turns the page and waits for a tap.
+        let mut m = long(20);
+        track(&mut m, more);
+        let up = Gesture::MenuRelease { position: more };
+        assert_eq!(m.handle(&up), MenuOutcome::Open);
+        assert!(m.pinned() && m.page(0) == 1);
+    }
+
+    #[test]
+    fn a_pointer_that_has_not_moved_chooses_nothing_wherever_it_is_pressed() {
+        let pane = Rect::from_xywh(0.0, 0.0, 900.0, 560.0);
+        for x in (0..=900).step_by(20) {
+            for y in (0..=560).step_by(20) {
+                let press = Vec2::new(x as f32, y as f32);
+                let open = || {
+                    let mut m = menu();
+                    m.center = press;
+                    m.pointer = press;
+                    m.bounds = Some(pane);
+                    m.fit();
+                    m
+                };
+                let mut m = open();
+                m.handle(&Gesture::MenuTrack { position: press });
+                assert_eq!(m.highlighted(), None);
+                let up = Gesture::MenuRelease { position: press };
+                assert_eq!(m.handle(&up), MenuOutcome::Open);
+                assert!(m.pinned());
+                m.handle(&Gesture::Hover {
+                    device: ovrig_types::PointerDevice::Mouse,
+                    position: Vec2::new(press.x + 1.0, press.y),
+                });
+                assert_eq!(m.highlighted(), None);
+                // A tap there only lights what the wheel put under it.
+                if press.distance(m.center) > m.dead_zone {
+                    assert_eq!(tap(&mut m, press.x, press.y), MenuOutcome::Open);
+                }
+                // A flick chooses by its direction from the press.
+                let mut m = open();
+                let down = Vec2::new(press.x + 5.0, press.y + 70.0);
+                m.handle(&Gesture::MenuTrack { position: down });
+                assert_eq!(
+                    m.handle(&Gesture::MenuRelease { position: down }),
+                    MenuOutcome::Chosen("select".into())
+                );
+                // So does one on through the ring that opens.
+                let mut m = open();
+                let right = Vec2::new(press.x + 125.0, press.y);
+                m.handle(&Gesture::MenuTrack { position: right });
+                assert_eq!(m.rings(), 2);
+                let up = Vec2::new(press.x + 10.0, press.y - 150.0);
+                assert_eq!(
+                    m.handle(&Gesture::MenuRelease { position: up }),
+                    MenuOutcome::Chosen("space.world".into())
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_ring_that_moves_the_wheel_waits_for_the_pointer_to_move() {
+        let mut m = menu();
+        m.center = Vec2::new(690.0, 300.0);
+        m.pointer = m.center;
+        m.bounds = Some(Rect::from_xywh(0.0, 0.0, 900.0, 560.0));
+        m.fit();
+        pin_at(&mut m, 690.0, 300.0);
+        let space = m.target("wedge:space").unwrap();
+        assert_eq!(tap(&mut m, space.x, space.y), MenuOutcome::Open);
+        assert!(m.rings() == 2 && m.center.x < 690.0);
+        m.handle(&Gesture::Hover {
+            device: ovrig_types::PointerDevice::Mouse,
+            position: space,
+        });
+        assert_eq!(m.hot(), None, "the second press of a double click is idle");
+        m.handle(&Gesture::Hover {
+            device: ovrig_types::PointerDevice::Mouse,
+            position: Vec2::new(space.x + 8.0, space.y),
+        });
+        assert!(m.hot().is_some());
+    }
+
+    #[test]
+    fn a_wheel_moved_from_the_side_leaves_its_labels_whole() {
+        let pane = Rect::from_xywh(0.3, 27.0, 1599.7, 780.0);
+        for n in 1..40 {
+            let long = "Replace with Wave"[..1 + n % 17].to_string() + &"i".repeat(n / 17);
+            let items: Vec<MenuItem> = (0..8)
+                .map(|i| MenuItem::new(&i.to_string(), &long))
+                .collect();
+            for x in [3.0 + n as f32 * 0.37, 1598.0 - n as f32 * 0.37] {
+                let mut m = MarkingMenu::open(items.clone(), Vec2::new(x, 300.0));
+                m.bounds = Some(pane);
+                m.fit();
+                for cos in [-1.0, 0.0, 1.0] {
+                    let (label, _) = m.label_at(cos, m.rim() + LABEL_GAP, &long);
+                    assert_eq!(label, long, "pressed at {x}, towards {cos}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn three_rings_and_their_labels_fit_a_small_pane() {
+        let leaf = |i: usize| MenuItem::new(&format!("l{i}"), &format!("A rather long name {i}"));
+        let third = MenuItem::submenu("third", "Third", (0..12).map(leaf).collect());
+        let mut second: Vec<MenuItem> = (0..5).map(leaf).collect();
+        second.insert(2, third);
+        let items = vec![
+            MenuItem::new("a", "A"),
+            MenuItem::submenu("second", "Second", second),
+            MenuItem::new("b", "B"),
+        ];
+        let pane = Rect::from_xywh(0.0, 40.0, 900.0, 420.0);
+        for press in [
+            Vec2::new(2.0, 42.0),
+            Vec2::new(898.0, 458.0),
+            Vec2::new(450.0, 250.0),
+        ] {
+            let mut m = MarkingMenu::open(items.clone(), press);
+            m.title = "A control with a name".into();
+            m.bounds = Some(pane);
+            m.fit();
+            pin_at(&mut m, press.x, press.y);
+            for wedge in ["", "wedge:second", "wedge:third"] {
+                if !wedge.is_empty() {
+                    let at = m.target(wedge).unwrap();
+                    m.still = None;
+                    assert_eq!(tap(&mut m, at.x, at.y), MenuOutcome::Open);
+                }
+                let mut list = DrawList::default();
+                m.draw(&mut list, 30);
+                for prim in list.prims.iter().filter(|p| p.kind == PrimKind::GlassRect) {
+                    let [x, y, w, h] = prim.bounds;
+                    let rect = Rect::from_xywh(x, y, w, h);
+                    assert!(
+                        rect.min.x >= pane.min.x
+                            && rect.max.x <= pane.max.x
+                            && rect.min.y >= pane.min.y
+                            && rect.max.y <= pane.max.y,
+                        "{wedge}: {rect:?}"
+                    );
+                }
+                assert!(m.center.x - m.rim() >= pane.min.x && m.center.x + m.rim() <= pane.max.x);
+                assert!(m.center.y - m.rim() >= pane.min.y && m.center.y + m.rim() <= pane.max.y);
+                assert!(
+                    !list.text.contains('\u{2026}'),
+                    "there is room for every label whole"
+                );
+            }
+        }
+        // A name wider than the pane leaves room for is cut, and says so.
+        let mut m = MarkingMenu::open(
+            vec![
+                MenuItem::new("a", "A"),
+                MenuItem::new("n", &"name ".repeat(40)),
+            ],
+            Vec2::new(450.0, 250.0),
+        );
+        m.bounds = Some(pane);
+        m.fit();
+        let mut list = DrawList::default();
+        m.draw(&mut list, 30);
+        assert!(list.text.contains('\u{2026}'));
     }
 
     #[test]
@@ -1639,8 +2493,12 @@ mod tests {
     }
 
     fn pin(m: &mut MarkingMenu) {
+        pin_at(m, 201.0, 201.0);
+    }
+
+    fn pin_at(m: &mut MarkingMenu, x: f32, y: f32) {
         m.handle(&Gesture::MenuRelease {
-            position: Vec2::new(201.0, 201.0),
+            position: Vec2::new(x, y),
         });
         assert!(m.pinned());
     }
@@ -1677,6 +2535,76 @@ mod tests {
     }
 
     #[test]
+    fn a_list_shows_three_rows_and_the_wheel_shows_each_row_in_a_small_pane() {
+        // The panes of windows 760x520, 900x560 and 760x600 or so, and one
+        // that is only narrow.
+        for (width, height) in [
+            (760.0, 330.0),
+            (760.0, 372.0),
+            (900.0, 400.0),
+            (600.0, 372.0),
+            (600.0, 460.0),
+            (420.0, 700.0),
+        ] {
+            let pane = Rect::from_xywh(0.0, 27.0, width, height);
+            for (u, v) in [(0.5, 0.5), (0.02, 0.98), (0.98, 0.02), (0.3, 0.7)] {
+                let press = Vec2::new(pane.min.x + u * width, pane.min.y + v * height);
+                let mut m = MarkingMenu::open(menu().root, press);
+                m.set_rows(rows(9));
+                m.bounds = Some(pane);
+                m.fit();
+                let what = format!("{width}x{height} at {press:?}");
+                let (rect, shown) = m.list_rect().unwrap();
+                assert!(shown >= 3, "{what}: {shown} rows");
+                assert!(
+                    rect.min.x >= pane.min.x
+                        && rect.max.x <= pane.max.x
+                        && rect.min.y >= pane.min.y
+                        && rect.max.y <= pane.max.y,
+                    "{what}: {rect:?}"
+                );
+                let rim = m.rim();
+                assert!(m.center.x - rim >= pane.min.x && m.center.x + rim <= pane.max.x);
+                assert!(m.center.y - rim >= pane.min.y && m.center.y + rim <= pane.max.y);
+                let near = Vec2::new(
+                    m.center.x.clamp(rect.min.x, rect.max.x),
+                    m.center.y.clamp(rect.min.y, rect.max.y),
+                );
+                assert!(near.distance(m.center) > rim, "{what}: over the wheel");
+                // A held pointer reaches a row without opening a ring.
+                let to = m.target("row:op0").unwrap();
+                let slip = m.center - press;
+                for step in 1..=40 {
+                    let t = step as f32 / 40.0;
+                    let at = Vec2::new(
+                        press.x + (to.x - press.x) * t,
+                        press.y + (to.y - press.y) * t,
+                    );
+                    m.handle(&Gesture::MenuTrack { position: at });
+                    assert!(m.path.is_empty(), "{what}, moved {slip:?}, opened a ring");
+                }
+                // Each notch leaves a row of what showed before in view.
+                pin_at(&mut m, to.x, to.y);
+                let last = m.list_lines() - shown;
+                for _ in 0..40 {
+                    let top = m.list_top();
+                    m.handle(&Gesture::Scroll {
+                        position: to,
+                        lines: -1.0,
+                    });
+                    let by = m.list_top() - top;
+                    assert!(by < shown && (by >= 1 || top == last), "{what}: {by}");
+                }
+                assert_eq!(m.list_top(), last);
+            }
+        }
+        assert_eq!(
+            [0, 1, 2, 3, 4, 10].map(wheel_step),
+            [1.0, 1.0, 1.0, 2.0, 3.0, 3.0]
+        );
+    }
+
+    #[test]
     fn dragging_from_the_hub_onto_a_row_and_letting_go_chooses_it() {
         let mut m = listed(3);
         // The last row is a plain command: it closes the menu.
@@ -1703,6 +2631,56 @@ mod tests {
     }
 
     #[test]
+    fn the_row_chosen_is_the_one_under_the_pointer_also_where_the_wheel_moved() {
+        let pane = Rect::from_xywh(0.0, 0.0, 900.0, 700.0);
+        for press in [
+            Vec2::new(4.0, 300.0),
+            Vec2::new(896.0, 4.0),
+            Vec2::new(450.0, 690.0),
+            Vec2::new(4.0, 696.0),
+        ] {
+            for name in ["row:row2", "row:row4", "dot:row0"] {
+                let mut m = MarkingMenu::open(
+                    vec![
+                        MenuItem::submenu("up", "Up", vec![MenuItem::new("a", "A")]),
+                        MenuItem::submenu("down", "Down", vec![MenuItem::new("b", "B")]),
+                    ],
+                    press,
+                );
+                m.bounds = Some(pane);
+                let mut rows: Vec<MenuRow> = (0..5)
+                    .map(|i| MenuRow::new(&format!("id{i}"), &format!("row{i}")))
+                    .collect();
+                rows[0] = rows[0].clone().state(true).toggling("dot").staying();
+                m.set_rows(rows);
+                m.fit();
+                assert!(m.slip != Vec2::default(), "{press:?} moves the wheel");
+                let to = m.target(name).unwrap();
+                for step in 1..=40 {
+                    let t = step as f32 / 40.0;
+                    let at = Vec2::new(
+                        press.x + (to.x - press.x) * t,
+                        press.y + (to.y - press.y) * t,
+                    );
+                    m.handle(&Gesture::MenuTrack { position: at });
+                    assert!(m.path.is_empty(), "{press:?} to {name} opened a ring");
+                    let on = m.highlighted_row().is_some();
+                    assert!(!on || m.list_hit(at).is_some(), "lit from afar");
+                }
+                let outcome = m.handle(&Gesture::MenuRelease { position: to });
+                if name.starts_with("dot") {
+                    assert_eq!(outcome, MenuOutcome::Applied("dot".into()));
+                    // And a tap without moving flips it again.
+                    assert_eq!(tap(&mut m, to.x, to.y), MenuOutcome::Applied("dot".into()));
+                } else {
+                    let id = name.replace("row:row", "id");
+                    assert_eq!(outcome, MenuOutcome::Chosen(id), "{press:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn a_wedge_with_a_ring_does_not_open_on_the_way_to_the_list() {
         let ring = |id: &str| MenuItem::submenu(id, id, vec![MenuItem::new("x", "X")]);
         let mut m = MarkingMenu::open(vec![ring("up"), ring("down")], Vec2::new(200.0, 200.0));
@@ -1717,6 +2695,56 @@ mod tests {
         });
         assert_eq!(m.path, vec![1]);
         assert_eq!(m.list_rect(), None);
+    }
+
+    #[test]
+    fn a_double_click_on_a_folded_row_is_not_for_what_unfolds_under_it() {
+        let list = |open: bool| {
+            let mut rows: Vec<MenuRow> = (0..8)
+                .map(|i| {
+                    MenuRow::new(&format!("select.{i}"), "op")
+                        .staying()
+                        .opening(false)
+                })
+                .collect();
+            if open {
+                rows[7] = MenuRow::new("select.7", "op").staying().opening(true);
+                let subs = ["remove", "up", "down"];
+                rows.extend(subs.map(|id| MenuRow::new(id, id).sub()));
+            }
+            rows
+        };
+        let mut m = MarkingMenu::open(vec![MenuItem::new("a", "A")], Vec2::new(200.0, 200.0));
+        m.bounds = Some(Rect::from_xywh(0.0, 0.0, 900.0, 560.0));
+        m.set_rows(list(false));
+        m.fit();
+        pin(&mut m);
+        m.scroll_list(20);
+        let (rect, shown) = m.list_rect().unwrap();
+        let line = (7 - m.list_top()) as f32;
+        assert!((line as usize) < shown);
+        let at = Vec2::new(
+            rect.min.x + 150.0,
+            rect.min.y + LIST_PAD + LIST_ROW * (line + 0.5),
+        );
+        assert_eq!(
+            tap(&mut m, at.x, at.y),
+            MenuOutcome::Applied("select.7".into())
+        );
+        m.set_rows(list(true));
+        // The list scrolled: another row is there now, and stays as it is.
+        let now = m.highlighted_row().map(|(row, _)| m.rows()[row].id.clone());
+        assert!(
+            now.is_some() && now.as_deref() != Some("select.7"),
+            "{now:?}"
+        );
+        assert_eq!(tap(&mut m, at.x, at.y), MenuOutcome::Open);
+        assert_eq!(tap(&mut m, at.x + 1.0, at.y), MenuOutcome::Open);
+        // A click somewhere else is for what is there, and so is one later.
+        let up = m.target("row:up").unwrap();
+        assert_eq!(tap(&mut m, up.x, up.y), MenuOutcome::Chosen("up".into()));
+        m.swapped = Some((at, std::time::Instant::now() - DOUBLE));
+        assert_eq!(tap(&mut m, at.x, at.y), MenuOutcome::Chosen(now.unwrap()));
     }
 
     #[test]
@@ -1763,6 +2791,21 @@ mod tests {
             }
         }
         rows
+    }
+
+    #[test]
+    fn a_list_beside_the_wheel_stays_where_it_is_when_a_row_opens() {
+        let mut m = MarkingMenu::open(menu().root, Vec2::new(380.0, 230.0));
+        m.bounds = Some(Rect::from_xywh(0.0, 27.0, 760.0, 397.0));
+        m.set_rows(with_tools(None));
+        m.fit();
+        let (closed, _) = m.list_rect().unwrap();
+        assert!((closed.min.y..closed.max.y).contains(&m.center.y), "beside");
+        for open in 0..6 {
+            m.set_rows(with_tools(Some(open)));
+            assert_eq!(m.list_rect().unwrap().0.min.y, closed.min.y);
+            assert_eq!(m.list_top(), 0);
+        }
     }
 
     #[test]

@@ -137,7 +137,7 @@ impl TouchPose {
                     // The control touched is the one that should move the
                     // limb. A limb with nothing to match from stays as it
                     // is, and the control is selected all the same.
-                    let _ = crate::ikfk::present(ctx.scene, ctx.session, &[control]);
+                    crate::ikfk::present_or_say(ctx.scene, ctx.session, &[control]);
                 }
             }
             None => {
@@ -331,6 +331,10 @@ impl Tool for TouchPose {
         &INFO
     }
 
+    fn in_scene(&self) -> bool {
+        true
+    }
+
     fn on_gesture(&mut self, ctx: &mut ToolContext<'_>, gesture: &Gesture) -> Result<bool> {
         if !active(ctx.session) {
             self.hover = None;
@@ -342,7 +346,8 @@ impl Tool for TouchPose {
         }
         match gesture {
             Gesture::Hover { position, .. } => {
-                self.hover = if self.busy || ctx.session.playing {
+                let off = self.busy || ctx.session.playing || ctx.over_panel(*position);
+                self.hover = if off {
                     None
                 } else {
                     self.region_at(ctx, *position)

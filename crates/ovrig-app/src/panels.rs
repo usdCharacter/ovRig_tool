@@ -354,7 +354,7 @@ impl App {
                 true
             }
         };
-        self.launch()?;
+        self.launch_input()?;
         Ok(taken)
     }
 
@@ -459,6 +459,7 @@ mod tests {
             backend: Backend::Null,
             size: (1280, 720),
             workspace: "rig.prim_layer".into(),
+            demo: true,
             ..Options::default()
         };
         App::new(&options).unwrap()

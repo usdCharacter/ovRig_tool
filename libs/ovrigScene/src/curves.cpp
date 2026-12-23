@@ -27,7 +27,7 @@ namespace {
 constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
 // Two keys closer than this are one key to an animator: the least room a
 // moved key keeps from its neighbour when frames are not snapped.
-constexpr double kMinGap = 1e-6;
+constexpr double kMinGap = kSameTime;
 // Slopes this close draw as one line, so the tangents count as locked.
 constexpr double kSlopeEpsilon = 1e-9;
 // Where a key records that its tangents were broken on purpose: two broken
@@ -290,20 +290,6 @@ KnotTimes(const TsSpline &spline)
     return times;
 }
 
-// The op's times that name a key, ascending and once each.
-std::vector<double>
-NamedKeys(const TsSpline &spline, const std::vector<double> &times)
-{
-    std::set<double> named;
-    TsKnot knot;
-    for (const double time : times) {
-        if (std::isfinite(time) && spline.GetKnot(time, &knot)) {
-            named.insert(time);
-        }
-    }
-    return std::vector<double>(named.begin(), named.end());
-}
-
 // The key at `time`, or one within kMinGap of it: a composed layer time
 // scale can put an integer frame a few ulps off.
 bool
@@ -323,6 +309,20 @@ FindKnot(const TsSpline &spline, double time, TsKnot *out)
         }
     }
     return found;
+}
+
+// The times of the keys the op's times name, ascending and once each.
+std::vector<double>
+NamedKeys(const TsSpline &spline, const std::vector<double> &times)
+{
+    std::set<double> named;
+    TsKnot knot;
+    for (const double time : times) {
+        if (std::isfinite(time) && FindKnot(spline, time, &knot)) {
+            named.insert(knot.GetTime());
+        }
+    }
+    return std::vector<double>(named.begin(), named.end());
 }
 
 // A whole frame, halves away from zero, so a slow drag snaps evenly.
@@ -518,7 +518,9 @@ CurveStraight(TsSpline *spline, double from, double to, bool fromEnd,
     if (fromEnd) {
         first.SetPostTanAlgorithm(TsTangentAlgorithmCustom);
         SetPostSlope(&first, chord);
-        if (!(first.GetPostTanWidth() > 0.0)) {
+        // Nor one from a longer segment, which would reach past the far key.
+        const double width = first.GetPostTanWidth();
+        if (!(width > 0.0) || width > span) {
             first.SetPostTanWidth(span / 3.0);
         }
     }
@@ -526,11 +528,65 @@ CurveStraight(TsSpline *spline, double from, double to, bool fromEnd,
     if (toEnd && spline->GetKnot(to, &last)) {
         last.SetPreTanAlgorithm(TsTangentAlgorithmCustom);
         SetPreSlope(&last, chord);
-        if (!(last.GetPreTanWidth() > 0.0)) {
+        const double width = last.GetPreTanWidth();
+        if (!(width > 0.0) || width > span) {
             last.SetPreTanWidth(span / 3.0);
         }
         spline->SetKnot(last);
     }
+}
+
+// Splits the curved segment between two keys at `time`, where either end has
+// a tangent someone shaped: one of those keeps its length whatever comes
+// between, reaches past a key set nearer than that, and bends the curve
+// there. The ends' tangents are shortened so the two halves run as the whole
+// did, and the new key gets the tangents that takes. A value off the curve
+// gets the new key eased tangents instead, since the curve moves there
+// anyway. Returns whether it made the key; between two eased ends, whose
+// tangents fit themselves to their neighbours, it does not.
+bool
+SplitCurve(TsSpline *spline, const TsKnot &before, bool hasBefore,
+           const TsKnot &after, bool hasAfter, double time, double value)
+{
+    if (!hasBefore || !hasAfter ||
+        before.GetNextInterpolation() != TsInterpCurve ||
+        (before.GetPostTanAlgorithm() == TsTangentAlgorithmAutoEase &&
+         after.GetPreTanAlgorithm() == TsTangentAlgorithmAutoEase) ||
+        !spline->CanBreakdown(time) || !spline->Breakdown(time)) {
+        return false;
+    }
+    TsKnot first, knot, last;
+    if (!spline->GetKnot(before.GetTime(), &first) ||
+        !spline->GetKnot(time, &knot) ||
+        !spline->GetKnot(after.GetTime(), &last)) {
+        return false;
+    }
+    const double was = KnotValue(knot);
+    const bool onCurve =
+        std::abs(value - was) <= 1e-6 * std::max(1.0, std::abs(was));
+    const TsTangentAlgorithm own =
+        onCurve ? TsTangentAlgorithmCustom : TsTangentAlgorithmAutoEase;
+    first.SetPostTanAlgorithm(TsTangentAlgorithmCustom);
+    last.SetPreTanAlgorithm(TsTangentAlgorithmCustom);
+    // An eased end eases by its neighbours, of which the new key is one now:
+    // its far side is held where it was, or the segment beyond would move.
+    if (before.GetPreTanAlgorithm() == TsTangentAlgorithmAutoEase) {
+        first.SetPreTanAlgorithm(TsTangentAlgorithmCustom);
+        SetPreSlope(&first, PreSlope(before));
+        first.SetPreTanWidth(before.GetPreTanWidth());
+    }
+    if (after.GetPostTanAlgorithm() == TsTangentAlgorithmAutoEase) {
+        last.SetPostTanAlgorithm(TsTangentAlgorithmCustom);
+        SetPostSlope(&last, PostSlope(after));
+        last.SetPostTanWidth(after.GetPostTanWidth());
+    }
+    knot.SetPreTanAlgorithm(own);
+    knot.SetPostTanAlgorithm(own);
+    SetKnotValue(&knot, value);
+    spline->SetKnot(first);
+    spline->SetKnot(last);
+    spline->SetKnot(knot);
+    return true;
 }
 
 // The knots before and after `time`, where there are any.
@@ -582,14 +638,24 @@ SetTangents(TsSpline *spline, double time, ovrig_tangent_t tangent,
         SetSegments(spline, time, TsInterpLinear, side);
         return;
     }
+    const bool in = side != OVRIG_SIDE_OUT;
+    const bool out = side != OVRIG_SIDE_IN;
+    // A straight segment stays straight at its far end.
+    TsKnot knot, before, after;
+    bool hasBefore = false, hasAfter = false;
+    Neighbours(*spline, time, &before, &hasBefore, &after, &hasAfter);
+    if (in && hasBefore && before.GetNextInterpolation() == TsInterpLinear) {
+        CurveStraight(spline, before.GetTime(), time, true, false);
+    }
+    if (out && hasAfter && spline->GetKnot(time, &knot) &&
+        knot.GetNextInterpolation() == TsInterpLinear) {
+        CurveStraight(spline, time, after.GetTime(), false, true);
+    }
     SetSegments(spline, time, TsInterpCurve, side);
     // Read after the segment writes, or this SetKnot would undo them.
-    TsKnot knot;
     if (!spline->GetKnot(time, &knot)) {
         return;
     }
-    const bool in = side != OVRIG_SIDE_OUT;
-    const bool out = side != OVRIG_SIDE_IN;
     if (tangent == OVRIG_TANGENT_AUTO) {
         if (in) {
             knot.SetPreTanAlgorithm(TsTangentAlgorithmAutoEase);
@@ -601,13 +667,21 @@ SetTangents(TsSpline *spline, double time, ovrig_tangent_t tangent,
         const double slope = tangent == OVRIG_TANGENT_FLAT
                                  ? 0.0
                                  : CatmullRomSlope(*spline, time);
+        // A key that was linear or stepped has tangents of no length, and
+        // one of those bends nothing whatever its slope.
         if (in) {
             knot.SetPreTanAlgorithm(TsTangentAlgorithmCustom);
             SetPreSlope(&knot, slope);
+            if (hasBefore && !(knot.GetPreTanWidth() > 0.0)) {
+                knot.SetPreTanWidth((time - before.GetTime()) / 3.0);
+            }
         }
         if (out) {
             knot.SetPostTanAlgorithm(TsTangentAlgorithmCustom);
             SetPostSlope(&knot, slope);
+            if (hasAfter && !(knot.GetPostTanWidth() > 0.0)) {
+                knot.SetPostTanWidth((after.GetTime() - time) / 3.0);
+            }
         }
     }
     spline->SetKnot(knot);
@@ -811,6 +885,67 @@ RemoveIfEmpty(const SdfLayerHandle &layer, const SdfPath &path)
 
 } // namespace
 
+void
+UniqueTimes(std::vector<double> *times)
+{
+    std::sort(times->begin(), times->end());
+    size_t kept = 0;
+    for (const double time : *times) {
+        if (kept && time - (*times)[kept - 1] <= kSameTime) {
+            continue;
+        }
+        (*times)[kept++] = time;
+    }
+    times->resize(kept);
+}
+
+TsSpline
+MappedSpline(const TsSpline &spline, const TfType &type, double a, double b,
+             const SdfLayerOffset &when)
+{
+    const double stretch = when.GetScale();
+    const double steep = a / stretch;
+    TsSpline out(type);
+    out.SetCurveType(spline.GetCurveType());
+    const auto beyond = [steep, &when](TsExtrapolation extrapolation) {
+        if (extrapolation.mode == TsExtrapSloped) {
+            extrapolation.slope *= steep;
+        }
+        if (extrapolation.loopBoundaryTime) {
+            extrapolation.loopBoundaryTime =
+                when * *extrapolation.loopBoundaryTime;
+        }
+        return extrapolation;
+    };
+    out.SetPreExtrapolation(beyond(spline.GetPreExtrapolation()));
+    out.SetPostExtrapolation(beyond(spline.GetPostExtrapolation()));
+    for (const TsKnot &from : spline.GetKnots()) {
+        TsKnot knot(type);
+        knot.SetTime(when * from.GetTime());
+        SetKnotValue(&knot, a * KnotValue(from) + b);
+        if (from.IsDualValued()) {
+            SetKnotPreValue(&knot, a * KnotPreValue(from) + b);
+        }
+        knot.SetNextInterpolation(from.GetNextInterpolation());
+        SetPreSlope(&knot, steep * PreSlope(from));
+        SetPostSlope(&knot, steep * PostSlope(from));
+        knot.SetPreTanWidth(stretch * from.GetPreTanWidth());
+        knot.SetPostTanWidth(stretch * from.GetPostTanWidth());
+        knot.SetPreTanAlgorithm(from.GetPreTanAlgorithm());
+        knot.SetPostTanAlgorithm(from.GetPostTanAlgorithm());
+        knot.SetCustomData(from.GetCustomData());
+        out.SetKnot(knot);
+    }
+    if (spline.HasInnerLoops()) {
+        TsLoopParams loop = spline.GetInnerLoopParams();
+        loop.valueOffset *= a;
+        loop.protoStart = when * loop.protoStart;
+        loop.protoEnd = when * loop.protoEnd;
+        out.SetInnerLoopParams(loop);
+    }
+    return out;
+}
+
 bool
 IsCurveAttribute(const UsdAttribute &attr)
 {
@@ -954,6 +1089,9 @@ AuthorKey(TsSpline *spline, double time, double value)
         hasBefore && before.GetNextInterpolation() == TsInterpLinear;
     const bool held =
         hasBefore && before.GetNextInterpolation() == TsInterpHeld;
+    if (SplitCurve(spline, before, hasBefore, after, hasAfter, time, value)) {
+        return;
+    }
     knot = TsKnot(spline->GetValueType());
     knot.SetTime(time);
     // A key on a stepped segment steps; any other eases through.
@@ -972,12 +1110,83 @@ AuthorKey(TsSpline *spline, double time, double value)
     }
 }
 
+namespace {
+
+// Eased tangents as they stand now, so that no key put in or taken out next
+// to the knot moves them.
+void
+FixTangents(TsSpline *spline, double time)
+{
+    TsKnot knot;
+    if (!spline->GetKnot(time, &knot)) {
+        return;
+    }
+    if (knot.GetPreTanAlgorithm() == TsTangentAlgorithmAutoEase) {
+        const double slope = PreSlope(knot);
+        const TsTime width = knot.GetPreTanWidth();
+        knot.SetPreTanAlgorithm(TsTangentAlgorithmCustom);
+        SetPreSlope(&knot, slope);
+        knot.SetPreTanWidth(width);
+    }
+    if (knot.GetPostTanAlgorithm() == TsTangentAlgorithmAutoEase) {
+        const double slope = PostSlope(knot);
+        const TsTime width = knot.GetPostTanWidth();
+        knot.SetPostTanAlgorithm(TsTangentAlgorithmCustom);
+        SetPostSlope(&knot, slope);
+        knot.SetPostTanWidth(width);
+    }
+    spline->SetKnot(knot);
+}
+
+} // namespace
+
+void
+EdgeKey(TsSpline *spline, double time)
+{
+    const double value = CurveValue(*spline, time);
+    if (spline->IsEmpty() || !std::isfinite(value)) {
+        return;
+    }
+    TsKnot knot, before, after;
+    if (FindKnot(*spline, time, &knot)) {
+        FixTangents(spline, knot.GetTime());
+        return;
+    }
+    bool hasBefore = false, hasAfter = false;
+    Neighbours(*spline, time, &before, &hasBefore, &after, &hasAfter);
+    if (hasBefore) {
+        FixTangents(spline, before.GetTime());
+        spline->GetKnot(before.GetTime(), &before);
+    }
+    if (hasAfter) {
+        FixTangents(spline, after.GetTime());
+        spline->GetKnot(after.GetTime(), &after);
+    }
+    const bool between = hasBefore && hasAfter;
+    if (between && SplitCurve(spline, before, true, after, true, time, value)) {
+        FixTangents(spline, time);
+        return;
+    }
+    // Before the first key and after the last the curve runs straight; a
+    // stepped segment stays stepped.
+    const bool held = between && before.GetNextInterpolation() == TsInterpHeld;
+    if (hasBefore && !hasAfter) {
+        before.SetNextInterpolation(TsInterpLinear);
+        spline->SetKnot(before);
+    }
+    knot = TsKnot(spline->GetValueType());
+    knot.SetTime(time);
+    knot.SetNextInterpolation(held ? TsInterpHeld : TsInterpLinear);
+    SetKnotValue(&knot, value);
+    spline->SetKnot(knot);
+}
+
 bool
 ReadCurveOp(const ovrig_curve_op_t *raw, CurveOp *out)
 {
     if (!raw || (raw->time_count && !raw->times) ||
         (raw->key_count && !raw->keys) || raw->kind < OVRIG_CURVE_MOVE_KEYS ||
-        raw->kind > OVRIG_CURVE_SET_TYPE) {
+        raw->kind > OVRIG_CURVE_SHIFT_KEYS) {
         return false;
     }
     out->kind = raw->kind;
@@ -992,9 +1201,74 @@ ReadCurveOp(const ovrig_curve_op_t *raw, CurveOp *out)
     out->post = raw->post_extrapolation;
     out->snap = raw->snap;
     out->hermite = raw->hermite;
+    out->copy = raw->copy;
     out->width = raw->width;
     out->keys.assign(raw->keys, raw->keys + raw->key_count);
     return true;
+}
+
+Samples
+ReadSamples(const UsdAttribute &attr)
+{
+    Samples out;
+    std::vector<double> times;
+    attr.GetTimeSamples(&times);
+    UniqueTimes(&times);
+    for (const double time : times) {
+        VtValue value;
+        if (!attr.Get(&value, UsdTimeCode(time))) {
+            value = VtValue(SdfValueBlock());
+        }
+        out.emplace(time, std::move(value));
+    }
+    return out;
+}
+
+ovrig_status_t
+ApplySampleOp(Samples *samples, const CurveOp &op, std::string *why)
+{
+    if (op.kind != OVRIG_CURVE_SHIFT_KEYS &&
+        op.kind != OVRIG_CURVE_DELETE_KEYS) {
+        *why = "is not an animatable float, double or half";
+        return OVRIG_INVALID_ARGUMENT;
+    }
+    if (op.kind == OVRIG_CURVE_SHIFT_KEYS && !std::isfinite(op.dt)) {
+        *why = "needs a finite move";
+        return OVRIG_INVALID_ARGUMENT;
+    }
+    const auto keyAt = [](const Samples &in, double time) {
+        const auto it = in.lower_bound(time - kSameTime);
+        return it != in.end() && it->first <= time + kSameTime ? it : in.end();
+    };
+    Samples going;
+    for (const double time : op.times) {
+        const auto it = keyAt(*samples, time);
+        if (it != samples->end()) {
+            going.insert(*it);
+        }
+    }
+    if (going.empty()) {
+        *why = "has no key at those times";
+        return OVRIG_NOT_FOUND;
+    }
+    if (op.kind == OVRIG_CURVE_DELETE_KEYS || !op.copy) {
+        for (const auto &each : going) {
+            samples->erase(each.first);
+        }
+    }
+    if (op.kind == OVRIG_CURVE_DELETE_KEYS) {
+        return OVRIG_OK;
+    }
+    Samples landed;
+    for (const auto &[time, value] : going) {
+        if (keyAt(*samples, time + op.dt) != samples->end()) {
+            *why = "already has a key at frame " + TfStringify(time + op.dt);
+            return OVRIG_INVALID_ARGUMENT;
+        }
+        landed.emplace(time + op.dt, value);
+    }
+    samples->insert(landed.begin(), landed.end());
+    return OVRIG_OK;
 }
 
 ovrig_status_t
@@ -1014,6 +1288,10 @@ ApplyCurveOp(TsSpline *spline, bool sampled, const CurveOp &op, double fallback,
                     op.kind == OVRIG_CURVE_SINGLE)) {
         *why = "is animated by time samples, which arrive and leave at one "
                "value";
+        return OVRIG_INVALID_ARGUMENT;
+    }
+    if (op.kind == OVRIG_CURVE_SHIFT_KEYS) {
+        *why = "is a curve: replace its keys to move or copy them";
         return OVRIG_INVALID_ARGUMENT;
     }
     if (op.kind == OVRIG_CURVE_REPLACE) {
@@ -1222,6 +1500,30 @@ WriteCurve(const UsdAttribute &attr, bool sampled, const TsSpline &spline)
     // A copy: UsdAttribute::SetSpline is const only from USD 26.08.
     UsdAttribute writable = attr;
     return writable.SetSpline(spline);
+}
+
+bool
+WriteSamples(const UsdAttribute &attr, const Samples &samples)
+{
+    const UsdStagePtr stage = attr.GetStage();
+    const UsdEditTarget target =
+        stage ? stage->GetEditTarget() : UsdEditTarget();
+    const SdfLayerHandle layer = target.GetLayer();
+    if (!layer) {
+        return false;
+    }
+    const SdfPath path = target.MapToSpecPath(attr.GetPath());
+    const SdfChangeBlock block;
+    for (const double time : layer->ListTimeSamplesForPath(path)) {
+        layer->EraseTimeSample(path, time);
+    }
+    for (const auto &[time, value] : samples) {
+        if (!attr.Set(value, UsdTimeCode(time))) {
+            return false;
+        }
+    }
+    RemoveIfEmpty(layer, path);
+    return true;
 }
 
 } // namespace ovrig

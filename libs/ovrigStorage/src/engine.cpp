@@ -516,9 +516,11 @@ Narrow(const wchar_t *wide)
 }
 #endif
 
-// The file backend fails a whole listing when one entry cannot be read
-// (a drive root's locked system files). This reads the directory natively
-// and leaves such entries out.
+// The file backend fails a whole listing when one entry cannot be read: a
+// drive root's locked system files (permission denied), a file whose name is
+// a device's, such as "nul" (input/output error). This reads the directory
+// natively, which asks nothing of the entries themselves, so one of them
+// cannot hide the rest.
 bool
 ListNatively(Request *request)
 {
@@ -711,7 +713,7 @@ OnList(OvStorage_Status status, OvStorage_List *list,
     if (more) {
         ContinueWith(request, Next::ListPage);
     } else if (status == OvStorage_Status_Ok ||
-               (status == OvStorage_Status_PermissionDenied &&
+               (status != OvStorage_Status_Cancelled &&
                 SchemeOf(request->address) == "file" &&
                 ListNatively(request))) {
         std::sort(request->entries.begin(), request->entries.end(), EntryLess);

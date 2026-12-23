@@ -1,8 +1,10 @@
 //! File.
 //!
-//! The File wedge on every workspace's marking menu: open a stage, save
-//! the layers that have unsaved edits, and save the root layer under
-//! another name. Animate's has no Opinions, the opinion debugger being a
+//! The File wedge on every workspace's marking menu: start a new stage,
+//! open one, or one of the last few opened or saved ([`recent`]), save the
+//! layers that have unsaved edits, and save the root layer under
+//! another name. A new stage has no file until Save as gives it one, as one
+//! started without `--layer` has. Animate's has no Opinions, the opinion debugger being a
 //! rigging tool. Open and Save as show the [`browser`]; everything on it is
 //! a tap.
 //!
@@ -32,13 +34,14 @@
 
 pub mod browser;
 pub mod live;
+pub mod recent;
 pub mod text_editor;
 
 use crate::{Tool, ToolContext, ToolInfo};
 use browser::{Act, Browser, Focus, Kind, Listing, Purpose, Question, Row, Typed};
 use ovrig_core::{Panel, Session, StageRequest};
 use ovrig_input::{Gesture, KeyChord, TextInput};
-use ovrig_overlay::MenuItem;
+use ovrig_overlay::{Icon, MenuItem};
 use ovrig_storage::{address, Detail, Dirs, Poll, Reply, Storage, Ticket};
 use ovrig_types::{FileLayer, Rect, Result, Vec2};
 use ovrig_viewport::Viewport;
@@ -57,8 +60,10 @@ pub const INFO: ToolInfo = ToolInfo {
 };
 
 /// The File wedge's items: command id and label.
-pub const ITEMS: [(&str, &str); 6] = [
+pub const ITEMS: [(&str, &str); 8] = [
+    ("file.new", "New"),
     ("file.open", "Open\u{2026}"),
+    ("file.recent", "Recent"),
     ("file.save", "Save"),
     ("file.save_as", "Save as\u{2026}"),
     ("file.edit_text", "Edit as text"),
@@ -99,17 +104,28 @@ struct Doc {
     stats: Vec<(Ticket, String)>,
 }
 
+/// What a save goes on to once it is done.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Then {
+    /// Open this stage.
+    Open(String),
+    /// Start a stage with nothing in it and no file.
+    New,
+    /// Close the app.
+    Quit,
+}
+
 enum Job {
     None,
     SaveCheck {
         stats: Vec<(Ticket, String)>,
         layers: Vec<String>,
         changed: Vec<String>,
-        then: Option<String>,
+        then: Option<Then>,
     },
     Saving {
         count: usize,
-        then: Option<String>,
+        then: Option<Then>,
     },
     Fetching {
         ticket: Ticket,
@@ -120,6 +136,8 @@ enum Job {
         address: String,
         named: Option<PathBuf>,
     },
+    /// A new stage is on its way.
+    Starting,
     Exporting {
         address: String,
         temp: String,
@@ -143,6 +161,7 @@ impl Job {
             Job::Saving { .. } => "saving",
             Job::Fetching { .. } => "fetching",
             Job::Opening { .. } => "opening",
+            Job::Starting => "starting",
             Job::Exporting { .. } => "exporting",
             Job::Putting { .. } => "putting",
             Job::Adopting { .. } => "adopting",
@@ -152,8 +171,12 @@ impl Job {
 
 /// What a question on show is about.
 enum Ask {
+    /// The text editor has text that is not on the stage.
+    Unapplied {
+        then: Then,
+    },
     Unsaved {
-        address: String,
+        then: Then,
     },
     Overwrite {
         address: String,
@@ -161,7 +184,7 @@ enum Ask {
     },
     Changed {
         layers: Vec<String>,
-        then: Option<String>,
+        then: Option<Then>,
     },
     Remote,
 }
@@ -181,11 +204,18 @@ pub struct File {
     job: Job,
     ask: Option<Ask>,
     layers: Vec<FileLayer>,
+    /// What a save as goes on to, when it was asked for on the way out of
+    /// a stage that has no file yet.
+    next: Option<Then>,
     deferred: Option<&'static str>,
+    /// The window's close button came while a save was on its way: the app
+    /// is left once it is done, unless it fails or asks something.
+    quit_next: bool,
     looked: u32,
     serial: u32,
     text: text_editor::TextPanel,
     live: live::LivePanel,
+    recent: recent::Recent,
 }
 
 fn names(layers: &[String]) -> String {
@@ -196,6 +226,18 @@ fn names(layers: &[String]) -> String {
 fn file_name(path: &str) -> String {
     let path = path.replace('\\', "/");
     path.rsplit('/').next().unwrap_or("").to_string()
+}
+
+fn read_only(layers: &[String]) -> String {
+    let (are, their) = if layers.len() == 1 {
+        ("is", "its")
+    } else {
+        ("are", "their")
+    };
+    format!(
+        "{} {are} read-only: {their} edits are not saved",
+        names(layers)
+    )
 }
 
 fn count(n: usize, what: &str) -> String {
@@ -213,6 +255,7 @@ impl File {
         File {
             desk: Desk::Closed,
             live: live::LivePanel::new(&dirs.state),
+            recent: recent::Recent::new(&dirs.state),
             dirs,
             fallback: None,
             browser: None,
@@ -223,7 +266,9 @@ impl File {
             job: Job::None,
             ask: None,
             layers: Vec::new(),
+            next: None,
             deferred: None,
+            quit_next: false,
             looked: 0,
             serial: 0,
             text: text_editor::TextPanel::new(),
@@ -286,6 +331,7 @@ impl File {
 
     /// Ends the job with what went wrong.
     fn fail(&mut self, session: &mut Session, why: &str) {
+        self.quit_next = false;
         self.job = Job::None;
         match self.panel() {
             Some(panel) => {
@@ -297,10 +343,12 @@ impl File {
     }
 
     fn ask(&mut self, ask: Ask, question: Question) {
+        self.quit_next = false;
         let panel = self
             .browser
             .get_or_insert_with(|| Browser::new(Purpose::Ask));
         panel.busy = None;
+        panel.error = None;
         panel.focus = Focus::None;
         panel.question = Some(question);
         self.ask = Some(ask);
@@ -308,6 +356,7 @@ impl File {
 
     fn close(&mut self) {
         self.browser = None;
+        self.next = None;
         self.unlisted = false;
         self.homing = false;
         if let Some(ticket) = self.listing.take() {
@@ -363,12 +412,17 @@ impl File {
             self.doc.address = store.normalize(&root.path, "").unwrap_or_default();
             self.doc.remote = false;
         }
-        self.doc.name = address::name(&self.doc.address);
+        // A new stage has a name and no address.
+        self.doc.name = if self.doc.address.is_empty() {
+            root.name.clone()
+        } else {
+            address::name(&self.doc.address)
+        };
         for (ticket, _) in self.doc.stats.drain(..) {
             store.release(ticket);
         }
         self.doc.etags.clear();
-        for layer in &layers {
+        for layer in layers.iter().filter(|l| !l.path.is_empty()) {
             let asked = store
                 .normalize(&layer.path, "")
                 .and_then(|address| store.stat(&address));
@@ -377,6 +431,11 @@ impl File {
             }
         }
         self.doc.known = true;
+        // A stage opened, saved or named by the command line comes by here.
+        // A download is left out: its address may hold a password.
+        if !self.doc.remote {
+            self.recent.add(&self.doc.address);
+        }
         self.layers = layers;
         if self.homing {
             self.homing = false;
@@ -483,12 +542,22 @@ impl File {
         panel.listing = rows;
     }
 
-    /// The directory the panel starts in: the open stage's own.
+    /// The directory the panel starts in: the open stage's own, or the
+    /// user's while the stage has no file.
     fn home(&self) -> String {
         if self.doc.remote {
             return String::new();
         }
-        address::parent(&self.doc.address).unwrap_or_default()
+        let own = address::parent(&self.doc.address).unwrap_or_default();
+        let there =
+            address::local_path(&own).is_some_and(|dir| std::path::Path::new(&dir).is_dir());
+        if there || !self.doc.known {
+            return own;
+        }
+        std::env::var(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
+            .ok()
+            .and_then(|home| address::normalize(&format!("{home}/"), "").ok())
+            .unwrap_or(own)
     }
 
     fn open_panel(&mut self, purpose: Purpose) {
@@ -497,6 +566,7 @@ impl File {
         panel.go(&self.home());
         if purpose == Purpose::SaveAs {
             panel.name.set_text(&self.doc.name);
+            panel.ask_name();
         }
         panel.note = match (&self.desk, &self.fallback) {
             (_, Some(why)) => why.clone(),
@@ -511,6 +581,7 @@ impl File {
     fn go(&mut self, location: &str) {
         if let Some(panel) = self.panel() {
             panel.go(location);
+            panel.ask_name();
             self.unlisted = true;
         }
     }
@@ -549,8 +620,33 @@ impl File {
         Ok((file.to_string_lossy().replace('\\', "/"), dir))
     }
 
-    /// Open: asks first when the stage has unsaved edits.
+    /// Open: asks first when the stage has unsaved edits, and before that
+    /// whether there is anything to leave it for.
     fn begin_open(&mut self, ctx: &mut ToolContext<'_>, address: String) {
+        let gone = address::local_path(&address)
+            .is_some_and(|path| !std::path::Path::new(&path).is_file());
+        if gone {
+            let why = format!("There is no file {}", address::name(&address));
+            return self.fail(ctx.session, &why);
+        }
+        self.leave(ctx, Then::Open(address));
+    }
+
+    /// Leaves the stage for `then`, after asking what to do with the edits
+    /// no file holds yet.
+    fn leave(&mut self, ctx: &mut ToolContext<'_>, then: Then) {
+        // Text typed and not applied is in no layer: saving would lose it.
+        if self.text.unapplied() {
+            let question = Question {
+                kind: "unapplied",
+                text: format!("Apply the text of {} first?", self.text.layer_name()),
+                detail: "The text editor has changes that are not on the stage. \
+                         Discard loses them."
+                    .to_string(),
+                answers: vec!["Back to the text", "Discard"],
+            };
+            return self.ask(Ask::Unapplied { then }, question);
+        }
         let dirty: Vec<String> = ctx
             .scene
             .file_layers()
@@ -559,19 +655,43 @@ impl File {
             .map(|l| l.name)
             .collect();
         if dirty.is_empty() {
-            return self.fetch(ctx.session, address);
+            return self.go_on(ctx.session, then);
         }
+        let discard = match &then {
+            Then::Open(address) => format!("opens {} without them", address::name(address)),
+            Then::New => "starts a new stage without them".to_string(),
+            Then::Quit => "closes ovRig and loses them".to_string(),
+        };
         let question = Question {
             kind: "unsaved",
             text: format!("Save the edits to {} first?", self.doc.name),
-            detail: format!(
-                "Unsaved: {}. Discard opens {} without them.",
-                dirty.join(", "),
-                address::name(&address)
-            ),
+            detail: format!("Unsaved: {}. Discard {discard}.", dirty.join(", ")),
             answers: vec!["Save", "Discard", "Cancel"],
         };
-        self.ask(Ask::Unsaved { address }, question);
+        self.ask(Ask::Unsaved { then }, question);
+    }
+
+    /// What a save says of text no layer has yet.
+    fn still_typed(&self) -> String {
+        format!(
+            ". The text typed for {} is not applied yet and is not in it",
+            self.text.layer_name()
+        )
+    }
+
+    /// Does what the stage was left for.
+    fn go_on(&mut self, session: &mut Session, then: Then) {
+        match then {
+            Then::Open(address) => self.fetch(session, address),
+            Then::New => {
+                session.stage_request = Some(StageRequest::Open {
+                    layer: String::new(),
+                });
+                self.job = Job::Starting;
+                self.working(session, "Starting a new stage\u{2026}");
+            }
+            Then::Quit => session.quit = true,
+        }
     }
 
     fn fetch(&mut self, session: &mut Session, address: String) {
@@ -591,16 +711,26 @@ impl File {
     /// Save: every layer with unsaved edits, after asking the storage
     /// whether each file is still the one that was opened. `then` is the
     /// stage to open once they are saved.
-    fn start_save(&mut self, ctx: &mut ToolContext<'_>, then: Option<String>) {
+    fn start_save(&mut self, ctx: &mut ToolContext<'_>, then: Option<Then>) {
         let layers = ctx.scene.file_layers();
         let dirty: Vec<&FileLayer> = layers.iter().filter(|l| l.dirty).collect();
+        let fresh = layers.iter().any(|l| l.root && l.path.is_empty());
+        if fresh && (dirty.is_empty() || dirty.iter().any(|l| l.root)) {
+            // A new stage: where to is still to be said.
+            self.open_panel(Purpose::SaveAs);
+            self.next = then;
+            return;
+        }
         if dirty.is_empty() {
             match then {
-                Some(address) => self.fetch(ctx.session, address),
+                Some(then) => self.go_on(ctx.session, then),
                 None if self.live.joined().is_some() => {
                     ctx.session.said = Some(
                         "Nothing to save: edits made in the session stay in the session".into(),
                     )
+                }
+                None if self.text.unapplied() => {
+                    ctx.session.said = Some(format!("Nothing to save{}", self.still_typed()))
                 }
                 None => ctx.session.said = Some("Nothing to save".into()),
             }
@@ -622,7 +752,7 @@ impl File {
             .collect();
         if paths.is_empty() {
             let locked: Vec<String> = dirty.iter().map(|l| l.path.clone()).collect();
-            return self.fail(ctx.session, &format!("{} is read-only", names(&locked)));
+            return self.fail(ctx.session, &read_only(&locked));
         }
         let Some(store) = self.store() else {
             return;
@@ -644,7 +774,7 @@ impl File {
         };
     }
 
-    fn send_save(&mut self, session: &mut Session, layers: Vec<String>, then: Option<String>) {
+    fn send_save(&mut self, session: &mut Session, layers: Vec<String>, then: Option<Then>) {
         self.job = Job::Saving {
             count: layers.len(),
             then,
@@ -667,7 +797,7 @@ impl File {
         };
         let refuse = |panel: &mut Browser, why: &str| panel.error = Some(why.to_string());
         let Some(root) = root else {
-            return refuse(panel, "No stage with a file is open");
+            return refuse(panel, "No stage is open");
         };
         if panel.location.is_empty() {
             return refuse(panel, "Choose a folder first");
@@ -754,11 +884,18 @@ impl File {
             _ => self.browser = None,
         }
         match (ask, index) {
-            (Ask::Unsaved { address }, 0) => self.start_save(ctx, Some(address)),
-            (Ask::Unsaved { address }, 1) => self.fetch(ctx.session, address),
+            (Ask::Unapplied { then }, 1) => {
+                self.text.close();
+                self.leave(ctx, then);
+            }
+            (Ask::Unsaved { then }, 0) => self.start_save(ctx, Some(then)),
+            (Ask::Unsaved { then }, 1) => self.go_on(ctx.session, then),
             (Ask::Overwrite { address, temp }, 0) => self.put(ctx.session, address, temp, false),
             (Ask::Overwrite { temp, .. }, _) => {
                 let _ = std::fs::remove_file(temp);
+                if let Some(panel) = self.panel() {
+                    panel.ask_name();
+                }
             }
             (Ask::Changed { layers, then }, 0) => self.send_save(ctx.session, layers, then),
             (Ask::Remote, 0) => self.open_panel(Purpose::SaveAs),
@@ -823,12 +960,33 @@ impl File {
                     self.doc.known = false;
                     self.looked = 0;
                     ctx.session.saves += 1;
-                    ctx.session.said = Some(format!("Saved {}", count(saved, "layer")));
-                    if let Some(address) = then {
-                        self.fetch(ctx.session, address);
+                    let saved = format!("Saved {}", count(saved, "layer"));
+                    let left: Vec<String> = ctx
+                        .scene
+                        .file_layers()
+                        .into_iter()
+                        .filter(|l| l.dirty && !l.writable)
+                        .map(|l| l.name)
+                        .collect();
+                    if !left.is_empty() {
+                        // The stage is not left with edits nobody has kept.
+                        let text = format!("{saved}. {}", read_only(&left));
+                        return self.fail(ctx.session, &text);
+                    }
+                    ctx.session.said = Some(saved);
+                    let quit = std::mem::take(&mut self.quit_next);
+                    match then {
+                        Some(then) => self.go_on(ctx.session, then),
+                        None if quit => self.leave(ctx, Then::Quit),
+                        None => {}
                     }
                 }
-                Some(Err(why)) => self.fail(ctx.session, &why),
+                Some(Err(why)) => {
+                    // The layers that did save are other files now.
+                    self.doc.known = false;
+                    self.looked = 0;
+                    self.fail(ctx.session, &why);
+                }
             },
             Job::Fetching { ticket, address } => {
                 let poll = match self.store() {
@@ -898,7 +1056,8 @@ impl File {
                             if let Some(dir) = named {
                                 let _ = std::fs::remove_dir_all(dir);
                             }
-                            self.fail(ctx.session, &why);
+                            let name = address::name(&address);
+                            self.fail(ctx.session, &format!("{name} did not open: {why}"));
                         }
                         Ok(()) => {
                             self.close();
@@ -929,6 +1088,23 @@ impl File {
                             });
                         }
                     }
+                }
+            },
+            Job::Starting => match ctx.session.stage_reply.take() {
+                None => self.job = Job::Starting,
+                Some(Err(why)) => {
+                    self.fail(ctx.session, &format!("No new stage: {why}"));
+                }
+                Some(Ok(())) => {
+                    self.close();
+                    let lease = self.doc.lease.take();
+                    if let (Some(lease), Some(store)) = (lease, self.store()) {
+                        store.release(lease);
+                    }
+                    // Dropped, it takes a download's own folder along.
+                    self.doc = Doc::default();
+                    self.looked = 0;
+                    ctx.session.said = Some("A new stage. Save as gives it a file".into());
                 }
             },
             Job::Exporting { address, temp } => match ctx.session.stage_reply.take() {
@@ -995,6 +1171,7 @@ impl File {
                     match reply {
                         Err(why) => self.fail(ctx.session, &why),
                         Ok(()) => {
+                            let next = self.next.take();
                             self.close();
                             if let Some(lease) = self.doc.lease.take() {
                                 if let Some(store) = self.store() {
@@ -1010,7 +1187,16 @@ impl File {
                             self.doc.known = false;
                             self.looked = 0;
                             ctx.session.saves += 1;
-                            ctx.session.said = Some(format!("Saved as {}", self.doc.name));
+                            // The editor stays with the root layer.
+                            self.text.root_moved(ctx.scene.text_layers());
+                            let mut said = format!("Saved as {}", self.doc.name);
+                            if self.text.unapplied() {
+                                said.push_str(&self.still_typed());
+                            }
+                            ctx.session.said = Some(said);
+                            if let Some(then) = next {
+                                self.leave(ctx, then);
+                            }
                         }
                     }
                 }
@@ -1039,7 +1225,7 @@ impl File {
         self.looked = (self.looked + 1) % LOOK_EVERY;
         if let Some(command) = self.deferred.take() {
             if let Err(error) = self.run(ctx, command) {
-                ctx.session.said = Some(error.message);
+                ctx.session.said = Some(error.reason());
             }
         }
     }
@@ -1073,6 +1259,7 @@ impl File {
                 self.go(&address::parent(&found).unwrap_or_default());
                 if let Some(panel) = self.panel() {
                     panel.name.set_text(&name);
+                    panel.ask_name();
                 }
             }
             _ => self.begin_open(ctx, found),
@@ -1102,6 +1289,7 @@ impl File {
                 };
                 if panel.purpose == Purpose::SaveAs {
                     panel.name.set_text(&row.name);
+                    panel.ask_name();
                     panel.error = None;
                 } else if !self.busy() {
                     self.begin_open(ctx, row.address);
@@ -1132,15 +1320,34 @@ impl File {
                 ctx.session.said =
                     Some("Leave the live session before opening another stage".into())
             }
+            "file.new" if self.live.holds_stage() => {
+                ctx.session.said = Some("Leave the live session before starting a new stage".into())
+            }
             "file.open" => self.open_panel(Purpose::Open),
             "file.save_as" => self.open_panel(Purpose::SaveAs),
             _ if !matches!(self.desk, Desk::Open(_)) => self.deferred = Some(command),
+            "file.new" => {
+                self.close();
+                self.leave(ctx, Then::New);
+            }
             _ => {
                 self.close();
                 self.start_save(ctx, None);
             }
         }
         Ok(true)
+    }
+
+    /// Opens one of the recent files, by its place in the list.
+    fn open_recent(&mut self, ctx: &mut ToolContext<'_>, index: usize) {
+        if self.busy() {
+            ctx.session.said = Some("Still working on the last one".into());
+        } else if self.live.holds_stage() {
+            ctx.session.said = Some("Leave the live session before opening another stage".into());
+        } else if let Some(address) = self.recent.get(index) {
+            self.close();
+            self.begin_open(ctx, address);
+        }
     }
 }
 
@@ -1178,6 +1385,16 @@ impl Tool for File {
                 ("file.save", [_, _, ..]) => {
                     MenuItem::new(id, &format!("Save {} layers", dirty.len()))
                 }
+                ("file.new", _) => MenuItem::new(id, label).with_icon(Icon::Plus),
+                ("file.recent", _) => {
+                    // With none it still has its place, and says so.
+                    let files = self.recent.labels(&self.doc.address);
+                    let files = files.iter().enumerate();
+                    let files = files
+                        .map(|(i, name)| MenuItem::new(&format!("file.recent.{i}"), name))
+                        .collect();
+                    MenuItem::submenu(id, label, files).with_icon(Icon::Clock)
+                }
                 _ => MenuItem::new(id, label),
             })
             .collect();
@@ -1185,6 +1402,7 @@ impl Tool for File {
     }
 
     fn menu_opening(&mut self, ctx: &mut ToolContext<'_>) {
+        self.recent.look();
         if INFO.workspaces.contains(&ctx.session.workspace) && !self.busy() {
             let layers = ctx.scene.file_layers();
             if !layers.is_empty() {
@@ -1194,10 +1412,37 @@ impl Tool for File {
     }
 
     fn on_command(&mut self, ctx: &mut ToolContext<'_>, command: &str) -> Result<bool> {
+        if let Some(index) = command.strip_prefix("file.recent.") {
+            if let Ok(index) = index.parse() {
+                self.open_recent(ctx, index);
+            }
+            return Ok(true);
+        }
         match command {
+            "file.new" => self.run(ctx, "file.new"),
+            "file.recent" => {
+                ctx.session.said = Some("No recent files yet".into());
+                Ok(true)
+            }
             "file.open" => self.run(ctx, "file.open"),
             "file.save" => self.run(ctx, "file.save"),
             "file.save_as" => self.run(ctx, "file.save_as"),
+            // The window's close button.
+            "file.quit" if matches!(self.job, Job::SaveCheck { .. } | Job::Saving { .. }) => {
+                self.quit_next = true;
+                Ok(true)
+            }
+            "file.quit" if self.busy() => {
+                ctx.session.said = Some("Still working on the last one".into());
+                Ok(true)
+            }
+            "file.quit" => {
+                if self.ask.is_none() {
+                    self.close();
+                    self.leave(ctx, Then::Quit);
+                }
+                Ok(true)
+            }
             "file.edit_text" => {
                 if self.text.is_open() && self.text.undocked() {
                     // In a window of its own: that window comes forward.
@@ -1395,7 +1640,9 @@ impl Tool for File {
         panel: Panel,
         chord: &KeyChord,
     ) -> Result<bool> {
-        if panel != Panel::Text || !self.text.is_open() {
+        // Ctrl+Tab goes round the workspaces from here too.
+        let ring = chord.ctrl && chord.key == "tab";
+        if panel != Panel::Text || !self.text.is_open() || ring {
             return Ok(false);
         }
         self.text.window_key(ctx, chord);
@@ -1651,6 +1898,10 @@ mod tests {
             self.tool.draw(&mut ctx, &mut self.viewport).unwrap();
             if let Some(request) = self.session.stage_request.take() {
                 let reply = match &request {
+                    StageRequest::Open { layer } if layer.is_empty() => {
+                        self.scene.drop_root_file();
+                        Ok(())
+                    }
                     StageRequest::Open { layer } => std::fs::metadata(layer)
                         .map(|_| ())
                         .map_err(|e| e.to_string()),
@@ -1807,7 +2058,9 @@ mod tests {
             assert_eq!(
                 ids,
                 [
+                    "file.new",
                     "file.open",
+                    "file.recent",
                     "file.save",
                     "file.save_as",
                     "file.edit_text",
@@ -1822,7 +2075,9 @@ mod tests {
         assert_eq!(
             ids,
             [
+                "file.new",
                 "file.open",
+                "file.recent",
                 "file.save",
                 "file.save_as",
                 "file.edit_text",
@@ -2237,6 +2492,66 @@ mod tests {
     }
 
     #[test]
+    fn closing_the_window_asks_about_unsaved_edits() {
+        // Nothing unsaved: it closes.
+        let mut bench = Bench::new("quit");
+        bench.command("file.quit").unwrap();
+        assert!(bench.session.quit);
+        // Cancel stays, and nothing is written.
+        let mut bench = Bench::new("quit_cancel");
+        bench.edit();
+        bench.command("file.quit").unwrap();
+        assert!(bench.has("question=unsaved panel=ask"), "{}", bench.line());
+        assert!(!bench.session.quit);
+        bench.tap("answer:2");
+        assert!(!bench.session.quit && bench.requests.is_empty());
+        assert_eq!(bench.dirty(), ["shot.usda"]);
+        // Save writes the layer, then closes.
+        bench.command("file.quit").unwrap();
+        bench.tap("answer:0");
+        bench.frames(4);
+        assert!(matches!(&bench.requests[0], StageRequest::Save { layers } if layers.len() == 1));
+        assert!(bench.session.quit && bench.dirty().is_empty());
+        // Discard closes without writing.
+        let mut bench = Bench::new("quit_discard");
+        bench.edit();
+        bench.command("file.quit").unwrap();
+        bench.tap("answer:1");
+        assert!(bench.session.quit && bench.requests.is_empty());
+    }
+
+    #[test]
+    fn closing_the_window_asks_about_text_that_is_not_applied() {
+        let mut bench = Bench::new("quit_text");
+        bench.command("file.edit_text").unwrap();
+        let view = bench.viewport.view().clone();
+        let mut ctx = ToolContext {
+            session: &mut bench.session,
+            scene: &mut bench.scene,
+            view: &view,
+        };
+        bench
+            .tool
+            .on_text(&mut ctx, &TextInput::Insert("# a note\n".into()))
+            .unwrap();
+        assert!(bench.tool.text.unapplied());
+        // Back to the text keeps the window and the words.
+        bench.command("file.quit").unwrap();
+        assert!(bench.has("question=unapplied"), "{}", bench.line());
+        bench.tap("answer:0");
+        assert!(!bench.session.quit && bench.tool.text.unapplied());
+        // Discard goes on to the edits no file holds, which it still asks
+        // about.
+        bench.edit();
+        bench.command("file.quit").unwrap();
+        bench.tap("answer:1");
+        assert!(!bench.tool.text.is_open() && !bench.session.quit);
+        assert!(bench.has("question=unsaved"), "{}", bench.line());
+        bench.tap("answer:1");
+        assert!(bench.session.quit);
+    }
+
+    #[test]
     fn save_writes_the_unsaved_layers_and_asks_when_a_file_changed_on_disk() {
         let mut bench = Bench::new("save");
         bench.command("file.save").unwrap();
@@ -2245,7 +2560,8 @@ mod tests {
         bench.frames(LOOK_EVERY as usize);
         assert!(bench.has("dirty=1"));
         let items = bench.tool.menu_items(&bench.session);
-        assert_eq!(items[0].children[1].label, "Save shot.usda");
+        let save = items[0].children.iter().find(|i| i.id == "file.save");
+        assert_eq!(save.unwrap().label, "Save shot.usda");
         bench.command("file.save").unwrap();
         assert!(matches!(&bench.requests[0], StageRequest::Save { layers } if layers.len() == 1));
         assert_eq!(bench.said(), "Saved 1 layer");
@@ -2274,6 +2590,160 @@ mod tests {
     }
 
     #[test]
+    fn a_new_stage_saves_through_save_as_and_then_goes_on() {
+        // Save asks for a name even before the first edit.
+        let mut bench = Bench::new("untitled");
+        bench.scene.drop_root_file();
+        bench.tool.doc = Doc::default();
+        bench.frames(2);
+        assert_eq!(bench.key(), "");
+        bench.command("file.save").unwrap();
+        assert!(
+            bench.has("panel=save_as name=untitled.usda"),
+            "{}",
+            bench.line()
+        );
+        assert_eq!(bench.said(), "");
+        bench.tap("close");
+        // Save on the way out does too, and closes the window after.
+        bench.edit();
+        bench.command("file.quit").unwrap();
+        bench.tap("answer:0");
+        assert!(bench.has("panel=save_as"), "{}", bench.line());
+        assert!(!bench.session.quit && bench.dirty() == ["untitled.usda"]);
+        let shot = bench.dir.join("shot").to_string_lossy().replace('\\', "/");
+        bench
+            .tool
+            .browser
+            .as_mut()
+            .unwrap()
+            .go(&format!("file:///{}/", shot.trim_start_matches('/')));
+        bench.frames(2);
+        bench.tap("name");
+        bench.type_text("first", true);
+        bench.frames(4);
+        assert!(bench.dir.join("shot/first.usda").exists());
+        assert!(bench.dirty().is_empty() && bench.session.quit);
+        assert!(bench.key().ends_with("/shot/first.usda"));
+    }
+
+    #[test]
+    fn new_asks_about_unsaved_edits_and_starts_a_stage_with_no_file() {
+        let mut bench = Bench::new("new");
+        bench.edit();
+        bench.command("file.new").unwrap();
+        assert!(bench.has("question=unsaved"), "{}", bench.line());
+        assert!(bench.requests.is_empty());
+        bench.tap("answer:2");
+        assert!(bench.has("panel=closed") && bench.requests.is_empty());
+        assert!(bench.key().ends_with("/shot/shot.usda"));
+        // Save keeps the edits first, then the stage is a new one.
+        bench.command("file.new").unwrap();
+        bench.tap("answer:0");
+        bench.frames(4);
+        assert!(matches!(&bench.requests[0], StageRequest::Save { .. }));
+        let new = StageRequest::Open {
+            layer: String::new(),
+        };
+        assert_eq!(bench.requests[1], new);
+        assert_eq!(bench.key(), "");
+        assert!(bench.has("doc=untitled.usda job=none"), "{}", bench.line());
+        assert_eq!(bench.said(), "A new stage. Save as gives it a file");
+    }
+
+    #[test]
+    fn the_files_opened_and_saved_last_are_under_recent() {
+        let mut bench = Bench::new("recent");
+        let labels = |bench: &mut Bench| -> Vec<String> {
+            let view = bench.viewport.view().clone();
+            let mut ctx = ToolContext {
+                session: &mut bench.session,
+                scene: &mut bench.scene,
+                view: &view,
+            };
+            bench.tool.menu_opening(&mut ctx);
+            let menu = bench.tool.menu_items(&bench.session);
+            let recent = menu[0].children.iter().find(|i| i.id == "file.recent");
+            let files = &recent.unwrap().children;
+            files.iter().map(|i| i.label.clone()).collect()
+        };
+        // The stage the app started with counts as opened.
+        assert_eq!(labels(&mut bench), ["shot.usda (current)"]);
+        bench.command("file.open").unwrap();
+        bench.tap("row:rig.usda");
+        // The stand-in scene stays on shot.usda; the tool has moved on.
+        bench.frames(2);
+        assert_eq!(labels(&mut bench), ["rig.usda (current)", "shot.usda"]);
+        bench.command("file.recent.1").unwrap();
+        assert!(matches!(
+            bench.requests.last(),
+            Some(StageRequest::Open { layer }) if layer.ends_with("/shot.usda")
+        ));
+        assert_eq!(labels(&mut bench), ["shot.usda (current)", "rig.usda"]);
+        // It is kept for the next start, and a file that is gone is left out.
+        let again = recent::Recent::new(&bench.dir.join("app/state"));
+        assert_eq!(again.labels(""), ["shot.usda", "rig.usda"]);
+        std::fs::remove_file(bench.dir.join("shot/rig.usda")).unwrap();
+        assert_eq!(labels(&mut bench), ["shot.usda (current)"]);
+    }
+
+    #[test]
+    fn closing_the_save_as_of_a_new_stage_stays() {
+        let mut bench = Bench::new("untitled_stay");
+        bench.scene.drop_root_file();
+        bench.tool.doc = Doc::default();
+        bench.edit();
+        bench.command("file.quit").unwrap();
+        bench.tap("answer:0");
+        bench.tap("close");
+        assert!(bench.has("panel=closed") && bench.tool.next.is_none());
+        assert!(!bench.session.quit);
+        assert_eq!(bench.dirty(), ["untitled.usda"]);
+    }
+
+    #[test]
+    fn a_read_only_layer_is_named_and_the_others_save() {
+        let mut bench = Bench::new("locked");
+        bench.edit();
+        bench.scene.locked = vec![0];
+        bench.command("file.save").unwrap();
+        assert!(bench.requests.is_empty());
+        assert_eq!(
+            bench.said(),
+            "shot.usda is read-only: its edits are not saved"
+        );
+        // With another one unsaved that one saves, the notice says both,
+        // and the window it was to close stays.
+        bench.scene.set_edit_target(1).unwrap();
+        bench.edit();
+        assert_eq!(bench.dirty().len(), 2);
+        bench.command("file.quit").unwrap();
+        bench.tap("answer:0");
+        bench.frames(4);
+        assert_eq!(bench.dirty(), ["shot.usda"]);
+        assert!(!bench.session.quit);
+        assert_eq!(
+            bench.said(),
+            "Saved 1 layer. shot.usda is read-only: its edits are not saved"
+        );
+    }
+
+    #[test]
+    fn a_stage_that_is_gone_is_said_before_anything_is_asked() {
+        let mut bench = Bench::new("gone");
+        bench.edit();
+        bench.command("file.open").unwrap();
+        std::fs::remove_file(bench.dir.join("shot/rig.usda")).unwrap();
+        bench.tap("row:rig.usda");
+        assert!(
+            bench.has("panel=open error=true") && !bench.has("question=unsaved"),
+            "{}",
+            bench.line()
+        );
+        assert!(bench.requests.is_empty());
+    }
+
+    #[test]
     fn save_as_asks_before_it_overwrites_and_carries_on_under_the_new_file() {
         let mut bench = Bench::new("save_as");
         bench.edit();
@@ -2284,13 +2754,13 @@ mod tests {
             bench.line()
         );
         // The wrong type and an empty name are refused on the panel.
-        bench.tap("name");
+        assert!(bench.has("focus=name"), "{}", bench.line());
         bench.type_text("take.usdc", false);
         bench.tap("save");
         assert!(bench.has("error=true") && bench.requests.is_empty());
         // A tap on a file takes its name: saving over it asks.
         bench.tap("row:anim.usda");
-        assert!(bench.has("name=anim.usda"));
+        assert!(bench.has("name=anim.usda") && bench.has("focus=name"));
         bench.tap("save");
         assert!(bench.has("question=overwrite"), "{}", bench.line());
         assert_eq!(
@@ -2299,10 +2769,9 @@ mod tests {
             "the copy is written, the stage not yet moved"
         );
         bench.tap("answer:1");
-        assert!(bench.has("panel=save_as job=none"));
+        assert!(bench.has("panel=save_as job=none") && bench.has("focus=name"));
         assert_eq!(bench.dirty(), ["shot.usda"]);
         // A new name needs no extension and no question.
-        bench.tap("name");
         bench.type_text("take2", true);
         let take = bench
             .dir
@@ -2325,6 +2794,8 @@ mod tests {
         // Nothing is left of the copy on its way.
         let left: Vec<_> = std::fs::read_dir(bench.dir.join("app/state"))
             .unwrap()
+            .flatten()
+            .filter(|e| e.file_name() != "recent.txt")
             .collect();
         assert!(left.is_empty(), "{left:?}");
         // Overwrite, when asked, does.
@@ -2334,6 +2805,35 @@ mod tests {
         bench.tap("save");
         bench.tap("answer:0");
         assert!(bench.has("doc=rig.usda panel=closed"), "{}", bench.line());
+    }
+
+    #[test]
+    fn save_as_keeps_the_text_that_is_not_applied_and_says_so() {
+        let mut bench = Bench::new("save_as_text");
+        bench.command("file.edit_text").unwrap();
+        bench.frames(4);
+        let view = bench.viewport.view().clone();
+        let mut ctx = ToolContext {
+            session: &mut bench.session,
+            scene: &mut bench.scene,
+            view: &view,
+        };
+        bench
+            .tool
+            .on_text(&mut ctx, &TextInput::Insert("# mine".into()))
+            .unwrap();
+        assert!(bench.tool.text.unapplied(), "{}", bench.line());
+        bench.command("file.save_as").unwrap();
+        bench.tap("name");
+        bench.type_text("take9", true);
+        bench.frames(6);
+        assert!(bench.tool.text.is_open(), "{}", bench.line());
+        assert!(bench.tool.text.unapplied());
+        let said = bench.said();
+        assert!(
+            said.starts_with("Saved as take9.usda") && said.contains("not applied"),
+            "{said}"
+        );
     }
 
     #[test]

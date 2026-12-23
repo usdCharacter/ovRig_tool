@@ -20,3 +20,24 @@ class "_class_Prop"
 {
     double weight = 2
 }
+
+def Xform "Model" (
+    variants = {
+        string look = "blue"
+    }
+    prepend variantSets = "look"
+)
+{
+    def Xform "Part"
+    {
+    }
+
+    variantSet "look" = {
+        "blue" {
+            double shade = 1
+        }
+        "red" {
+            double shade = 2
+        }
+    }
+}

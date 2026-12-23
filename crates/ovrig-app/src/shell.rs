@@ -144,6 +144,9 @@ pub fn chord(key: &Key, state: ModifiersState) -> Option<KeyChord> {
 /// do nothing while a field is open rather than reach the scene.
 pub fn text_input(key: &Key, text: Option<&str>, state: ModifiersState) -> Option<TextInput> {
     let held = modifiers(state);
+    if held.ctrl && !held.alt && !held.shift && key_name(key).as_deref() == Some("a") {
+        return Some(TextInput::SelectAll);
+    }
     if held.ctrl || held.alt {
         return None;
     }
@@ -152,7 +155,10 @@ pub fn text_input(key: &Key, text: Option<&str>, state: ModifiersState) -> Optio
             return Some(TextInput::Insert(" ".into()));
         }
         if let Some(input) = key_name(key).and_then(|name| TextInput::from_key(&name)) {
-            return Some(input);
+            return Some(match input {
+                TextInput::Complete if held.shift => TextInput::Previous,
+                input => input,
+            });
         }
     }
     let text = text?;
@@ -228,7 +234,9 @@ impl MouseState {
     }
 
     /// A button went down or up. Only the first button down starts a contact
-    /// and only the last one up ends it; the rest change the held set.
+    /// and only the last one up ends it; the rest change the held set. The
+    /// right button going down beside another is told too, with both held:
+    /// it calls off the drag the other is making.
     pub fn button(
         &mut self,
         button: MouseButton,
@@ -256,6 +264,9 @@ impl MouseState {
                     _ => sample.buttons.primary = true,
                 }
                 Some(sample)
+            }
+            (true, true) if down && button == MouseButton::Right => {
+                Some(self.sample(PointerPhase::Down, time, held))
             }
             _ => None,
         }
@@ -366,6 +377,8 @@ struct Lap {
     frames: u32,
     total: f64,
     worst: f64,
+    // The worst frame's own input, frame and panel windows.
+    worst_parts: [f64; 3],
     // Of the total: the script step's input, the app's frame and the panel
     // windows. The rest is the present.
     input: f64,
@@ -380,9 +393,12 @@ struct Lap {
 
 /// The least room a panel's window gives its panel.
 const PANEL_LEAST: (u32, u32) = (300, 200);
-/// The least the main window is sized to: its strip's tab, pill and
-/// buttons side by side, and a viewport over the timeline.
-const MAIN_LEAST: (u32, u32) = (420, 320);
+/// The least the main window is sized to. In less than this the viewport
+/// over the timeline is lower than an avar HUD or a layers panel with a few
+/// rows, and the strip's tabs and the window's buttons meet, so the panels
+/// could only lie on each other. A window manager may still make it
+/// smaller, which leaves things out of sight and nothing worse.
+const MAIN_LEAST: (u32, u32) = (760, 520);
 
 /// A panel in a window of its own.
 struct PanelWin {
@@ -652,13 +668,21 @@ impl Shell {
         for index in 0..self.panels.len() {
             self.present_panel(index, false);
         }
-        self.lap.panels += panels.elapsed().as_secs_f64();
+        let panels = panels.elapsed().as_secs_f64();
+        self.lap.panels += panels;
         // A lap times the step's input, the frame and its present, and
         // leaves out reading the window back.
         let took = began.elapsed().as_secs_f64();
         self.lap.frames += 1;
         self.lap.total += took;
-        self.lap.worst = self.lap.worst.max(took);
+        if took > self.lap.worst {
+            self.lap.worst = took;
+            self.lap.worst_parts = [
+                (started - began).as_secs_f64(),
+                (framed - started).as_secs_f64(),
+                panels,
+            ];
+        }
         // A lap starts after the frame its step was played in.
         if std::mem::take(&mut self.lapped) {
             self.lap = Lap::default();
@@ -908,6 +932,15 @@ impl Shell {
                         each(lap.frame),
                         each(lap.panels),
                         each(lap.total - lap.input - lap.frame - lap.panels),
+                    );
+                    let [input, frame, panels] = lap.worst_parts;
+                    println!(
+                        "ovrig: lap {label}: the worst was {:.2} ms input, {:.2} ms frame, \
+                         {:.2} ms panel windows, {:.2} ms present",
+                        input * 1e3,
+                        frame * 1e3,
+                        panels * 1e3,
+                        (lap.worst - input - frame - panels) * 1e3,
                     );
                     if lap.panel_presents > 0 {
                         let latency = &lap.latencies;
@@ -2171,12 +2204,18 @@ impl Shell {
             return MainZone::Room;
         }
         let size = window.inner_size();
-        chrome::main_zone_in(
+        let zone = chrome::main_zone_in(
             at,
             (self.points(size.width), self.points(size.height)),
             window.is_maximized(),
             Style::NATIVE,
-        )
+        );
+        // The range bar's handles stand on the bottom edge, which sizes the
+        // window everywhere beside them.
+        if chrome::bottom_edge(zone) && self.app.over_range_handle(self.in_room(at)) {
+            return MainZone::Room;
+        }
+        zone
     }
 
     /// What a button of the strip does.
@@ -2379,7 +2418,10 @@ impl ApplicationHandler for Shell {
             .with_title("ovRig")
             .with_window_icon(icon(32))
             .with_decorations(cfg!(target_os = "macos"))
-            .with_min_inner_size(PhysicalSize::new(MAIN_LEAST.0, MAIN_LEAST.1))
+            .with_min_inner_size(PhysicalSize::new(
+                (MAIN_LEAST.0 as f32 * guess).round() as u32,
+                (MAIN_LEAST.1 as f32 * guess).round() as u32,
+            ))
             .with_inner_size(PhysicalSize::new(width, height));
         // On a Mac the window keeps a title bar from the system, see-through,
         // so the system minimizes, zooms and sizes it (it does none of that
@@ -2453,7 +2495,7 @@ impl ApplicationHandler for Shell {
         let time = self.now();
         let held = modifiers(self.held);
         match event {
-            WindowEvent::CloseRequested => event_loop.exit(),
+            WindowEvent::CloseRequested => self.closing = true,
             WindowEvent::Resized(size) => {
                 if size.width > 0 && size.height > 0 {
                     let (width, height) = (self.points(size.width), self.points(size.height));
@@ -2639,8 +2681,14 @@ impl ApplicationHandler for Shell {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
-        // The strip's close button, as the OS's close button would.
-        if self.closing {
+        // The strip's close button, as the OS's close button would. Edits no
+        // file holds are asked about first.
+        if std::mem::take(&mut self.closing) {
+            if let Err(error) = self.app.close_requested() {
+                return self.fail(event_loop, error);
+            }
+        }
+        if self.app.closed() {
             return event_loop.exit();
         }
         self.follow_carry();
@@ -2776,12 +2824,21 @@ mod tests {
             text_input(&Key::Named(NamedKey::Backspace), None, none),
             Some(TextInput::Backspace)
         );
+        let tab = Key::Named(NamedKey::Tab);
+        for (held, input) in [
+            (none, TextInput::Complete),
+            (ModifiersState::SHIFT, TextInput::Previous),
+        ] {
+            assert_eq!(text_input(&tab, Some("\t"), held), Some(input));
+        }
         let ctrl = if cfg!(target_os = "macos") {
             ModifiersState::SUPER
         } else {
             ModifiersState::CONTROL
         };
-        assert_eq!(text_input(&a, Some("a"), ctrl), None);
+        assert_eq!(text_input(&a, Some("a"), ctrl), Some(TextInput::SelectAll));
+        let z = Key::Character(SmolStr::new("z"));
+        assert_eq!(text_input(&z, Some("z"), ctrl), None);
         assert_eq!(text_input(&a, Some("a"), ModifiersState::ALT), None);
         assert_eq!(text_input(&Key::Named(NamedKey::F1), None, none), None);
     }
@@ -2835,8 +2892,17 @@ mod tests {
         let mut mouse = MouseState::default();
         mouse.button(MouseButton::Left, ElementState::Pressed, 0.0, NONE);
         assert!(mouse
-            .button(MouseButton::Right, ElementState::Pressed, 0.1, NONE)
+            .button(MouseButton::Middle, ElementState::Pressed, 0.05, NONE)
             .is_none());
+        assert!(mouse
+            .button(MouseButton::Middle, ElementState::Released, 0.08, NONE)
+            .is_none());
+        // The right one is told, to call off what the left one drags.
+        let both = mouse
+            .button(MouseButton::Right, ElementState::Pressed, 0.1, NONE)
+            .unwrap();
+        assert!(both.phase == PointerPhase::Down && both.buttons.primary);
+        assert!(both.buttons.secondary);
         assert!(mouse
             .button(MouseButton::Left, ElementState::Released, 0.2, NONE)
             .is_none());

@@ -18,13 +18,16 @@
 //! A filter keeps one family (deformers, constraints, solvers, IK, FK,
 //! weights or plain movers; a type can be in more than one), and find keeps
 //! the rows whose type, name or targets hold every word. A tap on a row
-//! selects its prim, so the other tools follow; a drag over the rows
-//! scrolls and a drag from the summary line moves the panel. With more
-//! than one rig, the ring steps to the next. Once the profiler has measured
+//! selects its prim, so the other tools follow, and the whole reason of
+//! one set aside is under the list while it is selected; a drag over the
+//! rows or the wheel scrolls and a drag from the summary line moves the
+//! panel. The summary line names the rig, and with more than one the ring
+//! steps to the next. Once the profiler has measured
 //! the rig, each entry its operations name shows their mean time per run.
 //!
 //! Replaces: execStackUI.
 
+use crate::dock::{self, Dock, Wants};
 use crate::profiler::ms_text;
 use crate::{picker, Tool, ToolContext, ToolInfo};
 use ovrig_core::Session;
@@ -56,8 +59,11 @@ pub const ROW: f32 = 20.0;
 pub const WIDTH: f32 = 520.0;
 /// Gap between the panel and the viewport's edges, in pixels.
 pub const MARGIN: f32 = 16.0;
-/// Most rows shown at once; a drag scrolls the rest.
+/// Most rows shown at once; a drag or the wheel scrolls the rest.
 pub const ROWS: usize = 14;
+/// Height of a line of a reason under the list, and the most it takes.
+const REASON_ROW: f32 = 15.0;
+const REASON_LINES: usize = 4;
 
 const LAYER: u32 = layers::HUD;
 const TYPE_X: f32 = 44.0;
@@ -150,6 +156,7 @@ impl Group {
                 "CurveMover",
                 "LatticeMover",
                 "SurfaceMover",
+                "SurfaceBindingMover",
                 "PatchMover",
                 "SmoothMover",
                 "DeltaMushMover",
@@ -157,6 +164,7 @@ impl Group {
                 "BlendShapeMover",
                 "MlMover",
                 "VolumeCorrectMover",
+                "ClothMover",
             ],
             Group::Constraints => &["Constraint"],
             Group::Solvers => &[
@@ -282,12 +290,28 @@ enum PanelDrag {
     Scroll { start_y: f32, start: usize },
     /// Over the summary line or between parts: the panel moves. Holds
     /// where the drag began and how far the panel sat from home then.
-    Move { from: Vec2, start: Vec2 },
+    /// `was` is where the panel had been dragged to before.
+    Move {
+        from: Vec2,
+        start: Vec2,
+        was: Option<Vec2>,
+    },
 }
 
-/// What the rows were read at: the structure epoch, the undo and redo
-/// depths, the rig, the indexed space and the rig's last measurement.
-type ReadAt = (u64, usize, usize, usize, Option<PathId>, Option<u64>);
+/// What the rows were read at.
+#[derive(Clone, Debug, PartialEq)]
+struct ReadAt {
+    structure: u64,
+    /// The undo and redo depths.
+    history: (usize, usize),
+    rig: usize,
+    space: Option<PathId>,
+    /// The rig's last measurement.
+    profile: Option<u64>,
+    /// The deformers the session holds a toggle on, and whether each is
+    /// on. A toggle is no edit, so nothing above moves with it.
+    toggled: Vec<(PathId, bool)>,
+}
 
 /// The exec stack's state.
 #[derive(Default)]
@@ -303,8 +327,17 @@ pub struct ExecStack {
     shown: bool,
     top: usize,
     drag: Option<PanelDrag>,
-    /// How far the panel has been dragged from the pane's bottom right.
-    moved: Vec2,
+    wheel: f32,
+    /// The rig's name.
+    rig_name: String,
+    /// The compile's whole reason for the selected entry, when it set that
+    /// aside, in lines.
+    reason: Vec<String>,
+    /// Where the panel stands clear of the others.
+    dock: Dock,
+    /// How far the panel has been dragged from the pane's bottom right;
+    /// none while nobody has.
+    moved: Option<Vec2>,
 }
 
 impl ExecStack {
@@ -337,20 +370,26 @@ impl ExecStack {
         self.rigs.get(self.rig).copied()
     }
 
-    /// Reads the stack again when the stage, the undo history, the rig or
-    /// the indexed space moved.
+    /// Reads the stack again when the stage, the undo history, the rig,
+    /// the indexed space or a deformer's toggle moved.
     fn refresh(&mut self, scene: &mut dyn Scene, session: &Session) {
-        let key = (
-            session.structure_epoch,
-            session.history.undo_depth(),
-            session.history.redo_depth(),
-            self.rig,
-            session.indexed_space,
-            self.rig()
+        let key = ReadAt {
+            structure: session.structure_epoch,
+            history: (session.history.undo_depth(), session.history.redo_depth()),
+            rig: self.rig,
+            space: session.indexed_space,
+            profile: self
+                .rig()
                 .and_then(|rig| scene.last_profile(rig))
                 .map(|report| report.serial),
-        );
-        if self.read_at == Some(key) {
+            toggled: scene
+                .deformers()
+                .iter()
+                .filter(|d| d.toggled)
+                .map(|d| (d.mover, d.enabled))
+                .collect(),
+        };
+        if self.read_at.as_ref() == Some(&key) {
             return;
         }
         self.read_at = Some(key);
@@ -362,9 +401,11 @@ impl ExecStack {
             .indexed_space
             .and_then(|space| scene.path_text(space).ok().map(|text| (space, text)));
         self.rows.clear();
+        self.rig_name.clear();
         let Some(rig) = self.rig() else {
             return;
         };
+        self.rig_name = dock::rig_name(&*scene, rig, &self.rigs);
         let movers = scene.movers(rig);
         let profile = scene.last_profile(rig).cloned();
         for op in scene.exec_stack(rig) {
@@ -413,10 +454,42 @@ impl ExecStack {
     }
 
     fn visible(&self) -> Vec<usize> {
-        self.lines().into_iter().skip(self.top).take(ROWS).collect()
+        self.lines()
+            .into_iter()
+            .skip(self.top)
+            .take(self.room())
+            .collect()
     }
 
-    /// One line for the top of the panel.
+    /// Rows the panel has room for.
+    fn room(&self) -> usize {
+        self.dock.rows(ROWS)
+    }
+
+    /// Reads why the selected entry was set aside, if it was.
+    fn read_reason(&mut self, session: &Session) {
+        let lead = session.selection.lead();
+        let row = self
+            .rows
+            .iter()
+            .find(|row| row.op.kind == ExecKind::Skipped && Some(row.op.prim) == lead);
+        self.reason = row
+            .map(|row| {
+                let text = format!("{}: {}", row.name, row.op.reason);
+                dock::wrapped(&text, WIDTH - 16.0, 11.0, REASON_LINES)
+            })
+            .unwrap_or_default();
+    }
+
+    fn reason_height(&self) -> f32 {
+        if self.reason.is_empty() {
+            0.0
+        } else {
+            REASON_ROW * self.reason.len() as f32 + 6.0
+        }
+    }
+
+    /// One line for the top of the panel: the rig, and what is listed.
     pub fn summary(&self) -> String {
         let lines = self.lines();
         let compiled = |r: &Row| matches!(r.op.kind, ExecKind::Mover | ExecKind::Constraint);
@@ -424,7 +497,8 @@ impl ExecStack {
         let shown = |f: &dyn Fn(&Row) -> bool| lines.iter().filter(|i| f(&self.rows[**i])).count();
         let all = |f: &dyn Fn(&Row) -> bool| self.rows.iter().filter(|r| f(r)).count();
         let mut text = format!(
-            "{} of {} movers, {} of {} solvers shown",
+            "{}: {} of {} movers, {} of {} solvers shown",
+            self.rig_name,
             shown(&compiled),
             all(&compiled),
             shown(&solver),
@@ -447,13 +521,27 @@ impl ExecStack {
         }
     }
 
-    /// The panel: at the bottom right of the pane until it is dragged,
-    /// and always whole inside the pane.
+    /// The panel at the bottom right of the pane, showing `rows` rows.
+    fn home(&self, pane: Rect, rows: usize) -> Rect {
+        let rows = ROW * rows.max(1) as f32;
+        let height = ROW + self.bar_height() + rows + self.reason_height() + 6.0;
+        Rect::from_xywh(
+            pane.max.x - MARGIN - WIDTH,
+            pane.max.y - MARGIN - height,
+            WIDTH,
+            height,
+        )
+    }
+
+    /// The panel: at the bottom right of the pane, clear of the pucks and
+    /// of the other panels, until it is dragged, and always whole inside
+    /// the pane.
     pub fn panel(&self, pane: Rect) -> Rect {
-        let lines = self.lines().len().saturating_sub(self.top).min(ROWS);
-        let height = ROW + self.bar_height() + ROW * lines.max(1) as f32 + 6.0;
-        let x = pane.max.x - MARGIN - WIDTH + self.moved.x;
-        let y = pane.max.y - MARGIN - height + self.moved.y;
+        let lines = self.lines().len().saturating_sub(self.top);
+        let home = self.home(pane, lines.min(self.room()));
+        let by = self.moved.unwrap_or(self.dock.aside);
+        let height = home.height();
+        let (x, y) = (home.min.x + by.x, home.min.y + by.y);
         Rect::from_xywh(
             x.min(pane.max.x - WIDTH).max(pane.min.x),
             y.min(pane.max.y - height).max(pane.min.y),
@@ -588,19 +676,36 @@ impl ExecStack {
             let slot = row.slot();
             list.text(Vec2::new(x + 8.0, y + 3.0), 11.0, DIM, &slot, LAYER + 2);
             let at = Vec2::new(x + TYPE_X, y + 3.0);
-            // Each column's text is cut where the next column starts.
+            // Each column's text is cut where the next column starts. An
+            // entry set aside has no time: its reason runs to the edge.
             let kind = font::fit(&row.kind_name, NAME_X - TYPE_X - 8.0, 12.0);
             list.text(at, 12.0, colour, &kind, LAYER + 2);
             let at = Vec2::new(x + NAME_X, y + 3.0);
             let name = font::fit(&row.name, WRITES_X - NAME_X - 8.0, 12.0);
             list.text(at, 12.0, colour, &name, LAYER + 2);
             let at = Vec2::new(x + WRITES_X, y + 4.0);
-            let writes = font::fit(&row.writes_text(), TIME_X - WRITES_X - 8.0, 11.0);
+            let end = if row.op.kind == ExecKind::Skipped {
+                WIDTH - 8.0
+            } else {
+                TIME_X
+            };
+            let writes = font::fit(&row.writes_text(), end - WRITES_X - 8.0, 11.0);
             list.text(at, 11.0, DIM, &writes, LAYER + 2);
             if let Some(ms) = row.ms {
                 let at = Vec2::new(x + TIME_X, y + 4.0);
                 list.text(at, 11.0, theme::TEXT, &ms_text(ms), LAYER + 2);
             }
+        }
+        let (shown, count) = (self.visible().len(), self.lines().len());
+        let foot = top + ROW * shown.max(1) as f32;
+        let rows = Rect {
+            min: Vec2::new(panel.min.x, top),
+            max: Vec2::new(panel.max.x, foot),
+        };
+        dock::bar(list, rows, self.top, shown, count, LAYER + 2);
+        for (n, line) in self.reason.iter().enumerate() {
+            let at = Vec2::new(x + 8.0, foot + 5.0 + REASON_ROW * n as f32);
+            list.text(at, 11.0, SKIPPED, line, LAYER + 2);
         }
     }
 
@@ -612,7 +717,7 @@ impl ExecStack {
 
     fn clamp_top(&mut self) {
         let lines = self.lines().len();
-        self.top = self.top.min(lines.saturating_sub(ROWS));
+        self.top = self.top.min(lines.saturating_sub(self.room()));
     }
 
     fn next_group(&mut self) {
@@ -718,7 +823,13 @@ impl Tool for ExecStack {
                 self.shown = true;
                 self.open_find();
             }
-            "clear" => self.query.clear(),
+            "clear" => {
+                self.query.clear();
+                // An open field shows what the list is kept by.
+                if self.field.is_some() {
+                    self.open_find();
+                }
+            }
             "next_rig" => {
                 if !self.rigs.is_empty() {
                     self.rig = (self.rig + 1) % self.rigs.len();
@@ -766,6 +877,7 @@ impl Tool for ExecStack {
                     // at starts at once.
                     let panel = self.panel(pane);
                     PanelDrag::Move {
+                        was: self.moved,
                         from: at,
                         start: Vec2::new(
                             panel.min.x - (pane.max.x - MARGIN - WIDTH),
@@ -784,14 +896,14 @@ impl Tool for ExecStack {
                 match self.drag {
                     Some(PanelDrag::Scroll { start_y, start }) => {
                         let rows = ((start_y - point.position.y) / ROW).round() as i64;
-                        self.top = (start as i64 + rows).max(0) as usize;
-                        self.clamp_top();
+                        let count = self.lines().len();
+                        self.top = dock::scrolled(start, rows, count, self.room());
                     }
-                    Some(PanelDrag::Move { from, start }) => {
-                        self.moved = Vec2::new(
+                    Some(PanelDrag::Move { from, start, .. }) => {
+                        self.moved = Some(Vec2::new(
                             start.x + point.position.x - from.x,
                             start.y + point.position.y - from.y,
-                        );
+                        ));
                     }
                     None => {}
                 }
@@ -800,7 +912,21 @@ impl Tool for ExecStack {
                 }
                 Ok(true)
             }
-            Gesture::Cancel => Ok(self.drag.take().is_some()),
+            Gesture::Scroll { position, lines } if self.hit(pane, *position).is_some() => {
+                let shown = self.room();
+                let by = dock::wheel_rows(&mut self.wheel, *lines, shown);
+                self.top = dock::scrolled(self.top, by, self.lines().len(), shown);
+                Ok(true)
+            }
+            // The list or the panel goes back to where the drag found it.
+            Gesture::Cancel => {
+                match self.drag.take() {
+                    Some(PanelDrag::Scroll { start, .. }) => self.top = start,
+                    Some(PanelDrag::Move { was, .. }) => self.moved = was,
+                    None => return Ok(false),
+                }
+                Ok(true)
+            }
             _ => Ok(false),
         }
     }
@@ -817,8 +943,24 @@ impl Tool for ExecStack {
             self.drag = None;
             return Ok(());
         }
+        self.read_reason(ctx.session);
+        let pane = viewport.rect;
+        let count = self.lines().len();
+        let wants = Wants {
+            home: self.home(pane, count.min(ROWS)),
+            rows: count.clamp(1, ROWS),
+            count,
+            most: ROWS,
+            row: ROW,
+            spare: match &self.field {
+                Some(_) => 0.0,
+                None => TextField::HEIGHT - ROW,
+            },
+            hangs: false,
+        };
+        self.dock
+            .find(viewport, ctx.session.mesh_panel_rect, &wants);
         self.clamp_top();
-        let pane = ctx.view.rect;
         self.draw_panel(&mut viewport.editor_overlay, pane);
         viewport.claims.push(self.panel(pane));
         Ok(())
@@ -929,6 +1071,24 @@ mod tests {
     }
 
     #[test]
+    fn a_deformers_toggle_reads_the_stack_again_both_ways() {
+        // A toggle is no edit: neither the history nor, after the first,
+        // the structure moves with it.
+        let mut r = rig();
+        let mut tool = opened(&mut r);
+        drawn(&mut tool, &mut r);
+        let mover = r.scene.deformers()[1].mover;
+        let first = tool.read_at.clone();
+        r.scene.set_deformers_enabled(&[(mover, false)]).unwrap();
+        drawn(&mut tool, &mut r);
+        let off = tool.read_at.clone();
+        assert_ne!(first, off);
+        r.scene.set_deformers_enabled(&[(mover, true)]).unwrap();
+        drawn(&mut tool, &mut r);
+        assert_ne!(off, tool.read_at);
+    }
+
+    #[test]
     fn lists_the_compiled_order_then_solvers_then_what_was_set_aside() {
         let mut r = rig();
         let mut tool = opened(&mut r);
@@ -953,7 +1113,7 @@ mod tests {
         assert_eq!(rows[5].writes_text(), "rigExec:moves names no attribute");
         assert_eq!(
             tool.summary(),
-            "4 of 4 movers, 1 of 1 solvers shown; 1 set aside"
+            "Rig: 4 of 4 movers, 1 of 1 solvers shown; 1 set aside"
         );
     }
 
@@ -1082,6 +1242,91 @@ mod tests {
             Vec2::new(grip.x + 10.0, grip.y + 10.0),
         );
         assert!((tool.panel(pane).min.x - (pane.min.x + 10.0)).abs() < 0.01);
+    }
+
+    #[test]
+    fn deformers_are_every_mover_that_writes_points() {
+        for mover in [
+            "RigExecClothMover",
+            "RigExecSurfaceBindingMover",
+            "RigExecLayeredSkinMover",
+            "RigExecWrinkleMover",
+        ] {
+            assert!(Group::Deformers.keeps(mover), "{mover}");
+        }
+        assert!(!Group::Deformers.keeps("RigExecFloatMathMover"));
+        assert!(!Group::Deformers.keeps("RigExecClothBinding"));
+    }
+
+    #[test]
+    fn clearing_the_find_empties_an_open_field_too() {
+        let mut r = rig();
+        let mut tool = opened(&mut r);
+        tool.query = "wrist".into();
+        tool.on_command(&mut ctx(&mut r), "exec_stack.find")
+            .unwrap();
+        tool.on_command(&mut ctx(&mut r), "exec_stack.clear")
+            .unwrap();
+        assert_eq!(tool.query(), "");
+        assert_eq!(
+            tool.field.as_ref().map(|f| f.text().to_string()),
+            Some(String::new())
+        );
+        assert_eq!(tool.lines().len(), 6);
+    }
+
+    #[test]
+    fn selecting_an_entry_set_aside_shows_its_whole_reason() {
+        let mut r = rig();
+        let mut tool = opened(&mut r);
+        drawn(&mut tool, &mut r);
+        let pane = r.view.rect;
+        let before = tool.panel(pane).height();
+        assert!(tool.reason.is_empty());
+        r.session
+            .selection
+            .apply(ovrig_core::SelectMode::Replace, &[tool.rows()[5].op.prim]);
+        drawn(&mut tool, &mut r);
+        assert_eq!(
+            tool.reason.join(" "),
+            "SleeveWrap: rigExec:moves names no attribute"
+        );
+        assert!(tool.panel(pane).height() > before);
+    }
+
+    #[test]
+    fn a_cancelled_drag_puts_the_panel_back() {
+        let mut r = rig();
+        let mut tool = opened(&mut r);
+        drawn(&mut tool, &mut r);
+        let pane = r.view.rect;
+        let home = tool.panel(pane);
+        let point = |x: f32, y: f32| ovrig_input::StrokePoint {
+            position: Vec2::new(x, y),
+            pressure: 1.0,
+            tilt: Vec2::new(0.0, 0.0),
+            contact_size: 0.0,
+            time: 0.0,
+        };
+        let mouse = ovrig_types::PointerDevice::Mouse;
+        let grip = Vec2::new(home.min.x + 40.0, home.min.y + 6.0);
+        for gesture in [
+            Gesture::DragBegin {
+                point: point(grip.x, grip.y),
+                device: mouse,
+                modifiers: Default::default(),
+                buttons: Default::default(),
+            },
+            Gesture::Drag {
+                point: point(grip.x - 90.0, grip.y - 90.0),
+                device: mouse,
+            },
+        ] {
+            assert!(tool.on_gesture(&mut ctx(&mut r), &gesture).unwrap());
+        }
+        assert_ne!(tool.panel(pane), home);
+        assert!(tool.on_gesture(&mut ctx(&mut r), &Gesture::Cancel).unwrap());
+        assert_eq!(tool.panel(pane), home);
     }
 
     #[test]

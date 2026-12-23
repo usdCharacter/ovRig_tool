@@ -6,6 +6,7 @@
 #include "presenter.h"
 
 #include <algorithm>
+#include <cmath>
 #include <memory>
 #include <string>
 #include <utility>
@@ -75,6 +76,47 @@ SetLastError(std::string message)
 } // namespace ovrig::render
 
 using namespace ovrig::render;
+
+namespace {
+
+// Hands `packet` to the backend once its arrays and ids are found sound.
+// `call` is the entry point an error names.
+ovrig_status_t
+WritePose(ovrig_renderer *renderer, const ovrig_pose_packet_t &packet,
+          const std::string &call)
+{
+    if ((packet.xform_count &&
+         (!packet.xform_prims || !packet.xform_matrices)) ||
+        (packet.points_count && !packet.points) ||
+        (packet.primvar_count && !packet.primvars)) {
+        SetLastError(call + ": counts without arrays");
+        return OVRIG_INVALID_ARGUMENT;
+    }
+    const auto bound = [renderer](ovrig_path_id_t id) {
+        return renderer->paths.count(id) != 0;
+    };
+    for (uint32_t i = 0; i < packet.xform_count; ++i) {
+        if (!bound(packet.xform_prims[i])) {
+            SetLastError(call + ": xform prim id is not bound");
+            return OVRIG_NOT_FOUND;
+        }
+    }
+    for (uint32_t i = 0; i < packet.points_count; ++i) {
+        if (!bound(packet.points[i].prim)) {
+            SetLastError(call + ": points prim id is not bound");
+            return OVRIG_NOT_FOUND;
+        }
+    }
+    for (uint32_t i = 0; i < packet.primvar_count; ++i) {
+        if (!bound(packet.primvars[i].prim)) {
+            SetLastError(call + ": primvar prim id is not bound");
+            return OVRIG_NOT_FOUND;
+        }
+    }
+    return renderer->backend->PublishPose(packet, renderer->paths);
+}
+
+} // namespace
 
 extern "C" {
 
@@ -216,44 +258,36 @@ ovrig_render_publish_pose(ovrig_renderer_t *renderer,
         SetLastError("ovrig_render_publish_pose: generation did not increase");
         return OVRIG_INVALID_ARGUMENT;
     }
-    if ((packet->xform_count &&
-         (!packet->xform_prims || !packet->xform_matrices)) ||
-        (packet->points_count && !packet->points) ||
-        (packet->primvar_count && !packet->primvars)) {
-        SetLastError("ovrig_render_publish_pose: counts without arrays");
-        return OVRIG_INVALID_ARGUMENT;
-    }
-    const auto bound = [renderer](ovrig_path_id_t id) {
-        return renderer->paths.count(id) != 0;
-    };
-    for (uint32_t i = 0; i < packet->xform_count; ++i) {
-        if (!bound(packet->xform_prims[i])) {
-            SetLastError(
-                "ovrig_render_publish_pose: xform prim id is not bound");
-            return OVRIG_NOT_FOUND;
-        }
-    }
-    for (uint32_t i = 0; i < packet->points_count; ++i) {
-        if (!bound(packet->points[i].prim)) {
-            SetLastError(
-                "ovrig_render_publish_pose: points prim id is not bound");
-            return OVRIG_NOT_FOUND;
-        }
-    }
-    for (uint32_t i = 0; i < packet->primvar_count; ++i) {
-        if (!bound(packet->primvars[i].prim)) {
-            SetLastError(
-                "ovrig_render_publish_pose: primvar prim id is not bound");
-            return OVRIG_NOT_FOUND;
-        }
-    }
     const ovrig_status_t status =
-        renderer->backend->PublishPose(*packet, renderer->paths);
+        WritePose(renderer, *packet, "ovrig_render_publish_pose");
     if (status == OVRIG_OK) {
         renderer->generation = packet->generation;
         renderer->published = true;
     }
     return status;
+}
+
+ovrig_status_t
+ovrig_render_rewrite_pose(ovrig_renderer_t *renderer,
+                          const ovrig_pose_packet_t *packet)
+{
+    if (!renderer || !packet) {
+        return OVRIG_INVALID_ARGUMENT;
+    }
+    return WritePose(renderer, *packet, "ovrig_render_rewrite_pose");
+}
+
+ovrig_status_t
+ovrig_render_set_stage_time(ovrig_renderer_t *renderer, double time,
+                            double codes_per_second, const ovrig_str_t *prims,
+                            uint32_t count)
+{
+    if (!renderer || (count && !prims) || !std::isfinite(time) ||
+        !(codes_per_second > 0.0) || !std::isfinite(codes_per_second)) {
+        return OVRIG_INVALID_ARGUMENT;
+    }
+    return renderer->backend->SetStageTime(time, codes_per_second,
+                                           ToStrings(prims, count));
 }
 
 ovrig_status_t
@@ -364,6 +398,26 @@ ovrig_render_reload_stage(ovrig_renderer_t *renderer, ovrig_str_t usda)
     }
     return renderer->backend->ReloadStage(
         usda.size ? std::string(usda.data, usda.size) : std::string());
+}
+
+ovrig_status_t
+ovrig_render_open_stage(ovrig_renderer_t *renderer, ovrig_str_t root_layer)
+{
+    if (!renderer || (root_layer.size && !root_layer.data)) {
+        return OVRIG_INVALID_ARGUMENT;
+    }
+    const ovrig_status_t status =
+        renderer->backend->OpenStage(ToString(root_layer));
+    if (status != OVRIG_OK) {
+        return status;
+    }
+    // The ids, the generations and the hits were the old stage's. Tickets
+    // go on counting, so an old one never names a new pick.
+    renderer->paths.clear();
+    renderer->pickHits.clear();
+    renderer->generation = 0;
+    renderer->published = false;
+    return OVRIG_OK;
 }
 
 bool

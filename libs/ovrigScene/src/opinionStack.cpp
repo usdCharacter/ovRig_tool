@@ -1,5 +1,7 @@
 #include "opinionStack.h"
 
+#include "files.h"
+
 #include "pxr/base/tf/pathUtils.h"
 #include "pxr/base/vt/dictionary.h"
 #include "pxr/usd/pcp/layerStack.h"
@@ -12,6 +14,7 @@
 #include "pxr/usd/sdf/types.h"
 #include "pxr/usd/usd/attribute.h"
 #include "pxr/usd/usd/primDefinition.h"
+#include "pxr/usd/usd/resolveInfo.h"
 #include "pxr/usd/usd/stage.h"
 
 #include <algorithm>
@@ -37,11 +40,7 @@ Name(const SdfLayerHandle &layer, const UsdStagePtr &stage)
     if (layer == stage->GetSessionLayer()) {
         return "session";
     }
-    std::string name = TfGetBaseName(layer->GetIdentifier());
-    if (name.empty() || layer->IsAnonymous()) {
-        name = layer->GetDisplayName();
-    }
-    return name.empty() ? layer->GetIdentifier() : name;
+    return LayerName(layer);
 }
 
 StackArc
@@ -143,6 +142,27 @@ Sites(const UsdPrim &prim)
         sites.push_back(site);
     }
     return sites;
+}
+
+// The strongest spec that sets value clips for the prim, on it or on the
+// nearest prim above it. Null node and layer when there is none.
+Site
+ClipSite(UsdPrim prim, const std::vector<Site> &own)
+{
+    const TfToken clips("clips");
+    std::vector<Site> sites = own;
+    while (prim && !prim.IsPseudoRoot()) {
+        for (const Site &site : sites) {
+            if (site.layer->HasField(site.path, clips)) {
+                return site;
+            }
+        }
+        prim = prim.GetParent();
+        if (prim && !prim.IsPseudoRoot()) {
+            sites = Sites(prim);
+        }
+    }
+    return Site();
 }
 
 // The child of `ancestor` on the way down to `node`; `node` itself when
@@ -366,11 +386,37 @@ ReadOpinionStacks(const UsdPrim &prim, const DescribeValue &describe)
             properties.emplace(property->GetName(), property->GetSpecType());
         }
     }
+    // What value clips drive may be named by no spec of the prim's.
+    if (ClipSite(prim, sites).layer) {
+        for (const UsdAttribute &attr : prim.GetAttributes()) {
+            if (attr.GetResolveInfo().GetSource() ==
+                UsdResolveInfoSourceValueClips) {
+                properties.emplace(attr.GetName(), SdfSpecTypeAttribute);
+            }
+        }
+    }
     for (const auto &[name, type] : properties) {
         const TfToken token(name);
         // An attribute's value: a default, time samples or a spline.
         size_t first = out.size();
         std::vector<const Site *> from;
+        // Value clips answer before every spec below: a stronger one would
+        // have been the source.
+        Site clip;
+        const UsdAttribute attr = prim.GetAttribute(token);
+        if (attr && attr.GetResolveInfo().GetSource() ==
+                        UsdResolveInfoSourceValueClips) {
+            clip = ClipSite(prim, sites);
+        }
+        if (clip.layer) {
+            StackOpinion opinion = begin(clip, 1, name, clip.path);
+            std::vector<double> times;
+            attr.GetTimeSamples(&times);
+            opinion.value = "value clips";
+            opinion.samples = uint32_t(times.size());
+            out.push_back(std::move(opinion));
+            from.push_back(&clip);
+        }
         for (const Site &site : sites) {
             const SdfPath spec = site.path.AppendProperty(token);
             if (site.layer->GetSpecType(spec) != SdfSpecTypeAttribute) {

@@ -1,10 +1,12 @@
-//! Moving and copying keys in time, as a middle drag on the timeline asks.
+//! Moving and copying keys in time, as a middle drag on the timeline asks,
+//! and deleting them.
 //!
 //! The keys are those the timeline's key lane shows: the keys of the
 //! selected controls' channels at the given frames on the active animation
-//! layer, or on the avars themselves where the rig has no layers. A key keeps its value and tangents. Nothing moves
-//! unless everything can: a key that would land on one that stays refuses
-//! the whole edit, as the usdview timeline did.
+//! layer, or on the avars themselves where the rig has no layers. A key keeps
+//! its value and tangents. Nothing moves unless everything can: a key that
+//! would land on one that stays refuses the whole edit, as the usdview
+//! timeline did.
 //!
 //! Replaces: timelineKeysModel's MoveKeysBy.
 
@@ -17,6 +19,10 @@ use ovrig_types::{ChannelType, CurveEdit, Error, Key, PathId, Result, Status};
 pub const MOVE_LABEL: &str = "Move Keys";
 /// The undo label of a copy.
 pub const COPY_LABEL: &str = "Copy Keys";
+/// The undo label of a delete.
+pub const DELETE_LABEL: &str = "Delete Keys";
+/// How near a frame a key counts as on it.
+const ON_FRAME: f64 = 1e-6;
 
 /// One curve's keys after the keys at `frames` go `delta` frames, or the
 /// frame a key would land on that already has one. A moved key may land
@@ -28,14 +34,15 @@ pub fn shifted(
     delta: f64,
     copy: bool,
 ) -> Option<std::result::Result<Vec<Key>, f64>> {
-    let going = |key: &Key| frames.contains(&key.time);
+    let same = |a: f64, b: f64| (a - b).abs() < ON_FRAME;
+    let going = |key: &Key| frames.iter().any(|f| same(*f, key.time));
     if !keys.iter().any(going) {
         return None;
     }
     let mut out: Vec<Key> = keys.iter().filter(|k| copy || !going(k)).copied().collect();
     for key in keys.iter().filter(|k| going(k)) {
         let time = key.time + delta;
-        if out.iter().any(|k| k.time == time) {
+        if out.iter().any(|k| same(k.time, time)) {
             return Some(Err(time));
         }
         out.push(Key { time, ..*key });
@@ -86,6 +93,13 @@ impl LaneKeys {
                 out.timed.extend(&layer);
                 out.curves.extend(layer);
             } else {
+                // Whatever else of the prim is animated shows in the lane
+                // too: a plain prim's transform, its visibility.
+                for path in scene.animated_properties(prim) {
+                    if !own.contains(&path) {
+                        own.push(path);
+                    }
+                }
                 out.timed.push(prim);
                 out.curves.extend(own);
             }
@@ -113,6 +127,50 @@ impl LaneKeys {
     }
 }
 
+fn taken(frame: f64, copy: bool) -> Error {
+    let verb = if copy { "copied" } else { "moved" };
+    let frame = (frame * 1000.0).round() / 1000.0;
+    Error::new(
+        Status::InvalidArgument,
+        format!("Key not {verb}: frame {frame} already has a key."),
+    )
+}
+
+/// The move of the keys of an attribute no curve is drawn of, a vector or a
+/// token held in time samples, under the rule [`shifted`] keeps.
+fn shift_samples(
+    scene: &mut dyn Scene,
+    attribute: PathId,
+    frames: &[f64],
+    delta: f64,
+    copy: bool,
+) -> Result<Option<Command>> {
+    let keys: Vec<Key> = scene
+        .key_times(&[attribute])
+        .into_iter()
+        .map(|time| Key {
+            time,
+            ..Key::default()
+        })
+        .collect();
+    match shifted(&keys, frames, delta, copy) {
+        None => Ok(None),
+        Some(Err(frame)) => Err(taken(frame, copy)),
+        Some(Ok(_)) => Ok(Some(Command::EditCurve {
+            attribute,
+            edit: CurveEdit::ShiftKeys {
+                times: keys
+                    .iter()
+                    .map(|k| k.time)
+                    .filter(|t| frames.iter().any(|f| (f - t).abs() < ON_FRAME))
+                    .collect(),
+                dt: delta,
+                copy,
+            },
+        })),
+    }
+}
+
 /// Moves, or copies, the selection's keys at `frames` by `delta` frames as
 /// one undo step. `Ok(false)` when there was nothing to move.
 pub fn shift_keys(
@@ -128,16 +186,13 @@ pub fn shift_keys(
     let mut commands = Vec::new();
     for attribute in LaneKeys::read(scene, session.selection.items()).curves {
         if !scene.curve(attribute).is_some_and(|info| info.editable) {
+            commands.extend(shift_samples(scene, attribute, frames, delta, copy)?);
             continue;
         }
         match shifted(&scene.curve_keys(attribute), frames, delta, copy) {
             None => {}
             Some(Err(frame)) => {
-                let verb = if copy { "copied" } else { "moved" };
-                return Err(Error::new(
-                    Status::InvalidArgument,
-                    format!("Key not {verb}: frame {frame} already has a key."),
-                ));
+                return Err(taken(frame, copy));
             }
             Some(Ok(keys)) => commands.push(Command::EditCurve {
                 attribute,
@@ -153,6 +208,40 @@ pub fn shift_keys(
         return Ok(false);
     }
     let label = if copy { COPY_LABEL } else { MOVE_LABEL }.to_string();
+    session.commit(Transaction { label, commands }, false);
+    Ok(true)
+}
+
+/// Deletes the selection's keys at `frames` as one undo step. `Ok(false)`
+/// when none of them holds a key that can be edited.
+pub fn delete_keys(scene: &mut dyn Scene, session: &mut Session, frames: &[f64]) -> Result<bool> {
+    let mut commands = Vec::new();
+    for attribute in LaneKeys::read(scene, session.selection.items()).curves {
+        let editable = scene.curve(attribute).is_some_and(|info| info.editable);
+        let times: Vec<f64> = if editable {
+            scene
+                .curve_keys(attribute)
+                .iter()
+                .map(|key| key.time)
+                .collect()
+        } else {
+            scene.key_times(&[attribute])
+        };
+        let times: Vec<f64> = times
+            .into_iter()
+            .filter(|time| frames.iter().any(|f| (f - time).abs() < ON_FRAME))
+            .collect();
+        if !times.is_empty() {
+            commands.push(Command::EditCurve {
+                attribute,
+                edit: CurveEdit::DeleteKeys { times },
+            });
+        }
+    }
+    if commands.is_empty() {
+        return Ok(false);
+    }
+    let label = DELETE_LABEL.to_string();
     session.commit(Transaction { label, commands }, false);
     Ok(true)
 }
@@ -196,5 +285,30 @@ mod tests {
         assert_eq!(shifted(&curve, &[1.0, 2.0], 1.0, true), Some(Err(2.0)));
         let copied = shifted(&curve, &[1.0, 2.0], 9.0, true).unwrap().unwrap();
         assert_eq!(times(&copied), vec![1.0, 2.0, 5.0, 10.0, 11.0]);
+    }
+
+    #[test]
+    fn delete_takes_the_selections_keys_at_the_frames_in_one_step() {
+        let mut scene = ovrig_scene::NullScene::new();
+        let mut session = Session::new(scene.time_range());
+        let control = scene.controls(PathId::INVALID)[0];
+        session
+            .selection
+            .apply(ovrig_core::SelectMode::Replace, &[control]);
+        let attribute = LaneKeys::read(&mut scene, &[control]).curves[0];
+        for time in [1.0, 5.0, 9.0] {
+            let commands = vec![Command::EditCurve {
+                attribute,
+                edit: CurveEdit::InsertKey { time },
+            }];
+            let label = "Key".into();
+            scene.apply(&Transaction { label, commands }).unwrap();
+        }
+        assert!(!delete_keys(&mut scene, &mut session, &[3.0]).unwrap());
+        assert!(delete_keys(&mut scene, &mut session, &[5.0, 9.0]).unwrap());
+        ovrig_scene::land_here(&mut scene, &mut session).unwrap();
+        assert_eq!(times(&scene.curve_keys(attribute)), vec![1.0]);
+        scene.undo().unwrap();
+        assert_eq!(times(&scene.curve_keys(attribute)), vec![1.0, 5.0, 9.0]);
     }
 }

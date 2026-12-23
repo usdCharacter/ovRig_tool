@@ -57,7 +57,7 @@ impl Lasso {
     /// Whether a drag begun at `at` is the lasso's: it is armed and the
     /// drag is on no panel.
     pub(crate) fn takes(&self, ctx: &ToolContext<'_>, at: Vec2) -> bool {
-        self.armed && !ctx.session.panels.iter().any(|panel| panel.contains(at))
+        self.armed && !ctx.over_panel(at)
     }
 
     pub(crate) fn begin(&mut self, at: Vec2) {
@@ -91,7 +91,14 @@ impl Lasso {
         (outline.len() >= 3).then_some(outline)
     }
 
-    /// Drops the outline under way. Returns whether there was one.
+    /// A drag is over or another begins, so nothing is left of one whose
+    /// outline was dropped.
+    pub(crate) fn rest(&mut self) {
+        self.dropped = false;
+    }
+
+    /// Drops the outline under way, its drag still down. Returns whether
+    /// there was one.
     pub(crate) fn cancel(&mut self) -> bool {
         let had = self.outline.take().is_some();
         self.dropped |= had;

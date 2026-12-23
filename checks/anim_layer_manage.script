@@ -13,11 +13,12 @@ select ElbowFK
 wait 4
 expect notice
 
-# Rename: the field opens on the name, and Enter takes it.
+# Rename: the field opens with the name selected, so typing replaces it, and
+# Enter takes it.
 command anim_layers.rename
 wait 2
 expect tool anim_layers naming
-type Hero
+type WaveHero
 wait 4
 expect tool anim_layers layers=3 [*WaveHero:C:1 Lift:C:1 Base:R:1]
 

@@ -1,5 +1,7 @@
 #include "animLayers.h"
 
+#include "curves.h"
+
 #include "pxr/base/gf/vec3f.h"
 #include "pxr/base/tf/stringUtils.h"
 #include "pxr/base/ts/spline.h"
@@ -435,6 +437,26 @@ ReadAnimLayerStack(const UsdPrim &prim, AnimLayerStack *out)
 }
 
 bool
+AnimLayerSwitch(const UsdPrim &prim, TfToken *attribute, VtValue *off)
+{
+    if (!prim) {
+        return false;
+    }
+    const bool layer = prim.GetTypeName() == T().layerType;
+    if (!layer && (prim.GetTypeName() != T().moverType ||
+                   prim.GetParent().GetTypeName() != T().layerType)) {
+        return false;
+    }
+    if (attribute) {
+        *attribute = layer ? T().influence : T().enabled;
+    }
+    if (off) {
+        *off = layer ? VtValue(0.0f) : VtValue(false);
+    }
+    return true;
+}
+
+bool
 IsLayerable(const UsdAttribute &attr)
 {
     if (!attr || !TfStringStartsWith(attr.GetName().GetString(), "avars:") ||
@@ -507,6 +529,75 @@ AnimLayerName(const UsdPrim &layer)
     return shown.empty() ? layer.GetName().GetString() : shown;
 }
 
+namespace {
+
+// A new replace mover's curve, where one animated curve below makes the
+// value the mover must hold: `solve` gives that value at a time. Then the
+// mover can keep every tangent of it. Empty when no one curve does.
+template <class Solved>
+TsSpline
+CarriedCurve(const std::vector<UsdAttribute> &below, const Solved &solve)
+{
+    std::vector<double> times;
+    std::vector<UsdAttribute> animated;
+    for (const UsdAttribute &attr : below) {
+        const std::vector<double> own = KeyTimes(attr);
+        if (!own.empty() && IsCurveAttribute(attr)) {
+            animated.push_back(attr);
+            times.insert(times.end(), own.begin(), own.end());
+        }
+    }
+    if (animated.empty()) {
+        return TsSpline();
+    }
+    UniqueTimes(&times);
+    // Between the keys and past them too: two keys alone fit any line.
+    std::vector<double> tests = times;
+    for (size_t i = 1; i < times.size(); ++i) {
+        const double span = times[i] - times[i - 1];
+        tests.push_back(times[i - 1] + span * 0.31);
+        tests.push_back(times[i - 1] + span * 0.77);
+    }
+    tests.push_back(times.front() - 3.0);
+    tests.push_back(times.back() + 3.0);
+    std::vector<double> want;
+    for (const double t : tests) {
+        double value = 0.0;
+        if (!solve(t, &value) || !std::isfinite(value)) {
+            return TsSpline();
+        }
+        want.push_back(value);
+    }
+    for (const UsdAttribute &attr : animated) {
+        const TsSpline spline = CurveSpline(attr);
+        std::vector<double> held;
+        for (const double t : tests) {
+            held.push_back(CurveValue(spline, t));
+        }
+        const auto [low, high] = std::minmax_element(held.begin(), held.end());
+        if (!std::isfinite(*low) || !std::isfinite(*high)) {
+            continue;
+        }
+        const double span = *high - *low;
+        const size_t l = size_t(low - held.begin());
+        const size_t h = size_t(high - held.begin());
+        const double a = span > kEpsilon ? (want[h] - want[l]) / span : 1.0;
+        const double b = want[l] - a * held[l];
+        bool fits = std::isfinite(a);
+        for (size_t i = 0; fits && i < tests.size(); ++i) {
+            // The mover holds floats, and so may what is below.
+            const double off = std::abs(a * held[i] + b - want[i]);
+            fits = off <= 1e-5 * std::max(1.0, std::abs(want[i]));
+        }
+        if (fits) {
+            return MappedSpline(spline, TfType::Find<float>(), a, b);
+        }
+    }
+    return TsSpline();
+}
+
+} // namespace
+
 LayerKeyPlan
 PlanLayerKey(const UsdAttribute &avar, double time, double value, LayerKey *out,
              std::string *why)
@@ -518,7 +609,7 @@ PlanLayerKey(const UsdAttribute &avar, double time, double value, LayerKey *out,
     }
     const int index = stack.layers.size() == 1 ? 0 : stack.active;
     const AnimLayerInfo &own = stack.layers[size_t(index)];
-    const std::string name = own.prim.GetName().GetString();
+    const std::string name = AnimLayerName(own.prim);
     if (own.lock) {
         *why = "layer " + name + " is locked";
         return LayerKeyPlan::Blocked;
@@ -543,32 +634,43 @@ PlanLayerKey(const UsdAttribute &avar, double time, double value, LayerKey *out,
     out->off =
         out->mover && !Read(out->mover, T().enabled, true, UsdTimeCode(time));
     out->keys.clear();
+    out->curve = TsSpline();
     if (!out->mover && own.replace) {
-        // One key must not flatten the curve below: the new mover takes
-        // in what the avar shows at every time it is keyed below.
-        std::set<double> times;
-        for (const double t : KeyTimes(avar)) {
-            times.insert(t);
-        }
+        // One key must not flatten or bend what is below: the new mover
+        // takes the curve there is, or what the avar shows at every time
+        // it is keyed where several curves make it up.
+        std::vector<UsdAttribute> below{avar};
         for (int i = 0; i < index; ++i) {
-            const UsdPrim mover = MoverOf(stack.layers[size_t(i)].prim, path);
-            for (const double t : KeyTimes(mover.GetAttribute(T().value))) {
-                times.insert(t);
+            if (const UsdPrim mover =
+                    MoverOf(stack.layers[size_t(i)].prim, path)) {
+                below.push_back(mover.GetAttribute(T().value));
             }
         }
-        times.erase(time);
-        for (const double t : times) {
-            double w = 0.0, solved = 0.0;
+        const auto solve = [&](double t, double *solved) {
+            double w = 0.0;
             std::string ignored;
             if (!Weight(own.prim, t, &w) || w < kEpsilon) {
-                continue;
+                return false;
             }
             const double base = Base(avar, t);
             const double shown =
                 Mix(stack, path, t, base, 0, stack.layers.size(), index);
-            if (Solve(stack, path, t, base, index, w, shown, &solved,
-                      &ignored)) {
-                out->keys.emplace_back(t, solved);
+            return Solve(stack, path, t, base, index, w, shown, solved,
+                         &ignored);
+        };
+        out->curve = CarriedCurve(below, solve);
+        if (out->curve.IsEmpty()) {
+            std::vector<double> times;
+            for (const UsdAttribute &attr : below) {
+                const std::vector<double> keyed = KeyTimes(attr);
+                times.insert(times.end(), keyed.begin(), keyed.end());
+            }
+            UniqueTimes(&times);
+            for (const double t : times) {
+                double solved = 0.0;
+                if (std::abs(t - time) > kSameTime && solve(t, &solved)) {
+                    out->keys.emplace_back(t, solved);
+                }
             }
         }
     }
@@ -663,6 +765,37 @@ NewLayer(const AnimLayerStack &stack, UsdPrim scope, const std::string &label,
     return layer;
 }
 
+// The strongest layer that says `field` of the prim, or `key` of it.
+std::string
+Holder(const UsdPrim &prim, const TfToken &field,
+       const TfToken &key = TfToken())
+{
+    for (const SdfPrimSpecHandle &spec : prim.GetPrimStack()) {
+        const SdfLayerHandle layer = spec->GetLayer();
+        if (key.IsEmpty()
+                ? layer->HasField(spec->GetPath(), field)
+                : layer->HasFieldDictKey(spec->GetPath(), field, key)) {
+            return layer->GetDisplayName();
+        }
+    }
+    return "a stronger layer";
+}
+
+// Whether the layer just made active is: a stronger file can say another is.
+bool
+IsActiveNow(const UsdPrim &scope, const UsdPrim &layer, std::string *why)
+{
+    if (scope.GetCustomDataByKey(T().activeKey) ==
+        VtValue(layer.GetName().GetString())) {
+        return true;
+    }
+    const std::string holder =
+        Holder(scope, SdfFieldKeys->CustomData, T().activeKey);
+    *why = holder + " says which animation layer is active; edit that layer to "
+                    "change it";
+    return false;
+}
+
 // Every opinion on `from`, default, samples or spline, authored on `to`.
 void
 CopyValue(const UsdAttribute &from, const UsdAttribute &to)
@@ -751,13 +884,14 @@ AddAnimLayer(const UsdPrim &rig, const std::string &name, std::string *why)
     const float *rgb = kColors[count % (sizeof(kColors) / sizeof(kColors[0]))];
     // Above the active layer, or on top.
     const size_t at = stack.active < 0 ? 0 : count - 1 - size_t(stack.active);
-    if (!NewLayer(stack, scope,
-                  name.empty() ? "Layer" + std::to_string(count + 1) : name, at,
-                  count == 0, GfVec3f(rgb[0], rgb[1], rgb[2]))) {
+    const UsdPrim made = NewLayer(
+        stack, scope, name.empty() ? "Layer" + std::to_string(count + 1) : name,
+        at, count == 0, GfVec3f(rgb[0], rgb[1], rgb[2]));
+    if (!made) {
         *why = "could not make the layer";
         return false;
     }
-    return true;
+    return IsActiveNow(scope, made, why);
 }
 
 bool
@@ -788,6 +922,12 @@ RemoveAnimLayer(const UsdPrim &layer, std::string *why)
         // Defined in a weaker layer too: deactivating is how the edit
         // target says it is gone.
         left.SetActive(false);
+        if (stage->GetPrimAtPath(path).IsActive()) {
+            const std::string holder =
+                Holder(stage->GetPrimAtPath(path), SdfFieldKeys->Active);
+            *why = holder + " keeps it on; edit that layer to remove it";
+            return false;
+        }
     }
     scope.SetChildrenReorder(order);
     if (wasActive) {
@@ -812,7 +952,14 @@ MoveAnimLayer(const UsdPrim &layer, bool up, std::string *why)
         return false;
     }
     std::swap(stack.layers[size_t(index)], stack.layers[size_t(other)]);
-    stack.scope.SetChildrenReorder(Order(stack));
+    const TfTokenVector want = Order(stack);
+    stack.scope.SetChildrenReorder(want);
+    if (stack.scope.GetChildrenReorder() != want) {
+        const std::string holder = Holder(stack.scope, SdfFieldKeys->PrimOrder);
+        *why = holder +
+               " orders the animation layers; edit that layer to change it";
+        return false;
+    }
     return true;
 }
 
@@ -826,8 +973,33 @@ ActivateAnimLayer(const UsdPrim &layer, std::string *why)
     }
     stack.scope.SetCustomDataByKey(T().activeKey,
                                    VtValue(layer.GetName().GetString()));
-    return true;
+    return IsActiveNow(stack.scope, layer, why);
 }
+
+namespace {
+
+// For an edit that the layer's prim does not show after it was made: a
+// stronger file holds what it set. Says which one, by the first of `specs`
+// that is not in the edit target.
+template <class Specs>
+bool
+Overruled(const UsdPrim &layer, const char *what, const Specs &specs,
+          const TfToken &field, std::string *why)
+{
+    const SdfLayerHandle target = layer.GetStage()->GetEditTarget().GetLayer();
+    std::string holder = "a stronger layer";
+    for (const auto &spec : specs) {
+        if (spec->GetLayer() != target && spec->HasField(field)) {
+            holder = spec->GetLayer()->GetDisplayName();
+            break;
+        }
+    }
+    *why = holder + " keeps the " + what + " of " + AnimLayerName(layer) +
+           "; edit that layer to change it";
+    return false;
+}
+
+} // namespace
 
 bool
 SetAnimLayerBlend(const UsdPrim &layer, bool replace, std::string *why)
@@ -837,10 +1009,14 @@ SetAnimLayerBlend(const UsdPrim &layer, bool replace, std::string *why)
     if (!StackOfLayer(layer, &stack, &index, why)) {
         return false;
     }
-    layer
-        .CreateAttribute(T().blend, SdfValueTypeNames->Token, false,
-                         SdfVariabilityUniform)
-        .Set(replace ? T().replace : T().combine);
+    const TfToken &want = replace ? T().replace : T().combine;
+    const UsdAttribute blend = layer.CreateAttribute(
+        T().blend, SdfValueTypeNames->Token, false, SdfVariabilityUniform);
+    blend.Set(want);
+    if (Read(layer, T().blend, TfToken()) != want) {
+        return Overruled(layer, "blend", blend.GetPropertyStack(),
+                         SdfFieldKeys->Default, why);
+    }
     Refresh(stack.rig);
     return true;
 }
@@ -858,7 +1034,14 @@ RenameAnimLayer(const UsdPrim &layer, const std::string &name, std::string *why)
         *why = "a layer needs a name";
         return false;
     }
-    return layer.SetDisplayName(trimmed);
+    if (!layer.SetDisplayName(trimmed)) {
+        return false;
+    }
+    if (layer.GetDisplayName() != trimmed) {
+        return Overruled(layer, "name", layer.GetPrimStack(),
+                         SdfFieldKeys->DisplayName, why);
+    }
+    return true;
 }
 
 bool
@@ -878,10 +1061,17 @@ SetAnimLayerColor(const UsdPrim &layer, const std::string &color,
         *why = "a colour is #rrggbb";
         return false;
     }
-    return layer
-        .CreateAttribute(T().color, SdfValueTypeNames->Color3f, false,
-                         SdfVariabilityUniform)
-        .Set(GfVec3f(float(r) / 255.0f, float(g) / 255.0f, float(b) / 255.0f));
+    const GfVec3f want(float(r) / 255.0f, float(g) / 255.0f, float(b) / 255.0f);
+    const UsdAttribute held = layer.CreateAttribute(
+        T().color, SdfValueTypeNames->Color3f, false, SdfVariabilityUniform);
+    if (!held.Set(want)) {
+        return false;
+    }
+    if (Read(layer, T().color, GfVec3f(-1.0f)) != want) {
+        return Overruled(layer, "colour", held.GetPropertyStack(),
+                         SdfFieldKeys->Default, why);
+    }
+    return true;
 }
 
 bool
@@ -899,6 +1089,9 @@ DuplicateAnimLayer(const UsdPrim &layer, std::string *why)
         Read(layer, T().color, GfVec3f(0.5f, 0.5f, 0.5f)));
     if (!copy) {
         *why = "could not make the copy";
+        return false;
+    }
+    if (!IsActiveNow(stack.scope, copy, why)) {
         return false;
     }
     copy.GetAttribute(T().mute).Set(Read(layer, T().mute, false));
@@ -964,17 +1157,16 @@ MergeAnimLayerDown(const UsdPrim &layer, std::string *why)
         if (!avar) {
             continue;
         }
-        std::set<double> times;
-        for (const double t : KeyTimes(avar)) {
-            times.insert(t);
-        }
+        std::vector<double> times;
+        const auto keyed = [&times](const UsdAttribute &attr) {
+            const std::vector<double> own = KeyTimes(attr);
+            times.insert(times.end(), own.begin(), own.end());
+        };
+        keyed(avar);
         for (const UsdPrim &prim : {upper.prim, lower.prim}) {
-            for (const double t : KeyTimes(prim.GetAttribute(T().influence))) {
-                times.insert(t);
-            }
-            const UsdPrim mover = MoverOf(prim, path);
-            for (const double t : KeyTimes(mover.GetAttribute(T().value))) {
-                times.insert(t);
+            keyed(prim.GetAttribute(T().influence));
+            if (const UsdPrim mover = MoverOf(prim, path)) {
+                keyed(mover.GetAttribute(T().value));
             }
         }
         if (!times.empty() && stage->HasAuthoredTimeCodeRange()) {
@@ -982,12 +1174,13 @@ MergeAnimLayerDown(const UsdPrim &layer, std::string *why)
             // whole frame of the range is baked too.
             for (double t = std::floor(stage->GetStartTimeCode());
                  t <= std::ceil(stage->GetEndTimeCode()); t += 1.0) {
-                times.insert(t);
+                times.push_back(t);
             }
         }
         if (times.empty()) {
-            times.insert(UsdTimeCode::EarliestTime().GetValue());
+            times.push_back(UsdTimeCode::EarliestTime().GetValue());
         }
+        UniqueTimes(&times);
         std::vector<std::pair<double, double>> samples;
         for (const double t : times) {
             samples.emplace_back(t, Mix(below, path, t, Base(avar, t), 0,

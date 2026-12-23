@@ -4,7 +4,7 @@
 #   ovrig --layer extern/usdRig/examples/ArmShotAnim.usda --size 1600x900 \
 #         --script checks/noodles.script
 #
-# Heights are a share of the 804 px viewport. The graph has the pane left
+# Heights are a share of the 790 px viewport. The graph has the pane left
 # of the outliner; the places are in its lower left, clear of the nodes.
 
 EMPTY = 0.3 0.85
@@ -12,16 +12,16 @@ EMPTY = 0.3 0.85
 wait 10
 workspace rig.graph
 wait 10
-expect tool noodles open in=/Shot/HeroArm/Rig nodes=6 wires=0 zoom=45 pan=-89,-821
+expect tool noodles open in=/Shot/HeroArm/Rig nodes=6 wires=0 zoom=45 pan=-89,-805
 expect tool noodles Controls@1288,0 Joints@0,0
 
 # Alt and a drag pan the graph; a plain drag over nothing is a marquee.
 drag $EMPTY 0.4 0.75 10 alt
 wait 3
-expect tool noodles pan=-445,-642
+expect tool noodles pan=-445,-629
 drag $EMPTY 0.2 0.75 10
 wait 3
-expect tool noodles pan=-445,-642
+expect tool noodles pan=-445,-629
 scroll 0.3 0.5 3
 wait 3
 expect tool noodles zoom=60
@@ -34,16 +34,16 @@ wait 3
 expect tool noodles creating
 type Xform
 wait 6
-expect tool noodles nodes=7 Xform1@623,724
+expect tool noodles nodes=7 Xform1@623,712
 expect tool noodles Controls@1288,0 Joints@0,0
 expect selected Xform1
 
 drag 0.343 0.865 0.25 0.6 10
 wait 6
-expect tool noodles Xform1@374,368
+expect tool noodles Xform1@374,362
 key ctrl+z
 wait 6
-expect tool noodles nodes=7 Xform1@623,724
+expect tool noodles nodes=7 Xform1@623,712
 key ctrl+z
 wait 6
 expect tool noodles nodes=6
@@ -59,4 +59,4 @@ select HandIK
 wait 5
 key f
 wait 10
-expect tool noodles in=/Shot/HeroArm/Rig/Controls zoom=33 pan=-387,-212 drawn=5
+expect tool noodles in=/Shot/HeroArm/Rig/Controls zoom=32 pan=-416,-216 drawn=5
