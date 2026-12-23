@@ -247,6 +247,15 @@ the run has to show by eye: the left arm drawn with its surfaces facing
 out, not inside out, and `LAYER_EMPTY` (where lesson 8's menus open)
 clear of both arms; move it in `calib.txt` if not.
 
+The values panel (the avar HUD) opens beside the control that leads the
+selection, and with both arms framed the right elbow's lands over the left
+forearm: in the frames15 run the tap meant for the left arm hit the panel,
+so the left arm was never picked and its ry 60 went back into the right
+elbow. So before each tap on the other arm, and between the two shoulder
+taps, lesson 8 taps `$VIEW_EMPTY` to clear the selection, which puts the
+panel away, and checks that nothing is selected (`expect selected`). The
+narration says why, so a beginner learns the habit too.
+
 ## Legibility pass
 
 Watched as a beginner, the last run's videos were hard to follow in

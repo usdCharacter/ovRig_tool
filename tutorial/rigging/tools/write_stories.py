@@ -1347,7 +1347,13 @@ s.add(f"tap {arm_spot(FOREARM, 'R')} 6 as:the_right_arm's_forearm", "hold 8",
       f"expect same {arm_path('L', WRIST)} 0.0005")
 s.say("The right elbow bends, and the left arm doesn't budge. So each copy is a whole rig of its own.")
 s.add("hold 15")
-s.say("^Now the left forearm. A tap, and the same ry 60.")
+# The values panel opens beside the lead control, and with both arms framed
+# the right elbow's sits over the left arm, so a tap on empty space clears
+# the selection and puts it away before each tap on the other arm.
+s.say("Now the left forearm. But look where the right elbow's values popped up: right on top of the left arm. ^So first I tap empty space, and the values go away.")
+s.add("step: Tap empty space to clear the selection, so the values stop covering the other arm",
+      "glide $VIEW_EMPTY 12", "click $VIEW_EMPTY", "hold 6", "expect selected")
+s.say("^Now the left forearm is clear. A tap, and the same ry 60.")
 s.add(f"glide {arm_spot(FOREARM, 'L')} 12", "hold 4",
       f"tap {arm_spot(FOREARM, 'L')} 6 as:the_left_arm's_forearm", "hold 8",
       "tap avar value:ry 12", "hold 4", "typeslow 60", "key enter", "hold 6",
@@ -1355,13 +1361,17 @@ s.add(f"glide {arm_spot(FOREARM, 'L')} 12", "hold 4",
       f"expect mirror {arm_path('R', WRIST)} {arm_path('L', WRIST)} 0.002")
 s.say("The same number gives the mirror image: both forearms lift up and in, like a real pair of arms. That's what an animator wants from a left arm.")
 s.add("hold 20")
-s.say("^The shoulders work the same way. The right one first, ry 30,")
+s.say("^The shoulders work the same way. Empty space first, to clear the left elbow's values,")
+s.add("glide $VIEW_EMPTY 12", "click $VIEW_EMPTY", "hold 6", "expect selected")
+s.say("^then the right shoulder, ry 30,")
 s.add(f"glide {arm_spot(PAULDRON, 'R')} 12", "hold 4",
       f"tap {arm_spot(PAULDRON, 'R')} 6 as:the_right_arm's_shoulder_plate", "hold 8",
       "tap avar value:ry 12", "hold 4", "typeslow 30", "key enter", "hold 6",
       f"expect value {arm_path('R', 'ShoulderCtrl')} avars:ry 30 0.01",
       f"expect value {arm_path('L', 'ShoulderCtrl')} avars:ry 0 0.01")
-s.say("^and then the left, ry 30.")
+s.say("^empty space again,")
+s.add("glide $VIEW_EMPTY 12", "click $VIEW_EMPTY", "hold 6", "expect selected")
+s.say("^and then the left shoulder, ry 30.")
 s.add(f"glide {arm_spot(PAULDRON, 'L')} 12", "hold 4",
       f"tap {arm_spot(PAULDRON, 'L')} 6 as:the_left_arm's_shoulder_plate", "hold 8",
       "tap avar value:ry 12", "hold 4", "typeslow 30", "key enter", "hold 6",

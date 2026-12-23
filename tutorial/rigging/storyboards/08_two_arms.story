@@ -187,7 +187,13 @@ expect moved RightArm/Rig/ShoulderCtrl/ElbowCtrl/WristCtrl 0.05
 expect same LeftArm/Rig/ShoulderCtrl/ElbowCtrl/WristCtrl 0.0005
 say: The right elbow bends, and the left arm doesn't budge. So each copy is a whole rig of its own.
 hold 15
-say: ^Now the left forearm. A tap, and the same ry 60.
+say: Now the left forearm. But look where the right elbow's values popped up: right on top of the left arm. ^So first I tap empty space, and the values go away.
+step: Tap empty space to clear the selection, so the values stop covering the other arm
+glide $VIEW_EMPTY 12
+click $VIEW_EMPTY
+hold 6
+expect selected
+say: ^Now the left forearm is clear. A tap, and the same ry 60.
 glide world 1.123,-0.035,0.996 12
 hold 4
 tap world 1.123,-0.035,0.996 6 as:the_left_arm's_forearm
@@ -201,7 +207,12 @@ expect value LeftArm/Rig/ShoulderCtrl/ElbowCtrl avars:ry 60 0.01
 expect mirror RightArm/Rig/ShoulderCtrl/ElbowCtrl/WristCtrl LeftArm/Rig/ShoulderCtrl/ElbowCtrl/WristCtrl 0.002
 say: The same number gives the mirror image: both forearms lift up and in, like a real pair of arms. That's what an animator wants from a left arm.
 hold 20
-say: ^The shoulders work the same way. The right one first, ry 30,
+say: ^The shoulders work the same way. Empty space first, to clear the left elbow's values,
+glide $VIEW_EMPTY 12
+click $VIEW_EMPTY
+hold 6
+expect selected
+say: ^then the right shoulder, ry 30,
 glide world -0.732,-0.064,1.018 12
 hold 4
 tap world -0.732,-0.064,1.018 6 as:the_right_arm's_shoulder_plate
@@ -213,7 +224,12 @@ key enter
 hold 6
 expect value RightArm/Rig/ShoulderCtrl avars:ry 30 0.01
 expect value LeftArm/Rig/ShoulderCtrl avars:ry 0 0.01
-say: ^and then the left, ry 30.
+say: ^empty space again,
+glide $VIEW_EMPTY 12
+click $VIEW_EMPTY
+hold 6
+expect selected
+say: ^and then the left shoulder, ry 30.
 glide world 0.732,-0.064,1.018 12
 hold 4
 tap world 0.732,-0.064,1.018 6 as:the_left_arm's_shoulder_plate
