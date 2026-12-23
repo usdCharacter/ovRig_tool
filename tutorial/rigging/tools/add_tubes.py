@@ -7,7 +7,7 @@ uvs and material subsets, one per material across all cords) and the
 originals stay switched off. Nothing here is rigged: the course binds the
 tubes to the strips in ovRig with Wrap. Needs OpenUSD's Python module.
 
-    python3 add_tubes.py starter/CyborgArm_start.usda
+    python3 add_tubes.py starter/CyborgArm_geo.usda
 """
 import sys
 

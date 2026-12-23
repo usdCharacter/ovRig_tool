@@ -2554,7 +2554,17 @@ mod tests {
         assert!(ledger.check(&mut app, &selected(&[])).is_err());
         // The demo scene draws nothing, so nothing is framed.
         assert!(ledger.check(&mut app, &Check::Framed).is_err());
-        assert_eq!(ledger.failed, 7);
+        // The hand mirrors itself only as far as it is from x = 0.
+        let mirror = |tolerance| Check::Mirror {
+            name: "hand_ctl".into(),
+            mirror: "hand_ctl".into(),
+            tolerance,
+        };
+        let gap = 2.0 * hand_at[0].abs();
+        assert!(gap > 0.01, "the demo hand sits off x = 0");
+        assert!(ledger.check(&mut app, &mirror(gap + 1e-9)).is_ok());
+        assert!(ledger.check(&mut app, &mirror(gap * 0.5)).is_err());
+        assert_eq!(ledger.failed, 8);
     }
 
     #[test]

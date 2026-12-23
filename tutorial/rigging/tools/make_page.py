@@ -135,14 +135,14 @@ def main():
     keys = "".join(f"<div><kbd>{esc(k)}</kbd><span>{esc(v)}</span></div>" for k, v in KEYS)
     body = "".join(lesson_html(l, videos.get(l["id"]), track.get(l["id"], [])) for l in lessons)
     total = sum(v["seconds"] for v in videos.values())
-    length = f"{round(total / 60)} minutes of narrated video" if videos else "seven narrated lessons"
+    length = f"{round(total / 60)} minutes of narrated video" if videos else f"{len(lessons)} narrated lessons"
     note = ('<p class="note">Draft: the written course is complete; the lesson videos are recorded next, '
             'on the RTX PC that runs ovRig.</p>' if draft else "")
     page = f"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Rig a cyborg arm in ovRig</title>
-<meta name="claude:search" content="A narrated rigging course for ovRig, a standalone USD animation and rigging app. Seven lessons rig a cyborg arm with controls and parent constraints in the node graph, mark the cord ends with geom subsets, try each matrix mover as it goes on, tune a cloth mover until the cords swing and settle naturally, wrap the round cords onto the cloth strips, give each control a touch group so a tap on the arm picks it, and finish with the arm in motion.">
+<meta name="claude:search" content="A narrated rigging course for ovRig, a standalone USD animation and rigging app. Eight lessons rig a cyborg arm with controls and parent constraints in the node graph, keeping the geometry, the rig and the deformers in their own layers of one asset, mark the cord ends with geom subsets, try each matrix mover as it goes on, tune a cloth mover until the cords swing and settle naturally, wrap the round cords onto the cloth strips, give each control a touch group so a tap on the arm picks it, animate the arm, then reference the asset twice and mirror one copy to make a right and a left arm.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600&family=Inter:wght@400;600&display=swap" rel="stylesheet">
 <style>
@@ -187,7 +187,7 @@ footer{{padding:28px 20px 48px;color:var(--soft);font-size:14px}}
 </style></head><body>
 <header><div class="hero">
  <div><h1>Rig a cyborg arm in ovRig</h1>
- <p>Build a whole rig in ovRig, step by step: controls and parent constraints for the arm and every finger, geom subsets for the cord ends, a demo of each mover as it goes on, cloth strips tuned until they settle, round cords wrapped onto them, and the finished arm in motion, in {length}. It's told by a rigger new to ovRig, learning it as they go.</p>
+ <p>Build a whole rig in ovRig, step by step: controls and parent constraints for the arm and every finger, geom subsets for the cord ends, a demo of each mover as it goes on, cloth strips tuned until they settle, round cords wrapped onto them, the finished arm in motion, and the one asset referenced twice as a right and a left arm, in {length}. It's told by a rigger new to ovRig, learning it as they go.</p>
  <p>Everything is made with ovRig's own tools: the node graph, the outliner, Subsets, Wrap and the operators. The arm, its round cords and their flat strips come in the starter file; nothing in it is rigged.</p>{note}</div>
  {hero()}
 </div></header>
@@ -195,7 +195,8 @@ footer{{padding:28px 20px 48px;color:var(--soft);font-size:14px}}
 <main>
 <section id="setup"><h2>Open the cyborg arm</h2>
 <p>The course comes with a starter file in the <code>ovrig/rigging-tutorial-kit</code> branch of ovRig. Copy <code>tutorial/rigging/starter</code> somewhere to work in, so the starter stays clean, and open the copy in ovRig's Rig: Graph workspace:</p>
-<p><code>ovrig --layer CyborgArm_start.usda --workspace rig.graph</code></p>
+<p><code>ovrig --layer CyborgArm_work.usda --workspace rig.graph</code></p>
+<p>The starter is three files, one inside the next. <code>CyborgArm_work.usda</code> is the work file you open, for test poses, keys and anything you switch off to see past. It takes <code>CyborgArm.usda</code>, the asset a shot will reference, and the asset takes <code>CyborgArm_geo.usda</code>, the arm's geometry. Lesson 1 adds a rig layer to the asset and lesson 3 a deformer layer, so each kind of work has its own file.</p>
 <p>The arm points along minus X with its palm down, in a neutral pose, in metres with Z up, and the shot runs from frame 1 to 120 at 24 frames a second. Its joints run from the socket through the shoulder, elbow and wrist to three knuckles on each finger and the thumb. The thirteen round cords are one mesh, CordTubes, and inside them is a second mesh, CordStrips: thirteen flat ribbons, one along each cable, already hanging where the cloth will settle them, with their modelled shape kept as the cloth's rest shape.</p></section>
 {body}
 <section id="keys"><h2>The keys you used</h2><div class="keys">{keys}</div></section>

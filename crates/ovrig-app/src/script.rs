@@ -127,6 +127,8 @@
 //! expect heat on                       # a field is drawn (`off`: none is)
 //! expect at Wrist 3.46 16 0            # a mover's world position, within 0.001
 //! expect at Wrist 3.46 16 0 0.01       # ... within 0.01
+//! expect mirror R/Wrist L/Wrist 0.002  # the second mover is where the first
+//!                                      # is, mirrored across x = 0
 //! expect value L_Arm avars:ikfk 1      # an attribute's value, within 0.001
 //! expect value L_Arm avars:ikfk 1 0.1  # ... within 0.1
 //! expect selected L_ArmIK              # the selection, by prim name, in order
@@ -207,6 +209,16 @@ pub enum Check {
         name: String,
         /// Where it should be.
         position: math::Vec3,
+        /// How far off it may be.
+        tolerance: f64,
+    },
+    /// The second mover is at the first's world position with x negated,
+    /// within the tolerance: a copy mirrored across the plane x = 0.
+    Mirror {
+        /// The mover on one side.
+        name: String,
+        /// The mover that mirrors it.
+        mirror: String,
         /// How far off it may be.
         tolerance: f64,
     },
@@ -490,6 +502,26 @@ impl Ledger {
                 } else {
                     Err(format!(
                         "{name} is at {x:.4} {y:.4} {z:.4}, {far:.5} from {position:?}"
+                    ))
+                }
+            }
+            Check::Mirror {
+                name,
+                mirror,
+                tolerance,
+            } => {
+                let one = app.probe(name).ok_or(format!("no mover named {name}"))?;
+                let other = app
+                    .probe(mirror)
+                    .ok_or(format!("no mover named {mirror}"))?;
+                let far = math::length(math::sub(other, [-one[0], one[1], one[2]]));
+                let [x, y, z] = other;
+                if far <= *tolerance {
+                    Ok(format!("{mirror} at {x:.4} {y:.4} {z:.4} mirrors {name}"))
+                } else {
+                    Err(format!(
+                        "{mirror} is at {x:.4} {y:.4} {z:.4}, {far:.5} from the mirror of {name} at {:.4} {:.4} {:.4}",
+                        one[0], one[1], one[2]
                     ))
                 }
             }
@@ -1248,6 +1280,14 @@ fn expectation(words: &[&str]) -> Result<Check, String> {
                 None => 1e-3,
             },
         }),
+        ["mirror", name, mirror, rest @ ..] if rest.len() <= 1 => Ok(Check::Mirror {
+            name: name.to_string(),
+            mirror: mirror.to_string(),
+            tolerance: match rest.first() {
+                Some(word) => number(word)?,
+                None => 1e-3,
+            },
+        }),
         ["value", prim, attribute, value, rest @ ..] if rest.len() <= 1 => Ok(Check::Value {
             prim: prim.to_string(),
             attribute: attribute.to_string(),
@@ -1458,6 +1498,22 @@ mod tests {
                 Step::Expect(Check::Selected(vec!["a".into(), "b".into()])),
             ]
         );
+        assert_eq!(
+            parse("expect mirror R/w L/w\nexpect mirror R/w L/w 0.01").unwrap(),
+            vec![
+                Step::Expect(Check::Mirror {
+                    name: "R/w".into(),
+                    mirror: "L/w".into(),
+                    tolerance: 1e-3
+                }),
+                Step::Expect(Check::Mirror {
+                    name: "R/w".into(),
+                    mirror: "L/w".into(),
+                    tolerance: 0.01
+                }),
+            ]
+        );
+        assert!(parse("expect mirror R/w").is_err());
         assert_eq!(
             parse("expect at w 1 2 3\nexpect at w 1 2 3 0.5").unwrap(),
             vec![

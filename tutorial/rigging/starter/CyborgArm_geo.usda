@@ -1,9 +1,11 @@
 #usda 1.0
 (
-    """Starter for the ovRig rigging course: the cyborg arm with its thirteen tube cords
-gathered into CordTubes (the originals switched off), and CordStrips, one flat ribbon
-per cord in asset space for the cloth mover. Nothing here is rigged; the course
-authors the rig in ovRig and binds the tubes to the strips with Wrap."""
+    """The cyborg arm's geometry layer, for the ovRig rigging course: the arm with its
+thirteen tube cords gathered into CordTubes (the originals switched off), and
+CordStrips, one flat ribbon per cord in asset space for the cloth mover. Nothing
+here is rigged. CyborgArm.usda, the asset, takes this file as its weakest
+sublayer; the course adds the rig and deformer layers above it in ovRig and
+binds the tubes to the strips with Wrap."""
     defaultPrim = "CyborgArm"
     endTimeCode = 120
     metersPerUnit = 1

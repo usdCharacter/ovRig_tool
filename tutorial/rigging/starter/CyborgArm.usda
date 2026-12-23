@@ -1,0 +1,15 @@
+#usda 1.0
+(
+    """The cyborg arm asset, the file a shot references. It holds no prims of its own:
+it gathers the arm's layers, strongest first. The rigging course starts it with the
+geometry layer only and adds CyborgArm_rig.usda (controls, joints and their wiring)
+and CyborgArm_deform.usda (subsets, movers, weights, cloth and wrap) above it in
+ovRig, so each kind of work stays in its own file."""
+    defaultPrim = "CyborgArm"
+    metersPerUnit = 1
+    subLayers = [
+        @./CyborgArm_geo.usda@
+    ]
+    timeCodesPerSecond = 24
+    upAxis = "Z"
+)

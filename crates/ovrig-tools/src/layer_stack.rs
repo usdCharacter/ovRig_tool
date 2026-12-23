@@ -633,9 +633,13 @@ impl Tool for LayerStack {
 
     /// `row:NAME` for a layer's row (a tap makes it the edit target),
     /// `dot:NAME` for its mute dot, and on the New layer form `form:name`,
-    /// `form:place`, `form:cancel` and `form:add`.
+    /// `form:place`, `form:cancel` and `form:add`. Outside Rig: Prim and
+    /// Layer, `badge` is the Edits notch.
     fn target(&mut self, pane: Rect, what: &str) -> Option<Vec2> {
         let centre = |r: Rect| Vec2::new((r.min.x + r.max.x) * 0.5, (r.min.y + r.max.y) * 0.5);
+        if what == "badge" {
+            return self.notch.map(centre);
+        }
         let panel = panel_rect(pane, self.layers.len());
         if let Some(part) = what.strip_prefix("form:") {
             let layout = self.form.as_ref()?.layout(panel);
@@ -704,6 +708,7 @@ impl Tool for LayerStack {
             }
             viewport.editor_overlay = list;
             viewport.claims.push(panel);
+            self.notch = None;
             return Ok(());
         }
         // In a live session the edit target is the session's layer, which
@@ -918,6 +923,24 @@ mod tests {
         assert!(tap(&mut tool, &mut scene, &mut session, pane, dot));
         assert!(scene.layer_tree()[2].muted);
         assert!(tool.target(pane, "row:nothing.usda").is_none());
+        assert!(
+            tool.target(pane, "badge").is_none(),
+            "no notch over the tree"
+        );
+    }
+
+    #[test]
+    fn the_edits_notch_is_a_script_target_outside_the_tree() {
+        let mut scene = NullScene::new();
+        let mut session = Session::new(scene.time_range());
+        let mut tool = tool();
+        let (viewport, pane) = run(&mut tool, &mut scene, &mut session);
+        let notch = viewport.huds[0].rect(pane);
+        let badge = tool.target(pane, "badge").unwrap();
+        assert!(notch.contains(badge));
+        session.workspace = TREE_WORKSPACE;
+        run(&mut tool, &mut scene, &mut session);
+        assert!(tool.target(pane, "badge").is_none());
     }
 
     #[test]

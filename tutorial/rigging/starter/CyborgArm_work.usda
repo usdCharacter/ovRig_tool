@@ -1,0 +1,16 @@
+#usda 1.0
+(
+    """The rigger's work file for the ovRig rigging course: the file ovRig opens. It
+takes the CyborgArm.usda asset as its one sublayer and holds what belongs to this
+session only, like test poses, keys and things switched off to see past them, so
+none of it goes into the asset a shot references."""
+    defaultPrim = "CyborgArm"
+    endTimeCode = 120
+    metersPerUnit = 1
+    startTimeCode = 1
+    subLayers = [
+        @./CyborgArm.usda@
+    ]
+    timeCodesPerSecond = 24
+    upAxis = "Z"
+)

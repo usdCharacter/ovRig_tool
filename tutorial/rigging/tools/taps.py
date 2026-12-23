@@ -25,7 +25,7 @@ and fails if any tap lands off its own end, if an end is left loose, or if
 the pins come out different in a window of another size or with a radius
 a tenth of a millimetre longer or shorter:
 
-    python3 taps.py starter/CyborgArm_start.usda
+    python3 taps.py starter/CyborgArm_geo.usda
 
 With --suggest it also prints, for each end that fails, the nearest spot to
 the end's third row that holds up. Needs OpenUSD's Python module and numpy.

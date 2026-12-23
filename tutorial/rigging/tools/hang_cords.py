@@ -36,7 +36,7 @@ Run it after add_tubes.py, and again whenever the tubes or strips are
 rebuilt, then check the taps with taps.py. Needs OpenUSD's Python module,
 numpy and a C++17 compiler ($CXX or c++).
 
-    python3 hang_cords.py starter/CyborgArm_start.usda
+    python3 hang_cords.py starter/CyborgArm_geo.usda
 """
 import json
 import os

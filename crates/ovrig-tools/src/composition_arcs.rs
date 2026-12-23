@@ -860,6 +860,59 @@ impl Tool for CompositionArcs {
         self.form.is_some()
     }
 
+    /// On the add form, `form:field`, `form:strength`, `form:cancel` and
+    /// `form:next` (Next, or Add on the last field).
+    fn target(&mut self, pane: Rect, what: &str) -> Option<Vec2> {
+        let centre = |r: Rect| Vec2::new((r.min.x + r.max.x) * 0.5, (r.min.y + r.max.y) * 0.5);
+        let layout = self.form.as_ref()?.layout(pane);
+        Some(match what.strip_prefix("form:")? {
+            "field" => centre(layout.field.field),
+            "strength" => centre(layout.strength),
+            "cancel" => centre(layout.cancel),
+            "next" => centre(layout.next),
+            _ => return None,
+        })
+    }
+
+    /// `arcs=N` for the lead prim, `arc=KIND:WHAT` for each, strongest
+    /// first (`arc=reference:./arm.usda`, `arc=inherit:/_class_Finger`),
+    /// and `form=open|none`, with `step=asset|target|offset|variants` and
+    /// `note=yes` while the form is open.
+    fn describe(&self) -> Option<String> {
+        let mut words = vec![format!("arcs={}", self.arcs.len())];
+        for arc in &self.arcs {
+            let what = if arc.asset.is_empty() {
+                arc.target.clone()
+            } else if arc.target.is_empty() {
+                arc.asset.clone()
+            } else {
+                format!("{}<{}>", arc.asset, arc.target)
+            };
+            words.push(format!(
+                "arc={}:{}",
+                arc.kind.noun().replace(' ', "_"),
+                what
+            ));
+        }
+        match &self.form {
+            Some(form) => {
+                words.push("form=open".into());
+                let step = match form.step() {
+                    Step::Asset => "asset",
+                    Step::Target => "target",
+                    Step::Offset => "offset",
+                    Step::Variants => "variants",
+                };
+                words.push(format!("step={step}"));
+                if form.note.is_some() {
+                    words.push("note=yes".into());
+                }
+            }
+            None => words.push("form=none".into()),
+        }
+        Some(words.join(" "))
+    }
+
     fn on_text(&mut self, ctx: &mut ToolContext<'_>, input: &TextInput) -> Result<bool> {
         let Some(form) = self.form.as_mut() else {
             return Ok(false);
@@ -1038,6 +1091,10 @@ mod tests {
             targets(ctx.scene, hand),
             ["/Rig/_class_Arm", "/Rig/_class_Ctrl"]
         );
+        assert!(tool
+            .describe()
+            .unwrap()
+            .starts_with("arcs=2 arc=inherit:/Rig/_class_Arm arc=inherit:/Rig/_class_Ctrl"));
         assert_eq!(ctx.session.history.undo(), Some("Add inherit to hand_ctl"));
     }
 
@@ -1079,6 +1136,40 @@ mod tests {
         assert_eq!(added.arm, ArcArm::Append);
         assert_eq!((added.offset, added.scale), (10.0, 2.0));
         assert_eq!(session.history.undo(), Some("Add reference to Body"));
+    }
+
+    #[test]
+    fn a_reference_added_by_typing_reads_back_in_the_describe_line() {
+        let (mut scene, mut session, _) = hand();
+        let body = scene.path_id("/Model/Body").unwrap();
+        session.selection.apply(SelectMode::Replace, &[body]);
+        let mut tool = tool();
+        let view = view();
+        let mut ctx = ToolContext {
+            session: &mut session,
+            scene: &mut scene,
+            view: &view,
+        };
+        assert!(tool.target(pane(), "form:next").is_none(), "no form yet");
+        assert!(tool.on_command(&mut ctx, "composition_arcs.add.0").unwrap());
+        let line = tool.describe().unwrap();
+        assert!(line.contains("form=open step=asset"), "{line}");
+        // A tap on Next with nothing typed moves on, as Enter does.
+        let next = tool.target(pane(), "form:next").unwrap();
+        assert!(tool.on_gesture(&mut ctx, &tap(next)).unwrap());
+        assert!(tool.describe().unwrap().contains("step=target"));
+        let cancel = tool.target(pane(), "form:cancel").unwrap();
+        assert!(tool.on_gesture(&mut ctx, &tap(cancel)).unwrap());
+        assert!(tool.describe().unwrap().ends_with("form=none"));
+        assert!(tool.on_command(&mut ctx, "composition_arcs.add.0").unwrap());
+        typed(&mut tool, &mut ctx, "./body.usda");
+        assert!(tool.describe().unwrap().contains("step=target"));
+        typed(&mut tool, &mut ctx, "");
+        assert!(tool.describe().unwrap().contains("step=offset"));
+        typed(&mut tool, &mut ctx, "");
+        let line = tool.describe().unwrap();
+        assert!(line.contains("arc=reference:./body.usda"), "{line}");
+        assert!(line.ends_with("form=none"), "{line}");
     }
 
     #[test]
