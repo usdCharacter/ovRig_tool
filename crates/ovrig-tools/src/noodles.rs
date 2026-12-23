@@ -528,6 +528,10 @@ struct Creating {
     origin: Vec2,
     /// The field names a prim to bring in rather than a type to create.
     bring: bool,
+    /// The prim whose new name the field holds, for a rename: it opens
+    /// over the node's title holding the old name, all selected, so what
+    /// is typed replaces it.
+    rename: Option<PathId>,
 }
 
 impl Creating {
@@ -1960,6 +1964,7 @@ impl Noodles {
             field,
             place: self.to_graph(at),
             origin: at,
+            rename: None,
         };
         let room = creating.width() + 20.0;
         self.creating = Some(Creating {
@@ -1973,13 +1978,123 @@ impl Noodles {
         self.note = None;
     }
 
+    /// Opens the field that renames a node's prim, over its title: it
+    /// holds the old name, all selected, so typing replaces it, Enter
+    /// renames and Escape leaves the name as it was.
+    fn open_rename(&mut self, index: usize) {
+        let Some(node) = self.nodes.get(index) else {
+            return;
+        };
+        let head = self.head_rect(node);
+        let mut field = TextField::new(&format!("Rename {}", node.prim.name), &node.prim.name);
+        field.select_all();
+        let width = 280.0;
+        // The box itself lies on the title bar, its label just above it.
+        let origin = Vec2::new(
+            (head.min.x - 6.0)
+                .min(self.area.max.x - width - 8.0)
+                .max(self.area.min.x + 8.0),
+            (head.min.y - 22.0)
+                .min(self.area.max.y - 60.0)
+                .max(self.area.min.y + 8.0),
+        );
+        self.creating = Some(Creating {
+            field,
+            place: node.at,
+            origin,
+            bring: false,
+            rename: Some(node.prim.path),
+        });
+        self.note = None;
+    }
+
     /// What the open field was asked to do with the text typed in it.
     fn finish(&mut self, ctx: &mut ToolContext<'_>, typed: &str) -> Result<()> {
-        if self.creating.as_ref().is_some_and(|c| c.bring) {
-            self.bring(ctx, typed)
-        } else {
-            self.create(ctx, typed)
+        match &self.creating {
+            Some(creating) if creating.rename.is_some() => self.rename(ctx, typed),
+            Some(creating) if creating.bring => self.bring(ctx, typed),
+            _ => self.create(ctx, typed),
         }
+    }
+
+    /// Renames the prim the open rename field is for to the name typed,
+    /// as one undo step, and selects it under its new name. Anything that
+    /// named it in the edit target (a wire, a relationship, an inherit)
+    /// follows the new name. A name that can't name a prim, or that a
+    /// sibling has, keeps the field open with a note; the old name, or
+    /// nothing, leaves the prim as it was.
+    fn rename(&mut self, ctx: &mut ToolContext<'_>, typed: &str) -> Result<()> {
+        let Some(prim) = self.creating.as_ref().and_then(|c| c.rename) else {
+            return Ok(());
+        };
+        let name = typed.trim();
+        let path = ctx.scene.path_text(prim)?;
+        let old = leaf(&path).to_string();
+        if name.is_empty() || name == old {
+            self.creating = None;
+            return Ok(());
+        }
+        if !prim_name(name) {
+            self.note = Some(format!(
+                "'{name}' can't name a prim: letters, digits and _, not starting with a digit"
+            ));
+            return Ok(());
+        }
+        let parent = path.rsplit_once('/').map_or("", |(parent, _)| parent);
+        let parent_id = if parent.is_empty() {
+            None
+        } else {
+            Some(ctx.scene.path_id(parent)?)
+        };
+        if ctx
+            .scene
+            .prim_children(parent_id)
+            .iter()
+            .any(|sibling| sibling.name == name)
+        {
+            self.note = Some(format!("there is already a {name} beside {old}"));
+            return Ok(());
+        }
+        self.creating = None;
+        self.apply(
+            ctx,
+            format!("Rename {old} to {name}"),
+            vec![Command::RenamePrim {
+                prim,
+                name: name.to_string(),
+            }],
+        );
+        if self.note.is_some() {
+            return Ok(());
+        }
+        let renamed = ctx.scene.path_id(&format!("{parent}/{name}"))?;
+        // What this view keeps by prim goes with it to its new name.
+        if let Some(collapsed) = self.collapsed.remove(&prim) {
+            self.collapsed.insert(renamed, collapsed);
+        }
+        if self.seeded.remove(&prim) {
+            self.seeded.insert(renamed);
+        }
+        self.folds = std::mem::take(&mut self.folds)
+            .into_iter()
+            .map(|(p, group)| (if p == prim { renamed } else { p }, group))
+            .collect();
+        if let Some(view) = self.views.remove(&Some(prim)) {
+            self.views.insert(Some(renamed), view);
+        }
+        for guests in self.guests.values_mut() {
+            for guest in guests.iter_mut().filter(|g| **g == prim) {
+                *guest = renamed;
+            }
+        }
+        self.guest_places = std::mem::take(&mut self.guest_places)
+            .into_iter()
+            .map(|((c, p), at)| ((c, if p == prim { renamed } else { p }), at))
+            .collect();
+        self.last_tap = None;
+        ctx.session.selection.apply(SelectMode::Replace, &[renamed]);
+        self.followed = Some(renamed);
+        Ok(())
     }
 
     /// Shows the prim the field names in this view as a guest, where the
@@ -2028,7 +2143,7 @@ impl Noodles {
     /// Defines a prim of the type the field names, as a child of the
     /// container where the field was opened, and selects it. A word after
     /// the type is its name (`ParentConstraint ElbowParent`); with none
-    /// it is named for its type and a number. `Class NAME` defines a
+    /// it is named for its type, or its class, and a number. `Class NAME` defines a
     /// class, a template built like any prim; a class's own name for the
     /// type makes a prim that inherits it (`Finger Index`), which takes
     /// everything in the class and keeps its own values and wires.
@@ -2071,10 +2186,6 @@ impl Noodles {
                 }
             },
         };
-        if making != Making::Prim && named.is_none() {
-            self.note = Some(format!("name it: {word} and then its name"));
-            return Ok(());
-        }
         let taken: HashSet<String> = ctx
             .scene
             .prim_children(self.container)
@@ -2093,12 +2204,19 @@ impl Noodles {
                 return Ok(());
             }
             Some(name) => name.to_string(),
+            // Named for what it is and a number (Control1, Class1, Finger1
+            // for a prim made from the class Finger), for a double tap on
+            // its title to rename.
             None => {
-                let base = type_name
-                    .strip_prefix("RigExec")
-                    .filter(|rest| !rest.is_empty())
-                    .unwrap_or(&type_name)
-                    .to_string();
+                let base = match &making {
+                    Making::Class => CLASS_WORD.to_string(),
+                    Making::Instance(class) => leaf(class).to_string(),
+                    Making::Prim => type_name
+                        .strip_prefix("RigExec")
+                        .filter(|rest| !rest.is_empty())
+                        .unwrap_or(&type_name)
+                        .to_string(),
+                };
                 (1..)
                     .map(|n| format!("{base}{n}"))
                     .find(|name| !taken.contains(name))
@@ -2147,7 +2265,8 @@ impl Noodles {
     }
 
     /// Where something in the graph is, for a script to tap or pull:
-    /// `node:NAME` for a node's title, `in:NAME.PIN` and `out:NAME.PIN`
+    /// `node:NAME` for a node's title, `title:NAME` for its title bar and
+    /// never its body (where a second tap renames), `in:NAME.PIN` and `out:NAME.PIN`
     /// for the left and right ports of its row of that pin's name
     /// (`out:ElbowParent.rigExec:sources`, `in:Blend.sourceWeights`), or
     /// the folded header the row is under, `caret:NAME` for the caret
@@ -2168,7 +2287,7 @@ impl Noodles {
         }
         let (kind, rest) = what.split_once(':')?;
         let (name, pin) = match kind {
-            "node" | "caret" | "drop" => (rest, None),
+            "node" | "title" | "caret" | "drop" => (rest, None),
             "in" | "out" | "fold" => {
                 let (name, pin) = rest.split_once('.')?;
                 (name, Some(pin))
@@ -2193,6 +2312,15 @@ impl Noodles {
                     node.at.x + node.width * 0.5,
                     node.at.y + node.title() + (row as f32 + 0.5) * PIN_ROW,
                 )
+            }
+            None if kind == "title" => {
+                let title = Vec2::new(node.at.x + node.width * 0.5, node.at.y + 12.0);
+                if !self.in_clear(self.to_screen(title)) {
+                    if let Some(at) = self.clear_title(node) {
+                        return Some(at);
+                    }
+                }
+                title
             }
             None if kind == "drop" => {
                 let index = self.nodes.iter().position(|node| node.prim.name == name)?;
@@ -3001,7 +3129,14 @@ impl Noodles {
                 self.wire_selected = None;
                 if again && !shift && !ctrl {
                     self.last_tap = None;
-                    if self.nodes[index].prim.children > 0 {
+                    let node = &self.nodes[index];
+                    let g = self.to_graph(position);
+                    // A second tap on the title renames the prim, as the
+                    // reference's does; on the body it enters a node with
+                    // children and collapses one without.
+                    if g.y < node.at.y + node.title() {
+                        self.open_rename(index);
+                    } else if node.prim.children > 0 {
                         self.go(Some(prim));
                     } else {
                         self.toggle_collapsed(&[prim]);
@@ -3310,11 +3445,19 @@ impl Tool for Noodles {
     }
 
     fn menu_items(&self, session: &Session) -> Vec<MenuItem> {
+        // Framing and layout share a wedge (F frames too), which leaves
+        // room at the root for Enter once a node is selected.
         let mut items = vec![
             MenuItem::new("noodles.create", "Create node"),
             MenuItem::new("noodles.bring", "Bring in"),
-            MenuItem::new("noodles.frame", "Frame all"),
-            MenuItem::new("noodles.layout", "Layout"),
+            MenuItem::submenu(
+                "noodles.view",
+                "View",
+                vec![
+                    MenuItem::new("noodles.frame", "Frame all"),
+                    MenuItem::new("noodles.layout", "Layout"),
+                ],
+            ),
             MenuItem::new("noodles.up", "Up"),
         ];
         let chosen = self.selected_nodes(session);
@@ -3325,12 +3468,14 @@ impl Tool for Noodles {
             } else {
                 "Deactivate"
             };
-            // One wedge for the selected nodes keeps the ring at eight.
+            // Going into the selected node is a wedge of its own on the
+            // first ring; the rest of what acts on it shares one.
+            items.push(MenuItem::new("noodles.enter", "Enter"));
             items.push(MenuItem::submenu(
                 "noodles.node",
                 "Node",
                 vec![
-                    MenuItem::new("noodles.enter", "Enter"),
+                    MenuItem::new("noodles.rename", "Rename"),
                     MenuItem::new("noodles.collapse", "Collapse"),
                     MenuItem::new("noodles.delete", off),
                 ],
@@ -3390,6 +3535,12 @@ impl Tool for Noodles {
                     .map(|i| self.nodes[*i].prim.path);
                 if let Some(inside) = inside {
                     self.go(Some(inside));
+                }
+                Ok(true)
+            }
+            "noodles.rename" => {
+                if let Some(index) = self.selected_nodes(ctx.session).first().copied() {
+                    self.open_rename(index);
                 }
                 Ok(true)
             }
@@ -3634,6 +3785,7 @@ impl Tool for Noodles {
             format!("pan={:.0},{:.0}", self.pan.x, self.pan.y),
         ];
         match &self.creating {
+            Some(creating) if creating.rename.is_some() => words.push("renaming".to_string()),
             Some(creating) if creating.bring => words.push("bringing".to_string()),
             Some(_) => words.push("creating".to_string()),
             None => {}
@@ -4158,11 +4310,21 @@ mod tests {
         rig.draw();
         assert!(rig.command("noodles.enter"));
         rig.draw();
-        // A class, named after the word Class; with no name, nothing.
+        // A class, named after the word Class; with no name it is Class1,
+        // renamed like any prim.
         make(&mut rig, "Class");
-        assert!(rig.tool.wants_text());
-        rig.tool.creating = None;
-        make(&mut rig, "Class Finger");
+        assert!(!rig.tool.wants_text());
+        assert!(rig.node("Class1").prim.class);
+        assert!(rig.command("noodles.rename"));
+        for input in [TextInput::Insert("Finger".into()), TextInput::Submit] {
+            let mut ctx = ToolContext {
+                session: &mut rig.session,
+                scene: &mut rig.scene,
+                view: &view(),
+            };
+            rig.tool.on_text(&mut ctx, &input).unwrap();
+        }
+        rig.draw();
         assert!(!rig.tool.wants_text());
         let class = rig.node("Finger");
         assert!(class.prim.class);
@@ -4212,12 +4374,12 @@ mod tests {
             .to_vec();
         assert!(words.contains(&"Finger".to_string()) && words.contains(&"Class".to_string()));
         rig.tool.creating = None;
+        // With no name it is named for its class and a number.
         make(&mut rig, "Finger");
-        assert!(
-            rig.tool.wants_text(),
-            "a prim made from a class needs a name"
-        );
-        rig.tool.creating = None;
+        assert!(!rig.tool.wants_text());
+        assert_eq!(rig.node("Finger1").subtitle(), "instance of Finger");
+        rig.scene.undo().unwrap();
+        rig.draw();
         make(&mut rig, "Finger Index");
         let index = rig.node("Index");
         assert!(!index.prim.class);
@@ -4274,6 +4436,142 @@ mod tests {
             !offered.iter().any(|p| p.starts_with("/Rig/Finger")),
             "{offered:?}"
         );
+    }
+
+    #[test]
+    fn a_second_tap_on_a_title_renames_and_enter_is_on_the_first_ring() {
+        let mut rig = Rig::new();
+        let typing = |rig: &mut Rig, inputs: Vec<TextInput>| {
+            for input in inputs {
+                let mut ctx = ToolContext {
+                    session: &mut rig.session,
+                    scene: &mut rig.scene,
+                    view: &view(),
+                };
+                rig.tool.on_text(&mut ctx, &input).unwrap();
+            }
+            rig.draw();
+        };
+        // With nothing selected the ring has no Enter; with a node it is a
+        // wedge of its own, beside the Node wedge that renames.
+        let ids = |rig: &Rig| -> Vec<String> {
+            rig.tool
+                .menu_items(&rig.session)
+                .iter()
+                .map(|item| item.id.clone())
+                .collect()
+        };
+        assert_eq!(
+            ids(&rig),
+            [
+                "noodles.create",
+                "noodles.bring",
+                "noodles.view",
+                "noodles.up"
+            ]
+        );
+        let root = rig.scene.path_id("/Rig").unwrap();
+        rig.session.selection.apply(SelectMode::Replace, &[root]);
+        rig.draw();
+        assert_eq!(
+            ids(&rig),
+            [
+                "noodles.create",
+                "noodles.bring",
+                "noodles.view",
+                "noodles.up",
+                "noodles.enter",
+                "noodles.node"
+            ]
+        );
+        let ring = rig.tool.menu_items(&rig.session);
+        let node = ring.iter().find(|item| item.id == "noodles.node").unwrap();
+        assert!(node.children.iter().any(|item| item.id == "noodles.rename"));
+        let view_ring = ring.iter().find(|item| item.id == "noodles.view").unwrap();
+        assert!(view_ring
+            .children
+            .iter()
+            .any(|item| item.id == "noodles.frame"));
+        assert!(rig.command("noodles.enter"));
+        assert_eq!(rig.tool.container(), Some(root));
+
+        // Tab, the type, Enter: the prim is named for its type.
+        assert!(rig.command("noodles.create"));
+        typing(
+            &mut rig,
+            vec![TextInput::Insert("control".into()), TextInput::Submit],
+        );
+        let made = rig.node("Control1").prim.path;
+        // Two taps on its title open a field over it holding the name,
+        // all selected, so the new name replaces it.
+        // (A script finds the title bar, bringing it into view first.)
+        let pane = view().rect;
+        let title = rig.tool.target(pane, "title:Control1").unwrap();
+        assert_eq!(title, rig.centre("Control1"));
+        rig.tap(title);
+        assert!(!rig.tool.wants_text());
+        rig.tap(title);
+        assert!(rig.tool.wants_text());
+        let creating = rig.tool.creating.as_ref().unwrap();
+        assert_eq!(creating.rename, Some(made));
+        assert_eq!(creating.field.text(), "Control1");
+        assert!(creating.field.is_selected());
+        assert!(rig.tool.describe().unwrap().contains("renaming"));
+        typing(
+            &mut rig,
+            vec![TextInput::Insert("ElbowCtrl".into()), TextInput::Submit],
+        );
+        assert!(!rig.tool.wants_text());
+        assert!(rig.tool.nodes().iter().all(|n| n.prim.name != "Control1"));
+        let renamed = rig.node("ElbowCtrl").prim.path;
+        assert_eq!(rig.session.selection.lead(), Some(renamed));
+        assert_eq!(rig.scene.path_text(renamed).unwrap(), "/Rig/ElbowCtrl");
+        // One undo step puts the old name back, and redo the new one.
+        rig.scene.undo().unwrap();
+        rig.draw();
+        assert!(rig.tool.nodes().iter().any(|n| n.prim.name == "Control1"));
+        rig.scene.redo().unwrap();
+        rig.draw();
+        assert!(rig.tool.nodes().iter().any(|n| n.prim.name == "ElbowCtrl"));
+
+        // A sibling's name, or one that can't name a prim, keeps the field
+        // open with a note; Escape leaves the name as it was.
+        let sibling = rig
+            .tool
+            .nodes()
+            .iter()
+            .find(|n| n.prim.name != "ElbowCtrl")
+            .map(|n| n.prim.name.clone())
+            .unwrap();
+        assert!(rig.command("noodles.rename"));
+        for typed in [sibling.as_str(), "2nd"] {
+            typing(
+                &mut rig,
+                vec![TextInput::Insert(typed.into()), TextInput::Submit],
+            );
+            assert!(rig.tool.wants_text(), "{typed}");
+            assert!(rig.tool.note.is_some(), "{typed}");
+            rig.tool.creating.as_mut().unwrap().field.set_text("");
+        }
+        typing(&mut rig, vec![TextInput::Cancel]);
+        assert!(!rig.tool.wants_text());
+        assert!(rig.tool.nodes().iter().any(|n| n.prim.name == "ElbowCtrl"));
+        // A second tap on the body collapses a node without children, as
+        // it did (and enters one with them).
+        rig.declare("/Rig/ElbowCtrl", "outputs:value");
+        rig.draw();
+        let body = {
+            let node = rig.node("ElbowCtrl");
+            assert!(!node.collapsed && !node.rows.is_empty());
+            rig.tool.to_screen(Vec2::new(
+                node.at.x + node.width * 0.5,
+                node.rect().max.y - 6.0,
+            ))
+        };
+        rig.tap(body);
+        rig.tap(body);
+        assert!(!rig.tool.wants_text());
+        assert!(rig.node("ElbowCtrl").collapsed);
     }
 
     #[test]

@@ -37,16 +37,29 @@ menu $VIEW_EMPTY
 tap menu wedge:workspace
 tap menu wedge:workspace.rig.graph
 hold 10
-say: Each arm needs a spot to live in, and a plain transform does the job. ^Tab, Xform, RightArm,
+say: Each arm needs a spot to live in, and a plain transform does the job. ^Tab, Xform, Enter,
 glide $NODE_D
 key tab
-typeslow Xform RightArm
+typeslow Xform
+key enter
+hold 6
+say: ^and Xform1 gets a double-click and the name RightArm.
+doubletap noodles title:Xform1 12
+require tool noodles renaming
+hold 6
+typeslow RightArm
 key enter
 hold 4
-say: ^and Tab, Xform, LeftArm.
+say: ^Again for the other arm: Tab, Xform, Enter, and I rename it LeftArm.
 glide $NODE_C
 key tab
-typeslow Xform LeftArm
+typeslow Xform
+key enter
+hold 6
+doubletap noodles title:Xform1 12
+require tool noodles renaming
+hold 6
+typeslow LeftArm
 key enter
 hold 4
 hold 8

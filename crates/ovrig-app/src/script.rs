@@ -57,6 +57,9 @@
 //!                         # a row by pin name (`in:Blend.sourceWeights`,
 //!                         # `out:ElbowParent.rigExec:moves`) and
 //!                         # breadcrumbs (`crumb:Rig`)
+//! doubletap noodles title:Control1  # two taps on one thing in the same
+//!                         # frame, as a double click: on a graph node's
+//!                         # title bar (`title:`) it opens the rename field
 //! tap menu wedge:file     # ... or the open marking menu: a wedge of its
 //!                         # ring by id, `row:Label` in its list and
 //!                         # `dot:Label` for that row's dot
@@ -1110,6 +1113,20 @@ fn parse_line(line: &str, steps: &mut Vec<Step>) -> Result<(), String> {
             }
             _ => return Err("tap needs a tool and what to tap on it".into()),
         },
+        // Both taps play in one frame, so they come well inside any tool's
+        // double-tap time however slowly frames are drawn.
+        "doubletap" => match words[1..] {
+            [tool, what] => {
+                steps.push(Step::Together(4));
+                for _ in 0..2 {
+                    for phase in [PointerPhase::Down, PointerPhase::Up] {
+                        steps.push(Step::TapOn(tool.into(), what.into(), phase));
+                    }
+                }
+                steps.push(Step::Wait);
+            }
+            _ => return Err("doubletap needs a tool and what to tap on it".into()),
+        },
         "hoverto" | "dragto" => {
             let (Some(tool), Some(what)) = (words.get(1), words.get(2)) else {
                 return Err(format!(
@@ -1650,6 +1667,23 @@ mod tests {
             ]
         );
         assert!(parse("menuon world").is_err());
+    }
+
+    #[test]
+    fn a_double_tap_is_two_taps_before_the_next_frame() {
+        let tap = |phase| Step::TapOn("noodles".into(), "title:Control1".into(), phase);
+        assert_eq!(
+            parse("doubletap noodles title:Control1").unwrap(),
+            vec![
+                Step::Together(4),
+                tap(PointerPhase::Down),
+                tap(PointerPhase::Up),
+                tap(PointerPhase::Down),
+                tap(PointerPhase::Up),
+                Step::Wait
+            ]
+        );
+        assert!(parse("doubletap noodles").is_err());
     }
 
     #[test]

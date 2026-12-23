@@ -43,6 +43,14 @@ def back(orbit):
     return f"{x + dx:.4f} {y + dy:.4f} {-dx or 0:g} {-dy or 0:g}"
 
 
+def made_name(kind):
+    """What the graph names a node made with no name (noodles.rs create):
+    its type without RigExec, or Class, or the class it is made from, and
+    the first number free. Each lesson renames a node as soon as it is made,
+    so 1 is always free."""
+    return f"{kind}1"
+
+
 # Lesson 3's tap spots, one for each cord end; taps.py checks that each lands on its end.
 from taps import FORE, HAND, SOCKET, UPPER  # noqa: E402
 
@@ -58,14 +66,25 @@ class Story:
         self.lines.append(f"say: {text}")
 
     def enter(self, node):
+        # With a node selected, Enter is a wedge on the menu's first ring.
         self.add(f"tap noodles node:{node}",
                  f"menuon noodles node:{node}",
-                 "tap menu wedge:noodles.node",
                  "tap menu wedge:noodles.enter",
                  "hold 6")
 
-    def make(self, spot, kind, name):
-        self.add(f"glide ${spot}", "key tab", f"typeslow {kind} {name}", "key enter", "hold 4")
+    def make(self, spot, kind, name, rename=None):
+        """Makes a node as a person does: Tab at the spot, the kind of node,
+        Enter. It comes in named for its kind and a number (Control1), so a
+        double-click on its name opens the rename box over it, the old name
+        selected; the name typed replaces it, and Enter renames it.
+        rename: narration for the double-click, said once the node is there."""
+        auto = made_name(kind)
+        self.add(f"glide ${spot}", "key tab", f"typeslow {kind}", "key enter", "hold 6")
+        if rename:
+            self.say(rename)
+        self.add(f"doubletap noodles title:{auto} 12",
+                 "require tool noodles renaming", "hold 6",
+                 f"typeslow {name}", "key enter", "hold 4")
 
     def value(self, prim, prop, new, old=1):
         # old: how many characters the field opens with, to erase. Too many
@@ -112,8 +131,9 @@ class Story:
 
     def workspace(self, where, ws, more=True):
         # where: a $SPOT, or `noodles node:NAME` for a menu on a node. In
-        # the graph with a node selected the ring is full (its Node wedge
-        # makes eight), so Workspace, the menu's last item, is under More.
+        # the graph with a node selected the ring has more than eight items
+        # (its Enter and Node wedges), so Workspace, the menu's last item, is
+        # under More.
         if where.startswith("$"):
             self.add(f"glide {where}", f"menu {where}")
         else:
@@ -194,14 +214,15 @@ s.say("^Back to the graph.")
 s.workspace("$LAYER_EMPTY", "rig.graph", more=False)
 s.say("^Up in the corner, the Edits notch always shows which layer my changes go to. A tap on it lists the layers, so I can switch from any workspace.")
 s.add("glide layer_stack badge 14", "hold 12", f"expect tool layer_stack target={RIG}")
-s.say("Right now the graph shows the top of the scene, and the whole arm is just one node. To look inside, ^I select it, right-click, and pick Node, then Enter.")
+s.say("Right now the graph shows the top of the scene, and the whole arm is just one node. To look inside, ^I select it, right-click, and pick Enter.")
 s.enter("CyborgArm")
 s.add("hold 6")
 s.say("Inside are the arm's parts: the socket with its chain of joints, the stand, and the cords. ^Up here, the breadcrumbs show where I am. Tapping one climbs back out, which is great when I get lost.")
 s.add("glide noodles crumb:CyborgArm 16", "hold 15")
 s.add("# The rig root.")
-s.say("Every rig starts with a root. I think of it as a folder that holds all the controls. ^To make a node, I point at an empty spot, press Tab, and type the kind of node and its name. Root, then Rig.")
-s.make("NODE_D", "Root", "Rig")
+s.say("Every rig starts with a root. I think of it as a folder that holds all the controls. ^To make a node, I point at an empty spot, press Tab, type the kind of node, Root, and press Enter.")
+s.make("NODE_D", "Root", "Rig",
+       "It comes in called Root1. ^To rename it, I double-click its name, type Rig over it, and press Enter.")
 s.add("hold 6")
 s.say("There's my root. ^I'll step inside it too.")
 s.enter("Rig")
@@ -209,8 +230,9 @@ s.add("hold 6")
 s.say("Before I add anything, ^I scroll in two notches. Bigger nodes mean I can actually read every name and pin as I wire things up.")
 s.add("glide $ZOOM_AT 12", "caption: Scroll: zoom", "scroll $ZOOM_AT 1", "hold 4", "scroll $ZOOM_AT 1", "hold 10")
 s.add("# The shoulder.")
-s.say("Now the shoulder. A control is the handle an animator grabs to pose a joint. ^Same move as before: Tab, then Control, and I'll call it ShoulderCtrl.")
-s.make("NODE_A", "Control", "ShoulderCtrl")
+s.say("Now the shoulder. A control is the handle an animator grabs to pose a joint. ^Same move as before: Tab, Control, Enter.")
+s.make("NODE_A", "Control", "ShoulderCtrl",
+       "^Then a double-click on Control1's name, and I call it ShoulderCtrl.")
 s.add("hold 4")
 s.say("Controls come with a lot of rows I won't need today. ^So I tap the little arrow on its title, and it folds right down to just its name.")
 s.collapse("ShoulderCtrl")
@@ -223,8 +245,9 @@ s.value("ShoulderCtrl", "rest:tz", "1")
 s.say("^and rest ry is minus 90, which turns it to point down the arm.")
 s.value("ShoulderCtrl", "rest:ry", "-90")
 s.add("hold 8")
-s.say("This surprised me at first: a control on its own doesn't move anything. To make the joint follow it, you add a parent constraint. ^Tab, ParentConstraint, and I'll name it ShoulderParent.")
-s.make("NODE_B", "ParentConstraint", "ShoulderParent")
+s.say("This surprised me at first: a control on its own doesn't move anything. To make the joint follow it, you add a parent constraint. ^Tab, ParentConstraint, Enter,")
+s.make("NODE_B", "ParentConstraint", "ShoulderParent",
+       "^and a double-click on its name to call it ShoulderParent.")
 s.say("Its inputs group is long, and I won't touch it here. ^A tap on the inputs header folds that group away.")
 s.fold("ShoulderParent")
 s.say("^Now I drag from its sources pin onto the control. Now the constraint copies whatever the control does.")
@@ -240,12 +263,12 @@ s.add("hold 12")
 s.add("# The elbow, inside the shoulder's control.")
 s.say("Here's the trick for a chain: the elbow's control goes inside the shoulder's, so it rides along whenever the shoulder turns. ^So I step into ShoulderCtrl.")
 s.enter("ShoulderCtrl")
-s.say("^Tab, Control, ElbowCtrl, and fold it to its name.")
+s.say("^Tab, Control, Enter, a double-click to name it ElbowCtrl, and I fold it to its name.")
 s.make("NODE_A", "Control", "ElbowCtrl")
 s.collapse("ElbowCtrl")
 s.say("Because it's inside, its rest values are measured from the shoulder's control. So all it needs is ^rest tz of 0.3, the length of the upper arm.")
 s.value("ElbowCtrl", "rest:tz", "0.3")
-s.say("^Then its constraint, ElbowParent, with its inputs folded, wired to the control,")
+s.say("^Then its constraint: Tab, ParentConstraint, renamed to ElbowParent, with its inputs folded and wired to the control,")
 s.make("NODE_B", "ParentConstraint", "ElbowParent")
 s.fold("ElbowParent")
 s.wire("ElbowParent", "sources", "ElbowCtrl")
@@ -257,14 +280,14 @@ s.add("hold 10")
 s.add("# The wrist, inside the elbow's control.")
 s.say("Same again for the wrist, one level deeper. I'm starting to get the hang of this. ^Into ElbowCtrl,")
 s.enter("ElbowCtrl")
-s.say("^and make WristCtrl, folded to its name.")
+s.say("^and a new control, double-clicked and named WristCtrl, folded to its name.")
 s.make("NODE_A", "Control", "WristCtrl")
 s.collapse("WristCtrl")
 s.say("^Rest tz is 0.258, the forearm's length,")
 s.value("WristCtrl", "rest:tz", "0.258")
 s.say("^and rest rz is minus 90, a quarter roll so it lines up with the hand.")
 s.value("WristCtrl", "rest:rz", "-90")
-s.say("^WristParent, inputs folded, wired to the control,")
+s.say("^A new parent constraint, renamed WristParent, inputs folded, wired to the control,")
 s.make("NODE_B", "ParentConstraint", "WristParent")
 s.fold("WristParent")
 s.wire("WristParent", "sources", "WristCtrl")
@@ -381,8 +404,9 @@ def finger(s, n, spec, talk):
     if not talk:
         s.add(finger_card(spec))
     if talk:
-        s.say(f"To make a finger from the class, I press Tab and type the class's name, then the finger's. ^{CLASS}, then Index.")
-    s.make(f"FINGER_{n}", CLASS, name)
+        s.say(f"To make a finger from the class, I press Tab and type the class's name instead of a kind of node. ^{CLASS}, and Enter.")
+    s.make(f"FINGER_{n}", CLASS, name,
+           f"It comes in as {CLASS}1. ^A double-click on its name, and I call it {name}." if talk else None)
     if talk:
         s.say(f"The new node is teal like the class, and under its name it says instance of {CLASS}. ^Let's look inside.")
         s.add("hold 10")
@@ -435,27 +459,28 @@ s.add("hold 20")
 s.add("# The class, at the top of the rig: never posed itself.")
 s.say("The class isn't a real finger, it never moves, so I'll keep it at the top of the rig, out of the arm's chain. ^I tap Rig in the breadcrumbs.")
 s.add("tap noodles crumb:Rig 12", "hold 8")
-s.say(f"^To make a class, it's Tab, then the word Class, then its name. Class, {CLASS}.")
-s.make("CLASS_AT", "Class", CLASS)
+s.say(f"^To make a class, it's Tab, then the word Class, and Enter.")
+s.make("CLASS_AT", "Class", CLASS,
+       f"It's called Class1 for now. ^I double-click its name and call it {CLASS}.")
 s.say("^It's teal, and under its name it says class, so I can tell it apart from real parts of the rig. And in I go.")
 s.add("hold 8")
 s.enter(CLASS)
-s.say("Inside, I build one finger's chain exactly like the arm's, but with plain names, since every finger will share them. ^Tab, Control, ProxCtrl. Prox is short for proximal, the knuckle nearest the hand. I fold it to its name.")
+s.say("Inside, I build one finger's chain exactly like the arm's, but with plain names, since every finger will share them. ^Tab, Control, Enter, and a double-click to name it ProxCtrl. Prox is short for proximal, the knuckle nearest the hand. I fold it to its name.")
 s.make("FINGER_CTRL", "Control", "ProxCtrl")
 s.collapse("ProxCtrl")
-s.say("^Its constraint, ProxParent, with its inputs folded, and wired to the control.")
+s.say("^Its constraint, renamed ProxParent, with its inputs folded, and wired to the control.")
 s.make("NODE_B", "ParentConstraint", "ProxParent")
 s.fold("ProxParent")
 s.wire("ProxParent", "sources", "ProxCtrl")
 s.say("No joint and no numbers here: those are different for every finger, so each finger gets its own. ^The middle knuckle goes inside this one, just like the elbow went inside the shoulder. Into ProxCtrl,")
 s.enter("ProxCtrl")
-s.say("^MidCtrl, folded, and MidParent wired to it.")
+s.say("^A control renamed MidCtrl, folded, and a constraint renamed MidParent wired to it.")
 s.make("FINGER_CTRL", "Control", "MidCtrl")
 s.collapse("MidCtrl")
 s.make("NODE_B", "ParentConstraint", "MidParent")
 s.fold("MidParent")
 s.wire("MidParent", "sources", "MidCtrl")
-s.say("^And one level deeper for the fingertip: TipCtrl and TipParent.")
+s.say("^And one level deeper for the fingertip: TipCtrl and TipParent, each made and renamed the same way.")
 s.enter("MidCtrl")
 s.make("FINGER_CTRL", "Control", "TipCtrl")
 s.collapse("TipCtrl")
@@ -1290,9 +1315,10 @@ s.add("glide $VIEW_EMPTY", "menu $VIEW_EMPTY", "tap menu wedge:file", "tap menu 
       "require tool file doc=Arms_shot.usda", "hold 10")
 s.say("An empty shot. ^I'll build it in the graph.")
 s.workspace("$VIEW_EMPTY", "rig.graph", more=False)
-s.say("Each arm needs a spot to live in, and a plain transform does the job. ^Tab, Xform, RightArm,")
-s.make("NODE_D", "Xform", "RightArm")
-s.say("^and Tab, Xform, LeftArm.")
+s.say("Each arm needs a spot to live in, and a plain transform does the job. ^Tab, Xform, Enter,")
+s.make("NODE_D", "Xform", "RightArm",
+       "^and Xform1 gets a double-click and the name RightArm.")
+s.say("^Again for the other arm: Tab, Xform, Enter, and I rename it LeftArm.")
 s.make("NODE_C", "Xform", "LeftArm")
 s.add("hold 8")
 s.add("# A reference to the asset under each Xform.")

@@ -55,13 +55,14 @@ The kit uses the animation course's tools as they are:
    the part, offset along the bone), and a test bend of the elbow (avars ry
    45, then undo).
 2. **Controls for the fingers, from one class.** One finger is built once,
-   as a USD class at the rig's top level: Tab, `Class Finger` makes
-   `class "Finger"` (a teal node marked class, which nothing poses or
+   as a USD class at the rig's top level: Tab, `Class` makes `class
+   "Class1"`, renamed `Finger` with a double-click on its name (a teal node marked class, which nothing poses or
    draws), and inside it `ProxCtrl` with `ProxParent`, `MidCtrl` inside
    `ProxCtrl` with `MidParent`, `TipCtrl` inside that with `TipParent`,
    each constraint's sources wired to its control. Then, inside
-   `WristCtrl`, Tab, `Finger Index` makes the index finger from the class
-   (a node marked instance of Finger: a prim that inherits the class).
+   `WristCtrl`, Tab, `Finger` makes `Finger1` from the class, renamed
+   `Index` (a node marked instance of Finger: a prim that inherits the
+   class).
    Inside it the class's three controls, constraints and wires are already
    there, folded as they were left in the class, and only what differs is
    done per finger: the rest values, typed in the outliner on
@@ -202,12 +203,13 @@ and the frames out of git.
    any take that comes out wrong by deleting its WAV and running again. The
    storyboards spell ovRig as it's written; `narrate.py` has the voice say
    "O V rig".
-6. **Assemble.** `python T/assemble.py --frames D:/ovrig_rig_frames --build R/build --voice R/build/voice --out R/site --steps --zoom --crf 20 --max-mb 30`
+6. **Assemble.** `python T/assemble.py --frames D:/ovrig_rig_frames --build R/build --voice R/build/voice --out R/site --steps --crf 20 --max-mb 30`
    `--steps` writes each step at the bottom left as it happens (or at
-   the top while the pointer works down there), `--zoom` moves in on the
-   pointer's work (both nodes and the whole drag of a wire stay in view)
-   and shows the whole window while a play runs, and the boxes of a
-   sped-up stretch go in a band under the picture. `--max-mb 30` keeps
+   the top while the pointer works down there), and the boxes of a
+   sped-up stretch go in a band under the picture. Leave `--zoom` off:
+   moving in and out on the pointer's work was hard to watch, so the
+   videos show the whole window all the way through, and the step box
+   writes out every name the pointer works on. `--max-mb 30` keeps
    each video under the page's 32 MiB a file.
 7. **Page.** `python R/tools/make_page.py --build R/build --out R/site`, then
    publish `index.html` with every `*.mp4` and `*.jpg` in `R/site` as a new
@@ -267,13 +269,32 @@ lesson 5 started from a reset done off camera, and lesson 7's keys were
 all set off camera. So: the outliner keeps a new or renamed subset in
 view and the chooser keeps a path's end; every step (taps on the arm
 included, by name) is written on screen and in the page's written steps;
-the video moves in on the pointer's work; the fingers play at 4x with
+the fingers play at 4x with
 their values in a box; lesson 5's reset and lesson 7's keys are recorded;
 lesson 3 says the radius (0.044). Reading the written steps alone, each
 lesson's rig can be rebuilt from the starter (lesson 7's move from its
 three boxes). The app changed, so run all seven again from a fresh copy
 of the starter. Lessons 2, 3, 5 and 7 have new lines: copy the other
 takes over with `reuse_voice.py` and narrate the rest.
+
+## Making and naming nodes as a person does
+
+A node is made with Tab at an empty spot, the kind of node (`Control`,
+`ParentConstraint`, `Root`, `Xform`, the word `Class`, or a class's name
+for a prim made from it) and Enter. It comes in named for its kind and the
+first number free (`Control1`, `Class1`, `Finger1`). A double-click on its
+name opens a rename box over the title, the old name selected, so what is
+typed replaces it, and Enter renames the prim as one undo step: anything
+in the edit target that named it (a wire, a relationship, an inherit)
+follows the new name. Node > Rename on the marking menu opens the same box.
+The lessons make every node this way (`Story.make`, and `doubletap noodles
+title:NAME` in the scripts, both clicks in one frame so they always land
+inside the double-click time), and each checks that the box opened
+(`require tool noodles renaming`).
+
+Enter, which goes into the selected node, is a wedge on the graph's first
+ring whenever a node is selected; Frame all and Layout moved under a View
+wedge to make room (F still frames).
 
 ## First run notes
 

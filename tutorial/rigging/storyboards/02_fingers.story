@@ -19,31 +19,49 @@ hold 20
 say: The class isn't a real finger, it never moves, so I'll keep it at the top of the rig, out of the arm's chain. ^I tap Rig in the breadcrumbs.
 tap noodles crumb:Rig 12
 hold 8
-say: ^To make a class, it's Tab, then the word Class, then its name. Class, Finger.
+say: ^To make a class, it's Tab, then the word Class, and Enter.
 glide $CLASS_AT
 key tab
-typeslow Class Finger
+typeslow Class
+key enter
+hold 6
+say: It's called Class1 for now. ^I double-click its name and call it Finger.
+doubletap noodles title:Class1 12
+require tool noodles renaming
+hold 6
+typeslow Finger
 key enter
 hold 4
 say: ^It's teal, and under its name it says class, so I can tell it apart from real parts of the rig. And in I go.
 hold 8
 tap noodles node:Finger
 menuon noodles node:Finger
-tap menu wedge:noodles.node
 tap menu wedge:noodles.enter
 hold 6
-say: Inside, I build one finger's chain exactly like the arm's, but with plain names, since every finger will share them. ^Tab, Control, ProxCtrl. Prox is short for proximal, the knuckle nearest the hand. I fold it to its name.
+say: Inside, I build one finger's chain exactly like the arm's, but with plain names, since every finger will share them. ^Tab, Control, Enter, and a double-click to name it ProxCtrl. Prox is short for proximal, the knuckle nearest the hand. I fold it to its name.
 glide $FINGER_CTRL
 key tab
-typeslow Control ProxCtrl
+typeslow Control
+key enter
+hold 6
+doubletap noodles title:Control1 12
+require tool noodles renaming
+hold 6
+typeslow ProxCtrl
 key enter
 hold 4
 tap noodles caret:ProxCtrl 10
 hold 4
-say: ^Its constraint, ProxParent, with its inputs folded, and wired to the control.
+say: ^Its constraint, renamed ProxParent, with its inputs folded, and wired to the control.
 glide $NODE_B
 key tab
-typeslow ParentConstraint ProxParent
+typeslow ParentConstraint
+key enter
+hold 6
+doubletap noodles title:ParentConstraint1 12
+require tool noodles renaming
+hold 6
+typeslow ProxParent
 key enter
 hold 4
 tap noodles fold:ProxParent.inputs 10
@@ -55,20 +73,31 @@ expect tool noodles seen:ProxParent.rigExec:sources>ProxCtrl.(prim)
 say: No joint and no numbers here: those are different for every finger, so each finger gets its own. ^The middle knuckle goes inside this one, just like the elbow went inside the shoulder. Into ProxCtrl,
 tap noodles node:ProxCtrl
 menuon noodles node:ProxCtrl
-tap menu wedge:noodles.node
 tap menu wedge:noodles.enter
 hold 6
-say: ^MidCtrl, folded, and MidParent wired to it.
+say: ^A control renamed MidCtrl, folded, and a constraint renamed MidParent wired to it.
 glide $FINGER_CTRL
 key tab
-typeslow Control MidCtrl
+typeslow Control
+key enter
+hold 6
+doubletap noodles title:Control1 12
+require tool noodles renaming
+hold 6
+typeslow MidCtrl
 key enter
 hold 4
 tap noodles caret:MidCtrl 10
 hold 4
 glide $NODE_B
 key tab
-typeslow ParentConstraint MidParent
+typeslow ParentConstraint
+key enter
+hold 6
+doubletap noodles title:ParentConstraint1 12
+require tool noodles renaming
+hold 6
+typeslow MidParent
 key enter
 hold 4
 tap noodles fold:MidParent.inputs 10
@@ -77,22 +106,33 @@ wire noodles out:MidParent.rigExec:sources drop:MidCtrl 30
 hold 6
 expect tool noodles MidParent.rigExec:sources>MidCtrl.(prim)
 expect tool noodles seen:MidParent.rigExec:sources>MidCtrl.(prim)
-say: ^And one level deeper for the fingertip: TipCtrl and TipParent.
+say: ^And one level deeper for the fingertip: TipCtrl and TipParent, each made and renamed the same way.
 tap noodles node:MidCtrl
 menuon noodles node:MidCtrl
-tap menu wedge:noodles.node
 tap menu wedge:noodles.enter
 hold 6
 glide $FINGER_CTRL
 key tab
-typeslow Control TipCtrl
+typeslow Control
+key enter
+hold 6
+doubletap noodles title:Control1 12
+require tool noodles renaming
+hold 6
+typeslow TipCtrl
 key enter
 hold 4
 tap noodles caret:TipCtrl 10
 hold 4
 glide $NODE_B
 key tab
-typeslow ParentConstraint TipParent
+typeslow ParentConstraint
+key enter
+hold 6
+doubletap noodles title:ParentConstraint1 12
+require tool noodles renaming
+hold 6
+typeslow TipParent
 key enter
 hold 4
 tap noodles fold:TipParent.inputs 10
@@ -109,20 +149,25 @@ hold 8
 say: ^and in I go.
 tap noodles node:WristCtrl
 menuon noodles node:WristCtrl
-tap menu wedge:noodles.node
 tap menu wedge:noodles.enter
 hold 6
-say: To make a finger from the class, I press Tab and type the class's name, then the finger's. ^Finger, then Index.
+say: To make a finger from the class, I press Tab and type the class's name instead of a kind of node. ^Finger, and Enter.
 glide $FINGER_1
 key tab
-typeslow Finger Index
+typeslow Finger
+key enter
+hold 6
+say: It comes in as Finger1. ^A double-click on its name, and I call it Index.
+doubletap noodles title:Finger1 12
+require tool noodles renaming
+hold 6
+typeslow Index
 key enter
 hold 4
 say: The new node is teal like the class, and under its name it says instance of Finger. ^Let's look inside.
 hold 10
 tap noodles node:Index
 menuon noodles node:Index
-tap menu wedge:noodles.node
 tap menu wedge:noodles.enter
 hold 6
 say: Everything I built in the class is already here: the control, its constraint, and the wire between them. These belong to the index finger, so whatever I set in here is for this finger alone.
@@ -161,7 +206,6 @@ expect tool noodles seen:ProxParent.rigExec:moves>Index_Proximal.(prim)
 say: ^Into ProxCtrl, for the middle knuckle.
 tap noodles node:ProxCtrl
 menuon noodles node:ProxCtrl
-tap menu wedge:noodles.node
 tap menu wedge:noodles.enter
 hold 6
 say: ^MidCtrl rests 0.042 further along, and its constraint moves Index_Middle.
@@ -187,7 +231,6 @@ expect tool noodles seen:MidParent.rigExec:moves>Index_Middle.(prim)
 say: ^And one more level for the fingertip: TipCtrl rests 0.026 along, and moves Index_Distal.
 tap noodles node:MidCtrl
 menuon noodles node:MidCtrl
-tap menu wedge:noodles.node
 tap menu wedge:noodles.enter
 hold 6
 tap noodles node:TipCtrl 10
@@ -219,12 +262,17 @@ say: ^The middle finger,
 card: Middle finger, 4x speed: Tab, Finger Middle inside WristCtrl, then the index finger's steps with these numbers | Middle > ProxCtrl ; rest tx 0.0095, tz 0.098 ; ProxParent moves Middle_Proximal | Middle > ProxCtrl > MidCtrl ; rest tz 0.046 ; MidParent moves Middle_Middle | Middle > ... > MidCtrl > TipCtrl ; rest tz 0.03 ; TipParent moves Middle_Distal
 glide $FINGER_2
 key tab
-typeslow Finger Middle
+typeslow Finger
+key enter
+hold 6
+doubletap noodles title:Finger1 12
+require tool noodles renaming
+hold 6
+typeslow Middle
 key enter
 hold 4
 tap noodles node:Middle
 menuon noodles node:Middle
-tap menu wedge:noodles.node
 tap menu wedge:noodles.enter
 hold 6
 tap noodles node:ProxCtrl 10
@@ -253,7 +301,6 @@ expect tool noodles ProxParent.rigExec:moves>Middle_Proximal.(prim)
 expect tool noodles seen:ProxParent.rigExec:moves>Middle_Proximal.(prim)
 tap noodles node:ProxCtrl
 menuon noodles node:ProxCtrl
-tap menu wedge:noodles.node
 tap menu wedge:noodles.enter
 hold 6
 tap noodles node:MidCtrl 10
@@ -277,7 +324,6 @@ expect tool noodles MidParent.rigExec:moves>Middle_Middle.(prim)
 expect tool noodles seen:MidParent.rigExec:moves>Middle_Middle.(prim)
 tap noodles node:MidCtrl
 menuon noodles node:MidCtrl
-tap menu wedge:noodles.node
 tap menu wedge:noodles.enter
 hold 6
 tap noodles node:TipCtrl 10
@@ -305,12 +351,17 @@ say: ^the ring finger,
 card: Ring finger, 4x speed: Tab, Finger Ring inside WristCtrl, then the index finger's steps with these numbers | Ring > ProxCtrl ; rest tx -0.0105, tz 0.095, ry 4 ; ProxParent moves Ring_Proximal | Ring > ProxCtrl > MidCtrl ; rest tz 0.043 ; MidParent moves Ring_Middle | Ring > ... > MidCtrl > TipCtrl ; rest tz 0.028 ; TipParent moves Ring_Distal
 glide $FINGER_3
 key tab
-typeslow Finger Ring
+typeslow Finger
+key enter
+hold 6
+doubletap noodles title:Finger1 12
+require tool noodles renaming
+hold 6
+typeslow Ring
 key enter
 hold 4
 tap noodles node:Ring
 menuon noodles node:Ring
-tap menu wedge:noodles.node
 tap menu wedge:noodles.enter
 hold 6
 tap noodles node:ProxCtrl 10
@@ -344,7 +395,6 @@ expect tool noodles ProxParent.rigExec:moves>Ring_Proximal.(prim)
 expect tool noodles seen:ProxParent.rigExec:moves>Ring_Proximal.(prim)
 tap noodles node:ProxCtrl
 menuon noodles node:ProxCtrl
-tap menu wedge:noodles.node
 tap menu wedge:noodles.enter
 hold 6
 tap noodles node:MidCtrl 10
@@ -368,7 +418,6 @@ expect tool noodles MidParent.rigExec:moves>Ring_Middle.(prim)
 expect tool noodles seen:MidParent.rigExec:moves>Ring_Middle.(prim)
 tap noodles node:MidCtrl
 menuon noodles node:MidCtrl
-tap menu wedge:noodles.node
 tap menu wedge:noodles.enter
 hold 6
 tap noodles node:TipCtrl 10
@@ -396,12 +445,17 @@ say: ^and the pinky.
 card: Pinky finger, 4x speed: Tab, Finger Pinky inside WristCtrl, then the index finger's steps with these numbers | Pinky > ProxCtrl ; rest tx -0.0295, tz 0.087, ry 9 ; ProxParent moves Pinky_Proximal | Pinky > ProxCtrl > MidCtrl ; rest tz 0.034 ; MidParent moves Pinky_Middle | Pinky > ... > MidCtrl > TipCtrl ; rest tz 0.021 ; TipParent moves Pinky_Distal
 glide $FINGER_4
 key tab
-typeslow Finger Pinky
+typeslow Finger
+key enter
+hold 6
+doubletap noodles title:Finger1 12
+require tool noodles renaming
+hold 6
+typeslow Pinky
 key enter
 hold 4
 tap noodles node:Pinky
 menuon noodles node:Pinky
-tap menu wedge:noodles.node
 tap menu wedge:noodles.enter
 hold 6
 tap noodles node:ProxCtrl 10
@@ -435,7 +489,6 @@ expect tool noodles ProxParent.rigExec:moves>Pinky_Proximal.(prim)
 expect tool noodles seen:ProxParent.rigExec:moves>Pinky_Proximal.(prim)
 tap noodles node:ProxCtrl
 menuon noodles node:ProxCtrl
-tap menu wedge:noodles.node
 tap menu wedge:noodles.enter
 hold 6
 tap noodles node:MidCtrl 10
@@ -459,7 +512,6 @@ expect tool noodles MidParent.rigExec:moves>Pinky_Middle.(prim)
 expect tool noodles seen:MidParent.rigExec:moves>Pinky_Middle.(prim)
 tap noodles node:MidCtrl
 menuon noodles node:MidCtrl
-tap menu wedge:noodles.node
 tap menu wedge:noodles.enter
 hold 6
 tap noodles node:TipCtrl 10
@@ -487,12 +539,17 @@ say: ^The thumb is the same chain of three, so it's made from the Finger class t
 card: Thumb, 4x speed: Tab, Finger Thumb inside WristCtrl, then the index finger's steps with these numbers | Thumb > ProxCtrl ; rest tx 0.03, ty -0.006, tz 0.022, rx -26.9609, ry 26.1681, rz -72.6498 ; ProxParent moves Thumb_Metacarpal | Thumb > ProxCtrl > MidCtrl ; rest tz 0.04 ; MidParent moves Thumb_Proximal | Thumb > ... > MidCtrl > TipCtrl ; rest tz 0.032 ; TipParent moves Thumb_Distal
 glide $FINGER_5
 key tab
-typeslow Finger Thumb
+typeslow Finger
+key enter
+hold 6
+doubletap noodles title:Finger1 12
+require tool noodles renaming
+hold 6
+typeslow Thumb
 key enter
 hold 4
 tap noodles node:Thumb
 menuon noodles node:Thumb
-tap menu wedge:noodles.node
 tap menu wedge:noodles.enter
 hold 6
 tap noodles node:ProxCtrl 10
@@ -541,7 +598,6 @@ expect tool noodles ProxParent.rigExec:moves>Thumb_Metacarpal.(prim)
 expect tool noodles seen:ProxParent.rigExec:moves>Thumb_Metacarpal.(prim)
 tap noodles node:ProxCtrl
 menuon noodles node:ProxCtrl
-tap menu wedge:noodles.node
 tap menu wedge:noodles.enter
 hold 6
 tap noodles node:MidCtrl 10
@@ -565,7 +621,6 @@ expect tool noodles MidParent.rigExec:moves>Thumb_Proximal.(prim)
 expect tool noodles seen:MidParent.rigExec:moves>Thumb_Proximal.(prim)
 tap noodles node:MidCtrl
 menuon noodles node:MidCtrl
-tap menu wedge:noodles.node
 tap menu wedge:noodles.enter
 hold 6
 tap noodles node:TipCtrl 10

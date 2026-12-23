@@ -7083,6 +7083,116 @@ main(int argc, char **argv)
               "undone, the class is gone");
     }
 
+    // A node made with its type's name is renamed as a rigger names it: in
+    // place among its siblings, with what is under it, and the constraint
+    // wired to it follows. A name a sibling has, or one that can't name a
+    // prim, is refused; one undo step puts the old name back.
+    {
+        const std::string rigPath = "/ArmAsset/NRig";
+        const auto at = [&](const std::string &rest) {
+            return Id(scene, (rigPath + rest).c_str());
+        };
+        const auto names = [&]() {
+            std::vector<std::string> out;
+            uint32_t count = 0;
+            if (ovrig_scene_prim_children(scene, at(""), nullptr, 0, &count) !=
+                OVRIG_OK) {
+                return out;
+            }
+            std::vector<ovrig_prim_info_t> children(count);
+            ovrig_scene_prim_children(scene, at(""), children.data(), count,
+                                      &count);
+            for (uint32_t i = 0; i < count; ++i) {
+                out.push_back(Of(children[i].name));
+            }
+            return out;
+        };
+        const auto source = [&]() {
+            ovrig_path_id_t link = OVRIG_INVALID_PATH_ID;
+            uint32_t links = 0;
+            ovrig_scene_property_links(
+                scene, at("/ParentConstraint1.rigExec:sources"), &link, 1,
+                &links);
+            return links == 1 ? link : OVRIG_INVALID_PATH_ID;
+        };
+        ovrig_prim_info_t info{};
+        edit = nullptr;
+        ovrig_scene_begin_edit(scene, Str("Three nodes"), &edit);
+        bool made = ovrig_edit_define_prim(edit, Str(rigPath.c_str()),
+                                           Str("RigExecRoot")) == OVRIG_OK;
+        for (const auto &[name, type] :
+             std::vector<std::pair<const char *, const char *>>{
+                 {"/Control1", "RigExecControl"},
+                 {"/Control1/Inner", "RigExecControl"},
+                 {"/ParentConstraint1", "RigExecParentConstraint"},
+                 {"/Last", "Xform"}}) {
+            made &= ovrig_edit_define_prim(edit, Str((rigPath + name).c_str()),
+                                           Str(type)) == OVRIG_OK;
+        }
+        Check(made && ovrig_edit_commit(edit) == OVRIG_OK,
+              "nodes named for their types are made");
+        const ovrig_path_id_t inner = at("/Control1/Inner");
+        edit = nullptr;
+        ovrig_scene_begin_edit(scene, Str("Wire the constraint"), &edit);
+        Check(ovrig_edit_set_targets(edit,
+                                     at("/ParentConstraint1.rigExec:sources"),
+                                     &inner, 1) == OVRIG_OK &&
+                  ovrig_edit_commit(edit) == OVRIG_OK &&
+                  source() == inner,
+              "the constraint is wired to the control under the first node");
+        const std::vector<std::string> before = {"Control1",
+                                                 "ParentConstraint1", "Last"};
+        Check(names() == before, "the nodes are listed in the order made");
+
+        edit = nullptr;
+        ovrig_scene_begin_edit(scene, Str("Rename Control1 to ElbowCtrl"),
+                               &edit);
+        Check(ovrig_edit_rename_prim(edit, at("/Control1"),
+                                     Str("ElbowCtrl")) == OVRIG_OK &&
+                  ovrig_edit_commit(edit) == OVRIG_OK,
+              "a node is renamed");
+        const std::vector<std::string> after = {"ElbowCtrl",
+                                                "ParentConstraint1", "Last"};
+        Check(names() == after, "renamed, it keeps its place");
+        Check(ovrig_scene_prim_info(scene, at("/Control1"), &info) ==
+                      OVRIG_NOT_FOUND &&
+                  ovrig_scene_prim_info(scene, at("/ElbowCtrl/Inner"),
+                                        &info) == OVRIG_OK &&
+                  Of(info.type_name) == "RigExecControl",
+              "what was under it moves with it");
+        Check(source() == at("/ElbowCtrl/Inner"),
+              "the constraint is wired to it under its new name");
+
+        edit = nullptr;
+        ovrig_scene_begin_edit(scene, Str("Rename to a sibling's name"),
+                               &edit);
+        Check(ovrig_edit_rename_prim(edit, at("/ParentConstraint1"),
+                                     Str("ElbowCtrl")) == OVRIG_OK &&
+                  ovrig_edit_commit(edit) == OVRIG_INVALID_ARGUMENT,
+              "a name a sibling has is refused");
+        Check(names() == after, "refused, nothing changes");
+        edit = nullptr;
+        ovrig_scene_begin_edit(scene, Str("A bad name"), &edit);
+        Check(ovrig_edit_rename_prim(edit, at("/Last"), Str("9 lives")) ==
+                  OVRIG_INVALID_ARGUMENT,
+              "a name that can't name a prim is refused");
+        ovrig_edit_cancel(edit);
+
+        Check(ovrig_scene_undo(scene) == OVRIG_OK && names() == before &&
+                  source() == inner &&
+                  ovrig_scene_prim_info(scene, inner, &info) == OVRIG_OK,
+              "one undo puts the old name and the old wiring back");
+        Check(ovrig_scene_redo(scene) == OVRIG_OK && names() == after &&
+                  source() == at("/ElbowCtrl/Inner"),
+              "redone, the new name is back");
+        for (const char *what : {"the rename", "the wiring", "the nodes"}) {
+            Check(ovrig_scene_undo(scene) == OVRIG_OK,
+                  (std::string(what) + " undo").c_str());
+        }
+        Check(ovrig_scene_prim_info(scene, at(""), &info) == OVRIG_NOT_FOUND,
+              "undone, the nodes are gone");
+    }
+
     // Layers.
     uint32_t layers = 0;
     Check(ovrig_scene_layer_count(scene, &layers) == OVRIG_OK && layers >= 1,

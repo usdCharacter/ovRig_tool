@@ -2683,6 +2683,11 @@ extern "C" {
         path: ovrig_str_t,
         type_name: ovrig_str_t,
     ) -> ovrig_status_t;
+    pub fn ovrig_edit_rename_prim(
+        edit: *mut ovrig_edit_t,
+        prim: ovrig_path_id_t,
+        name: ovrig_str_t,
+    ) -> ovrig_status_t;
     pub fn ovrig_edit_add_operator(
         edit: *mut ovrig_edit_t,
         path: ovrig_str_t,

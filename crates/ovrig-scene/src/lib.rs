@@ -2938,6 +2938,119 @@ impl NullScene {
         }
     }
 
+    /// Renames a prim made here (`DefinePrim` or `DefineClass`), as the
+    /// native scene does in its edit target: in place among its siblings,
+    /// what is under it moving with it, and every path that named it or
+    /// anything under it naming it anew. The demo rig's own prims keep
+    /// their names. Returns the renamed prim.
+    fn rename_prim(&mut self, prim: PathId, name: &str) -> Result<PathId> {
+        let path = self.path_text(prim)?;
+        if !self.prims.iter().any(|(p, _)| *p == path) {
+            return Err(Error::new(
+                Status::InvalidArgument,
+                format!("{path} is not a prim made here: its name stays"),
+            ));
+        }
+        let good = name
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+            && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+        if !good {
+            return Err(Error::new(
+                Status::InvalidArgument,
+                format!("'{name}' can't name a prim"),
+            ));
+        }
+        let (parent, old) = path.rsplit_once('/').unwrap_or(("", path.as_str()));
+        if old == name {
+            return Err(Error::new(
+                Status::InvalidArgument,
+                format!("{name} is already its name"),
+            ));
+        }
+        let parent = parent.to_string();
+        let to = format!("{parent}/{name}");
+        if self.demo_prim_paths().contains(&to) {
+            return Err(Error::new(
+                Status::InvalidArgument,
+                format!("there is already a {name} beside {old}"),
+            ));
+        }
+        let moved = |text: &str| -> Option<String> {
+            let rest = text.strip_prefix(path.as_str())?;
+            (rest.is_empty() || rest.starts_with('/') || rest.starts_with('.'))
+                .then(|| format!("{to}{rest}"))
+        };
+        let ids: Vec<(PathId, PathId)> = (1..=self.paths.len() as u64)
+            .map(PathId)
+            .filter_map(|id| {
+                let text = self.paths[id.0 as usize - 1].clone();
+                moved(&text).map(|new| (id, new))
+            })
+            .collect::<Vec<_>>()
+            .into_iter()
+            .map(|(id, new)| (id, self.intern(&new)))
+            .collect();
+        let remap = |id: PathId| -> PathId {
+            ids.iter()
+                .find(|(old, _)| *old == id)
+                .map_or(id, |(_, new)| *new)
+        };
+        for (p, _) in &mut self.prims {
+            if let Some(new) = moved(p) {
+                *p = new;
+            }
+        }
+        for p in &mut self.classes {
+            if let Some(new) = moved(p) {
+                *p = new;
+            }
+        }
+        for (owner, arc) in &mut self.arcs {
+            *owner = remap(*owner);
+            if let Some(new) = moved(&arc.target) {
+                arc.target = new;
+            }
+        }
+        for (attribute, _) in &mut self.declared {
+            *attribute = remap(*attribute);
+        }
+        self.values = std::mem::take(&mut self.values)
+            .into_iter()
+            .map(|((id, time), v)| ((remap(id), time), v))
+            .collect();
+        self.value_layers = std::mem::take(&mut self.value_layers)
+            .into_iter()
+            .map(|(id, layer)| (remap(id), layer))
+            .collect();
+        self.targets = std::mem::take(&mut self.targets)
+            .into_iter()
+            .map(|(id, to)| (remap(id), to.into_iter().map(remap).collect()))
+            .collect();
+        self.texts = std::mem::take(&mut self.texts)
+            .into_iter()
+            .map(|(id, text)| (remap(id), text))
+            .collect();
+        for id in &mut self.inactive {
+            *id = remap(*id);
+        }
+        self.orders = std::mem::take(&mut self.orders)
+            .into_iter()
+            .map(|(key, mut names)| {
+                if key == parent {
+                    for n in &mut names {
+                        if n == old {
+                            *n = name.to_string();
+                        }
+                    }
+                }
+                (moved(&key).unwrap_or(key), names)
+            })
+            .collect();
+        Ok(self.intern(&to))
+    }
+
     /// Removes a demo layer's spec for a prim: every opinion it holds on
     /// the prim's attributes. The rig layer's specs define the demo rig,
     /// which stays.
@@ -3440,6 +3553,19 @@ impl Scene for NullScene {
                     changes.push(Change {
                         kind: ChangeKind::Values,
                         prim: *attribute,
+                    });
+                }
+                Command::RenamePrim { prim, name } => {
+                    let renamed = match self.rename_prim(*prim, name) {
+                        Ok(renamed) => renamed,
+                        Err(error) => {
+                            self.restore_silently(before);
+                            return Err(error);
+                        }
+                    };
+                    changes.push(Change {
+                        kind: ChangeKind::Structure,
+                        prim: renamed,
                     });
                 }
                 Command::RemovePrim { prim } => {
@@ -6614,6 +6740,83 @@ mod tests {
         assert!(classes
             .iter()
             .all(|p| p.rsplit('/').next().unwrap().starts_with("_class")));
+    }
+
+    #[test]
+    fn a_renamed_prim_keeps_its_place_and_what_named_it_follows() {
+        let mut scene = NullScene::new();
+        let names = |scene: &mut NullScene| -> Vec<String> {
+            let rig = scene.path_id("/Rig").unwrap();
+            scene
+                .prim_children(Some(rig))
+                .into_iter()
+                .map(|p| p.name)
+                .filter(|n| ["Control1", "ElbowCtrl", "Blend1"].contains(&n.as_str()))
+                .collect()
+        };
+        scene
+            .apply(&Transaction {
+                label: "Two nodes".into(),
+                commands: vec![
+                    Command::DefinePrim {
+                        path: "/Rig/Control1".into(),
+                        type_name: "RigExecControl".into(),
+                    },
+                    Command::DefinePrim {
+                        path: "/Rig/Control1/Inner".into(),
+                        type_name: "RigExecControl".into(),
+                    },
+                    Command::DefinePrim {
+                        path: "/Rig/Blend1".into(),
+                        type_name: "RigExecParentConstraint".into(),
+                    },
+                ],
+            })
+            .unwrap();
+        let control = scene.path_id("/Rig/Control1").unwrap();
+        let inner = scene.path_id("/Rig/Control1/Inner").unwrap();
+        let sources = scene.path_id("/Rig/Blend1.rigExec:sources").unwrap();
+        scene
+            .apply(&Transaction {
+                label: "Wire".into(),
+                commands: vec![Command::SetTargets {
+                    relationship: sources,
+                    targets: vec![inner],
+                }],
+            })
+            .unwrap();
+        assert_eq!(names(&mut scene), ["Control1", "Blend1"]);
+        scene
+            .apply(&Transaction {
+                label: "Rename Control1 to ElbowCtrl".into(),
+                commands: vec![Command::RenamePrim {
+                    prim: control,
+                    name: "ElbowCtrl".into(),
+                }],
+            })
+            .unwrap();
+        assert_eq!(names(&mut scene), ["ElbowCtrl", "Blend1"]);
+        let moved = scene.path_id("/Rig/ElbowCtrl/Inner").unwrap();
+        assert_eq!(scene.prim_info(moved).unwrap().type_name, "RigExecControl");
+        assert!(scene.prim_info(control).is_none());
+        assert_eq!(scene.property_links(sources), vec![moved]);
+        // A sibling's name, or one that can't name a prim, is refused.
+        let blend = scene.path_id("/Rig/Blend1").unwrap();
+        for (prim, name) in [(blend, "ElbowCtrl"), (blend, "9 lives")] {
+            let refused = scene.apply(&Transaction {
+                label: "Rename".into(),
+                commands: vec![Command::RenamePrim {
+                    prim,
+                    name: name.into(),
+                }],
+            });
+            assert!(refused.is_err(), "{name}");
+        }
+        assert_eq!(names(&mut scene), ["ElbowCtrl", "Blend1"]);
+        // One undo puts the old name and the old wiring back.
+        scene.undo().unwrap();
+        assert_eq!(names(&mut scene), ["Control1", "Blend1"]);
+        assert_eq!(scene.property_links(sources), vec![inner]);
     }
 
     #[test]

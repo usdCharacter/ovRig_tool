@@ -1796,6 +1796,19 @@ OVRIG_API ovrig_status_t ovrig_edit_define_class(ovrig_edit_t *edit,
                                                  ovrig_str_t type_name);
 OVRIG_API ovrig_status_t ovrig_edit_remove_prim(ovrig_edit_t *edit,
                                                 ovrig_path_id_t prim);
+/* Renames the prim to name, a valid prim name, in the edit target, as a
+ * rigger renames a node: its spec keeps its place among its siblings and
+ * everything under it moves with it, and the connections, relationship
+ * targets, inherits, specializes and internal references in that layer
+ * that named the prim or anything under it name it by its new path. One
+ * undo step puts the name back. The commit fails with
+ * OVRIG_INVALID_ARGUMENT for a name that can't name a prim or one a sibling
+ * already has, and with OVRIG_ERROR when anything outside the edit target
+ * also says something of the prim: another layer of the stage, or an arc
+ * on a prim above it, so a rename here would leave a second prim behind. */
+OVRIG_API ovrig_status_t ovrig_edit_rename_prim(ovrig_edit_t *edit,
+                                                ovrig_path_id_t prim,
+                                                ovrig_str_t name);
 /* Removes the prim's spec, with everything under it, from the layer of the
  * tree at layer_index (as ovrig_scene_layers lists it), whatever the edit
  * target: the spec the prim's composition finds in that layer. The prim

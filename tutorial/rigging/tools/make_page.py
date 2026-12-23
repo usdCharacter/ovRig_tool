@@ -37,8 +37,12 @@ def esc(s):
 
 def finishes(step, before):
     """Whether `step` is `before` carried on: a menu's row after the menu,
-    a typed value after its field, the name typed after Tab."""
+    a typed value after its field, the name typed after Tab, the new name
+    typed after the double-click that opens the rename box."""
     if step.startswith(before) and step[len(before):len(before) + 1] in (" ", ":", ","):
+        return True
+    rename = " to rename it"
+    if before.endswith(rename) and step.startswith(before[:-len(rename)] + ","):
         return True
     return before.startswith("Tab:") and step.startswith("Tab, type")
 

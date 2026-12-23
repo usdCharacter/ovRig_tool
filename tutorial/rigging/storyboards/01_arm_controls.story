@@ -65,10 +65,9 @@ say: ^Up in the corner, the Edits notch always shows which layer my changes go t
 glide layer_stack badge 14
 hold 12
 expect tool layer_stack target=CyborgArm_rig.usda
-say: Right now the graph shows the top of the scene, and the whole arm is just one node. To look inside, ^I select it, right-click, and pick Node, then Enter.
+say: Right now the graph shows the top of the scene, and the whole arm is just one node. To look inside, ^I select it, right-click, and pick Enter.
 tap noodles node:CyborgArm
 menuon noodles node:CyborgArm
-tap menu wedge:noodles.node
 tap menu wedge:noodles.enter
 hold 6
 hold 6
@@ -76,17 +75,23 @@ say: Inside are the arm's parts: the socket with its chain of joints, the stand,
 glide noodles crumb:CyborgArm 16
 hold 15
 # The rig root.
-say: Every rig starts with a root. I think of it as a folder that holds all the controls. ^To make a node, I point at an empty spot, press Tab, and type the kind of node and its name. Root, then Rig.
+say: Every rig starts with a root. I think of it as a folder that holds all the controls. ^To make a node, I point at an empty spot, press Tab, type the kind of node, Root, and press Enter.
 glide $NODE_D
 key tab
-typeslow Root Rig
+typeslow Root
+key enter
+hold 6
+say: It comes in called Root1. ^To rename it, I double-click its name, type Rig over it, and press Enter.
+doubletap noodles title:Root1 12
+require tool noodles renaming
+hold 6
+typeslow Rig
 key enter
 hold 4
 hold 6
 say: There's my root. ^I'll step inside it too.
 tap noodles node:Rig
 menuon noodles node:Rig
-tap menu wedge:noodles.node
 tap menu wedge:noodles.enter
 hold 6
 hold 6
@@ -98,10 +103,17 @@ hold 4
 scroll $ZOOM_AT 1
 hold 10
 # The shoulder.
-say: Now the shoulder. A control is the handle an animator grabs to pose a joint. ^Same move as before: Tab, then Control, and I'll call it ShoulderCtrl.
+say: Now the shoulder. A control is the handle an animator grabs to pose a joint. ^Same move as before: Tab, Control, Enter.
 glide $NODE_A
 key tab
-typeslow Control ShoulderCtrl
+typeslow Control
+key enter
+hold 6
+say: ^Then a double-click on Control1's name, and I call it ShoulderCtrl.
+doubletap noodles title:Control1 12
+require tool noodles renaming
+hold 6
+typeslow ShoulderCtrl
 key enter
 hold 4
 hold 4
@@ -130,10 +142,17 @@ typeslow -90
 key enter
 hold 3
 hold 8
-say: This surprised me at first: a control on its own doesn't move anything. To make the joint follow it, you add a parent constraint. ^Tab, ParentConstraint, and I'll name it ShoulderParent.
+say: This surprised me at first: a control on its own doesn't move anything. To make the joint follow it, you add a parent constraint. ^Tab, ParentConstraint, Enter,
 glide $NODE_B
 key tab
-typeslow ParentConstraint ShoulderParent
+typeslow ParentConstraint
+key enter
+hold 6
+say: ^and a double-click on its name to call it ShoulderParent.
+doubletap noodles title:ParentConstraint1 12
+require tool noodles renaming
+hold 6
+typeslow ShoulderParent
 key enter
 hold 4
 say: Its inputs group is long, and I won't touch it here. ^A tap on the inputs header folds that group away.
@@ -165,13 +184,18 @@ hold 12
 say: Here's the trick for a chain: the elbow's control goes inside the shoulder's, so it rides along whenever the shoulder turns. ^So I step into ShoulderCtrl.
 tap noodles node:ShoulderCtrl
 menuon noodles node:ShoulderCtrl
-tap menu wedge:noodles.node
 tap menu wedge:noodles.enter
 hold 6
-say: ^Tab, Control, ElbowCtrl, and fold it to its name.
+say: ^Tab, Control, Enter, a double-click to name it ElbowCtrl, and I fold it to its name.
 glide $NODE_A
 key tab
-typeslow Control ElbowCtrl
+typeslow Control
+key enter
+hold 6
+doubletap noodles title:Control1 12
+require tool noodles renaming
+hold 6
+typeslow ElbowCtrl
 key enter
 hold 4
 tap noodles caret:ElbowCtrl 10
@@ -182,10 +206,16 @@ erase 1
 typeslow 0.3
 key enter
 hold 3
-say: ^Then its constraint, ElbowParent, with its inputs folded, wired to the control,
+say: ^Then its constraint: Tab, ParentConstraint, renamed to ElbowParent, with its inputs folded and wired to the control,
 glide $NODE_B
 key tab
-typeslow ParentConstraint ElbowParent
+typeslow ParentConstraint
+key enter
+hold 6
+doubletap noodles title:ParentConstraint1 12
+require tool noodles renaming
+hold 6
+typeslow ElbowParent
 key enter
 hold 4
 tap noodles fold:ElbowParent.inputs 10
@@ -212,13 +242,18 @@ hold 10
 say: Same again for the wrist, one level deeper. I'm starting to get the hang of this. ^Into ElbowCtrl,
 tap noodles node:ElbowCtrl
 menuon noodles node:ElbowCtrl
-tap menu wedge:noodles.node
 tap menu wedge:noodles.enter
 hold 6
-say: ^and make WristCtrl, folded to its name.
+say: ^and a new control, double-clicked and named WristCtrl, folded to its name.
 glide $NODE_A
 key tab
-typeslow Control WristCtrl
+typeslow Control
+key enter
+hold 6
+doubletap noodles title:Control1 12
+require tool noodles renaming
+hold 6
+typeslow WristCtrl
 key enter
 hold 4
 tap noodles caret:WristCtrl 10
@@ -235,10 +270,16 @@ erase 1
 typeslow -90
 key enter
 hold 3
-say: ^WristParent, inputs folded, wired to the control,
+say: ^A new parent constraint, renamed WristParent, inputs folded, wired to the control,
 glide $NODE_B
 key tab
-typeslow ParentConstraint WristParent
+typeslow ParentConstraint
+key enter
+hold 6
+doubletap noodles title:ParentConstraint1 12
+require tool noodles renaming
+hold 6
+typeslow WristParent
 key enter
 hold 4
 tap noodles fold:WristParent.inputs 10

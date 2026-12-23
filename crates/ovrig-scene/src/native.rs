@@ -801,6 +801,10 @@ impl NativeScene {
             },
             // SAFETY: as above.
             Command::RemovePrim { prim } => unsafe { sys::ovrig_edit_remove_prim(edit, prim.0) },
+            // SAFETY: as above; the name is borrowed for the call.
+            Command::RenamePrim { prim, name } => unsafe {
+                sys::ovrig_edit_rename_prim(edit, prim.0, sys::ovrig_str_t::borrowed(name))
+            },
             // SAFETY: as above; the strings are borrowed for the call.
             Command::AddOperator {
                 path,

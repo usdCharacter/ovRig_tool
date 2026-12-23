@@ -122,6 +122,17 @@ pub enum Command {
         /// The prim.
         prim: PathId,
     },
+    /// Rename a prim in the edit target, keeping its place among its
+    /// siblings; what is under it moves with it, and the connections,
+    /// targets and arcs of that layer that named it follow
+    /// (`ovrig_edit_rename_prim`). Refused for a name a sibling has, or
+    /// when another layer or an arc above it also says something of it.
+    RenamePrim {
+        /// The prim.
+        prim: PathId,
+        /// Its new name: letters, digits and _, not starting with a digit.
+        name: String,
+    },
     /// Give a mesh a point mover with its schema defaults
     /// (`ovrig_edit_add_operator`).
     AddOperator {

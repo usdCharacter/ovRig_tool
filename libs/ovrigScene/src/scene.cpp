@@ -67,6 +67,9 @@
 #include "pxr/base/vt/dictionary.h"
 #include "pxr/base/vt/types.h"
 #include "pxr/base/vt/value.h"
+#include "pxr/usd/pcp/layerStack.h"
+#include "pxr/usd/pcp/node.h"
+#include "pxr/usd/pcp/primIndex.h"
 #include "pxr/usd/sdf/attributeSpec.h"
 #include "pxr/usd/sdf/changeBlock.h"
 #include "pxr/usd/sdf/copyUtils.h"
@@ -120,6 +123,7 @@
 #include <limits>
 #include <map>
 #include <memory>
+#include <optional>
 #include <set>
 #include <sstream>
 #include <string>
@@ -242,16 +246,24 @@ struct Change {
     bool order = false;
     std::vector<TfToken> orderBefore;
     std::vector<TfToken> orderAfter;
+    // A change across a whole layer: its content before and after, each in
+    // an anonymous layer. A rename whose fix-ups reach root prims other
+    // than its own has no one prim spec over all it changes.
+    bool content = false;
+    SdfLayerRefPtr contentBefore;
+    SdfLayerRefPtr contentAfter;
 
     // Whether the operation got as far as naming what it changes.
     bool Began() const
     {
-        return order || prim || bool(field.layer);
+        return order || prim || content || bool(field.layer);
     }
 
     void Undo() const
     {
-        if (order) {
+        if (content) {
+            layer->TransferContent(contentBefore);
+        } else if (order) {
             ovrig::SetChildOrder(layer, primPath, orderBefore);
         } else if (prim) {
             primBefore.Restore(layer, primPath);
@@ -266,7 +278,9 @@ struct Change {
 
     void Redo() const
     {
-        if (order) {
+        if (content) {
+            layer->TransferContent(contentAfter);
+        } else if (order) {
             ovrig::SetChildOrder(layer, primPath, orderAfter);
         } else if (prim) {
             primAfter.Restore(layer, primPath);
@@ -282,7 +296,8 @@ struct Change {
     // Whether the change adds or takes away a sublayer.
     bool Sublayers() const
     {
-        return !order && !prim && field.field == SdfFieldKeys->SubLayers;
+        return !order && !prim && !content &&
+               field.field == SdfFieldKeys->SubLayers;
     }
 };
 
@@ -300,6 +315,7 @@ struct PendingOp {
         Define,
         DefineClass, // typeName: the class's type; empty for none
         Remove,
+        Rename, // path: the prim; text: its new name
         AddOperator, // typeName: the mover's type; targets: the mesh
         CreateAttribute,
         SetActive,
@@ -3434,6 +3450,225 @@ ApplyRemoveSpec(ovrig_scene &scene, const PendingOp &op, Change *out)
     return OVRIG_OK;
 }
 
+// The fields of a layer's specs that name prims by path and that a rename
+// fixes: what wires and points at a prim, and what takes from it.
+struct NamingField {
+    SdfPath spec;
+    TfToken field;
+};
+
+std::vector<NamingField>
+FieldsNaming(const SdfLayerHandle &layer, const SdfPath &prefix)
+{
+    std::vector<NamingField> found;
+    const auto names = [&](const SdfPath &spec, const TfToken &field) {
+        const VtValue value = layer->GetField(spec, field);
+        bool hit = false;
+        if (value.IsHolding<SdfPathListOp>()) {
+            for (const SdfPath &p :
+                 value.UncheckedGet<SdfPathListOp>().GetAppliedItems()) {
+                hit = hit || p.HasPrefix(prefix);
+            }
+            for (const SdfPath &p :
+                 value.UncheckedGet<SdfPathListOp>().GetDeletedItems()) {
+                hit = hit || p.HasPrefix(prefix);
+            }
+        } else if (value.IsHolding<SdfReferenceListOp>()) {
+            const SdfReferenceListOp &refs =
+                value.UncheckedGet<SdfReferenceListOp>();
+            for (const SdfReference &r : refs.GetAppliedItems()) {
+                hit = hit || (r.GetAssetPath().empty() &&
+                              r.GetPrimPath().HasPrefix(prefix));
+            }
+        }
+        if (hit) {
+            found.push_back({spec, field});
+        }
+    };
+    layer->Traverse(SdfPath::AbsoluteRootPath(), [&](const SdfPath &spec) {
+        switch (layer->GetSpecType(spec)) {
+        case SdfSpecTypePrim:
+            names(spec, SdfFieldKeys->InheritPaths);
+            names(spec, SdfFieldKeys->Specializes);
+            names(spec, SdfFieldKeys->References);
+            break;
+        case SdfSpecTypeAttribute:
+            names(spec, SdfFieldKeys->ConnectionPaths);
+            break;
+        case SdfSpecTypeRelationship:
+            names(spec, SdfFieldKeys->TargetPaths);
+            break;
+        default:
+            break;
+        }
+    });
+    return found;
+}
+
+// Points one field FieldsNaming found at the prim's new path.
+void
+FixNaming(const SdfLayerHandle &layer, const NamingField &named,
+          const SdfPath &from, const SdfPath &to)
+{
+    VtValue value = layer->GetField(named.spec, named.field);
+    const auto moved = [&](const SdfPath &p) {
+        return p.HasPrefix(from) ? p.ReplacePrefix(from, to) : p;
+    };
+    if (value.IsHolding<SdfPathListOp>()) {
+        SdfPathListOp paths = value.UncheckedGet<SdfPathListOp>();
+        paths.ModifyOperations(
+            [&](const SdfPath &p) -> std::optional<SdfPath> {
+                return moved(p);
+            });
+        layer->SetField(named.spec, named.field, VtValue(paths));
+    } else if (value.IsHolding<SdfReferenceListOp>()) {
+        SdfReferenceListOp refs = value.UncheckedGet<SdfReferenceListOp>();
+        refs.ModifyOperations(
+            [&](const SdfReference &r) -> std::optional<SdfReference> {
+                if (!r.GetAssetPath().empty() ||
+                    !r.GetPrimPath().HasPrefix(from)) {
+                    return r;
+                }
+                SdfReference fixed = r;
+                fixed.SetPrimPath(moved(r.GetPrimPath()));
+                return fixed;
+            });
+        layer->SetField(named.spec, named.field, VtValue(refs));
+    }
+}
+
+// Why the prim can't be renamed in layer alone: what else says something of
+// it. Empty when nothing does.
+std::string
+SaidElsewhere(const UsdPrim &prim, const SdfLayerHandle &layer)
+{
+    for (const PcpNodeRef &node : prim.GetPrimIndex().GetNodeRange()) {
+        if (!node.HasSpecs()) {
+            continue;
+        }
+        if (node.IsDueToAncestor()) {
+            return prim.GetName() + " comes from an arc on a prim above it";
+        }
+        if (!node.IsRootNode()) {
+            continue; // an arc of the prim's own, which moves with it
+        }
+        for (const SdfLayerRefPtr &other :
+             node.GetLayerStack()->GetLayers()) {
+            if (SdfLayerHandle(other) != layer &&
+                other->HasSpec(node.GetPath())) {
+                return other->GetDisplayName() + " also has opinions on " +
+                       prim.GetName();
+            }
+        }
+    }
+    return std::string();
+}
+
+// Renames the prim's spec in the edit target, keeping its place among its
+// siblings, and points the connections, targets and arcs of that layer that
+// named it at its new path. Undone, everything it touched comes back: the
+// smallest prim spec holding them all, or the whole layer when only the
+// layer holds them.
+ovrig_status_t
+ApplyRename(ovrig_scene &scene, const PendingOp &op, Change *out)
+{
+    const UsdEditTarget target = scene.stage->GetEditTarget();
+    const SdfLayerHandle layer = target.GetLayer();
+    if (!layer) {
+        return Fail(OVRIG_ERROR, "edit: no edit target layer");
+    }
+    const SdfPath spec = target.MapToSpecPath(op.path);
+    if (spec != op.path) {
+        return Fail(OVRIG_ERROR, "edit: rename " + op.path.GetName() +
+                                     " in a layer of the stage, not inside "
+                                     "a variant");
+    }
+    const UsdPrim prim = scene.stage->GetPrimAtPath(op.path);
+    const SdfPrimSpecHandle primSpec = layer->GetPrimAtPath(spec);
+    if (!prim || !primSpec) {
+        return Fail(OVRIG_NOT_FOUND, "edit: " + layer->GetDisplayName() +
+                                         " has no spec for " +
+                                         op.path.GetString());
+    }
+    if (op.text == op.path.GetName()) {
+        return Fail(OVRIG_INVALID_ARGUMENT,
+                    "edit: " + op.text + " is already its name");
+    }
+    if (!SdfPath::IsValidIdentifier(op.text)) {
+        return Fail(OVRIG_INVALID_ARGUMENT,
+                    "edit: '" + op.text + "' can't name a prim");
+    }
+    const SdfPath renamed = op.path.ReplaceName(TfToken(op.text));
+    if (scene.stage->GetPrimAtPath(renamed) || layer->HasSpec(renamed)) {
+        return Fail(OVRIG_INVALID_ARGUMENT,
+                    "edit: there is already a " + op.text + " beside " +
+                        op.path.GetName());
+    }
+    const std::string elsewhere = SaidElsewhere(prim, layer);
+    if (!elsewhere.empty()) {
+        return Fail(OVRIG_ERROR,
+                    "edit: can't rename " + op.path.GetName() + " here: " +
+                        elsewhere);
+    }
+
+    // Everything the rename writes, before it writes: the parent's children
+    // and order, and each field that names the prim or something under it.
+    const SdfPath parent = spec.GetParentPath();
+    const std::vector<NamingField> naming = FieldsNaming(layer, spec);
+    SdfPath held = parent;
+    for (const NamingField &named : naming) {
+        if (!named.spec.HasPrefix(spec)) {
+            // The prim spec that holds the field, outside any variant.
+            SdfPath owner = named.spec.GetPrimPath();
+            while (owner.ContainsPrimVariantSelection()) {
+                owner = owner.GetParentPath();
+            }
+            held = held.GetCommonPrefix(owner);
+        }
+    }
+    out->layer = layer;
+    if (held.IsPrimPath()) {
+        out->prim = true;
+        out->primPath = held;
+        out->primBefore = PrimSnapshot::Take(layer, held);
+    } else {
+        out->content = true;
+        out->contentBefore = SdfLayer::CreateAnonymous("ovrigUndo");
+        out->contentBefore->TransferContent(layer);
+    }
+
+    {
+        SdfChangeBlock block;
+        const TfToken was = primSpec->GetNameToken();
+        if (!primSpec->SetName(op.text)) {
+            return Fail(OVRIG_ERROR, "edit: could not rename " +
+                                         op.path.GetName() + " to " + op.text);
+        }
+        const VtValue order = layer->GetField(parent, SdfFieldKeys->PrimOrder);
+        if (order.IsHolding<std::vector<TfToken>>()) {
+            std::vector<TfToken> names =
+                order.UncheckedGet<std::vector<TfToken>>();
+            std::replace(names.begin(), names.end(), was, TfToken(op.text));
+            layer->SetField(parent, SdfFieldKeys->PrimOrder, VtValue(names));
+        }
+        for (const NamingField &named : naming) {
+            NamingField now = named;
+            if (now.spec.HasPrefix(spec)) {
+                now.spec = now.spec.ReplacePrefix(spec, renamed);
+            }
+            FixNaming(layer, now, spec, renamed);
+        }
+    }
+
+    if (out->prim) {
+        out->primAfter = PrimSnapshot::Take(layer, held);
+    } else {
+        out->contentAfter = SdfLayer::CreateAnonymous("ovrigUndo");
+        out->contentAfter->TransferContent(layer);
+    }
+    return OVRIG_OK;
+}
+
 // Applies one operation in the edit target and records how to undo it.
 // ---- Composition arcs ------------------------------------------------------
 
@@ -3945,6 +4180,9 @@ Apply(ovrig_scene &scene, const PendingOp &op, Change *out)
     if (op.kind == PendingOp::RemoveSpec) {
         return ApplyRemoveSpec(scene, op, out);
     }
+    if (op.kind == PendingOp::Rename) {
+        return ApplyRename(scene, op, out);
+    }
     if (op.kind == PendingOp::TimeCode) {
         return ApplyTimeCode(scene, op, out);
     }
@@ -4002,6 +4240,7 @@ Apply(ovrig_scene &scene, const PendingOp &op, Change *out)
         return ApplyXform(scene, op, layer, spec, out);
     case PendingOp::ClearOpinion:
     case PendingOp::RemoveSpec:
+    case PendingOp::Rename:
     case PendingOp::RemoveArc:
     case PendingOp::MoveArc:
     case PendingOp::TimeCode:
@@ -8165,6 +8404,27 @@ ovrig_edit_remove_prim(ovrig_edit_t *edit, ovrig_path_id_t prim)
 }
 
 ovrig_status_t
+ovrig_edit_rename_prim(ovrig_edit_t *edit, ovrig_path_id_t prim,
+                       ovrig_str_t name)
+{
+    PendingOp op;
+    if (!edit || !edit->scene->Path(prim, &op.path) || !op.path.IsPrimPath() ||
+        op.path.IsAbsoluteRootPath()) {
+        return Fail(OVRIG_INVALID_ARGUMENT,
+                    "ovrig_edit_rename_prim: not a prim");
+    }
+    op.text = Text(name);
+    if (!SdfPath::IsValidIdentifier(op.text)) {
+        return Fail(OVRIG_INVALID_ARGUMENT,
+                    "ovrig_edit_rename_prim: '" + op.text +
+                        "' can't name a prim");
+    }
+    op.kind = PendingOp::Rename;
+    edit->ops.push_back(std::move(op));
+    return OVRIG_OK;
+}
+
+ovrig_status_t
 ovrig_edit_remove_prim_spec(ovrig_edit_t *edit, uint32_t layer_index,
                             ovrig_path_id_t prim)
 {
@@ -8968,7 +9228,8 @@ ovrig_edit_commit(ovrig_edit_t *edit)
             // Leave the layer as it was: undo what this edit already did.
             const std::string message = tLastError;
             try {
-                if (change.prim || (thrown && change.Began())) {
+                if (change.prim || change.content ||
+                    (thrown && change.Began())) {
                     change.Undo();
                 }
                 for (auto it = step.changes.rbegin(); it != step.changes.rend();

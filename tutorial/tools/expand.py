@@ -109,6 +109,11 @@ assemble.py.
                                    with those keys held: `tap outliner
                                    row:ElbowCtrl shift` adds the row to
                                    the selection
+    doubletap TOOL WHAT [N]        comes to it over N frames (default 8),
+                                   then double clicks, both clicks in one
+                                   step: `doubletap noodles title:Control1`
+                                   opens the rename box over that node's
+                                   name, the old name selected
     menuon TOOL WHAT [N]           comes to it over N frames (default 14)
                                    and opens the marking menu on it, pinned:
                                    `menuon world -0.3,0,1` on a mesh
@@ -149,6 +154,7 @@ WEDGES = {
     "workspace.rig.prim_layer": "Rig: Prim and Layer",
     "noodles.bring": "Bring in", "noodles.create": "Create node", "noodles.node": "Node",
     "noodles.enter": "Enter", "noodles.collapse": "Collapse", "noodles.frame": "Frame all",
+    "noodles.view": "View", "noodles.layout": "Layout", "noodles.rename": "Rename",
     "operators.add": "Add operator", "operators.family.bind": "Bind",
     "operators.family.simulate": "Simulate", "operators.family.relax": "Relax",
     "operators.family.shape": "Shape",
@@ -467,6 +473,7 @@ class Course:
                     "check": f"Outliner: tick {name}"}.get(kind)
         if tool == "noodles":
             return {"node": f"Click the {name} node",
+                    "title": f"Double-click {name}'s name to rename it",
                     "fold": f"Fold {obj}'s {attr}",
                     "caret": f"Fold {name} to its name (its title's arrow)",
                     "crumb": f"Breadcrumbs: {name}"}.get(kind)
@@ -523,7 +530,7 @@ class Course:
                 self.picked = [n for n in self.picked if n != name] + ([] if name in self.picked else [name])
             else:
                 self.picked = [name]
-        elif tool == "noodles" and kind == "node":
+        elif tool == "noodles" and kind in ("node", "title"):
             self.picked = [name]
         elif tool == "outliner" and kind == "check":
             # A tick shows a prim, an untick hides it.
@@ -547,6 +554,8 @@ class Course:
             self.field = words
         elif tool == "file" and kind == "name":
             self.field = "Type"
+        elif tool == "noodles" and kind == "title":
+            self.field = f"Rename {name}"
         if words:
             self.set_step(words)
 
@@ -952,6 +961,18 @@ class Course:
             else:
                 self.tap_on(words[1], words[2])
             self.emit("wait 1")
+        elif head == "doubletap":
+            # A double click: the hand comes to the thing, then both clicks
+            # land in one step, as the app takes a double tap.
+            count = int(words[3]) if len(words) > 3 else 8
+            if count and self.cursor is not None:
+                self.toward("hoverto", words[1], words[2], count)
+            self.tapped(words[1], words[2])
+            self.set_caption("Double-click")
+            self.cursor, self.mods, self.down = APP, [], True
+            self.emit(f"doubletap {words[1]} {words[2]}")
+            self.down = False
+            self.emit("wait 1")
         elif head == "menuon":
             tool, what = words[1], words[2]
             named = next((w[3:].replace("_", " ") for w in words[3:] if w.startswith("as:")), None)
@@ -1000,6 +1021,9 @@ class Course:
                 self.set_step(f"Tab, type {text}, Enter")
             elif self.field == "Type":
                 self.set_step(f"Type {text}, Enter")
+            elif self.field and self.field.startswith("Rename "):
+                # The old name is selected in the box: typing replaces it.
+                self.set_step(f"Double-click {self.field[7:]}'s name, type {text}, Enter")
             elif self.field and " > " in self.field and self.field.startswith("Right-click"):
                 self.set_step(f"{self.field}: {text}, Enter")
             elif self.field:
