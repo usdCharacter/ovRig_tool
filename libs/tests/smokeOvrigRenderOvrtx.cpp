@@ -10,6 +10,9 @@
 //   - a pick at the centre hits the cube and one at the corner hits the wall,
 //   - mapping a mesh's points on the CPU or on CUDA and writing them moves
 //     the mesh,
+//   - a light, a size, a shader's input, colours, normals and visibility
+//     written live change the picture and go back, and a value of every kind
+//     is taken,
 //   - selection outlines, a resize and the path-traced mode do not fail.
 // It saves the frames as PPM images beside the stage so a person can look.
 //
@@ -24,6 +27,7 @@
 #include <cstring>
 #include <fstream>
 #include <string>
+#include <utility>
 #include <vector>
 
 #if defined(_WIN32)
@@ -100,6 +104,50 @@ def Xform "World"
         int[] faceVertexIndices = [0, 1, 2, 3]
         point3f[] points = [(-2.6, 0.4, 0), (-1.8, 0.4, 0), (-1.8, 1.2, 0), (-2.6, 1.2, 0)]
         color3f[] primvars:displayColor = [(0.05, 0.8, 0.05)]
+    }
+
+    def Mesh "Slab"
+    {
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        point3f[] points = [(-2.6, -1.2, 0), (-1.8, -1.2, 0), (-1.8, -0.4, 0), (-2.6, -0.4, 0)]
+        normal3f[] normals = [(0, 0, 1), (0, 0, 1), (0, 0, 1), (0, 0, 1)] (
+            interpolation = "vertex"
+        )
+        texCoord2f[] primvars:st = [(0, 0), (1, 0), (1, 1), (0, 1)] (
+            interpolation = "vertex"
+        )
+        color3f[] primvars:displayColor = [(0.8, 0.8, 0.8)]
+        uniform token subdivisionScheme = "none"
+        custom vector3f wind = (0, 0, 0)
+        custom quatf spin = (1, 0, 0, 0)
+        custom timecode when = 1
+        custom matrix4d rest = ((1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1))
+        custom half soft = 0
+        custom int[] order = [0, 1]
+    }
+
+    def Mesh "Painted" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        point3f[] points = [(1.8, -1.2, 0), (2.6, -1.2, 0), (2.6, -0.4, 0), (1.8, -0.4, 0)]
+        rel material:binding = </World/Paint>
+    }
+
+    def Material "Paint"
+    {
+        token outputs:surface.connect = </World/Paint/Surface.outputs:surface>
+
+        def Shader "Surface"
+        {
+            uniform token info:id = "UsdPreviewSurface"
+            color3f inputs:diffuseColor = (0.9, 0.05, 0.05)
+            float inputs:roughness = 0.6
+            token outputs:surface
+        }
     }
 
     def DistantLight "Sun"
@@ -232,6 +280,22 @@ Greenness(const Frame &frame, uint32_t cx, uint32_t cy)
     return n ? sum / n : 0.0;
 }
 
+// Average brightness in a small box around (x, y).
+double
+Brightness(const Frame &frame, uint32_t cx, uint32_t cy)
+{
+    double sum = 0.0;
+    int n = 0;
+    for (uint32_t y = cy - 4; y <= cy + 4 && y < frame.height; ++y) {
+        for (uint32_t x = cx - 4; x <= cx + 4 && x < frame.width; ++x) {
+            const uint8_t *p = frame.At(x, y);
+            sum += (double(p[0]) + double(p[1]) + double(p[2])) / 3.0;
+            ++n;
+        }
+    }
+    return n ? sum / n : 0.0;
+}
+
 bool
 Frames(ovrig_renderer_t *renderer, int count, const char *what)
 {
@@ -337,6 +401,117 @@ Pick(ovrig_renderer_t *renderer, float x, float y, const char *what)
     }
     Check(false, std::string(what) + ": still pending after 4 frames");
     return std::string();
+}
+
+// Values under a hand: written over the stage with nothing authored, seen in
+// the picture, and put back.
+void
+LiveValues(ovrig_renderer_t *renderer, const std::string &dir)
+{
+    enum Prim : ovrig_path_id_t { Cube = 101, Slab, Paint, Sun, Sky, Panel };
+    const std::vector<std::pair<ovrig_path_id_t, std::string>> prims{
+        {Cube, "/World/Cube"},
+        {Slab, "/World/Slab"},
+        {Paint, "/World/Paint/Surface"},
+        {Sun, "/World/Sun"},
+        {Sky, "/World/Sky"},
+        {Panel, "/World/Panel"}};
+    for (const auto &prim : prims) {
+        const ovrig_str_t path = Str(prim.second);
+        ovrig_render_bind_paths(renderer, &prim.first, &path, 1);
+    }
+    const auto write = [&](ovrig_path_id_t prim, const std::string &name,
+                           const std::string &type,
+                           const std::vector<double> &numbers,
+                           const std::string &text = std::string()) {
+        ovrig_value_write_t value{};
+        value.prim = prim;
+        value.name = Str(name);
+        value.type_name = Str(type);
+        value.numbers = numbers.data();
+        value.number_count = numbers.size();
+        const ovrig_str_t texts = Str(text);
+        value.texts = &texts;
+        value.text_count = numbers.empty() ? 1 : 0;
+        bool shown = false;
+        const auto start = std::chrono::steady_clock::now();
+        const ovrig_status_t status =
+            ovrig_render_write_values(renderer, &value, 1, &shown);
+        const double ms = std::chrono::duration<double, std::milli>(
+                              std::chrono::steady_clock::now() - start)
+                              .count();
+        Check(status == OVRIG_OK && shown,
+              "live: " + type + " " + name + " in " + std::to_string(ms) +
+                  " ms" + (shown ? std::string() : ": " + LastError()));
+    };
+    Frame frame;
+    const auto see = [&](const std::string &name) {
+        Frames(renderer, 24, "frames after a live value");
+        Read(renderer, &frame);
+        SavePpm(frame, dir + "/ovrigSmokeLive" + name + ".ppm");
+    };
+    const auto differs = [](double before, double after, double by,
+                            const std::string &what) {
+        std::printf("      %s: %.1f, then %.1f\n", what.c_str(), before, after);
+        Check(std::fabs(after - before) > by, "live: " + what + " changed");
+    };
+
+    see("Before");
+    const double wall = Brightness(frame, 60, 180);
+    const double above = Redness(frame, 320, 96);
+    const double centre = Redness(frame, 320, 180);
+    const double paint = Redness(frame, 537, 259);
+    const double panel = Greenness(frame, 103, 101);
+    const double slab = Brightness(frame, 103, 259);
+
+    write(Sun, "inputs:intensity", "float", {0});
+    see("Light");
+    differs(wall, Brightness(frame, 60, 180), 15, "the wall, light off");
+    write(Sun, "inputs:intensity", "float", {1000});
+
+    write(Cube, "size", "double", {2});
+    see("Size");
+    differs(above, Redness(frame, 320, 96), 20, "above the cube, twice as big");
+    write(Cube, "size", "double", {1});
+
+    write(Paint, "inputs:diffuseColor", "color3f", {0.05, 0.05, 0.9});
+    see("Shader");
+    differs(paint, Redness(frame, 537, 259), 30, "the painted sheet, blue");
+    write(Paint, "inputs:diffuseColor", "color3f", {0.9, 0.05, 0.05});
+
+    write(Panel, "primvars:displayColor", "color3f[]", {0.8, 0.05, 0.05});
+    see("Colour");
+    differs(panel, Greenness(frame, 103, 101), 30, "the panel, red");
+    write(Panel, "primvars:displayColor", "color3f[]", {0.05, 0.8, 0.05});
+
+    write(Slab, "normals", "normal3f[]",
+          {0, -1, 0.05, 0, -1, 0.05, 0, -1, 0.05, 0, -1, 0.05});
+    see("Normals");
+    differs(slab, Brightness(frame, 103, 259), 8, "the slab, turned normals");
+    write(Slab, "normals", "normal3f[]", {0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1});
+
+    write(Cube, "visibility", "token", {}, "invisible");
+    see("Hidden");
+    differs(centre, Redness(frame, 320, 180), 20, "the hidden cube's place");
+    write(Cube, "visibility", "token", {}, "inherited");
+
+    // Taken as they are; nothing here draws by them.
+    write(Slab, "primvars:st", "texCoord2f[]", {0, 0, 2, 0, 2, 2, 0, 2});
+    write(Slab, "wind", "vector3f", {1, 2, 3});
+    write(Slab, "spin", "quatf", {0, 1, 0, 0});
+    write(Slab, "when", "timecode", {24});
+    write(Slab, "rest", "matrix4d",
+          {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 5, 6, 7, 1});
+    write(Slab, "soft", "half", {0.5});
+    write(Slab, "order", "int[]", {1, 0, 2});
+
+    see("After");
+    Check(std::fabs(Brightness(frame, 60, 180) - wall) < 12 &&
+              std::fabs(Redness(frame, 320, 180) - centre) < 20 &&
+              std::fabs(Redness(frame, 537, 259) - paint) < 20 &&
+              std::fabs(Greenness(frame, 103, 101) - panel) < 20 &&
+              std::fabs(Brightness(frame, 103, 259) - slab) < 12,
+          "live: everything is back as it was");
 }
 
 } // namespace
@@ -502,6 +677,8 @@ main(int argc, char **argv)
             SavePpm(frame, dir + "/ovrigSmokeCudaPanel.ppm");
         }
     }
+
+    LiveValues(renderer, dir);
 
 #if defined(_WIN32)
     for (const ovrig_present_api_t api :

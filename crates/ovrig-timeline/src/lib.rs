@@ -392,6 +392,17 @@ impl Timeline {
         self.moved.take()
     }
 
+    /// The move a middle drag under way would ask for if it ended now, for
+    /// its owner to show the pose it makes.
+    pub fn key_drag(&self) -> Option<KeyMove> {
+        self.keys.as_ref().map(|keys| KeyMove {
+            frames: keys.frames.clone(),
+            delta: keys.target - keys.source,
+            copy: keys.copy,
+            ranged: keys.ranged,
+        })
+    }
+
     /// Moves the selected span with keys that were moved or copied.
     pub fn shift_span(&mut self, delta: f64) {
         if let Some((low, high)) = self.span {

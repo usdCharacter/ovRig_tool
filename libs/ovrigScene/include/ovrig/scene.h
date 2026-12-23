@@ -152,14 +152,26 @@ ovrig_scene_frame_states(ovrig_scene_t *scene, double start, double step,
  * background workers: call it once a frame from the owner thread. It never
  * waits on a worker. It collects the frames that have come back, samples
  * inputs for more for at most budget_ms, and does only the collecting while
- * an override or a curve preview is held or the displayed pose is not yet
- * evaluated. A warmed frame is shown without evaluating until the stage
- * changes. out_warmed, when given, counts the frames workers have delivered
- * since the scene opened. OVRIG_WARM_WORKERS (0 to 4) and
- * OVRIG_WARM_CACHE_MB, read at open, size the workers and the cache. */
+ * an override or a curve preview is held, the displayed pose is not yet
+ * evaluated or the rigs have to be prepared (ovrig_scene_warm_due). A warmed
+ * frame is shown without evaluating until the stage changes. out_warmed, when
+ * given, counts the frames workers have delivered since the scene opened.
+ * OVRIG_WARM_WORKERS (0 to 4) and OVRIG_WARM_CACHE_MB, read at open, size the
+ * workers and the cache. */
 OVRIG_API ovrig_status_t ovrig_scene_warm(ovrig_scene_t *scene, double start,
                                           double end, double budget_ms,
                                           uint64_t *out_warmed);
+/* Whether warming waits for ovrig_scene_prepare_warm: the last call to
+ * ovrig_scene_warm found frames to warm, and the stage has changed since the
+ * rigs were prepared. */
+OVRIG_API ovrig_status_t ovrig_scene_warm_due(ovrig_scene_t *scene,
+                                              uint8_t *out_due);
+/* Takes a step in readying the rigs for the workers as the stage now stands;
+ * call it until ovrig_scene_warm_due says there is no more. On a character a
+ * step takes tens of milliseconds, and up to half a second when its program
+ * is new, so call it where nobody waits: the scene may be handed to another
+ * thread for it. */
+OVRIG_API ovrig_status_t ovrig_scene_prepare_warm(ovrig_scene_t *scene);
 
 /* A control's evaluated frame and its channel values at the displayed time,
  * overrides included, for the gizmo: world = avars * channel_space, with the
@@ -1369,6 +1381,70 @@ OVRIG_API ovrig_status_t ovrig_scene_property_links(ovrig_scene_t *scene,
                                                     ovrig_path_id_t *out_paths,
                                                     uint32_t capacity,
                                                     uint32_t *out_count);
+/* How an attribute's value at the scene's time is laid out, for an editor of
+ * any type. A numeric value is `length` elements of `stride` numbers: a
+ * matrix4d is one element of 16, a quaternion one of 4 with the real part
+ * first, and an array has an element an entry. */
+typedef struct ovrig_value_info {
+    uint32_t stride; /* 0 for a type that holds no numbers */
+    uint32_t length; /* elements, or entries of text; 0 with no value */
+    bool array;
+    bool has_low; /* the attribute's limits metadata, soft before hard */
+    bool has_high;
+    double low;
+    double high;
+} ovrig_value_info_t;
+OVRIG_API ovrig_status_t ovrig_scene_value_info(ovrig_scene_t *scene,
+                                                ovrig_path_id_t attribute,
+                                                ovrig_value_info_t *out_info);
+/* The text of a string, token, asset or path expression at the scene's
+ * time, or of each entry of an array of them; OVRIG_NOT_FOUND for any other
+ * type and with no value. Strings stay valid until the next call into the
+ * scene. */
+OVRIG_API ovrig_status_t ovrig_scene_value_texts(ovrig_scene_t *scene,
+                                                 ovrig_path_id_t attribute,
+                                                 ovrig_str_t *out_texts,
+                                                 uint32_t capacity,
+                                                 uint32_t *out_count);
+/* What an attribute's text can be picked from: a token's allowed tokens, or
+ * for an asset the files of its kind beside the one it names, at most 500,
+ * spelled as the authored path is. None when anything goes. Strings stay
+ * valid until the next call into the scene. */
+OVRIG_API ovrig_status_t ovrig_scene_value_choices(ovrig_scene_t *scene,
+                                                   ovrig_path_id_t attribute,
+                                                   ovrig_str_t *out_choices,
+                                                   uint32_t capacity,
+                                                   uint32_t *out_count);
+/* An array of three-float elements (a mesh's points, normals) as authored at
+ * the scene's time, xyz after xyz: `capacity` and *out_count are elements.
+ * OVRIG_NOT_FOUND for an attribute that holds no such array. */
+OVRIG_API ovrig_status_t ovrig_scene_value_triples(ovrig_scene_t *scene,
+                                                   ovrig_path_id_t attribute,
+                                                   float *out_xyz,
+                                                   uint32_t capacity,
+                                                   uint32_t *out_count);
+/* A prim's local-to-world matrix at the scene's time, row-vector, with the
+ * attributes in `held` reading their numbers there and not the stage's: where
+ * a transform op would put the prim before anything is authored. */
+OVRIG_API ovrig_status_t ovrig_scene_prim_world(
+    ovrig_scene_t *scene, ovrig_path_id_t prim,
+    const ovrig_value_override_t *held, uint32_t count, double *out_matrix);
+/* The meshes the stage draws at the scene's time: of the default or render
+ * purpose, and visible. ovrig_scene_mesh_points and
+ * ovrig_scene_mesh_topology answer for each. */
+OVRIG_API ovrig_status_t ovrig_scene_drawn_meshes(ovrig_scene_t *scene,
+                                                  ovrig_path_id_t *out_meshes,
+                                                  uint32_t capacity,
+                                                  uint32_t *out_count);
+/* What a prim's own transform places: the drawn prims (gprims, instancers and
+ * lights) at and under it, in stage order, without those under a prim that
+ * resets the transform stack. With their world matrices these are all a
+ * renderer needs to follow a transform in hand. */
+OVRIG_API ovrig_status_t ovrig_scene_placed_prims(ovrig_scene_t *scene,
+                                                  ovrig_path_id_t prim,
+                                                  ovrig_path_id_t *out_prims,
+                                                  uint32_t capacity,
+                                                  uint32_t *out_count);
 /* The properties a prim's type and applied schemas declare, in the order
  * its definition lists them. */
 OVRIG_API ovrig_status_t ovrig_scene_schema_properties(
@@ -1721,8 +1797,9 @@ ovrig_edit_subset(ovrig_edit_t *edit, ovrig_path_id_t mesh, ovrig_str_t name,
 OVRIG_API ovrig_status_t ovrig_scene_begin_edit(ovrig_scene_t *scene,
                                                 ovrig_str_t label,
                                                 ovrig_edit_t **out_edit);
-/* The numbers are written as the attribute's own type: a scalar, a vector,
- * a matrix, or an array of doubles, floats or ints (each rounded). */
+/* The numbers are written as the attribute's own type, whichever numeric one
+ * it is (ovrig_value_info_t says how many it takes); a whole type rounds
+ * each. */
 OVRIG_API ovrig_status_t
 ovrig_edit_set_doubles(ovrig_edit_t *edit, ovrig_path_id_t attribute,
                        double time, /* NaN: default value */
@@ -1730,11 +1807,31 @@ ovrig_edit_set_doubles(ovrig_edit_t *edit, ovrig_path_id_t attribute,
 OVRIG_API ovrig_status_t ovrig_edit_set_string(ovrig_edit_t *edit,
                                                ovrig_path_id_t attribute,
                                                ovrig_str_t value);
+/* The text of a string, token, asset or path expression attribute, or with
+ * an array type of every entry. */
+OVRIG_API ovrig_status_t ovrig_edit_set_texts(ovrig_edit_t *edit,
+                                              ovrig_path_id_t attribute,
+                                              double time, /* NaN: default */
+                                              const ovrig_str_t *values,
+                                              uint32_t count);
+/* Some elements of a numeric array, by index, the rest staying as they are:
+ * `values` holds value_count / count numbers for each, element after
+ * element. The undo step keeps those elements alone when the edit target
+ * already holds the array, so a stroke over a large mesh costs what it
+ * moved. */
+OVRIG_API ovrig_status_t ovrig_edit_set_elements(ovrig_edit_t *edit,
+                                                 ovrig_path_id_t attribute,
+                                                 double time, /* NaN: default */
+                                                 const uint32_t *elements,
+                                                 uint32_t count,
+                                                 const double *values,
+                                                 uint32_t value_count);
 OVRIG_API ovrig_status_t ovrig_edit_set_targets(
     ovrig_edit_t *edit, ovrig_path_id_t relationship_or_connection,
     const ovrig_path_id_t *targets, uint32_t count);
-/* Removes the edit target's opinions on an attribute, its default and every
- * time sample, so it reads what weaker layers or its schema say. */
+/* Removes the edit target's opinions on an attribute, its default, every
+ * time sample and its spline, so it reads what weaker layers or its schema
+ * say; or on a relationship, its targets. */
 OVRIG_API ovrig_status_t ovrig_edit_clear(ovrig_edit_t *edit,
                                           ovrig_path_id_t attribute);
 /* Removes one opinion, as ovrig_scene_opinions reports it, from a layer of

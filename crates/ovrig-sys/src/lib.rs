@@ -57,6 +57,17 @@ pub struct ovrig_points_span_t {
 }
 
 #[repr(C)]
+pub struct ovrig_value_write_t {
+    pub prim: ovrig_path_id_t,
+    pub name: ovrig_str_t,
+    pub type_name: ovrig_str_t,
+    pub numbers: *const f64,
+    pub number_count: u64,
+    pub texts: *const ovrig_str_t,
+    pub text_count: u32,
+}
+
+#[repr(C)]
 pub struct ovrig_primvar_span_t {
     pub prim: ovrig_path_id_t,
     pub name: ovrig_str_t,
@@ -395,6 +406,19 @@ pub const OVRIG_VALUE_SAMPLES: ovrig_value_source_t = 3;
 pub const OVRIG_VALUE_SPLINE: ovrig_value_source_t = 4;
 /// Value clips.
 pub const OVRIG_VALUE_CLIPS: ovrig_value_source_t = 5;
+
+/// How an attribute's value is laid out (`ovrig_value_info_t`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ovrig_value_info_t {
+    pub stride: u32,
+    pub length: u32,
+    pub array: bool,
+    pub has_low: bool,
+    pub has_high: bool,
+    pub low: f64,
+    pub high: f64,
+}
 
 /// A property of a prim (`ovrig_property_info_t`). The strings stay valid
 /// until the next call into the scene.
@@ -1811,6 +1835,17 @@ extern "C" {
         matrices: *const f64,
         count: u32,
     ) -> ovrig_status_t;
+    pub fn ovrig_render_write_values(
+        renderer: *mut ovrig_renderer_t,
+        values: *const ovrig_value_write_t,
+        count: u32,
+        out_shown: *mut bool,
+    ) -> ovrig_status_t;
+    pub fn ovrig_render_release_values(
+        renderer: *mut ovrig_renderer_t,
+        values: *const ovrig_value_write_t,
+        count: u32,
+    ) -> ovrig_status_t;
     pub fn ovrig_render_notify_edits(
         renderer: *mut ovrig_renderer_t,
         paths: *const ovrig_str_t,
@@ -2113,6 +2148,8 @@ extern "C" {
         budget_ms: f64,
         out_warmed: *mut u64,
     ) -> ovrig_status_t;
+    pub fn ovrig_scene_warm_due(scene: *mut ovrig_scene_t, out_due: *mut u8) -> ovrig_status_t;
+    pub fn ovrig_scene_prepare_warm(scene: *mut ovrig_scene_t) -> ovrig_status_t;
     pub fn ovrig_scene_control_frame(
         scene: *mut ovrig_scene_t,
         control: ovrig_path_id_t,
@@ -2656,6 +2693,22 @@ extern "C" {
         attribute: ovrig_path_id_t,
         value: ovrig_str_t,
     ) -> ovrig_status_t;
+    pub fn ovrig_edit_set_texts(
+        edit: *mut ovrig_edit_t,
+        attribute: ovrig_path_id_t,
+        time: f64,
+        values: *const ovrig_str_t,
+        count: u32,
+    ) -> ovrig_status_t;
+    pub fn ovrig_edit_set_elements(
+        edit: *mut ovrig_edit_t,
+        attribute: ovrig_path_id_t,
+        time: f64,
+        elements: *const u32,
+        count: u32,
+        values: *const f64,
+        value_count: u32,
+    ) -> ovrig_status_t;
     pub fn ovrig_edit_set_targets(
         edit: *mut ovrig_edit_t,
         property: ovrig_path_id_t,
@@ -2773,6 +2826,52 @@ extern "C" {
         scene: *mut ovrig_scene_t,
         property: ovrig_path_id_t,
         out_paths: *mut ovrig_path_id_t,
+        capacity: u32,
+        out_count: *mut u32,
+    ) -> ovrig_status_t;
+    pub fn ovrig_scene_value_info(
+        scene: *mut ovrig_scene_t,
+        attribute: ovrig_path_id_t,
+        out_info: *mut ovrig_value_info_t,
+    ) -> ovrig_status_t;
+    pub fn ovrig_scene_value_texts(
+        scene: *mut ovrig_scene_t,
+        attribute: ovrig_path_id_t,
+        out_texts: *mut ovrig_str_t,
+        capacity: u32,
+        out_count: *mut u32,
+    ) -> ovrig_status_t;
+    pub fn ovrig_scene_value_choices(
+        scene: *mut ovrig_scene_t,
+        attribute: ovrig_path_id_t,
+        out_choices: *mut ovrig_str_t,
+        capacity: u32,
+        out_count: *mut u32,
+    ) -> ovrig_status_t;
+    pub fn ovrig_scene_value_triples(
+        scene: *mut ovrig_scene_t,
+        attribute: ovrig_path_id_t,
+        out_xyz: *mut f32,
+        capacity: u32,
+        out_count: *mut u32,
+    ) -> ovrig_status_t;
+    pub fn ovrig_scene_prim_world(
+        scene: *mut ovrig_scene_t,
+        prim: ovrig_path_id_t,
+        held: *const ovrig_value_override_t,
+        count: u32,
+        out_matrix: *mut f64,
+    ) -> ovrig_status_t;
+    pub fn ovrig_scene_drawn_meshes(
+        scene: *mut ovrig_scene_t,
+        out_meshes: *mut ovrig_path_id_t,
+        capacity: u32,
+        out_count: *mut u32,
+    ) -> ovrig_status_t;
+    pub fn ovrig_scene_placed_prims(
+        scene: *mut ovrig_scene_t,
+        prim: ovrig_path_id_t,
+        out_prims: *mut ovrig_path_id_t,
         capacity: u32,
         out_count: *mut u32,
     ) -> ovrig_status_t;
@@ -2960,6 +3059,7 @@ mod tests {
         );
         assert_eq!(std::mem::size_of::<ovrig_pose_packet_t>(), 72);
         assert_eq!(std::mem::size_of::<ovrig_render_desc_t>(), 48);
+        assert_eq!(std::mem::size_of::<ovrig_value_write_t>(), 72);
         assert_eq!(std::mem::size_of::<ovrig_native_window_t>(), 24);
         assert_eq!(std::mem::size_of::<ovrig_present_desc_t>(), 48);
         assert_eq!(std::mem::size_of::<ovrig_present_params_t>(), 16);
@@ -2967,6 +3067,7 @@ mod tests {
             std::mem::size_of::<ovrig_control_frame_t>(),
             8 * (32 + 13) + 8
         );
+        assert_eq!(std::mem::size_of::<ovrig_value_info_t>(), 32);
         assert_eq!(std::mem::size_of::<ovrig_mover_info_t>(), 40);
         assert_eq!(std::mem::size_of::<ovrig_limb_t>(), 376);
         assert_eq!(std::mem::size_of::<ovrig_space_switch_t>(), 96);

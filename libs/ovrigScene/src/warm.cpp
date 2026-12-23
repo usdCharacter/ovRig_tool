@@ -34,7 +34,7 @@ constexpr size_t kRing = 4;  // slots; a ring holds one fewer
 constexpr size_t kDepth = 2; // jobs a worker holds at once
 constexpr size_t kMaxWorkers = 4;
 // Calls to Service an edit is given to be followed by another before the
-// rigs are frozen and sampled again: that costs the owner a long frame, once.
+// rigs are due to be prepared again.
 constexpr int kQuiet = 8;
 // Playback, read from how the shown frame moves between calls: a step of at
 // most kStride frames keeps a direction, and kStill calls on one frame (or a
@@ -184,6 +184,7 @@ struct Frozen {
     uint64_t compiledRig = 0;
     uint64_t serial = 0;
     bool tried = false;
+    bool sampled = false; // once, since it was frozen
     std::shared_ptr<const rigExec::RigExecFrozenProgram> snapshot;
     uint64_t avarDigest = 0;
     std::shared_ptr<const rigExec::RigExecFrozenAvarPatch> patch;
@@ -211,6 +212,7 @@ struct Warmer::Impl {
     std::set<std::pair<long long, size_t>> declined;
     uint64_t warmed = 0;
     int quiet = 0;
+    bool due = false;
     // The frame shown at the last call, and the way it has been moving:
     // 1 forward, -1 back, 0 standing or jumping.
     long long lastHere = 0;
@@ -257,6 +259,15 @@ struct Warmer::Impl {
             }
         }
         return best;
+    }
+
+    // Whether the rig's snapshot is of the stage as it now stands.
+    static bool Stands(const Frozen &entry,
+                       const rigExec::RigExecRigEvaluator &evaluator)
+    {
+        return entry.tried && entry.program == evaluator.GetBakedProgram() &&
+               entry.compiledRig == evaluator.GetCompiledRigSignature() &&
+               entry.serial == evaluator.GetStageEditSerial();
     }
 
     // The rig's snapshot as the stage now stands. A stage change that
@@ -308,6 +319,7 @@ struct Warmer::Impl {
             }
         }
         entry.tried = true;
+        entry.sampled = false;
         entry.serial = serial;
         // A stage notice can move a chain or a static read with the
         // program standing, so these are made again with every serial.
@@ -457,6 +469,44 @@ Warmer::Invalidate()
     impl.pending.clear();
     impl.declined.clear();
     impl.quiet = 0;
+    impl.due = false;
+}
+
+bool
+Warmer::Due() const
+{
+    return _impl->due;
+}
+
+void
+Warmer::Prepare(const std::vector<rigExec::RigExecRigEvaluator *> &rigs,
+                double time)
+{
+    Impl &impl = *_impl;
+    impl.due = false;
+    if (!Enabled()) {
+        return;
+    }
+    if (impl.frozen.size() != rigs.size()) {
+        impl.frozen.assign(rigs.size(), Frozen{});
+    }
+    for (size_t rig = 0; rig < rigs.size(); ++rig) {
+        Frozen &entry = impl.frozen[rig];
+        const bool stands = Impl::Stands(entry, *rigs[rig]);
+        if (stands && (entry.sampled || !entry.snapshot)) {
+            continue;
+        }
+        if (!stands) {
+            impl.Freeze(rig, *rigs[rig]);
+        } else {
+            // The first sample binds what the next ones reuse. The frame it
+            // is of is shown already, so it goes to no worker.
+            impl.Sample(rig, std::llround(time), *rigs[rig], entry);
+            entry.sampled = true;
+        }
+        impl.due = true;
+        return;
+    }
 }
 
 void
@@ -534,13 +584,10 @@ Warmer::Service(const std::vector<rigExec::RigExecRigEvaluator *> &rigs,
                     impl.debt = std::max(0.0, spent() - budgetMs);
                     return;
                 }
-                const uint64_t stood = impl.frozen[rig].serial;
-                const bool tried = impl.frozen[rig].tried;
-                impl.Freeze(rig, *rigs[rig]);
                 Frozen &entry = impl.frozen[rig];
-                if (!tried || entry.serial != stood) {
-                    // Freezing is a long frame by itself: sample on the
-                    // next call.
+                if (!Impl::Stands(entry, *rigs[rig]) ||
+                    (entry.snapshot && !entry.sampled)) {
+                    impl.due = true;
                     return;
                 }
                 if (!entry.snapshot) {

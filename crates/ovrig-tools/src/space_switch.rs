@@ -138,11 +138,7 @@ pub fn switch_space(
         })
         .collect();
     let label = label(scene, switch, space);
-    scene.apply(&Transaction {
-        label: label.clone(),
-        commands,
-    })?;
-    session.history.record(label);
+    session.commit(Transaction { label, commands }, false);
     Ok(())
 }
 
@@ -296,6 +292,7 @@ mod tests {
             )
             .unwrap();
         assert!(handled, "{id}");
+        ovrig_scene::land_here(scene, session).unwrap();
     }
 
     fn select_hand(scene: &mut NullScene) -> Session {
@@ -391,6 +388,7 @@ mod tests {
         session.workspace = "rig.rig";
         let switch = scene.space_switches().remove(0);
         switch_space(&mut scene, &mut session, &switch, 2).unwrap();
+        ovrig_scene::land_here(&mut scene, &mut session).unwrap();
         assert_eq!(scene.value(switch.active, f64::NAN), Some(&[2.0][..]));
         assert_eq!(session.history.undo(), Some("Switch hand_ctl to chest"));
     }

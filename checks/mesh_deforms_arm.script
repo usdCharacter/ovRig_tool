@@ -11,7 +11,7 @@ keep points
 
 # Playing.
 key space
-wait 60
+until points moved 1
 key space
 wait 4
 expect points moved 1

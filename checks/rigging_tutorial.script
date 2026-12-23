@@ -60,7 +60,7 @@ menu 0.5 0.40
 wait 4
 expect selected body_geo
 expect tool menu title=body_geo pinned=true wedges=operators.add,shape_editor,inspect,deformer_toggles,gizmo,file,playback,workspace
-expect tool menu rows=75 row=Subsets:5 header=Operators_on_body_geo row=body_geo_shapes:BlendShape:on:shut row=body_geo_skin:Skin:on:shut
+expect tool menu rows=76 row=Subsets:5 header=Operators_on_body_geo row=body_geo_shapes:BlendShape:on:shut row=body_geo_skin:Skin:on:shut
 save $D_shots/04_mesh_menu.ppm
 
 # A row selects the operator and opens it to its tools.
@@ -70,7 +70,7 @@ expect selected body_geo_skin
 expect tool menu row=body_geo_skin:Skin:on:open sub=Weights
 tap menu row:body_geo_skin
 wait 3
-expect tool menu rows=75 row=body_geo_skin:Skin:on:shut
+expect tool menu rows=76 row=body_geo_skin:Skin:on:shut
 
 # Its dot turns it off and on: a session toggle, so no file is unsaved.
 keep points
@@ -166,7 +166,7 @@ wait 20
 menu 0.4375 0.52
 wait 4
 expect tool menu title=StripDq wedges=operators.add,inspect,deformer_toggles,gizmo,file,playback,workspace
-expect tool menu rows=3 row=Subsets:none header=Operators_on_StripDq row=StripDqSkin:Skin:on:shut
+expect tool menu rows=4 row=Subsets:none header=Operators_on_StripDq row=StripDqSkin:Skin:on:shut
 
 # Add operator: four families and Open graph. A Smooth from Relax lands on
 # the ribbon, as one step the undo puck takes back.
@@ -189,7 +189,7 @@ until tool deformer_toggles deformers=2
 wait 6
 menu 0.4375 0.52
 wait 4
-expect tool menu title=StripDq rows=3 row=StripDqSkin:Skin:on:shut
+expect tool menu title=StripDq rows=4 row=StripDqSkin:Skin:on:shut
 
 # Open graph is the node graph on the ribbon's operators; the Workspace
 # wedge comes back.
