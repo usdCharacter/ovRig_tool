@@ -1,0 +1,54 @@
+# The kinds of widget: a dial about a joint, a slider and faders pinned to
+# the viewport, and a wire that a click resets the tail with.
+#
+#   ovrig --layer checks/widget_kinds.usda --size 1600x900 \
+#         --script checks/widget_kinds.script
+wait 10
+expect tool widgets widgets=9 shown=9 problems=0
+
+# The slider covers the avars' 150 degrees in its 188 px of track, and its
+# ramp gives the joints a third, two thirds and the whole of the change.
+pull widgets Curl 0.03 0 20
+wait 6
+expect commit away
+expect value Tail avars:curl1 12.77 0.1
+expect value Tail avars:curl2 25.53 0.1
+expect value Tail avars:curl3 38.3 0.1
+
+# A fader holds one avar, in steps of 5.
+pull widgets Sway:1 0 -0.04 20
+wait 6
+expect value Tail avars:sway1 0
+expect value Tail avars:sway2 30
+expect value Tail avars:sway3 0
+
+# One click straightens the tail, and is one undo step.
+tap widgets Straighten
+wait 6
+expect value Tail avars:curl1 0
+expect value Tail avars:curl3 0
+expect value Tail avars:sway2 0
+key ctrl+z
+wait 4
+expect value Tail avars:curl3 38.3 0.1
+expect value Tail avars:sway2 30
+tap widgets Straighten
+wait 6
+
+# The dial follows the pointer round the joint: to the right is clockwise,
+# which these avars count down. Its knob shows the last, which has the
+# whole of the change.
+pull widgets Dial 0.05 0.05 20
+wait 6
+expect value Tail avars:curl3 -30.3 1.5
+expect value Tail avars:curl1 -6.5 0.5
+key ctrl+z
+wait 4
+
+# Past the end of its limits a widget stops.
+pull widgets Curl 0.3 0 20
+wait 6
+expect value Tail avars:curl3 75
+key ctrl+z
+wait 4
+expect value Tail avars:curl3 0

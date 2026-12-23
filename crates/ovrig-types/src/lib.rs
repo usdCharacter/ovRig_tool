@@ -889,6 +889,98 @@ pub struct GuideLine {
     pub points: Vec<math::Vec3>,
 }
 
+/// What places a [`Widget`] (`rigExec:widget:space`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum WidgetSpace {
+    /// The evaluated frames of its sources.
+    #[default]
+    Frame,
+    /// The viewport pane, at its anchor.
+    Screen,
+}
+
+/// How one gesture on a [`Widget`] becomes avar values
+/// (`ovrig_widget_callback_t`): registered op names, run in order. It is
+/// data, never a script.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct WidgetCallback {
+    /// The `RigExecWidgetCallback` prim.
+    pub prim: PathId,
+    /// The gesture: `drag` or `click`.
+    pub event: String,
+    /// The ops, first to last.
+    pub ops: Vec<String>,
+    /// The ops' settings: `("falloff:width", 1.2)`.
+    pub settings: Vec<(String, f64)>,
+}
+
+/// A viewport handle a rig brings with it, as the composed stage has it
+/// (`ovrig_widget_t`): a `RigExecWidget`, or a control with
+/// `RigExecWidgetAPI` applied, whose own guide shape then has the drag.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Widget {
+    /// The prim.
+    pub prim: PathId,
+    /// The nearest control at or above it: what a pick selects.
+    pub owner: PathId,
+    /// The prim is a control, drawn as controls are.
+    pub own_guide: bool,
+    /// Whether it shows at the scene time.
+    pub visible: bool,
+    /// What draws it: `guide`, `curve`, `dial`, `slider`, `faders`, or a
+    /// name this host does not know.
+    pub kind: String,
+    /// What places it.
+    pub space: WidgetSpace,
+    /// Where a screen widget is pinned: `topLeft` to `bottomRight`.
+    pub anchor: String,
+    /// Its label; may be empty.
+    pub text: String,
+    /// Points in from the anchor.
+    pub position: Vec2,
+    /// Width and height in points, for a widget with a track.
+    pub size: Vec2,
+    /// guide:displayColor and the opacity at the scene time.
+    pub colour: Rgba,
+    /// Its offset in a source's frame.
+    pub offset: math::Vec3,
+    /// Its size along a source's axes.
+    pub scale: math::Vec3,
+    /// The controls and joints whose posed frames place it. Never empty.
+    pub sources: Vec<PathId>,
+    /// The avars a drag edits, in order.
+    pub drives: Vec<PathId>,
+    /// What answers its gestures, at most one an event.
+    pub callbacks: Vec<WidgetCallback>,
+    /// Why it cannot be dragged; empty when the stage says it can.
+    pub problem: String,
+}
+
+impl Default for Widget {
+    /// The schema's fallbacks.
+    fn default() -> Widget {
+        Widget {
+            prim: PathId::INVALID,
+            owner: PathId::INVALID,
+            own_guide: false,
+            visible: true,
+            kind: "guide".to_string(),
+            space: WidgetSpace::Frame,
+            anchor: "bottomLeft".to_string(),
+            text: String::new(),
+            position: Vec2::new(24.0, 24.0),
+            size: Vec2::new(120.0, 24.0),
+            colour: Rgba::new(1.0, 0.85, 0.2, 1.0),
+            offset: [0.0; 3],
+            scale: [1.0; 3],
+            sources: Vec::new(),
+            drives: Vec::new(),
+            callbacks: Vec::new(),
+            problem: String::new(),
+        }
+    }
+}
+
 /// The face a ray met first on a touch mesh (`ovrig_touch_hit_t`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TouchHit {

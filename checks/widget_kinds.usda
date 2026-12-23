@@ -1,0 +1,121 @@
+#usda 1.0
+(
+    """
+    The ball and tail of widget_tail.usda with the widget kinds it does not
+    use, authored in place on its Tail control: a dial about the tail's base,
+    a slider and faders pinned to the viewport, and a diamond at the tip that
+    a click resets the tail with. For checks/widget_kinds.script.
+    """
+    defaultPrim = "BallTail"
+    metersPerUnit = 0.01
+    startTimeCode = 1001
+    endTimeCode = 1024
+    subLayers = [
+        @./widget_tail.usda@
+    ]
+    timeCodesPerSecond = 24
+    upAxis = "Y"
+)
+
+over "BallTail"
+{
+    over "Rig"
+    {
+        over "Ball"
+        {
+            over "Tail"
+            {
+                def RigExecWidget "Dial"
+                {
+                    uniform token rigExec:widget:kind = "dial"
+                    color3f guide:displayColor = (0.45, 0.8, 1)
+                    double guide:scaleX = 1.5
+                    rel guide:source = </BallTail/Rig/Joints/Body/Tail1>
+                    rel rigExec:widget:drives = [
+                        </BallTail/Rig/Ball/Tail.avars:curl1>,
+                        </BallTail/Rig/Ball/Tail.avars:curl2>,
+                        </BallTail/Rig/Ball/Tail.avars:curl3>,
+                    ]
+                    rel rigExec:widget:callbacks = </BallTail/Rig/Ball/Tail/Dial/Turn>
+
+                    def RigExecWidgetCallback "Turn"
+                    {
+                        uniform token[] rigExec:callback:ops = ["angleDelta", "ramp", "clamp"]
+                        custom double inputs:ramp:power = 1.4
+                    }
+                }
+
+                def RigExecWidget "Curl"
+                {
+                    uniform token rigExec:widget:kind = "slider"
+                    uniform token rigExec:widget:space = "screen"
+                    uniform token rigExec:widget:anchor = "topLeft"
+                    uniform float2 ui:position = (40, 110)
+                    uniform float2 ui:size = (200, 36)
+                    uniform string ui:text = "Curl"
+                    color3f guide:displayColor = (0.55, 0.9, 0.6)
+                    rel rigExec:widget:drives = [
+                        </BallTail/Rig/Ball/Tail.avars:curl1>,
+                        </BallTail/Rig/Ball/Tail.avars:curl2>,
+                        </BallTail/Rig/Ball/Tail.avars:curl3>,
+                    ]
+                    rel rigExec:widget:callbacks = </BallTail/Rig/Ball/Tail/Curl/Slide>
+
+                    def RigExecWidgetCallback "Slide"
+                    {
+                        uniform token[] rigExec:callback:ops = ["slideDelta", "ramp", "clamp"]
+                    }
+                }
+
+                def RigExecWidget "Sway"
+                {
+                    uniform token rigExec:widget:kind = "faders"
+                    uniform token rigExec:widget:space = "screen"
+                    uniform token rigExec:widget:anchor = "topLeft"
+                    uniform float2 ui:position = (40, 170)
+                    uniform float2 ui:size = (120, 180)
+                    uniform string ui:text = "Sway"
+                    color3f guide:displayColor = (1, 0.65, 0.4)
+                    rel rigExec:widget:drives = [
+                        </BallTail/Rig/Ball/Tail.avars:sway1>,
+                        </BallTail/Rig/Ball/Tail.avars:sway2>,
+                        </BallTail/Rig/Ball/Tail.avars:sway3>,
+                    ]
+                    rel rigExec:widget:callbacks = </BallTail/Rig/Ball/Tail/Sway/Slide>
+
+                    def RigExecWidgetCallback "Slide"
+                    {
+                        uniform token[] rigExec:callback:ops = ["slideDelta", "snap", "clamp"]
+                        custom double inputs:snap:step = 5
+                    }
+                }
+
+                def RigExecWidget "Straighten"
+                {
+                    uniform token guide:shape = "diamond"
+                    color3f guide:displayColor = (1, 1, 1)
+                    double3 guide:offset = (0, 1.1, 0)
+                    double guide:scaleX = 0.15
+                    double guide:scaleY = 0.15
+                    double guide:scaleZ = 0.15
+                    rel guide:source = </BallTail/Rig/Joints/Body/Tail1/Tail2/Tail3>
+                    rel rigExec:widget:drives = [
+                        </BallTail/Rig/Ball/Tail.avars:curl1>,
+                        </BallTail/Rig/Ball/Tail.avars:curl2>,
+                        </BallTail/Rig/Ball/Tail.avars:curl3>,
+                        </BallTail/Rig/Ball/Tail.avars:sway1>,
+                        </BallTail/Rig/Ball/Tail.avars:sway2>,
+                        </BallTail/Rig/Ball/Tail.avars:sway3>,
+                    ]
+                    rel rigExec:widget:callbacks = </BallTail/Rig/Ball/Tail/Straighten/Reset>
+
+                    def RigExecWidgetCallback "Reset"
+                    {
+                        uniform token rigExec:callback:event = "click"
+                        uniform token[] rigExec:callback:ops = ["reset"]
+                    }
+                }
+            }
+        }
+    }
+}

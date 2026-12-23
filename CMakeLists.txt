@@ -373,6 +373,7 @@ if (OVRIG_WITH_USD)
         libs/ovrigScene/src/touch.cpp
         libs/ovrigScene/src/warm.cpp
         libs/ovrigScene/src/weights.cpp
+        libs/ovrigScene/src/widgets.cpp
         ${_ovrig_touch_mesh})
     # rigExecScene's interface source registers the USD scene translation in
     # this library, so RigExec evaluates stage rigs here.
@@ -480,6 +481,15 @@ if (OVRIG_BUILD_TESTS)
             RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/ovrig/lib)
         add_test(NAME testOvrigSubsets COMMAND testOvrigSubsets
             "${CMAKE_CURRENT_BINARY_DIR}/testOvrigSubsetsFiles")
+        # The widgets of a rig, read the same from payloads, references and
+        # one flat file, which it writes through OpenUSD.
+        add_executable(testOvrigWidgets libs/tests/testOvrigWidgets.cpp)
+        target_link_libraries(testOvrigWidgets PRIVATE ovrigScene tf vt sdf usd)
+        set_target_properties(testOvrigWidgets PROPERTIES
+            RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/ovrig/lib)
+        add_test(NAME testOvrigWidgets COMMAND testOvrigWidgets
+            "${CMAKE_CURRENT_SOURCE_DIR}/checks/widget_tail.usda"
+            "${CMAKE_CURRENT_BINARY_DIR}/testOvrigWidgetsFiles")
         if (OVRIG_WITH_OVLIVE)
             # One participant of a real session, for a run by hand against
             # a Live Edit service (docs/architecture.md). Not registered

@@ -10,13 +10,14 @@ use ovrig_types::{
     AnimBlend, AnimLayer, AnimLayerEdit, ArcArm, ArcKind, Change, ChangeKind, Channel, ChannelKind,
     ChannelType, CompositionArc, ControlFrame, CurveEdit, CurveInfo, CurveSource, Deformer, Error,
     ExecKind, ExecOp, Extrapolation, FileLayer, FrameState, GuideLine, Interp, Key, KeySide,
-    LayerInfo, LayerText, Limb, MeshHit, MeshTopology, MoverInfo, OperatorCaps, OperatorType,
-    Opinion, OpinionKind, PathId, Picker, PickerButton, PickerButtonKind, PickerPanel, Pose,
-    PoseInterpolator, PoseReader, PoseType, PrimInfo, Primvar, ProfileOp, ProfileReport,
-    ProfileScope, PropertyInfo, Result, Rgba, RigRole, RootAssets, SkinLayout, SpaceSwitch,
-    StackArc, StackOpinion, Status, Subset, SubsetEdit, SubsetElement, SurfaceReach, Tangent,
-    TextError, TextLayer, TimeRange, TouchFace, TouchHit, TouchMesh, TouchRegion, ValueSource,
-    Vec2, WeightEdit, WeightKind, WeightNode, ABI_VERSION,
+    LayerInfo, LayerText, Limb, Matrix4, MeshHit, MeshTopology, MoverInfo, OperatorCaps,
+    OperatorType, Opinion, OpinionKind, PathId, Picker, PickerButton, PickerButtonKind,
+    PickerPanel, Pose, PoseInterpolator, PoseReader, PoseType, PrimInfo, Primvar, ProfileOp,
+    ProfileReport, ProfileScope, PropertyInfo, Result, Rgba, RigRole, RootAssets, SkinLayout,
+    SpaceSwitch, StackArc, StackOpinion, Status, Subset, SubsetEdit, SubsetElement, SurfaceReach,
+    Tangent, TextError, TextLayer, TimeRange, TouchFace, TouchHit, TouchMesh, TouchRegion,
+    ValueSource, Vec2, WeightEdit, WeightKind, WeightNode, Widget, WidgetCallback, WidgetSpace,
+    ABI_VERSION,
 };
 
 fn last_error(context: &str) -> String {
@@ -632,6 +633,62 @@ unsafe fn points(data: *const f32, count: u32) -> Vec<Vec2> {
     (0..flat.len() / 2)
         .map(|i| Vec2::new(flat[2 * i], flat[2 * i + 1]))
         .collect()
+}
+
+/// A widget from its record, its callbacks still to come. The views in it
+/// are read here, while they are valid.
+fn widget_from(raw: &sys::ovrig_widget_t) -> Widget {
+    // SAFETY: the record's strings and arrays stay valid until the next
+    // widget count.
+    unsafe {
+        Widget {
+            prim: PathId(raw.prim),
+            owner: PathId(raw.owner),
+            own_guide: raw.own_guide,
+            visible: raw.visible,
+            kind: raw.kind.to_string_lossy(),
+            space: match raw.space.to_string_lossy().as_str() {
+                "screen" => WidgetSpace::Screen,
+                _ => WidgetSpace::Frame,
+            },
+            anchor: raw.anchor.to_string_lossy(),
+            text: raw.text.to_string_lossy(),
+            position: Vec2::new(raw.position[0], raw.position[1]),
+            size: Vec2::new(raw.size[0], raw.size[1]),
+            colour: Rgba::new(raw.rgba[0], raw.rgba[1], raw.rgba[2], raw.rgba[3]),
+            offset: raw.offset,
+            scale: raw.scale,
+            sources: copied(raw.sources, raw.source_count)
+                .iter()
+                .map(|id| PathId(*id))
+                .collect(),
+            drives: copied(raw.drives, raw.drive_count)
+                .iter()
+                .map(|id| PathId(*id))
+                .collect(),
+            callbacks: Vec::new(),
+            problem: raw.problem.to_string_lossy(),
+        }
+    }
+}
+
+/// A widget's callback from its record.
+fn callback_from(raw: &sys::ovrig_widget_callback_t) -> WidgetCallback {
+    // SAFETY: as for widget_from.
+    unsafe {
+        WidgetCallback {
+            prim: PathId(raw.prim),
+            event: raw.event.to_string_lossy(),
+            ops: copied(raw.ops, raw.op_count)
+                .iter()
+                .map(|op| op.to_string_lossy())
+                .collect(),
+            settings: copied(raw.settings, raw.setting_count)
+                .iter()
+                .map(|s| (s.name.to_string_lossy(), s.value))
+                .collect(),
+        }
+    }
 }
 
 fn button_from(raw: &sys::ovrig_picker_button_t) -> PickerButton {
@@ -1303,6 +1360,7 @@ impl Scene for NativeScene {
         self.anim_layers();
         self.limbs();
         self.pickers();
+        self.widgets();
         self.space_switches();
         self.deformers();
     }
@@ -2152,6 +2210,80 @@ impl Scene for NativeScene {
                 })
             })
             .collect()
+    }
+
+    fn widgets(&mut self) -> Vec<Widget> {
+        let mut n = 0;
+        // SAFETY: n is a valid out pointer.
+        if unsafe { sys::ovrig_scene_widget_count(self.raw, &mut n) } != 0 {
+            return Vec::new();
+        }
+        (0..n)
+            .filter_map(|i| {
+                // SAFETY: the record is plain data the library fills in.
+                let mut raw: sys::ovrig_widget_t = unsafe { std::mem::zeroed() };
+                // SAFETY: raw is a valid out pointer.
+                if unsafe { sys::ovrig_scene_widget(self.raw, i, &mut raw) } != 0 {
+                    return None;
+                }
+                let mut widget = widget_from(&raw);
+                for c in 0..raw.callback_count {
+                    // SAFETY: as above.
+                    let mut call: sys::ovrig_widget_callback_t = unsafe { std::mem::zeroed() };
+                    // SAFETY: call is a valid out pointer.
+                    if unsafe { sys::ovrig_scene_widget_callback(self.raw, i, c, &mut call) } == 0 {
+                        widget.callbacks.push(callback_from(&call));
+                    }
+                }
+                Some(widget)
+            })
+            .collect()
+    }
+
+    fn widget_lines(&mut self) -> Vec<GuideLine> {
+        let lines = filled(
+            sys::ovrig_guide_line_t::default(),
+            |out, capacity, total| {
+                // SAFETY: out holds capacity lines; total outlives the call.
+                unsafe { sys::ovrig_scene_widget_lines(self.raw, out, capacity, total) }
+            },
+        )
+        .unwrap_or_default();
+        if lines.is_empty() {
+            return Vec::new();
+        }
+        let xyz = filled(0.0_f32, |out, capacity, total| {
+            // SAFETY: out holds capacity floats, which is capacity / 3
+            // points; total outlives the call.
+            let status =
+                unsafe { sys::ovrig_scene_widget_points(self.raw, out, capacity / 3, total) };
+            // SAFETY: total is a valid pointer the call just wrote.
+            unsafe { *total *= 3 };
+            status
+        })
+        .unwrap_or_default();
+        lines
+            .iter()
+            .filter_map(|raw| {
+                let (first, count) = (raw.first as usize, raw.count as usize);
+                let floats = xyz.get(3 * first..3 * (first + count))?;
+                Some(GuideLine {
+                    control: PathId(raw.control),
+                    colour: Rgba::new(raw.rgba[0], raw.rgba[1], raw.rgba[2], raw.rgba[3]),
+                    points: floats
+                        .chunks(3)
+                        .map(|p| [p[0] as f64, p[1] as f64, p[2] as f64])
+                        .collect(),
+                })
+            })
+            .collect()
+    }
+
+    fn posed_world(&mut self, prim: PathId) -> Option<Matrix4> {
+        let mut world = [0.0_f64; 16];
+        // SAFETY: world holds the sixteen numbers the call writes.
+        let status = unsafe { sys::ovrig_scene_posed_frame(self.raw, prim.0, world.as_mut_ptr()) };
+        (status == 0).then_some(world)
     }
 
     fn touch_meshes(&mut self) -> Vec<TouchMesh> {
