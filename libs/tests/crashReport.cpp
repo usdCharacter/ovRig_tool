@@ -25,15 +25,53 @@ const char *volatile gLastCheck = "none yet";
 
 namespace {
 
-// The calls on this thread, innermost first. Without debug information a
-// name is the nearest exported one, so read the offset beside it too.
-void
-PrintCalls()
+constexpr int kMost = 48;
+
+#ifdef _WIN32
+// The calls that led to a fault, from the registers it left. A call through a
+// bad pointer has no code at its address, which ends an ordinary walk at
+// once; its caller is still on top of the stack.
+int
+CallsAt(CONTEXT at, void **calls)
 {
-    constexpr int kMost = 48;
+    int count = 0;
+    while (count < kMost && at.Rip) {
+        calls[count++] = reinterpret_cast<void *>(at.Rip);
+        DWORD64 base = 0;
+        if (PRUNTIME_FUNCTION entry =
+                RtlLookupFunctionEntry(at.Rip, &base, nullptr)) {
+            void *data = nullptr;
+            DWORD64 frame = 0;
+            RtlVirtualUnwind(UNW_FLAG_NHANDLER, base, at.Rip, entry, &at, &data,
+                             &frame, nullptr);
+            continue;
+        }
+        SIZE_T got = 0;
+        DWORD64 caller = 0;
+        if (!ReadProcessMemory(GetCurrentProcess(),
+                               reinterpret_cast<void *>(at.Rsp), &caller,
+                               sizeof(caller), &got) ||
+            got != sizeof(caller)) {
+            break;
+        }
+        at.Rip = caller;
+        at.Rsp += sizeof(caller);
+    }
+    return count;
+}
+#endif
+
+// The calls on this thread, innermost first, or those that led to a fault.
+// Without debug information a name is the nearest exported one, so read the
+// offset beside it too.
+void
+PrintCalls(const void *fault = nullptr)
+{
     void *calls[kMost];
 #ifdef _WIN32
-    const int count = CaptureStackBackTrace(0, kMost, calls, nullptr);
+    const int count = fault
+                          ? CallsAt(*static_cast<const CONTEXT *>(fault), calls)
+                          : CaptureStackBackTrace(0, kMost, calls, nullptr);
     const HANDLE process = GetCurrentProcess();
     SymSetOptions(SYMOPT_UNDNAME | SYMOPT_DEFERRED_LOADS);
     SymInitialize(process, nullptr, TRUE);
@@ -59,6 +97,7 @@ PrintCalls()
                      static_cast<unsigned long long>(past));
     }
 #else
+    (void)fault;
     std::fflush(stderr);
     backtrace_symbols_fd(calls, backtrace(calls, kMost), 2);
 #endif
@@ -108,9 +147,18 @@ OnFault(EXCEPTION_POINTERS *fault)
             ? static_cast<unsigned long long>(record.ExceptionInformation[1])
             : 0ull,
         static_cast<const char *>(gLastCheck));
+    // What the bad address was read from is often still in a register.
+    const CONTEXT &at = *fault->ContextRecord;
+    std::fprintf(stderr,
+                 "  rax %llx rbx %llx rcx %llx rdx %llx rsi %llx rdi %llx\n"
+                 "  r8 %llx r9 %llx r10 %llx r11 %llx r12 %llx r13 %llx\n"
+                 "  r14 %llx r15 %llx rbp %llx rsp %llx\n",
+                 at.Rax, at.Rbx, at.Rcx, at.Rdx, at.Rsi, at.Rdi, at.R8, at.R9,
+                 at.R10, at.R11, at.R12, at.R13, at.R14, at.R15, at.Rbp,
+                 at.Rsp);
     // A full stack has no room to walk itself.
     if (code != EXCEPTION_STACK_OVERFLOW) {
-        PrintCalls();
+        PrintCalls(&at);
     }
     std::fflush(stderr);
     return EXCEPTION_CONTINUE_SEARCH;

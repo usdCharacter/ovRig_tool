@@ -28,6 +28,9 @@ Die(const std::string &how)
         fault();
     } else if (how == "worker") {
         std::thread(fault).join();
+    } else if (how == "call") {
+        void (*volatile gone)() = reinterpret_cast<void (*)()>(0x10000);
+        gone();
     }
     throw std::runtime_error("the reason");
 }
@@ -62,6 +65,20 @@ Expect(const char *self, const char *how, const char *said)
             ++failures;
         }
     }
+#ifdef _WIN32
+    // Nothing is at a bad pointer's address, so the call that used it is next.
+    const std::string gone = "  ?+0x10000 ?+0x0\n";
+    const size_t at = text.find(gone);
+    if (std::strcmp(how, "call") == 0 &&
+        (at == std::string::npos ||
+         text.substr(at + gone.size(),
+                     text.find('\n', at + gone.size()) - at - gone.size())
+                 .find("testOvrigCrashReport") == std::string::npos)) {
+        std::fprintf(stderr, "FAIL: call does not name its caller:\n%s\n",
+                     text.c_str());
+        ++failures;
+    }
+#endif
     if (status == 0) {
         std::fprintf(stderr, "FAIL: %s ends as if nothing happened\n", how);
         ++failures;
@@ -82,7 +99,12 @@ main(int argc, char **argv)
 #else
     const char *const fault = "a bad memory access";
 #endif
-    return Expect(argv[0], "fault", fault) + Expect(argv[0], "worker", fault) +
+    int failures = 0;
+#ifdef _WIN32
+    failures += Expect(argv[0], "call", fault);
+#endif
+    return failures + Expect(argv[0], "fault", fault) +
+                   Expect(argv[0], "worker", fault) +
                    Expect(argv[0], "throw", "UNCAUGHT: the reason")
                ? 1
                : 0;
