@@ -64,7 +64,8 @@ def written_steps(frames, cards):
     out = []
     for kind, what in seq:
         if kind == "step":
-            out.append(f"<li>{esc(what.replace(' > ', ' \u203a '))}</li>")
+            shown = esc(what.replace(" > ", " \u203a "))
+            out.append(f"<li>{shown}</li>")
             continue
         card = cards[what]
         rows = "".join("<tr>" + "".join(f"<td>{esc(c.strip())}</td>" for c in line.split(";")) + "</tr>"

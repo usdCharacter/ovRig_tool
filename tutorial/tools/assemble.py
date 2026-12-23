@@ -439,8 +439,9 @@ def lesson(seg, frames, meta, a):
             shown_rec = rec if step_show[k] else {**rec, "step": None}
             im = overlay(im, shown_rec, show_title, card, fonts, a.steps, s, step_top[k])
             last_key, last_bytes = key, im.tobytes()
-            if k == min(count - 1, 3 * FPS):
-                im.save(poster, quality=92)
+        if k == min(count - 1, 3 * FPS):
+            # The poster is the picture at 3 s, whether or not it changed there.
+            Image.frombytes("RGB", size, last_bytes).save(poster, quality=92)
         encoder.stdin.write(last_bytes)
     encoder.stdin.close()
     if encoder.wait():

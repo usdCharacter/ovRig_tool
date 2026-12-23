@@ -20,7 +20,6 @@ import argparse
 import json
 import os
 import sys
-import tempfile
 
 from PIL import Image, ImageDraw
 
@@ -63,7 +62,7 @@ def main():
     os.makedirs(a.out, exist_ok=True)
     track = json.load(open(a.track, encoding="utf-8"))
     recs = {rec["file"]: rec for lesson in track.values() for rec in lesson}
-    big, small = assemble.font(30), assemble.font(22)
+    small = assemble.font(22)
     count = {}
     found = wires(a.script)
     for lesson, start, end, saves in found:
@@ -73,10 +72,8 @@ def main():
         for save in picks:
             name = f"{lesson}/{os.path.basename(save)}"
             rec = recs.get(name, {"file": name})
-            with tempfile.TemporaryDirectory() as tmp:
-                drawn = os.path.join(tmp, "f.png")
-                assemble.draw_frame(os.path.join(a.frames, name), drawn, rec, None, big, small)
-                im = Image.open(drawn).convert("RGB")
+            # The frame with its pointer, as the video shows it before any zoom.
+            im = assemble.base_frame(os.path.join(a.frames, name), rec, small)
             w, h = im.size
             scale = PAGE_WIDTH / w
             graph = im.crop((0, 0, round(w * GRAPH), h - assemble.TIMELINE_HEIGHT))
