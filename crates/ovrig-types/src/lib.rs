@@ -950,6 +950,15 @@ pub struct Widget {
     pub sources: Vec<PathId>,
     /// The avars a drag edits, in order.
     pub drives: Vec<PathId>,
+    /// Where each of them is at the two ends of the widget's travel, low
+    /// end first; the first may be the greater. Empty for the avars' own
+    /// limits.
+    pub drive_ranges: Vec<(f64, f64)>,
+    /// The widget's own value at the two ends of its travel.
+    pub range: (f64, f64),
+    /// Where it rests in that range; `None` for where its avars' own
+    /// defaults put it.
+    pub rest: Option<f64>,
     /// What answers its gestures, at most one an event.
     pub callbacks: Vec<WidgetCallback>,
     /// Why it cannot be dragged; empty when the stage says it can.
@@ -975,6 +984,9 @@ impl Default for Widget {
             scale: [1.0; 3],
             sources: Vec::new(),
             drives: Vec::new(),
+            drive_ranges: Vec::new(),
+            range: (0.0, 1.0),
+            rest: None,
             callbacks: Vec::new(),
             problem: String::new(),
         }

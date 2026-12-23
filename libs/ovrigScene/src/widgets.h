@@ -8,11 +8,13 @@
 #ifndef OVRIG_SCENE_WIDGETS_H
 #define OVRIG_SCENE_WIDGETS_H
 
+#include "pxr/base/gf/vec2d.h"
 #include "pxr/base/gf/vec2f.h"
 #include "pxr/base/gf/vec3d.h"
 #include "pxr/usd/usd/prim.h"
 #include "pxr/usd/usd/stage.h"
 
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -47,6 +49,13 @@ struct Widget {
     GfVec3d scale{1.0};
     // The avars a drag edits, in order.
     std::vector<SdfPath> drives;
+    // Where each of them is at the two ends of the widget's travel; empty
+    // for the avars' own limits.
+    std::vector<GfVec2d> driveRanges;
+    // The widget's own value at the two ends, and where it rests, which is
+    // where the avars' own defaults put it when nothing is authored.
+    GfVec2d range{0.0, 1.0};
+    std::optional<double> rest;
     std::vector<WidgetCallback> callbacks;
     // Why the widget cannot be dragged; empty when the stage says it can.
     std::string problem;

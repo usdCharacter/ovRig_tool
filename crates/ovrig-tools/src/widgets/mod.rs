@@ -13,6 +13,10 @@
 //! that is not registered draws nothing, or leaves the widget undraggable,
 //! and is said once in the viewport.
 //!
+//! A widget has a value of its own, on the range the rigger gives it, and is
+//! never stored: it is worked out from where its avars are in their ranges
+//! ([`kinds::level`]), so an avar keyed anywhere else moves the widget too.
+//!
 //! A tap on a widget selects its owner, the control above it, by the
 //! picker's rules, and runs its `click` callback. A drag selects the owner,
 //! previews through [`Scene::set_overrides`] and on release writes the avars
@@ -31,8 +35,9 @@ pub(crate) mod ops;
 mod wires;
 
 use crate::avar::{takes_edits, tolerate_unavailable, write, write_time};
+use crate::gizmo::wrap;
 use crate::{picker, Tool, ToolContext, ToolInfo};
-use kinds::{Handle, Laid, Place, Shown};
+use kinds::{Handle, Laid, Place};
 use ops::{Drive, Grabbed, Run};
 use ovrig_core::{Command, SelectMode, Session, Transaction};
 use ovrig_input::Gesture;
@@ -79,6 +84,30 @@ impl Ready {
         self.widget.callbacks.iter().find(|c| c.event == event)
     }
 
+    /// The avars as they are now, previews included.
+    fn drives(&self, scene: &dyn Scene) -> Vec<Drive> {
+        let (low, high) = self.widget.range;
+        let share = self.widget.rest.map(|rest| (rest - low) / (high - low));
+        self.channels
+            .iter()
+            .enumerate()
+            .map(|(i, channel)| {
+                let range = self.widget.drive_ranges.get(i).copied();
+                // Where the widget's default puts it, else its own.
+                let rest = share.map_or(channel.fallback, |share| {
+                    let (low, high) = range.unwrap_or((channel.minimum, channel.maximum));
+                    low + share * (high - low)
+                });
+                Drive {
+                    channel: channel.clone(),
+                    start: current(scene, channel),
+                    range,
+                    rest,
+                }
+            })
+            .collect()
+    }
+
     /// Why a gesture on a handle does nothing, for one that ought to do
     /// something.
     fn refusal(&self, handle: &Handle, event: &str) -> Option<String> {
@@ -100,6 +129,10 @@ struct Held {
     grabbed: Option<Grabbed>,
     turn: f64,
     from: Vec2,
+    /// How far the handle's arm has turned since the press, and its angle at
+    /// the last move.
+    swept: f64,
+    angle: f64,
     values: Vec<f64>,
 }
 
@@ -118,8 +151,8 @@ pub struct Widgets {
     laid: Vec<(usize, Laid)>,
     hover: Option<Which>,
     drag: Option<Held>,
-    /// The axis a dial's avar turns its source about, in the source's
-    /// frame; `None` for one that does not turn it.
+    /// The axis the avar a dial turns with turns its source about, in the
+    /// source's frame; `None` for one that does not turn it.
     axes: HashMap<PathId, Option<Vec3>>,
     /// What has been said of the widgets, each once.
     said: HashSet<String>,
@@ -327,35 +360,36 @@ impl Widgets {
                     continue;
                 }
             }
-            let mut avars: Vec<Shown> = ready
-                .channels
-                .iter()
-                .map(|channel| {
-                    let value = current(scene, channel);
-                    let (low, high) = channel.range(value);
-                    Shown {
-                        value,
-                        low,
-                        high,
-                        rest: channel.fallback,
-                    }
-                })
-                .collect();
+            let mut avars = ready.drives(scene);
             if avars.is_empty() {
                 // Nothing to show a value of: a widget whose avars are not
                 // there is still drawn, at the bottom of its track.
-                avars = vec![Shown::default(); widget.drives.len().max(1)];
+                avars = vec![Drive::default(); widget.drives.len().max(1)];
             }
-            let turn = if widget.kind == "dial" {
-                dial_turn(&mut self.axes, scene, view, ready, sources.first())
-            } else {
-                1.0
+            let drag = ready.callback("drag");
+            let all: Vec<usize> = (0..avars.len()).collect();
+            let turning = match drag {
+                Some(drag) if !ops::turns(drag) => None,
+                _ => ops::widest(&avars, &all),
+            };
+            let turn = match turning.and_then(|i| ready.channels.get(i)) {
+                Some(channel) if widget.kind == "dial" => dial_turn(
+                    &mut self.axes,
+                    scene,
+                    view,
+                    widget,
+                    channel,
+                    sources.first(),
+                ),
+                _ => 1.0,
             };
             let place = Place {
                 widget,
                 view,
                 frames: &sources,
                 avars: &avars,
+                level: kinds::level(&avars, &ops::weights(drag, &avars)),
+                turning,
                 wire: self.wires.drawn.iter().find(|w| w.key == widget.prim),
                 turn,
             };
@@ -431,14 +465,7 @@ impl Widgets {
             return Ok(false);
         }
         let widget = ready.widget.clone();
-        let drives: Vec<Drive> = ready
-            .channels
-            .iter()
-            .map(|channel| Drive {
-                channel: channel.clone(),
-                start: current(ctx.scene, channel),
-            })
-            .collect();
+        let drives = ready.drives(ctx.scene);
         let source = handle.source.and_then(|s| widget.sources.get(s)).copied();
         let mut turn = 1.0;
         let mut grabbed = None;
@@ -455,9 +482,9 @@ impl Widgets {
                 }
             }
             "angleDelta" => {
-                turn = match (source, handle.drives.last()) {
-                    (Some(source), Some(drive)) => {
-                        let axis = turning_axis(ctx.scene, source, &drives[*drive].channel);
+                turn = match (source, ops::widest(&drives, &handle.drives)) {
+                    (Some(source), Some(widest)) => {
+                        let axis = turning_axis(ctx.scene, source, &drives[widest].channel);
                         let origin = frame(ctx.scene, ctx.view, source)
                             .map(|m| math::translation(&m))
                             .unwrap_or_default();
@@ -475,8 +502,11 @@ impl Widgets {
                 .apply(SelectMode::Replace, &[widget.owner]);
         }
         let values = drives.iter().map(|d| d.start).collect();
+        let still = Vec2::new(0.0, 0.0);
         self.drag = Some(Held {
             name: ready_name(&self.ready, index),
+            swept: 0.0,
+            angle: handle.arm.map_or(0.0, |arm| arm.angle(still)),
             widget,
             index: at,
             callback,
@@ -515,6 +545,12 @@ impl Widgets {
         let Some(held) = self.drag.as_mut() else {
             return Ok(());
         };
+        if let Some(arm) = held.handle.arm {
+            let by = Vec2::new(position.x - held.from.x, position.y - held.from.y);
+            let angle = arm.angle(by);
+            held.swept += wrap(angle - held.angle);
+            held.angle = angle;
+        }
         held.values = Run {
             scene: &mut *ctx.scene,
             view: ctx.view,
@@ -522,9 +558,11 @@ impl Widgets {
             handle: &held.handle,
             from: held.from,
             to: position,
+            swept: held.swept,
             turn: held.turn,
             grabbed: held.grabbed.as_mut(),
             change: Vec::new(),
+            travel: None,
         }
         .values(&held.callback);
         let changed: Vec<(PathId, Vec<f64>)> = moved(&held.drives, &held.values)
@@ -586,14 +624,7 @@ impl Widgets {
             ctx.session.said = Some(format!("{}: {why}", ready.name));
             return Ok(true);
         }
-        let drives: Vec<Drive> = ready
-            .channels
-            .iter()
-            .map(|channel| Drive {
-                channel: channel.clone(),
-                start: current(ctx.scene, channel),
-            })
-            .collect();
+        let drives = ready.drives(ctx.scene);
         let values = Run {
             scene: &mut *ctx.scene,
             view: ctx.view,
@@ -601,9 +632,11 @@ impl Widgets {
             handle: &handle,
             from: position,
             to: position,
+            swept: 0.0,
             turn: 1.0,
             grabbed: None,
             change: Vec::new(),
+            travel: None,
         }
         .values(&callback);
         let values: Vec<(PathId, f64)> = moved(&drives, &values).collect();
@@ -642,13 +675,11 @@ fn dial_turn(
     axes: &mut HashMap<PathId, Option<Vec3>>,
     scene: &mut dyn Scene,
     view: &ViewState,
-    ready: &Ready,
+    widget: &Widget,
+    channel: &Channel,
     frame: Option<&Matrix4>,
 ) -> f64 {
-    let widget = &ready.widget;
-    let (Some(frame), Some(source), Some(channel)) =
-        (frame, widget.sources.first(), ready.channels.last())
-    else {
+    let (Some(frame), Some(source)) = (frame, widget.sources.first()) else {
         return 1.0;
     };
     let turned = math::rotation_only(frame);
@@ -1082,6 +1113,144 @@ mod tests {
                 "{yaw}: the knob is where the pointer is"
             );
         }
+    }
+
+    #[test]
+    fn a_dial_goes_on_past_half_a_turn() {
+        let mut r = rig();
+        r.add("dial", &["avars:rz"], "drag", &["angleDelta"]);
+        r.draw();
+        let at = math::translation(&r.scene.control_frame(r.control).unwrap().world);
+        let centre = r.view.project(at).unwrap();
+        let knob = r.target("dial1");
+        assert!(r.press(knob));
+        for tenths in 1..=25 {
+            let (sin, cos) = (tenths as f32 * 0.1 * std::f32::consts::PI).sin_cos();
+            assert!(r.drag(off(centre, -100.0 * sin, -100.0 * cos)));
+        }
+        let turned = r.value("avars:rz");
+        assert!((turned.abs() - 450.0).abs() < 2.0, "{turned}");
+    }
+
+    /// Three avars on one widget, with the rigger's ranges and default.
+    fn ranged(kind: &str, ops: &[&str]) -> Rig {
+        let mut r = rig();
+        r.add(kind, &AVARS, "drag", ops);
+        let widget = &mut r.scene.widgets[0];
+        widget.drive_ranges = vec![(-25.0, 25.0), (60.0, -20.0), (0.0, 90.0)];
+        widget.range = (0.0, 1.0);
+        widget.rest = Some(0.5);
+        widget.space = WidgetSpace::Screen;
+        r
+    }
+
+    const AVARS: [&str; 3] = ["avars:rx", "avars:ry", "avars:rz"];
+
+    fn near(r: &mut Rig, want: [f64; 3]) {
+        let got = AVARS.map(|a| r.value(a));
+        let miss = got.iter().zip(want).map(|(g, w)| (g - w).abs());
+        assert!(miss.fold(0.0, f64::max) < 1e-3, "{got:?} is not {want:?}");
+    }
+
+    fn set(r: &mut Rig, values: [f64; 3]) {
+        let edits: Vec<(PathId, f64)> = AVARS
+            .iter()
+            .zip(values)
+            .map(|(a, v)| (r.avar(a), v))
+            .collect();
+        assert!(write(&mut r.scene, &mut r.session, &edits, "Set".into()).unwrap());
+    }
+
+    #[test]
+    fn a_slider_takes_each_avar_over_the_range_it_is_given() {
+        let mut r = ranged("slider", &["slideDelta", "clamp"]);
+        set(&mut r, [0.0, 20.0, 45.0]);
+        r.draw();
+        let from = r.target("slider1");
+        let Some(kinds::Track::Line(low, high)) = r.tool.laid[0].1.handles[0].track else {
+            panic!("a slider has a straight track");
+        };
+        assert_eq!(from.x, (low.x + high.x) * 0.5, "at its default, half way");
+        let quarter = (high.x - low.x) * 0.25;
+        assert!(r.press(from) && r.drag(off(from, quarter, 0.0)));
+        near(&mut r, [12.5, 0.0, 67.5]);
+        r.draw();
+        assert!((r.target("slider1").x - from.x - quarter).abs() < 0.1);
+        assert!(r.drag(off(from, 4000.0, 0.0)));
+        near(&mut r, [25.0, -20.0, 90.0]);
+        assert!(r.drag(off(from, -4000.0, 0.0)));
+        near(&mut r, [-25.0, 60.0, 0.0]);
+    }
+
+    #[test]
+    fn a_slider_keeps_what_one_avar_was_given_of_its_own() {
+        let mut r = ranged("slider", &["slideDelta", "clamp"]);
+        // The first avar was posed by hand, a fifth of its range on.
+        set(&mut r, [10.0, 20.0, 45.0]);
+        r.draw();
+        let from = r.target("slider1");
+        let Some(kinds::Track::Line(low, high)) = r.tool.laid[0].1.handles[0].track else {
+            panic!("a slider has a straight track");
+        };
+        let long = high.x - low.x;
+        let along = (from.x - low.x) / long;
+        assert!((along - 0.5 - 0.2 / 3.0).abs() < 1e-3, "{along}");
+        assert!(r.press(from) && r.drag(off(from, long * 0.1, 0.0)));
+        near(&mut r, [15.0, 12.0, 54.0]);
+        // A press alone does not make them agree.
+        assert!(r.drag(from));
+        near(&mut r, [10.0, 20.0, 45.0]);
+    }
+
+    #[test]
+    fn a_click_resets_to_the_widgets_default() {
+        let mut r = ranged("slider", &["slideDelta"]);
+        r.scene.widgets[0].callbacks[0].event = "click".to_string();
+        r.scene.widgets[0].callbacks[0].ops = vec!["reset".to_string()];
+        set(&mut r, [10.0, -20.0, 80.0]);
+        r.draw();
+        let at = r.target("slider1");
+        assert!(r.tap(at));
+        near(&mut r, [0.0, 20.0, 45.0]);
+    }
+
+    #[test]
+    fn a_dial_goes_degree_for_degree_or_by_its_range() {
+        // Turned by an angle: the widest avar takes all of it.
+        let mut r = ranged("dial", &["angleDelta", "clamp"]);
+        set(&mut r, [0.0, 20.0, 45.0]);
+        r.draw();
+        let arm = |r: &Rig| r.tool.laid[0].1.handles[0].arm.unwrap();
+        let turned = |a: kinds::Arm, degrees: f64| {
+            let angle = (a.angle(Vec2::new(0.0, 0.0)) + degrees).to_radians();
+            let radius = (a.end.x - a.pivot.x).hypot(a.end.y - a.pivot.y);
+            off(
+                a.pivot,
+                radius * angle.cos() as f32,
+                -radius * angle.sin() as f32,
+            )
+        };
+        let a = arm(&r);
+        // 45 degrees clockwise of straight up.
+        assert!((a.angle(Vec2::new(0.0, 0.0)) - 45.0).abs() < 0.1);
+        assert!(r.press(a.end) && r.drag(turned(a, -18.0)));
+        near(&mut r, [10.0, 4.0, 63.0]);
+        // By its range: a knob, three quarters of a turn from end to end.
+        let mut r = ranged("dial", &["slideDelta", "clamp"]);
+        set(&mut r, [0.0, 20.0, 45.0]);
+        r.draw();
+        let a = arm(&r);
+        assert!((a.angle(Vec2::new(0.0, 0.0)) - 90.0).abs() < 0.1);
+        assert!(r.press(a.end) && r.drag(turned(a, -67.5)));
+        near(&mut r, [12.5, 0.0, 67.5]);
+        // Round past the end it stays there, and comes back the same way.
+        for degrees in [-130.0, -200.0, -260.0] {
+            assert!(r.drag(turned(a, degrees)));
+        }
+        near(&mut r, [25.0, -20.0, 90.0]);
+        r.draw();
+        let end = arm(&r).angle(Vec2::new(0.0, 0.0));
+        assert!((end + 45.0).abs() < 0.1, "{end}");
     }
 
     #[test]

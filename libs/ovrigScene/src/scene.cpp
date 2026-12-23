@@ -6047,6 +6047,12 @@ ovrig_scene_widget(ovrig_scene_t *scene, uint32_t widget,
     raw.drives = record.drives.data();
     raw.drive_count = uint32_t(record.drives.size());
     raw.callback_count = uint32_t(record.callbacks.size());
+    raw.drive_ranges =
+        w.driveRanges.empty() ? nullptr : w.driveRanges.data()->data();
+    raw.range[0] = w.range[0];
+    raw.range[1] = w.range[1];
+    raw.has_default = w.rest.has_value();
+    raw.rest = w.rest.value_or(0.0);
     raw.problem = View(w.problem);
     *out_widget = raw;
     return OVRIG_OK;

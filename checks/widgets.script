@@ -1,5 +1,5 @@
-# The handles a rig brings with it, read from the stage: rings and a curve
-# on a tail and a cage on a ball, each brought by a payload.
+# The handles a rig brings with it, read from the stage: rings, a curve and
+# a slider for a tail and a cage on a ball, each brought by a payload.
 #
 #   ovrig --layer checks/widget_tail.usda --size 1600x900 \
 #         --script checks/widgets.script
@@ -8,7 +8,7 @@
 # second knot, `Ball:8` the ninth line of the cage), so they do not depend
 # on how the stage is framed; the values do, a little.
 wait 10
-expect tool widgets widgets=5 shown=5 problems=0
+expect tool widgets widgets=6 shown=6 problems=0
 
 # A tap selects the control above the widget.
 tap widgets Ring3
@@ -46,6 +46,24 @@ key ctrl+z
 wait 4
 expect value Tail avars:sway2 0
 
+# The slider: one value, from -1 to 1 and at rest at 0, and each joint has
+# its own range over it. 0.4 of the way up is 10, 20 and 30 degrees. Past
+# the end each stops at the end of its range.
+pull widgets Curl 0.0235 0 20
+wait 6
+expect value Tail avars:curl1 10 0.1
+expect value Tail avars:curl2 20 0.1
+expect value Tail avars:curl3 30 0.1
+pull widgets Curl 0.3 0 20
+wait 6
+expect value Tail avars:curl1 25
+expect value Tail avars:curl2 50
+expect value Tail avars:curl3 75
+key ctrl+z
+key ctrl+z
+wait 4
+expect value Tail avars:curl3 0
+
 # The cage: the ball's own guide has the drag. Up lifts, across turns, and
 # the tail rides along.
 pull widgets Ball:8 0 -0.1 20
@@ -67,7 +85,7 @@ expect value Ball avars:ry 0
 # Rig: Rig has the same widgets, and sets the rest value through them.
 workspace rig.rig
 wait 4
-expect tool widgets shown=5
+expect tool widgets shown=6
 pull widgets Ball:8 0 -0.1 20
 wait 6
 expect value Ball avars:ty 0.8 0.05

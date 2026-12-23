@@ -9,12 +9,14 @@
 //! | --- | --- | --- |
 //! | `guide` | its guide shape in the scene, hidden by what is in front | the wire, holding every avar |
 //! | `curve` | a line through its sources, over the scene | a knot a source, holding that place's avar |
-//! | `dial` | an arc about its source, or on screen | its knob, holding every avar |
+//! | `dial` | an arc about its source, or on screen, as wide as its widest avar turns, or a knob's round when it goes by its range | its knob, holding every avar |
 //! | `slider` | a track and a knob | the track, holding every avar |
 //! | `faders` | an upright track an avar | a track an avar, holding it |
 
+use super::ops::{span, widest, width, Drive};
 use super::wires::{nearest, Drawn};
 use crate::control_wires::WIDTH;
+use crate::gizmo::screen_angle;
 use ovrig_overlay::theme;
 use ovrig_types::draw::DrawList;
 use ovrig_types::math::{self, Vec3};
@@ -30,6 +32,9 @@ const LABEL: f32 = 14.0;
 const TRACK: f32 = 4.0;
 /// Least radius of a dial, so a small or far one can be turned.
 const DIAL: f32 = 28.0;
+/// How far round a dial goes when it is a knob: a turn with a gap at the
+/// bottom.
+const ROUND: f64 = 270.0;
 
 /// Where a pointer has hold of a handle.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -51,6 +56,25 @@ pub struct Arm {
     pub end: Vec2,
 }
 
+impl Arm {
+    /// The arm's angle on screen in degrees, counter-clockwise, with its end
+    /// moved by `by`. The end moves with the pointer from where the arm ends,
+    /// not from where the pointer took it, so nothing jumps at the press.
+    pub fn angle(&self, by: Vec2) -> f64 {
+        screen_angle(Vec2::new(self.end.x + by.x, self.end.y + by.y), self.pivot)
+    }
+}
+
+/// What the way along a handle is measured by.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Track {
+    /// A straight one, from the low end of the range to the high one.
+    Line(Vec2, Vec2),
+    /// One round the handle's arm: the degrees from the low end to the high
+    /// one, counter-clockwise.
+    Arc(f64),
+}
+
 /// Something of a widget a drag can take hold of.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Handle {
@@ -65,8 +89,11 @@ pub struct Handle {
     pub source: Option<usize>,
     /// How an angle is measured, for one that turns.
     pub arm: Option<Arm>,
-    /// Its track from the low end of the range to the high one.
-    pub track: Option<(Vec2, Vec2)>,
+    /// Its track, for one that has a range to go over.
+    pub track: Option<Track>,
+    /// Where what it holds is in that range, as a share of the way, for one
+    /// that holds all of a widget or a track's one avar.
+    pub along: Option<f64>,
 }
 
 /// The colour of a mark.
@@ -102,26 +129,43 @@ pub struct Laid {
     pub marks: Vec<Mark>,
 }
 
-/// One avar as a kind shows it.
+/// Where a widget is in its own range, as a share of the way: 0 at the low
+/// end and 1 at the high one, and past them when its avars are.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Shown {
-    /// Its value now, previews included.
-    pub value: f64,
-    /// The low end of its range.
-    pub low: f64,
-    /// The high end.
-    pub high: f64,
-    /// What it rests at, where a track's fill starts.
+pub struct Level {
+    /// Where it is.
+    pub now: f64,
+    /// Where it rests, which is where a track's fill starts.
     pub rest: f64,
 }
 
-impl Shown {
-    fn share(&self, value: f64) -> f32 {
-        if self.high > self.low {
-            (((value - self.low) / (self.high - self.low)) as f32).clamp(0.0, 1.0)
-        } else {
-            0.0
-        }
+/// How far along its range an avar's value is.
+pub fn share(drive: &Drive, value: f64) -> f64 {
+    let whole = width(drive);
+    if whole == 0.0 {
+        0.0
+    } else {
+        (value - span(drive).0) / whole
+    }
+}
+
+/// Works a widget's level out from its avars, which are all there is of it.
+/// `weights` is how much of a change of the widget each avar takes, in shares
+/// of its range. When the avars agree the level is the one that puts each of
+/// them where it is; when they do not, it is the one that comes nearest
+/// (least squares). It rests where they do, and when they differ in that,
+/// where the one that goes furthest does.
+pub fn level(avars: &[Drive], weights: &[f64]) -> Level {
+    let all: Vec<usize> = (0..avars.len()).collect();
+    let rest = widest(avars, &all).map_or(0.0, |i| share(&avars[i], avars[i].rest));
+    let (mut moved, mut size) = (0.0, 0.0);
+    for (avar, weight) in avars.iter().zip(weights) {
+        moved += weight * (share(avar, avar.start) - share(avar, avar.rest));
+        size += weight * weight;
+    }
+    Level {
+        now: rest + if size > 0.0 { moved / size } else { 0.0 },
+        rest,
     }
 }
 
@@ -133,11 +177,16 @@ pub struct Place<'a> {
     pub view: &'a ViewState,
     /// Its sources' posed frames, in their order.
     pub frames: &'a [Matrix4],
-    /// Its avars, in their order.
-    pub avars: &'a [Shown],
+    /// Its avars as they are now, in their order.
+    pub avars: &'a [Drive],
+    /// Where the whole of it is in its own range.
+    pub level: Level,
+    /// The avar it turns degree for degree with, for one whose drag is an
+    /// angle and not a way along its range.
+    pub turning: Option<usize>,
     /// Its wire as drawn, for the guide kind.
     pub wire: Option<&'a Drawn>,
-    /// Which way the last avar turns on screen: 1 counter-clockwise, -1
+    /// Which way that avar turns on screen: 1 counter-clockwise, -1
     /// clockwise.
     pub turn: f64,
 }
@@ -181,10 +230,12 @@ impl Place<'_> {
         (self.widget.space == WidgetSpace::Frame).then_some(0)
     }
 
-    /// The avar a widget that holds several shows: the last, which a `ramp`
-    /// gives the whole of a change, so the knob keeps under the pointer.
-    fn lead(&self) -> Option<Shown> {
-        self.avars.last().copied()
+    /// The widget's value, as the number the rigger's range makes it.
+    fn number(&self) -> String {
+        let (low, high) = self.widget.range;
+        let value = low + self.level.now * (high - low);
+        // Rounded first, so a hair under nothing does not read as minus.
+        format!("{:.2}", (value * 100.0).round() / 100.0 + 0.0)
     }
 }
 
@@ -271,6 +322,7 @@ fn guide(place: &Place<'_>) -> Option<Laid> {
         source: Some(0),
         arm: place.seen(0, [0.0; 3]).map(|pivot| Arm { pivot, end }),
         track: None,
+        along: Some(place.level.now),
     };
     // A control's own guide is drawn with the other controls'.
     let marks = if place.widget.own_guide {
@@ -345,6 +397,7 @@ fn curve(place: &Place<'_>) -> Option<Laid> {
                 source: Some(i),
                 arm: Some(Arm { pivot, end }),
                 track: None,
+                along: None,
             });
         }
         laid.marks.push(Mark::Disc(*at, radius, Tint::Own(Some(i))));
@@ -354,25 +407,34 @@ fn curve(place: &Place<'_>) -> Option<Laid> {
 }
 
 fn dial(place: &Place<'_>) -> Option<Laid> {
-    let shown = place.lead()?;
-    let (centre, radius, turn) = match place.widget.space {
+    let (centre, radius) = match place.widget.space {
         WidgetSpace::Frame => {
             let frame = place.frames.first()?;
             let world = math::transform_point(frame, place.widget.offset);
             let size = place.widget.scale[0].abs() * math::length(math::axis(frame, 0));
             let pixels = (size / place.view.units_per_pixel(world)) as f32;
-            (place.view.project(world)?, pixels.max(DIAL), place.turn)
+            (place.view.project(world)?, pixels.max(DIAL))
         }
-        // A dial on screen is a knob: up the range is clockwise.
         WidgetSpace::Screen => {
             let area = place.area()?;
             let radius = area.width().min(area.height()) * 0.5;
-            (centre(area), radius.max(DIAL), -1.0)
+            (centre(area), radius.max(DIAL))
         }
     };
-    // Zero is straight up; a degree of the avar is a degree of the dial.
-    let point = |value: f64, radius: f32| {
-        let angle = (90.0 + value * turn).to_radians();
+    // Turned by an angle, a dial goes degree for degree with an avar, and
+    // zero is straight up. Turned by the way along its range it is a knob: up
+    // the range is clockwise, with the gap at the bottom.
+    let turning = place.turning.and_then(|i| place.avars.get(i));
+    let turn = match (turning, place.widget.space) {
+        (Some(_), WidgetSpace::Frame) => place.turn,
+        _ => -1.0,
+    };
+    let degrees = |share: f64| match turning {
+        Some(avar) => span(avar).0 + share * width(avar),
+        None => (share.clamp(0.0, 1.0) - 0.5) * ROUND,
+    };
+    let point = |degrees: f64, radius: f32| {
+        let angle = (90.0 + degrees * turn).to_radians();
         Vec2::new(
             centre.x + radius * angle.cos() as f32,
             centre.y - radius * angle.sin() as f32,
@@ -385,24 +447,27 @@ fn dial(place: &Place<'_>) -> Option<Laid> {
             .collect()
     };
     // More than a turn of range is a whole ring.
-    let (low, high) = if shown.high - shown.low >= 360.0 {
-        (-180.0, 180.0)
-    } else {
-        (shown.low, shown.high)
+    let (low, high) = match (degrees(0.0), degrees(1.0)) {
+        (low, high) if (high - low).abs() >= 360.0 => (-180.0, 180.0),
+        ends => ends,
     };
-    let knob = point(shown.value, radius);
+    let now = degrees(place.level.now);
+    let knob = point(now, radius);
     let mut marks = vec![
         Mark::Line(arc(low, high), TRACK, Tint::Track),
-        Mark::Line(arc(shown.rest, shown.value), 3.0, Tint::Own(None)),
+        Mark::Line(arc(degrees(place.level.rest), now), 3.0, Tint::Own(None)),
         Mark::Disc(knob, KNOB + 1.0, Tint::Own(Some(0))),
         Mark::Disc(knob, KNOB * 0.5, Tint::Core),
     ];
-    label(
-        place,
-        &mut marks,
-        Vec2::new(centre.x, centre.y - TEXT * 0.5),
-        true,
-    );
+    if !place.widget.text.is_empty() {
+        for (text, y) in [
+            (place.widget.text.clone(), centre.y - TEXT - 1.0),
+            (place.number(), centre.y + 1.0),
+        ] {
+            let x = centre.x - font::width(&text, TEXT) * 0.5;
+            marks.push(Mark::Text(Vec2::new(x, y), text, Tint::Text));
+        }
+    }
     Some(Laid {
         handles: vec![Handle {
             drives: place.all(),
@@ -413,41 +478,38 @@ fn dial(place: &Place<'_>) -> Option<Laid> {
                 pivot: centre,
                 end: knob,
             }),
-            track: None,
+            track: turning.is_none().then_some(Track::Arc(ROUND * turn)),
+            along: Some(place.level.now),
         }],
         marks,
     })
 }
 
-/// The widget's label, from `at` or centred on it.
-fn label(place: &Place<'_>, marks: &mut Vec<Mark>, at: Vec2, centred: bool) {
+/// The widget's label at the top left of its box.
+fn label(place: &Place<'_>, marks: &mut Vec<Mark>, area: Rect) {
     let text = &place.widget.text;
-    if text.is_empty() {
-        return;
+    if !text.is_empty() {
+        marks.push(Mark::Text(area.min, text.clone(), Tint::Text));
     }
-    let left = if centred {
-        at.x - font::width(text, TEXT) * 0.5
-    } else {
-        at.x
-    };
-    marks.push(Mark::Text(Vec2::new(left, at.y), text.clone(), Tint::Text));
 }
 
-/// A track from `low` to `high` with the avar on it, and the handle on it.
-fn track(place: &Place<'_>, laid: &mut Laid, shown: Shown, ends: (Vec2, Vec2), drives: Vec<usize>) {
+/// A track from `low` to `high` with its knob at a level, and the handle on
+/// it.
+fn track(place: &Place<'_>, laid: &mut Laid, level: Level, ends: (Vec2, Vec2), drives: Vec<usize>) {
     let (low, high) = ends;
-    let at = |share: f32| {
+    let at = |share: f64| {
+        let share = share.clamp(0.0, 1.0) as f32;
         Vec2::new(
             low.x + (high.x - low.x) * share,
             low.y + (high.y - low.y) * share,
         )
     };
-    let knob = at(shown.share(shown.value));
+    let knob = at(level.now);
     let index = laid.handles.len();
     laid.marks
         .push(Mark::Line(vec![low, high], TRACK, Tint::Track));
     laid.marks.push(Mark::Line(
-        vec![at(shown.share(shown.rest)), knob],
+        vec![at(level.rest), knob],
         TRACK,
         Tint::Own(Some(index)),
     ));
@@ -464,7 +526,8 @@ fn track(place: &Place<'_>, laid: &mut Laid, shown: Shown, ends: (Vec2, Vec2), d
         }),
         source: place.carrier(),
         arm: None,
-        track: Some((low, high)),
+        track: Some(Track::Line(low, high)),
+        along: Some(level.now),
     });
 }
 
@@ -483,31 +546,41 @@ fn under_label(place: &Place<'_>, area: Rect) -> Rect {
 
 fn slider(place: &Place<'_>) -> Option<Laid> {
     let area = place.area()?;
-    let shown = place.lead()?;
     let mut laid = Laid::default();
-    label(place, &mut laid.marks, area.min, false);
+    label(place, &mut laid.marks, area);
+    if !place.widget.text.is_empty() {
+        let number = place.number();
+        let x = area.max.x - font::width(&number, TEXT);
+        laid.marks
+            .push(Mark::Text(Vec2::new(x, area.min.y), number, Tint::Text));
+    }
     let y = centre(under_label(place, area)).y;
     let ends = (
         Vec2::new(area.min.x + KNOB, y),
         Vec2::new(area.max.x - KNOB, y),
     );
-    track(place, &mut laid, shown, ends, place.all());
+    track(place, &mut laid, place.level, ends, place.all());
     Some(laid)
 }
 
 fn faders(place: &Place<'_>) -> Option<Laid> {
     let area = place.area()?;
     let mut laid = Laid::default();
-    label(place, &mut laid.marks, area.min, false);
+    label(place, &mut laid.marks, area);
     let room = under_label(place, area);
     let step = room.width() / place.avars.len().max(1) as f32;
-    for (i, shown) in place.avars.iter().enumerate() {
+    for (i, avar) in place.avars.iter().enumerate() {
         let x = room.min.x + step * (i as f32 + 0.5);
         let ends = (
             Vec2::new(x, room.max.y - KNOB),
             Vec2::new(x, room.min.y + KNOB),
         );
-        track(place, &mut laid, *shown, ends, vec![i]);
+        // Each is one avar, so its level is that avar's.
+        let level = Level {
+            now: share(avar, avar.start),
+            rest: share(avar, avar.rest),
+        };
+        track(place, &mut laid, level, ends, vec![i]);
     }
     Some(laid)
 }
@@ -606,21 +679,27 @@ mod tests {
         }
     }
 
+    fn avar(value: f64, range: (f64, f64)) -> Drive {
+        Drive {
+            start: value,
+            range: Some(range),
+            ..Drive::default()
+        }
+    }
+
     fn lay(widget: &Widget, frames: &[Matrix4], values: &[f64]) -> Laid {
-        let avars: Vec<Shown> = values
-            .iter()
-            .map(|value| Shown {
-                value: *value,
-                low: -75.0,
-                high: 75.0,
-                rest: 0.0,
-            })
-            .collect();
+        lay_as(widget, frames, values, Some(0))
+    }
+
+    fn lay_as(widget: &Widget, frames: &[Matrix4], values: &[f64], turning: Option<usize>) -> Laid {
+        let avars: Vec<Drive> = values.iter().map(|v| avar(*v, (-75.0, 75.0))).collect();
         let place = Place {
             widget,
             view: &view(),
             frames,
             avars: &avars,
+            level: level(&avars, &vec![1.0; avars.len()]),
+            turning,
             wire: None,
             turn: 1.0,
         };
@@ -653,7 +732,9 @@ mod tests {
     fn a_slider_has_its_knob_where_the_value_is() {
         let widget = widget("slider", WidgetSpace::Screen, 1);
         let laid = lay(&widget, &[], &[0.0]);
-        let (low, high) = laid.handles[0].track.unwrap();
+        let Some(Track::Line(low, high)) = laid.handles[0].track else {
+            panic!("a slider has a straight track");
+        };
         assert_eq!(laid.handles[0].at.x, (low.x + high.x) * 0.5);
         assert_eq!(lay(&widget, &[], &[75.0]).handles[0].at, high);
         // Past its limits it stays on the track.
@@ -670,7 +751,9 @@ mod tests {
         let laid = lay(&widget, &[], &[0.0, 75.0, -75.0]);
         assert_eq!(laid.handles.len(), 3);
         for (i, handle) in laid.handles.iter().enumerate() {
-            let (low, high) = handle.track.unwrap();
+            let Some(Track::Line(low, high)) = handle.track else {
+                panic!("a fader has a straight track");
+            };
             assert!(low.x == high.x && low.y > high.y);
             assert_eq!(handle.drives, vec![i]);
         }
@@ -714,6 +797,82 @@ mod tests {
         let laid = lay(&on_screen, &[], &[45.0]);
         let arm = laid.handles[0].arm.unwrap();
         assert!(arm.end.x > arm.pivot.x, "a knob goes up clockwise");
+    }
+
+    #[test]
+    fn a_dial_that_goes_by_its_range_is_a_knob() {
+        let widget = widget("dial", WidgetSpace::Screen, 1);
+        let knob = |value: f64| {
+            let laid = lay_as(&widget, &[], &[value], None);
+            assert_eq!(laid.handles[0].track, Some(Track::Arc(-270.0)));
+            let arm = laid.handles[0].arm.unwrap();
+            (arm.end.x - arm.pivot.x, arm.end.y - arm.pivot.y)
+        };
+        let (left, up, right) = (knob(-75.0), knob(0.0), knob(75.0));
+        assert!(left.0 < -10.0 && left.1 > 10.0, "the low end is lower left");
+        assert!(up.0.abs() < 0.1 && up.1 < -20.0);
+        assert!(right.0 > 10.0 && right.1 > 10.0, "the high end lower right");
+        assert_eq!(knob(500.0), right, "it stops there");
+    }
+
+    #[test]
+    fn a_widgets_level_is_the_one_its_avars_agree_on() {
+        let near = |a: Level, now: f64, rest: f64| {
+            assert!(
+                (a.now - now).abs() < 1e-9 && (a.rest - rest).abs() < 1e-9,
+                "{a:?} is not {now}, {rest}"
+            );
+        };
+        // Three ranges, one of them backwards, each avar resting halfway and
+        // standing three quarters along.
+        let ranges = [(-25.0, 25.0), (50.0, -50.0), (0.0, 60.0)];
+        let same: Vec<Drive> = ranges
+            .iter()
+            .map(|(low, high)| Drive {
+                rest: (low + high) * 0.5,
+                ..avar(low + 0.75 * (high - low), (*low, *high))
+            })
+            .collect();
+        near(level(&same, &[1.0; 3]), 0.75, 0.5);
+        // One avar moved alone moves the widget a third as far.
+        let mut one = same.clone();
+        for a in &mut one {
+            a.start = a.rest;
+        }
+        one[0].start = 25.0;
+        near(level(&one, &[1.0; 3]), 0.5 + 0.5 / 3.0, 0.5);
+        // Weighted, a change comes back as it went in.
+        let weights = [1.0 / 3.0, 2.0 / 3.0, 1.0];
+        let mut ramped = same.clone();
+        for (a, w) in ramped.iter_mut().zip(weights) {
+            a.start = a.rest + 0.3 * w * width(a);
+        }
+        near(level(&ramped, &weights), 0.8, 0.5);
+        near(level(&[], &[]), 0.0, 0.0);
+        // Avars whose defaults disagree rest where the widest one's puts it.
+        let own = [avar(0.0, (0.0, 10.0)), avar(0.0, (-60.0, 20.0))];
+        near(level(&own, &[1.0; 2]), 0.75, 0.75);
+    }
+
+    #[test]
+    fn a_labelled_slider_says_its_value_in_the_riggers_range() {
+        let widget = Widget {
+            text: "Curl".to_string(),
+            range: (-1.0, 1.0),
+            ..widget("slider", WidgetSpace::Screen, 1)
+        };
+        let said = |value: f64| -> Vec<String> {
+            lay(&widget, &[], &[value])
+                .marks
+                .into_iter()
+                .filter_map(|m| match m {
+                    Mark::Text(_, text, _) => Some(text),
+                    _ => None,
+                })
+                .collect()
+        };
+        assert_eq!(said(37.5), ["Curl", "0.50"]);
+        assert_eq!(said(-0.0001), ["Curl", "0.00"]);
     }
 
     #[test]

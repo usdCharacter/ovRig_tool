@@ -23,7 +23,7 @@
 PXR_NAMESPACE_USING_DIRECTIVE
 
 // The Rust mirror in ovrig-sys asserts the same sizes.
-static_assert(sizeof(void *) != 8 || sizeof(ovrig_widget_t) == 216,
+static_assert(sizeof(void *) != 8 || sizeof(ovrig_widget_t) == 248,
               "ovrig_widget_t layout");
 static_assert(sizeof(void *) != 8 || sizeof(ovrig_widget_setting_t) == 24,
               "ovrig_widget_setting_t layout");
@@ -116,7 +116,13 @@ Describe(ovrig_scene_t *scene)
         out << " drives";
         for (uint32_t k = 0; k < w.drive_count; ++k) {
             out << " " << Path(scene, w.drives[k]);
+            if (w.drive_ranges) {
+                out << "[" << w.drive_ranges[2 * k] << ","
+                    << w.drive_ranges[2 * k + 1] << "]";
+            }
         }
+        out << " over " << w.range[0] << ".." << w.range[1] << " rest "
+            << (w.has_default ? std::to_string(w.rest) : "unauthored");
         for (uint32_t c = 0; c < w.callback_count; ++c) {
             ovrig_widget_callback_t call;
             ovrig_scene_widget_callback(scene, i, c, &call);
@@ -195,12 +201,17 @@ CheckExample(const std::string &example, const std::string &scratch)
     for (const char *expected :
          {"/BallTail/Rig/Ball owner=/BallTail/Rig/Ball own=1 visible=1 "
           "kind=guide",
-          "drives /BallTail/Rig/Ball.avars:ty /BallTail/Rig/Ball.avars:ry on "
-          "drag grabPoint clamp problem=\n",
+          "drives /BallTail/Rig/Ball.avars:ty /BallTail/Rig/Ball.avars:ry over "
+          "0..1 rest unauthored on drag grabPoint clamp problem=\n",
           "/BallTail/Rig/Ball/Tail/Ring2 owner=/BallTail/Rig/Ball/Tail own=0",
           "with /BallTail/Rig/Joints/Body/Tail1/Tail2 drives "
           "/BallTail/Rig/Ball/Tail.avars:curl2 "
-          "/BallTail/Rig/Ball/Tail.avars:sway2 on drag grabPoint clamp",
+          "/BallTail/Rig/Ball/Tail.avars:sway2 over 0..1 rest unauthored on "
+          "drag grabPoint clamp",
+          "/BallTail/Rig/Ball/Tail.avars:curl1[-25,25] "
+          "/BallTail/Rig/Ball/Tail.avars:curl2[-50,50] "
+          "/BallTail/Rig/Ball/Tail.avars:curl3[-75,75] over -1..1 rest "
+          "0.000000 on drag slideDelta clamp problem=\n",
           "kind=curve space=frame anchor=bottomLeft text= at=24,24 "
           "size=120,24 rgba=0.92,0.93,0.95,1",
           "on drag angleDelta falloff clamp falloff:width=1.2 problem=\n",
@@ -300,6 +311,27 @@ def Xform "Char"
                 rel rigExec:widget:drives = <../../Dial.avars:x>
                 rel rigExec:widget:callbacks = <../../Dial>
             }
+            def RigExecWidget "FewRanges" {
+                rel rigExec:widget:drives = [
+                    <../../Dial.avars:x>, <../../Dial.avars:rx>]
+                uniform double2[] rigExec:widget:driveRanges = [(0, 1)]
+            }
+            def RigExecWidget "FlatRange" {
+                rel rigExec:widget:drives = <../../Dial.avars:x>
+                uniform double2[] rigExec:widget:driveRanges = [(2, 2)]
+            }
+            def RigExecWidget "Backwards" {
+                rel rigExec:widget:drives = <../../Dial.avars:x>
+                uniform double2[] rigExec:widget:driveRanges = [(3, -1)]
+            }
+            def RigExecWidget "FallingRange" {
+                rel rigExec:widget:drives = <../../Dial.avars:x>
+                uniform double2 rigExec:widget:range = (1, 0)
+            }
+            def RigExecWidget "FarDefault" {
+                rel rigExec:widget:drives = <../../Dial.avars:x>
+                uniform double rigExec:widget:default = 4
+            }
         }
         def Scope "Loose" {
             def RigExecWidget "Unowned" {
@@ -352,6 +384,11 @@ CheckProblems(const std::string &scratch)
         {"OtherRig", "/Char/Other/Dial.avars:x is on another rig"},
         {"Twice", "two callbacks answer drag"},
         {"NoCallback", "/Char/Rig/Dial is not a widget callback"},
+        {"FewRanges", "it drives 2 avars and has ranges for 1"},
+        {"FlatRange", "its range for /Char/Rig/Dial.avars:x goes nowhere"},
+        {"Backwards", ""},
+        {"FallingRange", "its range does not rise"},
+        {"FarDefault", "its default is outside its range"},
     };
     for (const auto &[name, problem] : expected) {
         const std::string said = Problem(scene, dial + name);

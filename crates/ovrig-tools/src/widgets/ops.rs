@@ -10,15 +10,14 @@
 //! | --- | --- | --- |
 //! | `grabPoint` | solves for the values that keep the grabbed point under the pointer | |
 //! | `angleDelta` | the angle the pointer sweeps about the handle's pivot, in degrees | |
-//! | `slideDelta` | the way along the handle's track, over the avar's range | |
+//! | `slideDelta` | the way along the handle's track, over each avar's range | |
 //! | `falloff` | spreads the handle's change to its neighbours | `width` |
 //! | `ramp` | weights each change by its place in the list | `power` |
 //! | `snap` | rounds each value | `step` |
-//! | `clamp` | holds each value to its avar's own limits | |
-//! | `reset` | returns each avar to its default | |
+//! | `clamp` | holds the handle to its range, and each value to its own and its avar's limits | |
+//! | `reset` | puts each avar where the widget rests | |
 
-use super::kinds::Handle;
-use crate::gizmo::{screen_angle, wrap};
+use super::kinds::{Handle, Track};
 use ovrig_scene::Scene;
 use ovrig_types::math::{self, Vec3};
 use ovrig_types::{Channel, PathId, Vec2, WidgetCallback};
@@ -45,7 +44,17 @@ pub struct Op {
     pub settings: &'static [(&'static str, f64)],
     /// Why it cannot work on a handle, if it cannot.
     fits: fn(&Handle) -> Option<&'static str>,
-    run: fn(&mut Run<'_>, &Settings<'_>),
+    run: Work,
+}
+
+/// What an op does.
+enum Work {
+    /// Anything it likes with the run.
+    Run(fn(&mut Run<'_>, &Settings<'_>)),
+    /// Weights the changes along the list, from the place of the first avar
+    /// held. A change twice as large comes out twice as large, so what a
+    /// widget's value does to its avars can be worked out backwards.
+    Weigh(fn(&mut [f64], usize, &Settings<'_>)),
 }
 
 /// Every op. Registration is the only way to add one.
@@ -56,56 +65,56 @@ pub fn ops() -> &'static [Op] {
             role: Role::Reads,
             settings: &[],
             fits: |h| h.source.is_none().then_some("needs a widget in a frame"),
-            run: grab_point,
+            run: Work::Run(grab_point),
         },
         Op {
             name: "angleDelta",
             role: Role::Reads,
             settings: &[],
             fits: |h| h.arm.is_none().then_some("needs a widget that turns"),
-            run: angle_delta,
+            run: Work::Run(angle_delta),
         },
         Op {
             name: "slideDelta",
             role: Role::Reads,
             settings: &[],
             fits: |h| h.track.is_none().then_some("needs a widget with a track"),
-            run: slide_delta,
+            run: Work::Run(slide_delta),
         },
         Op {
             name: "falloff",
             role: Role::Maps,
             settings: &[("width", 1.0)],
             fits: |_| None,
-            run: falloff,
+            run: Work::Weigh(falloff),
         },
         Op {
             name: "ramp",
             role: Role::Maps,
             settings: &[("power", 1.0)],
             fits: |_| None,
-            run: ramp,
+            run: Work::Weigh(ramp),
         },
         Op {
             name: "snap",
             role: Role::Maps,
             settings: &[("step", 1.0)],
             fits: |_| None,
-            run: snap,
+            run: Work::Run(snap),
         },
         Op {
             name: "clamp",
             role: Role::Maps,
             settings: &[],
             fits: |_| None,
-            run: clamp,
+            run: Work::Run(clamp),
         },
         Op {
             name: "reset",
             role: Role::Either,
             settings: &[],
             fits: |_| None,
-            run: reset,
+            run: Work::Run(reset),
         },
     ]
 }
@@ -172,12 +181,61 @@ impl Settings<'_> {
 }
 
 /// An avar a widget drives, as it stood when the drag began.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct Drive {
     /// The avar's channel: its attribute, limits and default.
     pub channel: Channel,
     /// Its value at the press.
     pub start: f64,
+    /// Where the widget has it at the two ends of its travel, when the
+    /// rigger says.
+    pub range: Option<(f64, f64)>,
+    /// Where it is when the widget rests.
+    pub rest: f64,
+}
+
+impl Drive {
+    /// Whether it has an end to stop at, and not only a range to draw.
+    fn ends(&self) -> bool {
+        self.range.is_some() || self.channel.limited
+    }
+}
+
+/// How much of a change of its widget's value each avar takes under a drag's
+/// callback, both as shares of their ranges.
+pub fn weights(callback: Option<&WidgetCallback>, avars: &[Drive]) -> Vec<f64> {
+    let all: Vec<usize> = (0..avars.len()).collect();
+    let Some(callback) = callback else {
+        return vec![1.0; avars.len()];
+    };
+    let whole = match (turns(callback), widest(avars, &all)) {
+        (true, Some(i)) => width(&avars[i]),
+        _ => 0.0,
+    };
+    // An angle goes to every avar as it is when the rigger gives no ranges,
+    // and is a larger share of a narrower one.
+    let mut change: Vec<f64> = avars
+        .iter()
+        .map(|avar| match avar.range {
+            None if whole != 0.0 && width(avar) != 0.0 => whole / width(avar),
+            _ => 1.0,
+        })
+        .collect();
+    for op in callback.ops.iter().filter_map(|name| find(name)) {
+        if let Work::Weigh(weigh) = op.run {
+            let settings = Settings {
+                op,
+                given: &callback.settings,
+            };
+            weigh(&mut change, 0, &settings);
+        }
+    }
+    change
+}
+
+/// Whether a callback reads an angle.
+pub fn turns(callback: &WidgetCallback) -> bool {
+    callback.ops.first().is_some_and(|op| op == "angleDelta")
 }
 
 /// A callback at work on a drag.
@@ -194,6 +252,10 @@ pub struct Run<'a> {
     pub from: Vec2,
     /// See `from`.
     pub to: Vec2,
+    /// How far the handle's arm has turned since the press, in degrees
+    /// counter-clockwise as seen. Counted up move by move, so it goes on past
+    /// half a turn.
+    pub swept: f64,
     /// Which way a positive change of the avar turns on screen, 1 for
     /// counter-clockwise and -1 for clockwise.
     pub turn: f64,
@@ -201,6 +263,8 @@ pub struct Run<'a> {
     pub grabbed: Option<&'a mut Grabbed>,
     /// The change of each avar so far.
     pub change: Vec<f64>,
+    /// The change of the handle's place in its range, once an op has read it.
+    pub travel: Option<f64>,
 }
 
 impl Run<'_> {
@@ -213,19 +277,20 @@ impl Run<'_> {
                 op,
                 given: &callback.settings,
             };
-            (op.run)(&mut self, &settings);
+            match op.run {
+                Work::Run(run) => run(&mut self, &settings),
+                Work::Weigh(weigh) => {
+                    if let Some(held) = self.handle.drives.first() {
+                        weigh(&mut self.change, *held, &settings);
+                    }
+                }
+            }
         }
         self.drives
             .iter()
             .zip(&self.change)
             .map(|(d, c)| d.start + c)
             .collect()
-    }
-
-    fn give(&mut self, change: f64) {
-        for i in &self.handle.drives {
-            self.change[*i] = change;
-        }
     }
 
     fn map(&mut self, value: impl Fn(&Drive, f64) -> f64) {
@@ -243,58 +308,90 @@ fn grab_point(run: &mut Run<'_>, _: &Settings<'_>) {
 }
 
 fn angle_delta(run: &mut Run<'_>, _: &Settings<'_>) {
-    let Some(arm) = run.handle.arm else {
+    let change = run.swept * run.turn;
+    let held = &run.handle.drives;
+    let Some(widest) = widest(run.drives, held) else {
         return;
     };
-    // The arm's end moves with the pointer, from where the arm ends and not
-    // from where the pointer took it, so nothing jumps at the press.
-    let end = Vec2::new(
-        arm.end.x + run.to.x - run.from.x,
-        arm.end.y + run.to.y - run.from.y,
-    );
-    let swept = wrap(screen_angle(end, arm.pivot) - screen_angle(arm.end, arm.pivot));
-    let turn = run.turn;
-    run.give(swept * turn);
+    let whole = width(&run.drives[widest]);
+    run.travel = (whole != 0.0).then(|| change / whole);
+    for i in held {
+        let drive = &run.drives[*i];
+        // An avar with a range of its own takes its share of the turn, and
+        // the widest all of it.
+        run.change[*i] = match drive.range {
+            Some(_) if whole != 0.0 => change * width(drive) / whole,
+            _ => change,
+        };
+    }
 }
 
 fn slide_delta(run: &mut Run<'_>, _: &Settings<'_>) {
-    let Some((low, high)) = run.handle.track else {
-        return;
+    let share = match run.handle.track {
+        Some(Track::Line(low, high)) => {
+            let (dx, dy) = ((high.x - low.x) as f64, (high.y - low.y) as f64);
+            let length = dx * dx + dy * dy;
+            if length <= 0.0 {
+                return;
+            }
+            let (mx, my) = (run.to.x - run.from.x, run.to.y - run.from.y);
+            (mx as f64 * dx + my as f64 * dy) / length
+        }
+        Some(Track::Arc(degrees)) => run.swept / degrees,
+        None => return,
     };
-    let (dx, dy) = ((high.x - low.x) as f64, (high.y - low.y) as f64);
-    let length = dx * dx + dy * dy;
-    if length <= 0.0 {
-        return;
-    }
-    let moved = (run.to.x - run.from.x) as f64 * dx + (run.to.y - run.from.y) as f64 * dy;
+    run.travel = Some(share);
     for i in &run.handle.drives {
-        let (low, high) = span(&run.drives[*i]);
-        run.change[*i] = moved / length * (high - low);
+        run.change[*i] = share * width(&run.drives[*i]);
     }
 }
 
-/// The avar's range as its widgets draw it: its limits, or the range the
-/// avar HUD gives it, widened to hold where it started.
+/// Where an avar is at the two ends of its widget's travel: the range the
+/// rigger gives it, else its limits, else the range the avar HUD gives it,
+/// those two widened to hold where it started. The first may be the greater.
 pub fn span(drive: &Drive) -> (f64, f64) {
-    drive.channel.range(drive.start)
+    drive
+        .range
+        .unwrap_or_else(|| drive.channel.range(drive.start))
 }
 
-fn falloff(run: &mut Run<'_>, settings: &Settings<'_>) {
+/// How far an avar goes over its widget's travel; negative for one that
+/// falls as the widget rises.
+pub fn width(drive: &Drive) -> f64 {
+    let (low, high) = span(drive);
+    high - low
+}
+
+/// Of the avars held, the one that goes furthest, and the last of those that
+/// go as far: the one a dial turns degree for degree with. Where they started
+/// has no part in it, so it is the same one all through a drag.
+pub fn widest(drives: &[Drive], held: &[usize]) -> Option<usize> {
+    let far = |i: &usize| {
+        drives.get(*i).map_or(0.0, |d| match d.range {
+            Some((low, high)) => (high - low).abs(),
+            None => d.channel.maximum - d.channel.minimum,
+        })
+    };
+    held.iter()
+        .copied()
+        .max_by(|a, b| far(a).total_cmp(&far(b)))
+}
+
+fn falloff(change: &mut [f64], held: usize, settings: &Settings<'_>) {
     let width = settings.get("width").max(0.05);
-    let Some(held) = run.handle.drives.first().copied() else {
+    let Some(whole) = change.get(held).copied() else {
         return;
     };
-    let change = run.change[held];
-    for (i, c) in run.change.iter_mut().enumerate() {
+    for (i, c) in change.iter_mut().enumerate() {
         let far = (i as f64 - held as f64) / width;
-        *c = change * (-far * far).exp();
+        *c = whole * (-far * far).exp();
     }
 }
 
-fn ramp(run: &mut Run<'_>, settings: &Settings<'_>) {
+fn ramp(change: &mut [f64], _: usize, settings: &Settings<'_>) {
     let power = settings.get("power").max(0.0);
-    let n = run.change.len() as f64;
-    for (i, c) in run.change.iter_mut().enumerate() {
+    let n = change.len() as f64;
+    for (i, c) in change.iter_mut().enumerate() {
         *c *= ((i + 1) as f64 / n).powf(power);
     }
 }
@@ -314,19 +411,33 @@ fn snap(run: &mut Run<'_>, settings: &Settings<'_>) {
 }
 
 fn clamp(run: &mut Run<'_>, _: &Settings<'_>) {
+    // The handle stops at the end of its own range, and everything it moves
+    // with it: an avar that takes a part of the change does not go on alone.
+    if let (Some(along), Some(travel)) = (run.handle.along, run.travel) {
+        let held = (along + travel).clamp(along.min(0.0), along.max(1.0)) - along;
+        let ends = run.handle.drives.iter().all(|i| run.drives[*i].ends());
+        if ends && (held - travel).abs() > 1e-12 {
+            for change in &mut run.change {
+                *change *= held / travel;
+            }
+        }
+    }
     run.map(|drive, value| {
         // An avar already past its limits is not pulled in by a drag that
         // leaves it alone.
-        if (value - drive.start).abs() > 1e-9 {
-            drive.channel.limit(value)
-        } else {
-            value
+        if (value - drive.start).abs() <= 1e-9 {
+            return value;
         }
+        let held = match drive.range {
+            Some((a, b)) => value.clamp(a.min(b), a.max(b)),
+            None => value,
+        };
+        drive.channel.limit(held)
     });
 }
 
 fn reset(run: &mut Run<'_>, _: &Settings<'_>) {
-    run.map(|drive, _| drive.channel.fallback);
+    run.map(|drive, _| drive.rest);
 }
 
 /// How close to the pointer, in pixels, the held point has to come.
@@ -488,10 +599,7 @@ fn changes(drives: &[Drive], share: &[f64]) -> Vec<f64> {
     drives
         .iter()
         .zip(share)
-        .map(|(drive, s)| {
-            let (low, high) = span(drive);
-            s * (high - low)
-        })
+        .map(|(drive, s)| s * width(drive))
         .collect()
 }
 
@@ -534,6 +642,8 @@ mod tests {
                     ..Channel::default()
                 },
                 start: 10.0,
+                range: None,
+                rest: 5.0,
             })
             .collect()
     }
@@ -548,7 +658,8 @@ mod tests {
                 pivot: Vec2::new(100.0, 100.0),
                 end: Vec2::new(200.0, 100.0),
             }),
-            track: Some((Vec2::new(0.0, 0.0), Vec2::new(150.0, 0.0))),
+            track: Some(Track::Line(Vec2::new(0.0, 0.0), Vec2::new(150.0, 0.0))),
+            along: Some(0.5),
         }
     }
 
@@ -562,23 +673,48 @@ mod tests {
     }
 
     fn run(call: &WidgetCallback, held: Vec<usize>, count: usize, to: Vec2) -> Vec<f64> {
+        run_on(call, &handle(held), &drives(count), to, 0.0)
+    }
+
+    fn run_on(
+        call: &WidgetCallback,
+        handle: &Handle,
+        drives: &[Drive],
+        to: Vec2,
+        swept: f64,
+    ) -> Vec<f64> {
         let mut scene = NullScene::new();
         let view = ViewState::default();
-        let drives = drives(count);
-        let handle = handle(held);
-        assert_eq!(refusal(call, &handle), None);
+        assert_eq!(refusal(call, handle), None);
         Run {
             scene: &mut scene,
             view: &view,
-            drives: &drives,
-            handle: &handle,
+            drives,
+            handle,
             from: Vec2::new(0.0, 0.0),
             to,
+            swept,
             turn: 1.0,
             grabbed: None,
             change: Vec::new(),
+            travel: None,
         }
         .values(call)
+    }
+
+    /// Three avars at rest with ranges of 50, 100 and 150, the second
+    /// running backwards.
+    fn ranged() -> Vec<Drive> {
+        [(-25.0, 25.0), (50.0, -50.0), (-75.0, 75.0)]
+            .into_iter()
+            .zip(drives(3))
+            .map(|(range, drive)| Drive {
+                start: 0.0,
+                range: Some(range),
+                rest: 0.0,
+                ..drive
+            })
+            .collect()
     }
 
     fn near(a: &[f64], b: &[f64]) {
@@ -599,10 +735,92 @@ mod tests {
     }
 
     #[test]
-    fn an_angle_is_swept_counter_clockwise_from_the_arm() {
+    fn an_angle_goes_to_every_avar_held() {
         let call = callback("drag", &["angleDelta"], &[]);
-        // The arm's end goes from right of the pivot to straight up.
-        near(&run(&call, vec![0], 1, Vec2::new(-100.0, -100.0)), &[100.0]);
+        let to = Vec2::new(0.0, 0.0);
+        let values = run_on(&call, &handle(vec![0, 1]), &drives(3), to, 200.0);
+        near(&values, &[210.0, 210.0, 10.0]);
+    }
+
+    #[test]
+    fn avars_with_ranges_each_take_their_own_share() {
+        let held = handle(vec![0, 1, 2]);
+        // A third of the way along the track.
+        let to = Vec2::new(50.0, 0.0);
+        let call = callback("drag", &["slideDelta"], &[]);
+        let third = [50.0 / 3.0, -100.0 / 3.0, 50.0];
+        near(&run_on(&call, &held, &ranged(), to, 0.0), &third);
+        // A turn: the widest takes all of it.
+        let call = callback("drag", &["angleDelta"], &[]);
+        near(&run_on(&call, &held, &ranged(), to, 50.0), &third);
+        // Off the end, each stops at its own range and not at the avar's
+        // limits, which are wider for the first two.
+        let call = callback("drag", &["slideDelta", "clamp"], &[]);
+        let far = Vec2::new(500.0, 0.0);
+        near(
+            &run_on(&call, &held, &ranged(), far, 0.0),
+            &[25.0, -50.0, 75.0],
+        );
+        // And never past the limits, however wide the range is.
+        let mut wide = ranged();
+        wide[0].range = Some((-500.0, 500.0));
+        near(&run_on(&call, &held, &wide, far, 0.0), &[75.0, -50.0, 75.0]);
+        // A weighted avar stops with the handle, short of its own end, and
+        // goes on when nothing holds it.
+        let call = callback("drag", &["slideDelta", "ramp", "clamp"], &[]);
+        near(
+            &run_on(&call, &held, &ranged(), far, 0.0),
+            &[25.0 / 3.0, -100.0 / 3.0, 75.0],
+        );
+        let call = callback("drag", &["slideDelta", "ramp"], &[]);
+        let loose = run_on(&call, &held, &ranged(), far, 0.0);
+        assert!(loose[0] > 25.0 && loose[2] > 75.0, "{loose:?}");
+    }
+
+    #[test]
+    fn a_handle_past_its_end_is_not_pulled_in() {
+        let past = Handle {
+            along: Some(1.2),
+            ..handle(vec![2])
+        };
+        let mut avars = ranged();
+        avars[2].start = 105.0;
+        let call = callback("drag", &["slideDelta", "clamp"], &[]);
+        // Further out it stays, and back in it comes.
+        let out = run_on(&call, &past, &avars, Vec2::new(30.0, 0.0), 0.0);
+        near(&out, &[0.0, 0.0, 105.0]);
+        let back = run_on(&call, &past, &avars, Vec2::new(-60.0, 0.0), 0.0);
+        near(&back, &[0.0, 0.0, 45.0]);
+    }
+
+    #[test]
+    fn a_track_can_go_round() {
+        let round = Handle {
+            track: Some(Track::Arc(-270.0)),
+            ..handle(vec![2])
+        };
+        let call = callback("drag", &["slideDelta"], &[]);
+        let to = Vec2::new(0.0, 0.0);
+        // Clockwise is up the range, and half the arc half the range.
+        near(
+            &run_on(&call, &round, &ranged(), to, -135.0),
+            &[0.0, 0.0, 75.0],
+        );
+    }
+
+    #[test]
+    fn weights_are_what_a_whole_change_comes_to() {
+        near(&weights(None, &drives(2)), &[1.0, 1.0]);
+        let call = callback("drag", &["slideDelta", "ramp", "clamp"], &[]);
+        let thirds = [1.0 / 3.0, 2.0 / 3.0, 1.0];
+        near(&weights(Some(&call), &drives(3)), &thirds);
+        // The same angle is twice the share of half the range.
+        let mut avars = drives(2);
+        (avars[0].channel.minimum, avars[0].channel.maximum) = (-25.0, 50.0);
+        let call = callback("drag", &["angleDelta"], &[]);
+        near(&weights(Some(&call), &avars), &[2.0, 1.0]);
+        // Ranges say what each takes.
+        near(&weights(Some(&call), &ranged()), &[1.0; 3]);
     }
 
     #[test]
@@ -637,7 +855,7 @@ mod tests {
     }
 
     #[test]
-    fn a_click_resets_every_avar() {
+    fn a_click_puts_every_avar_where_the_widget_rests() {
         let call = callback("click", &["reset"], &[]);
         near(&run(&call, vec![0], 3, Vec2::new(0.0, 0.0)), &[5.0; 3]);
     }

@@ -955,6 +955,7 @@ pub struct ovrig_widget_t {
     pub owner: ovrig_path_id_t,
     pub own_guide: bool,
     pub visible: bool,
+    pub has_default: bool,
     pub kind: ovrig_str_t,
     pub space: ovrig_str_t,
     pub anchor: ovrig_str_t,
@@ -969,6 +970,9 @@ pub struct ovrig_widget_t {
     pub drives: *const ovrig_path_id_t,
     pub drive_count: u32,
     pub callback_count: u32,
+    pub drive_ranges: *const f64,
+    pub range: [f64; 2],
+    pub rest: f64,
     pub problem: ovrig_str_t,
 }
 
@@ -3075,7 +3079,7 @@ mod tests {
         assert_eq!(std::mem::size_of::<ovrig_touch_region_t>(), 80);
         assert_eq!(std::mem::size_of::<ovrig_touch_mesh_t>(), 56);
         assert_eq!(std::mem::size_of::<ovrig_guide_line_t>(), 32);
-        assert_eq!(std::mem::size_of::<ovrig_widget_t>(), 216);
+        assert_eq!(std::mem::size_of::<ovrig_widget_t>(), 248);
         assert_eq!(std::mem::size_of::<ovrig_widget_setting_t>(), 24);
         assert_eq!(std::mem::size_of::<ovrig_widget_callback_t>(), 56);
         assert_eq!(std::mem::size_of::<ovrig_touch_hit_t>(), 24);

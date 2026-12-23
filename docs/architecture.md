@@ -1069,8 +1069,8 @@ only way to add to either:
 
 * `widgets::kinds`: what draws it. `guide` is its guide shape in the scene,
   hidden by what is in front as a control's wire is; `curve` a line with a
-  knot a source; `dial` an arc about a source; `slider` a track; `faders` a
-  track an avar. A kind lays out handles, each with the avars it holds, its
+  knot a source; `dial` an arc about a source, or a knob; `slider` a track;
+  `faders` a track an avar. A kind lays out handles, each with the avars it holds, its
   reach and what a drag on it is measured by, and the marks that draw it.
 * `widgets::ops`: what a drag does, a list run in order. The first reads the
   gesture (`grabPoint`, `angleDelta`, `slideDelta`) and the rest map the
@@ -1080,6 +1080,15 @@ only way to add to either:
 A kind or an op that is not registered, a target that is no avar and anything
 else that stops a drag leaves the widget drawn and is said in the viewport,
 once for each and again when the drag is tried.
+
+A widget has a value of its own, on the range the rigger gives it
+(`rigExec:widget:range`) and resting at its default, and each avar goes over a
+range of its own as the widget does (`rigExec:widget:driveRanges`, else its
+limits). The value is not kept anywhere. `widgets::kinds::level` works it out
+from where the avars are, each weighted by how much of a change the drag's ops
+give it, so a key set on one avar in the graph editor moves the widget, and
+avars that disagree show the value that fits them best. A drag changes every
+avar from where it is, so what one was given of its own is kept.
 
 `grabPoint` keeps the point taken hold of under the pointer, whatever the rig
 between the avars and that point does. It asks the rig: each avar is nudged

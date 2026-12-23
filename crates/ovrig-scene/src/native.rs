@@ -666,6 +666,12 @@ fn widget_from(raw: &sys::ovrig_widget_t) -> Widget {
                 .iter()
                 .map(|id| PathId(*id))
                 .collect(),
+            drive_ranges: copied(raw.drive_ranges.cast::<[f64; 2]>(), raw.drive_count)
+                .iter()
+                .map(|r| (r[0], r[1]))
+                .collect(),
+            range: (raw.range[0], raw.range[1]),
+            rest: raw.has_default.then_some(raw.rest),
             callbacks: Vec::new(),
             problem: raw.problem.to_string_lossy(),
         }

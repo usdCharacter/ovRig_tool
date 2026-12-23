@@ -591,6 +591,7 @@ typedef struct ovrig_widget {
      * ovrig_scene_guide_lines draws. */
     bool own_guide;
     bool visible;       /* at the scene time, by what is above it */
+    bool has_default;   /* rest is authored */
     ovrig_str_t kind;   /* rigExec:widget:kind: guide, curve, dial, ... */
     ovrig_str_t space;  /* rigExec:widget:space: frame or screen */
     ovrig_str_t anchor; /* rigExec:widget:anchor: topLeft .. bottomRight */
@@ -608,6 +609,12 @@ typedef struct ovrig_widget {
     const ovrig_path_id_t *drives;
     uint32_t drive_count;
     uint32_t callback_count;
+    /* rigExec:widget:driveRanges: where each drive is at the two ends of the
+     * widget's travel, a low and a high for each. NULL when unauthored: the
+     * avars' own limits. */
+    const double *drive_ranges;
+    double range[2]; /* rigExec:widget:range: its value at the two ends */
+    double rest;     /* rigExec:widget:default, with has_default */
     /* Why it cannot be dragged, from what the stage says; empty when it
      * can. */
     ovrig_str_t problem;
