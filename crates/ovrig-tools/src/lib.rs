@@ -43,6 +43,7 @@ pub mod space_switch;
 pub mod subsets;
 pub mod touch_pose;
 pub mod weights;
+pub mod widgets;
 
 /// A tool's catalogue entry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -267,7 +268,8 @@ impl Tool for Planned {
 /// them, so the graph editor and the node graph, which cover the viewport
 /// while they are open, come first, then the picker, the avar HUD and the layer stack,
 /// whose panels sit over the scene, then the motion trails, whose dots
-/// are small things in front of the character, then the control wires,
+/// are small things in front of the character, then the widgets a rig
+/// brings, which take taps and drags, then the control wires,
 /// which take taps on a wire, then touch posing, which takes taps on
 /// the character and watches drags start, then the lists a drag scrolls
 /// (the shape editor's, the exec stack's, the deformers', the profiler's
@@ -283,6 +285,7 @@ pub fn catalogue() -> Vec<Box<dyn Tool>> {
         avar::tool(),
         anim_layers::tool(),
         onion_skin::tool(),
+        widgets::tool(),
         control_wires::tool(),
         touch_pose::tool(),
         weights::tool(),

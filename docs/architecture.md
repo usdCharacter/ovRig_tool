@@ -1047,6 +1047,66 @@ purpose, a rig's in its pose. A hidden
 segment is neither drawn nor picked. The rays are cast again only when the
 camera, the wires or the published pose change.
 
+## Widgets
+
+A rig can bring its own handles. A `RigExecWidget` prim says what to draw,
+what it moves with (`guide:source`), which avars it drives and which ops a
+drag runs, and a control with `RigExecWidgetAPI` applied gives its own guide
+shape a drag. usdRig's `docs/specs/viewport-widgets.md` is the schema's
+contract. `ovrigScene` reads them (`libs/ovrigScene/src/widgets.cpp`,
+`ovrig_scene_widget_count` and the calls beside it) and
+`ovrig-tools::widgets` draws and drags them, in Animate and Rig: Rig.
+
+The composed stage is all that is read. Which layer or arc brought a widget is
+never asked, so payloads, references, a prim authored in place and a flat file
+give the same handles (`libs/tests/testOvrigWidgets.cpp`), and a widget behind
+an unloaded payload is not there. The reader holds the schema's defaults
+itself, so a stage reads the same when the RigExec schema on the plugin path
+is older than the widget types.
+
+Two registries of names give a widget its behaviour, and registering is the
+only way to add to either:
+
+* `widgets::kinds`: what draws it. `guide` is its guide shape in the scene,
+  hidden by what is in front as a control's wire is; `curve` a line with a
+  knot a source; `dial` an arc about a source, or a knob; `slider` a track;
+  `faders` a track an avar. A kind lays out handles, each with the avars it holds, its
+  reach and what a drag on it is measured by, and the marks that draw it.
+* `widgets::ops`: what a drag does, a list run in order. The first reads the
+  gesture (`grabPoint`, `angleDelta`, `slideDelta`) and the rest map the
+  change (`falloff`, `ramp`, `snap`, `clamp`, `reset`). A list that cannot run
+  whole does not run, since part of it would give a wrong value.
+
+A kind or an op that is not registered, a target that is no avar and anything
+else that stops a drag leaves the widget drawn and is said in the viewport,
+once for each and again when the drag is tried.
+
+A widget has a value of its own, on the range the rigger gives it
+(`rigExec:widget:range`) and resting at its default, and each avar goes over a
+range of its own as the widget does (`rigExec:widget:driveRanges`, else its
+limits). The value is not kept anywhere. `widgets::kinds::level` works it out
+from where the avars are, each weighted by how much of a change the drag's ops
+give it, so a key set on one avar in the graph editor moves the widget, and
+avars that disagree show the value that fits them best. A drag changes every
+avar from where it is, so what one was given of its own is kept.
+
+`grabPoint` keeps the point taken hold of under the pointer, whatever the rig
+between the avars and that point does. It asks the rig: each avar is nudged
+through the overrides, the frame that carries the point is read back
+(`ovrig_scene_posed_frame`) and the values step toward the pointer by damped
+least squares. Each pose seen on the way corrects the rates, so a move costs a
+pose or two and not one an avar, and ten at most; the next move goes on from
+there. On the biped, with three avars turning the upper arm from a handle at
+the wrist, a move costs 12 ms where the gizmo's costs 2 ms, on two cores of a
+cloud machine. `angleDelta` asks the rig which way an avar turns, so a dial
+follows the pointer from either side.
+
+A drag is previewed through the overrides and lands as one undo step on the
+commit thread, as the gizmo's does. A tap or a drag selects the widget's
+owner, the control above it, so the gizmo's handles come to lie over some
+widgets: a knob or a track under one still has the drag, and a wire gives
+way. The marking menu opened on a widget is its owner's.
+
 ## Touch Pose
 
 In Animate, `ovrig-tools::touch_pose` makes the character itself a picker.

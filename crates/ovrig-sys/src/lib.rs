@@ -947,6 +947,55 @@ pub struct ovrig_guide_line_t {
     pub count: u32,
 }
 
+/// A viewport widget (`ovrig_widget_t`).
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct ovrig_widget_t {
+    pub prim: ovrig_path_id_t,
+    pub owner: ovrig_path_id_t,
+    pub own_guide: bool,
+    pub visible: bool,
+    pub has_default: bool,
+    pub kind: ovrig_str_t,
+    pub space: ovrig_str_t,
+    pub anchor: ovrig_str_t,
+    pub text: ovrig_str_t,
+    pub position: [f32; 2],
+    pub size: [f32; 2],
+    pub rgba: [f32; 4],
+    pub offset: [f64; 3],
+    pub scale: [f64; 3],
+    pub sources: *const ovrig_path_id_t,
+    pub source_count: u32,
+    pub drives: *const ovrig_path_id_t,
+    pub drive_count: u32,
+    pub callback_count: u32,
+    pub drive_ranges: *const f64,
+    pub range: [f64; 2],
+    pub rest: f64,
+    pub problem: ovrig_str_t,
+}
+
+/// One number an op reads (`ovrig_widget_setting_t`).
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct ovrig_widget_setting_t {
+    pub name: ovrig_str_t,
+    pub value: f64,
+}
+
+/// What answers a gesture on a widget (`ovrig_widget_callback_t`).
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct ovrig_widget_callback_t {
+    pub prim: ovrig_path_id_t,
+    pub event: ovrig_str_t,
+    pub ops: *const ovrig_str_t,
+    pub op_count: u32,
+    pub settings: *const ovrig_widget_setting_t,
+    pub setting_count: u32,
+}
+
 /// The face a ray met first (`ovrig_touch_hit_t`).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
@@ -2213,6 +2262,38 @@ extern "C" {
         capacity: u32,
         out_count: *mut u32,
     ) -> ovrig_status_t;
+    pub fn ovrig_scene_widget_count(
+        scene: *mut ovrig_scene_t,
+        out_count: *mut u32,
+    ) -> ovrig_status_t;
+    pub fn ovrig_scene_widget(
+        scene: *mut ovrig_scene_t,
+        widget: u32,
+        out_widget: *mut ovrig_widget_t,
+    ) -> ovrig_status_t;
+    pub fn ovrig_scene_widget_callback(
+        scene: *mut ovrig_scene_t,
+        widget: u32,
+        callback: u32,
+        out_callback: *mut ovrig_widget_callback_t,
+    ) -> ovrig_status_t;
+    pub fn ovrig_scene_widget_lines(
+        scene: *mut ovrig_scene_t,
+        out_lines: *mut ovrig_guide_line_t,
+        capacity: u32,
+        out_count: *mut u32,
+    ) -> ovrig_status_t;
+    pub fn ovrig_scene_widget_points(
+        scene: *mut ovrig_scene_t,
+        out_xyz: *mut f32,
+        capacity: u32,
+        out_count: *mut u32,
+    ) -> ovrig_status_t;
+    pub fn ovrig_scene_posed_frame(
+        scene: *mut ovrig_scene_t,
+        prim: ovrig_path_id_t,
+        out_world: *mut f64,
+    ) -> ovrig_status_t;
     pub fn ovrig_scene_touch_meshes(
         scene: *mut ovrig_scene_t,
         out_meshes: *mut ovrig_touch_mesh_t,
@@ -2998,6 +3079,9 @@ mod tests {
         assert_eq!(std::mem::size_of::<ovrig_touch_region_t>(), 80);
         assert_eq!(std::mem::size_of::<ovrig_touch_mesh_t>(), 56);
         assert_eq!(std::mem::size_of::<ovrig_guide_line_t>(), 32);
+        assert_eq!(std::mem::size_of::<ovrig_widget_t>(), 248);
+        assert_eq!(std::mem::size_of::<ovrig_widget_setting_t>(), 24);
+        assert_eq!(std::mem::size_of::<ovrig_widget_callback_t>(), 56);
         assert_eq!(std::mem::size_of::<ovrig_touch_hit_t>(), 24);
         assert_eq!(std::mem::size_of::<ovrig_touch_face_t>(), 24);
         assert_eq!(std::mem::size_of::<ovrig_anim_layer_t>(), 56);

@@ -576,6 +576,92 @@ OVRIG_API ovrig_status_t ovrig_scene_guide_points(ovrig_scene_t *scene,
                                                   uint32_t capacity,
                                                   uint32_t *out_count);
 
+/* ---- Viewport widgets -------------------------------------------------- */
+
+/* The handles a rig brings with it: RigExecWidget prims, and controls with
+ * RigExecWidgetAPI applied, read from the composed stage as plain records.
+ * How they were composed is never asked. Strings and arrays stay valid until
+ * the next ovrig_scene_widget_count. */
+
+typedef struct ovrig_widget {
+    ovrig_path_id_t prim;
+    /* The nearest RigExecControl at or above prim: what a pick selects. */
+    ovrig_path_id_t owner;
+    /* prim is a control, and the drag is on its own guide shape, which
+     * ovrig_scene_guide_lines draws. */
+    bool own_guide;
+    bool visible;       /* at the scene time, by what is above it */
+    bool has_default;   /* rest is authored */
+    ovrig_str_t kind;   /* rigExec:widget:kind: guide, curve, dial, ... */
+    ovrig_str_t space;  /* rigExec:widget:space: frame or screen */
+    ovrig_str_t anchor; /* rigExec:widget:anchor: topLeft .. bottomRight */
+    ovrig_str_t text;   /* ui:text, may be empty */
+    float position[2];  /* ui:position, points in from the anchor */
+    float size[2];      /* ui:size, points */
+    float rgba[4];      /* guide:displayColor and opacity, scene time */
+    double offset[3];   /* guide:offset, in the first source's frame */
+    double scale[3];    /* guide:scaleX, scaleY, scaleZ */
+    /* The controls and joints whose evaluated frames place it, in order:
+     * guide:source, or the owner. Never empty. */
+    const ovrig_path_id_t *sources;
+    uint32_t source_count;
+    /* The avar attributes a drag edits, in order. */
+    const ovrig_path_id_t *drives;
+    uint32_t drive_count;
+    uint32_t callback_count;
+    /* rigExec:widget:driveRanges: where each drive is at the two ends of the
+     * widget's travel, a low and a high for each. NULL when unauthored: the
+     * avars' own limits. */
+    const double *drive_ranges;
+    double range[2]; /* rigExec:widget:range: its value at the two ends */
+    double rest;     /* rigExec:widget:default, with has_default */
+    /* Why it cannot be dragged, from what the stage says; empty when it
+     * can. */
+    ovrig_str_t problem;
+} ovrig_widget_t;
+
+typedef struct ovrig_widget_setting {
+    ovrig_str_t name; /* "falloff:width" for inputs:falloff:width */
+    double value;
+} ovrig_widget_setting_t;
+
+typedef struct ovrig_widget_callback {
+    ovrig_path_id_t prim;
+    ovrig_str_t event; /* rigExec:callback:event: drag or click */
+    const ovrig_str_t *ops;
+    uint32_t op_count;
+    const ovrig_widget_setting_t *settings;
+    uint32_t setting_count;
+} ovrig_widget_callback_t;
+
+/* Reads the stage's widgets again when it changed since the last call. */
+OVRIG_API ovrig_status_t ovrig_scene_widget_count(ovrig_scene_t *scene,
+                                                  uint32_t *out_count);
+OVRIG_API ovrig_status_t ovrig_scene_widget(ovrig_scene_t *scene,
+                                            uint32_t widget,
+                                            ovrig_widget_t *out_widget);
+OVRIG_API ovrig_status_t ovrig_scene_widget_callback(
+    ovrig_scene_t *scene, uint32_t widget, uint32_t callback,
+    ovrig_widget_callback_t *out_callback);
+
+/* The wire lines of the visible widgets of the guide kind, as
+ * ovrig_scene_guide_lines gives a control's: control is the widget prim, and
+ * the points are in its first source's frame. */
+OVRIG_API ovrig_status_t ovrig_scene_widget_lines(ovrig_scene_t *scene,
+                                                  ovrig_guide_line_t *out_lines,
+                                                  uint32_t capacity,
+                                                  uint32_t *out_count);
+OVRIG_API ovrig_status_t ovrig_scene_widget_points(ovrig_scene_t *scene,
+                                                   float *out_xyz,
+                                                   uint32_t capacity,
+                                                   uint32_t *out_count);
+
+/* The evaluated world frame of a control or a joint at the scene time,
+ * previews included, as sixteen numbers, row-major for row vectors. */
+OVRIG_API ovrig_status_t ovrig_scene_posed_frame(ovrig_scene_t *scene,
+                                                 ovrig_path_id_t prim,
+                                                 double *out_world);
+
 typedef struct ovrig_touch_hit {
     ovrig_path_id_t mesh;   /* the touch mesh the ray met first */
     ovrig_path_id_t region; /* the region of the face it met, or

@@ -157,6 +157,39 @@ Connected(const UsdAttribute &attr, UsdTimeCode time, V *out)
 
 } // namespace
 
+bool
+GuideVisible(const UsdPrim &prim, UsdTimeCode time)
+{
+    return prim && UsdGeomImageable(prim).ComputeVisibility(time) !=
+                       UsdGeomTokens->invisible;
+}
+
+GfVec4f
+GuideColour(const UsdPrim &prim, UsdTimeCode time)
+{
+    const Tokens &t = T();
+    GfVec3f color(1.0f, 0.85f, 0.2f);
+    const UsdAttribute colorAttr = prim.GetAttribute(t.color);
+    if (!Connected(colorAttr, time, &color) && colorAttr) {
+        colorAttr.Get(&color, time);
+    }
+    float opacity = 1.0f;
+    const UsdAttribute opacityAttr = prim.GetAttribute(t.opacity);
+    double source = 1.0;
+    if (Connected(opacityAttr, time, &source)) {
+        bool invert = false;
+        float floor = 0.15f;
+        Read(prim, t.invert, &invert);
+        Read(prim, t.floor, &floor);
+        const double v = invert ? 1.0 - source : source;
+        opacity = std::max(float(std::clamp(v, 0.0, 1.0)), floor);
+    } else if (opacityAttr) {
+        opacityAttr.Get(&opacity, time);
+    }
+    return GfVec4f(color[0], color[1], color[2],
+                   std::clamp(opacity, 0.0f, 1.0f));
+}
+
 void
 GuideIndex::Build(const std::vector<UsdPrim> &controls)
 {
@@ -239,7 +272,6 @@ GuideIndex::Build(const std::vector<UsdPrim> &controls)
 void
 GuideIndex::Lines(UsdTimeCode time, std::vector<GuideLine> *lines) const
 {
-    const Tokens &t = T();
     lines->clear();
     for (const Control &control : _controls) {
         const UsdPrim &prim = control.prim;
@@ -247,28 +279,10 @@ GuideIndex::Lines(UsdTimeCode time, std::vector<GuideLine> *lines) const
                          UsdGeomTokens->invisible) {
             continue;
         }
-        GfVec3f color(1.0f, 0.85f, 0.2f);
-        const UsdAttribute colorAttr = prim.GetAttribute(t.color);
-        if (!Connected(colorAttr, time, &color) && colorAttr) {
-            colorAttr.Get(&color, time);
-        }
-        float opacity = 1.0f;
-        const UsdAttribute opacityAttr = prim.GetAttribute(t.opacity);
-        double source = 1.0;
-        if (Connected(opacityAttr, time, &source)) {
-            bool invert = false;
-            float floor = 0.15f;
-            Read(prim, t.invert, &invert);
-            Read(prim, t.floor, &floor);
-            const double v = invert ? 1.0 - source : source;
-            opacity = std::max(float(std::clamp(v, 0.0, 1.0)), floor);
-        } else if (opacityAttr) {
-            opacityAttr.Get(&opacity, time);
-        }
+        const GfVec4f colour = GuideColour(prim, time);
         for (uint32_t i = 0; i < control.lineCount; ++i) {
             GuideLine line = _lines[control.firstLine + i];
-            line.rgba = GfVec4f(color[0], color[1], color[2],
-                                std::clamp(opacity, 0.0f, 1.0f));
+            line.rgba = colour;
             lines->push_back(line);
         }
     }

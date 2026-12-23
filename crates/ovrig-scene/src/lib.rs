@@ -18,7 +18,7 @@ use ovrig_types::{
     PropertyInfo, Result, Rgba, RigRole, RootAssets, SkinLayout, SpaceSwitch, StackArc,
     StackOpinion, Status, Subset, SubsetEdit, SubsetElement, SurfaceReach, TextError, TextLayer,
     TimeRange, TouchFace, TouchHit, TouchMesh, TouchRegion, ValueSource, Vec2, WeightEdit,
-    WeightKind, WeightNode,
+    WeightKind, WeightNode, Widget,
 };
 use std::collections::HashMap;
 
@@ -692,6 +692,26 @@ pub trait Scene {
         Vec::new()
     }
 
+    /// The handles the stage's rigs bring with them, in stage order: what
+    /// each draws, moves with, drives and runs. They come from the composed
+    /// stage alone, however it was composed.
+    fn widgets(&mut self) -> Vec<Widget> {
+        Vec::new()
+    }
+
+    /// The wire of each visible widget of the guide kind, as
+    /// [`Scene::guide_lines`] gives a control's, in its first source's
+    /// frame; `control` is the widget.
+    fn widget_lines(&mut self) -> Vec<GuideLine> {
+        Vec::new()
+    }
+
+    /// The posed world frame of a control or a joint at the current time,
+    /// previews included. `None` for any other prim.
+    fn posed_world(&mut self, prim: PathId) -> Option<Matrix4> {
+        self.control_frame(prim).ok().map(|frame| frame.world)
+    }
+
     /// The touch mesh face a world ray meets first, either side of the
     /// surface; `None` when it meets no touch mesh, or a drawn mesh without
     /// touch regions (a prop in front of the skin) first.
@@ -1317,6 +1337,10 @@ pub struct NullScene {
     pub curve_previews: Vec<(PathId, CurveEdit)>,
     cache: HashMap<i64, FrameState>,
     pickers: Vec<Picker>,
+    /// The widgets, none until a test puts them here.
+    pub widgets: Vec<Widget>,
+    /// Their wires.
+    pub widget_lines: Vec<GuideLine>,
     hidden: bool,
     limb: Limb,
     space_switch: SpaceSwitch,
@@ -1655,6 +1679,8 @@ impl NullScene {
             curve_previews: Vec::new(),
             cache: HashMap::new(),
             pickers: Vec::new(),
+            widgets: Vec::new(),
+            widget_lines: Vec::new(),
             hidden: false,
             limb: Limb::default(),
             space_switch: SpaceSwitch::default(),
@@ -4048,6 +4074,14 @@ impl Scene for NullScene {
 
     fn bounds(&mut self) -> Option<(math::Vec3, math::Vec3)> {
         self.drawn
+    }
+
+    fn widgets(&mut self) -> Vec<Widget> {
+        self.widgets.clone()
+    }
+
+    fn widget_lines(&mut self) -> Vec<GuideLine> {
+        self.widget_lines.clone()
     }
 
     fn guide_lines(&mut self) -> Vec<GuideLine> {

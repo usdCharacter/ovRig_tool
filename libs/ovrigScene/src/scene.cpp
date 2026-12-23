@@ -28,6 +28,7 @@
 #include "subsets.h"
 #include "surface.h"
 #include "weights.h"
+#include "widgets.h"
 
 #include "rigExec/api/bakedProgram.h"
 #include "rigExec/api/frameReader.h"
@@ -381,6 +382,22 @@ struct Picker {
     std::string label;
     std::vector<PickerPanel> panels;
     std::vector<PickerButton> buttons;
+};
+
+// A callback of a widget with the views its record points into.
+struct WidgetCallbackRecord {
+    ovrig_path_id_t prim = 0;
+    std::vector<ovrig_str_t> ops;
+    std::vector<ovrig_widget_setting_t> settings;
+};
+
+struct WidgetRecord {
+    ovrig::Widget widget;
+    ovrig_path_id_t prim = 0;
+    ovrig_path_id_t owner = 0;
+    std::vector<ovrig_path_id_t> sources;
+    std::vector<ovrig_path_id_t> drives;
+    std::vector<WidgetCallbackRecord> callbacks;
 };
 
 } // namespace ovrig_scene_detail
@@ -866,6 +883,10 @@ struct ovrig_scene : public TfWeakBase {
     // Control wires, read again after any change.
     ovrig::GuideIndex guides;
     bool guidesStale = true;
+    std::vector<WidgetRecord> widgets;
+    ovrig::GuideIndex widgetGuides;
+    std::vector<ovrig::GuideLine> widgetLines;
+    bool widgetsStale = true;
     std::vector<ovrig::GuideLine> guideLines;
 
     // Trades the displayed packet's arrays with a parked one's. The spans
@@ -1061,6 +1082,7 @@ struct ovrig_scene : public TfWeakBase {
                           const UsdStageWeakPtr &)
     {
         MarkStale();
+        widgetsStale = true;
         pickersStale = true;
         guidesStale = true;
         limbsStale = true;
@@ -1975,6 +1997,48 @@ struct ovrig_scene : public TfWeakBase {
         const UsdAttribute attr = UsdGeomImageable(prim).GetVisibilityAttr();
         return attr && attr.Get(&visibility, UsdTimeCode(time)) &&
                visibility == UsdGeomTokens->invisible;
+    }
+
+    // Every widget on the stage, with ids for its paths and views for its
+    // strings.
+    void ReadWidgets()
+    {
+        widgets.clear();
+        widgetsStale = false;
+        std::vector<UsdPrim> wired;
+        for (ovrig::Widget &widget : ovrig::ReadWidgets(stage)) {
+            if (widget.kind == "guide" && !widget.ownGuide) {
+                wired.push_back(widget.prim);
+            }
+            WidgetRecord record;
+            record.widget = std::move(widget);
+            widgets.push_back(std::move(record));
+        }
+        widgetGuides.Build(wired);
+        // Views last: moving a short string moves its characters.
+        for (WidgetRecord &record : widgets) {
+            const ovrig::Widget &w = record.widget;
+            record.prim = InternPath(w.prim.GetPath());
+            record.owner = InternPath(w.owner);
+            for (const SdfPath &path : w.sources) {
+                record.sources.push_back(InternPath(path));
+            }
+            for (const SdfPath &path : w.drives) {
+                record.drives.push_back(InternPath(path));
+            }
+            for (const ovrig::WidgetCallback &callback : w.callbacks) {
+                WidgetCallbackRecord raw;
+                raw.prim = InternPath(callback.prim);
+                for (const std::string &op : callback.ops) {
+                    raw.ops.push_back(View(op));
+                }
+                for (const auto &setting : callback.settings) {
+                    raw.settings.push_back(
+                        {View(setting.first), setting.second});
+                }
+                record.callbacks.push_back(std::move(raw));
+            }
+        }
     }
 
     // Every RigExecPicker on the stage, by schema, in ui:order.
@@ -5928,6 +5992,168 @@ ovrig_scene_guide_points(ovrig_scene_t *scene, float *out_xyz,
     }
     *out_count = uint32_t(points.size());
     return OVRIG_OK;
+}
+
+ovrig_status_t
+ovrig_scene_widget_count(ovrig_scene_t *scene, uint32_t *out_count)
+{
+    if (!scene || !out_count) {
+        return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_scene_widget_count: null");
+    }
+    if (scene->widgetsStale) {
+        scene->ReadWidgets();
+    }
+    *out_count = uint32_t(scene->widgets.size());
+    return OVRIG_OK;
+}
+
+ovrig_status_t
+ovrig_scene_widget(ovrig_scene_t *scene, uint32_t widget,
+                   ovrig_widget_t *out_widget)
+{
+    if (!scene || !out_widget) {
+        return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_scene_widget: null");
+    }
+    if (widget >= scene->widgets.size()) {
+        return Fail(OVRIG_NOT_FOUND, "ovrig_scene_widget: no such widget");
+    }
+    const WidgetRecord &record = scene->widgets[widget];
+    const ovrig::Widget &w = record.widget;
+    const UsdTimeCode time(scene->time);
+    ovrig_widget_t raw{};
+    raw.prim = record.prim;
+    raw.owner = record.owner;
+    raw.own_guide = w.ownGuide;
+    raw.visible = ovrig::GuideVisible(w.prim, time);
+    raw.kind = View(w.kind);
+    raw.space = View(w.space);
+    raw.anchor = View(w.anchor);
+    raw.text = View(w.text);
+    const GfVec4f colour =
+        w.prim ? ovrig::GuideColour(w.prim, time) : GfVec4f(1.0f);
+    for (int k = 0; k < 2; ++k) {
+        raw.position[k] = w.position[k];
+        raw.size[k] = w.size[k];
+    }
+    for (int k = 0; k < 4; ++k) {
+        raw.rgba[k] = colour[k];
+    }
+    for (int k = 0; k < 3; ++k) {
+        raw.offset[k] = w.offset[k];
+        raw.scale[k] = w.scale[k];
+    }
+    raw.sources = record.sources.data();
+    raw.source_count = uint32_t(record.sources.size());
+    raw.drives = record.drives.data();
+    raw.drive_count = uint32_t(record.drives.size());
+    raw.callback_count = uint32_t(record.callbacks.size());
+    raw.drive_ranges =
+        w.driveRanges.empty() ? nullptr : w.driveRanges.data()->data();
+    raw.range[0] = w.range[0];
+    raw.range[1] = w.range[1];
+    raw.has_default = w.rest.has_value();
+    raw.rest = w.rest.value_or(0.0);
+    raw.problem = View(w.problem);
+    *out_widget = raw;
+    return OVRIG_OK;
+}
+
+ovrig_status_t
+ovrig_scene_widget_callback(ovrig_scene_t *scene, uint32_t widget,
+                            uint32_t callback,
+                            ovrig_widget_callback_t *out_callback)
+{
+    if (!scene || !out_callback) {
+        return Fail(OVRIG_INVALID_ARGUMENT,
+                    "ovrig_scene_widget_callback: null");
+    }
+    if (widget >= scene->widgets.size() ||
+        callback >= scene->widgets[widget].callbacks.size()) {
+        return Fail(OVRIG_NOT_FOUND,
+                    "ovrig_scene_widget_callback: no such callback");
+    }
+    const WidgetRecord &record = scene->widgets[widget];
+    const WidgetCallbackRecord &c = record.callbacks[callback];
+    ovrig_widget_callback_t raw{};
+    raw.prim = c.prim;
+    raw.event = View(record.widget.callbacks[callback].event);
+    raw.ops = c.ops.data();
+    raw.op_count = uint32_t(c.ops.size());
+    raw.settings = c.settings.data();
+    raw.setting_count = uint32_t(c.settings.size());
+    *out_callback = raw;
+    return OVRIG_OK;
+}
+
+ovrig_status_t
+ovrig_scene_widget_lines(ovrig_scene_t *scene, ovrig_guide_line_t *out_lines,
+                         uint32_t capacity, uint32_t *out_count)
+{
+    if (!scene || !out_count || (capacity && !out_lines)) {
+        return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_scene_widget_lines: null");
+    }
+    if (scene->widgetsStale) {
+        scene->ReadWidgets();
+    }
+    scene->widgetGuides.Lines(UsdTimeCode(scene->time), &scene->widgetLines);
+    const std::vector<ovrig::GuideLine> &lines = scene->widgetLines;
+    for (size_t i = 0; i < std::min<size_t>(lines.size(), capacity); ++i) {
+        const ovrig::GuideLine &line = lines[i];
+        out_lines[i] = ovrig_guide_line_t{
+            scene->InternPath(line.control),
+            {line.rgba[0], line.rgba[1], line.rgba[2], line.rgba[3]},
+            line.first,
+            line.count};
+    }
+    *out_count = uint32_t(lines.size());
+    return OVRIG_OK;
+}
+
+ovrig_status_t
+ovrig_scene_widget_points(ovrig_scene_t *scene, float *out_xyz,
+                          uint32_t capacity, uint32_t *out_count)
+{
+    if (!scene || !out_count || (capacity && !out_xyz)) {
+        return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_scene_widget_points: null");
+    }
+    const std::vector<GfVec3f> &points = scene->widgetGuides.Points();
+    std::copy_n(reinterpret_cast<const float *>(points.data()),
+                3 * std::min<size_t>(points.size(), capacity), out_xyz);
+    *out_count = uint32_t(points.size());
+    return OVRIG_OK;
+}
+
+ovrig_status_t
+ovrig_scene_posed_frame(ovrig_scene_t *scene, ovrig_path_id_t prim,
+                        double *out_world)
+{
+    SdfPath path;
+    if (const ovrig_status_t s =
+            NeedPath(scene, prim, &path, "ovrig_scene_posed_frame")) {
+        return s;
+    }
+    if (!out_world) {
+        return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_scene_posed_frame: null");
+    }
+    if (scene->dirty) {
+        scene->Evaluate();
+    }
+    const Rig *rig = scene->RigOf(path);
+    for (const auto domain : {rigExec::RigExecFrameDomain::JointFrameFinal,
+                              rigExec::RigExecFrameDomain::ControlFrame}) {
+        size_t index = 0;
+        GfMatrix4d asset;
+        if (rig && rig->frame && rig->frame->FindIndex(domain, path, &index) &&
+            rigExec::RigExecPointsToMatrix(
+                kIdentityLandmarks, rig->frame->GetPointFrame(domain, index),
+                &asset)) {
+            StoreMatrix(asset * rig->assetToWorld, out_world);
+            return OVRIG_OK;
+        }
+    }
+    return Fail(OVRIG_NOT_FOUND,
+                "ovrig_scene_posed_frame: " + path.GetString() +
+                    " has no evaluated frame");
 }
 
 ovrig_status_t

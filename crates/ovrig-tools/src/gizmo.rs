@@ -569,7 +569,7 @@ pub(crate) fn closest_on_axis(ray: (Vec3, Vec3), point: Vec3, axis: Vec3) -> Opt
 }
 
 /// Screen angle of `p` about `centre`, degrees, counter-clockwise as seen.
-fn screen_angle(p: Vec2, centre: Vec2) -> f64 {
+pub(crate) fn screen_angle(p: Vec2, centre: Vec2) -> f64 {
     (-(p.y - centre.y) as f64)
         .atan2((p.x - centre.x) as f64)
         .to_degrees()
@@ -582,7 +582,7 @@ fn ring_angle(ray: (Vec3, Vec3), pivot: Vec3, axis: Vec3) -> Option<f64> {
     Some(math::dot(v, w).atan2(math::dot(v, u)).to_degrees())
 }
 
-fn wrap(mut degrees: f64) -> f64 {
+pub(crate) fn wrap(mut degrees: f64) -> f64 {
     while degrees > 180.0 {
         degrees -= 360.0;
     }

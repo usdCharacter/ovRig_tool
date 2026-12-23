@@ -72,6 +72,7 @@ pub fn builtin() -> Vec<Workspace> {
                 "avar",
                 "space_switch",
                 "ikfk",
+                "widgets",
                 "control_wires",
                 "touch_pose",
                 "anim_layers",
@@ -110,6 +111,7 @@ pub fn builtin() -> Vec<Workspace> {
             tools: vec![
                 "operators",
                 "gizmo",
+                "widgets",
                 "control_wires",
                 "exec_stack",
                 "deformer_toggles",

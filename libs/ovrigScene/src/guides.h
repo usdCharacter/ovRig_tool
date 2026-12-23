@@ -27,9 +27,18 @@ struct GuideLine {
     uint32_t count = 0;
 };
 
+// Whether a prim's guide shows at a time: neither it nor anything above it
+// is invisible.
+bool GuideVisible(const UsdPrim &prim, UsdTimeCode time);
+
+// guide:displayColor and the opacity at a time, a connected one followed to
+// its source.
+GfVec4f GuideColour(const UsdPrim &prim, UsdTimeCode time);
+
 class GuideIndex {
 public:
-    // Reads every wire control's shape again.
+    // Reads every wire control's shape again. A RigExecWidget has the same
+    // guide attributes and is read the same way.
     void Build(const std::vector<UsdPrim> &controls);
 
     // The lines of the controls visible at a time, coloured for it, and

@@ -92,7 +92,7 @@ pub(crate) fn pose_stamp(view: &ViewState) -> u64 {
 
 /// Identifies an eye, a set of world points and a pose, so the rays are
 /// cast again only when one of them changes.
-fn occlusion_key(eye: math::Vec3, points: &[math::Vec3], pose: u64) -> u64 {
+pub(crate) fn occlusion_key(eye: math::Vec3, points: &[math::Vec3], pose: u64) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     pose.hash(&mut hasher);
