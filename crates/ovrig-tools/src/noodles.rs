@@ -568,6 +568,9 @@ pub struct Noodles {
     scale: f32,
     views: HashMap<Option<PathId>, (Vec2, f32)>,
     frame_next: bool,
+    /// The container was entered for the first time: a prim made from a
+    /// class opens on the view its class was left at.
+    opened: bool,
     started: bool,
     /// Folded groups, by prim and group name.
     folds: HashSet<(PathId, String)>,
@@ -934,6 +937,7 @@ impl Noodles {
             scale: 1.0,
             views: HashMap::new(),
             frame_next: true,
+            opened: false,
             started: false,
             laid_for: None,
             folds: HashSet::new(),
@@ -1013,8 +1017,12 @@ impl Noodles {
                 self.pan = *pan;
                 self.scale = *scale;
                 self.frame_next = false;
+                self.opened = false;
             }
-            None => self.frame_next = true,
+            None => {
+                self.frame_next = true;
+                self.opened = true;
+            }
         }
     }
 
@@ -3545,8 +3553,25 @@ impl Tool for Noodles {
             self.frame_next = false;
         }
         if self.frame_next && self.area.width() > 0.0 {
-            self.frame(None);
+            // A prim made from a class opens on the view its class was
+            // left at, so its nodes stand where they were built.
+            let twin = if self.opened {
+                self.container
+                    .and_then(|c| ctx.scene.path_text(c).ok())
+                    .and_then(|path| class_twin(ctx.scene, &path))
+                    .and_then(|twin| self.views.get(&Some(twin)).copied())
+            } else {
+                None
+            };
+            match twin {
+                Some((pan, scale)) => {
+                    self.pan = pan;
+                    self.scale = scale;
+                }
+                None => self.frame(None),
+            }
             self.frame_next = false;
+            self.opened = false;
         }
         viewport.dim_scene = 0.6;
         let mut list = std::mem::take(&mut viewport.editor_overlay);
@@ -4209,9 +4234,11 @@ mod tests {
         assert_eq!(rig.session.history.undo(), Some("Create Index"));
         rig.session.history.redo();
         // Inside, it holds the class's prims, its own and not the class's,
-        // shut and folded as the class's were left.
+        // shut and folded as the class's were left, on the class's view.
+        let class_view = rig.tool.views[&rig.scene.path_id("/Rig/Finger").ok()];
         assert!(rig.command("noodles.enter"));
         rig.draw();
+        assert_eq!((rig.tool.pan, rig.tool.scale), class_view);
         let ctrl = rig.node("ProxCtrl");
         assert_eq!(ctrl.path, "/Rig/Index/ProxCtrl");
         assert!(!ctrl.prim.class && ctrl.collapsed);

@@ -27,19 +27,27 @@ NODE_D = 0.10 0.60          # the rig root, inside CyborgArm
 # every control entered after.
 ZOOM_AT = 0.275 0.5063
 
-# Lesson 2, the fingers: the constraint at NODE_B, the control above and
-# right of it, the joint below and right. A finger joint brought in as a
-# guest shows where it lives under its name ("Xform in Thumb_Metacarpal/
+# Lesson 2, the fingers. The Finger class goes in Rig at CLASS_AT, below
+# the shoulder's nodes and left of the minimap. Inside the class and each
+# of its controls, the constraint at NODE_B, the control above and right
+# of it; a finger made from the class opens on the class's view, so its
+# nodes stand at the same spots, and its joint is brought in at
+# FINGER_JOINT, below and right. A finger joint brought in as a guest
+# shows where it lives under its name ("Xform in Thumb_Metacarpal/
 # Thumb_Proximal"), so the deepest are up to 388 px wide at 121%: at
 # FINGER_JOINT the widest ends at 828 px, inside the pane's clear edge at
 # 846 and above the minimap. With the control up top, neither drag runs
 # under the other node.
+CLASS_AT = 0.10 0.82            # (160, 648 px)
 FINGER_CTRL = 0.2625 0.1899     # (420, 150 px)
 FINGER_JOINT = 0.275 0.7468     # (440, 590 px)
-# Inside WristCtrl, before fingers two to five, an Alt-drag from PAN_FROM to
-# PAN_TO (650 px) slides the finger before wholly up out of the pane.
-PAN_FROM = 0.10 0.92            # (160, 727 px), empty below the nodes
-PAN_TO = 0.10 0.0975            # (160, 77 px)
+# Inside WristCtrl, the five fingers made from the class, in a column, each
+# 58 px tall at 121% (a title and "instance of Finger" under it).
+FINGER_1 = 0.10 0.15            # (160, 118 px)
+FINGER_2 = 0.10 0.27            # (160, 213 px)
+FINGER_3 = 0.10 0.39            # (160, 308 px)
+FINGER_4 = 0.10 0.51            # (160, 403 px)
+FINGER_5 = 0.10 0.63            # (160, 498 px)
 
 # Empty space: in the graph (marking menus that switch workspace) and in
 # Rig: Rig's sky, away from the arm and the cords.

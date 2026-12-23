@@ -262,25 +262,36 @@ s.add("hold 20")
 s.write("01_arm_controls.story")
 
 # ---------------------------------------------------------------- lesson 2
+# One finger's chain is built once, as a class (a template prim: it is never
+# posed itself), and each finger is a prim made from it, an inherit: it holds
+# its own copy of everything in the class, with the class's wires pointing at
+# its own controls, and keeps whatever is set on it, so each finger has its
+# own rest values, joints, keys and rings. A change to the class reaches every
+# finger that hasn't set that value itself.
+CLASS = "Finger"
 FINGERS = [
-    # (name, joints, control names, proximal rest values, mid tz, tip tz)
+    # (name, joints, proximal rest values, mid tz, tip tz)
     ("Index", ("Index_Proximal", "Index_Middle", "Index_Distal"),
-     ("IndexProxCtrl", "IndexMidCtrl", "IndexTipCtrl"),
      [("rest:tx", "0.029"), ("rest:tz", "0.094"), ("rest:ry", "-5")], "0.042", "0.026"),
     ("Middle", ("Middle_Proximal", "Middle_Middle", "Middle_Distal"),
-     ("MiddleProxCtrl", "MiddleMidCtrl", "MiddleTipCtrl"),
      [("rest:tx", "0.0095"), ("rest:tz", "0.098")], "0.046", "0.03"),
     ("Ring", ("Ring_Proximal", "Ring_Middle", "Ring_Distal"),
-     ("RingProxCtrl", "RingMidCtrl", "RingTipCtrl"),
      [("rest:tx", "-0.0105"), ("rest:tz", "0.095"), ("rest:ry", "4")], "0.043", "0.028"),
     ("Pinky", ("Pinky_Proximal", "Pinky_Middle", "Pinky_Distal"),
-     ("PinkyProxCtrl", "PinkyMidCtrl", "PinkyTipCtrl"),
      [("rest:tx", "-0.0295"), ("rest:tz", "0.087"), ("rest:ry", "9")], "0.034", "0.021"),
     ("Thumb", ("Thumb_Metacarpal", "Thumb_Proximal", "Thumb_Distal"),
-     ("ThumbBaseCtrl", "ThumbMidCtrl", "ThumbTipCtrl"),
      [("rest:tx", "0.03"), ("rest:ty", "-0.006"), ("rest:tz", "0.022"),
       ("rest:rx", "-26.9609"), ("rest:ry", "26.1681"), ("rest:rz", "-72.6498")], "0.04", "0.032"),
 ]
+# The class's chain: each control inside the one before, as the arm's are.
+LINKS = ("ProxCtrl", "MidCtrl", "TipCtrl")
+INSIDE = ("ProxCtrl", "ProxCtrl/MidCtrl", "ProxCtrl/MidCtrl/TipCtrl")
+
+
+def ctrls_of(finger):
+    """A finger's three controls, as scripts and the outliner name them: by
+    the finger, since every finger's are called the same."""
+    return [f"{finger}/{inside}" for inside in INSIDE]
 
 
 def parent_name(ctrl):
@@ -292,72 +303,66 @@ SPED = 4  # how much faster the fingers after the index play
 
 def finger_card(spec):
     """The box of a sped-up finger's names and numbers, under the picture
-    while it is made: a row per control, its rest values, its constraint
-    and its joint (cells split by ;, see assemble.py)."""
-    name, joints, ctrls, prox, mid, tip = spec
+    while it is made: a row per control, its rest values and its joint
+    (cells split by ;, see assemble.py)."""
+    name, joints, prox, mid, tip = spec
     what = "Thumb" if name == "Thumb" else f"{name} finger"
-    lines = [f"{what}, {SPED}x speed: the same steps as the index finger, with these names and numbers"]
+    lines = [f"{what}, {SPED}x speed: Tab, {CLASS} {name} inside WristCtrl, then the index finger's steps with these numbers"]
     values = ", ".join(f"{prop.split(':')[1]} {v}" for prop, v in prox)
-    lines.append(f"{ctrls[0]} in WristCtrl ; rest {values} ; {parent_name(ctrls[0])} ; joint {joints[0]}")
-    for level, tz in ((1, mid), (2, tip)):
-        lines.append(f"{ctrls[level]} in {ctrls[level - 1]} ; rest tz {tz} ; "
-                     f"{parent_name(ctrls[level])} ; joint {joints[level]}")
+    lines.append(f"{name} > ProxCtrl ; rest {values} ; ProxParent moves {joints[0]}")
+    lines.append(f"{name} > ProxCtrl > MidCtrl ; rest tz {mid} ; MidParent moves {joints[1]}")
+    lines.append(f"{name} > ... > MidCtrl > TipCtrl ; rest tz {tip} ; TipParent moves {joints[2]}")
     return "card: " + " | ".join(lines)
 
 
-def finger(s, row, spec, talk):
-    """One finger's chain. talk: narrate every step (the index finger)."""
-    name, joints, ctrls, prox, mid, tip = spec
+def finger(s, n, spec, talk):
+    """One finger made from the class, given its numbers and its joints.
+    talk: narrate every step (the index finger)."""
+    name, joints, prox, mid, tip = spec
+    ctrls = ctrls_of(name)
     if not talk:
         s.add(finger_card(spec))
-    if row > 1:
-        # The finger before is still on screen: slide the view up past it,
-        # so this one is made, folded and wired in the same clear spots.
-        # (Its own spots: a finger joint's guest line is wide; see calib.)
-        s.add("caption: Alt + drag: pan", f"drag $PAN_FROM $PAN_TO {16 if talk else 12} alt", "hold 4")
     if talk:
-        s.say(f"I'll start with the index finger. Its first knuckle gets a control called IndexProxCtrl. Prox is short for proximal, which just means the knuckle nearest the hand. ^Tab, Control, IndexProxCtrl, folded to its name.")
-    s.make("FINGER_CTRL", "Control", ctrls[0])
-    s.collapse(ctrls[0])
+        s.say(f"To make a finger from the class, I press Tab and type the class's name, then the finger's. ^{CLASS}, then Index.")
+    s.make(f"FINGER_{n}", CLASS, name)
     if talk:
-        s.say("From the wrist, it rests ^0.029 across, 0.094 along the hand, and turned minus 5 degrees, so the knuckles fan out a little.")
+        s.say(f"The new node is teal like the class, and under its name it says instance of {CLASS}. ^Let's look inside.")
+        s.add("hold 10")
+    s.enter(name)
+    if talk:
+        s.say("Everything I built in the class is already here: the control, its constraint, and the wire between them. These belong to the index finger, so whatever I set in here is for this finger alone.")
+        s.add("hold 20")
+        s.say("^I click ProxCtrl to select it. From the wrist, the index knuckle rests ^0.029 across, 0.094 along the hand, and turned minus 5 degrees, so the knuckles fan out a little.")
+    s.add("tap noodles node:ProxCtrl 10", "hold 4")
     for prop, v in prox:
         s.value(ctrls[0], prop, v)
     if talk:
-        s.say("^Its constraint, IndexProxParent, with its inputs folded, wired to the control,")
-    s.make("NODE_B", "ParentConstraint", parent_name(ctrls[0]))
-    s.fold(parent_name(ctrls[0]))
-    s.wire(parent_name(ctrls[0]), "sources", ctrls[0])
-    if talk:
-        s.say("^and the knuckle's joint, Index_Proximal, brought in, folded and wired to moves.")
+        s.say(f"The class can't know which bones a finger moves, so each finger gets its own. ^I bring in {joints[0]}, fold it, and wire the constraint's moves pin to it.")
     s.bring("FINGER_JOINT", joints[0])
     s.collapse(joints[0])
-    s.wire(parent_name(ctrls[0]), "moves", joints[0])
-    for level, (ctrl, joint, tz) in enumerate(((ctrls[1], joints[1], mid), (ctrls[2], joints[2], tip))):
+    s.wire("ProxParent", "moves", joints[0])
+    for level, (joint, tz) in enumerate(((joints[1], mid), (joints[2], tip))):
+        ctrl = LINKS[level + 1]
         if talk and level == 0:
-            s.say("The middle knuckle's control goes inside this one, just like the elbow went inside the shoulder. ^Into IndexProxCtrl,")
+            s.say("^Into ProxCtrl, for the middle knuckle.")
         if talk and level == 1:
-            s.say("^One more level for the fingertip. IndexTipCtrl, 0.026 along, its constraint, and Index_Distal.")
-        s.enter(ctrls[level])
+            s.say(f"^And one more level for the fingertip: TipCtrl rests {tip} along, and moves {joints[2]}.")
+        s.enter(LINKS[level])
         if talk and level == 0:
-            s.say("^and make IndexMidCtrl, resting 0.042 further along, with IndexMidParent and the Index_Middle joint.")
-        s.make("FINGER_CTRL", "Control", ctrl)
-        s.collapse(ctrl)
-        s.value(ctrl, "rest:tz", tz)
-        s.make("NODE_B", "ParentConstraint", parent_name(ctrl))
-        s.fold(parent_name(ctrl))
-        s.wire(parent_name(ctrl), "sources", ctrl)
+            s.say(f"^MidCtrl rests {mid} further along, and its constraint moves {joints[1]}.")
+        s.add(f"tap noodles node:{ctrl} 10", "hold 4")
+        s.value(ctrls[level + 1], "rest:tz", tz)
         s.bring("FINGER_JOINT", joint)
         s.collapse(joint)
         s.wire(parent_name(ctrl), "moves", joint)
     if talk:
-        s.say("That's one whole finger! ^I tap WristCtrl in the breadcrumbs to climb back up to the hand.")
+        s.say("That's the index finger! ^I tap WristCtrl in the breadcrumbs to climb back up to the hand.")
     s.add("tap noodles crumb:WristCtrl 12", "hold 8")
 
 
 s = Story()
 s.add("title: Lesson 2: Controls for the fingers",
-      "summary: Inside the wrist control, build a chain of three controls for each finger and the thumb, each with its parent constraint and joint, give every finger bone a small green ring around it and curl a fist.",
+      f"summary: Build one finger's chain of three controls and constraints once, as a class called {CLASS}. Inside the wrist control, make each finger and the thumb from it, give each its own rest values and joints, give the class small green rings that every finger takes, give the thumb bigger ones of its own, and curl a fist.",
       "# Lesson 1 left the app in Rig: Rig.",
       "rec on",
       "hold 8")
@@ -365,12 +370,48 @@ s.say("Welcome back! My arm bends at the shoulder, the elbow and the wrist. Now 
 s.add("hold 15")
 s.say("The node graph lives in the Rig Graph workspace, so ^I right-click empty space and switch back to it.")
 s.workspace("$VIEW_EMPTY", "rig.graph", more=False)
-s.say("Last time I learned that a control inside another rides along with it. So the fingers go inside the wrist control. ^Selecting WristCtrl in the outliner makes the graph jump right to it.")
+s.say("There are five fingers, and each one is the same chain of three controls with their constraints. Building that five times by hand sounds slow, and easy to get wrong.")
+s.add("hold 12")
+s.say(f"So I'm trying something from USD called a class. A class is a template: I build one finger once, and then make every finger from it. Each finger gets its own copy that I can pose and tweak on its own, and if I change the class later, every finger picks up the change.")
+s.add("hold 20")
+s.add("# The class, at the top of the rig: never posed itself.")
+s.say("The class isn't a real finger, it never moves, so I'll keep it at the top of the rig, out of the arm's chain. ^I tap Rig in the breadcrumbs.")
+s.add("tap noodles crumb:Rig 12", "hold 8")
+s.say(f"^To make a class, it's Tab, then the word Class, then its name. Class, {CLASS}.")
+s.make("CLASS_AT", "Class", CLASS)
+s.say("^It's teal, and under its name it says class, so I can tell it apart from real parts of the rig. And in I go.")
+s.add("hold 8")
+s.enter(CLASS)
+s.say("Inside, I build one finger's chain exactly like the arm's, but with plain names, since every finger will share them. ^Tab, Control, ProxCtrl. Prox is short for proximal, the knuckle nearest the hand. I fold it to its name.")
+s.make("FINGER_CTRL", "Control", "ProxCtrl")
+s.collapse("ProxCtrl")
+s.say("^Its constraint, ProxParent, with its inputs folded, and wired to the control.")
+s.make("NODE_B", "ParentConstraint", "ProxParent")
+s.fold("ProxParent")
+s.wire("ProxParent", "sources", "ProxCtrl")
+s.say("No joint and no numbers here: those are different for every finger, so each finger gets its own. ^The middle knuckle goes inside this one, just like the elbow went inside the shoulder. Into ProxCtrl,")
+s.enter("ProxCtrl")
+s.say("^MidCtrl, folded, and MidParent wired to it.")
+s.make("FINGER_CTRL", "Control", "MidCtrl")
+s.collapse("MidCtrl")
+s.make("NODE_B", "ParentConstraint", "MidParent")
+s.fold("MidParent")
+s.wire("MidParent", "sources", "MidCtrl")
+s.say("^And one level deeper for the fingertip: TipCtrl and TipParent.")
+s.enter("MidCtrl")
+s.make("FINGER_CTRL", "Control", "TipCtrl")
+s.collapse("TipCtrl")
+s.make("NODE_B", "ParentConstraint", "TipParent")
+s.fold("TipParent")
+s.wire("TipParent", "sources", "TipCtrl")
+s.add("hold 8")
+s.add("# The fingers, made from the class inside the wrist's control.")
+s.say("That's my template. The fingers ride along with the hand, so they go inside the wrist control. ^Selecting WristCtrl in the outliner makes the graph jump right to it,")
 s.add("tap outliner row:WristCtrl 14", "hold 8")
-s.say("^And in I go.")
+s.say("^and in I go.")
 s.enter("WristCtrl")
 finger(s, 1, FINGERS[0], True)
-s.say("The other fingers work exactly the same way, just with their own numbers, so I'll speed through them. Each finger's names and numbers are in the box at the bottom, and in the written steps under the video, so pause whenever you need to. Before each one, I hold Alt and drag to slide the view up, so the new nodes get a clear spot.")
+s.say("The other fingers work exactly the same way, just with their own numbers and joints, so I'll speed through them. Each one's names and numbers are in the box at the bottom, and in the written steps under the video, so pause whenever you need to.")
 s.add("hold 20", f"speed {SPED}")
 s.say("^The middle finger,")
 finger(s, 2, FINGERS[1], False)
@@ -378,74 +419,65 @@ s.say("^the ring finger,")
 finger(s, 3, FINGERS[2], False)
 s.say("^and the pinky.")
 finger(s, 4, FINGERS[3], False)
-s.say("^The thumb is the same chain of three. Its base sits at an angle, so it needs all six rest values.")
+s.say(f"^The thumb is the same chain of three, so it's made from the {CLASS} class too. Its base sits at an angle, so it needs all six rest values.")
 finger(s, 5, FINGERS[4], False)
 s.add("speed 1", "card: off", "hold 10")
-s.add("# Rings for all fifteen finger controls: around each bone, green, and in its middle.")
-s.say("That's all fifteen. Their circles start out just as big and flat as the arm's did, so they get the same treatment. ^I select IndexProxCtrl, then Shift-tap every other finger control to add it.")
-s.add("tap outliner row:IndexProxCtrl 12")
-s.add("speed 2")
-for spec in FINGERS:
-    for ctrl in spec[2]:
-        if ctrl == "IndexProxCtrl":
-            continue
-        s.add(f"tap outliner row:{ctrl} 6 shift")
-s.add("speed 1", "hold 6")
+s.add("# Rings, set once on the class, for all fifteen finger controls.")
+s.say("Five fingers, fifteen controls, and I only built one chain. Now for their rings. Here's where the class really pays off: I set the rings once, on the class, and every finger gets them. ^In the outliner, I select the class's ProxCtrl, then Shift-click its MidCtrl and TipCtrl.")
+class_ctrls = ctrls_of(CLASS)
+s.add(f"tap outliner row:{class_ctrls[0]} 12", f"tap outliner row:{class_ctrls[1]} 8 shift",
+      f"tap outliner row:{class_ctrls[2]} 8 shift", "hold 6")
 s.say("^Plane normal Z, so each ring wraps around its finger bone.")
-s.choose("IndexProxCtrl", "guide:planeNormal", "Z")
+s.choose(class_ctrls[0], "guide:planeNormal", "Z")
 s.add('expect tool outliner guide:planeNormal="Z"')
 s.say("I want the fingers to stand apart from the arm's yellow rings, so ^guide display colour gets 0.4 1 0.4, a bright green.")
-s.value("IndexProxCtrl", "guide:displayColor", "0.4 1 0.4", old=16)
+s.value(class_ctrls[0], "guide:displayColor", "0.4 1 0.4", old=16)
 s.add("expect tool outliner guide:displayColor=(0.4,1,0.4)")
 s.say("^Scale X and Y, 0.013, just wider than a finger.")
 for axis in "XY":
-    s.value("IndexProxCtrl", f"guide:scale{axis}", "0.013")
+    s.value(class_ctrls[0], f"guide:scale{axis}", "0.013")
 s.add("hold 6")
-s.say("The thumb is chunkier, so ^I select its three controls on their own, and give them 0.017.")
-s.add("tap outliner row:ThumbBaseCtrl 10", "tap outliner row:ThumbMidCtrl 6 shift", "tap outliner row:ThumbTipCtrl 6 shift", "hold 4")
-for axis in "XY":
-    s.value("ThumbBaseCtrl", f"guide:scale{axis}", "0.017")
-s.add("hold 6")
-s.say("Last, each ring should sit in the middle of its bone, where a finger would grab it, and clear of the glowing knuckles. The bones get shorter toward the tips, so I do one row of knuckles at a time.")
-rows = (("Prox", None, "0.02"), ("Mid", "ThumbMidCtrl", "0.014"), ("Tip", "ThumbTipCtrl", "0.011"))
-talks = ("^The first knuckles, offset 0 0 0.02.",
-         "^The middle knuckles, 0.014.",
-         "^And the fingertips, 0.011.")
-for (level, thumb, along), talk in zip(rows, talks):
-    s.say(talk)
-    ctrls = [f"{spec[0]}{level}Ctrl" for spec in FINGERS[:4]] + ([thumb] if thumb else [])
-    s.add(f"tap outliner row:{ctrls[0]} 10")
-    s.add("speed 2")
-    for ctrl in ctrls[1:]:
-        s.add(f"tap outliner row:{ctrl} 6 shift")
-    s.add("speed 1", "hold 4")
-    s.value(ctrls[0], "guide:offset", f"0 0 {along}", old=16)
+s.say("Each ring should sit in the middle of its bone, where a finger would grab it, and clear of the glowing knuckles. The bones get shorter toward the tip, so the offsets go one at a time. ^ProxCtrl, 0 0 0.02,")
+for ctrl, along, talk in ((class_ctrls[0], "0.02", None),
+                          (class_ctrls[1], "0.014", "^MidCtrl, 0.014,"),
+                          (class_ctrls[2], "0.011", "^and TipCtrl, 0.011.")):
+    if talk:
+        s.say(talk)
+    s.add(f"tap outliner row:{ctrl} 10", "hold 4")
+    s.value(ctrl, "guide:offset", f"0 0 {along}", old=16)
     s.add(f"expect tool outliner guide:offset=(0,0,{along})")
 s.add("hold 8")
+s.add("# The thumb's own rings: set on the thumb, they win over the class's.")
+thumb = ctrls_of("Thumb")
+s.say("The thumb is chunkier, so its rings should be bigger. And this is the other half of the trick: whatever I set on one finger wins over the class, for that finger only. ^I select the thumb's three controls,")
+s.add(f"tap outliner row:{thumb[0]} 10", f"tap outliner row:{thumb[1]} 6 shift",
+      f"tap outliner row:{thumb[2]} 6 shift", "hold 4")
+s.say("^and give them 0.017.")
+for axis in "XY":
+    s.value(thumb[0], f"guide:scale{axis}", "0.017", old=8)
+s.add("hold 6")
 # The thumb's base: its link is the thickest (0.014 by 0.0145 from the bone,
 # its plate 0.0155 by 0.0145), so a 0.017 ring cut through its corners, and
 # the palm covers the bone's first half from the views below. 0.024 clears
 # the link and the plate, and 0.034 along (of 0.038) is past the palm.
 s.say("The thumb's base is its thickest bone, and half buried in the palm. ^So I select it on its own, make its ring 0.024,")
-s.add("tap outliner row:ThumbBaseCtrl 10", "hold 4")
+s.add(f"tap outliner row:{thumb[0]} 10", "hold 4")
 for axis in "XY":
-    s.value("ThumbBaseCtrl", f"guide:scale{axis}", "0.024", old=8)
+    s.value(thumb[0], f"guide:scale{axis}", "0.024", old=8)
 s.say("^and slide it out to 0 0 0.034, where the palm doesn't cover it.")
-s.value("ThumbBaseCtrl", "guide:offset", "0 0 0.034", old=16)
+s.value(thumb[0], "guide:offset", "0 0 0.034", old=16)
 s.add("expect tool outliner guide:offset=(0,0,0.034)")
 s.add("hold 8")
 s.add("# A fist: the four fingers curl about their own x.")
 s.say("Now let's try a fist. The thumb bends its own way, so ^I select just the twelve finger controls, and leave the thumb out.")
-s.add("tap outliner row:IndexProxCtrl 10")
+twelve = [c for spec in FINGERS[:4] for c in ctrls_of(spec[0])]
+s.add(f"tap outliner row:{twelve[0]} 10")
 s.add("speed 2")
-for spec in FINGERS[:4]:
-    for ctrl in spec[2]:
-        if ctrl == "IndexProxCtrl":
-            continue
-        s.add(f"tap outliner row:{ctrl} 6 shift")
+for ctrl in twelve[1:]:
+    s.add(f"tap outliner row:{ctrl} 6 shift")
 s.add("speed 1", "hold 6")
 s.say("^Avars rx is a knuckle's curl. 40 on all twelve at once.")
-s.value("IndexProxCtrl", "avars:rx", "40")
+s.value(twelve[0], "avars:rx", "40")
 s.say("^Switch to the Rig workspace to see it,")
 s.workspace("$GRAPH_EMPTY", "rig.rig")
 s.say("^and press F to frame the hand.")
@@ -463,13 +495,13 @@ s.say("From back here, the fingers hide behind each other. ^So I hold Alt and dr
 s.add("glide $VIEW_EMPTY 10", "caption: Alt + drag: orbit", f"dragby $VIEW_EMPTY {ORBIT_FIST} 40 alt", "hold 6")
 s.say("^and scroll in for a closer look.")
 s.add("caption: Scroll: zoom", "scroll $VIEW_EMPTY 4", "hold 4", "scroll $VIEW_EMPTY 4", "hold 10")
-s.say("Look at that, a proper fist! Every knuckle curls, each fingertip follows the knuckle before it, and every bone keeps its little green ring wrapped around it.")
+s.say("Look at that, a proper fist! Every knuckle curls, each fingertip follows the knuckle before it, and every bone has a green ring around it, even though I only set them once, on the class. The thumb's are bigger, because I set those on the thumb itself.")
 s.add("hold 40")
 s.say("^Undo opens the hand again.")
 s.add("tap view undo 14", "hold 16")
 s.say("^Then I Alt-drag down a little, to look down along the open fingers.")
 s.add("glide $VIEW_EMPTY 10", "caption: Alt + drag: orbit", f"dragby $VIEW_EMPTY {ORBIT_OPEN} 30 alt", "hold 10")
-s.say("With a ring in the middle of each bone, I can tell at a glance which one curls which knuckle. Next up is the part I was most curious about: the cords.")
+s.say("With a ring in the middle of each bone, I can tell at a glance which one curls which knuckle. And if I ever want to change every finger, I just change the class. Next up is the part I was most curious about: the cords.")
 s.add("hold 40")
 s.write("02_fingers.story")
 
@@ -561,7 +593,7 @@ s.write("03_subsets.story")
 # (Rig: Graph), and what the mover does is seen in Rig: Rig, which has the
 # viewport but no outliner. The workspace ring opens on a node by name, so
 # a switch from the graph opens it on a node that is in view.
-FINGER_CTRLS = [c for spec in FINGERS[:4] for c in spec[2]]   # the twelve that curl
+FINGER_CTRLS = [c for spec in FINGERS[:4] for c in ctrls_of(spec[0])]   # the twelve that curl
 
 
 def add_mover(s, family, op):
@@ -969,7 +1001,7 @@ to_graph(s)
 # The first run found the outliner closed on ShoulderCtrl here, with no rows
 # for the controls under it. Selecting a control opens the outliner down to
 # it, so select the wrist and each finger's tip to open every control's row.
-for ctrl in ["WristCtrl"] + [spec[2][-1] for spec in FINGERS[:4]]:
+for ctrl in ["WristCtrl"] + [ctrls_of(spec[0])[-1] for spec in FINGERS[:4]]:
     s.add(f"select {ctrl}", "wait 2")
 s.add("glide $GRAPH_EMPTY", "click $GRAPH_EMPTY", "wait 4",
       "rec on",
@@ -1075,7 +1107,7 @@ s.add("hold 40",
       "key home", "step 39",
       "expect value ShoulderCtrl avars:ry 30 0.01",
       "step 30",
-      "expect value MiddleProxCtrl avars:rx 45 0.01",
+      "expect value Middle/ProxCtrl avars:rx 45 0.01",
       "step 20",
       "expect value ElbowCtrl avars:ry 45 0.01",
       "key home")

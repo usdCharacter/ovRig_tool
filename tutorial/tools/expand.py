@@ -452,6 +452,9 @@ class Course:
         if (tool, kind) in PANEL_WORDS:
             return PANEL_WORDS[(tool, kind)]
         if tool == "outliner":
+            # A row named by its parents (Index/ProxCtrl, where every
+            # finger's control is ProxCtrl) is found by opening them.
+            name, obj = name.replace("/", " > "), obj.replace("/", " > ")
             return {"row": f"Outliner: {held}click {name}",
                     "value": f"Outliner: {obj} > {attr}",
                     "settype": f"Outliner: {obj} > {attr} > Set Type",

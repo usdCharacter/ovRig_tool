@@ -22,7 +22,7 @@ import os
 MISSING = [
     ("Modelling", "ovRig rigs and animates; it doesn't build geometry. Both kinds of cord come with the starter file: the round tubes you see, and one flat strip inside each for the cloth to simulate. Wrap ties the tubes to the strips."),
     ("Wiring across folders", "The node graph wires the nodes inside one folder. To wire to something that lives elsewhere, bring it in as a guest, as the lessons do with every joint."),
-    ("Copying a chain", "The node graph has no copy and paste yet, so each finger's chain is built by hand."),
+    ("Copying a chain", "The node graph has no copy and paste yet. For the fingers that's no loss: one finger is built once as a class, and each finger is made from it with its own values."),
 ]
 KEYS = [("Tab", "Make a node at the pointer"), ("Right-click", "Marking menu"),
         ("Enter", "Finish typing"), ("Shift + tap", "Add to the selection"),

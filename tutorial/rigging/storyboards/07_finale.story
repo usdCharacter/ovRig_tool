@@ -16,13 +16,13 @@ tap menu wedge:workspace.rig.graph
 hold 10
 select WristCtrl
 wait 2
-select IndexTipCtrl
+select Index/ProxCtrl/MidCtrl/TipCtrl
 wait 2
-select MiddleTipCtrl
+select Middle/ProxCtrl/MidCtrl/TipCtrl
 wait 2
-select RingTipCtrl
+select Ring/ProxCtrl/MidCtrl/TipCtrl
 wait 2
-select PinkyTipCtrl
+select Pinky/ProxCtrl/MidCtrl/TipCtrl
 wait 2
 glide $GRAPH_EMPTY
 click $GRAPH_EMPTY
@@ -55,21 +55,21 @@ erase 3
 typeslow 0
 key enter
 hold 3
-tap outliner row:IndexProxCtrl 8
-tap outliner row:IndexMidCtrl 4 shift
-tap outliner row:IndexTipCtrl 4 shift
-tap outliner row:MiddleProxCtrl 4 shift
-tap outliner row:MiddleMidCtrl 4 shift
-tap outliner row:MiddleTipCtrl 4 shift
-tap outliner row:RingProxCtrl 4 shift
-tap outliner row:RingMidCtrl 4 shift
-tap outliner row:RingTipCtrl 4 shift
-tap outliner row:PinkyProxCtrl 4 shift
-tap outliner row:PinkyMidCtrl 4 shift
-tap outliner row:PinkyTipCtrl 4 shift
-tap outliner settype:IndexProxCtrl.avars:rx 8
+tap outliner row:Index/ProxCtrl 8
+tap outliner row:Index/ProxCtrl/MidCtrl 4 shift
+tap outliner row:Index/ProxCtrl/MidCtrl/TipCtrl 4 shift
+tap outliner row:Middle/ProxCtrl 4 shift
+tap outliner row:Middle/ProxCtrl/MidCtrl 4 shift
+tap outliner row:Middle/ProxCtrl/MidCtrl/TipCtrl 4 shift
+tap outliner row:Ring/ProxCtrl 4 shift
+tap outliner row:Ring/ProxCtrl/MidCtrl 4 shift
+tap outliner row:Ring/ProxCtrl/MidCtrl/TipCtrl 4 shift
+tap outliner row:Pinky/ProxCtrl 4 shift
+tap outliner row:Pinky/ProxCtrl/MidCtrl 4 shift
+tap outliner row:Pinky/ProxCtrl/MidCtrl/TipCtrl 4 shift
+tap outliner settype:Index/ProxCtrl.avars:rx 8
 hold 6
-tap outliner value:IndexProxCtrl.avars:rx
+tap outliner value:Index/ProxCtrl.avars:rx
 erase 3
 typeslow 0
 key enter
@@ -92,19 +92,19 @@ hold 3
 card: The move, 4x speed: Right arrow to the frame, select the control, type the value | Frame 50 ; 12 finger controls rx 0 | Frame 60 ; WristCtrl rx -20 ; (ElbowCtrl ry 0, from lesson 5) | Frame 70 ; 12 finger controls rx 45
 say: ^Then the fingers open at 50, the wrist lifts at 60, and the fingers curl at 70.
 step 10
-tap outliner row:IndexProxCtrl 8
-tap outliner row:IndexMidCtrl 4 shift
-tap outliner row:IndexTipCtrl 4 shift
-tap outliner row:MiddleProxCtrl 4 shift
-tap outliner row:MiddleMidCtrl 4 shift
-tap outliner row:MiddleTipCtrl 4 shift
-tap outliner row:RingProxCtrl 4 shift
-tap outliner row:RingMidCtrl 4 shift
-tap outliner row:RingTipCtrl 4 shift
-tap outliner row:PinkyProxCtrl 4 shift
-tap outliner row:PinkyMidCtrl 4 shift
-tap outliner row:PinkyTipCtrl 4 shift
-tap outliner value:IndexProxCtrl.avars:rx
+tap outliner row:Index/ProxCtrl 8
+tap outliner row:Index/ProxCtrl/MidCtrl 4 shift
+tap outliner row:Index/ProxCtrl/MidCtrl/TipCtrl 4 shift
+tap outliner row:Middle/ProxCtrl 4 shift
+tap outliner row:Middle/ProxCtrl/MidCtrl 4 shift
+tap outliner row:Middle/ProxCtrl/MidCtrl/TipCtrl 4 shift
+tap outliner row:Ring/ProxCtrl 4 shift
+tap outliner row:Ring/ProxCtrl/MidCtrl 4 shift
+tap outliner row:Ring/ProxCtrl/MidCtrl/TipCtrl 4 shift
+tap outliner row:Pinky/ProxCtrl 4 shift
+tap outliner row:Pinky/ProxCtrl/MidCtrl 4 shift
+tap outliner row:Pinky/ProxCtrl/MidCtrl/TipCtrl 4 shift
+tap outliner value:Index/ProxCtrl.avars:rx
 erase 2
 typeslow 0
 key enter
@@ -117,19 +117,19 @@ typeslow -20
 key enter
 hold 3
 step 10
-tap outliner row:IndexProxCtrl 8
-tap outliner row:IndexMidCtrl 4 shift
-tap outliner row:IndexTipCtrl 4 shift
-tap outliner row:MiddleProxCtrl 4 shift
-tap outliner row:MiddleMidCtrl 4 shift
-tap outliner row:MiddleTipCtrl 4 shift
-tap outliner row:RingProxCtrl 4 shift
-tap outliner row:RingMidCtrl 4 shift
-tap outliner row:RingTipCtrl 4 shift
-tap outliner row:PinkyProxCtrl 4 shift
-tap outliner row:PinkyMidCtrl 4 shift
-tap outliner row:PinkyTipCtrl 4 shift
-tap outliner value:IndexProxCtrl.avars:rx
+tap outliner row:Index/ProxCtrl 8
+tap outliner row:Index/ProxCtrl/MidCtrl 4 shift
+tap outliner row:Index/ProxCtrl/MidCtrl/TipCtrl 4 shift
+tap outliner row:Middle/ProxCtrl 4 shift
+tap outliner row:Middle/ProxCtrl/MidCtrl 4 shift
+tap outliner row:Middle/ProxCtrl/MidCtrl/TipCtrl 4 shift
+tap outliner row:Ring/ProxCtrl 4 shift
+tap outliner row:Ring/ProxCtrl/MidCtrl 4 shift
+tap outliner row:Ring/ProxCtrl/MidCtrl/TipCtrl 4 shift
+tap outliner row:Pinky/ProxCtrl 4 shift
+tap outliner row:Pinky/ProxCtrl/MidCtrl 4 shift
+tap outliner row:Pinky/ProxCtrl/MidCtrl/TipCtrl 4 shift
+tap outliner value:Index/ProxCtrl.avars:rx
 erase 2
 typeslow 45
 key enter
@@ -156,19 +156,19 @@ typeslow 20
 key enter
 hold 3
 step 10
-tap outliner row:IndexProxCtrl 8
-tap outliner row:IndexMidCtrl 4 shift
-tap outliner row:IndexTipCtrl 4 shift
-tap outliner row:MiddleProxCtrl 4 shift
-tap outliner row:MiddleMidCtrl 4 shift
-tap outliner row:MiddleTipCtrl 4 shift
-tap outliner row:RingProxCtrl 4 shift
-tap outliner row:RingMidCtrl 4 shift
-tap outliner row:RingTipCtrl 4 shift
-tap outliner row:PinkyProxCtrl 4 shift
-tap outliner row:PinkyMidCtrl 4 shift
-tap outliner row:PinkyTipCtrl 4 shift
-tap outliner value:IndexProxCtrl.avars:rx
+tap outliner row:Index/ProxCtrl 8
+tap outliner row:Index/ProxCtrl/MidCtrl 4 shift
+tap outliner row:Index/ProxCtrl/MidCtrl/TipCtrl 4 shift
+tap outliner row:Middle/ProxCtrl 4 shift
+tap outliner row:Middle/ProxCtrl/MidCtrl 4 shift
+tap outliner row:Middle/ProxCtrl/MidCtrl/TipCtrl 4 shift
+tap outliner row:Ring/ProxCtrl 4 shift
+tap outliner row:Ring/ProxCtrl/MidCtrl 4 shift
+tap outliner row:Ring/ProxCtrl/MidCtrl/TipCtrl 4 shift
+tap outliner row:Pinky/ProxCtrl 4 shift
+tap outliner row:Pinky/ProxCtrl/MidCtrl 4 shift
+tap outliner row:Pinky/ProxCtrl/MidCtrl/TipCtrl 4 shift
+tap outliner value:Index/ProxCtrl.avars:rx
 erase 3
 typeslow 0
 key enter
@@ -237,7 +237,7 @@ key home
 step 39
 expect value ShoulderCtrl avars:ry 30 0.01
 step 30
-expect value MiddleProxCtrl avars:rx 45 0.01
+expect value Middle/ProxCtrl avars:rx 45 0.01
 step 20
 expect value ElbowCtrl avars:ry 45 0.01
 key home

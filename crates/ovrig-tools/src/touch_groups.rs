@@ -84,6 +84,43 @@ fn parent(text: &str) -> &str {
     text.rsplit_once('/').map_or("", |(p, _)| p)
 }
 
+/// Each control's name in the panel, which also names its regions: its
+/// own, or, where controls share it (fingers made from one class each have
+/// a ProxCtrl), its own led by the nearest prim above it that tells it
+/// apart, `Index_ProxCtrl`, `Thumb_MidCtrl`.
+fn group_names(paths: &[&str]) -> Vec<String> {
+    let split: Vec<Vec<&str>> = paths
+        .iter()
+        .map(|p| p.split('/').filter(|s| !s.is_empty()).collect())
+        .collect();
+    let own = |parts: &[&str]| parts.last().copied().unwrap_or("").to_string();
+    split
+        .iter()
+        .enumerate()
+        .map(|(me, parts)| {
+            let name = own(parts);
+            let twins: Vec<&Vec<&str>> = split
+                .iter()
+                .enumerate()
+                .filter(|&(other, o)| other != me && own(o) == name)
+                .map(|(_, o)| o)
+                .collect();
+            if twins.is_empty() {
+                return name;
+            }
+            let above = &parts[..parts.len().saturating_sub(1)];
+            above
+                .iter()
+                .rev()
+                .find(|lead| twins.iter().all(|t| !t[..t.len() - 1].contains(lead)))
+                .map_or_else(
+                    || above.join("_") + "_" + &name,
+                    |lead| format!("{lead}_{name}"),
+                )
+        })
+        .collect()
+}
+
 /// The colour of the nth control's group: hues a golden angle apart, so
 /// neighbours differ.
 fn colour(n: usize) -> Rgba {
@@ -229,17 +266,21 @@ impl TouchGroups {
         // panel's while it is open.
         ctx.session.mesh_panel = INFO.id;
         ctx.session.heat = None;
-        let controls = ctx.scene.controls(rig);
-        self.groups = controls
+        let controls: Vec<(PathId, String)> = ctx
+            .scene
+            .controls(rig)
             .into_iter()
+            .filter_map(|control| Some((control, ctx.scene.path_text(control).ok()?)))
+            .collect();
+        let paths: Vec<&str> = controls.iter().map(|(_, path)| path.as_str()).collect();
+        self.groups = controls
+            .iter()
+            .zip(group_names(&paths))
             .enumerate()
-            .filter_map(|(n, control)| {
-                let name = leaf(&ctx.scene.path_text(control).ok()?).to_string();
-                Some(Group {
-                    control,
-                    name,
-                    colour: colour(n),
-                })
+            .map(|(n, ((control, _), name))| Group {
+                control: *control,
+                name,
+                colour: colour(n),
             })
             .collect();
         self.read(ctx.scene);
@@ -1171,6 +1212,29 @@ mod tests {
         list.iter()
             .map(|(a, b)| (a.to_string(), b.to_string()))
             .collect()
+    }
+
+    #[test]
+    fn controls_that_share_a_name_are_told_apart_by_the_prim_above_them() {
+        let names = group_names(&[
+            "/Arm/Rig/WristCtrl",
+            "/Arm/Rig/WristCtrl/Index/ProxCtrl",
+            "/Arm/Rig/WristCtrl/Index/ProxCtrl/MidCtrl",
+            "/Arm/Rig/WristCtrl/Thumb/ProxCtrl",
+            "/Arm/Rig/WristCtrl/Thumb/ProxCtrl/MidCtrl",
+        ]);
+        assert_eq!(
+            names,
+            [
+                "WristCtrl",
+                "Index_ProxCtrl",
+                "Index_MidCtrl",
+                "Thumb_ProxCtrl",
+                "Thumb_MidCtrl"
+            ]
+        );
+        // With nothing above to tell them apart, the whole path does.
+        assert_eq!(group_names(&["/A/B/C", "/A/B/C"]), ["A_B_C", "A_B_C"]);
     }
 
     #[test]

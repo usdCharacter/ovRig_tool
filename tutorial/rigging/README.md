@@ -49,22 +49,46 @@ The kit uses the animation course's tools as they are:
    into a yellow ring around the part it moves (plane normal Z, sized to
    the part, offset along the bone), and a test bend of the elbow (avars ry
    45, then undo).
-2. **Controls for the fingers.** Inside `WristCtrl`, the index finger in
-   full (`IndexProxCtrl`, `IndexMidCtrl` inside it, `IndexTipCtrl` inside
-   that, each with its constraint and joint), then middle, ring, pinky and
-   the thumb (`ThumbBaseCtrl`, `ThumbMidCtrl`, `ThumbTipCtrl`) at 4x speed,
-   each with a box under the picture of its names, rest values,
-   constraint and joint (the same box is in the page's written steps).
-   All fifteen circles turned into green rings around their bones (0.013,
-   the thumb's 0.017, each in the middle of its bone; the thumb's base,
-   its thickest bone and half in the palm, 0.024 and 0 0 0.034 out along
-   it), and a fist (avars rx 40 on the twelve finger controls). F frames
+2. **Controls for the fingers, from one class.** One finger is built once,
+   as a USD class at the rig's top level: Tab, `Class Finger` makes
+   `class "Finger"` (a teal node marked class, which nothing poses or
+   draws), and inside it `ProxCtrl` with `ProxParent`, `MidCtrl` inside
+   `ProxCtrl` with `MidParent`, `TipCtrl` inside that with `TipParent`,
+   each constraint's sources wired to its control. Then, inside
+   `WristCtrl`, Tab, `Finger Index` makes the index finger from the class
+   (a node marked instance of Finger: a prim that inherits the class).
+   Inside it the class's three controls, constraints and wires are already
+   there, folded as they were left in the class, and only what differs is
+   done per finger: the rest values, typed in the outliner on
+   `Index > ProxCtrl`, `Index > ProxCtrl > MidCtrl` and
+   `Index > ProxCtrl > MidCtrl > TipCtrl`, and each constraint's joint
+   brought in and wired to its moves pin. Middle, ring, pinky and the
+   thumb follow at 4x speed, each with a box under the picture of its
+   rest values and joints (the same box is in the page's written steps).
+   The thumb fits the same class: its `ProxCtrl` is its base, on
+   `Thumb_Metacarpal`, with all six rest values. The rings are set once,
+   on the class's three controls (green, 0.013, each in the middle of its
+   bone), and all fifteen finger controls show them; the thumb's own
+   three then override the class (0.017; its base, its thickest bone and
+   half in the palm, 0.024 and 0 0 0.034 out along it). Then a fist
+   (avars rx 40 on the twelve finger controls). F frames
    the hand at the camera's first angle, which looks along the row of
    fingers, so two Alt-drags turn it: round to the fingertips for the
    fist, then, after undo, down along the open fingers; eight wheel lines
    zoom in. Lesson 3 turns it back and zooms out before it records.
    ovRig hides a ring where the posed hand covers it (its touch meshes
    follow the joints the rig turns), so each ring shows its near side.
+
+   Why each finger inherits the class rather than being an instanceable
+   instance of it: an instanceable prim's insides take no opinions of its
+   own, so every finger would have the same rest values, joints and rings,
+   and the rig doesn't pose prims inside an instance. A prim that inherits
+   the class gets its own copy of everything in it, with the wires inside
+   the class pointing at that finger's own controls, and anything set on
+   the finger wins over the class. Changing the class still changes every
+   finger that hasn't set that value itself. In Touch groups, where the
+   fingers' controls share their names, each group is named with its
+   finger: `Index_ProxCtrl`, `Thumb_MidCtrl`.
 3. **Subsets for the cord ends.** The tubes are switched off in the
    outliner (the box on `CordTubes`' row) so the strips can be worked on.
    Subsets on `CordStrips`: point subsets
