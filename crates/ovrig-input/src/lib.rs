@@ -202,6 +202,16 @@ impl GestureRecognizer {
             .collect()
     }
 
+    /// Whether anything is down: a finger, the pen or a button.
+    pub fn pressed(&self) -> bool {
+        !self.contacts.is_empty()
+    }
+
+    /// Whether a drag is under way: one has begun and not ended.
+    pub fn dragging(&self) -> bool {
+        self.contacts.values().any(|contact| contact.dragging)
+    }
+
     /// Feeds one sample.
     pub fn feed(&mut self, sample: &PointerSample) -> Vec<Gesture> {
         let mut out = Vec::new();

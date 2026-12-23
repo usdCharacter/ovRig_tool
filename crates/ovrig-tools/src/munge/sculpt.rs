@@ -254,7 +254,7 @@ impl Sculpt {
     /// showed, and reads the points again when something else wrote to the
     /// stage: an undo, another tool. Returns whether they are others.
     pub fn sync(&mut self, scene: &mut dyn Scene, session: &mut Session) -> bool {
-        if self.stroke.is_some() || !session.outbox.is_empty() {
+        if self.stroke.is_some() || session.unsettled() {
             return false;
         }
         if session
@@ -595,15 +595,18 @@ impl Sculpt {
     }
 
     /// Holds these points where the numbers put them, ahead of the stage,
-    /// and everything it held before back where the stage has it. A posed
-    /// mesh waits for the rig: the numbers are of its points at rest.
+    /// and everything it held before back where the stage has it. The
+    /// numbers are of the points at rest: on a mesh a rig moves each goes
+    /// from where the rig has it by the same move, turned as the pose turns
+    /// the surface there.
     pub fn lay(&mut self, session: &mut Session, elements: &[u32], values: &[f64]) {
-        if self.posed.is_some() || self.stroke.is_some() || values.len() != elements.len() * 3 {
+        if self.stroke.is_some() || values.len() != elements.len() * 3 {
             return;
         }
+        let shown = self.posed.as_deref().unwrap_or(&self.rest);
         let live = session.live.points.get_or_insert_with(|| LivePoints {
             mesh: self.mesh,
-            points: self.rest.clone(),
+            points: shown.to_vec(),
             stamp: 0,
         });
         for (i, before) in self.laid.drain(..) {
@@ -613,9 +616,18 @@ impl Sculpt {
         for (i, to) in elements.iter().zip(values.as_chunks::<3>().0.iter()) {
             let slot = *i as usize * 3;
             self.laid.push((*i, point(&live.points, *i)));
-            for (held, to) in live.points[slot..].iter_mut().zip(to) {
-                *held = *to as f32;
-            }
+            let to = to.map(|v| v as f32);
+            let to = match &self.posed {
+                None => to,
+                Some(posed) => {
+                    let rest = point(&self.rest, *i);
+                    let by = [0, 1, 2].map(|k| to[k] - rest[k]);
+                    let by = unposed(self.surface.as_ref(), *i, by, &self.rest, posed);
+                    let at = point(posed, *i);
+                    [0, 1, 2].map(|k| at[k] + by[k])
+                }
+            };
+            live.points[slot..slot + 3].copy_from_slice(&to);
         }
         self.stamp += 1;
         live.stamp = self.stamp;
@@ -796,7 +808,8 @@ fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
-/// A move of a posed point as the same move of the point at rest.
+/// A move of a posed point as the same move of the point at rest; with the
+/// two the other way about, of a point at rest as the pose has it.
 fn unposed(
     surface: Option<&Surface>,
     i: u32,

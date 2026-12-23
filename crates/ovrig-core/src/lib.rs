@@ -11,6 +11,7 @@ use ovrig_types::{
     SubsetEdit, TimeRange, Vec2, WeightEdit,
 };
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::sync::Arc;
 
 pub mod onion;
 pub use onion::{OnionSkin, PoseCache};
@@ -317,11 +318,43 @@ pub struct Transaction {
 /// that draws, and records its undo step when it has landed.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Commit {
-    /// What to apply.
+    /// What it does to the stage.
+    pub step: Step,
+    /// What to apply; for an undo or a redo only a label, for a note about
+    /// one the scene refuses.
     pub transaction: Transaction,
     /// Drop the preview overrides first: the stage then holds what they
     /// showed.
     pub release: bool,
+}
+
+/// What a [`Commit`] does to the stage.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Step {
+    /// Applies its transaction.
+    #[default]
+    Edit,
+    /// Takes back the newest step.
+    Undo,
+    /// Puts back the step last taken back.
+    Redo,
+    /// Turns something on or off for the session.
+    Switch(Switch),
+}
+
+/// Something the session turns on or off over the stage: an opinion in the
+/// session layer or a muted layer. Nothing on disk changes, so it is no undo
+/// step, but the stage may have to be composed or its rigs posed again.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Switch {
+    /// Deformers, each on or off.
+    Deformers(Vec<(PathId, bool)>),
+    /// Every deformer back to what the asset says.
+    ResetDeformers,
+    /// A layer, by its index: muted or not.
+    Mute(u32, bool),
+    /// The controls under a prim: shown or not.
+    Controls(PathId, bool),
 }
 
 /// The Rust side of the undo history: labels for the HUD and the cursor. The
@@ -677,16 +710,36 @@ pub struct LivePoints {
     pub stamp: u64,
 }
 
-/// Geometry held ahead of the stage while a property is dragged. The
-/// viewport hands it to the renderer as it draws, and nothing is authored.
-#[derive(Clone, Debug, Default, PartialEq)]
+/// What is held ahead of the stage while a property is dragged. The viewport
+/// hands it to the renderer as it draws, and nothing is authored.
+#[derive(Clone, Debug, Default)]
 pub struct Live {
     /// A mesh being moved a point at a time.
     pub points: Option<LivePoints>,
-    /// Meshes carried by a transform, each with where it is in the world.
+    /// Prims carried by a transform, each with where it is in the world.
     pub worlds: Vec<(PathId, Matrix4)>,
-    /// A mesh's one colour, linear, as a drag on it shows.
-    pub colour: Option<(PathId, [f32; 3])>,
+    /// Attributes at the values a hand has them at.
+    pub values: Vec<LiveValue>,
+}
+
+/// An attribute's value ahead of the stage.
+#[derive(Clone, Debug)]
+pub struct LiveValue {
+    /// The prim it is on.
+    pub prim: PathId,
+    /// The attribute.
+    pub attribute: PathId,
+    /// Its name (`inputs:intensity`).
+    pub name: String,
+    /// Its Sdf value type (`color3f`, `float[]`).
+    pub type_name: String,
+    /// Its numbers, element after element. Shared, so an array of a million
+    /// is handed on and not copied.
+    pub numbers: Arc<Vec<f64>>,
+    /// Its text, for a token, a string or an asset path.
+    pub texts: Vec<String>,
+    /// Another for every change of it; the viewport hands it on only then.
+    pub stamp: u64,
 }
 
 /// A wire pulled out of a relationship or a connection, on its way to what
@@ -747,6 +800,11 @@ pub struct Session {
     pub poses: PoseCache,
     /// Commits waiting for the scene to take them.
     pub outbox: Vec<Commit>,
+    /// The switches asked for that the stage does not have yet.
+    switches: Vec<Switch>,
+    /// Whether the scene is away taking what was on the outbox; the app
+    /// says ([`Session::unsettled`]).
+    pub landing: bool,
     /// What the File menu wants done with the stage's files.
     pub stage_request: Option<StageRequest>,
     /// How the last [`StageRequest`] went: done, or why not.
@@ -837,6 +895,8 @@ impl Session {
             over_handle: false,
             poses: PoseCache::default(),
             outbox: Vec::new(),
+            switches: Vec::new(),
+            landing: false,
             stage_request: None,
             stage_reply: None,
             text_request: None,
@@ -867,9 +927,86 @@ impl Session {
     /// step is recorded once it has landed.
     pub fn commit(&mut self, transaction: Transaction, release: bool) {
         self.outbox.push(Commit {
+            step: Step::Edit,
             transaction,
             release,
         });
+    }
+
+    /// Asks for the newest step to be taken back, after the commits already
+    /// waiting. The scene does it away from the thread that draws, as it
+    /// takes a commit.
+    pub fn undo(&mut self) {
+        self.ask(Step::Undo, "Undo");
+    }
+
+    /// Asks for the step last taken back to be put back.
+    pub fn redo(&mut self) {
+        self.ask(Step::Redo, "Redo");
+    }
+
+    /// Asks for something to be turned on or off. The scene does it away
+    /// from the thread that draws; until it has, [`Session::switches`] says
+    /// what was asked, for a panel to show at once.
+    pub fn switch(&mut self, label: &str, switch: Switch) {
+        self.switches.push(switch.clone());
+        self.ask(Step::Switch(switch), label);
+    }
+
+    /// The switches on their way to the stage, oldest first.
+    pub fn switches(&self) -> &[Switch] {
+        &self.switches
+    }
+
+    /// Whether a deformer is on its way to being on or off.
+    pub fn switched(&self, deformer: PathId) -> Option<bool> {
+        self.switches.iter().rev().find_map(|switch| match switch {
+            Switch::Deformers(to) => to.iter().find(|(d, _)| *d == deformer).map(|(_, on)| *on),
+            _ => None,
+        })
+    }
+
+    fn ask(&mut self, step: Step, label: &str) {
+        self.outbox.push(Commit {
+            step,
+            transaction: Transaction {
+                label: label.into(),
+                commands: Vec::new(),
+            },
+            release: false,
+        });
+    }
+
+    /// Whether edits are on their way to the stage: waiting on the outbox,
+    /// or with the thread that writes them. What a hand left is then still
+    /// ahead of the stage, and what the scene says is from before it.
+    pub fn unsettled(&self) -> bool {
+        self.landing || !self.outbox.is_empty()
+    }
+
+    /// The scene took a step or refused it: a switch is no longer on its way.
+    pub fn over(&mut self, step: &Step) {
+        if let Step::Switch(switch) = step {
+            if let Some(at) = self.switches.iter().position(|s| s == switch) {
+                self.switches.remove(at);
+            }
+        }
+    }
+
+    /// Records what became of a step the scene took.
+    pub fn stepped(&mut self, step: Step, label: String) {
+        self.over(&step);
+        match step {
+            // No step of the history, but views of the stage are stale.
+            Step::Switch(_) => self.history.touch(),
+            Step::Edit => self.history.record(label),
+            Step::Undo => {
+                self.history.undo();
+            }
+            Step::Redo => {
+                self.history.redo();
+            }
+        }
     }
 
     /// The current time.

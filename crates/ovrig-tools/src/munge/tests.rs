@@ -413,14 +413,14 @@ fn a_mesh_s_one_colour_goes_round_on_its_strip() {
     let at = b.find("strip:primvars:displayColor");
     assert!(b.down(FINGER, at, 1.0));
     b.to(FINGER, Vec2::new(at.x + 80.0, at.y), 1.0);
-    let shown = b.session.live.colour.expect("the mesh shows it").1;
+    let shown = b.session.live.values[0].numbers.clone();
     assert!(shown[2] < 0.55 || shown[0] > 0.15, "{shown:?}");
     b.up(FINGER, Vec2::new(at.x + 80.0, at.y), 1.0);
     b.settle();
     let v = b.numbers("primvars:displayColor");
     assert_eq!(v.len(), 3);
     assert!(!near(&v, &[0.1, 0.2, 0.6]), "{v:?}");
-    assert!(b.session.live.colour.is_none());
+    assert!(b.session.live.values.is_empty());
 }
 
 #[test]

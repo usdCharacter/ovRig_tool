@@ -681,7 +681,7 @@ impl Shell {
             }
         }
         if let Some((steps, at)) = &self.script {
-            if *at >= steps.len() && self.timings.drawn >= WARM_UP_FRAMES && !self.app.busy() {
+            if *at >= steps.len() && self.timings.drawn >= WARM_UP_FRAMES && self.app.settled() {
                 println!("ovrig: script done");
                 if self.ledger.failed > 0 {
                     self.error = Some(format!("{} script checks failed", self.ledger.failed));
@@ -723,7 +723,7 @@ impl Shell {
             left -= 1;
             // A step sees the scene, so it waits for a commit to bring it
             // back, unless the script plays on as a hand would.
-            if self.app.busy() && !self.live {
+            if !self.app.settled() && !self.live {
                 return Ok(None);
             }
             let Some((steps, at)) = self.script.as_mut() else {
@@ -735,6 +735,10 @@ impl Shell {
             *at += 1;
             match step {
                 Step::Together(count) => left += count,
+                Step::Lag(ms) => {
+                    self.app.lag = std::time::Duration::from_millis(u64::from(ms));
+                    left += 1;
+                }
                 Step::Live(on) => {
                     self.live = on;
                     left += 1;
@@ -757,7 +761,7 @@ impl Shell {
             }
         }
         match step {
-            Step::Wait | Step::Together(_) | Step::Live(_) => {}
+            Step::Wait | Step::Together(_) | Step::Live(_) | Step::Lag(_) => {}
             Step::Window(None) => self.target = None,
             Step::Window(Some(panel)) => {
                 if self.panel_index(panel).is_some() {
@@ -874,7 +878,10 @@ impl Shell {
             Step::Select(names) => {
                 let prims: Vec<_> = names
                     .iter()
-                    .flat_map(|name| self.app.movers_named(name))
+                    .flat_map(|name| match name.starts_with('/') {
+                        true => self.app.scene.path_id(name).into_iter().collect(),
+                        false => self.app.movers_named(name),
+                    })
                     .collect();
                 self.app
                     .session
@@ -888,6 +895,7 @@ impl Shell {
                     println!("ovrig: FAILED: no mover named {name} to keep");
                 }
             }
+            Step::KeepCamera => self.ledger.keep_camera(&self.app),
             Step::KeepPoints => match self.ledger.keep_points(&self.app) {
                 0 => {
                     println!("ovrig: FAILED: no mesh points are drawn to keep");

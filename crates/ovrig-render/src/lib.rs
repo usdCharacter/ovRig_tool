@@ -36,6 +36,21 @@ pub mod clipboard {
     }
 }
 
+/// One attribute's value on its way to a renderer.
+#[derive(Clone, Copy, Debug)]
+pub struct ValueWrite<'a> {
+    /// The prim, bound.
+    pub prim: PathId,
+    /// The attribute's name (`inputs:intensity`).
+    pub name: &'a str,
+    /// Its Sdf value type (`color3f`, `float[]`).
+    pub type_name: &'a str,
+    /// Its numbers, element after element; a quaternion's real part first.
+    pub numbers: &'a [f64],
+    /// Its text, for a token, a string or an asset path.
+    pub texts: &'a [String],
+}
+
 /// Which backend draws.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Backend {
@@ -214,6 +229,18 @@ pub trait Renderer {
     fn write_xforms(&mut self, _xforms: &[(PathId, Matrix4)]) -> Result<()> {
         Ok(())
     }
+    /// Shows attributes of bound prims at values the stage does not have: one
+    /// under a hand, or an edit of a stage the renderer reads with a USD of
+    /// its own. Authors nothing. Says of each whether it shows. Not to be
+    /// called while another thread has the scene.
+    fn write_values(&mut self, values: &[ValueWrite<'_>]) -> Result<Vec<bool>> {
+        Ok(vec![false; values.len()])
+    }
+    /// Lets go of values [`Renderer::write_values`] holds over a stage the
+    /// renderer shares with the app, which shows again.
+    fn release_values(&mut self, _values: &[(PathId, &str)]) -> Result<()> {
+        Ok(())
+    }
     /// Whether the renderer draws only the meshes it is handed
     /// ([`Renderer::set_solids`]), having no stage to read them from.
     fn takes_solids(&self) -> bool {
@@ -314,7 +341,6 @@ pub trait Renderer {
 pub struct NullRenderer {
     size: (u32, u32),
     camera: Camera,
-    image: Image,
     paths: HashMap<PathId, String>,
     generation: Option<Generation>,
     /// The last pose published.
@@ -337,7 +363,13 @@ pub struct NullRenderer {
     pub colors: Vec<f32>,
     /// Writes outside a pose: colours, points, placements.
     pub writes: (u64, u64, u64),
+    /// The numbers of each value held over the stage, by prim and name.
+    pub values: BTreeMap<(PathId, String), Vec<f64>>,
     solids: raster::solid::Solids,
+    /// The meshes on their grid, and what they were drawn from: the camera
+    /// and [`raster::solid::Solids::changes`].
+    stood: Image,
+    stood_for: Option<(Camera, u64)>,
 }
 
 impl NullRenderer {
@@ -409,6 +441,21 @@ impl Renderer for NullRenderer {
 
     fn write_xforms(&mut self, _xforms: &[(PathId, Matrix4)]) -> Result<()> {
         self.writes.2 += 1;
+        Ok(())
+    }
+
+    fn write_values(&mut self, values: &[ValueWrite<'_>]) -> Result<Vec<bool>> {
+        for value in values {
+            let at = (value.prim, value.name.to_string());
+            self.values.insert(at, value.numbers.to_vec());
+        }
+        Ok(vec![true; values.len()])
+    }
+
+    fn release_values(&mut self, values: &[(PathId, &str)]) -> Result<()> {
+        for (prim, name) in values {
+            self.values.remove(&(*prim, name.to_string()));
+        }
         Ok(())
     }
 
@@ -498,16 +545,20 @@ impl Renderer for NullRenderer {
 
     fn read_color(&mut self, image: &mut Image) -> Result<()> {
         let (width, height) = self.size;
-        if self.image.width != width || self.image.height != height {
-            self.image.resize(width, height);
+        if self.stood.width != width || self.stood.height != height {
+            self.stood.resize(width, height);
+            self.stood_for = None;
         }
-        raster::composite_solids(
-            &mut self.image,
-            &self.camera,
-            &self.solids,
-            &self.last_overlay,
-        );
-        image.clone_from(&self.image);
+        // The meshes are most of the work, and most frames move only what is
+        // laid over them.
+        let shows = Some((self.camera, self.solids.changes()));
+        if self.stood_for != shows {
+            raster::stand(&mut self.stood, &self.camera, &self.solids);
+            self.stood_for = shows;
+        }
+        (image.width, image.height) = self.size;
+        image.pixels.clone_from(&self.stood.pixels);
+        raster::over_scene(image, &self.last_overlay);
         Ok(())
     }
 }
@@ -559,6 +610,56 @@ mod tests {
             points: Vec::new(),
             primvars: Vec::new(),
         }
+    }
+
+    #[test]
+    fn the_picture_kept_between_frames_gives_way_when_the_view_or_a_mesh_moves() {
+        let shown = |renderer: &mut NullRenderer| {
+            let mut image = Image::default();
+            renderer.read_color(&mut image).unwrap();
+            image
+        };
+        let mut renderer = NullRenderer::new(96, 64);
+        let camera = Camera {
+            world_from_camera: ovrig_types::math::translate([0.0, 0.0, 5.0]),
+            ..Camera::default()
+        };
+        let sheet = |x: f32| Solid {
+            points: std::sync::Arc::new(vec![x, -1.0, 0.0, x + 1.0, -1.0, 0.0, x, 1.0, 0.0]),
+            triangles: std::sync::Arc::new(vec![[0, 1, 2]]),
+            colours: Default::default(),
+        };
+        renderer.set_camera(&camera).unwrap();
+        let bare = shown(&mut renderer);
+        renderer.set_solids(&[sheet(0.0)]).unwrap();
+        let first = shown(&mut renderer);
+        assert_ne!(first, bare);
+        assert_eq!(shown(&mut renderer), first);
+        renderer.set_solids(&[sheet(-1.0)]).unwrap();
+        let moved = shown(&mut renderer);
+        assert_ne!(moved, first);
+        let back = ovrig_types::math::translate([0.5, 0.0, 6.0]);
+        renderer
+            .set_camera(&Camera {
+                world_from_camera: back,
+                ..camera
+            })
+            .unwrap();
+        assert_ne!(shown(&mut renderer), moved);
+        // A new size draws it anew, and what is laid over it never stays.
+        renderer.set_camera(&camera).unwrap();
+        renderer.resize(48, 32).unwrap();
+        assert_eq!(shown(&mut renderer).width, 48);
+        renderer.resize(96, 64).unwrap();
+        renderer
+            .set_overlay(&DrawList {
+                dim_scene: 0.8,
+                ..DrawList::default()
+            })
+            .unwrap();
+        assert_ne!(shown(&mut renderer), moved);
+        renderer.set_overlay(&DrawList::default()).unwrap();
+        assert_eq!(shown(&mut renderer), moved);
     }
 
     #[test]

@@ -14,6 +14,7 @@ use ovrig_scene::Scene;
 use ovrig_types::{Rect, Result, Vec2};
 use ovrig_viewport::{ViewState, Viewport};
 
+pub mod ahead;
 pub mod anim_layers;
 pub mod assistant;
 pub mod avar;

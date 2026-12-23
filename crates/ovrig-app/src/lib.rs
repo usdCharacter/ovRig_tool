@@ -9,15 +9,17 @@
 //! none. [`App::run_headless`]
 //! drives frames without a window, which is what CI and the tests use.
 
-use ovrig_core::{Session, StageRequest, TextReply, TextRequest};
+use ovrig_core::{Session, StageRequest, Step, TextReply, TextRequest};
 use ovrig_input::{Action, Gesture, GestureRecognizer, InputMap, KeyChord, TextInput};
 use ovrig_overlay::DrawList;
 use ovrig_render::{raster, Backend, Image, NativeWindow, PresentApi, PresentOptions};
-use ovrig_scene::{Away, NullScene, Scene};
+use ovrig_scene::{Away, Landed, Left, Memo, NullScene, Recording, Scene};
 use ovrig_timeline::Timeline;
-use ovrig_types::{Error, PointerSample, Rect, Result, Status};
+use ovrig_types::{Change, Error, PointerPhase, PointerSample, Rect, Result, Status};
 use ovrig_viewport::Viewport;
 use ovrig_workspace::Host;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 pub use ovrig_core::Panel;
 pub use panels::{PanelInput, PanelWindow, Pulled};
@@ -164,14 +166,37 @@ pub const TIMELINE_HEIGHT: u32 = 96;
 /// back.
 struct Flight {
     scene: Box<dyn Scene + Send>,
-    landed: Vec<(String, Result<()>)>,
+    errand: Errand,
     authored: u64,
+    /// What changed on the stage.
+    changes: Vec<Change>,
+    /// The stage flattened, for a renderer that has to be handed it again.
+    usda: Option<Result<String>>,
+}
+
+/// What the scene was sent away for, and how that went.
+#[derive(Default)]
+struct Errand {
+    landed: Vec<Landed>,
     /// How the File menu's request went, when that was the errand.
     stage: Option<std::result::Result<(), String>>,
     /// What the text editor asked and how it went, when that was.
     text: Option<(TextRequest, TextReply)>,
     /// The errand was leaving a live session.
     left_live: bool,
+}
+
+/// The scene while it is away.
+struct Flying {
+    handle: std::thread::JoinHandle<Flight>,
+    since: std::time::Instant,
+    /// Raised when a hand wants the scene: the thread then leaves the
+    /// reading ahead it does after the writing.
+    wanted: Arc<AtomicBool>,
+    /// What was asked of the stand-in that it could not do.
+    left: Arc<Mutex<Left>>,
+    /// Whether the stand-in has answers, so frames go on being drawn.
+    recalls: bool,
 }
 
 /// Opens the stage in a file. A test puts a stand-in here.
@@ -188,6 +213,7 @@ type Opening = (
 /// Input that arrived while the scene was away, to play when it is back.
 enum Held {
     Pointer(PointerSample),
+    Gesture(Gesture),
     Key(KeyChord),
     Text(TextInput),
     Scroll(f32),
@@ -204,6 +230,11 @@ pub struct CommitLog {
     pub refused: u64,
     /// Frames presented from the last pose while the scene was away.
     pub held_frames: u64,
+    /// Those of them drawn anew, with the camera, the panels and the
+    /// overlay as they then were, and not the last one again.
+    pub live_frames: u64,
+    /// What those frames asked that nothing had been said to.
+    pub missed: u64,
     /// The longest the scene was away, in seconds.
     pub longest: f64,
 }
@@ -211,6 +242,10 @@ pub struct CommitLog {
 /// The most a frame spends sampling inputs for the background workers that
 /// warm the frames around the playhead, in milliseconds.
 const WARM_BUDGET_MS: f64 = 2.0;
+
+/// How long the pointer and the keys have to be still before the scene is
+/// taken away for work nobody asked for, in seconds.
+const STILL_SECONDS: f64 = 0.5;
 
 /// How long a note about a declined input stays up, in seconds.
 pub const NOTICE_SECONDS: f64 = 5.0;
@@ -249,7 +284,7 @@ pub struct App {
     /// nothing ([`App::busy`]).
     pub scene: Box<dyn Scene + Send>,
     /// The commit thread, while the scene is with it.
-    flight: Option<(std::thread::JoinHandle<Flight>, std::time::Instant)>,
+    flight: Option<Flying>,
     held: Vec<Held>,
     /// The scene's count of edits made on this thread, as of when it left.
     authored: u64,
@@ -264,6 +299,9 @@ pub struct App {
     backend: Backend,
     /// The window the renderer presents into, to give the next stage's.
     window: Option<(NativeWindow, PresentOptions)>,
+    /// How much longer every errand of the scene's takes than it has to, for
+    /// a test or a script to stand in for a heavy stage.
+    pub lag: std::time::Duration,
     /// Frames the scene's background workers have delivered.
     warmed: u64,
     commits: CommitLog,
@@ -275,11 +313,15 @@ pub struct App {
     pub timeline: Timeline,
     // What the key lane shows of the selection.
     key_lane: ovrig_tools::key_shift::LaneKeys,
+    /// How far the keys a drag on the timeline has in hand are shown gone.
+    key_preview: Option<f64>,
     /// The workspaces and tools.
     pub host: Host,
     recognizer: GestureRecognizer,
     /// Where the pointer last was, which is where the wheel scrolls.
     pointer_at: ovrig_types::Vec2,
+    /// When the pointer, the wheel or a key was last heard from.
+    touched_at: f64,
     input_map: InputMap,
     /// Why the requested renderer was not used, for the status corner.
     pub renderer_note: Option<String>,
@@ -357,6 +399,7 @@ impl App {
         let timeline = Timeline::new(timeline_rect(width, height));
         let mut viewport = Viewport::new(renderer, width, view_height);
         viewport.frame_first_pose = options.layer.is_some();
+        viewport.stage_comes = true;
         Ok(App {
             scene,
             flight: None,
@@ -368,15 +411,18 @@ impl App {
             opener: |layer| open_scene(Some(layer)),
             backend: options.backend,
             window: None,
+            lag: std::time::Duration::ZERO,
             warmed: 0,
             commits: CommitLog::default(),
             session,
             viewport,
             timeline,
             key_lane: Default::default(),
+            key_preview: None,
             host,
             recognizer: GestureRecognizer::default(),
             pointer_at: ovrig_types::Vec2::new(0.0, 0.0),
+            touched_at: 0.0,
             input_map: InputMap::default(),
             renderer_note,
             ui_scale: 1.0,
@@ -419,69 +465,142 @@ impl App {
         }
     }
 
-    /// Hands the scene and the waiting commits to a thread of their own.
-    fn launch(&mut self) -> Result<()> {
-        if self.busy() || self.session.outbox.is_empty() {
-            return Ok(());
-        }
+    /// Whether nothing is on its way to the stage: no commit waits for the
+    /// frame that sends it, and none is away. One that waits for a hand to
+    /// let go is not on its way yet.
+    pub fn settled(&self) -> bool {
+        !self.busy() && (self.session.outbox.is_empty() || self.in_hand())
+    }
+
+    /// Whether a drag the tools have is under way. The scene stays while
+    /// one is: it previews what the hand does.
+    fn in_hand(&self) -> bool {
+        self.recognizer.dragging() && !self.viewport.steering() || self.panels_in_hand()
+    }
+
+    /// Whether something waits for the scene to be sent away with it.
+    fn errands(&self) -> bool {
+        !self.session.outbox.is_empty()
+            || self.session.text_request.is_some()
+            || self.session.stage_request.is_some()
+            || self.viewport.wants_stage()
+            || self.warms()
+    }
+
+    /// Whether to have the rigs prepared for the workers that warm frames.
+    /// The scene is away for that as long as for an edit, so it is left until
+    /// the hand has been still a while; playback needs the frames now.
+    fn warms(&self) -> bool {
+        self.scene.warm_due()
+            && !self.recognizer.pressed()
+            && (self.session.playing || self.clock - self.touched_at >= STILL_SECONDS)
+    }
+
+    /// Sends the scene to a thread of its own with `work`. `memo` is what it
+    /// said while the last frame was drawn, for the frames until it is back.
+    /// Then what changed is read there, and the stage flattened for a
+    /// renderer that needs it whole.
+    fn send(
+        &mut self,
+        name: &str,
+        memo: Option<Memo>,
+        work: impl FnOnce(&mut dyn Scene, &dyn Fn() -> bool) -> Errand + Send + 'static,
+    ) -> Result<()> {
         self.authored = self.authored_here();
-        let commits = std::mem::take(&mut self.session.outbox);
-        let away: Box<dyn Scene + Send> = Box::new(Away::new(self.scene.time_range()));
-        let mut scene = std::mem::replace(&mut self.scene, away);
+        let recalls = memo.is_some();
+        let away = Away::recalling(self.scene.time_range(), memo.unwrap_or_default());
+        let left = away.left();
+        let wanted = Arc::new(AtomicBool::new(false));
+        let stop = wanted.clone();
+        let restages = self.viewport.restages();
+        let stage_due = self.viewport.wants_stage();
+        let lag = self.lag;
+        let mut scene = std::mem::replace(&mut self.scene, Box::new(away));
         let handle = std::thread::Builder::new()
-            .name("ovrig-commit".into())
+            .name(name.into())
             .spawn(move || {
                 // In a live session this thread is now the one that edits.
                 scene.pump_live();
+                std::thread::sleep(lag);
                 let before = scene.authored();
-                let landed = ovrig_scene::land(scene.as_mut(), commits);
+                let errand = work(scene.as_mut(), &|| stop.load(Ordering::Relaxed));
                 let authored = scene.authored() - before;
+                let changes = scene.poll_changes();
+                let usda = restages
+                    .filter(|due| stage_due || changes.iter().any(|c| due(scene.as_ref(), c)))
+                    .map(|_| scene.flattened_text());
                 Flight {
                     scene,
-                    landed,
+                    errand,
                     authored,
-                    stage: None,
-                    text: None,
-                    left_live: false,
+                    changes,
+                    usda,
                 }
             })
-            .map_err(|e| Error::new(Status::Error, format!("no thread for a commit: {e}")))?;
-        self.flight = Some((handle, std::time::Instant::now()));
+            .map_err(|e| Error::new(Status::Error, format!("no thread for {name}: {e}")))?;
+        self.session.landing = true;
+        self.flight = Some(Flying {
+            handle,
+            since: std::time::Instant::now(),
+            wanted,
+            left,
+            recalls,
+        });
         Ok(())
+    }
+
+    /// Hands the scene and the waiting commits to a thread of their own.
+    fn launch(&mut self, memo: Option<Memo>) -> Result<()> {
+        if self.busy() || self.session.outbox.is_empty() {
+            return Ok(());
+        }
+        let commits = std::mem::take(&mut self.session.outbox);
+        self.send("ovrig-commit", memo, move |scene, stop| Errand {
+            landed: ovrig_scene::land(scene, commits, stop),
+            ..Errand::default()
+        })
     }
 
     /// Reads or edits a layer's text for the text editor, away from this
     /// thread: the text can be megabytes and an edit recomposes the stage.
     /// The scene goes with the request as it does with a commit.
-    fn launch_text(&mut self) -> Result<()> {
+    fn launch_text(&mut self, memo: Option<Memo>) -> Result<()> {
         if self.away() || !self.session.outbox.is_empty() {
             return Ok(());
         }
         let Some(request) = self.session.text_request.take() else {
             return Ok(());
         };
-        self.authored = self.authored_here();
-        let away: Box<dyn Scene + Send> = Box::new(Away::new(self.scene.time_range()));
-        let mut scene = std::mem::replace(&mut self.scene, away);
-        let handle = std::thread::Builder::new()
-            .name("ovrig-text".into())
-            .spawn(move || {
-                scene.pump_live();
-                let before = scene.authored();
-                let reply = ovrig_scene::answer_text(scene.as_mut(), &request);
-                let authored = scene.authored() - before;
-                Flight {
-                    scene,
-                    landed: Vec::new(),
-                    authored,
-                    stage: None,
-                    text: Some((request, reply)),
-                    left_live: false,
-                }
-            })
-            .map_err(|e| Error::new(Status::Error, format!("no thread for the text: {e}")))?;
-        self.flight = Some((handle, std::time::Instant::now()));
-        Ok(())
+        self.send("ovrig-text", memo, move |scene, _| {
+            let reply = ovrig_scene::answer_text(scene, &request);
+            Errand {
+                text: Some((request, reply)),
+                ..Errand::default()
+            }
+        })
+    }
+
+    /// Sends the scene to be flattened for a renderer that could not take an
+    /// edit any other way.
+    fn launch_restage(&mut self, memo: Option<Memo>) -> Result<()> {
+        if self.away() || !self.viewport.wants_stage() {
+            return Ok(());
+        }
+        self.send("ovrig-flatten", memo, |_, _| Errand::default())
+    }
+
+    /// Has the rigs prepared for the workers that warm frames, which would
+    /// hold up a frame drawn here.
+    fn launch_warm(&mut self, memo: Option<Memo>) -> Result<()> {
+        if self.away() || !self.warms() {
+            return Ok(());
+        }
+        self.send("ovrig-warm", memo, |scene, stop| {
+            while scene.warm_due() && !stop() {
+                scene.prepare_warm();
+            }
+            Errand::default()
+        })
     }
 
     /// Takes what a live session has for the stage: the other
@@ -507,6 +626,7 @@ impl App {
         for held in std::mem::take(&mut self.held) {
             let played = match held {
                 Held::Pointer(sample) => self.pointer(&sample),
+                Held::Gesture(gesture) => self.route(vec![gesture]),
                 Held::Key(chord) => self.key(&chord).map(|_| ()),
                 Held::Text(input) => self.text(&input).map(|_| ()),
                 Held::Scroll(lines) => self.scroll(lines),
@@ -521,7 +641,7 @@ impl App {
     /// save takes the scene with it as a commit does; a stage to open is
     /// loaded beside the one on show, which keeps drawing. Called once the
     /// frame that says so ("Saving...") is drawn.
-    fn launch_stage(&mut self) -> Result<()> {
+    fn launch_stage(&mut self, memo: Option<Memo>) -> Result<()> {
         if self.busy() || self.opening.is_some() {
             return Ok(());
         }
@@ -538,43 +658,29 @@ impl App {
             self.opening = Some((handle, layer, std::time::Instant::now()));
             return Ok(());
         }
-        self.authored = self.authored_here();
-        let away: Box<dyn Scene + Send> = Box::new(Away::new(self.scene.time_range()));
-        let mut scene = std::mem::replace(&mut self.scene, away);
-        let handle = std::thread::Builder::new()
-            .name("ovrig-save".into())
-            .spawn(move || {
-                scene.pump_live();
-                let before = scene.authored();
-                let done = match &request {
-                    StageRequest::Save { layers } => scene.save_layers(layers),
-                    StageRequest::Export { to, anchor } => scene.export_root(to, anchor),
-                    StageRequest::Adopt { path } => scene.adopt_root(path),
-                    StageRequest::Open { .. } => Ok(()),
-                    // Opening a session's layer waits for the service.
-                    StageRequest::JoinLive { layer_uri, create } => {
-                        scene.join_live(&ovrig_scene::LiveJoin {
-                            layer_uri: layer_uri.clone(),
-                            create: *create,
-                            stand_in: false,
-                            without_curves: false,
-                        })
-                    }
-                    StageRequest::LeaveLive => scene.leave_live(),
-                };
-                let authored = scene.authored() - before;
-                Flight {
-                    scene,
-                    landed: Vec::new(),
-                    authored,
-                    stage: Some(done.map_err(|e| e.message)),
-                    text: None,
-                    left_live: request == StageRequest::LeaveLive,
+        self.send("ovrig-save", memo, move |scene, _| {
+            let done = match &request {
+                StageRequest::Save { layers } => scene.save_layers(layers),
+                StageRequest::Export { to, anchor } => scene.export_root(to, anchor),
+                StageRequest::Adopt { path } => scene.adopt_root(path),
+                StageRequest::Open { .. } => Ok(()),
+                // Opening a session's layer waits for the service.
+                StageRequest::JoinLive { layer_uri, create } => {
+                    scene.join_live(&ovrig_scene::LiveJoin {
+                        layer_uri: layer_uri.clone(),
+                        create: *create,
+                        stand_in: false,
+                        without_curves: false,
+                    })
                 }
-            })
-            .map_err(no_thread)?;
-        self.flight = Some((handle, std::time::Instant::now()));
-        Ok(())
+                StageRequest::LeaveLive => scene.leave_live(),
+            };
+            Errand {
+                stage: Some(done.map_err(|e| e.message)),
+                left_live: request == StageRequest::LeaveLive,
+                ..Errand::default()
+            }
+        })
     }
 
     /// Puts the stage that finished loading in place of the one on show:
@@ -615,6 +721,7 @@ impl App {
         self.renderer_note = note;
         self.viewport = Viewport::new(renderer, width, view_height);
         self.viewport.frame_first_pose = true;
+        self.viewport.stage_comes = true;
         if let Some((window, options)) = self.window {
             let (width, height) = self.window_size();
             let attached = self
@@ -643,6 +750,7 @@ impl App {
         self.host = host;
         self.timeline = Timeline::new(timeline_rect(width, height));
         self.key_lane = Default::default();
+        self.key_preview = None;
         self.recognizer = GestureRecognizer::default();
         self.held.clear();
         // The new session has every panel docked.
@@ -662,44 +770,92 @@ impl App {
     /// Takes the scene back if its commit is done, records what landed and
     /// plays the input held meanwhile. Never waits.
     fn land(&mut self) -> Result<()> {
-        if !self.flight.as_ref().is_some_and(|(h, _)| h.is_finished()) {
+        if !self.flight.as_ref().is_some_and(|f| f.handle.is_finished()) {
             return Ok(());
         }
-        let Some((handle, since)) = self.flight.take() else {
+        let Some(flying) = self.flight.take() else {
             return Ok(());
         };
-        let flight = handle
+        let flight = flying
+            .handle
             .join()
             .map_err(|_| Error::new(Status::Error, "the commit thread died with the scene"))?;
+        self.session.landing = false;
         self.scene = flight.scene;
         self.authored_away += flight.authored;
+        self.viewport.scene_back();
+        self.viewport.arrived(flight.changes);
+        if let Some(usda) = flight.usda {
+            self.viewport.restage(usda);
+        }
         // Back on this thread, which edits from here on.
         self.pump_live();
-        if flight.left_live {
+        let errand = flight.errand;
+        if errand.left_live {
             // The scene dropped its steps with the session's layer.
             self.session.history.clear();
         }
-        if flight.stage.is_some() {
-            self.session.stage_reply = flight.stage;
+        if errand.stage.is_some() {
+            self.session.stage_reply = errand.stage;
         }
-        if let Some((request, reply)) = flight.text {
+        if let Some((request, reply)) = errand.text {
             ovrig_scene::text_answered(&mut self.session, &request, reply);
         }
-        self.commits.longest = self.commits.longest.max(since.elapsed().as_secs_f64());
-        for (label, result) in flight.landed {
+        self.commits.longest = self
+            .commits
+            .longest
+            .max(flying.since.elapsed().as_secs_f64());
+        for Landed {
+            step,
+            label,
+            result,
+        } in errand.landed
+        {
+            self.session.over(&step);
             match result {
                 Ok(()) => {
-                    self.session.history.record(label);
+                    self.session.stepped(step, label);
                     self.commits.landed += 1;
                 }
+                // Nothing to undo is no news to whoever asked.
+                Err(error)
+                    if matches!(step, Step::Undo | Step::Redo)
+                        && error.status == Status::NotFound => {}
                 Err(error) => {
                     self.note(&format!("{label}: {error}"));
                     self.commits.refused += 1;
                 }
             }
         }
+        self.catch_up(&flying.left);
         self.replay();
         Ok(())
+    }
+
+    /// Does on the scene what was asked of its stand-in, and has what was
+    /// drawn without an answer ask again.
+    fn catch_up(&mut self, left: &Mutex<Left>) {
+        let Ok(mut left) = left.lock() else {
+            return;
+        };
+        if let Some((values, key_time)) = left.overrides.take() {
+            let shown = self.scene.set_overrides_keyed(&values, key_time);
+            self.declined(shown.or_else(|e| match e.status {
+                Status::Unavailable => Ok(()),
+                _ => Err(e),
+            }));
+        }
+        if let Some(curves) = left.curves.take() {
+            let shown = self.scene.preview_curves(&curves);
+            self.declined(shown);
+        }
+        if !left.missed.is_empty() {
+            self.commits.missed += left.missed.len() as u64;
+            if std::env::var_os("OVRIG_RECALL_LOG").is_some() {
+                eprintln!("ovrig: drawn without an answer: {:?}", left.missed);
+            }
+            self.session.history.touch();
+        }
     }
 
     /// Reports an input the app could not carry out and carries on: on
@@ -775,11 +931,11 @@ impl App {
     /// never calls this.
     pub fn wait_for_commits(&mut self) -> Result<()> {
         loop {
-            self.launch()?;
+            self.launch(None)?;
             if !self.busy() {
                 return Ok(());
             }
-            while !self.flight.as_ref().is_some_and(|(h, _)| h.is_finished()) {
+            while !self.flight.as_ref().is_some_and(|f| f.handle.is_finished()) {
                 std::thread::yield_now();
             }
             self.land()?;
@@ -790,13 +946,20 @@ impl App {
     /// [`App::wait_for_commits`] does for commits: for tests only.
     pub fn wait_for_stage(&mut self) -> Result<()> {
         self.wait_for_commits()?;
-        self.launch_text()?;
-        while self.flight.as_ref().is_some_and(|(h, _)| !h.is_finished()) {
+        self.launch_text(None)?;
+        while self
+            .flight
+            .as_ref()
+            .is_some_and(|f| !f.handle.is_finished())
+        {
             std::thread::yield_now();
         }
         self.land()?;
-        self.launch_stage()?;
-        while self.flight.as_ref().is_some_and(|(h, _)| !h.is_finished())
+        self.launch_stage(None)?;
+        while self
+            .flight
+            .as_ref()
+            .is_some_and(|f| !f.handle.is_finished())
             || self.opening.as_ref().is_some_and(|o| !o.0.is_finished())
         {
             std::thread::yield_now();
@@ -927,6 +1090,7 @@ impl App {
 
     /// Feeds one key press from the shell. Returns whether it was bound.
     pub fn key(&mut self, chord: &KeyChord) -> Result<bool> {
+        self.touched_at = self.clock;
         // A focused editor takes every key. One that types a character
         // is left for the shell to send as text.
         if self.host.wants_keys(&self.session) {
@@ -937,7 +1101,7 @@ impl App {
                 return Ok(false);
             }
             if self.away() {
-                self.held.push(Held::Key(chord.clone()));
+                self.wait_with(Held::Key(chord.clone()));
                 return Ok(true);
             }
             self.host.key(
@@ -946,7 +1110,6 @@ impl App {
                 self.scene.as_mut(),
                 self.viewport.view(),
             )?;
-            self.launch()?;
             return Ok(true);
         }
         // A held key is in force at once, whatever else is going on.
@@ -956,7 +1119,7 @@ impl App {
             return Ok(true);
         }
         if self.away() {
-            self.held.push(Held::Key(chord.clone()));
+            self.wait_with(Held::Key(chord.clone()));
             return Ok(true);
         }
         // Escape puts a menu away before it means anything else.
@@ -984,7 +1147,6 @@ impl App {
         };
         // Nothing to undo is not an error worth stopping the frame.
         let _ = self.run_action(&action);
-        self.launch()?;
         Ok(true)
     }
 
@@ -1028,31 +1190,35 @@ impl App {
 
     /// Feeds one text edit from the shell. Returns whether a field took it.
     pub fn text(&mut self, input: &TextInput) -> Result<bool> {
+        self.touched_at = self.clock;
         if self.away() {
-            self.held.push(Held::Text(input.clone()));
+            self.wait_with(Held::Text(input.clone()));
             return Ok(true);
         }
         // An end of the timeline's range being typed takes the keyboard.
         if self.timeline.text(input, &mut self.session) {
-            self.launch()?;
             return Ok(true);
         }
-        let taken = self.host.text(
+        self.host.text(
             input,
             &mut self.session,
             self.scene.as_mut(),
             self.viewport.view(),
-        )?;
-        self.launch()?;
-        Ok(taken)
+        )
     }
 
     /// A scroll wheel or trackpad scroll. A panel under the pointer that
     /// scrolls takes it; over the scene, lines up dolly in. An open menu
     /// holds the view still and scrolls its list.
     pub fn scroll(&mut self, lines: f32) -> Result<()> {
+        self.touched_at = self.clock;
+        if self.busy() && self.held.is_empty() && self.over_scene(self.pointer_at) {
+            // The camera needs no scene.
+            self.viewport.camera.dolly(1.1f32.powf(lines));
+            return Ok(());
+        }
         if self.away() {
-            self.held.push(Held::Scroll(lines));
+            self.wait_with(Held::Scroll(lines));
             return Ok(());
         }
         if lines == 0.0 {
@@ -1076,6 +1242,15 @@ impl App {
             self.viewport.camera.dolly(1.1f32.powf(lines));
         }
         Ok(())
+    }
+
+    /// Whether nothing is between the pointer and the scene: no panel, menu
+    /// or timeline.
+    fn over_scene(&self, at: ovrig_types::Vec2) -> bool {
+        self.viewport.view().rect.contains(at)
+            && !self.viewport.claimed_at(at)
+            && !self.viewport.menu_open()
+            && !self.host.modal(&self.session)
     }
 
     /// Composes the window's pixels: the strip across the top, and under
@@ -1184,11 +1359,10 @@ impl App {
     /// would (`gizmo.rotate`, `workspace.rig.rig`, `playback.play`).
     pub fn command(&mut self, id: &str) -> Result<()> {
         if self.away() {
-            self.held.push(Held::Command(id.to_string()));
+            self.wait_with(Held::Command(id.to_string()));
             return Ok(());
         }
-        self.run_action(&Action::Tool(id.to_string()))?;
-        self.launch()
+        self.run_action(&Action::Tool(id.to_string()))
     }
 
     /// Mover prims whose name is `name`, in every rig.
@@ -1246,16 +1420,28 @@ impl App {
         self.scene.attribute_value(id)
     }
 
+    /// The first number of an attribute a hand holds ahead of the stage, as
+    /// the renderer was handed it: of a prim by its name or its path.
+    pub fn ahead(&self, prim: &str, attribute: &str) -> Option<f64> {
+        self.session
+            .live
+            .values
+            .iter()
+            .filter(|held| held.name == attribute)
+            .find(|held| {
+                self.scene
+                    .path_text(held.prim)
+                    .is_ok_and(|path| path == prim || path.rsplit('/').next() == Some(prim))
+            })
+            .and_then(|held| held.numbers.first().copied())
+    }
+
     fn run_action(&mut self, action: &Action) -> Result<()> {
         match action {
-            Action::Undo => {
-                self.scene.undo()?;
-                self.session.history.undo();
-            }
-            Action::Redo => {
-                self.scene.redo()?;
-                self.session.history.redo();
-            }
+            // With the commits, away from here: an undo recomposes and
+            // evaluates as much as the edit did.
+            Action::Undo => self.session.undo(),
+            Action::Redo => self.session.redo(),
             Action::TogglePlay => self.session.toggle_play(),
             Action::SetKey => {
                 ovrig_workspace::set_key(&mut self.session, self.scene.as_mut())?;
@@ -1346,21 +1532,63 @@ impl App {
         Ok(())
     }
 
-    /// Feeds one pointer sample from the shell.
+    /// Feeds one pointer sample from the shell. While the scene is away the
+    /// camera and the panels' grips still go by it; what a tool is to have
+    /// of it waits.
     pub fn pointer(&mut self, sample: &PointerSample) -> Result<()> {
-        if self.away() {
+        if self.opening.is_some() {
             self.held.push(Held::Pointer(*sample));
             return Ok(());
         }
         self.pointer_at = sample.position;
+        self.touched_at = self.clock;
         self.touches.feed(sample);
         // A docked panel's grip takes the pointer before anything else.
         if self.grip_pointer(sample) {
             return Ok(());
         }
+        if sample.phase == PointerPhase::Down && self.busy() && !self.viewport.steers_at(sample) {
+            // A hand is about to need the scene.
+            self.hurry();
+        }
         let gestures = self.recognizer.feed(sample);
-        self.route(gestures)?;
-        self.launch()
+        self.route(gestures)
+    }
+
+    /// Asks for the scene back as soon as it has written what it left with.
+    fn hurry(&self) {
+        if let Some(flying) = &self.flight {
+            flying.wanted.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// Holds input that needs the scene until it is back.
+    fn wait_with(&mut self, input: Held) {
+        self.hurry();
+        self.held.push(input);
+    }
+
+    /// A gesture made while the scene is away: one that moves the camera
+    /// does, unless something before it still waits, and any other waits.
+    fn route_away(&mut self, gesture: Gesture) -> Result<()> {
+        let first = !self
+            .held
+            .iter()
+            .any(|held| matches!(held, Held::Gesture(g) if !matches!(g, Gesture::Hover { .. })));
+        if first && self.viewport.steers(&gesture) {
+            let nothing = |_: &Session| ovrig_overlay::MenuContent::default();
+            self.viewport.handle(&gesture, &self.session, &nothing)?;
+            return Ok(());
+        }
+        if matches!(gesture, Gesture::Hover { .. }) {
+            // Only where the pointer ended up is of use later.
+            self.held
+                .retain(|held| !matches!(held, Held::Gesture(Gesture::Hover { .. })));
+            self.held.push(Held::Gesture(gesture));
+        } else {
+            self.wait_with(Held::Gesture(gesture));
+        }
+        Ok(())
     }
 
     /// Authors the key move a middle drag on the timeline finished with. A
@@ -1377,15 +1605,51 @@ impl App {
             moved.copy,
         );
         match done {
-            Ok(true) if moved.ranged => self.timeline.shift_span(moved.delta),
-            Ok(_) => {}
+            // The preview stays up until the edit has landed.
+            Ok(true) => {
+                self.key_preview = None;
+                if moved.ranged {
+                    self.timeline.shift_span(moved.delta);
+                }
+            }
+            Ok(false) => {}
             Err(error) => self.note(&error.to_string()),
         }
+    }
+
+    /// Shows the pose a middle drag on the timeline makes as its keys go:
+    /// the rigs read the moved curves in place of the stage's, frame by
+    /// frame of the drag. A place the keys cannot go shows none.
+    fn preview_timeline_keys(&mut self) {
+        let delta = self.timeline.key_drag().map(|drag| drag.delta);
+        if delta == self.key_preview {
+            return;
+        }
+        let edits = self.timeline.key_drag().and_then(|drag| {
+            ovrig_tools::key_shift::shifts(
+                self.scene.as_ref(),
+                &self.key_lane.curves,
+                &drag.frames,
+                drag.delta,
+                drag.copy,
+            )
+            .ok()
+        });
+        self.key_preview = delta;
+        let shown = self.scene.preview_curves(&edits.unwrap_or_default());
+        self.declined(shown.or_else(|e| match e.status {
+            Status::Unavailable => Ok(()),
+            _ => Err(e),
+        }));
     }
 
     fn route(&mut self, gestures: Vec<Gesture>) -> Result<()> {
         let pane = self.viewport.view().rect;
         for gesture in gestures {
+            if self.away() {
+                self.route_away(gesture)?;
+                continue;
+            }
             if let Some(action) = self.input_map.action_for_gesture(&gesture) {
                 // Nothing to undo is not an error worth stopping the frame.
                 let _ = self.run_action(&action);
@@ -1393,6 +1657,7 @@ impl App {
             }
             if !self.viewport.menu_open() && self.timeline.handle(&gesture, &mut self.session) {
                 self.move_timeline_keys();
+                self.preview_timeline_keys();
                 continue;
             }
             // A tap or a drag off a tool's focused editor takes the
@@ -1594,8 +1859,7 @@ impl App {
         self.land()?;
         self.reopen()?;
         if self.busy() {
-            self.commits.held_frames += 1;
-            return self.viewport.hold();
+            return self.still(now);
         }
         self.viewport.clock = now;
         self.pump_live();
@@ -1607,40 +1871,98 @@ impl App {
         self.route(held)?;
         self.session.advance(dt);
         self.timeline.observe(now, &self.session);
+        // The scene leaves at the end of a frame that was drawn with what
+        // it is to do, and never from under a hand: what it says to this
+        // frame is what the next ones go by until it is back.
+        let leaves = self.errands() && !self.in_hand();
         // The docked panels say where they are, and their grips, as they
         // draw.
         self.session.undocked.docked.clear();
-        self.host
-            .draw(&mut self.session, self.scene.as_mut(), &mut self.viewport)?;
-        if let Some(text) = self.session.said.take() {
-            self.say(&text);
-        }
-        self.draw_notice();
-        self.draw_dock_hint();
-        self.touches.draw(&mut self.viewport.editor_overlay, now);
+        let memo = if leaves {
+            let mut asked = Recording::new(self.scene.as_mut());
+            self.host
+                .draw(&mut self.session, &mut asked, &mut self.viewport)?;
+            Some(asked.into_memo()).filter(Memo::holds)
+        } else {
+            self.host
+                .draw(&mut self.session, self.scene.as_mut(), &mut self.viewport)?;
+            None
+        };
+        self.draw_over(now);
         let events = self
             .viewport
             .frame(self.scene.as_mut(), &mut self.session)?;
+        // A pick changes what the tools ask: they are drawn with it first.
+        let leaves = leaves && events.is_empty();
         self.host.dispatch(
             events,
             &mut self.session,
             self.scene.as_mut(),
             self.viewport.view(),
         )?;
-        // A scene away on a commit has no layers to tell of.
-        if !self.busy() {
-            self.key_lane.refresh(self.scene.as_mut(), &self.session);
-            self.warmed = self.scene.warm(self.session.range, WARM_BUDGET_MS);
-        }
+        self.key_lane.refresh(self.scene.as_mut(), &self.session);
+        self.warmed = self.scene.warm(self.session.range, WARM_BUDGET_MS);
         self.host.configure_timeline(
             &self.session,
             self.scene.as_ref(),
             &self.key_lane.timed,
             &mut self.timeline,
         );
-        self.launch()?;
-        self.launch_text()?;
-        self.launch_stage()
+        if !leaves {
+            return Ok(());
+        }
+        // One errand at a time: the commits, then what waited behind them.
+        if !self.session.outbox.is_empty() {
+            self.launch(memo)
+        } else if self.session.text_request.is_some() && !self.away() {
+            self.launch_text(memo)
+        } else if self.session.stage_request.is_some() {
+            self.launch_stage(memo)
+        } else if self.viewport.wants_stage() {
+            self.launch_restage(memo)
+        } else {
+            self.launch_warm(memo)
+        }
+    }
+
+    /// Draws a frame while the scene is away: the picture as it was, from
+    /// where the camera now is, under the panels and handles drawn from what
+    /// the scene last said.
+    fn still(&mut self, now: f64) -> Result<()> {
+        self.commits.held_frames += 1;
+        let viewport = &self.viewport;
+        let gestures = self.recognizer.tick(now, |at| !viewport.claimed_at(at));
+        self.route(gestures)?;
+        if !self.flight.as_ref().is_some_and(|f| f.recalls) {
+            return self.viewport.hold();
+        }
+        self.viewport.clock = now;
+        self.session.undocked.docked.clear();
+        let drawn = self
+            .host
+            .draw(&mut self.session, self.scene.as_mut(), &mut self.viewport);
+        if let Err(error) = drawn {
+            // It wanted what the scene had not said. The last frame stands
+            // until the scene can say it.
+            eprintln!("ovrig: a frame without the scene: {error}");
+            if let Some(flying) = &mut self.flight {
+                flying.recalls = false;
+            }
+            return self.viewport.hold();
+        }
+        self.draw_over(now);
+        self.commits.live_frames += 1;
+        self.viewport.still(&mut self.session)
+    }
+
+    /// What the app itself draws over the tools.
+    fn draw_over(&mut self, now: f64) {
+        if let Some(text) = self.session.said.take() {
+            self.say(&text);
+        }
+        self.draw_notice();
+        self.draw_dock_hint();
+        self.touches.draw(&mut self.viewport.editor_overlay, now);
     }
 
     /// How many frames the scene's background workers have warmed.
@@ -1716,17 +2038,278 @@ mod tests {
             false,
         );
         app.command("gizmo.rotate").unwrap();
+        app.frame(0.1, 1.0 / 60.0).unwrap();
         assert!(app.busy());
         // The scene is away: an undo waits for it rather than fail.
         assert!(app.key(&KeyChord::ctrl("z")).unwrap());
         assert_eq!(app.session.history.undo_depth(), 0);
         app.wait_for_commits().unwrap();
         assert!(!app.busy());
-        assert_eq!(app.commit_log().landed, 1);
         // Landed, then undone by the key that was held.
+        assert_eq!(app.commit_log().landed, 2);
         assert_eq!(app.session.history.undo_depth(), 0);
         assert_eq!(app.session.history.redo_depth(), 1);
         assert_eq!(app.scene.attribute_value(tx), before);
+    }
+
+    /// An app over the demo rig with its hand selected and every errand of
+    /// the scene's taking a while.
+    fn slow_app(workspace: &str) -> (App, ovrig_types::PathId) {
+        let mut app = null_app(workspace);
+        let hand = app.scene.path_id("/Rig/Arm_L/hand_ctl").unwrap();
+        app.session
+            .selection
+            .apply(ovrig_core::SelectMode::Replace, &[hand]);
+        app.key(&KeyChord::plain("f")).unwrap();
+        for n in 0..4 {
+            app.frame(f64::from(n) / 60.0, 1.0 / 60.0).unwrap();
+        }
+        app.lag = std::time::Duration::from_millis(1500);
+        let tx = app.scene.path_id("/Rig/Arm_L/hand_ctl.avars:tx").unwrap();
+        (app, tx)
+    }
+
+    /// Leaves an edit for the scene to take, as the end of a drag does.
+    fn leave(app: &mut App, attribute: ovrig_types::PathId, value: f64) {
+        app.session.commit(
+            ovrig_core::Transaction {
+                label: "Set tx".into(),
+                commands: vec![ovrig_core::Command::SetValues {
+                    attribute,
+                    time: f64::NAN,
+                    values: vec![value],
+                }],
+            },
+            true,
+        );
+    }
+
+    fn mouse(app: &mut App, phase: PointerPhase, at: (f32, f32), alt: bool) {
+        let mut sample = PointerSample::new(PointerDevice::Mouse, phase, 0, app.clock, at.0, at.1);
+        sample.modifiers.alt = alt;
+        sample.buttons.primary = true;
+        app.pointer(&sample).unwrap();
+    }
+
+    #[test]
+    fn the_camera_goes_on_while_a_commit_has_the_scene() {
+        let (mut app, tx) = slow_app("animate");
+        leave(&mut app, tx, 2.5);
+        app.frame(0.1, 1.0 / 60.0).unwrap();
+        assert!(app.busy(), "the frame after the edit sends the scene off");
+        let eye = |app: &App| app.viewport.view().camera.world_from_camera;
+        let before = eye(&app);
+        // An orbit begins, goes and ends with the scene away all along.
+        mouse(&mut app, PointerPhase::Down, (600.0, 200.0), true);
+        for n in 1..=6 {
+            let x = 600.0 + 15.0 * n as f32;
+            mouse(&mut app, PointerPhase::Move, (x, 200.0), true);
+            app.frame(0.1 + f64::from(n) / 60.0, 1.0 / 60.0).unwrap();
+        }
+        mouse(&mut app, PointerPhase::Up, (690.0, 200.0), true);
+        let distance = app.viewport.camera.distance;
+        app.scroll(2.0).unwrap();
+        assert_ne!(app.viewport.camera.distance, distance, "the wheel too");
+        assert!(app.busy(), "none of it waited for the scene");
+        assert_ne!(eye(&app), before, "and all of it is on screen");
+        assert!(app.held.is_empty());
+        let log = app.commit_log();
+        assert_eq!((log.live_frames, log.missed), (6, 0));
+        app.wait_for_commits().unwrap();
+        assert_eq!(app.scene.attribute_value(tx), Some(vec![2.5]));
+    }
+
+    #[test]
+    fn the_rigs_are_prepared_for_warming_elsewhere_and_once_the_hand_is_still() {
+        let unprepared = || {
+            let mut app = null_app("animate");
+            let mut scene = NullScene::new();
+            scene.unprepared = true;
+            app.scene = Box::new(scene);
+            app
+        };
+        let mut app = unprepared();
+        // A press that has yet to become a drag, then a hand just gone.
+        mouse(&mut app, PointerPhase::Down, (600.0, 200.0), false);
+        app.frame(1.0, 1.0 / 60.0).unwrap();
+        app.frame(2.0, 1.0 / 60.0).unwrap();
+        assert!(!app.busy() && app.scene.warm_due());
+        mouse(&mut app, PointerPhase::Up, (600.0, 200.0), false);
+        app.frame(2.1, 1.0 / 60.0).unwrap();
+        assert!(!app.busy() && app.scene.warm_due());
+        app.frame(2.0 + STILL_SECONDS, 1.0 / 60.0).unwrap();
+        assert!(app.busy(), "nothing is waiting for the scene now");
+        app.wait_for_commits().unwrap();
+        assert!(!app.scene.warm_due());
+        app.frame(4.0, 1.0 / 60.0).unwrap();
+        assert!(!app.busy(), "and once is enough");
+        // Playback wants the frames at once.
+        let mut app = unprepared();
+        app.key(&KeyChord::plain("escape")).unwrap();
+        app.session.playing = true;
+        app.frame(4.1, 1.0 / 60.0).unwrap();
+        assert!(app.busy());
+        app.wait_for_commits().unwrap();
+    }
+
+    #[test]
+    fn a_switch_is_made_away_from_this_thread_and_is_no_undo_step() {
+        let mut app = null_app("rig.rig");
+        let first = app.scene.deformers()[1].clone();
+        app.frame(0.0, 1.0 / 60.0).unwrap();
+        let here = app.authored_here();
+        let turned = ovrig_core::Switch::Deformers(vec![(first.mover, !first.enabled)]);
+        app.session.switch("Turn a deformer off", turned);
+        assert_eq!(app.session.switched(first.mover), Some(!first.enabled));
+        app.frame(0.1, 1.0 / 60.0).unwrap();
+        assert!(app.busy());
+        app.wait_for_commits().unwrap();
+        assert_eq!(app.scene.deformers()[1].enabled, !first.enabled);
+        assert_eq!(app.session.switched(first.mover), None);
+        assert_eq!(app.session.history.undo_depth(), 0);
+        assert_eq!(app.authored_here(), here);
+        // One the scene refuses is said, and no longer shown as on its way.
+        let none = ovrig_types::PathId(999_999);
+        app.session.switch(
+            "Turn off",
+            ovrig_core::Switch::Deformers(vec![(none, true)]),
+        );
+        app.frame(0.2, 1.0 / 60.0).unwrap();
+        app.wait_for_commits().unwrap();
+        assert!(app.notice().is_some_and(|n| n.contains("Turn off")));
+        assert!(app.session.switches().is_empty());
+    }
+
+    /// What a frame drawn without the scene shows is what the one before it
+    /// did, whichever tools draw it: they ask nothing they were not told.
+    #[test]
+    fn a_frame_without_the_scene_is_the_frame_before_it_in_every_workspace() {
+        let ids: Vec<&str> = {
+            let app = null_app("animate");
+            app.host.workspaces().iter().map(|w| w.id).collect()
+        };
+        for id in ids {
+            let (mut app, tx) = slow_app(id);
+            let value = app.scene.attribute_value(tx).map_or(0.0, |v| v[0]);
+            // Time enough for whatever still moves by itself to rest.
+            for n in 0..120 {
+                app.frame(0.1 + f64::from(n) / 60.0, 1.0 / 60.0).unwrap();
+            }
+            leave(&mut app, tx, value);
+            app.frame(3.0, 1.0 / 60.0).unwrap();
+            assert!(app.busy(), "{id}");
+            let mut with = Image::default();
+            app.present(&mut with).unwrap();
+            // As many as it takes every panel to look at the stage again of
+            // its own accord.
+            for n in 1..=40 {
+                app.frame(3.0 + f64::from(n) / 60.0, 1.0 / 60.0).unwrap();
+            }
+            assert!(app.busy(), "{id}");
+            let mut without = Image::default();
+            app.present(&mut without).unwrap();
+            let left = app.flight.as_ref().unwrap().left.clone();
+            let missed = left.lock().unwrap().missed.clone();
+            assert!(missed.is_empty(), "{id} was not told {missed:?}");
+            assert_eq!(app.commit_log().live_frames, 40, "{id}");
+            assert!(with == without, "{id} is drawn otherwise");
+        }
+    }
+
+    #[test]
+    fn a_hand_that_comes_down_gets_the_scene_back_soon_and_loses_nothing() {
+        let (mut app, tx) = slow_app("animate");
+        let hand = app.session.selection.lead().unwrap();
+        let at = ovrig_types::math::translation(&app.scene.control_frame(hand).unwrap().world);
+        let at = app.viewport.view().project(at).unwrap();
+        leave(&mut app, tx, 0.0);
+        app.frame(0.1, 1.0 / 60.0).unwrap();
+        assert!(app.busy());
+        let wanted = |app: &App| {
+            let flying = app.flight.as_ref().unwrap();
+            flying.wanted.load(Ordering::Relaxed)
+        };
+        assert!(!wanted(&app));
+        mouse(&mut app, PointerPhase::Down, (at.x, at.y), false);
+        assert!(wanted(&app), "the reading ahead is cut short");
+        for n in 1..=3 {
+            let x = at.x + 20.0 * n as f32;
+            mouse(&mut app, PointerPhase::Move, (x, at.y), false);
+            app.frame(0.1 + f64::from(n) / 60.0, 1.0 / 60.0).unwrap();
+        }
+        assert!(!app.held.is_empty(), "the drag waits for the scene");
+        app.wait_for_commits().unwrap();
+        assert!(app.held.is_empty());
+        app.frame(0.6, 1.0 / 60.0).unwrap();
+        assert!(app.scene.overriding(), "and is where the hand is now");
+        // Nothing leaves from under it, even what is asked meanwhile.
+        leave(&mut app, tx, 9.0);
+        app.frame(0.7, 1.0 / 60.0).unwrap();
+        assert!(!app.busy() && app.settled());
+        mouse(&mut app, PointerPhase::Up, (at.x + 60.0, at.y), false);
+        app.frame(0.8, 1.0 / 60.0).unwrap();
+        assert!(app.busy());
+        app.wait_for_commits().unwrap();
+        assert_eq!(app.commit_log().refused, 0);
+    }
+
+    #[test]
+    fn a_middle_drag_of_keys_shows_the_pose_it_makes_before_it_writes() {
+        let (mut app, _) = slow_app("animate");
+        app.lag = std::time::Duration::ZERO;
+        let settle = |app: &mut App| {
+            app.frame(0.0, 0.0).unwrap();
+            app.wait_for_commits().unwrap();
+            app.frame(0.0, 0.0).unwrap();
+        };
+        let first = app.session.time();
+        let key = app
+            .scene
+            .path_id("/Rig/AnimLayers/Polish/Arm_L_hand_ctl__tx.inputs:value")
+            .unwrap();
+        for (time, value) in [(first, 0.0), (first + 10.0, 1.0)] {
+            app.session.commit(
+                ovrig_core::Transaction {
+                    label: "Key".into(),
+                    commands: vec![ovrig_core::Command::SetValues {
+                        attribute: key,
+                        time,
+                        values: vec![value],
+                    }],
+                },
+                false,
+            );
+        }
+        settle(&mut app);
+        app.command("anim_layers.active.0").unwrap();
+        settle(&mut app);
+        let steps = app.session.history.undo_depth();
+        let y = app.timeline.rect.min.y + 30.0;
+        let drag = |app: &mut App, phase, frame: f64| {
+            let x = app.timeline.x_at(&app.session, frame);
+            let mut sample = PointerSample::new(PointerDevice::Mouse, phase, 0, 0.0, x, y);
+            sample.buttons.tertiary = true;
+            app.pointer(&sample).unwrap();
+        };
+        drag(&mut app, PointerPhase::Down, first + 10.0);
+        drag(&mut app, PointerPhase::Move, first + 13.0);
+        assert_eq!(app.key_preview, Some(3.0));
+        assert!(app.scene.overriding(), "the rigs read the curve in hand");
+        let keys = |app: &App| -> Vec<f64> {
+            let keys = app.scene.curve_keys(key);
+            keys.iter().map(|k| k.time - first).collect()
+        };
+        assert_eq!(keys(&app), [0.0, 10.0], "and the stage has its own");
+        // Onto the key that stays: nowhere to go, and nothing to show.
+        drag(&mut app, PointerPhase::Move, first);
+        assert!(!app.scene.overriding());
+        drag(&mut app, PointerPhase::Move, first + 15.0);
+        drag(&mut app, PointerPhase::Up, first + 15.0);
+        assert!(app.scene.overriding(), "it stands until the stage has it");
+        settle(&mut app);
+        assert!(!app.scene.overriding());
+        assert_eq!(keys(&app), [0.0, 15.0]);
+        assert_eq!(app.session.history.undo_depth(), steps + 1);
     }
 
     #[test]
@@ -1813,7 +2396,10 @@ mod tests {
                 PointerSample::new(PointerDevice::Mouse, phase, 0, t, centre.x + dx, centre.y);
             app.pointer(&sample).unwrap();
         }
-        // The release leaves the commit to a thread of its own.
+        // The release leaves the commit to a thread of its own, which has
+        // it once the frame the drag ended in is drawn.
+        assert!(!app.busy() && !app.settled());
+        app.frame(0.2, 0.0).unwrap();
         assert!(app.busy());
         app.wait_for_commits().unwrap();
         assert_eq!(app.commit_log().landed, 1);
@@ -1822,6 +2408,8 @@ mod tests {
         assert!(math::length(math::sub(after, before)) > 1e-3);
         assert_eq!(app.session.history.undo_depth(), 1);
         app.key(&KeyChord::ctrl("z")).unwrap();
+        app.wait_for_commits().unwrap();
+        assert_eq!(app.authored_here(), 0, "nor does an undo write here");
         let undone = math::translation(&app.scene.control_frame(hand).unwrap().world);
         assert!(math::length(math::sub(undone, before)) < 1e-9);
     }
@@ -2048,6 +2636,7 @@ mod tests {
         assert_eq!(app.session.selection.items(), &[added]);
         assert_eq!(app.session.history.undo_depth(), 1);
         app.key(&KeyChord::ctrl("z")).unwrap();
+        app.wait_for_commits().unwrap();
         assert_eq!(on_body(&mut app), 3);
     }
 
@@ -2265,6 +2854,7 @@ mod tests {
             app.key(&KeyChord::plain("right")).unwrap();
         }
         app.key(&KeyChord::plain("s")).unwrap();
+        app.wait_for_commits().unwrap();
         assert_eq!(app.session.history.undo_depth(), 2);
         app.frame(0.0, 0.0).unwrap();
         // The rig has layers and the active one, Base, does not move the

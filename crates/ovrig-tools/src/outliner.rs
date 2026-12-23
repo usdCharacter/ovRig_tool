@@ -788,6 +788,8 @@ struct Outliner {
     drag: Option<(f32, usize)>,
     typing: Option<Typing>,
     scrub: Option<Scrub>,
+    /// A scrubbed value on its way to the picture.
+    ahead: crate::ahead::Ahead,
     reorder: Option<Reorder>,
     /// Prims whose attributes were opened by their toggle.
     pinned: HashSet<PathId>,
@@ -831,15 +833,17 @@ impl Outliner {
             return Ok(false);
         };
         let label = format!("Key {}", property.name);
-        ctx.scene.apply(&Transaction {
-            label: label.clone(),
-            commands: vec![Command::SetValues {
-                attribute: property.path,
-                time: ctx.session.time(),
-                values,
-            }],
-        })?;
-        ctx.session.history.record(label);
+        ctx.session.commit(
+            Transaction {
+                label,
+                commands: vec![Command::SetValues {
+                    attribute: property.path,
+                    time: ctx.session.time(),
+                    values,
+                }],
+            },
+            false,
+        );
         // Keyed, its edits are keys.
         ctx.session.edit_keys.remove(&property.path);
         self.keyed.remove(&property.path);
@@ -997,7 +1001,7 @@ impl Outliner {
         true
     }
 
-    fn move_scrub(&mut self, scene: &mut dyn Scene, to: Vec2) -> Result<()> {
+    fn move_scrub(&mut self, ctx: &mut ToolContext<'_>, to: Vec2) -> Result<()> {
         let Some(scrub) = self.scrub.as_mut() else {
             return Ok(());
         };
@@ -1007,26 +1011,19 @@ impl Outliner {
         scrub.travel += f64::from(to.x - scrub.last_x) * gear;
         scrub.last_x = to.x;
         scrub.values[at] = scrubbed(scrub.start[at], scrub.travel, gear, scrub.fine, integer);
-        let values = scrub.values.clone();
-        match scene.set_overrides(&[(scrub.property.path, values)]) {
-            Err(e) if e.status != ovrig_types::Status::Unavailable => Err(e),
-            _ => Ok(()),
-        }
+        self.ahead.numbers(ctx, &scrub.property, &scrub.values)
     }
 
     /// Ends a scrub: the edit goes to the scene once the gesture is over,
     /// as one undo step, keyed at the current time when the value is
     /// animated and as the default otherwise.
     fn end_scrub(&mut self, ctx: &mut ToolContext<'_>, to: Vec2) -> Result<()> {
-        self.move_scrub(ctx.scene, to)?;
+        self.move_scrub(ctx, to)?;
         let Some(scrub) = self.scrub.take() else {
             return Ok(());
         };
         if scrub.values == scrub.start {
-            return match ctx.scene.set_overrides(&[]) {
-                Err(e) if e.status != ovrig_types::Status::Unavailable => Err(e),
-                _ => Ok(()),
-            };
+            return self.ahead.cancel(ctx);
         }
         let time = Self::edit_time(&scrub.property, ctx.session);
         ctx.session.commit(
@@ -1063,14 +1060,16 @@ impl Outliner {
             if active { "Activate" } else { "Deactivate" },
             prim.name
         );
-        ctx.scene.apply(&Transaction {
-            label: label.clone(),
-            commands: vec![Command::SetActive {
-                prim: prim.path,
-                active,
-            }],
-        })?;
-        ctx.session.history.record(label);
+        ctx.session.commit(
+            Transaction {
+                label,
+                commands: vec![Command::SetActive {
+                    prim: prim.path,
+                    active,
+                }],
+            },
+            false,
+        );
         self.stamp = None;
         Ok(())
     }
@@ -1139,11 +1138,7 @@ impl Outliner {
                 command
             })
             .collect();
-        ctx.scene.apply(&Transaction {
-            label: label.clone(),
-            commands,
-        })?;
-        ctx.session.history.record(label);
+        ctx.session.commit(Transaction { label, commands }, false);
         self.stamp = None;
         Ok(())
     }
@@ -1167,15 +1162,17 @@ impl Outliner {
                 let attribute = property.path;
                 self.typing = None;
                 let time = Self::edit_time(&property, ctx.session);
-                ctx.scene.apply(&Transaction {
-                    label: label.clone(),
-                    commands: vec![Command::SetValues {
-                        attribute,
-                        time,
-                        values,
-                    }],
-                })?;
-                ctx.session.history.record(label);
+                ctx.session.commit(
+                    Transaction {
+                        label,
+                        commands: vec![Command::SetValues {
+                            attribute,
+                            time,
+                            values,
+                        }],
+                    },
+                    false,
+                );
                 self.stamp = None;
             }
         }
@@ -1452,6 +1449,10 @@ impl Tool for Outliner {
     }
 
     fn draw(&mut self, ctx: &mut ToolContext<'_>, viewport: &mut Viewport) -> Result<()> {
+        // What a scrub held ahead of the stage is in it by now.
+        if self.scrub.is_none() && !ctx.session.unsettled() {
+            self.ahead.release(ctx.session);
+        }
         let undocked = ctx.session.undocked.contains(Panel::Outliner);
         if undocked && !self.undocked {
             // Pulled out by its grip: its window is its place's size.
@@ -1696,7 +1697,7 @@ impl Outliner {
                 Ok(true)
             }
             Gesture::Drag { point, .. } if self.scrub.is_some() => {
-                self.move_scrub(ctx.scene, point.position)?;
+                self.move_scrub(ctx, point.position)?;
                 Ok(true)
             }
             Gesture::DragEnd { point, .. } if self.scrub.is_some() => {
@@ -1716,7 +1717,7 @@ impl Outliner {
             }
             Gesture::Cancel => {
                 if self.scrub.take().is_some() {
-                    let _ = ctx.scene.set_overrides(&[]);
+                    let _ = self.ahead.cancel(ctx);
                     return Ok(true);
                 }
                 if self.reorder.take().is_some() {
@@ -2179,6 +2180,7 @@ mod tests {
             assert!(tool.on_text(&mut ctx, &input).unwrap());
         }
         assert!(!tool.wants_text());
+        ovrig_scene::land_here(&mut scene, &mut session).unwrap();
         assert_eq!(scene.attribute_value(tx), Some(vec![4.5]));
         assert_eq!(session.history.undo(), Some("Set avars:tx"));
 
@@ -2191,6 +2193,7 @@ mod tests {
         assert!(tool
             .on_gesture(&mut ctx, &tap(at(0, panel.min.x + 12.0)))
             .unwrap());
+        ovrig_scene::land_here(&mut scene, &mut session).unwrap();
         assert!(!scene.prim_info(rig).unwrap().active);
         assert_eq!(session.history.undo(), Some("Deactivate Rig"));
 
@@ -2294,6 +2297,7 @@ mod tests {
             .on_gesture(&mut ctx, &tap(at(row, value + 20.0)))
             .unwrap());
         assert!(!tool.wants_text());
+        ovrig_scene::land_here(&mut scene, &mut session).unwrap();
         assert_eq!(session.history.undo(), Some("Key avars:tx"));
     }
 
@@ -2357,15 +2361,18 @@ mod tests {
             .collect();
         assert!(before.len() >= 3, "{before:?}");
         let mut send = |scene: &mut NullScene, session: &mut Session, gesture: Gesture| {
-            tool.on_gesture(
-                &mut ToolContext {
-                    session,
-                    scene,
-                    view: &view,
-                },
-                &gesture,
-            )
-            .unwrap()
+            let taken = tool
+                .on_gesture(
+                    &mut ToolContext {
+                        session,
+                        scene,
+                        view: &view,
+                    },
+                    &gesture,
+                )
+                .unwrap();
+            ovrig_scene::land_here(scene, session).unwrap();
+            taken
         };
         // The first child, dropped on the lower half of the third.
         let row = |line: usize, part: f32| Vec2::new(x, row_rect(panel, line).min.y + ROW * part);

@@ -122,9 +122,31 @@ fn fractions(words: &[&str]) -> Result<Vec<f32>, String> {
         .collect()
 }
 
-/// `stroke TOOL WHAT STEPS DX DY [DX DY ...]`: a drag through places given
-/// from where it began, in so many steps to each.
+/// `lift TOOL WHAT DX DY`: the end of a stroke that was left held there.
+pub(crate) fn parse_lift(words: &[&str]) -> Result<Step, String> {
+    let (Some(tool), Some(what)) = (words.first(), words.get(1)) else {
+        return Err("lift needs a tool and what the stroke began on".into());
+    };
+    let &[dx, dy] = &fractions(&words[2..])?[..] else {
+        return Err("lift needs where the hand is, two fractions".into());
+    };
+    Ok(Step::PullOn {
+        tool: tool.to_string(),
+        what: what.to_string(),
+        phase: PointerPhase::Up,
+        dx,
+        dy,
+    })
+}
+
+/// `stroke TOOL WHAT STEPS DX DY [DX DY ...] [held]`: a drag through places
+/// given from where it began, in so many steps to each; with `held` the hand
+/// stays down where it ends, until a `lift`.
 pub(crate) fn parse_stroke(words: &[&str], steps: &mut Vec<Step>) -> Result<(), String> {
+    let (words, held) = match words {
+        [rest @ .., "held"] => (rest, true),
+        _ => (words, false),
+    };
     let (Some(tool), Some(what)) = (words.first(), words.get(1)) else {
         return Err("stroke needs a tool and what to draw from on it".into());
     };
@@ -151,7 +173,9 @@ pub(crate) fn parse_stroke(words: &[&str], steps: &mut Vec<Step>) -> Result<(), 
         }
         (x, y) = (to[0], to[1]);
     }
-    sample(PointerPhase::Up, x, y);
+    if !held {
+        sample(PointerPhase::Up, x, y);
+    }
     steps.push(Step::Wait);
     Ok(())
 }

@@ -429,6 +429,75 @@ def Mesh "Sheet"
     ovrig_scene_close(scene);
 }
 
+// What a transform in hand moves: every drawn prim under it, lights too,
+// but not what places itself or what an instancer places.
+void
+TestPlacedPrims(const std::filesystem::path &scratch)
+{
+    const std::string file = (scratch / "placed.usda").generic_u8string();
+    std::ofstream(std::filesystem::u8path(file), std::ios::binary)
+        << R"(#usda 1.0
+def Xform "Set"
+{
+    double3 xformOp:translate = (1, 0, 0)
+    uniform token[] xformOpOrder = ["xformOp:translate"]
+    def Cube "Box"
+    {
+        def Sphere "Knob" {}
+    }
+    def SphereLight "Lamp" {}
+    def Scope "Notes" {}
+    def Xform "Apart"
+    {
+        uniform token[] xformOpOrder = ["!resetXformStack!"]
+        def Cube "Still" {}
+    }
+    def PointInstancer "Many"
+    {
+        rel prototypes = </Set/Many/One>
+        def Sphere "One" {}
+    }
+}
+def Cube "Elsewhere" {}
+)";
+    ovrig_scene_t *scene = Open(file);
+    const auto placed = [&](const char *root) {
+        std::vector<ovrig_path_id_t> ids(16);
+        uint32_t count = 0;
+        if (ovrig_scene_placed_prims(scene, Id(scene, root), ids.data(),
+                                     uint32_t(ids.size()),
+                                     &count) != OVRIG_OK) {
+            count = 0;
+        }
+        ids.resize(count);
+        return ids;
+    };
+    const std::vector<ovrig_path_id_t> want = {
+        Id(scene, "/Set/Box"), Id(scene, "/Set/Box/Knob"),
+        Id(scene, "/Set/Lamp"), Id(scene, "/Set/Many")};
+    Check(placed("/Set") == want, "a group carries what is drawn under it");
+    Check(placed("/Set/Apart") ==
+              std::vector<ovrig_path_id_t>{Id(scene, "/Set/Apart/Still")},
+          "one that resets the stack carries its own");
+    Check(placed("/Set/Box").size() == 2 && placed("/Set/Notes").empty(),
+          "a drawn prim carries itself, a scope nothing");
+    Check(placed("/Gone").empty(), "a prim that is not there nothing");
+
+    // A value no rig reads wakes no rig: nothing new to draw after it.
+    const ovrig_path_id_t size = Id(scene, "/Set/Box.size");
+    const double four = 4.0;
+    const ovrig_value_override_t held{size, &four, 1};
+    Check(ovrig_scene_set_overrides(scene, &held, 1) == OVRIG_OK,
+          "a plain attribute can be held");
+    double shown = 0;
+    uint32_t count = 0;
+    Check(ovrig_scene_attribute_value(scene, size, &shown, 1, &count) ==
+                  OVRIG_OK &&
+              shown == 4.0,
+          "and reads as held");
+    ovrig_scene_close(scene);
+}
+
 // A stroke over a few hundred points of a mesh of a million: the edit and
 // its undo carry the few hundred. The times are printed, and held only to
 // what no machine should miss.
@@ -504,6 +573,7 @@ main(int argc, char **argv)
     TestEveryType((scratch / "all.usda").generic_u8string());
     TestWhatAnEditorAsks(scratch);
     TestPointsArePicked(scratch);
+    TestPlacedPrims(scratch);
     TestLargeMesh(scratch);
     if (gFailures) {
         std::fprintf(stderr, "%d checks failed\n", gFailures);

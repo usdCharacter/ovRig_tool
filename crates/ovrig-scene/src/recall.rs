@@ -1,0 +1,771 @@
+//! What the scene last said, for while it is away.
+//!
+//! A commit takes the scene to a thread of its own, and the hand and the
+//! camera go on meanwhile. What the tools draw is asked of the scene every
+//! frame, and it is the same questions as long as nothing changes but the
+//! view. So the frame before a commit leaves is drawn through a
+//! [`Recording`], which passes each question on and keeps the answer, and
+//! the frames until the scene is back are drawn from an [`Away`], which has
+//! the answers and no scene.
+//!
+//! The answers are from before the edit reached the stage, but with the
+//! hand's preview still up, so they are what the stage will say.
+
+use crate::{LiveJoin, Scene};
+use ovrig_core::Transaction;
+use ovrig_types::math;
+use ovrig_types::{
+    AnimLayer, Change, Channel, CompositionArc, ControlFrame, CurveEdit, CurveInfo, Deformer,
+    Error, ExecOp, FileLayer, FrameState, GuideLine, Key, LayerInfo, LayerText, Limb, Matrix4,
+    MeshHit, MeshTopology, MoverInfo, OperatorType, Opinion, PathId, Picker, Pose,
+    PoseInterpolator, PosePacket, PoseReader, PrimInfo, ProfileReport, PropertyInfo, Result, Rgba,
+    RootAssets, SkinLayout, SpaceSwitch, StackOpinion, Status, Subset, SubsetElement, SurfaceReach,
+    TextError, TextLayer, TimeRange, TouchFace, TouchHit, TouchMesh, TouchRegion, ValueInfo,
+    WeightNode,
+};
+use std::any::Any;
+use std::cell::{Cell, RefCell};
+use std::collections::hash_map::DefaultHasher;
+use std::collections::{BTreeSet, HashMap};
+use std::hash::{Hash, Hasher};
+use std::sync::{Arc, Mutex};
+
+/// The most of an answer that is kept, in bytes: a mesh's million points are
+/// asked for once and not for each frame, and copying them would hold the
+/// frame the hand lets go in.
+const KEPT: usize = 4 << 20;
+
+/// An argument, as far as telling one question from another goes.
+pub(crate) trait Ask {
+    fn mark(&self, to: &mut DefaultHasher);
+}
+
+macro_rules! ask_as_hashed {
+    ($($ty:ty),*) => {$(
+        impl Ask for $ty {
+            fn mark(&self, to: &mut DefaultHasher) {
+                self.hash(to);
+            }
+        }
+    )*};
+}
+ask_as_hashed!(PathId, u32, i32, bool, &str, String);
+
+impl Ask for f64 {
+    fn mark(&self, to: &mut DefaultHasher) {
+        self.to_bits().hash(to);
+    }
+}
+
+impl Ask for SubsetElement {
+    fn mark(&self, to: &mut DefaultHasher) {
+        (*self as i32).hash(to);
+    }
+}
+
+impl Ask for CurveEdit {
+    fn mark(&self, to: &mut DefaultHasher) {
+        format!("{self:?}").hash(to);
+    }
+}
+
+impl Ask for &CurveEdit {
+    fn mark(&self, to: &mut DefaultHasher) {
+        (**self).mark(to);
+    }
+}
+
+impl<const N: usize> Ask for [f64; N] {
+    fn mark(&self, to: &mut DefaultHasher) {
+        self.iter().for_each(|v| v.mark(to));
+    }
+}
+
+impl<A: Ask> Ask for Option<A> {
+    fn mark(&self, to: &mut DefaultHasher) {
+        self.is_some().hash(to);
+        self.iter().for_each(|v| v.mark(to));
+    }
+}
+
+impl<A: Ask> Ask for &[A] {
+    fn mark(&self, to: &mut DefaultHasher) {
+        self.len().hash(to);
+        self.iter().for_each(|v| v.mark(to));
+    }
+}
+
+impl<A: Ask> Ask for Vec<A> {
+    fn mark(&self, to: &mut DefaultHasher) {
+        self.as_slice().mark(to);
+    }
+}
+
+impl<A: Ask, B: Ask> Ask for (A, B) {
+    fn mark(&self, to: &mut DefaultHasher) {
+        self.0.mark(to);
+        self.1.mark(to);
+    }
+}
+
+pub(crate) fn asked(arguments: &[&dyn Ask]) -> u64 {
+    let mut to = DefaultHasher::new();
+    arguments.iter().for_each(|a| a.mark(&mut to));
+    to.finish()
+}
+
+/// An answer: what stands for it when there is none, and what a copy costs.
+pub(crate) trait Answer: Clone + Send + 'static {
+    fn none() -> Self;
+    fn bytes(&self) -> usize {
+        std::mem::size_of::<Self>()
+    }
+}
+
+macro_rules! answer_by_default {
+    ($($ty:ty),*) => {$(
+        impl Answer for $ty {
+            fn none() -> Self {
+                <$ty>::default()
+            }
+        }
+    )*};
+}
+answer_by_default!(bool, u64, usize, f64, String, RootAssets, SurfaceReach);
+
+impl<T: Clone + Send + 'static> Answer for Vec<T> {
+    fn none() -> Self {
+        Vec::new()
+    }
+    fn bytes(&self) -> usize {
+        std::mem::size_of_val(self.as_slice())
+    }
+}
+
+/// How much an optional answer holds: an array of it is what weighs.
+trait Weigh {
+    fn weigh(&self) -> usize;
+}
+
+impl<T: Clone + Send + 'static> Answer for Option<T> {
+    fn none() -> Self {
+        None
+    }
+    fn bytes(&self) -> usize {
+        let any = self as &dyn Any;
+        any.downcast_ref::<Option<Vec<f32>>>()
+            .and_then(|v| v.as_ref().map(Weigh::weigh))
+            .or_else(|| {
+                any.downcast_ref::<Option<Vec<f64>>>()
+                    .and_then(|v| v.as_ref().map(Weigh::weigh))
+            })
+            .or_else(|| {
+                any.downcast_ref::<Option<MeshTopology>>()
+                    .and_then(|v| v.as_ref().map(Weigh::weigh))
+            })
+            .unwrap_or(std::mem::size_of::<Self>())
+    }
+}
+
+impl<T> Weigh for Vec<T> {
+    fn weigh(&self) -> usize {
+        std::mem::size_of_val(self.as_slice())
+    }
+}
+
+impl Weigh for MeshTopology {
+    fn weigh(&self) -> usize {
+        self.counts.weigh() + self.indices.weigh()
+    }
+}
+
+impl<T: Clone + Send + 'static> Answer for Result<T> {
+    fn none() -> Self {
+        refused()
+    }
+}
+
+impl<A: Answer, B: Answer> Answer for (A, B) {
+    fn none() -> Self {
+        (A::none(), B::none())
+    }
+    fn bytes(&self) -> usize {
+        self.0.bytes() + self.1.bytes()
+    }
+}
+
+fn refused<T>() -> Result<T> {
+    Err(Error::new(
+        Status::Unavailable,
+        "the scene is away with a commit",
+    ))
+}
+
+/// Each answer by what was asked: the method and its arguments.
+type Said = HashMap<(&'static str, u64), Box<dyn Any + Send>>;
+
+/// Attributes and the numbers they are previewed at.
+type Overrides = Vec<(PathId, Vec<f64>)>;
+
+/// The answers a [`Recording`] heard.
+#[derive(Default)]
+pub struct Memo {
+    said: RefCell<Said>,
+    /// The points last asked about against an eye, and whether each is
+    /// hidden: a view that has turned a little hides nearly the same.
+    hidden: RefCell<(u64, Vec<bool>)>,
+    /// The scene was written to after it had answered.
+    spoilt: Cell<bool>,
+}
+
+impl std::fmt::Debug for Memo {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Memo")
+            .field("answers", &self.said.borrow().len())
+            .field("spoilt", &self.spoilt.get())
+            .finish()
+    }
+}
+
+impl Memo {
+    pub(crate) fn keep<T: Answer>(&self, name: &'static str, asked: u64, said: &T) {
+        if said.bytes() <= KEPT {
+            self.said
+                .borrow_mut()
+                .insert((name, asked), Box::new(said.clone()));
+        }
+    }
+
+    pub(crate) fn recall<T: Answer>(&self, name: &'static str, asked: u64) -> Option<T> {
+        self.said
+            .borrow()
+            .get(&(name, asked))
+            .and_then(|said| said.downcast_ref::<T>())
+            .cloned()
+    }
+
+    fn spoil(&self) {
+        self.spoilt.set(true);
+    }
+
+    /// Whether the answers still hold: nothing wrote to the scene while it
+    /// was giving them.
+    pub fn holds(&self) -> bool {
+        !self.spoilt.get() && !self.said.borrow().is_empty()
+    }
+}
+
+/// What was asked of an [`Away`] that it could not do, for when the scene is
+/// back.
+#[derive(Debug, Default)]
+pub struct Left {
+    /// Preview overrides and the time they are keyed at.
+    pub overrides: Option<(Overrides, f64)>,
+    /// Curves to preview.
+    pub curves: Option<Vec<(PathId, CurveEdit)>>,
+    /// The questions there was no answer to. What asked them has drawn
+    /// without, and is to ask again.
+    pub missed: BTreeSet<&'static str>,
+}
+
+/// A scene that keeps what it says, for an [`Away`] to say again.
+pub struct Recording<'a> {
+    scene: &'a mut dyn Scene,
+    memo: Memo,
+}
+
+impl<'a> Recording<'a> {
+    /// Asks this scene.
+    pub fn new(scene: &'a mut dyn Scene) -> Recording<'a> {
+        let recording = Recording {
+            scene,
+            memo: Memo::default(),
+        };
+        // Every tool goes by this, some only now and then.
+        recording.authored();
+        recording
+    }
+
+    /// What it said.
+    pub fn into_memo(self) -> Memo {
+        self.memo
+    }
+}
+
+/// What stands where the scene was while a commit has it. It says what the
+/// scene last said, takes no edit, and keeps a preview asked of it for the
+/// scene to show when it is back.
+#[derive(Debug)]
+pub struct Away {
+    range: TimeRange,
+    memo: Memo,
+    left: Arc<Mutex<Left>>,
+}
+
+impl Away {
+    /// A stand-in for a scene with this frame range, which knows nothing.
+    pub fn new(range: TimeRange) -> Away {
+        Away::recalling(range, Memo::default())
+    }
+
+    /// A stand-in that says what the scene said.
+    pub fn recalling(range: TimeRange, memo: Memo) -> Away {
+        Away {
+            range,
+            memo,
+            left: Arc::default(),
+        }
+    }
+
+    /// What it was asked and could not do, filled in as it is asked.
+    pub fn left(&self) -> Arc<Mutex<Left>> {
+        self.left.clone()
+    }
+
+    fn note(&self, what: impl FnOnce(&mut Left)) {
+        if let Ok(mut left) = self.left.lock() {
+            what(&mut left);
+        }
+    }
+
+    fn say<T: Answer>(&self, name: &'static str, asked: u64) -> T {
+        self.memo.recall(name, asked).unwrap_or_else(|| {
+            self.note(|left| {
+                left.missed.insert(name);
+            });
+            T::none()
+        })
+    }
+}
+
+/// The scene's questions, each as [`Recording`] passes it on and [`Away`]
+/// answers it.
+macro_rules! questions {
+    (
+        shared { $(fn $s:ident($sme:ident $(, $sa:ident: $st:ty)*) -> $so:ty;)* }
+        exclusive { $(fn $x:ident($xme:ident $(, $xa:ident: $xt:ty)*) -> $xo:ty;)* }
+        recording { $($recording:tt)* }
+        away { $($away:tt)* }
+    ) => {
+        impl Scene for Recording<'_> {
+            $(fn $s(&$sme $(, $sa: $st)*) -> $so {
+                let said = $sme.scene.$s($($sa),*);
+                $sme.memo.keep(stringify!($s), asked(&[$(&$sa),*]), &said);
+                said
+            })*
+            $(fn $x(&mut $xme $(, $xa: $xt)*) -> $xo {
+                let said = $xme.scene.$x($($xa),*);
+                $xme.memo.keep(stringify!($x), asked(&[$(&$xa),*]), &said);
+                said
+            })*
+            $($recording)*
+        }
+
+        impl Scene for Away {
+            $(fn $s(&$sme $(, $sa: $st)*) -> $so {
+                $sme.say(stringify!($s), asked(&[$(&$sa),*]))
+            })*
+            $(fn $x(&mut $xme $(, $xa: $xt)*) -> $xo {
+                $xme.say(stringify!($x), asked(&[$(&$xa),*]))
+            })*
+            $($away)*
+        }
+    };
+}
+
+questions! {
+    shared {
+        fn path_text(self, id: PathId) -> Result<String>;
+        fn overriding(self) -> bool;
+        fn rigs(self) -> Vec<PathId>;
+        fn movers(self, rig: PathId) -> Vec<MoverInfo>;
+        fn layers(self) -> Vec<String>;
+        fn authored(self) -> u64;
+        fn control_frame(self, mover: PathId) -> Result<ControlFrame>;
+        fn key_times(self, prims: &[PathId]) -> Vec<f64>;
+        fn curve(self, attribute: PathId) -> Option<CurveInfo>;
+        fn curve_keys(self, attribute: PathId) -> Vec<Key>;
+        fn curve_values(self, attribute: PathId, start: f64, end: f64, count: u32) -> Vec<f64>;
+        fn curve_preview(self, attribute: PathId, edit: &CurveEdit, start: f64, end: f64, count: u32) -> Option<(Vec<Key>, Vec<f64>)>;
+        fn attribute_value(self, attribute: PathId) -> Option<Vec<f64>>;
+        fn live_supported(self) -> bool;
+        fn live_joined(self) -> bool;
+        fn live_carries_curves(self) -> bool;
+        fn display_name(self, prim: PathId) -> String;
+    }
+    exclusive {
+        fn path_id(self, path: &str) -> Result<PathId>;
+        fn pickers(self) -> Vec<Picker>;
+        fn controls(self, scope: PathId) -> Vec<PathId>;
+        fn control_drawn(self, control: PathId) -> bool;
+        fn pose_channels(self, prim: PathId, authored_only: bool) -> Vec<PathId>;
+        fn channels(self, prim: PathId) -> Vec<Channel>;
+        fn controls_visible(self, scope: PathId) -> bool;
+        fn limbs(self) -> Vec<Limb>;
+        fn published_values(self, property: PathId) -> Option<Vec<f64>>;
+        fn layer_tree(self) -> Vec<LayerInfo>;
+        fn file_layers(self) -> Vec<FileLayer>;
+        fn root_assets(self) -> RootAssets;
+        fn deformers(self) -> Vec<Deformer>;
+        fn opinions(self, prim: PathId) -> Vec<Opinion>;
+        fn opinion_stacks(self, prim: PathId) -> Vec<StackOpinion>;
+        fn text_layers(self) -> Vec<TextLayer>;
+        fn prim_children(self, parent: Option<PathId>) -> Vec<PrimInfo>;
+        fn prim_info(self, prim: PathId) -> Option<PrimInfo>;
+        fn properties(self, prim: PathId) -> Vec<PropertyInfo>;
+        fn value_info(self, attribute: PathId) -> Option<ValueInfo>;
+        fn value_texts(self, attribute: PathId) -> Option<Vec<String>>;
+        fn value_choices(self, attribute: PathId) -> Vec<String>;
+        fn value_triples(self, attribute: PathId) -> Option<Vec<f32>>;
+        fn prim_world(self, prim: PathId, held: &[(PathId, Vec<f64>)]) -> Option<Matrix4>;
+        fn drawn_meshes(self) -> Vec<PathId>;
+        fn schema_properties(self, prim: PathId) -> Vec<PathId>;
+        fn property_links(self, property: PathId) -> Vec<PathId>;
+        fn prim_types(self) -> Vec<String>;
+        fn arcs(self, prim: PathId) -> Vec<CompositionArc>;
+        fn arc_targets(self, asset: &str, class_only: bool) -> Result<Vec<String>>;
+        fn space_switches(self) -> Vec<SpaceSwitch>;
+        fn touch_regions(self) -> Vec<TouchRegion>;
+        fn bounds(self) -> Option<(math::Vec3, math::Vec3)>;
+        fn touch_meshes(self) -> Vec<TouchMesh>;
+        fn guide_lines(self) -> Vec<GuideLine>;
+        fn operator_types(self) -> Vec<OperatorType>;
+        fn weight_tree(self, mover: PathId) -> Vec<WeightNode>;
+        fn weight_field(self, mover: PathId, node: Option<PathId>) -> Option<Vec<f32>>;
+        fn points_along(self, mesh: PathId, face: u32, center: math::Vec3, radius: f64) -> SurfaceReach;
+        fn points_from(self, mesh: PathId, sources: &[u32], radius: f64, along_surface: bool) -> Vec<(u32, f32)>;
+        fn mesh_points(self, mesh: PathId) -> Vec<[f32; 3]>;
+        fn mesh_topology(self, mesh: PathId) -> Option<MeshTopology>;
+        fn mesh_ring(self, mesh: PathId, element: SubsetElement, indices: &[i32], shrink: bool) -> Vec<i32>;
+        fn mesh_mirror(self, mesh: PathId, element: SubsetElement, axis: u32, indices: &[i32]) -> (Vec<i32>, usize);
+        fn heat_layer(self, mesh: PathId, per_face: bool) -> Option<(String, u32, u32)>;
+        fn subsets(self, mesh: PathId) -> Vec<Subset>;
+        fn subset_indices(self, subset: PathId) -> Vec<i32>;
+        fn skin_influences(self, mover: PathId) -> Vec<PathId>;
+        fn skin_weights(self, mover: PathId, influence: u32) -> Option<Vec<f32>>;
+        fn skin_totals(self, mover: PathId) -> Option<Vec<f32>>;
+        fn skin_layout(self, mover: PathId) -> Option<SkinLayout>;
+        fn touch_polygons(self, region: PathId) -> Vec<Vec<math::Vec3>>;
+        fn touch_faces(self, region: PathId) -> Vec<TouchFace>;
+        fn touch_outline(self, region: PathId) -> Vec<(math::Vec3, math::Vec3)>;
+        fn anim_layers(self) -> Vec<AnimLayer>;
+        fn anim_layer_movers(self, layer: PathId) -> Vec<PathId>;
+        fn pose_interpolators(self) -> Vec<PoseInterpolator>;
+        fn interpolator_poses(self, interpolator: PathId) -> Vec<Pose>;
+        fn pose_readers(self, interpolator: PathId) -> Vec<PoseReader>;
+        fn exec_stack(self, rig: PathId) -> Vec<ExecOp>;
+        fn placed_prims(self, prim: PathId) -> Vec<PathId>;
+    }
+    recording {
+    fn touch_occluded(&mut self, eye: math::Vec3, points: &[math::Vec3]) -> Vec<bool> {
+        let hidden = self.scene.touch_occluded(eye, points);
+        *self.memo.hidden.borrow_mut() = (asked(&[&points]), hidden.clone());
+        hidden
+    }
+
+    fn touch_cast(&mut self, origin: math::Vec3, direction: math::Vec3) -> Option<TouchHit> {
+        self.scene.touch_cast(origin, direction)
+    }
+
+    fn mesh_cast(&mut self, origin: math::Vec3, direction: math::Vec3) -> Option<MeshHit> {
+        self.scene.mesh_cast(origin, direction)
+    }
+
+    fn avar_source(&mut self, attribute: PathId) -> PathId {
+        let source = self.scene.avar_source(attribute);
+        self.memo.keep("avar_source", asked(&[&attribute]), &vec![source]);
+        source
+    }
+
+    fn set_time(&mut self, time: f64) -> Result<()> {
+        self.scene.set_time(time)
+    }
+    fn take_pose(&mut self) -> Option<PosePacket> {
+        self.scene.take_pose()
+    }
+    fn pose_at(&mut self, time: f64) -> Option<PosePacket> {
+        self.scene.pose_at(time)
+    }
+    fn pose_keyed(&mut self, time: f64, key_time: f64) -> Option<PosePacket> {
+        self.scene.pose_keyed(time, key_time)
+    }
+    fn ghost_layer(&mut self, tints: &[Rgba]) -> Option<(String, Vec<PathId>)> {
+        self.scene.ghost_layer(tints)
+    }
+    fn settle(&mut self, stop: &dyn Fn() -> bool) {
+        self.scene.settle(stop)
+    }
+    fn poll_changes(&mut self) -> Vec<Change> {
+        self.scene.poll_changes()
+    }
+    fn warm(&mut self, range: TimeRange, budget_ms: f64) -> u64 {
+        self.scene.warm(range, budget_ms)
+    }
+    fn warm_due(&self) -> bool {
+        self.scene.warm_due()
+    }
+    fn prepare_warm(&mut self) {
+        self.scene.prepare_warm();
+    }
+    fn layer_text(&mut self, layer: &str, locate: Option<&str>) -> Result<LayerText> {
+        self.scene.layer_text(layer, locate)
+    }
+    fn flattened_text(&mut self) -> Result<String> {
+        self.scene.flattened_text()
+    }
+    fn profile(&mut self, rig: PathId, samples: u32) -> Result<ProfileReport> {
+        self.scene.profile(rig, samples)
+    }
+    fn last_profile(&self, rig: PathId) -> Option<&ProfileReport> {
+        self.scene.last_profile(rig)
+    }
+    fn write_profile_trace(&mut self, rig: PathId, path: &str) -> Result<()> {
+        self.scene.write_profile_trace(rig, path)
+    }
+    fn frame_states(&self, range: TimeRange) -> Vec<FrameState> {
+        self.scene.frame_states(range)
+    }
+    fn time_range(&self) -> TimeRange {
+        self.scene.time_range()
+    }
+    fn set_overrides(&mut self, values: &[(PathId, Vec<f64>)]) -> Result<()> {
+        self.memo.spoil();
+        self.scene.set_overrides(values)
+    }
+    fn set_overrides_keyed(&mut self, values: &[(PathId, Vec<f64>)], key_time: f64) -> Result<()> {
+        self.memo.spoil();
+        self.scene.set_overrides_keyed(values, key_time)
+    }
+    fn preview_curves(&mut self, edits: &[(PathId, CurveEdit)]) -> Result<()> {
+        self.memo.spoil();
+        self.scene.preview_curves(edits)
+    }
+    fn set_edit_target(&mut self, layer: u32) -> Result<()> {
+        self.memo.spoil();
+        self.scene.set_edit_target(layer)
+    }
+    fn apply(&mut self, transaction: &Transaction) -> Result<()> {
+        self.memo.spoil();
+        self.scene.apply(transaction)
+    }
+    fn undo(&mut self) -> Result<()> {
+        self.memo.spoil();
+        self.scene.undo()
+    }
+    fn redo(&mut self) -> Result<()> {
+        self.memo.spoil();
+        self.scene.redo()
+    }
+    fn set_controls_visible(&mut self, scope: PathId, visible: bool) -> Result<()> {
+        self.memo.spoil();
+        self.scene.set_controls_visible(scope, visible)
+    }
+    fn save_layers(&mut self, paths: &[String]) -> Result<()> {
+        self.memo.spoil();
+        self.scene.save_layers(paths)
+    }
+    fn export_root(&mut self, to: &str, anchor: &str) -> Result<()> {
+        self.memo.spoil();
+        self.scene.export_root(to, anchor)
+    }
+    fn adopt_root(&mut self, path: &str) -> Result<()> {
+        self.memo.spoil();
+        self.scene.adopt_root(path)
+    }
+    fn join_live(&mut self, join: &LiveJoin) -> Result<()> {
+        self.memo.spoil();
+        self.scene.join_live(join)
+    }
+    fn leave_live(&mut self) -> Result<()> {
+        self.memo.spoil();
+        self.scene.leave_live()
+    }
+    fn pump_live(&mut self) -> u32 {
+        self.memo.spoil();
+        self.scene.pump_live()
+    }
+    fn set_layer_muted(&mut self, layer: u32, muted: bool) -> Result<()> {
+        self.memo.spoil();
+        self.scene.set_layer_muted(layer, muted)
+    }
+    fn set_deformers_enabled(&mut self, toggles: &[(PathId, bool)]) -> Result<()> {
+        self.memo.spoil();
+        self.scene.set_deformers_enabled(toggles)
+    }
+    fn reset_deformers(&mut self) -> Result<()> {
+        self.memo.spoil();
+        self.scene.reset_deformers()
+    }
+    fn apply_layer_text(&mut self, layer: &str, text: &str, label: &str) -> std::result::Result<u32, TextError> {
+        self.memo.spoil();
+        self.scene.apply_layer_text(layer, text, label)
+    }
+    }
+    away {
+    fn time_range(&self) -> TimeRange {
+        self.range
+    }
+
+    fn touch_occluded(&mut self, _eye: math::Vec3, points: &[math::Vec3]) -> Vec<bool> {
+        let hidden = self.memo.hidden.borrow();
+        if hidden.0 == asked(&[&points]) {
+            hidden.1.clone()
+        } else {
+            vec![false; points.len()]
+        }
+    }
+
+    // Nothing is under a pointer until the scene is back.
+    fn touch_cast(&mut self, _origin: math::Vec3, _direction: math::Vec3) -> Option<TouchHit> {
+        None
+    }
+
+    fn mesh_cast(&mut self, _origin: math::Vec3, _direction: math::Vec3) -> Option<MeshHit> {
+        None
+    }
+
+    fn avar_source(&mut self, attribute: PathId) -> PathId {
+        self.memo
+            .recall::<Vec<PathId>>("avar_source", asked(&[&attribute]))
+            .and_then(|source| source.first().copied())
+            .unwrap_or(attribute)
+    }
+
+    fn set_overrides(&mut self, values: &[(PathId, Vec<f64>)]) -> Result<()> {
+        self.set_overrides_keyed(values, f64::NAN)
+    }
+
+    fn set_overrides_keyed(&mut self, values: &[(PathId, Vec<f64>)], key_time: f64) -> Result<()> {
+        self.note(|left| left.overrides = Some((values.to_vec(), key_time)));
+        Ok(())
+    }
+
+    fn preview_curves(&mut self, edits: &[(PathId, CurveEdit)]) -> Result<()> {
+        self.note(|left| left.curves = Some(edits.to_vec()));
+        Ok(())
+    }
+
+    fn set_time(&mut self, _time: f64) -> Result<()> {
+        refused()
+    }
+    fn take_pose(&mut self) -> Option<PosePacket> {
+        None
+    }
+    fn set_edit_target(&mut self, _layer: u32) -> Result<()> {
+        refused()
+    }
+    fn apply(&mut self, _transaction: &Transaction) -> Result<()> {
+        refused()
+    }
+    fn undo(&mut self) -> Result<()> {
+        refused()
+    }
+    fn redo(&mut self) -> Result<()> {
+        refused()
+    }
+    fn poll_changes(&mut self) -> Vec<Change> {
+        Vec::new()
+    }
+    fn frame_states(&self, _range: TimeRange) -> Vec<FrameState> {
+        Vec::new()
+    }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::NullScene;
+
+    #[test]
+    fn a_scene_away_says_what_it_last_said() {
+        let mut scene = NullScene::new();
+        let rig = scene.rigs()[0];
+        let hand = scene.path_id("/Rig/Arm_L/hand_ctl").unwrap();
+        let tx = scene.path_id("/Rig/Arm_L/hand_ctl.avars:tx").unwrap();
+        scene.set_overrides(&[(tx, vec![4.0])]).unwrap();
+        let (range, authored) = (scene.time_range(), scene.authored());
+
+        let mut asked = Recording::new(&mut scene);
+        let movers = asked.movers(rig);
+        let info = asked.prim_info(hand);
+        let frame = asked.control_frame(hand).unwrap();
+        assert_eq!(asked.attribute_value(tx), Some(vec![4.0]));
+        assert!(!asked.touch_occluded([0.0; 3], &[[1.0; 3]]).is_empty());
+        let memo = asked.into_memo();
+        assert!(memo.holds());
+
+        let mut away = Away::recalling(range, memo);
+        let left = away.left();
+        assert_eq!(away.movers(rig), movers);
+        assert_eq!(away.prim_info(hand), info);
+        assert_eq!(away.control_frame(hand).unwrap(), frame);
+        assert_eq!(away.attribute_value(tx), Some(vec![4.0]), "as previewed");
+        assert_eq!(away.authored(), authored);
+        assert_eq!(away.time_range(), range);
+        // The view may turn meanwhile.
+        assert_eq!(away.touch_occluded([9.0; 3], &[[1.0; 3]]).len(), 1);
+        assert_eq!(away.mesh_cast([0.0; 3], [0.0, 0.0, 1.0]), None);
+        assert!(left.lock().unwrap().missed.is_empty());
+
+        // What it was not asked before it does not know, and says so.
+        assert_eq!(away.prim_info(rig), None);
+        assert!(away.curve_keys(tx).is_empty());
+        let missed = left.lock().unwrap().missed.clone();
+        assert_eq!(missed, BTreeSet::from(["curve_keys", "prim_info"]));
+    }
+
+    #[test]
+    fn a_scene_away_keeps_a_preview_and_takes_no_edit() {
+        let mut scene = NullScene::new();
+        let tx = scene.path_id("/Rig/Arm_L/hand_ctl.avars:tx").unwrap();
+        let mut away = Away::new(scene.time_range());
+        let left = away.left();
+        away.set_overrides(&[(tx, vec![1.0])]).unwrap();
+        away.set_overrides(&[(tx, vec![2.0])]).unwrap();
+        let kept = left.lock().unwrap().overrides.take().unwrap();
+        assert_eq!(kept.0, [(tx, vec![2.0])], "the last asked for");
+        let nothing = Transaction {
+            label: "Nothing".into(),
+            commands: Vec::new(),
+        };
+        assert_eq!(
+            away.apply(&nothing).unwrap_err().status,
+            Status::Unavailable
+        );
+        assert!(away.undo().is_err() && away.redo().is_err());
+    }
+
+    #[test]
+    fn a_scene_written_to_while_it_answers_is_not_recalled() {
+        let mut scene = NullScene::new();
+        let tx = scene.path_id("/Rig/Arm_L/hand_ctl.avars:tx").unwrap();
+        let mut asked = Recording::new(&mut scene);
+        asked.attribute_value(tx);
+        asked.set_overrides(&[(tx, vec![3.0])]).unwrap();
+        assert!(!asked.into_memo().holds());
+        assert_eq!(scene.attribute_value(tx), Some(vec![3.0]), "but it was set");
+    }
+
+    /// Left out of the list, a question would fall to the trait's default
+    /// and the frame before a commit would draw without its answer.
+    #[test]
+    fn every_method_of_a_scene_is_passed_on() {
+        let methods = |text: &str, from: &str, to: &str| -> BTreeSet<String> {
+            let start = text.find(from).expect(from) + from.len();
+            let end = start + text[start..].find(to).expect(to);
+            text[start..end]
+                .lines()
+                .filter_map(|line| line.trim_start().strip_prefix("fn "))
+                .map(|rest| rest[..rest.find('(').unwrap()].to_string())
+                .collect()
+        };
+        let scene = methods(include_str!("lib.rs"), "\npub trait Scene {", "\n}\n");
+        let here = include_str!("recall.rs");
+        let mut passed = methods(here, "\n    shared {", "\n    recording {");
+        passed.extend(methods(here, "\n    recording {", "\n    away {"));
+        assert!(scene.len() > 100, "the trait was found");
+        let left_out: Vec<_> = scene.difference(&passed).collect();
+        assert!(left_out.is_empty(), "add to recall.rs: {left_out:?}");
+    }
+}

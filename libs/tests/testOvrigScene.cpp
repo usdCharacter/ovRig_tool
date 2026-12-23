@@ -1720,12 +1720,25 @@ CheckWarming(const char *layer)
             std::count(states.begin(), states.end(), OVRIG_FRAME_READY));
     };
     uint64_t warmed = 0;
+    const auto due = [&] {
+        uint8_t out = 0;
+        ovrig_scene_warm_due(scene, &out);
+        return out != 0;
+    };
     // Until every frame is ready, or half a minute.
     const auto warm = [&] {
         const auto began = std::chrono::steady_clock::now();
         while (ready() < count && std::chrono::steady_clock::now() - began <
                                       std::chrono::seconds(30)) {
             ovrig_scene_warm(scene, range.start, range.end, 4.0, &warmed);
+            if (due()) {
+                // On a thread of its own, as an application that draws does.
+                std::thread([&] {
+                    while (due()) {
+                        ovrig_scene_prepare_warm(scene);
+                    }
+                }).join();
+            }
             std::this_thread::sleep_for(std::chrono::milliseconds(2));
         }
     };
@@ -1739,12 +1752,18 @@ CheckWarming(const char *layer)
                  last = range.end;
     Shown(scene, first);
     Check(ready() == 1, "the displayed frame is ready");
+    for (int i = 0; i < 32; ++i) {
+        ovrig_scene_warm(scene, range.start, range.end, 4.0, &warmed);
+    }
+    Check(due() && warmed == 0 && ready() == 1,
+          "nothing warms until the rigs are prepared, and that is said");
     warm();
     Check(ready() == count && warmed >= count - 1,
           "the workers warm every other frame");
     const uint64_t delivered = warmed;
     const ShownFrame warmMid = Shown(scene, mid), warmLast = Shown(scene, last);
     ovrig_scene_warm(scene, range.start, range.end, 4.0, &warmed);
+    Check(!due(), "and nothing is due");
     Check(warmed == delivered && !warmMid.points.empty(),
           "a warmed frame is shown and nothing is asked of the workers again");
 
@@ -1787,6 +1806,9 @@ CheckWarming(const char *layer)
         const double now = first + f;
         Shown(scene, now);
         ovrig_scene_warm(scene, range.start, range.end, 4.0, &warmed);
+        while (due()) {
+            ovrig_scene_prepare_warm(scene);
+        }
         ovrig_scene_frame_states(scene, range.start, 1.0, states.data(), count);
         for (uint32_t i = 0; i < count; ++i) {
             if (states[i] == OVRIG_FRAME_WARMING) {

@@ -17,7 +17,7 @@ wait 4
 # A finger held on a mesh opens its menu, whose first row is the editor.
 hand finger
 press 0.40 0.45
-wait 45
+until tool menu title=Toy row=Properties
 release 0.40 0.45
 wait 12
 expect tool menu title=Toy row=Properties
@@ -170,7 +170,7 @@ wait 20
 # --- Points, in place ------------------------------------------------------
 
 press 0.60 0.45
-wait 45
+until tool menu title=Clay
 release 0.60 0.45
 wait 12
 expect tool menu title=Clay

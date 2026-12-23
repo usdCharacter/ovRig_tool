@@ -57,6 +57,17 @@ pub struct ovrig_points_span_t {
 }
 
 #[repr(C)]
+pub struct ovrig_value_write_t {
+    pub prim: ovrig_path_id_t,
+    pub name: ovrig_str_t,
+    pub type_name: ovrig_str_t,
+    pub numbers: *const f64,
+    pub number_count: u64,
+    pub texts: *const ovrig_str_t,
+    pub text_count: u32,
+}
+
+#[repr(C)]
 pub struct ovrig_primvar_span_t {
     pub prim: ovrig_path_id_t,
     pub name: ovrig_str_t,
@@ -1824,6 +1835,17 @@ extern "C" {
         matrices: *const f64,
         count: u32,
     ) -> ovrig_status_t;
+    pub fn ovrig_render_write_values(
+        renderer: *mut ovrig_renderer_t,
+        values: *const ovrig_value_write_t,
+        count: u32,
+        out_shown: *mut bool,
+    ) -> ovrig_status_t;
+    pub fn ovrig_render_release_values(
+        renderer: *mut ovrig_renderer_t,
+        values: *const ovrig_value_write_t,
+        count: u32,
+    ) -> ovrig_status_t;
     pub fn ovrig_render_notify_edits(
         renderer: *mut ovrig_renderer_t,
         paths: *const ovrig_str_t,
@@ -2126,6 +2148,8 @@ extern "C" {
         budget_ms: f64,
         out_warmed: *mut u64,
     ) -> ovrig_status_t;
+    pub fn ovrig_scene_warm_due(scene: *mut ovrig_scene_t, out_due: *mut u8) -> ovrig_status_t;
+    pub fn ovrig_scene_prepare_warm(scene: *mut ovrig_scene_t) -> ovrig_status_t;
     pub fn ovrig_scene_control_frame(
         scene: *mut ovrig_scene_t,
         control: ovrig_path_id_t,
@@ -2844,6 +2868,13 @@ extern "C" {
         capacity: u32,
         out_count: *mut u32,
     ) -> ovrig_status_t;
+    pub fn ovrig_scene_placed_prims(
+        scene: *mut ovrig_scene_t,
+        prim: ovrig_path_id_t,
+        out_prims: *mut ovrig_path_id_t,
+        capacity: u32,
+        out_count: *mut u32,
+    ) -> ovrig_status_t;
     pub fn ovrig_scene_schema_properties(
         scene: *mut ovrig_scene_t,
         prim: ovrig_path_id_t,
@@ -3028,6 +3059,7 @@ mod tests {
         );
         assert_eq!(std::mem::size_of::<ovrig_pose_packet_t>(), 72);
         assert_eq!(std::mem::size_of::<ovrig_render_desc_t>(), 48);
+        assert_eq!(std::mem::size_of::<ovrig_value_write_t>(), 72);
         assert_eq!(std::mem::size_of::<ovrig_native_window_t>(), 24);
         assert_eq!(std::mem::size_of::<ovrig_present_desc_t>(), 48);
         assert_eq!(std::mem::size_of::<ovrig_present_params_t>(), 16);

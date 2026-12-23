@@ -35,6 +35,7 @@ mod wave;
 
 pub use feel::{gear, gear_name};
 
+use crate::ahead::Ahead;
 use crate::{outliner, Tool, ToolContext, ToolInfo};
 use ink::{faded, inset, middle, mixed, Ink};
 use look::{Parts, Scenery};
@@ -44,11 +45,11 @@ use ovrig_overlay::text::{FieldHit, TextField, TextOutcome};
 use ovrig_overlay::{layers, theme, MenuRow, Spring};
 use ovrig_scene::Scene;
 use ovrig_types::{
-    font, math, PathId, PointerDevice, PropertyInfo, Rect, Result, Rgba, Status, ValueSource, Vec2,
+    font, math, PathId, PointerDevice, PropertyInfo, Rect, Result, Rgba, ValueSource, Vec2,
     IDENTITY,
 };
 use ovrig_viewport::{ViewState, Viewport};
-use pad::{Body, Edit, Hand, Pad, Part};
+use pad::{Body, Edit, Hand, Pad, Part, Shown};
 use sculpt::{Brush, Sculpt};
 
 /// The tool's catalogue entry.
@@ -157,6 +158,8 @@ struct Munge {
     /// How fast the list is being thrown.
     thrown: f32,
     drag: Option<Drag>,
+    /// The value in hand, on its way to the picture.
+    ahead: Ahead,
     /// Where the panel was carried to.
     corner: Option<Vec2>,
     panel: Rect,
@@ -196,6 +199,7 @@ impl Default for Munge {
             scroll: Spring::new(0.0),
             thrown: 0.0,
             drag: None,
+            ahead: Ahead::default(),
             corner: None,
             panel: Rect::default(),
             parts: Vec::new(),
@@ -209,15 +213,6 @@ impl Default for Munge {
             note: None,
             front: Default::default(),
         }
-    }
-}
-
-/// A backend without interactive overrides still commits on release, and
-/// one that cannot hold this value over the rig shows it here all the same.
-fn tolerate(result: Result<()>) -> Result<()> {
-    match result {
-        Err(e) if matches!(e.status, Status::Unavailable | Status::InvalidArgument) => Ok(()),
-        other => other,
     }
 }
 
@@ -596,55 +591,25 @@ impl Munge {
         let Some(pad) = pad else {
             return Ok(());
         };
-        let path = pad.property.path;
-        if let Some(numbers) = pad.preview() {
-            let held = [(path, numbers.to_vec())];
-            if pad.property.name.starts_with("xformOp:") {
-                self.carry_meshes(ctx, &held);
-            }
-            return tolerate(ctx.scene.set_overrides(&held));
-        }
-        let Some((elements, values)) = pad.moved() else {
-            return Ok(());
-        };
-        if let (Some(sculpt), None) = (&mut self.sculpt, strip) {
-            sculpt.lay(ctx.session, &elements, &values);
-        } else if pad.property.name == "primvars:displayColor" && pad.info.length == 1 {
-            if let ([r, g, b], Some(prim)) = (&values[..], self.prim) {
-                ctx.session.live.colour = Some((prim, [*r, *g, *b].map(|v| v as f32)));
-            }
+        let property = &pad.property;
+        match pad.shown() {
+            Some(Shown::Numbers(numbers)) => self.ahead.numbers(ctx, property, numbers)?,
+            Some(Shown::Texts(texts)) => self.ahead.texts(ctx, property, texts),
+            Some(Shown::Array { all, moved, values }) => match (&mut self.sculpt, strip) {
+                // A mesh's points are its picture's own.
+                (Some(sculpt), None) => sculpt.lay(ctx.session, &moved, &values),
+                _ => self.ahead.array(ctx, property, all, moved, &values),
+            },
+            None => {}
         }
         Ok(())
     }
 
-    /// Holds the meshes under the prim where a transform op in hand puts
-    /// them.
-    fn carry_meshes(&self, ctx: &mut ToolContext<'_>, held: &[(PathId, Vec<f64>)]) {
-        let Some(root) = self.prim.and_then(|p| ctx.scene.path_text(p).ok()) else {
-            return;
-        };
-        let mut worlds = Vec::new();
-        for mesh in ctx.scene.drawn_meshes() {
-            let under = ctx.scene.path_text(mesh).is_ok_and(|path| {
-                path.strip_prefix(&root)
-                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
-            });
-            if under {
-                if let Some(world) = ctx.scene.prim_world(mesh, held) {
-                    worlds.push((mesh, world));
-                }
-            }
-        }
-        ctx.session.live.worlds = worlds;
-    }
-
     fn drop_preview(&mut self, ctx: &mut ToolContext<'_>) -> Result<()> {
-        ctx.session.live.worlds.clear();
-        ctx.session.live.colour = None;
         if let Some(sculpt) = &mut self.sculpt {
             sculpt.unlay(ctx.session);
         }
-        tolerate(ctx.scene.set_overrides(&[]))
+        self.ahead.cancel(ctx)
     }
 
     fn say(&mut self, text: impl Into<String>) {
@@ -1840,9 +1805,8 @@ impl Tool for Munge {
 
     fn draw(&mut self, ctx: &mut ToolContext<'_>, viewport: &mut Viewport) -> Result<()> {
         // What was held ahead of the stage is in it by now.
-        if !self.held() && ctx.session.outbox.is_empty() {
-            ctx.session.live.worlds.clear();
-            ctx.session.live.colour = None;
+        if !self.held() && !ctx.session.unsettled() {
+            self.ahead.release(ctx.session);
         }
         self.refresh(ctx);
         self.step(viewport.clock);

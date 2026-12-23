@@ -630,7 +630,7 @@ impl Subsets {
             return;
         }
         if self.held {
-            if !ctx.session.outbox.is_empty() {
+            if ctx.session.unsettled() {
                 return;
             }
             self.held = false;

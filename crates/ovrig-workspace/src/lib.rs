@@ -360,11 +360,7 @@ pub fn set_key(session: &mut Session, scene: &mut dyn Scene) -> Result<()> {
         many => format!("{} controls", many.len()),
     };
     let label = format!("Key {subject}");
-    scene.apply(&Transaction {
-        label: label.clone(),
-        commands,
-    })?;
-    session.history.record(label);
+    session.commit(Transaction { label, commands }, false);
     Ok(())
 }
 
@@ -491,18 +487,8 @@ impl Host {
                     playback_command(session, scene, &id)?;
                 }
                 // The viewport's history pucks: a step when there is one.
-                ViewportEvent::MenuChosen(id) if id == ovrig_viewport::UNDO => {
-                    if session.history.undo_depth() > 0 {
-                        scene.undo()?;
-                        session.history.undo();
-                    }
-                }
-                ViewportEvent::MenuChosen(id) if id == ovrig_viewport::REDO => {
-                    if session.history.redo_depth() > 0 {
-                        scene.redo()?;
-                        session.history.redo();
-                    }
-                }
+                ViewportEvent::MenuChosen(id) if id == ovrig_viewport::UNDO => session.undo(),
+                ViewportEvent::MenuChosen(id) if id == ovrig_viewport::REDO => session.redo(),
                 ViewportEvent::MenuChosen(id) => {
                     self.command(&id, session, scene, view)?;
                 }
@@ -1078,15 +1064,18 @@ mod tests {
         let mut session = Session::new(scene.time_range());
         let hand = scene.path_id("/Rig/hand_ctl").unwrap();
         session.selection.apply(SelectMode::Replace, &[hand]);
-        let chosen = |id: &str| vec![ViewportEvent::MenuChosen(id.into())];
-        let view = ViewState::default();
-        host.dispatch(
-            chosen(ovrig_viewport::UNDO),
-            &mut session,
-            &mut scene,
-            &view,
-        )
-        .unwrap();
+        // A puck steps nothing itself: the step waits for the commit thread.
+        let mut tap = |id: &str, session: &mut Session, scene: &mut NullScene| {
+            let before = scene.authored();
+            let chosen = vec![ViewportEvent::MenuChosen(id.into())];
+            host.dispatch(chosen, session, scene, &ViewState::default())
+                .unwrap();
+            assert_eq!(scene.authored(), before);
+            assert!(session.unsettled());
+            ovrig_scene::land_here(scene, session)
+        };
+        let nothing = tap(ovrig_viewport::UNDO, &mut session, &mut scene).unwrap_err();
+        assert_eq!(nothing.status, ovrig_types::Status::NotFound);
         let authored = scene.authored();
         let rz = scene.path_id("/Rig/Arm_L/hand_ctl.avars:rz").unwrap();
         scene
@@ -1101,31 +1090,13 @@ mod tests {
             .unwrap();
         session.history.record("Set rz");
         assert_eq!(session.history.undo_depth(), 1);
-        host.dispatch(
-            chosen(ovrig_viewport::UNDO),
-            &mut session,
-            &mut scene,
-            &view,
-        )
-        .unwrap();
+        tap(ovrig_viewport::UNDO, &mut session, &mut scene).unwrap();
         assert_eq!(session.history.undo_depth(), 0);
         assert_eq!(session.history.redo_depth(), 1);
         assert!(scene.authored() > authored + 1, "the scene took it back");
-        host.dispatch(
-            chosen(ovrig_viewport::REDO),
-            &mut session,
-            &mut scene,
-            &view,
-        )
-        .unwrap();
+        tap(ovrig_viewport::REDO, &mut session, &mut scene).unwrap();
         assert_eq!(session.history.undo_depth(), 1);
-        host.dispatch(
-            chosen(ovrig_viewport::REDO),
-            &mut session,
-            &mut scene,
-            &view,
-        )
-        .unwrap();
+        tap(ovrig_viewport::REDO, &mut session, &mut scene).unwrap_err();
         assert_eq!(session.history.undo_depth(), 1);
     }
 

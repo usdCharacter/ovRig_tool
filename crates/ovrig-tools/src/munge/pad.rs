@@ -340,6 +340,24 @@ pub struct Pad {
     slack: (usize, Spring),
 }
 
+/// A value as a hand has it.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Shown<'a> {
+    /// All of a value that is no array.
+    Numbers(&'a [f64]),
+    /// An array, and the elements the hand has moved.
+    Array {
+        /// Every number, with those of the elements in hand or without.
+        all: &'a [f64],
+        /// The elements.
+        moved: Vec<u32>,
+        /// Every number of each.
+        values: Vec<f64>,
+    },
+    /// The text, or every entry's.
+    Texts(&'a [String]),
+}
+
 /// The name past its namespaces: `translate` of `xformOp:translate`.
 pub fn leaf(name: &str) -> &str {
     name.rsplit(':').next().unwrap_or(name)
@@ -1529,9 +1547,25 @@ impl Pad {
         }
     }
 
-    /// The numbers that would preview the value: a scalar's in hand.
-    pub fn preview(&self) -> Option<&[f64]> {
-        (self.moving() && self.ty.numeric() && !self.ty.array).then_some(&self.numbers[..])
+    /// The value as a hand has it so far, for the picture; `None` while
+    /// nothing of it moves.
+    pub fn shown(&self) -> Option<Shown<'_>> {
+        if matches!(self.grip, Some(Grip::Drum { .. } | Grip::Digits { .. })) {
+            return Some(Shown::Texts(&self.texts));
+        }
+        if !self.moving() || !self.ty.numeric() {
+            return None;
+        }
+        if !self.ty.array {
+            return Some(Shown::Numbers(&self.numbers));
+        }
+        let (moved, values) = self.moved().unwrap_or_default();
+        let all = match &self.wave {
+            Some(wave) => wave.numbers(),
+            None if self.single() => &self.numbers,
+            None => return None,
+        };
+        Some(Shown::Array { all, moved, values })
     }
 
     /// The elements an open array's hand has moved so far.

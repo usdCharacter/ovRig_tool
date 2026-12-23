@@ -113,6 +113,7 @@ endfunction()
 # ---- ovrigRender ----------------------------------------------------------
 set(_ovrig_render_sources
     libs/ovrigRender/src/render.cpp
+    libs/ovrigRender/src/valueBytes.cpp
     libs/ovrigRender/src/cudaDriver.cpp
     libs/ovrigRender/src/cudaBridge.cpp
     libs/ovrigRender/src/presenterD3D12.cpp
@@ -130,6 +131,7 @@ if (APPLE AND OVRIG_WITH_USD)
     list(APPEND _ovrig_render_sources
         libs/ovrigRender/backends/metal/metalBackend.mm
         libs/ovrigRender/backends/metal/sceneData.cpp
+        libs/ovrigRender/backends/metal/heldValues.cpp
         libs/ovrigRender/src/presenterMetal.mm)
     set(_ovrig_with_metal ON)
 else()
@@ -220,7 +222,7 @@ if (_ovrig_with_metal)
         OBJCXX_VISIBILITY_PRESET default
         VISIBILITY_INLINES_HIDDEN OFF)
     target_link_libraries(ovrigRender PRIVATE
-        tf gf vt sdf usd usdGeom usdShade usdLux geomUtil pxOsd
+        arch tf gf vt sdf usd usdGeom usdShade usdLux geomUtil pxOsd
         "-framework Metal" "-framework MetalFX" "-framework QuartzCore" "-framework AppKit"
         "-framework Foundation" "-framework ImageIO" "-framework CoreGraphics")
     target_compile_definitions(ovrigRender PRIVATE OVRIG_HAVE_METAL)
@@ -426,9 +428,18 @@ if (OVRIG_BUILD_TESTS)
     target_link_libraries(testOvrigRenderNull PRIVATE ovrigRender)
     add_test(NAME testOvrigRenderNull COMMAND testOvrigRenderNull)
 
+    # The bytes a live value goes to a scene store as; private to the library,
+    # so its source is built in.
+    add_executable(testOvrigValueBytes libs/tests/testOvrigValueBytes.cpp
+        libs/ovrigRender/src/valueBytes.cpp)
+    target_include_directories(testOvrigValueBytes PRIVATE libs/ovrigRender/include)
+    target_link_libraries(testOvrigValueBytes PRIVATE ovrigAbi)
+    add_test(NAME testOvrigValueBytes COMMAND testOvrigValueBytes)
+
     # Windows finds a DLL beside the executable, so the tests sit with the
     # libraries.
-    set_target_properties(testOvrigHeaders testOvrigGraph testOvrigRenderNull PROPERTIES
+    set_target_properties(testOvrigHeaders testOvrigGraph testOvrigRenderNull
+        testOvrigValueBytes PROPERTIES
         RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/ovrig/lib)
 
     if (_ovrig_with_metal)
@@ -489,6 +500,31 @@ if (OVRIG_BUILD_TESTS)
             RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/ovrig/lib)
         add_test(NAME testOvrigValues COMMAND testOvrigValues
             "${CMAKE_CURRENT_BINARY_DIR}/testOvrigValuesFiles")
+        # The Metal backend's scene store reads USD in plain C++, so what it
+        # does with a value under a hand is tested on any platform whose
+        # OpenUSD came with OpenSubdiv's headers.
+        get_target_property(_ovrig_osd_near pxOsd LOCATION)
+        get_filename_component(_ovrig_osd_near "${_ovrig_osd_near}" DIRECTORY)
+        find_library(OVRIG_OSD_LIBRARY NAMES osdCPU HINTS "${_ovrig_osd_near}")
+        get_target_property(_ovrig_osd_includes pxOsd INTERFACE_INCLUDE_DIRECTORIES)
+        find_path(OVRIG_OSD_INCLUDE opensubdiv/far/primvarRefiner.h
+            HINTS ${_ovrig_osd_includes} "${_ovrig_osd_near}/../include")
+        if (OVRIG_OSD_LIBRARY AND OVRIG_OSD_INCLUDE)
+            add_executable(testOvrigHeldValues libs/tests/testOvrigHeldValues.cpp
+                libs/ovrigRender/backends/metal/sceneData.cpp
+                libs/ovrigRender/backends/metal/heldValues.cpp)
+            target_include_directories(testOvrigHeldValues PRIVATE
+                libs/ovrigRender/src libs/ovrigRender/include ${OVRIG_OSD_INCLUDE})
+            target_link_libraries(testOvrigHeldValues PRIVATE ovrigAbi
+                arch tf gf vt sdf usd usdGeom usdShade usdLux geomUtil pxOsd
+                ${OVRIG_OSD_LIBRARY})
+            set_target_properties(testOvrigHeldValues PROPERTIES
+                RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/ovrig/lib)
+            add_test(NAME testOvrigHeldValues COMMAND testOvrigHeldValues
+                "${CMAKE_CURRENT_BINARY_DIR}/testOvrigHeldValuesFiles")
+        else()
+            message(STATUS "ovRig: no OpenSubdiv beside OpenUSD, so testOvrigHeldValues is not built")
+        endif()
         if (OVRIG_WITH_OVLIVE)
             # One participant of a real session, for a run by hand against
             # a Live Edit service (docs/architecture.md). Not registered

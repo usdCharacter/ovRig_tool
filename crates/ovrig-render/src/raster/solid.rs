@@ -8,7 +8,8 @@
 
 use super::{Image, Projector};
 use ovrig_types::Camera;
-use std::sync::Arc;
+use std::ops::Range;
+use std::sync::{Arc, Mutex};
 
 /// Triangles past this many are drawn with one sample a pixel, not four.
 const FINE: usize = 400_000;
@@ -30,6 +31,7 @@ pub struct Solid {
 #[derive(Clone, Debug, Default)]
 pub struct Solids {
     kept: Vec<(Solid, Vec<[f32; 3]>)>,
+    changes: u64,
 }
 
 type V3 = [f32; 3];
@@ -111,6 +113,16 @@ impl Solids {
     /// Takes the frame's meshes. A triangle that names a point its mesh
     /// lacks is left out.
     pub fn set(&mut self, solids: &[Solid]) {
+        let still = self.kept.len() == solids.len()
+            && self.kept.iter().zip(solids).all(|((old, _), new)| {
+                Arc::ptr_eq(&old.points, &new.points)
+                    && Arc::ptr_eq(&old.triangles, &new.triangles)
+                    && Arc::ptr_eq(&old.colours, &new.colours)
+            });
+        if still {
+            return;
+        }
+        self.changes += 1;
         let mut before = std::mem::take(&mut self.kept);
         for solid in solids {
             let same = before.iter().position(|(old, _)| {
@@ -149,6 +161,12 @@ impl Solids {
         }
     }
 
+    /// How many times the meshes have been other than the frame before's.
+    /// A picture drawn at this count, of the same view, is still right.
+    pub fn changes(&self) -> u64 {
+        self.changes
+    }
+
     /// Whether there is nothing to draw.
     pub fn is_empty(&self) -> bool {
         self.kept.is_empty()
@@ -168,67 +186,138 @@ impl Solids {
             .iter()
             .map(|(solid, normals)| Seen::new(solid, normals, &projector))
             .collect();
+        let Some((columns, rows)) = covered(&seen, width, height, fine) else {
+            return;
+        };
+        let light = Light::new();
         let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
-        let rows = image.height as usize;
-        let band = rows.div_ceil(threads.clamp(1, 16));
+        let threads = threads.clamp(1, 16);
         let across = image.width as usize;
+        // More bands than threads: a figure fills some rows and not others,
+        // and a thread that is through with its own takes the next.
+        let band = rows.len().div_ceil(threads * 4).max(1);
+        let pixels = &mut image.pixels[rows.start * across..rows.end * across];
+        let bands = Mutex::new(pixels.chunks_mut(band * across).enumerate());
         std::thread::scope(|scope| {
-            for (n, pixels) in image.pixels.chunks_mut(band * across).enumerate() {
-                let seen = &seen;
-                scope.spawn(move || {
-                    let first = n * band * fine;
-                    let tall = pixels.len() / across * fine;
-                    let mut samples = Samples::new(width, first, tall);
-                    for mesh in seen {
-                        mesh.draw(&mut samples);
+            for _ in 0..threads {
+                scope.spawn(|| {
+                    let mut samples = Samples::default();
+                    loop {
+                        let next = bands.lock().ok().and_then(|mut left| left.next());
+                        let Some((n, pixels)) = next else {
+                            return;
+                        };
+                        let first = rows.start + n * band;
+                        let tall = pixels.len() / across;
+                        samples.start(&columns, first, tall, fine);
+                        for (n, mesh) in seen.iter().enumerate() {
+                            mesh.cover(n as u32, &mut samples);
+                        }
+                        samples.resolve(pixels, across, fine, &seen, &light);
                     }
-                    samples.resolve(pixels, across, fine);
                 });
             }
         });
     }
 }
 
-/// The samples of some whole rows: a colour, and how near it is.
-struct Samples {
+/// The pixels the meshes can touch, columns and rows, or none. `width` and
+/// `height` are in samples, `fine` of them to a pixel.
+fn covered(
+    seen: &[Seen<'_>],
     width: usize,
+    height: usize,
+    fine: usize,
+) -> Option<(Range<usize>, Range<usize>)> {
+    let (mut low, mut high) = ([f32::MAX; 2], [f32::MIN; 2]);
+    for p in seen.iter().flat_map(|mesh| &mesh.at).filter(|p| p[2] > 0.0) {
+        for k in 0..2 {
+            low[k] = low[k].min(p[k]);
+            high[k] = high[k].max(p[k]);
+        }
+    }
+    let span = |k: usize, size: usize| {
+        let first = low[k].max(0.0) as usize / fine;
+        let end = (high[k].max(0.0) as usize / fine + 1).min(size / fine);
+        first..end
+    };
+    let (columns, rows) = (span(0, width), span(1, height));
+    let some = low[0] <= high[0] && !columns.is_empty() && !rows.is_empty();
+    some.then_some((columns, rows))
+}
+
+/// The samples of a block of pixels: the triangle in front, and how near it
+/// is. What is hidden is never painted.
+#[derive(Default)]
+struct Samples {
+    /// The first sample's place in the picture.
+    left: usize,
     first: usize,
+    width: usize,
     tall: usize,
     near: Vec<f32>,
-    colour: Vec<[u8; 3]>,
+    /// The mesh and the triangle of it, where something is near.
+    face: Vec<[u32; 2]>,
 }
 
 impl Samples {
-    fn new(width: usize, first: usize, tall: usize) -> Samples {
-        Samples {
-            width,
-            first,
-            tall,
-            near: vec![0.0; width * tall],
-            colour: vec![[0; 3]; width * tall],
-        }
+    /// Makes ready for `tall` rows of pixels from `first`, `fine` samples
+    /// across each pixel and down it.
+    fn start(&mut self, columns: &Range<usize>, first: usize, tall: usize, fine: usize) {
+        self.left = columns.start * fine;
+        self.first = first * fine;
+        self.width = columns.len() * fine;
+        self.tall = tall * fine;
+        self.near.clear();
+        self.near.resize(self.width * self.tall, 0.0);
+        self.face.resize(self.width * self.tall, [0; 2]);
     }
 
-    /// Lays the samples that hit something over the pixels.
-    fn resolve(&self, pixels: &mut [u32], across: usize, fine: usize) {
+    /// Lays what the samples hit over the pixels. A triangle is painted once
+    /// for all the samples of a pixel it has.
+    fn resolve(
+        &self,
+        pixels: &mut [u32],
+        across: usize,
+        fine: usize,
+        seen: &[Seen<'_>],
+        light: &Light,
+    ) {
+        let left = self.left / fine;
+        let columns = self.width / fine;
+        let all = (fine * fine) as u32;
         for (y, row) in pixels.chunks_mut(across).enumerate() {
-            for (x, pixel) in row.iter_mut().enumerate() {
+            let at = y * fine * self.width;
+            let near = &self.near[at..at + fine * self.width];
+            let face = &self.face[at..at + fine * self.width];
+            for (x, pixel) in row[left..left + columns].iter_mut().enumerate() {
                 let (mut hits, mut sum) = (0u32, [0u32; 3]);
+                let mut painted: Option<([u32; 2], [u8; 3])> = None;
                 for sy in 0..fine {
                     for sx in 0..fine {
-                        let at = (y * fine + sy) * self.width + x * fine + sx;
-                        if self.near[at] > 0.0 {
-                            hits += 1;
-                            for (s, c) in sum.iter_mut().zip(self.colour[at]) {
-                                *s += u32::from(c);
+                        let sample = sy * self.width + x * fine + sx;
+                        if near[sample] <= 0.0 {
+                            continue;
+                        }
+                        hits += 1;
+                        let face = face[sample];
+                        let colour = match painted {
+                            Some((same, colour)) if same == face => colour,
+                            _ => {
+                                let px = (self.left + x * fine + sx) as f32 + 0.5;
+                                let py = (self.first + y * fine + sy) as f32 + 0.5;
+                                seen[face[0] as usize].paint(face[1], px, py, light)
                             }
+                        };
+                        painted = Some((face, colour));
+                        for (s, c) in sum.iter_mut().zip(colour) {
+                            *s += u32::from(c);
                         }
                     }
                 }
                 if hits == 0 {
                     continue;
                 }
-                let all = (fine * fine) as u32;
                 let under = [*pixel >> 16 & 0xff, *pixel >> 8 & 0xff, *pixel & 0xff];
                 let mix = |k: usize| (sum[k] + under[k] * (all - hits)) / all;
                 *pixel = mix(0) << 16 | mix(1) << 8 | mix(2);
@@ -273,78 +362,132 @@ impl<'a> Seen<'a> {
         Seen { solid, at, facing }
     }
 
-    fn draw(&self, out: &mut Samples) {
-        let colours = &self.solid.colours;
-        let grey = [0.45f32; 3];
-        for t in self.solid.triangles.iter() {
+    /// Puts the mesh's triangles, as those of mesh `mesh`, in the samples
+    /// they are nearest in.
+    fn cover(&self, mesh: u32, out: &mut Samples) {
+        let (top, bottom) = (out.first as f32, (out.first + out.tall) as f32);
+        let (from, to) = (out.left as f32, (out.left + out.width) as f32);
+        for (n, t) in self.solid.triangles.iter().enumerate() {
             let [a, b, c] = t.map(|i| self.at[i as usize]);
             if a[2] <= 0.0 || b[2] <= 0.0 || c[2] <= 0.0 {
+                continue;
+            }
+            // The rows first: most triangles are in another band.
+            let (y0, y1) = (a[1].min(b[1]).min(c[1]), a[1].max(b[1]).max(c[1]));
+            if y1 < top || y0 > bottom {
                 continue;
             }
             let area = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
             if area.abs() < 1e-6 {
                 continue;
             }
-            let low = |k: usize| a[k].min(b[k]).min(c[k]);
-            let high = |k: usize| a[k].max(b[k]).max(c[k]);
-            let x0 = (low(0) - 0.5).ceil().max(0.0) as usize;
-            let x1 = ((high(0) - 0.5).floor() + 1.0).clamp(0.0, out.width as f32) as usize;
-            let y0 = ((low(1) - 0.5).ceil().max(0.0) as usize).max(out.first);
-            let y1 = ((high(1) - 0.5).floor() + 1.0).max(0.0) as usize;
-            let y1 = y1.min(out.first + out.tall);
-            if x0 >= x1 || y0 >= y1 {
+            // From the first sample whose centre is not before the edge to
+            // the one after the last.
+            let start = |low: f32, least: f32| (low - 0.5).max(least).ceil() as usize;
+            let end = |high: f32, most: f32| (high + 0.5).min(most).floor().max(0.0) as usize;
+            let (y0, y1) = (start(y0, top), end(y1, bottom));
+            let x0 = start(a[0].min(b[0]).min(c[0]), from);
+            let x1 = end(a[0].max(b[0]).max(c[0]), to);
+            if x0 >= x1 {
                 continue;
             }
-            let n = t.map(|i| self.facing[i as usize]);
-            let paint = t.map(|i| match colours.len() {
-                0 => grey,
-                1 => colours[0],
-                _ => colours.get(i as usize).copied().unwrap_or(grey),
-            });
             let over = 1.0 / area;
+            let (ux, vx) = ((b[1] - c[1]) * over, (c[1] - a[1]) * over);
             for y in y0..y1 {
-                let py = y as f32 + 0.5;
-                for x in x0..x1 {
-                    let px = x as f32 + 0.5;
-                    let u = ((b[0] - px) * (c[1] - py) - (b[1] - py) * (c[0] - px)) * over;
-                    let v = ((c[0] - px) * (a[1] - py) - (c[1] - py) * (a[0] - px)) * over;
+                let [mut u, mut v] = shares(a, b, c, over, x0 as f32 + 0.5, y as f32 + 0.5);
+                let row = (y - out.first) * out.width + x0 - out.left;
+                let near = &mut out.near[row..row + x1 - x0];
+                let face = &mut out.face[row..row + x1 - x0];
+                for (near, face) in near.iter_mut().zip(face) {
                     let w = 1.0 - u - v;
-                    if u < 0.0 || v < 0.0 || w < 0.0 {
-                        continue;
+                    if u >= 0.0 && v >= 0.0 && w >= 0.0 {
+                        let here = u * a[2] + v * b[2] + w * c[2];
+                        if here > *near {
+                            *near = here;
+                            *face = [mesh, n as u32];
+                        }
                     }
-                    let near = u * a[2] + v * b[2] + w * c[2];
-                    let at = (y - out.first) * out.width + x;
-                    if near <= out.near[at] {
-                        continue;
-                    }
-                    out.near[at] = near;
-                    let blend = |p: &[V3; 3], k: usize| u * p[0][k] + v * p[1][k] + w * p[2][k];
-                    let normal = unit([0, 1, 2].map(|k| blend(&n, k)));
-                    out.colour[at] = shade(normal, [0, 1, 2].map(|k| blend(&paint, k)));
+                    u += ux;
+                    v += vx;
                 }
             }
         }
     }
+
+    /// The colour of a triangle at a sample.
+    fn paint(&self, triangle: u32, px: f32, py: f32, light: &Light) -> [u8; 3] {
+        let t = self.solid.triangles[triangle as usize];
+        let [a, b, c] = t.map(|i| self.at[i as usize]);
+        let area = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+        let [u, v] = shares(a, b, c, 1.0 / area, px, py);
+        let w = 1.0 - u - v;
+        let blend = |p: &[V3; 3]| [0, 1, 2].map(|k| u * p[0][k] + v * p[1][k] + w * p[2][k]);
+        let colours = &self.solid.colours;
+        let grey = [0.45f32; 3];
+        let paint = match colours.len() {
+            0 => grey,
+            1 => colours[0],
+            _ => blend(&t.map(|i| colours.get(i as usize).copied().unwrap_or(grey))),
+        };
+        let normal = unit(blend(&t.map(|i| self.facing[i as usize])));
+        light.shade(normal, paint)
+    }
 }
 
-/// A surface facing `n`, in the camera's axes, under a key light over the
-/// left shoulder, a cool fill from the right and a rim from behind.
-fn shade(n: V3, paint: V3) -> [u8; 3] {
-    // Both sides are lit: a sheet has no back.
-    let n = if n[2] < 0.0 { n.map(|v| -v) } else { n };
-    let key = dot(n, unit([-0.45, 0.7, 0.62])).max(0.0);
-    let fill = dot(n, unit([0.8, 0.1, 0.45])).max(0.0);
-    let rim = (1.0 - n[2]).powi(3);
-    let shine = dot(n, unit([-0.24, 0.38, 0.9])).max(0.0).powi(48) * 0.18;
-    let light = [
-        0.14 + 0.92 * key + 0.16 * fill,
-        0.15 + 0.88 * key + 0.20 * fill,
-        0.17 + 0.82 * key + 0.28 * fill,
-    ];
-    [0, 1, 2].map(|k| {
-        let linear = paint[k].max(0.0) * light[k] + shine + rim * 0.10;
-        (display(linear) * 255.0 + 0.5) as u8
-    })
+/// How much of a point is `a`'s and `b`'s; the rest is `c`'s. `over` is one
+/// over twice the triangle's area.
+fn shares(a: V3, b: V3, c: V3, over: f32, px: f32, py: f32) -> [f32; 2] {
+    [
+        ((b[0] - px) * (c[1] - py) - (b[1] - py) * (c[0] - px)) * over,
+        ((c[0] - px) * (a[1] - py) - (c[1] - py) * (a[0] - px)) * over,
+    ]
+}
+
+/// The lights, and what a linear channel looks like on a display: worked out
+/// once a frame, since a sample needs them all.
+struct Light {
+    key: V3,
+    fill: V3,
+    shine: V3,
+    display: Vec<u8>,
+}
+
+impl Light {
+    /// Steps from black to white: fine enough that none skips a display's.
+    const STEPS: usize = 8192;
+
+    fn new() -> Light {
+        let step = |i: usize| display(i as f32 / (Self::STEPS - 1) as f32);
+        Light {
+            key: unit([-0.45, 0.7, 0.62]),
+            fill: unit([0.8, 0.1, 0.45]),
+            shine: unit([-0.24, 0.38, 0.9]),
+            display: (0..Self::STEPS)
+                .map(|i| (step(i) * 255.0 + 0.5) as u8)
+                .collect(),
+        }
+    }
+
+    /// A surface facing `n`, in the camera's axes, under a key light over
+    /// the left shoulder, a cool fill from the right and a rim from behind.
+    fn shade(&self, n: V3, paint: V3) -> [u8; 3] {
+        // Both sides are lit: a sheet has no back.
+        let n = if n[2] < 0.0 { n.map(|v| -v) } else { n };
+        let key = dot(n, self.key).max(0.0);
+        let fill = dot(n, self.fill).max(0.0);
+        let rim = (1.0 - n[2]).powi(3);
+        let shine = dot(n, self.shine).max(0.0).powi(48) * 0.18;
+        let light = [
+            0.14 + 0.92 * key + 0.16 * fill,
+            0.15 + 0.88 * key + 0.20 * fill,
+            0.17 + 0.82 * key + 0.28 * fill,
+        ];
+        [0, 1, 2].map(|k| {
+            let linear = paint[k].max(0.0) * light[k] + shine + rim * 0.10;
+            let at = linear.clamp(0.0, 1.0) * (Self::STEPS - 1) as f32 + 0.5;
+            self.display[at as usize]
+        })
+    }
 }
 
 /// A linear channel as a display takes it.
@@ -421,6 +564,24 @@ mod tests {
         assert!(!solids.is_empty());
         solids.set(&[]);
         assert!(solids.is_empty());
+    }
+
+    #[test]
+    fn the_count_moves_with_the_meshes_and_only_then() {
+        let one = sheet(0.0, [1.0; 3]);
+        let mut solids = Solids::default();
+        solids.set(std::slice::from_ref(&one));
+        let first = solids.changes();
+        solids.set(std::slice::from_ref(&one));
+        assert_eq!(solids.changes(), first);
+        let painted = Solid {
+            colours: Arc::new(vec![[0.2; 3]]),
+            ..one.clone()
+        };
+        solids.set(&[painted]);
+        assert_eq!(solids.changes(), first + 1);
+        solids.set(&[]);
+        assert_eq!(solids.changes(), first + 2);
     }
 
     #[test]

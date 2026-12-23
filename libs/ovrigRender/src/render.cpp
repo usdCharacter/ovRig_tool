@@ -330,6 +330,76 @@ ovrig_render_write_xforms(ovrig_renderer_t *renderer,
                                           renderer->paths);
 }
 
+namespace {
+
+// The values as the backends take them; false when an id is not bound or an
+// array is missing.
+bool
+ToValues(const ovrig_renderer_t &renderer, const ovrig_value_write_t *values,
+         uint32_t count, std::vector<ovrig::render::ValueWrite> *out)
+{
+    out->reserve(count);
+    for (uint32_t i = 0; i < count; ++i) {
+        const ovrig_value_write_t &from = values[i];
+        const auto path = renderer.paths.find(from.prim);
+        if (path == renderer.paths.end() || !from.name.data ||
+            (from.number_count && !from.numbers) ||
+            (from.text_count && !from.texts)) {
+            return false;
+        }
+        ovrig::render::ValueWrite value;
+        value.prim = path->second;
+        value.name.assign(from.name.data, from.name.size);
+        if (from.type_name.data) {
+            value.typeName.assign(from.type_name.data, from.type_name.size);
+        }
+        value.numbers = from.numbers;
+        value.numberCount = size_t(from.number_count);
+        value.texts = ToStrings(from.texts, from.text_count);
+        out->push_back(std::move(value));
+    }
+    return true;
+}
+
+} // namespace
+
+ovrig_status_t
+ovrig_render_write_values(ovrig_renderer_t *renderer,
+                          const ovrig_value_write_t *values, uint32_t count,
+                          bool *out_shown)
+{
+    if (!renderer || (count && !values)) {
+        return OVRIG_INVALID_ARGUMENT;
+    }
+    std::vector<ovrig::render::ValueWrite> taken;
+    if (!ToValues(*renderer, values, count, &taken)) {
+        SetLastError("ovrig_render_write_values: a prim id is not bound or a "
+                     "value has no array");
+        return OVRIG_NOT_FOUND;
+    }
+    std::vector<uint8_t> shown(count, 0);
+    const ovrig_status_t status = renderer->backend->WriteValues(taken, &shown);
+    for (uint32_t i = 0; out_shown && i < count; ++i) {
+        out_shown[i] = status == OVRIG_OK && shown[i] != 0;
+    }
+    return status;
+}
+
+ovrig_status_t
+ovrig_render_release_values(ovrig_renderer_t *renderer,
+                            const ovrig_value_write_t *values, uint32_t count)
+{
+    if (!renderer || (count && !values)) {
+        return OVRIG_INVALID_ARGUMENT;
+    }
+    std::vector<ovrig::render::ValueWrite> let;
+    if (!ToValues(*renderer, values, count, &let)) {
+        SetLastError("ovrig_render_release_values: a prim id is not bound");
+        return OVRIG_NOT_FOUND;
+    }
+    return renderer->backend->ReleaseValues(let);
+}
+
 ovrig_status_t
 ovrig_render_published_generation(const ovrig_renderer_t *renderer,
                                   ovrig_generation_t *out_generation)

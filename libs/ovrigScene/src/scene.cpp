@@ -103,6 +103,7 @@
 #include "pxr/usd/usdGeom/mesh.h"
 #include "pxr/usd/usdGeom/metrics.h"
 #include "pxr/usd/usdGeom/pointBased.h"
+#include "pxr/usd/usdGeom/pointInstancer.h"
 #include "pxr/usd/usdGeom/tokens.h"
 #include "pxr/usd/usdGeom/xformCache.h"
 
@@ -776,6 +777,8 @@ struct ovrig_scene : public TfWeakBase {
     ovrig::Warmer warmer;
     double time = 1.0;
     bool dirty = true;
+    // Whether any rig has interactive overrides.
+    bool rigsHeld = false;
     ovrig_generation_t generation = 0;
     ovrig_generation_t acquired = 0;
 
@@ -929,6 +932,12 @@ struct ovrig_scene : public TfWeakBase {
     };
     std::vector<SpaceSwitch> spaceSwitches;
     bool spaceSwitchesStale = true;
+    // Whether the stage changed since the last ovrig_scene_deformers answer,
+    // and the time and the compiled rigs it was for. The marking menu's
+    // panel asks every frame, and finding them walks the whole stage.
+    bool deformersStale = true;
+    double deformersTime = 0.0;
+    size_t deformersRigs = 0;
     // The last ovrig_scene_deformers answer and the type names it points
     // into.
     std::vector<ovrig_deformer_t> deformers;
@@ -1014,6 +1023,7 @@ struct ovrig_scene : public TfWeakBase {
     {
         MarkStale();
         pickersStale = true;
+        deformersStale = true;
         guidesStale = true;
         limbsStale = true;
         spaceSwitchesStale = true;
@@ -1573,15 +1583,20 @@ struct ovrig_scene : public TfWeakBase {
                 }
             }
         }
+        bool held = false;
         for (size_t r = 0; r < rigs.size(); ++r) {
             if (lists[r].empty()) {
                 rigs[r].evaluator->ClearInteractiveOverrides();
             } else {
+                held = true;
                 rigs[r].evaluator->SetInteractiveOverrides(std::move(lists[r]));
             }
         }
         applied = set;
-        dirty = true;
+        // A value no rig reads, a light's say, moves no pose: the rigs are
+        // not evaluated for each sample of a drag on one.
+        dirty = dirty || held || rigsHeld;
+        rigsHeld = held;
         return OVRIG_OK;
     }
 
@@ -1877,9 +1892,21 @@ struct ovrig_scene : public TfWeakBase {
         return ordinals;
     }
 
+    // Which programs the rigs are compiled into: another number once one is
+    // compiled again.
+    size_t CompiledRigs() const
+    {
+        size_t all = rigs.size();
+        for (const Rig &rig : rigs) {
+            all =
+                all * 1099511628211u +
+                (rig.evaluator ? rig.evaluator->GetCompiledRigSignature() : 0);
+        }
+        return all;
+    }
+
     // Every active mover whose rigExec:moves targets a points property,
-    // grouped by the prim it writes, each group by mover name. Read fresh:
-    // a toggle changes no structure, and this is only asked for on demand.
+    // grouped by the prim it writes, each group by mover name.
     std::vector<Deformer> FindDeformers() const
     {
         static const TfToken kMoves("rigExec:moves");
@@ -5012,6 +5039,31 @@ ovrig_scene_frame_states(ovrig_scene_t *scene, double start, double step,
     return OVRIG_OK;
 }
 
+namespace {
+
+// The evaluators have to stand at the stage as it is, and a pose held over it
+// by an override is not the one a kept frame would show.
+bool
+HoldsWarming(const ovrig_scene_t *scene)
+{
+    return scene->dirty || scene->generation == 0 ||
+           !scene->overrides.empty() || !scene->applied.empty() ||
+           !scene->curvePreviews.empty();
+}
+
+std::vector<rigExec::RigExecRigEvaluator *>
+Evaluators(ovrig_scene_t *scene)
+{
+    std::vector<rigExec::RigExecRigEvaluator *> rigs;
+    rigs.reserve(scene->rigs.size());
+    for (Rig &rig : scene->rigs) {
+        rigs.push_back(rig.evaluator.get());
+    }
+    return rigs;
+}
+
+} // namespace
+
 ovrig_status_t
 ovrig_scene_warm(ovrig_scene_t *scene, double start, double end,
                  double budget_ms, uint64_t *out_warmed)
@@ -5019,25 +5071,38 @@ ovrig_scene_warm(ovrig_scene_t *scene, double start, double end,
     if (!scene || !std::isfinite(start) || !std::isfinite(end)) {
         return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_scene_warm: no range");
     }
-    // The evaluators have to stand at the stage as it is, and a pose held
-    // over it by an override is not the one a kept frame would show.
-    const bool hold = scene->dirty || scene->generation == 0 ||
-                      !scene->overrides.empty() || !scene->applied.empty() ||
-                      !scene->curvePreviews.empty();
-    std::vector<rigExec::RigExecRigEvaluator *> rigs;
-    rigs.reserve(scene->rigs.size());
-    for (Rig &rig : scene->rigs) {
-        rigs.push_back(rig.evaluator.get());
-    }
+    const std::vector<rigExec::RigExecRigEvaluator *> rigs = Evaluators(scene);
     size_t bytes = scene->xformMatrices.size() * sizeof(double);
     for (const VtVec3fArray &points : scene->pointArrays) {
         bytes += points.size() * sizeof(GfVec3f);
     }
     // A kept frame holds the whole pose, about twice what is shown of it.
     scene->warmer.Service(rigs, scene->time, start, end, bytes * 2, budget_ms,
-                          hold);
+                          HoldsWarming(scene));
     if (out_warmed) {
         *out_warmed = scene->warmer.Warmed();
+    }
+    return OVRIG_OK;
+}
+
+ovrig_status_t
+ovrig_scene_warm_due(ovrig_scene_t *scene, uint8_t *out_due)
+{
+    if (!scene || !out_due) {
+        return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_scene_warm_due: null");
+    }
+    *out_due = scene->warmer.Due() && !HoldsWarming(scene) ? 1 : 0;
+    return OVRIG_OK;
+}
+
+ovrig_status_t
+ovrig_scene_prepare_warm(ovrig_scene_t *scene)
+{
+    if (!scene) {
+        return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_scene_prepare_warm: null");
+    }
+    if (!HoldsWarming(scene)) {
+        scene->warmer.Prepare(Evaluators(scene), scene->time);
     }
     return OVRIG_OK;
 }
@@ -5829,6 +5894,17 @@ ovrig_scene_deformers(ovrig_scene_t *scene, ovrig_deformer_t *out_deformers,
     if (!scene || !out_count || (capacity && !out_deformers)) {
         return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_scene_deformers: null");
     }
+    const auto answer = [&] {
+        *out_count = uint32_t(scene->deformers.size());
+        std::copy_n(scene->deformers.begin(),
+                    std::min<size_t>(scene->deformers.size(), capacity),
+                    out_deformers);
+        return OVRIG_OK;
+    };
+    if (!scene->deformersStale && scene->deformersTime == scene->time &&
+        scene->deformersRigs == scene->CompiledRigs()) {
+        return answer();
+    }
     const SdfLayerHandle session = scene->stage->GetSessionLayer();
     const std::vector<ovrig_scene::Deformer> found = scene->FindDeformers();
     scene->deformers.clear();
@@ -5854,11 +5930,10 @@ ovrig_scene_deformers(ovrig_scene_t *scene, ovrig_deformer_t *out_deformers,
             mover.GetPath().AppendProperty(EnabledToken())));
         scene->deformers.push_back(raw);
     }
-    *out_count = uint32_t(scene->deformers.size());
-    std::copy_n(scene->deformers.begin(),
-                std::min<size_t>(scene->deformers.size(), capacity),
-                out_deformers);
-    return OVRIG_OK;
+    scene->deformersStale = false;
+    scene->deformersTime = scene->time;
+    scene->deformersRigs = scene->CompiledRigs();
+    return answer();
 }
 
 ovrig_status_t
@@ -8270,6 +8345,53 @@ ovrig_scene_drawn_meshes(ovrig_scene_t *scene, ovrig_path_id_t *out_meshes,
             out_meshes[total] = scene->InternPath(mesh->path);
         }
         ++total;
+    }
+    *out_count = total;
+    return OVRIG_OK;
+}
+
+ovrig_status_t
+ovrig_scene_placed_prims(ovrig_scene_t *scene, ovrig_path_id_t prim,
+                         ovrig_path_id_t *out_prims, uint32_t capacity,
+                         uint32_t *out_count)
+{
+    if (!scene || !out_count || (capacity && !out_prims)) {
+        return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_scene_placed_prims: null");
+    }
+    SdfPath path;
+    if (const ovrig_status_t status =
+            NeedPath(scene, prim, &path, "ovrig_scene_placed_prims");
+        status != OVRIG_OK) {
+        return status;
+    }
+    const UsdPrim root =
+        path.IsPrimPath() ? scene->stage->GetPrimAtPath(path) : UsdPrim();
+    if (!root) {
+        return Fail(OVRIG_NOT_FOUND,
+                    "ovrig_scene_placed_prims: no prim at " + path.GetString());
+    }
+    static const TfToken kLightAPI("LightAPI");
+    uint32_t total = 0;
+    UsdPrimRange range(root);
+    for (auto it = range.begin(); it != range.end(); ++it) {
+        const UsdGeomXformable placed(*it);
+        if (placed && *it != root && placed.GetResetXformStack()) {
+            it.PruneChildren();
+            continue;
+        }
+        const bool instancer = it->IsA<UsdGeomPointInstancer>();
+        const bool instance = it->IsInstance();
+        if (instancer || instance || it->IsA<UsdGeomGprim>() ||
+            it->HasAPI(kLightAPI)) {
+            if (total < capacity) {
+                out_prims[total] = scene->InternPath(it->GetPath());
+            }
+            ++total;
+        }
+        // Its prototypes are placed by the instancer.
+        if (instancer) {
+            it.PruneChildren();
+        }
     }
     *out_count = total;
     return OVRIG_OK;

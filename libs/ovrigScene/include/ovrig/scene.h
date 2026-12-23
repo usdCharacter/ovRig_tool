@@ -152,14 +152,26 @@ ovrig_scene_frame_states(ovrig_scene_t *scene, double start, double step,
  * background workers: call it once a frame from the owner thread. It never
  * waits on a worker. It collects the frames that have come back, samples
  * inputs for more for at most budget_ms, and does only the collecting while
- * an override or a curve preview is held or the displayed pose is not yet
- * evaluated. A warmed frame is shown without evaluating until the stage
- * changes. out_warmed, when given, counts the frames workers have delivered
- * since the scene opened. OVRIG_WARM_WORKERS (0 to 4) and
- * OVRIG_WARM_CACHE_MB, read at open, size the workers and the cache. */
+ * an override or a curve preview is held, the displayed pose is not yet
+ * evaluated or the rigs have to be prepared (ovrig_scene_warm_due). A warmed
+ * frame is shown without evaluating until the stage changes. out_warmed, when
+ * given, counts the frames workers have delivered since the scene opened.
+ * OVRIG_WARM_WORKERS (0 to 4) and OVRIG_WARM_CACHE_MB, read at open, size the
+ * workers and the cache. */
 OVRIG_API ovrig_status_t ovrig_scene_warm(ovrig_scene_t *scene, double start,
                                           double end, double budget_ms,
                                           uint64_t *out_warmed);
+/* Whether warming waits for ovrig_scene_prepare_warm: the last call to
+ * ovrig_scene_warm found frames to warm, and the stage has changed since the
+ * rigs were prepared. */
+OVRIG_API ovrig_status_t ovrig_scene_warm_due(ovrig_scene_t *scene,
+                                              uint8_t *out_due);
+/* Takes a step in readying the rigs for the workers as the stage now stands;
+ * call it until ovrig_scene_warm_due says there is no more. On a character a
+ * step takes tens of milliseconds, and up to half a second when its program
+ * is new, so call it where nobody waits: the scene may be handed to another
+ * thread for it. */
+OVRIG_API ovrig_status_t ovrig_scene_prepare_warm(ovrig_scene_t *scene);
 
 /* A control's evaluated frame and its channel values at the displayed time,
  * overrides included, for the gizmo: world = avars * channel_space, with the
@@ -1422,6 +1434,15 @@ OVRIG_API ovrig_status_t ovrig_scene_prim_world(
  * ovrig_scene_mesh_topology answer for each. */
 OVRIG_API ovrig_status_t ovrig_scene_drawn_meshes(ovrig_scene_t *scene,
                                                   ovrig_path_id_t *out_meshes,
+                                                  uint32_t capacity,
+                                                  uint32_t *out_count);
+/* What a prim's own transform places: the drawn prims (gprims, instancers and
+ * lights) at and under it, in stage order, without those under a prim that
+ * resets the transform stack. With their world matrices these are all a
+ * renderer needs to follow a transform in hand. */
+OVRIG_API ovrig_status_t ovrig_scene_placed_prims(ovrig_scene_t *scene,
+                                                  ovrig_path_id_t prim,
+                                                  ovrig_path_id_t *out_prims,
                                                   uint32_t capacity,
                                                   uint32_t *out_count);
 /* The properties a prim's type and applied schemas declare, in the order

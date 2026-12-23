@@ -12,6 +12,7 @@
 // tone maps the frame into 8-bit RGBA, which is what read_color returns and
 // what the Metal presenter (presenterMetal.mm) composites under the overlay.
 #include "backend.h"
+#include "heldValues.h"
 #include "metalShaders.h"
 #include "metalTypes.h"
 #include "sceneData.h"
@@ -674,13 +675,41 @@ public:
         return SetSide(&_heat, kHeatPath, usda);
     }
 
+    // A value under a hand goes over the shared layers in the stage's own
+    // session layer, and the prims it is on are read again.
+    ovrig_status_t WriteValues(const std::vector<ValueWrite> &values,
+                               std::vector<uint8_t> *shown) override
+    {
+        std::string error;
+        Refreshed refreshed;
+        const bool done =
+            HoldValues(values, &_main.data, shown, &refreshed, &error);
+        return Refresh(done, refreshed);
+    }
+
+    ovrig_status_t ReleaseValues(const std::vector<ValueWrite> &values) override
+    {
+        std::string error;
+        Refreshed refreshed;
+        const bool done =
+            metal::ReleaseValues(values, &_main.data, &refreshed, &error);
+        return Refresh(done, refreshed);
+    }
+
     ovrig_status_t NotifyEdits(const std::vector<std::string> &primPaths,
                                bool structural) override
     {
         std::string error;
         Refreshed refreshed;
-        bool done = !structural &&
-                    RefreshPrims(primPaths, &_main.data, &refreshed, &error);
+        const bool done = !structural && RefreshPrims(primPaths, &_main.data,
+                                                      &refreshed, &error);
+        return Refresh(done, refreshed);
+    }
+
+    // Uploads the prims that were read again, or everything when they could
+    // not be read on their own.
+    ovrig_status_t Refresh(bool done, const Refreshed &refreshed)
+    {
         if (done) {
             for (int32_t g : refreshed.geoms) {
                 UploadGeom(&_main, size_t(g));
@@ -697,6 +726,7 @@ public:
                 }
             }
         } else {
+            std::string error;
             if (!Reload(&_main.data, &error)) {
                 return Fail(error);
             }

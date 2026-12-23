@@ -10,6 +10,7 @@
 mod ghosts;
 mod heat;
 mod live;
+pub use live::draws;
 pub mod view_cube;
 
 use ovrig_core::{SelectMode, Session};
@@ -223,6 +224,10 @@ pub struct ViewState {
     pub rect: Rect,
     /// World matrices from the newest published pose.
     pub world: HashMap<PathId, Matrix4>,
+    /// Another once the scene is back from being away while the camera
+    /// moved: what was asked of it about this view meanwhile, what a mesh
+    /// hides from the eye say, it answered for the view before.
+    pub looks: u64,
 }
 
 impl ViewState {
@@ -303,6 +308,16 @@ pub struct Viewport {
     ghosts: ghosts::Ghosts,
     heat: heat::HeatMesh,
     live: live::LiveScene,
+    /// Changes polled away from here, for the next frame.
+    arrived: Vec<ovrig_types::Change>,
+    /// The stage flattened, for the next frame to hand the renderer.
+    restaged: Option<Result<String>>,
+    wants_stage: bool,
+    /// The camera moved while the scene was away.
+    looked_away: bool,
+    /// Whether the app flattens the stage when asked
+    /// ([`Viewport::wants_stage`]) and this thread never does.
+    pub stage_comes: bool,
     picks: Vec<(PickTicket, SelectMode)>,
     navigating: Option<(NavMode, Vec2)>,
     view: ViewState,
@@ -347,6 +362,11 @@ impl Viewport {
             ghosts: ghosts::Ghosts::default(),
             heat: heat::HeatMesh::default(),
             live: live::LiveScene::default(),
+            arrived: Vec::new(),
+            restaged: None,
+            wants_stage: false,
+            looked_away: false,
+            stage_comes: false,
             picks: Vec::new(),
             navigating: None,
             view: ViewState {
@@ -438,54 +458,90 @@ impl Viewport {
     /// the picture is stale.
     ///
     /// A renderer with a USD of its own (ovrtx's ovstage) reads the stage's
-    /// files from disk and so never sees an edit held here: when prims come
-    /// or go or the layers change it is handed the whole stage flattened,
-    /// and then the pose shown so far, which the reload put back to rest.
-    /// Values alone it does not get: a drag's commit would cost a reload.
+    /// files from disk and so never sees an edit held here. An edit of a
+    /// property goes to it as a value; when prims come or go or the layers
+    /// change, or it cannot take a value that way, it is handed the whole
+    /// stage flattened, and then the pose shown so far, which the reload put
+    /// back to rest.
     fn notify_renderer(&mut self, scene: &mut dyn Scene, changes: &[ovrig_types::Change]) {
-        let structural = changes
-            .iter()
-            .any(|change| change.kind != ovrig_types::ChangeKind::Values);
-        if self.renderer.reads_own_stage() {
-            // A rig recompiled alone changes no prim the renderer draws: its
-            // outputs come with the poses. Points and transform ops go by
-            // themselves, with no reload.
-            let reshaped = changes.iter().any(|change| {
-                matches!(
-                    change.kind,
-                    ovrig_types::ChangeKind::Structure | ovrig_types::ChangeKind::Layers
-                ) && !live::follows(scene, change)
-            });
-            if reshaped {
-                self.reload_renderer_stage(scene);
-            }
-            self.live.follow(
-                scene,
-                self.renderer.as_mut(),
-                &mut self.bound,
-                changes,
-                &self.shown_points,
-            );
+        if self.renderer.takes_solids() {
             return;
         }
-        let mut paths: Vec<String> = changes
-            .iter()
-            .filter(|change| change.prim.is_valid())
-            .filter_map(|change| scene.path_text(change.prim).ok())
-            .collect();
-        paths.sort();
-        paths.dedup();
-        if let Err(error) = self.renderer.notify_edits(&paths, structural) {
-            eprintln!("ovrig: the renderer did not take the stage's edits: {error}");
+        // A property's first opinion in a layer makes no prim.
+        let structural = changes.iter().any(|change| {
+            change.kind == ovrig_types::ChangeKind::Rig || live::reshapes(scene, change)
+        });
+        if !self.renderer.reads_own_stage() {
+            let mut paths: Vec<String> = changes
+                .iter()
+                .filter(|change| change.prim.is_valid())
+                .filter_map(|change| scene.path_text(change.prim).ok())
+                .collect();
+            paths.sort();
+            paths.dedup();
+            if let Err(error) = self.renderer.notify_edits(&paths, structural) {
+                eprintln!("ovrig: the renderer did not take the stage's edits: {error}");
+            }
+        } else if changes.iter().any(|change| live::reshapes(scene, change)) {
+            self.ask_for_stage(scene);
+            return;
         }
+        let left = self.live.follow(
+            scene,
+            self.renderer.as_mut(),
+            &mut self.bound,
+            changes,
+            &self.shown_points,
+        );
+        if left {
+            self.ask_for_stage(scene);
+        }
+    }
+
+    /// Has the renderer handed the stage as it is now: when the app next
+    /// has it flattened ([`Viewport::wants_stage`]), or here and now for
+    /// whoever draws without one.
+    fn ask_for_stage(&mut self, scene: &mut dyn Scene) {
+        if self.stage_comes {
+            self.wants_stage = self.restaged.is_none();
+            return;
+        }
+        let flattened = scene.flattened_text();
+        self.reload_renderer_stage(scene, flattened);
+    }
+
+    /// Whether the renderer waits for the stage flattened
+    /// ([`Viewport::restage`]), which takes a while and is for the app to do
+    /// away from the thread that draws.
+    pub fn wants_stage(&self) -> bool {
+        self.wants_stage
+    }
+
+    /// Whether the renderer is to be handed the stage for changes like
+    /// these: what the thread a commit lands on flattens it by.
+    pub fn restages(&self) -> Option<fn(&dyn Scene, &ovrig_types::Change) -> bool> {
+        self.renderer
+            .reads_own_stage()
+            .then_some(live::reshapes as fn(&dyn Scene, &ovrig_types::Change) -> bool)
+    }
+
+    /// Takes the stage as it now is, flattened, for the renderer. It is
+    /// handed over by the next frame.
+    pub fn restage(&mut self, usda: Result<String>) {
+        self.wants_stage = false;
+        self.restaged = Some(usda);
+    }
+
+    /// Takes changes polled where a commit landed; the next frame passes
+    /// them on with its own.
+    pub fn arrived(&mut self, changes: Vec<ovrig_types::Change>) {
+        self.arrived.extend(changes);
     }
 
     /// Hands a renderer with a USD of its own the stage as it is now, and
     /// writes the shown pose back over it.
-    fn reload_renderer_stage(&mut self, scene: &mut dyn Scene) {
-        let reloaded = scene
-            .flattened_text()
-            .and_then(|usda| self.renderer.reload_stage(&usda));
+    fn reload_renderer_stage(&mut self, scene: &mut dyn Scene, usda: Result<String>) {
+        let reloaded = usda.and_then(|usda| self.renderer.reload_stage(&usda));
         if let Err(error) = reloaded {
             eprintln!("ovrig: the renderer did not take the stage's edits: {error}");
             return;
@@ -1080,12 +1136,116 @@ impl Viewport {
     }
 
     /// Draws the last frame again: the same pose, camera and overlay, with
-    /// nothing asked of the scene. What the app shows while a commit has
-    /// the scene.
+    /// nothing asked of the scene.
     pub fn hold(&mut self) -> Result<()> {
         self.huds.clear();
         self.editor_overlay = DrawList::default();
         self.renderer.frame()
+    }
+
+    /// Draws a frame while the scene is away with a commit: the picture the
+    /// renderer has, from where the camera now is, under what the tools have
+    /// drawn of what the scene last said. Nothing is asked of the scene, and
+    /// what needs it (a pick, a change to pass on) waits for the next
+    /// [`Viewport::frame`].
+    pub fn still(&mut self, session: &mut Session) -> Result<()> {
+        self.turn(session);
+        let before = self.view.camera;
+        self.compose(session)?;
+        self.looked_away |= self.view.camera != before;
+        Ok(())
+    }
+
+    /// The scene is back: what the tools asked of it about a view it never
+    /// saw is asked again ([`ViewState::looks`]).
+    pub fn scene_back(&mut self) {
+        if std::mem::take(&mut self.looked_away) {
+            self.view.looks += 1;
+        }
+    }
+
+    /// Turns the camera by what a tool asked on the session.
+    fn turn(&mut self, session: &mut Session) {
+        let turn = std::mem::take(&mut session.turn);
+        if turn != Vec2::default() {
+            self.cube.cancel_orbit();
+            self.camera.orbit(turn);
+        }
+    }
+
+    /// The camera, the overlay and the renderer's frame.
+    fn compose(&mut self, session: &Session) -> Result<()> {
+        self.cube.advance(&mut self.camera, self.clock);
+        let camera = self.camera.camera();
+        self.renderer.set_camera(&camera)?;
+        self.view.camera = camera;
+        self.view.rect = self.rect;
+
+        let mut overlay = std::mem::take(&mut self.editor_overlay);
+        overlay.dim_scene = overlay.dim_scene.max(self.dim_scene);
+        for hud in &self.huds {
+            hud.draw(&mut overlay, self.rect, layers::HUD);
+        }
+        self.draw_pucks(&mut overlay, &session.history);
+        self.cube.covered = !self.cube.place(self.rect, &self.claims) || overlay.dim_scene > 0.0;
+        self.cube.draw(&self.camera, self.rect, &mut overlay);
+        if let Some(menu) = &self.menu {
+            menu.draw(&mut overlay, layers::MENU);
+        }
+        self.renderer.set_overlay(&overlay)?;
+        self.huds.clear();
+        self.renderer.frame()?;
+        Ok(())
+    }
+
+    /// Whether the pointer is moving the camera.
+    pub fn steering(&self) -> bool {
+        self.navigating.is_some() || self.cube.dragging()
+    }
+
+    /// Whether a press here begins to move the camera.
+    pub fn steers_at(&self, sample: &ovrig_types::PointerSample) -> bool {
+        self.steers(&Gesture::DragBegin {
+            device: sample.device,
+            point: ovrig_input::StrokePoint {
+                position: sample.position,
+                pressure: sample.pressure,
+                tilt: Vec2::default(),
+                contact_size: 0.0,
+                time: sample.time,
+            },
+            modifiers: sample.modifiers,
+            buttons: sample.buttons,
+        })
+    }
+
+    /// Whether a gesture only moves the camera, so that it asks nothing of
+    /// the scene and is not held while a commit has it.
+    pub fn steers(&self, gesture: &Gesture) -> bool {
+        if self.menu.is_some() {
+            return false;
+        }
+        if self.steering() {
+            return matches!(gesture, Gesture::Drag { .. } | Gesture::DragEnd { .. });
+        }
+        let on_cube = |at: Vec2| self.cube.hit(&self.camera, self.rect, at).is_some();
+        match gesture {
+            _ if self.claimed(gesture) => false,
+            Gesture::Navigate { .. } => true,
+            Gesture::Tap { position, .. } => on_cube(*position),
+            Gesture::DragBegin {
+                device,
+                point,
+                modifiers,
+                buttons,
+            } => {
+                let tools = self.middle_claim && buttons.tertiary && !modifiers.alt;
+                on_cube(point.position)
+                    || self.puck_at(point.position).is_some()
+                    || !tools && mouse_navigation(*device, *modifiers, *buttons).is_some()
+            }
+            _ => false,
+        }
     }
 
     /// Renders one frame and resolves picks from earlier frames.
@@ -1094,11 +1254,7 @@ impl Viewport {
         scene: &mut dyn Scene,
         session: &mut Session,
     ) -> Result<Vec<ViewportEvent>> {
-        let turn = std::mem::take(&mut session.turn);
-        if turn != Vec2::default() {
-            self.cube.cancel_orbit();
-            self.camera.orbit(turn);
-        }
+        self.turn(session);
         scene.set_time(session.time())?;
         let pose = scene.take_pose();
         if let Some(pose) = &pose {
@@ -1138,16 +1294,22 @@ impl Viewport {
                 eye: math::translation(&self.camera.world_from_camera()),
             },
         );
-        let changes = scene.poll_changes();
+        let mut changes = std::mem::take(&mut self.arrived);
+        changes.extend(scene.poll_changes());
         if !changes.is_empty() {
             self.notify_renderer(scene, &changes);
             session.changes.push(changes);
+        }
+        if let Some(usda) = self.restaged.take() {
+            self.wants_stage = false;
+            self.reload_renderer_stage(scene, usda);
         }
         self.live.update(
             scene,
             session,
             self.renderer.as_mut(),
             &mut self.bound,
+            &self.shown_points,
             fresh,
         );
 
@@ -1166,26 +1328,7 @@ impl Viewport {
             self.cube
                 .orbit_to(view_cube::Region::HOME, &self.camera, self.clock);
         }
-        self.cube.advance(&mut self.camera, self.clock);
-        let camera = self.camera.camera();
-        self.renderer.set_camera(&camera)?;
-        self.view.camera = camera;
-        self.view.rect = self.rect;
-
-        let mut overlay = std::mem::take(&mut self.editor_overlay);
-        overlay.dim_scene = overlay.dim_scene.max(self.dim_scene);
-        for hud in &self.huds {
-            hud.draw(&mut overlay, self.rect, layers::HUD);
-        }
-        self.draw_pucks(&mut overlay, &session.history);
-        self.cube.covered = !self.cube.place(self.rect, &self.claims) || overlay.dim_scene > 0.0;
-        self.cube.draw(&self.camera, self.rect, &mut overlay);
-        if let Some(menu) = &self.menu {
-            menu.draw(&mut overlay, layers::MENU);
-        }
-        self.renderer.set_overlay(&overlay)?;
-        self.huds.clear();
-        self.renderer.frame()?;
+        self.compose(session)?;
 
         let mut events = Vec::new();
         let mut waiting = Vec::new();

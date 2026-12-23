@@ -294,7 +294,7 @@ impl App {
             }
         }
         if self.away() {
-            self.held.push(Held::Panel(panel, input));
+            self.wait_with(Held::Panel(panel, input));
             return Ok(true);
         }
         let Some(view) = self.panels.get_mut(&panel) else {
@@ -354,13 +354,21 @@ impl App {
                 true
             }
         };
-        self.launch()?;
         Ok(taken)
+    }
+
+    /// Whether a drag is under way in a panel's own window.
+    pub(crate) fn panels_in_hand(&self) -> bool {
+        self.panels.values().any(|view| view.recognizer.dragging())
     }
 
     /// What a panel's window shows, when it differs from what it showed
     /// last: `None` when nothing changed and the window keeps its picture.
     pub fn panel_draw(&mut self, panel: Panel) -> Result<Option<&DrawList>> {
+        // With the scene away the window keeps its picture.
+        if self.busy() {
+            return Ok(None);
+        }
         let Some(view) = self.panels.get_mut(&panel) else {
             return Ok(None);
         };

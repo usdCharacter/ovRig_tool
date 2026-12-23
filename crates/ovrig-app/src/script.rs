@@ -24,6 +24,8 @@
 //!                         # several samples between two frames
 //! live on                 # steps play while a commit has the scene, as a
 //!                         # hand keeps moving; `live off` waits for it again
+//! lag 300                 # every commit takes 300 ms longer than it has to,
+//!                         # as on a heavy stage; `lag 0` is back to normal
 //! scroll 0.1 0.3 -3       # turn the wheel there: 3 lines toward the user
 //! menu 0.5 0.5 0.5 0.4    # right button: open the pie menu, let go on a wedge
 //! menu 0.5 0.5            # ... let go on the spot, which pins the menu open
@@ -39,7 +41,8 @@
 //! report                  # print the selection and the time
 //! probe L_Hand            # print a mover's world position
 //! value L_Arm avars:ikfk  # print an attribute of a mover, or of a prim by path
-//! select L_Hand R_Hand    # set the selection by mover name (setup, not input)
+//! select L_Hand R_Hand    # set the selection by mover name, or by the path
+//!                         # of any prim (setup, not input)
 //! save shot.ppm           # save the window as the presenter shows it
 //! tap file row:shot.usda  # press and release on something a tool's panel
 //!                         # names: the file browser's rows, `up`, `places`,
@@ -61,6 +64,8 @@
 //! stroke munge lane:0 30 0.1 0 0.1 -0.15  # a drag from something a panel
 //!                         # names through places given from where it began,
 //!                         # 30 steps to each, easing as a hand does
+//! stroke munge lane:0 30 0.1 0 held  # ... that stays down at its end
+//! lift munge lane:0 0.1 0 # ... and lets go there
 //! pinch munge wave 30 0.05 0.2  # two fingers set down on it that far
 //!                         # apart, and brought that far apart
 //! film out.ppm 60         # write every frame from here on into one file or
@@ -146,6 +151,13 @@
 //! expect commit away                   # since the last such check an edit
 //!                                      # landed, and none of it was written
 //!                                      # on the thread that draws
+//! expect live frames 5                 # ... and 5 frames or more were drawn
+//!                                      # anew with the scene away: put it
+//!                                      # before `expect commit away`
+//! expect ahead /World/Lamp inputs:intensity 80 5 # a value under a hand is
+//!                                      # in the picture and not on the stage
+//! keep camera                          # remember where the camera is
+//! expect camera moved                  # ... it is not there now (or `same`)
 //! until tool file job=none             # let frames go by until a check
 //!                                      # holds, for 30 seconds at most:
 //!                                      # what waits on a disk or a network
@@ -231,8 +243,26 @@ pub enum Check {
     /// The last lap's slowest frame took less than this many milliseconds.
     Worst(f64),
     /// Since the last such check, transactions landed, none was refused
-    /// and all of them were applied away from the thread that draws.
+    /// and all of them were applied away from the thread that draws, whose
+    /// frames meanwhile asked the scene nothing it had not said.
     CommitAway,
+    /// An attribute's value held ahead of the stage, which the renderer has
+    /// been handed.
+    Ahead {
+        /// Prim name or path.
+        prim: String,
+        /// Attribute name.
+        attribute: String,
+        /// Its first number.
+        value: f64,
+        /// How far off it may be.
+        tolerance: f64,
+    },
+    /// At least this many frames were drawn anew while the scene was away,
+    /// since the last `expect commit away`.
+    LiveFrames(u64),
+    /// The camera is where it was at the last `keep camera`, or is not.
+    Camera(bool),
     /// The timeline's key lane holds exactly these frames.
     Keys(Vec<f64>),
     /// The timeline runs over this frame range, and plays over this one.
@@ -294,11 +324,18 @@ pub struct Ledger {
     /// The commit log and this thread's stage writes, as of the last
     /// `expect commit away`.
     commits: (crate::CommitLog, u64),
+    /// Where the camera was at the last `keep camera`.
+    camera: Option<ovrig_types::Matrix4>,
     /// Checks that did not hold.
     pub failed: u32,
 }
 
 impl Ledger {
+    /// Remembers where the camera is.
+    pub fn keep_camera(&mut self, app: &App) {
+        self.camera = Some(app.viewport.view().camera.world_from_camera);
+    }
+
     /// Remembers where a mover is. False when there is no such mover.
     pub fn keep(&mut self, app: &App, name: &str) -> bool {
         match app.probe(name) {
@@ -648,18 +685,65 @@ impl Ledger {
                 self.commits = (now, writes);
                 let landed = now.landed - was.landed;
                 let here = writes - wrote;
+                let missed = now.missed - was.missed;
                 let found = format!(
-                    "{landed} landed away from this thread over {} held frames, \
+                    "{landed} landed away from this thread over {} frames, {} of \
+                     them drawn anew with {missed} questions unanswered, \
                      {} refused, {here} written on this thread",
                     now.held_frames - was.held_frames,
+                    now.live_frames - was.live_frames,
                     now.refused - was.refused,
                 );
-                if landed > 0 && now.refused == was.refused && here == 0 {
+                if landed > 0 && now.refused == was.refused && here == 0 && missed == 0 {
                     Ok(format!("commits: {found}"))
                 } else {
                     Err(format!(
                         "a commit blocked this thread or did not land: {found}"
                     ))
+                }
+            }
+            Check::LiveFrames(least) => {
+                let drawn = app.commit_log().live_frames - self.commits.0.live_frames;
+                if drawn >= *least {
+                    Ok(format!(
+                        "{drawn} frames were drawn anew with the scene away"
+                    ))
+                } else {
+                    Err(format!(
+                        "{drawn} frames were drawn anew with the scene away, not {least}"
+                    ))
+                }
+            }
+            Check::Camera(moves) => {
+                let now = app.viewport.view().camera.world_from_camera;
+                let moved = Some(now) != self.camera;
+                if moved == *moves {
+                    Ok(format!(
+                        "the camera {}",
+                        if moved { "moved" } else { "stayed" }
+                    ))
+                } else {
+                    Err(format!(
+                        "the camera {}",
+                        if moved { "moved" } else { "stayed" }
+                    ))
+                }
+            }
+            Check::Ahead {
+                prim,
+                attribute,
+                value,
+                tolerance,
+            } => {
+                let held = app.ahead(prim, attribute);
+                match held {
+                    Some(found) if (found - value).abs() <= *tolerance => {
+                        Ok(format!("{prim}.{attribute} is shown at {found:.4}"))
+                    }
+                    Some(found) => Err(format!(
+                        "{prim}.{attribute} is shown at {found:.4}, not {value}"
+                    )),
+                    None => Err(format!("{prim}.{attribute} is not held in the picture")),
                 }
             }
             Check::Colour { .. } => Err("a colour check needs the presented window".into()),
@@ -681,6 +765,9 @@ pub enum Step {
     /// Whether steps are played while a commit has the scene, as a hand
     /// keeps moving, and not held until it is back.
     Live(bool),
+    /// Every errand of the scene's takes this many milliseconds longer than
+    /// it has to, as on a heavy stage.
+    Lag(u32),
     /// A mouse sample at a viewport fraction.
     Pointer {
         /// Down, move or up.
@@ -729,6 +816,8 @@ pub enum Step {
     Keep(String),
     /// Remember every mesh point the renderer was last given.
     KeepPoints,
+    /// Remember where the camera is.
+    KeepCamera,
     /// Remember the colours of the weight field drawn on the mesh.
     KeepHeat,
     /// Check something, and count it against the run when it does not hold.
@@ -892,6 +981,14 @@ fn parse_line(line: &str, steps: &mut Vec<Step>) -> Result<(), String> {
                 .map_err(|_| "bad step count")?;
             steps.push(Step::Together(count));
         }
+        "lag" => {
+            let ms = words
+                .get(1)
+                .ok_or("lag needs milliseconds")?
+                .parse::<u32>()
+                .map_err(|_| "bad milliseconds")?;
+            steps.push(Step::Lag(ms));
+        }
         "live" => match words.get(1) {
             Some(&"on") => steps.push(Step::Live(true)),
             Some(&"off") => steps.push(Step::Live(false)),
@@ -1021,6 +1118,7 @@ fn parse_line(line: &str, steps: &mut Vec<Step>) -> Result<(), String> {
             words.iter().skip(1).map(|w| w.to_string()).collect(),
         )),
         "keep" if words.get(1) == Some(&"points") => steps.push(Step::KeepPoints),
+        "keep" if words.get(1) == Some(&"camera") => steps.push(Step::KeepCamera),
         "keep" if words.get(1) == Some(&"heat") => steps.push(Step::KeepHeat),
         "keep" => steps.push(Step::Keep(
             words.get(1).ok_or("keep needs a name")?.to_string(),
@@ -1073,6 +1171,7 @@ fn parse_line(line: &str, steps: &mut Vec<Step>) -> Result<(), String> {
         }
         "hand" => steps.push(hand::parse_hand(&words[1..])?),
         "stroke" => hand::parse_stroke(&words[1..], steps)?,
+        "lift" => steps.push(hand::parse_lift(&words[1..])?),
         "pinch" => hand::parse_pinch(&words[1..], steps)?,
         "film" => steps.push(hand::parse_film(&words[1..])?),
         "until" | "require" => steps.push(Step::Until(
@@ -1159,6 +1258,18 @@ fn expectation(words: &[&str]) -> Result<Check, String> {
         ["heat", "off"] => Ok(Check::HeatOn(false)),
         ["worst", below] => Ok(Check::Worst(number(below)?)),
         ["commit", "away"] => Ok(Check::CommitAway),
+        ["live", "frames", least] => Ok(Check::LiveFrames(number(least)? as u64)),
+        ["camera", "moved"] => Ok(Check::Camera(true)),
+        ["camera", "same"] => Ok(Check::Camera(false)),
+        ["ahead", prim, attribute, value, rest @ ..] if rest.len() <= 1 => Ok(Check::Ahead {
+            prim: prim.to_string(),
+            attribute: attribute.to_string(),
+            value: number(value)?,
+            tolerance: match rest.first() {
+                Some(word) => number(word)?,
+                None => 1e-3,
+            },
+        }),
         ["keys", frames @ ..] => Ok(Check::Keys(
             frames.iter().map(|f| number(f)).collect::<Result<_, _>>()?,
         )),

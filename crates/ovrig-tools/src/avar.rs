@@ -283,11 +283,7 @@ pub fn write(
     if commands.is_empty() {
         return Ok(false);
     }
-    scene.apply(&Transaction {
-        label: label.clone(),
-        commands,
-    })?;
-    session.history.record(label);
+    session.commit(Transaction { label, commands }, false);
     Ok(true)
 }
 
@@ -1264,6 +1260,7 @@ mod tests {
             .unwrap();
         tool.on_text(&mut ctx, &TextInput::Submit).unwrap();
         assert!(!tool.wants_text());
+        ovrig_scene::land_here(ctx.scene, ctx.session).unwrap();
         assert_eq!(ctx.session.history.undo(), Some("Set ty on hand_ctl"));
         assert_eq!(ctx.scene.attribute_value(attribute), Some(vec![12.5]));
     }
@@ -1282,6 +1279,7 @@ mod tests {
             "Pose".into(),
         )
         .unwrap();
+        ovrig_scene::land_here(&mut scene, &mut session).unwrap();
         let view = view();
         let mut ctx = ToolContext {
             session: &mut session,
@@ -1289,11 +1287,13 @@ mod tests {
             view: &view,
         };
         assert!(tool.on_command(&mut ctx, "avar.reset").unwrap());
+        ovrig_scene::land_here(ctx.scene, ctx.session).unwrap();
         assert_eq!(ctx.session.history.undo(), Some("Reset avars on hand_ctl"));
         assert_eq!(ctx.scene.attribute_value(tx.attribute), Some(vec![0.0]));
         assert_eq!(ctx.scene.attribute_value(sx.attribute), Some(vec![1.0]));
         let depth = ctx.session.history.undo_depth();
         tool.on_command(&mut ctx, "avar.reset").unwrap();
+        assert!(ctx.session.outbox.is_empty(), "nothing left to reset");
         assert_eq!(ctx.session.history.undo_depth(), depth);
     }
 }

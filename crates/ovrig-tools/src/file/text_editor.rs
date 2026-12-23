@@ -987,7 +987,7 @@ impl TextPanel {
             // message about it.
             self.error = None;
         }
-        self.looked += 1;
+        self.looked += u32::from(!ctx.session.landing);
         if self.looked >= LOOK_EVERY {
             self.looked = 0;
             self.look(ctx);

@@ -381,29 +381,70 @@ wire refuses; `checks/README.md` has the recipe.
 
 ### Commits
 
-A drag previews through overrides and writes nothing. When it ends, the tool
-leaves its transaction on the session's outbox (`Session::commit`) with the
-preview still up, and the app hands the whole scene to a thread of its own
-(`App::launch`): the scene is moved into the thread, which drops the
-overrides, applies the transactions and calls `Scene::settle` to do the
-reading the edit made stale (the pose, the touch meshes, what the panels
-list). Until it is back the app has a stand-in (`ovrig_scene::Away`), draws
-the last frame again each frame (`Viewport::hold`) and holds pointer, key,
-text and command input. `App::frame` asks the thread whether it is finished
-and takes the scene back when it is, records the undo steps that landed,
-logs the ones refused, and plays the held input in order, so an undo pressed
-meanwhile undoes the commit it followed. Nothing waits: there is no lock, no
-channel and no join on a thread that is still running.
+What a hand does goes to the picture while it is down and to the stage once it
+is up, and the stage is written on a thread of its own. There are three rules:
 
-The scene has one owner at a time, and that owner is the only thread that
-touches the stage or an evaluator; ownership moves, it is never shared. The
-gizmo, the avar HUD's scrub, the motion trail's dots and the graph editor's
-key and tangent drags end this way. Edits that are not the end of a drag
-(a typed value, a menu command, undo and redo) are still applied where they
-are made. On the biped the frame a gizmo drag ends in went from 75 ms to
-7 ms, with the scene away for 5 to 8 frames and the frame it comes back in
-at 40 ms, which is what any frame that changes the pose and the overlay
-costs there.
+1. **A drag reaches the renderer directly.** The rig that reads the value has
+   it as an override and answers with a pose; the renderer is handed the rest
+   itself (see [Ahead of the stage](#ahead-of-the-stage)). Nothing is authored.
+2. **The thread that draws never waits for USD to be written.** A finished
+   drag, a typed value, undo and redo leave a `Commit` on the session's
+   outbox (`Session::commit`, `Session::undo`, `Session::redo`). So does what
+   the session alone turns on or off (`Session::switch`): a deformer, a muted
+   layer, the controls. Its dot turns at once, by `Session::switches`.
+3. **The view goes on meanwhile.** Frames are drawn, the camera moves and
+   panels follow it for as long as the stage takes.
+
+At the end of a frame drawn with something on the outbox, `App::launch` moves
+the whole scene into a thread, with the preview still up. The thread drops the
+overrides, applies the transactions and calls `Scene::settle`, which does the
+reading the edit made stale (the pose, the touch meshes, what the panels
+list, and the answers that take long and that an open panel will ask for
+again). `App::frame` asks the thread whether it is finished and takes the scene
+back when it is, records the undo steps that landed and logs the ones refused.
+Nothing waits: there is no lock, no channel and no join on a thread that is
+still running. The scene has one owner at a time, and that owner is the only
+thread that touches the stage or an evaluator; ownership moves, it is never
+shared.
+
+Until the scene is back a stand-in has its place (`ovrig_scene::Away`). The
+frame before the scene left was drawn through a `Recording`, which passes each
+question a tool asks on to the scene and keeps the answer. The stand-in gives
+those answers again. A tool draws from the same questions as long as nothing
+but the view changes, so the panels, handles and wires are the ones they would
+have been, from where the camera now is (`Viewport::still`). A question that
+was never asked is counted, and what drew without its answer asks again once
+the scene is back; `expect commit away` in a script fails on one, and a test
+draws every workspace both ways and compares the pixels.
+
+Input is sorted by what needs the scene:
+
+| Input while the scene is away | What becomes of it |
+|---|---|
+| Orbit, pan, dolly, pinch, the wheel over the scene, the view cube, a panel's grip | Happens at once |
+| A press on a tool, a tap, a key, text, a command | Waits, and is played in order when the scene is back |
+
+A press that will need the scene also raises a flag the thread looks at
+between the reads of `settle`. The writing is finished and the reading ahead
+is left out, so the hand waits for the edit alone. While a tool has a drag
+under way nothing is sent off at all (`App::in_hand`): what was asked meanwhile
+goes when the hand lets go. The scene is also sent away to ready the rigs for
+[background warming](#background-warming), which nobody asked for and so waits
+until the pointer and the keys have been still for half a second.
+
+Still made on the thread that draws, because what follows needs the result at
+once: picking a control of the half of a limb that is not in charge (the drag
+that begins there has to find the limb switched, `ikfk::present`), naming a new
+node in the graph, the form that adds a composition arc, and the graph
+editor's menu commands and typed values. Its drags are not.
+
+On the biped, on two cores of a cloud machine and leaving out the time to put
+the picture on screen, a frame of a gizmo drag takes 21 ms, some 12 of them
+the rigs, and one in which nothing moves 6 ms. They took 50 and 27 ms while
+the list of deformers was made again for every frame and every control wire
+was tested against the character in each frame of a drag. The scene now keeps
+the list until the stage changes, and a drag tests an eighth of the wires a
+frame.
 
 ## Scene
 
@@ -417,7 +458,8 @@ evaluators and the authoring path.
 | Bounds | `ovrig_scene_bounds` gives the world box around everything drawn at the scene time: every active, visible boundable prim that is not guide purpose, with a rig's moved points in place of the stage's. The viewport frames this box, on F with nothing selected and when a stage opens. The posed transforms are only controls and joints, which can all sit inside the mesh they move, so a camera aimed at their origins can end up inside it. |
 | Control frames | `control_frame` returns a control's world matrix, its channel space and its channel values (translate, rotate, scale, spin, rotation order and signs), which is all the gizmo needs. |
 | Other frames | `pose_at` evaluates the rigs at another time into a packet of its own and puts the displayed pose, its time and its generation back, so nothing the viewport holds changes. `ghost_layer` writes a usda layer of the rig's meshes, once per tint, for the renderer to draw those poses with: double-sided, casting no shadow, in a translucent tint. Each ghost is drawn where its pose is, as usdview's is: what is in front hides it, the character and the set included, and it tints what is behind it. It is scaled about the eye by a hair for each step from the current frame, which leaves it put on screen and only settles which of two coincident surfaces shows. Onion skin fills a cache of such poses a frame or two at a time. `set_overrides_keyed` gives the overrides a key time of their own, for an edit at another frame than the playhead's, so a motion trail's knot is edited without the playhead moving. Such a key comes with one at the scene time that holds what is there, so the pose being looked at stays as it is and only the knot moves; the edit that lands keys both (`gizmo::hold_keys`). A tap on a trail dot picks its knot (`Session::edit_frame`; the dots are tap claims, so the tap is not a pick of what is behind) and a second tap lets it go; while a knot away from the playhead is picked the gizmo sits on the control where it is at that frame, read by evaluating the rig there once and kept until the selection, the playhead or the history moves, and its drags preview and key at that frame. `pose_keyed` is `pose_at` for an edit still being dragged: the overrides count as keyed at one time and not held at every time, so each goes through its attribute's spline or samples, or through the animation layer mover that would take the key, and the pose is what the edit shows at that frame once it lands. While overrides are in force the ghosts and trails are drawn from such previews, kept apart from the cache and dropped when the drag ends, remade one a frame, the one made longest ago first, so the drag is never held up. An override that would need a new layer mover, or that its layer would refuse, shows only once it lands. |
-| Overrides | `set_overrides` hands values to RigExec's interactive overrides. They change the next pose and author nothing; clearing them restores the authored pose. A bad override fails the whole call. |
+| Overrides | `set_overrides` hands values to RigExec's interactive overrides. They change the next pose and author nothing; clearing them restores the authored pose. A bad override fails the whole call. Overrides that no rig reads evaluate none. |
+| Placed prims | `ovrig_scene_placed_prims` lists the gprims, instancers and lights under a prim that its transform carries, stopping at a reset, for a drag of that transform to place in the renderer. |
 | Values | `ovrig_scene_value_info` says how a value is laid out (numbers an element, elements, array or not) and its limits, for every Sdf type (`libs/ovrigScene/src/values.cpp`); numbers cross as doubles, a quaternion's real part first, a matrix row by row. `ovrig_scene_value_texts` gives the text of a token, string or asset path, or of each entry of an array; `ovrig_scene_value_choices` what it is picked from (allowed tokens, or the files beside an asset's); `ovrig_scene_value_triples` a view of a `float3` array as it is stored. `ovrig_edit_set_elements` writes some elements of an array and `ovrig_edit_set_texts` text. `ovrig_scene_prim_world` gives a prim's local-to-world with some transform ops held at other values. |
 | Edits | An edit is a transaction of value, target, define and remove operations, applied through the edit target. A failing commit rolls back what it applied. Every commit is one undo step that records each touched field or time sample (and a copy of a removed prim), so undo and redo restore exactly what was there. |
 | Layers | `ovrig_scene_layers` reads the root layer's sublayer tree, strongest first, with each layer's file name, parent, muted and hidden state, unsaved edits and whether it is the edit target. Muted layers stay in the tree, read on their own, so a layer index never moves; the edit target and muting take that index. Muting is session state, not an undo step: the muted layers stay open so their unsaved edits survive, and an edit target that muting turns off moves to the root layer. |
@@ -427,7 +469,7 @@ evaluators and the authoring path.
 | Layer text | `ovrig_scene_text_layers` lists the layers whose text can be shown: the session layer, the layer tree and every other layer the stage uses, with whether it can be written and a revision that moves on every `SdfNotice::LayersDidChange` for it. `ovrig_scene_layer_text` exports one to usda text and, given a prim or property path, the line its spec is written on, found by walking the exported text's own nesting and not by searching for a name. `ovrig_scene_apply_layer_text` parses text into an anonymous layer and, when it parses, copies across only the specs that differ, spec by spec, inside one change block as one undo step with the label it is given; a prim's variant sets are replaced with their prim. Text that does not parse changes nothing and comes back with the parser's line, column and message (`libs/ovrigScene/src/layerText.cpp`). |
 | Composition arcs | `ovrig_scene_arcs` lists the references, payloads, inherits, specializes and variant set names each layer in the tree authors on a prim, in list op order with the arm (explicit, prepend, append, delete), asset, target, layer offset and the variant selection. `ovrig_scene_arc_targets` lists the prims an arc can target, on the stage (classes only for an inherit) or in an asset resolved from the edit target. `ovrig_edit_add_arc` adds one to the edit target, creating the spec or variant set it needs, and refuses composition cycles and bad paths; `ovrig_edit_remove_arc` and `ovrig_edit_move_arc` remove or reorder one item in its own layer. All three are ordinary undoable edits. |
 | Channels | `ovrig_scene_channels` lists a control's rig-namespace attributes as the avar HUD shows them: translate, rotate and scale in schema order, then its own dials, then config, each with its kind, value type, unit (the stage's length unit, scaled by `unitScaleFactor`, or degrees), whether a mover drives it, whether it is keyed, its range (the rig's `limits` in `customData`, or a default for its kind) and the schema's fallback that a reset writes. Values are read with `attribute_value`. |
-| Deformers | `ovrig_scene_deformers` lists every mover whose `rigExec:moves` targets a `points` property, grouped by the prim it writes, with its type, its weight object, its composed `inputs:enabled` at the scene time and whether the session layer holds a toggle. `ovrig_scene_set_deformers_enabled` writes those toggles into the session layer and `ovrig_scene_reset_deformers` removes them; neither is an undo step. |
+| Deformers | `ovrig_scene_deformers` lists every mover whose `rigExec:moves` targets a `points` property, grouped by the prim it writes, with its type, its weight object, its composed `inputs:enabled` at the scene time and whether the session layer holds a toggle. `ovrig_scene_set_deformers_enabled` writes those toggles into the session layer and `ovrig_scene_reset_deformers` removes them; neither is an undo step. The list is kept until the stage, the time or the compiled rigs change. |
 | IK/FK limbs | `ovrig_scene_limbs` finds each `RigExecIkFkMatchConstraint` with its switch, controls, joints and the channels a switch may write (those that exist, read no connection and no mover writes). `ovrig_scene_published_values` reads a double array the newest evaluation published, such as the match's `outputs:ikValues` and `outputs:fkValues`. |
 | Space switches | `ovrig_scene_space_switches` finds each `RigExecSpaceSwitch` with its control, the attribute selecting its space, the spaces' labels and the control's translate and rotate channels a switch may write. The rig publishes each space's match row as `<control>.spaces:matchValues`, read with `ovrig_scene_published_values`. |
 | Touch regions | `ovrig_scene_touch_regions` lists each `RigExecTouchRegion` (face regions only) under a `RigExecTouchRegions` scope with its mesh, control and colour (its own, else the scope's palette, with the scope's alpha); `ovrig_scene_touch_meshes` gives each mesh's world bounds. `ovrig_scene_touch_cast` casts a world ray against the posed meshes (rig-moved points when a rig moves them, else the stage's at the scene time) and returns the nearest face's mesh, region (none on skin off every region) and distance; `ovrig_scene_touch_faces` and `ovrig_scene_touch_outline` give a region's face centres and normals and its boundary edges in world space. The face index comes from RigExec's touchPose mesh, compiled into `ovrigScene`; no Hydra. |
@@ -473,6 +515,7 @@ other hosts; ovRig does not link it.
 | `ovrig_render_set_ghosts` | `ovstage_population_add_usd_reference_from_string` of the ghost layer at `/OvRig/Ghosts`, replacing the last one; an empty string removes it |
 | `ovrig_render_set_heat` / `write_colors` | the weight heat mesh: a layer added at `/OvRig/Heat` as the ghosts' is, and `ovstage_write_attribute` of `primvars:displayColor` (float3, colour semantic) on its mesh |
 | `ovrig_render_write_points` / `write_xforms` | the two halves of `publish_pose` on their own: points and world matrices for prims outside the pose packet, which is how the ghosts are posed and set back from the eye |
+| `ovrig_render_write_values` | `ovstage_write_attribute` of one attribute of one prim, laid out as population lays out its USD type (`src/valueBytes.cpp`): the number type and lanes from the Sdf type, the semantic from its role, a token as its interned id. Not taken, and so shown by a reload once they are authored: text and asset paths, normals, vectors, texture coordinates, quaternions, and the counts and indices that are only right together. One ovstage refuses is reported as not shown |
 | `ovrig_render_map_points` / `unmap_points` | map: `ovstage_read_attributes` seeds a buffer of ours with the prim's points, in host memory or a CUDA allocation (driver API, loaded at run time); unmap: `ovstage_write_attribute` from that buffer, synced on the caller's CUDA stream. ovstage 0.4 maps arrays only on the host (`map_attribute_on_device` answers `OVSTAGE_ERROR_NOT_SUPPORTED` for them), so a mapping is ours, not ovstage's. Mapping seals pending writes first, since reads see sealed data only |
 | `ovrig_render_frame` | `ovstage_advance_write_floor` to the newest ordinal, `ovrtx_update_from_stage`, `ovrtx_step_with_stage`, `ovrtx_fetch_results`, then `LdrColor` mapped to the CPU for `read_color` (skipped while a presenter takes the colour without `keep_cpu_color`) |
 | `ovrig_render_read_color` | the last frame's `LdrColor` as 8-bit RGBA rows; `OVRIG_UNAVAILABLE` while a presenter takes the colour without `keep_cpu_color` |
@@ -480,7 +523,7 @@ other hosts; ovRig does not link it.
 | `ovrig_render_enqueue_pick` / `fetch_pick` | `ovrtx_enqueue_pick_query` with an NDC rectangle, then the `OVRTX_RENDER_VAR_PICK_HIT` output |
 | `ovrig_render_set_selection` | `ovrtx_set_selection_outline_group_strings`, `ovrtx_set_selection_group_styles` |
 | `ovrig_render_notify_edits` | `ovstage_population_apply_usd_changes` at a fresh ordinal; structural edits also drop the cached prim queries |
-| `ovrig_render_reload_stage` | ovstage reads the stage with a USD of its own, from disk, so edits held in the app's memory (a prim deleted in the text editor) never reach `apply_usd_changes`. On a structure or layer change the viewport sends the stage flattened (`ovrig_scene_flattened_text`); the backend runs `ovstage_population_reset_usd`, `apply_usd_changes`, `open_usd_from_string`, then adds the view, lights and ghost and heat layers again and rewrites the render mode, resolution and camera. The viewport then writes the shown pose back. |
+| `ovrig_render_reload_stage` | ovstage reads the stage with a USD of its own, from disk, so edits held in the app's memory (a prim deleted in the text editor) never reach `apply_usd_changes`. When prims come or go, the layers change or a value cannot be written by itself, the viewport sends the stage flattened (`ovrig_scene_flattened_text`, made on the commit thread); the backend runs `ovstage_population_reset_usd`, `apply_usd_changes`, `open_usd_from_string`, then adds the view, lights and ghost and heat layers again and rewrites the render mode, resolution and camera. The viewport then writes the shown pose back. |
 
 ovrtx is pre-release (0.7 at the time of writing) and licensed under NVIDIA's
 software license; ovRig loads it as an optional SDK (`OVRIG_WITH_OVRTX`) and
@@ -917,9 +960,9 @@ writing the default and keys (`Session::edit_keys`, which the outliner's Set
 Type column shows and switches too). Reset clears the edit target's default,
 samples and spline, or a relationship's targets.
 
-Nothing is written while a hand is down. A number is previewed through
-`set_overrides`, a transform and a colour through `Session::live`, and the
-edit goes to the outbox on release as one undo step.
+Nothing is written while a hand is down: the value goes to the picture (see
+[Ahead of the stage](#ahead-of-the-stage)) and the edit to the outbox on
+release, as one undo step.
 
 ### Points in place
 
@@ -946,18 +989,48 @@ What the renderer does with a million new points comes on top.
 
 ### Ahead of the stage
 
-`Session::live` is what a hand has changed and nothing has written: a mesh's
-points with a stamp, world matrices, a colour. `ovrig-viewport::live` hands
-the renderer what moved since the last frame (`write_points`,
-`write_xforms`), and what the stage says once the hand lets go. The same
-calls carry an authored edit of `points` or an `xformOp` to a renderer that
-reads the stage with a USD of its own, and undo of one, where before only a
-change of structure reached it, by a reload.
+`ovrig-tools::ahead` is what the property editor and the outliner's scrub show
+a value through, so every value a hand moves reaches the picture the same way:
+
+| Under the hand | What shows it |
+|---|---|
+| A number a rig reads | An override (`set_overrides`): the rig's next pose |
+| A transform op | The world matrix of every gprim, instancer and light it moves (`Scene::placed_prims`), read once a drag; then one question of the scene a sample |
+| Any other number, token or text | The attribute's own value, handed to the renderer |
+| An array | The same, copying only the elements that moved |
+| A mesh's points | The one buffer the stroke works in; on a mesh a rig moves, each point where the pose has it |
+
+`Session::live` holds these: points with a stamp, world matrices, and values
+with their type and a stamp. `ovrig-viewport::live` hands the renderer what
+changed since the last frame (`write_points`, `write_xforms`, `write_values`),
+and what the stage says once the hand lets go. A drag of keys on the timeline
+previews the curves it makes (`preview_curves`), so the character moves with
+them.
+
+How a value stands ahead of the stage depends on whose stage the renderer
+reads:
+
+* ovrtx has a stage of its own. The value is written into it, and written
+  again as the stage has it when the hand lets go. The same calls carry an
+  authored edit to it, and undo of one. Before, only points, transforms and
+  whole reloads reached it: a light's intensity edited in ovRig changed
+  nothing in the picture, and an attribute's first edit in a layer cost a
+  reload.
+* Metal shares the app's layers. The value goes into the session layer of
+  Metal's own stage (`backends/metal/heldValues.cpp`), over the shared layers
+  and invisible to the app, and the prims it is on are read again. Letting go
+  removes it. That needs no other thread to be writing the shared layers, so
+  nothing is handed over while the scene is away.
+
+A value no rig reads evaluates none: dragging a light in a shot with a
+character leaves the character alone.
 
 The null renderer has no stage. It is handed the drawn meshes
 (`Renderer::takes_solids`, `raster::solid`) and draws them on the CPU with
 smooth normals and three lights, so a build with no GPU backend shows what is
-being edited. It has no materials, and is not meant for a heavy scene.
+being edited. It keeps that picture until the view or a mesh moves, since most
+frames change only what is laid over it. It has no materials, and is not meant
+for a heavy scene.
 
 ## Layer opinions
 
@@ -1622,10 +1695,11 @@ its panel, and the keys are hotkeys again. `Tool::front` puts a tool with
 an open panel ahead of the others for gestures, behind a modal one.
 
 While a new stage is opening on its thread, keys, text, the wheel,
-commands and pointer input are held, as they are while a commit has the
-scene. They are dropped when the stage arrives, since they were meant for
-what was on show before, and replayed if the open fails. The marking menu
-does not open while a modal panel such as the file browser is up.
+commands and pointer input are held, the camera's too, which a commit leaves
+free ([Commits](#commits)). They are dropped when the stage arrives, since
+they were meant for what was on show before, and replayed if the open fails.
+The marking menu does not open while a modal panel such as the file browser
+is up.
 
 ### Text entry
 
@@ -1712,12 +1786,12 @@ undo step.
 with nothing held over the stage's values (no override, no curve preview),
 and shows a kept frame again without evaluating. `ovrig_scene_warm` fills
 that ahead of the playhead (`warm.h`): on the thread that owns the scene it
-freezes each rig's program (`RigExecFreezeProgram`), samples the inputs of
-the nearest frames not yet kept (`RigExecSampleFrameInputsWithBurstCache`,
-ahead before behind, until the call's budget is spent; the app gives it 2 ms
-a frame, and a sample that runs over, as a frame of the biped does at about
-6 ms, is paid off by the next calls sampling nothing), and
-hands the values to background workers, which evaluate them
+samples the inputs of the nearest frames not yet kept
+(`RigExecSampleFrameInputsWithBurstCache`, ahead before behind, until the
+call's budget is spent; the app gives it 2 ms a frame, and a sample that runs
+over, as a frame of the biped does at about 6 ms, is paid off by the next
+calls sampling nothing), and hands the values to background workers, which
+evaluate them
 (`RigExecEvaluateFrozen`) on workspaces of their own, at below-normal
 priority, and hand the frames back. A worker never sees the stage or an
 evaluator, and a frame RigExec will not evaluate that way is left to be
@@ -1729,13 +1803,18 @@ holds its pointer, and the owner never waits; it collects what has come
 back on its next call. Any stage change voids every kept frame and cancels
 the jobs in flight, whose results are dropped by their epoch; nothing warms
 while an override or a curve preview is held or a commit has the scene.
-After a stage change the program usually stands, and the snapshot is kept
-with the moved avar values carried as a patch
+
+Before any of that, each rig's program is frozen for the stage as it stands
+(`RigExecFreezeProgram`). After a stage change the program usually stands, and
+the snapshot is kept with the moved avar values carried as a patch
 (`RigExecCaptureFrozenAvarPatch`); the chain bindings and the burst sample
-cache are made again. That costs the owner one long frame (about 65 ms on
-the biped; about half a second the first time, when the program is frozen),
-so it waits until eight calls have passed with no further change, and
-freezes in one call and starts sampling in the next.
+cache are made again. That is one long step (about 65 ms on the biped; about
+half a second the first time, when the program is frozen), so no frame does
+it. Eight calls after the last change `ovrig_scene_warm_due` says it is due,
+and the app has `ovrig_scene_prepare_warm` do it on a thread of its own, a
+step at a time, for as long as no hand wants the scene
+([Commits](#commits)).
+
 `OVRIG_WARM_WORKERS` (0 to 4; by default a quarter of the cores, at least
 one) and `OVRIG_WARM_CACHE_MB` (1024 by default; the frames farthest from
 the playhead go first) are read when the scene opens.

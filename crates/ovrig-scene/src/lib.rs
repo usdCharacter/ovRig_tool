@@ -6,7 +6,7 @@
 //! [`PosePacket`] per generation. [`NullScene`] is an in-memory stand-in with
 //! a small rig, so every crate above can be tested without USD or a GPU.
 
-use ovrig_core::{Command, Commit, Session, TextReply, TextRequest, Transaction};
+use ovrig_core::{Command, Commit, Session, Step, Switch, TextReply, TextRequest, Transaction};
 use ovrig_types::math::{self, Avars, RotationOrder};
 use ovrig_types::{
     AnimBlend, AnimLayer, AnimLayerEdit, ArcArm, ArcKind, Change, ChangeKind, Channel, ChannelKind,
@@ -24,9 +24,11 @@ use std::collections::HashMap;
 
 #[cfg(feature = "native")]
 mod native;
+mod recall;
 mod sampled;
 #[cfg(feature = "native")]
 pub use native::NativeScene;
+pub use recall::{Away, Left, Memo, Recording};
 
 pub use ovrig_types::PosePacket;
 
@@ -192,8 +194,12 @@ pub trait Scene {
     }
     /// Does now the reading an edit has made stale (the pose, the touch
     /// meshes, what the panels list), so the next frame does not. Called
-    /// where a commit lands, away from the thread that draws.
-    fn settle(&mut self) {}
+    /// where a commit lands, away from the thread that draws. It is asked
+    /// between one read and the next whether to `stop`: a hand that has come
+    /// down wants the scene back more than a warm one.
+    fn settle(&mut self, stop: &dyn Fn() -> bool) {
+        let _ = stop;
+    }
     /// Change notices since the last poll.
     fn poll_changes(&mut self) -> Vec<Change>;
     /// Cache state per frame for the timeline's cache strip.
@@ -205,6 +211,15 @@ pub trait Scene {
     fn warm(&mut self, _range: TimeRange, _budget_ms: f64) -> u64 {
         0
     }
+    /// Whether warming waits for [`Scene::prepare_warm`]: there are frames
+    /// to warm, and the stage has changed since the rigs were prepared.
+    fn warm_due(&self) -> bool {
+        false
+    }
+    /// Takes a step in readying the rigs for the workers as the stage now
+    /// stands; [`Scene::warm_due`] says whether there is another. One can take
+    /// half a second, so it is not for the thread that draws.
+    fn prepare_warm(&mut self) {}
 
     /// A control's frame and channel values at the current time, for the
     /// gizmo. Previews set with [`Scene::set_overrides`] are included.
@@ -666,6 +681,14 @@ pub trait Scene {
         Vec::new()
     }
 
+    /// The drawn prims a prim's own transform places: gprims, instancers and
+    /// lights at and under it, without those under a prim that resets the
+    /// transform stack.
+    fn placed_prims(&mut self, prim: PathId) -> Vec<PathId> {
+        let _ = prim;
+        Vec::new()
+    }
+
     /// The properties a prim's type and applied schemas declare, in the
     /// order its definition lists them (`ovrig_scene_schema_properties`).
     fn schema_properties(&mut self, prim: PathId) -> Vec<PathId> {
@@ -1020,9 +1043,20 @@ pub trait Scene {
     }
 }
 
-/// Applies commits in order and settles the scene after them. Each gives
-/// its label and how it went; one that fails does not stop the rest.
-pub fn land(scene: &mut dyn Scene, commits: Vec<Commit>) -> Vec<(String, Result<()>)> {
+/// What became of one commit.
+#[derive(Clone, Debug)]
+pub struct Landed {
+    /// What it was to do.
+    pub step: Step,
+    /// Its transaction's label.
+    pub label: String,
+    /// Whether the stage took it.
+    pub result: Result<()>,
+}
+
+/// Applies commits in order and settles the scene after them, for as long as
+/// nothing wants it back (`stop`). One that fails does not stop the rest.
+pub fn land(scene: &mut dyn Scene, commits: Vec<Commit>, stop: &dyn Fn() -> bool) -> Vec<Landed> {
     let landed = commits
         .into_iter()
         .map(|commit| {
@@ -1038,11 +1072,25 @@ pub fn land(scene: &mut dyn Scene, commits: Vec<Commit>) -> Vec<(String, Result<
             } else {
                 Ok(())
             };
-            let result = released.and_then(|()| scene.apply(&commit.transaction));
-            (commit.transaction.label, result)
+            let result = released.and_then(|()| match &commit.step {
+                Step::Edit => scene.apply(&commit.transaction),
+                Step::Undo => scene.undo(),
+                Step::Redo => scene.redo(),
+                Step::Switch(switch) => match switch {
+                    Switch::Deformers(to) => scene.set_deformers_enabled(to),
+                    Switch::ResetDeformers => scene.reset_deformers(),
+                    Switch::Mute(layer, muted) => scene.set_layer_muted(*layer, *muted),
+                    Switch::Controls(scope, shown) => scene.set_controls_visible(*scope, *shown),
+                },
+            });
+            Landed {
+                step: commit.step,
+                label: commit.transaction.label,
+                result,
+            }
         })
         .collect();
-    scene.settle();
+    scene.settle(stop);
     landed
 }
 
@@ -1057,7 +1105,7 @@ pub fn answer_text(scene: &mut dyn Scene, request: &TextRequest) -> TextReply {
         ),
         TextRequest::Apply { layer, text, label } => {
             let applied = scene.apply_layer_text(layer, text, label);
-            scene.settle();
+            scene.settle(&|| false);
             TextReply::Applied(applied)
         }
     }
@@ -1088,10 +1136,13 @@ pub fn answer_text_here(scene: &mut dyn Scene, session: &mut Session) {
 /// tools run without the app, which lands them on a thread of their own.
 pub fn land_here(scene: &mut dyn Scene, session: &mut Session) -> Result<()> {
     let mut first = Ok(());
-    for (label, result) in land(scene, std::mem::take(&mut session.outbox)) {
-        match result {
-            Ok(()) => session.history.record(label),
-            Err(error) => first = first.and(Err(error)),
+    for landed in land(scene, std::mem::take(&mut session.outbox), &|| false) {
+        match landed.result {
+            Ok(()) => session.stepped(landed.step, landed.label),
+            Err(error) => {
+                session.over(&landed.step);
+                first = first.and(Err(error));
+            }
         }
     }
     first
@@ -1109,73 +1160,6 @@ pub struct LiveJoin {
     pub stand_in: bool,
     /// A stand-in for a session whose client cannot send a spline.
     pub without_curves: bool,
-}
-
-/// What stands where the scene was while a commit has it: it knows
-/// nothing and refuses every edit. The app draws no frame from it and
-/// holds input until the scene is back.
-#[derive(Clone, Copy, Debug)]
-pub struct Away {
-    range: TimeRange,
-}
-
-impl Away {
-    /// A stand-in for a scene with this frame range.
-    pub fn new(range: TimeRange) -> Away {
-        Away { range }
-    }
-
-    fn refused<T>() -> Result<T> {
-        Err(Error::new(
-            Status::Unavailable,
-            "the scene is away with a commit",
-        ))
-    }
-}
-
-impl Scene for Away {
-    fn path_id(&mut self, _path: &str) -> Result<PathId> {
-        Away::refused()
-    }
-    fn path_text(&self, _id: PathId) -> Result<String> {
-        Away::refused()
-    }
-    fn time_range(&self) -> TimeRange {
-        self.range
-    }
-    fn set_time(&mut self, _time: f64) -> Result<()> {
-        Away::refused()
-    }
-    fn take_pose(&mut self) -> Option<PosePacket> {
-        None
-    }
-    fn rigs(&self) -> Vec<PathId> {
-        Vec::new()
-    }
-    fn movers(&self, _rig: PathId) -> Vec<MoverInfo> {
-        Vec::new()
-    }
-    fn layers(&self) -> Vec<String> {
-        Vec::new()
-    }
-    fn set_edit_target(&mut self, _layer: u32) -> Result<()> {
-        Away::refused()
-    }
-    fn apply(&mut self, _transaction: &Transaction) -> Result<()> {
-        Away::refused()
-    }
-    fn undo(&mut self) -> Result<()> {
-        Away::refused()
-    }
-    fn redo(&mut self) -> Result<()> {
-        Away::refused()
-    }
-    fn poll_changes(&mut self) -> Vec<Change> {
-        Vec::new()
-    }
-    fn frame_states(&self, _range: TimeRange) -> Vec<FrameState> {
-        Vec::new()
-    }
 }
 
 /// Half the side of a demo touch box.
@@ -1367,6 +1351,9 @@ pub struct NullScene {
     overrides: HashMap<PathId, Vec<f64>>,
     /// The curve edits being previewed ([`Scene::preview_curves`]).
     pub curve_previews: Vec<(PathId, CurveEdit)>,
+    /// Whether [`Scene::warm_due`]: a test says so, and
+    /// [`Scene::prepare_warm`] is what ends it.
+    pub unprepared: bool,
     cache: HashMap<i64, FrameState>,
     pickers: Vec<Picker>,
     hidden: bool,
@@ -1710,6 +1697,7 @@ impl NullScene {
             movers: Vec::new(),
             overrides: HashMap::new(),
             curve_previews: Vec::new(),
+            unprepared: false,
             cache: HashMap::new(),
             pickers: Vec::new(),
             hidden: false,
@@ -3198,6 +3186,14 @@ impl Scene for NullScene {
         Ok(())
     }
 
+    fn warm_due(&self) -> bool {
+        self.unprepared
+    }
+
+    fn prepare_warm(&mut self) {
+        self.unprepared = false;
+    }
+
     fn authored(&self) -> u64 {
         self.writes
     }
@@ -4153,6 +4149,21 @@ impl Scene for NullScene {
 
     fn drawn_meshes(&mut self) -> Vec<PathId> {
         self.solids.iter().map(|(mesh, _)| *mesh).collect()
+    }
+
+    fn placed_prims(&mut self, prim: PathId) -> Vec<PathId> {
+        let Ok(root) = self.path_text(prim) else {
+            return Vec::new();
+        };
+        self.drawn_meshes()
+            .into_iter()
+            .filter(|mesh| {
+                self.path_text(*mesh).is_ok_and(|path| {
+                    path.strip_prefix(&root)
+                        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+                })
+            })
+            .collect()
     }
 
     fn prim_types(&mut self) -> Vec<String> {
