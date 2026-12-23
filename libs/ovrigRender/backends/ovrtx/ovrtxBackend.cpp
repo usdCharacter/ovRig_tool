@@ -392,10 +392,22 @@ SemanticOf(const PackedValue &value)
     switch (value.role) {
     case PackedValue::Role::Point:
         return OVSTAGE_SEMANTIC_POINT;
+    case PackedValue::Role::Vector:
+        return OVSTAGE_SEMANTIC_VECTOR;
+    case PackedValue::Role::Normal:
+        return OVSTAGE_SEMANTIC_NORMAL;
     case PackedValue::Role::Color:
         return OVSTAGE_SEMANTIC_COLOR;
+    case PackedValue::Role::TexCoord:
+        return OVSTAGE_SEMANTIC_TEXTURE_COORDINATE;
+    case PackedValue::Role::Quaternion:
+        return OVSTAGE_SEMANTIC_QUATERNION;
     case PackedValue::Role::Matrix:
         return OVSTAGE_SEMANTIC_MATRIX;
+    case PackedValue::Role::Frame:
+        return OVSTAGE_SEMANTIC_FRAME;
+    case PackedValue::Role::TimeCode:
+        return OVSTAGE_SEMANTIC_TIME_CODE;
     case PackedValue::Role::None:
         break;
     }

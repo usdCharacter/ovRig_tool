@@ -120,9 +120,31 @@ main()
     Check(PackValue(token, &packed) && packed.array && packed.rows == 3,
           "an array of tokens");
 
-    // What has no sure layout is left to the stage.
-    for (const char *type : {"string", "asset", "quatf", "normal3f[]",
-                             "texCoord2f[]", "timecode", "frame4d", ""}) {
+    // Roles, for a store that tells them apart from plain vectors.
+    Check(Pack("normal3f[]", {0, 0, 1, 0, 1, 0}, &packed) &&
+              packed.role == Role::Normal && packed.rows == 2,
+          "normals");
+    Check(Pack("vector3h", {0, 0, 1}, &packed) && packed.bits == 16 &&
+              packed.role == Role::Vector && packed.lanes == 3,
+          "a vector");
+    Check(Pack("texCoord2f[]", {0, 1, 0.5, 0.25}, &packed) &&
+              packed.role == Role::TexCoord && packed.lanes == 2 &&
+              As<float>(packed)[2] == 0.5f,
+          "texture coordinates");
+    Check(Pack("timecode", {24}, &packed) && packed.bits == 64 &&
+              packed.role == Role::TimeCode,
+          "a time code");
+    Check(Pack("frame4d", matrix, &packed) && packed.role == Role::Frame &&
+              packed.lanes == 16,
+          "a frame");
+    // The real part comes first and is stored last.
+    Check(Pack("quatf[]", {1, 2, 3, 4, 5, 6, 7, 8}, &packed) &&
+              packed.role == Role::Quaternion && packed.rows == 2 &&
+              As<float>(packed) == std::vector<float>{2, 3, 4, 1, 6, 7, 8, 5},
+          "quaternions");
+
+    // Text is left to the stage.
+    for (const char *type : {"string", "asset", "asset[]", ""}) {
         Check(!Pack(type, {0, 0, 0, 0}, &packed),
               std::string("no guess at ") + type);
     }

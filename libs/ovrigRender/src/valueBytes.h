@@ -14,7 +14,18 @@ namespace ovrig::render {
 
 struct PackedValue {
     enum class Kind { Float, Int, UInt, Bool, Token };
-    enum class Role { None, Point, Color, Matrix };
+    enum class Role {
+        None,
+        Point,
+        Vector,
+        Normal,
+        Color,
+        TexCoord,
+        Quaternion, // the real part last, as Gf and ovstage store it
+        Matrix,
+        Frame,
+        TimeCode
+    };
 
     Kind kind = Kind::Float;
     uint8_t bits = 32;
@@ -26,11 +37,9 @@ struct PackedValue {
     std::vector<std::string> tokens; // one a row, for Kind::Token
 };
 
-// Packs a value as its type is stored. False for a type with no sure layout
-// here (text and asset paths, quaternions, and the roles a store may tell
-// apart from plain vectors: normals, vectors, texture coordinates) and for
-// numbers that do not fill whole elements; the caller then has the stage
-// read again.
+// Packs a value as its type is stored. False for text and asset paths, which
+// a store may resolve or pin to a form of its own, and for numbers that do not
+// fill whole elements; the caller then has the stage read again.
 bool PackValue(const ValueWrite &value, PackedValue *out);
 
 } // namespace ovrig::render

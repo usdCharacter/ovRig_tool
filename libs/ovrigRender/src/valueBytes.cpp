@@ -1,5 +1,6 @@
 #include "valueBytes.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <limits>
@@ -33,6 +34,8 @@ Layouts()
             {"matrix2d", {Kind::Float, 64, 4, Role::Matrix}},
             {"matrix3d", {Kind::Float, 64, 9, Role::Matrix}},
             {"matrix4d", {Kind::Float, 64, 16, Role::Matrix}},
+            {"frame4d", {Kind::Float, 64, 16, Role::Frame}},
+            {"timecode", {Kind::Float, 64, 1, Role::TimeCode}},
         };
         const struct {
             const char *name;
@@ -48,6 +51,14 @@ Layouts()
                                                  Role::None};
             }
             all["point3" + suffix] = {Kind::Float, real.bits, 3, Role::Point};
+            all["vector3" + suffix] = {Kind::Float, real.bits, 3, Role::Vector};
+            all["normal3" + suffix] = {Kind::Float, real.bits, 3, Role::Normal};
+            all["texCoord2" + suffix] = {Kind::Float, real.bits, 2,
+                                         Role::TexCoord};
+            all["texCoord3" + suffix] = {Kind::Float, real.bits, 3,
+                                         Role::TexCoord};
+            all["quat" + suffix] = {Kind::Float, real.bits, 4,
+                                    Role::Quaternion};
             all["color3" + suffix] = {Kind::Float, real.bits, 3, Role::Color};
             all["color4" + suffix] = {Kind::Float, real.bits, 4, Role::Color};
         }
@@ -150,6 +161,16 @@ PackValue(const ValueWrite &value, PackedValue *out)
         return false;
     }
     const double *from = value.numbers;
+    std::vector<double> turned;
+    if (layout.role == Role::Quaternion) {
+        // They cross with the real part first.
+        turned.assign(from, from + count);
+        for (size_t i = 0; i < count; i += 4) {
+            std::rotate(turned.begin() + i, turned.begin() + i + 1,
+                        turned.begin() + i + 4);
+        }
+        from = turned.data();
+    }
     switch (layout.kind) {
     case Kind::Float:
         if (layout.bits == 16) {
