@@ -32,6 +32,10 @@ hold 8
 say: Welcome to the last lesson! My rig is done, so let's put it to work. I'm in the graph workspace, with the outliner open down to each finger.
 step: Right-click empty space > Workspace > Rig: Graph, and open the outliner's rows down to each finger
 hold 12
+say: Keys for a move like this belong to a shot, not to the rig, so they go in the work file. ^The Edits notch shows that's where my edits are going already.
+glide layer_stack badge 14
+hold 10
+expect tool layer_stack target=CyborgArm_work.usda
 say: First, a short move to show it off. I key it the same way I keyed the elbow in the cloth lesson: select a control, go to a frame, and type a value. The elbow already has its bend from then. It's a lot of keys, so I'll speed this part up. Every key is in the box at the bottom, and in the written steps under the video, so pause whenever you need to.
 hold 20
 speed 4
@@ -229,7 +233,7 @@ key home
 hold 4
 play 119
 hold 20
-say: And that's my cyborg arm, fully rigged in ovRig: controls for the arm and every finger, subsets for the cord ends, matrix movers to carry them, cloth to swing the strips, a wrap so the round cords ride along, and touch groups so an animator can just grab the arm. Not bad for a beginner! Thanks for learning along with me.
+say: And that's my cyborg arm, fully rigged in ovRig: controls for the arm and every finger, subsets for the cord ends, matrix movers to carry them, cloth to swing the strips, a wrap so the round cords ride along, and touch groups so an animator can just grab the arm. Not bad for a beginner! Next time, I'll use it in a shot, twice: once as a right arm, and once, flipped, as a left arm.
 hold 40
 rec off
 # Not recorded: check the keys, at frames between them.

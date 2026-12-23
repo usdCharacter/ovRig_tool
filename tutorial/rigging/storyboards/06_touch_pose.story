@@ -1,5 +1,5 @@
 title: Lesson 6: Touch Pose
-summary: Give every control a touch group, the parts of the arm that pick it: open Touch groups from a part's menu, tap parts in, fill a group with the parts its control moves, fix a part put in the wrong group, then in Animate pick and turn the shoulder and the elbow by tapping the arm itself.
+summary: Give every control a touch group, the parts of the arm that pick it, in the rig layer: open Touch groups from a part's menu, tap parts in, fill a group with the parts its control moves, fix a part put in the wrong group, then in Animate pick and turn the shoulder and the elbow by tapping the arm itself.
 # Lesson 5 left the app in Rig: Rig at the end of a play, with Subsets
 # and Wrap closed and the strips hidden. Setup, not recorded: frame 1,
 # nothing selected, everything framed.
@@ -14,7 +14,14 @@ rec on
 hold 8
 say: So far I've picked controls from the outliner, or by their little circles. But when I'm animating, I'd much rather just grab the arm itself. That's what Touch Pose is for: tap a part, and you get the control that moves it.
 hold 15
-say: First, I have to tell ovRig which parts pick which control. Those are called touch groups. ^I right-click the shoulder's armour plate,
+say: First, I have to tell ovRig which parts pick which control. Those are called touch groups. They're part of the rig every shot should get, ^so my edits go to the rig layer, CyborgArm_rig.
+tap layer_stack badge 12
+hold 6
+expect tool layer_stack picker=open
+tap layer_stack pick:CyborgArm_rig.usda 10
+hold 6
+expect tool layer_stack target=CyborgArm_rig.usda picker=none
+say: ^Now I right-click the shoulder's armour plate,
 menuon world -0.032,-0.064,1.018 14 as:the_shoulder's_armour_plate
 hold 10
 say: ^and pick Touch groups.
@@ -69,7 +76,14 @@ say: Each of these changes is a single step I can undo, like everything else. ^T
 tap touch_groups close 10
 hold 6
 expect tool touch_groups open=none
-say: Now for the fun part. Touch Pose lives in the Animate workspace, ^so I switch over.
+say: Now for the fun part: posing by touch. A pose is for a shot, not for the rig, ^so edits go to the work file,
+tap layer_stack badge 12
+hold 6
+expect tool layer_stack picker=open
+tap layer_stack pick:CyborgArm_work.usda 10
+hold 6
+expect tool layer_stack target=CyborgArm_work.usda picker=none
+say: ^and Touch Pose lives in the Animate workspace, so I switch over.
 glide $VIEW_EMPTY
 menu $VIEW_EMPTY
 tap menu wedge:workspace

@@ -707,7 +707,7 @@ tap outliner row:Pinky/ProxCtrl/MidCtrl 6 shift
 tap outliner row:Pinky/ProxCtrl/MidCtrl/TipCtrl 6 shift
 speed 1
 hold 6
-say: ^Avars rx is a knuckle's curl. 40 on all twelve at once.
+say: ^Avars rx is a knuckle's curl. 40 on all twelve at once. I'll undo it right after, so it never stays in the rig layer.
 tap outliner value:Index/ProxCtrl.avars:rx
 erase 1
 typeslow 40

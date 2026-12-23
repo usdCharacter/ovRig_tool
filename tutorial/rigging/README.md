@@ -12,6 +12,9 @@ constraints and wires them, the outliner takes the typed values, Subsets
 makes the geom subsets and sets the movers' weights and pins, the marking
 menu adds the operators, Wrap binds the round cords to the cloth strips,
 and Touch groups ties parts of the arm to the controls a tap on them picks.
+The Layers menu adds the asset's rig and deform layers and the Edits notch
+picks which layer each edit goes to; File, Arcs and Add transform build the
+last lesson's shot.
 ovRig doesn't model, so both kinds of cord are part of the starter file: the
 round tubes you see, and the flat strips inside them that the cloth
 simulates.
@@ -25,14 +28,16 @@ before they're pinned) are met as discoveries.
 
 | Path | What it is |
 | --- | --- |
-| `starter/CyborgArm_start.usda` | The cyborg arm, nothing rigged: it references `cyborg_arm.usdc` (the arm in its neutral pose, palm down along minus X, metres, Z up), switches its 13 tube cords off and adds them back as one mesh, `CordTubes` (their faces, uvs and one material subset per material), and `CordStrips`, one mesh of 13 flat ribbons, one along the middle of each tube, with their ends in the cords' jacks. The strips and tubes hang where the cloth settles them. `CordStrips` keeps its rest shape in `primvars:rest`: every strip laid out flat and straight at its modelled length and width, the strips 2 m apart; `CordTubes` keeps its modelled shape there. Frames 1 to 120 at 24 fps |
+| `starter/CyborgArm_work.usda` | The work file the lessons open: test poses, keys, and anything switched off to see past. It sublayers the asset and holds nothing else at the start. Frames 1 to 120 |
+| `starter/CyborgArm.usda` | The asset a shot references: default prim `CyborgArm`, metres, Z up, 24 fps. It holds no prims of its own and sublayers the geometry; lesson 1 adds `CyborgArm_rig.usda` inside it (rig structure, the Finger class, rings, touch groups) and lesson 3 `CyborgArm_deform.usda` (subsets, movers, wires, weights, pins, cloth, wrap), so it ends as deform over rig over geo |
+| `starter/CyborgArm_geo.usda` | The cyborg arm's geometry, nothing rigged: it references `cyborg_arm.usdc` (the arm in its neutral pose, palm down along minus X, metres, Z up), switches its 13 tube cords off and adds them back as one mesh, `CordTubes` (their faces, uvs and one material subset per material), and `CordStrips`, one mesh of 13 flat ribbons, one along the middle of each tube, with their ends in the cords' jacks. The strips and tubes hang where the cloth settles them. `CordStrips` keeps its rest shape in `primvars:rest`: every strip laid out flat and straight at its modelled length and width, the strips 2 m apart; `CordTubes` keeps its modelled shape there. Frames 1 to 120 at 24 fps |
 | `starter/cyborg_arm.usdc` | The arm itself: socket, shoulder, elbow, wrist, three knuckles on each finger and the thumb, and the stand |
-| `starter/CyborgArm_start_strips.json` | Which ribbon is which cord, its rows and its points, for checking, and each strip's modelled points, which `hang_cords.py` starts from |
-| `storyboards/0*.story` | The seven lessons, one run (`run: rig`) |
-| `tools/write_stories.py` | Writes the seven storyboards; the lessons repeat the same few moves for every joint |
+| `starter/CyborgArm_geo_strips.json` | Which ribbon is which cord, its rows and its points, for checking, and each strip's modelled points, which `hang_cords.py` starts from |
+| `storyboards/0*.story` | The eight lessons, one run (`run: rig`) |
+| `tools/write_stories.py` | Writes the eight storyboards; the lessons repeat the same few moves for every joint |
 | `tools/add_tubes.py` | Gathers the 13 tube cords into `CordTubes` in the starter (needs OpenUSD's Python module); run again after the arm's cords change, then `hang_cords.py` |
-| `tools/hang_cords.py`, `tools/hang_cords.cpp` | Hangs `CordStrips` where the cloth mover settles them, with usdRig's own cloth solver, exactly the pins lesson 3's taps paint (from `taps.py`) and lesson 5's tether slack (0.2), writes the straight rest shape into `primvars:rest` and carries `CordTubes` along: `python3 R/tools/hang_cords.py R/starter/CyborgArm_start.usda` (needs OpenUSD's Python module, numpy and a C++17 compiler). It prints how far a still arm moves the strips over 144 frames, which should be near 0. Why straight: the cloth's tethers tie each free point to its nearest pinned point by a straight line in the rest shape. In the modelled shape that line cut across loops and bends, so the elbow cords were tied to both of their ends at once and tore and jittered as the elbow bent; laid out straight, each point is tied along its own strip to its nearer end |
-| `tools/taps.py` | Lesson 3's tap spots for the 26 cord ends (`write_stories.py` and `hang_cords.py` take them from here), and a check of what ovRig makes of each tap: `python3 R/tools/taps.py R/starter/CyborgArm_start.usda [--suggest]`. A tap takes the first face its ray meets if that face is a strip, else, with Through, the strips point nearest on screen, then the brush's radius along the strip (about 4.4 cm: six drags of `RADIUS_STEP` across the 1600 px window, scaled by the scene's size, as the Subsets panel does), then Grow and Shrink. The check taps every spot in windows 600 to 1080 pixels tall and with the camera moved a little, and fails if a tap lands on another cord or more than four rows from its end, if an end is left loose, if the pins change with the window size, or if they change within 0.1 mm of the radius (a point at the brush's edge can go either way in the app, and flips between hangs); each spot takes whole rows at its end, the same for 2 to 3 mm either side of the radius; `--suggest` prints a spot that holds up for each end that fails. Run it after `hang_cords.py`. Why: a tap aimed at an end tucked behind another cord or the shell can land on the cord in front instead; four did, so four cords hung from one end, below the floor, and PowerMain whipped with the wrist |
+| `tools/hang_cords.py`, `tools/hang_cords.cpp` | Hangs `CordStrips` where the cloth mover settles them, with usdRig's own cloth solver, exactly the pins lesson 3's taps paint (from `taps.py`) and lesson 5's tether slack (0.2), writes the straight rest shape into `primvars:rest` and carries `CordTubes` along: `python3 R/tools/hang_cords.py R/starter/CyborgArm_geo.usda` (needs OpenUSD's Python module, numpy and a C++17 compiler). It prints how far a still arm moves the strips over 144 frames, which should be near 0. Why straight: the cloth's tethers tie each free point to its nearest pinned point by a straight line in the rest shape. In the modelled shape that line cut across loops and bends, so the elbow cords were tied to both of their ends at once and tore and jittered as the elbow bent; laid out straight, each point is tied along its own strip to its nearer end |
+| `tools/taps.py` | Lesson 3's tap spots for the 26 cord ends (`write_stories.py` and `hang_cords.py` take them from here), and a check of what ovRig makes of each tap: `python3 R/tools/taps.py R/starter/CyborgArm_geo.usda [--suggest]`. A tap takes the first face its ray meets if that face is a strip, else, with Through, the strips point nearest on screen, then the brush's radius along the strip (about 4.4 cm: six drags of `RADIUS_STEP` across the 1600 px window, scaled by the scene's size, as the Subsets panel does), then Grow and Shrink. The check taps every spot in windows 600 to 1080 pixels tall and with the camera moved a little, and fails if a tap lands on another cord or more than four rows from its end, if an end is left loose, if the pins change with the window size, or if they change within 0.1 mm of the radius (a point at the brush's edge can go either way in the app, and flips between hangs); each spot takes whole rows at its end, the same for 2 to 3 mm either side of the radius; `--suggest` prints a spot that holds up for each end that fails. Run it after `hang_cords.py`. Why: a tap aimed at an end tucked behind another cord or the shell can land on the cord in front instead; four did, so four cords hung from one end, below the floor, and PowerMain whipped with the wrist |
 | `calib.txt` | The empty spots where new nodes go and where menus open, the guest spots in lesson 4 and the radius drag |
 | `tools/make_page.py` | The course page, with videos once they exist |
 
@@ -167,15 +172,18 @@ and the frames out of git.
    binding mover, and the scene tests cover authored touch regions), so
    rebuild the scene library and run its tests,
    not only the Rust side.
-2. **A working copy.** The lessons edit the stage, so open a copy:
-   `xcopy /E /I R\starter D:\ovrig_rig_work`.
+2. **A working copy.** The lessons edit the stage and add layers to it,
+   and lesson 8 makes `Arms_shot.usda` beside them, so open a copy in a
+   folder that doesn't exist yet, a new one for every run (a layer left
+   over from an earlier run is opened again, and New scene never
+   overwrites): `xcopy /E /I R\starter D:\ovrig_rig_work14`.
 3. **Expand and run once to check the spots.**
    ```
-   python T/expand.py --calib R/calib.txt --frames D:/ovrig_rig_frames --out R/build R/storyboards/0*.story
-   for %s in (01_arm_controls 02_fingers 03_subsets 04_cord_ends 05_cloth 06_touch_pose 07_finale) do mkdir D:\ovrig_rig_frames\%s
-   ovrig --layer D:/ovrig_rig_work/CyborgArm_start.usda --size 1600x900 --workspace rig.graph --script R/build/rig.script > D:/ovrig_rig_frames/run.log
+   python T/expand.py --calib R/calib.txt --frames D:/ovrig_rig_frames14 --out R/build R/storyboards/0*.story
+   for %s in (01_arm_controls 02_fingers 03_subsets 04_cord_ends 05_cloth 06_touch_pose 07_finale 08_two_arms) do mkdir D:\ovrig_rig_frames14\%s
+   ovrig --layer D:/ovrig_rig_work14/CyborgArm_work.usda --size 1600x900 --workspace rig.graph --script R/build/rig.script > D:/ovrig_rig_frames14/run.log
    ```
-   About 10,600 frames. Look through the stills and the log (`ovrig:
+   About 15,800 frames. Look through the stills and the log (`ovrig:
    FAILED:` lines, and any step that found nothing to tap). Move any
    `calib.txt` spot that landed on a node or a panel, check the Subsets
    panel reads a radius of 0.044 after lesson 3's six drags (`taps.py`
@@ -204,6 +212,40 @@ and the frames out of git.
 7. **Page.** `python R/tools/make_page.py --build R/build --out R/site`, then
    publish `index.html` with every `*.mp4` and `*.jpg` in `R/site` as a new
    draft page. It is not the animation course's page.
+
+## Layers and the two arms
+
+The course now teaches how a rig is kept in layers, so it can be
+referenced into any shot. The lessons open the work file. Lesson 1 adds a
+rig layer to the asset (Rig: Prim and Layer, a click on `CyborgArm.usda`,
+then Layers > New layer) and lesson 3 a deform layer the same way; from
+then on the Edits notch, top right of the pane, picks where each edit
+goes, on screen, before it's made. The rule the narration gives: what
+every shot should get goes in one of the asset's layers, and tests, keys
+and anything switched off to see past go in the work file. So lesson 4's
+test bends go to the work file and its weights to the deform layer,
+lesson 5's reset, test keys and the tubes switched off and on go to the
+work file and the cloth and the wrap to the deform layer, lesson 6's
+touch groups go to the rig layer and its poses to the work file, and
+lesson 7's keys to the work file. Lessons 1 and 2 undo their quick test
+bends at once, so those leave nothing in the rig layer.
+
+Lesson 8 saves every layer, makes a new shot with File > New scene, and
+gives two Xforms a reference each to `./CyborgArm.usda`. Add transform
+then moves `RightArm` to x -0.7, and moves `LeftArm` to x 0.7 and scales
+it by -1 in X: the rig evaluates in the asset's own space, so the left
+copy is the right one's mirror image, geometry included, and Z stays up
+for the cloth's gravity. Its checks: the elbow's control sits where the
+asset's did, moved -0.7, and the left arm's elbow and index tip mirror the
+right's; a pose on one arm's forearm moves that arm only; the same values
+on both give mirror images. Relationships and wires resolve inside each
+copy, which the scene library's mirrored-arms test checks on a test rig,
+and so does each finger's inherit of the Finger class: USD remaps a
+reference's class arcs into the copy (checked with OpenUSD's Python
+module on a two-reference shot, not yet on the real arm). What
+the run has to show by eye: the left arm drawn with its surfaces facing
+out, not inside out, and `LAYER_EMPTY` (where lesson 8's menus open)
+clear of both arms; move it in `calib.txt` if not.
 
 ## Legibility pass
 

@@ -126,7 +126,7 @@ assemble.py.
 A glide to X Y after one of these goes there from wherever the app has
 the pointer. TOOL is at (a point: `at X,Y`), world (a point of the scene
 where the camera shows it: `world X,Y,Z`, or a control's path), file,
-layer_opinions, menu, noodles, outliner, subsets, view, weights or wrap. hoverto, dragto, presson,
+composition_arcs, layer_opinions, layer_stack, menu, noodles, outliner, subsets, view, weights or wrap. hoverto, dragto, presson,
 releaseon, pull, write, until and require pass through as they are, but
 for a $NAME word, which becomes its numbers from the calibration file
 (`pull subsets field:radius $RADIUS_DX 0`). Checks (expect, keep, probe,
@@ -154,6 +154,10 @@ WEDGES = {
     "operators.family.shape": "Shape",
     "operators.add.RigExecMatrixMover": "Matrix", "operators.add.RigExecClothMover": "Cloth",
     "operators.add.RigExecSurfaceBindingMover": "Wrap",
+    "layer_stack": "Layers", "layer_stack.new": "New layer",
+    "composition_arcs": "Arcs", "composition_arcs.add": "Add",
+    "composition_arcs.add.0": "Add reference", "outliner.add_transform": "Add transform",
+    "file": "File", "file.save": "Save", "file.new": "New scene",
 }
 # What the panels' buttons are called on screen, by target.
 PANEL_WORDS = {
@@ -162,6 +166,7 @@ PANEL_WORDS = {
     ("subsets", "rename"): "Subsets: Rename", ("touch_groups", "every"): "Touch groups: Every control",
     ("touch_groups", "close"): "Touch groups: close", ("wrap", "close"): "Wrap: close",
     ("wrap", "bind"): "Wrap: Bind", ("view", "undo"): "Undo",
+    ("file", "name"): "New scene: click the name box",
 }
 KEY_LABELS = {
     "space": "Space", "home": "Home", "end": "End", "right": "Right arrow",
@@ -174,8 +179,8 @@ KEY_LABELS = {
 }
 MODS = {"shift", "ctrl", "alt", "middle"}
 # Tools whose panels name things for a script (Tool::target), and `at`.
-TARGET_TOOLS = {"at", "avar", "file", "layer_opinions", "menu", "noodles", "outliner", "touch_groups", "wrap",
-                "subsets", "view", "weights", "world"}
+TARGET_TOOLS = {"at", "avar", "composition_arcs", "file", "layer_opinions", "layer_stack", "menu", "noodles",
+                "outliner", "touch_groups", "wrap", "subsets", "view", "weights", "world"}
 # The cursor when the app, not this file, knows where the pointer is.
 APP = "app"
 KEY_LABELS.update({"tab": "Tab", "enter": "Enter", "backspace": "Backspace"})
@@ -475,6 +480,12 @@ class Course:
         if tool == "wrap":
             return {"row": f"Wrap: {name}", "eye": f"Wrap: show or hide {name}",
                     "pieces": "Wrap: the pieces"}.get(kind)
+        if tool == "layer_stack":
+            # A row in the layer tree makes that layer the edit target; a
+            # name dropped under the Edits notch does the same anywhere. The
+            # tap that drops the list is no step of its own: the pick says it.
+            return {"row": f"Layers: click {name}",
+                    "pick": f"Click the Edits notch, top right > {name}"}.get(kind)
         if tool == "menu" and kind == "row":
             return name
         if tool == "avar":
@@ -490,7 +501,9 @@ class Course:
             label = WEDGES.get(name, name) if kind == "wedge" else name.replace("_", " ")
             self.chain.append(label)
             self.set_step(" > ".join(self.chain))
-            self.field = " > ".join(self.chain) if label in ("Bring in",) else None
+            # A wedge that opens a box to type in: Bring in, New layer, and
+            # Add reference (whose file is typed first).
+            self.field = " > ".join(self.chain) if label in ("Bring in", "New layer", "Add reference") else None
             return
         self.chain = []
         if tool == "world":
@@ -532,6 +545,8 @@ class Course:
             self.field = f"{words}, named"
         elif tool == "avar":
             self.field = words
+        elif tool == "file" and kind == "name":
+            self.field = "Type"
         if words:
             self.set_step(words)
 
@@ -983,6 +998,8 @@ class Course:
             text = line.split(None, 1)[1]
             if self.field == "Tab, type":
                 self.set_step(f"Tab, type {text}, Enter")
+            elif self.field == "Type":
+                self.set_step(f"Type {text}, Enter")
             elif self.field and " > " in self.field and self.field.startswith("Right-click"):
                 self.set_step(f"{self.field}: {text}, Enter")
             elif self.field:

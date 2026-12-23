@@ -1,7 +1,9 @@
 title: Lesson 1: Controls for the arm
-summary: Step into the cyborg arm in the node graph, make a rig root, then build a control and a parent constraint for the shoulder, the elbow and the wrist, each driving its joint, turn each control into a ring that wraps the part it moves, and give the elbow a test bend.
+summary: See the arm's layers and add a rig layer to its asset, so the rig is kept in a file of its own. Then step into the cyborg arm in the node graph, make a rig root, and build a control and a parent constraint for the shoulder, the elbow and the wrist, each driving its joint, turn each control into a ring that wraps the part it moves, and give the elbow a test bend.
 run: rig
-# The app opens in Rig: Graph on a scratch copy of starter/CyborgArm_start.usda.
+# The app opens in Rig: Graph on a scratch copy of starter/CyborgArm_work.usda,
+# the work file: its one sublayer is the asset, CyborgArm.usda, which gathers
+# CyborgArm_geo.usda. The edit target starts on the work file.
 # Setup, not recorded: let the arm load.
 wait 40
 rec on
@@ -14,6 +16,55 @@ hold 6
 say: ^And on the right is the outliner. It lists everything in the scene, and it's where I'll type in my numbers.
 glide outliner row:CyborgArm 16
 hold 8
+# Layers: one file for each kind of work, gathered by the asset.
+say: Before I build anything, here's a habit that pros swear by. Keep each kind of work in its own file, called a layer, and gather the layers together in one asset file. ^To see this arm's layers, I switch to the Rig: Prim and Layer workspace.
+glide $GRAPH_EMPTY
+menu $GRAPH_EMPTY
+tap menu wedge:workspace
+tap menu wedge:workspace.rig.prim_layer
+hold 10
+say: ^At the top is CyborgArm_work. That's my work file, the file ovRig opened, and it's just for me.
+glide layer_stack row:CyborgArm_work.usda 14
+hold 6
+say: ^Inside it is CyborgArm, the asset. It has no parts of its own. It just gathers the arm's layers, and it's the file a shot will bring in.
+glide layer_stack row:CyborgArm.usda 12
+hold 6
+say: ^And inside that, CyborgArm_geo holds the arm's geometry. I won't change that one at all.
+glide layer_stack row:CyborgArm_geo.usda 12
+hold 8
+say: The highlighted layer is the edit target. Every change I make gets written into that file, and right now, it's the work file.
+hold 12
+expect tool layer_stack target=CyborgArm_work.usda
+say: Controls are part of the rig, and every shot that uses this arm should get them. So they belong in the asset, in a layer of their own. ^I tap CyborgArm to make the asset the edit target,
+tap layer_stack row:CyborgArm.usda 12
+hold 6
+expect tool layer_stack target=CyborgArm.usda
+say: ^then right-click empty space, open Layers, and pick New layer. I'll call it CyborgArm_rig.
+glide $LAYER_EMPTY
+menu $LAYER_EMPTY
+tap menu wedge:layer_stack
+tap menu wedge:layer_stack.new
+hold 8
+expect tool layer_stack form=open
+typeslow CyborgArm_rig
+key enter
+hold 10
+expect tool layer_stack target=CyborgArm_rig.usda form=none
+say: ^It goes inside the asset, on top of the geometry, and it's the edit target now. So everything I build next is saved in CyborgArm_rig.
+glide layer_stack row:CyborgArm_rig.usda 12
+hold 10
+say: So here's my rule for this whole course. If it's part of the rig that every shot should get, it goes in one of the asset's layers. If I'm only testing, or animating one shot, it goes in the work file.
+hold 20
+say: ^Back to the graph.
+glide $LAYER_EMPTY
+menu $LAYER_EMPTY
+tap menu wedge:workspace
+tap menu wedge:workspace.rig.graph
+hold 10
+say: ^Up in the corner, the Edits notch always shows which layer my changes go to. A tap on it lists the layers, so I can switch from any workspace.
+glide layer_stack badge 14
+hold 12
+expect tool layer_stack target=CyborgArm_rig.usda
 say: Right now the graph shows the top of the scene, and the whole arm is just one node. To look inside, ^I select it, right-click, and pick Node, then Enter.
 tap noodles node:CyborgArm
 menuon noodles node:CyborgArm
@@ -289,7 +340,7 @@ key enter
 hold 3
 hold 8
 # A test bend, then a look at the rings posed and at rest.
-say: Now the moment of truth. Avars are the values an animator actually keys. ^I select ElbowCtrl and type 45 into avars ry, the elbow's bend.
+say: Now the moment of truth. Avars are the values an animator actually keys. This is only a quick test that I'll undo straight away, so I don't bother switching layers. ^I select ElbowCtrl and type 45 into avars ry, the elbow's bend.
 tap outliner row:ElbowCtrl 12
 tap outliner value:ElbowCtrl.avars:ry
 erase 1

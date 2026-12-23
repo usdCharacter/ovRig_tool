@@ -53,6 +53,13 @@ FINGER_5 = 0.10 0.63            # (160, 498 px)
 # Rig: Rig's sky, away from the arm and the cords.
 GRAPH_EMPTY = 0.47 0.30      # above the minimap, right of the chain
 VIEW_EMPTY = 0.15 0.10
+# In Rig: Prim and Layer, right of the layer tree (x 16 to 316 px), above
+# the New layer form under it and the Arcs panel at the bottom left, and
+# left of the outliner docked on the right: the marking menu for Layers,
+# Arcs and Add transform opens here (480, 79 px). In lesson 8 it is also
+# where the menu opens once the shot holds two arms, so it must stay off
+# both of them.
+LAYER_EMPTY = 0.30 0.10
 
 # Lesson 4, movers two and three: F frames the new mover at 100%, its
 # inputs folded; an Alt-drag from PAN_SIDE_FROM to PAN_SIDE_TO slides it

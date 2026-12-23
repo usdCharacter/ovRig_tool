@@ -1,5 +1,5 @@
 title: Lesson 4: Cord ends that follow the arm
-summary: Add a matrix mover for the shoulder, the elbow and the wrist. Wire each one to its control, turn that control to see what the mover does, then weight it from its subset so only its own cord ends ride along.
+summary: Add a matrix mover for the shoulder, the elbow and the wrist. Wire each one to its control, turn that control in the work file to see what the mover does, then weight it from its subset in the deform layer so only its own cord ends ride along.
 # Lesson 3 left the app in Rig: Rig with Subsets open.
 rec on
 hold 8
@@ -27,7 +27,14 @@ wire noodles out:CordStrips_matrix.rigExec:transform drop:ShoulderCtrl 30
 hold 6
 expect tool noodles seen:CordStrips_matrix.rigExec:transform>ShoulderCtrl.(prim)
 hold 6
-say: Let's test that. ^I select ShoulderCtrl in the outliner and set avars ry to 30 to raise the shoulder.
+say: Let's test that. A test pose is only for me, so first ^I tap the Edits notch and switch to the work file. That way none of my tests end up in the asset.
+tap layer_stack badge 12
+hold 6
+expect tool layer_stack picker=open
+tap layer_stack pick:CyborgArm_work.usda 10
+hold 6
+expect tool layer_stack target=CyborgArm_work.usda picker=none
+say: ^Then I select ShoulderCtrl in the outliner and set avars ry to 30 to raise the shoulder.
 tap outliner row:ShoulderCtrl 12
 tap outliner value:ShoulderCtrl.avars:ry
 erase 2
@@ -45,7 +52,14 @@ keep points
 say: Whoa, okay. The arm lifts, but every single strip comes along with it, even the ones plugged into the socket. ^Their jacks are empty now! So that's lesson one for me: until you weight it, a matrix mover moves every point on the mesh.
 glide world 0.145,0.000,0.995 16
 hold 30
-say: I only want the upper arm's ends. Subsets is still open, so ^I select upper_arm_ends, and tap Weight with this mover.
+say: I only want the upper arm's ends. Weights are part of how the arm bends its cords, so they go in the deform layer. ^Edits notch, CyborgArm_deform.
+tap layer_stack badge 12
+hold 6
+expect tool layer_stack picker=open
+tap layer_stack pick:CyborgArm_deform.usda 10
+hold 6
+expect tool layer_stack target=CyborgArm_deform.usda picker=none
+say: Subsets is still open, so ^I select upper_arm_ends, and tap Weight with this mover.
 tap subsets row:upper_arm_ends 12
 tap subsets weight:CordStrips_matrix 12
 hold 8
@@ -82,7 +96,14 @@ wire noodles out:CordStrips_matrix2.rigExec:transform drop:ElbowCtrl 30
 hold 6
 expect tool noodles seen:CordStrips_matrix2.rigExec:transform>ElbowCtrl.(prim)
 hold 6
-say: ^Select ElbowCtrl, and bend the elbow to 50.
+say: ^The test goes in the work file,
+tap layer_stack badge 12
+hold 6
+expect tool layer_stack picker=open
+tap layer_stack pick:CyborgArm_work.usda 10
+hold 6
+expect tool layer_stack target=CyborgArm_work.usda picker=none
+say: ^so then I select ElbowCtrl, and bend the elbow to 50.
 tap outliner row:ElbowCtrl 12
 tap outliner value:ElbowCtrl.avars:ry
 erase 2
@@ -98,7 +119,14 @@ tap menu wedge:workspace.rig.rig
 hold 10
 say: Same thing as before, which I half expected this time. Until it's weighted, the new mover swings the whole mesh with the forearm.
 hold 30
-say: ^Select forearm_ends, and tap Weight with the second mover.
+say: ^The weights go in the deform layer,
+tap layer_stack badge 12
+hold 6
+expect tool layer_stack picker=open
+tap layer_stack pick:CyborgArm_deform.usda 10
+hold 6
+expect tool layer_stack target=CyborgArm_deform.usda picker=none
+say: ^then I select forearm_ends, and tap Weight with the second mover.
 tap subsets row:forearm_ends 12
 tap subsets weight:CordStrips_matrix2 12
 hold 8
@@ -130,7 +158,14 @@ wire noodles out:CordStrips_matrix3.rigExec:transform drop:WristCtrl 30
 hold 6
 expect tool noodles seen:CordStrips_matrix3.rigExec:transform>WristCtrl.(prim)
 hold 6
-say: ^Select WristCtrl, and bend the wrist: avars rx, 30.
+say: ^Work file for the test,
+tap layer_stack badge 12
+hold 6
+expect tool layer_stack picker=open
+tap layer_stack pick:CyborgArm_work.usda 10
+hold 6
+expect tool layer_stack target=CyborgArm_work.usda picker=none
+say: ^then I select WristCtrl, and bend the wrist: avars rx, 30.
 tap outliner row:WristCtrl 12
 tap outliner value:WristCtrl.avars:rx
 erase 2
@@ -146,7 +181,14 @@ tap menu wedge:workspace.rig.rig
 hold 10
 say: and there goes the whole mesh again, riding along with the hand this time.
 hold 25
-say: ^Select hand_ends, and tap Weight with the third mover.
+say: ^Deform layer for the weights,
+tap layer_stack badge 12
+hold 6
+expect tool layer_stack picker=open
+tap layer_stack pick:CyborgArm_deform.usda 10
+hold 6
+expect tool layer_stack target=CyborgArm_deform.usda picker=none
+say: ^then I select hand_ends, and tap Weight with the third mover.
 tap subsets row:hand_ends 12
 tap subsets weight:CordStrips_matrix3 12
 hold 8

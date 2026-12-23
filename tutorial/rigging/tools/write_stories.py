@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Writes the seven rigging storyboards into DIR:
+"""Writes the eight rigging storyboards into DIR:
 
     python tutorial/rigging/tools/write_stories.py tutorial/rigging/storyboards
 
@@ -9,7 +9,14 @@ they are written from here rather than by hand. Edit the narration or the
 steps here and run it again; the .story files it writes are what
 expand.py reads. The cord-end points are on the starter's CordStrips mesh,
 two rows in from each plugged-in end, in world metres. The narrator is a
-rigger new to ovRig, learning it as the lessons go."""
+rigger new to ovRig, learning it as the lessons go.
+
+The arm is split into layers, and each lesson writes into the right one:
+the work file (CyborgArm_work.usda, the file ovRig opens) takes test poses,
+keys and things switched off for a while; the asset (CyborgArm.usda) gathers
+the geometry layer it starts with and the rig and deform layers the lessons
+add, so the last lesson can reference the asset into a shot twice and mirror
+one copy into a left arm."""
 import os
 import sys
 
@@ -115,17 +122,45 @@ class Story:
             self.add("tap menu wedge:more")
         self.add("tap menu wedge:workspace", f"tap menu wedge:workspace.{ws}", "hold 10")
 
+    def edits_to(self, layer):
+        # The Edits notch, top right of the pane in every workspace but Rig:
+        # Prim and Layer, shows the edit target; a tap drops the layers under
+        # it, and a tap on one makes it the edit target and closes the list.
+        self.add("tap layer_stack badge 12", "hold 6",
+                 "expect tool layer_stack picker=open",
+                 f"tap layer_stack pick:{layer} 10", "hold 6",
+                 f"expect tool layer_stack target={layer} picker=none")
+
+    def new_layer(self, name):
+        # In Rig: Prim and Layer: a new layer inside the edit target, on top
+        # (strongest); it becomes the edit target.
+        self.add("glide $LAYER_EMPTY", "menu $LAYER_EMPTY", "tap menu wedge:layer_stack",
+                 "tap menu wedge:layer_stack.new", "hold 8",
+                 "expect tool layer_stack form=open",
+                 f"typeslow {name}", "key enter", "hold 10",
+                 f"expect tool layer_stack target={name}.usda form=none")
+
     def write(self, name):
         with open(os.path.join(OUT, name), "w", encoding="utf-8") as f:
             f.write("\n".join(self.lines) + "\n")
 
 
+# The arm's layers. ovRig opens the work file; the asset gathers the others.
+WORK = "CyborgArm_work.usda"     # test poses, keys, tubes off for a while
+ASSET = "CyborgArm.usda"         # gathers the layers below; what a shot references
+GEO = "CyborgArm_geo.usda"       # the geometry, as the course starts
+RIG = "CyborgArm_rig.usda"       # lesson 1 adds it: controls, joints, wires, touch groups
+DEFORM = "CyborgArm_deform.usda"   # lesson 3 adds it: subsets, movers, weights, cloth, wrap
+
+
 # ---------------------------------------------------------------- lesson 1
 s = Story()
 s.add("title: Lesson 1: Controls for the arm",
-      "summary: Step into the cyborg arm in the node graph, make a rig root, then build a control and a parent constraint for the shoulder, the elbow and the wrist, each driving its joint, turn each control into a ring that wraps the part it moves, and give the elbow a test bend.",
+      "summary: See the arm's layers and add a rig layer to its asset, so the rig is kept in a file of its own. Then step into the cyborg arm in the node graph, make a rig root, and build a control and a parent constraint for the shoulder, the elbow and the wrist, each driving its joint, turn each control into a ring that wraps the part it moves, and give the elbow a test bend.",
       "run: rig",
-      "# The app opens in Rig: Graph on a scratch copy of starter/CyborgArm_start.usda.",
+      "# The app opens in Rig: Graph on a scratch copy of starter/CyborgArm_work.usda,",
+      "# the work file: its one sublayer is the asset, CyborgArm.usda, which gathers",
+      "# CyborgArm_geo.usda. The edit target starts on the work file.",
       "# Setup, not recorded: let the arm load.",
       "wait 40",
       "rec on",
@@ -136,6 +171,29 @@ s.say("First, a quick look around. ^On the left is the node graph. From what I'v
 s.add("glide 0.27 0.45 16", "hold 6")
 s.say("^And on the right is the outliner. It lists everything in the scene, and it's where I'll type in my numbers.")
 s.add("glide outliner row:CyborgArm 16", "hold 8")
+s.add("# Layers: one file for each kind of work, gathered by the asset.")
+s.say("Before I build anything, here's a habit that pros swear by. Keep each kind of work in its own file, called a layer, and gather the layers together in one asset file. ^To see this arm's layers, I switch to the Rig: Prim and Layer workspace.")
+s.workspace("$GRAPH_EMPTY", "rig.prim_layer", more=False)
+s.say("^At the top is CyborgArm_work. That's my work file, the file ovRig opened, and it's just for me.")
+s.add(f"glide layer_stack row:{WORK} 14", "hold 6")
+s.say("^Inside it is CyborgArm, the asset. It has no parts of its own. It just gathers the arm's layers, and it's the file a shot will bring in.")
+s.add(f"glide layer_stack row:{ASSET} 12", "hold 6")
+s.say("^And inside that, CyborgArm_geo holds the arm's geometry. I won't change that one at all.")
+s.add(f"glide layer_stack row:{GEO} 12", "hold 8")
+s.say("The highlighted layer is the edit target. Every change I make gets written into that file, and right now, it's the work file.")
+s.add("hold 12", f"expect tool layer_stack target={WORK}")
+s.say("Controls are part of the rig, and every shot that uses this arm should get them. So they belong in the asset, in a layer of their own. ^I tap CyborgArm to make the asset the edit target,")
+s.add(f"tap layer_stack row:{ASSET} 12", "hold 6", f"expect tool layer_stack target={ASSET}")
+s.say("^then right-click empty space, open Layers, and pick New layer. I'll call it CyborgArm_rig.")
+s.new_layer("CyborgArm_rig")
+s.say("^It goes inside the asset, on top of the geometry, and it's the edit target now. So everything I build next is saved in CyborgArm_rig.")
+s.add(f"glide layer_stack row:{RIG} 12", "hold 10")
+s.say("So here's my rule for this whole course. If it's part of the rig that every shot should get, it goes in one of the asset's layers. If I'm only testing, or animating one shot, it goes in the work file.")
+s.add("hold 20")
+s.say("^Back to the graph.")
+s.workspace("$LAYER_EMPTY", "rig.graph", more=False)
+s.say("^Up in the corner, the Edits notch always shows which layer my changes go to. A tap on it lists the layers, so I can switch from any workspace.")
+s.add("glide layer_stack badge 14", "hold 12", f"expect tool layer_stack target={RIG}")
 s.say("Right now the graph shows the top of the scene, and the whole arm is just one node. To look inside, ^I select it, right-click, and pick Node, then Enter.")
 s.enter("CyborgArm")
 s.add("hold 6")
@@ -248,7 +306,7 @@ s.value("WristCtrl", "guide:scaleX", "0.065")
 s.value("WristCtrl", "guide:scaleY", "0.045")
 s.add("hold 8")
 s.add("# A test bend, then a look at the rings posed and at rest.")
-s.say("Now the moment of truth. Avars are the values an animator actually keys. ^I select ElbowCtrl and type 45 into avars ry, the elbow's bend.")
+s.say("Now the moment of truth. Avars are the values an animator actually keys. This is only a quick test that I'll undo straight away, so I don't bother switching layers. ^I select ElbowCtrl and type 45 into avars ry, the elbow's bend.")
 s.add("tap outliner row:ElbowCtrl 12")
 s.value("ElbowCtrl", "avars:ry", "45")
 s.say("^Back to the Rig workspace to see it.")
@@ -476,7 +534,7 @@ s.add("speed 2")
 for ctrl in twelve[1:]:
     s.add(f"tap outliner row:{ctrl} 6 shift")
 s.add("speed 1", "hold 6")
-s.say("^Avars rx is a knuckle's curl. 40 on all twelve at once.")
+s.say("^Avars rx is a knuckle's curl. 40 on all twelve at once. I'll undo it right after, so it never stays in the rig layer.")
 s.value(twelve[0], "avars:rx", "40")
 s.say("^Switch to the Rig workspace to see it,")
 s.workspace("$GRAPH_EMPTY", "rig.rig")
@@ -508,7 +566,7 @@ s.write("02_fingers.story")
 # ---------------------------------------------------------------- lesson 3
 s = Story()
 s.add("title: Lesson 3: Subsets for the cord ends",
-      "summary: Switch off the round tube cords while the strips are worked on, open Subsets on the cord strips, make a point subset for the cord ends plugged into the socket, the upper arm, the forearm and the hand, with Through on to reach ends inside their jacks, then pour all four into one pins subset.",
+      "summary: Switch off the round tube cords in the work file while the strips are worked on, add a deform layer to the asset for everything that bends the cords, open Subsets on the cord strips, make a point subset for the cord ends plugged into the socket, the upper arm, the forearm and the hand, with Through on to reach ends inside their jacks, then pour all four into one pins subset.",
       "# Lesson 2 left the app in Rig: Rig, close on the open hand, turned to",
       "# look down the fingers. Setup, not recorded: its two Alt-drags",
       "# reversed and its eight lines of zoom scrolled back out (a wheel line",
@@ -532,12 +590,24 @@ s.say("Here's something I didn't get at first. Each cord is really two pieces. ^
 s.add(f"glide {TUBE_LOW} 16", "hold 10")
 s.say("Simulating thick round tubes would be slow, so the cloth works on the simple strips. At the end, the tubes get glued back on top of them.")
 s.add("hold 15")
-s.say("For now the tubes just get in the way. ^Over in the graph's outliner, I untick CordTubes to switch them off for a while.")
+s.say("For now the tubes just get in the way, so I'll switch them off for a while. That's only for me while I work, not something a shot should get, so it goes in the work file. ^I tap the Edits notch, and pick CyborgArm_work.")
+s.edits_to(WORK)
+s.say("^Then, over in the graph's outliner, I untick CordTubes.")
 s.workspace("$VIEW_EMPTY", "rig.graph", more=False)
 s.add("select CordTubes", "glide outliner row:CordTubes 12", "hold 4",
       "tap outliner check:CordTubes 10", "hold 6")
+s.add("# The deform layer: subsets, movers, weights, cloth and wrap.")
+s.say("The next few lessons are all about how the arm bends its cords: subsets, movers, weights and cloth. Every shot needs those too, but they're a different job from the controls, so they get a layer of their own in the asset. ^I clear the selection and switch to Rig: Prim and Layer.")
+s.add("glide $GRAPH_EMPTY", "click $GRAPH_EMPTY", "hold 4")
+s.workspace("$GRAPH_EMPTY", "rig.prim_layer", more=False)   # nothing selected
+s.say("^I tap the asset, CyborgArm, to make it the edit target, and add a new layer inside it called CyborgArm_deform.")
+s.add(f"tap layer_stack row:{ASSET} 12", "hold 6", f"expect tool layer_stack target={ASSET}")
+s.new_layer("CyborgArm_deform")
+s.say("^Now the asset gathers three layers: deform on top, then the rig, then the geometry. And deform is the edit target.")
+s.add(f"glide layer_stack row:{DEFORM} 12", "hold 6", f"glide layer_stack row:{RIG} 8", "hold 4",
+      f"glide layer_stack row:{GEO} 8", "hold 10")
 s.say("^Back to the Rig workspace.")
-s.workspace("$GRAPH_EMPTY", "rig.rig", more=False)   # nothing selected
+s.workspace("$LAYER_EMPTY", "rig.rig", more=False)
 s.add("glide $VIEW_EMPTY", "click $VIEW_EMPTY", "key f", "hold 8")
 s.say("And there are the strips, all in one mesh called CordStrips. ^Later on, a cloth mover will make them swing.")
 s.add(f"glide {LOW} 16", "hold 10")
@@ -628,7 +698,7 @@ def play(s, frames, after=10):
 # ---------------------------------------------------------------- lesson 4
 s = Story()
 s.add("title: Lesson 4: Cord ends that follow the arm",
-      "summary: Add a matrix mover for the shoulder, the elbow and the wrist. Wire each one to its control, turn that control to see what the mover does, then weight it from its subset so only its own cord ends ride along.",
+      "summary: Add a matrix mover for the shoulder, the elbow and the wrist. Wire each one to its control, turn that control in the work file to see what the mover does, then weight it from its subset in the deform layer so only its own cord ends ride along.",
       "# Lesson 3 left the app in Rig: Rig with Subsets open.",
       "rec on",
       "hold 8")
@@ -646,7 +716,9 @@ s.fold("CordStrips_matrix")
 s.say("^and its transform pin goes onto ShoulderCtrl. Now this mover should copy whatever the shoulder does.")
 s.wire("CordStrips_matrix", "transform", "ShoulderCtrl", check=False)
 s.add("hold 6")
-s.say("Let's test that. ^I select ShoulderCtrl in the outliner and set avars ry to 30 to raise the shoulder.")
+s.say("Let's test that. A test pose is only for me, so first ^I tap the Edits notch and switch to the work file. That way none of my tests end up in the asset.")
+s.edits_to(WORK)
+s.say("^Then I select ShoulderCtrl in the outliner and set avars ry to 30 to raise the shoulder.")
 pick(s, "ShoulderCtrl")
 s.value("ShoulderCtrl", "avars:ry", "30", old=2)
 s.add("expect value ShoulderCtrl avars:ry 30 0.01")
@@ -655,7 +727,9 @@ to_rig(s, "ShoulderCtrl")
 s.add("keep points")
 s.say("Whoa, okay. The arm lifts, but every single strip comes along with it, even the ones plugged into the socket. ^Their jacks are empty now! So that's lesson one for me: until you weight it, a matrix mover moves every point on the mesh.")
 s.add(f"glide world {SOCKET[0]} 16", "hold 30")
-s.say("I only want the upper arm's ends. Subsets is still open, so ^I select upper_arm_ends, and tap Weight with this mover.")
+s.say("I only want the upper arm's ends. Weights are part of how the arm bends its cords, so they go in the deform layer. ^Edits notch, CyborgArm_deform.")
+s.edits_to(DEFORM)
+s.say("Subsets is still open, so ^I select upper_arm_ends, and tap Weight with this mover.")
 s.add("tap subsets row:upper_arm_ends 12", "tap subsets weight:CordStrips_matrix 12", "hold 8")
 s.add("expect points moved 0.05")
 s.say("That's more like it. Only the eight ends plugged into the upper arm ride along. ^The rest of each strip stays put, and just stretches to reach them.")
@@ -673,7 +747,9 @@ s.bring("GUEST", "ElbowCtrl")
 s.say("^and drag this mover's transform pin onto it.")
 s.wire("CordStrips_matrix2", "transform", "ElbowCtrl", check=False)
 s.add("hold 6")
-s.say("^Select ElbowCtrl, and bend the elbow to 50.")
+s.say("^The test goes in the work file,")
+s.edits_to(WORK)
+s.say("^so then I select ElbowCtrl, and bend the elbow to 50.")
 pick(s, "ElbowCtrl")
 s.value("ElbowCtrl", "avars:ry", "50", old=2)
 s.add("expect value ElbowCtrl avars:ry 50 0.01")
@@ -681,7 +757,9 @@ s.say("^Back to the Rig workspace.")
 to_rig(s, "ElbowCtrl")
 s.say("Same thing as before, which I half expected this time. Until it's weighted, the new mover swings the whole mesh with the forearm.")
 s.add("hold 30")
-s.say("^Select forearm_ends, and tap Weight with the second mover.")
+s.say("^The weights go in the deform layer,")
+s.edits_to(DEFORM)
+s.say("^then I select forearm_ends, and tap Weight with the second mover.")
 s.add("tap subsets row:forearm_ends 12", "tap subsets weight:CordStrips_matrix2 12", "hold 8")
 s.say("Now the forearm's seven ends follow the forearm, and the upper arm's ends still follow the upper arm.")
 s.add("hold 30")
@@ -695,7 +773,9 @@ s.add("caption: Alt + drag: pan", "drag $PAN_SIDE_FROM $PAN_SIDE_TO 16 alt", "ho
 s.bring("GUEST", "WristCtrl")
 s.wire("CordStrips_matrix3", "transform", "WristCtrl", check=False)
 s.add("hold 6")
-s.say("^Select WristCtrl, and bend the wrist: avars rx, 30.")
+s.say("^Work file for the test,")
+s.edits_to(WORK)
+s.say("^then I select WristCtrl, and bend the wrist: avars rx, 30.")
 pick(s, "WristCtrl")
 s.value("WristCtrl", "avars:rx", "30", old=2)
 s.add("expect value WristCtrl avars:rx 30 0.01")
@@ -703,7 +783,9 @@ s.say("^Into the Rig workspace,")
 to_rig(s, "WristCtrl")
 s.say("and there goes the whole mesh again, riding along with the hand this time.")
 s.add("hold 25")
-s.say("^Select hand_ends, and tap Weight with the third mover.")
+s.say("^Deform layer for the weights,")
+s.edits_to(DEFORM)
+s.say("^then I select hand_ends, and tap Weight with the third mover.")
 s.add("tap subsets row:hand_ends 12", "tap subsets weight:CordStrips_matrix3 12", "hold 8")
 s.say("And the socket's ends don't need a mover at all, which took me a second to realise. ^The socket never moves.")
 s.add(f"glide world {SOCKET[0]} 16", "hold 12")
@@ -724,7 +806,9 @@ s.add("hold 15")
 # Lesson 4's tests left the arm posed: put it back at rest, on camera, so
 # a viewer following along starts from the same arm. With both selected,
 # one value goes to the shoulder's and the elbow's avars ry.
-s.say("First, my tests from last time left the arm bent, so I'll put it back at rest. ^In the graph, I select ShoulderCtrl in the outliner, Shift-click ElbowCtrl, and type 0 into avars ry. That sets both at once.")
+s.say("First, my tests from last time left the arm bent, so I'll put it back at rest. Those test poses are in the work file, so that's where the reset goes. ^Edits notch, CyborgArm_work.")
+s.edits_to(WORK)
+s.say("^In the graph, I select ShoulderCtrl in the outliner, Shift-click ElbowCtrl, and type 0 into avars ry. That sets both at once.")
 to_graph(s)
 pick(s, "ShoulderCtrl", 8)
 s.add("tap outliner row:ElbowCtrl 8 shift")
@@ -739,7 +823,9 @@ s.say("^And back to the Rig workspace.")
 s.workspace("$GRAPH_EMPTY", "rig.rig")
 s.add("hold 10")
 s.add("# The cloth mover.")
-s.say("^I right-click a strip, open Add operator, then Simulate, and pick Cloth.")
+s.say("The cloth is part of how the arm bends its cords, so ^edits go back to the deform layer first.")
+s.edits_to(DEFORM)
+s.say("^Then I right-click a strip, open Add operator, then Simulate, and pick Cloth.")
 add_mover(s, "simulate", "RigExecClothMover")
 s.say("It goes on after the matrix movers, so the cloth starts from wherever they've carried the ends.")
 s.add("hold 8")
@@ -780,7 +866,9 @@ s.say("^So with the arm still, the cords stay put. Home, and play.")
 to_rig(s, "CordStrips_cloth")
 play(s, 60, 12)
 s.add("# Key the elbow so the cords have something to swing from.")
-s.say("To see them swing, the arm has to move. ^In the graph, I select ElbowCtrl, and tap the Set Type next to avars ry, so what I type becomes a key.")
+s.say("To see them swing, the arm has to move. These keys are only a test, so ^they go in the work file.")
+s.edits_to(WORK)
+s.say("^In the graph, I select ElbowCtrl, and tap the Set Type next to avars ry, so what I type becomes a key.")
 to_graph(s)
 pick(s, "ElbowCtrl", 14)
 s.add("tap outliner settype:ElbowCtrl.avars:ry 10", "hold 6")
@@ -820,7 +908,9 @@ s.add("expect value CordStrips_cloth rigExec:windowFrames 144 0.5")
 s.say("It's 144: the whole 120 frame shot, plus a second to settle. ovRig set that when I added the cloth, so every frame picks up the swing right where the one before left it.")
 s.add("hold 15")
 s.add("# Damping 0.5: the cords sway on long after the elbow stops.")
-s.say("Next, damping, which sets how quickly the swing dies away. It's at 2. ^I try 0.5.")
+s.say("Next, damping, which sets how quickly the swing dies away. It's at 2. The cloth's settings belong in the deform layer, ^so I switch back to it first.")
+s.edits_to(DEFORM)
+s.say("^Then I try 0.5.")
 s.add("glide outliner value:CordStrips_cloth.inputs:damping 10", "hold 4")
 s.value("CordStrips_cloth", "inputs:damping", "0.5", old=3)
 s.add("expect value CordStrips_cloth inputs:damping 0.5 0.01")
@@ -852,7 +942,9 @@ s.say("^And that's the cloth tuned: the whole shot as its window, tether slack 0
 to_rig(s, "CordStrips_cloth")
 play(s, 119, 60)
 s.add("# The round tubes back on, wrapped to the strips.")
-s.say("Now for the part I was waiting for: getting the round tubes back. ^In the graph's outliner, I tick CordTubes to switch them on again.")
+s.say("Now for the part I was waiting for: getting the round tubes back. I switched them off in the work file, so that's where they go back on. ^Edits notch, CyborgArm_work,")
+s.edits_to(WORK)
+s.say("^then in the graph's outliner, I tick CordTubes.")
 to_graph(s)
 s.add("tap outliner check:CordTubes 12", "hold 6")
 s.say("^Back in the Rig workspace, there they are. But watch. Home, and play.")
@@ -862,7 +954,9 @@ s.say("^The tubes just sit at rest while the strips swing around underneath them
 play(s, 110, 12)
 s.say("I'm done with Subsets for now, ^so I close it to make some room.")
 s.add("tap subsets close 10", "hold 6")
-s.say("Gluing one mesh onto another is what a Wrap is for. ^I right-click a tube. There's no Wrap on its menu yet, because the tubes don't have a wrap mover.")
+s.say("Gluing one mesh onto another is what a Wrap is for. A wrap bends the cords too, ^so my edits go back to the deform layer.")
+s.edits_to(DEFORM)
+s.say("^I right-click a tube. There's no Wrap on its menu yet, because the tubes don't have a wrap mover.")
 s.add("key home", "hold 4", f"menuon {TUBE_LOW} 14 as:a_round_cord", "hold 16")
 s.say("A Wrap is a mover, like the cloth, ^so I add it the same way: Add operator, Bind, then Wrap.")
 s.add("tap menu wedge:operators.add 10", "tap menu wedge:operators.family.bind 10",
@@ -907,7 +1001,7 @@ FRONT_PLATE = "world -0.172,-0.063,1.021"   # UpperArm_FrontPlate
 FOREARM = "world -0.423,-0.035,0.996"   # Forearm_Muscle
 s = Story()
 s.add("title: Lesson 6: Touch Pose",
-      "summary: Give every control a touch group, the parts of the arm that pick it: open Touch groups from a part's menu, tap parts in, fill a group with the parts its control moves, fix a part put in the wrong group, then in Animate pick and turn the shoulder and the elbow by tapping the arm itself.",
+      "summary: Give every control a touch group, the parts of the arm that pick it, in the rig layer: open Touch groups from a part's menu, tap parts in, fill a group with the parts its control moves, fix a part put in the wrong group, then in Animate pick and turn the shoulder and the elbow by tapping the arm itself.",
       "# Lesson 5 left the app in Rig: Rig at the end of a play, with Subsets",
       "# and Wrap closed and the strips hidden. Setup, not recorded: frame 1,",
       "# nothing selected, everything framed.",
@@ -919,7 +1013,9 @@ s.add("title: Lesson 6: Touch Pose",
       "hold 8")
 s.say("So far I've picked controls from the outliner, or by their little circles. But when I'm animating, I'd much rather just grab the arm itself. That's what Touch Pose is for: tap a part, and you get the control that moves it.")
 s.add("hold 15")
-s.say("First, I have to tell ovRig which parts pick which control. Those are called touch groups. ^I right-click the shoulder's armour plate,")
+s.say("First, I have to tell ovRig which parts pick which control. Those are called touch groups. They're part of the rig every shot should get, ^so my edits go to the rig layer, CyborgArm_rig.")
+s.edits_to(RIG)
+s.say("^Now I right-click the shoulder's armour plate,")
 s.add(f"menuon {PAULDRON} 14 as:the_shoulder's_armour_plate", "hold 10")
 s.say("^and pick Touch groups.")
 s.add("tap menu row:Touch_groups 10", "hold 8", "expect tool touch_groups open=yes")
@@ -955,7 +1051,9 @@ s.add("tap touch_groups row:WristCtrl 12", "hold 20",
       "expect tool touch_groups current=WristCtrl parts=8")
 s.say("Each of these changes is a single step I can undo, like everything else. ^That's the setup done, so I close the panel.")
 s.add("tap touch_groups close 10", "hold 6", "expect tool touch_groups open=none")
-s.say("Now for the fun part. Touch Pose lives in the Animate workspace, ^so I switch over.")
+s.say("Now for the fun part: posing by touch. A pose is for a shot, not for the rig, ^so edits go to the work file,")
+s.edits_to(WORK)
+s.say("^and Touch Pose lives in the Animate workspace, so I switch over.")
 s.workspace("$VIEW_EMPTY", "animate", more=False)
 s.say("^When I move over the shoulder plate, the whole upper arm lights up. That's the group I just made.")
 s.add("step: Move the pointer over the shoulder's armour plate", f"glide {PAULDRON} 16", "hold 15")
@@ -1009,6 +1107,8 @@ s.add("glide $GRAPH_EMPTY", "click $GRAPH_EMPTY", "wait 4",
 s.say("Welcome to the last lesson! My rig is done, so let's put it to work. I'm in the graph workspace, with the outliner open down to each finger.")
 s.add("step: Right-click empty space > Workspace > Rig: Graph, and open the outliner's rows down to each finger",
       "hold 12")
+s.say("Keys for a move like this belong to a shot, not to the rig, so they go in the work file. ^The Edits notch shows that's where my edits are going already.")
+s.add("glide layer_stack badge 14", "hold 10", f"expect tool layer_stack target={WORK}")
 # (frame, control or "fingers", property, value, characters shown before)
 # The wrist dips the hand first (rx 25), then lifts it (rx -20). The other
 # way round, lifting first while the elbow and the shoulder come up, folds
@@ -1100,7 +1200,7 @@ s.say("^From here, watch each cord swing, trail behind, and settle.")
 play(s, 119, 15)
 s.say("^Every end stays plugged in the whole way through.")
 play(s, 119, 20)
-s.say("And that's my cyborg arm, fully rigged in ovRig: controls for the arm and every finger, subsets for the cord ends, matrix movers to carry them, cloth to swing the strips, a wrap so the round cords ride along, and touch groups so an animator can just grab the arm. Not bad for a beginner! Thanks for learning along with me.")
+s.say("And that's my cyborg arm, fully rigged in ovRig: controls for the arm and every finger, subsets for the cord ends, matrix movers to carry them, cloth to swing the strips, a wrap so the round cords ride along, and touch groups so an animator can just grab the arm. Not bad for a beginner! Next time, I'll use it in a shot, twice: once as a right arm, and once, flipped, as a left arm.")
 s.add("hold 40",
       "rec off",
       "# Not recorded: check the keys, at frames between them.",
@@ -1112,4 +1212,172 @@ s.add("hold 40",
       "expect value ElbowCtrl avars:ry 45 0.01",
       "key home")
 s.write("07_finale.story")
-print("wrote 7 storyboards")
+
+# ---------------------------------------------------------------- lesson 8
+# The asset in a shot, twice. Lesson 7 left the rig's layers and the work
+# file unsaved. File > Save writes every changed layer; File > New scene
+# makes Arms_shot.usda beside them and opens it. Two Xforms get a reference
+# to ./CyborgArm.usda each (its default prim, CyborgArm), so each holds the
+# whole asset: geometry, rig and deform layers, and none of the work file.
+# The rig evaluates in the asset's own space, so LeftArm's scale of -1 in X
+# makes every world matrix the right arm's with X negated: the same avar
+# values pose the two arms as mirror images. Flipping X keeps Z up, so the
+# cloth's gravity still pulls down.
+ARM_X = 0.7   # each arm's translate from the middle; the arm spans x -0.80 to 0.64 in its own space
+
+
+def arm_spot(spot, side):
+    """A lesson 6 touch spot (world x,y,z on the asset at the origin) on the
+    right arm (moved -ARM_X) or the left (flipped in X, then moved +ARM_X)."""
+    x, y, z = (float(v) for v in spot.split()[1].split(","))
+    x = x - ARM_X if side == "R" else ARM_X - x
+    return f"world {x:.3f},{y:.3f},{z:.3f}"
+
+
+def arm_path(side, ctrl):
+    """A control in one of the two arms, as checks name it by path."""
+    arm = "RightArm" if side == "R" else "LeftArm"
+    return f"{arm}/Rig/ShoulderCtrl/{ctrl}" if ctrl != "ShoulderCtrl" else f"{arm}/Rig/ShoulderCtrl"
+
+
+ELBOW = "ElbowCtrl"
+WRIST = "ElbowCtrl/WristCtrl"
+TIP = "ElbowCtrl/WristCtrl/Index/ProxCtrl/MidCtrl/TipCtrl"   # a Finger instance, in each copy
+
+
+def reference_arm(s, arm, talk):
+    """In Rig: Prim and Layer: select ARM and give it a reference to the asset."""
+    s.add(f"tap outliner row:{arm} 12", "hold 6")
+    if talk:
+        s.say("^Then I right-click empty space, open Arcs, then Add, and pick Add reference.")
+    s.add("glide $LAYER_EMPTY", "menu $LAYER_EMPTY", "tap menu wedge:composition_arcs",
+          "tap menu wedge:composition_arcs.add", "tap menu wedge:composition_arcs.add.0", "hold 8",
+          "expect tool composition_arcs form=open step=asset")
+    if talk:
+        s.say(f"It asks three things. ^First the file: ./{ASSET}, the asset, sitting next to this shot.")
+    s.add(f"typeslow ./{ASSET}", "key enter", "hold 6", "expect tool composition_arcs step=target")
+    if talk:
+        s.say("^Next, which prim in it. Left empty, I get the file's default prim, the whole arm. ^And no time offset, so Enter once more.")
+    s.add("step: Enter, Enter: no prim named, so the file's default prim, and no time offset",
+          "key enter", "hold 6", "expect tool composition_arcs step=offset", "key enter", "hold 12",
+          f"expect tool composition_arcs arcs=1 arc=reference:./{ASSET} form=none")
+
+
+def add_transform(s):
+    s.add("glide $LAYER_EMPTY", "menu $LAYER_EMPTY", "tap menu wedge:outliner.add_transform", "hold 8")
+
+
+s = Story()
+s.add("title: Lesson 8: One arm, used twice",
+      f"summary: Save the rig's layers, start a new shot, and reference the arm's asset into it twice. Move one copy to the right, and move and flip the other with a scale of -1 in X to make a left arm from the same files, geometry and all. Then pose each arm on its own with Touch Pose, and see that the shot's poses never touch the asset.",
+      "# Lesson 7 left the app in Rig: Rig at frame 1 with nothing selected,",
+      "# the edit target on the work file. Setup, not recorded: let it settle.",
+      "wait 4",
+      "key home",
+      "hold 4",
+      "rec on",
+      "hold 8")
+s.say("Welcome back! My arm is rigged, but a rig only earns its keep once it's in a shot. Today I'll bring it into a new shot twice: once as a right arm, and once, flipped, as a left arm. Same files for both.")
+s.add("hold 15")
+s.add("# Save every layer changed in lessons 1 to 7.")
+s.say("First, save. ^I right-click empty space, open File, and pick Save. That writes every layer I changed: the work file, the asset, and its rig and deform layers.")
+s.add("glide $VIEW_EMPTY", "menu $VIEW_EMPTY", "tap menu wedge:file", "tap menu wedge:file.save", "hold 10",
+      "require tool file dirty=0", "hold 8")
+s.add("# A new, empty shot beside the arm's files.")
+s.say("^Now File, New scene. It makes a new, empty scene file right beside the arm's files. ^I name it Arms_shot, and press Enter.")
+s.add("glide $VIEW_EMPTY", "menu $VIEW_EMPTY", "tap menu wedge:file", "tap menu wedge:file.new", "hold 10",
+      "tap file name 12", "typeslow Arms_shot", "key enter", "wait 20",
+      "require tool file doc=Arms_shot.usda", "hold 10")
+s.say("An empty shot. ^I'll build it in the graph.")
+s.workspace("$VIEW_EMPTY", "rig.graph", more=False)
+s.say("Each arm needs a spot to live in, and a plain transform does the job. ^Tab, Xform, RightArm,")
+s.make("NODE_D", "Xform", "RightArm")
+s.say("^and Tab, Xform, LeftArm.")
+s.make("NODE_C", "Xform", "LeftArm")
+s.add("hold 8")
+s.add("# A reference to the asset under each Xform.")
+s.say("Now the key step. A reference pulls a whole file in under a prim, and the file stays its own file. Adding one is in Rig: Prim and Layer, ^so I clear the selection and switch over.")
+s.add("glide $GRAPH_EMPTY", "click $GRAPH_EMPTY", "hold 4")
+s.workspace("$GRAPH_EMPTY", "rig.prim_layer", more=False)   # nothing selected
+s.say("^In the outliner, I select RightArm.")
+reference_arm(s, "RightArm", talk=True)
+s.say("And there's the whole arm, under RightArm. Here's the payoff from all those layers: the reference brings the asset, and with it the geometry, the rig and the deform layers. My work file isn't part of the asset, so none of my test poses or keys come along.")
+s.add("hold 20")
+s.say("^LeftArm gets the very same reference.")
+reference_arm(s, "LeftArm", talk=False)
+s.add("hold 8")
+s.add("# Place the two copies: the right moved -0.7 in X, the left moved +0.7 and flipped.")
+s.say("Right now both arms sit on top of each other, at the middle. To move one, a prim needs a transform. ^With LeftArm selected, I right-click empty space and pick Add transform. That gives it a translate, a rotate and a scale.")
+add_transform(s)
+s.say("^Translate 0.7 in X moves it to the right of the middle. Then here's the trick: ^scale minus 1, 1, 1. A scale of minus 1 flips it across X, so it becomes a mirror image of itself. That's my left arm.")
+s.value("LeftArm", "xformOp:translate", "0.7 0 0", old=20)
+s.value("LeftArm", "xformOp:scale", "-1 1 1", old=20)
+s.add("expect value /LeftArm xformOp:scale -1 0.001")
+s.say("I flip X only. If I flipped Z instead, the arm would hang upside down, and so would gravity for its cords.")
+s.add("hold 12")
+s.say("^Then RightArm: select it, Add transform, and translate minus 0.7, to the left of the middle. No flip for this one.")
+s.add("tap outliner row:RightArm 12", "hold 6")
+add_transform(s)
+s.value("RightArm", "xformOp:translate", "-0.7 0 0", old=20)
+s.add("hold 6",
+      "# The elbow's control on the right arm is where the asset's was, moved -0.7 in X,",
+      "# and the left arm's is its mirror image, a finger tip included.",
+      f"expect at {arm_path('R', ELBOW)} -1.046 0 1 0.005",
+      f"expect mirror {arm_path('R', ELBOW)} {arm_path('L', ELBOW)} 0.002",
+      f"expect mirror {arm_path('R', TIP)} {arm_path('L', TIP)} 0.002")
+s.say("^Let's have a look in the Rig workspace.")
+s.workspace("$LAYER_EMPTY", "rig.rig", more=False)
+s.say("^I tap empty space and press F to frame them both.")
+s.add("glide $VIEW_EMPTY", "click $VIEW_EMPTY", "key f", "hold 12")
+s.say("There they are! A right arm and a left arm, and they're mirror images, right down to the cords and the stand. And the flipped one isn't drawn inside out. Its surfaces still face outwards, just like the right arm's.")
+s.add("hold 30")
+s.add("# Pose each arm on its own with Touch Pose. The touch groups came with the asset.")
+s.say("Now, are these two separate rigs, or one? Let's find out with Touch Pose. A pose in this shot is for this shot only, and this shot's file is the only layer here, so that's where it goes. ^Over to the Animate workspace.")
+s.workspace("$VIEW_EMPTY", "animate", more=False)
+s.add("expect tool layer_stack target=Arms_shot.usda")
+s.say("^Over the right arm's forearm, the right forearm lights up. The touch groups came along in the rig layer.")
+s.add("step: Move the pointer over the right arm's forearm", f"glide {arm_spot(FOREARM, 'R')} 16", "hold 10")
+s.say("^A tap, and ry 60.")
+s.add(f"tap {arm_spot(FOREARM, 'R')} 6 as:the_right_arm's_forearm", "hold 8",
+      f"keep {arm_path('L', WRIST)}", f"keep {arm_path('R', WRIST)}",
+      "tap avar value:ry 12", "hold 4", "typeslow 60", "key enter", "hold 6",
+      f"expect value {arm_path('R', ELBOW)} avars:ry 60 0.01",
+      f"expect value {arm_path('L', ELBOW)} avars:ry 0 0.01",
+      f"expect moved {arm_path('R', WRIST)} 0.05",
+      f"expect same {arm_path('L', WRIST)} 0.0005")
+s.say("The right elbow bends, and the left arm doesn't budge. So each copy is a whole rig of its own.")
+s.add("hold 15")
+s.say("^Now the left forearm. A tap, and the same ry 60.")
+s.add(f"glide {arm_spot(FOREARM, 'L')} 12", "hold 4",
+      f"tap {arm_spot(FOREARM, 'L')} 6 as:the_left_arm's_forearm", "hold 8",
+      "tap avar value:ry 12", "hold 4", "typeslow 60", "key enter", "hold 6",
+      f"expect value {arm_path('L', ELBOW)} avars:ry 60 0.01",
+      f"expect mirror {arm_path('R', WRIST)} {arm_path('L', WRIST)} 0.002")
+s.say("The same number gives the mirror image: both forearms lift up and in, like a real pair of arms. That's what an animator wants from a left arm.")
+s.add("hold 20")
+s.say("^The shoulders work the same way. The right one first, ry 30,")
+s.add(f"glide {arm_spot(PAULDRON, 'R')} 12", "hold 4",
+      f"tap {arm_spot(PAULDRON, 'R')} 6 as:the_right_arm's_shoulder_plate", "hold 8",
+      "tap avar value:ry 12", "hold 4", "typeslow 30", "key enter", "hold 6",
+      f"expect value {arm_path('R', 'ShoulderCtrl')} avars:ry 30 0.01",
+      f"expect value {arm_path('L', 'ShoulderCtrl')} avars:ry 0 0.01")
+s.say("^and then the left, ry 30.")
+s.add(f"glide {arm_spot(PAULDRON, 'L')} 12", "hold 4",
+      f"tap {arm_spot(PAULDRON, 'L')} 6 as:the_left_arm's_shoulder_plate", "hold 8",
+      "tap avar value:ry 12", "hold 4", "typeslow 30", "key enter", "hold 6",
+      f"expect value {arm_path('L', 'ShoulderCtrl')} avars:ry 30 0.01",
+      f"expect mirror {arm_path('R', WRIST)} {arm_path('L', WRIST)} 0.002",
+      f"expect mirror {arm_path('R', TIP)} {arm_path('L', TIP)} 0.002")
+s.say("Two arms, one pose, mirrored.")
+s.add("hold 20")
+s.add("# The poses are in the shot's file; the asset's layers are untouched.")
+s.say("Last, ^I save the shot. File, Save.")
+s.add("glide $VIEW_EMPTY", "menu $VIEW_EMPTY", "tap menu wedge:file", "tap menu wedge:file.save", "hold 10",
+      "require tool file dirty=0")
+s.say("^The Edits notch says Arms_shot. Every pose went into the shot's own file, and the arm's files stay exactly as I saved them. Any other shot can reference the same arm, as many times as it likes.")
+s.add("glide layer_stack badge 14", "hold 20")
+s.say("And that's the whole course: a cyborg arm rigged from scratch in ovRig, with controls, finger classes, cord subsets, movers, cloth, a wrap and touch groups, kept in tidy layers so it drops into any shot as a right arm or a left one. Not bad for a beginner! Thanks for learning along with me.")
+s.add("hold 40",
+      "rec off")
+s.write("08_two_arms.story")
+print("wrote 8 storyboards")

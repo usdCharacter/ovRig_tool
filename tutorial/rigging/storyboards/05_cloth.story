@@ -6,7 +6,14 @@ rec on
 hold 8
 say: Welcome back! The cord ends follow the arm now. Today I'm trying a cloth mover, to make the rest of each strip hang and swing, and then I'll tune how it settles.
 hold 15
-say: First, my tests from last time left the arm bent, so I'll put it back at rest. ^In the graph, I select ShoulderCtrl in the outliner, Shift-click ElbowCtrl, and type 0 into avars ry. That sets both at once.
+say: First, my tests from last time left the arm bent, so I'll put it back at rest. Those test poses are in the work file, so that's where the reset goes. ^Edits notch, CyborgArm_work.
+tap layer_stack badge 12
+hold 6
+expect tool layer_stack picker=open
+tap layer_stack pick:CyborgArm_work.usda 10
+hold 6
+expect tool layer_stack target=CyborgArm_work.usda picker=none
+say: ^In the graph, I select ShoulderCtrl in the outliner, Shift-click ElbowCtrl, and type 0 into avars ry. That sets both at once.
 glide $VIEW_EMPTY
 menu $VIEW_EMPTY
 tap menu wedge:workspace
@@ -38,7 +45,14 @@ tap menu wedge:workspace.rig.rig
 hold 10
 hold 10
 # The cloth mover.
-say: ^I right-click a strip, open Add operator, then Simulate, and pick Cloth.
+say: The cloth is part of how the arm bends its cords, so ^edits go back to the deform layer first.
+tap layer_stack badge 12
+hold 6
+expect tool layer_stack picker=open
+tap layer_stack pick:CyborgArm_deform.usda 10
+hold 6
+expect tool layer_stack target=CyborgArm_deform.usda picker=none
+say: ^Then I right-click a strip, open Add operator, then Simulate, and pick Cloth.
 menuon world -0.011,0.060,0.243 14 as:a_cord_strip
 tap menu wedge:operators.add
 tap menu wedge:operators.family.simulate
@@ -118,7 +132,14 @@ hold 4
 play 60
 hold 12
 # Key the elbow so the cords have something to swing from.
-say: To see them swing, the arm has to move. ^In the graph, I select ElbowCtrl, and tap the Set Type next to avars ry, so what I type becomes a key.
+say: To see them swing, the arm has to move. These keys are only a test, so ^they go in the work file.
+tap layer_stack badge 12
+hold 6
+expect tool layer_stack picker=open
+tap layer_stack pick:CyborgArm_work.usda 10
+hold 6
+expect tool layer_stack target=CyborgArm_work.usda picker=none
+say: ^In the graph, I select ElbowCtrl, and tap the Set Type next to avars ry, so what I type becomes a key.
 glide $VIEW_EMPTY
 menu $VIEW_EMPTY
 tap menu wedge:workspace
@@ -198,7 +219,14 @@ expect value CordStrips_cloth rigExec:windowFrames 144 0.5
 say: It's 144: the whole 120 frame shot, plus a second to settle. ovRig set that when I added the cloth, so every frame picks up the swing right where the one before left it.
 hold 15
 # Damping 0.5: the cords sway on long after the elbow stops.
-say: Next, damping, which sets how quickly the swing dies away. It's at 2. ^I try 0.5.
+say: Next, damping, which sets how quickly the swing dies away. It's at 2. The cloth's settings belong in the deform layer, ^so I switch back to it first.
+tap layer_stack badge 12
+hold 6
+expect tool layer_stack picker=open
+tap layer_stack pick:CyborgArm_deform.usda 10
+hold 6
+expect tool layer_stack target=CyborgArm_deform.usda picker=none
+say: ^Then I try 0.5.
 glide outliner value:CordStrips_cloth.inputs:damping 10
 hold 4
 tap outliner value:CordStrips_cloth.inputs:damping
@@ -281,7 +309,14 @@ hold 4
 play 119
 hold 60
 # The round tubes back on, wrapped to the strips.
-say: Now for the part I was waiting for: getting the round tubes back. ^In the graph's outliner, I tick CordTubes to switch them on again.
+say: Now for the part I was waiting for: getting the round tubes back. I switched them off in the work file, so that's where they go back on. ^Edits notch, CyborgArm_work,
+tap layer_stack badge 12
+hold 6
+expect tool layer_stack picker=open
+tap layer_stack pick:CyborgArm_work.usda 10
+hold 6
+expect tool layer_stack target=CyborgArm_work.usda picker=none
+say: ^then in the graph's outliner, I tick CordTubes.
 glide $VIEW_EMPTY
 menu $VIEW_EMPTY
 tap menu wedge:workspace
@@ -308,7 +343,14 @@ hold 12
 say: I'm done with Subsets for now, ^so I close it to make some room.
 tap subsets close 10
 hold 6
-say: Gluing one mesh onto another is what a Wrap is for. ^I right-click a tube. There's no Wrap on its menu yet, because the tubes don't have a wrap mover.
+say: Gluing one mesh onto another is what a Wrap is for. A wrap bends the cords too, ^so my edits go back to the deform layer.
+tap layer_stack badge 12
+hold 6
+expect tool layer_stack picker=open
+tap layer_stack pick:CyborgArm_deform.usda 10
+hold 6
+expect tool layer_stack target=CyborgArm_deform.usda picker=none
+say: ^I right-click a tube. There's no Wrap on its menu yet, because the tubes don't have a wrap mover.
 key home
 hold 4
 menuon world -0.019,0.050,0.254 14 as:a_round_cord

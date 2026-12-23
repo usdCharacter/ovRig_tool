@@ -1,5 +1,5 @@
 title: Lesson 3: Subsets for the cord ends
-summary: Switch off the round tube cords while the strips are worked on, open Subsets on the cord strips, make a point subset for the cord ends plugged into the socket, the upper arm, the forearm and the hand, with Through on to reach ends inside their jacks, then pour all four into one pins subset.
+summary: Switch off the round tube cords in the work file while the strips are worked on, add a deform layer to the asset for everything that bends the cords, open Subsets on the cord strips, make a point subset for the cord ends plugged into the socket, the upper arm, the forearm and the hand, with Through on to reach ends inside their jacks, then pour all four into one pins subset.
 # Lesson 2 left the app in Rig: Rig, close on the open hand, turned to
 # look down the fingers. Setup, not recorded: its two Alt-drags
 # reversed and its eight lines of zoom scrolled back out (a wheel line
@@ -27,7 +27,14 @@ glide world -0.019,0.050,0.254 16
 hold 10
 say: Simulating thick round tubes would be slow, so the cloth works on the simple strips. At the end, the tubes get glued back on top of them.
 hold 15
-say: For now the tubes just get in the way. ^Over in the graph's outliner, I untick CordTubes to switch them off for a while.
+say: For now the tubes just get in the way, so I'll switch them off for a while. That's only for me while I work, not something a shot should get, so it goes in the work file. ^I tap the Edits notch, and pick CyborgArm_work.
+tap layer_stack badge 12
+hold 6
+expect tool layer_stack picker=open
+tap layer_stack pick:CyborgArm_work.usda 10
+hold 6
+expect tool layer_stack target=CyborgArm_work.usda picker=none
+say: ^Then, over in the graph's outliner, I untick CordTubes.
 glide $VIEW_EMPTY
 menu $VIEW_EMPTY
 tap menu wedge:workspace
@@ -38,9 +45,40 @@ glide outliner row:CordTubes 12
 hold 4
 tap outliner check:CordTubes 10
 hold 6
-say: ^Back to the Rig workspace.
+# The deform layer: subsets, movers, weights, cloth and wrap.
+say: The next few lessons are all about how the arm bends its cords: subsets, movers, weights and cloth. Every shot needs those too, but they're a different job from the controls, so they get a layer of their own in the asset. ^I clear the selection and switch to Rig: Prim and Layer.
+glide $GRAPH_EMPTY
+click $GRAPH_EMPTY
+hold 4
 glide $GRAPH_EMPTY
 menu $GRAPH_EMPTY
+tap menu wedge:workspace
+tap menu wedge:workspace.rig.prim_layer
+hold 10
+say: ^I tap the asset, CyborgArm, to make it the edit target, and add a new layer inside it called CyborgArm_deform.
+tap layer_stack row:CyborgArm.usda 12
+hold 6
+expect tool layer_stack target=CyborgArm.usda
+glide $LAYER_EMPTY
+menu $LAYER_EMPTY
+tap menu wedge:layer_stack
+tap menu wedge:layer_stack.new
+hold 8
+expect tool layer_stack form=open
+typeslow CyborgArm_deform
+key enter
+hold 10
+expect tool layer_stack target=CyborgArm_deform.usda form=none
+say: ^Now the asset gathers three layers: deform on top, then the rig, then the geometry. And deform is the edit target.
+glide layer_stack row:CyborgArm_deform.usda 12
+hold 6
+glide layer_stack row:CyborgArm_rig.usda 8
+hold 4
+glide layer_stack row:CyborgArm_geo.usda 8
+hold 10
+say: ^Back to the Rig workspace.
+glide $LAYER_EMPTY
+menu $LAYER_EMPTY
 tap menu wedge:workspace
 tap menu wedge:workspace.rig.rig
 hold 10
