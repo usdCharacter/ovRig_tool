@@ -281,10 +281,10 @@ pub struct Viewport {
     /// The time the renderer shows that animation at, in time codes, and how
     /// many of them a second has.
     stage_time: Option<(f64, f64)>,
-    /// The next frame writes the pose again. A pose written in the frame
-    /// that opened or reloaded the stage lands together with the stage, and
-    /// ovrtx has drawn the meshes under it in a lighter grey until the next.
-    settle: bool,
+    /// How many of the next frames write the pose again
+    /// ([`settle_pose`](Self::settle_pose)), after a stage was opened or
+    /// reloaded.
+    settle: u8,
     /// The camera.
     pub camera: OrbitCamera,
     /// Pane rectangle in window pixels.
@@ -342,6 +342,24 @@ fn select_mode(device: PointerDevice, modifiers: Modifiers) -> SelectMode {
     }
 }
 
+/// The frames that write the pose again after a stage was read; even, so
+/// that the last of them writes it exact.
+const SETTLE_FRAMES: u8 = 4;
+
+/// Moves the first of `points` by a ten-thousandth of what they span, or as
+/// little as its own size lets it: enough to differ, too little to see.
+fn move_by_a_hair(points: &mut [f32]) {
+    let mut low = f32::INFINITY;
+    let mut high = f32::NEG_INFINITY;
+    for x in points.iter().step_by(3) {
+        low = low.min(*x);
+        high = high.max(*x);
+    }
+    if let Some(x) = points.first_mut() {
+        *x += (1e-4 * (high - low)).max(1e-6 * x.abs()).max(1e-6);
+    }
+}
+
 impl Viewport {
     /// A viewport drawing through `renderer`.
     pub fn new(renderer: Box<dyn Renderer>, width: u32, height: u32) -> Viewport {
@@ -351,7 +369,7 @@ impl Viewport {
             shown_primvars: HashMap::new(),
             moving: None,
             stage_time: None,
-            settle: false,
+            settle: 0,
             camera: OrbitCamera::default(),
             rect: Rect::from_xywh(0.0, 0.0, width as f32, height as f32),
             menu: None,
@@ -522,13 +540,37 @@ impl Viewport {
         self.shown_primvars
             .retain(|(id, _), _| scene.prim_info(*id).is_some());
         self.rewrite_shown_pose(time);
-        self.settle = true;
+        self.settle = SETTLE_FRAMES;
     }
 
     /// Writes the pose shown so far over what a reload or another stage time
     /// put back.
     fn rewrite_shown_pose(&mut self, time: f64) {
-        let shown = PosePacket {
+        let shown = self.shown_pose(time);
+        self.rewrite_pose(&shown);
+    }
+
+    /// Has a renderer that just read the stage light the posed meshes by
+    /// their pose. A pose writes points and no normals. Going by what it
+    /// draws, ovrtx makes a mesh's normals from its points once those change,
+    /// but lights one it has just read by the normals on the stage, which
+    /// belong to the mesh at rest, and the same points written again are no
+    /// change to it. So the frames after a read write the pose with one point
+    /// of each mesh moved by a hair, then as it is, and so once more; the
+    /// last write is exact.
+    fn settle_pose(&mut self, time: f64) {
+        self.settle -= 1;
+        let mut shown = self.shown_pose(time);
+        if self.settle % 2 == 1 {
+            for (_, points) in &mut shown.points {
+                move_by_a_hair(points);
+            }
+        }
+        self.rewrite_pose(&shown);
+    }
+
+    fn shown_pose(&self, time: f64) -> PosePacket {
+        PosePacket {
             generation: self.renderer.published_generation().unwrap_or_default(),
             time,
             xforms: self.view.world.iter().map(|(id, m)| (*id, *m)).collect(),
@@ -538,8 +580,11 @@ impl Viewport {
                 .map(|(id, p)| (*id, p.clone()))
                 .collect(),
             primvars: self.shown_primvars.values().cloned().collect(),
-        };
-        if let Err(error) = self.renderer.rewrite_pose(&shown) {
+        }
+    }
+
+    fn rewrite_pose(&mut self, shown: &PosePacket) {
+        if let Err(error) = self.renderer.rewrite_pose(shown) {
             eprintln!("ovrig: the renderer did not take the shown pose again: {error}");
         }
     }
@@ -1200,7 +1245,9 @@ impl Viewport {
             self.bind_new_paths(scene, ids.into_iter())?;
             let first = self.renderer.published_generation().is_none();
             self.renderer.publish_pose(pose)?;
-            self.settle = first && self.renderer.reads_own_stage();
+            if first && self.renderer.reads_own_stage() {
+                self.settle = SETTLE_FRAMES;
+            }
             if moved {
                 self.write_still_points(pose)?;
             }
@@ -1212,7 +1259,9 @@ impl Viewport {
             if self.frame_first_pose && self.frame_all(scene) {
                 self.frame_first_pose = false;
             }
-        } else if moved || std::mem::take(&mut self.settle) {
+        } else if self.settle > 0 {
+            self.settle_pose(session.time());
+        } else if moved {
             self.rewrite_shown_pose(session.time());
         }
         // Before the ghosts and the heat: a renderer that reads the stage
@@ -1938,16 +1987,42 @@ mod tests {
         let mut session = Session::new(scene.time_range());
         let (mut viewport, own) = own_stage_viewport();
         viewport.frame(&mut scene, &mut session).unwrap();
+        // The demo's poses hold no points: a mesh of the test's own stands
+        // among those shown.
+        let mesh = viewport.view.world.keys().next().copied().unwrap();
+        let at = vec![2.0_f32, 0.0, 0.0, 4.0, 0.0, 0.0, 4.0, 1.0, 0.0];
+        viewport.shown_points.insert(mesh, at.clone());
+        let drawn = |own: &Arc<Mutex<OwnStage>>| {
+            let pose = own.lock().unwrap().posed.clone().unwrap();
+            pose.points.iter().find(|(id, _)| *id == mesh).cloned()
+        };
         let first = own.lock().unwrap().clone();
-        let posed = first.posed.clone().unwrap();
-        assert!(!posed.xforms.is_empty());
+        assert!(!first.posed.unwrap().xforms.is_empty());
         assert_eq!(first.poses, 1);
-        // The pose that came with the stage is written once more, and then
-        // no more.
-        for _ in 0..3 {
-            viewport.frame(&mut scene, &mut session).unwrap();
-        }
-        assert_eq!(own.lock().unwrap().poses, 2);
+        // Each write over a stage just read differs from the one before, or
+        // ovrtx keeps the light it gave the mesh at rest; none is off by as
+        // much as could be seen, the last not at all, and then they stop.
+        let settles = |viewport: &mut Viewport,
+                       scene: &mut NullScene,
+                       session: &mut Session,
+                       mut last: Vec<f32>| {
+            let before = own.lock().unwrap().poses;
+            for _ in 0..SETTLE_FRAMES {
+                viewport.frame(scene, session).unwrap();
+                let (_, now) = drawn(&own).unwrap();
+                assert_ne!(now, last);
+                assert!(now.iter().zip(&at).all(|(a, b)| (a - b).abs() < 1e-3));
+                last = now;
+            }
+            assert_eq!(last, at);
+            for _ in 0..3 {
+                viewport.frame(scene, session).unwrap();
+            }
+            assert_eq!(own.lock().unwrap().poses, before + u64::from(SETTLE_FRAMES));
+            assert_eq!(drawn(&own).unwrap().1, at);
+        };
+        settles(&mut viewport, &mut scene, &mut session, at.clone());
+        let posed = own.lock().unwrap().posed.clone().unwrap();
         // A muted layer has the stage read again: the pose, the points and
         // the shader's values it lost are back in the same frame.
         scene.set_layer_muted(1, true).unwrap();
@@ -1963,10 +2038,18 @@ mod tests {
             (pose.xforms, pose.points, pose.primvars)
         };
         assert_eq!(sorted(again), sorted(posed));
-        for _ in 0..3 {
-            viewport.frame(&mut scene, &mut session).unwrap();
+        settles(&mut viewport, &mut scene, &mut session, at.clone());
+    }
+
+    #[test]
+    fn a_hair_differs_at_any_size() {
+        for (x, span) in [(0.0_f32, 0.0_f32), (0.0, 8.0), (1e6, 1e-3), (-3e7, 0.0)] {
+            let mut points = [x, 0.0, 0.0, x + span, 0.0, 0.0];
+            move_by_a_hair(&mut points);
+            assert_ne!(points[0], x);
+            assert!((points[0] - x).abs() <= 1e-4 * span + 2e-6 * x.abs() + 1e-6);
         }
-        assert_eq!(own.lock().unwrap().poses, after.poses + 1);
+        move_by_a_hair(&mut []);
     }
 
     #[test]
