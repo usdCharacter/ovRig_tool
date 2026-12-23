@@ -1403,10 +1403,11 @@ pub struct NullScene {
     pub locked: Vec<usize>,
     /// What [`Scene::moving_prims`] answers.
     pub moving: Vec<PathId>,
+    /// What [`Scene::poll_changes`] answers next.
+    pub changes: Vec<Change>,
     saves: u32,
     undo: Vec<(String, Snapshot)>,
     redo: Vec<(String, Snapshot)>,
-    changes: Vec<Change>,
     rig: PathId,
     movers: Vec<MoverInfo>,
     overrides: HashMap<PathId, Vec<f64>>,

@@ -28,6 +28,15 @@ HasClips(const UsdPrim &prim)
     return prim.HasAuthoredMetadata(UsdTokens->clips);
 }
 
+// Whether a property is one of the rigs' own: what they make of it reaches the
+// view as poses.
+bool
+IsRigName(const std::string &name)
+{
+    return TfStringStartsWith(name, "avars:") ||
+           TfStringStartsWith(name, "rigExec:");
+}
+
 // With `clips`, value clips may move an attribute no layer names.
 bool
 Moves(const UsdPrim &prim, bool clips)
@@ -36,9 +45,7 @@ Moves(const UsdPrim &prim, bool clips)
         clips ? prim.GetAttributes() : prim.GetAuthoredAttributes();
     return std::any_of(attributes.begin(), attributes.end(),
                        [](const UsdAttribute &attr) {
-                           const std::string &name = attr.GetName().GetString();
-                           return !TfStringStartsWith(name, "avars:") &&
-                                  !TfStringStartsWith(name, "rigExec:") &&
+                           return !IsRigName(attr.GetName().GetString()) &&
                                   attr.ValueMightBeTimeVarying();
                        });
 }
@@ -61,13 +68,27 @@ MovesUnder(const UsdPrim &prim, bool clips)
 
 } // namespace
 
+bool
+DrawnByItself(const UsdStageRefPtr &stage, const SdfPath &property)
+{
+    const std::string &name = property.GetName();
+    if (!property.IsPropertyPath() || IsRigName(name) ||
+        TfStringStartsWith(name, "ui:")) {
+        return false;
+    }
+    const UsdPrim prim = stage->GetPrimAtPath(property.GetPrimPath());
+    return prim && !IsRigPrim(prim);
+}
+
 void
 MovingPrims::Changed(const SdfPath &path, bool below)
 {
     if (_all) {
         return;
     }
-    const SdfPath prim = path.GetPrimPath();
+    // The root's own path has no prim path: a layer muted, heard again or
+    // added that holds the root prims is named by it.
+    const SdfPath prim = path.GetAbsoluteRootOrPrimPath();
     if (_changed.size() >= kMostChanged ||
         (below && prim == SdfPath::AbsoluteRootPath())) {
         _all = true;

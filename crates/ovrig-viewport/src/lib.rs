@@ -19,8 +19,8 @@ use ovrig_render::{PickTicket, Renderer};
 use ovrig_scene::Scene;
 use ovrig_types::math::{self, Vec3};
 use ovrig_types::{
-    Buttons, Camera, Matrix4, Modifiers, PathId, PointerDevice, PosePacket, Primvar, Rect, Result,
-    Rgba, Status, Vec2,
+    Buttons, Camera, ChangeKind, Matrix4, Modifiers, PathId, PointerDevice, PosePacket, Primvar,
+    Rect, Result, Rgba, Status, Vec2,
 };
 use std::collections::{HashMap, HashSet};
 use view_cube::ViewCube;
@@ -285,6 +285,9 @@ pub struct Viewport {
     /// ([`settle_pose`](Self::settle_pose)), after a stage was opened or
     /// reloaded.
     settle: u8,
+    /// Whether a value drawn as authored changed since a renderer with a USD
+    /// of its own last read the stage.
+    unread: bool,
     /// The camera.
     pub camera: OrbitCamera,
     /// Pane rectangle in window pixels.
@@ -346,6 +349,10 @@ fn select_mode(device: PointerDevice, modifiers: Modifiers) -> SelectMode {
 /// that the last of them writes it exact.
 const SETTLE_FRAMES: u8 = 4;
 
+/// How far beside the time on show another time is told, in time codes: too
+/// little to see.
+const HAIR_OF_A_FRAME: f64 = 1e-3;
+
 /// Moves the first of `points` by a ten-thousandth of what they span, or as
 /// little as its own size lets it: enough to differ, too little to see.
 fn move_by_a_hair(points: &mut [f32]) {
@@ -370,6 +377,7 @@ impl Viewport {
             moving: None,
             stage_time: None,
             settle: 0,
+            unread: false,
             camera: OrbitCamera::default(),
             rect: Rect::from_xywh(0.0, 0.0, width as f32, height as f32),
             menu: None,
@@ -483,7 +491,10 @@ impl Viewport {
     /// files from disk and so never sees an edit held here: when prims come
     /// or go or the layers change it is handed the whole stage flattened,
     /// and then the pose shown so far, which the reload put back to rest.
-    /// Values alone it does not get: a drag's commit would cost a reload.
+    /// A rig's values it does not get, since the poses carry what they do; a
+    /// value drawn as authored, such as a visibility, it gets the same way
+    /// once a frame brings no other, so that a value being dragged does not
+    /// cost a reload a frame.
     fn notify_renderer(
         &mut self,
         scene: &mut dyn Scene,
@@ -492,18 +503,21 @@ impl Viewport {
     ) {
         let structural = changes
             .iter()
-            .any(|change| change.kind != ovrig_types::ChangeKind::Values);
+            .any(|change| !matches!(change.kind, ChangeKind::Values | ChangeKind::Drawn));
         if self.renderer.reads_own_stage() {
             // A rig recompiled alone changes no prim the renderer draws: its
             // outputs come with the poses.
-            let reshaped = changes.iter().any(|change| {
-                matches!(
-                    change.kind,
-                    ovrig_types::ChangeKind::Structure | ovrig_types::ChangeKind::Layers
-                )
-            });
-            if reshaped {
+            let reshaped = changes
+                .iter()
+                .any(|change| matches!(change.kind, ChangeKind::Structure | ChangeKind::Layers));
+            let drawn = changes
+                .iter()
+                .any(|change| change.kind == ChangeKind::Drawn);
+            if reshaped || (self.unread && !drawn) {
                 self.reload_renderer_stage(scene, time);
+                self.unread = false;
+            } else {
+                self.unread |= drawn;
             }
             return;
         }
@@ -519,8 +533,10 @@ impl Viewport {
         }
     }
 
-    /// Hands a renderer with a USD of its own the stage as it is now, and
-    /// writes the shown pose back over it.
+    /// Hands a renderer with a USD of its own the stage as it is now, has it
+    /// show the time on show and writes the shown pose back over it. What it
+    /// was told of the time went with the stage it had: some of what it reads
+    /// comes in at the time it was opened at and some at its default.
     fn reload_renderer_stage(&mut self, scene: &mut dyn Scene, time: f64) {
         let reloaded = scene
             .flattened_text()
@@ -531,6 +547,12 @@ impl Viewport {
         }
         self.ghosts.reloaded();
         self.heat.reloaded();
+        // First beside the time it was opened at, which it may take for no
+        // news (`settle_pose`).
+        self.stage_time = None;
+        if self.show_stage_time(scene, time + HAIR_OF_A_FRAME) {
+            self.show_stage_time(scene, time);
+        }
         // The prims an edit took away stay out of what is shown.
         self.view
             .world
@@ -558,10 +580,19 @@ impl Viewport {
     /// change to it. So the frames after a read write the pose with one point
     /// of each mesh moved by a hair, then as it is, and so once more; the
     /// last write is exact.
+    ///
+    /// The stage's own animation needs the same: opened at a time, ovstage
+    /// reads some of it, a cylinder's height, at its default, and a time that
+    /// is the one it was opened at may be no change to it either.
     fn settle_pose(&mut self, time: f64) {
         self.settle -= 1;
+        let aside = self.settle % 2 == 1;
+        if let Some((at, per_second)) = self.stage_time {
+            let at = if aside { at + HAIR_OF_A_FRAME } else { at };
+            self.tell_stage_time(at, per_second);
+        }
         let mut shown = self.shown_pose(time);
-        if self.settle % 2 == 1 {
+        if aside {
             for (_, points) in &mut shown.points {
                 move_by_a_hair(points);
             }
@@ -628,6 +659,11 @@ impl Viewport {
             return false;
         }
         self.stage_time = Some((time, per_second));
+        self.tell_stage_time(time, per_second)
+    }
+
+    fn tell_stage_time(&mut self, time: f64, per_second: f64) -> bool {
+        let moving = self.moving.as_deref().unwrap_or_default();
         if let Err(error) = self.renderer.set_stage_time(time, per_second, moving) {
             eprintln!("ovrig: the renderer did not take the stage's time: {error}");
             return false;
@@ -1267,16 +1303,16 @@ impl Viewport {
         // Before the ghosts and the heat: a renderer that reads the stage
         // again starts their layers over, and the same frame fills them.
         let changes = scene.poll_changes();
-        if !changes.is_empty() {
+        if !changes.is_empty() || self.unread {
             if let Some(pose) = &pose {
                 self.shown_points.extend(pose.points.iter().cloned());
             }
-            // What an edit animates is read at the time on show: the
-            // renderer has not been told it while nothing moved.
             self.moving = None;
-            let moved = self.show_stage_time(scene, session.time());
             self.notify_renderer(scene, &changes, session.time());
-            if moved {
+            // What an edit animates is read at the time on show: the
+            // renderer has not been told it while nothing moved. One that
+            // read the stage again just was.
+            if self.show_stage_time(scene, session.time()) {
                 self.rewrite_shown_pose(session.time());
             }
             session.changes.push(changes);
@@ -2075,16 +2111,77 @@ mod tests {
                 }],
             })
             .unwrap();
-        viewport.frame(&mut scene, &mut session).unwrap();
-        assert_eq!(own.lock().unwrap().seconds, [5.0 / fps]);
-        assert!(own.lock().unwrap().posed.is_some());
-        viewport.frame(&mut scene, &mut session).unwrap();
+        // The renderer has just read the stage at the time it stood at,
+        // which was another, and some of it at its default: it is told the
+        // time beside the one on show and then that one, now and over the
+        // frames after, the last time exactly.
+        let settles =
+            |viewport: &mut Viewport, scene: &mut NullScene, session: &mut Session, at: f64| {
+                for _ in 0..=SETTLE_FRAMES + 3 {
+                    viewport.frame(scene, session).unwrap();
+                    assert!(own.lock().unwrap().posed.is_some());
+                }
+                let told = std::mem::take(&mut own.lock().unwrap().seconds);
+                assert_eq!(told.len(), 2 + usize::from(SETTLE_FRAMES));
+                assert_ne!(told[0], at / fps);
+                assert_eq!(told[1], at / fps);
+                assert!(told.iter().all(|s| (s - at / fps).abs() < 1e-3));
+                assert!(told.windows(2).all(|pair| pair[0] != pair[1]));
+                assert_eq!(*told.last().unwrap(), at / fps);
+            };
+        settles(&mut viewport, &mut scene, &mut session, 5.0);
         session.set_time(12.0);
         viewport.frame(&mut scene, &mut session).unwrap();
         viewport.frame(&mut scene, &mut session).unwrap();
         let after = own.lock().unwrap().clone();
-        assert_eq!(after.seconds, [5.0 / fps, 12.0 / fps]);
+        assert_eq!(after.seconds, [12.0 / fps]);
         assert!(after.posed.is_some());
+        own.lock().unwrap().seconds.clear();
+        // Read again with the time where it was, it is told it again: the
+        // reload left some of the stage at its default.
+        scene.set_layer_muted(1, true).unwrap();
+        settles(&mut viewport, &mut scene, &mut session, 12.0);
+        // Nothing moves while the layer with the animation is muted, whatever
+        // the time; heard again, it is shown at the time on show.
+        let ball = std::mem::take(&mut scene.moving);
+        scene.set_layer_muted(1, false).unwrap();
+        viewport.frame(&mut scene, &mut session).unwrap();
+        session.set_time(20.0);
+        viewport.frame(&mut scene, &mut session).unwrap();
+        assert!(own.lock().unwrap().seconds.is_empty());
+        scene.moving = ball;
+        scene.set_layer_muted(1, true).unwrap();
+        settles(&mut viewport, &mut scene, &mut session, 20.0);
+    }
+
+    #[test]
+    fn a_value_drawn_as_authored_has_the_stage_read_again() {
+        let mut scene = NullScene::new();
+        let mut session = Session::new(scene.time_range());
+        let (mut viewport, own) = own_stage_viewport();
+        viewport.frame(&mut scene, &mut session).unwrap();
+        let mut frame = |kinds: &[ChangeKind]| {
+            let prim = scene.path_id("/Model/Body").unwrap();
+            scene
+                .changes
+                .extend(kinds.iter().map(|&kind| ovrig_types::Change { kind, prim }));
+            viewport.frame(&mut scene, &mut session).unwrap();
+            own.lock().unwrap().reloads
+        };
+        // A rig's values come with its poses.
+        assert_eq!(frame(&[ChangeKind::Values]), 0);
+        assert_eq!(frame(&[]), 0);
+        // One being dragged waits for the first frame without another; what
+        // a rig does meanwhile does not hold it up.
+        for _ in 0..5 {
+            assert_eq!(frame(&[ChangeKind::Values, ChangeKind::Drawn]), 0);
+        }
+        assert_eq!(frame(&[ChangeKind::Values]), 1);
+        assert_eq!(frame(&[]), 1);
+        // A stage read again for another reason has it.
+        assert_eq!(frame(&[ChangeKind::Drawn]), 1);
+        assert_eq!(frame(&[ChangeKind::Drawn, ChangeKind::Structure]), 2);
+        assert_eq!(frame(&[]), 2);
     }
 
     #[test]

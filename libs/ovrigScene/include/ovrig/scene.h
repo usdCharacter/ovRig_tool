@@ -2285,7 +2285,8 @@ typedef enum ovrig_change_kind {
     OVRIG_CHANGE_VALUE = 0,     /* attribute values only */
     OVRIG_CHANGE_STRUCTURE = 1, /* prims, properties, arcs, topology */
     OVRIG_CHANGE_RIG = 2,       /* a rig recompiled */
-    OVRIG_CHANGE_LAYERS = 3     /* layer stack, muting, edit target */
+    OVRIG_CHANGE_LAYERS = 3,    /* layer stack, muting, edit target */
+    OVRIG_CHANGE_DRAWN = 4      /* a value drawn as authored, no rig's */
 } ovrig_change_kind_t;
 
 typedef struct ovrig_change {

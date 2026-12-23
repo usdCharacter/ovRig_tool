@@ -2601,6 +2601,9 @@ pub enum ChangeKind {
     Rig = 2,
     /// The layer stack, muting or edit target changed.
     Layers = 3,
+    /// A value a renderer draws as authored changed: a visibility, a
+    /// sphere's radius, a colour. No rig's, so no pose carries it.
+    Drawn = 4,
 }
 
 impl ChangeKind {
@@ -2611,6 +2614,7 @@ impl ChangeKind {
             0 => ChangeKind::Values,
             2 => ChangeKind::Rig,
             3 => ChangeKind::Layers,
+            4 => ChangeKind::Drawn,
             _ => ChangeKind::Structure,
         }
     }

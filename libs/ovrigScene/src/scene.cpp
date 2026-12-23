@@ -1575,6 +1575,20 @@ struct ovrig_scene : public TfWeakBase {
         }
     }
 
+    // Whether a value that changed is one a renderer draws straight off the
+    // stage: no pose carries it. The rate of the stage's time codes says when
+    // every sample is.
+    bool DrawnAsAuthored(const UsdNotice::ObjectsChanged &notice,
+                         const SdfPath &path) const
+    {
+        if (path.IsAbsoluteRootPath()) {
+            const TfTokenVector fields = notice.GetChangedFields(path);
+            return std::find(fields.begin(), fields.end(),
+                             SdfFieldKeys->TimeCodesPerSecond) != fields.end();
+        }
+        return ovrig::DrawnByItself(stage, path);
+    }
+
     void OnObjectsChanged(const UsdNotice::ObjectsChanged &notice,
                           const UsdStageWeakPtr &)
     {
@@ -1628,7 +1642,9 @@ struct ovrig_scene : public TfWeakBase {
                 touchStale = true;
             }
             moving.Changed(path, false);
-            Push(OVRIG_CHANGE_VALUE, path);
+            Push(DrawnAsAuthored(notice, path) ? OVRIG_CHANGE_DRAWN
+                                               : OVRIG_CHANGE_VALUE,
+                 path);
         }
     }
 

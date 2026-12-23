@@ -17,6 +17,10 @@ PXR_NAMESPACE_USING_DIRECTIVE
 
 namespace ovrig {
 
+// Whether a renderer reads this property off the stage: a prim's visibility,
+// a sphere's radius, a mesh's colour, and none of a rig's.
+bool DrawnByItself(const UsdStageRefPtr &stage, const SdfPath &property);
+
 class MovingPrims {
 public:
     // A stage notice named this path: with `below`, all under it may be new.

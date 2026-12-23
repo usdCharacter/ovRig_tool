@@ -2123,6 +2123,82 @@ CheckMovingPrims(const char *scratchArg)
     Check(ovrig_scene_moving_prims(nullptr, nullptr, 0, nullptr) ==
               OVRIG_INVALID_ARGUMENT,
           "no scene, no moving prims");
+
+    // What changed that a renderer draws as authored is told apart from a
+    // rig's values, which come with its poses: a prim hidden and shown again
+    // is a value alone the second time.
+    const auto drawn = [&](const char *path) {
+        std::vector<ovrig_change_t> changes(256);
+        uint32_t count = 0;
+        ovrig_scene_poll_changes(scene, changes.data(), 256, &count);
+        int kind = -1;
+        for (uint32_t i = 0; i < count; ++i) {
+            if (changes[i].path == Id(scene, path)) {
+                kind = int(changes[i].kind);
+            }
+        }
+        return kind;
+    };
+    const auto visible = [&](bool on) {
+        edit("show or hide a prim", [&](ovrig_edit_t *made) {
+            ovrig_edit_set_visible(made, Id(scene, "/Copy"), on);
+        });
+    };
+    visible(false);
+    drawn("/Copy.visibility");
+    visible(true);
+    Check(drawn("/Copy.visibility") == OVRIG_CHANGE_DRAWN,
+          "a prim shown again is a change to what is drawn");
+    ovrig_scene_undo(scene);
+    Check(drawn("/Copy.visibility") == OVRIG_CHANGE_DRAWN,
+          "and so is its undo");
+    for (const char *path : {"/Control.avars:tx", "/Channels.avars:ty"}) {
+        const ovrig_path_id_t avar = Id(scene, path);
+        for (const double value : {1.0, 2.0}) {
+            edit("key an avar", [&](ovrig_edit_t *made) {
+                ovrig_edit_set_doubles(made, avar, 1.0, &value, 1);
+            });
+        }
+        Check(drawn(path) == OVRIG_CHANGE_VALUE,
+              "a rig's own channel is a value alone");
+    }
+    ovrig_scene_close(scene);
+
+    // A layer that holds all there is on the stage: the notice of it names
+    // the root alone, and what moved is found again.
+    write("whole.usda", "#usda 1.0\n(\n    subLayers = [@./prop.usda@]\n)\n");
+    const std::string whole = (dir / "whole.usda").generic_u8string();
+    desc.root_layer = Str(whole.c_str());
+    scene = nullptr;
+    if (ovrig_scene_open(&desc, &scene) != OVRIG_OK || !scene) {
+        Check(false, "the stage of one layer opens");
+        return;
+    }
+    is({"/Prop/Ball"}, "a sublayer's animation moves prims");
+    ovrig_scene_set_layer_muted(scene, 1, true);
+    is({}, "none are left once it is muted");
+    ovrig_scene_set_layer_muted(scene, 1, false);
+    is({"/Prop/Ball"}, "and it moves them again once it is heard");
+    ovrig_scene_set_layer_muted(scene, 1, true);
+    ovrig_scene_set_layer_muted(scene, 1, false);
+    is({"/Prop/Ball"}, "also when nobody asked in between");
+    edit("take the sublayer away", [&](ovrig_edit_t *made) {
+        ovrig_edit_sublayer(made, 1, OVRIG_SUBLAYER_REMOVE, Str(""), 0.0, 1.0);
+    });
+    is({}, "a sublayer taken away moves nothing");
+    ovrig_scene_undo(scene);
+    is({"/Prop/Ball"}, "until that is undone");
+    ovrig_scene_redo(scene);
+    is({}, "and done again");
+    edit("add a sublayer", [&](ovrig_edit_t *made) {
+        ovrig_edit_sublayer(made, 0, OVRIG_SUBLAYER_ADD, Str("./prop.usda"),
+                            0.0, 1.0);
+    });
+    is({"/Prop/Ball"}, "a sublayer added brings what moves in it");
+    edit("move the sublayer in time", [&](ovrig_edit_t *made) {
+        ovrig_edit_sublayer(made, 1, OVRIG_SUBLAYER_TIME, Str(""), 10.0, 1.0);
+    });
+    is({"/Prop/Ball"}, "which another time leaves moving");
     ovrig_scene_close(scene);
 }
 
@@ -6484,7 +6560,8 @@ CheckLayerText(const char *scratchArg, const char *bipedStack)
               ovrig_scene_undo(scene) == OVRIG_NOT_FOUND,
           "the same text changes nothing and is no undo step");
 
-    // A value: one spec, one value change, one undo step.
+    // A value of a prim outside the rigs: one spec, one change, one undo
+    // step.
     std::vector<ovrig_change_t> changes(256);
     uint32_t drained = 0;
     ovrig_scene_poll_changes(scene, changes.data(), 256, &drained);
@@ -6499,7 +6576,7 @@ CheckLayerText(const char *scratchArg, const char *bipedStack)
     for (uint32_t i = 0; i < drained; ++i) {
         const std::string path = Text(scene, changes[i].path);
         onlyValue = onlyValue && (changes[i].kind == OVRIG_CHANGE_LAYERS ||
-                                  (changes[i].kind == OVRIG_CHANGE_VALUE &&
+                                  (changes[i].kind == OVRIG_CHANGE_DRAWN &&
                                    path == "/Shot/Other.x"));
     }
     Check(onlyValue, "and the stage hears of that one attribute only");
