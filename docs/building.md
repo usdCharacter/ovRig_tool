@@ -117,10 +117,14 @@ backends.
 ## CI
 
 `.github/workflows/ci.yml` runs the layer check; the libraries and the Rust
-workspace without OpenUSD on Linux, Windows and macOS; and on Linux the full
-build against usdRig, with OpenUSD and the RigExec SDK cached by the commits
-they were built from. The GPU backends need hardware and SDKs the hosted
-runners lack, so there they report unavailable and fall back to null.
+workspace without OpenUSD on Linux and Windows; and on Linux the full build
+against usdRig, with OpenUSD and the RigExec SDK cached by the commits they
+were built from. The GPU backends need hardware and SDKs the hosted runners
+lack, so there they report unavailable and fall back to null.
+
+macOS is built and tested nightly, not on pull requests. For a change that
+touches macOS-specific code, run it on your branch before merging:
+`gh workflow run ci.yml --ref <branch>`.
 
 `.github/workflows/release.yml` packages and publishes the app for Linux,
 Windows and macOS on each new minor version; see [releasing.md](releasing.md).
