@@ -1,7 +1,8 @@
-# ovRig CI. The layer check and the libraries and Rust workspace without
-# OpenUSD run on Linux, Windows and macOS. On Linux the scene library is
-# also built against usdRig: OpenUSD v26.08 and the RigExec SDK from the
-# extern/usdRig submodule, each cached by the commit it was built from.
+# ovRig CI. The layer check runs on Linux, and the libraries and Rust
+# workspace without OpenUSD on Linux and Windows, and on macOS in nightly and
+# manual runs. On Linux the scene library is also built against usdRig:
+# OpenUSD v26.08 and the RigExec SDK from the extern/usdRig submodule, each
+# cached by the commit it was built from.
 # ovrtx, Warp and Metal need GPUs and SDKs the hosted runners lack, so their
 # backends report unavailable here and fall back to null.
 
@@ -12,11 +13,15 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+  # Nightly run of everything, including the macOS build that pull requests
+  # and pushes skip.
+  schedule:
+    - cron: "17 9 * * *"
 
 # A new push to a pull request replaces its older run. Every push to main
 # runs to the end, so a long OpenUSD build is never thrown away.
 concurrency:
-  group: ovrig-${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  group: ovrig-${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: true
 
 jobs:
@@ -31,12 +36,21 @@ jobs:
           python3 tools/check_layers.py --self-test
           python3 tools/check_layers.py
 
+  # macOS runs nightly and on manual runs, not on pull requests or pushes:
+  # GitHub often has no macOS runner to give, and cancels a job that has
+  # waited 15 minutes for one. For a change that needs macOS before it
+  # merges, start a run on its branch:
+  #   gh workflow run ci.yml --ref <branch>
   no-usd:
     name: libraries and Rust without OpenUSD (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-2022, macos-15]
+        os: >-
+          ${{ fromJSON((github.event_name == 'schedule' ||
+          github.event_name == 'workflow_dispatch')
+          && '["ubuntu-24.04","windows-2022","macos-15"]'
+          || '["ubuntu-24.04","windows-2022"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     steps:
