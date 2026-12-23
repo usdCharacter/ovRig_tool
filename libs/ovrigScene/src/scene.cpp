@@ -3457,52 +3457,79 @@ struct NamingField {
     TfToken field;
 };
 
+// Whether a field of spec names prefix or a path under it. A reference
+// counts only when it is internal (no asset), since only those name a
+// prim of this layer's stage.
+bool
+FieldNamesUnder(const SdfLayerHandle &layer, const SdfPath &spec,
+                const TfToken &field, const SdfPath &prefix)
+{
+    const VtValue value = layer->GetField(spec, field);
+    if (value.IsHolding<SdfPathListOp>()) {
+        const SdfPathListOp &paths = value.UncheckedGet<SdfPathListOp>();
+        for (const SdfPath &p : paths.GetAppliedItems()) {
+            if (p.HasPrefix(prefix)) {
+                return true;
+            }
+        }
+        for (const SdfPath &p : paths.GetDeletedItems()) {
+            if (p.HasPrefix(prefix)) {
+                return true;
+            }
+        }
+    } else if (value.IsHolding<SdfReferenceListOp>()) {
+        const SdfReferenceListOp &refs =
+            value.UncheckedGet<SdfReferenceListOp>();
+        for (const SdfReference &r : refs.GetAppliedItems()) {
+            if (r.GetAssetPath().empty() &&
+                r.GetPrimPath().HasPrefix(prefix)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 std::vector<NamingField>
 FieldsNaming(const SdfLayerHandle &layer, const SdfPath &prefix)
 {
+    std::vector<SdfPath> specs;
+    layer->Traverse(SdfPath::AbsoluteRootPath(),
+                    [&specs](const SdfPath &spec) { specs.push_back(spec); });
     std::vector<NamingField> found;
-    const auto names = [&](const SdfPath &spec, const TfToken &field) {
-        const VtValue value = layer->GetField(spec, field);
-        bool hit = false;
-        if (value.IsHolding<SdfPathListOp>()) {
-            for (const SdfPath &p :
-                 value.UncheckedGet<SdfPathListOp>().GetAppliedItems()) {
-                hit = hit || p.HasPrefix(prefix);
-            }
-            for (const SdfPath &p :
-                 value.UncheckedGet<SdfPathListOp>().GetDeletedItems()) {
-                hit = hit || p.HasPrefix(prefix);
-            }
-        } else if (value.IsHolding<SdfReferenceListOp>()) {
-            const SdfReferenceListOp &refs =
-                value.UncheckedGet<SdfReferenceListOp>();
-            for (const SdfReference &r : refs.GetAppliedItems()) {
-                hit = hit || (r.GetAssetPath().empty() &&
-                              r.GetPrimPath().HasPrefix(prefix));
-            }
-        }
-        if (hit) {
-            found.push_back({spec, field});
-        }
-    };
-    layer->Traverse(SdfPath::AbsoluteRootPath(), [&](const SdfPath &spec) {
+    for (const SdfPath &spec : specs) {
+        std::vector<TfToken> fields;
         switch (layer->GetSpecType(spec)) {
         case SdfSpecTypePrim:
-            names(spec, SdfFieldKeys->InheritPaths);
-            names(spec, SdfFieldKeys->Specializes);
-            names(spec, SdfFieldKeys->References);
+            fields = {SdfFieldKeys->InheritPaths, SdfFieldKeys->Specializes,
+                      SdfFieldKeys->References};
             break;
         case SdfSpecTypeAttribute:
-            names(spec, SdfFieldKeys->ConnectionPaths);
+            fields = {SdfFieldKeys->ConnectionPaths};
             break;
         case SdfSpecTypeRelationship:
-            names(spec, SdfFieldKeys->TargetPaths);
+            fields = {SdfFieldKeys->TargetPaths};
             break;
         default:
             break;
         }
-    });
+        for (const TfToken &field : fields) {
+            if (FieldNamesUnder(layer, spec, field, prefix)) {
+                NamingField named;
+                named.spec = spec;
+                named.field = field;
+                found.push_back(named);
+            }
+        }
+    }
     return found;
+}
+
+// p, moved from under `from` to under `to`; any other path as it is.
+SdfPath
+MovedPath(const SdfPath &p, const SdfPath &from, const SdfPath &to)
+{
+    return p.HasPrefix(from) ? p.ReplacePrefix(from, to) : p;
 }
 
 // Points one field FieldsNaming found at the prim's new path.
@@ -3511,26 +3538,24 @@ FixNaming(const SdfLayerHandle &layer, const NamingField &named,
           const SdfPath &from, const SdfPath &to)
 {
     VtValue value = layer->GetField(named.spec, named.field);
-    const auto moved = [&](const SdfPath &p) {
-        return p.HasPrefix(from) ? p.ReplacePrefix(from, to) : p;
-    };
     if (value.IsHolding<SdfPathListOp>()) {
         SdfPathListOp paths = value.UncheckedGet<SdfPathListOp>();
         paths.ModifyOperations(
-            [&](const SdfPath &p) -> std::optional<SdfPath> {
-                return moved(p);
+            [&from, &to](const SdfPath &p) -> std::optional<SdfPath> {
+                return MovedPath(p, from, to);
             });
         layer->SetField(named.spec, named.field, VtValue(paths));
     } else if (value.IsHolding<SdfReferenceListOp>()) {
         SdfReferenceListOp refs = value.UncheckedGet<SdfReferenceListOp>();
         refs.ModifyOperations(
-            [&](const SdfReference &r) -> std::optional<SdfReference> {
+            [&from, &to](const SdfReference &r)
+                -> std::optional<SdfReference> {
                 if (!r.GetAssetPath().empty() ||
                     !r.GetPrimPath().HasPrefix(from)) {
                     return r;
                 }
                 SdfReference fixed = r;
-                fixed.SetPrimPath(moved(r.GetPrimPath()));
+                fixed.SetPrimPath(MovedPath(r.GetPrimPath(), from, to));
                 return fixed;
             });
         layer->SetField(named.spec, named.field, VtValue(refs));
