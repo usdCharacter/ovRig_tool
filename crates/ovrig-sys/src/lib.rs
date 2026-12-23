@@ -358,6 +358,8 @@ pub struct ovrig_prim_info_t {
     pub instance: bool,
     pub arcs: bool,
     pub rig: bool,
+    /// A class, or a prim under one (`abstract`).
+    pub abstract_: bool,
 }
 
 impl Default for ovrig_prim_info_t {
@@ -377,6 +379,7 @@ impl Default for ovrig_prim_info_t {
             instance: false,
             arcs: false,
             rig: false,
+            abstract_: false,
         }
     }
 }
@@ -2671,6 +2674,11 @@ extern "C" {
         count: u32,
     ) -> ovrig_status_t;
     pub fn ovrig_edit_define_prim(
+        edit: *mut ovrig_edit_t,
+        path: ovrig_str_t,
+        type_name: ovrig_str_t,
+    ) -> ovrig_status_t;
+    pub fn ovrig_edit_define_class(
         edit: *mut ovrig_edit_t,
         path: ovrig_str_t,
         type_name: ovrig_str_t,

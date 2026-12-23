@@ -276,6 +276,7 @@ pub fn hit(panel: Rect, rows: &[Row], top: usize, point: Vec2) -> Option<Hit> {
 pub fn set_type(row: &Row) -> &'static str {
     match row {
         Row::Prim { prim, .. } if !prim.active => "inactive",
+        Row::Prim { prim, .. } if prim.class => "class",
         Row::Prim { prim, .. } if !prim.defined => "over",
         Row::Prim { prim, .. } if prim.instance => "instance",
         Row::Prim { prim, .. } if prim.arcs => "arcs",
@@ -1741,10 +1742,7 @@ impl Outliner {
             "row" | "arrow" | "attrs" | "check" => (rest, None),
             _ => return None,
         };
-        let prim = self
-            .rows
-            .iter()
-            .position(|row| matches!(row, Row::Prim { prim, .. } if prim.name == name))?;
+        let prim = self.prim_row(name)?;
         let index = match property {
             None => prim,
             Some(property) => {
@@ -1778,6 +1776,43 @@ impl Outliner {
             _ => value - 60.0,
         };
         Some(Vec2::new(x, y))
+    }
+
+    /// The row of the first prim shown with this name, or, for names
+    /// joined by `/` (`Index/ProxCtrl`), of the first prim with the last
+    /// name whose shown parents have the names before it: several prims
+    /// made from one class share their names.
+    fn prim_row(&self, name: &str) -> Option<usize> {
+        let mut names = name.split('/');
+        let first = names.next()?;
+        let rest: Vec<&str> = names.collect();
+        'start: for (start, row) in self.rows.iter().enumerate() {
+            let Row::Prim { prim, depth, .. } = row else {
+                continue;
+            };
+            if prim.name != first {
+                continue;
+            }
+            let (mut at, mut depth) = (start, *depth);
+            for want in &rest {
+                let below = self.rows[at + 1..]
+                    .iter()
+                    .take_while(|row| row.depth() > depth)
+                    .position(|row| {
+                        matches!(row, Row::Prim { prim, depth: d, .. }
+                            if *d == depth + 1 && prim.name == *want)
+                    });
+                match below {
+                    Some(offset) => {
+                        at += 1 + offset;
+                        depth += 1;
+                    }
+                    None => continue 'start,
+                }
+            }
+            return Some(at);
+        }
+        None
     }
 
     /// A gesture on the panel, laid out in `ctx.view.rect`: the viewport,
@@ -2704,6 +2739,82 @@ mod tests {
         assert_eq!(tool.target(pane(), "value:Root_ctl.nothing"), None);
         assert_eq!(tool.target(pane(), "row:Nothing"), None);
         assert_eq!(tool.target(pane(), "nothing:Rig"), None);
+    }
+
+    #[test]
+    fn prims_made_from_a_class_are_found_by_their_parents_names() {
+        let (mut scene, mut session) = setup();
+        let mut commands = vec![
+            Command::DefineClass {
+                path: "/Rig/Finger".into(),
+                type_name: String::new(),
+            },
+            Command::DefinePrim {
+                path: "/Rig/Finger/ProxCtrl".into(),
+                type_name: "RigExecControl".into(),
+            },
+        ];
+        for finger in ["Index", "Thumb"] {
+            let path = format!("/Rig/{finger}");
+            commands.push(Command::DefinePrim {
+                path: path.clone(),
+                type_name: String::new(),
+            });
+            commands.push(Command::AddArc {
+                prim: scene.path_id(&path).unwrap(),
+                arc: ovrig_types::NewArc {
+                    kind: ovrig_types::ArcKind::Inherit,
+                    target: "/Rig/Finger".into(),
+                    ..Default::default()
+                },
+            });
+        }
+        // The thumb's own curl, authored on the thumb alone.
+        commands.push(Command::SetValues {
+            attribute: scene.path_id("/Rig/Thumb/ProxCtrl.avars:rx").unwrap(),
+            time: f64::NAN,
+            values: vec![10.0],
+        });
+        scene
+            .apply(&Transaction {
+                label: "Fingers".into(),
+                commands,
+            })
+            .unwrap();
+        // The class is listed, and says so in its Set Type column.
+        let rig = scene.path_id("/Rig").unwrap();
+        let finger = scene.path_id("/Rig/Finger").unwrap();
+        let shown = rows(&mut scene, &HashSet::from([rig, finger]), &HashSet::new());
+        let class = shown
+            .iter()
+            .find(|row| matches!(row, Row::Prim { prim, .. } if prim.name == "Finger"))
+            .unwrap();
+        assert_eq!(set_type(class), "class");
+        let index = shown
+            .iter()
+            .find(|row| matches!(row, Row::Prim { prim, .. } if prim.name == "Index"))
+            .unwrap();
+        assert_eq!(set_type(index), "arcs");
+        // Each finger's control is named the same; its parent's name picks
+        // the one meant.
+        let mut tool = tool();
+        for prim in ["/Rig/Index/ProxCtrl", "/Rig/Thumb/ProxCtrl"] {
+            let id = scene.path_id(prim).unwrap();
+            session.selection.apply(SelectMode::Replace, &[id]);
+            draw(&mut tool, &mut scene, &mut session);
+        }
+        let index = tool.target(pane(), "row:Index/ProxCtrl").unwrap();
+        let thumb = tool.target(pane(), "row:Thumb/ProxCtrl").unwrap();
+        assert!(thumb.y > index.y, "{index:?} {thumb:?}");
+        assert_eq!(tool.target(pane(), "row:ProxCtrl"), Some(index));
+        assert_eq!(
+            tool.target(pane(), "value:Thumb/ProxCtrl.avars:rx")
+                .map(|at| at.y),
+            Some(thumb.y + ROW),
+            "the selected one's attributes are under its row"
+        );
+        assert_eq!(tool.target(pane(), "row:Index/Nothing"), None);
+        assert_eq!(tool.target(pane(), "row:Thumb/Index"), None);
     }
 
     #[test]

@@ -277,6 +277,7 @@ struct PendingOp {
         String,
         Targets,
         Define,
+        DefineClass, // typeName: the class's type; empty for none
         Remove,
         AddOperator, // typeName: the mover's type; targets: the mesh
         CreateAttribute,
@@ -2894,6 +2895,25 @@ ApplyPrim(ovrig_scene &scene, const PendingOp &op, const SdfLayerHandle &layer,
             return Fail(OVRIG_ERROR,
                         "edit: could not define " + op.path.GetString());
         }
+    } else if (op.kind == PendingOp::DefineClass) {
+        // A class is a template: other prims inherit it, and it is never
+        // evaluated itself. It is a spec of its own, so a prim already
+        // there would be turned into one: refused.
+        if (scene.stage->GetPrimAtPath(op.path)) {
+            return Fail(OVRIG_INVALID_ARGUMENT,
+                        "edit: there is already a prim at " +
+                            op.path.GetString());
+        }
+        const SdfPrimSpecHandle prim = SdfCreatePrimInLayer(layer, spec);
+        if (!prim) {
+            return Fail(OVRIG_ERROR,
+                        "edit: could not define the class " +
+                            op.path.GetString());
+        }
+        prim->SetSpecifier(SdfSpecifierClass);
+        if (!op.typeName.IsEmpty()) {
+            prim->SetTypeName(op.typeName.GetString());
+        }
     } else if (!scene.stage->RemovePrim(op.path)) {
         return Fail(OVRIG_ERROR, "edit: the edit target has no opinion on " +
                                      op.path.GetString());
@@ -3733,6 +3753,7 @@ Apply(ovrig_scene &scene, const PendingOp &op, Change *out)
     case PendingOp::Targets:
         return ApplyTargets(scene, op, layer, spec, out);
     case PendingOp::Define:
+    case PendingOp::DefineClass:
     case PendingOp::Remove:
         return ApplyPrim(scene, op, layer, spec, out);
     case PendingOp::AddOperator:
@@ -7856,6 +7877,26 @@ ovrig_edit_define_prim(ovrig_edit_t *edit, ovrig_str_t path,
 }
 
 ovrig_status_t
+ovrig_edit_define_class(ovrig_edit_t *edit, ovrig_str_t path,
+                        ovrig_str_t type_name)
+{
+    if (!edit) {
+        return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_edit_define_class: null");
+    }
+    PendingOp op;
+    const std::string text = Text(path);
+    if (!SdfPath::IsValidPathString(text) ||
+        !(op.path = SdfPath(text)).IsAbsolutePath() || !op.path.IsPrimPath()) {
+        return Fail(OVRIG_INVALID_ARGUMENT,
+                    "ovrig_edit_define_class: not an absolute prim path");
+    }
+    op.kind = PendingOp::DefineClass;
+    op.typeName = TfToken(Text(type_name));
+    edit->ops.push_back(std::move(op));
+    return OVRIG_OK;
+}
+
+ovrig_status_t
 ovrig_edit_add_operator(ovrig_edit_t *edit, ovrig_str_t path,
                         ovrig_str_t type_name, ovrig_path_id_t mesh,
                         ovrig_path_id_t after)
@@ -8149,7 +8190,7 @@ MakePrimRow(ovrig_scene &scene, const UsdPrim &prim)
     }
     row.raw.path = scene.InternPath(prim.GetPath());
     uint32_t children = 0;
-    for (const UsdPrim &child : prim.GetFilteredChildren(!UsdPrimIsAbstract)) {
+    for (const UsdPrim &child : prim.GetAllChildren()) {
         (void)child;
         ++children;
     }
@@ -8157,6 +8198,7 @@ MakePrimRow(ovrig_scene &scene, const UsdPrim &prim)
     row.raw.active = prim.IsActive();
     row.raw.defined = prim.IsDefined();
     row.raw.instance = prim.IsInstance();
+    row.raw.abstract = prim.IsAbstract();
     row.raw.arcs = prim.HasAuthoredReferences() || prim.HasAuthoredPayloads() ||
                    prim.HasAuthoredInherits() ||
                    prim.HasAuthoredSpecializes() || prim.HasVariantSets();
@@ -8207,7 +8249,8 @@ ovrig_scene_prim_children(ovrig_scene_t *scene, ovrig_path_id_t parent,
     }
     auto &rows = scene->primRows;
     rows.clear();
-    for (const UsdPrim &child : prim.GetFilteredChildren(!UsdPrimIsAbstract)) {
+    // Classes too: a class is built and edited in place like any prim.
+    for (const UsdPrim &child : prim.GetAllChildren()) {
         rows.push_back(MakePrimRow(*scene, child));
     }
     *out_count = uint32_t(rows.size());

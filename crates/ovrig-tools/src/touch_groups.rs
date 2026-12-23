@@ -322,6 +322,10 @@ impl TouchGroups {
                 if looked > LOOK {
                     return out;
                 }
+                // A class is a template, wired only in what inherits it.
+                if info.class {
+                    continue;
+                }
                 if info.children > 0 {
                     stack.push(info.path);
                 }

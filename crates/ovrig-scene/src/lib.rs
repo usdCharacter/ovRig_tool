@@ -1301,6 +1301,8 @@ pub struct NullScene {
     values: HashMap<(PathId, u64), Vec<f64>>,
     value_layers: HashMap<PathId, u32>,
     prims: Vec<(String, String)>,
+    /// The paths of the prims defined as classes, each also in `prims`.
+    classes: Vec<String>,
     targets: HashMap<PathId, Vec<PathId>>,
     texts: HashMap<PathId, String>,
     declared: Vec<(PathId, String)>,
@@ -1581,6 +1583,7 @@ struct Snapshot {
     values: HashMap<(PathId, u64), Vec<f64>>,
     value_layers: HashMap<PathId, u32>,
     prims: Vec<(String, String)>,
+    classes: Vec<String>,
     arcs: Vec<(PathId, CompositionArc)>,
     targets: HashMap<PathId, Vec<PathId>>,
     texts: HashMap<PathId, String>,
@@ -1647,6 +1650,7 @@ impl NullScene {
             values: HashMap::new(),
             value_layers: HashMap::new(),
             prims: Vec::new(),
+            classes: Vec::new(),
             targets: HashMap::new(),
             texts: HashMap::new(),
             declared: Vec::new(),
@@ -2558,8 +2562,45 @@ impl NullScene {
             .chain(self.movers.iter().map(|m| m.prim))
             .filter_map(|id| self.path_text(id).ok())
             .collect();
-        paths.extend(self.prims.iter().map(|(p, _)| p.clone()));
+        paths.extend(self.composed_prims().into_iter().map(|(p, _)| p));
         paths
+    }
+
+    /// The defined prims, with what each prim that inherits a class takes
+    /// from it: the class's prims, under the inheriting prim's own path.
+    fn composed_prims(&self) -> Vec<(String, String)> {
+        let mut out = self.prims.clone();
+        for (prim, arc) in &self.arcs {
+            if arc.kind != ArcKind::Inherit
+                || arc.arm == ArcArm::Delete
+                || !self.classes.contains(&arc.target)
+            {
+                continue;
+            }
+            let Ok(home) = self.path_text(*prim) else {
+                continue;
+            };
+            let under = format!("{}/", arc.target);
+            for (path, type_name) in &self.prims {
+                if let Some(rest) = path.strip_prefix(&under) {
+                    let mapped = format!("{home}/{rest}");
+                    if !out.iter().any(|(p, _)| *p == mapped) {
+                        out.push((mapped, type_name.clone()));
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// Whether a path is a class or under one.
+    fn in_class(&self, path: &str) -> bool {
+        self.classes.iter().any(|c| {
+            path == c
+                || path
+                    .strip_prefix(c.as_str())
+                    .is_some_and(|r| r.starts_with('/'))
+        })
     }
 
     fn intern(&mut self, path: &str) -> PathId {
@@ -2628,6 +2669,7 @@ impl NullScene {
             values: self.values.clone(),
             value_layers: self.value_layers.clone(),
             prims: self.prims.clone(),
+            classes: self.classes.clone(),
             arcs: self.arcs.clone(),
             targets: self.targets.clone(),
             texts: self.texts.clone(),
@@ -2656,6 +2698,7 @@ impl NullScene {
         self.values = snapshot.values;
         self.value_layers = snapshot.value_layers;
         self.prims = snapshot.prims;
+        self.classes = snapshot.classes;
         self.arcs = snapshot.arcs;
         self.targets = snapshot.targets;
         self.texts = snapshot.texts;
@@ -3272,6 +3315,22 @@ impl Scene for NullScene {
                         prim,
                     });
                 }
+                Command::DefineClass { path, type_name } => {
+                    if self.demo_prim_paths().iter().any(|p| p == path) {
+                        self.restore_silently(before);
+                        return Err(Error::new(
+                            Status::InvalidArgument,
+                            format!("there is already a prim at {path}"),
+                        ));
+                    }
+                    let prim = self.intern(path);
+                    self.prims.push((path.clone(), type_name.clone()));
+                    self.classes.push(path.clone());
+                    changes.push(Change {
+                        kind: ChangeKind::Structure,
+                        prim,
+                    });
+                }
                 Command::AddOperator {
                     path,
                     type_name,
@@ -3394,6 +3453,8 @@ impl Scene for NullScene {
                     let under = format!("{path}/");
                     self.prims
                         .retain(|(p, _)| *p != path && !p.starts_with(&under));
+                    self.classes
+                        .retain(|p| *p != path && !p.starts_with(&under));
                     changes.push(Change {
                         kind: ChangeKind::Structure,
                         prim: *prim,
@@ -4008,10 +4069,10 @@ impl Scene for NullScene {
             }
             .to_string()
         } else {
-            self.prims
-                .iter()
+            self.composed_prims()
+                .into_iter()
                 .find(|(p, _)| *p == path)
-                .map(|(_, t)| t.clone())
+                .map(|(_, t)| t)
                 .unwrap_or_else(|| "Scope".to_string())
         };
         Some(PrimInfo {
@@ -4025,6 +4086,7 @@ impl Scene for NullScene {
             instance: false,
             arcs: self.arcs.iter().any(|(p, _)| *p == prim),
             rig: prim == self.rig,
+            class: self.in_class(&path),
         })
     }
 
@@ -4166,6 +4228,15 @@ impl Scene for NullScene {
             .collect();
         if class_only && !paths.iter().any(|p| p == "/Rig/_class_Ctrl") {
             paths.push("/Rig/_class_Ctrl".into());
+        }
+        if class_only {
+            let defined: Vec<String> = self
+                .prims
+                .iter()
+                .map(|(p, _)| p.clone())
+                .filter(|p| self.in_class(p))
+                .collect();
+            paths.extend(defined);
         }
         paths.sort();
         paths.dedup();
@@ -5036,6 +5107,7 @@ impl NullScene {
         self.values = snapshot.values;
         self.value_layers = snapshot.value_layers;
         self.prims = snapshot.prims;
+        self.classes = snapshot.classes;
         self.arcs = snapshot.arcs;
         self.targets = snapshot.targets;
         self.texts = snapshot.texts;
@@ -6479,5 +6551,93 @@ mod tests {
         assert!(classes
             .iter()
             .all(|p| p.rsplit('/').next().unwrap().starts_with("_class")));
+    }
+
+    #[test]
+    fn a_class_is_listed_and_each_prim_that_inherits_it_has_its_own_copy() {
+        let mut scene = NullScene::new();
+        scene
+            .apply(&Transaction {
+                label: "Class".into(),
+                commands: vec![
+                    Command::DefineClass {
+                        path: "/Rig/Finger".into(),
+                        type_name: String::new(),
+                    },
+                    Command::DefinePrim {
+                        path: "/Rig/Finger/ProxCtrl".into(),
+                        type_name: "RigExecControl".into(),
+                    },
+                    Command::DefinePrim {
+                        path: "/Rig/Index".into(),
+                        type_name: String::new(),
+                    },
+                ],
+            })
+            .unwrap();
+        let rig = scene.path_id("/Rig").unwrap();
+        let listed = scene.prim_children(Some(rig));
+        let finger = listed.iter().find(|p| p.name == "Finger").unwrap();
+        assert!(finger.class);
+        let index = scene.path_id("/Rig/Index").unwrap();
+        assert!(scene.prim_children(Some(index)).is_empty());
+        assert!(scene
+            .arc_targets("", true)
+            .unwrap()
+            .iter()
+            .any(|p| p == "/Rig/Finger"));
+        scene
+            .apply(&Transaction {
+                label: "Inherit".into(),
+                commands: vec![Command::AddArc {
+                    prim: index,
+                    arc: NewArc {
+                        kind: ArcKind::Inherit,
+                        target: "/Rig/Finger".into(),
+                        ..Default::default()
+                    },
+                }],
+            })
+            .unwrap();
+        let inside = scene.prim_children(Some(index));
+        assert_eq!(inside.len(), 1, "{inside:?}");
+        assert_eq!(inside[0].name, "ProxCtrl");
+        assert_eq!(inside[0].type_name, "RigExecControl");
+        assert!(!inside[0].class && !scene.prim_info(index).unwrap().class);
+        assert_eq!(
+            scene.path_text(inside[0].path).unwrap(),
+            "/Rig/Index/ProxCtrl"
+        );
+        let twin = scene.path_id("/Rig/Finger/ProxCtrl").unwrap();
+        assert!(scene.prim_info(twin).unwrap().class);
+        // A second class can't be made where a prim is.
+        let taken = scene.apply(&Transaction {
+            label: "Again".into(),
+            commands: vec![Command::DefineClass {
+                path: "/Rig/Index".into(),
+                type_name: String::new(),
+            }],
+        });
+        assert!(taken.is_err());
+        // Undone, the copy goes with the arc; the class stays.
+        scene.undo().unwrap();
+        assert!(scene.prim_children(Some(index)).is_empty());
+        assert!(scene.prim_info(twin).unwrap().class);
+        let class = scene.path_id("/Rig/Finger").unwrap();
+        scene
+            .apply(&Transaction {
+                label: "Remove".into(),
+                commands: vec![Command::RemovePrim { prim: class }],
+            })
+            .unwrap();
+        assert!(!scene
+            .prim_children(Some(rig))
+            .iter()
+            .any(|p| p.name == "Finger"));
+        assert!(!scene
+            .arc_targets("", true)
+            .unwrap()
+            .iter()
+            .any(|p| p == "/Rig/Finger"));
     }
 }

@@ -183,7 +183,7 @@ impl Wrap {
                 if looked > LOOK {
                     return found;
                 }
-                if !info.active {
+                if !info.active || info.class {
                     continue;
                 }
                 if info.type_name == "Mesh" {

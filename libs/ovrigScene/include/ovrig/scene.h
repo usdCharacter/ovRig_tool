@@ -1323,11 +1323,13 @@ typedef struct ovrig_prim_info {
                       variant sets */
     bool rig;  /* a rig root the evaluator compiles, or the prim that
                   holds one: a character */
+    bool abstract; /* a class, or a prim under one: a template that other
+                      prims inherit, never evaluated itself */
 } ovrig_prim_info_t;
 
 /* A prim's children in namespace order, or the stage's root prims for
- * OVRIG_INVALID_PATH_ID. Inactive prims and overs are listed; classes are
- * not. Strings stay valid until the next call into the scene. */
+ * OVRIG_INVALID_PATH_ID. Inactive prims, overs and classes are listed (see
+ * abstract). Strings stay valid until the next call into the scene. */
 OVRIG_API ovrig_status_t ovrig_scene_prim_children(ovrig_scene_t *scene,
                                                    ovrig_path_id_t parent,
                                                    ovrig_prim_info_t *out_prims,
@@ -1782,6 +1784,16 @@ OVRIG_API ovrig_status_t ovrig_edit_clear_opinion(ovrig_edit_t *edit,
 OVRIG_API ovrig_status_t ovrig_edit_define_prim(ovrig_edit_t *edit,
                                                 ovrig_str_t path,
                                                 ovrig_str_t type_name);
+/* Defines a class at path in the edit target: a prim spec whose specifier
+ * is class, of type_name (empty for an untyped one). A class is a template:
+ * prims that inherit it (ovrig_edit_add_arc, OVRIG_ARC_INHERIT) take
+ * everything under it, with paths inside it mapped to their own, and keep
+ * opinions of their own, so each can be posed on its own. The class itself
+ * is abstract: never evaluated, and no rig's mover. The commit fails with
+ * OVRIG_INVALID_ARGUMENT when a prim is already at path. */
+OVRIG_API ovrig_status_t ovrig_edit_define_class(ovrig_edit_t *edit,
+                                                 ovrig_str_t path,
+                                                 ovrig_str_t type_name);
 OVRIG_API ovrig_status_t ovrig_edit_remove_prim(ovrig_edit_t *edit,
                                                 ovrig_path_id_t prim);
 /* Removes the prim's spec, with everything under it, from the layer of the

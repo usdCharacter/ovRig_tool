@@ -1219,15 +1219,21 @@ impl App {
         self.launch()
     }
 
-    /// Mover prims whose name is `name`, in every rig.
+    /// Mover prims whose name is `name`, in every rig; or, for names joined
+    /// by `/` (`Index/ProxCtrl`), whose path ends with them, as prims made
+    /// from one class share their own names.
     pub fn movers_named(&self, name: &str) -> Vec<ovrig_types::PathId> {
         let mut found = Vec::new();
+        let tail = format!("/{name}");
         for rig in self.scene.rigs() {
             for mover in self.scene.movers(rig) {
-                let named = self
-                    .scene
-                    .path_text(mover.prim)
-                    .is_ok_and(|path| path.rsplit('/').next() == Some(name));
+                let named = self.scene.path_text(mover.prim).is_ok_and(|path| {
+                    if name.contains('/') {
+                        path.ends_with(&tail)
+                    } else {
+                        path.rsplit('/').next() == Some(name)
+                    }
+                });
                 if named && !found.contains(&mover.prim) {
                     found.push(mover.prim);
                 }

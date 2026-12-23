@@ -2212,6 +2212,9 @@ pub struct PrimInfo {
     /// Whether it is a rig, the root the evaluator compiles, or the prim
     /// that holds one: a character.
     pub rig: bool,
+    /// Whether it is a class, or a prim under one: a template that other
+    /// prims inherit, never evaluated or posed itself.
+    pub class: bool,
 }
 
 /// Where a property's value comes from (`ovrig_value_source_t`).

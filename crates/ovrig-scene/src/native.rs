@@ -507,6 +507,7 @@ fn prim_info(raw: &sys::ovrig_prim_info_t) -> PrimInfo {
         instance: raw.instance,
         arcs: raw.arcs,
         rig: raw.rig,
+        class: raw.abstract_,
     }
 }
 
@@ -785,6 +786,14 @@ impl NativeScene {
             // SAFETY: as above; the strings are borrowed for the call.
             Command::DefinePrim { path, type_name } => unsafe {
                 sys::ovrig_edit_define_prim(
+                    edit,
+                    sys::ovrig_str_t::borrowed(path),
+                    sys::ovrig_str_t::borrowed(type_name),
+                )
+            },
+            // SAFETY: as above; the strings are borrowed for the call.
+            Command::DefineClass { path, type_name } => unsafe {
+                sys::ovrig_edit_define_class(
                     edit,
                     sys::ovrig_str_t::borrowed(path),
                     sys::ovrig_str_t::borrowed(type_name),

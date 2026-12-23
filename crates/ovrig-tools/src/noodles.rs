@@ -24,7 +24,10 @@ use ovrig_overlay::text::{FieldHit, TextField, TextOutcome};
 use ovrig_overlay::{layers, theme, MenuItem};
 use ovrig_scene::Scene;
 use ovrig_types::draw::DrawList;
-use ovrig_types::{font, PathId, PointerDevice, PrimInfo, PropertyInfo, Rect, Result, Rgba, Vec2};
+use ovrig_types::{
+    font, ArcArm, ArcKind, NewArc, PathId, PointerDevice, PrimInfo, PropertyInfo, Rect, Result,
+    Rgba, Vec2,
+};
 use ovrig_viewport::Viewport;
 use std::collections::{HashMap, HashSet};
 use std::time::Instant;
@@ -46,6 +49,20 @@ pub fn tool() -> Box<dyn Tool> {
 
 /// The attribute a node's place is kept in, as UsdNoodles and UsdUI do.
 pub const POSITION: &str = "ui:nodegraph:node:pos";
+
+/// The word the create field takes to make a class: `Class Finger`.
+const CLASS_WORD: &str = "Class";
+
+/// What the create field makes.
+#[derive(Clone, Debug, PartialEq)]
+enum Making {
+    /// A prim of a type.
+    Prim,
+    /// A class.
+    Class,
+    /// A prim that inherits the class at this path.
+    Instance(String),
+}
 
 /// The attribute UsdNoodles keeps a node's collapse in.
 pub const EXPANSION: &str = "ui:nodegraph:node:expansionState";
@@ -322,11 +339,14 @@ pub struct Node {
     /// stage, so its wires can be drawn here; its place is kept for the
     /// session and never authored.
     pub guest: bool,
+    /// What it is to a class: `class` for one, `instance of NAME` for a
+    /// prim that inherits one; empty for neither.
+    pub note: String,
 }
 
 impl Node {
     fn title(&self) -> f32 {
-        if self.prim.type_name.is_empty() {
+        if self.subtitle().is_empty() {
             TITLE
         } else {
             TITLE + SUBTITLE
@@ -380,20 +400,34 @@ impl Node {
     }
 
     /// The line under the title: the schema type, and for a guest where
-    /// on the stage it lives.
+    /// on the stage it lives; for a class or an instance of one, that.
     fn subtitle(&self) -> String {
         if self.guest {
             let home = self.path.rsplit_once('/').map_or("", |(home, _)| home);
             format!("{} in {}", self.prim.type_name, short(home))
-        } else {
+        } else if self.note.is_empty() {
             self.prim.type_name.clone()
+        } else if self.prim.type_name.is_empty() {
+            self.note.clone()
+        } else {
+            format!("{}, {}", self.prim.type_name, self.note)
+        }
+    }
+
+    /// Its title bar's colour: a class and its instances share one, so
+    /// they read as the same thing.
+    fn tint(&self) -> Rgba {
+        if self.note.is_empty() || self.guest {
+            header(&self.prim.type_name)
+        } else {
+            CLASS_TINT
         }
     }
 
     fn measure(&mut self) {
         let decor = TITLE_FONT * 2.0;
         let mut title = font::width(&self.prim.name, TITLE_FONT) + decor;
-        if !self.prim.type_name.is_empty() {
+        if !self.subtitle().is_empty() {
             title = title.max(font::width(&self.subtitle(), TITLE_FONT * 0.65) + decor);
         }
         let (mut left, mut right) = (0.0_f32, 0.0_f32);
@@ -539,6 +573,9 @@ pub struct Noodles {
     folds: HashSet<(PathId, String)>,
     /// Nodes whose collapse was toggled here, over what is authored.
     collapsed: HashMap<PathId, bool>,
+    /// Nodes already given their class's folds and collapse: a prim that
+    /// inherits a class opens as tidy as the class was left, once.
+    seeded: HashSet<PathId>,
     last_pin: Option<(PinRef, Instant)>,
     drag: Option<Drag>,
     wire_selected: Option<usize>,
@@ -639,6 +676,9 @@ pub fn parse_place(text: &str) -> Option<Vec2> {
         _ => None,
     }
 }
+
+/// The title bar of a class, and of a prim that inherits one: teal.
+const CLASS_TINT: Rgba = Rgba::new(0.16, 0.52, 0.52, 0.97);
 
 /// A header colour for a prim type: rig types by what they do, the rest
 /// grey.
@@ -807,6 +847,71 @@ fn prim_name(name: &str) -> bool {
         && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
+fn leaf(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or(path)
+}
+
+/// The class a prim inherits, by path: the first inherit it authors whose
+/// target is a class on the stage.
+fn inherited_class(scene: &mut dyn Scene, prim: &PrimInfo) -> Option<String> {
+    if !prim.arcs {
+        return None;
+    }
+    scene
+        .arcs(prim.path)
+        .into_iter()
+        .filter(|arc| arc.kind == ArcKind::Inherit && arc.arm != ArcArm::Delete)
+        .map(|arc| arc.target)
+        .find(|target| {
+            target.starts_with('/')
+                && scene
+                    .path_id(target)
+                    .ok()
+                    .and_then(|id| scene.prim_info(id))
+                    .is_some_and(|info| info.class)
+        })
+}
+
+/// The prim in a class that `path` is made from, when `path` is a prim
+/// that inherits the class or one under it: the class's prim at the same
+/// place.
+fn class_twin(scene: &mut dyn Scene, path: &str) -> Option<PathId> {
+    let mut at = path.len();
+    loop {
+        let home = &path[..at];
+        if home.is_empty() {
+            return None;
+        }
+        let info = scene.path_id(home).ok().and_then(|id| scene.prim_info(id));
+        if let Some(class) = info.and_then(|info| inherited_class(scene, &info)) {
+            let twin = format!("{class}{}", &path[at..]);
+            return scene.path_id(&twin).ok().filter(|_| twin != path);
+        }
+        at = home.rfind('/')?;
+    }
+}
+
+/// The classes on the stage a new prim can be made from: their names and
+/// paths, outermost classes only.
+fn classes(scene: &mut dyn Scene) -> Vec<(String, String)> {
+    let listed = scene.arc_targets("", true).unwrap_or_default();
+    let mut out: Vec<(String, String)> = Vec::new();
+    for path in &listed {
+        let outer = path
+            .rsplit_once('/')
+            .is_none_or(|(parent, _)| !listed.iter().any(|p| p == parent));
+        let real = scene
+            .path_id(path)
+            .ok()
+            .and_then(|id| scene.prim_info(id))
+            .is_some_and(|info| info.class);
+        if outer && real && !out.iter().any(|(name, _)| name == leaf(path)) {
+            out.push((leaf(path).to_string(), path.clone()));
+        }
+    }
+    out
+}
+
 fn short(path: &str) -> String {
     let mut parts: Vec<&str> = path.rsplitn(3, '/').collect();
     parts.truncate(2);
@@ -833,6 +938,7 @@ impl Noodles {
             laid_for: None,
             folds: HashSet::new(),
             collapsed: HashMap::new(),
+            seeded: HashSet::new(),
             last_pin: None,
             drag: None,
             wire_selected: None,
@@ -962,8 +1068,24 @@ impl Noodles {
                 }
             }
         }
+        let in_class = self
+            .container
+            .and_then(|c| scene.prim_info(c))
+            .is_some_and(|c| c.class);
         for (prim, guest) in prims {
             let path = scene.path_text(prim.path)?;
+            let note = if guest {
+                String::new()
+            } else if prim.class && !in_class {
+                "class".to_string()
+            } else {
+                inherited_class(scene, &prim)
+                    .map(|class| format!("instance of {}", leaf(&class)))
+                    .unwrap_or_default()
+            };
+            if !guest && self.seeded.insert(prim.path) {
+                self.seed(scene, prim.path, &path);
+            }
             let schema = scene.schema_properties(prim.path);
             let listed = in_schema_order(scene.properties(prim.path), &schema);
             // A guest's authored place is for the graph of its own
@@ -1009,6 +1131,7 @@ impl Noodles {
                 at: place.unwrap_or(Vec2::new(0.0, 0.0)),
                 placed: place.is_some(),
                 guest,
+                note,
             });
         }
         for (node, owner, relationship, hint, targets) in links {
@@ -1168,6 +1291,29 @@ impl Noodles {
     /// The layout placed a new node as if every node moved, but the kept
     /// ones went back where they were: a new node that lands on one of them
     /// moves down until it covers none, so each can be seen and wired.
+    /// Gives a node of a prim that inherits a class what its twin in the
+    /// class has here: the caret's collapse and the folded groups, unless
+    /// the node has its own.
+    fn seed(&mut self, scene: &mut dyn Scene, prim: PathId, path: &str) {
+        let Some(twin) = class_twin(scene, path) else {
+            return;
+        };
+        if !self.collapsed.contains_key(&prim) {
+            if let Some(shut) = self.collapsed.get(&twin).copied() {
+                self.collapsed.insert(prim, shut);
+            }
+        }
+        let groups: Vec<String> = self
+            .folds
+            .iter()
+            .filter(|(p, _)| *p == twin)
+            .map(|(_, group)| group.clone())
+            .collect();
+        for group in groups {
+            self.folds.insert((prim, group));
+        }
+    }
+
     fn clear_new_nodes(&mut self, kept: &HashMap<PathId, Vec2>) {
         let overlaps = |a: &Rect, b: &Rect| {
             a.min.x < b.max.x && b.min.x < a.max.x && a.min.y < b.max.y && b.min.y < a.max.y
@@ -1749,9 +1895,16 @@ impl Noodles {
         true
     }
 
+    /// Opens the field that makes a prim here: of a type, a class
+    /// (`Class Finger`), or a prim that inherits a class (`Finger Index`).
     fn open_create(&mut self, ctx: &mut ToolContext<'_>, at: Vec2) {
-        let types = ctx.scene.prim_types();
-        self.open_field(at, "Create", types, false);
+        let mut words: Vec<String> = classes(ctx.scene)
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect();
+        words.push(CLASS_WORD.to_string());
+        words.extend(ctx.scene.prim_types());
+        self.open_field(at, "Create", words, false);
     }
 
     /// Opens the field that brings a prim from anywhere on the stage into
@@ -1763,6 +1916,10 @@ impl Noodles {
         let mut open: Vec<Option<PathId>> = vec![None];
         while let Some(parent) = open.pop() {
             for prim in ctx.scene.prim_children(parent) {
+                // A class is a template: nothing in it is posed to wire to.
+                if prim.class {
+                    continue;
+                }
                 open.push(Some(prim.path));
                 if Some(prim.path) == self.container || shown.contains(&prim.path) {
                     continue;
@@ -1863,20 +2020,53 @@ impl Noodles {
     /// Defines a prim of the type the field names, as a child of the
     /// container where the field was opened, and selects it. A word after
     /// the type is its name (`ParentConstraint ElbowParent`); with none
-    /// it is named for its type and a number.
+    /// it is named for its type and a number. `Class NAME` defines a
+    /// class, a template built like any prim; a class's own name for the
+    /// type makes a prim that inherits it (`Finger Index`), which takes
+    /// everything in the class and keeps its own values and wires.
     fn create(&mut self, ctx: &mut ToolContext<'_>, typed: &str) -> Result<()> {
-        let Some(creating) = self.creating.as_ref() else {
+        if self.creating.is_none() {
             return Ok(());
-        };
+        }
         let typed = typed.trim();
         let (word, named) = match typed.split_once(char::is_whitespace) {
             Some((word, named)) => (word, Some(named.trim())),
             None => (typed, None),
         };
-        let Some(type_name) = type_for(creating.field.completions(), word) else {
-            self.note = Some(format!("no prim type like '{word}'"));
+        let class = classes(ctx.scene)
+            .into_iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case(word));
+        let making = if word.eq_ignore_ascii_case(CLASS_WORD) {
+            Making::Class
+        } else if let Some((_, path)) = class {
+            Making::Instance(path)
+        } else {
+            Making::Prim
+        };
+        let Some(creating) = self.creating.as_ref() else {
             return Ok(());
         };
+        let type_name = match &making {
+            Making::Class => String::new(),
+            Making::Instance(class) => ctx
+                .scene
+                .path_id(class)
+                .ok()
+                .and_then(|id| ctx.scene.prim_info(id))
+                .map(|info| info.type_name)
+                .unwrap_or_default(),
+            Making::Prim => match type_for(creating.field.completions(), word) {
+                Some(type_name) => type_name,
+                None => {
+                    self.note = Some(format!("no prim type like '{word}'"));
+                    return Ok(());
+                }
+            },
+        };
+        if making != Making::Prim && named.is_none() {
+            self.note = Some(format!("name it: {word} and then its name"));
+            return Ok(());
+        }
         let taken: HashSet<String> = ctx
             .scene
             .prim_children(self.container)
@@ -1915,10 +2105,30 @@ impl Noodles {
         };
         let path = format!("{parent}/{name}");
         let prim = ctx.scene.path_id(&path)?;
-        let mut commands = vec![Command::DefinePrim {
-            path: path.clone(),
-            type_name,
-        }];
+        let mut commands = match making {
+            Making::Class => vec![Command::DefineClass {
+                path: path.clone(),
+                type_name,
+            }],
+            Making::Instance(class) => vec![
+                Command::DefinePrim {
+                    path: path.clone(),
+                    type_name,
+                },
+                Command::AddArc {
+                    prim,
+                    arc: NewArc {
+                        kind: ArcKind::Inherit,
+                        target: class,
+                        ..NewArc::default()
+                    },
+                },
+            ],
+            Making::Prim => vec![Command::DefinePrim {
+                path: path.clone(),
+                type_name,
+            }],
+        };
         commands.extend(Self::place_commands(ctx.scene, prim, &path, false, place)?);
         self.apply(ctx, format!("Create {name}"), commands);
         if self.note.is_none() {
@@ -2413,7 +2623,7 @@ impl Noodles {
                 list.rect(
                     head,
                     radius,
-                    fade(header(&node.prim.type_name), live),
+                    fade(node.tint(), live),
                     theme::NONE,
                     LAYER + 2,
                 );
@@ -2697,7 +2907,7 @@ impl Noodles {
             let colour = if selected.contains(&node.prim.path) {
                 theme::ACTIVE
             } else {
-                header(&node.prim.type_name)
+                node.tint()
             };
             list.rect(
                 Rect::from_xywh(
@@ -3900,6 +4110,142 @@ mod tests {
         assert!(
             matches!(rig.tool.hit(at), Some(Hit::Node(index)) if index == ctrl),
             "a tap there selects the node, not its fold caret"
+        );
+    }
+
+    #[test]
+    fn a_class_is_built_once_and_each_prim_made_from_it_opens_as_tidy() {
+        let mut rig = Rig::new();
+        let make = |rig: &mut Rig, typed: &str| {
+            assert!(rig.command("noodles.create"));
+            for input in [TextInput::Insert(typed.into()), TextInput::Submit] {
+                let mut ctx = ToolContext {
+                    session: &mut rig.session,
+                    scene: &mut rig.scene,
+                    view: &view(),
+                };
+                rig.tool.on_text(&mut ctx, &input).unwrap();
+            }
+            rig.draw();
+        };
+        let root = rig.scene.path_id("/Rig").unwrap();
+        rig.session.selection.apply(SelectMode::Replace, &[root]);
+        rig.draw();
+        assert!(rig.command("noodles.enter"));
+        rig.draw();
+        // A class, named after the word Class; with no name, nothing.
+        make(&mut rig, "Class");
+        assert!(rig.tool.wants_text());
+        rig.tool.creating = None;
+        make(&mut rig, "Class Finger");
+        assert!(!rig.tool.wants_text());
+        let class = rig.node("Finger");
+        assert!(class.prim.class);
+        assert_eq!(class.subtitle(), "class");
+        assert_eq!(class.tint(), CLASS_TINT);
+        // Built inside like any prim: a control, its caret shut, and a
+        // constraint with its inputs folded.
+        assert!(rig.command("noodles.enter"));
+        rig.draw();
+        assert_eq!(rig.tool.container(), rig.scene.path_id("/Rig/Finger").ok());
+        make(&mut rig, "Control ProxCtrl");
+        assert!(rig.command("noodles.collapse"));
+        make(&mut rig, "Xform ProxParent");
+        rig.declare("/Rig/Finger/ProxParent", "inputs:weight");
+        rig.draw();
+        let parent = rig
+            .tool
+            .nodes()
+            .iter()
+            .position(|n| n.prim.name == "ProxParent")
+            .unwrap();
+        let group = rig.tool.nodes()[parent]
+            .rows
+            .iter()
+            .position(|row| row.name == "inputs")
+            .unwrap();
+        rig.tool.toggle_fold(parent, group);
+        rig.draw();
+        let inside = rig.node("ProxCtrl");
+        assert!(inside.prim.class && inside.collapsed);
+        assert_eq!(
+            inside.subtitle(),
+            "RigExecControl",
+            "only the class says class"
+        );
+        assert!(rig.command("noodles.up"));
+        rig.draw();
+        // A prim made from it: the class's name, then its own.
+        assert!(rig.command("noodles.create"));
+        let words = rig
+            .tool
+            .creating
+            .as_ref()
+            .unwrap()
+            .field
+            .completions()
+            .to_vec();
+        assert!(words.contains(&"Finger".to_string()) && words.contains(&"Class".to_string()));
+        rig.tool.creating = None;
+        make(&mut rig, "Finger");
+        assert!(
+            rig.tool.wants_text(),
+            "a prim made from a class needs a name"
+        );
+        rig.tool.creating = None;
+        make(&mut rig, "Finger Index");
+        let index = rig.node("Index");
+        assert!(!index.prim.class);
+        assert_eq!(index.subtitle(), "instance of Finger");
+        assert_eq!(index.tint(), CLASS_TINT);
+        let made = rig.session.selection.lead().unwrap();
+        assert_eq!(rig.scene.path_text(made).unwrap(), "/Rig/Index");
+        let arcs = rig.scene.arcs(made);
+        assert!(
+            arcs.iter()
+                .any(|a| a.kind == ArcKind::Inherit && a.target == "/Rig/Finger"),
+            "{arcs:?}"
+        );
+        assert_eq!(rig.session.history.undo(), Some("Create Index"));
+        rig.session.history.redo();
+        // Inside, it holds the class's prims, its own and not the class's,
+        // shut and folded as the class's were left.
+        assert!(rig.command("noodles.enter"));
+        rig.draw();
+        let ctrl = rig.node("ProxCtrl");
+        assert_eq!(ctrl.path, "/Rig/Index/ProxCtrl");
+        assert!(!ctrl.prim.class && ctrl.collapsed);
+        assert_eq!(ctrl.tint(), header("RigExecControl"));
+        let ctrl = ctrl.prim.path;
+        let parent = rig.node("ProxParent").prim.path;
+        assert!(rig.tool.folds.contains(&(parent, "inputs".to_string())));
+        // Its own caret stays its own.
+        rig.session.selection.apply(SelectMode::Replace, &[ctrl]);
+        assert!(rig.command("noodles.collapse"));
+        rig.draw();
+        assert!(!rig.node("ProxCtrl").collapsed);
+        let twin = rig.scene.path_id("/Rig/Finger/ProxCtrl").unwrap();
+        assert_eq!(rig.tool.collapsed.get(&twin), Some(&true));
+        // Nothing in a class is offered to bring in: it is never posed.
+        rig.tool.open_bring(
+            &mut ToolContext {
+                session: &mut rig.session,
+                scene: &mut rig.scene,
+                view: &view(),
+            },
+            Vec2::new(400.0, 300.0),
+        );
+        let offered = rig
+            .tool
+            .creating
+            .as_ref()
+            .unwrap()
+            .field
+            .completions()
+            .to_vec();
+        assert!(
+            !offered.iter().any(|p| p.starts_with("/Rig/Finger")),
+            "{offered:?}"
         );
     }
 

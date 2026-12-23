@@ -108,6 +108,15 @@ pub enum Command {
         /// Schema type name.
         type_name: String,
     },
+    /// Define a class: a template that prims inheriting it take everything
+    /// under, each keeping opinions of its own (`ovrig_edit_define_class`).
+    /// Refused where a prim already is.
+    DefineClass {
+        /// Absolute path.
+        path: String,
+        /// Schema type name; empty for an untyped class.
+        type_name: String,
+    },
     /// Remove a prim.
     RemovePrim {
         /// The prim.

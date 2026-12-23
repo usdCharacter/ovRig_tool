@@ -6316,6 +6316,234 @@ main(int argc, char **argv)
         Check(ovrig_scene_undo(scene) == OVRIG_OK, "the prims undo");
     }
 
+    // A finger's chain built once as a class, and two fingers made from it
+    // by inherit under a control: each finger's constraints are wired to its
+    // own controls, each takes its own rest values, moves and avars, and
+    // each joint follows its own finger. The class is listed, as abstract,
+    // and is no rig's mover.
+    {
+        // A packet holds what its generation changed: a prim it leaves out
+        // keeps the place it had, and `some` accepts that.
+        const auto where =
+            [&](std::initializer_list<std::pair<ovrig_path_id_t, double *>>
+                    wanted,
+                bool some = false) {
+                ovrig_pose_packet_t packet{};
+                if (ovrig_scene_acquire_pose(scene, &packet) != OVRIG_OK) {
+                    return false;
+                }
+                size_t found = 0;
+                for (const auto &[prim, out] : wanted) {
+                    for (uint32_t i = 0; i < packet.xform_count; ++i) {
+                        if (packet.xform_prims[i] == prim) {
+                            std::copy_n(packet.xform_matrices + 16 * i + 12, 3,
+                                        out);
+                            ++found;
+                            break;
+                        }
+                    }
+                }
+                ovrig_scene_release_pose(scene, &packet);
+                return some ? found > 0 : found == wanted.size();
+            };
+        const auto apart = [](const double *a, const double *b) {
+            return std::sqrt((a[0] - b[0]) * (a[0] - b[0]) +
+                             (a[1] - b[1]) * (a[1] - b[1]) +
+                             (a[2] - b[2]) * (a[2] - b[2]));
+        };
+        const std::string rigPath = "/ArmAsset/CRig";
+        const std::string classPath = rigPath + "/Finger";
+        const std::string handPath = rigPath + "/HandCtrl";
+        edit = nullptr;
+        ovrig_scene_begin_edit(scene, Str("A finger class"), &edit);
+        bool made = ovrig_edit_define_prim(edit, Str(rigPath.c_str()),
+                                           Str("RigExecRoot")) == OVRIG_OK &&
+                    ovrig_edit_define_class(edit, Str(classPath.c_str()),
+                                            Str("")) == OVRIG_OK;
+        for (const char *name :
+             {"/ProxCtrl", "/ProxCtrl/MidCtrl", "/ProxParent", "/MidParent"}) {
+            const bool control = std::strstr(name, "Ctrl") != nullptr;
+            made &= ovrig_edit_define_prim(
+                        edit, Str((classPath + name).c_str()),
+                        Str(control ? "RigExecControl"
+                                    : "RigExecParentConstraint")) == OVRIG_OK;
+        }
+        made &= ovrig_edit_define_prim(edit, Str(handPath.c_str()),
+                                       Str("RigExecControl")) == OVRIG_OK;
+        for (const char *joint :
+             {"/ArmAsset/CJoints", "/ArmAsset/CJoints/IndexProx",
+              "/ArmAsset/CJoints/IndexProx/IndexMid",
+              "/ArmAsset/CJoints/ThumbProx",
+              "/ArmAsset/CJoints/ThumbProx/ThumbMid"}) {
+            made &= ovrig_edit_define_prim(edit, Str(joint), Str("Xform")) ==
+                    OVRIG_OK;
+        }
+        Check(made && ovrig_edit_commit(edit) == OVRIG_OK,
+              "a class, a control and joints are defined");
+        Check(Id(scene, (classPath + "/ProxCtrl").c_str()) !=
+                  OVRIG_INVALID_PATH_ID,
+              "the prims in the class have paths");
+        const ovrig_path_id_t classProx =
+            Id(scene, (classPath + "/ProxCtrl").c_str());
+        const ovrig_path_id_t classMid =
+            Id(scene, (classPath + "/ProxCtrl/MidCtrl").c_str());
+        const double midTz = 0.05;
+        edit = nullptr;
+        ovrig_scene_begin_edit(scene, Str("Wire the class"), &edit);
+        Check(
+            ovrig_edit_set_targets(
+                edit,
+                Id(scene, (classPath + "/ProxParent.rigExec:sources").c_str()),
+                &classProx, 1) == OVRIG_OK &&
+                ovrig_edit_set_targets(
+                    edit,
+                    Id(scene,
+                       (classPath + "/MidParent.rigExec:sources").c_str()),
+                    &classMid, 1) == OVRIG_OK &&
+                ovrig_edit_set_doubles(
+                    edit,
+                    Id(scene,
+                       (classPath + "/ProxCtrl/MidCtrl.rest:tz").c_str()),
+                    NAN, &midTz, 1) == OVRIG_OK &&
+                ovrig_edit_commit(edit) == OVRIG_OK,
+            "the class's constraints are wired to its controls");
+        ovrig_prim_info_t info{};
+        uint32_t count = 0;
+        const ovrig_path_id_t rig = Id(scene, rigPath.c_str());
+        std::vector<ovrig_prim_info_t> children;
+        if (ovrig_scene_prim_children(scene, rig, nullptr, 0, &count) ==
+            OVRIG_OK) {
+            children.resize(count);
+            ovrig_scene_prim_children(scene, rig, children.data(), count,
+                                      &count);
+        }
+        bool classListed = false;
+        for (const ovrig_prim_info_t &child : children) {
+            classListed |= Of(child.name) == "Finger" && child.abstract;
+        }
+        Check(classListed, "the class is listed among the rig's children");
+        Check(ovrig_scene_prim_info(scene, classMid, &info) == OVRIG_OK &&
+                  info.abstract,
+              "a prim in the class is abstract");
+
+        edit = nullptr;
+        ovrig_scene_begin_edit(scene, Str("Two fingers"), &edit);
+        ovrig_new_arc_t inherit;
+        std::memset(&inherit, 0, sizeof(inherit));
+        inherit.kind = OVRIG_ARC_INHERIT;
+        inherit.target = Str(classPath.c_str());
+        inherit.scale = 1.0;
+        made = true;
+        for (const char *finger : {"/Index", "/Thumb"}) {
+            const std::string path = handPath + finger;
+            made &= ovrig_edit_define_prim(edit, Str(path.c_str()), Str("")) ==
+                    OVRIG_OK;
+        }
+        Check(made && ovrig_edit_commit(edit) == OVRIG_OK,
+              "two typeless fingers are defined under the control");
+        edit = nullptr;
+        ovrig_scene_begin_edit(scene, Str("Made from the class"), &edit);
+        made = true;
+        for (const char *finger : {"/Index", "/Thumb"}) {
+            const std::string path = handPath + finger;
+            made &= ovrig_edit_add_arc(edit, Id(scene, path.c_str()),
+                                       &inherit) == OVRIG_OK;
+        }
+        Check(made && ovrig_edit_commit(edit) == OVRIG_OK,
+              "each finger inherits the class");
+        const auto in = [&](const char *finger, const char *rest) {
+            return Id(scene, (handPath + "/" + finger + rest).c_str());
+        };
+        Check(ovrig_scene_prim_info(scene, in("Index", "/ProxCtrl/MidCtrl"),
+                                    &info) == OVRIG_OK &&
+                  !info.abstract && Of(info.type_name) == "RigExecControl",
+              "a finger holds its own copy of the class's control");
+
+        const ovrig_path_id_t indexProx =
+            Id(scene, "/ArmAsset/CJoints/IndexProx");
+        const ovrig_path_id_t indexMid =
+            Id(scene, "/ArmAsset/CJoints/IndexProx/IndexMid");
+        const ovrig_path_id_t thumbProx =
+            Id(scene, "/ArmAsset/CJoints/ThumbProx");
+        const ovrig_path_id_t thumbMid =
+            Id(scene, "/ArmAsset/CJoints/ThumbProx/ThumbMid");
+        const double indexTx = 0.1, thumbTx = -0.1, curl = 90;
+        edit = nullptr;
+        ovrig_scene_begin_edit(scene, Str("Each finger's own"), &edit);
+        Check(
+            ovrig_edit_set_doubles(edit, in("Index", "/ProxCtrl.rest:tx"), NAN,
+                                   &indexTx, 1) == OVRIG_OK &&
+                ovrig_edit_set_doubles(edit, in("Thumb", "/ProxCtrl.rest:tx"),
+                                       NAN, &thumbTx, 1) == OVRIG_OK &&
+                ovrig_edit_set_targets(edit,
+                                       in("Index", "/ProxParent.rigExec:moves"),
+                                       &indexProx, 1) == OVRIG_OK &&
+                ovrig_edit_set_targets(edit,
+                                       in("Index", "/MidParent.rigExec:moves"),
+                                       &indexMid, 1) == OVRIG_OK &&
+                ovrig_edit_set_targets(edit,
+                                       in("Thumb", "/ProxParent.rigExec:moves"),
+                                       &thumbProx, 1) == OVRIG_OK &&
+                ovrig_edit_set_targets(edit,
+                                       in("Thumb", "/MidParent.rigExec:moves"),
+                                       &thumbMid, 1) == OVRIG_OK &&
+                ovrig_edit_commit(edit) == OVRIG_OK,
+            "each finger's rest values and joints are its own");
+        double ip[3] = {}, im[3] = {}, tp[3] = {}, tm[3] = {}, ic[3] = {},
+               icm[3] = {}, tc[3] = {};
+        Check(where({{indexProx, ip},
+                     {indexMid, im},
+                     {thumbProx, tp},
+                     {thumbMid, tm},
+                     {in("Index", "/ProxCtrl"), ic},
+                     {in("Index", "/ProxCtrl/MidCtrl"), icm},
+                     {in("Thumb", "/ProxCtrl"), tc}}),
+              "the pose places each finger's controls and joints");
+        Check(apart(ip, ic) < 1e-6 && apart(im, icm) < 1e-6 &&
+                  apart(tp, tc) < 1e-6,
+              "each joint follows its own finger's control");
+        Check(std::abs(apart(ic, tc) - 0.2) < 1e-6,
+              "each finger sits at its own rest value");
+        Check(std::abs(apart(im, ip) - midTz) < 1e-6 &&
+                  std::abs(apart(tm, tp) - midTz) < 1e-6,
+              "both fingers take the class's rest value");
+        uint32_t movers = 0;
+        bool classMoves = false, indexMoves = false;
+        if (ovrig_scene_mover_count(scene, rig, &movers) == OVRIG_OK) {
+            for (uint32_t i = 0; i < movers; ++i) {
+                ovrig_mover_info_t mover{};
+                if (ovrig_scene_mover_info(scene, rig, i, &mover) != OVRIG_OK) {
+                    continue;
+                }
+                classMoves |= mover.prim == classProx || mover.prim == classMid;
+                indexMoves |= mover.prim == in("Index", "/ProxCtrl/MidCtrl");
+            }
+        }
+        Check(indexMoves && !classMoves,
+              "a finger's controls are movers and the class's are not");
+
+        edit = nullptr;
+        ovrig_scene_begin_edit(scene, Str("Curl the index"), &edit);
+        Check(ovrig_edit_set_doubles(edit, in("Index", "/ProxCtrl.avars:rx"),
+                                     NAN, &curl, 1) == OVRIG_OK &&
+                  ovrig_edit_commit(edit) == OVRIG_OK,
+              "the index alone is curled");
+        double im2[3] = {im[0], im[1], im[2]}, tm2[3] = {tm[0], tm[1], tm[2]};
+        Check(where({{indexMid, im2}, {thumbMid, tm2}}, true),
+              "the curled pose is read");
+        Check(apart(im2, im) > 0.01 && apart(tm2, tm) < 1e-6,
+              "curling one finger leaves the other where it was");
+        for (const char *what :
+             {"the curl", "the fingers' own values", "the inherits",
+              "the fingers", "the class's wiring", "the class"}) {
+            Check(ovrig_scene_undo(scene) == OVRIG_OK,
+                  (std::string(what) + " undo").c_str());
+        }
+        Check(ovrig_scene_prim_info(scene, Id(scene, classPath.c_str()),
+                                    &info) == OVRIG_NOT_FOUND,
+              "undone, the class is gone");
+    }
+
     // Layers.
     uint32_t layers = 0;
     Check(ovrig_scene_layer_count(scene, &layers) == OVRIG_OK && layers >= 1,
