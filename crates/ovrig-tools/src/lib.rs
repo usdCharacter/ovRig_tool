@@ -156,6 +156,14 @@ pub trait Tool {
         false
     }
 
+    /// Whether the tool has a list dropped open over the other tools'
+    /// panels, such as the Edits notch's list of layers. Such a tool is
+    /// offered every gesture after a modal one and before the panels in
+    /// front, so a tap on its list never reaches a panel drawn under it.
+    fn over(&self) -> bool {
+        false
+    }
+
     /// Whether the tool has a panel open that everything else waits
     /// behind. Such a tool is offered every gesture before the others, and
     /// Escape goes to it as the command `dismiss`.

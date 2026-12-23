@@ -2172,6 +2172,71 @@ mod tests {
     }
 
     #[test]
+    fn the_edits_list_takes_a_tap_before_the_subsets_panel_it_covers() {
+        let (mut app, body) = app_over_the_body("rig.rig");
+        app.session
+            .selection
+            .apply(ovrig_core::SelectMode::Replace, &[body]);
+        app.command("subsets.open").unwrap();
+        app.frame(0.1, 0.1).unwrap();
+        let pane = app.viewport.rect;
+        let at = |app: &mut App, tool: &str, what: &str| {
+            app.host
+                .target(tool, pane, what)
+                .unwrap_or_else(|| panic!("{tool} has no {what}"))
+        };
+        // Where the list's anim.usda row drops, from a first look at it.
+        let badge = at(&mut app, "layer_stack", "badge");
+        tap(&mut app, badge).unwrap();
+        app.frame(0.2, 0.1).unwrap();
+        let row = at(&mut app, "layer_stack", "pick:anim.usda");
+        std::thread::sleep(std::time::Duration::from_millis(600));
+        tap(&mut app, badge).unwrap();
+        app.frame(0.3, 0.1).unwrap();
+        let said = app.host.describe("layer_stack").unwrap();
+        assert!(said.contains("picker=none"), "{said}");
+        // Drag the Subsets panel by its header so its Texture and Wire
+        // buttons sit under that row, as lesson 4 has it.
+        let header = at(&mut app, "subsets", "header");
+        let texture = at(&mut app, "subsets", "texture");
+        let to = ovrig_types::Vec2::new(header.x + row.x - texture.x, header.y + row.y - texture.y);
+        for (phase, t, f) in [
+            (PointerPhase::Down, 0.4, 0.0),
+            (PointerPhase::Move, 0.45, 0.5),
+            (PointerPhase::Move, 0.5, 1.0),
+            (PointerPhase::Up, 0.55, 1.0),
+        ] {
+            let x = header.x + (to.x - header.x) * f;
+            let y = header.y + (to.y - header.y) * f;
+            app.pointer(&PointerSample::new(PointerDevice::Mouse, phase, 0, t, x, y))
+                .unwrap();
+        }
+        app.frame(0.6, 0.1).unwrap();
+        let near = |p: ovrig_types::Vec2| (p.x - row.x).abs() < 80.0 && (p.y - row.y).abs() < 12.0;
+        assert!(
+            near(at(&mut app, "subsets", "texture")) || near(at(&mut app, "subsets", "wire")),
+            "the panel's buttons are under the row"
+        );
+        let panel = app.host.describe("subsets").unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(600));
+        tap(&mut app, badge).unwrap();
+        app.frame(0.7, 0.1).unwrap();
+        assert_eq!(at(&mut app, "layer_stack", "pick:anim.usda"), row);
+        tap(&mut app, row).unwrap();
+        app.frame(0.8, 0.1).unwrap();
+        let said = app.host.describe("layer_stack").unwrap();
+        assert!(
+            said.contains("target=anim.usda") && said.contains("picker=none"),
+            "{said}"
+        );
+        assert_eq!(
+            app.host.describe("subsets").unwrap(),
+            panel,
+            "the panel under the list took nothing"
+        );
+    }
+
+    #[test]
     fn a_menu_on_a_selected_operators_own_mesh_leaves_the_operator_selected() {
         use ovrig_core::SelectMode;
         let (mut app, body) = app_over_the_body("rig.rig");

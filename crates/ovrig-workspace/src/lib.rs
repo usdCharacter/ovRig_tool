@@ -201,6 +201,20 @@ pub struct Host {
     index: MoverSpaceIndex,
 }
 
+/// Which turn a tool gets at a gesture: a modal panel first, then a list
+/// dropped open over the other panels, then a panel in front, then the rest.
+fn gesture_rank(tool: &dyn Tool) -> usize {
+    if tool.modal() {
+        0
+    } else if tool.over() {
+        1
+    } else if tool.front() {
+        2
+    } else {
+        3
+    }
+}
+
 impl Host {
     /// A host with the built-in workspaces and every tool. Fails if a
     /// workspace names a tool the catalogue lacks.
@@ -528,19 +542,16 @@ impl Host {
                         }
                         ctx.session.over_handle = over;
                     }
-                    // A modal panel comes before every other tool, and a
-                    // panel in front before the rest.
+                    // A modal panel comes before every other tool, a list
+                    // dropped over the panels next, then a panel in front,
+                    // then the rest.
                     let mut taken = false;
-                    for rank in [0, 1, 2] {
+                    for rank in [0, 1, 2, 3] {
                         for tool in self
                             .tools
                             .iter_mut()
                             .filter(|t| active.tools.contains(&t.info().id))
-                            .filter(|t| match (t.modal(), t.front()) {
-                                (true, _) => rank == 0,
-                                (false, true) => rank == 1,
-                                (false, false) => rank == 2,
-                            })
+                            .filter(|t| gesture_rank(t.as_ref()) == rank)
                         {
                             if !taken && tool.on_gesture(&mut ctx, &gesture)? {
                                 taken = true;

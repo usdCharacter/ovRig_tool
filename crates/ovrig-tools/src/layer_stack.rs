@@ -666,6 +666,12 @@ impl Tool for LayerStack {
         self.picking
     }
 
+    /// The list drops over other tools' panels, such as Subsets, so it
+    /// takes taps before them.
+    fn over(&self) -> bool {
+        self.picking
+    }
+
     fn on_text(&mut self, ctx: &mut ToolContext<'_>, input: &TextInput) -> Result<bool> {
         let Some(form) = self.form.as_mut() else {
             return Ok(false);
@@ -1079,6 +1085,7 @@ mod tests {
         assert!(tap(&mut tool, &mut scene, &mut session, pane, badge));
         assert!(tool.describe().unwrap().contains("picker=open"));
         assert!(tool.front(), "the open list takes taps before the rest");
+        assert!(tool.over(), "and before the panels it drops over");
         let (viewport, _) = run(&mut tool, &mut scene, &mut session);
         let notch = viewport.huds[0].rect(pane);
         let list = picker_rect(notch, 5);
