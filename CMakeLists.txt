@@ -419,8 +419,19 @@ if (OVRIG_BUILD_TESTS)
         C_EXTENSIONS OFF)
     add_test(NAME testOvrigHeaders COMMAND testOvrigHeaders)
 
+    # What a test prints when it dies.
+    add_library(ovrigCrashReport STATIC libs/tests/crashReport.cpp)
+    target_include_directories(ovrigCrashReport PUBLIC libs/tests)
+    if (WIN32)
+        target_link_libraries(ovrigCrashReport PUBLIC dbghelp)
+    endif()
+    find_package(Threads REQUIRED)
+    add_executable(testOvrigCrashReport libs/tests/testOvrigCrashReport.cpp)
+    target_link_libraries(testOvrigCrashReport PRIVATE ovrigCrashReport Threads::Threads)
+    add_test(NAME testOvrigCrashReport COMMAND testOvrigCrashReport)
+
     add_executable(testOvrigGraph libs/tests/testOvrigGraph.cpp)
-    target_link_libraries(testOvrigGraph PRIVATE ovrigGraph)
+    target_link_libraries(testOvrigGraph PRIVATE ovrigGraph ovrigCrashReport)
     add_test(NAME testOvrigGraph COMMAND testOvrigGraph)
 
     add_executable(testOvrigRenderNull libs/tests/testOvrigRenderNull.cpp)
@@ -460,7 +471,7 @@ if (OVRIG_BUILD_TESTS)
         # picker example, the biped's IK/FK limbs, the space switch example
         # and a small shot for composition arcs.
         add_executable(testOvrigScene libs/tests/testOvrigScene.cpp)
-        target_link_libraries(testOvrigScene PRIVATE ovrigScene)
+        target_link_libraries(testOvrigScene PRIVATE ovrigScene ovrigCrashReport)
         set_target_properties(testOvrigScene PROPERTIES
             RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/ovrig/lib)
         add_test(NAME testOvrigScene COMMAND testOvrigScene

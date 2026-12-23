@@ -6,11 +6,12 @@
 // as a third it switches a limb between IK and FK, matched.
 #include "ovrig/scene.h"
 
+#include "crashReport.h"
+
 #include <algorithm>
 #include <array>
 #include <chrono>
 #include <cmath>
-#include <csignal>
 #include <cstdio>
 #include <cstring>
 #include <cstdlib>
@@ -64,19 +65,6 @@ namespace {
 
 int gFailures = 0;
 
-// The last check reached, so a crash says where it happened.
-const char *volatile gLastCheck = "none yet";
-
-extern "C" void
-OnCrash(int signal)
-{
-    std::fputs("CRASH after the check: ", stderr);
-    std::fputs(gLastCheck, stderr);
-    std::fputs("\n", stderr);
-    std::signal(signal, SIG_DFL);
-    std::raise(signal);
-}
-
 // A prim path's parent, as text.
 std::string
 ParentOf(const std::string &path)
@@ -87,7 +75,7 @@ ParentOf(const std::string &path)
 void
 Check(bool ok, const char *what)
 {
-    gLastCheck = what;
+    ovrigTest::gLastCheck = what;
     if (!ok) {
         std::fprintf(stderr, "FAIL: %s\n", what);
         const ovrig_str_t error = ovrig_scene_last_error();
@@ -7974,9 +7962,7 @@ main(int argc, char **argv)
                              "[scratch directory]]]]]]]]]\n");
         return 2;
     }
-    std::signal(SIGSEGV, OnCrash);
-    std::signal(SIGABRT, OnCrash);
-    std::signal(SIGFPE, OnCrash);
+    ovrigTest::InstallCrashReport();
     ovrig_scene_desc_t desc;
     std::memset(&desc, 0, sizeof(desc));
     desc.abi_version = OVRIG_ABI_VERSION;

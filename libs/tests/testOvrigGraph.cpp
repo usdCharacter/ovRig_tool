@@ -1,6 +1,8 @@
 // The graph library through its C ABI only: nodes, links, layout, picking.
 #include "ovrig/graph.h"
 
+#include "crashReport.h"
+
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -12,6 +14,7 @@ int gFailures = 0;
 void
 Check(bool ok, const char *what)
 {
+    ovrigTest::gLastCheck = what;
     if (!ok) {
         std::fprintf(stderr, "FAIL: %s\n", what);
         ++gFailures;
@@ -29,6 +32,7 @@ Str(const char *text)
 int
 main()
 {
+    ovrigTest::InstallCrashReport();
     ovrig_graph_t *graph = nullptr;
     Check(ovrig_graph_create(OVRIG_ABI_VERSION + 1, &graph) ==
               OVRIG_ABI_MISMATCH,
