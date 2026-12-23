@@ -3547,7 +3547,8 @@ SaidElsewhere(const UsdPrim &prim, const SdfLayerHandle &layer)
             continue;
         }
         if (node.IsDueToAncestor()) {
-            return prim.GetName() + " comes from an arc on a prim above it";
+            return prim.GetName().GetString() +
+                   " comes from an arc on a prim above it";
         }
         if (!node.IsRootNode()) {
             continue; // an arc of the prim's own, which moves with it
@@ -3557,7 +3558,7 @@ SaidElsewhere(const UsdPrim &prim, const SdfLayerHandle &layer)
             if (SdfLayerHandle(other) != layer &&
                 other->HasSpec(node.GetPath())) {
                 return other->GetDisplayName() + " also has opinions on " +
-                       prim.GetName();
+                       prim.GetName().GetString();
             }
         }
     }
