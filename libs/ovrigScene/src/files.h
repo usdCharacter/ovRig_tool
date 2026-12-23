@@ -10,6 +10,7 @@
 #include "pxr/usd/usd/stage.h"
 
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -25,14 +26,37 @@ struct FileLayer {
     bool writable = false;
 };
 
-// Every layer the stage uses that is a file, the root layer first, then
-// its layer stack, then the rest by path. The session layer and anonymous
-// layers are left out.
-std::vector<FileLayer> FileLayers(const UsdStageRefPtr &stage);
+// What the scene knows of the stage's layers and the stage does not: the
+// muted layers and all under them, which no longer compose but whose edits
+// are still the user's, and whether a layer holds edits its file does not.
+struct Kept {
+    SdfLayerHandleVector muted;
+    std::function<bool(const SdfLayerHandle &)> unsaved;
+};
 
-// Saves those of `paths` that have unsaved edits.
-bool SaveLayers(const UsdStageRefPtr &stage,
+// Every layer the stage uses that is a file, muted ones too: the root layer
+// first, then its layer stack, then the rest by path. The session layer and
+// anonymous layers are left out, but for a new stage's root layer, which
+// has a name and no path.
+std::vector<FileLayer> FileLayers(const UsdStageRefPtr &stage,
+                                  const Kept &kept);
+
+// What a person calls the layer: its file's name, or what an anonymous one
+// was made as.
+std::string LayerName(const SdfLayerHandle &layer);
+
+// Whether the layer's own file can be written over.
+bool CanSave(const SdfLayerHandle &layer);
+
+// Saves those of `paths` that have unsaved edits. One that cannot be
+// written is named in `error`, with why, and the others are saved.
+bool SaveLayers(const UsdStageRefPtr &stage, const Kept &kept,
                 const std::vector<std::string> &paths, std::string *error);
+
+// Whether the root layer can be saved as `path`: not over a file the stage
+// is made of. Asked before anything is written there.
+bool RootCanMoveTo(const UsdStageRefPtr &stage, const Kept &kept,
+                   const std::string &path, std::string *error);
 
 struct RootAssets {
     uint32_t relative = 0;   // asset paths anchored at the root layer

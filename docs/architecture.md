@@ -398,9 +398,27 @@ channel and no join on a thread that is still running.
 The scene has one owner at a time, and that owner is the only thread that
 touches the stage or an evaluator; ownership moves, it is never shared. The
 gizmo, the avar HUD's scrub, the motion trail's dots and the graph editor's
-key and tangent drags end this way. Edits that are not the end of a drag
-(a typed value, a menu command, undo and redo) are still applied where they
-are made. On the biped the frame a gizmo drag ends in went from 75 ms to
+key and tangent drags end this way, and so do undo and redo: an undo makes
+the rig rebuild as much as the edit did. `Session::step_back` leaves the step
+on the same outbox, so two quick presses undo two steps, in order with what
+else is waiting. A step that took the scene more than 0.4 seconds to make is
+marked slow in the history, and says "Working..." before it is undone or
+redone. S, Reset to rest and a value typed or switched in the avar HUD end
+this way too (`pose::commit`), and one that sets 50 values or more says
+"Working..." first: the first key on the biped's face has its rig build again,
+which takes seconds. So does an edit that has a big rig built anew, whichever tool makes
+it: one that changes what the stage is made of and not just its values
+(`Commit::rebuilds`), on a stage that has had 30 deformers or more. The app
+says the word (`App::warn_of_rebuild`), draws it, and then lets the scene go;
+what the tool had to say of the edit is said once it has landed. Such edits
+all go on the outbox: an operator added, a prim removed, renamed, moved, put in another order or
+switched off, an arc, a variant, a connection, an edit of the animation layer
+stack, and a layer muted (`Session::mute_layer`, a commit that is no undo
+step). An edit that only writes a value (a field, a switch) is mostly still
+applied where it is made, and so is a new node of the graph, whose place
+hangs on how tall it turns out: beside a big rig the tool says the word and
+makes it on the next frame. A prim that an undo or a redo took off the stage
+leaves the selection too. On the biped the frame a gizmo drag ends in went from 75 ms to
 7 ms, with the scene away for 5 to 8 frames and the frame it comes back in
 at 40 ms, which is what any frame that changes the pose and the overlay
 costs there.
@@ -418,13 +436,15 @@ evaluators and the authoring path.
 | Control frames | `control_frame` returns a control's world matrix, its channel space and its channel values (translate, rotate, scale, spin, rotation order and signs), which is all the gizmo needs. |
 | Other frames | `pose_at` evaluates the rigs at another time into a packet of its own and puts the displayed pose, its time and its generation back, so nothing the viewport holds changes. `ghost_layer` writes a usda layer of the rig's meshes, once per tint, for the renderer to draw those poses with: double-sided, casting no shadow, in a translucent tint. Each ghost is drawn where its pose is, as usdview's is: what is in front hides it, the character and the set included, and it tints what is behind it. It is scaled about the eye by a hair for each step from the current frame, which leaves it put on screen and only settles which of two coincident surfaces shows. Onion skin fills a cache of such poses a frame or two at a time. `set_overrides_keyed` gives the overrides a key time of their own, for an edit at another frame than the playhead's, so a motion trail's knot is edited without the playhead moving. Such a key comes with one at the scene time that holds what is there, so the pose being looked at stays as it is and only the knot moves; the edit that lands keys both (`gizmo::hold_keys`). A tap on a trail dot picks its knot (`Session::edit_frame`; the dots are tap claims, so the tap is not a pick of what is behind) and a second tap lets it go; while a knot away from the playhead is picked the gizmo sits on the control where it is at that frame, read by evaluating the rig there once and kept until the selection, the playhead or the history moves, and its drags preview and key at that frame. `pose_keyed` is `pose_at` for an edit still being dragged: the overrides count as keyed at one time and not held at every time, so each goes through its attribute's spline or samples, or through the animation layer mover that would take the key, and the pose is what the edit shows at that frame once it lands. While overrides are in force the ghosts and trails are drawn from such previews, kept apart from the cache and dropped when the drag ends, remade one a frame, the one made longest ago first, so the drag is never held up. An override that would need a new layer mover, or that its layer would refuse, shows only once it lands. |
 | Overrides | `set_overrides` hands values to RigExec's interactive overrides. They change the next pose and author nothing; clearing them restores the authored pose. A bad override fails the whole call. |
-| Edits | An edit is a transaction of value, target, define and remove operations, applied through the edit target. A failing commit rolls back what it applied. Every commit is one undo step that records each touched field or time sample (and a copy of a removed prim), so undo and redo restore exactly what was there. |
-| Layers | `ovrig_scene_layers` reads the root layer's sublayer tree, strongest first, with each layer's file name, parent, muted and hidden state, unsaved edits and whether it is the edit target. Muted layers stay in the tree, read on their own, so a layer index never moves; the edit target and muting take that index. Muting is session state, not an undo step: the muted layers stay open so their unsaved edits survive, and an edit target that muting turns off moves to the root layer. |
-| Files | `ovrig_scene_file_layers` lists every file the stage uses (the root layer first, then its layer stack, then the rest; anonymous layers and the session layer are not files) with whether it has unsaved edits and whether a save can write it. `ovrig_scene_save_layers` saves the named ones that are dirty, each to its own file. `ovrig_scene_root_assets` counts the root layer's asset paths that are relative to it and those that name nothing. `ovrig_scene_export_root` writes a copy of the root layer, unsaved edits included, to a file, with its relative asset paths (sublayers, references, payloads, asset-valued attributes and metadata, time samples) written again for a layer kept at an anchor path; with no anchor a layer with relative paths is refused, and so is a usdz package. `ovrig_scene_adopt_root` is Save as: in one change block it writes the relative paths again for the new directory and gives the root layer the new identifier, then saves it; the stage, its prims and the undo stack carry on, the file type must stay the same, and a path open as another layer is refused. None of these is an edit or an undo step. |
+| Edits | An edit is a transaction of value, target, define and remove operations, applied through the edit target. A failing commit rolls back what it applied. A value, a key, a curve edit, a prim turned on or off and an animation layer's name, colour, blend, place or turn as the active one are refused where a layer stronger than the edit target keeps its own, since nothing would change on screen: the message names that layer and the edit target is left as it was, with nothing to save. A rest value under a stronger layer's animation alone is taken. Numbers set and opinions cleared on several attributes reach the stage as one change, undone and redone as one, so keying a whole character does not have the rig look through its caches once a channel; keys that go to animation layers, and every other kind of operation, are applied one at a time, since each reads what the last one made. Every commit is one undo step that records each touched field or time sample (and a copy of a removed prim, with its place among its siblings), so undo and redo restore exactly what was there. The specs an edit had to make on its way go again with its undo, so a layer's text is back at what it was; they are removed empty and all at once, since anything more would have the stage compose the rig again. In a live session's layer they stay. A connection between two attributes whose values cannot be cast is refused. The order of a prim's children is the composed one from the edit on: OpenUSD does not put children in order again when a layer gains or loses an `over` that adds nothing else, so after a commit, an undo, a redo or a mute the parents whose order is old are composed again (`ReadOrderAgain`), which leaves nothing in any layer. |
+| Layers | `ovrig_scene_layers` reads the root layer's sublayer tree, strongest first, with each layer's file name, parent, muted and hidden state, unsaved edits and whether it is the edit target. Muted layers stay in the tree, read on their own, so a layer index never moves; the edit target and muting take that index. Muting goes on the outbox as edits do, since it can have the rig built anew. Muting is session state, not an undo step: the muted layers stay open so their unsaved edits survive, and an edit target that muting turns off moves to the root layer. |
+| Files | `ovrig_scene_file_layers` lists every file the stage uses (the root layer first, then its layer stack, then the rest, muted layers among them; anonymous layers and the session layer are not files) with whether it has unsaved edits and whether a save can write it. A layer has unsaved edits while the last step standing on it is not the one it was last saved or opened at, so undoing back to the save leaves nothing unsaved. With no name `ovrig_scene_open` starts a new stage, an anonymous root layer called untitled.usda, 48 frames at 24 a second, Y up in centimetres; it is listed with a name and no path. `ovrig_scene_save_layers` saves the named ones that are dirty, each to its own file; one that cannot be written is named in the error and the others save all the same. `ovrig_scene_root_assets` counts the root layer's asset paths that are relative to it and those that name nothing. `ovrig_scene_export_root` writes a copy of the root layer, unsaved edits included, to a file, with its relative asset paths (sublayers, references, payloads, asset-valued attributes and metadata, time samples) written again for a layer kept at an anchor path; with no anchor a layer with relative paths is refused, and so is a usdz package. `ovrig_scene_adopt_root` is Save as: in one change block it writes the relative paths again for the new directory and gives the root layer the new identifier, then saves it; the stage, its prims and the undo stack carry on, the file type must stay the same, and a path open as another layer, or the root layer's own file by another path, is refused before anything is written, by `export_root` too when it is given the anchor. `ovrig_scene_drop_carried_edits` is for a stage opened on files another one still had edits in, which OpenUSD shares: once that one is closed it reads them again. None of these is an edit or an undo step. |
 | Opinions | `ovrig_scene_opinions` lists what each layer of a prim's spec stack says about it, strongest first: metadata fields, attribute defaults with their time-sample counts, connections and relationship targets, each as one clipped line, with the layer's tree index (none for the session layer and referenced layers) and whether it is the strongest of its kind and key. `ovrig_edit_clear_opinion` removes one of them from its own layer, whatever the edit target, inside an ordinary undoable edit. |
 | Opinion stacks | `ovrig_scene_opinion_stacks` (`libs/ovrigScene/src/opinionStack.cpp`) lists every opinion on a prim and on each of its properties through the whole composition, strongest first, by walking the prim index's nodes in strength order and each node's layer stack: the layer, the arc that brought it (root layer, sublayer, session, reference, payload, inherit, specialize, variant) with the prim and layer that introduce the arc, the value as one clipped line, whether it wins, whether it is in the edit target, the layer's tree index when it can be an edit target, and for every opinion that loses a sentence that says to what ("Weaker sublayer than shot.usda", "A reference is weaker than local (anim.usda)"). A property nothing authors, or whose opinions are all blocked, ends with the schema's fallback as a row of its own. |
 | Layer text | `ovrig_scene_text_layers` lists the layers whose text can be shown: the session layer, the layer tree and every other layer the stage uses, with whether it can be written and a revision that moves on every `SdfNotice::LayersDidChange` for it. `ovrig_scene_layer_text` exports one to usda text and, given a prim or property path, the line its spec is written on, found by walking the exported text's own nesting and not by searching for a name. `ovrig_scene_apply_layer_text` parses text into an anonymous layer and, when it parses, copies across only the specs that differ, spec by spec, inside one change block as one undo step with the label it is given; a prim's variant sets are replaced with their prim. Text that does not parse changes nothing and comes back with the parser's line, column and message (`libs/ovrigScene/src/layerText.cpp`). |
 | Composition arcs | `ovrig_scene_arcs` lists the references, payloads, inherits, specializes and variant set names each layer in the tree authors on a prim, in list op order with the arm (explicit, prepend, append, delete), asset, target, layer offset and the variant selection. `ovrig_scene_arc_targets` lists the prims an arc can target, on the stage (classes only for an inherit) or in an asset resolved from the edit target. `ovrig_edit_add_arc` adds one to the edit target, creating the spec or variant set it needs, and refuses composition cycles and bad paths; `ovrig_edit_remove_arc` and `ovrig_edit_move_arc` remove or reorder one item in its own layer. All three are ordinary undoable edits. |
+| Variants | `ovrig_scene_variants` lists every choice of every variant set a prim has, whatever layer or arc brings the set, sets in strength order and choices by name, with the one the stage shows marked. `ovrig_edit_set_variant` selects one in the edit target as an undoable edit; one a stronger layer overrules is refused and leaves the prims and their order as they were. |
+| Visibility | `ovrig_scene_visibility` says of the prims it is given, a tree's rows on show, whether each is visible, hidden by its own visibility at the current time, hidden by a prim above, or of a type that is never drawn. `ovrig_edit_set_visible` writes `inherited` or `invisible` in the edit target, as a sample at the current time where the visibility is sampled and as the default otherwise. It and `ovrig_edit_set_variant` are refused, and the layer left as it was, when a stronger layer keeps its own; the message names that layer. |
 | Channels | `ovrig_scene_channels` lists a control's rig-namespace attributes as the avar HUD shows them: translate, rotate and scale in schema order, then its own dials, then config, each with its kind, value type, unit (the stage's length unit, scaled by `unitScaleFactor`, or degrees), whether a mover drives it, whether it is keyed, its range (the rig's `limits` in `customData`, or a default for its kind) and the schema's fallback that a reset writes. Values are read with `attribute_value`. |
 | Deformers | `ovrig_scene_deformers` lists every mover whose `rigExec:moves` targets a `points` property, grouped by the prim it writes, with its type, its weight object, its composed `inputs:enabled` at the scene time and whether the session layer holds a toggle. `ovrig_scene_set_deformers_enabled` writes those toggles into the session layer and `ovrig_scene_reset_deformers` removes them; neither is an undo step. |
 | IK/FK limbs | `ovrig_scene_limbs` finds each `RigExecIkFkMatchConstraint` with its switch, controls, joints and the channels a switch may write (those that exist, read no connection and no mover writes). `ovrig_scene_published_values` reads a double array the newest evaluation published, such as the match's `outputs:ikValues` and `outputs:fkValues`. |
@@ -480,6 +500,7 @@ other hosts; ovRig does not link it.
 | `ovrig_render_set_selection` | `ovrtx_set_selection_outline_group_strings`, `ovrtx_set_selection_group_styles` |
 | `ovrig_render_notify_edits` | `ovstage_population_apply_usd_changes` at a fresh ordinal; structural edits also drop the cached prim queries |
 | `ovrig_render_reload_stage` | ovstage reads the stage with a USD of its own, from disk, so edits held in the app's memory (a prim deleted in the text editor) never reach `apply_usd_changes`. On a structure or layer change the viewport sends the stage flattened (`ovrig_scene_flattened_text`); the backend runs `ovstage_population_reset_usd`, `apply_usd_changes`, `open_usd_from_string`, then adds the view, lights and ghost and heat layers again and rewrites the render mode, resolution and camera. The viewport then writes the shown pose back. |
+| `ovrig_render_open_stage` | the same clearing, then `open_usd_from_file` on the new stage's root layer; the outline groups go back to 0 and the ghosts, heat and queued picks are dropped. The renderer, its presenter and its compiled shaders stay. The front end forgets the bound paths and starts the generations again |
 
 ovrtx is pre-release (0.7 at the time of writing) and licensed under NVIDIA's
 software license; ovRig loads it as an optional SDK (`OVRIG_WITH_OVRTX`) and
@@ -549,7 +570,7 @@ ring.
 
 | Workspace | Focus | Tools (see the [parity map](parity.md)) |
 |---|---|---|
-| Animate | Animation authoring in the viewport | gizmos, picker and hover picker, avar HUD, IK/FK and space match, touchPose, keying, animation layers, graph editor (overlay, or docked on the timeline), cache strip, playblast, onion skins, view cube and axis |
+| Animate | Animation authoring in the viewport | gizmos, picker and hover picker, avar HUD, IK/FK and space match, touchPose, keying, animation layers, graph editor (overlay, or docked on the timeline), cache strip, onion skins, and playblast once it is written (a stub so far), view cube and axis |
 | Rig: Prim and Layer | Prim and layer authoring | layer stack, layer opinions (the opinion debugger), the layer text editor, composition arcs, geometry subsets, prim outliner overlay, edit-target switcher |
 | Rig: Rig | Rig authoring | the text editor and the opinion debugger from File, adding operators to a mesh from its marking menu, mover and solver authoring, volume weights, weight painting and nudging, geometry subsets, shapeEditor and pose readers, deformer toggles, exec stack, profiler |
 | Rig: Graph | Graph authoring | the usdNoodles graph rebuilt on `ovrigGraph` as an overlay beside the outliner: prims as nodes, properties as pins, connections and relationship targets as wires; Tab makes a node |
@@ -581,20 +602,38 @@ by `ovrig-overlay` into the overlay draw list and composited by the renderer:
   shows over the wheel); a third ring opens round the second the same
   way. A flick out through such a wedge opens its ring under the pointer;
   coming back onto another wedge of an inner ring, or a tap on the open
-  wedge or the hub, closes the ring past it.
+  wedge or the hub, closes the ring past it. A ring of more than eight
+  items shows seven and More, which turns the ring to the next page in
+  place ("More 2/5", round to the first again); the hub goes back a page
+  before it goes back a ring.
+  A wheel opened near an edge moves so its rings and labels are inside the
+  pane, and is drawn smaller where three rings would not fit; only a label
+  with no room left for it is shortened. A held pointer is then measured
+  from where it was pressed, so the direction flicked chooses and a
+  pointer that has not moved chooses nothing; on the list under the wheel
+  it is the row under the pointer. Once pinned, a pointer the wheel moved
+  under lights nothing until it moves. Escape closes an open menu before
+  it reaches a field or an editor under it.
 * A marking menu can carry a list under its wheel, as a context menu
   carries its lines (`MenuRow`): what the menu is about, and what applies
   to it. A row has a label, a short detail at its right, and an on/off dot
   or an icon at its left; a header titles a section and is never chosen.
   The list works both ways the wheel does: press, drag from the hub onto a
   row and let go, or leave the menu pinned and tap. A row that is a setting
-  leaves the menu open. A row whose dot is a command of its own
+  leaves the menu open. The second click of a double click on a row that
+  unfolds is for that row: where the list put another under the pointer,
+  it does nothing. A row whose dot is a command of its own
   (`MenuRow::toggling`) has two targets: the dot, the row's left 44 pixels,
   and the rest of the row. Rows are 28 pixels high; two short ones marked
   `MenuRow::half` share a line. The list shows ten lines and scrolls past
   that, by the wheel and, pinned, by a drag on it, with an arrow at each
-  end that has more. It sits under the wheel, or above it when the pane
-  has no room below, and never off the pane. Only the first ring shows it;
+  end that has more. A notch of the wheel moves three lines, but always
+  leaves one of those that showed in view (`wheel_step`, which every list
+  in the panels uses too). The list sits under the wheel, or above it when
+  the pane has no room below, and never off the pane. It always shows at
+  least three lines: in a pane too low for that the wheel moves up or down,
+  or goes aside with the list next to it, and is drawn smaller only where
+  the pane is too narrow for that as well. Only the first ring shows it;
   a wedge with a ring behind it does not open while the pen is on its way
   from the hub to the list. Tools fill it through `Tool::menu_rows`, after
   `Tool::menu_opening` lets them read the scene, and a row's command is
@@ -604,8 +643,11 @@ by `ovrig-overlay` into the overlay draw list and composited by the renderer:
   elsewhere.
 * Big editors (graph editor, usdNoodles graph, layer stack, composition arcs)
   open as full-viewport overlays over a dimmed scene and close with the same
-  gesture. The animation graph editor can also dock as a timeline lane.
-* There are no floating windows and no docked panels.
+  gesture. The animation graph editor can also be made smaller and moved
+  over a lit scene, or dock as a timeline lane.
+* There are no windows of the system's own over the main one, and no docked
+  panels. The main window asks for at least 760 by 520 (`shell::MAIN_LEAST`):
+  in less than that the panels could only lie on each other.
 
 Tools draw into the overlay draw list with points, lines, rectangles, discs,
 text, icons and filled polygons (`OVRIG_OVERLAY_POLYGON`, even-odd fill with
@@ -613,7 +655,12 @@ stroked edges). A tool that draws something it means to be pressed, such as a
 picker button, adds its rectangle to `Viewport::claims` while drawing. Taps and
 drags that start in a claim go to the tools instead of the viewport's pick and
 navigation, so a middle-drag on a picker tab fades it rather than panning;
-everywhere else the viewport keeps them.
+everywhere else the viewport keeps them. The last frame's claims are
+`Session::panels`, and what begins on one never reaches the scene behind it:
+the host does not offer such a tap or drag to a tool that works on the scene
+itself (`Tool::in_scene`: the control wires, touch posing, the gizmo and the
+motion trails), and the tools that have both a panel and a brush or a hover
+in the scene ask `ToolContext::over_panel`.
 
 ## The rigging menu
 
@@ -625,20 +672,34 @@ a click at the same place selects the mesh. One selection is kept: an
 operator that is selected and moves the mesh under the pen stays the
 selection, and the wheel is titled with both ("StripDqSkin on StripDq"),
 so its gizmo, its weights panel and its rows are still there when the
-menu is opened to reach another of that mesh's tools. `ovrig_scene_mesh_cast` casts
+menu is opened to reach another of that mesh's tools. The menu opens over
+a panel too: there it is about the prim the panel lists under the pen
+(`Tool::prim_at`, an outliner row), else about the selection. In Rig: Prim
+and Layer, whose prims need not be drawn at all, it is about the selection
+over empty space as well, so Opinions and Arcs can be reached; with nothing
+selected it is the scene's. `ovrig_scene_mesh_cast` casts
 the pointer's ray against every drawn mesh as posed, through the touch
 index and its per-pose BVH, and answers the mesh, the face, the nearest
 point of that face and the position.
 
+In Animate the wheel holds nine or more wedges: what the selected control has
+(the IK/FK switch, Space), then Graph editor, Picker, Avars, Anim layers,
+Onion skin, Gizmo and File, with Playback and Workspace. Those two close its
+first page, before More, and what does not fit is on the next page, so going
+to another workspace never takes a page turn, nor does what belongs to the
+control under the pointer: the general entries at the end give way
+(`Host::menu`).
+
 In Rig: Rig the wheel on a mesh is Add operator, Shapes, Inspect (the exec
 stack and the profiler), Deformers, Gizmo, File, Playback and Workspace:
-eight wedges, so none is folded under More. Rig: Prim and Layer has Layers,
+eight wedges, so there is no second page. Rig: Prim and Layer has Layers,
 Opinions, Arcs, File, Playback and Workspace; Rig: Graph has Create node,
 Frame all, Layout, Up, Node (enter, collapse or deactivate the selected
-nodes), File, Playback and Workspace. The File wedge (`file`) is on every
-workspace's menu: Open, Save, Save as, Edit as text, Opinions and Live
-session (Animate's without Opinions), as `file.open`, `file.save`, `file.save_as`, `file.edit_text`,
-`file.opinions` and `file.live`. The first four are the File tool's (see
+nodes, or rename one), File, Playback and Workspace. The File wedge (`file`) is on every
+workspace's menu: New, Open, Recent, Save, Save as, Edit as text, Opinions and
+Live session (Animate's without Opinions), as `file.new`, `file.open`,
+`file.recent`, `file.save`, `file.save_as`, `file.edit_text`,
+`file.opinions` and `file.live`. The first six are the File tool's (see
 File), Opinions opens the opinion debugger (see Layer opinions), and Live
 session answers that it is not built yet. Neither panel is a workspace of
 its own or on the Shift+Tab ring.
@@ -655,9 +716,37 @@ their own, set in under it, and they are the tools its type supports, read
 from the scene's operator types (`ovrig_operator_type_t::capabilities`) and
 never from a list of type names in the menu: Edit shapes and Firing poses
 for one that adds blend shapes, which open the shape editor about that
-operator (see Shape editor), and Weights for one a weight object can be
-bound to, which opens the weights panel on it (see Weights). A sub-row
-puts the menu away. There is no section of tools that are not an
+operator (see Shape editor), and Weights for one a weight object can be bound
+to, which opens the weights panel on it (see Weights). First of them, on
+every operator, is Remove operator: it deactivates the operator's prim as one
+undo step, which takes what adding it wired with it and leaves the file able
+to bring it back, and it refuses when another operator lives under that prim.
+Last are Move up, Move down and Rename. A rig runs the operators under one
+parent from the last child to the first, and what is inside a prim before the
+prim, so Move up and Move down swap the operator with the one that runs before
+or after it on the mesh as one `Command::MoveChild`. When one of the two is
+inside the other, or they have different parents, their own places do not
+decide which runs first, and the move is refused with what does. After it has
+landed the tool reads the compiled order and says which runs before which, or
+that the rig's order did not change. Rename opens a field at the top of the
+pane and is one `Command::RenamePrim` (`ovrig_edit_rename_prim`): the prim
+spec in the edit target takes the new name where it stands, and the targets,
+connections and child orders that name it, in every layer of the stage's own
+stack, follow it in the same undo step. It is all or nothing: the commit is
+refused, saying why, when another layer (the session's deformer toggles
+included) or a variant has a part of the prim, when an arc or a text value
+names it, when it is a root prim, or when the name is taken or no identifier.
+A name that is refused stays in its field under the notice that says why, to
+be put right, and the field has the keyboard until the scene has answered, so
+no letter of the next try is a hotkey; Escape or a tap elsewhere gives it up.
+The other fields that can be refused (a layer's name or influence, a gizmo
+step, the graph editor's, an end of the frame range) stay open the same way.
+Files the stage does not hold and muted layers are not looked at, which the
+notice says. On a rig of 30 deformers or more, where the rig takes seconds to
+build again, the tool says "Working..." (`ovrig_core::WORKING`) on the frame
+that stands while the scene is away, and the app takes that down when the
+commit lands.
+A sub-row puts the menu away. There is no section of tools that are not an
 operator's: the exec stack and the deformer panel are on the wheel, under
 Inspect and Deformers.
 
@@ -698,7 +787,10 @@ orders it, folders and USD layers (`.usd`, `.usda`, `.usdc`, `.usdz`)
 bright and other files dimmed and inert, and scrolls by the wheel and by a
 drag. A tap on the address opens it for a typed or pasted path or URL; what
 is typed first replaces what it held. Save as adds a file name field (a tap
-on a layer takes its name) and Save. While the storage has not answered
+on a layer takes its name) and Save. It opens with the name selected and
+the keyboard there, and again after a tap on a folder or a layer, so typing
+names the file, Return saves and Escape before anything is typed closes the
+panel. While the storage has not answered
 the list says "Loading..."; a failure is said in the panel. Close, Escape
 and a tap off the panel put it away. While it is open the tool is modal
 (`Tool::modal`): it is offered every gesture first, it claims the whole
@@ -713,29 +805,54 @@ of the app with a `StageRequest` on the session, and reads the answer from
 `Session::stage_reply`; the app takes a request at the end of the frame
 that drew it, so "Saving..." is on screen first.
 
-* **Open.** The storage fetches the address to a local path and the app
-  opens that stage on a thread of its own while the one on show keeps
-  drawing. When it is loaded the app drops the old renderer, makes one for
-  the new stage and gives it the window again, with a new session, timeline
-  and tools; the File tool moves across with its storage
-  (`Host::keep_tool`), and the old stage is closed on another thread. Making
-  the renderer is the one part on the window's thread: it loads the stage
-  into ovrtx, three to five seconds for the examples, and the window does
-  not draw meanwhile. With unsaved edits Open asks first: Save, Discard or
-  Cancel. A stage from a URL is one downloaded file in the storage's cache,
-  kept there by holding its fetch for as long as the stage is open. The
-  cache names an object by its hash, with no extension for USD to tell the
-  format by, so the stage is opened from a hard link to it (a copy where
-  links are refused) under its own name, in a directory of the storage's
-  state that goes when another stage takes its place. Layers it names by
-  relative path are not fetched, and the note after opening says how many
-  asset paths did not resolve.
+* **Open.** The storage fetches the address to a local path and the app opens
+  that stage on a thread of its own while the one on show keeps drawing. When
+  it is loaded the app gives the renderer the new stage
+  (`Renderer::open_stage`) and starts a new session, timeline and tools; the
+  File tool moves across with its storage (`Host::keep_tool`), and the old
+  stage is closed on another thread. The renderer's part is the one on the
+  window's thread: it loads the stage into ovrtx, and the window does not draw
+  meanwhile. The renderer is kept because starting one again starts all of
+  ovrtx again, which took the examples three to eight seconds and, now and
+  then, a minute and a half or more. A renderer that draws one stage in its
+  life (Metal), or that fails to take the new one, is dropped, and one is made
+  for the stage and given the window again. A file that is not there is said on
+  the panel before anything is asked, and one USD cannot read with USD's own
+  reason, the line it stopped at first. With unsaved edits Open asks first:
+  Save, Discard or Cancel. Text typed in Edit as text and not applied is asked
+  about before that, here and when the window closes: Back to the text or
+  Discard. A value still in a panel's field is written first, as a tap
+  elsewhere would (`Host::leave`), before any File command and before the
+  window closes, so it is saved or asked about with the rest. A stage from a
+  URL is one downloaded file in the storage's cache, kept there by holding its
+  fetch for as long as the stage is open. The cache names an object by its
+  hash, with no extension for USD to tell the format by, so the stage is opened
+  from a hard link to it (a copy where links are refused) under its own name,
+  in a directory of the storage's state that goes when another stage takes its
+  place. Layers it names by relative path are not fetched, and the note after
+  opening says how many asset paths did not resolve.
+* **New** starts a stage with no file, called untitled.usda, after the same
+  questions Open asks. It is an Open with no address, the stage a start
+  without `--layer` has, and it is refused while in a live session as Open
+  is.
+* **Recent** is a ring of the last eight files opened or saved as, newest
+  first, the one on show marked; a tap opens one as Open would
+  (`file/recent.rs`). They are kept in `recent.txt` beside the storage's
+  state and read again before each menu, so two windows share the list.
+  A file that is gone is left out of the ring but not of the list, for its
+  drive may only be away. A stage from a URL is not kept: its address may
+  hold a password.
 * **Save** writes every layer file with unsaved edits, never the session
   layer or an anonymous one, on the thread commits use, with the scene away
   and the last frame held. First the storage is asked for each file's
   etag, which is compared with the one read when the stage was opened or
   last saved; when a file changed meanwhile Save asks before it overwrites.
-  A stage from a URL is read-only: Save offers Save as.
+  A stage from a URL is read-only: Save offers Save as. A new stage has no
+  file yet: Save opens Save as, and goes on to what it was asked on the way
+  to (closing the window, opening another stage) once that is done. Read-only
+  layers are named and stay unsaved while the others save, and then neither
+  the window nor the stage is left. The built-in demo has no files, and Save
+  says so.
 * **Save as** checks the name (the root layer's own file type; an
   extension is added when none is typed), has the scene write a copy of
   the root layer to the storage's state directory with its relative asset
@@ -745,7 +862,9 @@ that drew it, so "Saving..." is on screen first.
   as its own (`adopt_root`) and the stage carries on there. Sublayers and
   referenced files are not copied: the saved layer names them where they
   are, by a relative path from its new directory. Other layers with
-  unsaved edits stay unsaved. To an address no local path reaches, a layer
+  unsaved edits stay unsaved. Text in Edit as text that is not applied is
+  not in the file that was written: the editor stays open with it on the
+  renamed layer, and the notice says so. To an address no local path reaches, a layer
   with relative asset paths is refused; one without is uploaded as a copy
   and the stage stays on its file.
 
@@ -760,19 +879,24 @@ people edit with you: see Live sessions under Libraries.
 
 `file.edit_text` opens a layer's usda text (`file/text_editor.rs`) in a
 panel docked down the viewport's left, 45% of it between 520 and 760
-pixels, so the stage stays in view beside it. In Rig: Prim and Layer it
-is narrower, and says how wide it is in `Session::text_dock` so the
-opinions panel fits between it and the outliner. It is not modal: the
+pixels, so the stage stays in view beside it. Where the outliner is docked
+(Rig: Prim and Layer and Rig: Graph) it is narrower, never over the
+outliner; its buttons then share what width there is by the length of their
+words, and none is cut. It draws over the node graph. It says how wide it
+is in `Session::text_dock` so the opinions panel fits between it and the outliner, or is put away while
+there is no room for it. It is not modal: the
 viewport, the marking menu and the other panels work as before, and the
 notice moves over to the part of the viewport left clear. It opens on
 the edit target; the bar at its top names the layer, with a dot while
-the text is unapplied, and lists the stage's layers to change to. A
-layer that cannot be edited is shown read only. Changing layer with
+the text is unapplied, and lists the stage's layers to change to, a list
+that scrolls by the wheel or a drag. The Edits badge opens it on the layer
+being edited, whatever is selected. A layer that cannot be edited is shown read only. Changing layer with
 unapplied text is refused until it is applied or reverted.
 
 The text is an `ovrig-overlay` `CodeEditor`: caret, selection, word and
 line motion, indent and outdent, a gutter of line numbers, a scrollbar,
-undo and redo of its own, find, and the system clipboard. It keeps lines
+undo and redo of its own, find (typed in an `ovrig-overlay` `TextField`,
+as every other field is), and the system clipboard. It keeps lines
 in a vector and lexes only the rows on show, carrying each line's
 opening state (inside a triple-quoted string or a block comment), so a
 layer of 50,000 lines scrolls and edits as a short one does. The font is
@@ -785,14 +909,23 @@ Apply (Ctrl+Enter) sends the text to the scene as a `TextRequest` the
 app flies on a thread of its own, as it does a commit, and lands as one
 undo step, "Edit <layer> as text"; the frame and the pointer never
 write. Text that does not parse changes nothing: the line is underlined,
-the message bar says where and why, and the caret goes there. Revert
+the message bar says the line and what was not expected there, in plain
+words (File > Open says the same of a file it cannot read), and the caret
+goes there. Revert
 takes the stage's text again. Save (Ctrl+S) applies and then runs
 `file.save`. Live, off unless turned on because a half-typed layer is
 mostly a parse error, applies 0.6 seconds after the last key and marks
 an error without moving the caret. When the layer's revision moves under
 the editor (an undo, another tool's edit) clean text is read again and
 edited text asks: Keep mine or Take stage. Escape closes find first,
-then asks before unapplied text is dropped. The text, caret and scroll
+then asks before unapplied text is dropped: Apply there applies and
+closes, and stays open when the text does not parse. When an undo takes
+the layer out of the stage, an editor with nothing unapplied closes; one
+with typed text stays, says the stage no longer uses the layer, applies
+nothing, and takes up again when a redo brings the layer back. While the
+editor has the keyboard its keys are the text's, but for Ctrl+Tab, which
+goes round the workspaces as it does everywhere. The built-in demo's
+layers have no text to show, and the notice says so. The text, caret and scroll
 are kept while the workspace is Animate, where the panel is not drawn.
 
 A script taps it by name under `text:` (`tap file text:apply`, `tap file
@@ -810,18 +943,38 @@ Tapping a select button sets the selection (Shift toggles, Ctrl or the eraser
 removes, Alt adds the mirror side), a drag from a button marquees, and a switch
 button writes its next value through one transaction, keyed in Animate. The
 tool re-reads the pickers when `Session::structure_epoch` changes, which the
-workspace bumps on rig and structure edits.
+workspace bumps on rig and structure edits. A button's text shrinks to fit it
+and, where that would still cut it, the button is drawn and taken wider, as
+far as the other buttons in its row leave room. A button under the pointer
+says its whole name and what it selects. The wheel over a tab, the gaps
+between its buttons too, scales the tab about its handle and never moves the
+camera. Alt on a button whose control has no mirror in the picker's data (a
+biped's hand) says so and selects the one side.
 
-Command buttons run in the app. Zero Ctrls clears every authored pose channel
-(`Scene::pose_channels`: the `avars:`, `foot:`, `face:` and `spaces:`
-attributes, less config channels and anything a mover writes) of the selected
-controls and joints, or of every control in the picker's rig when none is
-selected, with `Command::Clear` in one transaction. Clearing rather than
-setting zero returns each channel to the rig's own value, so scale goes back
-to 1 and a space switch to its default. Ctrl Vis hides or shows the rig's
-controls with a session-layer visibility opinion through
-`Scene::set_controls_visible`, so the rig's layers never change and it is not
-an undo step; its box is ticked while the controls show.
+Ctrl+A selects every control the select buttons reach, over all panels and
+less the half of a limb that is not driving it, Ctrl+I the ones among them that
+are not selected, and Ctrl+Shift+A none. They work with the tabs hidden, and
+where the file has no picker they go over the controls that are drawn. The
+Picker ring has the three too. While the pointer is over a tab, 1 to 9 show
+that picker's panel of that number and fold its others; the tool notes on
+each hover which picker that is, and counts what was drawn ahead of it (the
+graph editor's panel) as in the way, so everywhere else 1 to 5 are the tangent
+keys.
+
+Command buttons run in the app. One the app does not run (the biped's Body,
+which the usdview plugin does not run either)
+is drawn faint, and a tap on it says so and leaves the selection alone. Zero
+Ctrls clears every authored pose channel (`Scene::pose_channels`: the
+`avars:`, `foot:`, `face:` and `spaces:` attributes, less config channels and
+anything a mover writes) of the selected controls and joints, or of every
+control in the picker's rig when none is selected, with `Command::Clear` in
+one transaction. Clearing rather than setting zero returns each channel to the
+rig's own value, so scale goes back to 1 and a space switch to its default.
+The keys go with it over the whole timeline, as in usdview, so a notice says
+how many controls and keys were cleared and that undo brings them back.
+Ctrl Vis hides or shows the rig's controls with a session-layer visibility
+opinion through `Scene::set_controls_visible`, so the rig's layers never
+change and it is not an undo step; its box is ticked while the controls show.
 
 ## IK/FK match and switch
 
@@ -831,21 +984,39 @@ values that half needs to drive the joints unchanged. `ovrig-tools::ikfk`
 reads them through `Scene::published_values` and writes them with the new
 switch value in one transaction, keyed in Animate and as rest values in the
 Rig workspaces; a switch to FK also zeroes the IK solve's pin and twist.
-Nothing is solved in the app. The marking menu on any control of a limb (the
+Nothing is solved in the app. A keyed switch leaves the frames before it as
+they were: `switch_keys` first keys each channel on the frame before at what
+it shows there, in the same undo step, since a key at the current frame alone
+would reach back over every earlier one. It also holds up to the next key of
+the switch and changes nothing from there on: the switch and the matched
+channels keep their values to the frame before, and each channel is keyed at
+that next key at what it showed, one with no key of its own included. A key
+that a matched channel already has in between stays as the animator set it.
+Plain keys do where no segment can bend; a curve that would bend is written
+whole, its shape outside the switch's frames kept. The marking
+menu on any control of a limb (the
 switch control, the FK and IK controls, the pole, or anything under the IK
 control) offers "Switch L_Arm to FK", and with several limbs selected it
 switches them together as one step. A picker switch button on a limb's switch
 does the same matched switch, and falls back to a plain toggle when the rig
-published nothing to match with.
+published nothing to match with. Picking a control of the half that is not
+driving switches its limb too, and in Animate a notice then says from which
+frame.
 
 ## Layer stack
 
 In Rig: Prim and Layer, `ovrig-tools::layer_stack` draws the sublayer tree
 in the viewport, one row per layer indented under its parent. The dot at the
 left of a row mutes or unmutes the layer and everything it sublayers, and a
-tap on the rest of the row makes it the edit target; the marking menu's
-Anim Layers ring does the same for pen and touch. Every other workspace shows a
-badge naming the edit target. A layer change bumps the session's structure
+tap on the rest of the row makes it the edit target; Unmute all in the
+marking menu's Layers ring turns every muted layer back on, those a layer
+brings with it included, and says how many once they are; the marking menu's
+Anim Layers ring does the same for pen and touch. The tree, the opinions
+and the arcs share the room the outliner leaves (`layer_stack::Column`):
+side by side in a wide window, one under the other in a narrow one, never
+over each other, and one with more rows than room scrolls by the wheel or a
+drag. Every other workspace shows a
+badge naming the edit target and what is unsaved. A layer change bumps the session's structure
 epoch, since muting recomposes the stage.
 
 ## Prim outliner
@@ -855,24 +1026,44 @@ stage's prims at the right edge of the viewport as a tree with four columns:
 name, value, set type and type. A row has a checkbox for the prim's active
 state, an arrow that opens it, and a picture for its type (an Xform is its
 axes; any other rig or model
-root is the axolotl). A prim's properties open under its row by the toggle at the end of
+root is the axolotl). The eye at the end of its name hides the prim or
+shows it again, as `Command::SetVisible` in the edit target, one undo step:
+it is shut on a prim its own visibility hides, faint on one a prim above
+hides, and missing on a type that is never drawn. It is read for the rows
+on show alone, so a rig of thousands of prims costs no more than a small
+one. A prim's properties open under its row by the toggle at the end of
 its name, and the lead selection's open by themselves until its toggle
 closes them. Each shows its value at the current time and where the value
 comes from (fallback, default, samples, spline, clips); a connection or
-relationship shows its targets. A tap selects; a tap on a numeric value
-opens a field, and a drag across one scrubs it under a preview override,
-the edit leaving for the scene when the drag ends. Either is one undo step,
+relationship shows its targets. Class prims are listed dimmed after the
+others, with "class" as their set type. A tap selects; a tap on a value opens
+a field, and a drag across a number scrubs it under a preview override, of a
+vector the component it began on, the edit leaving for the scene when the
+drag ends; Escape in the middle puts the value back. A bool takes true, false,
+on, off, yes, no, 1 and 0. Tokens, strings and asset paths are typed too, and
+since the scene library's value edits carry numbers alone they are written
+through the edit target's text (`text_value.rs`); visibility and purpose
+suggest their values. A tap elsewhere and a change of workspace write what is
+in the field (`Tool::leave`) and Escape drops it. Either is one undo step,
 a key at the current time when the value is animated and the default
 otherwise. The wheel scrolls, and so does a drag that starts on a property's
 row, under the last row, or from a finger. A mouse or pen drag that starts
 on a prim's row picks the prim up, with the selected siblings when it is one
-of the selection: dropped on the upper half of a sibling's row it lands
-before it and on the lower half after it, as `Command::MoveChild`
+of the selection: dropped on the upper quarter of a sibling's row it lands
+before it and on the lower quarter after it, as `Command::MoveChild`
 (`ovrig_edit_move_child`), which writes the parent's `primOrder` in the edit
-target as one undo step named "Move X before Y" or "Move X after Y". A drop
-anywhere else leaves it, and when a stronger layer's `primOrder` keeps the
-prim where it was the edit is refused and the layer left as it was.
-The scene side is `prim_children`, `prim_info`, `properties`,
+target as one undo step named "Move X before Y" or "Move X after Y". When a
+stronger layer's `primOrder` keeps the prim where it was the edit is refused
+and the layer left as it was. Dropped anywhere else on another prim's row,
+which is then outlined, it goes into that prim as its last child
+(`Command::MoveInto`, `ovrig_edit_move_into`), one undo step named "Move X
+into Y". That is a rename to another path: what names the prim follows, and
+the scene refuses it, for the same reasons as a rename (see The
+rigging menu), and also when the edit target holds no spec for the new parent, or
+the new parent is an instance or has a child of that name. The prim keeps its
+own transform, so what stood under a moved parent moves with the new one, as
+in the usdview plugin. A drag held at the tree's first or last row scrolls it.
+The scene side is `prim_children`, `prim_info`, `visibility`, `properties`,
 `property_links` and `prim_types` on the `Scene` trait, backed by
 `ovrig_scene_prim_children` and its siblings in `ovrig/scene.h`.
 
@@ -895,10 +1086,21 @@ layer is marked. An x in front of each authored opinion clears it from its
 own layer, whatever the edit target, as one undo step through the outbox
 (`Command::Clear`); on a specifier's opinion the x removes the prim's spec
 from that layer instead (`Command::RemovePrimSpec`), and the x in front of
-the prim's name in the header removes its spec from the edit target. A tap
-on an opinion shows its two buttons: Show in text opens the text editor on
-that layer with the caret on the spec's line (`Session::text_open`), and
-Edit here makes its layer the edit target. An x or a button that cannot
+the prim's name in the header removes its spec from the edit target. That
+takes the prim's children and properties in that layer along, so with any
+there the first tap says so and turns the x red, and a second within four
+seconds removes it; the note then says what went and that undo brings it
+back. A field at the top keeps the keys whose name, winning value, or any
+opinion's value or layer holds what is typed, opening those found by what is
+under them. A tap on an opinion shows its buttons: Show in text
+opens the text editor on that layer with the caret on the spec's line
+(`Session::text_open`), Edit here makes its layer the edit target, Copy value
+copies the whole value (`ovrig_scene_opinion_value`; the row shows one
+clipped line), Copy layer path copies the layer's identifier, and Delete all
+in this layer removes the prim's spec from that layer, which always asks for
+a second tap. In a narrow panel the buttons take a second or a third line
+rather than cut their words. Where the app does not reach the system's clipboard (anywhere
+but Windows) a copy is kept for the text editor here, and the note says so. An x or a button that cannot
 act is dimmed and says why when tapped: a fallback is nothing authored, the
 session layer and layers reached through an arc are not edited from here,
 a muted layer cannot be, and the edit target may have no spec for the
@@ -912,28 +1114,51 @@ open key), `x:prim`, `show`, `edit`, `close`.
 ## Composition arcs
 
 In Rig: Prim and Layer, `ovrig-tools::composition_arcs` draws the lead
-selection's arcs at the bottom left of the viewport, a header per layer and a
-row per arc in list op order. A row's arrows move the arc stronger or weaker
+selection's arcs at the bottom left of the viewport, headed "Arcs of" the prim,
+a header per layer and a row per arc in list op order; a long list scrolls. Above them each variant set of the prim lists its choices, the one the
+stage shows marked; a tap on another selects it in the edit target
+(`Command::SetVariant`), as one undo step, and the Arcs ring has the same
+choices under "Variants of" the set. An asset that is given a prim or a
+time offset as well takes two rows, a path too long for its row gives up
+its beginning, and a tap on an arc says the whole of it in the notice. A row's arrows move the arc stronger or weaker
 within its list op, and its cross removes it, in the arc's own layer as one
 undo step. The marking menu's Arcs ring adds an arc to the edit target and
 repeats the row actions for pen and touch. Adding opens a form at the top of
 the viewport that asks for one field at a time (asset, target, then offset
 and scale or the variants) with suggestions to tap, checks each field with
 the same rules the scene authors by (`NewArc::checked`), and has Cancel,
-Next or Add, and a strongest or weakest toggle as buttons. The form takes
-the keyboard while it is open, as Text entry describes.
+Next or Add, and a strongest or weakest toggle as buttons. A file or a prim
+that is not there, and a file with no default prim, are refused with the
+reason, and Next or Add once more keeps them anyway, since the target may be
+made later. A prim path typed without its leading slash is refused with
+that reason. The form closes when the scene has added the arc, and stays, to
+be put right, when it refuses it. The form takes the keyboard while it is
+open, as Text entry describes, and every tap and drag on it.
 
 ## Avar HUD
 
 In Animate, `ovrig-tools::avar` draws the lead control's channels as a column
 of rows beside it, clear of its gizmo (to the left near the right edge), or at
-the right middle of the viewport when the control is off screen. Each row shows the value at the current time with previews, its
+the right middle of the viewport when the control is off screen. It keeps to the
+part of the viewport that the graph editor, the layers panel, the space chip,
+the other panels, the pucks and the reach of the gizmo's handles
+(`Session::handle_reach`) leave free, on the side of them that is nearest and
+shows the most rows, and clear of the marks the picker's tabs hang off where
+that can be had. In a small window it takes what room there is, down to
+one row that scrolls; only where there is not even that does it stay where it
+would have been. Each row shows the value at the current time with previews, its
 unit and a range bar. A drag along a row's value or bar scrubs the value through
 `set_overrides` and keys it at the current time on release as one undo step
 (rest values in the Rig workspaces); Ctrl scrubs ten times finer and
 Ctrl+Shift ten times faster, as the usdview plugin's fields did, and the
 rig's own limits clamp it. A tap on a value opens a text field, as Text entry
-describes, and a tap on a switch flips it. Driven channels, config channels
+describes, and a tap on a switch flips it. Enter or a tap anywhere else
+takes what was typed, Escape leaves it, and Tab takes it and opens the next
+channel's, Shift+Tab the one before. A double tap on a channel's name puts that channel back to rest.
+With several controls selected the rows are the lead's, a tab over the panel
+says how many are edited together, and a scrub, a typed value, a switch and a
+reset go to every selected control that has a channel of that name and type, as one
+undo step; Enter on the value as it stands gives the others the lead's. Driven channels, config channels
 and values that are not numbers are drawn dimmed and take no edits. A drag
 that starts where nothing is edited (a channel's name, a dimmed row, the
 panel's edge) moves the HUD; it keeps that offset from the control, for
@@ -941,9 +1166,15 @@ every control after, inside the viewport. The pin, a tab under the panel's
 bottom right corner, holds the HUD to its place on screen instead, whatever
 is selected and wherever the control goes; a drag then moves that place and
 a second tap on the pin lets the HUD follow the control again. The
-marking menu's Avars ring resets the control to its rest values as one undo
-step, hides or shows the HUD and puts a moved HUD back. The HUD routes gestures before the gizmo, so
-a drag on it scrubs instead of starting a marquee.
+marking menu's Avars ring hides or shows the HUD and puts a moved HUD back,
+and poses the selected controls through `ovrig-tools::pose`, each act one undo
+step: Reset to rest writes the rest values of the translates, rotates and
+scales and leaves the other dials (it does not switch a limb to FK), Zero pose
+clears every pose channel with its keys as the picker's Zero Ctrls does, and
+Select counterpart selects the same controls on the other side by the L and R
+in their names, and says which have none. Rows that do not fit
+the viewport scroll with the wheel. The HUD routes gestures before the gizmo,
+so a drag on it scrubs instead of starting a marquee.
 
 ## Animation layers
 
@@ -952,18 +1183,23 @@ selection belongs to at the bottom left of the viewport, top layer at the
 top: colour, name, blend, Mute, Solo and Lock, and an influence bar with a
 diamond when the influence is keyed. Above the rows a header has four
 buttons: + adds a layer above the active one and makes it active, - removes
-the active layer (a stack keeps its last), and the arrows move it up and
-down. A rig with no layers shows the header alone; its first layer makes
-the stack, a Scope named AnimLayers under the rig root, and replaces, where
-later layers combine. A tap on a name makes the layer active, which the
-stack's customData keeps; a tap on the blend letter changes the blend;
-a tap on a switch flips it as one undo step, and mute and solo also set the
-layers' movers' `inputs:enabled` so RigExec's live blend follows (a muted
-layer is off; while an unmuted layer is soloed only soloed layers play). A
-drag on the bar previews the influence and writes it on release as one undo
-step, keyed at the current frame when the influence is keyed. The marking
-menu's Anim Layers ring offers the same. The stack routes gestures before touch
-posing and the gizmo, so a drag on it never starts a marquee.
+the active layer (a stack keeps its last, and says so), and the arrows move
+it up and down. The panel keeps to the lower half of the viewport and scrolls
+with the wheel when there are more layers, following the active one. A rig
+with no layers shows the header alone; its first layer makes the stack, a
+Scope named AnimLayers under the rig root, and replaces, where later layers
+combine. A tap on a name makes the layer active, which the stack's customData
+keeps; a tap on the blend letter changes the blend; a tap on a switch flips it
+as one undo step, and mute and solo also set the layers' movers'
+`inputs:enabled` so RigExec's live blend follows (a muted layer is off; while
+an unmuted layer is soloed only soloed layers play). A drag on the bar
+previews the influence and writes it on release as one undo step, keyed at the
+current frame when the influence is keyed. The number beside the bar is the
+influence at the current frame; a tap on it or the bar types another, from 0
+to 1. The marking menu's Anim Layers ring offers the same, and Key influence,
+which keys the active layer's at what it shows, and Clear influence keys,
+which takes its keys away and leaves it at what it shows. The stack routes gestures before touch posing and the gizmo,
+so a drag on it never starts a marquee.
 
 Keys go to the active layer. The scene does it, so every tool that keys an
 avar is covered: a keyed write to a control's scalar avar on a rig with
@@ -999,20 +1235,34 @@ at the top right of the viewport, under a line that counts interpolators,
 poses, the poses driving a corrective, those firing and the interpolators
 switched off. Each interpolator opens to its poses, the neutral first, each
 with a bar for its live weight (the value the rig published this
-evaluation), the corrective it drives and a switch. A tap on a name opens or
+evaluation), the corrective it drives, Go and a switch. Go takes the rig to
+the pose: it sets the controls the pose recorded (`rigExec:poseControls` and
+`rigExec:poseControlValues`) to the values recorded with them, keyed at the
+current time where a control is keyed already, puts the controls that only the
+interpolator's other poses move back to rest, selects the controls, and once
+the edit has landed says how much the pose weighs there. All of it is one undo
+step. The neutral's Go rests every control its siblings move. A pose that
+recorded no controls has nothing to be taken to and says so. A tap on a name opens or
 closes an interpolator and selects its driver joint; a tap on a switch turns
 the interpolator or pose on or off as one undo step. Find filters as you type
-by every word in any order, and Firing keeps only the poses carrying weight.
-The list reads the interpolators again only when the stage's structure or
-the undo history moves, and the weights every frame. It routes gestures
-before the gizmo, so a drag on it scrolls.
+by every word in any order, and Firing keeps only the poses whose weight
+shows as more than 0.000. The list reads the interpolators again only when
+the stage's structure or the undo history moves, and the weights every frame.
+It routes gestures before the gizmo, so a drag on it scrolls.
 
 A blend shape operator's rows on the rigging menu open the list about that
 operator (`shape_editor.operator.<index>`, and `shape_editor.firing.<index>`
 with Firing on): only the poses that drive one of its shapes
 (`rigExec:blendInputs`), under their interpolators, with a chip that names
-the operator and goes back to every interpolator when tapped. It is the
-same list, narrowed: the shapes themselves are not yet listed or edited.
+the operator and goes back to every interpolator when tapped. Above them are
+the operator's own shapes, each a dial: a drag previews its weight through
+the rig's overrides and sets it as one undo step when it ends, keyed at the
+current time when the weight is keyed already. A shape a pose or a connection
+sets shows its weight and does not drag: a drag on one says which pose of
+which interpolator sets it, and that Go takes the rig there, or, when that
+pose recorded no controls, which driver to pose by hand. Its Go is that
+pose's. A blend shape with no
+interpolators opens the list for its dials alone.
 
 `shape_editor::pose_readers` draws what the poses measure, at each driver
 joint under the HUD: a cone for each swing or whole pose along its twist axis
@@ -1023,8 +1273,8 @@ off pose is barely drawn. The readers sit in the driver's parent's world
 frame, so they turn with the parent and stay put as the driver moves, and
 keep a fixed size on screen. They follow the selection and the open rows by
 default; the Shapes ring switches them to firing interpolators, all or none,
-and they stay drawn while the list is hidden. Sculpting correctives comes
-next.
+and they stay drawn while the list is hidden. Making poses and sculpting
+correctives come next.
 
 ## Control wires
 
@@ -1096,7 +1346,8 @@ the rectangles the tools claimed in the last frame drawn, which the host
 leaves on the session (`Session::panels`); the Subsets panel that Weights
 takes the mesh from, or the other way about, is not counted
 (`Session::mesh_panel_rect`). Once the header has been dragged the panel
-stays where it was put, for every mesh after.
+stays where it was put, for every mesh after. In a pane too short for it the
+lines under the header scroll, by the wheel or a drag.
 
 The scene reads the tree and edits it (`libs/ovrigScene/src/weights.cpp`):
 
@@ -1107,11 +1358,13 @@ The scene reads the tree and edits it (`libs/ovrigScene/src/weights.cpp`):
 | `ovrig_scene_points_along` | the points of the posed mesh within a radius of a hit, measured along the surface, each with its distance, and the line where the radius falls, for a brush |
 | `ovrig_scene_skin_influences`, `ovrig_scene_skin_weights`, `ovrig_scene_skin_layout` | a skin mover's joints, what one of them (or all of them together) has on each point, and how many slots a point has |
 | `ovrig_scene_control_frame` | also answers for a placed volume (`WeightFrame`), so the gizmo moves and turns one |
-| `ovrig_edit_weight` | add a painted layer, a sphere or a plane; group, ungroup, remove; a combine's mode; strength, invert, falloff; a static node's values. Each is one undo step. The rig is evaluated before the step is kept, and an edit that stops it from evaluating is refused and rolled back |
+| `ovrig_edit_weight` | add a painted layer, a sphere, a plane or a curve volume along a prim's points; group, ungroup, remove; a combine's mode (add and subtract also clamp the result to 0 to 1, which painted layers leave at once); strength, invert, falloff; a volume's shape (a sphere's or a curve's scales, a plane's extents) and whether a plane stops at its extents; a static node's values. Each is one undo step. The rig is evaluated before the step is kept, and an edit that stops it from evaluating is refused and rolled back |
 | `ovrig_edit_skin_weights` | one joint's weight on some points of a skin mover: the table is laid out again in the scene and written as one undo step, kept only if the rig still evaluates |
 
 A new node starts where it changes nothing: a painted layer at the fold's
-identity for the combine it joins, a volume as large as the mesh. New prims
+identity for the combine it joins, a volume as large as the mesh, a curve's
+tube wide enough to reach all of it. + Curve measures from the `BasisCurves`
+prim that is selected, and says so when none is. New prims
 go under `<rig>/Weights`.
 
 **Heat.** The field is drawn as colour a point on a copy of the mesh, not on
@@ -1162,15 +1415,25 @@ does not pile up: Add and Subtract move by reach times strength, Replace
 moves toward the strength, Smooth toward the mean under the brush. The
 colours follow the stroke at once, written into the copy alone; the layer's
 values are authored once when it ends (`WeightEdit::Values`), away from the
-drawing thread, as one undo step. Radius and strength are numbers on the
-panel a drag changes. A tap on the mesh is a dab; a tap off it still picks.
+drawing thread, as one undo step. Shift held as the stroke begins smooths,
+and Ctrl or a pen's eraser takes away what the brush adds (or adds what
+Subtract takes away); the panel lights what the stroke is doing. Radius and
+strength are numbers on the panel that a drag changes and a tap types. A tap
+on the mesh is a dab; a tap off it still picks.
 
 **Volumes.** A selected volume is put in the selection, which gives it the
 gizmo, and its two shells are drawn in the scene: fully on within the
 first, off beyond the second (rings for a sphere, by its scales; its
-rectangle moved along the axis for a plane). Falloff, strength and invert
-are number fields: a drag previews through the rig's overrides, so the
-shells and the colours follow, and authors one edit when it ends.
+rectangle moved along the axis for a plane). Falloff, strength, invert, a
+sphere's or a curve's three scales and a plane's two extents are number
+fields, and Bounded makes a plane weigh nothing beyond its extents. A plane's
+band runs either way through it: a "Full within" above its "Off beyond" is on
+above the plane and off below. The numbers behave alike: a drag previews through the rig's overrides, so the
+shells and the colours follow, and authors one edit when it ends; a tap
+types the number, held to what a drag can reach, as it does on every number
+of the panel. Tab takes the number being typed and opens the next one,
+Shift+Tab the one before. A curve volume has no shells: the scene does not give the
+curve's points, so the panel names the curve it is measured from.
 
 **Skin.** A skin mover's panel shows its envelope composite like any
 other's, and under it the joints it is bound to. A tap on one draws that
@@ -1257,7 +1520,9 @@ The ring of a point is the points an edge away from it, so not the
 far corner of a quad; of a face, the faces it shares a point with; of an
 edge, the edges it shares a point with. Shrink drops whatever has
 something not taken in its ring, so the mesh's own border does not eat
-in, and Grow then Shrink gives back what there was.
+in, and Grow then Shrink gives back what there was. The keys > and < do the
+same (`Action::Tools` in `ovrig-input`): the weights panel takes them while
+it has points taken, and the Subsets panel otherwise.
 
 Mirror takes the images of what is taken across a plane of the mesh's
 own space, X, Y or Z, in place of it, and "+ Mirror" as well as it
@@ -1288,7 +1553,9 @@ A `UsdGeomSubset` names some of a mesh's faces, points or edges.
 `ovrig-tools::subsets` lists and edits them. The rigging menu on a mesh
 has a Subsets row saying how many it has, in Rig: Rig and Rig: Prim and
 Layer; it opens a panel that floats, opens clear of the mesh and moves by
-its header as the weights panel does. One of the two has the mesh at a
+its header as the weights panel does. In each workspace it finds a place
+clear of that workspace's panels, and one it was moved to by hand is kept
+for the workspace it was moved in. One of the two has the mesh at a
 time (`Session::mesh_panel`): opening either closes the other.
 
 | | |
@@ -1327,8 +1594,8 @@ A tap on a row makes it the active subset, and a tap or a stroke on the
 mesh then tags what is under the pointer into it, or out of it with
 Remove, Ctrl or an eraser. Faces and points are taken as far as Radius
 reaches along the surface (`points_along`; a face is in when all its
-points are), and with the radius at nothing, as it starts, one face or
-the nearest point; an edge is the nearest edge of the face under the
+points are), a number to drag across or to tap and type, and with the
+radius at nothing, as it starts, one face or the nearest point; an edge is the nearest edge of the face under the
 pointer. What is drawn follows the stroke; the indices are authored once
 when it ends, away from the drawing thread, as one undo step ("Tag 12
 faces in cap"). "Use N pts" tags from the points last taken in the weights
@@ -1365,7 +1632,8 @@ apart that takes the elements out of the first. The eye's column still
 drags the list along. A second tap on a row opens its name to be typed
 over, as Rename does. + Faces,
 + Edges and + Points make one, named in a field (blank for faces1, edges1,
-points1); Rename, Family and Delete act on the active one. A family is a
+points1); Rename, Family and Delete act on the active one, and a renamed
+subset keeps its place in the list and in the file. A family is a
 name typed in; with one, the row of types (Partition, No overlap,
 Unrestricted) sets `familyType` on the mesh, and the line under the list
 says what is wrong with it, a partition that leaves faces out for one.
@@ -1389,13 +1657,14 @@ stroke.
 In Rig: Rig, selecting a mesh or one of its deformers makes
 `ovrig-tools::deformer_toggles` draw the mesh's deformers at the left of
 the viewport. The dot on a row turns a deformer on or off, the rest of the
-row solos it, and the buttons turn the mesh's deformers all on, all off,
-invert them or reset every toggle on the stage. A list longer than the pane
-scrolls: the wheel over the panel moves it three rows a notch, and a drag on
-it with the mouse, a finger or the pen pulls it along. Toggles live in the session
-layer, so the asset never changes and closing the stage throws them away.
-While any toggle is held, Rig: Rig and Animate show a badge counting them
-and the marking menu offers the reset.
+row solos it, or brings the others back when it is soloed already, and the
+buttons turn the mesh's deformers all on, all off, invert them or reset every
+toggle on the stage. A list longer than the pane scrolls: the wheel over the
+panel moves it three rows a notch, and a drag on it with the mouse, a finger
+or the pen pulls it along. Toggles live in the session layer, so the asset
+never changes and closing the stage throws them away. While any toggle is
+held, Rig: Rig and Animate show a badge counting them and the marking menu
+offers the reset.
 
 ## Space match and switch
 
@@ -1405,10 +1674,13 @@ evaluation, `<control>.spaces:matchValues`: six values (translate, rotate) per
 space that keep the control where it is in that space. `ovrig-tools::space_switch`
 writes the new selector value and that space's row on the writable channels
 in one transaction, keyed in Animate and as rest values in the Rig
-workspaces. Scale is never written. The marking menu on the lead control
-offers a Space ring with one item per labelled space and the current one
-marked, and the chip beside the control names its space and the rigExec
-space its mover evaluates in.
+workspaces. A keyed switch leaves the frames before it, and those from the
+selector's next key on, as they were, as an
+IK/FK switch does. Scale is never written. The marking menu on the lead
+control offers a Space ring with one item per labelled space and the current
+one marked, and the chip beside the control names its space and the rigExec
+space its mover evaluates in. Between two spaces neither is current: the chip
+says how far along it is ("50% to chest") and the ring offers both.
 
 ## Exec stack
 
@@ -1423,8 +1695,28 @@ of the old panel come back as a filter chip, find keeps rows whose type, name
 or targets hold every word, and a tap on a row selects its prim so the other
 tools follow. A drag over the rows scrolls them; a drag from the summary
 line, or from the bar between the find box and the chip, moves the panel,
-which stays whole inside the pane. The list reads the stack again when the stage's structure, the
-undo history, the rig or the indexed space moves.
+which stays whole inside the pane. While an entry
+set aside is selected its whole reason stands under the list. The Deformers group is every type that
+writes points, simulated and surface-bound ones included. With more than one
+rig the title names the one listed, by as much of its path as tells it from
+the others. The list reads the stack again when the stage's structure, the
+undo history, the rig, the indexed space or a deformer's toggle moves.
+
+The exec stack, the profiler, the shape editor and the deformers' list each
+have a home in a corner of the pane, and `ovrig-tools::dock` keeps them off
+one another, off the weights and subsets panels, off the pucks and out from
+under the Edits box, whose place is `Viewport::notch`: a panel
+shortens its list to the room over its home, then stands beside what is in
+its way. A panel keeps the place it was given for as long as it fits there:
+opening Find, a list that gets longer or shorter, or a panel beside it that
+grows or shrinks changes its height at most and never moves it sideways. One
+that another has grown over goes to the nearest place that is free, from
+where it stands or from home, whichever is nearer. It looks for a place from
+home again when the pane changes size or another panel is gone. One that has been dragged
+stays where it was put, and the others make way for it. The weights panel keeps off the Edits box and the pucks too, and
+scrolls under its header when that leaves it too little room. At 1000 by 600
+there is room for all four and the Paint half of the weights panel, not for
+its taller Select half.
 
 ## Profiler
 
@@ -1447,16 +1739,20 @@ channel with, named for the layer (the first button of the bar, All layers
 or Active layer, and Options show the active layer's curves alone), sampled from the engine (`Scene::curve_values`) so what
 it draws is what USD evaluates. Taps select keys, drags move them on whole
 frames, a drag from empty space draws a marquee, two fingers or Alt pan and
-zoom; A and F frame, I keys, Delete removes. A second tap on a curve keys
-it at the whole frame there. A bar at the plot's top right switches the
+zoom, and so does the wheel, about the pointer; A and F frame, I keys, Delete
+removes. A key put on a curve, by I, S or a second tap at the whole frame
+there, beside a key with shaped tangents (Spline, Flat, a handle dragged)
+keeps the curve's shape: the segment is cut in two and the tangents on both
+sides of it take the lengths the cut leaves them. Between two Auto keys the
+new one is Auto too, and they ease through each other. A bar at the plot's top right switches the
 curves between Bezier and Hermite (those with selected keys, else every
 shown one), sets the selected keys' tangent type, the side a type goes to (both, in or
 out) and breaks or unifies them; T steps to the next type and B breaks or
-unifies. The Graph ring sets tangents,
-breaks and unifies them and sets extrapolation. It comes first in the
-routing order while open, so the gizmo's marquee and touch posing stay out
-of its way. Splines carry tangents and extrapolation; time samples move, key
-and delete and stay samples.
+unifies. The bar and the key row sit clear of the window's own buttons. The
+Graph ring sets tangents, breaks and unifies them and sets extrapolation. It
+comes first in the routing order while open, so the gizmo's marquee and touch
+posing stay out of its way. Splines carry tangents and extrapolation; time
+samples move, key and delete and stay samples.
 
 Selected keys on spline curves show their tangent handles, each as long as
 its tangent is wide, so a handle's end is a point of the curve's own
@@ -1464,8 +1760,9 @@ control polygon. A drag on an end sets the side's slope and, with weighted
 handles on (the default), its length; a unified key's other side turns with
 it, and Shift holds the handle to 45-degree steps on screen. The key row's
 Frame, Value and Pre fields show what the selected keys share and take a
-typed number; Pre makes keys dual-valued, and a dual key draws a second
-mark for the value it arrives with, which drags on its own.
+typed number, by Enter or a tap away, or by Tab and Shift+Tab, which go on to
+the next field and back; Pre makes keys dual-valued, and a dual
+key draws a second mark for the value it arrives with, which drags on its own.
 
 A drag authors nothing until it is let go: each move asks
 `Scene::curve_preview` what the edit would make of the curve and draws that,
@@ -1477,6 +1774,17 @@ its curves when the selection or the undo history moves (and every
 `STALE_FRAMES` frames, for an edit the history never saw), not every frame,
 and keeps each curve's sampled values until the curve or the view changes.
 
+Along the top are the curves' names, as in the usdview editor's list. The
+mark before a name hides and shows its curve; a tap on the name shows that
+curve alone, a second one all of them again, and Shift adds or takes one out.
+A hidden curve has its name dimmed, and takes no picks and no edits. The wheel
+over the names goes through those there is no room for. A drag on the title,
+the strip along the top, moves the editor, one on its bottom right corner
+sizes it, and two taps on the title (or Reset size and place in Options) fill
+the viewport again; smaller than the viewport, it leaves the scene lit.
+Docked, the lane is as high as its top edge is dragged. All of it is kept
+until the app closes.
+
 With Active layer on, a channel is replaced by the curve the active
 animation layer holds for it (`layer_curve_path`: the layer's mover for
 that avar, `inputs:value`), so keys land on the layer and not on the
@@ -1485,6 +1793,30 @@ first changed it; they draw grey beneath the curves and Swap exchanges the
 two (`CurveEdit::Replace`). Docked, the editor is a lane along the
 viewport's bottom whose frame axis is the timeline's (`dock_plot`), and the
 scene stays lit above it.
+
+## Node graph
+
+`ovrig-tools::noodles` draws a container's child prims as nodes in Rig:
+Graph. A right click on a node selects it, unless it is selected already,
+and opens the menu about it; Collapse and Deactivate in its Node ring read
+Expand and Activate when that is what they would do. A node made where
+another stands goes to the nearest free place, in the same undo step. A wire
+joins attributes whose values are of one kind (`fits`: a double drives a
+float, never a token): over a port of another kind it turns red and says
+why, and letting go there changes nothing. An end of a wire, a
+relationship's arrow included, pulls off; a connection pulled off leaves a
+`None` in the edit target only where a weaker layer would connect the
+attribute again. A name stays readable however far
+out the graph is framed, over the node's body when its title is too small
+for it. Rename in the Node ring is the operators' (see The rigging menu), field and
+rules alike, and the node stays selected and where it is, one that had no
+stored place included. The graph has keys of its own in
+this workspace (`ovrig_input::graph_key`): Tab makes a node, L lays the nodes
+out, and ] and [ walk on and back from the selected node to a wire of it and
+from the wire to the node at its other end, bringing each into view. Wires
+that lead out of the container are not walked. What the status line says of
+a command, such as that a node has no wire to walk along, goes with the next
+command of the graph or after five seconds, as a notice does. Escape or a change of workspace puts back what a drag has moved.
 
 ## Input
 
@@ -1505,11 +1837,23 @@ pressure, tilt, twist, hover and contact id, then into gestures:
 | Playback range | drag a range-bar handle, or its middle to slide it | one finger on the range bar | drag on the range bar |
 | Play, step, jump | Playback ring on the marking menu | Playback ring | Space; Left and Right step a frame; Home and End jump to the range ends; comma and full stop jump between keys |
 | Set key | Set key on the Playback ring | Set key on the Playback ring | S |
+| Select all, the rest, none (Animate) | Picker ring | Picker ring | Ctrl+A, Ctrl+I, Ctrl+Shift+A |
+| Show one panel of the picker | tap the tabs' handles | tap the tabs' handles | 1 to 9 with the pointer over a tab |
 | Paint, sculpt, touchPose | tip with pressure | finger with contact size | left button, fixed pressure |
 | Undo, redo | flick gestures on the workspace ring | two- and three-finger tap | Ctrl+Z, Ctrl+Shift+Z |
 
 Tools receive gestures, never raw devices, so a tool written once works with
 all three.
+
+A press of the left button that does not move is a click however long it is
+held, since the mouse has no long press. A pen or a finger, and Alt with the
+mouse, tap within `GestureConfig::tap_time`; the time is counted to the last
+frame that saw the contact down, so a frame that stalls does not turn a quick
+tap into a long one.
+
+The right button pressed during a drag calls the drag off, whatever is
+dragged, and opens no menu: the recognizer sends the tool the `Cancel` that
+Escape does.
 
 The wheel is a gesture too. `App::scroll` offers `Gesture::Scroll`, at the
 pointer's last position, to the workspace's tools, and a panel that scrolls
@@ -1547,7 +1891,8 @@ name. They show an `ovrig-overlay` `TextField` in their viewport panel: a
 single line with a caret and up to six completions under it, which a tap, a
 click or Tab picks. While an active tool's `wants_text` is true, the shell
 routes keys as `TextInput` (insert, backspace, delete, caret moves, Enter to
-submit, Escape to cancel, Tab to complete) to `Tool::on_text` instead of the
+submit, Escape to cancel, Tab to complete or go to the next field, Shift+Tab
+to go back) to `Tool::on_text` instead of the
 hotkey map, lets keys repeat, and turns on the platform IME so a pen or touch
 device shows its on-screen keyboard and committed IME text arrives as an
 insert. Ctrl and Alt chords, and keys that type nothing, stay hotkeys, so undo
@@ -1560,10 +1905,15 @@ redo Ctrl+Shift+Z, Shift+Z or Ctrl+Y. A binding can be a hold
 keyboard lets go of them all; J (step snap) and X (grid snap) are holds. A
 key can also mean one thing in an open editor and another in the viewport
 (`Action::Tools`, the first command a tool takes): 1 to 5 make tangents
-auto, spline, linear, flat or stepped and T breaks or unifies them, on the
+auto, spline, linear, flat or stepped and B breaks or unifies them, on the
 graph editor's selected keys while it is open and else on the motion
 trail knot's key, the picked knot's or the playhead's, of every spline
-curve the selected controls have keyed there.
+curve the selected controls have keyed there. Over a tab of the picker the
+number keys show its panels first. T steps the graph editor's
+keys to the next type, and on a trail breaks or unifies as B does. Delete and
+Backspace remove the graph editor's selected keys, a trail's or a panel's
+own, and with none of those open the selected controls' keys at the current
+frame or in the timeline's selected span.
 
 ## Gizmos
 
@@ -1582,13 +1932,15 @@ default value.
 | Modes | Select only, Move, Rotate, Scale: Q, W, E, R, or the marking menu's Gizmo ring |
 | Move | Axis arrows, plane squares and a screen-plane centre box; Ctrl on an axis moves in the plane across it |
 | Rotate | Axis rings and a view ring; the angle accumulates, so a drag can wind past half a turn. The inside of the rings is a ball: a drag there turns the controls about the axis across the pointer's move, half a turn for a drag as long as the ball is wide, composed in world space from the pose at the press; step snap rounds the whole turn's angle |
-| Scale | Axis boxes and a uniform centre box, by the cursor's distance ratio from the pivot; negative scale is prevented by default |
+| Scale | Axis boxes, by how far along the axis the cursor is from the pivot over how far it was at the press; plane squares, both axes of the plane by one factor in the same way; and a uniform centre box, by sideways travel, right to grow and left to shrink, twice the size a handle's length to the right. A scale carried through the pivot mirrors, as in the plugin, unless Negative scale is switched off in the menu |
 | Orientation | World, Object (the lead control) or Parent (its channel space): L goes between World and Object, as the usdview plugin's L went between Global and Local, and the menu cycles all three |
-| Group pivot | Centre, Lead or Individual origins: Shift+P cycles |
-| Step snap | In force while J is held, or switched on in the menu; a pen pressed firmly (pressure 0.9 and up) snaps for that drag. Steps are 1 unit, 15 degrees and a factor of 1, the plugin's |
-| Grid snap | While X is held a move lands the pivot on the world grid (1 unit): an arrow along a world axis rounds that coordinate, a plane facing one rounds the other two, halves away from zero, and handles that are not the world's step the travel instead. It comes before step snap; rotating and scaling have no grid |
+| Group pivot | Centre, Lead (the control picked last) or Individual origins: Shift+P cycles |
+| Step snap | In force while J is held, or switched on in the menu; a pen pressed firmly (pressure 0.9 and up) snaps for that drag. Steps start at 1 unit, 15 degrees and a tenth of a factor, and are typed in the menu's Settings ring |
+| Grid snap | While X is held a move lands the pivot on the world grid (1 unit, or what is typed in the Settings ring): an arrow along a world axis rounds that coordinate, a plane facing one rounds the other two, halves away from zero, and handles that are not the world's step the travel instead. It comes before step snap; rotating and scaling have no grid |
+| Settings | A ring in the Gizmo menu: the move, rotate and scale steps and the grid size, each typed in a field at the top of the pane, Negative scale, and Reset tool settings, which puts all of them, the snap switch, the orientation and the group pivot back to the defaults and leaves the handle size |
 | Handle size | + and - step it a tenth, between 20 and 400 px from 90 |
-| Cancel | Escape, or the platform cancelling the stroke, drops the preview |
+| Rest values | In the Rig workspaces a drag writes the rest value, not a key. Where the channel is animated the control goes back to its animation when it is let go, and a notice names the channels and says why |
+| Cancel | Escape, the right button, or the platform cancelling the stroke, drops the preview |
 | Marquee | A drag that starts off the handles selects the controls whose origins fall inside, and in Animate the controls of the touch regions it covers; Shift toggles, Ctrl or the eraser removes |
 
 Point, edge and surface snapping, pivot editing, gimbal rotation and
@@ -1599,25 +1951,31 @@ rest spaces.
 
 `Session` owns the clock. It plays whole frames at the scene's rate over the
 playback range, which sits inside the scene's range and is the pair of inner
-handles on the range bar along the timeline's bottom (Maya's range slider):
+handles on the range bar along the timeline's bottom (Maya's range slider).
+The handles reach the window's lowest pixels, where they win over the edge
+that sizes the window:
 
 | | |
 |---|---|
 | Real time | Skips frames to keep pace with the wall clock (default) |
 | Every frame | Plays each frame once, however long it takes, and drops the backlog |
 | Loop or once | Loops by default; once stops on the last frame, and Play starts it again from the first |
+| Typed range | A tap on a number at either end of the bar opens it. Text that is no number, or a range that ends before it starts, is refused with a notice and the old range stays |
 | Measured rate | While playing, the ruler shows the rate playback reaches beside the scene's rate |
 
 The timeline's lanes come from the active workspace. The key lane shows the
 selection's keys from `Scene::key_times`, on the active animation layer
 alone where the rig has layers (`key_shift::LaneKeys`: the avars' own keys
 and the other layers' are left out, and a channel the active layer does not
-move yet has none), which is also what the key jumps and the key drags
-keep to; the cache strip shows
+move yet has none), which is also what the key jumps, the key drags and
+Delete keep to; the cache strip shows
 `Scene::frame_states` per frame in the old cache strip's colours: cached
-green, evaluating blue, stale red, not evaluated grey. Setting a key writes
-every transform avar of the selected controls at the current frame as one
-undo step.
+green, evaluating blue, stale red, not evaluated grey. Setting a key (S)
+writes every pose channel of the selected controls at the current frame, at
+what it shows, as one undo step: IK/FK, spaces, foot roll and the rig's own
+dials with the transforms. Config channels, channels a mover writes, switches
+and values that are not numbers are left out, and a proxy dial is keyed on
+its source, once.
 
 ### Background warming
 
@@ -1664,8 +2022,8 @@ the lane shows as one undo step, Move Keys or Copy Keys, with each key's
 value and tangents kept. It is all or nothing: a moved key may land on a
 frame another moved key leaves but on no other key, a copy on no key at
 all, and a refusal names the frame. A span moves with its keys. Pen and
-touch have no gesture for either yet. The outer handles that edit the
-scene's own range, and sound, come with milestone 3.
+touch have no gesture for either yet. The scene's own range is typed on the
+numbers at the ends of the range bar. Sound comes with milestone 3.
 
 ## Folder layout
 
@@ -1740,7 +2098,11 @@ cargo run -p ovrig-app -- --workspace rig.graph
 cargo run -p ovrig-app -- --workspace rig.graph --frames 24
 ```
 
-`ovrig` opens a window. `--headless`, or `--frames N`, runs without one: it
+`ovrig` opens a window on the stage `--layer` names, or on a new, empty one;
+`--demo` opens a built-in rig with no files instead, which is all a build
+without OpenUSD has. When the layer does not open, the window opens on a new
+stage and says why; with `--headless` or `--script` the program stops with
+the reason. `--headless`, or `--frames N`, runs without one: it
 plays the frames through the viewport, timeline and workspace host and prints
 which renderer it used and why, which is how CI runs it. Building with
 `--no-default-features` leaves the window out and always runs headless.

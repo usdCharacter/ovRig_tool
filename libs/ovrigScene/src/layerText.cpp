@@ -1,5 +1,7 @@
 #include "layerText.h"
 
+#include "files.h"
+
 #include "pxr/base/tf/errorMark.h"
 #include "pxr/base/tf/pathUtils.h"
 #include "pxr/base/tf/stringUtils.h"
@@ -8,6 +10,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdio>
 #include <cstring>
 #include <set>
 #include <tuple>
@@ -15,16 +18,6 @@
 namespace ovrig {
 
 namespace {
-
-std::string
-LayerName(const SdfLayerHandle &layer)
-{
-    std::string name = TfGetBaseName(layer->GetIdentifier());
-    if (name.empty() || layer->IsAnonymous()) {
-        name = layer->GetDisplayName();
-    }
-    return name.empty() ? layer->GetIdentifier() : name;
-}
 
 // ---- Scanning exported text --------------------------------------------
 
@@ -372,6 +365,87 @@ Digits(const std::string &text, size_t *pos, uint32_t *out)
     return *pos > start;
 }
 
+// Whether a rule's C++ type is over the one character `mark`. Compilers write
+// it as the letter, bare or escaped, or as its number in either base.
+bool
+RuleOver(const std::string &what, char mark)
+{
+    char hex[8], capital[8];
+    std::snprintf(hex, sizeof(hex), "0x%x", mark);
+    std::snprintf(capital, sizeof(capital), "0x%X", mark);
+    const std::string forms[] = {std::string("'") + mark + "'",
+                                 std::string("'\\") + mark + "'",
+                                 std::to_string(int(mark)), hex, capital};
+    for (const std::string &form : forms) {
+        if (what.find("<" + form + ">") != std::string::npos) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// What the usda parser said, in words for whoever wrote the text. It words a
+// refusal as `<what> at '<the rest of the line>' in <path>`, and where USD
+// has no words for the rule that failed, `what` is that rule's C++ type.
+std::string
+PlainError(const std::string &said)
+{
+    const std::string message = TfStringTrim(said);
+    const size_t open = message.find(" at '");
+    const size_t close = message.rfind("' in <");
+    if (open == std::string::npos || close == std::string::npos ||
+        close < open + 5) {
+        return message;
+    }
+    const std::string what = message.substr(0, open);
+    std::string rest = TfStringTrim(message.substr(open + 5, close - open - 5));
+    std::string where = message.substr(close + 5);
+    where = where == "</>" ? "" : " in " + where;
+
+    const bool rule = what.find("parse error matching") != std::string::npos;
+    if (rest.empty()) {
+        // The line, or the text, ran out.
+        if (what == "Expected }") {
+            return "the text ends before the } that closes " +
+                   (where.empty() ? std::string("it") : where.substr(4));
+        }
+        const std::pair<bool, const char *> marks[] = {
+            {RuleOver(what, '"'), "a \""},
+            {RuleOver(what, '\''), "a '"},
+            {what.find("::At,") != std::string::npos, "an @"},
+            {what.find("RightAngleBracket") != std::string::npos, "a <"}};
+        for (const auto &mark : marks) {
+            if (rule && mark.first) {
+                return std::string(mark.second) + " is never closed" + where;
+            }
+        }
+        return (rule ? "the line ends too early" : what) + where;
+    }
+    // Long enough to know the place by, and no more. Cut between letters.
+    if (rest.size() > 48) {
+        size_t cut = 45;
+        while (cut > 0 &&
+               (static_cast<unsigned char>(rest[cut]) & 0xC0) == 0x80) {
+            --cut;
+        }
+        rest = rest.substr(0, cut) + "...";
+    }
+    if (rule && RuleOver(what, '#')) {
+        return "the text does not begin with #usda 1.0";
+    }
+    // USD asks for the } of a block at the first line it cannot read.
+    if (rule || what == "Expected }") {
+        return "unexpected " + rest + where;
+    }
+    if (what.compare(0, 13, "Error parsing") == 0) {
+        return "the value " + rest + " does not fit the type" + where;
+    }
+    if (what.compare(0, 9, "Expected ") == 0) {
+        return "expected " + what.substr(9) + ", not " + rest + where;
+    }
+    return what + where;
+}
+
 // The usda parser says `<layer>:<line>:<column>(<byte>): <message>`, the
 // layer empty for text and the byte count left out by some builds.
 bool
@@ -644,7 +718,8 @@ DiffPrim(const SdfLayerHandle &edited, const SdfLayerHandle &live,
 } // namespace
 
 std::vector<TextLayer>
-TextLayers(const UsdStageRefPtr &stage)
+TextLayers(const UsdStageRefPtr &stage,
+           const std::function<bool(const SdfLayerHandle &)> &unsaved)
 {
     std::vector<TextLayer> out;
     const SdfLayerHandleVector local = stage->GetLayerStack(true);
@@ -660,10 +735,10 @@ TextLayers(const UsdStageRefPtr &stage)
         entry.name = layer == stage->GetSessionLayer() ? std::string("session")
                                                        : LayerName(layer);
         entry.anonymous = layer->IsAnonymous();
-        entry.writable = layer->PermissionToEdit() &&
-                         (entry.anonymous || layer->PermissionToSave());
+        entry.writable =
+            layer->PermissionToEdit() && (entry.anonymous || CanSave(layer));
         entry.editTarget = layer == target;
-        entry.dirty = layer->IsDirty();
+        entry.dirty = unsaved(layer);
         out.push_back(std::move(entry));
     };
     for (const SdfLayerHandle &layer : local) {
@@ -689,6 +764,28 @@ ScanSpecs(const std::string &text)
     return Scanner(text).Run();
 }
 
+TextError
+ReadErrors(TfErrorMark *mark, const std::string &fallback)
+{
+    TextError found;
+    for (auto it = mark->GetBegin(); it != mark->GetEnd(); ++it) {
+        const std::string commentary = it->GetCommentary();
+        if (Located(commentary, &found)) {
+            break;
+        }
+        if (found.message.empty()) {
+            found.message = commentary;
+        }
+    }
+    mark->Clear();
+    if (found.message.empty()) {
+        found.message = fallback;
+    }
+    std::replace(found.message.begin(), found.message.end(), '\n', ' ');
+    found.message = PlainError(found.message);
+    return found;
+}
+
 SdfLayerRefPtr
 ParseText(const std::string &text, TextError *error)
 {
@@ -698,21 +795,7 @@ ParseText(const std::string &text, TextError *error)
     if (parsed && mark.IsClean()) {
         return layer;
     }
-    TextError found;
-    for (auto it = mark.GetBegin(); it != mark.GetEnd(); ++it) {
-        const std::string commentary = it->GetCommentary();
-        if (Located(commentary, &found)) {
-            break;
-        }
-        if (found.message.empty()) {
-            found.message = commentary;
-        }
-    }
-    mark.Clear();
-    if (found.message.empty()) {
-        found.message = "the text could not be parsed";
-    }
-    std::replace(found.message.begin(), found.message.end(), '\n', ' ');
+    const TextError found = ReadErrors(&mark, "the text could not be parsed");
     if (error) {
         *error = found;
     }

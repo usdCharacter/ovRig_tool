@@ -7,7 +7,9 @@
 //! control where it is in each space. A switch authors the new space value
 //! and that space's row on the channels a switch may write, as one undo
 //! step: keyed at the current frame in the animate workspace, rest values in
-//! the rig workspaces. Scale is never written.
+//! the rig workspaces. A keyed switch changes the frames from there to its
+//! next key and no others: the frame before and that key hold what they
+//! showed. Scale is never written.
 //!
 //! The marking menu on a control with spaces offers a "Space" ring, one
 //! item per space with the current one marked. The chip beside the lead
@@ -15,8 +17,8 @@
 //!
 //! Replaces: spaceMatch.
 
-use crate::{Tool, ToolContext, ToolInfo};
-use ovrig_core::{Command, Session, Transaction};
+use crate::{switch_keys, Tool, ToolContext, ToolInfo};
+use ovrig_core::{Session, Transaction};
 use ovrig_overlay::{Anchor, Hud, MenuItem};
 use ovrig_scene::Scene;
 use ovrig_types::{Error, PathId, Result, SpaceSwitch, Status, Vec2};
@@ -58,15 +60,40 @@ pub fn switch_for(switches: &[SpaceSwitch], control: PathId) -> Option<&SpaceSwi
         .find(|s| s.control == control && s.labels.len() > 1)
 }
 
-/// The space the switch's selector picks now, or `None` when it reads no
-/// labelled space (a blend reads as the nearer). A selector with no value
-/// reads as the first space, as the rig evaluates it.
-pub fn current_space(scene: &dyn Scene, switch: &SpaceSwitch) -> Option<usize> {
-    let value = scene
+/// How near a whole number a selector has to be for its control to count
+/// as in that space outright.
+const SETTLED: f64 = 1e-4;
+
+/// The selector's value now. One with no value reads as the first space,
+/// as the rig evaluates it.
+fn selector(scene: &dyn Scene, switch: &SpaceSwitch) -> f64 {
+    scene
         .attribute_value(switch.active)
         .and_then(|v| v.first().copied())
-        .unwrap_or(0.0);
-    switch.space_index(value)
+        .unwrap_or(0.0)
+}
+
+/// The space the control is in now, or `None` when its selector reads no
+/// labelled space or is at a blend between two, which is in neither: both
+/// are then left to switch to.
+pub fn current_space(scene: &dyn Scene, switch: &SpaceSwitch) -> Option<usize> {
+    let value = selector(scene, switch);
+    let space = switch.space_index(value)?;
+    ((value - space as f64).abs() < SETTLED).then_some(space)
+}
+
+/// What the chip calls the control's space: its name, or how far along a
+/// blend to the next it is ("50% to cart").
+fn space_text(scene: &dyn Scene, switch: &SpaceSwitch) -> String {
+    if let Some(space) = current_space(scene, switch) {
+        return switch.labels[space].clone();
+    }
+    let value = selector(scene, switch);
+    let blend = (value.is_finite() && value > 0.0).then(|| {
+        let to = switch.labels.get(value.floor() as usize + 1)?;
+        Some(format!("{:.0}% to {to}", value.fract() * 100.0))
+    });
+    blend.flatten().unwrap_or_else(|| "blended".to_string())
 }
 
 /// The values that put the control in `space` without moving it: the
@@ -116,27 +143,22 @@ pub fn label(scene: &dyn Scene, switch: &SpaceSwitch, space: usize) -> String {
 }
 
 /// Switches the control to `space`, matched, as one undo step. Keys the
-/// current frame in the animate workspace and authors rest values in the
-/// rig workspaces. Nothing is authored when the rig published no match.
+/// current frame in the animate workspace, held to the switch's next key,
+/// the frames before and after left as they were, and authors rest values in
+/// the rig workspaces. Nothing is
+/// authored when the rig published no match.
 pub fn switch_space(
     scene: &mut dyn Scene,
     session: &mut Session,
     switch: &SpaceSwitch,
     space: usize,
 ) -> Result<()> {
-    let time = if session.workspace.starts_with("rig") {
-        f64::NAN
-    } else {
-        session.time()
+    let values = plan(scene, switch, space)?;
+    let switched = switch_keys::Switched {
+        switch: switch.active,
+        values,
     };
-    let commands = plan(scene, switch, space)?
-        .into_iter()
-        .map(|(attribute, value)| Command::SetValues {
-            attribute,
-            time,
-            values: vec![value],
-        })
-        .collect();
+    let commands = switch_keys::commands(scene, session, &[switched]);
     let label = label(scene, switch, space);
     scene.apply(&Transaction {
         label: label.clone(),
@@ -175,15 +197,18 @@ impl Tool for Spaces {
     }
 
     fn menu_items(&self, session: &Session) -> Vec<MenuItem> {
-        let Some((lead, current)) = self.lead else {
+        let Some(lead) = session.selection.lead() else {
             return Vec::new();
         };
-        if session.selection.lead() != Some(lead) {
-            return Vec::new();
-        }
         let Some(switch) = switch_for(&self.switches, lead) else {
             return Vec::new();
         };
+        // A press that opens the menu on a control also selects it, before
+        // anything has drawn: the spaces are known, only not which it is in.
+        let current = self
+            .lead
+            .filter(|(read, _)| *read == lead)
+            .and_then(|(_, current)| current);
         let items = switch
             .labels
             .iter()
@@ -228,11 +253,7 @@ impl Tool for Spaces {
         };
         let mut rows = Vec::new();
         if let Some(switch) = switch_for(&self.switches, lead) {
-            let current = self.lead.and_then(|(_, current)| current);
-            let label = current
-                .and_then(|i| switch.labels.get(i))
-                .map_or("blended", |l| l.as_str());
-            rows.push(("space".to_string(), label.to_string()));
+            rows.push(("space".to_string(), space_text(ctx.scene, switch)));
         }
         if let Some(space) = space_of(ctx.scene, lead) {
             let label = if space.is_valid() {
@@ -249,7 +270,7 @@ impl Tool for Spaces {
             return Ok(());
         }
         let name = ctx.scene.path_text(lead)?;
-        viewport.huds.push(Hud {
+        let chip = Hud {
             title: name.rsplit('/').next().unwrap_or(&name).to_string(),
             rows,
             // The screen position of the control arrives with the pick
@@ -258,7 +279,11 @@ impl Tool for Spaces {
                 viewport.rect.min.x + 24.0,
                 viewport.rect.min.y + 48.0,
             )),
-        });
+        };
+        // What is behind the chip is not tapped through it, and the avar
+        // HUD keeps off it.
+        viewport.claims.push(chip.rect(viewport.rect));
+        viewport.huds.push(chip);
         Ok(())
     }
 }
@@ -344,6 +369,13 @@ mod tests {
         session.selection.apply(SelectMode::Replace, &[spine]);
         draw(&mut tool, &mut scene, &mut session);
         assert!(tool.menu_items(&session).is_empty());
+
+        // The press that selects a control opens its menu before a draw:
+        // the ring is there, with no space marked.
+        let session = select_hand(&mut scene);
+        let items = tool.menu_items(&session);
+        let labels: Vec<&str> = items[0].children.iter().map(|i| i.label.as_str()).collect();
+        assert_eq!(labels, ["world", "clavicle", "chest"]);
     }
 
     #[test]
@@ -372,6 +404,69 @@ mod tests {
         scene.undo().unwrap();
         assert_eq!(current_space(&scene, &switch), Some(0));
         assert_eq!(scene.value(switch.channels[0], t), None);
+    }
+
+    #[test]
+    fn a_blend_is_in_neither_of_its_spaces_and_can_land_on_either() {
+        let mut scene = NullScene::new();
+        let mut session = select_hand(&mut scene);
+        let switch = scene.space_switches().remove(0);
+        let t = session.time();
+        scene
+            .apply(&Transaction {
+                label: "Blend".into(),
+                commands: vec![ovrig_core::Command::SetValues {
+                    attribute: switch.active,
+                    time: t,
+                    values: vec![1.5],
+                }],
+            })
+            .unwrap();
+        let mut tool = tool();
+        let viewport = draw(&mut tool, &mut scene, &mut session);
+        assert_eq!(viewport.huds[0].rows[0].1, "50% to chest");
+        let items = tool.menu_items(&session);
+        assert!(items[0]
+            .children
+            .iter()
+            .all(|i| !i.label.contains("current")));
+        command(&mut tool, &mut scene, &mut session, "space_switch.2");
+        assert_eq!(scene.value(switch.active, t), Some(&[2.0][..]));
+        assert_eq!(current_space(&scene, &switch), Some(2));
+    }
+
+    #[test]
+    fn a_later_switch_leaves_the_frames_before_it_in_their_space() {
+        let mut scene = NullScene::new();
+        let mut session = select_hand(&mut scene);
+        let switch = scene.space_switches().remove(0);
+        session.set_time(session.range.start + 10.0);
+        let t = session.time();
+        scene.set_time(t).unwrap();
+        // The key before goes on the active animation layer's curve.
+        let layers = scene.anim_layers();
+        let curve =
+            crate::graph_editor::GraphEditor::layer_curve(&mut scene, &layers, switch.active)
+                .flatten()
+                .unwrap()
+                .0;
+        scene
+            .apply(&Transaction {
+                label: "Rest".into(),
+                commands: vec![ovrig_core::Command::SetValues {
+                    attribute: curve,
+                    time: f64::NAN,
+                    values: vec![0.0],
+                }],
+            })
+            .unwrap();
+        switch_space(&mut scene, &mut session, &switch, 2).unwrap();
+        assert_eq!(scene.value(switch.active, t), Some(&[2.0][..]));
+        assert_eq!(scene.value(curve, t - 1.0), Some(&[0.0][..]));
+        // One undo takes both keys back.
+        scene.undo().unwrap();
+        assert_eq!(scene.value(switch.active, t), None);
+        assert_eq!(scene.value(curve, t - 1.0), None);
     }
 
     #[test]

@@ -25,11 +25,15 @@ typedef struct ovrig_edit ovrig_edit_t;
 
 typedef struct ovrig_scene_desc {
     uint32_t abi_version;   /* OVRIG_ABI_VERSION */
-    ovrig_str_t root_layer; /* path or identifier */
+    ovrig_str_t root_layer; /* path or identifier; empty for a new stage */
     bool load_payloads;
     uint32_t worker_threads; /* 0: RigExec's default */
 } ovrig_scene_desc_t;
 
+/* Opens the stage, or with an empty root_layer starts one: nothing on it,
+ * its root layer in memory until ovrig_scene_adopt_root gives it a file.
+ * OVRIG_NOT_FOUND when it does not open, the last error saying why in a few
+ * plain words without the path. */
 OVRIG_API ovrig_status_t ovrig_scene_open(const ovrig_scene_desc_t *desc,
                                           ovrig_scene_t **out_scene);
 OVRIG_API void ovrig_scene_close(ovrig_scene_t *scene);
@@ -308,8 +312,8 @@ OVRIG_API ovrig_status_t ovrig_scene_controls(ovrig_scene_t *scene,
  * namespaces (avars:, foot:, face:, spaces:), less the config channels
  * (avars:rotationOrder, avars:rotationSign, avars:unitScaleFactor,
  * avars:defaultSpace) and any property a mover writes through rigExec:moves.
- * With authored_only, just those with an authored value, which is what
- * zeroing the control clears. *out_count as for ovrig_scene_controls. */
+ * With authored_only, just those the edit target gives a value, which is
+ * what zeroing the control clears. *out_count as for ovrig_scene_controls. */
 OVRIG_API ovrig_status_t ovrig_scene_pose_channels(
     ovrig_scene_t *scene, ovrig_path_id_t prim, bool authored_only,
     ovrig_path_id_t *out_attributes, uint32_t capacity, uint32_t *out_count);
@@ -735,7 +739,9 @@ typedef enum ovrig_anim_layer_op {
  * replaces, later ones combine and go above the active layer, and a new
  * layer becomes the active one. Removing the active layer makes the one
  * below it active. A blend change re-authors the operation of the layer's
- * movers.
+ * movers. The commit fails with OVRIG_INVALID_ARGUMENT when a file stronger
+ * than the edit target keeps the name, blend, colour, place or active layer
+ * it would change.
  *
  * While a rig has layers, a keyed ovrig_edit_set_doubles on a control's
  * scalar avar goes to the active layer (the only layer, when there is
@@ -1018,30 +1024,40 @@ OVRIG_API ovrig_status_t ovrig_scene_set_layer_muted(ovrig_scene_t *scene,
 
 /* ---- Files ------------------------------------------------------------- */
 
-/* A layer the stage uses that is a file. Strings stay valid until the next
- * call into the scene. */
+/* A layer the stage uses that is a file, or a new stage's root layer, which
+ * is none yet. Strings stay valid until the next call into the scene. */
 typedef struct ovrig_file_layer {
-    ovrig_str_t path; /* the file it saves to, with '/' separators */
+    ovrig_str_t path; /* the file it saves to, with '/' separators; empty for
+                       * a new stage's root layer */
     ovrig_str_t name; /* its file name */
-    bool dirty;       /* has unsaved edits */
+    bool dirty;       /* holds edits its file does not: false again once they
+                       * are all undone */
     bool root;        /* the stage's root layer */
     bool writable;    /* a save can write it */
 } ovrig_file_layer_t;
 
-/* Every file the stage uses, sublayers and referenced layers alike: the
- * root layer first, then its layer stack, then the rest by path. The
- * session layer and anonymous layers are left out. */
+/* Every file the stage uses, sublayers and referenced layers alike, muted
+ * ones too: the root layer first, then its layer stack, then the rest by
+ * path. The session layer and anonymous layers but a new stage's root are
+ * left out. */
 OVRIG_API ovrig_status_t ovrig_scene_file_layers(ovrig_scene_t *scene,
                                                  ovrig_file_layer_t *out_layers,
                                                  uint32_t capacity,
                                                  uint32_t *out_count);
 /* Saves those of `paths` (as ovrig_scene_file_layers spells them) that have
  * unsaved edits, each to its own file. Not an edit and not an undo step.
- * OVRIG_ERROR when one cannot be written or is not a layer of the stage;
- * the layers before it stay saved. */
+ * OVRIG_ERROR when one cannot be written or is not a layer of the stage,
+ * the last error naming it and why; the others are saved. */
 OVRIG_API ovrig_status_t ovrig_scene_save_layers(ovrig_scene_t *scene,
                                                  const ovrig_str_t *paths,
                                                  uint32_t count);
+
+/* USD shares a layer between the stages that use it, so a stage opened while
+ * another still held unsaved edits to one of its files has those edits.
+ * Reads the files of such layers again. Called once that other stage is
+ * closed; *out_count, which may be null, is how many there were. */
+OVRIG_API ovrig_status_t ovrig_scene_drop_carried_edits(ovrig_scene_t *scene,
+                                                        uint32_t *out_count);
 
 /* The asset paths the root layer authors: sublayers, references, payloads
  * and asset values, on every spec. */
@@ -1056,8 +1072,9 @@ ovrig_scene_root_assets(ovrig_scene_t *scene, ovrig_root_assets_t *out_assets);
  * `to`, with its relative asset paths written again so they name the same
  * files from a layer kept at `anchor`. With an empty anchor the copy is for
  * a place no local path reaches: a layer with relative asset paths is then
- * refused (OVRIG_ERROR), since they would name nothing there. The stage is
- * left as it was. */
+ * refused (OVRIG_ERROR), since they would name nothing there. So is an
+ * anchor ovrig_scene_adopt_root would refuse, before anything is written.
+ * The stage is left as it was. */
 OVRIG_API ovrig_status_t ovrig_scene_export_root(ovrig_scene_t *scene,
                                                  ovrig_str_t to,
                                                  ovrig_str_t anchor);
@@ -1066,7 +1083,7 @@ OVRIG_API ovrig_status_t ovrig_scene_export_root(ovrig_scene_t *scene,
  * they name the same files; the sublayers and referenced files stay where
  * they are. The stage, the edit target and the undo steps carry on, and
  * the file it was opened from is left as last saved. OVRIG_ERROR for
- * another file type than the layer's, or a file open as another layer.
+ * another file type than the layer's, or a file the stage uses already.
  * Not an undo step. */
 OVRIG_API ovrig_status_t ovrig_scene_adopt_root(ovrig_scene_t *scene,
                                                 ovrig_str_t path);
@@ -1228,6 +1245,15 @@ ovrig_scene_opinion_stacks(ovrig_scene_t *scene, ovrig_path_id_t prim,
                            ovrig_stack_opinion_t *out_opinions,
                            uint32_t capacity, uint32_t *out_count);
 
+/* The whole of an opinion's value, which ovrig_stack_opinion_t::value cuts to
+ * a line: a default however long the array, the targets or connections, or a
+ * prim's metadata field. layer_identifier, spec_path, kind and key are the
+ * opinion's. Empty for an attribute with keys and no default. The text stays
+ * valid until the next call to this. */
+OVRIG_API ovrig_status_t ovrig_scene_opinion_value(
+    ovrig_scene_t *scene, ovrig_str_t layer_identifier, ovrig_str_t spec_path,
+    ovrig_opinion_kind_t kind, ovrig_str_t key, ovrig_str_t *out_text);
+
 /* ---- Layers as text ---------------------------------------------------- */
 
 /* A layer the stage uses, as a text editor lists it. */
@@ -1333,6 +1359,19 @@ OVRIG_API ovrig_status_t ovrig_scene_prim_children(ovrig_scene_t *scene,
 OVRIG_API ovrig_status_t ovrig_scene_prim_info(ovrig_scene_t *scene,
                                                ovrig_path_id_t prim,
                                                ovrig_prim_info_t *out_prim);
+
+/* Whether a prim is drawn, at the scene's time. */
+typedef struct ovrig_visibility {
+    bool imageable; /* has a visibility; the rest is false without */
+    bool invisible; /* its own visibility is invisible */
+    bool hidden;    /* a parent is invisible, whatever its own says */
+} ovrig_visibility_t;
+
+/* A prim's visibility. It is read apart from ovrig_prim_info_t, so a list
+ * asks for the rows it shows alone. OVRIG_NOT_FOUND with no prim there. */
+OVRIG_API ovrig_status_t ovrig_scene_visibility(ovrig_scene_t *scene,
+                                                ovrig_path_id_t prim,
+                                                ovrig_visibility_t *out);
 
 typedef enum ovrig_value_source {
     OVRIG_VALUE_NONE = 0,
@@ -1441,7 +1480,11 @@ typedef enum ovrig_weight_flag_t {
     /* Its falloff band is plain values, not animated or wired. */
     OVRIG_WEIGHT_FALLOFF = 1u << 3,
     /* ovrig_scene_weight_field answers for this node on its own. */
-    OVRIG_WEIGHT_FIELD = 1u << 4
+    OVRIG_WEIGHT_FIELD = 1u << 4,
+    /* Its shape is plain values, not animated or wired. */
+    OVRIG_WEIGHT_SHAPE = 1u << 5,
+    /* A plane that stops at its extents (rigExec:planeBounds). */
+    OVRIG_WEIGHT_BOUNDED = 1u << 6
 } ovrig_weight_flag_t;
 
 /* One weight object of a mover's composite. */
@@ -1460,7 +1503,7 @@ typedef struct ovrig_weight_node_t {
     double invert;       /* inputs:invert; 0 where there is none */
     double falloff_min;  /* inputs:falloffMin: fully on within it */
     double falloff_max;  /* inputs:falloffMax: fully off beyond it */
-    /* A sphere's inputs:scaleX, Y, Z; a plane's inputs:extentU, extentV
+    /* A sphere's or a curve's inputs:scaleX, Y, Z; a plane's inputs:extentU, V
      * and its axis (0 x, 1 y, 2 z). */
     double shape[3];
     uint32_t value_count; /* a static weight's authored values */
@@ -1598,7 +1641,8 @@ ovrig_scene_skin_layout(ovrig_scene_t *scene, ovrig_path_id_t mover,
 
 typedef enum ovrig_weight_op_t {
     /* A new weight object of the kind `text` names (painted, sphere,
-     * plane), beside `node`: bound to the mover when it has none, added to
+     * plane, or curve: and the path of a prim with points, whose points it
+     * measures from), beside `node`: bound to the mover when it has none, added to
      * the combine `node` is or is in, and otherwise folded with the
      * mover's weight under a new combine. It starts where it changes
      * nothing: a painted layer at the fold's identity, a volume around the
@@ -1620,7 +1664,12 @@ typedef enum ovrig_weight_op_t {
     OVRIG_WEIGHT_SET_VALUES = 8,
     /* A static weight's values as (index, weight) pairs and after them
      * the weight of every other point: it becomes sparse. */
-    OVRIG_WEIGHT_SET_SPARSE = 9
+    OVRIG_WEIGHT_SET_SPARSE = 9,
+    /* values[0..3]: a sphere's or a curve's scales; values[0..2]: a plane's
+     * extents. Held above zero. */
+    OVRIG_WEIGHT_SET_SHAPE = 10,
+    /* values[0]: whether a plane stops at its extents. */
+    OVRIG_WEIGHT_SET_BOUNDED = 11
 } ovrig_weight_op_t;
 
 /* Queues an edit of a mover's weight composite. Every object it authors
@@ -1722,7 +1771,10 @@ OVRIG_API ovrig_status_t ovrig_scene_begin_edit(ovrig_scene_t *scene,
                                                 ovrig_str_t label,
                                                 ovrig_edit_t **out_edit);
 /* The numbers are written as the attribute's own type: a scalar, a vector,
- * a matrix, or an array of doubles, floats or ints (each rounded). */
+ * a matrix, or an array of doubles, floats or ints (each rounded). The commit
+ * fails with OVRIG_ERROR, naming the layer, when one stronger than the edit
+ * target keeps the value, but not for a value with no time under a stronger
+ * layer's animation. */
 OVRIG_API ovrig_status_t
 ovrig_edit_set_doubles(ovrig_edit_t *edit, ovrig_path_id_t attribute,
                        double time, /* NaN: default value */
@@ -1733,8 +1785,9 @@ OVRIG_API ovrig_status_t ovrig_edit_set_string(ovrig_edit_t *edit,
 OVRIG_API ovrig_status_t ovrig_edit_set_targets(
     ovrig_edit_t *edit, ovrig_path_id_t relationship_or_connection,
     const ovrig_path_id_t *targets, uint32_t count);
-/* Removes the edit target's opinions on an attribute, its default and every
- * time sample, so it reads what weaker layers or its schema say. */
+/* Removes the edit target's opinions on an attribute, its default, every
+ * time sample and its spline, so it reads what weaker layers or its schema
+ * say. */
 OVRIG_API ovrig_status_t ovrig_edit_clear(ovrig_edit_t *edit,
                                           ovrig_path_id_t attribute);
 /* Removes one opinion, as ovrig_scene_opinions reports it, from a layer of
@@ -1780,15 +1833,23 @@ OVRIG_API ovrig_status_t ovrig_edit_create_attribute(ovrig_edit_t *edit,
                                                      ovrig_path_id_t prim,
                                                      ovrig_str_t name,
                                                      ovrig_str_t type_name);
-/* Activates or deactivates a prim in the edit target. */
 /* Sets the stage's frame range, its startTimeCode and endTimeCode, in the
  * root layer whatever the edit target: a stage reads its range from there
  * alone. start must not be after end (OVRIG_INVALID_ARGUMENT otherwise). */
 OVRIG_API ovrig_status_t ovrig_edit_set_time_range(ovrig_edit_t *edit,
                                                    double start, double end);
+/* Activates or deactivates a prim in the edit target. The commit fails with
+ * OVRIG_ERROR when a stronger layer keeps it as it was. */
 OVRIG_API ovrig_status_t ovrig_edit_set_active(ovrig_edit_t *edit,
                                                ovrig_path_id_t prim,
                                                bool active);
+/* Makes a prim's own visibility inherited (visible) or invisible in the edit
+ * target: its default, or at the scene's time when it is animated. The
+ * commit fails with OVRIG_ERROR when a stronger layer keeps it as it was,
+ * and with OVRIG_INVALID_ARGUMENT for a prim that has no visibility. */
+OVRIG_API ovrig_status_t ovrig_edit_set_visible(ovrig_edit_t *edit,
+                                                ovrig_path_id_t prim,
+                                                bool visible);
 /* Moves a prim among its siblings: before or after `beside`, or to the end
  * when that is OVRIG_INVALID_PATH_ID. It writes the parent's primOrder in the
  * edit target; the commit fails with OVRIG_ERROR when a stronger layer's
@@ -1797,6 +1858,27 @@ OVRIG_API ovrig_status_t ovrig_edit_move_child(ovrig_edit_t *edit,
                                                ovrig_path_id_t prim,
                                                ovrig_path_id_t beside,
                                                bool after);
+/* Renames a prim where it stands among its siblings, in the edit target, and
+ * makes the relationships, connections and child orders in the stage's own
+ * layers that name it, or what is inside it, follow. The commit fails with
+ * OVRIG_INVALID_ARGUMENT or OVRIG_ERROR, saying why, and changes nothing when
+ * that would not be the whole of the prim or of what names it: another layer
+ * or a variant has a spec for it, an arc of the stage or a text value names
+ * it, it is a root prim, the name is taken or no identifier, or a layer to
+ * change is not editable or live. Muted layers and files the stage does not
+ * hold are not looked at. */
+OVRIG_API ovrig_status_t ovrig_edit_rename_prim(ovrig_edit_t *edit,
+                                                ovrig_path_id_t prim,
+                                                ovrig_str_t name);
+/* Moves a prim, with all in it, to be the last child of `parent`, in the edit
+ * target, under the name it has. What names it follows, and the commit is
+ * refused, as with ovrig_edit_rename_prim; also when the edit target has no
+ * spec for `parent`, and when `parent` is an instance, the prim itself or
+ * inside it, or has a child of that name. The prim keeps its own transform,
+ * which the new parent's now moves. */
+OVRIG_API ovrig_status_t ovrig_edit_move_into(ovrig_edit_t *edit,
+                                              ovrig_path_id_t prim,
+                                              ovrig_path_id_t parent);
 OVRIG_API ovrig_status_t ovrig_edit_commit(ovrig_edit_t *edit);
 OVRIG_API void ovrig_edit_cancel(ovrig_edit_t *edit);
 
@@ -1848,6 +1930,23 @@ OVRIG_API ovrig_status_t ovrig_scene_arcs(ovrig_scene_t *scene,
                                           uint32_t capacity,
                                           uint32_t *out_count);
 
+/* One choice of a prim's variant sets. */
+typedef struct ovrig_variant {
+    ovrig_str_t set;
+    ovrig_str_t name;
+    bool selected; /* the choice the stage shows */
+} ovrig_variant_t;
+
+/* Every choice of every variant set a prim has, whatever layer or arc
+ * brings the set: set by set, strongest first, each set's choices by name.
+ * A set with none selected has no selected choice. Strings stay valid until
+ * the next call into the scene. */
+OVRIG_API ovrig_status_t ovrig_scene_variants(ovrig_scene_t *scene,
+                                              ovrig_path_id_t prim,
+                                              ovrig_variant_t *out_variants,
+                                              uint32_t capacity,
+                                              uint32_t *out_count);
+
 /* Prim paths an arc can target, for completing a typed path. With an empty
  * asset, the stage's own prims (class_only: only class prims, the usual
  * target of an inherit or specialize); with an asset path, resolved against
@@ -1882,6 +1981,14 @@ typedef struct ovrig_new_arc {
 OVRIG_API ovrig_status_t ovrig_edit_add_arc(ovrig_edit_t *edit,
                                             ovrig_path_id_t prim,
                                             const ovrig_new_arc_t *arc);
+/* Selects a variant of one of the prim's variant sets in the edit target.
+ * The commit fails with OVRIG_NOT_FOUND when the prim has no such set or
+ * the set no such variant, and with OVRIG_ERROR when a stronger layer
+ * selects another. */
+OVRIG_API ovrig_status_t ovrig_edit_set_variant(ovrig_edit_t *edit,
+                                                ovrig_path_id_t prim,
+                                                ovrig_str_t set,
+                                                ovrig_str_t variant);
 /* Removes one arc, as ovrig_scene_arcs reports it, from its own layer.
  * Removing the last item of a list op clears the field: an empty explicit
  * list would still block every weaker arc. The commit fails with

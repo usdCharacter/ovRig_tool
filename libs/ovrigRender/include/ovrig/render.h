@@ -118,6 +118,18 @@ OVRIG_API ovrig_status_t ovrig_render_notify_edits(
  * check with ovrig_render_reads_own_stage before flattening one. */
 OVRIG_API ovrig_status_t ovrig_render_reload_stage(ovrig_renderer_t *renderer,
                                                    ovrig_str_t usda);
+/* Draws the stage at `root_layer` (a path; empty for an empty stage) in place
+ * of the one the renderer was made with, keeping the renderer, its presenter
+ * and what its backend compiled at the start: opening a file then costs the
+ * stage's own loading and not the renderer's start. The bound paths, the
+ * published pose, the queued picks, the selection and the ghost and heat
+ * layers go with the old stage, and generations start again. The size, the
+ * render mode, the selection styles and the camera stay. A backend that
+ * cannot returns OVRIG_UNAVAILABLE and still draws the old stage; after any
+ * other failure the renderer holds neither stage: destroy it and create one
+ * for the new. */
+OVRIG_API ovrig_status_t ovrig_render_open_stage(ovrig_renderer_t *renderer,
+                                                 ovrig_str_t root_layer);
 /* Whether the renderer reads the stage with a USD of its own, so edits held
  * in the application's memory reach it only through
  * ovrig_render_reload_stage. */

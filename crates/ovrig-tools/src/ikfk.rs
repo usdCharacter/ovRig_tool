@@ -7,6 +7,8 @@
 //! values and authors them with the new switch value, as one undo step:
 //! keyed at the current frame in the animate workspace, rest values in the
 //! rig workspaces. Nothing is solved here and no rig is evaluated for it.
+//! A keyed switch changes the frames from there to its next key and no
+//! others: the frame before and that key hold what they showed.
 //!
 //! The marking menu on any control of a limb (its switch, FK and IK
 //! controls, the pole, or anything under the IK control) offers "Switch
@@ -20,8 +22,8 @@
 //!
 //! Replaces: ikfkMatch.
 
-use crate::{Tool, ToolContext, ToolInfo};
-use ovrig_core::{Command, Session, Transaction};
+use crate::{switch_keys, Tool, ToolContext, ToolInfo};
+use ovrig_core::{Session, Transaction};
 use ovrig_overlay::MenuItem;
 use ovrig_scene::Scene;
 use ovrig_types::{Error, Limb, PathId, Result, Status};
@@ -164,35 +166,29 @@ pub fn label(scene: &dyn Scene, done: &[(Limb, bool)]) -> String {
 }
 
 /// Switches each limb to the half not driving it now, matched, as one undo
-/// step. Keys the current frame in the animate workspace and authors rest
-/// values in the rig workspaces. Returns each limb with whether it went to
-/// IK. Nothing is authored when any limb has no published values.
+/// step. Keys the current frame in the animate workspace, held to each
+/// switch's next key, the frames before and after left as they were, and
+/// authors rest values in the rig workspaces. Returns each limb with whether
+/// it went to IK. Nothing is authored when any limb has no published values.
 pub fn switch_limbs(
     scene: &mut dyn Scene,
     session: &mut Session,
     limbs: &[Limb],
 ) -> Result<Vec<(Limb, bool)>> {
-    let time = if session.workspace.starts_with("rig") {
-        f64::NAN
-    } else {
-        session.time()
-    };
-    let mut commands = Vec::new();
+    let mut switched = Vec::new();
     let mut done = Vec::new();
     for limb in limbs {
         let to_ik = !is_ik(scene, limb);
-        for (attribute, value) in plan(scene, limb, to_ik)? {
-            commands.push(Command::SetValues {
-                attribute,
-                time,
-                values: vec![value],
-            });
-        }
+        switched.push(switch_keys::Switched {
+            switch: limb.switch_attribute,
+            values: plan(scene, limb, to_ik)?,
+        });
         done.push((limb.clone(), to_ik));
     }
     if done.is_empty() {
         return Ok(done);
     }
+    let commands = switch_keys::commands(scene, session, &switched);
     let label = label(scene, &done);
     scene.apply(&Transaction {
         label: label.clone(),
@@ -257,7 +253,16 @@ pub fn present(
             wanted.push(limb.clone());
         }
     }
-    switch_limbs(scene, session, &wanted)
+    let done = switch_limbs(scene, session, &wanted)?;
+    // The switch came with a pick, so nothing else says that it was made.
+    if !done.is_empty() && !session.workspace.starts_with("rig") {
+        session.said = Some(format!(
+            "{} from frame {}: the control picked drives it. Undo takes it back",
+            label(&*scene, &done).replacen("Switch", "Switched", 1),
+            session.time()
+        ));
+    }
+    Ok(done)
 }
 
 /// The tool. The marking menu sees only the session, so each draw reads
@@ -372,7 +377,7 @@ impl Tool for IkFk {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ovrig_core::SelectMode;
+    use ovrig_core::{Command, SelectMode};
     use ovrig_render::NullRenderer;
     use ovrig_scene::NullScene;
 

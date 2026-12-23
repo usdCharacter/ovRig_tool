@@ -11,7 +11,8 @@
 //! What it shows is [`Session::heat`]: a tool sets the colours and bumps
 //! the stamp, and the copy follows on the next frame. Colours are sent
 //! only when the stamp changes and points only with a new pose, so a
-//! field that is not being painted costs a frame nothing.
+//! field that is not being painted costs a frame nothing. A renderer that
+//! reads the stage again starts the copy over ([`HeatMesh::reloaded`]).
 
 use ovrig_core::Session;
 use ovrig_render::{Renderer, HEAT_ROOT};
@@ -86,11 +87,17 @@ impl HeatMesh {
         self.attached.is_some()
     }
 
+    /// The renderer read the stage again and with it the copy's layer, as
+    /// it was written: its colours, points and place are sent anew.
+    pub(crate) fn reloaded(&mut self) {
+        self.stamp = None;
+        self.posed = false;
+        self.eye = None;
+    }
+
     fn detach(&mut self, renderer: &mut dyn Renderer) -> Result<()> {
         if self.attached.take().is_some() {
-            self.stamp = None;
-            self.posed = false;
-            self.eye = None;
+            self.reloaded();
             renderer.set_heat(None)?;
         }
         Ok(())

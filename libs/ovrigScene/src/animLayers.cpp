@@ -518,7 +518,7 @@ PlanLayerKey(const UsdAttribute &avar, double time, double value, LayerKey *out,
     }
     const int index = stack.layers.size() == 1 ? 0 : stack.active;
     const AnimLayerInfo &own = stack.layers[size_t(index)];
-    const std::string name = own.prim.GetName().GetString();
+    const std::string name = AnimLayerName(own.prim);
     if (own.lock) {
         *why = "layer " + name + " is locked";
         return LayerKeyPlan::Blocked;
@@ -812,7 +812,13 @@ MoveAnimLayer(const UsdPrim &layer, bool up, std::string *why)
         return false;
     }
     std::swap(stack.layers[size_t(index)], stack.layers[size_t(other)]);
-    stack.scope.SetChildrenReorder(Order(stack));
+    const TfTokenVector want = Order(stack);
+    stack.scope.SetChildrenReorder(want);
+    if (stack.scope.GetChildrenReorder() != want) {
+        *why = "a stronger layer orders the layers; edit that layer to "
+               "change it";
+        return false;
+    }
     return true;
 }
 
@@ -824,10 +830,40 @@ ActivateAnimLayer(const UsdPrim &layer, std::string *why)
     if (!StackOfLayer(layer, &stack, &index, why)) {
         return false;
     }
-    stack.scope.SetCustomDataByKey(T().activeKey,
-                                   VtValue(layer.GetName().GetString()));
+    const VtValue want(layer.GetName().GetString());
+    stack.scope.SetCustomDataByKey(T().activeKey, want);
+    if (stack.scope.GetCustomDataByKey(T().activeKey) != want) {
+        *why = "a stronger layer says which layer is active; edit that layer "
+               "to change it";
+        return false;
+    }
     return true;
 }
+
+namespace {
+
+// For an edit that the layer's prim does not show after it was made: a
+// stronger file holds what it set. Says which one, by the first of `specs`
+// that is not in the edit target.
+template <class Specs>
+bool
+Overruled(const UsdPrim &layer, const char *what, const Specs &specs,
+          const TfToken &field, std::string *why)
+{
+    const SdfLayerHandle target = layer.GetStage()->GetEditTarget().GetLayer();
+    std::string holder = "a stronger layer";
+    for (const auto &spec : specs) {
+        if (spec->GetLayer() != target && spec->HasField(field)) {
+            holder = spec->GetLayer()->GetDisplayName();
+            break;
+        }
+    }
+    *why = holder + " keeps the " + what + " of " + AnimLayerName(layer) +
+           "; edit that layer to change it";
+    return false;
+}
+
+} // namespace
 
 bool
 SetAnimLayerBlend(const UsdPrim &layer, bool replace, std::string *why)
@@ -837,10 +873,14 @@ SetAnimLayerBlend(const UsdPrim &layer, bool replace, std::string *why)
     if (!StackOfLayer(layer, &stack, &index, why)) {
         return false;
     }
-    layer
-        .CreateAttribute(T().blend, SdfValueTypeNames->Token, false,
-                         SdfVariabilityUniform)
-        .Set(replace ? T().replace : T().combine);
+    const TfToken &want = replace ? T().replace : T().combine;
+    const UsdAttribute blend = layer.CreateAttribute(
+        T().blend, SdfValueTypeNames->Token, false, SdfVariabilityUniform);
+    blend.Set(want);
+    if (Read(layer, T().blend, TfToken()) != want) {
+        return Overruled(layer, "blend", blend.GetPropertyStack(),
+                         SdfFieldKeys->Default, why);
+    }
     Refresh(stack.rig);
     return true;
 }
@@ -858,7 +898,14 @@ RenameAnimLayer(const UsdPrim &layer, const std::string &name, std::string *why)
         *why = "a layer needs a name";
         return false;
     }
-    return layer.SetDisplayName(trimmed);
+    if (!layer.SetDisplayName(trimmed)) {
+        return false;
+    }
+    if (layer.GetDisplayName() != trimmed) {
+        return Overruled(layer, "name", layer.GetPrimStack(),
+                         SdfFieldKeys->DisplayName, why);
+    }
+    return true;
 }
 
 bool
@@ -878,10 +925,17 @@ SetAnimLayerColor(const UsdPrim &layer, const std::string &color,
         *why = "a colour is #rrggbb";
         return false;
     }
-    return layer
-        .CreateAttribute(T().color, SdfValueTypeNames->Color3f, false,
-                         SdfVariabilityUniform)
-        .Set(GfVec3f(float(r) / 255.0f, float(g) / 255.0f, float(b) / 255.0f));
+    const GfVec3f want(float(r) / 255.0f, float(g) / 255.0f, float(b) / 255.0f);
+    const UsdAttribute held = layer.CreateAttribute(
+        T().color, SdfValueTypeNames->Color3f, false, SdfVariabilityUniform);
+    if (!held.Set(want)) {
+        return false;
+    }
+    if (Read(layer, T().color, GfVec3f(-1.0f)) != want) {
+        return Overruled(layer, "colour", held.GetPropertyStack(),
+                         SdfFieldKeys->Default, why);
+    }
+    return true;
 }
 
 bool

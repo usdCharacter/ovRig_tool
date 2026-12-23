@@ -298,6 +298,10 @@ pub struct Viewport {
     /// weight nudge): it goes to the tools and does not pan. With Alt the
     /// middle button pans as ever. The host clears it with `claims`.
     pub middle_claim: bool,
+    /// Where the Edits box stands in the pane's top right corner. It is
+    /// drawn after the panels that keep clear of it, so it stays from one
+    /// frame to the next, unlike `claims`.
+    pub notch: Option<Rect>,
     bound: HashSet<PathId>,
     ghosts: ghosts::Ghosts,
     heat: heat::HeatMesh,
@@ -341,6 +345,7 @@ impl Viewport {
             claims: Vec::new(),
             tap_claims: Vec::new(),
             middle_claim: false,
+            notch: None,
             bound: HashSet::new(),
             ghosts: ghosts::Ghosts::default(),
             heat: heat::HeatMesh::default(),
@@ -355,6 +360,11 @@ impl Viewport {
             cube: ViewCube::default(),
             clock: 0.0,
         }
+    }
+
+    /// The renderer, for the viewport of another stage.
+    pub fn into_renderer(self) -> Box<dyn Renderer> {
+        self.renderer
     }
 
     /// The view as of the last frame.
@@ -479,6 +489,8 @@ impl Viewport {
             eprintln!("ovrig: the renderer did not take the stage's edits: {error}");
             return;
         }
+        self.ghosts.reloaded();
+        self.heat.reloaded();
         // The prims an edit took away stay out of what is shown.
         self.view
             .world
@@ -502,8 +514,8 @@ impl Viewport {
     }
 
     /// The points that stand for the selection: a control's or a joint's
-    /// origin, the box around a drawn mesh's posed points, and for any
-    /// other prim (a group, a rig) the origins of the controls and joints
+    /// origin, the box around a drawn mesh's posed points, and for any other
+    /// prim (a group, a rig) the origins of the controls and joints
     /// under it.
     fn selection_points(&self, scene: &mut dyn Scene, session: &Session) -> Vec<Vec3> {
         let mut points = Vec::new();
@@ -576,8 +588,32 @@ impl Viewport {
             } else {
                 0.0
             };
-            self.camera.frame_points_within(&selected, least);
+            // A control's ring can be far wider than that, which would
+            // leave the camera inside it.
+            let reach = self.wire_reach(scene, session, &selected);
+            self.camera.frame_points_within(&selected, least.max(reach));
         }
+    }
+
+    /// How far the selected controls' own wires go from the centre of
+    /// `points`, which the camera aims at.
+    fn wire_reach(&self, scene: &mut dyn Scene, session: &Session, points: &[Vec3]) -> f64 {
+        let sum = points.iter().fold([0.0; 3], |sum, p| math::add(sum, *p));
+        let centre = math::scaled(sum, 1.0 / points.len().max(1) as f64);
+        let mut reach = 0.0f64;
+        for line in scene.guide_lines() {
+            if !session.selection.items().contains(&line.control) {
+                continue;
+            }
+            let Some(world) = self.view.world.get(&line.control) else {
+                continue;
+            };
+            for point in &line.points {
+                let at = math::transform_point(world, *point);
+                reach = reach.max(math::length(math::sub(at, centre)));
+            }
+        }
+        reach
     }
 
     /// The points a camera has to keep in view to see the whole scene: the
@@ -678,13 +714,18 @@ impl Viewport {
     }
 
     /// Whether a menu gesture at `position` would open the viewport's own
-    /// menu: none is open, the camera is not moving, and no panel claims
-    /// the spot.
+    /// menu: none is open and the camera is not moving. One opens over a
+    /// panel too.
     pub fn offers_menu(&self, position: Vec2) -> bool {
         !self.menu.as_ref().is_some_and(|menu| !menu.pinned())
             && self.navigating.is_none()
             && self.rect.contains(position)
-            && !self.claims.iter().any(|claim| claim.contains(position))
+    }
+
+    /// Whether `position` is over the scene itself: in the pane and off
+    /// every panel.
+    pub fn open_at(&self, position: Vec2) -> bool {
+        self.rect.contains(position) && !self.claims.iter().any(|claim| claim.contains(position))
     }
 
     /// Draws the open menu, if there is one.
@@ -738,7 +779,7 @@ impl Viewport {
             return "closed".to_string();
         };
         let word = |text: &str| text.replace(' ', "_");
-        let wedges: Vec<&str> = menu.wedges().iter().map(|w| w.id.as_str()).collect();
+        let wedges = menu.wedges();
         let mut line = format!(
             "open title={} pinned={} wedges={} rows={} lines={} top={}",
             word(&menu.title),
@@ -977,6 +1018,7 @@ impl Viewport {
                 let mut menu = MarkingMenu::open(content.items, *position);
                 menu.set_rows(content.rows);
                 menu.bounds = Some(self.rect);
+                menu.fit();
                 self.menu = Some(menu);
             }
             Gesture::Navigate {
@@ -1020,7 +1062,9 @@ impl Viewport {
                     self.navigate(mode, point.position - last);
                 }
             }
-            Gesture::DragEnd { .. } if self.navigating.is_some() => self.navigating = None,
+            Gesture::DragEnd { .. } | Gesture::Cancel if self.navigating.is_some() => {
+                self.navigating = None
+            }
             Gesture::Tap { position, .. } if self.puck_at(*position).is_some() => {}
             Gesture::Tap {
                 device,
@@ -1081,6 +1125,16 @@ impl Viewport {
                 self.frame_first_pose = false;
             }
         }
+        // Before the ghosts and the heat: a renderer that reads the stage
+        // again starts their layers over, and the same frame fills them.
+        let changes = scene.poll_changes();
+        if !changes.is_empty() {
+            if let Some(pose) = &pose {
+                self.shown_points.extend(pose.points.iter().cloned());
+            }
+            self.notify_renderer(scene, &changes);
+            session.changes.push(changes);
+        }
         self.ghosts.update(
             scene,
             session,
@@ -1104,11 +1158,6 @@ impl Viewport {
                 eye: math::translation(&self.camera.world_from_camera()),
             },
         );
-        let changes = scene.poll_changes();
-        if !changes.is_empty() {
-            self.notify_renderer(scene, &changes);
-            session.changes.push(changes);
-        }
 
         let selected: Vec<String> = session
             .selection
@@ -1171,8 +1220,9 @@ impl Viewport {
 mod tests {
     use super::*;
     use ovrig_overlay::MenuItem;
-    use ovrig_render::{NullRenderer, PickHit};
+    use ovrig_render::{NullRenderer, OwnStage, PickHit};
     use ovrig_scene::NullScene;
+    use std::sync::{Arc, Mutex};
 
     fn viewport_with_hit(path: &str) -> Viewport {
         let mut renderer = NullRenderer::new(800, 450);
@@ -1741,6 +1791,43 @@ mod tests {
     }
 
     #[test]
+    fn a_stage_read_again_keeps_the_heat_drawn_on_a_mesh() {
+        let mut scene = NullScene::new();
+        let mut session = Session::new(scene.time_range());
+        let own = Arc::new(Mutex::new(OwnStage::default()));
+        let mut renderer = NullRenderer::new(640, 360);
+        renderer.own_stage = Some(own.clone());
+        let mut viewport = Viewport::new(Box::new(renderer), 640, 360);
+        let colors = vec![0.5; ovrig_scene::DEMO_FACES * 3];
+        session.heat = Some(ovrig_core::Heat {
+            mesh: scene.path_id("/Model/Body").unwrap(),
+            colors: colors.clone(),
+            per_face: true,
+            stamp: 1,
+            workspace: session.workspace,
+        });
+        viewport.frame(&mut scene, &mut session).unwrap();
+        let before = own.lock().unwrap().clone();
+        assert_eq!(before.drawn, colors);
+        // A subset made is a prim more: the renderer reads the stage again,
+        // and the colours it lost with it are back in the same frame,
+        // though the field and its stamp are the ones they were.
+        scene
+            .apply(&ovrig_core::Transaction {
+                label: "Add a subset".into(),
+                commands: vec![ovrig_core::Command::DefinePrim {
+                    path: "/Model/Body/fresh".into(),
+                    type_name: "GeomSubset".into(),
+                }],
+            })
+            .unwrap();
+        viewport.frame(&mut scene, &mut session).unwrap();
+        let after = own.lock().unwrap().clone();
+        assert_eq!(after.reloads, before.reloads + 1);
+        assert_eq!(after.drawn, colors);
+    }
+
+    #[test]
     fn a_pen_drag_from_a_puck_navigates() {
         let session = Session::new(Default::default());
         let mut viewport = Viewport::new(Box::new(NullRenderer::new(640, 360)), 640, 360);
@@ -1875,12 +1962,15 @@ mod tests {
         let mut viewport = Viewport::new(Box::new(NullRenderer::new(640, 360)), 640, 360);
         viewport.frame(&mut scene, &mut session).unwrap();
         let hand = scene.path_id("/Rig/Arm_L/hand_ctl").unwrap();
-        // A rig in centimetres: the same control, a hundred times the size.
-        let points: Vec<Vec3> = viewport
-            .view()
-            .world
-            .values()
-            .map(math::translation)
+        // The whole rig, its controls' wires and all.
+        let points: Vec<Vec3> = scene
+            .guide_lines()
+            .iter()
+            .flat_map(|line| {
+                let world = viewport.view().world[&line.control];
+                let at = move |p: &Vec3| math::transform_point(&world, *p);
+                line.points.iter().map(at).collect::<Vec<_>>()
+            })
             .collect();
         viewport.camera.frame_points(&points);
         let whole = viewport.camera.distance;
@@ -1912,5 +2002,25 @@ mod tests {
         };
         viewport.handle(&pinch, &session, &menu).unwrap();
         assert!((viewport.camera.distance - before / 2.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn framing_a_control_takes_in_its_whole_wire() {
+        let mut scene = NullScene::new();
+        let mut session = Session::new(scene.time_range());
+        let mut viewport = Viewport::new(Box::new(NullRenderer::new(640, 360)), 640, 360);
+        viewport.frame(&mut scene, &mut session).unwrap();
+        let line = scene.guide_lines().remove(0);
+        let world = viewport.view().world[&line.control];
+        session
+            .selection
+            .apply(SelectMode::Replace, &[line.control]);
+        viewport.frame_selection(&mut scene, &session);
+        viewport.frame(&mut scene, &mut session).unwrap();
+        for point in &line.points {
+            let at = math::transform_point(&world, *point);
+            let p = viewport.view().project(at).expect("in front");
+            assert!(p.x > 0.0 && p.x < 640.0 && p.y > 0.0 && p.y < 360.0);
+        }
     }
 }

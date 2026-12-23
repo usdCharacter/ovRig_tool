@@ -9,7 +9,7 @@
 //! none. [`App::run_headless`]
 //! drives frames without a window, which is what CI and the tests use.
 
-use ovrig_core::{Session, StageRequest, TextReply, TextRequest};
+use ovrig_core::{SelectMode, Session, StageRequest, Step, TextReply, TextRequest};
 use ovrig_input::{Action, Gesture, GestureRecognizer, InputMap, KeyChord, TextInput};
 use ovrig_overlay::DrawList;
 use ovrig_render::{raster, Backend, Image, NativeWindow, PresentApi, PresentOptions};
@@ -38,6 +38,9 @@ pub mod shell;
 pub struct Options {
     /// Root layer to open.
     pub layer: Option<String>,
+    /// With no layer, the built-in demo rig instead of a new stage. It
+    /// has no files. A build without OpenUSD has nothing else.
+    pub demo: bool,
     /// Requested backend.
     pub backend: Backend,
     /// Window size.
@@ -75,6 +78,7 @@ impl Default for Options {
     fn default() -> Options {
         Options {
             layer: None,
+            demo: false,
             backend: Backend::platform_default(),
             size: (1600, 900),
             workspace: "animate".into(),
@@ -89,7 +93,7 @@ impl Default for Options {
 }
 
 impl Options {
-    /// Parses `--layer`, `--backend`, `--size WxH`, `--workspace`,
+    /// Parses `--layer`, `--demo`, `--backend`, `--size WxH`, `--workspace`,
     /// `--present gpu|d3d12|vulkan|metal|cpu`, `--no-vsync`, `--window-frames N` and
     /// `--check-present`, `--script FILE` and `--ui-scale N`.
     pub fn parse(args: impl IntoIterator<Item = String>) -> std::result::Result<Options, String> {
@@ -99,6 +103,7 @@ impl Options {
             let mut value = || args.next().ok_or_else(|| format!("{arg} needs a value"));
             match arg.as_str() {
                 "--layer" => options.layer = Some(value()?),
+                "--demo" => options.demo = true,
                 "--backend" => {
                     options.backend = match value()?.as_str() {
                         "null" => Backend::Null,
@@ -163,7 +168,7 @@ pub const TIMELINE_HEIGHT: u32 = 96;
 /// back.
 struct Flight {
     scene: Box<dyn Scene + Send>,
-    landed: Vec<(String, Result<()>)>,
+    landed: Vec<ovrig_scene::Landed>,
     authored: u64,
     /// How the File menu's request went, when that was the errand.
     stage: Option<std::result::Result<(), String>>,
@@ -190,6 +195,7 @@ enum Held {
     Key(KeyChord),
     Text(TextInput),
     Scroll(f32),
+    Close,
     Command(String),
     Panel(Panel, PanelInput),
 }
@@ -206,6 +212,10 @@ pub struct CommitLog {
     /// The longest the scene was away, in seconds.
     pub longest: f64,
 }
+
+/// A step the scene took longer than this over says "Working…" before it is
+/// undone or redone, in seconds.
+const SLOW_STEP_SECONDS: f64 = 0.4;
 
 /// The most a frame spends sampling inputs for the background workers that
 /// warm the frames around the playhead, in milliseconds.
@@ -299,6 +309,11 @@ pub struct App {
     notice: Option<(String, f64)>,
     /// The note is a tool's word on what it did, not a refusal.
     notice_calm: bool,
+    /// What a tool said of the commit "Working…" stands for.
+    said_after: Option<String>,
+    /// The stage has had a rig that takes seconds to build: with it, or the
+    /// layer it is in, switched off nothing else tells that it comes back.
+    big_rig: bool,
     clock: f64,
     /// The panels in windows of their own, as the app keeps them.
     panels: std::collections::BTreeMap<Panel, panels::PanelView>,
@@ -323,7 +338,8 @@ fn view_height(height: u32) -> u32 {
     height.saturating_sub(TIMELINE_HEIGHT).max(1)
 }
 
-fn open_scene(layer: Option<&str>) -> Result<Box<dyn Scene + Send>> {
+fn open_scene(layer: Option<&str>, demo: bool) -> Result<Box<dyn Scene + Send>> {
+    let _ = demo; // a build without OpenUSD has only the demo
     match layer {
         #[cfg(feature = "native-scene")]
         Some(layer) => Ok(Box::new(ovrig_scene::NativeScene::open(layer)?)),
@@ -332,6 +348,9 @@ fn open_scene(layer: Option<&str>) -> Result<Box<dyn Scene + Send>> {
             ovrig_types::Status::Unavailable,
             "opening a stage needs the `native-scene` feature (an OpenUSD build of the C++ tree)",
         )),
+        // A new stage, to work on and save.
+        #[cfg(feature = "native-scene")]
+        None if !demo => Ok(Box::new(ovrig_scene::NativeScene::open("")?)),
         None => Ok(Box::new(NullScene::new())),
     }
 }
@@ -339,9 +358,13 @@ fn open_scene(layer: Option<&str>) -> Result<Box<dyn Scene + Send>> {
 impl App {
     /// Builds the app.
     pub fn new(options: &Options) -> Result<App> {
-        let scene = open_scene(options.layer.as_deref())?;
+        let scene = open_scene(options.layer.as_deref(), options.demo)?;
         let (width, height) = options.size;
         let view_height = view_height(height);
+        if options.backend == Backend::Ovrtx {
+            // No window is up yet to say it in.
+            eprintln!("ovrig: starting the RTX renderer; the first start compiles its shaders and can take a few minutes");
+        }
         let (renderer, renderer_note) = ovrig_render::open(
             options.backend,
             width,
@@ -362,7 +385,7 @@ impl App {
             authored_away: 0,
             authored_before: 0,
             opening: None,
-            opener: |layer| open_scene(Some(layer)),
+            opener: |layer| open_scene(Some(layer), false),
             backend: options.backend,
             window: None,
             warmed: 0,
@@ -385,6 +408,8 @@ impl App {
             chrome_list: DrawList::default(),
             notice: None,
             notice_calm: false,
+            said_after: None,
+            big_rig: false,
             clock: 0.0,
             panels: Default::default(),
             dock_hint: None,
@@ -413,6 +438,38 @@ impl App {
         } else {
             self.scene.authored() - self.authored_away + self.authored_before
         }
+    }
+
+    /// Hands over what an input committed, at once: but one that builds a
+    /// big rig anew, or whose tool said it takes a while, waits for the end
+    /// of the next frame, which draws that word. The frames after it are
+    /// that one held.
+    fn launch_input(&mut self) -> Result<()> {
+        self.warn_of_rebuild();
+        if self.word_waits() {
+            return Ok(());
+        }
+        self.launch()
+    }
+
+    /// Says "Working…" of a waiting commit that builds a big rig anew. What
+    /// its tool had to say of it instead is said once it has landed.
+    fn warn_of_rebuild(&mut self) {
+        if self.busy() || !self.session.outbox.iter().any(|c| c.rebuilds()) {
+            return;
+        }
+        self.big_rig |= self.scene.deformers().len() >= ovrig_tools::operators::MANY;
+        if self.big_rig {
+            let said = self.session.said.replace(ovrig_core::WORKING.into());
+            if let Some(said) = said.filter(|said| said != ovrig_core::WORKING) {
+                self.said_after = Some(said);
+            }
+        }
+    }
+
+    /// Whether a commit waits for the frame that draws "Working…".
+    fn word_waits(&self) -> bool {
+        !self.session.outbox.is_empty() && self.session.said.as_deref() == Some(ovrig_core::WORKING)
     }
 
     /// Hands the scene and the waiting commits to a thread of their own.
@@ -489,10 +546,11 @@ impl App {
         }
     }
 
-    /// Whether input waits: the scene is away, or the stage on show is
-    /// about to be replaced by the one loading.
+    /// Whether input waits: the scene is away or leaves after the next
+    /// frame, or the stage on show is about to be replaced by the one
+    /// loading.
     fn away(&self) -> bool {
-        self.busy() || self.opening.is_some()
+        self.busy() || self.word_waits() || self.opening.is_some()
     }
 
     /// Plays the input held while the scene was away.
@@ -506,6 +564,7 @@ impl App {
                 Held::Key(chord) => self.key(&chord).map(|_| ()),
                 Held::Text(input) => self.text(&input).map(|_| ()),
                 Held::Scroll(lines) => self.scroll(lines),
+                Held::Close => self.close_requested(),
                 Held::Command(id) => self.command(&id),
                 Held::Panel(panel, input) => self.panel_input(panel, input).map(|_| ()),
             };
@@ -573,10 +632,36 @@ impl App {
         Ok(())
     }
 
+    /// The renderer on show with the stage at `layer` in it, when it takes
+    /// another stage. The renderer that ran in place of the one asked for
+    /// goes, so the one asked for gets another chance to start.
+    fn keep_renderer(
+        &self,
+        mut renderer: Box<dyn ovrig_render::Renderer>,
+        size: (u32, u32),
+        layer: &str,
+    ) -> Option<Box<dyn ovrig_render::Renderer>> {
+        if renderer.backend() != self.backend {
+            return None;
+        }
+        let kept = renderer
+            .open_stage(layer)
+            .and_then(|()| renderer.resize(size.0, size.1));
+        match kept {
+            Ok(()) => Some(renderer),
+            Err(error) => {
+                if error.status != Status::Unavailable {
+                    eprintln!("ovrig: starting the renderer again: {error}");
+                }
+                None
+            }
+        }
+    }
+
     /// Puts the stage that finished loading in place of the one on show:
-    /// a renderer for it, a new session and tools. The File tool comes
-    /// along, with its storage. Never waits for the load; making the
-    /// renderer is the part that holds this thread.
+    /// the renderer is given it, and the session and tools are new. The
+    /// File tool comes along, with its storage. Never waits for the load;
+    /// the renderer's part holds this thread.
     fn reopen(&mut self) -> Result<()> {
         if self.busy() || !self.opening.as_ref().is_some_and(|o| o.0.is_finished()) {
             return Ok(());
@@ -603,15 +688,22 @@ impl App {
         let swap = std::time::Instant::now();
         let (width, height) = self.size;
         let view_height = view_height(height);
-        // The old renderer goes before the next is made, so the GPU never
-        // holds two stages.
         let (null, _) = ovrig_render::open(Backend::Null, width, view_height, "");
-        self.viewport = Viewport::new(null, width, view_height);
-        let (renderer, note) = ovrig_render::open(self.backend, width, view_height, &layer);
-        self.renderer_note = note;
+        let shown = std::mem::replace(&mut self.viewport, Viewport::new(null, width, view_height))
+            .into_renderer();
+        // One that does not take the stage is gone before the next is made,
+        // so the GPU never holds two.
+        let kept = self.keep_renderer(shown, (width, view_height), &layer);
+        let started = kept.is_none();
+        let renderer = kept.unwrap_or_else(|| {
+            let (renderer, note) = ovrig_render::open(self.backend, width, view_height, &layer);
+            self.renderer_note = note;
+            renderer
+        });
         self.viewport = Viewport::new(renderer, width, view_height);
-        self.viewport.frame_first_pose = true;
-        if let Some((window, options)) = self.window {
+        // A new stage has nothing to frame.
+        self.viewport.frame_first_pose = !layer.is_empty();
+        if let Some((window, options)) = self.window.filter(|_| started) {
             let (width, height) = self.window_size();
             let attached = self
                 .viewport
@@ -626,10 +718,19 @@ impl App {
         self.authored_before = self.authored_here();
         let old = std::mem::replace(&mut self.scene, scene);
         self.authored_away = self.scene.authored();
-        // Closing a stage takes a while too.
-        let _ = std::thread::Builder::new()
-            .name("ovrig-close".into())
-            .spawn(move || drop(old));
+        if self.scene.file_layers().iter().any(|l| l.dirty) {
+            // A file both stages use came with the edits just discarded:
+            // it is read again, when nothing holds it any more.
+            drop(old);
+            if let Err(error) = self.scene.drop_carried_edits() {
+                eprintln!("ovrig: {error}");
+            }
+        } else {
+            // Closing a stage takes a while too.
+            let _ = std::thread::Builder::new()
+                .name("ovrig-close".into())
+                .spawn(move || drop(old));
+        }
         let mut session = Session::new(self.scene.time_range().working());
         let mut host = Host::new(self.scene.as_ref())?;
         host.switch(&mut session, self.session.workspace)?;
@@ -641,6 +742,8 @@ impl App {
         self.key_lane = Default::default();
         self.recognizer = GestureRecognizer::default();
         self.held.clear();
+        self.said_after = None;
+        self.big_rig = false;
         // The new session has every panel docked.
         self.panels.clear();
         self.warmed = 0;
@@ -648,8 +751,10 @@ impl App {
         // stage was on show.
         self.clock += swap.elapsed().as_secs_f64();
         eprintln!(
-            "ovrig: opened {layer}: the stage in {:.0} ms on a thread of its own, the renderer in {:.0} ms on the window's",
+            "ovrig: opened {}: the stage in {:.0} ms on a thread of its own, the renderer {} in {:.0} ms on the window's",
+            if layer.is_empty() { "a new stage" } else { layer.as_str() },
             loaded * 1e3,
+            if started { "started" } else { "given it" },
             swap.elapsed().as_secs_f64() * 1e3
         );
         Ok(())
@@ -682,20 +787,64 @@ impl App {
             ovrig_scene::text_answered(&mut self.session, &request, reply);
         }
         self.commits.longest = self.commits.longest.max(since.elapsed().as_secs_f64());
-        for (label, result) in flight.landed {
-            match result {
+        let mut worked = self.notice() == Some(ovrig_core::WORKING);
+        if worked {
+            self.notice = None;
+        }
+        // Landed with no frame between, as headless runs do.
+        if self.session.said.as_deref() == Some(ovrig_core::WORKING) {
+            self.session.said = None;
+            worked = true;
+        }
+        // Steps that went together share the time, so none is blamed. One
+        // that said it takes a while may do so only on the way back, as a
+        // rig switched off does.
+        let slow = flight.landed.len() == 1
+            && (worked || since.elapsed().as_secs_f64() > SLOW_STEP_SECONDS);
+        let said = self.said_after.take();
+        if self.session.said.is_none() && flight.landed.iter().all(|l| l.result.is_ok()) {
+            self.session.said = said;
+        }
+        for landed in flight.landed {
+            let new = landed.step == Step::Do;
+            match landed.result {
                 Ok(()) => {
-                    self.session.history.record(label);
-                    self.commits.landed += 1;
+                    let history = &mut self.session.history;
+                    history.took(landed.step, landed.label);
+                    if slow && !matches!(landed.step, Step::Mute(..)) {
+                        history.was_slow(landed.step != Step::Undo);
+                    }
+                    if matches!(landed.step, Step::Undo | Step::Redo) {
+                        self.drop_gone();
+                    }
+                    self.commits.landed += u64::from(new);
                 }
+                // An undo's refusal is a sentence of its own.
+                Err(error) if !new => self.note(&error.to_string()),
                 Err(error) => {
-                    self.note(&format!("{label}: {error}"));
+                    self.note(&format!("{}: {error}", landed.label));
                     self.commits.refused += 1;
+                    // It may be the value a save or a close wrote first
+                    // ([`App::settle`]): whoever typed it sees this before
+                    // the stage is saved or left.
+                    self.held.retain(|held| match held {
+                        Held::Close => false,
+                        Held::Command(id) => !id.starts_with("file."),
+                        _ => true,
+                    });
                 }
             }
         }
         self.replay();
         Ok(())
+    }
+
+    /// Takes out of the selection what an undo or a redo took off the
+    /// stage: a prim that is not there answers nothing asked of it.
+    fn drop_gone(&mut self) {
+        let mut gone = self.session.selection.items().to_vec();
+        gone.retain(|prim| self.scene.prim_info(*prim).is_none());
+        self.session.selection.apply(SelectMode::Remove, &gone);
     }
 
     /// Reports an input the app could not carry out and carries on: on
@@ -743,16 +892,35 @@ impl App {
         if let Some(dock) = self.viewport.claims.iter().find(docked) {
             pane.min.x = dock.max.x;
         }
+        // The Edits notch and the window's buttons are in the corner at the
+        // right: the box ends before them.
+        let cornered = |c: &&ovrig_types::Rect| {
+            c.max.x >= pane.max.x - 1.0 && c.min.y <= top && c.min.x > pane.min.x + 200.0
+        };
+        let right = self
+            .viewport
+            .claims
+            .iter()
+            .filter(cornered)
+            .map(|c| c.min.x)
+            .fold(pane.max.x - 8.0, f32::min);
         // The box is as wide as its text and no wider than the pane; text
-        // too long for that is cut to fit inside it.
-        let room = (pane.width() - 32.0 - 24.0).max(0.0);
-        let text = &ovrig_types::font::fit(text, room, 13.0);
-        let width = ovrig_types::font::width(text, 13.0) + 24.0;
+        // too long for that goes on in a second line, and past two it is
+        // cut to fit inside.
+        let room = (right - pane.min.x - 24.0 - 24.0).max(0.0);
+        let mut lines = ovrig_tools::file::browser::wrap(text, room, 13.0);
+        if lines.len() > 2 {
+            let rest = lines.split_off(1).join(" ");
+            lines.push(ovrig_types::font::fit(&rest, room, 13.0));
+        }
+        let wide = |line: &String| ovrig_types::font::width(line, 13.0);
+        let width = lines.iter().map(wide).fold(0.0, f32::max) + 24.0;
+        let centred = (pane.min.x + pane.max.x - width) / 2.0;
         let rect = ovrig_types::Rect::from_xywh(
-            (pane.min.x + pane.max.x - width) / 2.0,
+            centred.min(right - 8.0 - width),
             pane.min.y + 12.0,
             width,
-            26.0,
+            26.0 + 18.0 * (lines.len() as f32 - 1.0),
         );
         let list = &mut self.viewport.editor_overlay;
         let line = if self.notice_calm {
@@ -762,8 +930,11 @@ impl App {
         };
         let layer = ovrig_overlay::layers::HUD + 20;
         list.rect(rect, 6.0, ovrig_overlay::theme::PANEL, line, layer);
-        let at = ovrig_types::Vec2::new(rect.min.x + 12.0, rect.min.y + 6.0);
-        list.text(at, 13.0, ovrig_overlay::theme::TEXT, text, layer + 1);
+        for (n, line) in lines.iter().enumerate() {
+            let y = rect.min.y + 6.0 + 18.0 * n as f32;
+            let at = ovrig_types::Vec2::new(rect.min.x + 12.0, y);
+            list.text(at, 13.0, ovrig_overlay::theme::TEXT, line, layer + 1);
+        }
     }
 
     /// Waits for the commits in flight and the ones waiting to land. For
@@ -923,9 +1094,20 @@ impl App {
 
     /// Feeds one key press from the shell. Returns whether it was bound.
     pub fn key(&mut self, chord: &KeyChord) -> Result<bool> {
-        // A focused editor takes every key. One that types a character
-        // is left for the shell to send as text.
-        if self.host.wants_keys(&self.session) {
+        // Escape puts an open menu away before it means anything else, to
+        // an editor or a field too.
+        if *chord == KeyChord::plain("escape") && !self.away() && self.viewport.close_menu() {
+            return Ok(true);
+        }
+        // A focused editor takes every key but the one that goes round the
+        // workspaces: its text comes along. One that types a character is
+        // left for the shell to send as text.
+        let ring = chord.ctrl
+            && matches!(
+                self.input_map.action_for_key(chord),
+                Some(Action::WorkspaceRing | Action::WorkspaceBack)
+            );
+        if self.host.wants_keys(&self.session) && !ring {
             let types = !chord.ctrl
                 && !chord.alt
                 && (chord.key == "space" || chord.key.chars().count() == 1);
@@ -942,7 +1124,7 @@ impl App {
                 self.scene.as_mut(),
                 self.viewport.view(),
             )?;
-            self.launch()?;
+            self.launch_input()?;
             return Ok(true);
         }
         // A held key is in force at once, whatever else is going on.
@@ -955,8 +1137,10 @@ impl App {
             self.held.push(Held::Key(chord.clone()));
             return Ok(true);
         }
-        // Escape puts a menu away before it means anything else.
-        if *chord == KeyChord::plain("escape") && self.viewport.close_menu() {
+        // Escape calls off the drag in progress: what was being dragged
+        // goes back, and letting go does nothing. A Shift or Ctrl held for
+        // what the drag does is still down then.
+        if chord.key == "escape" && self.abandon_drag()? {
             return Ok(true);
         }
         // A panel everything waits behind takes the keys: Escape puts it
@@ -968,20 +1152,90 @@ impl App {
             }
             return Ok(true);
         }
-        // In the node graph Tab makes a node, as it did in UsdNoodles.
-        let creates = *chord == KeyChord::plain("tab") && self.session.workspace == "rig.graph";
-        let action = if creates {
-            ovrig_input::Action::Tool("noodles.create".into())
+        // The node graph has keys of its own, those of UsdNoodles.
+        let graph = self.session.workspace == "rig.graph";
+        let action = if let Some(action) = graph.then(|| ovrig_input::graph_key(chord)).flatten() {
+            action
         } else {
             let Some(action) = self.input_map.action_for_key(chord).cloned() else {
                 return Ok(false);
             };
             action
         };
-        // Nothing to undo is not an error worth stopping the frame.
-        let _ = self.run_action(&action);
+        // A key that could not do its work says why; it does not stop the
+        // frame.
+        if let Err(error) = self.run_action(&action) {
+            self.note(&error.to_string());
+        }
+        self.launch_input()?;
+        Ok(true)
+    }
+
+    /// Calls off the drag in progress, whoever has it: the timeline, the
+    /// viewport and every tool put back what it was changing, and the rest
+    /// of the drag is nothing. Returns whether there was one.
+    fn abandon_drag(&mut self) -> Result<bool> {
+        let Some(cancel) = self.recognizer.abandon() else {
+            return Ok(false);
+        };
+        self.route(vec![cancel])?;
+        Ok(true)
+    }
+
+    /// The window was asked to close. It closes at once when every edit is
+    /// saved; else the File tool asks what to do with the ones that are not
+    /// ([`App::closed`]).
+    pub fn close_requested(&mut self) -> Result<()> {
+        if self.away() {
+            // The stage is with a commit or a save: asked when it is back.
+            self.held.push(Held::Close);
+            return Ok(());
+        }
+        self.abandon_drag()?;
+        if !self.settle()? {
+            return Ok(());
+        }
+        if self.away() {
+            self.held.push(Held::Close);
+            return Ok(());
+        }
+        let taken = self.host.command(
+            "file.quit",
+            &mut self.session,
+            self.scene.as_mut(),
+            self.viewport.view(),
+        )?;
+        if !taken {
+            self.session.quit = true;
+        }
+        Ok(())
+    }
+
+    /// Writes a value still being typed in a field, for what is about to
+    /// save the stage or leave it: an edit in a field is an edit. The scene
+    /// may be away with it afterwards. Returns whether to go on: a value
+    /// that was refused is said, and whoever typed it sees that first.
+    fn settle(&mut self) -> Result<bool> {
+        let said = self.session.said.take();
+        self.timeline.leave_range(&mut self.session);
+        self.host.leave(
+            &mut self.session,
+            self.scene.as_mut(),
+            self.viewport.view(),
+            None,
+        );
+        if self.session.said.is_some() {
+            return Ok(false);
+        }
+        self.session.said = said;
         self.launch()?;
         Ok(true)
+    }
+
+    /// Whether the window may go: it was asked to close and nothing is left
+    /// to ask.
+    pub fn closed(&self) -> bool {
+        self.session.quit
     }
 
     fn hold(&mut self, hold: ovrig_input::Hold, down: bool) {
@@ -1008,6 +1262,12 @@ impl App {
         self.session.holds = ovrig_core::Holds::default();
     }
 
+    /// Whether `at`, in the app's room, is on a handle of the timeline's
+    /// range bar.
+    pub fn over_range_handle(&self, at: ovrig_types::Vec2) -> bool {
+        self.timeline.over_handle(&self.session, at)
+    }
+
     /// Whether a tool has a text field open. The shell then sends the
     /// keyboard and the input method to [`App::text`] instead of
     /// [`App::key`].
@@ -1028,9 +1288,13 @@ impl App {
             self.held.push(Held::Text(input.clone()));
             return Ok(true);
         }
+        // Escape in a field puts the menu over it away first.
+        if *input == TextInput::Cancel && self.viewport.close_menu() {
+            return Ok(true);
+        }
         // An end of the timeline's range being typed takes the keyboard.
         if self.timeline.text(input, &mut self.session) {
-            self.launch()?;
+            self.launch_input()?;
             return Ok(true);
         }
         let taken = self.host.text(
@@ -1039,7 +1303,7 @@ impl App {
             self.scene.as_mut(),
             self.viewport.view(),
         )?;
-        self.launch()?;
+        self.launch_input()?;
         Ok(taken)
     }
 
@@ -1068,7 +1332,9 @@ impl App {
             self.scene.as_mut(),
             self.viewport.view(),
         )?;
-        if !declined.is_empty() {
+        // Over a panel that has nothing to scroll the wheel does nothing;
+        // only over the scene is it the camera's.
+        if !declined.is_empty() && self.viewport.open_at(self.pointer_at) {
             self.viewport.camera.dolly(1.1f32.powf(lines));
         }
         Ok(())
@@ -1184,7 +1450,7 @@ impl App {
             return Ok(());
         }
         self.run_action(&Action::Tool(id.to_string()))?;
-        self.launch()
+        self.launch_input()
     }
 
     /// Mover prims whose name is `name`, in every rig.
@@ -1245,16 +1511,14 @@ impl App {
     fn run_action(&mut self, action: &Action) -> Result<()> {
         match action {
             Action::Undo => {
-                self.scene.undo()?;
-                self.session.history.undo();
+                self.session.step_back(false);
             }
             Action::Redo => {
-                self.scene.redo()?;
-                self.session.history.redo();
+                self.session.step_back(true);
             }
             Action::TogglePlay => self.session.toggle_play(),
             Action::SetKey => {
-                ovrig_workspace::set_key(&mut self.session, self.scene.as_mut())?;
+                ovrig_tools::pose::key(self.scene.as_mut(), &mut self.session);
             }
             Action::Step(frames) => self.session.step(*frames),
             Action::FirstFrame => {
@@ -1305,14 +1569,31 @@ impl App {
                         .frame_selection(self.scene.as_mut(), &self.session);
                 }
             }
-            Action::WorkspaceRing => {
-                // The hotkey steps round the ring, as a flick on it would.
+            Action::WorkspaceRing | Action::WorkspaceBack => {
+                // The hotkeys step round the ring, as a flick on it would.
+                // A drag's preview does not come along.
+                self.abandon_drag()?;
+                self.host.leave(
+                    &mut self.session,
+                    self.scene.as_mut(),
+                    self.viewport.view(),
+                    None,
+                );
                 let ids: Vec<&'static str> = self.host.workspaces().iter().map(|w| w.id).collect();
                 let at = ids.iter().position(|id| *id == self.session.workspace);
-                let next = ids[at.map_or(0, |i| (i + 1) % ids.len())];
+                let by = if *action == Action::WorkspaceBack {
+                    ids.len() - 1
+                } else {
+                    1
+                };
+                let next = ids[at.map_or(0, |i| (i + by) % ids.len())];
                 self.host.switch(&mut self.session, next)?;
             }
+            Action::Tool(command) if command.starts_with("file.") => self.file_command(command)?,
             Action::Tool(command) if self.viewport.command(command) => {}
+            Action::Tool(command) if command == "timeline.delete_keys" => {
+                self.delete_timeline_keys()?;
+            }
             Action::Tool(command) => {
                 self.host.dispatch(
                     vec![ovrig_viewport::ViewportEvent::MenuChosen(command.clone())],
@@ -1323,6 +1604,10 @@ impl App {
             }
             Action::Tools(commands) => {
                 for command in commands {
+                    if command == "timeline.delete_keys" {
+                        self.delete_timeline_keys()?;
+                        break;
+                    }
                     let taken = self.host.command(
                         command,
                         &mut self.session,
@@ -1339,6 +1624,27 @@ impl App {
         Ok(())
     }
 
+    /// A command of the File menu, after what is being typed in a field
+    /// has reached the stage it saves or leaves.
+    fn file_command(&mut self, command: &str) -> Result<()> {
+        if !self.settle()? {
+            return Ok(());
+        }
+        if self.away() {
+            self.held.push(Held::Command(command.to_string()));
+            return Ok(());
+        }
+        self.host.dispatch(
+            vec![ovrig_viewport::ViewportEvent::MenuChosen(
+                command.to_string(),
+            )],
+            &mut self.session,
+            self.scene.as_mut(),
+            self.viewport.view(),
+        )?;
+        Ok(())
+    }
+
     /// Feeds one pointer sample from the shell.
     pub fn pointer(&mut self, sample: &PointerSample) -> Result<()> {
         if self.away() {
@@ -1352,7 +1658,7 @@ impl App {
         }
         let gestures = self.recognizer.feed(sample);
         self.route(gestures)?;
-        self.launch()
+        self.launch_input()
     }
 
     /// Authors the key move a middle drag on the timeline finished with. A
@@ -1375,6 +1681,36 @@ impl App {
         }
     }
 
+    /// Deletes the selected controls' keys in the timeline's selected span,
+    /// or at the current frame when none is selected. With no key there it
+    /// says so. The rig workspaces pose at rest and have no keys to lose.
+    fn delete_timeline_keys(&mut self) -> Result<()> {
+        if self.session.workspace.starts_with("rig") || self.session.selection.is_empty() {
+            return Ok(());
+        }
+        let span = self.timeline.span();
+        let frames = match span {
+            Some(_) => self.timeline.selected_frames(),
+            None => vec![self.session.time()],
+        };
+        let scene = self.scene.as_mut();
+        if !ovrig_tools::key_shift::delete_keys(scene, &mut self.session, &frames)? {
+            self.session.said = Some(match span {
+                Some((low, high)) if low < high => {
+                    format!("No keys to delete from frame {low} to {high} on the selected controls")
+                }
+                Some((frame, _)) => {
+                    format!("No key to delete at frame {frame} on the selected controls")
+                }
+                None => format!(
+                    "No key to delete at frame {} on the selected controls",
+                    self.session.time()
+                ),
+            });
+        }
+        Ok(())
+    }
+
     fn route(&mut self, gestures: Vec<Gesture>) -> Result<()> {
         let pane = self.viewport.view().rect;
         for gesture in gestures {
@@ -1383,18 +1719,29 @@ impl App {
                 let _ = self.run_action(&action);
                 continue;
             }
+            let began = match &gesture {
+                Gesture::Tap { position, .. } => Some(*position),
+                Gesture::DragBegin { point, .. } => Some(point.position),
+                _ => None,
+            };
+            // A value being typed somewhere else is written first: at this
+            // time, and to this selection's prim.
+            if began.is_some() {
+                self.host.leave(
+                    &mut self.session,
+                    self.scene.as_mut(),
+                    self.viewport.view(),
+                    began,
+                );
+            }
             if !self.viewport.menu_open() && self.timeline.handle(&gesture, &mut self.session) {
                 self.move_timeline_keys();
                 continue;
             }
             // A tap or a drag off a tool's focused editor takes the
             // keyboard from it, whoever the gesture then goes to.
-            match &gesture {
-                Gesture::Tap { position, .. } => self.host.blur(&self.session, pane, *position),
-                Gesture::DragBegin { point, .. } => {
-                    self.host.blur(&self.session, pane, point.position)
-                }
-                _ => {}
+            if let Some(position) = began {
+                self.host.blur(&self.session, pane, position);
             }
             // No menu opens over a panel everything waits behind.
             if matches!(gesture, Gesture::MenuOpen { .. }) && self.host.modal(&self.session) {
@@ -1421,6 +1768,15 @@ impl App {
                 self.viewport.title_menu(&title);
                 if let Some(selection) = kept {
                     self.session.selection = selection;
+                }
+            }
+            // The File menu's items wait for a value still in a field.
+            let (files, events): (Vec<_>, Vec<_>) = events.into_iter().partition(|event| {
+                matches!(event, ovrig_viewport::ViewportEvent::MenuChosen(id) if id.starts_with("file."))
+            });
+            for event in files {
+                if let ovrig_viewport::ViewportEvent::MenuChosen(id) = event {
+                    self.file_command(&id)?;
                 }
             }
             let declined = self.host.dispatch(
@@ -1508,16 +1864,28 @@ impl App {
     /// In a rigging workspace it is the same for the mesh under the pen,
     /// and the mesh comes first: a click there selects the mesh, since
     /// touch posing and the control wires are Animate's, and the menu is
-    /// about what a click at the same place selects. Over anything else
+    /// about what a click at the same place selects. Over a panel it is
+    /// about the prim listed or drawn as a node there, else about the
+    /// selection, which is what the panels are about; so it is over empty
+    /// space in Rig: Prim and Layer, whose prims need not be drawn at all.
+    /// Over anything else
     /// the menu is the scene's, and the selection is set aside while the
     /// items are gathered; it is handed back to put in place again.
     /// Returns the menu's title too.
     fn aim_menu(&mut self, position: ovrig_types::Vec2) -> (String, Option<ovrig_core::Selection>) {
-        let under = match self.mesh_under(position) {
-            Some(mesh) => Some(mesh),
-            None => self.control_under(position),
+        let under = if self.viewport.open_at(position) {
+            self.mesh_under(position)
+                .or_else(|| self.control_under(position))
+        } else {
+            let pane = self.viewport.view().rect;
+            self.host
+                .menu_over(&self.session, position)
+                .or_else(|| self.host.prim_at(&self.session, pane, position))
         };
-        match under {
+        let selected = self.session.selection.lead().filter(|_| {
+            self.session.workspace == "rig.prim_layer" || !self.viewport.open_at(position)
+        });
+        match under.or(selected) {
             Some(prim) => (self.aim_at(prim), None),
             None => {
                 let kept = std::mem::take(&mut self.session.selection);
@@ -1598,11 +1966,15 @@ impl App {
         self.route(held)?;
         self.session.advance(dt);
         self.timeline.observe(now, &self.session);
+        // The tools read the scene as they draw, and what one keeps until
+        // the time moves again has to be the new time's.
+        self.scene.set_time(self.session.time())?;
         // The docked panels say where they are, and their grips, as they
         // draw.
         self.session.undocked.docked.clear();
         self.host
             .draw(&mut self.session, self.scene.as_mut(), &mut self.viewport)?;
+        self.warn_of_rebuild();
         if let Some(text) = self.session.said.take() {
             self.say(&text);
         }
@@ -1674,11 +2046,28 @@ mod tests {
         assert_eq!(app.notice(), None);
     }
 
+    /// The app's own files go to a temporary folder in tests, so that a run
+    /// of them does not fill the developer's Recent list.
+    fn keep_own_files_apart() {
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| {
+            let dir = std::env::temp_dir().join(format!("ovrig_app_own_{}", std::process::id()));
+            let home = match cfg!(target_os = "macos") {
+                true => "HOME",
+                false => "XDG_CACHE_HOME",
+            };
+            std::env::set_var(home, &dir);
+            std::env::set_var("LOCALAPPDATA", &dir);
+        });
+    }
+
     fn null_app(workspace: &str) -> App {
+        keep_own_files_apart();
         let options = Options {
             backend: Backend::Null,
             size: (1280, 720),
             workspace: workspace.into(),
+            demo: true,
             ..Options::default()
         };
         App::new(&options).unwrap()
@@ -1716,6 +2105,183 @@ mod tests {
         // Landed, then undone by the key that was held.
         assert_eq!(app.session.history.undo_depth(), 0);
         assert_eq!(app.session.history.redo_depth(), 1);
+        assert_eq!(app.scene.attribute_value(tx), before);
+    }
+
+    #[test]
+    fn what_is_about_the_control_leads_animates_ring() {
+        use ovrig_core::SelectMode;
+        let mut app = null_app("animate");
+        let all = [None, Some("/Rig/Root_ctl"), Some("/Rig/Arm_L/hand_ctl")].map(|path| {
+            let picked: Vec<_> = path.iter().map(|p| app.scene.path_id(p).unwrap()).collect();
+            app.session.selection.apply(SelectMode::Replace, &picked);
+            app.frame(0.0, 0.0).unwrap();
+            let menu = app.host.menu(&app.session);
+            let labels: Vec<String> = menu.into_iter().map(|i| i.label).collect();
+            // The first page, which More closes, and the next.
+            let (first, next) = labels.split_at(ovrig_overlay::MAX_WEDGES - 1);
+            (first.join(", "), next.join(", "))
+        });
+        let general = "Graph editor, Picker, Avars, Anim Layers, Onion Skin, Playback, Workspace";
+        for plain in &all[..2] {
+            assert_eq!(plain.0, general);
+            assert_eq!(plain.1, "Gizmo, File");
+        }
+        // The hand is the end of a limb and has spaces: both come first, and
+        // what is general gives way.
+        assert_eq!(
+            all[2].0,
+            "Switch ik to FK, Space, Graph editor, Picker, Avars, Playback, Workspace"
+        );
+        assert_eq!(all[2].1, "Anim Layers, Onion Skin, Gizmo, File");
+    }
+
+    #[test]
+    fn a_slow_commit_leaves_after_the_frame_that_says_working() {
+        let mut app = null_app("rig.rig");
+        let skin = app.scene.path_id("/Rig/Deform/skin").unwrap();
+        app.session.commit(
+            ovrig_core::Transaction {
+                label: "slow".into(),
+                commands: vec![ovrig_core::Command::RenamePrim {
+                    prim: skin,
+                    name: "hull".into(),
+                }],
+            },
+            false,
+        );
+        app.session.said = Some(ovrig_core::WORKING.into());
+        app.command("gizmo.rotate").unwrap();
+        assert!(!app.busy(), "the word is not drawn yet");
+        // What comes before that frame waits its turn all the same.
+        assert!(app.key(&KeyChord::ctrl("z")).unwrap());
+        assert_eq!(app.held.len(), 2, "the command and the undo");
+        app.frame(0.0, 0.0).unwrap();
+        assert!(app.busy());
+        assert_eq!(app.notice(), Some(ovrig_core::WORKING));
+        app.wait_for_commits().unwrap();
+        assert_eq!(app.notice(), None);
+        assert_eq!(app.commit_log().landed, 1);
+        assert_eq!(app.session.history.redo_depth(), 1, "the undo came after");
+    }
+
+    #[test]
+    fn a_commit_that_builds_a_big_rig_anew_says_working() {
+        let (mut app, body) = app_over_the_body("rig.rig");
+        let add = |name: usize| ovrig_core::Command::AddOperator {
+            path: format!("/Rig/Deform/more{name}"),
+            type_name: "RigExecSmoothMover".into(),
+            mesh: body,
+            after: None,
+        };
+        let switch = |app: &mut App| {
+            let skin = app.scene.path_id("/Rig/Deform/skin").unwrap();
+            app.session.commit(
+                ovrig_core::Transaction {
+                    label: "Deactivate skin".into(),
+                    commands: vec![ovrig_core::Command::SetActive {
+                        prim: skin,
+                        active: false,
+                    }],
+                },
+                false,
+            );
+            app.session.said = Some("skin is off".into());
+        };
+        // A small rig is quick, and what the tool says is said.
+        switch(&mut app);
+        app.launch_input().unwrap();
+        assert!(app.busy());
+        app.wait_for_commits().unwrap();
+        app.frame(0.1, 0.1).unwrap();
+        assert_eq!(app.notice(), Some("skin is off"));
+
+        app.scene
+            .apply(&ovrig_core::Transaction {
+                label: "Add".into(),
+                commands: (0..ovrig_tools::operators::MANY).map(add).collect(),
+            })
+            .unwrap();
+        app.session.history.record("Add");
+        switch(&mut app);
+        app.launch_input().unwrap();
+        assert!(!app.busy(), "the word is not drawn yet");
+        app.frame(0.2, 0.1).unwrap();
+        assert!(app.busy());
+        assert_eq!(app.notice(), Some(ovrig_core::WORKING));
+        app.wait_for_commits().unwrap();
+        app.frame(0.3, 0.1).unwrap();
+        assert_eq!(app.notice(), Some("skin is off"), "said once it is so");
+        // The way back takes as long, and says so.
+        app.key(&KeyChord::ctrl("z")).unwrap();
+        assert!(!app.busy());
+        app.frame(0.4, 0.1).unwrap();
+        assert_eq!(app.notice(), Some(ovrig_core::WORKING));
+        app.wait_for_commits().unwrap();
+        assert_eq!(app.notice(), None);
+
+        // A layer muted is no undo step, and as slow.
+        let steps = app.session.history.undo_depth();
+        app.session.mute_layer(1, true);
+        app.launch_input().unwrap();
+        app.frame(0.5, 0.1).unwrap();
+        assert_eq!(app.notice(), Some(ovrig_core::WORKING));
+        app.wait_for_commits().unwrap();
+        assert!(app.scene.layer_tree()[1].muted);
+        assert_eq!(app.session.history.undo_depth(), steps);
+    }
+
+    #[test]
+    fn undos_take_the_scene_away_in_the_order_they_were_pressed() {
+        let mut app = null_app("animate");
+        let tx = app.scene.path_id("/Rig/Arm_L/hand_ctl.avars:tx").unwrap();
+        let before = app.scene.attribute_value(tx);
+        for value in [1.0, 2.0] {
+            app.session.commit(
+                ovrig_core::Transaction {
+                    label: "Move hand_ctl".into(),
+                    commands: vec![ovrig_core::Command::SetValues {
+                        attribute: tx,
+                        time: f64::NAN,
+                        values: vec![value],
+                    }],
+                },
+                false,
+            );
+        }
+        app.wait_for_commits().unwrap();
+        assert_eq!(app.session.history.undo_depth(), 2);
+        let writes = app.authored_here();
+        app.key(&KeyChord::ctrl("z")).unwrap();
+        assert!(app.busy(), "the undo went to the thread");
+        app.key(&KeyChord::ctrl("z")).unwrap();
+        app.key(&KeyChord::ctrl("y")).unwrap();
+        assert_eq!(app.held.len(), 2);
+        app.wait_for_commits().unwrap();
+        assert_eq!(app.session.history.undo_depth(), 1);
+        assert_eq!(app.session.history.redo_depth(), 1);
+        assert_eq!(app.scene.attribute_value(tx), Some(vec![1.0]));
+        app.key(&KeyChord::ctrl("z")).unwrap();
+        app.wait_for_commits().unwrap();
+        assert_eq!(app.scene.attribute_value(tx), before);
+        assert_eq!(app.authored_here(), writes, "none on this thread");
+        assert_eq!(app.commit_log().landed, 2, "undos are no commits");
+        // One too many is said, not lost.
+        app.key(&KeyChord::ctrl("z")).unwrap();
+        app.wait_for_commits().unwrap();
+        assert_eq!(app.notice(), Some("Nothing to undo"));
+
+        // A step that took a while says so on the way back too.
+        app.key(&KeyChord::ctrl("y")).unwrap();
+        app.wait_for_commits().unwrap();
+        app.session.history.was_slow(true);
+        app.key(&KeyChord::ctrl("z")).unwrap();
+        assert!(!app.busy(), "the word is not drawn yet");
+        app.frame(0.0, 0.0).unwrap();
+        assert!(app.busy());
+        assert_eq!(app.notice(), Some(ovrig_core::WORKING));
+        app.wait_for_commits().unwrap();
+        assert_eq!(app.notice(), None);
         assert_eq!(app.scene.attribute_value(tx), before);
     }
 
@@ -1812,6 +2378,7 @@ mod tests {
         assert!(math::length(math::sub(after, before)) > 1e-3);
         assert_eq!(app.session.history.undo_depth(), 1);
         app.key(&KeyChord::ctrl("z")).unwrap();
+        app.wait_for_commits().unwrap();
         let undone = math::translation(&app.scene.control_frame(hand).unwrap().world);
         assert!(math::length(math::sub(undone, before)) < 1e-9);
     }
@@ -1919,6 +2486,84 @@ mod tests {
         assert!(list.text.contains("Scene"));
     }
 
+    #[test]
+    fn a_menu_in_prim_and_layer_is_about_the_selection_or_the_row_under_the_pen() {
+        use ovrig_core::SelectMode;
+        let mut app = null_app("rig.prim_layer");
+        app.frame(0.0, 0.0).unwrap();
+        let hand = app.scene.path_id("/Rig/Arm_L/hand_ctl").unwrap();
+        let empty = ovrig_types::Vec2::new(420.0, 560.0);
+        assert!(app.viewport.open_at(empty));
+        assert_eq!(app.control_under(empty), None);
+        // Nothing selected: the scene's menu.
+        open_menu(&mut app, empty);
+        let menu = app.viewport.describe_menu();
+        assert!(menu.starts_with("open title=Scene"), "{menu}");
+        app.key(&KeyChord::plain("escape")).unwrap();
+        // A selected prim, over empty space and over a panel.
+        app.session.selection.apply(SelectMode::Replace, &[hand]);
+        app.frame(0.1, 0.1).unwrap();
+        for at in [empty, ovrig_types::Vec2::new(60.0, 60.0)] {
+            open_menu(&mut app, at);
+            let menu = app.viewport.describe_menu();
+            assert!(menu.starts_with("open title=hand_ctl"), "{menu}");
+            assert_eq!(app.session.selection.items(), &[hand]);
+            app.key(&KeyChord::plain("escape")).unwrap();
+        }
+        // A row of the outliner: its prim.
+        let row = app.target("outliner", "row:Rig").unwrap();
+        open_menu(&mut app, row);
+        let menu = app.viewport.describe_menu();
+        assert!(menu.starts_with("open title=Rig"), "{menu}");
+    }
+
+    #[test]
+    fn a_menu_on_a_graph_node_is_about_that_node() {
+        use ovrig_core::SelectMode;
+        let mut app = null_app("rig.graph");
+        app.frame(0.0, 0.0).unwrap();
+        app.frame(0.1, 0.1).unwrap();
+        let hand = app.scene.path_id("/Rig/Arm_L/hand_ctl").unwrap();
+        app.session.selection.apply(SelectMode::Replace, &[hand]);
+        // Somewhere on a node that is not the selected prim's.
+        let pane = app.viewport.rect;
+        let mut found = None;
+        for i in 0..80 * 60 {
+            let at = ovrig_types::Vec2::new(
+                pane.min.x + pane.width() * ((i % 80) as f32 + 0.5) / 80.0,
+                pane.min.y + pane.height() * ((i / 80) as f32 + 0.5) / 60.0,
+            );
+            let node = app.host.menu_over(&app.session, at);
+            if let Some(prim) = node.filter(|prim| *prim != hand) {
+                found = Some((at, prim));
+                break;
+            }
+        }
+        let (at, prim) = found.expect("the graph shows a node");
+        open_menu(&mut app, at);
+        assert_eq!(app.session.selection.items(), &[prim]);
+        let path = app.scene.path_text(prim).unwrap();
+        let name = path.rsplit('/').next().unwrap();
+        let menu = app.viewport.describe_menu();
+        assert!(menu.starts_with(&format!("open title={name}")), "{menu}");
+        assert!(menu.contains("noodles.node"), "{menu}");
+    }
+
+    #[test]
+    fn escape_puts_a_menu_away_before_the_field_under_it() {
+        let mut app = null_app("rig.prim_layer");
+        app.frame(0.0, 0.0).unwrap();
+        app.timeline
+            .edit_range(&app.session, ovrig_timeline::RangeEnd::End);
+        assert!(app.wants_text());
+        open_menu(&mut app, ovrig_types::Vec2::new(420.0, 400.0));
+        assert!(app.viewport.menu_open());
+        assert!(app.text(&TextInput::Cancel).unwrap());
+        assert!(!app.viewport.menu_open() && app.wants_text());
+        assert!(app.text(&TextInput::Cancel).unwrap());
+        assert!(!app.wants_text());
+    }
+
     /// An app whose scene answers every mesh cast with the body.
     fn app_over_the_body(workspace: &str) -> (App, ovrig_types::PathId) {
         let mut app = null_app(workspace);
@@ -2004,7 +2649,10 @@ mod tests {
         assert!(app.viewport.menu_open());
         let menu = app.viewport.describe_menu();
         assert!(
-            menu.contains(" row=skin:Matrix:on:open sub=Weights row=bulge"),
+            menu.contains(
+                " row=skin:Matrix:on:open sub=Remove_operator sub=Weights sub=Move_up \
+                 sub=Move_down sub=Rename… row=bulge"
+            ),
             "{menu}"
         );
         let dot = list_line(&app, 2, 0.06);
@@ -2037,8 +2685,16 @@ mod tests {
         let added = app.scene.path_id("/Rig/Deform/Body_smooth").unwrap();
         assert_eq!(app.session.selection.items(), &[added]);
         assert_eq!(app.session.history.undo_depth(), 1);
+        // Undone, it is gone from the selection too, and what is still
+        // there is not.
+        let hand = app.scene.path_id("/Rig/Arm_L/hand_ctl").unwrap();
+        app.session
+            .selection
+            .apply(ovrig_core::SelectMode::Replace, &[hand, added]);
         app.key(&KeyChord::ctrl("z")).unwrap();
+        app.wait_for_commits().unwrap();
         assert_eq!(on_body(&mut app), 3);
+        assert_eq!(app.session.selection.items(), &[hand]);
     }
 
     #[test]
@@ -2160,10 +2816,12 @@ mod tests {
         let menu = app.viewport.describe_menu();
         assert!(menu.starts_with("open title=Scene "), "{menu}");
         assert!(menu.contains(" rows=0 "), "{menu}");
-        // The scene's ring in Animate: File saves there too, and no
-        // rigging tool's wedge is on it.
-        assert!(menu.contains(",file,"), "{menu}");
-        assert!(!menu.contains("operators"), "{menu}");
+        // The scene's ring in Animate, on either of its pages: File saves
+        // there too, and no rigging tool's wedge is on it.
+        assert!(menu.contains("playback,workspace,more"), "{menu}");
+        let ring = app.host.menu(&app.session);
+        assert_eq!(ring.iter().filter(|item| item.id == "file").count(), 1);
+        assert!(!ring.iter().any(|item| item.id.starts_with("operators")));
     }
 
     #[test]
@@ -2227,7 +2885,7 @@ mod tests {
     }
 
     #[test]
-    fn shift_tab_steps_round_the_workspaces_through_the_node_graph() {
+    fn shift_tab_steps_back_round_the_workspaces_through_the_node_graph() {
         let mut app = null_app("animate");
         let shift_tab = KeyChord {
             shift: true,
@@ -2235,10 +2893,79 @@ mod tests {
         };
         let ids: Vec<&str> = app.host.workspaces().iter().map(|w| w.id).collect();
         assert!(ids.contains(&"rig.graph"));
-        for expected in ids.iter().cycle().skip(1).take(ids.len()) {
+        for expected in ids.iter().rev() {
             assert!(app.key(&shift_tab).unwrap());
             assert_eq!(app.session.workspace, *expected);
         }
+        assert_eq!(app.session.workspace, "animate");
+    }
+
+    #[test]
+    fn escape_calls_off_a_drag_and_its_release_does_nothing() {
+        use ovrig_types::{Buttons, PointerDevice, PointerPhase, PointerSample};
+        let mut app = null_app("animate");
+        let rect = app.timeline.rect;
+        let y = rect.min.y + rect.height() * 0.5;
+        let feed = |app: &mut App, phase, time: f64, x: f32, y: f32| {
+            let mut s = PointerSample::new(PointerDevice::Mouse, phase, 0, time, x, y);
+            s.buttons = Buttons {
+                primary: true,
+                ..Buttons::default()
+            };
+            app.pointer(&s).unwrap();
+        };
+        // The camera: an alt drag is the viewport's own; here a puck's.
+        let eye = app.viewport.view().eye();
+        let puck = app.viewport.pucks()[0].1;
+        feed(&mut app, PointerPhase::Down, 0.0, puck.x, puck.y);
+        feed(&mut app, PointerPhase::Move, 0.1, puck.x - 40.0, puck.y);
+        assert!(app.key(&KeyChord::plain("escape")).unwrap());
+        app.frame(0.0, 0.0).unwrap();
+        let held = app.viewport.view().eye();
+        assert_ne!(held, eye);
+        feed(&mut app, PointerPhase::Move, 0.2, puck.x - 200.0, puck.y);
+        feed(&mut app, PointerPhase::Up, 0.3, puck.x - 200.0, puck.y);
+        app.frame(0.0, 0.0).unwrap();
+        assert_eq!(app.viewport.view().eye(), held);
+        // The next drag is a new one.
+        let was = app.session.time();
+        feed(&mut app, PointerPhase::Down, 1.0, rect.min.x + 200.0, y);
+        feed(&mut app, PointerPhase::Move, 1.1, rect.min.x + 400.0, y);
+        assert_ne!(app.session.time(), was);
+        feed(&mut app, PointerPhase::Up, 1.2, rect.min.x + 400.0, y);
+        assert!(!app.key(&KeyChord::plain("f5")).unwrap());
+        // Escape with the key a drag is held with, as Ctrl is to erase.
+        feed(&mut app, PointerPhase::Down, 2.0, rect.min.x + 400.0, y);
+        feed(&mut app, PointerPhase::Move, 2.1, rect.min.x + 500.0, y);
+        let escape = KeyChord {
+            ctrl: true,
+            ..KeyChord::plain("escape")
+        };
+        assert!(app.key(&escape).unwrap());
+        let was = app.session.time();
+        feed(&mut app, PointerPhase::Move, 2.2, rect.min.x + 700.0, y);
+        assert_eq!(app.session.time(), was);
+    }
+
+    #[test]
+    fn the_wheel_over_a_panel_leaves_the_camera_alone() {
+        let mut app = null_app("animate");
+        app.frame(0.0, 0.0).unwrap();
+        let mid = |r: ovrig_types::Rect| {
+            ovrig_types::Vec2::new((r.min.x + r.max.x) * 0.5, (r.min.y + r.max.y) * 0.5)
+        };
+        let eye = |app: &App| app.viewport.view().eye();
+        let before = eye(&app);
+        // Off the viewport, over the timeline.
+        app.pointer_at = mid(app.timeline.rect);
+        app.scroll(3.0).unwrap();
+        app.frame(0.0, 0.0).unwrap();
+        assert_eq!(eye(&app), before);
+        // Over the scene it dollies.
+        app.pointer_at = mid(app.viewport.view().rect);
+        app.scroll(3.0).unwrap();
+        app.frame(0.0, 0.0).unwrap();
+        assert_ne!(eye(&app), before);
     }
 
     #[test]
@@ -2255,6 +2982,7 @@ mod tests {
             app.key(&KeyChord::plain("right")).unwrap();
         }
         app.key(&KeyChord::plain("s")).unwrap();
+        app.wait_for_commits().unwrap();
         assert_eq!(app.session.history.undo_depth(), 2);
         app.frame(0.0, 0.0).unwrap();
         // The rig has layers and the active one, Base, does not move the
@@ -2301,6 +3029,7 @@ mod tests {
         assert_eq!(app.session.time(), app.session.play_range().1);
         // Back on Base the lane is empty again.
         app.key(&KeyChord::ctrl("z")).unwrap();
+        app.wait_for_commits().unwrap();
         settle(&mut app);
         app.frame(0.0, 0.0).unwrap();
         assert!(app.timeline.lanes.contains(&Lane::Keys(Vec::new())));
@@ -2533,6 +3262,152 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// An app over files of its own with a value typed, and not entered, in
+    /// the outliner: the attribute.
+    fn app_with_a_value_in_a_field(name: &str) -> (App, std::path::PathBuf, ovrig_types::PathId) {
+        let (mut app, dir) = file_app(name);
+        app.command("workspace.rig.prim_layer").unwrap();
+        until_file(&mut app, "storage=files doc=shot.usda");
+        let root = app.scene.path_id("/Rig/Root_ctl").unwrap();
+        let tx = app.scene.path_id("/Rig/Root_ctl.avars:tx").unwrap();
+        let set = ovrig_core::Transaction {
+            label: "Set".into(),
+            commands: vec![ovrig_core::Command::SetValues {
+                attribute: tx,
+                time: f64::NAN,
+                values: vec![1.0],
+            }],
+        };
+        app.scene.apply(&set).unwrap();
+        app.session
+            .selection
+            .apply(ovrig_core::SelectMode::Replace, &[root]);
+        app.frame(1.0, 0.0).unwrap();
+        let at = app.target("outliner", "value:avars:tx").unwrap();
+        tap(&mut app, at).unwrap();
+        assert!(app.wants_text(), "the value's field is open");
+        app.text(&TextInput::SelectAll).unwrap();
+        app.text(&TextInput::Insert("4.5".into())).unwrap();
+        assert_eq!(app.scene.attribute_value(tx), Some(vec![1.0]));
+        (app, dir, tx)
+    }
+
+    #[test]
+    fn closing_the_window_writes_the_value_in_a_field_and_then_asks() {
+        let (mut app, dir, tx) = app_with_a_value_in_a_field("close_field");
+        app.close_requested().unwrap();
+        until_file(&mut app, "question=unsaved");
+        assert_eq!(app.scene.attribute_value(tx), Some(vec![4.5]));
+        assert!(!app.closed());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn save_writes_the_value_in_a_field_first() {
+        for hotkey in [false, true] {
+            let (mut app, dir, tx) = app_with_a_value_in_a_field("save_field");
+            if hotkey {
+                let save = KeyChord {
+                    ctrl: true,
+                    ..KeyChord::plain("s")
+                };
+                app.key(&save).unwrap();
+            } else {
+                app.command("file.save").unwrap();
+            }
+            for frame in frames_for(SETTLE) {
+                app.wait_for_stage().unwrap();
+                app.frame(frame as f64 / 60.0, 1.0 / 60.0).unwrap();
+                if app.session.saves > 0 {
+                    break;
+                }
+                std::thread::yield_now();
+            }
+            assert_eq!(app.session.saves, 1, "hotkey {hotkey}");
+            assert_eq!(app.scene.attribute_value(tx), Some(vec![4.5]));
+            assert!(app.scene.file_layers().iter().all(|l| !l.dirty));
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    #[test]
+    fn a_refused_value_keeps_the_window_open_and_the_file_unsaved() {
+        for close in [true, false] {
+            let (mut app, dir) = file_app("refused_close");
+            until_file(&mut app, "storage=files doc=shot.usda");
+            // What a field left by a close or a save sends, refused as one
+            // under a stronger layer is.
+            app.session.outbox.push(ovrig_core::Commit {
+                transaction: ovrig_core::Transaction {
+                    label: "Set".into(),
+                    commands: vec![ovrig_core::Command::ClearOpinion {
+                        layer: 99,
+                        prim: ovrig_types::PathId(1),
+                        kind: ovrig_types::OpinionKind::Metadata,
+                        key: "kind".into(),
+                    }],
+                },
+                release: false,
+                step: Step::Do,
+            });
+            if close {
+                app.close_requested().unwrap();
+            } else {
+                app.command("file.save").unwrap();
+            }
+            for frame in 0..60 {
+                app.wait_for_stage().unwrap();
+                app.frame(frame as f64 / 60.0, 1.0 / 60.0).unwrap();
+            }
+            assert!(!app.closed());
+            assert_eq!(app.session.saves, 0);
+            assert!(app.notice().is_some_and(|n| n.starts_with("Set: ")));
+            if close {
+                // Asked again, it goes.
+                app.close_requested().unwrap();
+                app.frame(2.0, 0.0).unwrap();
+                assert!(app.closed());
+            }
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    #[test]
+    fn the_window_closes_once_the_save_before_it_is_done() {
+        let (mut app, dir, _) = app_with_a_value_in_a_field("save_close");
+        app.command("file.save").unwrap();
+        app.close_requested().unwrap();
+        for frame in frames_for(SETTLE) {
+            app.wait_for_stage().unwrap();
+            app.frame(frame as f64 / 60.0, 1.0 / 60.0).unwrap();
+            if app.closed() {
+                break;
+            }
+            std::thread::yield_now();
+        }
+        assert!(app.closed());
+        assert_eq!(app.session.saves, 1);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn ctrl_tab_goes_round_the_workspaces_from_the_text_editor_too() {
+        let (mut app, dir) = file_app("ring_text");
+        until_file(&mut app, "storage=files doc=shot.usda");
+        app.command("file.edit_text").unwrap();
+        until_file(&mut app, "editor=open keys=editor");
+        app.text(&TextInput::Insert("# mine".into())).unwrap();
+        let ring = KeyChord {
+            ctrl: true,
+            ..KeyChord::plain("tab")
+        };
+        let before = app.session.workspace;
+        app.key(&ring).unwrap();
+        assert_ne!(app.session.workspace, before);
+        until_file(&mut app, "unapplied=1");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[test]
     fn a_live_session_is_joined_and_left_away_from_the_frame() {
         let (mut app, dir) = file_app("live");
@@ -2616,6 +3491,44 @@ mod tests {
     }
 
     #[test]
+    fn opening_a_stage_keeps_the_renderer_where_it_takes_another() {
+        for one_stage in [false, true] {
+            let (mut app, dir) = file_app(if one_stage { "one_stage" } else { "kept" });
+            std::fs::write(dir.join("next.usda"), "#usda 1.0\n").unwrap();
+            let own = std::sync::Arc::new(std::sync::Mutex::new(ovrig_render::OwnStage {
+                one_stage,
+                ..Default::default()
+            }));
+            let (width, height) = app.size;
+            let mut renderer = ovrig_render::NullRenderer::new(width, 77);
+            renderer.own_stage = Some(own.clone());
+            app.viewport = Viewport::new(Box::new(renderer), width, view_height(height));
+            until_file(&mut app, "storage=files doc=shot.usda");
+            app.command("file.open").unwrap();
+            until_file(&mut app, "panel=open listing=ready row=next.usda:usd");
+            let row = app.target("file", "row:next.usda").unwrap();
+            tap(&mut app, row).unwrap();
+            until_file(&mut app, "doc=next.usda panel=closed job=none");
+            app.frame(0.1, 0.1).unwrap();
+            let opened = own.lock().unwrap().opened.clone();
+            let reads_own = app.viewport.renderer_mut().reads_own_stage();
+            if one_stage {
+                assert!(opened.is_empty());
+                assert!(!reads_own, "a renderer of its own for the new stage");
+            } else {
+                assert_eq!(opened.len(), 1);
+                assert!(opened[0].ends_with("next.usda"), "{opened:?}");
+                assert!(reads_own, "the renderer that was on show");
+            }
+            let mut image = Image::default();
+            app.viewport.renderer_mut().read_color(&mut image).unwrap();
+            assert_eq!(image.width, width);
+            assert_ne!(image.height, 77, "the renderer has the pane's size");
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    #[test]
     fn escape_puts_the_file_panel_away_in_every_workspace() {
         let mut app = null_app("rig.rig");
         app.frame(0.0, 0.0).unwrap();
@@ -2648,6 +3561,7 @@ mod tests {
         let options = Options {
             layer: Some("shot.usda".into()),
             backend: Backend::Null,
+            demo: true,
             ..Options::default()
         };
         assert!(App::new(&options).is_err());
@@ -2809,14 +3723,14 @@ mod tests {
     }
 
     #[test]
-    fn a_notice_box_is_as_wide_as_its_text_and_long_text_is_cut_to_fit() {
+    fn a_notice_box_is_as_wide_as_its_text_and_long_text_takes_two_lines() {
         let mut app = null_app("animate");
         let boxed = |app: &mut App, text: &str| {
             app.say(text);
             app.viewport.editor_overlay.clear();
             app.draw_notice();
             let prims = &app.viewport.editor_overlay.prims;
-            let rect = prims[prims.len() - 2].bounds;
+            let rect = prims.iter().rfind(|p| p.bounds[3] >= 26.0).unwrap().bounds;
             let label = prims[prims.len() - 1].bounds;
             (rect, label)
         };
@@ -2826,6 +3740,8 @@ mod tests {
         let long = "A very long note about a file. ".repeat(12);
         let (rect, label) = boxed(&mut app, &long);
         let pane = app.viewport.view().rect;
+        assert_eq!(rect[3], 44.0, "two lines");
+        assert!(label[1] + label[3] <= rect[1] + rect[3] + 0.01);
         assert!(
             rect[0] >= pane.min.x + 16.0 - 0.01 && rect[0] + rect[2] <= pane.max.x - 16.0 + 0.01
         );

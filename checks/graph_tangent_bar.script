@@ -6,12 +6,12 @@
 # Heights are a share of the 804 px viewport. The bar is in the plot's top
 # right corner: Auto, Spline, Linear, Flat, Step, the side, Break or Unify.
 
-KEY = 0.5046 0.115
-AUTO = 0.7681 0.0547
-LINEAR = 0.8356 0.0547
-FLAT = 0.8694 0.0547
-SIDE = 0.9369 0.0547
-BREAK = 0.9725 0.0547
+KEY = 0.5046 0.1287
+AUTO = 0.7681 0.0696
+LINEAR = 0.8356 0.0696
+FLAT = 0.8694 0.0696
+SIDE = 0.9369 0.0696
+BREAK = 0.9725 0.0696
 
 wait 10
 select HandIK
@@ -38,8 +38,8 @@ key 1
 wait 3
 expect tool graph_editor tangent=auto handles=2
 
-# T breaks; the bar then offers Unify.
-key t
+# B breaks; the bar then offers Unify.
+key b
 wait 3
 expect tool graph_editor broken=true
 click $BREAK

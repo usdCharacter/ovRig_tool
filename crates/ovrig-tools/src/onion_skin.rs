@@ -45,6 +45,7 @@ use ovrig_types::{
     Tangent, Vec2, IDENTITY,
 };
 use ovrig_viewport::Viewport;
+use std::collections::HashMap;
 
 /// The tool's catalogue entry.
 pub const INFO: ToolInfo = ToolInfo {
@@ -595,12 +596,18 @@ struct Drag {
     origin: Vec3,
     // The translate avars at the playhead, which the edit holds.
     held: [f64; 3],
+    // The knot that was picked before the drag took this one.
+    picked: Option<f64>,
 }
 
 /// The tool's state.
 #[derive(Debug, Default)]
 pub struct OnionSkinTool {
     dots: Vec<Dot>,
+    // Where each shown control was at each frame as last drawn: what the
+    // trail shows, and its dots take a press on, while the poses after an
+    // edit are still being worked out.
+    known: HashMap<PathId, Vec<(f64, Vec3)>>,
     handles: Vec<Shown>,
     drag: Option<Drag>,
     tangent: Option<TangentDrag>,
@@ -1078,6 +1085,7 @@ impl OnionSkinTool {
         let ids = AvarIds::of(ctx.scene, dot.control)?;
         let normal = toward_eye(ctx.view, dot.world);
         let start = ray_plane(ctx.view.ray(position), dot.world, normal).unwrap_or(dot.world);
+        let picked = ctx.session.edit_frame;
         self.pick(ctx.session, dot.frame);
         self.drag = Some(Drag {
             control: dot.control,
@@ -1089,6 +1097,7 @@ impl OnionSkinTool {
             delta: [0.0; 3],
             origin: dot.world,
             held,
+            picked,
         });
         Ok(())
     }
@@ -1163,6 +1172,10 @@ impl Tool for OnionSkinTool {
         &INFO
     }
 
+    fn in_scene(&self) -> bool {
+        true
+    }
+
     fn menu_items(&self, session: &Session) -> Vec<MenuItem> {
         let onion = &session.onion;
         vec![MenuItem::submenu(
@@ -1196,6 +1209,11 @@ impl Tool for OnionSkinTool {
                     &format!("Step: {} +", onion.frame_step),
                 ),
                 MenuItem::new("onion_skin.step.less", "Step -"),
+                MenuItem::new(
+                    "onion_skin.opacity.more",
+                    &format!("Opacity: {:.0}% +", onion.opacity * 100.0),
+                ),
+                MenuItem::new("onion_skin.opacity.less", "Opacity -"),
                 MenuItem::new(
                     "onion_skin.hide_playback",
                     &format!("Hide in playback: {}", on_off(onion.hide_during_playback)),
@@ -1236,6 +1254,19 @@ impl Tool for OnionSkinTool {
             "opacity.more" => onion.opacity = (onion.opacity + 0.05).min(1.0),
             "opacity.less" => onion.opacity = (onion.opacity - 0.05).max(0.05),
             _ => return Ok(false),
+        }
+        let turned_on = match command {
+            "toggle" => onion.enabled,
+            "trails" => onion.trails,
+            _ => false,
+        };
+        if turned_on && ctx.scene.rigs().is_empty() {
+            let what = if command == "trails" {
+                "Motion trails"
+            } else {
+                "Onion skin"
+            };
+            ctx.session.said = Some(format!("{what} on, with nothing to show: no rig here"));
         }
         Ok(true)
     }
@@ -1299,6 +1330,14 @@ impl Tool for OnionSkinTool {
                 let _ = ctx.scene.preview_curves(&[]);
                 Ok(true)
             }
+            Gesture::Cancel if self.drag.is_some() => {
+                // The preview goes, and the knot picked before is again.
+                if let Some(drag) = self.drag.take() {
+                    ctx.session.edit_frame = drag.picked;
+                }
+                ctx.scene.set_overrides(&[])?;
+                Ok(true)
+            }
             Gesture::Drag { point, .. } if self.drag.is_some() => {
                 self.track(ctx, point.position)?;
                 Ok(true)
@@ -1327,6 +1366,7 @@ impl Tool for OnionSkinTool {
         let edit_frame = ctx.session.edit_frame;
         self.edit_shown = edit_frame;
         if !onion.trails {
+            self.known.clear();
             return Ok(());
         }
         let controls: Vec<PathId> = ctx
@@ -1346,7 +1386,9 @@ impl Tool for OnionSkinTool {
             MAX_TRAIL_SAMPLES
         };
         let layers = ctx.scene.anim_layers();
+        self.known.retain(|control, _| controls.contains(control));
         for control in controls {
+            let known = self.known.remove(&control).unwrap_or_default();
             let mut keys = ctx.scene.key_times(&[control]);
             // On a rig with layers the keys are the active layer's.
             if let Ok(ids) = AvarIds::of(ctx.scene, control) {
@@ -1386,11 +1428,17 @@ impl Tool for OnionSkinTool {
                             .map(|(_, m)| math::translation(m))
                     })
                 };
+                self.samples += usize::from(world.is_some());
+                let world = world.or_else(|| {
+                    let near = |(f, _): &&(f64, Vec3)| (f - frame).abs() <= 1e-6;
+                    known.iter().find(near).map(|(_, world)| *world)
+                });
                 if let Some((world, at)) = world.and_then(|w| Some((w, ctx.view.project(w)?))) {
                     path.push((*frame, world, at));
                 }
             }
-            self.samples += path.len();
+            let shown = path.iter().map(|(frame, world, _)| (*frame, *world));
+            self.known.insert(control, shown.collect());
             let list = &mut viewport.editor_overlay;
             let colour = |frame: f64| {
                 let offset = frame - now;

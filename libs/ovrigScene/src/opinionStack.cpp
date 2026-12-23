@@ -1,5 +1,7 @@
 #include "opinionStack.h"
 
+#include "files.h"
+
 #include "pxr/base/tf/pathUtils.h"
 #include "pxr/base/vt/dictionary.h"
 #include "pxr/usd/pcp/layerStack.h"
@@ -37,11 +39,7 @@ Name(const SdfLayerHandle &layer, const UsdStagePtr &stage)
     if (layer == stage->GetSessionLayer()) {
         return "session";
     }
-    std::string name = TfGetBaseName(layer->GetIdentifier());
-    if (name.empty() || layer->IsAnonymous()) {
-        name = layer->GetDisplayName();
-    }
-    return name.empty() ? layer->GetIdentifier() : name;
+    return LayerName(layer);
 }
 
 StackArc

@@ -6,6 +6,7 @@
 #ifndef OVRIG_SCENE_LAYER_TEXT_H
 #define OVRIG_SCENE_LAYER_TEXT_H
 
+#include "pxr/base/tf/errorMark.h"
 #include "pxr/base/tf/token.h"
 #include "pxr/base/vt/value.h"
 #include "pxr/usd/sdf/layer.h"
@@ -13,6 +14,7 @@
 #include "pxr/usd/usd/stage.h"
 
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <string>
 #include <vector>
@@ -34,8 +36,11 @@ struct TextLayer {
 };
 
 // Every layer the stage uses: the root layer stack, session layers first,
-// in strength order, then the layers arcs reach, by name.
-std::vector<TextLayer> TextLayers(const UsdStageRefPtr &stage);
+// in strength order, then the layers arcs reach, by name. `unsaved` says
+// which hold edits their files do not.
+std::vector<TextLayer>
+TextLayers(const UsdStageRefPtr &stage,
+           const std::function<bool(const SdfLayerHandle &)> &unsaved);
 
 // A place in a text: both count from 1, the column in bytes.
 struct TextPlace {
@@ -53,6 +58,10 @@ struct TextError {
     uint32_t column = 0;
     std::string message;
 };
+
+// What the errors posted since the mark say is wrong, and where when one of
+// them is the parser's; `fallback` when they say nothing. Clears the mark.
+TextError ReadErrors(TfErrorMark *mark, const std::string &fallback);
 
 // Parses usda text into an anonymous layer, or says where it is wrong.
 SdfLayerRefPtr ParseText(const std::string &text, TextError *error);

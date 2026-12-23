@@ -11,9 +11,8 @@
 # ever fail to open.
 #
 # The menu is opened at 0.15 0.5 of the viewport, off everything, where it
-# is the scene's: five wedges 70 pixels out, File the third, at 144 degrees
-# from the top. File's ring has six: Open at the top, Save at 60 degrees,
-# Save as at 120.
+# is the scene's, and its wedges and File's ring round them are tapped by
+# name.
 
 D = $TMP/ovrig_file_menu
 scratch $D
@@ -21,29 +20,40 @@ scratch $D/out
 scratch $D_shots
 copy extern/usdRig/examples/ArmShotAnim.usda $D/ArmShotAnim.usda
 copy extern/usdRig/examples/ArmRig.usda $D/ArmRig.usda
+copy extern/usdRig/examples/ArmRig.usda $D/Spare.usda
 
 wait 10
 
-# Animate has no File: not on its menu, and the command does nothing there.
+# Animate has File too, on the second page of its menu, so that an animation
+# can be saved there: Open shows the browser. The storage starts with the
+# first frame and is ready in about a second, away from the thread that
+# draws.
+until tool file storage=ovstorage doc=simple_rig_anim.usd dirty=0
 menu 0.15 0.5
 wait 3
-expect tool menu title=Scene wedges=graph_editor.toggle,picker,anim_layers,onion_skin,gizmo,playback,workspace
+expect tool menu title=Scene wedges=graph_editor.toggle,picker,avar,anim_layers,onion_skin,playback,workspace,more
+tap menu wedge:more
+wait 3
+tap menu wedge:file
+wait 3
+tap menu wedge:file.open
+wait 3
+expect tool menu closed
+until tool file panel=open at=examples listing=ready
 key escape
 wait 2
-expect tool file storage=off panel=closed
+expect tool file panel=closed
 
-# Rig: Rig. The storage starts with the first frame there and is ready in
-# about a second, away from the thread that draws.
 workspace rig.rig
-until tool file storage=ovstorage doc=simple_rig_anim.usd dirty=0
+wait 3
 
 # File > Open: the browser starts in the open stage's directory.
 menu 0.15 0.5
 wait 3
 expect tool menu title=Scene wedges=inspect,gizmo,file,playback,workspace
-click 0.1757 0.5704
+tap menu wedge:file
 wait 3
-click 0.15 0.4129
+tap menu wedge:file.open
 wait 3
 expect tool menu closed
 until tool file panel=open at=examples listing=ready
@@ -59,7 +69,7 @@ drag 0.5 0.7 0.5 0.4
 wait 2
 expect tool file top=9
 tap file up
-until tool file at=ovrtx-smoke-wt listing=ready
+until tool file at=usdRig listing=ready
 expect tool file row=examples:folder
 tap file row:examples
 until tool file at=examples listing=ready
@@ -77,16 +87,16 @@ expect tool file panel=closed
 # rig beside it resolves.
 menu 0.15 0.5
 wait 3
-click 0.1757 0.5704
+tap menu wedge:file
 wait 3
-click 0.15 0.4129
+tap menu wedge:file.open
 until tool file panel=open listing=ready
 tap file address
 wait 2
 expect tool file focus=address
 type $D
-until tool file at=ovrig_file_menu listing=ready rows=3
-expect tool file row=out:folder row=ArmRig.usda:usd row=ArmShotAnim.usda:usd
+until tool file at=ovrig_file_menu listing=ready rows=4
+expect tool file row=out:folder row=ArmRig.usda:usd row=ArmShotAnim.usda:usd row=Spare.usda:usd
 tap file row:ArmShotAnim.usda
 require tool file doc=ArmShotAnim.usda job=none panel=closed
 expect notice Opened ArmShotAnim.usda
@@ -106,17 +116,25 @@ workspace rig.rig
 until tool file dirty=1
 save $D_shots/unsaved.ppm
 
-# File > Save as. A tap on a file takes its name, and saving over it asks
-# first; Cancel leaves everything as it was.
+# File > Save as. A tap on a file takes its name. The rig is a layer of the
+# stage itself, so saving over it is refused, without a question. Saving
+# over a file the stage does not use asks first; Cancel leaves everything
+# as it was.
 menu 0.15 0.5
 wait 3
-click 0.1757 0.5704
+tap menu wedge:file
 wait 3
-click 0.1879 0.5435
+tap menu wedge:file.save_as
 require tool file panel=save_as at=ovrig_file_menu listing=ready name=ArmShotAnim.usda
 tap file row:ArmRig.usda
 wait 2
 expect tool file name=ArmRig.usda
+tap file save
+until tool file error=true
+expect tool file panel=save_as job=none doc=ArmShotAnim.usda dirty=1
+tap file row:Spare.usda
+wait 2
+expect tool file name=Spare.usda
 tap file save
 until tool file question=overwrite
 save $D_shots/overwrite.ppm
@@ -142,34 +160,43 @@ key ctrl+z
 until tool file dirty=1
 menu 0.15 0.5
 wait 3
-click 0.1757 0.5704
+tap menu wedge:file
 wait 3
-click 0.1879 0.4565
+tap menu wedge:file.save
 until tool file question=changed panel=ask
 save $D_shots/changed.ppm
 tap file answer:1
 wait 2
 expect tool file panel=closed job=none dirty=1
 
-# Redo brings the edit back; Save, and Overwrite, write it.
+# Redo brings the edit back, and with it the layer as it was saved: there
+# is nothing to save, and nothing to ask.
 key ctrl+shift+z
-wait 10
+until tool file dirty=0
 expect value HandIK avars:ty 16.6
+command file.save
+until notice Nothing to save
+expect tool file job=none dirty=0 panel=closed
+
+# Undone again it is unsaved; Save, and Overwrite, write it.
+key ctrl+z
+until tool file dirty=1
+expect value HandIK avars:ty 0
 menu 0.15 0.5
 wait 3
-click 0.1757 0.5704
+tap menu wedge:file
 wait 3
-click 0.1879 0.4565
+tap menu wedge:file.save
 until tool file question=changed
 tap file answer:0
 until notice Saved 1 layer
 until tool file job=none dirty=0 panel=closed
 
-# Its own save is not someone else's change: the next one does not ask.
-key ctrl+z
-until tool file dirty=1
+# Its own save is not someone else's change: the next one, of the edit
+# brought back, does not ask.
 key ctrl+shift+z
-wait 10
+until tool file dirty=1
+expect value HandIK avars:ty 16.6
 command file.save
 until notice Saved 1 layer
 until tool file job=none dirty=0 panel=closed
@@ -218,13 +245,13 @@ click 0.05 0.3
 wait 2
 expect tool file panel=closed
 
-# Live session is the last of File's ring, at 300 degrees: its panel
+# Live session is the last of File's ring: its panel
 # opens, and `live_session.script` goes on from there.
 menu 0.15 0.5
 wait 3
-click 0.1757 0.5704
+tap menu wedge:file
 wait 3
-click 0.1121 0.4565
+tap menu wedge:file.live
 until tool file live=open joined=none
 key escape
 wait 2

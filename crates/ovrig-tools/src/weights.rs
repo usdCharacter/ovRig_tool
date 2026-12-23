@@ -16,12 +16,16 @@
 //! in one stroke does not pile up. The brush falls off with the distance
 //! along the surface from where it meets it ([`Scene::points_along`]), so
 //! it does not reach through a thin part to its far side, nor across to a
-//! part the mesh does not join; the cursor is the line at its radius.
+//! part the mesh does not join; the cursor is the line at its radius. Shift
+//! smooths for the stroke it is held at the start of, and Ctrl or a pen's
+//! eraser takes weight away (with Subtract chosen, gives it back).
 //!
 //! A selected volume is put in the selection, so the gizmo moves and turns
 //! it, and its falloff shells are drawn in the scene. Its numbers, like a
 //! combine's, are fields a drag changes: the number and the shells follow
-//! the drag and one edit is authored when it ends.
+//! the drag and one edit is authored when it ends. A tap on a field types
+//! the number instead, and Tab goes on to the next; on Invert it flips it. A curve volume measures from
+//! its curve, which the panel names: it has no shells.
 //!
 //! A skin mover's joint weights are listed one influence at a time.
 //! Selecting an influence shows its weights and arms the same brush on
@@ -48,7 +52,7 @@
 //!
 //! The selection is also changed as a whole. Grow adds the points an edge
 //! from a point taken and Shrink takes out the ones with a point not
-//! taken an edge away ([`Scene::mesh_ring`]). Mirror replaces the
+//! taken an edge away ([`Scene::mesh_ring`]), as > and < do. Mirror replaces the
 //! selection with its image across the mesh's plane of symmetry on the
 //! axis chosen, and + Mirror adds the image to it; the points with no
 //! image are counted under the buttons ([`Scene::mesh_mirror`]). Lasso
@@ -62,7 +66,9 @@
 //!
 //! The panel opens where it covers least of the mesh on screen and of the
 //! other panels ([`crate::mesh_marks::clear_of`]), and stays where its
-//! header is dragged to after that.
+//! header is dragged to after that. Until then it keeps out from under the
+//! Edits box and off the undo, redo and camera pucks. In a pane too short
+//! for it the wheel or a drag scrolls what is under its header.
 //!
 //! [`Scene::points_along`]: ovrig_scene::Scene::points_along
 //! [`Scene::points_from`]: ovrig_scene::Scene::points_from
@@ -71,12 +77,13 @@
 //!
 //! Replaces: volumeWeightModel, volumeWeightUI, weightViewport.
 
+use crate::dock;
 use crate::lasso::{self, Lasso};
 use crate::mesh_marks::{self, MeshMarks};
 use crate::{Tool, ToolContext, ToolInfo};
 use ovrig_core::{Command, Heat, SelectMode, Transaction};
-use ovrig_input::Gesture;
-use ovrig_overlay::{layers, theme};
+use ovrig_input::{Gesture, TextInput};
+use ovrig_overlay::{layers, theme, wheel_step, TextField, TextOutcome};
 use ovrig_types::draw::DrawList;
 use ovrig_types::math::{self, Vec3};
 use ovrig_types::{
@@ -114,6 +121,8 @@ const AXES: [&str; 3] = ["X", "Y", "Z"];
 const TREE_ROWS: usize = 9;
 /// Rows of a skin's influences shown before they scroll.
 const INFLUENCE_ROWS: usize = 6;
+/// Width of the field a number is typed in, over the panel.
+const TYPING_WIDTH: f32 = WIDTH - PAD * 2.0;
 const LAYER: u32 = layers::EDITOR;
 
 const DIM: Rgba = Rgba::new(0.55, 0.56, 0.6, 1.0);
@@ -123,6 +132,9 @@ const CHOSEN: Rgba = Rgba::new(0.95, 0.62, 0.18, 0.3);
 const WELL: Rgba = Rgba::new(0.0, 0.0, 0.0, 0.35);
 const SHELL_IN: Rgba = Rgba::new(1.0, 0.85, 0.3, 0.9);
 const SHELL_OUT: Rgba = Rgba::new(0.4, 0.75, 1.0, 0.8);
+/// Behind the number being typed, so the panel does not show through.
+const PLATE: Rgba = Rgba::new(0.09, 0.1, 0.12, 1.0);
+const WARN: Rgba = Rgba::new(0.95, 0.45, 0.35, 1.0);
 const RIM: Rgba = Rgba::new(0.95, 0.96, 1.0, 0.95);
 const RIM_BEHIND: Rgba = Rgba::new(0.95, 0.96, 1.0, 0.25);
 const DOT: Rgba = Rgba::new(1.0, 1.0, 1.0, 1.0);
@@ -335,6 +347,11 @@ pub enum Field {
     FalloffMin,
     /// The distance beyond which it is off.
     FalloffMax,
+    /// How far a sphere or a curve's tube is stretched along x, y or z (0,
+    /// 1, 2).
+    Scale(u8),
+    /// Half of how far a plane reaches along its first or second side.
+    Extent(u8),
     /// The brush's radius, in scene units.
     Radius,
     /// The brush's strength.
@@ -350,6 +367,8 @@ impl Field {
             Field::Invert => "invert",
             Field::FalloffMin => "falloff_min",
             Field::FalloffMax => "falloff_max",
+            Field::Scale(axis) => ["scale_x", "scale_y", "scale_z"][usize::from(axis.min(2))],
+            Field::Extent(side) => ["extent_u", "extent_v"][usize::from(side.min(1))],
             Field::Radius => "radius",
             Field::Flow => "flow",
             Field::Reach => "reach",
@@ -362,6 +381,8 @@ impl Field {
             Field::Invert => "Invert",
             Field::FalloffMin => "Full within",
             Field::FalloffMax => "Off beyond",
+            Field::Scale(axis) => ["Scale X", "Scale Y", "Scale Z"][usize::from(axis.min(2))],
+            Field::Extent(side) => ["Extent U", "Extent V"][usize::from(side.min(1))],
             Field::Radius => "Radius",
             Field::Flow => "Strength",
             Field::Reach => "Reach",
@@ -377,8 +398,26 @@ impl Field {
             Field::Strength => (start + pixels * 0.005).clamp(0.0, 4.0),
             Field::Invert | Field::Flow => (start + pixels * 0.005).clamp(0.0, 1.0),
             Field::FalloffMin | Field::FalloffMax => start + pixels * span.max(1e-4) * 0.005,
+            Field::Scale(_) | Field::Extent(_) => (start * (pixels * 0.01).exp()).max(1e-4),
             Field::Radius | Field::Reach => (start * (pixels * 0.01).exp()).max(1e-5),
         }
+    }
+
+    /// The value typed for it, held to what a drag can reach.
+    pub fn typed(self, text: &str) -> std::result::Result<f64, String> {
+        let value: f64 = text
+            .trim()
+            .parse()
+            .ok()
+            .filter(|v: &f64| v.is_finite())
+            .ok_or_else(|| format!("\"{}\" is not a number", text.trim()))?;
+        Ok(match self {
+            Field::Strength => value.clamp(0.0, 4.0),
+            Field::Invert | Field::Flow => value.clamp(0.0, 1.0),
+            Field::FalloffMin | Field::FalloffMax => value,
+            Field::Scale(_) | Field::Extent(_) => value.max(1e-4),
+            Field::Radius | Field::Reach => value.max(1e-5),
+        })
     }
 }
 
@@ -397,6 +436,8 @@ enum What {
     Unwrap,
     Remove,
     Mode(&'static str),
+    /// Whether a plane stops at its extents.
+    Bounded,
     Field(Field),
     Paint,
     Select,
@@ -434,6 +475,62 @@ struct Item {
 struct Layout {
     panel: Rect,
     items: Vec<Item>,
+    /// Lines under the header: the first on show, how many show and how
+    /// many there are.
+    lines: [usize; 3],
+}
+
+impl Layout {
+    /// Makes room in a pane too short for the panel: it stands higher when
+    /// nobody has put it where it is, between `kept`, the Edits box over it
+    /// and the pucks under it, and what still does not fit is scrolled,
+    /// from line `first`, under a header that stays.
+    fn fit(&mut self, pane: Rect, kept: Option<[Option<Rect>; 2]>, first: usize) {
+        let (mut top, mut bottom) = (pane.min.y + PAD, pane.max.y - PAD);
+        if let Some(kept) = kept {
+            let near = kept
+                .map(|r| r.filter(|r| r.max.x > self.panel.min.x && r.min.x < self.panel.max.x));
+            top = near[0].map_or(top, |edits| top.max(edits.max.y + PAD));
+            bottom = near[1].map_or(bottom, |pucks| bottom.min(pucks.min.y - PAD));
+            let up = (self.panel.max.y - bottom)
+                .max(0.0)
+                .min(self.panel.min.y - top);
+            self.shift(up, 0.0);
+            self.panel.min.y -= up;
+            self.panel.max.y -= up;
+        }
+        let all = self.lines[2];
+        let room = bottom - self.panel.min.y - PAD * 2.0 - ROW;
+        let shown = ((room / ROW).floor().max(1.0) as usize).min(all);
+        if shown == all {
+            return;
+        }
+        let first = first.min(all - shown);
+        let head = self.panel.min.y + PAD + ROW;
+        self.shift(first as f32 * ROW, head);
+        let foot = head + shown as f32 * ROW;
+        self.items.retain(|item| {
+            matches!(item.what, What::Header | What::Close)
+                || (item.rect.min.y >= head && item.rect.min.y < foot)
+        });
+        self.panel.max.y = foot + PAD;
+        self.lines = [first, shown, all];
+    }
+
+    /// Moves what is below `under` up by `by`.
+    fn shift(&mut self, by: f32, under: f32) {
+        for item in &mut self.items {
+            if item.rect.min.y >= under {
+                item.rect.min.y -= by;
+                item.rect.max.y -= by;
+            }
+        }
+    }
+
+    /// Whether some lines are out of sight.
+    fn cut(&self) -> bool {
+        self.lines[1] < self.lines[2]
+    }
 }
 
 struct Builder {
@@ -524,6 +621,8 @@ enum Target {
 #[derive(Clone, Debug)]
 struct Stroke {
     target: Target,
+    /// What it does, by the keys held at its press.
+    mode: BrushMode,
     /// The field as the stroke found it.
     before: Vec<f32>,
     /// For an influence, what the point's other influences hold together.
@@ -566,8 +665,9 @@ struct Nudge {
 /// A drag that began on the panel.
 #[derive(Clone, Debug)]
 enum PanelDrag {
-    /// The panel itself, by its header: the pointer's offset in it.
-    Move(Vec2),
+    /// The panel itself, by its header: the pointer's offset in it, and
+    /// where it had been moved to before.
+    Move(Vec2, Option<Vec2>),
     /// A number: where the pointer and the value began, and its node.
     Number {
         field: Field,
@@ -575,15 +675,29 @@ enum PanelDrag {
         start: f64,
         value: f64,
         span: f64,
+        /// The reach as it was, which follows its own drag.
+        reach: Option<f64>,
     },
-    /// A list, pulled along.
+    /// A list, or the panel's own lines, pulled along.
     Scroll {
         from: f32,
         tree: usize,
         joints: usize,
+        lines: usize,
     },
     /// Nothing to drag there; the scene behind does not get it.
     Idle,
+}
+
+/// A number being typed.
+#[derive(Clone, Debug)]
+struct Typing {
+    field: Field,
+    text: TextField,
+    /// What the field opened with.
+    opened: String,
+    /// Why what was typed was not taken.
+    note: Option<String>,
 }
 
 /// The brush.
@@ -617,6 +731,9 @@ struct Weights {
     subject: Option<Subject>,
     /// The panel's corner in the pane, once it has been moved.
     corner: Option<Vec2>,
+    /// What a panel nobody has moved stands between: the Edits box and the
+    /// pucks, as last drawn.
+    kept: [Option<Rect>; 2],
     /// Where it opened, clear of the mesh, until it is moved.
     home: Option<Vec2>,
     tree: Vec<WeightNode>,
@@ -632,7 +749,16 @@ struct Weights {
     grew: Option<u32>,
     tree_top: usize,
     joints_top: usize,
+    /// The first line on show under the header, in a pane too short for
+    /// all of them.
+    first: usize,
     wheel: f32,
+    typing: Option<Typing>,
+    /// Where the tap or drag that closed the field began: off the panel it
+    /// only puts the field away.
+    put_away: Option<Vec2>,
+    /// The curve a selected curve volume measures from, by name.
+    along: String,
     display: Display,
     /// The display was chosen here, not read from the root's guide.
     display_set: bool,
@@ -676,6 +802,8 @@ struct Weights {
     soft: Vec<f32>,
     soft_stale: bool,
     picking: Option<Picking>,
+    /// What was taken before a selecting stroke, which Escape gives back.
+    picked_before: Vec<bool>,
     lasso: Lasso,
     /// What an outline under way does to the selection.
     lasso_op: PickOp,
@@ -740,6 +868,22 @@ impl Weights {
         }
     }
 
+    /// What a painting stroke does for the keys held: Shift smooths, and
+    /// Ctrl or a pen's eraser takes away what the brush adds, or adds what
+    /// it takes away.
+    fn brush_mode(&self, device: &PointerDevice, modifiers: &Modifiers) -> BrushMode {
+        if *device == PointerDevice::Eraser || modifiers.ctrl {
+            match self.brush.mode {
+                BrushMode::Subtract => BrushMode::Add,
+                _ => BrushMode::Subtract,
+            }
+        } else if modifiers.shift {
+            BrushMode::Smooth
+        } else {
+            self.brush.mode
+        }
+    }
+
     /// Whether a stroke on the mesh selects points.
     fn selects(&self) -> bool {
         self.hand == Hand::Select && self.painted_target().is_some()
@@ -777,6 +921,9 @@ impl Weights {
         };
         let name = leaf(&ctx.scene.path_text(deformer.mover)?).to_string();
         if self.subject.is_some() {
+            // Its own panel is no other to keep clear of.
+            let mine = ctx.session.mesh_panel_rect;
+            ctx.session.panels.retain(|panel| Some(*panel) != mine);
             self.close(ctx);
         }
         *self = Weights {
@@ -786,6 +933,7 @@ impl Weights {
                 name,
             }),
             corner: self.corner,
+            kept: self.kept,
             brush: Brush {
                 armed: false,
                 ..self.brush
@@ -832,6 +980,7 @@ impl Weights {
         self.names.clear();
         self.selected = None;
         self.drag = None;
+        self.typing = None;
         self.cursor = None;
         self.rim.clear();
         self.brush.armed = false;
@@ -878,7 +1027,19 @@ impl Weights {
         self.selected = prim;
         self.influence = None;
         self.stale = true;
+        self.typing = None;
         let node = self.node().cloned();
+        self.along = node
+            .as_ref()
+            .filter(|n| n.kind == WeightKind::Curve)
+            .and_then(|n| {
+                let prim = ctx.scene.path_text(n.prim).ok()?;
+                let curve = ctx.scene.path_id(&format!("{prim}.rigExec:curve")).ok()?;
+                let points = *ctx.scene.property_links(curve).first()?;
+                let text = ctx.scene.path_text(points).ok()?;
+                Some(leaf(text.split('.').next()?).to_string())
+            })
+            .unwrap_or_default();
         // A painted layer is there to be painted; a volume to be placed.
         self.brush.armed = node
             .as_ref()
@@ -1130,13 +1291,26 @@ impl Weights {
             Field::Invert => node.map_or(0.0, |n| n.invert),
             Field::FalloffMin => node.map_or(0.0, |n| n.falloff_min),
             Field::FalloffMax => node.map_or(1.0, |n| n.falloff_max),
+            Field::Scale(i) | Field::Extent(i) => {
+                node.map_or(1.0, |n| n.shape[usize::from(i.min(2))])
+            }
             Field::Radius => self.brush.radius.unwrap_or(1.0),
             Field::Flow => self.brush.strength,
             Field::Reach => self.reach.or(self.brush.radius).unwrap_or(1.0),
         }
     }
 
+    /// The panel as it is seen in a pane.
     fn layout(&self, pane: Rect) -> Layout {
+        let mut layout = self.whole(pane);
+        if !layout.items.is_empty() {
+            layout.fit(pane, self.corner.is_none().then_some(self.kept), self.first);
+        }
+        layout
+    }
+
+    /// The panel with every line it has, however short the pane.
+    fn whole(&self, pane: Rect) -> Layout {
         let Some(subject) = &self.subject else {
             return Layout::default();
         };
@@ -1207,6 +1381,7 @@ impl Weights {
             cell(What::Add("painted"), "+ Painted", false),
             cell(What::Add("sphere"), "+ Sphere", false),
             cell(What::Add("plane"), "+ Plane", false),
+            cell(What::Add("curve"), "+ Curve", false),
         ]);
         if let Some(node) = self.node() {
             b.line(vec![
@@ -1238,6 +1413,19 @@ impl Weights {
             }
             if node.volume {
                 b.line(vec![field(Field::FalloffMin), field(Field::FalloffMax)]);
+            }
+            if node.kind == WeightKind::Plane {
+                b.line(vec![field(Field::Extent(0)), field(Field::Extent(1))]);
+                b.line(vec![cell(What::Bounded, "Bounded", node.bounded)]);
+            } else if node.volume {
+                b.line((0..3).map(|axis| field(Field::Scale(axis))).collect());
+            }
+            if node.kind == WeightKind::Curve {
+                // It has no shells to show where it is, so it is said.
+                b.label(match self.along.as_str() {
+                    "" => "No curve is bound: it weighs nothing".into(),
+                    curve => format!("Measured from the curve {curve}"),
+                });
             }
             if node.volume || node.kind == WeightKind::Combine {
                 b.line(vec![field(Field::Strength), field(Field::Invert)]);
@@ -1285,9 +1473,11 @@ impl Weights {
                 b.label("These joint weights take no edit".into());
             }
         }
+        let lines = ((b.y - origin.y - PAD) / ROW).round() as usize - 1;
         Layout {
             panel: Rect::from_xywh(origin.x, origin.y, WIDTH, b.y - origin.y + PAD),
             items: b.items,
+            lines: [0, lines, lines],
         }
     }
 
@@ -1318,6 +1508,8 @@ impl Weights {
             ),
         ]);
         if self.hand == Hand::Paint {
+            // A stroke with a key held lights what it is doing.
+            let mode = self.stroke.as_ref().map_or(self.brush.mode, |s| s.mode);
             b.line(
                 BrushMode::ALL
                     .into_iter()
@@ -1327,7 +1519,7 @@ impl Weights {
                         if m == BrushMode::Subtract {
                             word = "Sub".into();
                         }
-                        cell(What::Brush(m), &word, self.brush.mode == m)
+                        cell(What::Brush(m), &word, mode == m)
                     })
                     .collect(),
             );
@@ -1423,6 +1615,7 @@ impl Weights {
             What::Show(true) => "show:layer".into(),
             What::Row(i) => format!("row:{}", self.names[*i]),
             What::Add(kind) => format!("add:{kind}"),
+            What::Bounded => "bounded".into(),
             What::Wrap => "group".into(),
             What::Unwrap => "ungroup".into(),
             What::Remove => "remove".into(),
@@ -1471,6 +1664,30 @@ impl Weights {
             What::Row(i) => {
                 let prim = self.tree.get(i).map(|n| n.prim);
                 self.select(ctx, prim);
+            }
+            What::Add("curve") => {
+                let Some(curve) = Self::chosen_curve(ctx) else {
+                    ctx.session.said =
+                        Some("Select the curve to measure from, then tap + Curve".into());
+                    return Ok(());
+                };
+                self.adding = Some(self.tree.iter().map(|n| n.prim).collect());
+                self.commit(
+                    ctx,
+                    "Add curve weight".into(),
+                    WeightEdit::Add(format!("curve:{curve}")),
+                    false,
+                );
+            }
+            What::Bounded => {
+                let on = self.node().is_some_and(|n| n.bounded);
+                let what = if on { "Unbound" } else { "Bound" };
+                self.commit(
+                    ctx,
+                    format!("{what} {name}"),
+                    WeightEdit::Bounded(!on),
+                    false,
+                );
             }
             What::Add(kind) => {
                 self.adding = Some(self.tree.iter().map(|n| n.prim).collect());
@@ -1574,7 +1791,13 @@ impl Weights {
                 };
             }
             What::Normalise => self.brush.normalise = !self.brush.normalise,
-            What::Header | What::Label | What::Field(_) | What::Nudge | What::Said => {}
+            What::Field(field) => {
+                if field == Field::Radius {
+                    self.radius(ctx);
+                }
+                self.type_in(field);
+            }
+            What::Header | What::Label | What::Nudge | What::Said => {}
         }
         Ok(())
     }
@@ -1592,6 +1815,11 @@ impl Weights {
             Field::Invert => vec![("inputs:invert", value)],
             Field::FalloffMin => vec![("inputs:falloffMin", value), ("inputs:falloffMax", hi)],
             Field::FalloffMax => vec![("inputs:falloffMin", lo), ("inputs:falloffMax", value)],
+            Field::Scale(0) => vec![("inputs:scaleX", value)],
+            Field::Scale(1) => vec![("inputs:scaleY", value)],
+            Field::Scale(_) => vec![("inputs:scaleZ", value)],
+            Field::Extent(0) => vec![("inputs:extentU", value)],
+            Field::Extent(_) => vec![("inputs:extentV", value)],
             Field::Radius | Field::Flow | Field::Reach => return,
         };
         let Ok(prim) = ctx.scene.path_text(node) else {
@@ -1611,6 +1839,9 @@ impl Weights {
     /// the brush's.
     fn set_number(&mut self, ctx: &mut ToolContext<'_>, field: Field, value: f64) {
         let name = self.node_name();
+        // A plane's band runs either way through it, so one end does not
+        // push the other. Elsewhere the outer end stays the outer one.
+        let sided = self.node().is_some_and(|n| n.kind == WeightKind::Plane);
         let (lo, hi) = (self.value(Field::FalloffMin), self.value(Field::FalloffMax));
         match field {
             Field::Radius => self.brush.radius = Some(value),
@@ -1634,15 +1865,173 @@ impl Weights {
             Field::FalloffMin => self.commit(
                 ctx,
                 format!("Set falloff of {name}"),
-                WeightEdit::Falloff(value, hi.max(value)),
+                WeightEdit::Falloff(value, if sided { hi } else { hi.max(value) }),
                 true,
             ),
             Field::FalloffMax => self.commit(
                 ctx,
                 format!("Set falloff of {name}"),
-                WeightEdit::Falloff(lo.min(value), value),
+                WeightEdit::Falloff(if sided { lo } else { lo.min(value) }, value),
                 true,
             ),
+            Field::Scale(i) | Field::Extent(i) => {
+                let Some(mut shape) = self.node().map(|node| node.shape) else {
+                    return;
+                };
+                shape[usize::from(i.min(2))] = value;
+                self.commit(
+                    ctx,
+                    format!("Set {} of {name}", field.label().to_lowercase()),
+                    WeightEdit::Shape(shape),
+                    true,
+                );
+            }
+        }
+    }
+
+    /// The selected volume's shape as the panel shows it, with the number
+    /// being dragged in it.
+    fn shape(&self, node: &WeightNode) -> [f64; 3] {
+        let sized: fn(u8) -> Field = match node.kind {
+            WeightKind::Plane => Field::Extent,
+            _ => Field::Scale,
+        };
+        let axis = node.shape[2];
+        let third = match node.kind {
+            WeightKind::Plane => axis,
+            _ => self.value(sized(2)),
+        };
+        [self.value(sized(0)), self.value(sized(1)), third]
+    }
+
+    /// The path of the curve that is selected, for a weight along it.
+    fn chosen_curve(ctx: &mut ToolContext<'_>) -> Option<String> {
+        let chosen = ctx.session.selection.items().to_vec();
+        let curve = chosen.into_iter().find(|&prim| {
+            let info = ctx.scene.prim_info(prim);
+            info.is_some_and(|info| info.type_name == "BasisCurves")
+        })?;
+        ctx.scene.path_text(curve).ok()
+    }
+
+    /// Opens a field to type its number in.
+    fn type_in(&mut self, field: Field) {
+        let opened = number(self.value(field));
+        self.typing = Some(Typing {
+            field,
+            text: TextField::new(field.label(), &opened),
+            opened,
+            note: None,
+        });
+    }
+
+    /// Tab: goes on from a field to the next one the panel has, and from
+    /// the last to the first, bringing its line into view. Invert is
+    /// flipped, not typed, so it is passed over.
+    fn type_next(&mut self, pane: Rect, field: Field, back: bool) {
+        let whole = self.whole(pane);
+        let fields: Vec<(Field, f32)> = whole
+            .items
+            .iter()
+            .filter_map(|item| match item.what {
+                What::Field(f) if f != Field::Invert => Some((f, item.rect.min.y)),
+                _ => None,
+            })
+            .collect();
+        let Some(at) = fields.iter().position(|(f, _)| *f == field) else {
+            return;
+        };
+        let step = if back { fields.len() - 1 } else { 1 };
+        let (next, y) = fields[(at + step) % fields.len()];
+        let line = ((y - whole.panel.min.y - PAD - ROW) / ROW).max(0.0) as usize;
+        let [first, shown, _] = self.layout(pane).lines;
+        self.first = first.clamp((line + 1).saturating_sub(shown), line);
+        self.type_in(next);
+    }
+
+    /// A field nothing was typed in yet shows its number as it is now: an
+    /// edit made on the way to it may only just have landed.
+    fn follow_number(&mut self) {
+        let Some(typing) = &self.typing else {
+            return;
+        };
+        let field = typing.field;
+        if typing.text.all_selected()
+            && typing.text.text() == typing.opened
+            && typing.opened != number(self.value(field))
+        {
+            self.type_in(field);
+        }
+    }
+
+    /// Where the number being typed goes: under its field, or over it at
+    /// the foot of the pane.
+    fn typing_at(&self, layout: &Layout, pane: Rect) -> Option<Vec2> {
+        let typing = self.typing.as_ref()?;
+        let x = layout.panel.min.x + PAD;
+        let row = layout
+            .items
+            .iter()
+            .find(|item| item.what == What::Field(typing.field))
+            .map_or(layout.panel, |item| item.rect);
+        let tall = typing
+            .text
+            .layout(Vec2::default(), TYPING_WIDTH)
+            .panel
+            .height();
+        let y = if row.max.y + 2.0 + tall <= pane.max.y {
+            row.max.y + 2.0
+        } else {
+            (row.min.y - 2.0 - tall).max(pane.min.y)
+        };
+        Some(Vec2::new(x, y))
+    }
+
+    /// Takes the number typed, or says why it is none.
+    fn submit(&mut self, ctx: &mut ToolContext<'_>) {
+        let Some(typing) = self.typing.as_mut() else {
+            return;
+        };
+        if typing.text.text() == typing.opened {
+            // As it opened: there is nothing to take.
+            self.typing = None;
+            return;
+        }
+        let field = typing.field;
+        match field.typed(typing.text.text()) {
+            Err(why) => typing.note = Some(why),
+            Ok(value) => {
+                self.typing = None;
+                let value = self.held_to_centre(field, value);
+                if (value - self.value(field)).abs() > 1e-9 {
+                    self.set_number(ctx, field, value);
+                }
+            }
+        }
+    }
+
+    /// Ends typing because the pointer or the workspace went elsewhere: a
+    /// number that was changed is taken, and what is no number is dropped
+    /// with a word on why.
+    fn finish(&mut self, ctx: &mut ToolContext<'_>) {
+        let Some(typing) = self.typing.as_ref() else {
+            return;
+        };
+        let label = typing.field.label();
+        self.submit(ctx);
+        if let Some(why) = self.typing.take().and_then(|t| t.note) {
+            ctx.session.said = Some(format!("{label} is unchanged: {why}"));
+        }
+    }
+
+    /// A sphere measures from its centre and a curve from its line:
+    /// nothing is nearer than that. A plane has two sides.
+    fn held_to_centre(&self, field: Field, value: f64) -> f64 {
+        let sided = self.node().is_some_and(|n| n.kind == WeightKind::Plane);
+        if !sided && matches!(field, Field::FalloffMin | Field::FalloffMax) {
+            value.max(0.0)
+        } else {
+            value
         }
     }
 
@@ -1681,7 +2070,7 @@ impl Weights {
             }
         }
         let mean = if total > 0.0 { sum / total } else { 0.0 };
-        let (mode, strength) = (self.brush.mode, self.brush.strength as f32);
+        let (mode, strength) = (stroke.mode, self.brush.strength as f32);
         // A point's only influence holds it whole while rows are kept to
         // one, as the edit will author it.
         let sole = matches!(stroke.target, Target::Influence(_)) && self.brush.normalise;
@@ -1904,6 +2293,7 @@ impl Weights {
     /// it: the stroke takes what it comes to.
     fn begin_picking(&mut self, ctx: &mut ToolContext<'_>, at: Vec2, op: PickOp) {
         self.radius(ctx);
+        self.picked_before.clone_from(&self.picked);
         self.picking = Some(Picking {
             op,
             last: at,
@@ -2085,7 +2475,13 @@ impl Weights {
 
     /// Begins a stroke at a pane position, if the brush meets the mesh
     /// there.
-    fn begin_stroke(&mut self, ctx: &mut ToolContext<'_>, at: Vec2, pressure: f32) -> Result<bool> {
+    fn begin_stroke(
+        &mut self,
+        ctx: &mut ToolContext<'_>,
+        at: Vec2,
+        pressure: f32,
+        mode: BrushMode,
+    ) -> Result<bool> {
         let (Some(subject), Some(target)) = (self.subject.clone(), self.painted_target()) else {
             return Ok(false);
         };
@@ -2102,6 +2498,7 @@ impl Weights {
         self.show_target(ctx, target, &before);
         self.stroke = Some(Stroke {
             target,
+            mode,
             reach: vec![0.0; before.len()],
             mean: vec![0.0; before.len()],
             before,
@@ -2185,11 +2582,26 @@ impl Weights {
         }
     }
 
+    /// Scrolls the list at `at`, or the panel's own lines when some are
+    /// out of sight and it is over no longer list.
     fn scroll(&mut self, layout: &Layout, at: Vec2, rows: i64) {
-        let over_joints = layout
-            .items
-            .iter()
-            .any(|i| matches!(i.what, What::Influence(_)) && i.rect.contains(at));
+        let over = |list: fn(&What) -> bool| {
+            layout
+                .items
+                .iter()
+                .any(|i| list(&i.what) && i.rect.contains(at))
+        };
+        let over_joints = over(|what| matches!(what, What::Influence(_)));
+        let list = if over_joints {
+            self.influences.len() > INFLUENCE_ROWS
+        } else {
+            self.tree.len() > TREE_ROWS && over(|what| matches!(what, What::Row(_)))
+        };
+        if layout.cut() && !list {
+            let [_, shown, all] = layout.lines;
+            self.first = dock::scrolled(self.first, rows, all, shown);
+            return;
+        }
         let moved = |top: usize, count: usize, shown: usize| {
             ((top as i64 + rows).max(0) as usize).min(count.saturating_sub(shown))
         };
@@ -2200,8 +2612,36 @@ impl Weights {
         }
     }
 
+    /// The number being typed, over the panel.
+    fn draw_typing(&self, list: &mut DrawList, layout: &Layout, pane: Rect) {
+        let (Some(typing), Some(at)) = (&self.typing, self.typing_at(layout, pane)) else {
+            return;
+        };
+        let field = typing.text.layout(at, TYPING_WIDTH);
+        list.rect(field.panel, 8.0, PLATE, theme::LINE, LAYER + 5);
+        typing.text.draw(list, &field, LAYER + 6);
+        if let Some(note) = &typing.note {
+            let width = field.panel.width();
+            let text = font::fit(note, width - 90.0, 12.0);
+            let x = field.panel.max.x - 8.0 - font::width(&text, 12.0);
+            list.text(
+                Vec2::new(x, field.panel.min.y + 5.0),
+                12.0,
+                WARN,
+                &text,
+                LAYER + 8,
+            );
+        }
+    }
+
     fn draw_panel(&self, list: &mut DrawList, layout: &Layout) {
         list.rect(layout.panel, 8.0, theme::PANEL, theme::NONE, LAYER);
+        let [first, shown, all] = layout.lines;
+        let rows = Rect {
+            min: Vec2::new(layout.panel.min.x, layout.panel.min.y + PAD + ROW),
+            max: Vec2::new(layout.panel.max.x + 2.0, layout.panel.max.y - PAD),
+        };
+        dock::bar(list, rows, first, shown, all, LAYER + 3);
         for item in &layout.items {
             let r = item.rect;
             let text_at = Vec2::new(r.min.x + 8.0 + item.indent, r.min.y + 4.0);
@@ -2256,7 +2696,13 @@ impl Weights {
     /// The selected volume's two shells: fully on within the first, off
     /// beyond the second.
     fn draw_guides(&self, ctx: &mut ToolContext<'_>, list: &mut DrawList) {
-        let Some(node) = self.node().filter(|n| n.volume) else {
+        // A curve's shell runs along its curve, whose points the scene does
+        // not give: the panel names the curve instead of a ring being drawn
+        // where the curve is not.
+        let Some(node) = self
+            .node()
+            .filter(|n| n.volume && n.kind != WeightKind::Curve)
+        else {
             return;
         };
         let Ok(frame) = ctx.scene.control_frame(node.prim) else {
@@ -2266,8 +2712,12 @@ impl Weights {
             (self.value(Field::FalloffMin), SHELL_IN),
             (self.value(Field::FalloffMax), SHELL_OUT),
         ];
+        let node = WeightNode {
+            shape: self.shape(node),
+            ..node.clone()
+        };
         for (distance, color) in shells {
-            for line in shell(node, distance) {
+            for line in shell(&node, distance) {
                 let points: Vec<Vec2> = line
                     .iter()
                     .filter_map(|p| ctx.view.project(math::transform_point(&frame.world, *p)))
@@ -2545,6 +2995,15 @@ impl Tool for Weights {
             self.close(ctx);
             return Ok(true);
         }
+        // The keys that grow and shrink a selection, which are the
+        // subsets' while no points are taken here.
+        if command == "weights.grow" || command == "weights.shrink" {
+            if self.subject.is_none() || ctx.session.workspace != WORKSPACE || !self.nudges() {
+                return Ok(false);
+            }
+            self.act(ctx, What::Ring(command == "weights.shrink"))?;
+            return Ok(true);
+        }
         // Escape drops the outline being drawn and leaves the lasso armed.
         if command == "gizmo.cancel" {
             return Ok(self.lasso.cancel());
@@ -2570,7 +3029,8 @@ impl Tool for Weights {
                 self.cursor = None;
                 self.rim.clear();
                 let lassoing = self.selects() && self.lasso.armed;
-                if self.brushing() && !lassoing && !layout.panel.contains(*position) {
+                let panelled = layout.panel.contains(*position) || ctx.over_panel(*position);
+                if self.brushing() && !lassoing && !panelled {
                     self.radius(ctx);
                     self.dab(ctx, *position, 0.0);
                 }
@@ -2581,6 +3041,20 @@ impl Tool for Weights {
                 device,
                 modifiers,
             } => {
+                if let Some(at) = self.typing_at(&layout, pane) {
+                    let field = self
+                        .typing
+                        .as_ref()
+                        .map(|t| t.text.layout(at, TYPING_WIDTH).panel);
+                    if field.is_some_and(|field| field.contains(*position)) {
+                        return Ok(true);
+                    }
+                }
+                // A tap off the panel only puts the field away: it is not
+                // also a dab of the brush.
+                if self.put_away.take() == Some(*position) && !layout.panel.contains(*position) {
+                    return Ok(true);
+                }
                 if layout.panel.contains(*position) {
                     let hit = layout
                         .items
@@ -2593,11 +3067,18 @@ impl Tool for Weights {
                     }
                     return Ok(true);
                 }
+                // A tap on another tool's panel is that tool's.
+                if ctx.over_panel(*position) {
+                    return Ok(false);
+                }
                 if self.selects() {
                     let op = self.pick_op(device, modifiers);
                     return Ok(self.pick_tap(ctx, *position, op));
                 }
-                if !self.paints() || !self.begin_stroke(ctx, *position, pressed(device, 1.0))? {
+                let mode = self.brush_mode(device, modifiers);
+                if !self.paints()
+                    || !self.begin_stroke(ctx, *position, pressed(device, 1.0), mode)?
+                {
                     return Ok(false);
                 }
                 self.end_stroke(ctx);
@@ -2607,7 +3088,12 @@ impl Tool for Weights {
                 if !layout.panel.contains(*position) {
                     return Ok(false);
                 }
-                self.wheel -= lines * 3.0;
+                let shown = if layout.cut() {
+                    layout.lines[1]
+                } else {
+                    INFLUENCE_ROWS
+                };
+                self.wheel -= lines * wheel_step(shown);
                 let whole = self.wheel.trunc();
                 self.wheel -= whole;
                 self.scroll(&layout, *position, whole as i64);
@@ -2620,6 +3106,8 @@ impl Tool for Weights {
                 buttons,
             } => {
                 let at = point.position;
+                self.lasso.rest();
+                self.put_away = None;
                 if buttons.tertiary && !modifiers.alt && self.nudges() {
                     return self.begin_nudge(ctx, at, modifiers.shift);
                 }
@@ -2639,6 +3127,7 @@ impl Tool for Weights {
                         // them.
                         Some(What::Header) | Some(What::Label) | None => PanelDrag::Move(
                             Vec2::new(at.x - layout.panel.min.x, at.y - layout.panel.min.y),
+                            self.corner,
                         ),
                         Some(What::Field(field)) => {
                             if field == Field::Radius {
@@ -2655,19 +3144,27 @@ impl Tool for Weights {
                                 start,
                                 value: start,
                                 span,
+                                reach: self.reach,
                             }
                         }
                         Some(What::Row(_)) | Some(What::Influence(_)) => PanelDrag::Scroll {
                             from: at.y,
                             tree: self.tree_top,
                             joints: self.joints_top,
+                            lines: layout.lines[0],
+                        },
+                        _ if layout.cut() => PanelDrag::Scroll {
+                            from: at.y,
+                            tree: self.tree_top,
+                            joints: self.joints_top,
+                            lines: layout.lines[0],
                         },
                         _ => PanelDrag::Idle,
                     });
                     return Ok(true);
                 }
                 // A drag begun on another tool's panel is that tool's.
-                let elsewhere = ctx.session.panels.iter().any(|panel| panel.contains(at));
+                let elsewhere = ctx.over_panel(at);
                 if buttons.tertiary || elsewhere || !self.brushing() {
                     return Ok(false);
                 }
@@ -2688,7 +3185,8 @@ impl Tool for Weights {
                     self.begin_picking(ctx, at, op);
                     return Ok(true);
                 }
-                self.begin_stroke(ctx, at, pressed(device, point.pressure))
+                let mode = self.brush_mode(device, modifiers);
+                self.begin_stroke(ctx, at, pressed(device, point.pressure), mode)
             }
             Gesture::Drag { point, device } | Gesture::DragEnd { point, device } => {
                 let ended = matches!(gesture, Gesture::DragEnd { .. });
@@ -2732,7 +3230,7 @@ impl Tool for Weights {
                     return Ok(false);
                 };
                 match drag {
-                    PanelDrag::Move(grip) => {
+                    PanelDrag::Move(grip, _) => {
                         let x = (at.x - grip.x - pane.min.x)
                             .clamp(0.0, (pane.width() - WIDTH).max(0.0));
                         let y = (at.y - grip.y - pane.min.y)
@@ -2744,21 +3242,18 @@ impl Tool for Weights {
                         from,
                         start,
                         span,
+                        reach,
                         ..
                     } => {
-                        let mut value = field.dragged(start, at.x - from, span);
-                        // A sphere measures from its centre: nothing is
-                        // nearer than that.
-                        let sphere = self.node().is_some_and(|n| n.kind != WeightKind::Plane);
-                        if sphere && matches!(field, Field::FalloffMin | Field::FalloffMax) {
-                            value = value.max(0.0);
-                        }
+                        let value = field.dragged(start, at.x - from, span);
+                        let value = self.held_to_centre(field, value);
                         self.drag = Some(PanelDrag::Number {
                             field,
                             from,
                             start,
                             value,
                             span,
+                            reach,
                         });
                         if field == Field::Reach {
                             // The selection's reach follows the drag.
@@ -2776,9 +3271,15 @@ impl Tool for Weights {
                             }
                         }
                     }
-                    PanelDrag::Scroll { from, tree, joints } => {
+                    PanelDrag::Scroll {
+                        from,
+                        tree,
+                        joints,
+                        lines,
+                    } => {
                         self.tree_top = tree;
                         self.joints_top = joints;
+                        self.first = lines;
                         let rows = ((from - at.y) / ROW).round() as i64;
                         self.scroll(&layout, Vec2::new(at.x, from), rows);
                     }
@@ -2790,17 +3291,44 @@ impl Tool for Weights {
                 Ok(true)
             }
             Gesture::Cancel => {
-                if matches!(self.drag, Some(PanelDrag::Number { .. })) {
-                    let _ = ctx.scene.set_overrides(&[]);
+                let drag = self.drag.take();
+                let dragged = drag.is_some();
+                match drag {
+                    Some(PanelDrag::Number { reach, .. }) => {
+                        let _ = ctx.scene.set_overrides(&[]);
+                        self.reach = reach;
+                        self.soft_stale = true;
+                    }
+                    Some(PanelDrag::Move(_, corner)) => self.corner = corner,
+                    Some(PanelDrag::Scroll {
+                        tree,
+                        joints,
+                        lines,
+                        ..
+                    }) => {
+                        self.tree_top = tree;
+                        self.joints_top = joints;
+                        self.first = lines;
+                    }
+                    Some(PanelDrag::Idle) | None => {}
+                }
+                let picking = self.picking.take().is_some();
+                if picking && self.picked_before.len() == self.picked.len() {
+                    self.picked = std::mem::take(&mut self.picked_before);
+                    self.picked_count = self.picked.iter().filter(|p| **p).count();
+                    self.picked_stamp += 1;
+                    self.soft_stale = true;
                 }
                 let had = [
                     self.stroke.take().is_some(),
-                    self.drag.take().is_some(),
+                    dragged,
                     self.nudge.take().is_some(),
-                    self.picking.take().is_some(),
+                    picking,
                     self.lasso.cancel(),
                 ]
                 .contains(&true);
+                // No more of the drag comes after this.
+                self.lasso.rest();
                 self.stale = true;
                 Ok(had)
             }
@@ -2823,7 +3351,15 @@ impl Tool for Weights {
             return Ok(());
         }
         self.refresh_soft(ctx);
+        // The panel shows the brush's own radius from the first.
+        self.radius(ctx);
+        self.kept = [
+            viewport.notch,
+            viewport.show_pucks.then(|| dock::pucks(viewport)),
+        ];
+        self.follow_number();
         let layout = self.layout(viewport.rect);
+        self.first = layout.lines[0];
         let mut list = std::mem::take(&mut viewport.editor_overlay);
         self.draw_guides(ctx, &mut list);
         if self.selects() {
@@ -2835,9 +3371,14 @@ impl Tool for Weights {
         }
         self.lasso.draw(&mut list, Lasso::LAYER);
         self.draw_panel(&mut list, &layout);
+        self.draw_typing(&mut list, &layout, viewport.rect);
         self.draw_nudge(&mut list);
         viewport.editor_overlay = list;
         viewport.claims.push(layout.panel);
+        if let (Some(typing), Some(at)) = (&self.typing, self.typing_at(&layout, viewport.rect)) {
+            let field = typing.text.layout(at, TYPING_WIDTH);
+            viewport.claims.push(field.panel);
+        }
         ctx.session.mesh_panel_rect = Some(layout.panel);
         if self.brushing() {
             // A tap on the mesh is a dab; one off it still picks.
@@ -2846,6 +3387,49 @@ impl Tool for Weights {
         // With points taken the middle button nudges and does not pan.
         viewport.middle_claim |= self.nudges();
         Ok(())
+    }
+
+    fn wants_text(&self) -> bool {
+        self.typing.is_some()
+    }
+
+    fn leave(&mut self, ctx: &mut ToolContext<'_>, position: Option<Vec2>) {
+        self.put_away = None;
+        if self.typing.is_none() {
+            return;
+        }
+        let pane = ctx.view.rect;
+        let field = self.typing_at(&self.layout(pane), pane).and_then(|at| {
+            let typing = self.typing.as_ref()?;
+            Some(typing.text.layout(at, TYPING_WIDTH).panel)
+        });
+        let on_it = position.zip(field).is_some_and(|(at, f)| f.contains(at));
+        if !on_it {
+            self.finish(ctx);
+            self.put_away = position;
+        }
+    }
+
+    fn on_text(&mut self, ctx: &mut ToolContext<'_>, input: &TextInput) -> Result<bool> {
+        let Some(typing) = self.typing.as_mut() else {
+            return Ok(false);
+        };
+        if matches!(input, TextInput::Complete | TextInput::Previous) {
+            // Tab takes the number and goes on, and Shift+Tab back, unless
+            // it is none.
+            let field = typing.field;
+            self.submit(ctx);
+            if self.typing.is_none() {
+                self.type_next(ctx.view.rect, field, matches!(input, TextInput::Previous));
+            }
+            return Ok(true);
+        }
+        match typing.text.apply(input) {
+            TextOutcome::Editing => typing.note = None,
+            TextOutcome::Submitted(_) => self.submit(ctx),
+            TextOutcome::Cancelled => self.typing = None,
+        }
+        Ok(true)
     }
 }
 
@@ -3189,6 +3773,309 @@ mod tests {
     }
 
     #[test]
+    fn shift_smooths_and_ctrl_takes_away_for_one_stroke() {
+        let mut r = Rig::open();
+        r.tap("add:painted");
+        r.aim(0.0);
+        let stroke = |r: &mut Rig, shift: bool, ctrl: bool| {
+            let modifiers = Modifiers {
+                shift,
+                ctrl,
+                ..Modifiers::default()
+            };
+            assert!(r.gesture(Gesture::DragBegin {
+                device: PointerDevice::Mouse,
+                point: Rig::point(ON_MESH, 1.0),
+                modifiers,
+                buttons: Default::default(),
+            }));
+            let mode = r.tool.stroke.as_ref().unwrap().mode;
+            r.gesture(Gesture::DragEnd {
+                device: PointerDevice::Mouse,
+                point: Rig::point(ON_MESH, 1.0),
+            });
+            r.frame();
+            mode
+        };
+        assert_eq!(stroke(&mut r, false, false), BrushMode::Add);
+        let added = r.tool.field[0];
+        assert_eq!(stroke(&mut r, true, false), BrushMode::Smooth);
+        assert_eq!(stroke(&mut r, false, true), BrushMode::Subtract);
+        assert!(r.tool.field[0] < added);
+        assert_eq!(r.tool.brush.mode, BrushMode::Add, "the panel's stays");
+        r.tap("brush:subtract");
+        assert_eq!(stroke(&mut r, false, true), BrushMode::Add);
+    }
+
+    #[test]
+    fn a_tap_on_a_number_types_it() {
+        let mut r = Rig::open();
+        r.tap("add:sphere");
+        let depth = r.session.history.undo_depth();
+        let text = |r: &mut Rig, input: TextInput| {
+            let (mut ctx, tool) = r.ctx();
+            assert!(tool.on_text(&mut ctx, &input).unwrap());
+            r.frame();
+        };
+        r.tap("field:falloff_max");
+        assert!(r.tool.wants_text());
+        text(&mut r, TextInput::Insert("wide".into()));
+        text(&mut r, TextInput::Submit);
+        assert!(r.tool.wants_text(), "no number: it says so and waits");
+        assert!(r.tool.typing.as_ref().unwrap().note.is_some());
+        text(&mut r, TextInput::SelectAll);
+        text(&mut r, TextInput::Insert("4.25".into()));
+        text(&mut r, TextInput::Submit);
+        assert!(!r.tool.wants_text());
+        assert_eq!(r.tool.value(Field::FalloffMax), 4.25);
+        assert_eq!(r.session.history.undo_depth(), depth + 1);
+        // Escape leaves the number as it was.
+        r.tap("field:strength");
+        text(&mut r, TextInput::Insert("3".into()));
+        text(&mut r, TextInput::Cancel);
+        assert_eq!(r.tool.value(Field::Strength), 1.0);
+        assert_eq!(r.session.history.undo_depth(), depth + 1);
+        // What is typed is held to what a drag can reach.
+        assert_eq!(Field::Flow.typed("7"), Ok(1.0));
+        assert!(Field::Flow.typed("inf").is_err());
+    }
+
+    #[test]
+    fn tab_goes_from_number_to_number() {
+        let mut r = Rig::open();
+        r.tap("add:sphere");
+        let depth = r.session.history.undo_depth();
+        let text = |r: &mut Rig, input: TextInput| {
+            let (mut ctx, tool) = r.ctx();
+            assert!(tool.on_text(&mut ctx, &input).unwrap());
+            r.frame();
+        };
+        let at = |r: &Rig| r.tool.typing.as_ref().map(|t| t.field);
+        // Every number in turn, Invert passed over, and round to the first;
+        // going past them changes nothing.
+        r.tap("field:strength");
+        let mut met = vec![];
+        loop {
+            met.push(at(&r).unwrap());
+            text(&mut r, TextInput::Complete);
+            assert!(r.tool.typing.as_ref().unwrap().text.all_selected());
+            if at(&r) == Some(met[0]) {
+                break;
+            }
+        }
+        for field in [Field::FalloffMin, Field::FalloffMax, Field::Scale(2)] {
+            assert!(met.contains(&field), "{met:?}");
+        }
+        assert!(!met.contains(&Field::Invert));
+        assert_eq!(r.session.history.undo_depth(), depth);
+        // What is typed is taken on the way, and the field gone on to
+        // shows what that made of its own number.
+        r.tap("field:falloff_min");
+        text(&mut r, TextInput::Insert("30".into()));
+        text(&mut r, TextInput::Complete);
+        assert_eq!(r.tool.value(Field::FalloffMin), 30.0);
+        assert_eq!(at(&r), Some(Field::FalloffMax));
+        assert_eq!(r.tool.typing.as_ref().unwrap().text.text(), "30.000");
+        assert_eq!(r.session.history.undo_depth(), depth + 1);
+        // Shift+Tab goes back, round from the first to the last.
+        text(&mut r, TextInput::Previous);
+        assert_eq!(at(&r), Some(Field::FalloffMin));
+        let there = met.iter().position(|f| *f == Field::FalloffMin).unwrap();
+        for n in 1..=met.len() {
+            text(&mut r, TextInput::Previous);
+            let before = (there + met.len() - n) % met.len();
+            assert_eq!(at(&r), Some(met[before]));
+        }
+        text(&mut r, TextInput::Complete);
+        // What is no number is not left behind.
+        text(&mut r, TextInput::Insert("wide".into()));
+        text(&mut r, TextInput::Complete);
+        assert_eq!(at(&r), Some(Field::FalloffMax));
+        assert!(r.tool.typing.as_ref().unwrap().note.is_some());
+        // In a pane too short for the panel the next line comes into view.
+        text(&mut r, TextInput::Cancel);
+        r.view.rect = Rect::from_xywh(0.0, 0.0, 700.0, 170.0);
+        r.tool.type_in(Field::Strength);
+        for _ in 0..met.len() {
+            let (mut ctx, tool) = r.ctx();
+            tool.on_text(&mut ctx, &TextInput::Complete).unwrap();
+            let field = at(&r).unwrap();
+            let layout = r.tool.layout(r.view.rect);
+            assert!(layout.cut());
+            assert!(
+                layout.items.iter().any(|i| i.what == What::Field(field)),
+                "{field:?} is out of sight"
+            );
+        }
+    }
+
+    #[test]
+    fn a_volume_has_its_shape_typed_and_a_plane_its_bounds() {
+        let mut r = Rig::open();
+        let number = |r: &mut Rig, field: &str, number: &str| {
+            r.tap(field);
+            for input in [TextInput::Insert(number.into()), TextInput::Submit] {
+                let (mut ctx, tool) = r.ctx();
+                assert!(tool.on_text(&mut ctx, &input).unwrap());
+            }
+            r.frame();
+        };
+        r.tap("add:sphere");
+        assert!(r.tool.target(PANE, "field:extent_u").is_none());
+        number(&mut r, "field:scale_y", "2.5");
+        assert_eq!(r.tool.value(Field::Scale(1)), 2.5);
+        assert_eq!(r.tool.value(Field::Scale(0)), 1.0, "the others stay");
+        r.tap("add:plane");
+        assert!(r.tool.target(PANE, "field:scale_y").is_none());
+        let axis = r.tool.node().unwrap().shape[2];
+        // On above and off below: neither end pushes the other.
+        number(&mut r, "field:falloff_min", "3");
+        number(&mut r, "field:falloff_max", "-3");
+        assert_eq!(r.tool.value(Field::FalloffMin), 3.0);
+        assert_eq!(r.tool.value(Field::FalloffMax), -3.0);
+        number(&mut r, "field:extent_v", "0.5");
+        assert_eq!(r.tool.value(Field::Extent(1)), 0.5);
+        assert_eq!(r.tool.node().unwrap().shape[2], axis, "its axis stays");
+        let depth = r.session.history.undo_depth();
+        r.tap("bounded");
+        assert!(r.tool.node().unwrap().bounded);
+        r.tap("bounded");
+        assert!(!r.tool.node().unwrap().bounded);
+        assert_eq!(r.session.history.undo_depth(), depth + 2);
+    }
+
+    #[test]
+    fn a_curve_weight_is_made_from_the_selected_curve() {
+        let mut r = Rig::open();
+        let had = r.tool.tree.len();
+        r.tap("add:curve");
+        assert_eq!(r.tool.tree.len(), had);
+        let said = r.session.said.take().unwrap_or_default();
+        assert!(said.contains("Select the curve"), "{said}");
+        let made = Command::DefinePrim {
+            path: "/tip".into(),
+            type_name: "BasisCurves".into(),
+        };
+        r.scene
+            .apply(&Transaction {
+                label: "Make a curve".into(),
+                commands: vec![made],
+            })
+            .unwrap();
+        let curve = r.scene.path_id("/tip").unwrap();
+        r.session.selection.apply(SelectMode::Replace, &[curve]);
+        r.tap("add:curve");
+        let node = r.tool.node().expect("it is made and shown");
+        assert_eq!(node.kind, WeightKind::Curve);
+        assert!(node.volume);
+    }
+
+    #[test]
+    fn a_number_typed_is_taken_by_a_click_away() {
+        let mut r = Rig::open();
+        r.tap("add:sphere");
+        let depth = r.session.history.undo_depth();
+        let typed = |r: &mut Rig, number: &str| {
+            r.tap("field:falloff_max");
+            let (mut ctx, tool) = r.ctx();
+            tool.on_text(&mut ctx, &TextInput::SelectAll).unwrap();
+            let number = TextInput::Insert(number.into());
+            tool.on_text(&mut ctx, &number).unwrap();
+        };
+        // As the host has it: every tool leaves, then the tap goes round.
+        let click = |r: &mut Rig, at: Vec2| {
+            let (mut ctx, tool) = r.ctx();
+            tool.leave(&mut ctx, Some(at));
+            r.gesture(Gesture::Tap {
+                device: PointerDevice::Mouse,
+                position: at,
+                modifiers: Modifiers::default(),
+            })
+        };
+        typed(&mut r, "9.25");
+        let away = Vec2::new(PANE.max.x - 5.0, PANE.max.y - 5.0);
+        assert!(click(&mut r, away), "it only puts the field away");
+        r.frame();
+        assert!(!r.tool.wants_text());
+        assert_eq!(r.tool.value(Field::FalloffMax), 9.25);
+        assert_eq!(r.session.history.undo_depth(), depth + 1);
+        // A click on another number takes this one and opens that.
+        typed(&mut r, "5.5");
+        let other = r.at("field:falloff_min");
+        assert!(click(&mut r, other));
+        r.frame();
+        assert!(r.tool.wants_text());
+        assert_eq!(r.tool.value(Field::FalloffMax), 5.5);
+        // What is no number is dropped, and the app says so.
+        typed(&mut r, "wide");
+        click(&mut r, away);
+        assert_eq!(r.tool.value(Field::FalloffMax), 5.5);
+        let said = r.session.said.take().unwrap();
+        assert!(said.contains("is unchanged"), "{said}");
+        // Untouched, it closes with no step.
+        r.frame();
+        r.tap("field:falloff_max");
+        click(&mut r, away);
+        assert_eq!(r.session.history.undo_depth(), depth + 2);
+    }
+
+    #[test]
+    fn a_pane_too_short_for_the_panel_scrolls_it_under_its_header() {
+        let mut r = Rig::open();
+        r.tap("add:painted");
+        let short = Rect::from_xywh(0.0, 0.0, 900.0, 180.0);
+        let layout = r.tool.layout(short);
+        assert!(layout.panel.max.y <= short.max.y && layout.panel.min.y >= 0.0);
+        assert!(layout.cut());
+        assert!(r.tool.target(short, "field:flow").is_none());
+        r.view.rect = short;
+        let over = Vec2::new(layout.panel.min.x + 20.0, layout.panel.max.y - 20.0);
+        assert!(r.gesture(Gesture::Scroll {
+            position: over,
+            lines: -20.0,
+        }));
+        assert!(r.tool.target(short, "field:flow").is_some());
+        assert!(r.tool.target(short, "header").is_some());
+        // A pane it fits in shows all of it.
+        assert!(!r.tool.layout(PANE).cut());
+    }
+
+    #[test]
+    fn escape_puts_the_panel_the_reach_and_the_points_back() {
+        let mut r = Rig::open();
+        r.tap("add:painted");
+        r.tap("select");
+        r.aim(0.0);
+        let begin = |r: &mut Rig, at: Vec2| {
+            assert!(r.gesture(Gesture::DragBegin {
+                device: PointerDevice::Mouse,
+                point: Rig::point(at, 1.0),
+                modifiers: Modifiers::default(),
+                buttons: Default::default(),
+            }));
+            r.gesture(Gesture::Drag {
+                device: PointerDevice::Mouse,
+                point: Rig::point(Vec2::new(at.x + 60.0, at.y + 30.0), 1.0),
+            });
+        };
+        begin(&mut r, ON_MESH);
+        assert!(r.tool.picked_count > 0);
+        assert!(r.gesture(Gesture::Cancel));
+        assert_eq!(r.tool.picked_count, 0);
+        let (reach, corner) = (r.tool.reach, r.tool.corner);
+        let at = r.at("field:reach");
+        begin(&mut r, at);
+        assert_ne!(r.tool.reach, reach);
+        assert!(r.gesture(Gesture::Cancel));
+        assert_eq!(r.tool.reach, reach);
+        let at = r.at("header");
+        begin(&mut r, at);
+        assert_ne!(r.tool.corner, corner);
+        assert!(r.gesture(Gesture::Cancel));
+        assert_eq!(r.tool.corner, corner);
+    }
+
+    #[test]
     fn a_stroke_off_the_mesh_or_on_a_handle_is_left_to_the_other_tools() {
         let mut r = Rig::open();
         r.tap("add:painted");
@@ -3197,6 +4084,11 @@ mod tests {
         r.session.over_handle = true;
         assert!(!r.drag(PointerDevice::Mouse, ON_MESH, ON_MESH, 1.0));
         r.session.over_handle = false;
+        // Nor is it painted through another tool's panel.
+        let panel = Rect::from_xywh(ON_MESH.x - 9.0, ON_MESH.y - 9.0, 18.0, 18.0);
+        r.session.panels.push(panel);
+        assert!(!r.drag(PointerDevice::Mouse, ON_MESH, ON_MESH, 1.0));
+        r.session.panels.retain(|p| *p != panel);
         // With the brush put down the mesh is not painted either.
         r.tap("paint");
         assert!(r.says("paint=off"));
@@ -3723,6 +4615,23 @@ mod tests {
         // The next drag is an outline again.
         assert!(r.trace(&outline, false));
         assert_eq!(r.picked(), [2, 3, 4]);
+        // Escape in the app ends the drag as well, so its end never comes.
+        // The first drag after it does what it is dragged on for.
+        r.gesture(Gesture::DragBegin {
+            device: PointerDevice::Mouse,
+            point: Rig::point(outline[0], 1.0),
+            modifiers: Modifiers::default(),
+            buttons: Default::default(),
+        });
+        r.gesture(Gesture::Drag {
+            device: PointerDevice::Mouse,
+            point: Rig::point(outline[1], 1.0),
+        });
+        assert!(r.command("gizmo.cancel").unwrap());
+        r.gesture(Gesture::Cancel);
+        let reach = r.tool.value(Field::Reach);
+        r.pull("field:reach", 40.0);
+        assert_ne!(r.tool.value(Field::Reach), reach);
     }
 
     #[test]
@@ -3820,6 +4729,36 @@ mod tests {
     }
 
     #[test]
+    fn in_a_small_window_the_panel_keeps_off_the_edits_box_and_the_pucks() {
+        let mut r = Rig::new();
+        r.command("weights.open.0").unwrap();
+        r.tool.home = Some(Vec2::new(580.0, 40.0));
+        let mut viewport = Viewport::new(Box::new(NullRenderer::new(900, 460)), 900, 460);
+        let edits = Rect::from_xywh(700.0, 0.0, 200.0, 80.0);
+        viewport.notch = Some(edits);
+        let mut ctx = ToolContext {
+            session: &mut r.session,
+            scene: &mut r.scene,
+            view: &r.view,
+        };
+        r.tool.draw(&mut ctx, &mut viewport).unwrap();
+        let panel = viewport.claims[0];
+        let pucks = dock::pucks(&viewport);
+        assert!(panel.min.y >= edits.max.y, "{panel:?}");
+        assert!(panel.max.y <= pucks.min.y, "{panel:?} {pucks:?}");
+        // Put somewhere by hand it stays there.
+        r.tool.corner = Some(Vec2::new(580.0, 10.0));
+        viewport.claims.clear();
+        let mut ctx = ToolContext {
+            session: &mut r.session,
+            scene: &mut r.scene,
+            view: &r.view,
+        };
+        r.tool.draw(&mut ctx, &mut viewport).unwrap();
+        assert_eq!(viewport.claims[0].min, Vec2::new(580.0, 10.0));
+    }
+
+    #[test]
     fn the_panel_opens_clear_of_the_mesh_and_stays_where_it_is_moved_to() {
         let mut r = Rig::new();
         // The eye is moved until the ribbon's middle is where the panel
@@ -3847,6 +4786,10 @@ mod tests {
         r.command("weights.open.0").unwrap();
         let moved = r.frame().claims[0];
         assert_ne!(moved.min, panel.min);
+        // Its own panel does not send it on when it is opened again.
+        r.session.panels.push(moved);
+        r.command("weights.open.0").unwrap();
+        assert_eq!(r.frame().claims[0].min, moved.min);
         // Moved by its header it stays there, also when opened again.
         let header = r.at("header");
         assert!(r.drag(

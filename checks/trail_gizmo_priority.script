@@ -4,8 +4,8 @@
 #         --script checks/trail_gizmo_priority.script
 #
 # The ball's Move control rolls along x, so its trail runs under the
-# gizmo's x arrow: with the playhead on 1025 the gizmo is at 800,434 and the
-# trail's dot for 1029 at 819,437, on the arrow. A drag from there moves the
+# gizmo's x arrow: with the playhead on 1025 the gizmo is at 800,426 and the
+# trail's dot for 1029 at 819,429, on the arrow. A drag from there moves the
 # control along x at the playhead and leaves the knot at 1029 unkeyed.
 
 wait 20
@@ -19,7 +19,7 @@ command onion_skin.step.more
 command onion_skin.step.more
 command onion_skin.trails
 wait 80
-expect tool gizmo centre=800,434
+expect tool gizmo centre=800,426
 expect tool onion_skin trails=on dots=17 edit=none
 expect keys 1001 1049
 
@@ -31,7 +31,7 @@ expect tool onion_skin drag=off
 move 0.5369 0.551
 release 0.5369 0.551
 wait 20
-expect tool gizmo drag=none centre=839,440
+expect tool gizmo drag=none centre=839,433
 expect tool onion_skin edit=none
 expect keys 1001 1025 1049
 expect value Move avars:tx 5.36 0.05

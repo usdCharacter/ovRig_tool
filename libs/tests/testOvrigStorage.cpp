@@ -578,6 +578,32 @@ TestFiles(ovrig_storage_t *storage, const fs::path &scratch)
               ovrig_storage_request_entry_count(drive) > 0,
           "a drive root lists");
     ovrig_storage_request_release(drive);
+
+    // Other programs leave files named after a device, which open as the
+    // device and fail the backend's stat. The rest of the directory lists.
+    const fs::path odd = scratch / "odd";
+    fs::create_directories(odd);
+    WriteFile(odd / "beside.usda", "#usda 1.0\n");
+    // The \\?\ prefix keeps Windows from reading the name as the device.
+    fs::path device(L"\\\\?\\" +
+                    fs::absolute(odd).make_preferred().native());
+    device /= "nul";
+    WriteFile(device, "x");
+    ovrig_storage_request_t *listed = nullptr;
+    bool beside = false;
+    if (ovrig_storage_list(storage, Str(Utf8(odd)), &listed) == OVRIG_OK &&
+        Wait(listed) == OVRIG_OK) {
+        for (uint32_t i = 0; i < ovrig_storage_request_entry_count(listed);
+             ++i) {
+            ovrig_storage_entry_t entry = {};
+            ovrig_storage_request_entry(listed, i, &entry);
+            beside = beside || Text(entry.name) == "beside.usda";
+        }
+    }
+    Check(beside, "a file named nul does not hide the files beside it");
+    ovrig_storage_request_release(listed);
+    std::error_code gone;
+    fs::remove(device, gone); // by this name only; the scratch goes after
 #endif
 
     // Roots: the local ones come first.

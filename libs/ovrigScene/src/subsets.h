@@ -36,15 +36,14 @@ struct SubsetInfo {
 // The mesh's active subsets, in child order.
 std::vector<SubsetInfo> ReadSubsets(const UsdPrim &mesh, UsdTimeCode time);
 
-// Values match ovrig_subset_op_t; a rename is a copy and then a delete.
+// Values match ovrig_subset_op_t.
 enum SubsetOp {
     SubsetCreate,
     SubsetSetIndices,
     SubsetRename,
     SubsetDelete,
     SubsetSetFamily,
-    SubsetSetFamilyType,
-    SubsetCopy
+    SubsetSetFamilyType
 };
 
 struct SubsetEdit {
@@ -60,7 +59,8 @@ SdfPath SubsetEditPath(const UsdPrim &mesh, const SubsetEdit &edit);
 
 // Authors the edit in the stage's edit target, whose layer is `layer`.
 // False with `why` when it cannot be done; the caller restores the spec
-// then.
+// then. A rename is only checked: the caller gives the spec its new name
+// where it stands.
 bool ApplySubsetEdit(const UsdPrim &mesh, const SdfLayerHandle &layer,
                      const SubsetEdit &edit, std::string *why);
 

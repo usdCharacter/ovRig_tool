@@ -17,8 +17,13 @@
 //! switch button steps its attribute to the next named value, keyed in the
 //! animate workspace. Buttons whose controls are all selected light up.
 //! Zero Ctrls clears the authored pose of the selected controls (the whole
-//! rig when none is selected) as one undo step, and Ctrl Vis hides or shows
+//! rig when none is selected), their keys over the whole timeline with it,
+//! as one undo step, and says how much that was. Ctrl Vis hides or shows
 //! the rig's controls, ticked while they show.
+//!
+//! A name too long for its button is drawn smaller, and the button wider
+//! where there is room beside it; under the pointer a button says its whole
+//! name and what it selects. The wheel over a tab scales the tab.
 //!
 //! P shows or hides the picker.
 //!
@@ -26,7 +31,7 @@
 
 pub mod hover;
 
-use crate::{ikfk, Tool, ToolContext, ToolInfo};
+use crate::{ikfk, pose, switch_keys, Tool, ToolContext, ToolInfo};
 use hover::{Layout, TabLayout, HANDLE_RADIUS, KNOB_RADIUS};
 use ovrig_core::{Command, SelectMode, Session, Transaction};
 use ovrig_input::Gesture;
@@ -34,8 +39,8 @@ use ovrig_overlay::{layers, theme, MenuItem};
 use ovrig_scene::Scene;
 use ovrig_types::draw::DrawList;
 use ovrig_types::{
-    Modifiers, PathId, Picker, PickerButton, PickerButtonKind, PointerDevice, Rect, Result, Rgba,
-    RigRole, Vec2,
+    CurveSource, Modifiers, PathId, Picker, PickerButton, PickerButtonKind, PointerDevice, Rect,
+    Result, Rgba, Vec2,
 };
 use ovrig_viewport::Viewport;
 use std::collections::HashMap;
@@ -56,7 +61,7 @@ pub fn tool() -> Box<dyn Tool> {
 }
 
 /// Commands the picker runs. A command button naming anything else is
-/// drawn but inert, like a backdrop, until its command lands.
+/// drawn faint and does nothing but say so, until its command lands.
 pub const IMPLEMENTED_COMMANDS: &[&str] = &["zero_ctrls", "ctrl_vis"];
 
 /// Commands that are toggles, drawn with a box ticked while what they
@@ -84,42 +89,80 @@ pub fn button_text(button: &PickerButton) -> String {
         .join(" ")
 }
 
+/// What Zero Ctrls cleared.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Zeroed {
+    /// How many controls and joints had something authored to clear.
+    pub controls: usize,
+    /// The keys that went, over the whole timeline.
+    pub keys: usize,
+    /// Nothing was selected, so it was the whole rig.
+    pub whole: bool,
+}
+
+impl Zeroed {
+    /// What the notice says.
+    pub fn text(&self) -> String {
+        let count = |n: usize, one: &str| match n {
+            1 => format!("1 {one}"),
+            n => format!("{n} {one}s"),
+        };
+        let who = if self.whole {
+            "the whole rig, as nothing was selected"
+        } else {
+            "the selection"
+        };
+        if self.controls == 0 {
+            return format!("Nothing to zero on {who}");
+        }
+        let controls = count(self.controls, "control");
+        if self.keys == 0 {
+            return format!("Zeroed {controls} on {who}. Undo brings them back");
+        }
+        let keys = count(self.keys, "key");
+        format!(
+            "Zeroed {controls} and removed {keys}, at every frame, on {who}. Undo brings them back"
+        )
+    }
+}
+
 /// Zero Ctrls: clears every authored pose channel of the selected controls
 /// and joints, or of every control under `rig` when none of them is
 /// selected, as one undo step. Clearing rather than setting zero returns
 /// each channel to what the rig says, which is 1 for scale and the rig's
-/// own default for a space or a foot roll. Returns how many prims it
-/// zeroed; nothing is recorded when nothing was authored.
-pub fn zero_controls(scene: &mut dyn Scene, session: &mut Session, rig: PathId) -> Result<usize> {
+/// own default for a space or a foot roll; a keyed channel loses its keys
+/// at every frame. Nothing is recorded when nothing was authored.
+pub fn zero_controls(scene: &mut dyn Scene, session: &mut Session, rig: PathId) -> Result<Zeroed> {
     let controls = scene.controls(rig);
-    let mut joints = Vec::new();
-    for root in scene.rigs() {
-        joints.extend(
-            scene
-                .movers(root)
-                .into_iter()
-                .filter(|m| m.role == RigRole::Joint)
-                .map(|m| m.prim),
-        );
-    }
+    let posed = pose::posed_prims(scene);
     let picked: Vec<PathId> = session
         .selection
         .items()
         .iter()
         .copied()
-        .filter(|p| controls.contains(p) || joints.contains(p))
+        .filter(|p| posed.contains(p))
         .collect();
+    let mut zeroed = Zeroed {
+        whole: picked.is_empty(),
+        ..Zeroed::default()
+    };
     let prims = if picked.is_empty() { controls } else { picked };
     let mut commands = Vec::new();
     for prim in &prims {
-        for attribute in scene.pose_channels(*prim, true) {
+        let channels = scene.pose_channels(*prim, true);
+        zeroed.controls += usize::from(!channels.is_empty());
+        for attribute in channels {
+            zeroed.keys += scene
+                .curve(attribute)
+                .filter(|info| info.source != CurveSource::None)
+                .map_or(0, |info| info.key_count as usize);
             commands.push(Command::Clear { attribute });
         }
     }
     if commands.is_empty() {
-        return Ok(0);
+        return Ok(zeroed);
     }
-    let label = match prims.len() {
+    let label = match zeroed.controls {
         1 => "Zero control".to_string(),
         n => format!("Zero {n} controls"),
     };
@@ -128,8 +171,17 @@ pub fn zero_controls(scene: &mut dyn Scene, session: &mut Session, rig: PathId) 
         commands,
     })?;
     session.history.record(label);
-    Ok(prims.len())
+    Ok(zeroed)
 }
+
+/// The smallest a button's text is drawn, in pixels.
+const MIN_TEXT: f32 = 6.0;
+
+/// The size a button too narrow for its text is widened for, in pixels.
+const READ_TEXT: f32 = 7.0;
+
+/// The size of the label under the pointer, in pixels.
+const LABEL_TEXT: f32 = 12.0;
 
 /// Margin around a panel's buttons, in panel units.
 pub const CONTENT_MARGIN: f32 = 12.0;
@@ -181,6 +233,11 @@ pub fn is_decoration(button: &PickerButton) -> bool {
         PickerButtonKind::Command => !IMPLEMENTED_COMMANDS.contains(&button.command.as_str()),
         PickerButtonKind::Select | PickerButtonKind::Switch => false,
     }
+}
+
+/// True for a button that names a command the picker does not run.
+pub fn is_inert(button: &PickerButton) -> bool {
+    button.kind == PickerButtonKind::Command && is_decoration(button)
 }
 
 fn shows_half(button: &PickerButton, modes: &Modes) -> bool {
@@ -249,6 +306,41 @@ pub fn hit<'a>(
         .into_iter()
         .rev()
         .find(|b| !is_decoration(b) && b.live && bounds(b).contains(point))
+}
+
+/// The clickable button under a panel-unit point that is only as wide as
+/// that because its text is ([`reach`]). Any button's own box comes first.
+fn hit_widened<'a>(
+    scene: &dyn Scene,
+    picker: &'a Picker,
+    panel: usize,
+    modes: &Modes,
+    point: Vec2,
+    scale: f32,
+) -> Option<&'a PickerButton> {
+    let buttons = visible(picker, panel, modes);
+    (0..buttons.len()).rev().find_map(|i| {
+        let button = buttons[i];
+        let takes = !is_decoration(button)
+            && button.live
+            && point.y >= button.position.y
+            && point.y <= button.position.y + button.size.y;
+        (takes && reach(scene, &buttons, i, scale).contains(point)).then_some(button)
+    })
+}
+
+/// The inert command button under a panel-unit point: a tap on it is no
+/// pick of what is behind.
+pub fn inert_at<'a>(
+    picker: &'a Picker,
+    panel: usize,
+    modes: &Modes,
+    point: Vec2,
+) -> Option<&'a PickerButton> {
+    visible(picker, panel, modes)
+        .into_iter()
+        .rev()
+        .find(|b| is_inert(b) && bounds(b).contains(point))
 }
 
 /// Selecting buttons whose box touches a marquee between two panel-unit
@@ -355,6 +447,55 @@ pub fn select_mode(device: PointerDevice, modifiers: Modifiers) -> SelectMode {
     }
 }
 
+/// The button a picker names as another's mirror, where the rig has its
+/// controls.
+fn twin<'a>(picker: &'a Picker, button: &PickerButton) -> Option<&'a PickerButton> {
+    if !button.mirror.is_valid() {
+        return None;
+    }
+    let twin = picker.buttons.iter().find(|b| b.prim == button.mirror)?;
+    twin.live.then_some(twin)
+}
+
+/// What a button is called in full: the control it selects, or its text
+/// where it selects several.
+pub fn button_name(scene: &dyn Scene, button: &PickerButton) -> String {
+    let leaf = |id: PathId| {
+        let path = scene.path_text(id).unwrap_or_default();
+        path.rsplit('/').next().unwrap_or("").to_string()
+    };
+    let text = button_text(button);
+    if button.kind == PickerButtonKind::Select {
+        return match (&button.controls[..], text.is_empty()) {
+            ([control], _) => leaf(*control),
+            (_, false) => text,
+            (_, true) => leaf(button.prim),
+        };
+    }
+    if text.is_empty() {
+        let path = leaf(button.attribute);
+        return path.replace(".avars:", " ").replace('.', " ");
+    }
+    text
+}
+
+/// What the label under the pointer says of a button: its text, and what a
+/// tap on it does.
+fn hover_text(scene: &dyn Scene, button: &PickerButton) -> String {
+    let name = button_name(scene, button);
+    match button.kind {
+        PickerButtonKind::Select => match button.controls.len() {
+            1 if button.text.is_empty() || button.text == name => name,
+            1 => format!("{}: {name}", button.text),
+            n => format!("{name}: {n} controls"),
+        },
+        PickerButtonKind::Switch => {
+            format!("{name}: {}", button.attribute_labels.join(" / "))
+        }
+        _ => name,
+    }
+}
+
 /// The controls some buttons select, with their mirrored buttons' controls
 /// when `mirror` (Alt) is held.
 pub fn targets(picker: &Picker, buttons: &[&PickerButton], mirror: bool) -> Vec<PathId> {
@@ -368,15 +509,30 @@ pub fn targets(picker: &Picker, buttons: &[&PickerButton], mirror: bool) -> Vec<
     };
     for button in buttons {
         push(&button.controls);
-        if mirror && button.mirror.is_valid() {
-            if let Some(twin) = picker.buttons.iter().find(|b| b.prim == button.mirror) {
-                if twin.live {
-                    push(&twin.controls);
-                }
-            }
+        if let Some(twin) = twin(picker, button).filter(|_| mirror) {
+            push(&twin.controls);
         }
     }
     out
+}
+
+/// The claim of the mark at `handle` that a tab hangs off.
+fn mark(handle: Vec2) -> Rect {
+    let r = HANDLE_RADIUS + hover::HANDLE_SLOP;
+    Rect::from_xywh(handle.x - r, handle.y - r, 2.0 * r, 2.0 * r)
+}
+
+/// Whether a claim is that of a tab's mark, by its size: another tool that
+/// looks for room leaves the mark in reach.
+pub(crate) fn is_mark(claim: &Rect) -> bool {
+    let size = mark(Vec2::default());
+    let same = |a: f32, b: f32| (a - b).abs() < 0.01;
+    same(claim.width(), size.width()) && same(claim.height(), size.height())
+}
+
+#[cfg(test)]
+pub(crate) fn marks_at(handles: &[Vec2]) -> Vec<Rect> {
+    handles.iter().copied().map(mark).collect()
 }
 
 /// One tab's geometry this frame.
@@ -431,6 +587,8 @@ enum Target {
         key: String,
         button: usize,
     },
+    /// A command button nothing runs, by its name.
+    Inert(String),
 }
 
 /// The picker tool's state.
@@ -442,10 +600,21 @@ pub struct PickerTool {
     pub layout: Layout,
     drag: Option<Drag>,
     hovered: Option<String>,
+    /// The button under the pointer and where the pointer is.
+    over: Option<(usize, usize, Vec2)>,
+    /// The picker one of whose tabs the pointer was last seen over: it has
+    /// the number keys, also after one has folded that tab away.
+    pointed: Option<usize>,
+    /// What was drawn over the pane ahead of the tabs this frame, the graph
+    /// editor's panel: the pointer there is not on a tab behind it.
+    covered: Vec<Rect>,
+    /// The tool's own claims of the last frame: every other panel is drawn
+    /// over the picker, before it or after it.
+    own: Vec<Rect>,
     /// Whether each toggle-carrying picker's rig shows its controls, and
-    /// the structure epoch and time that was read at.
+    /// the structure epoch, time and edit that was read at.
     shown: HashMap<PathId, bool>,
-    shown_at: Option<(u64, u64)>,
+    shown_at: Option<(u64, u64, u64)>,
 }
 
 impl PickerTool {
@@ -457,6 +626,8 @@ impl PickerTool {
     fn refresh(&mut self, scene: &mut dyn Scene, session: &Session) {
         if self.epoch != Some(session.structure_epoch) {
             self.pickers = scene.pickers();
+            self.over = None;
+            self.pointed = None;
             self.epoch = Some(session.structure_epoch);
         }
     }
@@ -464,7 +635,11 @@ impl PickerTool {
     /// Reads, for each picker with a Ctrl Vis button, whether its rig's
     /// controls show, again when the rig's structure or the time changes.
     fn refresh_shown(&mut self, scene: &mut dyn Scene, session: &Session) {
-        let at = (session.structure_epoch, session.time().to_bits());
+        let at = (
+            session.structure_epoch,
+            session.time().to_bits(),
+            session.history.changes(),
+        );
         if self.shown_at == Some(at) {
             return;
         }
@@ -481,15 +656,67 @@ impl PickerTool {
         }
     }
 
+    /// The controls Ctrl+A takes: those the pickers' buttons select, less
+    /// the half of a limb that is not driving it; in a file with no picker,
+    /// every control that is drawn.
+    fn live_controls(&mut self, scene: &mut dyn Scene) -> Vec<PathId> {
+        if self.pickers.is_empty() {
+            let mut controls = scene.controls(PathId::INVALID);
+            controls.retain(|c| scene.control_drawn(*c));
+            return controls;
+        }
+        let mut out = Vec::new();
+        for picker in &self.pickers {
+            let modes = modes(scene, picker);
+            for panel in 0..picker.panels.len() {
+                let mut buttons = visible(picker, panel, &modes);
+                buttons.retain(|b| b.kind == PickerButtonKind::Select && b.live);
+                for id in targets(picker, &buttons, false) {
+                    if !out.contains(&id) {
+                        out.push(id);
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// Opens panel `n`, counted from 1, of the picker under the pointer and
+    /// folds its others. Returns false with the pointer over none.
+    fn show_panel(&mut self, session: &mut Session, n: usize) -> bool {
+        let Some(picker) = self.pointed.and_then(|p| self.pickers.get(p)) else {
+            return false;
+        };
+        if !self.layout.enabled {
+            return false;
+        }
+        if n == 0 || n > picker.panels.len() {
+            session.said = Some(format!("{} has no panel {n}", picker.label));
+            return true;
+        }
+        for (i, panel) in picker.panels.iter().enumerate() {
+            let key = hover::tab_key(&picker.label, &panel.label);
+            if let Some(tab) = self.layout.tabs.get_mut(&key) {
+                tab.collapsed = i + 1 != n;
+            }
+        }
+        self.over = None;
+        true
+    }
+
     fn run(&mut self, ctx: &mut ToolContext<'_>, rig: PathId, command: &str) -> Result<()> {
         match command {
             "zero_ctrls" => {
-                zero_controls(ctx.scene, ctx.session, rig)?;
+                let zeroed = zero_controls(ctx.scene, ctx.session, rig)?;
+                ctx.session.said = Some(zeroed.text());
             }
             "ctrl_vis" => {
                 let shown = ctx.scene.controls_visible(rig);
                 ctx.scene.set_controls_visible(rig, !shown)?;
                 self.shown.insert(rig, ctx.scene.controls_visible(rig));
+                // No undo step, but whatever draws the controls has to read
+                // them again.
+                ctx.session.history.touch();
             }
             _ => {}
         }
@@ -543,6 +770,13 @@ impl PickerTool {
         point - rect.min
     }
 
+    /// Whether another tool's panel, drawn before or after the picker, is
+    /// over it at `at`.
+    fn is_covered(&self, session: &Session, at: Vec2) -> bool {
+        let after = session.panels.iter().filter(|r| !self.own.contains(r));
+        self.covered.iter().chain(after).any(|r| r.contains(at))
+    }
+
     fn target(&mut self, scene: &dyn Scene, rect: Rect, point: Vec2) -> Option<Target> {
         let local = Self::local(rect, point);
         let tabs = self.tabs(rect);
@@ -570,7 +804,9 @@ impl PickerTool {
             let picker = &self.pickers[tab.picker];
             let modes = modes(scene, picker);
             let at = layout.to_panel(tab.content.min, local);
-            if let Some(button) = hit(picker, tab.panel, &modes, at) {
+            if let Some(button) = hit(picker, tab.panel, &modes, at)
+                .or_else(|| hit_widened(scene, picker, tab.panel, &modes, at, layout.scale))
+            {
                 let index = picker
                     .buttons
                     .iter()
@@ -583,8 +819,60 @@ impl PickerTool {
                     button: index,
                 });
             }
+            if let Some(button) = inert_at(picker, tab.panel, &modes, at) {
+                return Some(Target::Inert(button_text(button)));
+            }
         }
         None
+    }
+
+    /// The tab whose handle or buttons' box is under a point, the gaps
+    /// between the buttons with it: what the wheel goes to. With the place
+    /// of its picker.
+    fn tab_at(&mut self, rect: Rect, point: Vec2) -> Option<(usize, String)> {
+        let local = Self::local(rect, point);
+        let tabs = self.tabs(rect);
+        tabs.iter().rev().find_map(|tab| {
+            let layout = self.layout.tabs.get(&tab.key)?;
+            let on = layout.hits_handle(local)
+                || (!layout.collapsed
+                    && tab
+                        .content
+                        .contains(layout.to_panel(tab.content.min, local)));
+            on.then(|| (tab.picker, tab.key.clone()))
+        })
+    }
+
+    /// The label naming the button under the pointer, beside it.
+    fn draw_label(&self, list: &mut DrawList, scene: &dyn Scene, rect: Rect) {
+        let Some((picker, button, at)) = self.over.filter(|_| self.drag.is_none()) else {
+            return;
+        };
+        let Some(button) = self.pickers.get(picker).and_then(|p| p.buttons.get(button)) else {
+            return;
+        };
+        let text = hover_text(scene, button);
+        let size = Vec2::new(
+            ovrig_types::font::width(&text, LABEL_TEXT) + 12.0,
+            LABEL_TEXT + 8.0,
+        );
+        // Under the pointer, or over it at the foot of the pane.
+        let below = at.y + 18.0;
+        let y = if below + size.y > rect.max.y {
+            at.y - size.y - 6.0
+        } else {
+            below
+        };
+        let x = at.x.min(rect.max.x - size.x - 4.0).max(rect.min.x + 4.0);
+        let area = Rect::from_xywh(x, y, size.x, size.y);
+        list.rect(area, 4.0, theme::PANEL, theme::LINE, layers::HUD + 1);
+        list.text(
+            Vec2::new(x + 6.0, y + 4.0),
+            LABEL_TEXT,
+            theme::TEXT,
+            &text,
+            layers::HUD + 2,
+        );
     }
 
     fn press(
@@ -601,6 +889,9 @@ impl PickerTool {
             PickerButtonKind::Select => {
                 let ids = targets(picker, &[b], mirror);
                 ctx.session.selection.apply(mode, &ids);
+                if mirror && twin(picker, b).is_none() {
+                    ctx.session.said = Some(format!("No mirror for {}", button_name(ctx.scene, b)));
+                }
             }
             PickerButtonKind::Switch => {
                 // An IK/FK dial matches, then switches, as one step, so the
@@ -630,12 +921,6 @@ impl PickerTool {
                 let Some((value, label)) = next_value(b, now) else {
                     return Ok(());
                 };
-                // The rig workspaces author rest values; animate keys.
-                let time = if ctx.session.workspace.starts_with("rig") {
-                    f64::NAN
-                } else {
-                    ctx.session.time()
-                };
                 let name = if b.text.is_empty() {
                     let path = ctx.scene.path_text(b.attribute).unwrap_or_default();
                     path.rsplit('/').next().unwrap_or("switch").to_string()
@@ -643,13 +928,14 @@ impl PickerTool {
                     b.text.clone()
                 };
                 let label = format!("{name}: {label}");
+                let switched = switch_keys::Switched {
+                    switch: b.attribute,
+                    values: vec![(b.attribute, value)],
+                };
+                let commands = switch_keys::commands(ctx.scene, ctx.session, &[switched]);
                 ctx.scene.apply(&Transaction {
                     label: label.clone(),
-                    commands: vec![Command::SetValues {
-                        attribute: b.attribute,
-                        time,
-                        values: vec![value],
-                    }],
+                    commands,
                 })?;
                 ctx.session.history.record(label);
             }
@@ -770,13 +1056,7 @@ impl PickerTool {
         if !layout.collapsed {
             list.disc(handle, 2.5, fade(theme::TEXT, alpha), layers::HUD);
         }
-        let r = HANDLE_RADIUS + hover::HANDLE_SLOP;
-        claims.push(Rect::from_xywh(
-            handle.x - r,
-            handle.y - r,
-            2.0 * r,
-            2.0 * r,
-        ));
+        claims.push(mark(handle));
         let picker = &self.pickers[tab.picker];
         if hovered {
             let name = match picker.panels.get(tab.panel) {
@@ -785,13 +1065,19 @@ impl PickerTool {
                 }
                 _ => picker.label.clone(),
             };
-            list.text(
-                Vec2::new(handle.x + HANDLE_RADIUS + 6.0, handle.y - 6.0),
-                12.0,
-                theme::TEXT,
-                &name,
-                layers::HUD,
-            );
+            // Beside the handle, or under it where the next tab's is.
+            let end = layout.handle.x + HANDLE_RADIUS + 6.0 + ovrig_types::font::width(&name, 12.0);
+            let crowded = self.layout.tabs.values().any(|other| {
+                other.handle.x > layout.handle.x
+                    && other.handle.x - HANDLE_RADIUS < end
+                    && (other.handle.y - layout.handle.y).abs() < 2.0 * HANDLE_RADIUS
+            });
+            let at = if crowded {
+                Vec2::new(handle.x - HANDLE_RADIUS, handle.y + HANDLE_RADIUS + 5.0)
+            } else {
+                Vec2::new(handle.x + HANDLE_RADIUS + 6.0, handle.y - 6.0)
+            };
+            list.text(at, 12.0, theme::TEXT, &name, layers::HUD);
         }
         if layout.collapsed {
             return;
@@ -800,14 +1086,15 @@ impl PickerTool {
         // picker in a window, and here the scene shows between the buttons.
         let modes = modes(scene, picker);
         let lit = buttons_for(picker, selected);
-        for button in visible(picker, tab.panel, &modes) {
+        let buttons = visible(picker, tab.panel, &modes);
+        for (index, &button) in buttons.iter().enumerate() {
+            let r = reach(scene, &buttons, index, layout.scale);
             let on = lit.iter().any(|b| std::ptr::eq(*b, button));
             let checked = (button.kind == PickerButtonKind::Command
                 && TOGGLE_COMMANDS.contains(&button.command.as_str()))
             .then(|| self.shown.get(&picker.rig).copied().unwrap_or(false));
-            draw_button(list, scene, button, on, checked, alpha, layout, &screen);
-            if !is_decoration(button) && button.live {
-                let r = bounds(button);
+            draw_button(list, scene, button, r, on, checked, alpha, layout, &screen);
+            if is_inert(button) || (!is_decoration(button) && button.live) {
                 claims.push(Rect {
                     min: screen(r.min),
                     max: screen(r.max),
@@ -900,24 +1187,83 @@ fn bezier_outline(button: &PickerButton) -> Vec<Vec2> {
     out
 }
 
+/// The text on a button and its colour: a switch says what it is at.
+fn caption(scene: &dyn Scene, button: &PickerButton) -> (String, Rgba) {
+    if button.kind != PickerButtonKind::Switch {
+        return (button_text(button), button.text_color);
+    }
+    let value = scene
+        .attribute_value(button.attribute)
+        .and_then(|v| v.first().copied())
+        .unwrap_or(0.0);
+    let label = label_for(button, value).unwrap_or_default();
+    let text = if button.text.is_empty() {
+        label.to_string()
+    } else {
+        format!("{} {label}", button.text)
+    };
+    (text, button.value_color)
+}
+
+/// The box a button is drawn in and taken by, in panel units: its own, or,
+/// where its text would be cut to nothing, one as wide as the text needs,
+/// as far as the other buttons with text in its row leave room. A tab is
+/// drawn small enough that a button for "MAIN" is narrower than the word.
+fn reach(scene: &dyn Scene, buttons: &[&PickerButton], index: usize, scale: f32) -> Rect {
+    let button = buttons[index];
+    let own = bounds(button);
+    if scale <= 0.0 || outline(button).is_some() {
+        return own;
+    }
+    let (text, _) = caption(scene, button);
+    let wants = |size: f32| (ovrig_types::font::width(&text, size) + 4.0) / scale;
+    if text.is_empty() || wants(MIN_TEXT) <= own.width() {
+        return own;
+    }
+    let gap = 1.0 / scale;
+    let (mut left, mut right) = (f32::NEG_INFINITY, f32::INFINITY);
+    for (i, other) in buttons.iter().enumerate() {
+        let r = bounds(other);
+        let beside = r.min.y < own.max.y && r.max.y > own.min.y;
+        if i == index || !beside || caption(scene, other).0.is_empty() {
+            continue;
+        }
+        if r.max.x <= own.min.x {
+            left = left.max(r.max.x + gap);
+        } else if r.min.x >= own.max.x {
+            right = right.min(r.min.x - gap);
+        }
+    }
+    let width = wants(READ_TEXT).min(right - left).max(own.width());
+    let middle = (own.min.x + own.max.x) * 0.5;
+    let x = (middle - width * 0.5).min(right - width).max(left);
+    Rect::from_xywh(x.min(own.min.x), own.min.y, width, own.height())
+}
+
 #[allow(clippy::too_many_arguments)]
 fn draw_button(
     list: &mut DrawList,
     scene: &dyn Scene,
     button: &PickerButton,
+    r: Rect,
     lit: bool,
     checked: Option<bool>,
     alpha: f32,
     layout: &TabLayout,
     screen: &dyn Fn(Vec2) -> Vec2,
 ) {
+    // Faint, as a menu item that cannot be chosen is.
+    let alpha = if is_inert(button) {
+        alpha * 0.35
+    } else {
+        alpha
+    };
     let fill = fade(button.fill, alpha);
     let stroke = if lit {
         fade(theme::ACTIVE, alpha)
     } else {
         fade(button.stroke, alpha)
     };
-    let r = bounds(button);
     match outline(button) {
         Some(points) => {
             let points: Vec<Vec2> = points.into_iter().map(screen).collect();
@@ -959,21 +1305,7 @@ fn draw_button(
             }
         }
     }
-    let (text, colour) = if button.kind == PickerButtonKind::Switch {
-        let value = scene
-            .attribute_value(button.attribute)
-            .and_then(|v| v.first().copied())
-            .unwrap_or(0.0);
-        let label = label_for(button, value).unwrap_or_default();
-        let text = if button.text.is_empty() {
-            label.to_string()
-        } else {
-            format!("{} {label}", button.text)
-        };
-        (text, button.value_color)
-    } else {
-        (button_text(button), button.text_color)
-    };
+    let (text, colour) = caption(scene, button);
     let lo = screen(r.min);
     let hi = screen(r.max);
     // A toggle's box sits at its left end and the text starts after it.
@@ -1004,7 +1336,19 @@ fn draw_button(
     if text.is_empty() {
         return;
     }
-    let size = (button.font_size.max(4.0) * layout.scale).max(6.0);
+    // A name longer than its button is drawn smaller, then cut: run past
+    // the edge it is covered by the next button, or covers it.
+    let size = (button.font_size.max(4.0) * layout.scale).max(MIN_TEXT);
+    let room = hi.x - 2.0 - text_left;
+    let width = ovrig_types::font::width(&text, size);
+    let size = if width > room {
+        (size * room / width).max(MIN_TEXT)
+    } else {
+        size
+    };
+    // Drawn smaller it is as wide as the room, give or take the rounding,
+    // which is not to cost it its end.
+    let text = ovrig_types::font::fit(&text, room + 0.5, size);
     let width = ovrig_types::font::width(&text, size);
     let x = match button.text_align.as_str() {
         "left" => text_left,
@@ -1040,6 +1384,9 @@ impl Tool for PickerTool {
                 MenuItem::new("picker.toggle", show),
                 MenuItem::new("picker.opaque", "Full opacity"),
                 MenuItem::new("picker.reset", "Reset layout"),
+                MenuItem::new("picker.select_all", "Select all"),
+                MenuItem::new("picker.select_invert", "Invert selection"),
+                MenuItem::new("picker.select_none", "Select none"),
             ],
         )]
     }
@@ -1052,7 +1399,16 @@ impl Tool for PickerTool {
             "toggle" => {
                 self.layout.enabled = !self.layout.enabled;
                 self.drag = None;
+                self.over = None;
+                self.pointed = None;
                 self.refresh(ctx.scene, ctx.session);
+                if self.layout.enabled && self.pickers.is_empty() {
+                    ctx.session.said = Some(if ctx.scene.rigs().is_empty() {
+                        "No picker to show: this file has no rig".into()
+                    } else {
+                        "No picker to show: the rig has no picker panels".into()
+                    });
+                }
             }
             "opaque" => {
                 self.layout.opacity = 1.0;
@@ -1067,7 +1423,26 @@ impl Tool for PickerTool {
                     ..Layout::default()
                 };
             }
-            _ => return Ok(false),
+            "select_all" | "select_invert" => {
+                self.refresh(ctx.scene, ctx.session);
+                let mut controls = self.live_controls(ctx.scene);
+                if controls.is_empty() {
+                    ctx.session.said = Some("This file has no controls to select".into());
+                    return Ok(true);
+                }
+                if name == "select_invert" {
+                    let had = ctx.session.selection.items();
+                    controls.retain(|c| !had.contains(c));
+                }
+                ctx.session.selection.apply(SelectMode::Replace, &controls);
+            }
+            "select_none" => ctx.session.selection.apply(SelectMode::Replace, &[]),
+            _ => {
+                let Some(n) = name.strip_prefix("panel.").and_then(|n| n.parse().ok()) else {
+                    return Ok(false);
+                };
+                return Ok(self.show_panel(ctx.session, n));
+            }
         }
         Ok(true)
     }
@@ -1078,9 +1453,29 @@ impl Tool for PickerTool {
         }
         self.refresh(ctx.scene, ctx.session);
         let rect = ctx.view.rect;
+        let under = match gesture {
+            Gesture::Hover { position, .. } | Gesture::Tap { position, .. } => Some(*position),
+            Gesture::DragBegin { point, .. } => Some(point.position),
+            _ => None,
+        };
+        let covered = under.is_some_and(|at| self.is_covered(ctx.session, at));
         match gesture {
+            Gesture::Tap { .. } | Gesture::DragBegin { .. } if covered => Ok(false),
             Gesture::Hover { position, .. } => {
-                self.hovered = match self.target(ctx.scene, rect, *position) {
+                let (target, tab) = if covered {
+                    (None, None)
+                } else {
+                    let target = self.target(ctx.scene, rect, *position);
+                    (target, self.tab_at(rect, *position))
+                };
+                self.pointed = tab.map(|(picker, _)| picker);
+                self.over = match target {
+                    Some(Target::Button { picker, button, .. }) => {
+                        Some((picker, button, *position))
+                    }
+                    _ => None,
+                };
+                self.hovered = match target {
                     Some(Target::Handle(key)) => Some(key),
                     _ => None,
                 };
@@ -1104,6 +1499,10 @@ impl Tool for PickerTool {
                 Some(Target::Button { picker, button, .. }) => {
                     let mode = select_mode(*device, *modifiers);
                     self.press(ctx, picker, button, mode, modifiers.alt)?;
+                    Ok(true)
+                }
+                Some(Target::Inert(name)) => {
+                    ctx.session.said = Some(format!("{name} is not a command ovRig runs yet"));
                     Ok(true)
                 }
                 None => Ok(false),
@@ -1148,6 +1547,7 @@ impl Tool for PickerTool {
                         mode: select_mode(*device, *modifiers),
                         mirror: modifiers.alt,
                     },
+                    Some(Target::Inert(_)) => return Ok(true),
                     None => return Ok(false),
                 };
                 self.drag = Some(drag);
@@ -1172,6 +1572,16 @@ impl Tool for PickerTool {
                 }
                 Ok(true)
             }
+            Gesture::Scroll { position, lines } => {
+                let Some((_, key)) = self.tab_at(rect, *position) else {
+                    return Ok(false);
+                };
+                if let Some(tab) = self.layout.tabs.get_mut(&key) {
+                    tab.zoomed(*lines);
+                }
+                self.over = None;
+                Ok(true)
+            }
             Gesture::Cancel => Ok(self.cancel()),
             _ => Ok(false),
         }
@@ -1188,9 +1598,12 @@ impl Tool for PickerTool {
         let selected = ctx.session.selection.items().to_vec();
         let mut list = std::mem::take(&mut viewport.editor_overlay);
         let mut claims = std::mem::take(&mut viewport.claims);
+        self.covered.clone_from(&claims);
+        let first = claims.len();
         for tab in &tabs {
             self.draw_tab(&mut list, &mut claims, ctx.scene, &selected, rect, tab);
         }
+        self.draw_label(&mut list, ctx.scene, rect);
         if let Some(Drag::Marquee { start, end, .. }) = &self.drag {
             let area = Rect {
                 min: Vec2::new(start.x.min(end.x), start.y.min(end.y)),
@@ -1213,6 +1626,7 @@ impl Tool for PickerTool {
             let r = KNOB_RADIUS + hover::HANDLE_SLOP;
             claims.push(Rect::from_xywh(c.x - r, c.y - r, 2.0 * r, 2.0 * r));
         }
+        self.own = claims[first..].to_vec();
         viewport.editor_overlay = list;
         viewport.claims = claims;
         Ok(())
@@ -1365,6 +1779,20 @@ mod tests {
         assert_eq!(names(&modes), ["fk", "plain"]);
         modes.insert(dial, LimbMode::Blend);
         assert_eq!(names(&modes), ["ik", "fk", "plain"]);
+    }
+
+    #[test]
+    fn a_tap_on_a_panel_over_the_picker_is_that_panels() {
+        let mut r = rig();
+        let mut tool = shown(&mut r);
+        let at = centre(&mut tool, &r, "Hand");
+        let press = tap(at, Modifiers::default());
+        r.session.panels = vec![Rect::from_xywh(at.x - 20.0, at.y - 20.0, 40.0, 40.0)];
+        assert!(!tool.on_gesture(&mut ctx(&mut r), &press).unwrap());
+        assert!(r.session.selection.items().is_empty());
+        r.session.panels.clear();
+        assert!(tool.on_gesture(&mut ctx(&mut r), &press).unwrap());
+        assert_eq!(r.session.selection.items().len(), 1);
     }
 
     #[test]
@@ -1644,14 +2072,20 @@ mod tests {
             assert_eq!(r.scene.attribute_value(attribute), None);
         }
         assert_eq!(r.scene.attribute_value(dial), Some(vec![1.0]));
-        assert_eq!(r.session.history.undo(), Some("Zero 4 controls"));
+        let said = r.session.said.take().unwrap();
+        assert!(said.contains("Zeroed 2 controls"), "{said}");
+        assert!(
+            said.contains("whole rig") && said.contains("Undo"),
+            "{said}"
+        );
+        assert_eq!(r.session.history.undo(), Some("Zero 2 controls"));
         r.scene.undo().unwrap();
         assert_eq!(r.scene.value(root_tx, 1001.0), Some(&[5.0][..]));
 
         // With nothing authored there is nothing to record.
         let mut fresh = rig();
         let zeroed = zero_controls(&mut fresh.scene, &mut fresh.session, PathId::INVALID);
-        assert_eq!(zeroed.unwrap(), 0);
+        assert_eq!(zeroed.unwrap().keys, 0);
         assert_eq!(fresh.session.history.undo(), None);
     }
 
@@ -1752,6 +2186,77 @@ mod tests {
     }
 
     #[test]
+    fn the_wheel_zooms_a_tab_over_its_buttons_and_its_gaps() {
+        let mut r = rig();
+        let mut tool = shown(&mut r);
+        let tabs = tool.tabs(r.view.rect);
+        let key = tabs[0].key.clone();
+        let min = tabs[0].content.min;
+        // The corner of the backdrop, where there is no button.
+        let corner = Vec2::new(min.x + 2.0, min.y + 2.0);
+        let gap = tool.layout.tabs[&key].to_screen(min, corner);
+        assert!(tool.target(&r.scene, r.view.rect, gap).is_none());
+        let wheel = |position, lines| Gesture::Scroll { position, lines };
+        let before = tool.layout.tabs[&key].scale;
+        assert!(tool.on_gesture(&mut ctx(&mut r), &wheel(gap, 1.0)).unwrap());
+        let zoomed = tool.layout.tabs[&key];
+        assert!(zoomed.scale > before);
+        // Turned back, it is as it was.
+        let place = zoomed.handle;
+        tool.on_gesture(&mut ctx(&mut r), &wheel(gap, -1.0))
+            .unwrap();
+        let back = tool.layout.tabs[&key];
+        assert_eq!(back.handle, place);
+        assert!((back.scale - before).abs() < 1e-4);
+        // Off the tab the wheel is the camera's.
+        let off = Vec2::new(795.0, 595.0);
+        assert!(!tool.on_gesture(&mut ctx(&mut r), &wheel(off, 1.0)).unwrap());
+    }
+
+    #[test]
+    fn alt_says_so_where_there_is_no_mirror() {
+        let mut r = rig();
+        let mut tool = shown(&mut r);
+        tool.refresh(&mut r.scene, &r.session);
+        for button in &mut tool.pickers[0].buttons {
+            button.mirror = PathId::INVALID;
+        }
+        let at = centre(&mut tool, &r, "Hand");
+        let alt = Modifiers {
+            alt: true,
+            ..Modifiers::default()
+        };
+        tool.on_gesture(&mut ctx(&mut r), &tap(at, alt)).unwrap();
+        let hand = id(&mut r, "/Rig/Arm_L/hand_ctl");
+        assert_eq!(r.session.selection.items(), [hand]);
+        let said = r.session.said.take().unwrap();
+        assert_eq!(said, "No mirror for hand_ctl");
+    }
+
+    #[test]
+    fn a_name_too_long_for_its_button_takes_the_free_room_beside_it() {
+        let scene = NullScene::new();
+        let button = |text: &str, x: f32| PickerButton {
+            kind: PickerButtonKind::Select,
+            live: true,
+            text: text.into(),
+            position: Vec2::new(x, 0.0),
+            size: Vec2::new(10.0, 12.0),
+            controls: vec![PathId(1)],
+            ..PickerButton::default()
+        };
+        let (left, name, right) = (button("a", 0.0), button("MAIN", 40.0), button("b", 100.0));
+        let row = [&left, &name, &right];
+        let wide = reach(&scene, &row, 1, 1.0);
+        let own = bounds(&name);
+        assert!(wide.width() >= ovrig_types::font::width("MAIN", READ_TEXT));
+        assert!(wide.min.x > bounds(&left).max.x && wide.max.x < bounds(&right).min.x);
+        assert_eq!((wide.min.y, wide.max.y), (own.min.y, own.max.y));
+        // One that fits stays as it is.
+        assert_eq!(reach(&scene, &row, 0, 1.0), bounds(&left));
+    }
+
+    #[test]
     fn drawing_claims_handles_buttons_and_the_knob() {
         let mut r = rig();
         let mut tool = shown(&mut r);
@@ -1763,5 +2268,88 @@ mod tests {
         assert!(!viewport.editor_overlay.prims.is_empty());
         let at = centre(&mut tool, &r, "Spine");
         assert!(viewport.claims.iter().any(|c| c.contains(at)));
+    }
+
+    #[test]
+    fn a_command_nothing_runs_says_so_and_keeps_the_selection() {
+        let mut r = rig();
+        let mut tool = shown(&mut r);
+        tool.refresh(&mut r.scene, &r.session);
+        let hand = id(&mut r, "/Rig/Arm_L/Hand");
+        r.session.selection.apply(SelectMode::Replace, &[hand]);
+        let index = tool.pickers[0]
+            .buttons
+            .iter()
+            .position(|b| b.kind == PickerButtonKind::Command)
+            .expect("the demo picker has a command");
+        tool.pickers[0].buttons[index].command = "body".into();
+        tool.pickers[0].buttons[index].text = "Body".into();
+        let at = centre(&mut tool, &r, "Body");
+        let steps = r.session.history.changes();
+        assert!(tool
+            .on_gesture(&mut ctx(&mut r), &tap(at, Modifiers::default()))
+            .unwrap());
+        assert!(r.session.selection.items() == [hand], "still selected");
+        assert_eq!(r.session.history.changes(), steps);
+        assert!(r.session.said.take().unwrap().starts_with("Body is not"));
+    }
+
+    #[test]
+    fn all_none_and_the_rest_are_a_key_away() {
+        let mut r = rig();
+        let mut tool = shown(&mut r);
+        let mut run = |r: &mut Rig, name: &str| {
+            let command = format!("picker.select_{name}");
+            assert!(tool.on_command(&mut ctx(r), &command).unwrap());
+            r.session.selection.items().to_vec()
+        };
+        let all = run(&mut r, "all");
+        assert!(all.len() > 1);
+        assert!(run(&mut r, "none").is_empty());
+        r.session.selection.apply(SelectMode::Replace, &all[..1]);
+        assert_eq!(run(&mut r, "invert"), all[1..]);
+        assert_eq!(run(&mut r, "invert"), all[..1]);
+        // With no picker in the file, every control that is drawn.
+        tool.pickers.clear();
+        assert!(!tool.live_controls(&mut r.scene).is_empty());
+    }
+
+    #[test]
+    fn the_number_keys_are_the_pickers_only_over_a_tab() {
+        let mut r = rig();
+        let mut tool = shown(&mut r);
+        assert!(!tool.on_command(&mut ctx(&mut r), "picker.panel.1").unwrap());
+        let hover = |position| Gesture::Hover {
+            device: PointerDevice::Mouse,
+            position,
+        };
+        let on = centre(&mut tool, &r, "Zero Ctrls");
+        tool.on_gesture(&mut ctx(&mut r), &hover(on)).unwrap();
+        let folded = |tool: &PickerTool| -> Vec<bool> {
+            let picker = &tool.pickers[0];
+            let key = |p: &ovrig_types::PickerPanel| hover::tab_key(&picker.label, &p.label);
+            let tab = |p| tool.layout.tabs[&key(p)].collapsed;
+            picker.panels.iter().map(tab).collect()
+        };
+        let count = tool.pickers[0].panels.len();
+        for n in 1..=count {
+            let command = format!("picker.panel.{n}");
+            assert!(tool.on_command(&mut ctx(&mut r), &command).unwrap());
+            let want: Vec<bool> = (1..=count).map(|i| i != n).collect();
+            assert_eq!(folded(&tool), want);
+        }
+        assert!(tool.on_command(&mut ctx(&mut r), "picker.panel.9").unwrap());
+        assert!(r.session.said.take().unwrap().ends_with("no panel 9"));
+        // Behind the graph editor's panel the keys are its tangents.
+        let mut viewport = Viewport::new(Box::new(NullRenderer::new(800, 600)), 800, 600);
+        viewport.claims.push(r.view.rect);
+        let mut covered = ctx(&mut r);
+        tool.draw(&mut covered, &mut viewport).unwrap();
+        tool.on_gesture(&mut covered, &hover(on)).unwrap();
+        assert!(!tool.on_command(&mut covered, "picker.panel.1").unwrap());
+        tool.covered.clear();
+        tool.on_gesture(&mut ctx(&mut r), &hover(Vec2::new(790.0, 300.0)))
+            .unwrap();
+        assert!(!tool.on_command(&mut ctx(&mut r), "picker.panel.1").unwrap());
     }
 }

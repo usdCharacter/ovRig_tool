@@ -15,19 +15,22 @@
 
 D = $TMP/ovrig_text_editor
 scratch $D
-scratch $D/examples
-scratch $D/ovrig
+scratch $D/extern/usdRig/examples
 scratch $D/checks
 scratch $D_shots
-copy extern/usdRig/examples/ArmRig.usda $D/examples/ArmRig.usda
+copy extern/usdRig/examples/ArmRig.usda $D/extern/usdRig/examples/ArmRig.usda
 copy checks/text_shot.usda $D/checks/text_shot.usda
 copy checks/text_anim.usda $D/checks/text_anim.usda
 
 wait 10
 
-# Animate has no text editor: the command does nothing there.
+# Animate has the text editor too: it opens on the edit target there, and
+# Close puts it away.
+expect tool file editor=closed
 command file.edit_text
-wait 3
+until tool file editor=open layer=simple_rig_anim.usd unapplied=0 keys=editor
+tap file text:close
+wait 2
 expect tool file editor=closed
 
 workspace rig.rig

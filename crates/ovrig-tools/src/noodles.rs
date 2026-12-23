@@ -5,19 +5,26 @@
 //! namespaces: an attribute has a port on both edges and a relationship
 //! one on the right. A wire is an attribute connection, from a right port
 //! to a left one, or a relationship target, from the relationship's row to
-//! the property it names or onto the top of the prim. Node places are the `ui:nodegraph:node:pos` UsdNoodles authored,
-//! and a node without one is laid out by `ovrigGraph`.
+//! the property it names or onto the top of the prim. Node places are the
+//! `ui:nodegraph:node:pos` UsdNoodles authored, and a node without one is laid out by `ovrigGraph`.
 //!
 //! Everything it changes is one undo step on the scene: a node drag, a
 //! wire drawn or pulled off, a prim made from the type-ahead, a node
-//! deactivated.
+//! deactivated or activated again. A wire between two attributes needs
+//! values of one kind: over a port of another the wire turns red and says
+//! why, and letting go changes nothing. Escape puts back what a drag has
+//! moved so far.
+//!
+//! A right click on a node selects it and opens the menu about it.
 //!
 //! Replaces: plugin/usdNoodles (usdNoodles model, viewmodel, views, node
 //! libraries, hotbox, minimap, status; the GL renderer).
 
-use crate::outliner;
+use crate::operators::MANY;
+use crate::pane_field::{self, Naming};
+use crate::{dock, outliner};
 use crate::{Tool, ToolContext, ToolInfo};
-use ovrig_core::{Command, SelectMode, Session, Transaction};
+use ovrig_core::{Command, SelectMode, Session, Transaction, WORKING};
 use ovrig_graph::{Link, NodeGraph, NodeSpec};
 use ovrig_input::{Gesture, TextInput};
 use ovrig_overlay::text::{FieldHit, TextField, TextOutcome};
@@ -27,7 +34,7 @@ use ovrig_types::draw::DrawList;
 use ovrig_types::{font, PathId, PointerDevice, PrimInfo, PropertyInfo, Rect, Result, Rgba, Vec2};
 use ovrig_viewport::Viewport;
 use std::collections::{HashMap, HashSet};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// The tool's catalogue entry.
 pub const INFO: ToolInfo = ToolInfo {
@@ -63,10 +70,19 @@ const SUBTITLE: f32 = 13.0;
 const ROW_ICON: f32 = 23.0;
 const MIN_WIDTH: f32 = 54.0;
 const PIN_REACH: f32 = 9.0;
+/// The least size a node's name is drawn at, in pixels, however far out
+/// the graph is.
+const NAME_FONT: f32 = 10.0;
+/// Room left around a new node, in graph units.
+const SPOT_GAP: f32 = 30.0;
 const COLUMN_GAP: f32 = 160.0;
 const ROW_GAP: f32 = 70.0;
 const MAP: (f32, f32) = (170.0, 110.0);
-const LAYER: u32 = layers::EDITOR;
+/// Over what the viewport shows, and under every panel that may stand on
+/// the graph: its own marks reach eight layers up.
+const LAYER: u32 = layers::HUD + 2;
+/// How long a note stands in the status line, as the app's notices do.
+const NOTE_TIME: Duration = Duration::from_secs(5);
 
 const BACK: Rgba = Rgba::new(0.075, 0.08, 0.09, 0.9);
 const GRID: Rgba = Rgba::new(1.0, 1.0, 1.0, 0.035);
@@ -436,6 +452,8 @@ enum Drag {
     Move {
         last: Vec2,
         moved: bool,
+        /// Where the nodes it takes along were.
+        from: Vec<(PathId, Vec2)>,
     },
     Marquee {
         from: Vec2,
@@ -458,6 +476,9 @@ struct Creating {
     place: Vec2,
     /// Where the field is drawn.
     origin: Vec2,
+    /// The type to make once "Working…" is on the screen, and whether a
+    /// frame has drawn that.
+    waits: Option<(String, bool)>,
 }
 
 /// What is under a point.
@@ -494,11 +515,22 @@ pub struct Noodles {
     collapsed: HashMap<PathId, bool>,
     last_pin: Option<(PinRef, Instant)>,
     drag: Option<Drag>,
+    /// The graph's pan when the drag under way began.
+    pan_before: Vec2,
     wire_selected: Option<usize>,
     last_tap: Option<(PathId, Instant)>,
     pointer: Vec2,
     creating: Option<Creating>,
+    /// The open rename field.
+    naming: Option<Naming>,
+    /// The link last walked along, as its owner and target, and whether
+    /// that was with the wire: the way back takes the same one.
+    walked: Option<((PathId, PathId), bool)>,
+    /// What could not be done, said in the status line until the next key
+    /// or tap, or for a while.
     note: Option<String>,
+    /// The note on show and since when.
+    noted: Option<(String, Instant)>,
     followed: Option<PathId>,
     area: Rect,
     shown: bool,
@@ -512,6 +544,40 @@ fn add(a: Vec2, b: Vec2) -> Vec2 {
 
 fn fade(colour: Rgba, by: f32) -> Rgba {
     Rgba::new(colour.r, colour.g, colour.b, colour.a * by)
+}
+
+/// What kind of value an attribute's type is, and how many numbers: a
+/// colour, a point and a vector are three numbers alike, whatever their
+/// precision. `None` for a type this does not know.
+fn value_kind(type_name: &str) -> Option<(&'static str, u32, bool)> {
+    let array = type_name.ends_with("[]");
+    let name = type_name.trim_end_matches("[]");
+    let kind = match name {
+        "bool" | "uchar" | "int" | "uint" | "int64" | "uint64" | "half" | "float" | "double"
+        | "timecode" => ("number", 1),
+        "token" | "string" => ("text", 1),
+        "asset" => ("file", 1),
+        _ if name.starts_with("matrix") => ("matrix", name[6..].chars().next()?.to_digit(10)?),
+        _ if name.starts_with("frame") => ("matrix", 4),
+        _ if name.starts_with("quat") => ("quaternion", 4),
+        _ => {
+            let of = ["half", "float", "double", "int", "color", "point", "normal"]
+                .into_iter()
+                .chain(["vector", "texCoord"])
+                .find_map(|word| name.strip_prefix(word))?;
+            ("number", of.chars().next()?.to_digit(10)?)
+        }
+    };
+    Some((kind.0, kind.1, array))
+}
+
+/// Whether a value of one type can drive an attribute of another. Types
+/// this does not know are left to the scene.
+pub fn fits(from: &str, to: &str) -> bool {
+    match (value_kind(from), value_kind(to)) {
+        (Some(from), Some(to)) => from == to,
+        _ => true,
+    }
 }
 
 /// The two numbers of an authored place, as the scene prints a `float2`.
@@ -615,6 +681,22 @@ fn cut(rect: Rect, area: Rect) -> Option<Rect> {
     (cut.min.x < cut.max.x && cut.min.y < cut.max.y).then_some(cut)
 }
 
+/// The letters of `text` that are whole between `left` and `right` when it
+/// starts at `x`, and where they start.
+fn text_inside(text: &str, x: f32, size: f32, left: f32, right: f32) -> Option<(f32, String)> {
+    let (mut at, mut from) = (x, None);
+    let mut kept = String::new();
+    for ch in text.chars() {
+        let end = at + font::advance(ch) * size;
+        if at >= left && end <= right {
+            from.get_or_insert(at);
+            kept.push(ch);
+        }
+        at = end;
+    }
+    from.map(|from| (from, kept))
+}
+
 /// The stretches of a line whose points are inside `area`.
 fn runs_inside(points: &[Vec2], area: Rect) -> Vec<Vec<Vec2>> {
     let mut runs = Vec::new();
@@ -676,11 +758,15 @@ impl Noodles {
             collapsed: HashMap::new(),
             last_pin: None,
             drag: None,
+            pan_before: Vec2::new(0.0, 0.0),
             wire_selected: None,
             last_tap: None,
             pointer: Vec2::new(0.0, 0.0),
             creating: None,
+            naming: None,
+            walked: None,
             note: None,
+            noted: None,
             followed: None,
             area: Rect::from_xywh(0.0, 0.0, 0.0, 0.0),
             shown: false,
@@ -739,7 +825,7 @@ impl Noodles {
         self.container = container;
         self.stamp = None;
         self.wire_selected = None;
-        self.drag = None;
+        self.cancel();
         match self.views.get(&container) {
             Some((pan, scale)) => {
                 self.pan = *pan;
@@ -942,7 +1028,7 @@ impl Noodles {
         }
         // A node the layout placed stays where it was while its container
         // is shown, whatever is added beside it.
-        let kept: HashMap<PathId, Vec2> = if self.laid_for == Some(self.container) {
+        let mut kept: HashMap<PathId, Vec2> = if self.laid_for == Some(self.container) {
             self.nodes
                 .iter()
                 .filter(|node| !node.placed)
@@ -951,6 +1037,24 @@ impl Noodles {
         } else {
             HashMap::new()
         };
+        // One gone and one of its type come is a rename, here, in the
+        // outliner or by an undo: the node keeps its place.
+        let new_in = |some: &[Node], than: &[Node]| -> Vec<usize> {
+            let there: HashSet<PathId> = than.iter().map(|n| n.prim.path).collect();
+            let new = |&i: &usize| !there.contains(&some[i].prim.path);
+            (0..some.len()).filter(new).collect()
+        };
+        if let ([gone], [come]) = (
+            new_in(&self.nodes, &nodes).as_slice(),
+            new_in(&nodes, &self.nodes).as_slice(),
+        ) {
+            let (gone, come) = (&self.nodes[*gone], &nodes[*come]);
+            if gone.prim.type_name == come.prim.type_name {
+                if let Some(at) = kept.remove(&gone.prim.path) {
+                    kept.insert(come.prim.path, at);
+                }
+            }
+        }
         self.nodes = nodes;
         self.layout()?;
         for node in &mut self.nodes {
@@ -958,11 +1062,63 @@ impl Noodles {
                 node.at = *at;
             }
         }
+        // One that has come since goes where there is room among them.
+        for index in 0..self.nodes.len() {
+            let node = &self.nodes[index];
+            if !kept.is_empty() && !node.placed && !kept.contains_key(&node.prim.path) {
+                self.nodes[index].at = self.free_spot(index);
+            }
+        }
         self.laid_for = Some(self.container);
         if self.wire_selected.is_some_and(|w| w >= self.wires.len()) {
             self.wire_selected = None;
         }
         Ok(())
+    }
+
+    /// The place nearest a node's own where it covers no other node.
+    fn free_spot(&self, index: usize) -> Vec2 {
+        let size = self.nodes[index].size();
+        let want = self.nodes[index].at;
+        let free = |at: Vec2| {
+            self.nodes.iter().enumerate().all(|(other, node)| {
+                let r = node.rect();
+                other == index
+                    || at.x >= r.max.x + SPOT_GAP * 0.5
+                    || at.x + size.x <= r.min.x - SPOT_GAP * 0.5
+                    || at.y >= r.max.y + SPOT_GAP * 0.5
+                    || at.y + size.y <= r.min.y - SPOT_GAP * 0.5
+            })
+        };
+        if free(want) {
+            return want;
+        }
+        // Against the edges of the nodes around it: the nearest are enough.
+        let mut near: Vec<Rect> = self
+            .nodes
+            .iter()
+            .enumerate()
+            .filter(|(other, _)| *other != index)
+            .map(|(_, node)| node.rect())
+            .collect();
+        let far = |r: &Rect| {
+            let x = want.x.clamp(r.min.x, r.max.x);
+            let y = want.y.clamp(r.min.y, r.max.y);
+            Vec2::new(x, y).distance(want)
+        };
+        near.sort_by(|a, b| far(a).total_cmp(&far(b)));
+        near.truncate(40);
+        let (mut xs, mut ys) = (vec![want.x], vec![want.y]);
+        for r in &near {
+            xs.extend([r.max.x + SPOT_GAP, r.min.x - SPOT_GAP - size.x]);
+            ys.extend([r.max.y + SPOT_GAP, r.min.y - SPOT_GAP - size.y]);
+        }
+        let mut spots: Vec<Vec2> = xs
+            .iter()
+            .flat_map(|x| ys.iter().map(|y| Vec2::new(*x, *y)))
+            .collect();
+        spots.sort_by(|a, b| a.distance(want).total_cmp(&b.distance(want)));
+        spots.into_iter().find(|at| free(*at)).unwrap_or(want)
     }
 
     /// Places the nodes that have no authored place: columns from the
@@ -1226,6 +1382,22 @@ impl Noodles {
         None
     }
 
+    /// The wire whose arrow points onto a node's top at `point`, the
+    /// selected one first: a relationship to a prim is pulled off there.
+    fn tip_at(&self, point: Vec2) -> Option<usize> {
+        let reach = (12.0 * self.scale).max(8.0);
+        let ends_here = |index: &usize| {
+            let wire = &self.wires[*index];
+            wire.top
+                && wire.out.is_some()
+                && self.to_screen(self.nodes[wire.to].top()).distance(point) <= reach
+        };
+        self.wire_selected
+            .filter(|index| *index < self.wires.len())
+            .filter(ends_here)
+            .or_else(|| (0..self.wires.len()).rev().find(ends_here))
+    }
+
     /// The port of the row under a point in the outer tenth of its node,
     /// where a wire starts or ends whether or not the port is drawn.
     fn edge_port(&self, point: Vec2) -> Option<PinRef> {
@@ -1284,10 +1456,18 @@ impl Noodles {
             .map(Hit::Wire)
     }
 
+    /// Leaves an edit for the scene to take: one in a big rig takes a while.
+    /// What the graph shows stays as it was dragged until it has landed.
     fn apply(&mut self, ctx: &mut ToolContext<'_>, label: String, commands: Vec<Command>) {
         if commands.is_empty() {
             return;
         }
+        self.note = None;
+        ctx.session.commit(Transaction { label, commands }, false);
+    }
+
+    /// Makes an edit at once, for one that goes on from what it did.
+    fn apply_now(&mut self, ctx: &mut ToolContext<'_>, label: String, commands: Vec<Command>) {
         match ctx.scene.apply(&Transaction {
             label: label.clone(),
             commands,
@@ -1347,6 +1527,26 @@ impl Noodles {
         scene.property_links(input)
     }
 
+    /// Why a wire cannot join two ports, or `None` when it can.
+    fn refusal(&self, from: PinRef, to: PinRef) -> Option<String> {
+        let (out, input) = if from.input { (to, from) } else { (from, to) };
+        if out.input || !input.input || out.node == input.node {
+            return Some("a wire runs from a right port to another node's left".to_string());
+        }
+        let source = &self.nodes[out.node].rows[out.pin];
+        let into = &self.nodes[input.node].rows[input.pin];
+        if source.property.is_none() || into.property.is_none() {
+            return Some("unfold the group to wire one of its pins".to_string());
+        }
+        if !source.relationship && !fits(&source.type_name, &into.type_name) {
+            return Some(format!(
+                "{} is a {} and {} takes a {}",
+                source.label, source.type_name, into.label, into.type_name
+            ));
+        }
+        None
+    }
+
     fn connect(
         &mut self,
         ctx: &mut ToolContext<'_>,
@@ -1354,15 +1554,14 @@ impl Noodles {
         to: PinRef,
         detached: Option<(PathId, PathId)>,
     ) {
-        let (out, input) = if from.input { (to, from) } else { (from, to) };
-        if out.input || !input.input || out.node == input.node {
-            self.note = Some("a wire runs from a right port to another node's left".to_string());
+        if let Some(why) = self.refusal(from, to) {
+            self.note = Some(why);
             return;
         }
+        let (out, input) = if from.input { (to, from) } else { (from, to) };
         let source = &self.nodes[out.node].rows[out.pin];
         let into = &self.nodes[input.node].rows[input.pin];
         let (Some(source_property), Some(into_property)) = (source.property, into.property) else {
-            self.note = Some("unfold the group to wire one of its pins".to_string());
             return;
         };
         // A relationship holds what it points at; an attribute what it
@@ -1462,20 +1661,37 @@ impl Noodles {
         if chosen.is_empty() {
             return false;
         }
+        self.set_active(ctx, false);
+        true
+    }
+
+    /// Switches the selected nodes' prims on or off as one undo step.
+    fn set_active(&mut self, ctx: &mut ToolContext<'_>, active: bool) {
+        let chosen: Vec<&Node> = self
+            .selected_nodes(ctx.session)
+            .into_iter()
+            .map(|i| &self.nodes[i])
+            .filter(|node| node.prim.active != active)
+            .collect();
+        let verb = if active { "Activate" } else { "Deactivate" };
+        let label = match chosen.as_slice() {
+            [] if active => return,
+            [] => {
+                ctx.session.said =
+                    Some("Already deactivated: Node > Activate brings it back".to_string());
+                return;
+            }
+            [one] => format!("{verb} {}", one.prim.name),
+            many => format!("{verb} {} prims", many.len()),
+        };
         let commands = chosen
             .iter()
-            .filter(|i| self.nodes[**i].prim.active)
-            .map(|i| Command::SetActive {
-                prim: self.nodes[*i].prim.path,
-                active: false,
+            .map(|node| Command::SetActive {
+                prim: node.prim.path,
+                active,
             })
             .collect();
-        let label = match chosen.as_slice() {
-            [one] => format!("Deactivate {}", self.nodes[*one].prim.name),
-            many => format!("Deactivate {} prims", many.len()),
-        };
         self.apply(ctx, label, commands);
-        true
     }
 
     fn open_create(&mut self, ctx: &mut ToolContext<'_>, at: Vec2) {
@@ -1497,8 +1713,33 @@ impl Noodles {
                 at.y.min(self.area.max.y - 260.0)
                     .max(self.area.min.y + 44.0),
             ),
+            waits: None,
         });
         self.note = None;
+    }
+
+    /// Makes the node after a frame that says so, where the scene has a big
+    /// rig to build anew for it: it is made here and not on the outbox,
+    /// since where it goes shows only once it is there.
+    fn create_waiting(&mut self, ctx: &mut ToolContext<'_>) -> Result<()> {
+        let waits = self.creating.as_mut().and_then(|c| c.waits.as_mut());
+        let Some((typed, drawn)) = waits else {
+            return Ok(());
+        };
+        if !std::mem::replace(drawn, true) {
+            return Ok(());
+        }
+        let typed = typed.clone();
+        self.create(ctx, &typed)?;
+        // Takes "Working…" down, which an undo of it is to say as well.
+        ctx.session.said = Some(match &self.note {
+            Some(refused) => refused.clone(),
+            None => format!("Created {typed}"),
+        });
+        if self.note.is_none() {
+            ctx.session.history.was_slow(true);
+        }
+        Ok(())
     }
 
     fn create(&mut self, ctx: &mut ToolContext<'_>, typed: &str) -> Result<()> {
@@ -1521,6 +1762,13 @@ impl Noodles {
             self.note = Some(format!("no prim type like '{}'", typed.trim()));
             return Ok(());
         };
+        if creating.waits.is_none() && ctx.scene.deformers().len() >= MANY {
+            ctx.session.said = Some(WORKING.into());
+            if let Some(creating) = self.creating.as_mut() {
+                creating.waits = Some((type_name, false));
+            }
+            return Ok(());
+        }
         let place = creating.place;
         self.creating = None;
         let base = type_name
@@ -1542,8 +1790,24 @@ impl Noodles {
             path: path.clone(),
             type_name,
         }];
+        let define = commands.clone();
         commands.extend(Self::place_commands(ctx.scene, prim, &path, false, place)?);
-        self.apply(ctx, format!("Create {name}"), commands);
+        // How tall a node is shows once its prim is there. Where it would
+        // cover another it is made again at the nearest place it does not.
+        let label = format!("Create {name}");
+        self.apply_now(ctx, label.clone(), commands);
+        if self.note.is_none() {
+            self.rebuild(ctx.scene)?;
+            let made = self.nodes.iter().position(|node| node.prim.path == prim);
+            let spot = made.map(|index| self.free_spot(index));
+            if let Some(spot) = spot.filter(|spot| spot.distance(place) > 1.0) {
+                ctx.scene.undo()?;
+                ctx.session.history.undo();
+                let mut commands = define;
+                commands.extend(Self::place_commands(ctx.scene, prim, &path, false, spot)?);
+                self.apply_now(ctx, label, commands);
+            }
+        }
         if self.note.is_none() {
             ctx.session.selection.apply(SelectMode::Replace, &[prim]);
             self.followed = Some(prim);
@@ -1634,8 +1898,13 @@ impl Noodles {
             .iter()
             .map(|node| cut(self.screen_rect(node.rect()), area).is_some())
             .collect();
+        // A wire pulled off its end follows the pointer instead.
+        let pulled_off = |wire: &Wire| {
+            matches!(&self.drag, Some(Drag::Wire { detached: Some((owner, target)), .. })
+                if *owner == wire.owner && *target == wire.target)
+        };
         for (index, wire) in self.wires.iter().enumerate() {
-            if !seen[wire.from] && !seen[wire.to] {
+            if (!seen[wire.from] && !seen[wire.to]) || pulled_off(wire) {
                 continue;
             }
             let chosen = self.wire_selected == Some(index);
@@ -1652,7 +1921,7 @@ impl Noodles {
         }
         for (index, wire) in self.wires.iter().enumerate() {
             // A relationship points at what it names.
-            if !wire.relationship || !seen[wire.to] {
+            if !wire.relationship || !seen[wire.to] || pulled_off(wire) {
                 continue;
             }
             let points = self.wire_points(wire);
@@ -1756,7 +2025,9 @@ impl Noodles {
             }
             let size = TITLE_FONT * self.scale;
             let margin = MARGIN_H * self.scale;
-            if size >= 7.0 && inside(&head) {
+            if size < NAME_FONT || !inside(&head) {
+                self.draw_small_name(list, node, body, head, fade(theme::TEXT, live));
+            } else {
                 caret(
                     list,
                     Vec2::new(head.min.x + margin, head.min.y + TITLE * 0.5 * self.scale),
@@ -1834,31 +2105,38 @@ impl Noodles {
                 let left = self.to_screen(node.port(true, Some(at)));
                 let right = self.to_screen(node.port(false, Some(at)));
                 let half = PIN_ROW * 0.5 * self.scale;
-                let band = Rect {
-                    min: Vec2::new(left.x - dot, left.y - half),
-                    max: Vec2::new(right.x + dot, left.y + half),
-                };
-                if !inside(&band) {
+                if left.y - half < area.min.y || left.y + half > area.max.y {
                     continue;
                 }
+                // A node cut by a side of the pane keeps its rows: the ends
+                // and the letters that are in it.
+                let shows = |x: f32| x - dot >= area.min.x && x + dot <= area.max.x;
+                let write = |list: &mut DrawList, at: Vec2, size: f32, colour, text: &str| {
+                    let cut = text_inside(text, at.x, size, area.min.x + 2.0, area.max.x - 2.0);
+                    if let Some((x, text)) = cut {
+                        list.text(Vec2::new(x, at.y), size, colour, &text, LAYER + 3);
+                    }
+                };
                 if row.relationship {
                     // A relationship points out of the right edge.
-                    list.polygon(
-                        &[
-                            Vec2::new(right.x + dot, right.y),
-                            Vec2::new(right.x - dot, right.y - dot),
-                            Vec2::new(right.x - dot, right.y + dot),
-                        ],
-                        fade(if row.linked_out { PORT_ON } else { PORT_OFF }, live),
-                        fade(PORT_ON, live),
-                        LAYER + 3,
-                    );
+                    if shows(right.x) {
+                        list.polygon(
+                            &[
+                                Vec2::new(right.x + dot, right.y),
+                                Vec2::new(right.x - dot, right.y - dot),
+                                Vec2::new(right.x - dot, right.y + dot),
+                            ],
+                            fade(if row.linked_out { PORT_ON } else { PORT_OFF }, live),
+                            fade(PORT_ON, live),
+                            LAYER + 3,
+                        );
+                    }
                 } else if row.kind != RowKind::Unfolded {
                     // An attribute's ports show once something is wired.
-                    if row.linked_in || pulled(Some(at), true) {
+                    if shows(left.x) && (row.linked_in || pulled(Some(at), true)) {
                         list.disc(left, dot, fade(PORT_ON, live), LAYER + 3);
                     }
-                    if row.linked_out || pulled(Some(at), false) {
+                    if shows(right.x) && (row.linked_out || pulled(Some(at), false)) {
                         list.disc(right, dot, fade(PORT_ON, live), LAYER + 3);
                     }
                 }
@@ -1867,21 +2145,23 @@ impl Noodles {
                 }
                 let start = rect.min.x + margin;
                 if matches!(row.kind, RowKind::Folded | RowKind::Unfolded) {
-                    caret(
-                        list,
-                        Vec2::new(start, left.y),
-                        text * 0.875,
-                        row.kind == RowKind::Folded,
-                        fade(theme::TEXT, 0.8 * live),
-                        LAYER + 3,
-                    );
+                    if shows(start) {
+                        caret(
+                            list,
+                            Vec2::new(start, left.y),
+                            text * 0.875,
+                            row.kind == RowKind::Folded,
+                            fade(theme::TEXT, 0.8 * live),
+                            LAYER + 3,
+                        );
+                    }
                     let label = font::fit(&row.label, rect.width() - 2.0 * margin - text, text);
-                    list.text(
+                    write(
+                        list,
                         Vec2::new(start + text * 1.025, left.y - text * 0.6),
                         text,
                         fade(theme::TEXT, live),
                         &label,
-                        LAYER + 3,
                     );
                     continue;
                 }
@@ -1903,20 +2183,20 @@ impl Noodles {
                         start + ROW_ICON * self.scale + indent
                     }
                 };
-                list.text(
+                write(
+                    list,
                     Vec2::new(place(font::width(&label, text)), top),
                     text,
                     fade(DIM, live),
                     &label,
-                    LAYER + 3,
                 );
                 if typed {
-                    list.text(
+                    write(
+                        list,
                         Vec2::new(place(font::width(&kind, small)), top + text * 1.15),
                         small,
                         fade(DIM, 0.7 * live),
                         &kind,
-                        LAYER + 3,
                     );
                 }
             }
@@ -1929,7 +2209,24 @@ impl Noodles {
                 } else {
                     curve(pin, *at)
                 };
-                list.polyline(&points, 2.0, theme::ACTIVE, LAYER + 4);
+                let to = self.pin_at(*at).or_else(|| self.edge_port(*at));
+                let why = to
+                    .filter(|to| to != from)
+                    .and_then(|to| self.refusal(*from, to));
+                let colour = if why.is_some() {
+                    RELATIONSHIP
+                } else {
+                    theme::ACTIVE
+                };
+                list.polyline(&points, 2.0, colour, LAYER + 4);
+                if let Some(why) = why {
+                    let width = font::width(&why, 12.0) + 16.0;
+                    let x = (at.x + 16.0).min(area.max.x - width).max(area.min.x);
+                    let plate = Rect::from_xywh(x, at.y + 14.0, width, 22.0);
+                    list.rect(plate, 5.0, BODY, RELATIONSHIP, LAYER + 5);
+                    let at = Vec2::new(plate.min.x + 8.0, plate.min.y + 4.0);
+                    list.text(at, 12.0, theme::TEXT, &why, LAYER + 6);
+                }
             }
             Some(Drag::Marquee { from, to, .. }) => {
                 let rect = Rect {
@@ -1946,7 +2243,93 @@ impl Noodles {
             }
             _ => {}
         }
+        self.draw_named(list);
         self.draw_chrome(list, selected);
+    }
+
+    /// A node's name where its title has no room for it as drawn: small,
+    /// because the graph is framed far out, or cut by the edge of the
+    /// pane. It takes the node's own width, over a few lines when no rows
+    /// are drawn under it.
+    fn draw_small_name(
+        &self,
+        list: &mut DrawList,
+        node: &Node,
+        body: Rect,
+        head: Rect,
+        colour: Rgba,
+    ) {
+        let size = (TITLE_FONT * self.scale).clamp(NAME_FONT, TITLE_FONT);
+        let line = size * 1.2;
+        let top = head.min.y.max(body.min.y) + 1.0;
+        let rows = PIN_FONT * self.scale >= 6.0 && !node.collapsed;
+        let foot = if rows {
+            head.max.y.min(body.max.y)
+        } else {
+            body.max.y
+        };
+        // A node of a few pixels still gets one line, over its foot.
+        let fits = ((foot - top) / line).floor() as usize;
+        if head.max.y <= body.min.y || (fits == 0 && rows) || body.width() < size * 2.0 {
+            return;
+        }
+        let width = body.width() - 4.0;
+        for (n, text) in dock::wrapped(&node.prim.name, width, size, fits.clamp(1, 3))
+            .iter()
+            .enumerate()
+        {
+            let at = Vec2::new(body.min.x + 2.0, top + line * n as f32);
+            if at.y + line <= self.area.max.y {
+                list.text(at, size, colour, text, LAYER + 3);
+            }
+        }
+    }
+
+    /// The node under the pointer by its whole name, where the title is
+    /// too small to hold it.
+    fn draw_named(&self, list: &mut DrawList) {
+        let busy = self.drag.is_some() || self.creating.is_some();
+        if TITLE_FONT * self.scale >= NAME_FONT || busy {
+            return;
+        }
+        let Some(Hit::Node(index) | Hit::Caret(index) | Hit::Header(index, _)) =
+            self.hit(self.pointer)
+        else {
+            return;
+        };
+        let prim = &self.nodes[index].prim;
+        let text = if prim.type_name.is_empty() {
+            prim.name.clone()
+        } else {
+            format!("{}  ({})", prim.name, prim.type_name)
+        };
+        let width = font::width(&text, 13.0) + 16.0;
+        let x = (self.pointer.x + 14.0)
+            .min(self.area.max.x - width)
+            .max(self.area.min.x);
+        let y = (self.pointer.y + 16.0).min(self.area.max.y - 24.0);
+        let plate = Rect::from_xywh(x, y, width, 24.0);
+        list.rect(plate, 5.0, BODY, theme::LINE, LAYER + 7);
+        let at = Vec2::new(plate.min.x + 8.0, plate.min.y + 4.0);
+        list.text(at, 13.0, theme::TEXT, &text, LAYER + 8);
+    }
+
+    /// Takes the note away once it has stood its time. One about what is
+    /// being typed stays with the field.
+    fn age_note(&mut self, now: Instant) {
+        let Some(note) = &self.note else {
+            self.noted = None;
+            return;
+        };
+        match &self.noted {
+            Some((text, since)) if text == note => {
+                let over = now.saturating_duration_since(*since) >= NOTE_TIME;
+                if over && self.creating.is_none() {
+                    self.note = None;
+                }
+            }
+            _ => self.noted = Some((note.clone(), now)),
+        }
     }
 
     fn draw_chrome(&self, list: &mut DrawList, selected: &[PathId]) {
@@ -2006,13 +2389,13 @@ impl Noodles {
             LAYER + 6,
         );
         if self.nodes.is_empty() {
-            list.text(
-                Vec2::new(area.min.x + 16.0, area.min.y + 56.0),
-                13.0,
-                DIM,
-                "No prims here. N or the menu's Create makes one.",
-                LAYER + 6,
-            );
+            // Over a few lines in a narrow pane, not on under the outliner.
+            let text = "No prims here. Tab, or Create node on the menu, makes one.";
+            let lines = crate::dock::wrapped(text, area.width() - 32.0, 13.0, 4);
+            for (i, line) in lines.iter().enumerate() {
+                let y = area.min.y + 56.0 + 18.0 * i as f32;
+                list.text(Vec2::new(area.min.x + 16.0, y), 13.0, DIM, line, LAYER + 6);
+            }
             return;
         }
         let Some((bounds, scale)) = self.map_view() else {
@@ -2167,6 +2550,113 @@ impl Noodles {
         self.stamp = None;
     }
 
+    /// Steps along the wires, as `[` and `]` do in usdNoodles: from a wire to
+    /// the node at its end, from a node to its first wire that way, or to
+    /// the first the other way when there is none. `ahead` is with the wire,
+    /// towards what it feeds.
+    fn walk(&mut self, ctx: &mut ToolContext<'_>, ahead: bool) {
+        self.note = None;
+        let selection = &mut ctx.session.selection;
+        if let Some(wire) = self.wire_selected.and_then(|w| self.wires.get(w)) {
+            let node = &self.nodes[if ahead { wire.to } else { wire.from }];
+            self.walked = Some(((wire.owner, wire.target), ahead));
+            self.wire_selected = None;
+            self.followed = Some(node.prim.path);
+            selection.apply(SelectMode::Replace, &[node.prim.path]);
+            let (at, size) = (node.at, node.size());
+            self.pan = Vec2::new(
+                at.x + (size.x - self.area.width() / self.scale) * 0.5,
+                at.y + (size.y - self.area.height() / self.scale) * 0.5,
+            );
+            return;
+        }
+        let Some(node) = self.selected_nodes(ctx.session).first().copied() else {
+            self.note = Some("Select a node or a wire to walk from".into());
+            return;
+        };
+        let leaves = |wire: &Wire, ahead: bool| node == if ahead { wire.from } else { wire.to };
+        let back = self.walked.take().and_then(|(link, went)| {
+            let same = |w: &Wire| (w.owner, w.target) == link && leaves(w, ahead);
+            (went != ahead).then(|| self.wires.iter().position(same))?
+        });
+        let first = |ahead: bool| {
+            let ways = self.wires.iter().enumerate();
+            ways.filter(|(_, wire)| leaves(wire, ahead))
+                .min_by_key(|(_, wire)| if ahead { wire.out } else { wire.pin })
+                .map(|(index, _)| index)
+        };
+        let next = back.or_else(|| first(ahead)).or_else(|| first(!ahead));
+        if next.is_none() {
+            self.note = Some(format!(
+                "{} has no wire here to walk along",
+                self.nodes[node].prim.name
+            ));
+            return;
+        }
+        // The wire alone is selected, so the next step goes on from it.
+        self.wire_selected = next;
+        self.followed = None;
+        ctx.session.selection.apply(SelectMode::Replace, &[]);
+    }
+
+    /// Gives the node the name that was typed.
+    fn take_name(&mut self, ctx: &mut ToolContext<'_>, left: bool) {
+        let waits = self.naming.as_mut().is_some_and(|naming| {
+            if left {
+                naming.leave(ctx)
+            } else {
+                naming.send(ctx)
+            }
+        });
+        if !waits {
+            self.naming = None;
+        }
+    }
+
+    /// Closes the rename field once the scene has taken the name: what was
+    /// kept here about the node goes with its new name.
+    fn name_landed(&mut self, session: &mut Session) {
+        let answer = self.naming.as_mut().and_then(|n| n.answer(session));
+        let Some(renamed) = answer else {
+            return;
+        };
+        self.naming = None;
+        let Some(renamed) = renamed else {
+            return;
+        };
+        let (was, now) = (renamed.was, renamed.prim);
+        if let Some(shut) = self.collapsed.remove(&was) {
+            self.collapsed.insert(now, shut);
+        }
+        let folds = std::mem::take(&mut self.folds).into_iter();
+        self.folds = folds
+            .map(|(prim, group)| (if prim == was { now } else { prim }, group))
+            .collect();
+        renamed.landed(session);
+        self.followed = session.selection.lead();
+        self.stamp = None;
+    }
+
+    /// Drops the drag under way and puts back what it has moved.
+    fn cancel(&mut self) -> bool {
+        match self.drag.take() {
+            Some(Drag::Move { from, .. }) => {
+                for (prim, at) in from {
+                    if let Some(node) = self.nodes.iter_mut().find(|n| n.prim.path == prim) {
+                        node.at = at;
+                    }
+                }
+                true
+            }
+            Some(Drag::Pan { .. }) | Some(Drag::Map) => {
+                self.pan = self.pan_before;
+                true
+            }
+            Some(_) => true,
+            None => false,
+        }
+    }
+
     fn drag_begin(
         &mut self,
         ctx: &mut ToolContext<'_>,
@@ -2174,10 +2664,28 @@ impl Noodles {
         pan: bool,
         shift: bool,
     ) -> Option<Drag> {
+        self.pan_before = self.pan;
         if pan {
             return Some(Drag::Pan { last: at });
         }
-        match self.hit(at) {
+        let found = self.hit(at);
+        let over_node = matches!(
+            found,
+            None | Some(Hit::Wire(_) | Hit::Node(_) | Hit::Caret(_) | Hit::Header(..))
+        );
+        if let Some(wire) = self.tip_at(at).filter(|_| over_node) {
+            let wire = &self.wires[wire];
+            return Some(Drag::Wire {
+                from: PinRef {
+                    node: wire.from,
+                    pin: wire.out.unwrap_or(0),
+                    input: false,
+                },
+                at,
+                detached: Some((wire.owner, wire.target)),
+            });
+        }
+        match found {
             Some(Hit::Map) => {
                 self.map_centre_on(at);
                 Some(Drag::Map)
@@ -2197,9 +2705,15 @@ impl Noodles {
                     ctx.session.selection.apply(mode, &[prim]);
                     self.followed = ctx.session.selection.lead();
                 }
+                let from = self
+                    .selected_nodes(ctx.session)
+                    .into_iter()
+                    .map(|i| (self.nodes[i].prim.path, self.nodes[i].at))
+                    .collect();
                 Some(Drag::Move {
                     last: at,
                     moved: false,
+                    from,
                 })
             }
             Some(Hit::Crumb(_)) => None,
@@ -2303,27 +2817,61 @@ impl Tool for Noodles {
             MenuItem::new("noodles.layout", "Layout"),
             MenuItem::new("noodles.up", "Up"),
         ];
-        if !self.selected_nodes(session).is_empty() {
+        let chosen = self.selected_nodes(session);
+        if !chosen.is_empty() {
+            let all = |is: fn(&Node) -> bool| chosen.iter().all(|i| is(&self.nodes[*i]));
+            let mut acts = vec![
+                MenuItem::new("noodles.enter", "Enter"),
+                MenuItem::new("noodles.rename", "Rename"),
+                if all(|node| node.collapsed) {
+                    MenuItem::new("noodles.collapse", "Expand")
+                } else {
+                    MenuItem::new("noodles.collapse", "Collapse")
+                },
+                if all(|node| !node.prim.active) {
+                    MenuItem::new("noodles.activate", "Activate")
+                } else {
+                    MenuItem::new("noodles.deactivate", "Deactivate")
+                },
+            ];
+            if self.wire_selected.is_some() {
+                acts.push(MenuItem::new("noodles.delete", "Disconnect wire"));
+            }
             // One wedge for the selected nodes keeps the ring at eight.
-            items.push(MenuItem::submenu(
-                "noodles.node",
-                "Node",
-                vec![
-                    MenuItem::new("noodles.enter", "Enter"),
-                    MenuItem::new("noodles.collapse", "Collapse"),
-                    MenuItem::new("noodles.delete", "Deactivate"),
-                ],
-            ));
+            items.push(MenuItem::submenu("noodles.node", "Node", acts));
         } else if self.wire_selected.is_some() {
             items.push(MenuItem::new("noodles.delete", "Disconnect"));
         }
         items
     }
 
+    fn menu_over(&mut self, position: Vec2) -> Option<PathId> {
+        if !self.shown || !self.area.contains(position) {
+            return None;
+        }
+        // Create node puts it where the menu was opened.
+        self.pointer = position;
+        let node = match self.hit(position)? {
+            Hit::Pin(pin) => pin.node,
+            Hit::Node(node) | Hit::Caret(node) | Hit::Header(node, _) => node,
+            Hit::Wire(wire) => {
+                self.wire_selected = Some(wire);
+                return None;
+            }
+            Hit::Crumb(_) | Hit::Map => return None,
+        };
+        let prim = self.nodes[node].prim.path;
+        self.wire_selected = None;
+        self.followed = Some(prim);
+        Some(prim)
+    }
+
     fn on_command(&mut self, ctx: &mut ToolContext<'_>, command: &str) -> Result<bool> {
         if !INFO.workspaces.contains(&ctx.session.workspace) {
             return Ok(false);
         }
+        // A key or a menu's choice goes on from what the note was about.
+        self.note = None;
         match command {
             "noodles.layout" => {
                 for node in &mut self.nodes {
@@ -2372,13 +2920,36 @@ impl Tool for Noodles {
                 }
                 Ok(true)
             }
+            "noodles.rename" => {
+                let first = self.selected_nodes(ctx.session).first().copied();
+                self.naming = first.map(|index| {
+                    let prim = &self.nodes[index].prim;
+                    Naming::new("Node name", prim.path, &prim.name)
+                });
+                Ok(true)
+            }
+            "noodles.back" | "noodles.ahead" => {
+                self.walk(ctx, command == "noodles.ahead");
+                Ok(true)
+            }
             "noodles.collapse" => {
                 let chosen: Vec<PathId> = self
                     .selected_nodes(ctx.session)
                     .iter()
                     .map(|i| self.nodes[*i].prim.path)
                     .collect();
-                self.toggle_collapsed(&chosen);
+                // Several at once all go the way the menu says.
+                let shut = self
+                    .nodes
+                    .iter()
+                    .any(|n| chosen.contains(&n.prim.path) && !n.collapsed);
+                self.collapsed
+                    .extend(chosen.into_iter().map(|prim| (prim, shut)));
+                self.stamp = None;
+                Ok(true)
+            }
+            "noodles.activate" | "noodles.deactivate" => {
+                self.set_active(ctx, command == "noodles.activate");
                 Ok(true)
             }
             "noodles.delete" | "graph_editor.delete" => Ok(self.delete(ctx)),
@@ -2395,6 +2966,19 @@ impl Tool for Noodles {
             return Ok(false);
         }
         let area = self.area;
+        // What lands on the rename field stays there.
+        let pressed = match gesture {
+            Gesture::Tap { position, .. } => Some(*position),
+            Gesture::DragBegin { point, .. } => Some(point.position),
+            _ => None,
+        };
+        let on_field = |at| {
+            let naming = self.naming.as_ref();
+            naming.is_some_and(|n| n.open() && pane_field::over(&n.field, area, at))
+        };
+        if pressed.is_some_and(on_field) {
+            return Ok(true);
+        }
         if let Some(creating) = &mut self.creating {
             if let Gesture::Tap { position, .. } = gesture {
                 let layout = creating.field.layout(creating.origin, 280.0);
@@ -2463,7 +3047,7 @@ impl Tool for Noodles {
                         *last = at;
                         self.pan = Vec2::new(self.pan.x - by.x / scale, self.pan.y - by.y / scale);
                     }
-                    Some(Drag::Move { last, moved }) => {
+                    Some(Drag::Move { last, moved, .. }) => {
                         let by = at - *last;
                         *last = at;
                         *moved = true;
@@ -2487,9 +3071,7 @@ impl Tool for Noodles {
                 Ok(true)
             }
             Gesture::Cancel => {
-                if matches!(self.drag.take(), Some(Drag::Move { moved: true, .. })) {
-                    self.stamp = None;
-                }
+                self.cancel();
                 Ok(false)
             }
             _ => Ok(false),
@@ -2499,11 +3081,14 @@ impl Tool for Noodles {
     fn draw(&mut self, ctx: &mut ToolContext<'_>, viewport: &mut Viewport) -> Result<()> {
         if !INFO.workspaces.contains(&ctx.session.workspace) {
             self.shown = false;
-            self.drag = None;
+            self.cancel();
             self.creating = None;
+            self.naming = None;
             return Ok(());
         }
         self.shown = true;
+        self.name_landed(ctx.session);
+        self.create_waiting(ctx)?;
         // The outliner in a window of its own leaves the whole pane.
         self.area = if ctx.session.undocked.contains(ovrig_core::Panel::Outliner) {
             viewport.rect
@@ -2531,6 +3116,7 @@ impl Tool for Noodles {
             self.frame(None);
             self.frame_next = false;
         }
+        self.age_note(Instant::now());
         viewport.dim_scene = 0.6;
         let mut list = std::mem::take(&mut viewport.editor_overlay);
         self.draw_graph(&mut list, ctx.session.selection.items());
@@ -2540,14 +3126,43 @@ impl Tool for Noodles {
         }
         viewport.editor_overlay = list;
         viewport.claims.push(self.area);
+        if let Some(naming) = self.naming.as_ref().filter(|n| n.open()) {
+            pane_field::draw(&naming.field, self.area, viewport);
+        }
         Ok(())
     }
 
     fn wants_text(&self) -> bool {
-        self.creating.is_some()
+        self.creating.is_some() || self.naming.as_ref().is_some_and(Naming::open)
+    }
+
+    fn leave(&mut self, ctx: &mut ToolContext<'_>, position: Option<Vec2>) {
+        let on_it = self
+            .naming
+            .as_ref()
+            .zip(position)
+            .is_some_and(|(n, at)| pane_field::over(&n.field, self.area, at));
+        if !on_it {
+            self.take_name(ctx, true);
+        }
+    }
+
+    fn target(&mut self, _pane: Rect, what: &str) -> Option<Vec2> {
+        let naming = self.naming.as_ref().filter(|_| what == "field:name")?;
+        Some(pane_field::middle(&naming.field, self.area))
     }
 
     fn on_text(&mut self, ctx: &mut ToolContext<'_>, input: &TextInput) -> Result<bool> {
+        self.name_landed(ctx.session);
+        if let Some(naming) = self.naming.as_mut().filter(|n| n.open()) {
+            match naming.field.apply(input) {
+                TextOutcome::Editing => {}
+                TextOutcome::Cancelled if naming.cancel() => {}
+                TextOutcome::Cancelled => self.naming = None,
+                TextOutcome::Submitted(_) => self.take_name(ctx, false),
+            }
+            return Ok(true);
+        }
         let Some(creating) = self.creating.as_mut() else {
             return Ok(false);
         };
@@ -2586,6 +3201,9 @@ impl Tool for Noodles {
         ];
         if self.creating.is_some() {
             words.push("creating".to_string());
+        }
+        if let Some(naming) = &self.naming {
+            words.push(format!("naming={}", naming.field.text()));
         }
         if self.wire_selected.is_some() {
             words.push("wire".to_string());
@@ -2698,8 +3316,14 @@ mod tests {
                     &gesture,
                 )
                 .unwrap();
+            self.land();
             self.draw();
             taken
+        }
+
+        /// Has the scene take what the tool left for it, as the app does.
+        fn land(&mut self) {
+            ovrig_scene::land_here(&mut self.scene, &mut self.session).unwrap();
         }
 
         fn command(&mut self, command: &str) -> bool {
@@ -2714,6 +3338,7 @@ mod tests {
                     command,
                 )
                 .unwrap();
+            self.land();
             self.draw();
             taken
         }
@@ -2753,6 +3378,39 @@ mod tests {
             });
         }
 
+        /// Presses and drags without letting go.
+        fn hold(&mut self, from: Vec2, to: Vec2) {
+            let point = |position| StrokePoint {
+                position,
+                pressure: 1.0,
+                tilt: Vec2::new(0.0, 0.0),
+                contact_size: 0.0,
+                time: 0.0,
+            };
+            self.gesture(Gesture::DragBegin {
+                device: PointerDevice::Mouse,
+                point: point(from),
+                modifiers: Modifiers::default(),
+                buttons: Buttons {
+                    primary: true,
+                    ..Default::default()
+                },
+            });
+            self.gesture(Gesture::Drag {
+                device: PointerDevice::Mouse,
+                point: point(to),
+            });
+        }
+
+        /// The labels in the menu's Node ring.
+        fn node_menu(&self) -> Vec<String> {
+            let items = self.tool.menu_items(&self.session);
+            let node = items.iter().find(|item| item.id == "noodles.node");
+            node.map_or(Vec::new(), |item| {
+                item.children.iter().map(|c| c.label.clone()).collect()
+            })
+        }
+
         fn node(&self, name: &str) -> &Node {
             self.tool
                 .nodes()
@@ -2782,6 +3440,10 @@ mod tests {
         }
 
         fn declare(&mut self, prim: &str, name: &str) -> PathId {
+            self.declare_as(prim, name, "double")
+        }
+
+        fn declare_as(&mut self, prim: &str, name: &str, type_name: &str) -> PathId {
             let prim = self.scene.path_id(prim).unwrap();
             self.scene
                 .apply(&Transaction {
@@ -2789,7 +3451,7 @@ mod tests {
                     commands: vec![Command::CreateAttribute {
                         prim,
                         name: name.into(),
-                        type_name: "double".into(),
+                        type_name: type_name.into(),
                     }],
                 })
                 .unwrap();
@@ -2871,6 +3533,377 @@ mod tests {
         let to = rig.pin(&bn, true, "inputs:value");
         rig.drag(to, Vec2::new(to.x - 40.0, to.y + 200.0));
         assert!(rig.scene.property_links(input).is_empty());
+    }
+
+    #[test]
+    fn a_wire_between_values_of_two_kinds_is_refused_with_the_reason() {
+        assert!(fits("double", "float") && fits("point3f[]", "float3[]"));
+        assert!(fits("color3f", "vector3d") && fits("token", "string"));
+        assert!(!fits("double", "token") && !fits("double", "double3"));
+        assert!(!fits("float", "float[]") && !fits("matrix4d", "matrix3d"));
+        // A type this does not know is the scene's to judge.
+        assert!(fits("opaque", "double"));
+
+        let mut rig = Rig::new();
+        let (a, b) = (
+            rig.tool.nodes()[0].path.clone(),
+            rig.tool.nodes()[1].path.clone(),
+        );
+        let (an, bn) = (
+            rig.tool.nodes()[0].prim.name.clone(),
+            rig.tool.nodes()[1].prim.name.clone(),
+        );
+        rig.declare(&a, "outputs:value");
+        let input = rig.declare_as(&b, "inputs:mode", "token");
+        rig.draw();
+        rig.command("noodles.frame");
+        let depth = rig.session.history.undo_depth();
+        let (from, to) = (
+            rig.pin(&an, false, "outputs:value"),
+            rig.pin(&bn, true, "inputs:mode"),
+        );
+        rig.drag(from, to);
+        assert!(rig.scene.property_links(input).is_empty());
+        assert_eq!(rig.session.history.undo_depth(), depth);
+        let why = rig.tool.note.clone().unwrap();
+        assert!(why.contains("double") && why.contains("token"), "{why}");
+    }
+
+    #[test]
+    fn a_relationship_to_a_prim_is_pulled_off_its_arrow() {
+        let mut rig = Rig::new();
+        let (a, b) = (
+            rig.tool.nodes()[0].path.clone(),
+            rig.tool.nodes()[1].prim.path,
+        );
+        let relationship = rig.scene.path_id(&format!("{a}.rigExec:near")).unwrap();
+        rig.scene
+            .apply(&Transaction {
+                label: "point at it".into(),
+                commands: vec![Command::SetTargets {
+                    relationship,
+                    targets: vec![b],
+                }],
+            })
+            .unwrap();
+        rig.draw();
+        rig.command("noodles.frame");
+        let wire = rig
+            .tool
+            .wires()
+            .iter()
+            .find(|wire| wire.owner == relationship)
+            .expect("the relationship is drawn");
+        let tip = rig.tool.to_screen(rig.tool.nodes()[wire.to].top());
+        // Escape first: nothing has changed.
+        let away = Vec2::new(tip.x - 30.0, rig.tool.area.max.y - 6.0);
+        rig.hold(tip, away);
+        rig.gesture(Gesture::Cancel);
+        assert_eq!(rig.scene.property_links(relationship), vec![b]);
+        rig.drag(tip, away);
+        assert!(rig.scene.property_links(relationship).is_empty());
+        rig.scene.undo().unwrap();
+        assert_eq!(rig.scene.property_links(relationship), vec![b]);
+    }
+
+    #[test]
+    fn escape_or_another_workspace_puts_a_dragged_node_back() {
+        let mut rig = Rig::new();
+        let name = rig.tool.nodes()[0].prim.name.clone();
+        let before = rig.node(&name).at;
+        let from = rig.centre(&name);
+        let to = Vec2::new(from.x + 60.0, from.y + 40.0);
+        rig.hold(from, to);
+        assert_ne!(rig.node(&name).at, before);
+        rig.gesture(Gesture::Cancel);
+        assert_eq!(rig.node(&name).at, before);
+        rig.hold(from, to);
+        rig.session.workspace = "animate";
+        rig.draw();
+        rig.session.workspace = INFO.workspaces[0];
+        rig.draw();
+        assert_eq!(rig.node(&name).at, before);
+        assert!(!rig.node(&name).placed);
+    }
+
+    #[test]
+    fn a_node_made_beside_a_big_rig_says_working_first() {
+        let mut rig = Rig::new();
+        let mesh = rig.scene.path_id("/Model/Body").unwrap();
+        let add = |i: usize| Command::AddOperator {
+            path: format!("/Rig/Deform/more{i}"),
+            type_name: "RigExecSmoothMover".into(),
+            mesh,
+            after: None,
+        };
+        rig.scene
+            .apply(&Transaction {
+                label: "Add".into(),
+                commands: (0..MANY).map(add).collect(),
+            })
+            .unwrap();
+        rig.draw();
+        let kind = rig.scene.prim_types()[0].clone();
+        rig.command("noodles.create");
+        let depth = rig.session.history.undo_depth();
+        let mut ctx = ToolContext {
+            session: &mut rig.session,
+            scene: &mut rig.scene,
+            view: &view(),
+        };
+        rig.tool.create(&mut ctx, &kind).unwrap();
+        assert_eq!(rig.session.said.take().as_deref(), Some(WORKING));
+        // The frame that draws the word makes nothing, the next one does.
+        rig.draw();
+        assert_eq!(rig.session.history.undo_depth(), depth);
+        rig.draw();
+        assert_eq!(rig.session.history.undo_depth(), depth + 1);
+        assert_ne!(rig.session.said.take().as_deref(), Some(WORKING));
+        assert!(rig.session.history.next_is_slow(false));
+        assert!(!rig.tool.wants_text());
+    }
+
+    #[test]
+    fn a_node_made_over_another_goes_to_the_nearest_free_place() {
+        let mut rig = Rig::new();
+        let name = rig.tool.nodes()[0].prim.name.clone();
+        let place = rig.node(&name).at;
+        let depth = rig.session.history.undo_depth();
+        let kind = rig.scene.prim_types()[0].clone();
+        rig.command("noodles.create");
+        rig.tool.creating.as_mut().unwrap().place = place;
+        let mut ctx = ToolContext {
+            session: &mut rig.session,
+            scene: &mut rig.scene,
+            view: &view(),
+        };
+        rig.tool.create(&mut ctx, &kind).unwrap();
+        rig.draw();
+        let made = rig.session.selection.lead().unwrap();
+        let nodes = rig.tool.nodes();
+        let new = nodes.iter().find(|n| n.prim.path == made).unwrap();
+        for other in nodes.iter().filter(|n| n.prim.path != made) {
+            let (a, b) = (new.rect(), other.rect());
+            let apart = a.min.x >= b.max.x
+                || a.max.x <= b.min.x
+                || a.min.y >= b.max.y
+                || a.max.y <= b.min.y;
+            assert!(apart, "over {}", other.prim.name);
+        }
+        assert_eq!(rig.session.history.undo_depth(), depth + 1);
+    }
+
+    #[test]
+    fn the_node_menu_is_about_the_node_and_says_what_it_will_do() {
+        let mut rig = Rig::new();
+        let name = rig.tool.nodes()[0].prim.name.clone();
+        let prim = rig.tool.nodes()[0].prim.path;
+        let at = rig.centre(&name);
+        assert_eq!(rig.tool.menu_over(at), Some(prim));
+        rig.tap(at);
+        assert_eq!(
+            rig.node_menu(),
+            ["Enter", "Rename", "Collapse", "Deactivate"]
+        );
+        rig.command("noodles.collapse");
+        assert_eq!(rig.node_menu()[2], "Expand");
+        rig.command("noodles.collapse");
+        assert_eq!(rig.node_menu()[2], "Collapse");
+        rig.command("noodles.deactivate");
+        assert!(!rig.node(&name).prim.active);
+        assert_eq!(rig.node_menu()[3], "Activate");
+        rig.command("noodles.activate");
+        assert!(rig.node(&name).prim.active);
+    }
+
+    #[test]
+    fn a_node_is_renamed_from_its_menu_and_stays_selected() {
+        let mut rig = Rig::new();
+        rig.command("noodles.create");
+        let mut ctx = ToolContext {
+            session: &mut rig.session,
+            scene: &mut rig.scene,
+            view: &view(),
+        };
+        rig.tool.create(&mut ctx, "Scope One").unwrap();
+        rig.draw();
+        let made = rig.session.selection.lead().unwrap();
+        let node = rig.tool.nodes().iter().find(|n| n.prim.path == made);
+        let name = node.unwrap().prim.name.clone();
+        let at = node.unwrap().at;
+        rig.command("noodles.frame");
+        rig.command("noodles.collapse");
+        assert!(rig.command("noodles.rename"));
+        assert!(rig.tool.wants_text());
+        // A tap on the field is the field's; one elsewhere takes the name.
+        let area = rig.tool.area;
+        let on = rig.tool.target(area, "field:name").unwrap();
+        rig.tap(on);
+        assert_eq!(rig.session.selection.items().len(), 1);
+        let mut ctx = ToolContext {
+            session: &mut rig.session,
+            scene: &mut rig.scene,
+            view: &view(),
+        };
+        rig.tool
+            .on_text(&mut ctx, &TextInput::Insert("Two".into()))
+            .unwrap();
+        rig.tool.leave(&mut ctx, Some(Vec2::new(5.0, 5.0)));
+        assert!(!rig.tool.wants_text());
+        ovrig_scene::land_here(&mut rig.scene, &mut rig.session).unwrap();
+        rig.draw();
+        let now = rig
+            .tool
+            .nodes()
+            .iter()
+            .find(|n| n.prim.name.ends_with("Two"))
+            .expect("the new name");
+        assert_eq!(rig.session.selection.items(), [now.prim.path]);
+        assert!(now.collapsed, "what was folded stays folded");
+        assert_eq!(now.at, at);
+        rig.scene.undo().unwrap();
+        rig.draw();
+        assert!(rig.tool.nodes().iter().any(|n| n.prim.name == name));
+    }
+
+    #[test]
+    fn a_node_nobody_placed_stays_where_it_is_when_it_is_renamed() {
+        let mut rig = Rig::new();
+        let places = |rig: &Rig| -> Vec<(String, Vec2)> {
+            let mut all: Vec<_> = rig
+                .tool
+                .nodes()
+                .iter()
+                .map(|n| (n.prim.name.clone(), n.at))
+                .collect();
+            all.sort_by(|a, b| a.0.cmp(&b.0));
+            all
+        };
+        // Two prims made with no place of their own.
+        let made = |name: &str| Command::DefinePrim {
+            path: format!("/Rig/{name}"),
+            type_name: "Scope".into(),
+        };
+        rig.scene
+            .apply(&Transaction {
+                label: "Make".into(),
+                commands: vec![made("aa"), made("ab")],
+            })
+            .unwrap();
+        rig.session.history.record("Make");
+        rig.draw();
+        let before = places(&rig);
+        let node = rig.tool.nodes().iter().find(|n| n.prim.name == "aa");
+        let node = node.unwrap();
+        assert!(!node.placed);
+        let (old, path) = (node.prim.name.clone(), node.prim.path);
+        // Last by name, and so last in a layout by name.
+        let rename = Transaction {
+            label: "Rename".into(),
+            commands: vec![Command::RenamePrim {
+                prim: path,
+                name: "zz".into(),
+            }],
+        };
+        rig.session.commit(rename, false);
+        rig.land();
+        rig.draw();
+        assert!(rig.tool.nodes().iter().all(|n| n.prim.path != path));
+        for (name, at) in &before {
+            let name = if *name == old { "zz" } else { name };
+            let now = rig.tool.nodes().iter().find(|n| n.prim.name == name);
+            assert_eq!(now.unwrap().at, *at, "{name}");
+        }
+        rig.scene.undo().unwrap();
+        rig.session.history.undo();
+        rig.draw();
+        assert_eq!(places(&rig), before);
+    }
+
+    #[test]
+    fn a_refused_name_keeps_its_field_to_be_put_right() {
+        let mut rig = Rig::new();
+        rig.command("noodles.create");
+        let mut ctx = ToolContext {
+            session: &mut rig.session,
+            scene: &mut rig.scene,
+            view: &view(),
+        };
+        rig.tool.create(&mut ctx, "Scope One").unwrap();
+        rig.draw();
+        assert!(rig.command("noodles.rename"));
+        let submit = |rig: &mut Rig, text: &str| {
+            for input in [
+                TextInput::SelectAll,
+                TextInput::Insert(text.into()),
+                TextInput::Submit,
+            ] {
+                let mut ctx = ToolContext {
+                    session: &mut rig.session,
+                    scene: &mut rig.scene,
+                    view: &view(),
+                };
+                assert!(rig.tool.on_text(&mut ctx, &input).unwrap());
+            }
+            let landed = ovrig_scene::land_here(&mut rig.scene, &mut rig.session);
+            rig.draw();
+            landed
+        };
+        assert!(submit(&mut rig, "9 bad").is_err());
+        assert!(rig.tool.wants_text());
+        submit(&mut rig, "Renamed").unwrap();
+        assert!(!rig.tool.wants_text());
+        let names = rig.tool.nodes().iter().map(|n| n.prim.name.clone());
+        assert!(names.into_iter().any(|name| name.ends_with("Renamed")));
+    }
+
+    #[test]
+    fn the_brackets_walk_from_node_to_wire_to_node_and_back() {
+        let mut rig = Rig::new();
+        let (a, b) = (rig.tool.nodes()[0].clone(), rig.tool.nodes()[1].clone());
+        let out = rig.declare(&a.path, "outputs:value");
+        let input = rig.declare(&b.path, "inputs:value");
+        rig.draw();
+        rig.command("noodles.frame");
+        let from = rig.pin(&a.prim.name, false, "outputs:value");
+        let to = rig.pin(&b.prim.name, true, "inputs:value");
+        rig.drag(from, to);
+        assert_eq!(rig.scene.property_links(input), vec![out]);
+        rig.tap(rig.centre(&a.prim.name));
+        rig.command("noodles.ahead");
+        assert_eq!(rig.tool.wire_selected, Some(0));
+        assert!(rig.session.selection.items().is_empty());
+        rig.command("noodles.ahead");
+        assert_eq!(rig.session.selection.items(), [b.prim.path]);
+        assert_eq!(rig.tool.wire_selected, None);
+        // The node it came to is in the middle of the pane.
+        let node = rig.node(&b.prim.name);
+        let middle = rig.tool.screen_rect(node.rect());
+        let area = rig.tool.area;
+        assert!((middle.min.x + middle.max.x - area.min.x - area.max.x).abs() < 2.0);
+        // Nothing goes on from B, so both keys take the one wire it has.
+        rig.command("noodles.back");
+        assert_eq!(rig.tool.wire_selected, Some(0));
+        rig.command("noodles.back");
+        assert_eq!(rig.session.selection.items(), [a.prim.path]);
+        rig.command("noodles.back");
+        assert_eq!(rig.tool.wire_selected, Some(0));
+    }
+
+    #[test]
+    fn a_note_goes_with_the_next_key_or_after_a_while() {
+        let mut rig = Rig::new();
+        rig.session.selection.apply(SelectMode::Replace, &[]);
+        rig.command("noodles.ahead");
+        assert!(rig.tool.note.is_some());
+        rig.command("noodles.frame");
+        assert!(rig.tool.note.is_none(), "the next key takes it away");
+        rig.command("noodles.ahead");
+        let now = Instant::now();
+        rig.tool.age_note(now + NOTE_TIME / 2);
+        assert!(rig.tool.note.is_some());
+        rig.tool.age_note(now + NOTE_TIME * 2);
+        assert!(rig.tool.note.is_none(), "and so does time");
     }
 
     #[test]
@@ -3076,6 +4109,33 @@ mod tests {
         assert_eq!(runs.len(), 2);
         assert_eq!(runs[0], wire[1..3].to_vec());
         assert_eq!(runs[1], wire[4..6].to_vec());
+    }
+
+    #[test]
+    fn a_node_cut_by_the_side_of_the_pane_keeps_its_rows() {
+        // Whole letters of ten pixels: the ones that stand past the side go.
+        let wide = font::width("abcd", 10.0);
+        assert_eq!(
+            text_inside("abcd", 50.0, 10.0, 0.0, 500.0),
+            Some((50.0, "abcd".into()))
+        );
+        let (from, kept) = text_inside("abcd", 50.0, 10.0, 50.0 + wide * 0.5, 500.0).unwrap();
+        assert!(from > 50.0 && "abcd".ends_with(&kept), "{kept}");
+        let (from, kept) = text_inside("abcd", 50.0, 10.0, 0.0, 50.0 + wide * 0.5).unwrap();
+        assert!(from == 50.0 && "abcd".starts_with(&kept), "{kept}");
+        assert_eq!(text_inside("abcd", 50.0, 10.0, 200.0, 500.0), None);
+
+        let mut rig = Rig::new();
+        let path = rig.tool.nodes()[0].path.clone();
+        rig.declare(&path, "stretchy");
+        rig.draw();
+        let shown = |rig: &Rig| rig.viewport.editor_overlay.text.contains("chy");
+        assert!(shown(&rig));
+        // A few pixels of it past the left edge.
+        let at = rig.tool.to_screen(rig.tool.nodes()[0].at);
+        rig.tool.pan.x += (at.x + 6.0 - rig.tool.area.min.x) / rig.tool.scale;
+        rig.draw();
+        assert!(shown(&rig));
     }
 
     #[test]

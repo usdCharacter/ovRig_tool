@@ -16,7 +16,9 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <limits>
+#include <set>
 #include <sstream>
 #include <string>
 #include <thread>
@@ -199,6 +201,26 @@ CurveKeys(ovrig_scene_t *scene, ovrig_path_id_t attribute)
     return keys;
 }
 
+// The text of the stage's layer whose file name is `name`.
+std::string
+LayerText(ovrig_scene_t *scene, const char *name)
+{
+    uint32_t count = 0;
+    ovrig_scene_text_layers(scene, nullptr, 0, &count);
+    std::vector<ovrig_text_layer_t> layers(count);
+    ovrig_scene_text_layers(scene, layers.data(), count, &count);
+    for (const ovrig_text_layer_t &layer : layers) {
+        ovrig_str_t text{nullptr, 0};
+        uint64_t revision = 0;
+        if (Of(layer.name) == name &&
+            ovrig_scene_layer_text(scene, layer.identifier, &text, &revision) ==
+                OVRIG_OK) {
+            return Of(text);
+        }
+    }
+    return std::string();
+}
+
 // One curve edit, committed on its own.
 ovrig_status_t
 EditCurve(ovrig_scene_t *scene, ovrig_path_id_t attribute,
@@ -227,6 +249,60 @@ CurveOp(ovrig_curve_op_kind_t kind, const double *times = nullptr,
     op.pre_extrapolation = OVRIG_EXTRAP_OTHER;
     op.post_extrapolation = OVRIG_EXTRAP_OTHER;
     return op;
+}
+
+// Keys beside flat and spline keys, on an avar with no curve yet: the curve
+// runs as it did after each.
+void
+CheckInsertKeepsShape(ovrig_scene_t *scene)
+{
+    const ovrig_path_id_t rx =
+        Id(scene, "/ArmAsset/Rig/Controls/ShoulderFK.avars:rx");
+    const double frames[] = {0.0, 10.0, 20.0, 30.0};
+    const double heights[] = {0.0, 30.0, -10.0, 5.0};
+    const auto set = [&](double time, double value) {
+        ovrig_edit_t *edit = nullptr;
+        ovrig_scene_begin_edit(scene, Str("Key rx"), &edit);
+        ovrig_edit_set_doubles(edit, rx, time, &value, 1);
+        return ovrig_edit_commit(edit) == OVRIG_OK;
+    };
+    const auto sampled = [&] {
+        std::vector<double> values(301);
+        ovrig_scene_curve_values(scene, rx, 0.0, 30.0, 301, values.data());
+        return values;
+    };
+    for (int i = 0; i < 4; ++i) {
+        Check(set(frames[i], heights[i]), "a key is set");
+    }
+    for (const ovrig_tangent_t shape :
+         {OVRIG_TANGENT_FLAT, OVRIG_TANGENT_SPLINE}) {
+        ovrig_curve_op_t op = CurveOp(OVRIG_CURVE_TANGENTS, &frames[1], 1);
+        op.tangent = shape;
+        Check(EditCurve(scene, rx, op) == OVRIG_OK, "a key is shaped");
+        const std::vector<double> whole = sampled();
+        // Near the shaped key, in the middle, and past the next key's side.
+        for (const double at : {11.0, 15.0, 19.0, 9.0, 1.0}) {
+            op = CurveOp(OVRIG_CURVE_INSERT_KEY);
+            op.time = at;
+            Check(EditCurve(scene, rx, op) == OVRIG_OK, "a key is inserted");
+            const std::vector<double> split = sampled();
+            double most = 0.0;
+            for (size_t i = 0; i < whole.size(); ++i) {
+                most = std::max(most, std::abs(split[i] - whole[i]));
+            }
+            if (most > 1e-3) {
+                std::fprintf(stderr, "  tangent %d, key at %g: off by %g\n",
+                             int(shape), at, most);
+            }
+            Check(most <= 1e-3, "an inserted key keeps the curve's shape");
+            // The Set key command writes the value it reads there.
+            ovrig_scene_undo(scene);
+            Check(set(at, whole[size_t(at * 10.0 + 0.5)]) &&
+                      Near(sampled().data(), whole.data(), 301, 1e-3),
+                  "and so does a key set at the value it has");
+            ovrig_scene_undo(scene);
+        }
+    }
 }
 
 // The graph editor's edits on examples/ArmRig.usda: a spline made from
@@ -621,6 +697,25 @@ CheckCurves(const char *layer)
               Curve(scene, ty).source == OVRIG_CURVE_NONE,
           "and undoes to no animation");
 
+    // Several channels in one edit, one cleared among them, reach the stage
+    // as one change. It lands, undoes and redoes as if each were its own.
+    const size_t rzKeys = CurveKeys(scene, rz).size();
+    edit = nullptr;
+    ovrig_scene_begin_edit(scene, Str("Key a pose"), &edit);
+    ovrig_edit_set_doubles(edit, ty, 3.0, &one, 1);
+    ovrig_edit_clear(edit, rz);
+    Check(ovrig_edit_commit(edit) == OVRIG_OK &&
+              CurveKeys(scene, ty).size() == 1 && CurveKeys(scene, rz).empty(),
+          "a pose's channels commit together");
+    Check(ovrig_scene_undo(scene) == OVRIG_OK &&
+              Curve(scene, ty).source == OVRIG_CURVE_NONE &&
+              CurveKeys(scene, rz).size() == rzKeys && rzKeys == 2,
+          "they undo together");
+    Check(ovrig_scene_redo(scene) == OVRIG_OK &&
+              CurveKeys(scene, ty).size() == 1 && CurveKeys(scene, rz).empty(),
+          "they redo together");
+    Check(ovrig_scene_undo(scene) == OVRIG_OK, "and undo again");
+
     // A key set on a straight segment curves through it; the segment's old
     // ends still leave and arrive along the lines to the new key.
     const double nine = 9.0, seven = 7.0, at1 = 1.0, at5 = 5.0;
@@ -661,6 +756,21 @@ CheckCurves(const char *layer)
               keys[1].post_slope == 2.0 &&
               std::abs(keys[2].pre_slope - 0.5) < 1e-9,
           "and the line becomes a curve, straight at its far end");
+    // Flat between two straight segments: the curve leaves the lines.
+    op = CurveOp(OVRIG_CURVE_TANGENTS, &at5, 1);
+    op.tangent = OVRIG_TANGENT_LINEAR;
+    EditCurve(scene, ty, op);
+    double line[2] = {}, flat[2] = {};
+    ovrig_scene_curve_values(scene, ty, 4.0, 6.0, 2, line);
+    op.tangent = OVRIG_TANGENT_FLAT;
+    Check(EditCurve(scene, ty, op) == OVRIG_OK &&
+              ovrig_scene_curve_values(scene, ty, 4.0, 6.0, 2, flat) ==
+                  OVRIG_OK,
+          "a key between lines is made flat");
+    keys = CurveKeys(scene, ty);
+    Check(keys[1].pre_slope == 0.0 && keys[1].post_slope == 0.0 &&
+              flat[0] > line[0] + 0.1 && flat[1] < line[1] - 0.1,
+          "and the curve bends on both sides of it");
     ovrig_scene_close(scene);
     scene = nullptr;
 
@@ -714,6 +824,10 @@ CheckCurves(const char *layer)
               keys[0].next_interp == OVRIG_INTERP_LINEAR,
           "the moved sample is still a sample");
     Check(Has(Keys(scene, shoulder), 7.0), "the control's keys follow");
+
+    // A key put on the curve keeps its shape, whatever its neighbours'
+    // tangents are.
+    CheckInsertKeepsShape(scene);
 
     op = CurveOp(OVRIG_CURVE_INSERT_KEY);
     op.time = 1.0;
@@ -1051,6 +1165,33 @@ CheckLimbs(const char *layer)
                                           &n) == OVRIG_OK &&
               std::abs(now - (1.0 - target)) < std::abs(now - target),
           "undo hands the limb back");
+
+    // The first edit of a switch makes the specs on its way. Undoing it
+    // takes them out again without the rig being built anew.
+    std::vector<ovrig_change_t> changes(4096);
+    uint32_t heard = 0;
+    ovrig_scene_poll_changes(scene, changes.data(), 4096, &heard);
+    const std::string stackText = LayerText(scene, "Biped_stack.usda");
+    edit = nullptr;
+    ovrig_scene_begin_edit(scene, Str("Switch alone"), &edit);
+    ovrig_edit_set_doubles(edit, arm->switch_attribute, std::nan(""), &target,
+                           1);
+    Check(ovrig_edit_commit(edit) == OVRIG_OK &&
+              LayerText(scene, "Biped_stack.usda") != stackText,
+          "the switch is set by itself");
+    ovrig_scene_poll_changes(scene, changes.data(), 4096, &heard);
+    Check(ovrig_scene_undo(scene) == OVRIG_OK &&
+              LayerText(scene, "Biped_stack.usda") == stackText,
+          "undoing it leaves no spec behind");
+    ovrig_scene_poll_changes(scene, changes.data(), 4096, &heard);
+    Check(std::none_of(changes.begin(), changes.begin() + heard,
+                       [&](const ovrig_change_t &change) {
+                           return (change.kind == OVRIG_CHANGE_RIG ||
+                                   change.kind == OVRIG_CHANGE_STRUCTURE) &&
+                                  Text(scene, change.path).find('.') ==
+                                      std::string::npos;
+                       }),
+          "and the stage hears of properties alone, so the rig stands");
     ovrig_scene_close(scene);
 }
 
@@ -1146,6 +1287,182 @@ CheckDeformers(const char *layer)
         allOn = allOn && d.enabled && !d.toggled;
     }
     Check(allOn, "reset puts every deformer back as the asset has it");
+    ovrig_scene_close(scene);
+}
+
+// What a panel reads on every frame is kept from one to the next: the
+// movers that write points and the controls' wires. Each edit that a kept
+// answer hangs on has to show in the next read, here as text edits of a
+// scratch layer over the arm.
+void
+CheckKeptReads(const char *scratchArg, const char *arm)
+{
+    namespace fs = std::filesystem;
+    const fs::path scratch = fs::u8path(std::string(scratchArg) + "Kept");
+    std::error_code ignored;
+    fs::remove_all(scratch, ignored);
+    fs::create_directories(scratch);
+    const std::string head = "#usda 1.0\n(\n    subLayers = [@" +
+                             fs::absolute(fs::u8path(arm)).generic_u8string() +
+                             "@]\n)\n\n";
+    const std::string file = (scratch / "kept.usda").generic_u8string();
+    std::ofstream(fs::u8path(file), std::ios::binary) << head;
+
+    ovrig_scene_desc_t desc;
+    std::memset(&desc, 0, sizeof(desc));
+    desc.abi_version = OVRIG_ABI_VERSION;
+    desc.load_payloads = true;
+    desc.root_layer = ovrig_str_t{file.data(), file.size()};
+    ovrig_scene_t *scene = nullptr;
+    if (ovrig_scene_open(&desc, &scene) != OVRIG_OK || !scene) {
+        Check(false, "the layer over the arm opens");
+        return;
+    }
+    std::string identifier;
+    {
+        uint32_t count = 0;
+        ovrig_scene_text_layers(scene, nullptr, 0, &count);
+        std::vector<ovrig_text_layer_t> layers(count);
+        ovrig_scene_text_layers(scene, layers.data(), count, &count);
+        for (const ovrig_text_layer_t &layer : layers) {
+            if (Of(layer.name) == "kept.usda") {
+                identifier = Of(layer.identifier);
+            }
+        }
+    }
+    auto author = [&](const std::string &body) {
+        const std::string text = head + body;
+        ovrig_text_result_t result{};
+        return ovrig_scene_apply_layer_text(
+                   scene, ovrig_str_t{identifier.data(), identifier.size()},
+                   ovrig_str_t{text.data(), text.size()}, Str("Edit"),
+                   &result) == OVRIG_OK;
+    };
+    auto on = [](const std::string &scope, const std::string &prim,
+                 const std::string &inside) {
+        return "over \"ArmAsset\"\n{\n    over \"Rig\"\n    {\n        over "
+               "\"" +
+               scope + "\"\n        {\n            " + prim +
+               "\n            {\n" + inside +
+               "            }\n        }\n    }\n}\n";
+    };
+    struct Wires {
+        size_t lines = 0, points = 0;
+        float red = -1.0f, first = 0.0f;
+    };
+    const ovrig_path_id_t elbow = Id(scene, "/ArmAsset/Rig/Controls/ElbowFK");
+    auto wires = [&] {
+        Wires out;
+        uint32_t count = 0;
+        ovrig_scene_guide_lines(scene, nullptr, 0, &count);
+        std::vector<ovrig_guide_line_t> lines(count);
+        ovrig_scene_guide_lines(scene, lines.data(), count, &count);
+        uint32_t total = 0;
+        ovrig_scene_guide_points(scene, nullptr, 0, &total);
+        std::vector<float> xyz(size_t(total) * 3);
+        ovrig_scene_guide_points(scene, xyz.data(), total, &total);
+        for (const ovrig_guide_line_t &line : lines) {
+            if (line.control == elbow) {
+                ++out.lines;
+                out.points += line.count;
+                out.red = line.rgba[0];
+                out.first = std::abs(xyz[3 * size_t(line.first)]);
+            }
+        }
+        return out;
+    };
+    auto movers = [&] {
+        uint32_t count = 0;
+        ovrig_scene_deformers(scene, nullptr, 0, &count);
+        std::vector<ovrig_deformer_t> found(count);
+        ovrig_scene_deformers(scene, found.data(), count, &count);
+        std::set<std::string> names;
+        for (const ovrig_deformer_t &d : found) {
+            const std::string path = Text(scene, d.mover);
+            names.insert(path.substr(path.rfind('/') + 1));
+        }
+        return names;
+    };
+
+    const Wires plain = wires();
+    Check(plain.lines == 1 && plain.points == 33 && plain.first == 1.0f,
+          "a control with no shape of its own has the circle");
+    Check(author(on("Controls", "over \"ElbowFK\"",
+                    "                double avars:rx = 20\n")),
+          "an avar's first edit in the layer");
+    const Wires turned = wires();
+    Check(turned.lines == 1 && turned.points == 33 && turned.red == plain.red,
+          "leaves the wire as it was");
+    Check(author(on("Controls", "over \"ElbowFK\"",
+                    "                uniform token guide:shape = \"box\"\n")) &&
+              wires().points == 5,
+          "a shape's first edit shows in the wire");
+    Check(author(on("Controls", "over \"ElbowFK\"",
+                    "                uniform token guide:shape = "
+                    "\"sphere\"\n")) &&
+              wires().lines == 3,
+          "and so does the next");
+    Check(author(on("Controls", "over \"ElbowFK\"",
+                    "                double guide:scaleX = 3\n")) &&
+              std::abs(wires().first - 3.0f) < 1e-5f,
+          "a wire takes its new size");
+    Check(author(on("Controls", "over \"ElbowFK\"",
+                    "                color3f guide:displayColor = "
+                    "(0.125, 0, 0)\n")) &&
+              wires().red == 0.125f,
+          "a wire takes its new colour");
+    Check(author(on("Controls", "over \"ElbowFK\"",
+                    "                token visibility = \"invisible\"\n")) &&
+              wires().lines == 0,
+          "an invisible control has no wire");
+    Check(author("over \"ArmAsset\"\n{\n    over \"Rig\"\n    {\n"
+                 "        token visibility = \"invisible\"\n    }\n}\n") &&
+              wires().lines == 0,
+          "nor has one under an invisible prim");
+    Check(author("") && wires().lines == 1 && wires().points == 33,
+          "and it is back when the edits go");
+    Check(author(on("Controls", "over \"ElbowFK\" (active = false)", "")) &&
+              wires().lines == 0,
+          "an inactive control has no wire");
+
+    Check(author("") && movers().size() == 7, "the arm's seven deformers");
+    const std::string whole = Text(scene, [&] {
+        uint32_t count = 0;
+        ovrig_scene_deformers(scene, nullptr, 0, &count);
+        std::vector<ovrig_deformer_t> found(count);
+        ovrig_scene_deformers(scene, found.data(), count, &count);
+        for (const ovrig_deformer_t &d : found) {
+            const std::string path = Text(scene, d.mover);
+            if (path.substr(path.rfind('/') + 1) == "BicepFlex") {
+                return d.mover;
+            }
+        }
+        return ovrig_path_id_t(OVRIG_INVALID_PATH_ID);
+    }());
+    Check(!whole.empty(), "the bicep's flex is one of them");
+    // The mover's place in overs, down to the last prim's body.
+    auto over = [&](const std::string &meta, const std::string &body) {
+        std::string open, close;
+        size_t at = 1;
+        while (at < whole.size()) {
+            const size_t end = std::min(whole.find('/', at), whole.size());
+            const bool last = end == whole.size();
+            open += "over \"" + whole.substr(at, end - at) + "\"" +
+                    (last ? meta : std::string()) + "\n{\n";
+            close += "}\n";
+            at = end + 1;
+        }
+        return open + body + close;
+    };
+    Check(author(over(" (active = false)", "")) && movers().size() == 6 &&
+              !movers().count("BicepFlex"),
+          "an inactive deformer leaves the list");
+    Check(author("") && movers().count("BicepFlex"),
+          "and comes back with its prim");
+    Check(author(over("", "    rel rigExec:moves = None\n")) &&
+              !movers().count("BicepFlex"),
+          "one that moves nothing leaves the list");
+    Check(author("") && movers().size() == 7, "and all seven are back");
     ovrig_scene_close(scene);
 }
 
@@ -1357,6 +1674,143 @@ CheckWeakerKeys(const char *scratchArg)
                   OVRIG_NOT_FOUND &&
               CurveKeys(scene, ty).size() == 2,
           "a stronger layer's keys are not deleted from a weaker one");
+    ovrig_scene_close(scene);
+}
+
+// An edit in a file that a stronger one overrules is refused by name, and the
+// weaker file has nothing to save for it: a value, a prim turned off, and an
+// animation layer's name, colour, blend, place and turn as the active one.
+// `stackLayer` is anim_layers.usda.
+void
+CheckUnderStronger(const char *scratchArg, const char *stackLayer)
+{
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::u8path(scratchArg) / "under_stronger";
+    std::error_code ignored;
+    fs::remove_all(dir, ignored);
+    fs::create_directories(dir, ignored);
+    fs::copy_file(fs::u8path(stackLayer), dir / "weak.usda", ignored);
+    std::ofstream(dir / "strong.usda", std::ios::binary)
+        << "#usda 1.0\n(\n    subLayers = [@./weak.usda@]\n)\n\n"
+           "over \"LayerAsset\"\n{\n    over \"Rig\"\n    {\n"
+           "        over \"Joints\" (\n            active = true\n"
+           "        )\n        {\n        }\n"
+           "        over \"AnimLayers\" (\n"
+           "            customData = {\n"
+           "                dictionary usdRigAnimLayers = {\n"
+           "                    string active = \"Fix\"\n"
+           "                }\n            }\n        )\n        {\n"
+           "            reorder nameChildren = [\"Fix\", \"Base\"]\n"
+           "            over \"Fix\" (\n"
+           "                displayName = \"Held\"\n            )\n"
+           "            {\n"
+           "                uniform token rigExec:blend = \"combine\"\n"
+           "                uniform color3f rigExec:color = (1, 0, 0)\n"
+           "            }\n        }\n    }\n}\n\n"
+           "def Xform \"Plain\"\n{\n    double held = 5\n"
+           "    double keyed.timeSamples = {1: 3}\n    double open\n}\n";
+    ovrig_scene_desc_t desc;
+    std::memset(&desc, 0, sizeof(desc));
+    desc.abi_version = OVRIG_ABI_VERSION;
+    const std::string root = (dir / "strong.usda").generic_u8string();
+    desc.root_layer = Str(root.c_str());
+    ovrig_scene_t *scene = nullptr;
+    if (ovrig_scene_open(&desc, &scene) != OVRIG_OK || !scene) {
+        Check(false, "the overruled stage opens");
+        return;
+    }
+    uint32_t count = 0;
+    ovrig_scene_layers(scene, nullptr, 0, &count);
+    std::vector<ovrig_layer_info_t> layers(count);
+    ovrig_scene_layers(scene, layers.data(), count, &count);
+    for (uint32_t i = 0; i < count; ++i) {
+        if (Of(layers[i].name) == "weak.usda") {
+            ovrig_scene_set_edit_target(scene, i);
+        }
+    }
+    const auto unsaved = [&] {
+        uint32_t n = 0;
+        ovrig_scene_file_layers(scene, nullptr, 0, &n);
+        std::vector<ovrig_file_layer_t> files(n);
+        ovrig_scene_file_layers(scene, files.data(), n, &n);
+        return std::any_of(files.begin(), files.end(),
+                           [](const auto &file) { return file.dirty; });
+    };
+    // Refused, for the reason that the stronger file has the say, with
+    // nothing left behind.
+    const auto overruled = [&](ovrig_edit_t *edit, const char *says) {
+        const bool refused = ovrig_edit_commit(edit) != OVRIG_OK;
+        const std::string why = Of(ovrig_scene_last_error());
+        const bool said =
+            why.find(says) != std::string::npos &&
+            why.find("edit that layer to change it") != std::string::npos;
+        if (!refused || !said) {
+            std::fprintf(stderr, "    said: %s\n", why.c_str());
+        }
+        return refused && said && !unsaved();
+    };
+    const auto begin = [&] {
+        ovrig_edit_t *edit = nullptr;
+        ovrig_scene_begin_edit(scene, Str("Edit"), &edit);
+        return edit;
+    };
+    const std::string plain = "/Plain.";
+    const auto set = [&](const char *name, double time) {
+        ovrig_edit_t *edit = begin();
+        const double value = 2.0;
+        ovrig_edit_set_doubles(edit, Id(scene, (plain + name).c_str()), time,
+                               &value, 1);
+        return edit;
+    };
+    const double rest = std::nan("");
+    Check(overruled(set("held", rest), "strong.usda keeps the value of") &&
+              overruled(set("held", 3.0), "strong.usda keeps the value of") &&
+              overruled(set("keyed", 3.0), "strong.usda keeps the value of"),
+          "a value a stronger file holds is refused by that file's name");
+    Check(ovrig_edit_commit(set("keyed", rest)) == OVRIG_OK &&
+              ovrig_scene_undo(scene) == OVRIG_OK && !unsaved(),
+          "a rest value under a stronger file's animation is taken");
+    ovrig_edit_t *many = begin();
+    const double two = 2.0;
+    for (const char *name : {"open", "held"}) {
+        ovrig_edit_set_doubles(many, Id(scene, (plain + name).c_str()), rest,
+                               &two, 1);
+    }
+    Check(overruled(many, "strong.usda keeps the value of"),
+          "and takes the values set with it back");
+    const auto active = [&](const char *path) {
+        ovrig_edit_t *edit = begin();
+        ovrig_edit_set_active(edit, Id(scene, path), false);
+        return edit;
+    };
+    Check(overruled(active("/LayerAsset/Rig/Joints"),
+                    "strong.usda turns /LayerAsset/Rig/Joints on"),
+          "a prim a stronger file turns on is not turned off");
+    const auto stack = [&](const char *name, ovrig_anim_layer_op_t op,
+                           const char *text) {
+        ovrig_edit_t *edit = begin();
+        ovrig_edit_anim_layer(
+            edit,
+            Id(scene,
+               (std::string("/LayerAsset/Rig/AnimLayers/") + name).c_str()),
+            op, Str(text));
+        return edit;
+    };
+    Check(overruled(stack("Fix", OVRIG_ANIM_LAYER_RENAME, "Mine"),
+                    "strong.usda keeps the name of Held") &&
+              overruled(stack("Fix", OVRIG_ANIM_LAYER_COLOR, "#00ff00"),
+                        "strong.usda keeps the colour of Held") &&
+              overruled(stack("Fix", OVRIG_ANIM_LAYER_BLEND, "replace"),
+                        "strong.usda keeps the blend of Held") &&
+              overruled(stack("Fix", OVRIG_ANIM_LAYER_LOWER, ""),
+                        "orders the layers") &&
+              overruled(stack("Base", OVRIG_ANIM_LAYER_ACTIVATE, ""),
+                        "which layer is active"),
+          "an animation layer a stronger file holds is refused by name");
+    Check(ovrig_edit_commit(stack("Base", OVRIG_ANIM_LAYER_RENAME, "Mine")) ==
+                  OVRIG_OK &&
+              unsaved(),
+          "one it does not hold is renamed");
     ovrig_scene_close(scene);
 }
 
@@ -1908,6 +2362,193 @@ CheckSpaces(const char *layer)
               Near(before.world, after.world, 16, 1e-4),
           "a matched switch leaves the hand where it was");
     ovrig_scene_set_overrides(scene, nullptr, 0);
+    ovrig_scene_close(scene);
+}
+
+// libs/tests/arcs.usda: a model with a variant set, and a part whose
+// visibility its parent can take away.
+void
+CheckVariantsAndVisibility(const char *layer)
+{
+    ovrig_scene_desc_t desc;
+    std::memset(&desc, 0, sizeof(desc));
+    desc.abi_version = OVRIG_ABI_VERSION;
+    desc.root_layer = Str(layer);
+    ovrig_scene_t *scene = nullptr;
+    if (ovrig_scene_open(&desc, &scene) != OVRIG_OK || !scene) {
+        Check(false, "the shot opens for its variants");
+        return;
+    }
+    // Each choice as set/name, the selected one starred.
+    auto read = [&](const char *path) {
+        std::string out;
+        uint32_t count = 0;
+        std::vector<ovrig_variant_t> variants(8);
+        if (ovrig_scene_variants(scene, Id(scene, path), variants.data(), 8,
+                                 &count) != OVRIG_OK ||
+            count > 8) {
+            return std::string("?");
+        }
+        for (uint32_t i = 0; i < count; ++i) {
+            out += Of(variants[i].set) + "/" + Of(variants[i].name) +
+                   (variants[i].selected ? "* " : " ");
+        }
+        return out;
+    };
+    auto shade = [&]() {
+        double v = 0.0;
+        uint32_t n = 0;
+        const ovrig_status_t status = ovrig_scene_attribute_value(
+            scene, Id(scene, "/Model.shade"), &v, 1, &n);
+        return status == OVRIG_OK && n == 1 ? v : -1.0;
+    };
+    auto choose = [&](const char *set, const char *variant) {
+        ovrig_edit_t *edit = nullptr;
+        if (ovrig_scene_begin_edit(scene, Str("Variant"), &edit) != OVRIG_OK) {
+            return OVRIG_ERROR;
+        }
+        const ovrig_status_t status = ovrig_edit_set_variant(
+            edit, Id(scene, "/Model"), Str(set), Str(variant));
+        if (status != OVRIG_OK) {
+            ovrig_edit_cancel(edit);
+            return status;
+        }
+        return ovrig_edit_commit(edit);
+    };
+    Check(read("/Model") == "look/blue* look/red " && shade() == 1.0 &&
+              read("/Shot").empty(),
+          "a prim lists its variants with the one selected");
+    Check(choose("look", "red") == OVRIG_OK &&
+              read("/Model") == "look/blue look/red* " && shade() == 2.0,
+          "choosing another variant composes it");
+    Check(ovrig_scene_undo(scene) == OVRIG_OK &&
+              read("/Model") == "look/blue* look/red " && shade() == 1.0 &&
+              ovrig_scene_redo(scene) == OVRIG_OK && shade() == 2.0,
+          "undo and redo switch it back and forth");
+    Check(choose("look", "green") == OVRIG_NOT_FOUND &&
+              choose("lod", "red") == OVRIG_NOT_FOUND &&
+              choose("look", "") == OVRIG_INVALID_ARGUMENT && shade() == 2.0,
+          "a variant or a set that is not there is refused");
+
+    auto seen = [&](const char *path) {
+        ovrig_visibility_t v;
+        if (ovrig_scene_visibility(scene, Id(scene, path), &v) != OVRIG_OK) {
+            return std::string("?");
+        }
+        return std::string(v.imageable ? "i" : "-") +
+               (v.invisible ? "x" : "-") + (v.hidden ? "h" : "-");
+    };
+    auto show = [&](const char *path, bool visible) {
+        ovrig_edit_t *edit = nullptr;
+        if (ovrig_scene_begin_edit(scene, Str("Hide"), &edit) != OVRIG_OK) {
+            return OVRIG_ERROR;
+        }
+        const ovrig_status_t status =
+            ovrig_edit_set_visible(edit, Id(scene, path), visible);
+        if (status != OVRIG_OK) {
+            ovrig_edit_cancel(edit);
+            return status;
+        }
+        return ovrig_edit_commit(edit);
+    };
+    Check(seen("/Model") == "i--" && seen("/Model/Part") == "i--" &&
+              seen("/_class_Prop") == "---",
+          "a prim starts visible, and an untyped one has no visibility");
+    Check(show("/Model", false) == OVRIG_OK && seen("/Model") == "ix-" &&
+              seen("/Model/Part") == "i-h",
+          "hiding a prim hides what is under it");
+    Check(ovrig_scene_undo(scene) == OVRIG_OK && seen("/Model") == "i--" &&
+              seen("/Model/Part") == "i--" &&
+              ovrig_scene_redo(scene) == OVRIG_OK && seen("/Model") == "ix-",
+          "undo and redo show and hide it");
+    Check(show("/Model", true) == OVRIG_OK && seen("/Model/Part") == "i--",
+          "it is shown again");
+    Check(show("/_class_Prop", false) == OVRIG_INVALID_ARGUMENT,
+          "a prim with no visibility is refused");
+    ovrig_scene_close(scene);
+}
+
+// A weaker layer's word on a prim changes where the prim comes among its
+// siblings. Taken back, whether by undo or because it was refused, the
+// siblings are in the order the files give again.
+void
+CheckOrderAfterTakingBack(const char *scratchArg)
+{
+    namespace fs = std::filesystem;
+    const fs::path scratch = fs::u8path(std::string(scratchArg) + "Order");
+    std::error_code ignored;
+    fs::remove_all(scratch, ignored);
+    fs::create_directories(scratch);
+    std::ofstream(scratch / "sub.usda", std::ios::binary)
+        << "#usda 1.0\n\nover \"World\"\n{\n    over \"Box\"\n    {\n"
+           "        double size = 3\n    }\n}\n";
+    const std::string look =
+        "    prepend variantSets = \"look\"\n    )\n    {\n"
+        "        variantSet \"look\" = {\n            \"red\" {\n"
+        "            }\n            \"blue\" {\n            }\n"
+        "        }\n    }\n";
+    std::ofstream(scratch / "shot.usda", std::ios::binary)
+        << "#usda 1.0\n(\n    subLayers = [\n        @./sub.usda@\n    ]\n)\n\n"
+           "def Xform \"World\"\n{\n    def Sphere \"Ball\"\n    {\n    }\n"
+           "    def Cube \"Box\"\n    {\n    }\n    def Xform \"Set\" (\n"
+           "    variants = {\n        string look = \"red\"\n    }\n"
+        << look << "    def Xform \"Free\" (\n" << look << "}\n";
+
+    ovrig_scene_desc_t desc;
+    std::memset(&desc, 0, sizeof(desc));
+    desc.abi_version = OVRIG_ABI_VERSION;
+    const std::string rootFile = (scratch / "shot.usda").generic_u8string();
+    desc.root_layer = ovrig_str_t{rootFile.data(), rootFile.size()};
+    ovrig_scene_t *scene = nullptr;
+    if (ovrig_scene_open(&desc, &scene) != OVRIG_OK || !scene) {
+        Check(false, "the stage for sibling order opens");
+        return;
+    }
+    uint32_t layers = 0;
+    ovrig_scene_layer_count(scene, &layers);
+    for (uint32_t i = 0; i < layers; ++i) {
+        ovrig_str_t identifier{nullptr, 0};
+        ovrig_scene_layer_identifier(scene, i, &identifier);
+        if (Of(identifier).find("sub.usda") != std::string::npos) {
+            ovrig_scene_set_edit_target(scene, i);
+        }
+    }
+    auto order = [&] {
+        uint32_t count = 0;
+        std::vector<ovrig_prim_info_t> raw(8);
+        ovrig_scene_prim_children(scene, Id(scene, "/World"), raw.data(), 8,
+                                  &count);
+        std::string names;
+        for (uint32_t i = 0; i < count && i < 8; ++i) {
+            names += Of(raw[i].name) + " ";
+        }
+        return names;
+    };
+    auto choose = [&](const char *prim) {
+        ovrig_edit_t *edit = nullptr;
+        ovrig_scene_begin_edit(scene, Str("Variant"), &edit);
+        ovrig_edit_set_variant(edit, Id(scene, prim), Str("look"), Str("blue"));
+        return ovrig_edit_commit(edit);
+    };
+    auto turnOff = [&](const char *prim) {
+        ovrig_edit_t *edit = nullptr;
+        ovrig_scene_begin_edit(scene, Str("Turn off"), &edit);
+        ovrig_edit_set_active(edit, Id(scene, prim), false);
+        return ovrig_edit_commit(edit);
+    };
+    const std::string was = "Box Ball Set Free ";
+    Check(order() == was, "a weaker layer's prim comes first");
+    Check(choose("/World/Set") == OVRIG_ERROR && order() == was,
+          "a refused variant leaves the siblings in their order");
+    const bool switched = choose("/World/Free") == OVRIG_OK;
+    const std::string now = order();
+    Check(switched && ovrig_scene_undo(scene) == OVRIG_OK && order() == was &&
+              ovrig_scene_redo(scene) == OVRIG_OK && order() == now &&
+              ovrig_scene_undo(scene) == OVRIG_OK && order() == was,
+          "undo of a variant puts the order back and redo takes it again");
+    Check(turnOff("/World/Free") == OVRIG_OK &&
+              ovrig_scene_undo(scene) == OVRIG_OK && order() == was,
+          "and so does undo of a prim turned off");
     ovrig_scene_close(scene);
 }
 
@@ -3005,6 +3646,20 @@ CheckWeights(const std::string &examples, const char *biped)
         Check(Near(tail.Field(skin), authored) &&
                   Shown(tail.scene, 1024.0).points == rest.points,
               "a new layer changes nothing until it is painted");
+        // Two layers of ones add past one, which the rig clamps.
+        Check(tail.Edit(skin, folded[0].raw.prim, OVRIG_WEIGHT_SET_MODE,
+                        "add") == OVRIG_OK &&
+                  Near(tail.Field(skin), std::vector<float>(10, 1.0f)),
+              "layers that overlap add, and stop at one");
+        Check(tail.Edit(skin, folded[0].raw.prim, OVRIG_WEIGHT_SET_MODE,
+                        "subtract") == OVRIG_OK &&
+                  Near(tail.Field(skin), std::vector<float>(10, 0.0f)),
+              "and subtract, and stop at zero");
+        ovrig_scene_undo(tail.scene);
+        ovrig_scene_undo(tail.scene);
+        Check(tail.Tree(skin)[0].mode == "multiply" &&
+                  Near(tail.Field(skin), authored),
+              "both modes undo");
         Check(ovrig_scene_undo(tail.scene) == OVRIG_OK &&
                   tail.Tree(skin).size() == 1 &&
                   Near(tail.Field(skin), authored),
@@ -3065,6 +3720,12 @@ CheckWeights(const std::string &examples, const char *biped)
             return Near(volumes.Field(mid), field) &&
                    Shown(volumes.scene, 1001.0).points == rest.points;
         };
+        // After a refusal nothing moved, so a pose has nothing to tell.
+        const auto kept = [&]() {
+            const ShownFrame now = Shown(volumes.scene, 1001.0);
+            return Near(volumes.Field(mid), field) &&
+                   (now.points.empty() || now.points == rest.points);
+        };
         const auto undone = [&](size_t nodes) {
             return ovrig_scene_undo(volumes.scene) == OVRIG_OK &&
                    volumes.Tree(mid).size() == nodes && same();
@@ -3078,7 +3739,7 @@ CheckWeights(const std::string &examples, const char *biped)
         Check(undone(3), "the mode undoes");
         Check(volumes.Edit(mid, tree[0].raw.prim, OVRIG_WEIGHT_SET_MODE,
                            "blend") == OVRIG_INVALID_ARGUMENT &&
-                  same(),
+                  kept(),
               "an unknown mode is refused");
         Check(volumes.Edit(mid, tree[0].raw.prim, OVRIG_WEIGHT_SET_STRENGTH, "",
                            {0.5}) == OVRIG_OK,
@@ -3119,7 +3780,7 @@ CheckWeights(const std::string &examples, const char *biped)
         Check(undone(3), "the wrap and the unwrap undo");
         Check(volumes.Edit(mid, tree[0].raw.prim, OVRIG_WEIGHT_UNWRAP) ==
                       OVRIG_INVALID_ARGUMENT &&
-                  same(),
+                  kept(),
               "a root that folds two cannot be unwrapped");
 
         Check(volumes.Edit(mid, tree[2].raw.prim, OVRIG_WEIGHT_REMOVE) ==
@@ -3220,10 +3881,45 @@ CheckWeights(const std::string &examples, const char *biped)
                   volumes.Tree(mid).size() == 4 &&
                   volumes.Tree(mid)[3].raw.kind == OVRIG_WEIGHT_PLANE && same(),
               "a plane is added and starts with every point on");
+        // Its sheet covers the mesh, so stopping at its edges cuts nothing
+        // off until they are pulled in.
+        const ovrig_path_id_t sheet = volumes.Tree(mid)[3].raw.prim;
+        Check(!(volumes.Tree(mid)[3].raw.flags & OVRIG_WEIGHT_BOUNDED) &&
+                  volumes.Edit(mid, sheet, OVRIG_WEIGHT_SET_BOUNDED, "",
+                               {1.0}) == OVRIG_OK &&
+                  (volumes.Tree(mid)[3].raw.flags & OVRIG_WEIGHT_BOUNDED) &&
+                  same(),
+              "a plane stops at its extents, which cover the mesh");
+        Check(volumes.Edit(mid, sheet, OVRIG_WEIGHT_SET_SHAPE, "",
+                           {0.01, 0.01}) == OVRIG_OK &&
+                  std::abs(volumes.Tree(mid)[3].raw.shape[0] - 0.01) < 1e-6 &&
+                  volumes.Tree(mid)[3].raw.shape[2] == 1.0 && !same(),
+              "and smaller ones leave points out");
+        ovrig_scene_undo(volumes.scene);
+        ovrig_scene_undo(volumes.scene);
+        Check(volumes.Edit(mid, sheet, OVRIG_WEIGHT_SET_FALLOFF, "",
+                           {2.0, -1.0}) == OVRIG_OK &&
+                  volumes.Tree(mid)[3].raw.falloff_min == 2.0 &&
+                  volumes.Tree(mid)[3].raw.falloff_max == -1.0,
+              "a plane's band runs either way through it");
+        ovrig_scene_undo(volumes.scene);
         Check(undone(3), "the plane undoes");
+        // A curve weight needs its curve, and starts as the others do.
+        const std::string drivers = "/VolumeAsset/Drivers/";
+        Check(volumes.Edit(mid, none, OVRIG_WEIGHT_ADD,
+                           ("curve:" + drivers + "TipCurve").c_str()) ==
+                      OVRIG_OK &&
+                  volumes.Tree(mid).size() == 4 &&
+                  volumes.Tree(mid)[3].type == "RigExecCurveWeight" && same(),
+              "a curve weight measures from the curve it is given");
+        ovrig_scene_undo(volumes.scene);
+        Check(volumes.Edit(mid, none, OVRIG_WEIGHT_ADD,
+                           ("curve:" + drivers).c_str()) != OVRIG_OK &&
+                  volumes.Tree(mid).size() == 3,
+              "and nothing else will do for one");
         Check(volumes.Edit(mid, none, OVRIG_WEIGHT_ADD, "cube") ==
                       OVRIG_INVALID_ARGUMENT &&
-                  volumes.Tree(mid).size() == 3 && same(),
+                  volumes.Tree(mid).size() == 3 && kept(),
               "an unknown kind is refused and leaves nothing behind");
 
         // An animated band is not a field to drag.
@@ -3688,6 +4384,559 @@ CheckFiles(const char *scratchArg)
 
 } // namespace
 
+// A prim renamed where it stands: what names it in the stage's own layers
+// follows, one undo step brings all of it back, and a rename that would
+// leave a part of the prim or something that names it behind is refused.
+void
+CheckRename(const char *scratchArg)
+{
+    namespace fs = std::filesystem;
+    const fs::path scratch = fs::u8path(std::string(scratchArg) + "Rename");
+    std::error_code ignored;
+    fs::remove_all(scratch, ignored);
+    fs::create_directories(scratch);
+    auto write = [](const fs::path &file, const char *text) {
+        std::ofstream(file, std::ios::binary) << text;
+    };
+    write(scratch / "anim.usda",
+          "#usda 1.0\n\nover \"Rig\"\n{\n"
+          "    custom rel picks = [\n        </Rig/Two.size>,\n"
+          "        </Rig/Twofold>,\n    ]\n\n"
+          "    over \"Three\"\n    {\n        double size = 9\n    }\n}\n");
+    write(scratch / "root.usda",
+          "#usda 1.0\n(\n    defaultPrim = \"Rig\"\n    subLayers = [\n"
+          "        @./anim.usda@\n    ]\n)\n\ndef Xform \"Rig\"\n{\n"
+          "    reorder nameChildren = [\"One\", \"Two\", \"Three\"]\n"
+          "    custom double sum = 0\n"
+          "    double sum.connect = </Rig/Two/Deep.size>\n"
+          "    custom string note = \"/Rig/Named is the one\"\n\n"
+          "    def Xform \"One\"\n    {\n        double size = 1\n"
+          "        custom rel over = </Rig/Two>\n    }\n\n"
+          "    def Xform \"Two\"\n    {\n        double size = 2\n"
+          "        custom rel mine = </Rig/Two/Deep>\n\n"
+          "        def Xform \"Deep\"\n        {\n"
+          "            double size = 3\n        }\n    }\n\n"
+          "    def Xform \"Three\"\n    {\n        double size = 1\n    }\n\n"
+          "    def Xform \"Twofold\"\n    {\n    }\n\n"
+          "    def Xform \"Base\"\n    {\n    }\n\n"
+          "    def Xform \"Heir\" (\n        inherits = </Rig/Base>\n    )\n"
+          "    {\n    }\n\n"
+          "    def Xform \"Named\"\n    {\n    }\n}\n");
+
+    ovrig_scene_desc_t desc;
+    std::memset(&desc, 0, sizeof(desc));
+    desc.abi_version = OVRIG_ABI_VERSION;
+    desc.load_payloads = true;
+    const std::string rootFile = (scratch / "root.usda").generic_u8string();
+    desc.root_layer = ovrig_str_t{rootFile.data(), rootFile.size()};
+    ovrig_scene_t *scene = nullptr;
+    if (ovrig_scene_open(&desc, &scene) != OVRIG_OK || !scene) {
+        Check(false, "the rename stage opens");
+        return;
+    }
+    auto of = [](ovrig_str_t s) {
+        return s.data ? std::string(s.data, s.size) : std::string();
+    };
+    auto text = [&](const char *name) {
+        uint32_t count = 0;
+        ovrig_scene_text_layers(scene, nullptr, 0, &count);
+        std::vector<ovrig_text_layer_t> raw(count);
+        ovrig_scene_text_layers(scene, raw.data(), count, &count);
+        for (const ovrig_text_layer_t &layer : raw) {
+            if (of(layer.name) == name) {
+                const std::string id = of(layer.identifier);
+                ovrig_str_t out{nullptr, 0};
+                uint64_t revision = 0;
+                ovrig_scene_layer_text(scene, ovrig_str_t{id.data(), id.size()},
+                                       &out, &revision);
+                return of(out);
+            }
+        }
+        return std::string("no layer");
+    };
+    auto rename = [&](const char *prim, const char *name) {
+        ovrig_edit_t *edit = nullptr;
+        ovrig_scene_begin_edit(scene, Str("Rename"), &edit);
+        ovrig_edit_rename_prim(edit, Id(scene, prim), Str(name));
+        return ovrig_edit_commit(edit);
+    };
+    auto order = [&] {
+        const ovrig_path_id_t rig = Id(scene, "/Rig");
+        uint32_t count = 0;
+        ovrig_scene_prim_children(scene, rig, nullptr, 0, &count);
+        std::vector<ovrig_prim_info_t> raw(count);
+        ovrig_scene_prim_children(scene, rig, raw.data(), count, &count);
+        std::string names;
+        for (const ovrig_prim_info_t &prim : raw) {
+            names += of(prim.name) + " ";
+        }
+        return names;
+    };
+    auto has = [](const std::string &whole, const char *part) {
+        return whole.find(part) != std::string::npos;
+    };
+    const std::string root = text("root.usda"), anim = text("anim.usda");
+    Check(rename("/Rig/Two", "Second") == OVRIG_OK &&
+              order() == "One Second Twofold Base Heir Named Three ",
+          "a prim is renamed where it stands");
+    const std::string now = text("root.usda"), above = text("anim.usda");
+    Check(has(now, "</Rig/Second/Deep.size>") && has(now, "= </Rig/Second>") &&
+              has(now, "</Rig/Second/Deep>") && has(now, "\"Second\", ") &&
+              !has(now, "/Rig/Two/") && !has(now, "/Rig/Two>"),
+          "connections, targets and the child order follow it");
+    Check(has(above, "</Rig/Second.size>") && has(above, "</Rig/Twofold>"),
+          "those of another layer too, and a like name is left alone");
+    Check(ovrig_scene_undo(scene) == OVRIG_OK && text("root.usda") == root &&
+              text("anim.usda") == anim,
+          "one undo brings every layer back as it was");
+    Check(ovrig_scene_redo(scene) == OVRIG_OK && text("root.usda") == now &&
+              text("anim.usda") == above,
+          "and redo renames it again");
+    Check(ovrig_scene_undo(scene) == OVRIG_OK, "back once more");
+
+    Check(rename("/Rig/Three", "Third") == OVRIG_ERROR,
+          "a prim another layer has a part of is refused");
+    Check(rename("/Rig/Base", "Root") == OVRIG_ERROR,
+          "and one an arc names");
+    Check(rename("/Rig/Named", "Called") == OVRIG_ERROR,
+          "and one a text names");
+    Check(rename("/Rig/Two", "One") == OVRIG_INVALID_ARGUMENT &&
+              rename("/Rig/Two", "Two") == OVRIG_INVALID_ARGUMENT &&
+              rename("/Rig/Two", "2nd one") == OVRIG_INVALID_ARGUMENT &&
+              rename("/Rig/Two", "") == OVRIG_INVALID_ARGUMENT &&
+              rename("/Rig/None", "Some") == OVRIG_NOT_FOUND,
+          "a taken name, its own, one that is none and no prim are too");
+    Check(rename("/Rig", "Other") == OVRIG_ERROR, "and a root prim");
+
+    // Into another parent it goes by the same rules.
+    auto into = [&](const char *prim, const char *parent) {
+        ovrig_edit_t *edit = nullptr;
+        ovrig_scene_begin_edit(scene, Str("Move"), &edit);
+        ovrig_edit_move_into(edit, Id(scene, prim), Id(scene, parent));
+        return ovrig_edit_commit(edit);
+    };
+    Check(into("/Rig/Two", "/Rig/Twofold") == OVRIG_OK &&
+              order() == "One Twofold Base Heir Named Three ",
+          "a prim goes into another");
+    const std::string moved = text("root.usda"), over = text("anim.usda");
+    Check(has(moved, "</Rig/Twofold/Two/Deep.size>") &&
+              has(moved, "= </Rig/Twofold/Two>") && !has(moved, "/Rig/Two/") &&
+              !has(moved, "/Rig/Two>") && has(over, "</Rig/Twofold/Two.size>"),
+          "and what names it follows");
+    Check(ovrig_scene_undo(scene) == OVRIG_OK && text("root.usda") == root &&
+              text("anim.usda") == anim,
+          "undone it stands where it stood, in every layer's text");
+    Check(ovrig_scene_redo(scene) == OVRIG_OK && text("root.usda") == moved &&
+              text("anim.usda") == over && ovrig_scene_undo(scene) == OVRIG_OK,
+          "and redo moves it again");
+    Check(into("/Rig/Two", "/Rig/Two/Deep") == OVRIG_INVALID_ARGUMENT &&
+              into("/Rig/Two", "/Rig") == OVRIG_INVALID_ARGUMENT &&
+              into("/Rig/Three", "/Rig/Two") == OVRIG_ERROR &&
+              into("/Rig/Base", "/Rig/Two") == OVRIG_ERROR &&
+              into("/Rig", "/Rig/Two") == OVRIG_ERROR &&
+              text("root.usda") == root && text("anim.usda") == anim,
+          "it is refused into itself, where it is, and where a rename is");
+    ovrig_scene_set_edit_target(scene, 1);
+    Check(rename("/Rig/Two", "Second") == OVRIG_ERROR,
+          "and one the edited layer does not hold");
+    ovrig_scene_set_edit_target(scene, 0);
+    ovrig_edit_t *edit = nullptr;
+    ovrig_scene_begin_edit(scene, Str("Both"), &edit);
+    ovrig_edit_rename_prim(edit, Id(scene, "/Rig/Two"), Str("Second"));
+    ovrig_edit_rename_prim(edit, Id(scene, "/Rig/Base"), Str("Root"));
+    Check(ovrig_edit_commit(edit) == OVRIG_ERROR,
+          "a commit with one that is refused fails");
+    Check(text("root.usda") == root && text("anim.usda") == anim,
+          "a refusal leaves every layer as it was");
+    ovrig_scene_close(scene);
+}
+
+// Where an over made in a weaker layer, or taken from it, moves its prim
+// among its siblings the stage lists them so at once, as it will when it is
+// next opened.
+void
+CheckComposedOrder(const char *scratchArg)
+{
+    namespace fs = std::filesystem;
+    const fs::path scratch = fs::u8path(std::string(scratchArg) + "Order");
+    std::error_code ignored;
+    fs::remove_all(scratch, ignored);
+    fs::create_directories(scratch);
+    const char *cubes = "{\n    def Cube \"Box\"\n    {\n    }\n"
+                        "    def Cube \"Ball\"\n    {\n    }\n"
+                        "    def Cube \"Grp\"\n    {\n    }\n}\n";
+    std::ofstream(scratch / "sub.usda", std::ios::binary)
+        << "#usda 1.0\n\nover \"Set\"\n{\n    over \"Box\"\n    {\n    }\n}\n";
+    std::ofstream(scratch / "shot.usda", std::ios::binary)
+        << "#usda 1.0\n(\n    subLayers = [\n        @./sub.usda@\n    ]\n)\n\n"
+        << "def Xform \"Set\"\n"
+        << cubes << "\ndef Xform \"Other\"\n"
+        << cubes;
+
+    ovrig_scene_desc_t desc;
+    std::memset(&desc, 0, sizeof(desc));
+    desc.abi_version = OVRIG_ABI_VERSION;
+    const std::string root = (scratch / "shot.usda").generic_u8string();
+    desc.root_layer = ovrig_str_t{root.data(), root.size()};
+    ovrig_scene_t *scene = nullptr;
+    if (ovrig_scene_open(&desc, &scene) != OVRIG_OK || !scene) {
+        Check(false, "the ordered stage opens");
+        return;
+    }
+    auto order = [&](const char *parent) {
+        const ovrig_path_id_t id =
+            *parent ? Id(scene, parent) : OVRIG_INVALID_PATH_ID;
+        uint32_t count = 0;
+        ovrig_scene_prim_children(scene, id, nullptr, 0, &count);
+        std::vector<ovrig_prim_info_t> raw(count);
+        ovrig_scene_prim_children(scene, id, raw.data(), count, &count);
+        std::string names;
+        for (const ovrig_prim_info_t &prim : raw) {
+            names += std::string(prim.name.data, prim.name.size) + " ";
+        }
+        return names;
+    };
+    auto commit = [&](const std::function<void(ovrig_edit_t *)> &ops) {
+        ovrig_edit_t *e = nullptr;
+        ovrig_scene_begin_edit(scene, Str("Edit"), &e);
+        ops(e);
+        return ovrig_edit_commit(e) == OVRIG_OK;
+    };
+    auto hide = [&](const char *path) {
+        return commit([&](ovrig_edit_t *e) {
+            ovrig_edit_set_visible(e, Id(scene, path), false);
+        });
+    };
+    auto undo = [&] { return ovrig_scene_undo(scene) == OVRIG_OK; };
+    auto redo = [&] { return ovrig_scene_redo(scene) == OVRIG_OK; };
+
+    ovrig_scene_set_edit_target(scene, 1);
+    Check(order("/Set") == "Box Ball Grp ", "the order the files give");
+    Check(hide("/Set/Grp") && order("/Set") == "Box Grp Ball ",
+          "an over in the weaker layer moves its prim at once");
+    Check(undo() && order("/Set") == "Box Ball Grp ", "undo moves it back");
+    Check(redo() && order("/Set") == "Box Grp Ball ", "and redo again");
+    Check(commit([&](ovrig_edit_t *e) {
+              ovrig_edit_remove_prim_spec(e, 1, Id(scene, "/Set/Grp"));
+          }) &&
+              order("/Set") == "Box Ball Grp ",
+          "the over deleted from that layer moves it back");
+    Check(undo() && order("/Set") == "Box Grp Ball ", "and undo again");
+    Check(ovrig_scene_set_layer_muted(scene, 1, true) == OVRIG_OK &&
+              order("/Set") == "Box Ball Grp " &&
+              ovrig_scene_set_layer_muted(scene, 1, false) == OVRIG_OK &&
+              order("/Set") == "Box Grp Ball ",
+          "and the layer muted and unmuted");
+    ovrig_scene_set_edit_target(scene, 1);
+    Check(order("") == "Set Other " && hide("/Other/Ball") &&
+              order("/Other") == "Ball Box Grp ",
+          "so does one made with the over it is in");
+    Check(undo() && undo() && order("/Other") == "Box Ball Grp " &&
+              order("/Set") == "Box Ball Grp ",
+          "undone, all are as they were");
+    uint32_t count = 0;
+    ovrig_scene_file_layers(scene, nullptr, 0, &count);
+    std::vector<ovrig_file_layer_t> raw(count);
+    ovrig_scene_file_layers(scene, raw.data(), count, &count);
+    Check(std::none_of(raw.begin(), raw.end(),
+                       [](const ovrig_file_layer_t &l) { return l.dirty; }),
+          "and nothing is unsaved");
+    Check(hide("/Other/Grp") && order("/Other") == "Grp Box Ball ", "hidden");
+    const std::string shown = order("") + order("/Set") + order("/Other");
+    const std::string sub = (scratch / "sub.usda").generic_u8string();
+    const ovrig_str_t file{sub.data(), sub.size()};
+    Check(ovrig_scene_save_layers(scene, &file, 1) == OVRIG_OK, "it saves");
+    ovrig_scene_close(scene);
+    std::ostringstream saved;
+    saved << std::ifstream(scratch / "sub.usda", std::ios::binary).rdbuf();
+    Check(saved.str().find("reorder") == std::string::npos,
+          "no child order is left in the file");
+    scene = nullptr;
+    Check(ovrig_scene_open(&desc, &scene) == OVRIG_OK && scene &&
+              order("") + order("/Set") + order("/Other") == shown,
+          "opened again it is in the order that was shown");
+    ovrig_scene_close(scene);
+}
+
+// What the edits leave behind: a layer's text is as it was once they are
+// undone, a layer is unsaved only while it differs from its file, a muted
+// layer's edits are kept count of and saved, and no save as goes over a
+// file of the stage. Then a new stage, which has no file until a save as.
+void
+CheckKeeping(const char *scratchArg)
+{
+    namespace fs = std::filesystem;
+    const fs::path scratch = fs::u8path(std::string(scratchArg) + "Keep");
+    std::error_code ignored;
+    fs::remove_all(scratch, ignored);
+    fs::create_directories(scratch / "sub");
+    auto write = [](const fs::path &file, const char *text) {
+        std::ofstream(file, std::ios::binary) << text;
+    };
+    auto read = [](const fs::path &file) {
+        std::ostringstream text;
+        text << std::ifstream(file, std::ios::binary).rdbuf();
+        return text.str();
+    };
+    write(scratch / "asset.usda",
+          "#usda 1.0\n(\n    defaultPrim = \"A\"\n)\n\n"
+          "def Xform \"A\"\n{\n    double size = 1\n}\n");
+    write(scratch / "anim.usda", "#usda 1.0\n\nover \"Shot\"\n{\n"
+                                 "    double gain = 3\n"
+                                 "    double turn.spline = {\n"
+                                 "        1: 0; post held,\n"
+                                 "        5: 2; post held,\n    }\n}\n");
+    write(scratch / "root.usda",
+          "#usda 1.0\n(\n    defaultPrim = \"Shot\"\n    subLayers = [\n"
+          "        @./anim.usda@\n    ]\n)\n\ndef Xform \"Shot\"\n{\n"
+          "    double weight = 2\n    double gain = 1\n    double turn = 0\n"
+          "    double x = 1\n    token mode = \"a\"\n\n"
+          "    def Xform \"One\"\n    {\n        double size = 1\n    }\n\n"
+          "    def Xform \"Two\"\n    {\n        double size\n    }\n\n"
+          "    def Xform \"Three\" (\n"
+          "        prepend references = @./asset.usda@\n    )\n    {\n    }\n"
+          "}\n");
+
+    ovrig_scene_desc_t desc;
+    std::memset(&desc, 0, sizeof(desc));
+    desc.abi_version = OVRIG_ABI_VERSION;
+    desc.load_payloads = true;
+    auto file = [](const fs::path &at) { return at.generic_u8string(); };
+    auto view = [](const std::string &s) {
+        return ovrig_str_t{s.data(), s.size()};
+    };
+    auto of = [](ovrig_str_t s) {
+        return s.data ? std::string(s.data, s.size) : std::string();
+    };
+    ovrig_scene_t *scene = nullptr;
+    auto open = [&](const std::string &name) {
+        desc.root_layer = view(name);
+        scene = nullptr;
+        return ovrig_scene_open(&desc, &scene) == OVRIG_OK && scene;
+    };
+    const std::string rootFile = file(scratch / "root.usda");
+    if (!open(rootFile)) {
+        Check(false, "the keeping stage opens");
+        return;
+    }
+    auto dirty = [&] {
+        uint32_t count = 0;
+        ovrig_scene_file_layers(scene, nullptr, 0, &count);
+        std::vector<ovrig_file_layer_t> raw(count);
+        ovrig_scene_file_layers(scene, raw.data(), count, &count);
+        std::string names;
+        for (const ovrig_file_layer_t &layer : raw) {
+            if (layer.dirty) {
+                names += of(layer.name) + " ";
+            }
+        }
+        return names;
+    };
+    auto text = [&](const char *name) {
+        uint32_t count = 0;
+        ovrig_scene_text_layers(scene, nullptr, 0, &count);
+        std::vector<ovrig_text_layer_t> raw(count);
+        ovrig_scene_text_layers(scene, raw.data(), count, &count);
+        for (const ovrig_text_layer_t &layer : raw) {
+            if (of(layer.name) == name) {
+                const std::string id = of(layer.identifier);
+                ovrig_str_t out{nullptr, 0};
+                uint64_t revision = 0;
+                ovrig_scene_layer_text(scene, view(id), &out, &revision);
+                return of(out);
+            }
+        }
+        return std::string("no layer");
+    };
+    auto edit = [&](const std::function<void(ovrig_edit_t *)> &ops) {
+        ovrig_edit_t *e = nullptr;
+        ovrig_scene_begin_edit(scene, Str("Edit"), &e);
+        ops(e);
+        return ovrig_edit_commit(e) == OVRIG_OK;
+    };
+    auto set = [&](const char *attribute, double v) {
+        return edit([&](ovrig_edit_t *e) {
+            ovrig_edit_set_doubles(e, Id(scene, attribute), std::nan(""), &v,
+                                   1);
+        });
+    };
+    auto undo = [&] { return ovrig_scene_undo(scene) == OVRIG_OK; };
+    auto redo = [&] { return ovrig_scene_redo(scene) == OVRIG_OK; };
+    auto save = [&](const std::string &name) {
+        const ovrig_str_t path = view(name);
+        return ovrig_scene_save_layers(scene, &path, 1) == OVRIG_OK;
+    };
+
+    // An override made in a layer that said nothing of the prim.
+    ovrig_scene_set_edit_target(scene, 1);
+    const std::string anim = text("anim.usda");
+    Check(set("/Shot/Two.size", 4.0) && dirty() == "anim.usda " &&
+              text("anim.usda") != anim,
+          "an override makes the specs on its way");
+    const std::string over = text("anim.usda");
+    Check(undo() && text("anim.usda") == anim && dirty().empty(),
+          "undo takes them away again and nothing is unsaved");
+    Check(redo() && text("anim.usda") == over && dirty() == "anim.usda ",
+          "redo makes the same text, unsaved");
+    Check(undo() && dirty().empty(), "and undo is back at the file again");
+    Check(edit([&](ovrig_edit_t *e) {
+              ovrig_edit_clear(e, Id(scene, "/Shot.turn"));
+          }) &&
+              text("anim.usda").find("spline") == std::string::npos,
+          "clearing an attribute takes its spline too");
+    Check(undo() && text("anim.usda") == anim && dirty().empty(),
+          "one undo brings the spline back");
+
+    // Siblings keep their order: movers run in it.
+    ovrig_scene_set_edit_target(scene, 0);
+    const std::string root = text("root.usda");
+    Check(edit([&](ovrig_edit_t *e) {
+              ovrig_edit_remove_prim(e, Id(scene, "/Shot/Two"));
+          }) &&
+              undo() && text("root.usda") == root && dirty().empty(),
+          "a prim removed and brought back is where it was");
+    const ovrig_path_id_t three = Id(scene, "/Shot/Three");
+    Check(edit([&](ovrig_edit_t *e) {
+              ovrig_edit_move_child(e, three, Id(scene, "/Shot/One"), false);
+          }) &&
+              undo() && text("root.usda") == root && dirty().empty(),
+          "a prim moved and brought back is where it was");
+    Check(edit([&](ovrig_edit_t *e) {
+              ovrig_edit_define_prim(e, Str("/Shot/New/Deep"), Str("Xform"));
+          }) &&
+              undo() && text("root.usda") == root && dirty().empty(),
+          "a prim made with its parent goes with it");
+
+    // What is unsaved is what differs from the file, whichever way.
+    Check(set("/Shot.weight", 5.0) && save(rootFile) && dirty().empty() &&
+              set("/Shot.weight", 6.0) && dirty() == "root.usda " && undo() &&
+              dirty().empty(),
+          "undo back to the save leaves nothing unsaved");
+    Check(undo() && dirty() == "root.usda " && redo() && dirty().empty(),
+          "undo past the save does, and redo comes back to it");
+    Check(undo() && set("/Shot.weight", 5.5) && dirty() == "root.usda ",
+          "another edit from there is unsaved");
+    Check(undo() && redo() && undo() && redo() && dirty() == "root.usda ",
+          "and stays so");
+    Check(save(rootFile) && dirty().empty(), "until it saves");
+
+    // A muted layer is still a file with edits in it.
+    ovrig_scene_set_edit_target(scene, 1);
+    Check(set("/Shot/Two.size", 8.0) &&
+              ovrig_scene_set_layer_muted(scene, 1, true) == OVRIG_OK &&
+              dirty() == "anim.usda ",
+          "a muted layer's edit is unsaved");
+    Check(save(file(scratch / "anim.usda")) && dirty().empty() &&
+              read(scratch / "anim.usda").find("size = 8") != std::string::npos,
+          "and it saves");
+    ovrig_scene_set_layer_muted(scene, 1, false);
+    ovrig_scene_set_edit_target(scene, 0);
+
+    // A save as over a file of the stage is refused before it writes.
+    const std::string asset = read(scratch / "asset.usda");
+    const std::string animFile = read(scratch / "anim.usda");
+    const std::string rootText = read(scratch / "root.usda");
+    Check(set("/Shot.weight", 7.0), "an edit before the save as");
+    // The root's directory under another name, where links can be made.
+    fs::create_directory_symlink(scratch, scratch / "link", ignored);
+    for (const std::string &at :
+         {file(scratch / "asset.usda"), file(scratch / "anim.usda"),
+          file(scratch / "link" / "root.usda"),
+          file(scratch) + "/sub/../asset.usda"}) {
+        Check(ovrig_scene_export_root(scene, view(at), view(at)) != OVRIG_OK &&
+                  ovrig_scene_adopt_root(scene, view(at)) != OVRIG_OK &&
+                  read(scratch / "asset.usda") == asset &&
+                  read(scratch / "anim.usda") == animFile &&
+                  read(scratch / "root.usda") == rootText,
+              "a save as over a file the stage uses writes nothing");
+    }
+    Check(dirty() == "root.usda ", "and the edit is still unsaved");
+
+    // What a wire carries has to be what its end takes.
+    auto wire = [&](const char *from, const char *to) {
+        return edit([&](ovrig_edit_t *e) {
+            const ovrig_path_id_t source = Id(scene, from);
+            ovrig_edit_set_targets(e, Id(scene, to), &source, 1);
+        });
+    };
+    Check(!wire("/Shot.x", "/Shot.mode"), "a number does not wire to a token");
+    Check(wire("/Shot.x", "/Shot.weight") && undo(),
+          "a number wires to a number");
+    ovrig_scene_close(scene);
+
+    // A new stage: no file, nothing unsaved, and a save as gives it one.
+    if (!open("")) {
+        Check(false, "a stage with no file opens");
+        return;
+    }
+    uint32_t count = 0;
+    ovrig_file_layer_t only{};
+    ovrig_scene_file_layers(scene, &only, 1, &count);
+    Check(count == 1 && only.root && only.path.size == 0 && !only.dirty &&
+              only.name.size > 0,
+          "it has a root layer with a name and no path");
+    Check(edit([&](ovrig_edit_t *e) {
+              ovrig_edit_define_prim(e, Str("/Made"), Str("Xform"));
+          }) &&
+              !dirty().empty(),
+          "a prim is made in it, unsaved");
+    Check(undo() && dirty().empty() && redo(), "and undoes");
+    const std::string made = file(scratch / "made.usda");
+    Check(ovrig_scene_adopt_root(scene, view(made)) == OVRIG_OK &&
+              dirty().empty() &&
+              read(scratch / "made.usda").find("def Xform \"Made\"") !=
+                  std::string::npos,
+          "save as writes it");
+    ovrig_scene_file_layers(scene, &only, 1, &count);
+    Check(count == 1 && of(only.name) == "made.usda" && only.path.size > 0,
+          "and the stage carries on in the file");
+    Check(edit([&](ovrig_edit_t *e) {
+              ovrig_edit_define_prim(e, Str("/More"), Str("Xform"));
+          }) &&
+              !dirty().empty() && save(made) && dirty().empty() &&
+              read(scratch / "made.usda").find("More") != std::string::npos,
+          "where it saves");
+    ovrig_scene_close(scene);
+
+    // Why a stage does not open, in words of its own.
+    auto why = [&](const std::string &name) {
+        if (open(name)) {
+            ovrig_scene_close(scene);
+            return std::string("it opened");
+        }
+        return of(ovrig_scene_last_error());
+    };
+    write(scratch / "broken.usda",
+          "#usda 1.0\n\ndef Xform \"A\"\n{\n    double x = = 1\n}\n");
+    write(scratch / "noise.usda", "this is no layer\n");
+    Check(why(file(scratch / "gone.usda")) == "there is no such file",
+          "a missing file is said to be");
+    Check(why(file(scratch / "broken.usda")).rfind("line 5: ", 0) == 0,
+          "a file that does not parse names the line");
+    Check(why(file(scratch / "noise.usda")) == "it is not a file USD can read",
+          "a file of another kind is said to be");
+
+    // A stage opened on a file another one has edits in: they are dropped
+    // once that one is closed.
+    if (!open(made)) {
+        Check(false, "the made stage opens");
+        return;
+    }
+    ovrig_scene_t *first = scene;
+    Check(edit([&](ovrig_edit_t *e) {
+              ovrig_edit_define_prim(e, Str("/Dropped"), Str("Xform"));
+          }) &&
+              open(made) && !dirty().empty(),
+          "a second stage on the file has the first one's edits");
+    ovrig_scene_close(first);
+    uint32_t dropped = 0;
+    Check(ovrig_scene_drop_carried_edits(scene, &dropped) == OVRIG_OK &&
+              dropped == 1 && dirty().empty() &&
+              text("made.usda").find("Dropped") == std::string::npos,
+          "which are left behind with it");
+    ovrig_scene_close(scene);
+}
+
 // tests/fixtures/anim_layers.usda: Fix (top, combine, influence keyed 0
 // at frame 1 to 1 at frame 10, active by customData, three movers) over
 // Base (replace, influence 0.5, one mover).
@@ -3885,6 +5134,7 @@ CheckAnimLayers(const char *layer)
               OVRIG_INVALID_ARGUMENT,
           "a blend is replace or combine");
 
+    const std::string stacked = LayerText(scene, "anim_layers.usda");
     Check(stackEdit(fix, OVRIG_ANIM_LAYER_REMOVE, "") == OVRIG_OK &&
               ovrig_scene_anim_layers(scene, layers, 4, &n) == OVRIG_OK &&
               n == 1 && layers[0].layer == base && near(number(tx), 6.5),
@@ -3896,6 +5146,9 @@ CheckAnimLayers(const char *layer)
               ovrig_scene_anim_layers(scene, layers, 4, &n) == OVRIG_OK &&
               n == 2 && near(number(tx), 2.0),
           "undo puts the layer back, movers and all");
+    Check(!stacked.empty() && layers[0].layer == fix &&
+              LayerText(scene, "anim_layers.usda") == stacked,
+          "above the layers it was above, and the file reads as it did");
     Check(ovrig_scene_undo(scene) == OVRIG_OK &&
               ovrig_scene_undo(scene) == OVRIG_OK &&
               ovrig_scene_anim_layers(scene, layers, 4, &n) == OVRIG_OK &&
@@ -3940,6 +5193,7 @@ CheckAnimLayers(const char *layer)
           "undo takes the copy");
 
     // Merged down, Base holds what Fix and it showed, at every frame.
+    const std::string unmerged = LayerText(scene, "anim_layers.usda");
     Check(stackEdit(base, OVRIG_ANIM_LAYER_MERGE_DOWN, "") ==
               OVRIG_INVALID_ARGUMENT,
           "the bottom layer has nothing to merge into");
@@ -3959,6 +5213,9 @@ CheckAnimLayers(const char *layer)
               n == 2 && layers[1].blend == OVRIG_ANIM_BLEND_REPLACE &&
               near(layers[1].influence, 0.5) && near(number(tx), 8.5),
           "undo unmerges");
+    Check(layers[0].layer == fix &&
+              LayerText(scene, "anim_layers.usda") == unmerged,
+          "and every layer and mover is in its old place");
 
     // A control's key times take in the keys its layers hold.
     const ovrig_path_id_t ctrl = Id(scene, "/LayerAsset/Rig/Controls/Ctrl");
@@ -4132,6 +5389,96 @@ CheckPoseInterpolators(const char *layer)
                   OVRIG_OK &&
               n == 3 && (poses[1].flags & OVRIG_POSE_ENABLED),
           "undo unmutes");
+    ovrig_scene_close(scene);
+}
+
+// What a subset edit undoes keeps the order of the mesh's children and of
+// their properties, and what a pulled-off wire leaves in the file.
+void
+CheckPlacesAndWires(const char *scratchArg)
+{
+    namespace fs = std::filesystem;
+    const fs::path folder = fs::u8path(scratchArg) / "places";
+    fs::create_directories(folder);
+    const auto open = [&](const char *name, const std::string &content) {
+        const fs::path file = folder / name;
+        std::ofstream(file, std::ios::binary) << content;
+        const std::string path = file.generic_u8string();
+        ovrig_scene_desc_t desc;
+        std::memset(&desc, 0, sizeof(desc));
+        desc.abi_version = OVRIG_ABI_VERSION;
+        desc.root_layer = ovrig_str_t{path.data(), path.size()};
+        ovrig_scene_t *scene = nullptr;
+        ovrig_scene_open(&desc, &scene);
+        return scene;
+    };
+    const auto point = [](ovrig_scene_t *scene, const char *attribute,
+                          const char *source) {
+        ovrig_edit_t *edit = nullptr;
+        ovrig_scene_begin_edit(scene, Str("Wire"), &edit);
+        const ovrig_path_id_t to =
+            source ? Id(scene, source) : OVRIG_INVALID_PATH_ID;
+        ovrig_edit_set_targets(edit, Id(scene, attribute), &to, source ? 1 : 0);
+        return ovrig_edit_commit(edit) == OVRIG_OK;
+    };
+    const auto remove = [](ovrig_scene_t *scene, const char *prim) {
+        ovrig_edit_t *edit = nullptr;
+        ovrig_scene_begin_edit(scene, Str("Remove"), &edit);
+        ovrig_edit_remove_prim(edit, Id(scene, prim));
+        return ovrig_edit_commit(edit) == OVRIG_OK;
+    };
+
+    ovrig_scene_t *scene =
+        open("base.usda", "#usda 1.0\n\ndef Sphere \"Ball\"\n{\n"
+                          "    double radius = 2\n"
+                          "    double wired = 1\n"
+                          "    double wired.connect = </Source.out>\n"
+                          "}\n\ndef Scope \"Source\"\n{\n"
+                          "    double out = 3\n    double alt = 4\n}\n\n"
+                          "def Scope \"Last\"\n{\n    double z = 1\n"
+                          "    double a = 1\n\n    def Scope \"Two\"\n    {\n"
+                          "    }\n\n    def Scope \"One\"\n    {\n    }\n}\n");
+    Check(scene != nullptr, "the wires' stage opens");
+    if (!scene) {
+        return;
+    }
+    const std::string first = LayerText(scene, "base.usda");
+    for (const char *prim : {"/Ball", "/Source", "/Last/Two", "/Last"}) {
+        Check(remove(scene, prim) && LayerText(scene, "base.usda") != first &&
+                  ovrig_scene_undo(scene) == OVRIG_OK &&
+                  LayerText(scene, "base.usda") == first,
+              "a removed prim, a root prim too, comes back in its place");
+    }
+    // The only opinion goes with its wire, and there is nothing to block.
+    Check(point(scene, "/Ball.radius", "/Source.out"), "a wire is made");
+    const std::string wired = LayerText(scene, "base.usda");
+    Check(point(scene, "/Ball.radius", nullptr) &&
+              LayerText(scene, "base.usda") == first,
+          "a wire pulled off leaves the file without it");
+    Check(ovrig_scene_undo(scene) == OVRIG_OK &&
+              LayerText(scene, "base.usda") == wired &&
+              ovrig_scene_redo(scene) == OVRIG_OK &&
+              LayerText(scene, "base.usda") == first,
+          "and undo and redo put it back and take it again");
+    ovrig_scene_close(scene);
+
+    scene = open("over.usda", "#usda 1.0\n(\n    subLayers = [@./base.usda@]\n"
+                              ")\n\n");
+    Check(scene != nullptr, "a layer over the wires opens");
+    if (!scene) {
+        return;
+    }
+    Check(point(scene, "/Ball.radius", "/Source.out") &&
+              point(scene, "/Ball.radius", nullptr) &&
+              LayerText(scene, "over.usda").find("radius") == std::string::npos,
+          "a wire this layer made leaves nothing behind");
+    Check(point(scene, "/Ball.wired", nullptr) &&
+              LayerText(scene, "over.usda").find("wired.connect = None") !=
+                  std::string::npos,
+          "a wire from a weaker layer is blocked");
+    Check(ovrig_scene_undo(scene) == OVRIG_OK &&
+              LayerText(scene, "over.usda").find("wired") == std::string::npos,
+          "and undo takes the block away");
     ovrig_scene_close(scene);
 }
 
@@ -4339,6 +5686,44 @@ CheckLayerText(const char *scratchArg, const char *bipedStack)
           "text that does not parse is refused with the line and column");
     Check(text(root) == original && ovrig_scene_undo(scene) == OVRIG_NOT_FOUND,
           "and the layer is as it was");
+    // In plain words: what was found there, never the parser's own types.
+    const struct {
+        const char *from, *to, *said;
+    } mistakes[] = {
+        {"#usda 1.0", "usda 1.0", "does not begin with #usda"},
+        {"def Xform \"Last\"", "de Xform \"Last\"", "unexpected de Xform"},
+        {"def Xform \"Last\"", "def Xform \"Last", "a \" is never closed"},
+        {"@./asset.usda@", "@./asset.usda", "an @ is never closed"},
+        {"double x = 1", "double x = one", "the value one does not fit"},
+        {"double x = 1", "double x 1", "unexpected double x 1"},
+        {"def Xform \"Last\"", "def Xform \"Other\"", "Duplicate prim"}};
+    for (const auto &mistake : mistakes) {
+        const ovrig_status_t status =
+            apply(root, swapped(original, mistake.from, mistake.to));
+        const std::string said = of(result.message);
+        const bool plain = status == OVRIG_INVALID_ARGUMENT &&
+                           result.line > 0 &&
+                           said.find(mistake.said) != std::string::npos &&
+                           said.find("pxr") == std::string::npos &&
+                           said.find("::") == std::string::npos;
+        if (!plain) {
+            std::fprintf(stderr, "  %u: %s\n", result.line, said.c_str());
+        }
+        Check(plain, "a mistake in the text is told in plain words");
+    }
+    {
+        const fs::path torn = scratch / "torn.usda";
+        write(torn, "#usda 1.0\n\ndef Xform \"A\"\n{\n    double x 1\n}\n");
+        const std::string tornFile = torn.generic_u8string();
+        ovrig_scene_desc_t bad = desc;
+        bad.root_layer = ovrig_str_t{tornFile.data(), tornFile.size()};
+        ovrig_scene_t *none = nullptr;
+        const bool opened = ovrig_scene_open(&bad, &none) == OVRIG_OK;
+        const std::string said = of(ovrig_scene_last_error());
+        Check(!opened && said.find("line 5: unexpected double x 1") !=
+                             std::string::npos,
+              "and so is one in a file that is opened");
+    }
 
     // Structure: a prim added first, one removed, a property added and
     // layer metadata, as one step that undo takes back whole.
@@ -4418,6 +5803,41 @@ CheckLayerText(const char *scratchArg, const char *bipedStack)
               size[0].raw.arc == OVRIG_STACK_LOCAL &&
               size[0].spec == "/Shot/Hand.size",
           "the root layer's opinion is strongest and wins");
+    // An opinion's own value, whole, whichever layer it is in.
+    {
+        auto whole = [&](const Stack &o) {
+            const std::string layer = of(o.raw.layer_identifier);
+            const std::string spec = o.spec;
+            ovrig_str_t text = {};
+            const ovrig_status_t status = ovrig_scene_opinion_value(
+                scene, {layer.c_str(), layer.size()},
+                {spec.c_str(), spec.size()}, OVRIG_OPINION_ATTRIBUTE,
+                {"size", 4}, &text);
+            return status == OVRIG_OK ? of(text) : std::string("none");
+        };
+        const std::vector<Stack> fresh =
+            stacks("/Shot/Hand", "size", OVRIG_OPINION_ATTRIBUTE);
+        std::vector<std::pair<std::string, std::string>> named;
+        for (const Stack &o : fresh) {
+            named.push_back({of(o.raw.layer_identifier), o.spec});
+        }
+        Check(named.size() == 4 && whole(fresh[0]) == "5",
+              "an opinion's value is read in full");
+        ovrig_str_t text = {};
+        Check(named.size() == 4 &&
+                  ovrig_scene_opinion_value(
+                      scene, {named[1].first.c_str(), named[1].first.size()},
+                      {named[1].second.c_str(), named[1].second.size()},
+                      OVRIG_OPINION_ATTRIBUTE, {"size", 4},
+                      &text) == OVRIG_OK &&
+                  of(text) == "9",
+              "a weaker layer's is its own, not the one that wins");
+        Check(ovrig_scene_opinion_value(scene, {"none.usda", 9},
+                                        {"/Shot/Hand.size", 15},
+                                        OVRIG_OPINION_ATTRIBUTE, {"size", 4},
+                                        &text) == OVRIG_NOT_FOUND,
+              "a layer that is not there has none");
+    }
     Check(size.size() == 4 && size[1].layer == "anim.usda" &&
               !size[1].raw.winning && size[1].value == "9" &&
               size[1].reason == "Weaker sublayer than root.usda" &&
@@ -5453,6 +6873,14 @@ CheckSubsets(const char *scratch)
               Subsets(scene, mesh)[0].familyType == "partition",
           "and one undo brings the family's type back");
 
+    // A subset that goes comes back between the ones it was between.
+    const std::string sheetsText = LayerText(scene, "subsets.usda");
+    Check(EditSubset(scene, mesh, "lower", OVRIG_SUBSET_DELETE, "") ==
+                  OVRIG_OK &&
+              ovrig_scene_undo(scene) == OVRIG_OK &&
+              LayerText(scene, "subsets.usda") == sheetsText,
+          "undoing a subset's delete puts it back in its place");
+
     // Points and edges.
     Check(EditSubset(scene, mesh, "pins", OVRIG_SUBSET_CREATE, "point",
                      {5, 3, 3}) == OVRIG_OK &&
@@ -5485,6 +6913,25 @@ CheckSubsets(const char *scratch)
     ovrig_scene_undo(scene);
 
     // Rename and delete.
+    const auto order = [&]() {
+        std::string names;
+        for (const SubsetRead &subset : Subsets(scene, mesh)) {
+            names += subset.name + " ";
+        }
+        return names;
+    };
+    // One that others stand after, for its place to show.
+    const std::string before = order();
+    const std::string first = Subsets(scene, mesh)[0].name;
+    const std::string renamed = "moved" + before.substr(first.size());
+    Check(EditSubset(scene, mesh, first.c_str(), OVRIG_SUBSET_RENAME,
+                     "moved") == OVRIG_OK &&
+              order() == renamed,
+          "a renamed subset keeps its place among the others");
+    Check(ovrig_scene_undo(scene) == OVRIG_OK && order() == before &&
+              ovrig_scene_redo(scene) == OVRIG_OK && order() == renamed &&
+              ovrig_scene_undo(scene) == OVRIG_OK && order() == before,
+          "through undo and redo");
     Check(EditSubset(scene, mesh, "seam", OVRIG_SUBSET_RENAME, "crease") ==
               OVRIG_OK,
           "a subset is renamed");
@@ -5920,6 +7367,7 @@ main(int argc, char **argv)
     }
     if (argc >= 6) {
         CheckArcs(argv[5]);
+        CheckVariantsAndVisibility(argv[5]);
     }
     if (argc >= 7) {
         CheckTouch(argv[6]);
@@ -5941,13 +7389,20 @@ main(int argc, char **argv)
     }
     if (argc >= 11) {
         CheckFiles(argv[10]);
+        CheckComposedOrder(argv[10]);
+        CheckKeeping(argv[10]);
+        CheckRename(argv[10]);
+        CheckOrderAfterTakingBack(argv[10]);
     }
     if (argc >= 11) {
+        CheckKeptReads(argv[10], argv[1]);
         CheckLayerText(argv[10], argv[3]);
+        CheckPlacesAndWires(argv[10]);
     }
     if (argc >= 11) {
         CheckLive(argv[10]);
         CheckWeakerKeys(argv[10]);
+        CheckUnderStronger(argv[10], argv[7]);
     }
     {
         const std::string arm = argv[1];

@@ -6,7 +6,7 @@
 //! [`PosePacket`] per generation. [`NullScene`] is an in-memory stand-in with
 //! a small rig, so every crate above can be tested without USD or a GPU.
 
-use ovrig_core::{Command, Commit, Session, TextReply, TextRequest, Transaction};
+use ovrig_core::{Command, Commit, Session, Step, TextReply, TextRequest, Transaction};
 use ovrig_types::math::{self, Avars, RotationOrder};
 use ovrig_types::{
     AnimBlend, AnimLayer, AnimLayerEdit, ArcArm, ArcKind, Change, ChangeKind, Channel, ChannelKind,
@@ -17,8 +17,8 @@ use ovrig_types::{
     PoseInterpolator, PoseReader, PoseType, PrimInfo, ProfileOp, ProfileReport, ProfileScope,
     PropertyInfo, Result, Rgba, RigRole, RootAssets, SkinLayout, SpaceSwitch, StackArc,
     StackOpinion, Status, Subset, SubsetEdit, SubsetElement, SurfaceReach, TextError, TextLayer,
-    TimeRange, TouchFace, TouchHit, TouchMesh, TouchRegion, ValueSource, Vec2, WeightEdit,
-    WeightKind, WeightNode,
+    TimeRange, TouchFace, TouchHit, TouchMesh, TouchRegion, ValueSource, Variant, Vec2, Visibility,
+    WeightEdit, WeightKind, WeightNode,
 };
 use std::collections::HashMap;
 
@@ -425,6 +425,13 @@ pub trait Scene {
         ))
     }
 
+    /// Reads again from their files the layers this stage was opened on
+    /// with another stage's unsaved edits in them, once that stage is
+    /// closed. Returns how many there were.
+    fn drop_carried_edits(&mut self) -> Result<u32> {
+        Ok(0)
+    }
+
     /// The root layer's asset paths: how many are relative to it and how
     /// many name nothing.
     fn root_assets(&mut self) -> RootAssets {
@@ -556,6 +563,12 @@ pub trait Scene {
         Vec::new()
     }
 
+    /// The whole of an opinion's value, which [`StackOpinion::value`] cuts
+    /// to a line. Empty for an attribute with keys and no default.
+    fn opinion_value(&mut self, opinion: &StackOpinion) -> Result<String> {
+        Ok(opinion.value.clone())
+    }
+
     /// The layers a text editor can show: the root layer stack, session
     /// layer first, then the layers arcs reach.
     fn text_layers(&mut self) -> Vec<TextLayer> {
@@ -601,6 +614,12 @@ pub trait Scene {
         })
     }
 
+    /// Whether this is the built-in demo, whose layers are no files and
+    /// have no text.
+    fn is_demo(&self) -> bool {
+        false
+    }
+
     /// A prim's children in namespace order, or the stage's root prims
     /// with `None`. Inactive children and `over`s are listed too; a class
     /// is not.
@@ -613,6 +632,13 @@ pub trait Scene {
     fn prim_info(&mut self, prim: PathId) -> Option<PrimInfo> {
         let _ = prim;
         None
+    }
+
+    /// Whether a prim is drawn, at the scene's time. It is read apart from
+    /// [`Scene::prim_info`], so a list asks for the rows it shows alone.
+    fn visibility(&mut self, prim: PathId) -> Visibility {
+        let _ = prim;
+        Visibility::default()
     }
 
     /// A prim's properties, a schema's in its order and then the rest by
@@ -646,6 +672,13 @@ pub trait Scene {
     /// specializes, then variant sets, each in list-op order. Arcs in the
     /// session layer or a referenced asset are left out.
     fn arcs(&mut self, prim: PathId) -> Vec<CompositionArc> {
+        let _ = prim;
+        Vec::new()
+    }
+
+    /// Every choice of every variant set a prim has, set by set, strongest
+    /// first, whatever layer or arc brings the set.
+    fn variants(&mut self, prim: PathId) -> Vec<Variant> {
         let _ = prim;
         Vec::new()
     }
@@ -976,9 +1009,19 @@ pub trait Scene {
     }
 }
 
-/// Applies commits in order and settles the scene after them. Each gives
-/// its label and how it went; one that fails does not stop the rest.
-pub fn land(scene: &mut dyn Scene, commits: Vec<Commit>) -> Vec<(String, Result<()>)> {
+/// What became of a commit.
+pub struct Landed {
+    /// Its label: none for an undo or a redo.
+    pub label: String,
+    /// Whether it was a new step, an undo or a redo.
+    pub step: Step,
+    /// How it went.
+    pub result: Result<()>,
+}
+
+/// Applies commits in order and settles the scene after them. One that
+/// fails does not stop the rest.
+pub fn land(scene: &mut dyn Scene, commits: Vec<Commit>) -> Vec<Landed> {
     let landed = commits
         .into_iter()
         .map(|commit| {
@@ -994,8 +1037,17 @@ pub fn land(scene: &mut dyn Scene, commits: Vec<Commit>) -> Vec<(String, Result<
             } else {
                 Ok(())
             };
-            let result = released.and_then(|()| scene.apply(&commit.transaction));
-            (commit.transaction.label, result)
+            let result = released.and_then(|()| match commit.step {
+                Step::Do => scene.apply(&commit.transaction),
+                Step::Undo => scene.undo(),
+                Step::Redo => scene.redo(),
+                Step::Mute(layer, muted) => scene.set_layer_muted(layer, muted),
+            });
+            Landed {
+                label: commit.transaction.label,
+                step: commit.step,
+                result,
+            }
         })
         .collect();
     scene.settle();
@@ -1044,9 +1096,9 @@ pub fn answer_text_here(scene: &mut dyn Scene, session: &mut Session) {
 /// tools run without the app, which lands them on a thread of their own.
 pub fn land_here(scene: &mut dyn Scene, session: &mut Session) -> Result<()> {
     let mut first = Ok(());
-    for (label, result) in land(scene, std::mem::take(&mut session.outbox)) {
-        match result {
-            Ok(()) => session.history.record(label),
+    for landed in land(scene, std::mem::take(&mut session.outbox)) {
+        match landed.result {
+            Ok(()) => session.history.took(landed.step, landed.label),
             Err(error) => first = first.and(Err(error)),
         }
     }
@@ -1293,6 +1345,11 @@ pub struct NullScene {
     targets: HashMap<PathId, Vec<PathId>>,
     declared: Vec<(PathId, String)>,
     inactive: Vec<PathId>,
+    invisible: Vec<PathId>,
+    /// The variants of each set, by prim and set name.
+    choices: HashMap<(PathId, String), Vec<String>>,
+    /// The variant last chosen in each set.
+    chosen: HashMap<(PathId, String), String>,
     orders: HashMap<String, Vec<String>>,
     edit_target: u32,
     muted: Vec<bool>,
@@ -1306,6 +1363,8 @@ pub struct NullScene {
     /// says, and the root layer's file after a save as.
     files: Option<std::path::PathBuf>,
     root_file: Option<String>,
+    /// Demo layers whose files are read-only.
+    pub locked: Vec<usize>,
     saves: u32,
     undo: Vec<(String, Snapshot)>,
     redo: Vec<(String, Snapshot)>,
@@ -1537,6 +1596,8 @@ struct DemoWeight {
     strength: f64,
     invert: f64,
     falloff: (f64, f64),
+    shape: [f64; 3],
+    bounded: bool,
     values: Vec<f32>,
     inputs: Vec<PathId>,
 }
@@ -1573,6 +1634,8 @@ struct Snapshot {
     targets: HashMap<PathId, Vec<PathId>>,
     declared: Vec<(PathId, String)>,
     inactive: Vec<PathId>,
+    invisible: Vec<PathId>,
+    chosen: HashMap<(PathId, String), String>,
     orders: HashMap<String, Vec<String>>,
     anim_layers: Vec<DemoAnimLayer>,
     anim_active: Option<PathId>,
@@ -1637,6 +1700,9 @@ impl NullScene {
             targets: HashMap::new(),
             declared: Vec::new(),
             inactive: Vec::new(),
+            invisible: Vec::new(),
+            choices: HashMap::new(),
+            chosen: HashMap::new(),
             orders: HashMap::new(),
             edit_target: 0,
             muted: vec![false; DEMO_LAYERS.len()],
@@ -1645,6 +1711,7 @@ impl NullScene {
             live_curves: true,
             files: None,
             root_file: None,
+            locked: Vec::new(),
             saves: 0,
             undo: Vec::new(),
             redo: Vec::new(),
@@ -1890,6 +1957,17 @@ impl NullScene {
                     enabled: true,
                     neutral: pose == "neutral",
                 });
+                // Where the pose was recorded: on the avar, but for the
+                // neutral, which holds nothing.
+                if pose != "neutral" {
+                    let controls = self.intern(&format!("{prim}.rigExec:poseControls"));
+                    let values = self.intern(&format!("{prim}.rigExec:poseControlValues"));
+                    let control = self.intern(&format!("{}.{}", avar.0, avar.1));
+                    let share = built.len() as f64 - 1.0;
+                    let at = scale * share / (poses.len() as f64 - 1.0);
+                    self.targets.insert(controls, vec![control]);
+                    self.values.insert((values, time_key(f64::NAN)), vec![at]);
+                }
                 let rotation = math::axis_rotation(turn, degrees);
                 readers.push(PoseReader {
                     pose: id,
@@ -2459,6 +2537,23 @@ impl NullScene {
         Ok(())
     }
 
+    /// Makes the root layer one of a new stage, with no file until a save
+    /// as.
+    pub fn drop_root_file(&mut self) {
+        self.root_file = Some(String::new());
+    }
+
+    /// Refuses to save when the demo keeps no files.
+    fn has_files(&self) -> Result<()> {
+        if self.files.is_some() {
+            return Ok(());
+        }
+        Err(Error::new(
+            Status::Unavailable,
+            "The built-in demo has no files: its edits cannot be saved",
+        ))
+    }
+
     /// The file a demo layer saves to.
     fn layer_file(&self, index: usize) -> String {
         if index == 0 {
@@ -2507,6 +2602,8 @@ impl NullScene {
             targets: self.targets.clone(),
             declared: self.declared.clone(),
             inactive: self.inactive.clone(),
+            invisible: self.invisible.clone(),
+            chosen: self.chosen.clone(),
             orders: self.orders.clone(),
             anim_layers: self.anim_layers.clone(),
             anim_active: self.anim_active,
@@ -2534,6 +2631,8 @@ impl NullScene {
         self.targets = snapshot.targets;
         self.declared = snapshot.declared;
         self.inactive = snapshot.inactive;
+        self.invisible = snapshot.invisible;
+        self.chosen = snapshot.chosen;
         self.orders = snapshot.orders;
         self.anim_layers = snapshot.anim_layers;
         self.anim_active = snapshot.anim_active;
@@ -2924,20 +3023,19 @@ impl Scene for NullScene {
         (0..DEMO_LAYERS.len())
             .map(|i| FileLayer {
                 path: self.layer_file(i),
-                name: self
-                    .layer_file(i)
-                    .rsplit('/')
-                    .next()
-                    .unwrap_or("")
-                    .to_string(),
+                name: match self.layer_file(i).rsplit('/').next() {
+                    Some("") | None => "untitled.usda".into(),
+                    Some(name) => name.to_string(),
+                },
                 dirty: self.unsaved[i],
                 root: i == 0,
-                writable: true,
+                writable: !self.locked.contains(&i),
             })
             .collect()
     }
 
     fn save_layers(&mut self, paths: &[String]) -> Result<()> {
+        self.has_files()?;
         for path in paths {
             let Some(i) = (0..DEMO_LAYERS.len()).find(|&i| self.layer_file(i) == *path) else {
                 return Err(Error::new(
@@ -2961,6 +3059,7 @@ impl Scene for NullScene {
     }
 
     fn export_root(&mut self, to: &str, anchor: &str) -> Result<()> {
+        self.has_files()?;
         if anchor.is_empty() {
             return Err(Error::new(
                 Status::Error,
@@ -3350,6 +3449,26 @@ impl Scene for NullScene {
                         prim: *prim,
                     });
                 }
+                Command::MoveInto { prim, parent } => {
+                    if let Err(error) = self.move_into(*prim, *parent) {
+                        self.restore_silently(before);
+                        return Err(error);
+                    }
+                    changes.push(Change {
+                        kind: ChangeKind::Structure,
+                        prim: *prim,
+                    });
+                }
+                Command::RenamePrim { prim, name } => {
+                    if let Err(error) = self.rename(*prim, name) {
+                        self.restore_silently(before);
+                        return Err(error);
+                    }
+                    changes.push(Change {
+                        kind: ChangeKind::Structure,
+                        prim: *prim,
+                    });
+                }
                 Command::SetTimeRange { start, end } => {
                     if !(start.is_finite() && end.is_finite() && start <= end) {
                         self.restore_silently(before);
@@ -3364,6 +3483,26 @@ impl Scene for NullScene {
                     changes.push(Change {
                         kind: ChangeKind::Values,
                         prim: PathId::INVALID,
+                    });
+                }
+                Command::SetVariant { prim, set, variant } => {
+                    if let Err(error) = self.choose(*prim, set, variant) {
+                        self.restore_silently(before);
+                        return Err(error);
+                    }
+                    changes.push(Change {
+                        kind: ChangeKind::Structure,
+                        prim: *prim,
+                    });
+                }
+                Command::SetVisible { prim, visible } => {
+                    self.invisible.retain(|p| p != prim);
+                    if !*visible {
+                        self.invisible.push(*prim);
+                    }
+                    changes.push(Change {
+                        kind: ChangeKind::Values,
+                        prim: *prim,
                     });
                 }
                 Command::SetActive { prim, active } => {
@@ -3392,7 +3531,7 @@ impl Scene for NullScene {
         let (label, snapshot) = self
             .undo
             .pop()
-            .ok_or_else(|| Error::new(Status::NotFound, "nothing to undo"))?;
+            .ok_or_else(|| Error::new(Status::NotFound, "Nothing to undo"))?;
         let current = self.snapshot();
         self.redo.push((label, current));
         self.restore(snapshot);
@@ -3405,7 +3544,7 @@ impl Scene for NullScene {
         let (label, snapshot) = self
             .redo
             .pop()
-            .ok_or_else(|| Error::new(Status::NotFound, "nothing to redo"))?;
+            .ok_or_else(|| Error::new(Status::NotFound, "Nothing to redo"))?;
         let current = self.snapshot();
         self.undo.push((label, current));
         self.restore(snapshot);
@@ -3695,6 +3834,10 @@ impl Scene for NullScene {
         out
     }
 
+    fn is_demo(&self) -> bool {
+        self.files.is_none()
+    }
+
     fn text_layers(&mut self) -> Vec<TextLayer> {
         let mut out = vec![TextLayer {
             identifier: "session".into(),
@@ -3961,6 +4104,47 @@ impl Scene for NullScene {
         out
     }
 
+    fn variants(&mut self, prim: PathId) -> Vec<Variant> {
+        let mut sets: Vec<(String, String)> = Vec::new();
+        for arc in self.arcs(prim) {
+            if arc.kind != ArcKind::VariantSet || arc.arm == ArcArm::Delete {
+                continue;
+            }
+            if !sets.iter().any(|(set, _)| *set == arc.target) {
+                let key = (prim, arc.target.clone());
+                let chosen = self.chosen.get(&key).cloned();
+                sets.push((arc.target, chosen.unwrap_or(arc.selection)));
+            }
+        }
+        let mut out = Vec::new();
+        for (set, selected) in sets {
+            let names = self.choices.get(&(prim, set.clone()));
+            for name in names.into_iter().flatten() {
+                out.push(Variant {
+                    set: set.clone(),
+                    name: name.clone(),
+                    selected: *name == selected,
+                });
+            }
+        }
+        out
+    }
+
+    fn visibility(&mut self, prim: PathId) -> Visibility {
+        let Ok(path) = self.path_text(prim) else {
+            return Visibility::default();
+        };
+        let hidden = self.invisible.clone().into_iter().any(|p| {
+            self.path_text(p)
+                .is_ok_and(|above| path.starts_with(&format!("{above}/")))
+        });
+        Visibility {
+            imageable: true,
+            invisible: self.invisible.contains(&prim),
+            hidden,
+        }
+    }
+
     fn arc_targets(&mut self, asset: &str, class_only: bool) -> Result<Vec<String>> {
         let asset = asset.trim();
         if asset == "./body.usda" {
@@ -4170,7 +4354,9 @@ impl Scene for NullScene {
                 invert: node.invert,
                 falloff_min: node.falloff.0,
                 falloff_max: node.falloff.1,
-                shape: [1.0; 3],
+                shape: node.shape,
+                shape_plain: volume,
+                bounded: node.bounded,
                 value_count: node.values.len() as u32,
             });
             for input in node.inputs.iter().rev() {
@@ -4315,6 +4501,10 @@ impl Scene for NullScene {
         let step = if element == SubsetElement::Edge { 2 } else { 1 };
         let unmatched = images.iter().step_by(step).filter(|i| **i < 0).count();
         (images, unmatched)
+    }
+
+    fn flattened_text(&mut self) -> Result<String> {
+        Ok("#usda 1.0\n".to_string())
     }
 
     fn heat_layer(&mut self, mesh: PathId, per_face: bool) -> Option<(String, u32, u32)> {
@@ -4816,6 +5006,17 @@ impl NullScene {
         let (parent, name) = path
             .rsplit_once('/')
             .ok_or_else(|| Error::new(Status::InvalidArgument, format!("{path} is not a prim")))?;
+        // The demo's operators are kept in the order they run, not among
+        // the prims. Of two siblings the later one runs first, as in a rig.
+        if let Some(beside) = beside {
+            let sibling = self.path_text(beside)?;
+            let known = |id: PathId| self.deformers.iter().any(|d| d.mover == id);
+            let together = sibling.rsplit_once('/').is_some_and(|(p, _)| p == parent);
+            if known(prim) && known(beside) && together {
+                self.run_beside(prim, beside, after);
+                return Ok(());
+            }
+        }
         let parent_id = (!parent.is_empty()).then(|| self.intern(parent));
         let mut order: Vec<String> = self
             .prim_children(parent_id)
@@ -4845,6 +5046,133 @@ impl NullScene {
         Ok(())
     }
 
+    /// Gives a running operator the place in the order just before another,
+    /// or just after it.
+    fn run_beside(&mut self, mover: PathId, beside: PathId, before: bool) {
+        let mut runs: Vec<(i32, PathId)> = self
+            .deformers
+            .iter()
+            .filter(|d| d.ordinal >= 0)
+            .map(|d| (d.ordinal, d.mover))
+            .collect();
+        runs.sort_unstable_by_key(|(ordinal, _)| *ordinal);
+        let mut order: Vec<PathId> = runs.into_iter().map(|(_, prim)| prim).collect();
+        let Some(from) = order.iter().position(|p| *p == mover) else {
+            return;
+        };
+        order.remove(from);
+        let Some(to) = order.iter().position(|p| *p == beside) else {
+            return;
+        };
+        order.insert(to + usize::from(!before), mover);
+        for d in &mut self.deformers {
+            if let Some(at) = order.iter().position(|p| *p == d.mover) {
+                d.ordinal = at as i32;
+            }
+        }
+    }
+
+    /// Renames one of the demo's operators or a prim that was made in it, the
+    /// only ones it can: the rest are named by what the demo is made of.
+    fn rename(&mut self, prim: PathId, name: &str) -> Result<()> {
+        let path = self.path_text(prim)?;
+        let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+        if name.is_empty()
+            || name.starts_with(|c: char| c.is_ascii_digit())
+            || !name.chars().all(word)
+        {
+            return Err(Error::new(
+                Status::InvalidArgument,
+                format!("{path} is not renamed: '{name}' is no prim name"),
+            ));
+        }
+        let parent = path.rsplit_once('/').map_or("", |(parent, _)| parent);
+        let now = self.intern(&format!("{parent}/{name}"));
+        let taken = format!("{parent}/{name}");
+        if self.deformers.iter().any(|d| d.mover == now)
+            || self.prims.iter().any(|(p, _)| *p == taken)
+        {
+            return Err(Error::new(
+                Status::InvalidArgument,
+                format!("{path} is not renamed: there is a {name} beside it"),
+            ));
+        }
+        if self.prims.iter().any(|(p, _)| *p == path) {
+            self.rename_made(&path, &taken);
+            return Ok(());
+        }
+        let Some(d) = self.deformers.iter_mut().find(|d| d.mover == prim) else {
+            return Err(Error::new(
+                Status::Unavailable,
+                format!("{path} is not renamed: the demo renames operators and prims made in it"),
+            ));
+        };
+        d.mover = now;
+        if let Some(skin) = self.skins.remove(&prim) {
+            self.skins.insert(now, skin);
+        }
+        Ok(())
+    }
+
+    /// Puts a made prim into another: the demo's own prims stay where its
+    /// code looks for them.
+    fn move_into(&mut self, prim: PathId, parent: PathId) -> Result<()> {
+        let (path, into) = (self.path_text(prim)?, self.path_text(parent)?);
+        let name = path.rsplit('/').next().unwrap_or_default();
+        let to = format!("{into}/{name}");
+        let why = if to == path {
+            "it is there already".to_string()
+        } else if format!("{into}/").starts_with(&format!("{path}/")) {
+            "it cannot go into itself".to_string()
+        } else if self.prims.iter().any(|(p, _)| *p == to) {
+            format!("there is a {name} in it")
+        } else if !self.prims.iter().any(|(p, _)| *p == path) {
+            "the demo moves only prims made in it".to_string()
+        } else {
+            self.rename_made(&path, &to);
+            return Ok(());
+        };
+        Err(Error::new(
+            Status::InvalidArgument,
+            format!("{path} is not moved: {why}"),
+        ))
+    }
+
+    /// Gives a made prim, what is inside it and what they hold another path.
+    fn rename_made(&mut self, was: &str, now: &str) {
+        let moved = |path: &str| -> Option<String> {
+            let rest = path.strip_prefix(was)?;
+            (rest.is_empty() || rest.starts_with(['/', '.'])).then(|| format!("{now}{rest}"))
+        };
+        for (path, _) in &mut self.prims {
+            *path = moved(path).unwrap_or_else(|| path.clone());
+        }
+        let paths = self
+            .paths
+            .iter()
+            .map(|path| moved(path))
+            .collect::<Vec<_>>();
+        let mut ids = HashMap::new();
+        for (id, path) in paths.iter().enumerate() {
+            if let Some(path) = path {
+                ids.insert(PathId(id as u64 + 1), self.intern(path));
+            }
+        }
+        let of = |id: PathId| ids.get(&id).copied().unwrap_or(id);
+        let values = std::mem::take(&mut self.values).into_iter();
+        self.values = values.map(|((id, t), v)| ((of(id), t), v)).collect();
+        for (id, _) in &mut self.declared {
+            *id = of(*id);
+        }
+        let targets = std::mem::take(&mut self.targets).into_iter();
+        self.targets = targets
+            .map(|(id, to)| (of(id), to.into_iter().map(of).collect()))
+            .collect();
+        for id in &mut self.inactive {
+            *id = of(*id);
+        }
+    }
+
     fn restore_silently(&mut self, snapshot: Snapshot) {
         self.values = snapshot.values;
         self.value_layers = snapshot.value_layers;
@@ -4853,6 +5181,8 @@ impl NullScene {
         self.targets = snapshot.targets;
         self.declared = snapshot.declared;
         self.inactive = snapshot.inactive;
+        self.invisible = snapshot.invisible;
+        self.chosen = snapshot.chosen;
         self.orders = snapshot.orders;
         self.anim_layers = snapshot.anim_layers;
         self.anim_active = snapshot.anim_active;
@@ -5055,9 +5385,7 @@ impl NullScene {
                         "edit: subsets: {mesh_name} already has a child named {to}"
                     ));
                 }
-                let mut renamed = self.subsets.remove(at);
-                renamed.name = to.clone();
-                self.subsets.push(renamed);
+                self.subsets[at].name = to.clone();
             }
             SubsetEdit::Delete => {
                 self.subsets.remove(at);
@@ -5175,6 +5503,8 @@ impl NullScene {
                 strength: 1.0,
                 invert: 0.0,
                 falloff: (16.0, 24.0),
+                shape: [1.0; 3],
+                bounded: false,
                 values: Vec::new(),
                 inputs: Vec::new(),
             });
@@ -5203,7 +5533,12 @@ impl NullScene {
                 }
                 "sphere" => define(self, "sphere", WeightKind::Sphere),
                 "plane" => define(self, "plane", WeightKind::Plane),
-                _ => return Err(invalid("a new weight is painted, sphere or plane")),
+                kind if kind.starts_with("curve:/") => define(self, "curve", WeightKind::Curve),
+                _ => {
+                    return Err(invalid(
+                        "a new weight is painted, sphere, plane or curve: and a curve's path",
+                    ))
+                }
             };
             match (combine, root) {
                 (Some((combine, after)), _) => {
@@ -5314,8 +5649,28 @@ impl NullScene {
                 if !volume {
                     return Err(invalid("it has no falloff"));
                 }
-                let lo = lo.max(0.0);
-                self.weights[at].falloff = (lo, hi.max(lo));
+                // A plane's band has a side below it and runs either way.
+                self.weights[at].falloff = if kind == WeightKind::Plane {
+                    (*lo, *hi)
+                } else {
+                    (lo.max(0.0), hi.max(lo.max(0.0)))
+                };
+            }
+            WeightEdit::Shape(shape) => {
+                if !volume {
+                    return Err(invalid("it has no shape"));
+                }
+                // A plane's third number is its axis, which stays.
+                let sizes = if kind == WeightKind::Plane { 2 } else { 3 };
+                for (held, size) in self.weights[at].shape.iter_mut().zip(shape).take(sizes) {
+                    *held = size.max(1e-4);
+                }
+            }
+            WeightEdit::Bounded(on) => {
+                if kind != WeightKind::Plane {
+                    return Err(invalid("it is no plane"));
+                }
+                self.weights[at].bounded = *on;
             }
             WeightEdit::Values(values) => {
                 if kind != WeightKind::Static || values.len() != DEMO_POINTS {
@@ -5528,6 +5883,11 @@ impl NullScene {
                 format!("{path} already has a variant set named {}", arc.target),
             ));
         }
+        if arc.kind == ArcKind::VariantSet {
+            let set = (prim, arc.target.clone());
+            self.chosen.remove(&set);
+            self.choices.insert(set, arc.variants.clone());
+        }
         let item = CompositionArc {
             layer,
             layer_name: DEMO_LAYERS[layer].0.into(),
@@ -5579,6 +5939,30 @@ impl NullScene {
         };
         items.insert(at, item);
         self.set_list_op(prim, layer, arc.kind, items);
+        Ok(())
+    }
+
+    /// Selects a variant in the edit target.
+    fn choose(&mut self, prim: PathId, set: &str, variant: &str) -> Result<()> {
+        let there = |v: &Variant| v.set == set && v.name == variant;
+        if !self.variants(prim).iter().any(there) {
+            return Err(Error::new(
+                Status::NotFound,
+                format!("the variant set {set} has no variant {variant}"),
+            ));
+        }
+        let layer = self.edit_target as usize;
+        for (p, arc) in &mut self.arcs {
+            if *p == prim
+                && arc.layer == layer
+                && arc.kind == ArcKind::VariantSet
+                && arc.target == set
+            {
+                arc.selection = variant.to_string();
+            }
+        }
+        self.chosen
+            .insert((prim, set.to_string()), variant.to_string());
         Ok(())
     }
 

@@ -8,22 +8,45 @@
 //! a row also opens it, one at a time, and under it sit the tools its type
 //! supports, as the scene's operator types say ([`OperatorCaps`]): Edit
 //! shapes and Firing poses for one that adds blend shapes, Weights for one
-//! a weight object can be bound to. The wheel's "Add operator" wedge opens
-//! the point-mover types the scene offers, family by family, and Open
-//! graph, for the types whose inputs are graph work; choosing a type
-//! authors a new operator on the mesh, run after every other on it, with
-//! its schema's defaults, as one undo step, and selects it. One that
-//! waits for wiring is then shown in the node graph, where it is wired.
+//! a weight object can be bound to. Every one has Remove operator: it
+//! deactivates the operator's prim as one undo step, so nothing it holds
+//! is lost and the node graph can activate it again. One that holds other
+//! operators inside it stays, because they would go with it.
+//!
+//! Move up and Move down swap a running operator with the one that runs
+//! before or after it on the mesh. The rig runs the operators of a group
+//! from the group's last child to its first, and what is inside a prim
+//! before the prim, so a move is a new place among the operator's siblings.
+//! Two operators in different groups, or one inside the other, do not swap:
+//! where they run is not up to their own places, and the refusal says what
+//! it is up to. Once the move has landed the tool reads the order again and
+//! says so when the rig still runs the two as it did.
+//!
+//! Rename opens a field at the top of the pane. The rename is one undo step
+//! in the layer being edited, and what names the operator in the stage's
+//! own layers follows it. The scene refuses one it cannot do whole, such as
+//! for an operator another layer has a part of, and says why.
+//!
+//! The wheel's "Add operator" wedge opens the point-mover types the scene
+//! offers, family by family, and Open graph, for the types whose inputs
+//! are graph work; choosing a type authors a new operator on the mesh, run
+//! after every other on it, with its schema's defaults, as one undo step,
+//! and selects it. One that waits for wiring is then shown in the node
+//! graph, where it is wired.
 //!
 //! Replaces: the usdview prim menu's "Add mover" entries.
 
 use crate::deformer_toggles::{focus, short_type, Act};
+use crate::pane_field::{self, Naming};
 use crate::{Tool, ToolContext, ToolInfo};
-use ovrig_core::{Command, SelectMode, Session, Transaction};
+use ovrig_core::{Command, SelectMode, Session, Transaction, WORKING};
+use ovrig_input::{Gesture, TextInput};
 use ovrig_overlay::icons::Icon;
-use ovrig_overlay::{MenuItem, MenuRow};
+use ovrig_overlay::{MenuItem, MenuRow, TextOutcome};
 use ovrig_scene::Scene;
-use ovrig_types::{Deformer, Error, OperatorCaps, OperatorType, PathId, Result, Status};
+use ovrig_types::{
+    Deformer, Error, OperatorCaps, OperatorType, PathId, Rect, Result, Status, Vec2,
+};
 use ovrig_viewport::Viewport;
 
 /// The tool's catalogue entry.
@@ -58,6 +81,10 @@ pub fn in_order(deformers: &[Deformer], mesh: PathId) -> Vec<usize> {
     rows.sort_by_key(|&i| (deformers[i].ordinal < 0, deformers[i].ordinal));
     rows
 }
+
+/// From how many deformers on, a change to one of them takes the rig long
+/// enough to build that the tool says it is at work.
+pub const MANY: usize = 30;
 
 /// The workspace the node graph is.
 const GRAPH: &str = "rig.graph";
@@ -96,6 +123,46 @@ fn tool_rows(caps: OperatorCaps, index: usize) -> Vec<MenuRow> {
     rows
 }
 
+/// The row that takes an operator off the mesh, under every operator.
+fn remove_row(index: usize) -> MenuRow {
+    MenuRow::new(&format!("operators.remove.{index}"), "Remove operator")
+        .with_icon(Icon::Cross)
+        .sub()
+}
+
+/// The rows that change the operator itself. A rename is last, for the
+/// reason Remove is not: it is the one a second tap may land on.
+fn change_rows(index: usize) -> [MenuRow; 3] {
+    [
+        ("up", "Move up"),
+        ("down", "Move down"),
+        ("rename", "Rename\u{2026}"),
+    ]
+    .map(|(id, label)| {
+        MenuRow::new(&format!("operators.{id}.{index}"), label)
+            .with_icon(if id == "rename" {
+                Icon::List
+            } else {
+                Icon::Switch
+            })
+            .sub()
+    })
+}
+
+/// An edit on its way to the scene, for what to do once it has landed.
+enum Sent {
+    /// An operator was added, and whether the node graph then shows it.
+    Added { prim: PathId, wire: bool },
+    /// One was removed.
+    Removed { name: String },
+    /// One was sent past another.
+    Moved {
+        prim: PathId,
+        past: PathId,
+        earlier: bool,
+    },
+}
+
 /// The tool: what the menu last read of the mesh it is about.
 #[derive(Default)]
 struct Operators {
@@ -106,9 +173,10 @@ struct Operators {
     mesh_path: String,
     /// The operator whose tools the list shows.
     open: Option<PathId>,
-    /// The operator an add is bringing in, selected once the scene has
-    /// it, and whether the node graph then shows it.
-    arriving: Option<(PathId, bool)>,
+    /// The edit the scene has not answered yet, and how many undo steps
+    /// there were before it.
+    sent: Option<(Sent, usize)>,
+    naming: Option<Naming>,
     added: u32,
 }
 
@@ -255,9 +323,227 @@ impl Operators {
             },
             false,
         );
-        self.arriving = Some((prim, kind.needs_wiring));
+        let sent = Sent::Added {
+            prim,
+            wire: kind.needs_wiring,
+        };
+        self.expect(ctx.session, sent);
         self.added += 1;
         Ok(())
+    }
+
+    /// Takes operator `index` off its mesh by deactivating its prim. What
+    /// adding it wired is on the prim itself, so it goes quiet with it.
+    fn remove(&mut self, ctx: &mut ToolContext<'_>, index: usize) -> Result<()> {
+        let (mover, mesh) = (self.deformers[index].mover, self.deformers[index].mesh);
+        let name = self.names[index].clone();
+        // Operators nest, and one inside this one would go quiet with it.
+        let inside = format!("{}/", ctx.scene.path_text(mover)?);
+        for (d, other) in self.deformers.iter().zip(&self.names) {
+            if ctx.scene.path_text(d.mover)?.starts_with(&inside) {
+                return Err(Error::new(
+                    Status::InvalidArgument,
+                    format!(
+                        "{name} holds {other}, which would go with it: turn {name} off at its dot"
+                    ),
+                ));
+            }
+        }
+        let mesh_path = ctx.scene.path_text(mesh).unwrap_or_default();
+        ctx.session.commit(
+            Transaction {
+                label: format!("Remove {name} from {}", leaf(&mesh_path)),
+                commands: vec![Command::SetActive {
+                    prim: mover,
+                    active: false,
+                }],
+            },
+            false,
+        );
+        // The mesh is what the list was about, and it is still there.
+        ctx.session.selection.apply(SelectMode::Replace, &[mesh]);
+        self.open = None;
+        self.expect(ctx.session, Sent::Removed { name });
+        Ok(())
+    }
+
+    /// Remembers what the edit just committed is for, and says that it will
+    /// take a while on a big rig.
+    fn expect(&mut self, session: &mut Session, sent: Sent) {
+        self.sent = Some((sent, session.history.undo_depth()));
+        if self.deformers.len() >= MANY {
+            session.said = Some(WORKING.into());
+        }
+    }
+
+    /// Swaps operator `index` with the one that runs just before it on its
+    /// mesh, or just after.
+    fn reorder(&mut self, ctx: &mut ToolContext<'_>, index: usize, earlier: bool) -> Result<()> {
+        let refuse = |text: String| Err(Error::new(Status::InvalidArgument, text));
+        let (mover, mesh) = (self.deformers[index].mover, self.deformers[index].mesh);
+        let name = &self.names[index];
+        if self.deformers[index].ordinal < 0 {
+            return refuse(format!("{name} does not run, so it has no place to move"));
+        }
+        let runs: Vec<usize> = in_order(&self.deformers, mesh)
+            .into_iter()
+            .filter(|&i| self.deformers[i].ordinal >= 0)
+            .collect();
+        let at = runs.iter().position(|&i| i == index).unwrap_or(0);
+        let next = if earlier {
+            at.checked_sub(1).map(|i| runs[i])
+        } else {
+            runs.get(at + 1).copied()
+        };
+        let mesh_path = ctx.scene.path_text(mesh).unwrap_or_default();
+        let Some(next) = next else {
+            let end = if earlier { "first" } else { "last" };
+            return refuse(format!("{name} already runs {end} on {}", leaf(&mesh_path)));
+        };
+        let (past, other) = (self.deformers[next].mover, &self.names[next]);
+        let (mine, theirs) = (ctx.scene.path_text(mover)?, ctx.scene.path_text(past)?);
+        let holds = |outer: &str, inner: &str| {
+            inner
+                .strip_prefix(outer)
+                .is_some_and(|rest| rest.starts_with('/'))
+        };
+        for (outer, inner, a, b) in [(&mine, &theirs, name, other), (&theirs, &mine, other, name)] {
+            if holds(outer, inner) {
+                return refuse(format!(
+                    "{b} is inside {a}, and what is inside an operator runs before it"
+                ));
+            }
+        }
+        if parent(&mine) != parent(&theirs) {
+            return refuse(format!(
+                "{name} and {other} are in different groups, {} and {}: the groups' own order decides which runs first",
+                leaf(parent(&mine)),
+                leaf(parent(&theirs))
+            ));
+        }
+        let way = if earlier { "up" } else { "down" };
+        ctx.session.commit(
+            Transaction {
+                label: format!("Move {name} {way} on {}", leaf(&mesh_path)),
+                // The last sibling runs first, so earlier is further down.
+                commands: vec![Command::MoveChild {
+                    prim: mover,
+                    beside: Some(past),
+                    after: earlier,
+                }],
+            },
+            false,
+        );
+        let sent = Sent::Moved {
+            prim: mover,
+            past,
+            earlier,
+        };
+        self.expect(ctx.session, sent);
+        Ok(())
+    }
+
+    /// Operator `index`'s name, and that others are inside it: they run
+    /// with it wherever it goes.
+    fn with_inside(&self, scene: &mut dyn Scene, index: usize) -> String {
+        let name = &self.names[index];
+        let inside = scene
+            .path_text(self.deformers[index].mover)
+            .map(|path| format!("{path}/"));
+        let holds = inside.is_ok_and(|inside| {
+            self.deformers.iter().any(|d| {
+                scene
+                    .path_text(d.mover)
+                    .is_ok_and(|path| path.starts_with(&inside))
+            })
+        });
+        if holds {
+            format!("{name} and what is inside it")
+        } else {
+            name.clone()
+        }
+    }
+
+    /// Gives the operator the name that was typed.
+    fn take_name(&mut self, ctx: &mut ToolContext<'_>, left: bool) {
+        let Some(naming) = self.naming.as_mut() else {
+            return;
+        };
+        let waits = if left {
+            naming.leave(ctx)
+        } else {
+            naming.send(ctx)
+        };
+        if !waits {
+            self.naming = None;
+        } else if self.deformers.len() >= MANY {
+            ctx.session.said = Some(WORKING.into());
+        }
+    }
+
+    /// Closes the rename field once the scene has taken the name.
+    fn name_answered(&mut self, session: &mut Session) {
+        let answer = self.naming.as_mut().and_then(|n| n.answer(session));
+        let Some(renamed) = answer else {
+            return;
+        };
+        self.naming = None;
+        if let Some(renamed) = renamed {
+            if self.open == Some(renamed.was) {
+                self.open = Some(renamed.prim);
+            }
+            renamed.landed(session);
+        }
+    }
+
+    /// Finishes an edit the scene has taken.
+    fn landed(&mut self, ctx: &mut ToolContext<'_>, sent: Sent) {
+        let session = &mut *ctx.session;
+        match sent {
+            Sent::Added { prim, wire } => {
+                if !ctx.scene.deformers().iter().any(|d| d.mover == prim) {
+                    return;
+                }
+                session.selection.apply(SelectMode::Replace, &[prim]);
+                // One that moves nothing until it is wired goes where it is
+                // wired, so the add is not a row that only says "not run".
+                if wire {
+                    show_in_graph(session);
+                }
+            }
+            Sent::Removed { name } => {
+                session.said = Some(format!(
+                    "Removed {name}. It is deactivated, not deleted: Undo brings it back"
+                ));
+            }
+            Sent::Moved {
+                prim,
+                past,
+                earlier,
+            } => {
+                self.refresh(ctx.scene, session);
+                let find = |mover| self.deformers.iter().position(|d| d.mover == mover);
+                let (Some(i), Some(k)) = (find(prim), find(past)) else {
+                    return;
+                };
+                let (moved, other) = (
+                    self.with_inside(ctx.scene, i),
+                    self.with_inside(ctx.scene, k),
+                );
+                let before = self.deformers[i].ordinal < self.deformers[k].ordinal;
+                session.said = Some(if before == earlier {
+                    let way = if earlier { "before" } else { "after" };
+                    let run = if moved == self.names[i] {
+                        "runs"
+                    } else {
+                        "run"
+                    };
+                    format!("{moved} now {run} {way} {other}")
+                } else {
+                    format!("{moved} was moved, but the rig still runs things in the order it did: Undo puts it back")
+                });
+            }
+        }
     }
 }
 
@@ -318,19 +604,21 @@ impl Tool for Operators {
             } else {
                 kind.to_string()
             };
-            let tools = tool_rows(self.caps(i), i);
-            let open = self.open == Some(d.mover) && !tools.is_empty();
-            let mut row = MenuRow::new(&format!("operators.select.{i}"), &self.names[i])
+            let open = self.open == Some(d.mover);
+            let row = MenuRow::new(&format!("operators.select.{i}"), &self.names[i])
                 .detail(&detail)
                 .state(d.enabled)
                 .toggling(&Act::Toggle(i).command())
-                .staying();
-            if !tools.is_empty() {
-                row = row.opening(open);
-            }
+                .staying()
+                .opening(open);
             rows.push(row);
             if open {
-                rows.extend(tools);
+                // Not last: the list grows upward from the ring, so its last
+                // row lands under the finger that opened it, where a second
+                // tap would take the operator off.
+                rows.push(remove_row(i));
+                rows.extend(tool_rows(self.caps(i), i));
+                rows.extend(change_rows(i));
             }
         }
         rows
@@ -352,6 +640,34 @@ impl Tool for Operators {
             self.open = (self.open != Some(mover)).then_some(mover);
             return Ok(true);
         }
+        if let Some(index) = rest.strip_prefix("remove.") {
+            let chosen = index.parse::<usize>().ok();
+            let Some(index) = chosen.filter(|&i| i < self.deformers.len()) else {
+                return Ok(false);
+            };
+            self.remove(ctx, index)?;
+            return Ok(true);
+        }
+        for (prefix, earlier) in [("up.", true), ("down.", false)] {
+            if let Some(index) = rest.strip_prefix(prefix) {
+                let chosen = index.parse::<usize>().ok();
+                let Some(index) = chosen.filter(|&i| i < self.deformers.len()) else {
+                    return Ok(false);
+                };
+                self.reorder(ctx, index, earlier)?;
+                return Ok(true);
+            }
+        }
+        if let Some(index) = rest.strip_prefix("rename.") {
+            let chosen = index.parse::<usize>().ok();
+            let Some(index) = chosen.filter(|&i| i < self.deformers.len()) else {
+                return Ok(false);
+            };
+            let was = self.names[index].clone();
+            let mover = self.deformers[index].mover;
+            self.naming = Some(Naming::new("Operator name", mover, &was));
+            return Ok(true);
+        }
         if let Some(type_name) = rest.strip_prefix("add.") {
             self.add(ctx, type_name)?;
             return Ok(true);
@@ -363,25 +679,71 @@ impl Tool for Operators {
         Ok(false)
     }
 
-    fn draw(&mut self, ctx: &mut ToolContext<'_>, _viewport: &mut Viewport) -> Result<()> {
-        let Some((prim, wire)) = self.arriving else {
-            return Ok(());
+    fn on_gesture(&mut self, ctx: &mut ToolContext<'_>, gesture: &Gesture) -> Result<bool> {
+        // What lands on the field stays there.
+        let at = match gesture {
+            Gesture::Tap { position, .. } => *position,
+            Gesture::DragBegin { point, .. } => point.position,
+            _ => return Ok(false),
         };
-        if !ctx.session.outbox.is_empty() {
-            return Ok(());
-        }
-        // The add has landed or was refused; only an operator the scene
-        // now lists becomes the selection.
-        self.arriving = None;
-        if ctx.scene.deformers().iter().any(|d| d.mover == prim) {
-            ctx.session.selection.apply(SelectMode::Replace, &[prim]);
-            // One that moves nothing until it is wired goes where it is
-            // wired, so the add is not a row that only says "not run".
-            if wire {
-                show_in_graph(ctx.session);
+        Ok(self
+            .naming
+            .as_ref()
+            .filter(|n| n.open())
+            .is_some_and(|n| pane_field::over(&n.field, ctx.view.rect, at)))
+    }
+
+    fn draw(&mut self, ctx: &mut ToolContext<'_>, viewport: &mut Viewport) -> Result<()> {
+        if ctx.session.outbox.is_empty() {
+            // Taken or refused by now, and one refused has said why.
+            if let Some((sent, depth)) = self.sent.take() {
+                if ctx.session.history.undo_depth() != depth {
+                    self.landed(ctx, sent);
+                }
             }
         }
+        self.name_answered(ctx.session);
+        if !Self::on(ctx.session) {
+            self.naming = None;
+        }
+        if let Some(naming) = self.naming.as_ref().filter(|n| n.open()) {
+            pane_field::draw(&naming.field, ctx.view.rect, viewport);
+        }
         Ok(())
+    }
+
+    fn wants_text(&self) -> bool {
+        self.naming.as_ref().is_some_and(Naming::open)
+    }
+
+    fn on_text(&mut self, ctx: &mut ToolContext<'_>, input: &TextInput) -> Result<bool> {
+        self.name_answered(ctx.session);
+        let Some(naming) = self.naming.as_mut().filter(|n| n.open()) else {
+            return Ok(false);
+        };
+        match naming.field.apply(input) {
+            TextOutcome::Editing => {}
+            TextOutcome::Cancelled if naming.cancel() => {}
+            TextOutcome::Cancelled => self.naming = None,
+            TextOutcome::Submitted(_) => self.take_name(ctx, false),
+        }
+        Ok(true)
+    }
+
+    fn leave(&mut self, ctx: &mut ToolContext<'_>, position: Option<Vec2>) {
+        let on_it = self
+            .naming
+            .as_ref()
+            .zip(position)
+            .is_some_and(|(n, at)| pane_field::over(&n.field, ctx.view.rect, at));
+        if !on_it {
+            self.take_name(ctx, true);
+        }
+    }
+
+    fn target(&mut self, pane: Rect, what: &str) -> Option<Vec2> {
+        let naming = self.naming.as_ref().filter(|_| what == "field:name")?;
+        Some(pane_field::middle(&naming.field, pane))
     }
 
     fn describe(&self) -> Option<String> {
@@ -553,18 +915,23 @@ mod tests {
                 "Operators on Body",
                 "skin",
                 "bulge",
+                "Remove operator",
                 "Edit shapes",
                 "Firing poses",
                 "Weights",
+                "Move up",
+                "Move down",
+                "Rename\u{2026}",
                 "smooth"
             ]
         );
         assert_eq!(rows[2].open, Some(true));
         let bulge = rows[2].id.rsplit('.').next().unwrap().to_string();
-        assert_eq!(rows[3].id, format!("shape_editor.operator.{bulge}"));
-        assert_eq!(rows[4].id, format!("shape_editor.firing.{bulge}"));
-        assert_eq!(rows[5].id, format!("weights.open.{bulge}"));
-        assert!(rows[3..6].iter().all(|row| row.sub && !row.stays));
+        assert_eq!(rows[3].id, format!("operators.remove.{bulge}"));
+        assert_eq!(rows[4].id, format!("shape_editor.operator.{bulge}"));
+        assert_eq!(rows[5].id, format!("shape_editor.firing.{bulge}"));
+        assert_eq!(rows[6].id, format!("weights.open.{bulge}"));
+        assert!(rows[3..10].iter().all(|row| row.sub && !row.stays));
         // The matrix operator takes a weight and has no shapes; opening
         // it closes the other.
         assert!(run(&mut r, &rows[1].id).unwrap());
@@ -572,7 +939,17 @@ mod tests {
         let rows = r.tool.menu_rows(&r.session);
         assert_eq!(
             labels(&rows),
-            ["Operators on Body", "skin", "Weights", "bulge", "smooth"]
+            [
+                "Operators on Body",
+                "skin",
+                "Remove operator",
+                "Weights",
+                "Move up",
+                "Move down",
+                "Rename\u{2026}",
+                "bulge",
+                "smooth"
+            ]
         );
         assert!(r.tool.describe().unwrap().ends_with("open=skin"));
         // A second tap closes it; it stays selected.
@@ -581,6 +958,233 @@ mod tests {
         assert_eq!(r.tool.menu_rows(&r.session).len(), 4);
         let skin = r.scene.path_id("/Rig/Deform/skin").unwrap();
         assert_eq!(r.session.selection.items(), [skin]);
+    }
+
+    #[test]
+    fn removing_an_operator_is_one_undo_step_and_leaves_the_mesh_selected() {
+        let mut r = rig();
+        let body = aim(&mut r, "/Model/Body");
+        let rows = r.tool.menu_rows(&r.session);
+        assert!(run(&mut r, &rows[3].id).unwrap());
+        open(&mut r);
+        let rows = r.tool.menu_rows(&r.session);
+        // Under every operator, one with no tools of its own included.
+        let remove = rows[4].clone();
+        assert_eq!(remove.label, "Remove operator");
+        assert!(run(&mut r, &remove.id).unwrap());
+        assert_eq!(r.session.outbox.len(), 1);
+        let step = &r.session.outbox[0].transaction;
+        assert_eq!(step.label, "Remove smooth from Body");
+        let smooth = r.scene.path_id("/Rig/Deform/smooth").unwrap();
+        assert_eq!(
+            step.commands,
+            [Command::SetActive {
+                prim: smooth,
+                active: false
+            }]
+        );
+        assert_eq!(r.session.selection.items(), [body]);
+        // Nothing is said to be removed until it is.
+        assert_eq!(r.session.said, None);
+        land(&mut r).unwrap();
+        assert!(r.session.said.take().unwrap().contains("Undo"));
+        assert!(!run(&mut r, "operators.remove.99").unwrap());
+    }
+
+    #[test]
+    fn an_operator_with_another_inside_it_is_not_removed() {
+        let mut r = rig();
+        let body = aim(&mut r, "/Model/Body");
+        let skin = r.scene.path_id("/Rig/Deform/skin").unwrap();
+        r.scene
+            .apply(&Transaction {
+                label: "nest".into(),
+                commands: vec![Command::AddOperator {
+                    path: "/Rig/Deform/skin/inner".into(),
+                    type_name: "RigExecSmoothMover".into(),
+                    mesh: body,
+                    after: Some(skin),
+                }],
+            })
+            .unwrap();
+        open(&mut r);
+        let at = r.tool.deformers.iter().position(|d| d.mover == skin);
+        let error = run(&mut r, &format!("operators.remove.{}", at.unwrap())).unwrap_err();
+        assert!(error.message.contains("skin holds inner"), "{error:?}");
+        assert!(r.session.outbox.is_empty());
+    }
+
+    /// Lands what was committed and draws the frame after it.
+    fn land(r: &mut Rig) -> Result<()> {
+        let answer = land_here(&mut r.scene, &mut r.session);
+        let mut viewport = Viewport::new(Box::new(NullRenderer::new(800, 600)), 800, 600);
+        let mut ctx = ToolContext {
+            session: &mut r.session,
+            scene: &mut r.scene,
+            view: &r.view,
+        };
+        r.tool.draw(&mut ctx, &mut viewport).unwrap();
+        answer
+    }
+
+    /// The command `what` of the operator called `name`.
+    fn of(r: &mut Rig, what: &str, name: &str) -> String {
+        let at = r.tool.names.iter().position(|n| n == name).unwrap();
+        format!("operators.{what}.{at}")
+    }
+
+    fn listed(r: &mut Rig) -> Vec<String> {
+        open(r);
+        let rows = r.tool.menu_rows(&r.session);
+        let kept = rows.iter().filter(|row| !row.sub && !row.header);
+        kept.map(|row| row.label.clone()).collect()
+    }
+
+    #[test]
+    fn an_operator_moves_up_and_down_the_order_one_undo_step_at_a_time() {
+        let mut r = rig();
+        aim(&mut r, "/Model/Body");
+        let down = of(&mut r, "down", "skin");
+        assert!(run(&mut r, &down).unwrap());
+        let step = &r.session.outbox[0].transaction;
+        assert_eq!(step.label, "Move skin down on Body");
+        land(&mut r).unwrap();
+        let said = r.session.said.take().unwrap();
+        assert_eq!(said, "skin now runs after bulge");
+        assert_eq!(listed(&mut r), ["bulge", "skin", "smooth"]);
+        let up = of(&mut r, "up", "smooth");
+        assert!(run(&mut r, &up).unwrap());
+        land(&mut r).unwrap();
+        let said = r.session.said.take().unwrap();
+        assert_eq!(said, "smooth now runs before skin");
+        assert_eq!(listed(&mut r), ["bulge", "smooth", "skin"]);
+        assert_eq!(r.session.history.undo_depth(), 2);
+        r.scene.undo().unwrap();
+        r.scene.undo().unwrap();
+        assert_eq!(listed(&mut r), ["skin", "bulge", "smooth"]);
+    }
+
+    #[test]
+    fn a_move_that_would_not_decide_the_order_is_refused_and_says_why() {
+        let mut r = rig();
+        let body = aim(&mut r, "/Model/Body");
+        let up = of(&mut r, "up", "skin");
+        let error = run(&mut r, &up).unwrap_err();
+        assert_eq!(error.message, "skin already runs first on Body");
+        let down = of(&mut r, "down", "smooth");
+        let error = run(&mut r, &down).unwrap_err();
+        assert_eq!(error.message, "smooth already runs last on Body");
+        // The next to run is in another group, then inside the operator.
+        for (path, why) in [
+            ("/Rig/Late/tail", "Deform and Late"),
+            ("/Rig/Late/tail/tip", "tip is inside tail"),
+        ] {
+            let last = listed(&mut r).pop().unwrap();
+            let add = Transaction {
+                label: "add".into(),
+                commands: vec![Command::AddOperator {
+                    path: path.into(),
+                    type_name: "RigExecSmoothMover".into(),
+                    mesh: body,
+                    after: None,
+                }],
+            };
+            r.scene.apply(&add).unwrap();
+            open(&mut r);
+            let down = of(&mut r, "down", &last);
+            let error = run(&mut r, &down).unwrap_err();
+            assert!(error.message.contains(why), "{error:?}");
+        }
+        assert!(r.session.outbox.is_empty());
+    }
+
+    fn typed(r: &mut Rig, inputs: &[TextInput]) {
+        for input in inputs {
+            let mut ctx = ToolContext {
+                session: &mut r.session,
+                scene: &mut r.scene,
+                view: &r.view,
+            };
+            assert!(r.tool.on_text(&mut ctx, input).unwrap());
+        }
+    }
+
+    #[test]
+    fn an_operator_is_renamed_from_a_field_and_stays_selected() {
+        let mut r = rig();
+        aim(&mut r, "/Rig/Deform/bulge");
+        let rename = of(&mut r, "rename", "bulge");
+        assert!(run(&mut r, &rename).unwrap());
+        assert!(r.tool.wants_text());
+        typed(
+            &mut r,
+            &[TextInput::Insert("swell".into()), TextInput::Submit],
+        );
+        // The field has the keyboard until the scene has answered.
+        assert!(r.tool.wants_text());
+        assert_eq!(
+            r.session.outbox[0].transaction.label,
+            "Rename bulge to swell"
+        );
+        land(&mut r).unwrap();
+        assert!(!r.tool.wants_text());
+        let swell = r.scene.path_id("/Rig/Deform/swell").unwrap();
+        assert_eq!(r.session.selection.items(), [swell]);
+        assert!(r.session.said.take().unwrap().starts_with("Renamed to"));
+        assert_eq!(listed(&mut r), ["skin", "swell", "smooth"]);
+        // A tap away takes the name too, and Escape does not.
+        let rename = of(&mut r, "rename", "swell");
+        run(&mut r, &rename).unwrap();
+        typed(&mut r, &[TextInput::Insert("no".into()), TextInput::Cancel]);
+        assert!(r.session.outbox.is_empty() && !r.tool.wants_text());
+        run(&mut r, &rename).unwrap();
+        typed(&mut r, &[TextInput::Insert("skin".into())]);
+        let mut ctx = ToolContext {
+            session: &mut r.session,
+            scene: &mut r.scene,
+            view: &r.view,
+        };
+        r.tool.leave(&mut ctx, Some(Vec2::new(5.0, 500.0)));
+        assert_eq!(r.session.outbox.len(), 1);
+        // The scene's refusal is the answer, and nothing is said over it.
+        let error = land(&mut r).unwrap_err();
+        assert!(error.message.contains("there is a skin"), "{error:?}");
+        assert_eq!(r.session.said, None);
+        assert_eq!(listed(&mut r), ["skin", "swell", "smooth"]);
+        assert!(!r.tool.wants_text());
+    }
+
+    #[test]
+    fn a_refused_name_keeps_its_field_to_be_put_right() {
+        let mut r = rig();
+        aim(&mut r, "/Rig/Deform/bulge");
+        let rename = of(&mut r, "rename", "bulge");
+        for wrong in ["skin", "9 bad"] {
+            run(&mut r, &rename).unwrap();
+            typed(
+                &mut r,
+                &[TextInput::Insert(wrong.into()), TextInput::Submit],
+            );
+            land(&mut r).unwrap_err();
+            assert!(r.tool.wants_text());
+        }
+        // A press elsewhere drops the name that was refused.
+        let mut ctx = ToolContext {
+            session: &mut r.session,
+            scene: &mut r.scene,
+            view: &r.view,
+        };
+        r.tool.leave(&mut ctx, Some(Vec2::new(5.0, 500.0)));
+        assert!(r.session.outbox.is_empty() && !r.tool.wants_text());
+        // Put right, it is taken.
+        run(&mut r, &rename).unwrap();
+        let (skin, enter) = (TextInput::Insert("skin".into()), TextInput::Submit);
+        typed(&mut r, &[skin, enter.clone()]);
+        land(&mut r).unwrap_err();
+        typed(&mut r, &[TextInput::Insert("ny".into()), enter]);
+        land(&mut r).unwrap();
+        assert!(!r.tool.wants_text());
+        assert_eq!(listed(&mut r), ["skin", "skinny", "smooth"]);
     }
 
     #[test]

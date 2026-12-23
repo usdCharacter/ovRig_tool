@@ -12,6 +12,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <functional>
+#include <unordered_map>
 
 namespace ovrig {
 namespace {
@@ -241,10 +243,32 @@ GuideIndex::Lines(UsdTimeCode time, std::vector<GuideLine> *lines) const
 {
     const Tokens &t = T();
     lines->clear();
+    // Whether something at or above a prim hides it. The controls share
+    // most of the prims above them, so each is read once.
+    std::unordered_map<SdfPath, bool, SdfPath::Hash> hides;
+    const std::function<bool(const UsdPrim &)> hidden =
+        [&](const UsdPrim &prim) -> bool {
+        if (!prim || prim.IsPseudoRoot()) {
+            return false;
+        }
+        const auto known = hides.find(prim.GetPath());
+        if (known != hides.end()) {
+            return known->second;
+        }
+        bool hide = hidden(prim.GetParent());
+        if (!hide) {
+            if (const UsdGeomImageable shown{prim}) {
+                TfToken visibility;
+                hide = shown.GetVisibilityAttr().Get(&visibility, time) &&
+                       visibility == UsdGeomTokens->invisible;
+            }
+        }
+        hides.emplace(prim.GetPath(), hide);
+        return hide;
+    };
     for (const Control &control : _controls) {
         const UsdPrim &prim = control.prim;
-        if (!prim || UsdGeomImageable(prim).ComputeVisibility(time) ==
-                         UsdGeomTokens->invisible) {
+        if (!prim || hidden(prim)) {
             continue;
         }
         GfVec3f color(1.0f, 0.85f, 0.2f);

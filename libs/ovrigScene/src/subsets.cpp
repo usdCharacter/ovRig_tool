@@ -310,9 +310,8 @@ SubsetEditPath(const UsdPrim &mesh, const SubsetEdit &edit)
         return mesh.GetPath().AppendProperty(
             TfToken("subsetFamily:" + edit.name + ":familyType"));
     }
-    const std::string &name = edit.op == SubsetCopy ? edit.text : edit.name;
-    return SdfPath::IsValidIdentifier(name)
-               ? mesh.GetPath().AppendChild(TfToken(name))
+    return SdfPath::IsValidIdentifier(edit.name)
+               ? mesh.GetPath().AppendChild(TfToken(edit.name))
                : mesh.GetPath();
 }
 
@@ -395,7 +394,7 @@ ApplySubsetEdit(const UsdPrim &mesh, const SdfLayerHandle &layer,
         }
         return UsdGeomSubset::SetFamilyType(geom, TfToken(edit.name), type);
     }
-    case SubsetCopy: {
+    case SubsetRename: {
         const UsdGeomSubset subset = Find(mesh, edit.name, why);
         if (!subset || !NameFree(mesh, edit.text, why)) {
             return false;
@@ -405,10 +404,7 @@ ApplySubsetEdit(const UsdPrim &mesh, const SdfLayerHandle &layer,
                                "edit target to rename it";
             return false;
         }
-        const SdfPath from =
-            mesh.GetStage()->GetEditTarget().MapToSpecPath(subset.GetPath());
-        return SdfCopySpec(layer, from, layer,
-                           from.ReplaceName(TfToken(edit.text)));
+        return true;
     }
     case SubsetDelete: {
         const UsdGeomSubset subset = Find(mesh, edit.name, why);

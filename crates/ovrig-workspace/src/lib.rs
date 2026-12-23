@@ -8,12 +8,12 @@
 //! HUDs name it. The [`Host`] routes viewport events to the active
 //! workspace's tools.
 
-use ovrig_core::{Command, Panel, PlaybackRate, SelectMode, Session, Transaction, WorkspaceId};
+use ovrig_core::{Panel, PlaybackRate, SelectMode, Session, WorkspaceId};
 use ovrig_input::{Gesture, TextInput};
-use ovrig_overlay::{MenuContent, MenuItem, MenuRow};
-use ovrig_scene::{AvarIds, Scene};
+use ovrig_overlay::{MenuContent, MenuItem, MenuRow, MAX_WEDGES};
+use ovrig_scene::Scene;
 use ovrig_timeline::{Lane, Timeline};
-use ovrig_tools::{catalogue, Tool, ToolContext};
+use ovrig_tools::{catalogue, pose, Tool, ToolContext};
 use ovrig_types::{Error, PathId, Result, Status};
 use ovrig_viewport::{ViewState, Viewport, ViewportEvent};
 use std::collections::BTreeMap;
@@ -145,8 +145,10 @@ pub fn builtin() -> Vec<Workspace> {
 }
 
 /// The tool whose rows are the operators on the menu's mesh.
-/// The wedge that adds an operator.
-const ADD_OPERATOR: &str = "operators.add";
+/// The wedges about the thing the menu was opened on, which lead the ring
+/// where they are on it: an operator for the mesh, the switch of the
+/// control's limb between IK and FK, and the control's spaces.
+const LEADING: [&str; 3] = ["operators.add", "ikfk.switch", "space_switch"];
 /// The wedges that share the Inspect wedge.
 const INSPECTED: [&str; 2] = ["exec_stack", "profiler"];
 
@@ -249,10 +251,14 @@ impl Host {
     }
 
     /// The marking menu for the current selection: the active tools' items,
-    /// then the workspace ring. The ring holds no more wedges than it
-    /// shows at once, so none is folded away: adding an operator leads it,
-    /// and the exec stack and the profiler, which are read more than they
-    /// are reached for, share the Inspect wedge.
+    /// then Playback and Workspace. In the rigging workspaces the ring holds
+    /// no more wedges than it shows at once, so it has one page: the exec
+    /// stack and the profiler, which are read more than they are reached
+    /// for, share the Inspect wedge. Animate's holds more, and there
+    /// Playback and Workspace close the first page and the tools' last items
+    /// go to the next, so the way to another workspace is never a page away.
+    /// What is about the one thing the menu was opened on leads either
+    /// ([`LEADING`]).
     pub fn menu(&self, session: &Session) -> Vec<MenuItem> {
         let active = self.active(session);
         let mut items: Vec<MenuItem> = self
@@ -261,10 +267,11 @@ impl Host {
             .filter(|t| active.tools.contains(&t.info().id))
             .flat_map(|t| t.menu_items(session))
             .collect();
-        if let Some(add) = items.iter().position(|i| i.id == ADD_OPERATOR) {
-            let add = items.remove(add);
-            items.insert(0, add);
-        }
+        // A stable sort: the rest keep their order.
+        items.sort_by_key(|item| {
+            let lead = LEADING.iter().position(|id| *id == item.id);
+            lead.unwrap_or(LEADING.len())
+        });
         if let Some(first) = items
             .iter()
             .position(|i| INSPECTED.contains(&i.id.as_str()))
@@ -275,15 +282,16 @@ impl Host {
             items = rest;
             items.insert(first, MenuItem::submenu("inspect", "Inspect", inspected));
         }
-        items.push(playback_menu(session));
-        items.push(MenuItem::submenu(
+        let playback = playback_menu(session);
+        let workspace = MenuItem::submenu(
             "workspace",
             "Workspace",
             self.workspaces
                 .iter()
                 .map(|w| MenuItem::new(&format!("workspace.{}", w.id), w.name))
                 .collect(),
-        ));
+        );
+        close_first_page(&mut items, [playback, workspace]);
         items
     }
 
@@ -324,44 +332,32 @@ impl Host {
             tool.menu_opening(&mut ctx);
         }
     }
+
+    /// The prim a panel shows at `position`, for a menu about to open over
+    /// it ([`Tool::menu_over`]).
+    pub fn menu_over(
+        &mut self,
+        session: &Session,
+        position: ovrig_types::Vec2,
+    ) -> Option<ovrig_types::PathId> {
+        let active = self.active(session).clone();
+        self.tools
+            .iter_mut()
+            .filter(|t| active.tools.contains(&t.info().id))
+            .find_map(|tool| tool.menu_over(position))
+    }
 }
 
-/// Keys every transform avar of the selected controls at the current
-/// time, as one undo step. Prims that are not controls are skipped.
-pub fn set_key(session: &mut Session, scene: &mut dyn Scene) -> Result<()> {
-    let time = session.time();
-    let mut commands = Vec::new();
-    let mut keyed = Vec::new();
-    for &prim in session.selection.items() {
-        let Ok(frame) = scene.control_frame(prim) else {
-            continue;
-        };
-        let ids = AvarIds::of(scene, prim)?;
-        commands.extend(
-            ids.values(&frame.avars)
-                .map(|(attribute, value)| Command::SetValues {
-                    attribute,
-                    time,
-                    values: vec![value],
-                }),
-        );
-        keyed.push(prim);
-    }
-    let subject = match keyed.as_slice() {
-        [] => return Ok(()),
-        [one] => {
-            let path = scene.path_text(*one).unwrap_or_default();
-            path.rsplit('/').next().unwrap_or("control").to_string()
-        }
-        many => format!("{} controls", many.len()),
+/// Puts `last` at the end of the first page of a ring of `items`: after them
+/// all while the ring has one page, else before the wedge that More takes,
+/// with the items past there on the next page.
+fn close_first_page(items: &mut Vec<MenuItem>, last: [MenuItem; 2]) {
+    let end = if items.len() + last.len() > MAX_WEDGES {
+        MAX_WEDGES - 1 - last.len()
+    } else {
+        items.len()
     };
-    let label = format!("Key {subject}");
-    scene.apply(&Transaction {
-        label: label.clone(),
-        commands,
-    })?;
-    session.history.record(label);
-    Ok(())
+    items.splice(end..end, last);
 }
 
 /// Playback items on the marking menu: play, loop, real time or every
@@ -390,7 +386,7 @@ fn playback_menu(session: &Session) -> MenuItem {
 /// Runs a playback menu command.
 fn playback_command(session: &mut Session, scene: &mut dyn Scene, id: &str) -> Result<()> {
     match id {
-        "playback.key" => set_key(session, scene)?,
+        "playback.key" => pose::key(scene, session),
         "playback.play" => session.toggle_play(),
         "playback.loop" => session.looping = !session.looping,
         "playback.rate" => {
@@ -481,6 +477,7 @@ impl Host {
         for event in events {
             match event {
                 ViewportEvent::MenuChosen(id) if id.starts_with("workspace.") => {
+                    self.leave(session, scene, view, None);
                     self.switch(session, &id["workspace.".len()..])?;
                 }
                 ViewportEvent::MenuChosen(id) if id.starts_with("playback.") => {
@@ -489,14 +486,12 @@ impl Host {
                 // The viewport's history pucks: a step when there is one.
                 ViewportEvent::MenuChosen(id) if id == ovrig_viewport::UNDO => {
                     if session.history.undo_depth() > 0 {
-                        scene.undo()?;
-                        session.history.undo();
+                        session.step_back(false);
                     }
                 }
                 ViewportEvent::MenuChosen(id) if id == ovrig_viewport::REDO => {
                     if session.history.redo_depth() > 0 {
-                        scene.redo()?;
-                        session.history.redo();
+                        session.step_back(true);
                     }
                 }
                 ViewportEvent::MenuChosen(id) => {
@@ -515,12 +510,19 @@ impl Host {
                         scene: &mut *scene,
                         view,
                     };
+                    // What begins on a panel never reaches the scene behind.
+                    let panelled = match &gesture {
+                        Gesture::Tap { position, .. } => ctx.over_panel(*position),
+                        Gesture::DragBegin { point, .. } => ctx.over_panel(point.position),
+                        _ => false,
+                    };
                     if let Gesture::DragBegin { point, .. } = &gesture {
                         let mut over = false;
                         for tool in self
                             .tools
                             .iter_mut()
                             .filter(|t| active.tools.contains(&t.info().id))
+                            .filter(|t| !(panelled && t.in_scene()))
                         {
                             over = over || tool.grabs(&mut ctx, point.position);
                         }
@@ -534,13 +536,17 @@ impl Host {
                             .tools
                             .iter_mut()
                             .filter(|t| active.tools.contains(&t.info().id))
+                            .filter(|t| !(panelled && t.in_scene()))
                             .filter(|t| match (t.modal(), t.front()) {
                                 (true, _) => rank == 0,
                                 (false, true) => rank == 1,
                                 (false, false) => rank == 2,
                             })
                         {
-                            if !taken && tool.on_gesture(&mut ctx, &gesture)? {
+                            // A cancel is every tool's: whichever has a drag
+                            // puts it back.
+                            let offered = !taken || matches!(gesture, Gesture::Cancel);
+                            if offered && tool.on_gesture(&mut ctx, &gesture)? {
                                 taken = true;
                             }
                         }
@@ -558,15 +564,20 @@ impl Host {
     /// Reads the frame's change notices: a change to the stage's structure
     /// indexes the movers again and bumps the epoch tools cache on.
     fn absorb_changes(&mut self, session: &mut Session, scene: &mut dyn Scene) {
-        for change in session.changes.drain() {
-            // Muting a layer recomposes the stage, so it counts as structure.
-            if change.kind == ovrig_types::ChangeKind::Rig
-                || change.kind == ovrig_types::ChangeKind::Structure
-                || change.kind == ovrig_types::ChangeKind::Layers
-            {
-                self.index = MoverSpaceIndex::build(scene);
-                session.structure_epoch += 1;
-            }
+        // Muting a layer recomposes the stage, so it counts as structure. One
+        // edit can bring a change for every control it reached, and the index
+        // takes them all in one go.
+        let structural = session.changes.drain().into_iter().any(|change| {
+            matches!(
+                change.kind,
+                ovrig_types::ChangeKind::Rig
+                    | ovrig_types::ChangeKind::Structure
+                    | ovrig_types::ChangeKind::Layers
+            )
+        });
+        if structural {
+            self.index = MoverSpaceIndex::build(scene);
+            session.structure_epoch += 1;
         }
     }
 
@@ -640,6 +651,44 @@ impl Host {
         {
             tool.blur(pane, position);
         }
+    }
+
+    /// A tap or a drag began at `position`, or the workspace is about to
+    /// change: a value being typed elsewhere is written ([`Tool::leave`]).
+    pub fn leave(
+        &mut self,
+        session: &mut Session,
+        scene: &mut dyn Scene,
+        view: &ViewState,
+        position: Option<ovrig_types::Vec2>,
+    ) {
+        let active = self.active(session).clone();
+        let mut ctx = ToolContext {
+            session,
+            scene,
+            view,
+        };
+        for tool in self
+            .tools
+            .iter_mut()
+            .filter(|t| active.tools.contains(&t.info().id))
+        {
+            tool.leave(&mut ctx, position);
+        }
+    }
+
+    /// The prim an active tool lists at `position` ([`Tool::prim_at`]).
+    pub fn prim_at(
+        &self,
+        session: &Session,
+        pane: ovrig_types::Rect,
+        position: ovrig_types::Vec2,
+    ) -> Option<PathId> {
+        let active = self.active(session);
+        self.tools
+            .iter()
+            .filter(|t| active.tools.contains(&t.info().id))
+            .find_map(|t| t.prim_at(pane, position))
     }
 
     /// Whether an active tool has an editor focused that takes every key
@@ -898,7 +947,10 @@ impl Host {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ovrig_core::{Command, Transaction};
+    use ovrig_overlay::MarkingMenu;
     use ovrig_scene::NullScene;
+    use ovrig_types::{Rect, Vec2};
 
     #[test]
     fn with_no_field_open_text_reaches_no_tool() {
@@ -1018,6 +1070,55 @@ mod tests {
     }
 
     #[test]
+    fn a_press_on_a_panel_does_not_reach_the_control_behind_it() {
+        let mut scene = NullScene::new();
+        let mut host = Host::new(&scene).unwrap();
+        let mut session = Session::new(scene.time_range());
+        let hand = scene.path_id("/Rig/Arm_L/hand_ctl").unwrap();
+        session.selection.apply(SelectMode::Replace, &[hand]);
+        let world = scene.control_frame(hand).unwrap().world;
+        let origin = ovrig_types::math::translation(&world);
+        let mut camera = ovrig_viewport::OrbitCamera::default();
+        camera.frame_points(&[origin]);
+        camera.distance = 10.0;
+        let view = ViewState {
+            camera: camera.camera(),
+            rect: Rect::from_xywh(0.0, 0.0, 800.0, 600.0),
+            ..ViewState::default()
+        };
+        let at = view.project(origin).unwrap();
+        let point = ovrig_input::StrokePoint {
+            position: at,
+            pressure: 0.5,
+            tilt: Vec2::default(),
+            contact_size: 0.0,
+            time: 0.0,
+        };
+        let device = ovrig_types::PointerDevice::Mouse;
+        let begin = Gesture::DragBegin {
+            device,
+            point,
+            modifiers: Default::default(),
+            buttons: Default::default(),
+        };
+        // The gizmo's centre is under the pointer both times.
+        host.command("gizmo.translate", &mut session, &mut scene, &view)
+            .unwrap();
+        for covered in [true, false] {
+            session.panels = Vec::new();
+            if covered {
+                let panel = Rect::from_xywh(at.x - 50.0, at.y - 50.0, 100.0, 100.0);
+                session.panels.push(panel);
+            }
+            let events = vec![ViewportEvent::Gesture(begin.clone())];
+            let declined = host
+                .dispatch(events, &mut session, &mut scene, &view)
+                .unwrap();
+            assert_eq!(declined.len(), usize::from(covered));
+        }
+    }
+
+    #[test]
     fn index_groups_movers_by_space() {
         let mut scene = NullScene::new();
         let index = MoverSpaceIndex::build(&scene);
@@ -1083,6 +1184,7 @@ mod tests {
             &view,
         )
         .unwrap();
+        assert!(session.outbox.is_empty(), "nothing to undo");
         let authored = scene.authored();
         let rz = scene.path_id("/Rig/Arm_L/hand_ctl.avars:rz").unwrap();
         scene
@@ -1104,6 +1206,7 @@ mod tests {
             &view,
         )
         .unwrap();
+        ovrig_scene::land_here(&mut scene, &mut session).unwrap();
         assert_eq!(session.history.undo_depth(), 0);
         assert_eq!(session.history.redo_depth(), 1);
         assert!(scene.authored() > authored + 1, "the scene took it back");
@@ -1114,6 +1217,7 @@ mod tests {
             &view,
         )
         .unwrap();
+        ovrig_scene::land_here(&mut scene, &mut session).unwrap();
         assert_eq!(session.history.undo_depth(), 1);
         host.dispatch(
             chosen(ovrig_viewport::REDO),
@@ -1122,6 +1226,7 @@ mod tests {
             &view,
         )
         .unwrap();
+        ovrig_scene::land_here(&mut scene, &mut session).unwrap();
         assert_eq!(session.history.undo_depth(), 1);
     }
 
@@ -1208,14 +1313,18 @@ mod tests {
                 "Operators on Body",
                 "skin",
                 "bulge",
+                "Remove operator",
                 "Edit shapes",
                 "Firing poses",
                 "Weights",
+                "Move up",
+                "Move down",
+                "Rename…",
                 "smooth"
             ]
         );
         let rows = host.menu_rows(&session);
-        assert!(rows[4].sub && rows[5].sub && rows[6].sub && !rows[7].sub);
+        assert!(rows[4..11].iter().all(|row| row.sub) && !rows[11].sub);
         assert_eq!(rows[3].open, Some(true));
         assert_eq!(rows[2].open, Some(false));
     }
@@ -1256,12 +1365,52 @@ mod tests {
     }
 
     #[test]
-    fn menu_ends_with_the_workspace_ring() {
-        let scene = NullScene::new();
-        let host = Host::new(&scene).unwrap();
-        let session = Session::new(scene.time_range());
-        let menu = host.menu(&session);
-        assert_eq!(menu.last().unwrap().id, "workspace");
-        assert_eq!(menu.last().unwrap().children.len(), 4);
+    fn playback_and_workspace_are_on_the_first_page_of_every_menu() {
+        let mut scene = NullScene::new();
+        let mut host = Host::new(&scene).unwrap();
+        let mut session = Session::new(scene.time_range());
+        let hand = scene.path_id("/Rig/Arm_L/hand_ctl").unwrap();
+        for workspace in builtin() {
+            host.switch(&mut session, workspace.id).unwrap();
+            for selected in [&[][..], &[hand][..]] {
+                session.selection.apply(SelectMode::Replace, selected);
+                host.menu_opening(&mut session, &mut scene, &ViewState::default());
+                let menu = host.menu(&session);
+                for id in ["playback", "workspace"] {
+                    assert_eq!(menu.iter().filter(|i| i.id == id).count(), 1);
+                }
+                let ring = menu.iter().find(|i| i.id == "workspace").unwrap();
+                assert_eq!(ring.children.len(), 4);
+                let wheel = MarkingMenu::open(menu, ovrig_types::Vec2::default());
+                let mut shown = wheel.wedges();
+                shown.retain(|id| *id != "more");
+                assert!(
+                    shown.ends_with(&["playback", "workspace"]),
+                    "{}: {shown:?}",
+                    workspace.id
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn what_does_not_fit_beside_playback_and_workspace_goes_to_the_next_page() {
+        let wheel = |count: usize| {
+            let mut items: Vec<MenuItem> = (0..count)
+                .map(|i| MenuItem::new(&i.to_string(), "tool"))
+                .collect();
+            let last = ["playback", "workspace"].map(|id| MenuItem::new(id, id));
+            close_first_page(&mut items, last);
+            let ids: Vec<String> = items.iter().map(|i| i.id.clone()).collect();
+            let wheel = MarkingMenu::open(items, ovrig_types::Vec2::default());
+            (wheel.wedges().join(" "), ids.join(" "))
+        };
+        // Eight fit: one page, and nothing moves.
+        assert_eq!(wheel(6).0, "0 1 2 3 4 5 playback workspace");
+        // Nine and more do not.
+        let (shown, all) = wheel(7);
+        assert_eq!(shown, "0 1 2 3 4 playback workspace more");
+        assert_eq!(all, "0 1 2 3 4 playback workspace 5 6");
+        assert_eq!(wheel(11).0, shown);
     }
 }

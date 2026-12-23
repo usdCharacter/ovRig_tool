@@ -705,6 +705,39 @@ impl Default for ovrig_arc_t {
     }
 }
 
+/// One choice of a prim's variant sets (`ovrig_variant_t`). The strings
+/// stay valid until the next call into the scene.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct ovrig_variant_t {
+    pub set: ovrig_str_t,
+    pub name: ovrig_str_t,
+    pub selected: bool,
+}
+
+impl Default for ovrig_variant_t {
+    fn default() -> Self {
+        let empty = ovrig_str_t {
+            data: std::ptr::null(),
+            size: 0,
+        };
+        ovrig_variant_t {
+            set: empty,
+            name: empty,
+            selected: false,
+        }
+    }
+}
+
+/// Whether a prim is drawn (`ovrig_visibility_t`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ovrig_visibility_t {
+    pub imageable: bool,
+    pub invisible: bool,
+    pub hidden: bool,
+}
+
 /// A new arc (`ovrig_new_arc_t`). The strings and the variants are
 /// borrowed for the call.
 #[repr(C)]
@@ -775,6 +808,10 @@ pub const OVRIG_WEIGHT_STRENGTH: u32 = 1 << 2;
 pub const OVRIG_WEIGHT_FALLOFF: u32 = 1 << 3;
 /// `ovrig_weight_flag_t`: the node has a field of its own.
 pub const OVRIG_WEIGHT_FIELD: u32 = 1 << 4;
+/// `ovrig_weight_flag_t`: the shape is plain values.
+pub const OVRIG_WEIGHT_SHAPE: u32 = 1 << 5;
+/// `ovrig_weight_flag_t`: a plane that stops at its extents.
+pub const OVRIG_WEIGHT_BOUNDED: u32 = 1 << 6;
 
 /// `OVRIG_SKIN_ALL_INFLUENCES`: every influence at once.
 pub const OVRIG_SKIN_ALL_INFLUENCES: u32 = 0xffff_ffff;
@@ -836,6 +873,10 @@ pub const OVRIG_WEIGHT_SET_FALLOFF: ovrig_weight_op_t = 7;
 pub const OVRIG_WEIGHT_SET_VALUES: ovrig_weight_op_t = 8;
 /// A static weight's sparse values.
 pub const OVRIG_WEIGHT_SET_SPARSE: ovrig_weight_op_t = 9;
+/// A volume's scales or a plane's extents.
+pub const OVRIG_WEIGHT_SET_SHAPE: ovrig_weight_op_t = 10;
+/// Whether a plane stops at its extents.
+pub const OVRIG_WEIGHT_SET_BOUNDED: ovrig_weight_op_t = 11;
 
 /// The drawn mesh a ray met first (`ovrig_mesh_hit_t`).
 #[repr(C)]
@@ -1821,6 +1862,10 @@ extern "C" {
         renderer: *mut ovrig_renderer_t,
         usda: ovrig_str_t,
     ) -> ovrig_status_t;
+    pub fn ovrig_render_open_stage(
+        renderer: *mut ovrig_renderer_t,
+        root_layer: ovrig_str_t,
+    ) -> ovrig_status_t;
     pub fn ovrig_render_reads_own_stage(renderer: *const ovrig_renderer_t) -> bool;
     pub fn ovrig_render_set_overlay(
         renderer: *mut ovrig_renderer_t,
@@ -2556,6 +2601,14 @@ extern "C" {
         capacity: u32,
         out_count: *mut u32,
     ) -> ovrig_status_t;
+    pub fn ovrig_scene_opinion_value(
+        scene: *mut ovrig_scene_t,
+        layer_identifier: ovrig_str_t,
+        spec_path: ovrig_str_t,
+        kind: ovrig_opinion_kind_t,
+        key: ovrig_str_t,
+        out_text: *mut ovrig_str_t,
+    ) -> ovrig_status_t;
     pub fn ovrig_scene_text_layers(
         scene: *mut ovrig_scene_t,
         out_layers: *mut ovrig_text_layer_t,
@@ -2608,6 +2661,10 @@ extern "C" {
         scene: *mut ovrig_scene_t,
         paths: *const ovrig_str_t,
         count: u32,
+    ) -> ovrig_status_t;
+    pub fn ovrig_scene_drop_carried_edits(
+        scene: *mut ovrig_scene_t,
+        out_count: *mut u32,
     ) -> ovrig_status_t;
     pub fn ovrig_scene_root_assets(
         scene: *mut ovrig_scene_t,
@@ -2744,11 +2801,26 @@ extern "C" {
         prim: ovrig_path_id_t,
         active: bool,
     ) -> ovrig_status_t;
+    pub fn ovrig_edit_set_visible(
+        edit: *mut ovrig_edit_t,
+        prim: ovrig_path_id_t,
+        visible: bool,
+    ) -> ovrig_status_t;
     pub fn ovrig_edit_move_child(
         edit: *mut ovrig_edit_t,
         prim: ovrig_path_id_t,
         beside: ovrig_path_id_t,
         after: bool,
+    ) -> ovrig_status_t;
+    pub fn ovrig_edit_rename_prim(
+        edit: *mut ovrig_edit_t,
+        prim: ovrig_path_id_t,
+        name: ovrig_str_t,
+    ) -> ovrig_status_t;
+    pub fn ovrig_edit_move_into(
+        edit: *mut ovrig_edit_t,
+        prim: ovrig_path_id_t,
+        parent: ovrig_path_id_t,
     ) -> ovrig_status_t;
     pub fn ovrig_scene_prim_children(
         scene: *mut ovrig_scene_t,
@@ -2761,6 +2833,11 @@ extern "C" {
         scene: *mut ovrig_scene_t,
         prim: ovrig_path_id_t,
         out_prim: *mut ovrig_prim_info_t,
+    ) -> ovrig_status_t;
+    pub fn ovrig_scene_visibility(
+        scene: *mut ovrig_scene_t,
+        prim: ovrig_path_id_t,
+        out: *mut ovrig_visibility_t,
     ) -> ovrig_status_t;
     pub fn ovrig_scene_properties(
         scene: *mut ovrig_scene_t,
@@ -2795,6 +2872,19 @@ extern "C" {
         out_arcs: *mut ovrig_arc_t,
         capacity: u32,
         out_count: *mut u32,
+    ) -> ovrig_status_t;
+    pub fn ovrig_scene_variants(
+        scene: *mut ovrig_scene_t,
+        prim: ovrig_path_id_t,
+        out_variants: *mut ovrig_variant_t,
+        capacity: u32,
+        out_count: *mut u32,
+    ) -> ovrig_status_t;
+    pub fn ovrig_edit_set_variant(
+        edit: *mut ovrig_edit_t,
+        prim: ovrig_path_id_t,
+        set: ovrig_str_t,
+        variant: ovrig_str_t,
     ) -> ovrig_status_t;
     pub fn ovrig_scene_arc_targets(
         scene: *mut ovrig_scene_t,
@@ -3012,6 +3102,8 @@ mod tests {
         assert_eq!(std::mem::size_of::<ovrig_key_t>(), 64);
         assert_eq!(std::mem::size_of::<ovrig_curve_op_t>(), 96);
         assert_eq!(std::mem::size_of::<ovrig_arc_t>(), 104);
+        assert_eq!(std::mem::size_of::<ovrig_variant_t>(), 40);
+        assert_eq!(std::mem::size_of::<ovrig_visibility_t>(), 3);
         assert_eq!(std::mem::size_of::<ovrig_channel_t>(), 80);
         assert_eq!(std::mem::size_of::<ovrig_new_arc_t>(), 80);
         assert_eq!(std::mem::size_of::<ovrig_change_t>(), 16);
