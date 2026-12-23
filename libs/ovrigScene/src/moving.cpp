@@ -5,9 +5,15 @@
 #include "pxr/usd/usd/attribute.h"
 #include "pxr/usd/usd/primFlags.h"
 #include "pxr/usd/usd/tokens.h"
+#include "pxr/usd/usdGeom/subset.h"
+#include "pxr/usd/usdGeom/tokens.h"
+#include "pxr/usd/usdShade/material.h"
+#include "pxr/usd/usdShade/materialBindingAPI.h"
+#include "pxr/usd/usdShade/tokens.h"
 
 #include <algorithm>
 #include <cstddef>
+#include <iterator>
 
 namespace ovrig {
 
@@ -66,6 +72,22 @@ MovesUnder(const UsdPrim &prim, bool clips)
     return false;
 }
 
+// Whether a subset's faces show another material than the rest of its mesh
+// does: one that has none of its own is a list a renderer never looks at.
+bool
+HasItsOwnMaterial(const UsdPrim &subset)
+{
+    const UsdShadeMaterialBindingAPI own(subset);
+    const UsdShadeMaterialBindingAPI mesh(subset.GetParent());
+    const TfToken purposes[] = {UsdShadeTokens->allPurpose,
+                                UsdShadeTokens->preview, UsdShadeTokens->full};
+    return std::any_of(std::begin(purposes), std::end(purposes),
+                       [&](const TfToken &purpose) {
+                           return own.ComputeBoundMaterial(purpose).GetPath() !=
+                                  mesh.ComputeBoundMaterial(purpose).GetPath();
+                       });
+}
+
 } // namespace
 
 bool
@@ -73,11 +95,21 @@ DrawnByItself(const UsdStageRefPtr &stage, const SdfPath &property)
 {
     const std::string &name = property.GetName();
     if (!property.IsPropertyPath() || IsRigName(name) ||
-        TfStringStartsWith(name, "ui:")) {
+        TfStringStartsWith(name, "ui:") ||
+        TfStringStartsWith(name, "subsetFamily:")) {
         return false;
     }
     const UsdPrim prim = stage->GetPrimAtPath(property.GetPrimPath());
-    return prim && !IsRigPrim(prim);
+    if (!prim || IsRigPrim(prim)) {
+        return false;
+    }
+    const TfToken &token = property.GetNameToken();
+    if (prim.IsA<UsdGeomSubset>() && (token == UsdGeomTokens->indices ||
+                                      token == UsdGeomTokens->elementType ||
+                                      token == UsdGeomTokens->familyName)) {
+        return HasItsOwnMaterial(prim);
+    }
+    return true;
 }
 
 void

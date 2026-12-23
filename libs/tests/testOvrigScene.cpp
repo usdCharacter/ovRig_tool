@@ -7803,6 +7803,33 @@ CheckSubsets(const char *scratch)
               LayerText(scene, "subsets.usda") == sheetsText,
           "undoing a subset's delete puts it back in its place");
 
+    // What a subset holds is drawn only where it puts a material on it.
+    const auto kinds = [&] {
+        std::vector<ovrig_change_t> changes(256);
+        uint32_t count = 0;
+        ovrig_scene_poll_changes(scene, changes.data(), 256, &count);
+        std::set<int> out;
+        for (uint32_t i = 0; i < count; ++i) {
+            out.insert(int(changes[i].kind));
+        }
+        return out;
+    };
+    const auto paint = [&](std::vector<int32_t> faces) {
+        kinds();
+        return EditSubset(scene, mesh, "lower", OVRIG_SUBSET_SET_INDICES, "",
+                          faces) == OVRIG_OK;
+    };
+    Check(paint({0, 1}) && kinds() == std::set<int>{OVRIG_CHANGE_VALUE} &&
+              ovrig_scene_undo(scene) == OVRIG_OK &&
+              kinds() == std::set<int>{OVRIG_CHANGE_VALUE},
+          "a subset with no material is painted without a change to what is "
+          "drawn");
+    Check(EditSubset(scene, mesh, "sheet", OVRIG_SUBSET_SET_FAMILY_TYPE,
+                     "nonOverlapping") == OVRIG_OK &&
+              kinds() == std::set<int>{OVRIG_CHANGE_VALUE} &&
+              ovrig_scene_undo(scene) == OVRIG_OK,
+          "and so is its family's type set");
+
     // Points and edges.
     Check(EditSubset(scene, mesh, "pins", OVRIG_SUBSET_CREATE, "point",
                      {5, 3, 3}) == OVRIG_OK &&
@@ -7906,6 +7933,34 @@ CheckSubsets(const char *scratch)
               !has(written, "\"seam\""),
           "the file holds GeomSubset prims with their element types, and "
           "nothing of the name a subset had");
+
+    // One with a material of its own shows where its faces are.
+    const fs::path looks = fs::u8path(scratch) / "subset_looks.usda";
+    std::string bound = SheetsLayer();
+    bound.replace(bound.rfind("}\n"), 2,
+                  "    def GeomSubset \"lower\" (\n"
+                  "        prepend apiSchemas = [\"MaterialBindingAPI\"]\n"
+                  "    )\n    {\n"
+                  "        uniform token elementType = \"face\"\n"
+                  "        uniform token familyName = \"materialBind\"\n"
+                  "        int[] indices = [0, 1, 2]\n"
+                  "        rel material:binding = </Red>\n"
+                  "    }\n}\n\ndef Material \"Red\"\n{\n}\n");
+    std::ofstream(looks, std::ios::binary) << bound;
+    WeightScene looked(looks.u8string());
+    if (!looked.scene) {
+        Check(false, "the sheets open with a material on a subset");
+        return;
+    }
+    scene = looked.scene;
+    const ovrig_path_id_t sheet = Id(scene, "/Sheets");
+    kinds();
+    Check(EditSubset(scene, sheet, "lower", OVRIG_SUBSET_SET_INDICES, "",
+                     {0, 1}) == OVRIG_OK &&
+              kinds().count(OVRIG_CHANGE_DRAWN) == 1 &&
+              ovrig_scene_undo(scene) == OVRIG_OK &&
+              kinds().count(OVRIG_CHANGE_DRAWN) == 1,
+          "a subset with a material of its own changes what is drawn");
 }
 
 int

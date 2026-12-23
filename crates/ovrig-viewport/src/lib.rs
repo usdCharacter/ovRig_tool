@@ -288,6 +288,9 @@ pub struct Viewport {
     /// Whether a value drawn as authored changed since a renderer with a USD
     /// of its own last read the stage.
     unread: bool,
+    /// The mesh whose subsets, painted since then, put their materials on
+    /// other faces behind the copy that shows them in colours.
+    unread_behind: Option<PathId>,
     /// The camera.
     pub camera: OrbitCamera,
     /// Pane rectangle in window pixels.
@@ -378,6 +381,7 @@ impl Viewport {
             stage_time: None,
             settle: 0,
             unread: false,
+            unread_behind: None,
             camera: OrbitCamera::default(),
             rect: Rect::from_xywh(0.0, 0.0, width as f32, height as f32),
             menu: None,
@@ -494,12 +498,15 @@ impl Viewport {
     /// A rig's values it does not get, since the poses carry what they do; a
     /// value drawn as authored, such as a visibility, it gets the same way
     /// once a frame brings no other, so that a value being dragged does not
-    /// cost a reload a frame.
+    /// cost a reload a frame. What a mesh's subsets hold waits for as long as
+    /// a copy of the mesh in their colours hides it (`painted`), so that
+    /// painting them is not held up after each stroke.
     fn notify_renderer(
         &mut self,
         scene: &mut dyn Scene,
         changes: &[ovrig_types::Change],
         time: f64,
+        painted: Option<PathId>,
     ) {
         let structural = changes
             .iter()
@@ -510,12 +517,29 @@ impl Viewport {
             let reshaped = changes
                 .iter()
                 .any(|change| matches!(change.kind, ChangeKind::Structure | ChangeKind::Layers));
-            let drawn = changes
-                .iter()
-                .any(|change| change.kind == ChangeKind::Drawn);
+            let behind = painted
+                .and_then(|mesh| scene.path_text(mesh).ok())
+                .map(|mesh| mesh + "/");
+            let mut drawn = false;
+            for change in changes {
+                if change.kind != ChangeKind::Drawn {
+                    continue;
+                }
+                let hidden = behind.as_ref().is_some_and(|mesh| {
+                    scene
+                        .path_text(change.prim)
+                        .is_ok_and(|path| path.starts_with(mesh))
+                });
+                if hidden {
+                    self.unread_behind = painted;
+                } else {
+                    drawn = true;
+                }
+            }
             if reshaped || (self.unread && !drawn) {
                 self.reload_renderer_stage(scene, time);
                 self.unread = false;
+                self.unread_behind = None;
             } else {
                 self.unread |= drawn;
             }
@@ -1303,12 +1327,21 @@ impl Viewport {
         // Before the ghosts and the heat: a renderer that reads the stage
         // again starts their layers over, and the same frame fills them.
         let changes = scene.poll_changes();
+        let painted = session
+            .heat
+            .as_ref()
+            .filter(|heat| heat.per_face && heat.workspace == session.workspace)
+            .map(|heat| heat.mesh);
+        if self.unread_behind.is_some() && self.unread_behind != painted {
+            self.unread_behind = None;
+            self.unread = true;
+        }
         if !changes.is_empty() || self.unread {
             if let Some(pose) = &pose {
                 self.shown_points.extend(pose.points.iter().cloned());
             }
             self.moving = None;
-            self.notify_renderer(scene, &changes, session.time());
+            self.notify_renderer(scene, &changes, session.time(), painted);
             // What an edit animates is read at the time on show: the
             // renderer has not been told it while nothing moved. One that
             // read the stage again just was.
@@ -2182,6 +2215,50 @@ mod tests {
         assert_eq!(frame(&[ChangeKind::Drawn]), 1);
         assert_eq!(frame(&[ChangeKind::Drawn, ChangeKind::Structure]), 2);
         assert_eq!(frame(&[]), 2);
+    }
+
+    #[test]
+    fn subsets_painted_behind_their_colours_wait_for_the_copy_to_go() {
+        let mut scene = NullScene::new();
+        let mut session = Session::new(scene.time_range());
+        let (mut viewport, own) = own_stage_viewport();
+        viewport.frame(&mut scene, &mut session).unwrap();
+        let mesh = scene.path_id("/Model/Body").unwrap();
+        let subset = scene.path_id("/Model/Body/Face.indices").unwrap();
+        let mut frame = |painted: bool, changed: Option<PathId>| {
+            session.heat = painted.then(|| ovrig_core::Heat {
+                mesh,
+                per_face: true,
+                colors: Vec::new(),
+                stamp: 1,
+                workspace: session.workspace,
+            });
+            scene
+                .changes
+                .extend(changed.map(|prim| ovrig_types::Change {
+                    kind: ChangeKind::Drawn,
+                    prim,
+                }));
+            viewport.frame(&mut scene, &mut session).unwrap();
+            own.lock().unwrap().reloads
+        };
+        for _ in 0..3 {
+            assert_eq!(frame(true, Some(subset)), 0);
+            assert_eq!(frame(true, None), 0);
+        }
+        // A value of another prim, or of the mesh itself, does not wait.
+        assert_eq!(frame(true, Some(mesh)), 0);
+        assert_eq!(frame(true, None), 1);
+        // Read again with it, the subsets have nothing left to show.
+        assert_eq!(frame(false, None), 1);
+        assert_eq!(frame(true, Some(subset)), 1);
+        assert_eq!(frame(true, None), 1);
+        // The copy gone, the mesh shows them once.
+        assert_eq!(frame(false, None), 2);
+        assert_eq!(frame(false, None), 2);
+        // With no copy over it each is shown after its stroke.
+        assert_eq!(frame(false, Some(subset)), 2);
+        assert_eq!(frame(false, None), 3);
     }
 
     #[test]

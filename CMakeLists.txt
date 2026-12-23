@@ -378,7 +378,7 @@ if (OVRIG_WITH_USD)
         ${_ovrig_touch_mesh})
     # rigExecScene's interface source registers the USD scene translation in
     # this library, so RigExec evaluates stage rigs here.
-    target_link_libraries(ovrigScene PRIVATE rigExec::rigExec rigExec::rigExecScene work)
+    target_link_libraries(ovrigScene PRIVATE rigExec::rigExec rigExec::rigExecScene usdShade work)
     # VtValue tells held types apart by their type_info. With hidden
     # visibility, macOS gives this library its own type_info for OpenUSD's
     # templates and enums (SdfListOp<SdfReference>, SdfSpecifier), so the

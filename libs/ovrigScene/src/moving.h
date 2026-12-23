@@ -18,7 +18,8 @@ PXR_NAMESPACE_USING_DIRECTIVE
 namespace ovrig {
 
 // Whether a renderer reads this property off the stage: a prim's visibility,
-// a sphere's radius, a mesh's colour, and none of a rig's.
+// a sphere's radius, a mesh's colour, and none of a rig's. Which faces a subset
+// holds is one only where it puts a material on them.
 bool DrawnByItself(const UsdStageRefPtr &stage, const SdfPath &property);
 
 class MovingPrims {
