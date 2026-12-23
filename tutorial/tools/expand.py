@@ -8,6 +8,14 @@ that assemble.py needs.
 
 Writes build/course.script, build/track.json and build/narration.json.
 
+Each recorded frame's record also says what the step on screen is, in
+words (`step`: "Outliner: ShoulderCtrl > rest:tx = -0.046", "Right-click >
+Add operator > Bind > Matrix", "Drag ElbowParent's sources pin onto
+ElbowCtrl"), whether the pointer is doing something there (`act`: a press,
+a drag, typing, a marking menu) and whether the frame is sped up or
+played (`speed`, `still`). assemble.py --steps draws the step, and --zoom
+moves in on what the pointer does.
+
 Storyboard lines are ovRig script commands (see crates/ovrig-app/src/
 script.rs) plus these directives:
 
@@ -17,10 +25,22 @@ script.rs) plus these directives:
                                    the cue as that word is spoken (^ at the
                                    start: with the first word)
     caption: TEXT                  an on-screen caption for about two seconds
+    card: LINE | LINE ...          a box of lines (a value sheet) on every
+                                   frame from here until `card: off`; the
+                                   first line is its heading
+    step: TEXT                     the words for the step on screen from
+                                   here, in place of the ones made up from
+                                   the taps (taps on the scene and drags of
+                                   a value keep them up)
     rec on | rec off               save frames from here, or stop
     hold N                         N recorded frames with no input
     dragby P DX DY [N] [mods]      a drag from point P by DX, DY (fractions)
     step N                         N frames forward with the right arrow, no caption
+    tap|menuon world P ... as:NAME the scene's part under P, named in the
+                                   step's words (_ for a space)
+    speed N                        from here every Nth recorded frame is
+                                   saved, so the video runs N times as fast,
+                                   with "Nx speed" on screen; speed 1 ends it
     play N                         shows "Space" and steps N frames: playback
                                    runs on the wall clock, which saving every
                                    frame would make uneven, so it is stepped
@@ -73,6 +93,49 @@ Cube and timeline commands, worked out from view:, range: and calib.txt:
 
 $NAME stands for a point from the calibration file (NAME = x y); a single
 number is read the same way (NAME = x).
+
+Commands on things a panel names (Tool::target): the app finds them, so
+nothing here has to know where they are. A frame they record is marked
+"app" in track.json and gets its cursor from the run's log (the pointer a
+`save` line prints): run tools/pointer_track.py on the log before
+assemble.py.
+
+    glide TOOL WHAT [N]            hovers to it over N frames (default 14),
+                                   eased as glide is: `glide noodles
+                                   node:ElbowCtrl`, `glide outliner
+                                   value:ElbowCtrl.rest:tz`
+    tap TOOL WHAT [N] [shift|ctrl] comes to it over N frames (default 8, 0
+                                   for none), then presses and lets go,
+                                   with those keys held: `tap outliner
+                                   row:ElbowCtrl shift` adds the row to
+                                   the selection
+    doubletap TOOL WHAT [N]        comes to it over N frames (default 8),
+                                   then double clicks, both clicks in one
+                                   step: `doubletap noodles title:Control1`
+                                   opens the rename box over that node's
+                                   name, the old name selected
+    menuon TOOL WHAT [N]           comes to it over N frames (default 14)
+                                   and opens the marking menu on it, pinned:
+                                   `menuon world -0.3,0,1` on a mesh
+    wire TOOL FROM TO [N]          glides to FROM, presses, drags to TO over
+                                   N frames (default 18) and lets go: a wire
+                                   in the node graph, `wire noodles
+                                   out:ElbowParent.rigExec:moves node:Elbow`
+    typeslow TEXT                  types TEXT a couple of letters a frame,
+                                   spaces and all, without Enter
+    erase N                        presses Backspace N times, a frame each,
+                                   under one "Backspace" caption: a tapped
+                                   value opens with its old text, which
+                                   goes before the new is typed
+
+A glide to X Y after one of these goes there from wherever the app has
+the pointer. TOOL is at (a point: `at X,Y`), world (a point of the scene
+where the camera shows it: `world X,Y,Z`, or a control's path), file,
+composition_arcs, layer_opinions, layer_stack, menu, noodles, outliner, subsets, view, weights or wrap. hoverto, dragto, presson,
+releaseon, pull, write, until and require pass through as they are, but
+for a $NAME word, which becomes its numbers from the calibration file
+(`pull subsets field:radius $RADIUS_DX 0`). Checks (expect, keep, probe,
+report, value) run with no frame saved for them, as they move nothing.
 """
 import math
 import argparse
@@ -83,6 +146,34 @@ import sys
 
 FPS_NOTE = "frames are shown at 30 per second by assemble.py"
 CAPTION_FRAMES = 45
+STEP_FRAMES = 150      # how long a step's words stay up, at most, unless replaced
+# The marking menu's wedges, by id, as the app labels them.
+WEDGES = {
+    "more": "More", "workspace": "Workspace", "workspace.animate": "Animate",
+    "workspace.rig.rig": "Rig: Rig", "workspace.rig.graph": "Rig: Graph",
+    "workspace.rig.prim_layer": "Rig: Prim and Layer",
+    "noodles.bring": "Bring in", "noodles.create": "Create node", "noodles.node": "Node",
+    "noodles.enter": "Enter", "noodles.collapse": "Collapse", "noodles.frame": "Frame all",
+    "noodles.view": "View", "noodles.layout": "Layout", "noodles.rename": "Rename",
+    "operators.add": "Add operator", "operators.family.bind": "Bind",
+    "operators.family.simulate": "Simulate", "operators.family.relax": "Relax",
+    "operators.family.shape": "Shape",
+    "operators.add.RigExecMatrixMover": "Matrix", "operators.add.RigExecClothMover": "Cloth",
+    "operators.add.RigExecSurfaceBindingMover": "Wrap",
+    "layer_stack": "Layers", "layer_stack.new": "New layer",
+    "composition_arcs": "Arcs", "composition_arcs.add": "Add",
+    "composition_arcs.add.0": "Add reference", "outliner.add_transform": "Add transform",
+    "file": "File", "file.save": "Save", "file.new": "New scene",
+}
+# What the panels' buttons are called on screen, by target.
+PANEL_WORDS = {
+    ("subsets", "through"): "Subsets: Through", ("subsets", "grow"): "Subsets: Grow",
+    ("subsets", "shrink"): "Subsets: Shrink", ("subsets", "close"): "Subsets: close",
+    ("subsets", "rename"): "Subsets: Rename", ("touch_groups", "every"): "Touch groups: Every control",
+    ("touch_groups", "close"): "Touch groups: close", ("wrap", "close"): "Wrap: close",
+    ("wrap", "bind"): "Wrap: Bind", ("view", "undo"): "Undo",
+    ("file", "name"): "New scene: click the name box",
+}
 KEY_LABELS = {
     "space": "Space", "home": "Home", "end": "End", "right": "Right arrow",
     "left": "Left arrow", ",": ", (previous key)", ".": ". (next key)",
@@ -93,6 +184,16 @@ KEY_LABELS = {
     "i": "I (insert key)", "l": "L (gizmo orientation)",
 }
 MODS = {"shift", "ctrl", "alt", "middle"}
+# Tools whose panels name things for a script (Tool::target), and `at`.
+TARGET_TOOLS = {"at", "avar", "composition_arcs", "file", "layer_opinions", "layer_stack", "menu", "noodles",
+                "outliner", "touch_groups", "wrap", "subsets", "view", "weights", "world"}
+# The cursor when the app, not this file, knows where the pointer is.
+APP = "app"
+KEY_LABELS.update({"tab": "Tab", "enter": "Enter", "backspace": "Backspace"})
+# The step a key is, in words, where the key is the whole step.
+KEY_STEPS = {"home": "Home: frame 1", "f": "F: frame the selection, or everything",
+             "ctrl+z": "Ctrl+Z: undo", "escape": "Esc: close the menu",
+             "space": "Space: play or stop"}
 
 # Layout numbers read from the ovRig source; calib.txt can override any of
 # them once they have been measured on the real window.
@@ -143,11 +244,27 @@ class Course:
         self.missing = set()
         self.seg = None
         self.rec = False
+        self.speed, self.sped = 1, 0
         self.cursor = None
         self.down = False
         self.mods = []
         self.caption = None
         self.caption_left = 0
+        # The step on screen in words (see describe), how many more
+        # recorded frames it stays, and what a typed text goes into.
+        self.step, self.step_left = None, 0
+        self.step_at, self.step_by_hand = 0, False
+        self.cmd_n = 0           # storyboard commands run so far
+        self.frame = None        # the current frame, where the steps show it
+        self.chain = []          # the marking menu's wedges so far
+        self.field = None        # what the next typed text goes into
+        self.many = 1            # how many controls that text goes into
+        self.picked = []         # the outliner's selection, by name
+        self.hidden = set()      # prims unticked in the outliner
+        self.keyed = set()       # (prim, property) whose Set Type reads key
+        self.acting = False      # typing: the pointer's spot is where it shows
+        self.playing = False
+        self.card = None         # the card on screen: its index in the lesson's cards
         self.pending_cues = []
         self.runs = {}
         self.run_name = None
@@ -239,6 +356,17 @@ class Course:
             return self.points[name]
         return None
 
+    def substitute(self, words):
+        """The line with each $NAME word as its calibrated numbers."""
+        out = []
+        for word in words:
+            point = self.point(word)
+            if point is None:
+                out.append(word)
+            else:
+                out.extend(f"{v:.4f}" for v in (point if isinstance(point, tuple) else (point,)))
+        return " ".join(out)
+
     def numbers(self, words, count):
         """Reads `count` numbers, letting a $POINT stand for two."""
         out, rest = [], list(words)
@@ -256,29 +384,180 @@ class Course:
     def emit(self, line, recorded=True):
         """One step of the app, then a saved frame when recording."""
         self.lines.append(line)
-        if not (self.rec and recorded):
+        skipped = False
+        if self.rec and recorded and self.speed > 1:
+            # Sped up: the steps all run, and every speed-th one is saved.
+            self.sped += 1
+            skipped = self.sped % self.speed != 0
+        if not (self.rec and recorded) or skipped:
             if self.caption_left > 0:
                 self.caption_left -= 1
+            # Unrecorded setup, and a sped-up step that isn't saved, keep
+            # the pace of a recorded step, whose save takes a frame of its
+            # own: a tap one frame after the step before can find the
+            # outliner not yet drawn anew. (A sped-up value tap right after
+            # a Set Type once missed its field this way, and the Backspaces
+            # meant for the field went to the outliner instead.)
+            if not self.rec or skipped:
+                self.lines.append("wait 1")
             return
         frames = self.track[self.seg]
         name = f"{self.frames_dir}/{self.seg}/f{len(frames):05d}.ppm"
         self.lines.append(f"save {name}")
         record = {
             "file": f"{self.seg}/f{len(frames):05d}.ppm",
-            "cursor": self.cursor,
+            "cursor": None if self.cursor == APP else self.cursor,
             "down": self.down,
             "mods": list(self.mods),
             "caption": self.caption if self.caption_left > 0 else None,
         }
+        if self.cursor == APP:
+            record["app"] = True
         if self.pending_cues:
             record["cues"] = self.pending_cues
             self.pending_cues = []
+            # A new line of narration: the step before it is done, unless
+            # the command saving this frame is the one that set the step.
+            if self.step_at != self.cmd_n:
+                self.step_left = 0
+        if self.speed > 1:
+            record["speed"] = self.speed
+        if self.speed > 1 or self.playing:
+            # Sped-up and playing frames show no step (assemble.py); the
+            # course page still lists it.
+            record["still"] = True
+        if self.step_left > 0 and self.step:
+            record["step"] = self.step
+        if self.down or self.acting:
+            record["act"] = True
+        if self.card is not None:
+            record["card"] = self.card
         frames.append(record)
         if self.caption_left > 0:
             self.caption_left -= 1
+        if self.step_left > 0:
+            self.step_left -= 1
+
+    def also(self):
+        """The words for a value typed into many selected controls at once."""
+        return {1: "", 2: " (both selected)"}.get(self.many, f" (all {self.many} selected)")
 
     def set_caption(self, text):
         self.caption, self.caption_left = text, CAPTION_FRAMES
+
+    def set_step(self, text, by_hand=False):
+        """The words for what the next frames do. A storyboard's own `step:`
+        words (by_hand) stay through the drags they describe, and count from
+        the command after them."""
+        self.step, self.step_left = text, STEP_FRAMES
+        self.step_at = self.cmd_n + 1 if by_hand else self.cmd_n
+        self.step_by_hand = by_hand
+
+    @staticmethod
+    def describe(tool, what, mods=()):
+        """A tap's target in the words on screen: `outliner row:ElbowCtrl`
+        is "Outliner: ElbowCtrl"."""
+        kind, _, name = what.partition(":")
+        obj, _, attr = name.partition(".")
+        held = "".join(f"{m.capitalize()}+" for m in mods)
+        if (tool, kind) in PANEL_WORDS:
+            return PANEL_WORDS[(tool, kind)]
+        if tool == "outliner":
+            # A row named by its parents (Index/ProxCtrl, where every
+            # finger's control is ProxCtrl) is found by opening them.
+            name, obj = name.replace("/", " > "), obj.replace("/", " > ")
+            return {"row": f"Outliner: {held}click {name}",
+                    "value": f"Outliner: {obj} > {attr}",
+                    "settype": f"Outliner: {obj} > {attr} > Set Type",
+                    "choice": f"Pick {name}",
+                    "check": f"Outliner: tick {name}"}.get(kind)
+        if tool == "noodles":
+            return {"node": f"Click the {name} node",
+                    "title": f"Double-click {name}'s name to rename it",
+                    "fold": f"Fold {obj}'s {attr}",
+                    "caret": f"Fold {name} to its name (its title's arrow)",
+                    "crumb": f"Breadcrumbs: {name}"}.get(kind)
+        if tool == "subsets":
+            return {"row": f"Subsets: {name}", "add": f"Subsets: Add {name} subset",
+                    "weight": f"Subsets: Weight with {name}", "pin": f"Subsets: Pin on {name}",
+                    "eye": f"Subsets: show or hide {name}"}.get(kind)
+        if tool == "touch_groups":
+            return {"row": f"Touch groups: {name}",
+                    "moves": f"Touch groups: Add the parts it moves"}.get(kind)
+        if tool == "wrap":
+            return {"row": f"Wrap: {name}", "eye": f"Wrap: show or hide {name}",
+                    "pieces": "Wrap: the pieces"}.get(kind)
+        if tool == "layer_stack":
+            # A row in the layer tree makes that layer the edit target; a
+            # name dropped under the Edits notch does the same anywhere. The
+            # tap that drops the list is no step of its own: the pick says it.
+            return {"row": f"Layers: click {name}",
+                    "pick": f"Click the Edits notch, top right > {name}"}.get(kind)
+        if tool == "menu" and kind == "row":
+            return name
+        if tool == "avar":
+            return f"Avar HUD > {name}" if not attr else f"Avar HUD > {obj} > {attr}"
+        return None
+
+    def tapped(self, tool, what, mods=(), named=None):
+        """Words for a tap: a wedge adds to the marking menu's path, a
+        field remembers what the typing after it goes into, a tap on the
+        scene keeps the step up (the cord ends tapped into a subset)."""
+        kind, _, name = what.partition(":")
+        if tool == "menu":
+            label = WEDGES.get(name, name) if kind == "wedge" else name.replace("_", " ")
+            self.chain.append(label)
+            self.set_step(" > ".join(self.chain))
+            # A wedge that opens a box to type in: Bring in, New layer, and
+            # Add reference (whose file is typed first).
+            self.field = " > ".join(self.chain) if label in ("Bring in", "New layer", "Add reference") else None
+            return
+        self.chain = []
+        if tool == "world":
+            if named:
+                self.set_step(f"Tap {named}")
+            elif self.step:
+                self.step_left = STEP_FRAMES
+            return
+        words = self.describe(tool, what, mods)
+        obj = name.partition(".")[0]
+        many = len(self.picked) if obj in self.picked else 1
+        also = {1: "", 2: " (both selected)"}.get(many, f" (all {many} selected)")
+        if tool == "outliner" and kind == "row":
+            if "shift" in mods:
+                self.picked += [] if name in self.picked else [name]
+            elif "ctrl" in mods:
+                self.picked = [n for n in self.picked if n != name] + ([] if name in self.picked else [name])
+            else:
+                self.picked = [name]
+        elif tool == "noodles" and kind in ("node", "title"):
+            self.picked = [name]
+        elif tool == "outliner" and kind == "check":
+            # A tick shows a prim, an untick hides it.
+            shown = name in self.hidden
+            self.hidden ^= {name}
+            words = f"Outliner: {'tick' if shown else 'untick'} {name} to {'show' if shown else 'hide'} it"
+        elif tool == "outliner" and kind == "settype":
+            # Set Type switches between key and default: say which it reads.
+            key = (obj, name.partition(".")[2])
+            self.keyed ^= {key}
+            words = f"{words}, so it reads {'key' if key in self.keyed else 'default'}{also}"
+        if tool == "outliner" and kind == "choice" and self.field:
+            # A word picked from under a tapped value: that value's words.
+            words = f"{self.field} = {name}{self.also()}"
+        self.field, self.many = None, 1
+        if tool == "outliner" and kind == "value":
+            self.field, self.many = words, many
+        elif tool == "subsets" and kind == "add":
+            self.field = f"{words}, named"
+        elif tool == "avar":
+            self.field = words
+        elif tool == "file" and kind == "name":
+            self.field = "Type"
+        elif tool == "noodles" and kind == "title":
+            self.field = f"Rename {name}"
+        if words:
+            self.set_step(words)
 
     @staticmethod
     def fmt(x, y):
@@ -420,6 +699,44 @@ class Course:
         count = int(rest[0]) if rest and rest[0].isdigit() else 14
         return x, y, count
 
+    # -- things the app finds ------------------------------------------
+    @staticmethod
+    def shares(count, eased=True):
+        """Each frame's share of what is left of the way: a pointer that
+        goes its share each frame follows the eased (or straight) path from
+        wherever it started, which only the app knows."""
+        out, done = [], 0.0
+        for i in range(1, count + 1):
+            t = i / count
+            if eased:
+                t = t * t * (3 - 2 * t)
+            out.append(1.0 if i == count else (t - done) / (1.0 - done))
+            done = t
+        return out
+
+    def toward(self, step, tool, what, count, eased=True):
+        for by in self.shares(count, eased):
+            self.cursor = APP
+            self.emit(f"{step} {tool} {what} {by:.4f}")
+
+    def tap_on(self, tool, what):
+        self.cursor, self.mods, self.down = APP, [], True
+        self.emit(f"presson {tool} {what}")
+        self.emit(f"releaseon {tool} {what}")
+        self.down = False
+
+    def type_slowly(self, text):
+        """`write` keeps no space at either end, so a space goes in the
+        middle of a chunk."""
+        text = text.strip()
+        i = 0
+        while i < len(text):
+            j = min(i + 2, len(text))
+            while j < len(text) and (text[j - 1] == " " or text[j] == " "):
+                j += 1
+            self.emit(f"write {text[i:j]}")
+            i = j
+
     # -- commands ------------------------------------------------------
     def pointer(self, phase, x, y, mods):
         self.cursor = [x, y]
@@ -442,6 +759,7 @@ class Course:
     def run(self, line):
         words = line.split()
         head = words[0]
+        self.cmd_n += 1
         if head in ("wait", "hold"):
             n = int(words[1])
             for _ in range(n):
@@ -449,9 +767,14 @@ class Course:
         elif head == "rec":
             self.rec = words[1] == "on"
             self.caption_left = 0
+            # Steps taken off camera are not on screen.
+            self.step_left = 0
         elif head == "click":
             (x, y), rest = self.numbers(words[1:], 2)
             mods = [w for w in rest if w in MODS]
+            if words[1] in ("$VIEW_EMPTY", "$GRAPH_EMPTY"):
+                self.set_step("Click empty space: nothing selected")
+                self.picked = []
             self.pointer("press", x, y, mods)
             self.pointer("release", x, y, mods)
             self.emit("wait 1")
@@ -471,14 +794,22 @@ class Course:
             count = 12
             if rest and rest[0].isdigit():
                 count = int(rest.pop(0))
+            if "alt" in rest:
+                said = self.caption if self.caption_left > 0 and "drag" in (self.caption or "").lower() else None
+                self.set_step(said or "Alt + drag: turn the view")
             self.drag(x1, y1, x2, y2, count, [w for w in rest if w in MODS])
         elif head == "menu":
             nums, _ = self.numbers(words[1:], 2 if len(words) <= 3 else 4)
             self.cursor = nums[-2:]
             self.set_caption("Right-click: marking menu")
+            self.chain = ["Right-click empty space"]
+            self.set_step(self.chain[0])
+            self.down = True
             self.emit("menu " + " ".join(f"{n:.4f}" for n in nums))
+            self.down = False
         elif head == "scroll":
             (x, y, n), _ = self.numbers(words[1:], 3)
+            self.set_step("Mouse wheel: zoom")
             self.cursor = [x, y]
             self.emit(f"scroll {self.fmt(x, y)} {n:g}")
         elif head == "key":
@@ -486,18 +817,39 @@ class Course:
             quiet = len(words) > 2 and words[2] == "quiet"
             if not quiet:
                 self.set_caption(KEY_LABELS.get(chord, chord.upper()))
+            if chord == "tab":
+                # Tab opens the new-node field at the pointer.
+                self.field = "Tab, type"
+                self.set_step("Tab: a new node, where the pointer is")
+                self.acting = True
+            elif chord in KEY_STEPS and not quiet:
+                self.set_step(KEY_STEPS[chord])
+            if chord == "home":
+                self.frame = 1
             self.emit(f"key {chord}")
             self.emit("wait 1")
+            self.acting = False
             if chord == "l":
                 now = ORIENTATIONS.index(self.orientation())
                 self.orient[self.run_name] = ORIENTATIONS[(now + 1) % 3]
         elif head == "step":
-            for _ in range(int(words[1])):
+            n = int(words[1])
+            if self.frame is not None:
+                self.frame += n
+                self.set_step(f"Right arrow {n} times: frame {self.frame}")
+            else:
+                self.set_step(f"Right arrow {n} times")
+            for _ in range(n):
                 self.emit("key right")
         elif head == "play":
+            self.set_step("Space: play")
+            if self.frame is not None:
+                self.frame += int(words[1])
             self.set_caption("Space (play)")
+            self.playing = True
             for _ in range(int(words[1])):
                 self.emit("key right")
+            self.playing = False
             self.set_caption("Space (stop)")
             self.emit("wait 1")
         elif head == "orbitfront":
@@ -583,6 +935,123 @@ class Course:
             end = self.range_end if self.range_end is not None else self.frames[1]
             self.drag(self.frame_x(end), y, self.frame_x(n), y, 30, [])
             self.range_end = n
+        elif head == "glide" and len(words) > 2 and words[1] in TARGET_TOOLS:
+            count = int(words[3]) if len(words) > 3 else 14
+            self.toward("hoverto", words[1], words[2], count)
+        elif head == "glide" and self.cursor == APP:
+            x, y, count = self.glide_target(words[1:])
+            self.toward("hoverto", "at", f"{x:.4f},{y:.4f}", count)
+            self.cursor = [x, y]
+        elif head == "tap":
+            # A hand comes to the thing before it presses: N frames (8 by
+            # default, 0 for none) from wherever the pointer is.
+            extra = words[3:]
+            mods = [w for w in extra if w in ("shift", "ctrl", "alt")]
+            named = next((w[3:].replace("_", " ") for w in extra if w.startswith("as:")), None)
+            numbers = [w for w in extra if w not in mods and not w.startswith("as:")]
+            count = int(numbers[0]) if numbers else 8
+            if count and self.cursor is not None:
+                self.toward("hoverto", words[1], words[2], count)
+            self.tapped(words[1], words[2], mods, named)
+            if mods:
+                # Keys held: the app's tap takes them in one step.
+                self.cursor, self.mods, self.down = APP, mods, True
+                self.emit(f"tap {words[1]} {words[2]} {' '.join(mods)}")
+                self.down, self.mods = False, []
+            else:
+                self.tap_on(words[1], words[2])
+            self.emit("wait 1")
+        elif head == "doubletap":
+            # A double click: the hand comes to the thing, then both clicks
+            # land in one step, as the app takes a double tap.
+            count = int(words[3]) if len(words) > 3 else 8
+            if count and self.cursor is not None:
+                self.toward("hoverto", words[1], words[2], count)
+            self.tapped(words[1], words[2])
+            self.set_caption("Double-click")
+            self.cursor, self.mods, self.down = APP, [], True
+            self.emit(f"doubletap {words[1]} {words[2]}")
+            self.down = False
+            self.emit("wait 1")
+        elif head == "menuon":
+            tool, what = words[1], words[2]
+            named = next((w[3:].replace("_", " ") for w in words[3:] if w.startswith("as:")), None)
+            numbers = [w for w in words[3:] if not w.startswith("as:")]
+            count = int(numbers[0]) if numbers else 14
+            if count:
+                self.toward("hoverto", tool, what, count)
+            self.set_caption("Right-click: marking menu")
+            on = self.describe(tool, what)
+            if tool == "noodles" and what.startswith("node:"):
+                on = f"the {what.split(':', 1)[1]} node"
+            elif tool == "world":
+                on = named or "the mesh"
+            self.chain = [f"Right-click {on}" if on else "Right-click"]
+            self.set_step(self.chain[0])
+            self.cursor, self.mods, self.down = APP, [], True
+            self.emit(f"menuon {tool} {what}")
+            self.down = False
+        elif head == "speed":
+            self.speed, self.sped = max(1, int(words[1])), 0
+            if self.speed > 1:
+                self.caption, self.caption_left = f"{self.speed}x speed", 10 ** 9
+            else:
+                self.caption_left = 0
+        elif head == "wire":
+            tool, start, end = words[1], words[2], words[3]
+            count = int(words[4]) if len(words) > 4 else 18
+            self.chain = []
+            a, b = start.partition(":")[2], end.partition(":")[2]
+            if tool == "noodles":
+                node, _, pin = a.partition(".")
+                pin = pin.rpartition(":")[2]
+                self.set_step(f"Drag {node}'s {pin} pin onto {b}")
+            elif tool == "subsets":
+                self.set_step(f"Subsets: drag {a} onto {b}")
+            self.toward("hoverto", tool, start, 14)
+            self.down, self.mods = True, []
+            self.emit(f"presson {tool} {start}")
+            self.toward("dragto", tool, end, count)
+            self.emit(f"releaseon {tool} {end}")
+            self.down = False
+            self.emit("wait 1")
+        elif head == "typeslow":
+            text = line.split(None, 1)[1]
+            if self.field == "Tab, type":
+                self.set_step(f"Tab, type {text}, Enter")
+            elif self.field == "Type":
+                self.set_step(f"Type {text}, Enter")
+            elif self.field and self.field.startswith("Rename "):
+                # The old name is selected in the box: typing replaces it.
+                self.set_step(f"Double-click {self.field[7:]}'s name, type {text}, Enter")
+            elif self.field and " > " in self.field and self.field.startswith("Right-click"):
+                self.set_step(f"{self.field}: {text}, Enter")
+            elif self.field:
+                self.set_step(f"{self.field} = {text}{self.also()}" if " > " in self.field
+                              else f"{self.field} {text}")
+            else:
+                self.set_step(f"Type {text}")
+            self.acting = True
+            self.type_slowly(text)
+            self.acting = False
+        elif head == "erase":
+            self.set_caption(KEY_LABELS["backspace"])
+            self.acting = True
+            for _ in range(int(words[1])):
+                self.emit("key backspace")
+            self.acting = False
+        elif head in ("hoverto", "dragto", "presson", "releaseon", "pull"):
+            self.cursor = APP
+            if head == "pull" and len(words) > 2 and words[2].startswith("field:"):
+                if not self.step_by_hand:
+                    self.set_step(f"{words[1].capitalize()}: drag {words[2][6:].capitalize()} to the right")
+                else:
+                    self.step_left = STEP_FRAMES
+            self.down = head in ("pull", "dragto", "presson")
+            self.emit(self.substitute(words))
+            self.down = False
+        elif head in ("write", "until", "require"):
+            self.emit(line)
         elif head == "glide":
             x, y, count = self.glide_target(words[1:])
             x0, y0 = self.cursor if self.cursor else (0.5, 0.5)
@@ -593,8 +1062,12 @@ class Course:
                 self.emit(f"hover {self.fmt(*self.cursor)}")
         elif head == "cubeat":
             self.set_cube(*[float(w) for w in words[1:7]])
-        elif head in ("command", "select", "workspace", "type", "report", "probe", "value", "expect", "keep", "resize"):
+        elif head in ("command", "select", "workspace", "type", "resize"):
+            if head == "select":
+                self.picked = words[1:2]
             self.emit(line)
+        elif head in ("report", "probe", "value", "expect", "keep"):
+            self.emit(line, recorded=False)
         else:
             raise ValueError(f"unknown storyboard command '{head}'")
 
@@ -603,13 +1076,16 @@ class Course:
         self.track[self.seg] = []
         self.rec = False
         self.cursor = None
+        self.speed, self.sped = 1, 0
+        self.card, self.step, self.step_left, self.chain, self.field = None, None, 0, [], None
+        self.step_by_hand, self.frame = False, None
         meta = {"id": self.seg, "cues": []}
         header_done = False
         for raw in open(path, encoding="utf-8"):
             line = raw.strip()
             if not line or line.startswith("#"):
                 continue
-            m = re.match(r"(title|summary|say|caption|run|view|range|cube):\s*(.*)$", line)
+            m = re.match(r"(title|summary|say|caption|card|step|run|view|range|cube):\s*(.*)$", line)
             if m:
                 kind, text = m.groups()
                 if kind == "run":
@@ -635,6 +1111,14 @@ class Course:
                     self.pending_cues.append(cue["id"])
                 elif kind == "caption":
                     self.set_caption(text)
+                elif kind == "step":
+                    self.set_step(text.strip(), by_hand=True)
+                elif kind == "card":
+                    if text.strip() in ("", "off"):
+                        self.card = None
+                    else:
+                        meta.setdefault("cards", []).append([t.strip() for t in text.split("|")])
+                        self.card = len(meta["cards"]) - 1
                 else:
                     meta[kind] = text
                 continue

@@ -194,6 +194,19 @@ it has nothing to do.
 this mesh's operators (the Rig: Graph workspace). Menu, **Workspace**,
 **Rig: Rig** comes back.
 
+The graph shows the children of one prim at a time. When a wire has to
+reach a prim that lives somewhere else, such as a joint nested deep in the
+model, choose **Bring in** on the graph's wheel and type part of its name:
+it joins this view as a guest, titled with where it lives, and wires to it
+like any node. Moving a guest changes nothing in the file, and **Node** >
+**Remove from view** takes it away again.
+
+**Create node** (or Tab) asks for a prim type; type part of it and, after
+a space, the new prim's name: `ParentConstraint ElbowParent` makes a
+`RigExecParentConstraint` called ElbowParent. With no name it is named
+for its type and a number. A new mover or constraint has its
+`rigExec:moves` row ready to wire to what it should move.
+
 ## 6. Paint joint weights
 
 A weight shows when the rig is bent. Tap the timeline at the bottom on
@@ -317,7 +330,10 @@ Subsets are tagged where the ribbon lies flat: menu on the background,
 9. Close the panel with its **x**.
 
 Each of these is one undo step. **Rename** and **Delete** work on the
-active row.
+active row. On a mesh that a **Simulate** > **Cloth** operator moves, the
+panel also shows **Pin** with the cloth's name: it pins the cloth to the
+points the active subset holds, so a subset of the ends keeps them still
+while the rest falls.
 
 ## 9. Edit as text
 

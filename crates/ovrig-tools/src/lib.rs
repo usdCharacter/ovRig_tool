@@ -41,8 +41,10 @@ pub mod profiler;
 pub mod shape_editor;
 pub mod space_switch;
 pub mod subsets;
+pub mod touch_groups;
 pub mod touch_pose;
 pub mod weights;
+pub mod wrap;
 
 /// A tool's catalogue entry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -151,6 +153,14 @@ pub trait Tool {
     /// other tools' panels. Such a tool is offered every gesture before
     /// the others, after a modal one, and takes those on its panel.
     fn front(&self) -> bool {
+        false
+    }
+
+    /// Whether the tool has a list dropped open over the other tools'
+    /// panels, such as the Edits notch's list of layers. Such a tool is
+    /// offered every gesture after a modal one and before the panels in
+    /// front, so a tap on its list never reaches a panel drawn under it.
+    fn over(&self) -> bool {
         false
     }
 
@@ -287,6 +297,8 @@ pub fn catalogue() -> Vec<Box<dyn Tool>> {
         touch_pose::tool(),
         weights::tool(),
         subsets::tool(),
+        wrap::tool(),
+        touch_groups::tool(),
         shape_editor::tool(),
         exec_stack::tool(),
         deformer_toggles::tool(),

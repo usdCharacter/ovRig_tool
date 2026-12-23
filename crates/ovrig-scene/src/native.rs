@@ -507,6 +507,7 @@ fn prim_info(raw: &sys::ovrig_prim_info_t) -> PrimInfo {
         instance: raw.instance,
         arcs: raw.arcs,
         rig: raw.rig,
+        class: raw.abstract_,
     }
 }
 
@@ -790,8 +791,20 @@ impl NativeScene {
                     sys::ovrig_str_t::borrowed(type_name),
                 )
             },
+            // SAFETY: as above; the strings are borrowed for the call.
+            Command::DefineClass { path, type_name } => unsafe {
+                sys::ovrig_edit_define_class(
+                    edit,
+                    sys::ovrig_str_t::borrowed(path),
+                    sys::ovrig_str_t::borrowed(type_name),
+                )
+            },
             // SAFETY: as above.
             Command::RemovePrim { prim } => unsafe { sys::ovrig_edit_remove_prim(edit, prim.0) },
+            // SAFETY: as above; the name is borrowed for the call.
+            Command::RenamePrim { prim, name } => unsafe {
+                sys::ovrig_edit_rename_prim(edit, prim.0, sys::ovrig_str_t::borrowed(name))
+            },
             // SAFETY: as above; the strings are borrowed for the call.
             Command::AddOperator {
                 path,
@@ -960,9 +973,55 @@ impl NativeScene {
             Command::SetTimeRange { start, end } => unsafe {
                 sys::ovrig_edit_set_time_range(edit, *start, *end)
             },
+            // SAFETY: as above; the text is borrowed for the call.
+            Command::AddSublayer {
+                layer,
+                asset,
+                weakest,
+            } => unsafe {
+                sys::ovrig_edit_add_sublayer(
+                    edit,
+                    *layer,
+                    sys::ovrig_str_t::borrowed(asset),
+                    *weakest,
+                )
+            },
+            // SAFETY: as above; the three arrays are read for the call.
+            Command::SetXform {
+                prim,
+                translate,
+                rotate,
+                scale,
+            } => unsafe {
+                sys::ovrig_edit_set_xform(
+                    edit,
+                    prim.0,
+                    translate.as_ptr(),
+                    rotate.as_ptr(),
+                    scale.as_ptr(),
+                )
+            },
             // SAFETY: as above.
             Command::SetActive { prim, active } => unsafe {
                 sys::ovrig_edit_set_active(edit, prim.0, *active)
+            },
+            // SAFETY: as above; the text is borrowed for the call.
+            Command::SetText { attribute, text } => unsafe {
+                sys::ovrig_edit_set_string(edit, attribute.0, sys::ovrig_str_t::borrowed(text))
+            },
+            // SAFETY: as above.
+            Command::Wrap {
+                mover,
+                mesh,
+                driver,
+                each_piece,
+            } => unsafe {
+                let flags = if *each_piece {
+                    sys::OVRIG_WRAP_EACH_PIECE
+                } else {
+                    0
+                };
+                sys::ovrig_edit_wrap(edit, mover.0, mesh.0, driver.0, flags)
             },
             // SAFETY: as above.
             Command::MoveChild {
@@ -1118,6 +1177,13 @@ impl Scene for NativeScene {
         // Read afresh: the range opened with is stale once the text editor,
         // an undo or a live session changes startTimeCode or endTimeCode.
         self.read_range().unwrap_or(self.range)
+    }
+
+    fn z_up(&self) -> bool {
+        let mut axis: std::ffi::c_char = 0;
+        // SAFETY: a live scene and a char to write into.
+        let ok = unsafe { sys::ovrig_scene_up_axis(self.raw, &mut axis) };
+        Status::from_raw(ok) == Status::Ok && axis as u8 == b'Z'
     }
 
     fn set_time(&mut self, time: f64) -> Result<()> {
@@ -1875,6 +1941,18 @@ impl Scene for NativeScene {
         filled(empty_str(), |out, capacity, total| {
             // SAFETY: out holds capacity views; total outlives the call.
             unsafe { sys::ovrig_scene_prim_types(self.raw, out, capacity, total) }
+        })
+        .unwrap_or_default()
+        .iter()
+        // SAFETY: the views stay valid until the next call into the scene.
+        .map(|t| unsafe { t.to_string_lossy() })
+        .collect()
+    }
+
+    fn allowed_tokens(&mut self, attribute: PathId) -> Vec<String> {
+        filled(empty_str(), |out, capacity, total| {
+            // SAFETY: out holds capacity views; total outlives the call.
+            unsafe { sys::ovrig_scene_allowed_tokens(self.raw, attribute.0, out, capacity, total) }
         })
         .unwrap_or_default()
         .iter()

@@ -115,6 +115,8 @@ pub fn builtin() -> Vec<Workspace> {
                 "deformer_toggles",
                 "weights",
                 "subsets",
+                "wrap",
+                "touch_groups",
                 "shape_editor",
                 "profiler",
                 "layer_stack",
@@ -197,6 +199,20 @@ pub struct Host {
     workspaces: Vec<Workspace>,
     tools: Vec<Box<dyn Tool>>,
     index: MoverSpaceIndex,
+}
+
+/// Which turn a tool gets at a gesture: a modal panel first, then a list
+/// dropped open over the other panels, then a panel in front, then the rest.
+fn gesture_rank(tool: &dyn Tool) -> usize {
+    if tool.modal() {
+        0
+    } else if tool.over() {
+        1
+    } else if tool.front() {
+        2
+    } else {
+        3
+    }
 }
 
 impl Host {
@@ -526,19 +542,16 @@ impl Host {
                         }
                         ctx.session.over_handle = over;
                     }
-                    // A modal panel comes before every other tool, and a
-                    // panel in front before the rest.
+                    // A modal panel comes before every other tool, a list
+                    // dropped over the panels next, then a panel in front,
+                    // then the rest.
                     let mut taken = false;
-                    for rank in [0, 1, 2] {
+                    for rank in [0, 1, 2, 3] {
                         for tool in self
                             .tools
                             .iter_mut()
                             .filter(|t| active.tools.contains(&t.info().id))
-                            .filter(|t| match (t.modal(), t.front()) {
-                                (true, _) => rank == 0,
-                                (false, true) => rank == 1,
-                                (false, false) => rank == 2,
-                            })
+                            .filter(|t| gesture_rank(t.as_ref()) == rank)
                         {
                             if !taken && tool.on_gesture(&mut ctx, &gesture)? {
                                 taken = true;
@@ -1186,12 +1199,19 @@ mod tests {
         };
         assert_eq!(
             labels(&host, &session),
-            ["Subsets", "Operators on Body", "skin", "bulge", "smooth"]
+            [
+                "Subsets",
+                "Touch groups",
+                "Operators on Body",
+                "skin",
+                "bulge",
+                "smooth"
+            ]
         );
         // A tap on the blend shape operator opens it: its tools, and no
         // one else's.
         let view = ViewState::default();
-        let bulge = host.menu_rows(&session)[3].id.clone();
+        let bulge = host.menu_rows(&session)[4].id.clone();
         host.dispatch(
             vec![ViewportEvent::MenuChosen(bulge)],
             &mut session,
@@ -1205,6 +1225,7 @@ mod tests {
             labels(&host, &session),
             [
                 "Subsets",
+                "Touch groups",
                 "Operators on Body",
                 "skin",
                 "bulge",
@@ -1215,9 +1236,9 @@ mod tests {
             ]
         );
         let rows = host.menu_rows(&session);
-        assert!(rows[4].sub && rows[5].sub && rows[6].sub && !rows[7].sub);
-        assert_eq!(rows[3].open, Some(true));
-        assert_eq!(rows[2].open, Some(false));
+        assert!(rows[5].sub && rows[6].sub && rows[7].sub && !rows[8].sub);
+        assert_eq!(rows[4].open, Some(true));
+        assert_eq!(rows[3].open, Some(false));
     }
 
     #[test]

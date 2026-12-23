@@ -354,6 +354,7 @@ impl App {
         let timeline = Timeline::new(timeline_rect(width, height));
         let mut viewport = Viewport::new(renderer, width, view_height);
         viewport.frame_first_pose = options.layer.is_some();
+        viewport.camera.z_up = scene.z_up();
         Ok(App {
             scene,
             flight: None,
@@ -624,6 +625,7 @@ impl App {
             }
         }
         self.authored_before = self.authored_here();
+        self.viewport.camera.z_up = scene.z_up();
         let old = std::mem::replace(&mut self.scene, scene);
         self.authored_away = self.scene.authored();
         // Closing a stage takes a while too.
@@ -1123,8 +1125,38 @@ impl App {
     }
 
     /// Where something on a tool's panel is, for a script to tap there
-    /// ([`ovrig_tools::Tool::target`]).
+    /// ([`ovrig_tools::Tool::target`]); `at` names a point by its fractions
+    /// of the viewport (`at 0.4,0.25`), for a step that goes toward one.
     pub fn target(&mut self, tool: &str, what: &str) -> Option<ovrig_types::Vec2> {
+        if tool == "at" {
+            let (x, y) = what.split_once(',')?;
+            let (width, height) = self.view_size();
+            return Some(ovrig_types::Vec2::new(
+                x.trim().parse::<f32>().ok()? * width as f32,
+                y.trim().parse::<f32>().ok()? * height as f32,
+            ));
+        }
+        if tool == "world" {
+            // A point of the scene where it is on screen now: `X,Y,Z` in
+            // world units, or a control's or joint's path for where its
+            // posed frame is.
+            let point = if what.starts_with('/') {
+                let prim = self.scene.path_id(what).ok()?;
+                ovrig_types::math::translation(self.viewport.view().world.get(&prim)?)
+            } else {
+                let mut parts = what.split(',').map(|p| p.trim().parse::<f64>());
+                let point = [
+                    parts.next()?.ok()?,
+                    parts.next()?.ok()?,
+                    parts.next()?.ok()?,
+                ];
+                if parts.next().is_some() {
+                    return None;
+                }
+                point
+            };
+            return self.viewport.view().project(point);
+        }
         if tool == "menu" {
             return self.viewport.menu_target(what);
         }
@@ -1187,15 +1219,21 @@ impl App {
         self.launch()
     }
 
-    /// Mover prims whose name is `name`, in every rig.
+    /// Mover prims whose name is `name`, in every rig; or, for names joined
+    /// by `/` (`Index/ProxCtrl`), whose path ends with them, as prims made
+    /// from one class share their own names.
     pub fn movers_named(&self, name: &str) -> Vec<ovrig_types::PathId> {
         let mut found = Vec::new();
+        let tail = format!("/{name}");
         for rig in self.scene.rigs() {
             for mover in self.scene.movers(rig) {
-                let named = self
-                    .scene
-                    .path_text(mover.prim)
-                    .is_ok_and(|path| path.rsplit('/').next() == Some(name));
+                let named = self.scene.path_text(mover.prim).is_ok_and(|path| {
+                    if name.contains('/') {
+                        path.ends_with(&tail)
+                    } else {
+                        path.rsplit('/').next() == Some(name)
+                    }
+                });
                 if named && !found.contains(&mover.prim) {
                     found.push(mover.prim);
                 }
@@ -1204,9 +1242,20 @@ impl App {
         found
     }
 
-    /// The world position of the first mover named `name`, from the newest
-    /// published pose.
+    /// The world position of the first mover named `name`, or of the prim
+    /// at `name` when that is a path, from the newest published pose: a
+    /// path names what a rig moves without being a mover, like a joint a
+    /// constraint drives.
     pub fn probe(&self, name: &str) -> Option<[f64; 3]> {
+        if name.starts_with('/') {
+            let world = self
+                .viewport
+                .view()
+                .world
+                .iter()
+                .find_map(|(id, m)| (self.scene.path_text(*id).ok()? == name).then_some(*m))?;
+            return Some(ovrig_types::math::translation(&world));
+        }
         let prim = *self.movers_named(name).first()?;
         let world = match self.scene.control_frame(prim) {
             Ok(frame) => frame.world,
@@ -1685,6 +1734,48 @@ mod tests {
     }
 
     #[test]
+    fn a_point_is_named_by_its_fractions_of_the_viewport() {
+        let mut app = null_app("animate");
+        let (width, height) = app.view_size();
+        assert_eq!(
+            app.target("at", "0.5,0.25"),
+            Some(ovrig_types::Vec2::new(
+                width as f32 * 0.5,
+                height as f32 * 0.25
+            ))
+        );
+        assert_eq!(app.target("at", "0.5"), None);
+        assert_eq!(app.target("at", "half,0.25"), None);
+    }
+
+    #[test]
+    fn a_world_point_is_named_where_the_camera_shows_it() {
+        let mut app = null_app("animate");
+        app.frame(0.0, 1.0 / 60.0).unwrap();
+        let view = app.viewport.view().clone();
+        let centre = ovrig_types::Vec2::new(
+            (view.rect.min.x + view.rect.max.x) * 0.5,
+            (view.rect.min.y + view.rect.max.y) * 0.5,
+        );
+        let (from, ahead) = view.ray(centre);
+        let point = [
+            from[0] + ahead[0] * 5.0,
+            from[1] + ahead[1] * 5.0,
+            from[2] + ahead[2] * 5.0,
+        ];
+        let at = app
+            .target("world", &format!("{},{},{}", point[0], point[1], point[2]))
+            .expect("a point ahead of the camera is on screen");
+        assert!(
+            (at.x - centre.x).abs() < 1.0 && (at.y - centre.y).abs() < 1.0,
+            "{at:?}"
+        );
+        assert_eq!(app.target("world", "1,2"), None);
+        assert_eq!(app.target("world", "1,2,3,4"), None);
+        assert_eq!(app.target("world", "/No/Such/Prim"), None);
+    }
+
+    #[test]
     fn input_while_a_commit_has_the_scene_is_held_and_played_when_it_is_back() {
         let mut app = null_app("animate");
         let hand = app.scene.path_id("/Rig/Arm_L/hand_ctl").unwrap();
@@ -1981,24 +2072,26 @@ mod tests {
         assert!(!menu.contains("header=Tools"), "{menu}");
         assert!(
             menu.contains(
-                " row=Subsets:none header=Operators_on_Body row=skin:Matrix:on:shut \
-                 row=bulge:BlendShape:off:shut"
+                " row=Subsets:none row=Touch_groups:none header=Operators_on_Body \
+                 row=skin:Matrix:on:shut row=bulge:BlendShape:off:shut"
             ),
             "{menu}"
         );
 
         // The wheel over the open menu moves its list, not the camera.
         let eye = app.viewport.camera;
-        assert!(menu.contains(" rows=5 lines=5 top=0 shown=5 "), "{menu}");
+        assert!(menu.contains(" rows=6 lines=6 top=0 shown=6 "), "{menu}");
         app.scroll(-1.0).unwrap();
         assert_eq!(app.viewport.camera, eye);
 
-        // The skin's row is the third line, under the mesh's own row and
-        // the operators' title: its label selects the
+        // The skin's row is the fourth line, under the mesh's own rows
+        // (Subsets and Touch groups; no Wrap row: the body has no wrap
+        // mover) and the operators' title:
+        // its label selects the
         // operator and opens it on its tools, its dot turns it off, and
         // the menu stays up for both.
         let skin = app.scene.path_id("/Rig/Deform/skin").unwrap();
-        let row = list_line(&app, 2, 0.5);
+        let row = list_line(&app, 3, 0.5);
         tap(&mut app, row).unwrap();
         assert_eq!(app.session.selection.items(), &[skin]);
         assert!(app.viewport.menu_open());
@@ -2007,7 +2100,7 @@ mod tests {
             menu.contains(" row=skin:Matrix:on:open sub=Weights row=bulge"),
             "{menu}"
         );
-        let dot = list_line(&app, 2, 0.06);
+        let dot = list_line(&app, 3, 0.06);
         tap(&mut app, dot).unwrap();
         let menu = app.viewport.describe_menu();
         assert!(menu.contains(" row=skin:Matrix:off:open "), "{menu}");
@@ -2042,6 +2135,108 @@ mod tests {
     }
 
     #[test]
+    fn touch_groups_open_from_a_meshs_menu_and_a_tap_gives_the_part_to_a_control() {
+        let (mut app, body) = app_over_the_body("rig.rig");
+        open_menu(&mut app, ovrig_types::Vec2::new(640.0, 200.0));
+        let row = list_line(&app, 1, 0.5);
+        tap(&mut app, row).unwrap();
+        app.frame(0.1, 0.1).unwrap();
+        let said = app.host.describe("touch_groups").unwrap();
+        assert!(said.starts_with("open=yes current="), "{said}");
+        let current = said
+            .split(' ')
+            .find_map(|w| w.strip_prefix("current="))
+            .unwrap()
+            .to_string();
+        // A tap on the model, away from the panel, lands on the body.
+        app.viewport.close_menu();
+        tap(&mut app, ovrig_types::Vec2::new(200.0, 600.0)).unwrap();
+        app.frame(0.15, 0.05).unwrap();
+        app.wait_for_commits().unwrap();
+        app.frame(0.2, 0.1).unwrap();
+        let mine: Vec<_> = app
+            .scene
+            .touch_regions()
+            .into_iter()
+            .filter(|r| r.mesh == body)
+            .collect();
+        assert_eq!(
+            mine.len(),
+            1,
+            "{}",
+            app.host.describe("touch_groups").unwrap()
+        );
+        let control = app.scene.path_text(mine[0].control).unwrap();
+        assert!(control.ends_with(&format!("/{current}")), "{control}");
+        assert_eq!(app.session.history.undo_depth(), 1);
+    }
+
+    #[test]
+    fn the_edits_list_takes_a_tap_before_the_subsets_panel_it_covers() {
+        let (mut app, body) = app_over_the_body("rig.rig");
+        app.session
+            .selection
+            .apply(ovrig_core::SelectMode::Replace, &[body]);
+        app.command("subsets.open").unwrap();
+        app.frame(0.1, 0.1).unwrap();
+        let pane = app.viewport.rect;
+        let at = |app: &mut App, tool: &str, what: &str| {
+            app.host
+                .target(tool, pane, what)
+                .unwrap_or_else(|| panic!("{tool} has no {what}"))
+        };
+        // Where the list's anim.usda row drops, from a first look at it.
+        let badge = at(&mut app, "layer_stack", "badge");
+        tap(&mut app, badge).unwrap();
+        app.frame(0.2, 0.1).unwrap();
+        let row = at(&mut app, "layer_stack", "pick:anim.usda");
+        std::thread::sleep(std::time::Duration::from_millis(600));
+        tap(&mut app, badge).unwrap();
+        app.frame(0.3, 0.1).unwrap();
+        let said = app.host.describe("layer_stack").unwrap();
+        assert!(said.contains("picker=none"), "{said}");
+        // Drag the Subsets panel by its header so its Texture and Wire
+        // buttons sit under that row, as lesson 4 has it.
+        let header = at(&mut app, "subsets", "header");
+        let texture = at(&mut app, "subsets", "texture");
+        let to = ovrig_types::Vec2::new(header.x + row.x - texture.x, header.y + row.y - texture.y);
+        for (phase, t, f) in [
+            (PointerPhase::Down, 0.4, 0.0),
+            (PointerPhase::Move, 0.45, 0.5),
+            (PointerPhase::Move, 0.5, 1.0),
+            (PointerPhase::Up, 0.55, 1.0),
+        ] {
+            let x = header.x + (to.x - header.x) * f;
+            let y = header.y + (to.y - header.y) * f;
+            app.pointer(&PointerSample::new(PointerDevice::Mouse, phase, 0, t, x, y))
+                .unwrap();
+        }
+        app.frame(0.6, 0.1).unwrap();
+        let near = |p: ovrig_types::Vec2| (p.x - row.x).abs() < 80.0 && (p.y - row.y).abs() < 12.0;
+        assert!(
+            near(at(&mut app, "subsets", "texture")) || near(at(&mut app, "subsets", "wire")),
+            "the panel's buttons are under the row"
+        );
+        let panel = app.host.describe("subsets").unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(600));
+        tap(&mut app, badge).unwrap();
+        app.frame(0.7, 0.1).unwrap();
+        assert_eq!(at(&mut app, "layer_stack", "pick:anim.usda"), row);
+        tap(&mut app, row).unwrap();
+        app.frame(0.8, 0.1).unwrap();
+        let said = app.host.describe("layer_stack").unwrap();
+        assert!(
+            said.contains("target=anim.usda") && said.contains("picker=none"),
+            "{said}"
+        );
+        assert_eq!(
+            app.host.describe("subsets").unwrap(),
+            panel,
+            "the panel under the list took nothing"
+        );
+    }
+
+    #[test]
     fn a_menu_on_a_selected_operators_own_mesh_leaves_the_operator_selected() {
         use ovrig_core::SelectMode;
         let (mut app, body) = app_over_the_body("rig.rig");
@@ -2054,7 +2249,7 @@ mod tests {
         assert!(menu.starts_with("open title=skin_on_Body "), "{menu}");
         // The menu is the mesh's all the same.
         assert!(
-            menu.contains(" row=Subsets:none header=Operators_on_Body "),
+            menu.contains(" row=Subsets:none row=Touch_groups:none header=Operators_on_Body "),
             "{menu}"
         );
         // Anything else selected gives way to the mesh, as before.
@@ -2424,7 +2619,17 @@ mod tests {
         assert!(ledger.check(&mut app, &selected(&[])).is_err());
         // The demo scene draws nothing, so nothing is framed.
         assert!(ledger.check(&mut app, &Check::Framed).is_err());
-        assert_eq!(ledger.failed, 7);
+        // The hand mirrors itself only as far as it is from x = 0.
+        let mirror = |tolerance| Check::Mirror {
+            name: "hand_ctl".into(),
+            mirror: "hand_ctl".into(),
+            tolerance,
+        };
+        let gap = 2.0 * hand_at[0].abs();
+        assert!(gap > 0.01, "the demo hand sits off x = 0");
+        assert!(ledger.check(&mut app, &mirror(gap + 1e-9)).is_ok());
+        assert!(ledger.check(&mut app, &mirror(gap * 0.5)).is_err());
+        assert_eq!(ledger.failed, 8);
     }
 
     #[test]

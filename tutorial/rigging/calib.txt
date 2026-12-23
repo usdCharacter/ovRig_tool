@@ -1,0 +1,78 @@
+# Calibration for the rigging storyboards, in a 1600x900 window.
+#
+# Points are fractions of the viewport (0..1 from its top left). In Rig:
+# Graph the node graph fills the left of the viewport, about x 0 to 0.55;
+# the outliner is docked on the right.
+#
+# The lessons find nearly everything by name: nodes, pins, breadcrumbs,
+# outliner rows and values, menu wedges, the Subsets panel and points on
+# the arm (`world X,Y,Z`). Only the empty spots where a new node goes, or a
+# marking menu opens, are measured here. All of these are first guesses:
+# run the lessons once without recording and move any spot that lands on a
+# node or a panel. A spot only has to be empty when its step runs.
+
+# Inside a folder with a single chain (lessons 1 and 2): a control, its
+# constraint, its joint, and the rig root. The viewport is the window less
+# its 14 px title strip and the 96 px timeline: 1600x790, so y = px / 790.
+# With the graph zoomed to 121% (ZOOM_AT, lesson 1), the control and the
+# joint folded to their titles and the constraint's inputs folded, both
+# ends of every wire sit whole in the pane, clear of the breadcrumbs and
+# the minimap: the graph's own seen: check says so at each wire.
+NODE_A = 0.2213 0.6038      # new control (354, 477 px)
+NODE_B = 0.0375 0.1519      # its parent constraint (60, 120 px)
+NODE_C = 0.36 0.5114        # the joint brought in (576, 404 px)
+NODE_D = 0.10 0.60          # the rig root, inside CyborgArm
+
+# Lesson 1 scrolls in two notches here, inside Rig; the zoom carries into
+# every control entered after.
+ZOOM_AT = 0.275 0.5063
+
+# Lesson 2, the fingers. The Finger class goes in Rig at CLASS_AT, below
+# the shoulder's nodes and left of the minimap. Inside the class and each
+# of its controls, the constraint at NODE_B, the control above and right
+# of it; a finger made from the class opens on the class's view, so its
+# nodes stand at the same spots, and its joint is brought in at
+# FINGER_JOINT, below and right. A finger joint brought in as a guest
+# shows where it lives under its name ("Xform in Thumb_Metacarpal/
+# Thumb_Proximal"), so the deepest are up to 388 px wide at 121%: at
+# FINGER_JOINT the widest ends at 828 px, inside the pane's clear edge at
+# 846 and above the minimap. With the control up top, neither drag runs
+# under the other node.
+CLASS_AT = 0.10 0.82            # (160, 648 px)
+FINGER_CTRL = 0.2625 0.1899     # (420, 150 px)
+FINGER_JOINT = 0.275 0.7468     # (440, 590 px)
+# Inside WristCtrl, the five fingers made from the class, in a column, each
+# 58 px tall at 121% (a title and "instance of Finger" under it).
+FINGER_1 = 0.10 0.15            # (160, 118 px)
+FINGER_2 = 0.10 0.27            # (160, 213 px)
+FINGER_3 = 0.10 0.39            # (160, 308 px)
+FINGER_4 = 0.10 0.51            # (160, 403 px)
+FINGER_5 = 0.10 0.63            # (160, 498 px)
+
+# Empty space: in the graph (marking menus that switch workspace) and in
+# Rig: Rig's sky, away from the arm and the cords.
+GRAPH_EMPTY = 0.47 0.30      # above the minimap, right of the chain
+VIEW_EMPTY = 0.15 0.10
+# In Rig: Prim and Layer, right of the layer tree (x 16 to 316 px), above
+# the New layer form under it and the Arcs panel at the bottom left, and
+# left of the outliner docked on the right: the marking menu for Layers,
+# Arcs and Add transform opens here (480, 79 px). In lesson 8 it is also
+# where the menu opens once the shot holds two arms, so it must stay off
+# both of them.
+LAYER_EMPTY = 0.30 0.10
+
+# Lesson 4, movers two and three: F frames the new mover at 100%, its
+# inputs folded; an Alt-drag from PAN_SIDE_FROM to PAN_SIDE_TO slides it
+# left, and the guest control is brought in at GUEST, just right of and
+# below the mover's transform pin.
+PAN_SIDE_FROM = 0.4375 0.5063
+PAN_SIDE_TO = 0.2938 0.5063
+GUEST = 0.2432 0.6411
+
+# The Subsets panel's radius: each of six drags pulls this far across
+# (fractions of the viewport). One pixel is the scene's diagonal x 0.0005,
+# so for a 2 m scene 0.0045 is about 7 px, and six of them make a radius
+# near 4.5 cm. Lesson 3 wants a radius that takes the last two or three
+# rows of a cord's end (rows are 2 cm apart) and no other cord: read the
+# panel's radius in the calibration run and scale this to make it 0.045.
+RADIUS_STEP = 0.0045 0

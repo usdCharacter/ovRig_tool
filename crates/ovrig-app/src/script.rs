@@ -37,13 +37,29 @@
 //! workspace rig.rig       # the workspace ring's item: command workspace.rig.rig
 //! resize 1200 700         # ask the window system for a new size
 //! report                  # print the selection and the time
-//! probe L_Hand            # print a mover's world position
+//! probe L_Hand            # print a mover's world position, or a moved prim's by path
 //! value L_Arm avars:ikfk  # print an attribute of a mover, or of a prim by path
 //! select L_Hand R_Hand    # set the selection by mover name (setup, not input)
-//! save shot.ppm           # save the window as the presenter shows it
+//! save shot.ppm           # save the window as the presenter shows it;
+//!                         # the line it prints ends with where the pointer
+//!                         # was, as fractions, and whether a button held
 //! tap file row:shot.usda  # press and release on something a tool's panel
 //!                         # names: the file browser's rows, `up`, `places`,
 //!                         # `address`, `name`, `save`, `close`, `answer:0`
+//! tap outliner value:Elbow.rest:tz  # ... the outliner's `row:`, `arrow:`
+//!                         # and `attrs:` of a prim by name, and the value
+//!                         # (`value:`) or Set Type (`settype:`) of a
+//!                         # property shown under it, and a word under the
+//!                         # open chooser of a token's value (`choice:Z`)
+//! tap outliner row:Wrist shift  # ... with keys held (shift, ctrl, alt):
+//!                         # Shift adds the row to the selection
+//! tap noodles node:ElbowCtrl  # ... the graph's node titles, the ports of
+//!                         # a row by pin name (`in:Blend.sourceWeights`,
+//!                         # `out:ElbowParent.rigExec:moves`) and
+//!                         # breadcrumbs (`crumb:Rig`)
+//! doubletap noodles title:Control1  # two taps on one thing in the same
+//!                         # frame, as a double click: on a graph node's
+//!                         # title bar (`title:`) it opens the rename field
 //! tap menu wedge:file     # ... or the open marking menu: a wedge of its
 //!                         # ring by id, `row:Label` in its list and
 //!                         # `dot:Label` for that row's dot
@@ -55,6 +71,21 @@
 //! pull weights field:strength -0.05 0  # a drag from something a panel
 //!                         # names, by fractions of the viewport
 //! pull weights field:strength -0.05 0 30  # ... in 30 steps
+//! pull noodles out:ElbowParent.rigExec:sources to node:ElbowCtrl 20
+//!                         # ... or from one named thing to another, in
+//!                         # 20 steps (12 with no count)
+//! hoverto noodles node:ElbowCtrl 0.25  # hover a quarter of the way from
+//!                         # where the pointer is to a named thing (all
+//!                         # the way with no part)
+//! dragto noodles node:ElbowCtrl 0.5  # ... moving with the button held
+//! hoverto at 0.4,0.25 0.5 # ... toward a point, by fractions of the viewport
+//! hoverto world -0.3,0,1 # ... toward a point of the scene where the camera
+//!                         # shows it, or a control's or joint's path
+//! menuon world -0.3,0,1   # the marking menu opened on a named thing and
+//!                         # pinned, as `menu X Y` does at a point
+//! presson noodles out:ElbowParent.rigExec:moves  # the button goes down
+//! releaseon noodles node:Elbow  # ... and comes up, on named things; so
+//!                         # a drag is drawn a frame at a time
 //! scratch $TMP/ovrig_x    # make an empty directory, under the system's
 //!                         # temporary directory and nowhere else
 //! copy a.usda $TMP/ovrig_x/a.usda  # copy a file into such a directory
@@ -99,6 +130,8 @@
 //! expect heat on                       # a field is drawn (`off`: none is)
 //! expect at Wrist 3.46 16 0            # a mover's world position, within 0.001
 //! expect at Wrist 3.46 16 0 0.01       # ... within 0.01
+//! expect mirror R/Wrist L/Wrist 0.002  # the second mover is where the first
+//!                                      # is, mirrored across x = 0
 //! expect value L_Arm avars:ikfk 1      # an attribute's value, within 0.001
 //! expect value L_Arm avars:ikfk 1 0.1  # ... within 0.1
 //! expect selected L_ArmIK              # the selection, by prim name, in order
@@ -179,6 +212,16 @@ pub enum Check {
         name: String,
         /// Where it should be.
         position: math::Vec3,
+        /// How far off it may be.
+        tolerance: f64,
+    },
+    /// The second mover is at the first's world position with x negated,
+    /// within the tolerance: a copy mirrored across the plane x = 0.
+    Mirror {
+        /// The mover on one side.
+        name: String,
+        /// The mover that mirrors it.
+        mirror: String,
         /// How far off it may be.
         tolerance: f64,
     },
@@ -465,6 +508,26 @@ impl Ledger {
                     ))
                 }
             }
+            Check::Mirror {
+                name,
+                mirror,
+                tolerance,
+            } => {
+                let one = app.probe(name).ok_or(format!("no mover named {name}"))?;
+                let other = app
+                    .probe(mirror)
+                    .ok_or(format!("no mover named {mirror}"))?;
+                let far = math::length(math::sub(other, [-one[0], one[1], one[2]]));
+                let [x, y, z] = other;
+                if far <= *tolerance {
+                    Ok(format!("{mirror} at {x:.4} {y:.4} {z:.4} mirrors {name}"))
+                } else {
+                    Err(format!(
+                        "{mirror} is at {x:.4} {y:.4} {z:.4}, {far:.5} from the mirror of {name} at {:.4} {:.4} {:.4}",
+                        one[0], one[1], one[2]
+                    ))
+                }
+            }
             Check::Value {
                 prim,
                 attribute,
@@ -724,6 +787,25 @@ pub enum Step {
     /// A mouse sample on something a tool's panel names: the tool's id,
     /// the tool's name for it, and down or up.
     TapOn(String, String, PointerPhase),
+    /// [`Step::TapOn`] with keys held: Shift adds a row to the selection,
+    /// Ctrl toggles it.
+    TapWith(String, String, PointerPhase, Modifiers),
+    /// A right-button sample on something a tool names, which opens the
+    /// marking menu there: the tool's id, its name for it, and down or up.
+    MenuOn(String, String, PointerPhase),
+    /// A mouse sample part of the way from where the pointer is to
+    /// something a tool's panel names: the tool's id, its name for the
+    /// thing, the phase, and how far along, 1 landing on it.
+    Toward {
+        /// The tool's id.
+        tool: String,
+        /// The tool's name for what the pointer goes toward.
+        what: String,
+        /// Hover, or a move with the button held.
+        phase: PointerPhase,
+        /// The part of the way to go, from 0 to 1.
+        by: f32,
+    },
     /// A mouse sample of a drag that began on something a tool's panel
     /// names: this far from where it began, as fractions of the viewport.
     PullOn {
@@ -1022,8 +1104,111 @@ fn parse_line(line: &str, steps: &mut Vec<Step>) -> Result<(), String> {
                 }
                 steps.push(Step::Wait);
             }
+            [tool, what, ..] => {
+                let held = modifiers(3)?;
+                for phase in [PointerPhase::Down, PointerPhase::Up] {
+                    steps.push(Step::TapWith(tool.into(), what.into(), phase, held));
+                }
+                steps.push(Step::Wait);
+            }
             _ => return Err("tap needs a tool and what to tap on it".into()),
         },
+        // Both taps play in one frame, so they come well inside any tool's
+        // double-tap time however slowly frames are drawn.
+        "doubletap" => match words[1..] {
+            [tool, what] => {
+                steps.push(Step::Together(4));
+                for _ in 0..2 {
+                    for phase in [PointerPhase::Down, PointerPhase::Up] {
+                        steps.push(Step::TapOn(tool.into(), what.into(), phase));
+                    }
+                }
+                steps.push(Step::Wait);
+            }
+            _ => return Err("doubletap needs a tool and what to tap on it".into()),
+        },
+        "hoverto" | "dragto" => {
+            let (Some(tool), Some(what)) = (words.get(1), words.get(2)) else {
+                return Err(format!(
+                    "{} needs a tool and what to go toward on it",
+                    words[0]
+                ));
+            };
+            let by = match words.get(3) {
+                Some(word) => word
+                    .parse::<f32>()
+                    .ok()
+                    .filter(|by| (0.0..=1.0).contains(by))
+                    .ok_or_else(|| format!("not a part of the way, from 0 to 1: {word}"))?,
+                None => 1.0,
+            };
+            steps.push(Step::Toward {
+                tool: tool.to_string(),
+                what: what.to_string(),
+                phase: if words[0] == "hoverto" {
+                    PointerPhase::Hover
+                } else {
+                    PointerPhase::Move
+                },
+                by,
+            });
+        }
+        "menuon" => match words[1..] {
+            // The menu opened and let go on the spot, which pins it, on a
+            // named thing: a mesh's point (`world`) or a graph node.
+            [tool, what] => {
+                steps.push(Step::MenuOn(tool.into(), what.into(), PointerPhase::Down));
+                steps.push(Step::Wait);
+                steps.push(Step::MenuOn(tool.into(), what.into(), PointerPhase::Up));
+                steps.push(Step::Wait);
+            }
+            _ => return Err("menuon needs a tool and what on it".into()),
+        },
+        "presson" | "releaseon" => match words[1..] {
+            [tool, what] => {
+                if words[0] == "presson" {
+                    steps.push(Step::TapOn(tool.into(), what.into(), PointerPhase::Down));
+                } else {
+                    steps.push(Step::TapOn(tool.into(), what.into(), PointerPhase::Up));
+                    steps.push(Step::Wait);
+                }
+            }
+            _ => return Err(format!("{} needs a tool and what on it", words[0])),
+        },
+        "pull" if words.get(3) == Some(&"to") => {
+            let (Some(tool), Some(what), Some(to)) = (words.get(1), words.get(2), words.get(4))
+            else {
+                return Err("pull ... to needs a tool, where to begin and where to end".into());
+            };
+            let count = match words.get(5) {
+                Some(word) => word
+                    .parse::<u32>()
+                    .map_err(|_| format!("not a count of steps: {word}"))?
+                    .max(1),
+                None => DRAG_STEPS,
+            };
+            steps.push(Step::TapOn(
+                tool.to_string(),
+                what.to_string(),
+                PointerPhase::Down,
+            ));
+            // Each move goes its share of what is left, so the drag runs
+            // straight and lands on the end even as the pointer goes.
+            for i in 0..count {
+                steps.push(Step::Toward {
+                    tool: tool.to_string(),
+                    what: to.to_string(),
+                    phase: PointerPhase::Move,
+                    by: 1.0 / (count - i) as f32,
+                });
+            }
+            steps.push(Step::TapOn(
+                tool.to_string(),
+                to.to_string(),
+                PointerPhase::Up,
+            ));
+            steps.push(Step::Wait);
+        }
         "pull" => {
             let (Some(tool), Some(what)) = (words.get(1), words.get(2)) else {
                 return Err("pull needs a tool, what to pull on it and how far".into());
@@ -1107,6 +1292,14 @@ fn expectation(words: &[&str]) -> Result<Check, String> {
         ["at", name, x, y, z, rest @ ..] if rest.len() <= 1 => Ok(Check::At {
             name: name.to_string(),
             position: [number(x)?, number(y)?, number(z)?],
+            tolerance: match rest.first() {
+                Some(word) => number(word)?,
+                None => 1e-3,
+            },
+        }),
+        ["mirror", name, mirror, rest @ ..] if rest.len() <= 1 => Ok(Check::Mirror {
+            name: name.to_string(),
+            mirror: mirror.to_string(),
             tolerance: match rest.first() {
                 Some(word) => number(word)?,
                 None => 1e-3,
@@ -1323,6 +1516,22 @@ mod tests {
             ]
         );
         assert_eq!(
+            parse("expect mirror R/w L/w\nexpect mirror R/w L/w 0.01").unwrap(),
+            vec![
+                Step::Expect(Check::Mirror {
+                    name: "R/w".into(),
+                    mirror: "L/w".into(),
+                    tolerance: 1e-3
+                }),
+                Step::Expect(Check::Mirror {
+                    name: "R/w".into(),
+                    mirror: "L/w".into(),
+                    tolerance: 0.01
+                }),
+            ]
+        );
+        assert!(parse("expect mirror R/w").is_err());
+        assert_eq!(
             parse("expect at w 1 2 3\nexpect at w 1 2 3 0.5").unwrap(),
             vec![
                 Step::Expect(Check::At {
@@ -1443,6 +1652,90 @@ mod tests {
         );
         assert!(parse("pull weights field:strength").is_err());
         assert!(parse("pull weights field:strength 0.1 0 many").is_err());
+    }
+
+    #[test]
+    fn a_menu_opens_on_a_named_thing_and_stays_pinned() {
+        let steps = parse("menuon world -0.3,0,1").unwrap();
+        assert_eq!(
+            steps,
+            vec![
+                Step::MenuOn("world".into(), "-0.3,0,1".into(), PointerPhase::Down),
+                Step::Wait,
+                Step::MenuOn("world".into(), "-0.3,0,1".into(), PointerPhase::Up),
+                Step::Wait,
+            ]
+        );
+        assert!(parse("menuon world").is_err());
+    }
+
+    #[test]
+    fn a_double_tap_is_two_taps_before_the_next_frame() {
+        let tap = |phase| Step::TapOn("noodles".into(), "title:Control1".into(), phase);
+        assert_eq!(
+            parse("doubletap noodles title:Control1").unwrap(),
+            vec![
+                Step::Together(4),
+                tap(PointerPhase::Down),
+                tap(PointerPhase::Up),
+                tap(PointerPhase::Down),
+                tap(PointerPhase::Up),
+                Step::Wait
+            ]
+        );
+        assert!(parse("doubletap noodles").is_err());
+    }
+
+    #[test]
+    fn a_named_tap_can_hold_keys() {
+        let shift = Modifiers {
+            shift: true,
+            ..Modifiers::default()
+        };
+        let tap = |phase| Step::TapWith("outliner".into(), "row:Wrist".into(), phase, shift);
+        assert_eq!(
+            parse("tap outliner row:Wrist shift").unwrap(),
+            vec![tap(PointerPhase::Down), tap(PointerPhase::Up), Step::Wait]
+        );
+        assert!(parse("tap outliner row:Wrist sideways").is_err());
+    }
+
+    #[test]
+    fn a_drag_between_named_things_goes_its_share_of_the_way_each_frame() {
+        let tap = |what: &str, phase| Step::TapOn("noodles".into(), what.into(), phase);
+        let toward = |phase, by: f32| Step::Toward {
+            tool: "noodles".into(),
+            what: "node:Elbow".into(),
+            phase,
+            by,
+        };
+        assert_eq!(
+            parse("pull noodles out:Aim.rigExec:moves to node:Elbow 3").unwrap(),
+            vec![
+                tap("out:Aim.rigExec:moves", PointerPhase::Down),
+                toward(PointerPhase::Move, 1.0 / 3.0),
+                toward(PointerPhase::Move, 0.5),
+                toward(PointerPhase::Move, 1.0),
+                tap("node:Elbow", PointerPhase::Up),
+                Step::Wait,
+            ]
+        );
+        assert_eq!(
+            parse("hoverto noodles node:Elbow 0.25\ndragto noodles node:Elbow\npresson noodles node:Elbow\nreleaseon noodles node:Elbow")
+                .unwrap(),
+            vec![
+                toward(PointerPhase::Hover, 0.25),
+                toward(PointerPhase::Move, 1.0),
+                tap("node:Elbow", PointerPhase::Down),
+                tap("node:Elbow", PointerPhase::Up),
+                Step::Wait,
+            ]
+        );
+        assert!(parse("hoverto noodles").is_err());
+        assert!(parse("hoverto noodles node:Elbow 2").is_err());
+        assert!(parse("presson noodles").is_err());
+        assert!(parse("pull noodles node:A to").is_err());
+        assert!(parse("pull noodles node:A to node:B many").is_err());
     }
 
     #[test]

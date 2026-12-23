@@ -20,14 +20,21 @@
 //! window's grip carried back onto the place, or closing the window, puts
 //! it back.
 //!
+//! Add transform, on Rig: Prim and Layer's marking menu while a prim is
+//! selected, gives a plain Xform its move, turn and scale: a translate, a
+//! rotateXYZ and a scale, written to the edit target as one undo step at
+//! what the prim has now (0 0 0, 0 0 0 and 1 1 1 for a prim with none), so
+//! the values then show in its properties to be typed. A scale with a
+//! negative number mirrors the prim and all under it.
+//!
 //! Replaces: usdview's prim browser and property browser, as the rig
 //! workspaces used them.
 
 use crate::{Tool, ToolContext, ToolInfo};
 use ovrig_core::{Command, Panel, SelectMode, Session, Transaction};
 use ovrig_input::{Gesture, TextInput};
-use ovrig_overlay::text::{TextField, TextOutcome};
-use ovrig_overlay::{grip, layers, theme};
+use ovrig_overlay::text::{FieldHit, TextField, TextFieldLayout, TextOutcome};
+use ovrig_overlay::{grip, layers, theme, MenuItem};
 use ovrig_scene::Scene;
 use ovrig_types::draw::DrawList;
 use ovrig_types::{
@@ -276,6 +283,7 @@ pub fn hit(panel: Rect, rows: &[Row], top: usize, point: Vec2) -> Option<Hit> {
 pub fn set_type(row: &Row) -> &'static str {
     match row {
         Row::Prim { prim, .. } if !prim.active => "inactive",
+        Row::Prim { prim, .. } if prim.class => "class",
         Row::Prim { prim, .. } if !prim.defined => "over",
         Row::Prim { prim, .. } if prim.instance => "instance",
         Row::Prim { prim, .. } if prim.arcs => "arcs",
@@ -640,6 +648,42 @@ pub fn parse_numbers(text: &str, components: u32) -> std::result::Result<Vec<f64
     }
 }
 
+/// Whether a property's value is a word or words that can be typed: a
+/// token or a string that nothing drives.
+pub fn typed_as_text(property: &PropertyInfo) -> bool {
+    matches!(property.type_name.as_str(), "token" | "string")
+        && !property.relationship
+        && property.links == 0
+}
+
+/// A value's text without the quotes the stage shows it in.
+fn unquoted(value: &str) -> &str {
+    value
+        .strip_prefix('"')
+        .and_then(|rest| rest.strip_suffix('"'))
+        .unwrap_or(value)
+}
+
+/// The word typed into a token or string field: any text when `allowed`
+/// lists nothing, else one of `allowed`, its case forgiven.
+pub fn parse_word(text: &str, allowed: &[String]) -> std::result::Result<String, String> {
+    let word = unquoted(text.trim());
+    if allowed.is_empty() {
+        return Ok(word.to_string());
+    }
+    if let Some(exact) = allowed.iter().find(|a| a.as_str() == word) {
+        return Ok(exact.clone());
+    }
+    let near: Vec<&String> = allowed
+        .iter()
+        .filter(|a| a.eq_ignore_ascii_case(word))
+        .collect();
+    match near.as_slice() {
+        [one] => Ok((*one).clone()),
+        _ => Err(format!("One of: {}", allowed.join(", "))),
+    }
+}
+
 /// Whether a property's value can be scrubbed: a number, or a vector of up
 /// to four, that nothing drives.
 pub fn scrubbable(property: &PropertyInfo) -> bool {
@@ -766,6 +810,12 @@ struct Typing {
     property: PropertyInfo,
     field: TextField,
     note: Option<String>,
+}
+
+/// What a value field's text sets.
+enum Typed {
+    Numbers(Vec<f64>),
+    Word(String),
 }
 
 /// What the rows were read for: the stage as written, the time, the lead
@@ -1134,30 +1184,133 @@ impl Outliner {
         Vec2::new(value - 8.0, (row.max.y).min(pane.max.y - 90.0))
     }
 
+    /// The open value field laid out in `pane`: under its row, lifted so
+    /// a chooser's words stay in the pane.
+    fn field_layout(&self, pane: Rect, typing: &Typing) -> TextFieldLayout {
+        let line = self
+            .rows
+            .iter()
+            .position(|row| {
+                matches!(row, Row::Property { property, .. }
+                    if property.path == typing.property.path)
+            })
+            .map_or(0, |at| at.saturating_sub(self.top));
+        let origin = self.field_origin(pane, line);
+        let layout = typing.field.layout(origin, VALUE + SET);
+        let over = layout.panel.max.y - (pane.max.y - 4.0);
+        if over > 0.0 {
+            typing
+                .field
+                .layout(Vec2::new(origin.x, origin.y - over), VALUE + SET)
+        } else {
+            layout
+        }
+    }
+
+    /// The attributes a value typed into `property` goes to: its own, and,
+    /// when its prim is one of several selected, the attribute of the same
+    /// name and size on each of the others, so a value is set on many
+    /// prims at once, as one undo step.
+    fn alike(ctx: &mut ToolContext<'_>, property: &PropertyInfo) -> Vec<PathId> {
+        let mut attributes = vec![property.path];
+        let selected = ctx.session.selection.items().to_vec();
+        let owner = ctx
+            .scene
+            .path_text(property.path)
+            .ok()
+            .and_then(|text| text.split('.').next().map(str::to_string))
+            .and_then(|prim| ctx.scene.path_id(&prim).ok());
+        let Some(owner) = owner else {
+            return attributes;
+        };
+        if selected.len() < 2 || !selected.contains(&owner) {
+            return attributes;
+        }
+        for prim in selected.into_iter().filter(|prim| *prim != owner) {
+            let same = ctx.scene.properties(prim).into_iter().find(|other| {
+                other.name == property.name
+                    && other.components == property.components
+                    && !other.relationship
+                    && (property.components > 0 || other.type_name == property.type_name)
+            });
+            if let Some(same) = same {
+                attributes.push(same.path);
+            }
+        }
+        attributes
+    }
+
+    /// The field for a token or a string. A token whose schema lists the
+    /// words it takes opens empty, every word under it to tap and the one
+    /// it holds named above; any other opens holding its text.
+    fn chooser(ctx: &mut ToolContext<'_>, property: PropertyInfo) -> Typing {
+        let allowed = if property.type_name == "token" {
+            ctx.scene.allowed_tokens(property.path)
+        } else {
+            Vec::new()
+        };
+        let now = unquoted(&property.value).to_string();
+        let mut field = if allowed.is_empty() {
+            TextField::new(&property.name, &now)
+        } else if now.is_empty() {
+            TextField::new(&property.name, "")
+        } else {
+            TextField::new(&format!("{} (now {now})", property.name), "")
+        };
+        field.shown = field.shown.max(allowed.len());
+        field.set_completions(allowed);
+        Typing {
+            property,
+            field,
+            note: None,
+        }
+    }
+
     fn submit(&mut self, ctx: &mut ToolContext<'_>) -> Result<()> {
         let Some(typing) = self.typing.as_mut() else {
             return Ok(());
         };
-        match parse_numbers(typing.field.text(), typing.property.components) {
-            Err(why) => typing.note = Some(why),
-            Ok(values) => {
-                let label = format!("Set {}", typing.property.name);
-                let property = typing.property.clone();
-                let attribute = property.path;
-                self.typing = None;
-                let time = self.edit_time(&property, ctx.session);
-                ctx.scene.apply(&Transaction {
-                    label: label.clone(),
-                    commands: vec![Command::SetValues {
+        // A word for a token or a string, numbers for anything else.
+        let parsed = if typed_as_text(&typing.property) {
+            parse_word(typing.field.text(), typing.field.completions()).map(Typed::Word)
+        } else {
+            parse_numbers(typing.field.text(), typing.property.components).map(Typed::Numbers)
+        };
+        let value = match parsed {
+            Err(why) => {
+                typing.note = Some(why);
+                return Ok(());
+            }
+            Ok(value) => value,
+        };
+        let property = typing.property.clone();
+        self.typing = None;
+        let time = self.edit_time(&property, ctx.session);
+        let attributes = Self::alike(ctx, &property);
+        let label = if attributes.len() > 1 {
+            format!("Set {} on {} prims", property.name, attributes.len())
+        } else {
+            format!("Set {}", property.name)
+        };
+        ctx.scene.apply(&Transaction {
+            label: label.clone(),
+            commands: attributes
+                .into_iter()
+                .map(|attribute| match &value {
+                    Typed::Numbers(values) => Command::SetValues {
                         attribute,
                         time,
-                        values,
-                    }],
-                })?;
-                ctx.session.history.record(label);
-                self.stamp = None;
-            }
-        }
+                        values: values.clone(),
+                    },
+                    Typed::Word(text) => Command::SetText {
+                        attribute,
+                        text: text.clone(),
+                    },
+                })
+                .collect(),
+        })?;
+        ctx.session.history.record(label);
+        self.stamp = None;
         Ok(())
     }
 
@@ -1547,6 +1700,55 @@ impl Tool for Outliner {
     fn describe(&self) -> Option<String> {
         self.describe_rows()
     }
+
+    fn menu_items(&self, session: &Session) -> Vec<MenuItem> {
+        // Rig: Prim and Layer only: the graph's menu is full.
+        if session.workspace != INFO.workspaces[0] || session.selection.lead().is_none() {
+            return Vec::new();
+        }
+        vec![MenuItem::new("outliner.add_transform", "Add transform")]
+    }
+
+    fn on_command(&mut self, ctx: &mut ToolContext<'_>, command: &str) -> Result<bool> {
+        if command != "outliner.add_transform" {
+            return Ok(false);
+        }
+        let Some(prim) = ctx.session.selection.lead() else {
+            ctx.session.said = Some("Select a prim to give it a transform".into());
+            return Ok(true);
+        };
+        let path = ctx.scene.path_text(prim)?;
+        let mut current = |op: &str, default: [f64; 3]| -> [f64; 3] {
+            ctx.scene
+                .path_id(&format!("{path}.xformOp:{op}"))
+                .ok()
+                .and_then(|id| ctx.scene.attribute_value(id))
+                .and_then(|v| <[f64; 3]>::try_from(v.as_slice()).ok())
+                .unwrap_or(default)
+        };
+        let translate = current("translate", [0.0; 3]);
+        let rotate = current("rotateXYZ", [0.0; 3]);
+        let scale = current("scale", [1.0; 3]);
+        let name = path.rsplit('/').next().unwrap_or(&path).to_string();
+        let label = format!("Add transform to {name}");
+        let applied = ctx.scene.apply(&Transaction {
+            label: label.clone(),
+            commands: vec![Command::SetXform {
+                prim,
+                translate,
+                rotate,
+                scale,
+            }],
+        });
+        match applied {
+            Ok(_) => {
+                ctx.session.history.record(label);
+                self.stamp = None;
+            }
+            Err(error) => ctx.session.said = Some(error.message),
+        }
+        Ok(true)
+    }
 }
 
 impl Outliner {
@@ -1564,26 +1766,109 @@ impl Outliner {
     }
 
     /// Where something on the panel laid out in `pane` is: `grip`, the
-    /// docked panel's grip, or `row:NAME` for a prim's row on show.
+    /// docked panel's grip; `row:NAME` for a prim's row on show,
+    /// `arrow:NAME` for the arrow that opens it and `attrs:NAME` for the
+    /// toggle that shows its properties; `value:NAME.PROPERTY` for the
+    /// value of a property shown under that prim's row and
+    /// `settype:NAME.PROPERTY` for its Set Type, which switches its edits
+    /// between keys and the default; `choice:WORD` for a word under the
+    /// open chooser of a token's value. The row is scrolled into view first.
     fn find(&mut self, pane: Rect, what: &str) -> Option<Vec2> {
         let panel = self.panel(pane);
         if what == "grip" {
             return (!self.undocked).then(|| grip::pill(panel_rect(pane)));
         }
-        let name = what.strip_prefix("row:")?;
-        let index = self
-            .rows
-            .iter()
-            .position(|row| matches!(row, Row::Prim { prim, .. } if prim.name == name))?;
+        let (kind, rest) = what.split_once(':')?;
+        if kind == "choice" {
+            // A word under the open chooser.
+            let typing = self.typing.as_ref()?;
+            let index = typing.field.completions().iter().position(|w| w == rest)?;
+            let layout = self.field_layout(pane, typing);
+            let (_, row) = layout.suggestions.iter().find(|(i, _)| *i == index)?;
+            return Some(Vec2::new(
+                (row.min.x + row.max.x) / 2.0,
+                (row.min.y + row.max.y) / 2.0,
+            ));
+        }
+        let (name, property) = match kind {
+            "value" | "settype" => {
+                let (name, property) = rest.split_once('.')?;
+                (name, Some(property))
+            }
+            "row" | "arrow" | "attrs" | "check" => (rest, None),
+            _ => return None,
+        };
+        let prim = self.prim_row(name)?;
+        let index = match property {
+            None => prim,
+            Some(property) => {
+                // A prim's shown properties come right under its row.
+                self.rows[prim + 1..]
+                    .iter()
+                    .take_while(|row| matches!(row, Row::Property { .. }))
+                    .position(|row| {
+                        matches!(row, Row::Property { property: p, .. } if p.name == property)
+                    })
+                    .map(|offset| prim + 1 + offset)?
+            }
+        };
         let room = room(panel);
         if index < self.top || index >= self.top + room {
             self.top = index.saturating_sub(room / 3);
         }
         let row = row_rect(panel, index - self.top);
-        Some(Vec2::new(
-            columns(panel).0 - 60.0,
-            (row.min.y + row.max.y) / 2.0,
-        ))
+        let y = (row.min.y + row.max.y) / 2.0;
+        let (value, set, set_end) = columns(panel);
+        let x = match (kind, &self.rows[index]) {
+            ("arrow", Row::Prim { depth, prim, .. }) if prim.children > 0 => {
+                arrow_x(panel, *depth) + 6.0
+            }
+            ("arrow", _) => return None,
+            ("attrs", _) => toggle_x(panel) + TOGGLE / 2.0,
+            // The box that switches the prim on and off.
+            ("check", _) => panel.min.x + CHECK / 2.0,
+            ("value", _) => value + VALUE / 2.0,
+            ("settype", _) => (set + set_end) / 2.0,
+            _ => value - 60.0,
+        };
+        Some(Vec2::new(x, y))
+    }
+
+    /// The row of the first prim shown with this name, or, for names
+    /// joined by `/` (`Index/ProxCtrl`), of the first prim with the last
+    /// name whose shown parents have the names before it: several prims
+    /// made from one class share their names.
+    fn prim_row(&self, name: &str) -> Option<usize> {
+        let mut names = name.split('/');
+        let first = names.next()?;
+        let rest: Vec<&str> = names.collect();
+        'start: for (start, row) in self.rows.iter().enumerate() {
+            let Row::Prim { prim, depth, .. } = row else {
+                continue;
+            };
+            if prim.name != first {
+                continue;
+            }
+            let (mut at, mut depth) = (start, *depth);
+            for want in &rest {
+                let below = self.rows[at + 1..]
+                    .iter()
+                    .take_while(|row| row.depth() > depth)
+                    .position(|row| {
+                        matches!(row, Row::Prim { prim, depth: d, .. }
+                            if *d == depth + 1 && prim.name == *want)
+                    });
+                match below {
+                    Some(offset) => {
+                        at += 1 + offset;
+                        depth += 1;
+                    }
+                    None => continue 'start,
+                }
+            }
+            return Some(at);
+        }
+        None
     }
 
     /// A gesture on the panel, laid out in `ctx.view.rect`: the viewport,
@@ -1688,21 +1973,26 @@ impl Outliner {
             } => {
                 self.refresh(ctx.scene, ctx.session, pane);
                 if let Some(typing) = &self.typing {
-                    let line = self
-                        .rows
-                        .iter()
-                        .position(|row| {
-                            matches!(row, Row::Property { property, .. }
-                                if property.path == typing.property.path)
-                        })
-                        .map_or(0, |at| at.saturating_sub(self.top));
-                    let layout = typing
-                        .field
-                        .layout(self.field_origin(pane, line), VALUE + SET);
-                    if layout.panel.contains(*position) {
-                        return Ok(true);
+                    let layout = self.field_layout(pane, typing);
+                    let landed = TextField::hit(&layout, *position);
+                    if landed.is_some() {
+                        // A tap in the field is not a tap on the row:
+                        // the next one on the value opens it again
+                        // rather than keying it.
+                        self.last_tap = None;
                     }
-                    self.typing = None;
+                    match landed {
+                        // A word tapped in a chooser is the value.
+                        Some(FieldHit::Suggestion(index)) => {
+                            if let Some(typing) = self.typing.as_mut() {
+                                typing.field.pick(index);
+                            }
+                            self.submit(ctx)?;
+                            return Ok(true);
+                        }
+                        Some(_) => return Ok(true),
+                        None => self.typing = None,
+                    }
                 }
                 let Some(found) = hit(panel, &self.rows, self.top, *position) else {
                     return Ok(false);
@@ -1765,11 +2055,13 @@ impl Outliner {
                         }
                     }
                     Hit::Value(i) => {
-                        if let Some(Row::Property { property, .. }) = self.rows.get(i) {
-                            if property.components > 0 && property.links == 0 {
+                        if let Some(Row::Property { property, .. }) = self.rows.get(i).cloned() {
+                            if typed_as_text(&property) {
+                                self.typing = Some(Self::chooser(ctx, property));
+                            } else if property.components > 0 && property.links == 0 {
                                 self.typing = Some(Typing {
                                     field: TextField::new(&property.name, &property.value),
-                                    property: property.clone(),
+                                    property,
                                     note: None,
                                 });
                             }
@@ -1802,17 +2094,7 @@ impl Outliner {
     fn draw_rows(&self, list: &mut DrawList, pane: Rect, selection: &[PathId]) {
         self.draw_panel(list, pane, selection);
         if let Some(typing) = &self.typing {
-            let line = self
-                .rows
-                .iter()
-                .position(|row| {
-                    matches!(row, Row::Property { property, .. }
-                        if property.path == typing.property.path)
-                })
-                .map_or(0, |at| at.saturating_sub(self.top));
-            let layout = typing
-                .field
-                .layout(self.field_origin(pane, line), VALUE + SET);
+            let layout = self.field_layout(pane, typing);
             typing.field.draw(list, &layout, LAYER + 5);
             if let Some(note) = &typing.note {
                 list.text(
@@ -1994,6 +2276,46 @@ mod tests {
     }
 
     #[test]
+    fn add_transform_gives_the_lead_prim_a_move_turn_and_scale_as_one_step() {
+        let (mut scene, mut session) = setup();
+        let mut tool = tool();
+        assert!(tool.menu_items(&session).is_empty(), "nothing selected");
+        let arm = scene.path_id("/Rig/Arm_L").unwrap();
+        session.selection.apply(SelectMode::Replace, &[arm]);
+        let items = tool.menu_items(&session);
+        assert_eq!(items[0].id, "outliner.add_transform");
+        let mut ctx = ToolContext {
+            session: &mut session,
+            scene: &mut scene,
+            view: &view(),
+        };
+        assert!(tool.on_command(&mut ctx, "outliner.add_transform").unwrap());
+        assert_eq!(session.history.undo_depth(), 1);
+        let scale = scene.path_id("/Rig/Arm_L.xformOp:scale").unwrap();
+        assert_eq!(scene.attribute_value(scale), Some(vec![1.0, 1.0, 1.0]));
+        let translate = scene.path_id("/Rig/Arm_L.xformOp:translate").unwrap();
+        assert_eq!(scene.attribute_value(translate), Some(vec![0.0, 0.0, 0.0]));
+        // Again keeps what it has: a mirrored scale stays mirrored.
+        scene
+            .apply(&Transaction {
+                label: "Mirror".into(),
+                commands: vec![Command::SetValues {
+                    attribute: scale,
+                    time: f64::NAN,
+                    values: vec![-1.0, 1.0, 1.0],
+                }],
+            })
+            .unwrap();
+        let mut ctx = ToolContext {
+            session: &mut session,
+            scene: &mut scene,
+            view: &view(),
+        };
+        assert!(tool.on_command(&mut ctx, "outliner.add_transform").unwrap());
+        assert_eq!(scene.attribute_value(scale), Some(vec![-1.0, 1.0, 1.0]));
+    }
+
+    #[test]
     fn the_tree_opens_a_prim_at_a_time_and_lists_the_selected_prims_properties() {
         let mut scene = NullScene::new();
         let rig = scene.path_id("/Rig").unwrap();
@@ -2142,6 +2464,453 @@ mod tests {
         assert!(!tool
             .on_gesture(&mut ctx, &tap(Vec2::new(100.0, 400.0)))
             .unwrap());
+    }
+
+    #[test]
+    fn a_value_typed_with_several_prims_selected_goes_to_each_of_them() {
+        let (mut scene, mut session) = setup();
+        let root = scene.path_id("/Rig/Root_ctl").unwrap();
+        let spine = scene.path_id("/Rig/Spine_ctl").unwrap();
+        let ids = [
+            scene.path_id("/Rig/Root_ctl.avars:tx").unwrap(),
+            scene.path_id("/Rig/Spine_ctl.avars:tx").unwrap(),
+        ];
+        scene
+            .apply(&Transaction {
+                label: "Set".into(),
+                commands: ids
+                    .iter()
+                    .map(|attribute| Command::SetValues {
+                        attribute: *attribute,
+                        time: f64::NAN,
+                        values: vec![0.0],
+                    })
+                    .collect(),
+            })
+            .unwrap();
+        let view = view();
+        // Opens the rig and Root_ctl's properties in a new panel, then
+        // types `text` into Root_ctl's avars:tx.
+        let type_into = |scene: &mut NullScene, session: &mut Session, text: &str| {
+            let mut tool = tool();
+            draw(&mut tool, scene, session);
+            // A selected prim is shown, its properties with it; open
+            // whatever is still shut.
+            for what in ["arrow:Rig", "attrs:Root_ctl", "value:Root_ctl.avars:tx"] {
+                let field = tool.target(pane(), "value:Root_ctl.avars:tx");
+                if field.is_some() && what != "value:Root_ctl.avars:tx" {
+                    continue;
+                }
+                if what == "arrow:Rig" && tool.target(pane(), "attrs:Root_ctl").is_some() {
+                    continue;
+                }
+                let at = tool.target(pane(), what).unwrap();
+                let mut ctx = ToolContext {
+                    session: &mut *session,
+                    scene: &mut *scene,
+                    view: &view,
+                };
+                assert!(tool.on_gesture(&mut ctx, &tap(at)).unwrap());
+                draw(&mut tool, scene, session);
+            }
+            let mut ctx = ToolContext {
+                session: &mut *session,
+                scene: &mut *scene,
+                view: &view,
+            };
+            assert!(tool.wants_text(), "typing {text}");
+            for input in [
+                TextInput::Backspace,
+                TextInput::Insert(text.into()),
+                TextInput::Submit,
+            ] {
+                assert!(tool.on_text(&mut ctx, &input).unwrap());
+            }
+        };
+
+        // With its prim alone selected, the value goes to it alone.
+        session.selection.apply(SelectMode::Replace, &[root]);
+        type_into(&mut scene, &mut session, "2");
+        assert_eq!(scene.attribute_value(ids[0]), Some(vec![2.0]));
+        assert_eq!(scene.attribute_value(ids[1]), Some(vec![0.0]));
+        assert_eq!(session.history.undo(), Some("Set avars:tx"));
+
+        // With both controls selected, it goes to both, as one step.
+        session.selection.apply(SelectMode::Replace, &[root, spine]);
+        type_into(&mut scene, &mut session, "5");
+        assert_eq!(scene.attribute_value(ids[0]), Some(vec![5.0]));
+        assert_eq!(scene.attribute_value(ids[1]), Some(vec![5.0]));
+        assert_eq!(session.history.undo(), Some("Set avars:tx on 2 prims"));
+    }
+
+    #[test]
+    fn a_tokens_value_opens_a_chooser_whose_word_goes_to_each_selected_prim() {
+        let (mut scene, mut session) = setup();
+        let root = scene.path_id("/Rig/Root_ctl").unwrap();
+        let spine = scene.path_id("/Rig/Spine_ctl").unwrap();
+        let mut commands = Vec::new();
+        for prim in [root, spine] {
+            commands.push(Command::CreateAttribute {
+                prim,
+                name: "guide:planeNormal".into(),
+                type_name: "token".into(),
+            });
+        }
+        let ids = [
+            scene.path_id("/Rig/Root_ctl.guide:planeNormal").unwrap(),
+            scene.path_id("/Rig/Spine_ctl.guide:planeNormal").unwrap(),
+        ];
+        for attribute in ids {
+            commands.push(Command::SetText {
+                attribute,
+                text: "Y".into(),
+            });
+        }
+        scene
+            .apply(&Transaction {
+                label: "Guides".into(),
+                commands,
+            })
+            .unwrap();
+        let word = |scene: &mut NullScene, prim: PathId| {
+            scene
+                .properties(prim)
+                .into_iter()
+                .find(|p| p.name == "guide:planeNormal")
+                .map(|p| p.value)
+        };
+        session.selection.apply(SelectMode::Replace, &[root, spine]);
+        let view = view();
+        let mut tool = tool();
+        draw(&mut tool, &mut scene, &mut session);
+        for what in ["arrow:Rig", "attrs:Root_ctl"] {
+            if tool
+                .target(pane(), "value:Root_ctl.guide:planeNormal")
+                .is_some()
+            {
+                break;
+            }
+            if what == "arrow:Rig" && tool.target(pane(), "attrs:Root_ctl").is_some() {
+                continue;
+            }
+            let at = tool.target(pane(), what).unwrap();
+            let mut ctx = ToolContext {
+                session: &mut session,
+                scene: &mut scene,
+                view: &view,
+            };
+            assert!(tool.on_gesture(&mut ctx, &tap(at)).unwrap());
+            draw(&mut tool, &mut scene, &mut session);
+        }
+        let open = |tool: &mut Box<dyn Tool>, scene: &mut NullScene, session: &mut Session| {
+            let field = tool
+                .target(pane(), "value:Root_ctl.guide:planeNormal")
+                .unwrap();
+            let mut ctx = ToolContext {
+                session,
+                scene,
+                view: &view,
+            };
+            assert!(tool.on_gesture(&mut ctx, &tap(field)).unwrap());
+            assert!(tool.wants_text());
+        };
+
+        // The field opens empty, the schema's words under it; a word
+        // tapped is the value, set on both selected prims as one step.
+        open(&mut tool, &mut scene, &mut session);
+        draw(&mut tool, &mut scene, &mut session);
+        assert!(tool.target(pane(), "choice:X").is_some());
+        assert!(tool.target(pane(), "choice:Y").is_some());
+        assert_eq!(tool.target(pane(), "choice:W"), None);
+        let z = tool.target(pane(), "choice:Z").unwrap();
+        let mut ctx = ToolContext {
+            session: &mut session,
+            scene: &mut scene,
+            view: &view,
+        };
+        assert!(tool.on_gesture(&mut ctx, &tap(z)).unwrap());
+        assert!(!tool.wants_text());
+        assert_eq!(word(&mut scene, root).as_deref(), Some("Z"));
+        assert_eq!(word(&mut scene, spine).as_deref(), Some("Z"));
+        assert_eq!(
+            session.history.undo(),
+            Some("Set guide:planeNormal on 2 prims")
+        );
+
+        // A word typed is taken too, its case forgiven; one the schema
+        // does not list is refused, with the words it does.
+        draw(&mut tool, &mut scene, &mut session);
+        open(&mut tool, &mut scene, &mut session);
+        let mut ctx = ToolContext {
+            session: &mut session,
+            scene: &mut scene,
+            view: &view,
+        };
+        for input in [TextInput::Insert("w".into()), TextInput::Submit] {
+            assert!(tool.on_text(&mut ctx, &input).unwrap());
+        }
+        assert!(
+            tool.wants_text(),
+            "a word not allowed leaves the field open"
+        );
+        for input in [
+            TextInput::Backspace,
+            TextInput::Insert("x".into()),
+            TextInput::Submit,
+        ] {
+            assert!(tool.on_text(&mut ctx, &input).unwrap());
+        }
+        assert!(!tool.wants_text());
+        assert_eq!(word(&mut scene, root).as_deref(), Some("X"));
+        assert_eq!(word(&mut scene, spine).as_deref(), Some("X"));
+    }
+
+    #[test]
+    fn after_a_word_is_chosen_a_tap_on_another_value_opens_its_field() {
+        // Lesson 1 of the rigging course: pick a ring's plane normal from
+        // the chooser, then tap its offset to type three numbers.
+        let (mut scene, mut session) = setup();
+        let root = scene.path_id("/Rig/Root_ctl").unwrap();
+        let spine = scene.path_id("/Rig/Spine_ctl").unwrap();
+        let mut commands = Vec::new();
+        for prim in [root, spine] {
+            for (name, type_name) in [("guide:offset", "double3"), ("guide:planeNormal", "token")] {
+                commands.push(Command::CreateAttribute {
+                    prim,
+                    name: name.into(),
+                    type_name: type_name.into(),
+                });
+            }
+        }
+        scene
+            .apply(&Transaction {
+                label: "Guides".into(),
+                commands,
+            })
+            .unwrap();
+        session.selection.apply(SelectMode::Replace, &[root, spine]);
+        let view = view();
+        let mut tool = tool();
+        draw(&mut tool, &mut scene, &mut session);
+        let tap_on =
+            |tool: &mut Box<dyn Tool>, scene: &mut NullScene, session: &mut Session, what: &str| {
+                let at = tool
+                    .target(pane(), what)
+                    .unwrap_or_else(|| panic!("no {what}"));
+                let taken = tool
+                    .on_gesture(
+                        &mut ToolContext {
+                            session: &mut *session,
+                            scene: &mut *scene,
+                            view: &view,
+                        },
+                        &tap(at),
+                    )
+                    .unwrap();
+                draw(tool, scene, session);
+                taken
+            };
+        for what in ["arrow:Rig", "attrs:Root_ctl"] {
+            if tool.target(pane(), "value:Root_ctl.guide:offset").is_some() {
+                break;
+            }
+            if what == "arrow:Rig" && tool.target(pane(), "attrs:Root_ctl").is_some() {
+                continue;
+            }
+            assert!(tap_on(&mut tool, &mut scene, &mut session, what));
+        }
+        assert!(tap_on(
+            &mut tool,
+            &mut scene,
+            &mut session,
+            "value:Root_ctl.guide:planeNormal"
+        ));
+        assert!(tool.wants_text());
+        assert!(tap_on(&mut tool, &mut scene, &mut session, "choice:Z"));
+        assert!(!tool.wants_text());
+        assert!(
+            tap_on(
+                &mut tool,
+                &mut scene,
+                &mut session,
+                "value:Root_ctl.guide:offset"
+            ),
+            "the tap on the offset is the outliner's"
+        );
+        assert!(tool.wants_text(), "the offset's field opens");
+        assert_eq!(session.selection.items(), &[root, spine]);
+    }
+
+    #[test]
+    fn a_typed_word_must_be_one_the_schema_allows() {
+        let allowed: Vec<String> = ["X", "Y", "Z"].iter().map(|w| w.to_string()).collect();
+        assert_eq!(parse_word(" z ", &allowed), Ok("Z".to_string()));
+        assert_eq!(parse_word("\"Y\"", &allowed), Ok("Y".to_string()));
+        assert_eq!(
+            parse_word("up", &allowed),
+            Err("One of: X, Y, Z".to_string())
+        );
+        assert_eq!(parse_word("", &allowed), Err("One of: X, Y, Z".to_string()));
+        assert_eq!(parse_word("anything", &[]), Ok("anything".to_string()));
+    }
+
+    #[test]
+    fn scripts_find_a_prims_arrow_toggle_and_a_propertys_value_by_name() {
+        let (mut scene, mut session) = setup();
+        let tx = scene.path_id("/Rig/Root_ctl.avars:tx").unwrap();
+        scene
+            .apply(&Transaction {
+                label: "Set".into(),
+                commands: vec![Command::SetValues {
+                    attribute: tx,
+                    time: f64::NAN,
+                    values: vec![0.0],
+                }],
+            })
+            .unwrap();
+        let mut tool = tool();
+        draw(&mut tool, &mut scene, &mut session);
+        let panel = grip::split(panel_rect(pane())).1;
+        let at = |line: usize, x: f32| Vec2::new(x, row_rect(panel, line).min.y + ROW * 0.5);
+        let view = view();
+        let (value, _, _) = columns(panel);
+
+        assert_eq!(
+            tool.target(pane(), "arrow:Rig"),
+            Some(at(0, arrow_x(panel, 0) + 6.0))
+        );
+        let arrow = tool.target(pane(), "arrow:Rig").unwrap();
+        let mut ctx = ToolContext {
+            session: &mut session,
+            scene: &mut scene,
+            view: &view,
+        };
+        assert!(tool.on_gesture(&mut ctx, &tap(arrow)).unwrap());
+        draw(&mut tool, &mut scene, &mut session);
+        // A prim with nothing under it has no arrow to find.
+        assert_eq!(tool.target(pane(), "arrow:Root_ctl"), None);
+        assert_eq!(tool.target(pane(), "value:Root_ctl.avars:tx"), None);
+        let toggle = tool.target(pane(), "attrs:Root_ctl").unwrap();
+        assert_eq!(toggle, at(1, toggle_x(panel) + TOGGLE / 2.0));
+        let mut ctx = ToolContext {
+            session: &mut session,
+            scene: &mut scene,
+            view: &view,
+        };
+        assert!(tool.on_gesture(&mut ctx, &tap(toggle)).unwrap());
+        draw(&mut tool, &mut scene, &mut session);
+        let field = tool.target(pane(), "value:Root_ctl.avars:tx").unwrap();
+        assert_eq!(field.x, value + VALUE / 2.0);
+        let mut ctx = ToolContext {
+            session: &mut session,
+            scene: &mut scene,
+            view: &view,
+        };
+        assert!(tool.on_gesture(&mut ctx, &tap(field)).unwrap());
+        assert!(tool.wants_text());
+        for input in [
+            TextInput::Backspace,
+            TextInput::Insert("-0.25".into()),
+            TextInput::Submit,
+        ] {
+            assert!(tool.on_text(&mut ctx, &input).unwrap());
+        }
+        assert_eq!(scene.attribute_value(tx), Some(vec![-0.25]));
+        // The Set Type column of a shown property, for a tap that switches
+        // its edits between keys and the default.
+        let (_, set, set_end) = columns(panel);
+        let switch = tool.target(pane(), "settype:Root_ctl.avars:tx").unwrap();
+        assert_eq!(switch, Vec2::new((set + set_end) / 2.0, field.y));
+        assert_eq!(tool.target(pane(), "settype:Root_ctl"), None);
+        // The box at the front of a prim's row switches it off and on.
+        let check = tool.target(pane(), "check:Root_ctl").unwrap();
+        assert_eq!(check, at(1, panel.min.x + CHECK / 2.0));
+        let mut ctx = ToolContext {
+            session: &mut session,
+            scene: &mut scene,
+            view: &view,
+        };
+        assert!(tool.on_gesture(&mut ctx, &tap(check)).unwrap());
+        assert_eq!(session.history.undo(), Some("Deactivate Root_ctl"));
+        assert_eq!(tool.target(pane(), "value:Root_ctl.nothing"), None);
+        assert_eq!(tool.target(pane(), "row:Nothing"), None);
+        assert_eq!(tool.target(pane(), "nothing:Rig"), None);
+    }
+
+    #[test]
+    fn prims_made_from_a_class_are_found_by_their_parents_names() {
+        let (mut scene, mut session) = setup();
+        let mut commands = vec![
+            Command::DefineClass {
+                path: "/Rig/Finger".into(),
+                type_name: String::new(),
+            },
+            Command::DefinePrim {
+                path: "/Rig/Finger/ProxCtrl".into(),
+                type_name: "RigExecControl".into(),
+            },
+        ];
+        for finger in ["Index", "Thumb"] {
+            let path = format!("/Rig/{finger}");
+            commands.push(Command::DefinePrim {
+                path: path.clone(),
+                type_name: String::new(),
+            });
+            commands.push(Command::AddArc {
+                prim: scene.path_id(&path).unwrap(),
+                arc: ovrig_types::NewArc {
+                    kind: ovrig_types::ArcKind::Inherit,
+                    target: "/Rig/Finger".into(),
+                    ..Default::default()
+                },
+            });
+        }
+        // The thumb's own curl, authored on the thumb alone.
+        commands.push(Command::SetValues {
+            attribute: scene.path_id("/Rig/Thumb/ProxCtrl.avars:rx").unwrap(),
+            time: f64::NAN,
+            values: vec![10.0],
+        });
+        scene
+            .apply(&Transaction {
+                label: "Fingers".into(),
+                commands,
+            })
+            .unwrap();
+        // The class is listed, and says so in its Set Type column.
+        let rig = scene.path_id("/Rig").unwrap();
+        let finger = scene.path_id("/Rig/Finger").unwrap();
+        let shown = rows(&mut scene, &HashSet::from([rig, finger]), &HashSet::new());
+        let class = shown
+            .iter()
+            .find(|row| matches!(row, Row::Prim { prim, .. } if prim.name == "Finger"))
+            .unwrap();
+        assert_eq!(set_type(class), "class");
+        let index = shown
+            .iter()
+            .find(|row| matches!(row, Row::Prim { prim, .. } if prim.name == "Index"))
+            .unwrap();
+        assert_eq!(set_type(index), "arcs");
+        // Each finger's control is named the same; its parent's name picks
+        // the one meant.
+        let mut tool = tool();
+        for prim in ["/Rig/Index/ProxCtrl", "/Rig/Thumb/ProxCtrl"] {
+            let id = scene.path_id(prim).unwrap();
+            session.selection.apply(SelectMode::Replace, &[id]);
+            draw(&mut tool, &mut scene, &mut session);
+        }
+        let index = tool.target(pane(), "row:Index/ProxCtrl").unwrap();
+        let thumb = tool.target(pane(), "row:Thumb/ProxCtrl").unwrap();
+        assert!(thumb.y > index.y, "{index:?} {thumb:?}");
+        assert_eq!(tool.target(pane(), "row:ProxCtrl"), Some(index));
+        assert_eq!(
+            tool.target(pane(), "value:Thumb/ProxCtrl.avars:rx")
+                .map(|at| at.y),
+            Some(thumb.y + ROW),
+            "the selected one's attributes are under its row"
+        );
+        assert_eq!(tool.target(pane(), "row:Index/Nothing"), None);
+        assert_eq!(tool.target(pane(), "row:Thumb/Index"), None);
     }
 
     #[test]

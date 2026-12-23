@@ -26,6 +26,7 @@
 #include "warm.h"
 #include "select.h"
 #include "subsets.h"
+#include "wrap.h"
 #include "surface.h"
 #include "weights.h"
 
@@ -48,6 +49,7 @@
 #include "pxr/base/gf/vec2f.h"
 #include "pxr/base/gf/vec3d.h"
 #include "pxr/base/gf/vec3f.h"
+#include "pxr/base/gf/vec3h.h"
 #include "pxr/base/gf/vec4d.h"
 #include "pxr/base/gf/vec4f.h"
 #include "pxr/base/plug/registry.h"
@@ -55,6 +57,7 @@
 #include "pxr/base/tf/fileUtils.h"
 #include "pxr/base/tf/hash.h"
 #include "pxr/base/tf/notice.h"
+#include "pxr/base/tf/pathUtils.h"
 #include "pxr/base/tf/stringUtils.h"
 #include "pxr/base/tf/weakBase.h"
 #include "pxr/base/tf/weakPtr.h"
@@ -64,6 +67,9 @@
 #include "pxr/base/vt/dictionary.h"
 #include "pxr/base/vt/types.h"
 #include "pxr/base/vt/value.h"
+#include "pxr/usd/pcp/layerStack.h"
+#include "pxr/usd/pcp/node.h"
+#include "pxr/usd/pcp/primIndex.h"
 #include "pxr/usd/sdf/attributeSpec.h"
 #include "pxr/usd/sdf/changeBlock.h"
 #include "pxr/usd/sdf/copyUtils.h"
@@ -102,8 +108,10 @@
 #include "pxr/usd/usdGeom/mesh.h"
 #include "pxr/usd/usdGeom/metrics.h"
 #include "pxr/usd/usdGeom/pointBased.h"
+#include "pxr/usd/usdGeom/primvar.h"
 #include "pxr/usd/usdGeom/tokens.h"
 #include "pxr/usd/usdGeom/xformCache.h"
+#include "pxr/usd/usdGeom/xformable.h"
 
 #include <algorithm>
 #include <array>
@@ -115,6 +123,7 @@
 #include <limits>
 #include <map>
 #include <memory>
+#include <optional>
 #include <set>
 #include <sstream>
 #include <string>
@@ -222,6 +231,11 @@ struct Change {
     FieldOpinion field;
     VtValue before;
     VtValue after;
+    // A second field of the same change, written with the first: a
+    // sublayer's path and its offset are two fields that must agree.
+    FieldOpinion field2;
+    VtValue before2;
+    VtValue after2;
     // A prim change: the prim spec before and after.
     bool prim = false;
     SdfLayerHandle layer;
@@ -232,19 +246,31 @@ struct Change {
     bool order = false;
     std::vector<TfToken> orderBefore;
     std::vector<TfToken> orderAfter;
+    // A change across a whole layer: its content before and after, each in
+    // an anonymous layer. A rename whose fix-ups reach root prims other
+    // than its own has no one prim spec over all it changes.
+    bool content = false;
+    SdfLayerRefPtr contentBefore;
+    SdfLayerRefPtr contentAfter;
 
     // Whether the operation got as far as naming what it changes.
     bool Began() const
     {
-        return order || prim || bool(field.layer);
+        return order || prim || content || bool(field.layer);
     }
 
     void Undo() const
     {
-        if (order) {
+        if (content) {
+            layer->TransferContent(contentBefore);
+        } else if (order) {
             ovrig::SetChildOrder(layer, primPath, orderBefore);
         } else if (prim) {
             primBefore.Restore(layer, primPath);
+        } else if (field2.layer) {
+            SdfChangeBlock block;
+            field.Write(before);
+            field2.Write(before2);
         } else {
             field.Write(before);
         }
@@ -252,13 +278,26 @@ struct Change {
 
     void Redo() const
     {
-        if (order) {
+        if (content) {
+            layer->TransferContent(contentAfter);
+        } else if (order) {
             ovrig::SetChildOrder(layer, primPath, orderAfter);
         } else if (prim) {
             primAfter.Restore(layer, primPath);
+        } else if (field2.layer) {
+            SdfChangeBlock block;
+            field.Write(after);
+            field2.Write(after2);
         } else {
             field.Write(after);
         }
+    }
+
+    // Whether the change adds or takes away a sublayer.
+    bool Sublayers() const
+    {
+        return !order && !prim && !content &&
+               field.field == SdfFieldKeys->SubLayers;
     }
 };
 
@@ -274,7 +313,9 @@ struct PendingOp {
         String,
         Targets,
         Define,
+        DefineClass, // typeName: the class's type; empty for none
         Remove,
+        Rename, // path: the prim; text: its new name
         AddOperator, // typeName: the mover's type; targets: the mesh
         CreateAttribute,
         SetActive,
@@ -297,7 +338,17 @@ struct PendingOp {
         // ovrig::SubsetOp; asset: its text; indices: its indices
         Subset,
         // field: startTimeCode or endTimeCode; values: the frame
-        TimeCode
+        TimeCode,
+        // path: the surface binding mover, made when there is none;
+        // targets: the mesh, then the driver; active: each piece follows
+        // its own nearest piece
+        Wrap,
+        // layer: the layer it goes in; asset: the sublayer's path as
+        // typed; append: whether it goes in weakest, not strongest
+        Sublayer,
+        // path: the prim; values: its translate, rotate in degrees about
+        // X, Y then Z, and scale, three each
+        Xform
     } kind = Doubles;
     SdfPath path;
     TfToken field; // Clear, ClearOpinion: the field it erases
@@ -914,6 +965,9 @@ struct ovrig_scene : public TfWeakBase {
     // Muted layers and everything they sublayer, kept open so unsaved
     // edits and the undo steps that reach them survive the mute.
     std::map<std::string, std::vector<SdfLayerRefPtr>> heldMuted;
+    // The layers a sublayer edit made or opened, kept open so an undo and
+    // a redo find the same layer and its unsaved edits.
+    std::vector<SdfLayerRefPtr> madeLayers;
     // The last ovrig_scene_opinions answer and the strings it points into.
     struct Opinion {
         ovrig_opinion_t raw{};
@@ -955,6 +1009,7 @@ struct ovrig_scene : public TfWeakBase {
     };
     std::vector<PropertyRow> propertyRows;
     std::vector<std::string> primTypes;
+    std::vector<std::string> allowedTokens;
     // ovrig_scene_operator_types' answer: type, name and family, and
     // whether the type waits for wiring.
     struct OperatorTypeRow {
@@ -964,9 +1019,15 @@ struct ovrig_scene : public TfWeakBase {
     };
     std::vector<OperatorTypeRow> operatorTypes;
     TfNotice::Key noticeKey;
+    // An edit may have added or removed a RigExecRoot: SyncRigs finds the
+    // rigs again before they are next used.
+    bool rigsStale = false;
     std::vector<Picker> pickers;
     bool pickersStale = true;
     std::set<SdfPath> driven;
+    // The Xformables the last packet moved for a constraint (see
+    // PublishDrivenXforms).
+    std::set<SdfPath> drivenXforms;
     std::string displayName;   // ovrig_scene_display_name's last answer
     std::set<SdfPath> layered; // avars an animation layer's mover moves
     bool drivenStale = true;
@@ -1070,6 +1131,12 @@ struct ovrig_scene : public TfWeakBase {
             drivenStale = true;
             touchStale = true;
             Rig *rig = RigOf(path);
+            // Outside every rig, or on a rig's root: a root may have come
+            // or gone (defined in the app, undone, a layer muted), so the
+            // rigs are found again before they are next used.
+            if (!rig || rig->path == path) {
+                rigsStale = true;
+            }
             if (rig) {
                 rig->moversBuilt = false;
             }
@@ -1110,11 +1177,60 @@ struct ovrig_scene : public TfWeakBase {
                 rigs.push_back(std::move(rig));
             }
         }
+        rigsStale = false;
+    }
+
+    // Finds the rigs again after an edit that may have added or removed a
+    // root: a rig authored in the app (a Root defined in the node graph)
+    // is evaluated from then on, and one undone is no longer. A rig whose
+    // root is still there keeps its evaluator. Called where the rigs are
+    // next used, never from the change notice itself.
+    void SyncRigs()
+    {
+        if (!rigsStale) {
+            return;
+        }
+        rigsStale = false;
+        std::vector<Rig> found;
+        for (const UsdPrim &prim : stage->Traverse()) {
+            if (prim.GetTypeName() != rigExec::SchemaType::RigExecRoot) {
+                continue;
+            }
+            const SdfPath path = prim.GetPath();
+            auto kept = std::find_if(rigs.begin(), rigs.end(),
+                                     [&path](const Rig &rig) {
+                                         return rig.path == path &&
+                                                rig.evaluator;
+                                     });
+            if (kept != rigs.end()) {
+                found.push_back(std::move(*kept));
+                continue;
+            }
+            Rig rig;
+            rig.path = path;
+            rig.evaluator =
+                std::make_unique<rigExec::RigExecRigEvaluator>(stage, path);
+            found.push_back(std::move(rig));
+        }
+        const bool same =
+            found.size() == rigs.size() &&
+            std::equal(found.begin(), found.end(), rigs.begin(),
+                       [](const Rig &a, const Rig &b) {
+                           return a.path == b.path && !b.evaluator;
+                       });
+        rigs = std::move(found);
+        if (!same) {
+            // The warmer's frames are kept by rig index.
+            MarkStale();
+            pickersStale = guidesStale = limbsStale = true;
+            spaceSwitchesStale = drivenStale = touchStale = true;
+        }
     }
 
     // Evaluates every rig at the displayed time and refills the packet.
     void Evaluate()
     {
+        SyncRigs();
         xformPrims.clear();
         xformMatrices.clear();
         pointArrays.clear();
@@ -1215,6 +1331,7 @@ struct ovrig_scene : public TfWeakBase {
                 }
             }
         }
+        PublishDrivenXforms(xforms);
         // The arrays have stopped moving; the spans can point into them.
         for (size_t i = 0; i < pointSpans.size(); ++i) {
             pointSpans[i].points =
@@ -1232,6 +1349,106 @@ struct ovrig_scene : public TfWeakBase {
         if (!problems.empty()) {
             tLastError = "a rig did not evaluate: " + problems;
         }
+    }
+
+    // A plain Xformable a constraint moves (a joint that is an Xform, with
+    // the meshes under it) comes out of a rig as a revised matrix and the
+    // base it was revised from, the revision already holding what the
+    // constraints above it did. The packet gives it the world transform
+    // revised * base^-1 * worldOld, and every Xformable under it rides on
+    // its nearest driven ancestor. A prim that was driven and no longer is
+    // goes back to its stage transform once, so the renderer doesn't keep
+    // the last pose.
+    void PublishDrivenXforms(UsdGeomXformCache &xforms)
+    {
+        std::set<SdfPath> published;
+        for (const ovrig_path_id_t id : xformPrims) {
+            SdfPath path;
+            if (Path(id, &path)) {
+                published.insert(path);
+            }
+        }
+        // A driven prim's stage world transform and its posed one.
+        std::map<SdfPath, std::pair<GfMatrix4d, GfMatrix4d>> posed;
+        for (const Rig &rig : rigs) {
+            if (!rig.frame) {
+                continue;
+            }
+            const auto revisedDomain =
+                rigExec::RigExecFrameDomain::ProviderTransform;
+            const size_t count = rig.frame->GetCount(revisedDomain);
+            for (size_t i = 0; i < count; ++i) {
+                const SdfPath &path = rig.frame->GetPath(revisedDomain, i);
+                GfMatrix4d base;
+                if (published.count(path) ||
+                    !rig.frame->FindMatrix(
+                        rigExec::RigExecFrameDomain::ProviderBaseTransform,
+                        path, &base)) {
+                    continue;
+                }
+                const UsdPrim prim = stage->GetPrimAtPath(path);
+                if (!prim || !UsdGeomXformable(prim)) {
+                    continue;
+                }
+                const GfMatrix4d worldOld = xforms.GetLocalToWorldTransform(prim);
+                const GfMatrix4d revised = rig.frame->GetMatrix(revisedDomain, i);
+                if (std::abs(worldOld.GetDeterminant()) < 1e-12 ||
+                    std::abs(base.GetDeterminant()) < 1e-12) {
+                    continue;
+                }
+                posed[path] = {worldOld, revised * base.GetInverse() * worldOld};
+            }
+        }
+        std::set<SdfPath> driven;
+        for (const auto &entry : posed) {
+            const SdfPath &root = entry.first;
+            // A driven prim under another is reached from the outer one.
+            bool inner = false;
+            for (SdfPath p = root.GetParentPath();
+                 !p.IsEmpty() && p != SdfPath::AbsoluteRootPath();
+                 p = p.GetParentPath()) {
+                inner = inner || posed.count(p) != 0;
+            }
+            if (inner) {
+                continue;
+            }
+            for (const UsdPrim &prim :
+                 UsdPrimRange(stage->GetPrimAtPath(root))) {
+                const SdfPath &path = prim.GetPath();
+                if (!UsdGeomXformable(prim) || published.count(path)) {
+                    continue;
+                }
+                auto it = posed.find(path);
+                for (SdfPath p = path; it == posed.end();) {
+                    p = p.GetParentPath();
+                    it = posed.find(p);
+                }
+                const auto &[worldOld, worldNew] = it->second;
+                const GfMatrix4d world =
+                    it->first == path
+                        ? worldNew
+                        : xforms.GetLocalToWorldTransform(prim) *
+                              worldOld.GetInverse() * worldNew;
+                driven.insert(path);
+                xformPrims.push_back(InternPath(path));
+                const size_t at = xformMatrices.size();
+                xformMatrices.resize(at + 16);
+                StoreMatrix(world, &xformMatrices[at]);
+            }
+        }
+        for (const SdfPath &path : drivenXforms) {
+            const UsdPrim prim = stage->GetPrimAtPath(path);
+            if (driven.count(path) || published.count(path) || !prim ||
+                !UsdGeomXformable(prim)) {
+                continue;
+            }
+            xformPrims.push_back(InternPath(path));
+            const size_t at = xformMatrices.size();
+            xformMatrices.resize(at + 16);
+            StoreMatrix(xforms.GetLocalToWorldTransform(prim),
+                        &xformMatrices[at]);
+        }
+        drivenXforms = std::move(driven);
     }
 
     // The touch index, built and posed for the newest packet.
@@ -1253,12 +1470,29 @@ struct ovrig_scene : public TfWeakBase {
                     moved.emplace(path, i);
                 }
             }
-            touch.Pose(stage, UsdTimeCode(packetTime),
-                       [&](const SdfPath &mesh) -> const VtVec3fArray * {
-                           const auto it = moved.find(mesh);
-                           return it == moved.end() ? nullptr
-                                                    : &pointArrays[it->second];
-                       });
+            // The packet's world transforms, so a mesh riding on a joint
+            // a constraint turns hides and is touched where it is drawn.
+            std::map<SdfPath, GfMatrix4d> placed;
+            for (size_t i = 0; i < xformPrims.size(); ++i) {
+                SdfPath path;
+                if (Path(xformPrims[i], &path)) {
+                    GfMatrix4d world;
+                    std::memcpy(world.GetArray(), &xformMatrices[16 * i],
+                                16 * sizeof(double));
+                    placed[path] = world;
+                }
+            }
+            touch.Pose(
+                stage, UsdTimeCode(packetTime),
+                [&](const SdfPath &mesh) -> const VtVec3fArray * {
+                    const auto it = moved.find(mesh);
+                    return it == moved.end() ? nullptr
+                                             : &pointArrays[it->second];
+                },
+                [&](const SdfPath &mesh) -> const GfMatrix4d * {
+                    const auto it = placed.find(mesh);
+                    return it == placed.end() ? nullptr : &it->second;
+                });
             touchPosed = generation;
         }
         return touch;
@@ -2360,7 +2594,8 @@ MoverPoints(ovrig_scene &scene, const Rig &rig, const UsdPrim &mover,
 // The rig has to evaluate with what an edit authored, or the edit is not
 // kept. `ran` is whether it did before.
 ovrig_status_t
-StillEvaluates(ovrig_scene &scene, const SdfPath &rigPath, bool ran)
+StillEvaluates(ovrig_scene &scene, const SdfPath &rigPath, bool ran,
+               const char *what = "weights")
 {
     scene.Evaluate();
     const Rig *rig = scene.RigOf(rigPath);
@@ -2373,8 +2608,8 @@ StillEvaluates(ovrig_scene &scene, const SdfPath &rigPath, bool ran)
             problems += " " + frame->GetDiagnostic(i) + ";";
         }
         return Fail(OVRIG_INVALID_ARGUMENT,
-                    "edit: weights: the rig does not evaluate with it:" +
-                        problems);
+                    std::string("edit: ") + what +
+                        ": the rig does not evaluate with it:" + problems);
     }
     return OVRIG_OK;
 }
@@ -2504,6 +2739,77 @@ ApplySubset(ovrig_scene &scene, const PendingOp &op,
     return OVRIG_OK;
 }
 
+// A wrap: op.targets' mesh rides its driver's surface through op.path, a
+// surface binding mover, made on the mesh as the operator menu would when
+// there is none yet. The change is the mover's spec, or the topmost one
+// the edit has to make.
+ovrig_status_t
+ApplyWrap(ovrig_scene &scene, const PendingOp &op, const SdfLayerHandle &layer,
+          Change *out)
+{
+    static const TfToken kType("RigExecSurfaceBindingMover");
+    static const TfToken kNodeGraphApi("NodeGraphNodeAPI");
+    const UsdPrim mesh = scene.stage->GetPrimAtPath(op.targets.at(0));
+    const UsdPrim driver = scene.stage->GetPrimAtPath(op.targets.at(1));
+    if (!UsdGeomMesh(mesh) || !UsdGeomMesh(driver)) {
+        return Fail(OVRIG_INVALID_ARGUMENT,
+                    "edit: wrap: " + op.targets.at(0).GetString() + " and " +
+                        op.targets.at(1).GetString() + " are not two meshes");
+    }
+    UsdPrim mover = scene.stage->GetPrimAtPath(op.path);
+    if (mover && mover.GetTypeName() != kType) {
+        return Fail(OVRIG_INVALID_ARGUMENT,
+                    "edit: wrap: " + op.path.GetString() +
+                        " is not a surface binding mover");
+    }
+    Rig *rig = scene.RigOf(op.path);
+    if (!rig) {
+        return Fail(OVRIG_NOT_FOUND,
+                    "edit: wrap: " + op.path.GetString() + " is not in a rig");
+    }
+    if (scene.dirty) {
+        scene.Evaluate();
+    }
+    const bool ran = bool(rig->frame);
+    const SdfPath rigPath = rig->path;
+    SdfPath root = scene.stage->GetEditTarget().MapToSpecPath(op.path);
+    while (!layer->GetPrimAtPath(root) &&
+           root.GetParentPath() != SdfPath::AbsoluteRootPath() &&
+           root.GetParentPath().IsPrimPath() &&
+           !layer->GetPrimAtPath(root.GetParentPath())) {
+        root = root.GetParentPath();
+    }
+    out->prim = true;
+    out->layer = layer;
+    out->primPath = root;
+    out->primBefore = PrimSnapshot::Take(layer, root);
+    if (!mover) {
+        mover = scene.stage->DefinePrim(op.path, kType);
+        const bool made =
+            mover &&
+            mover.AddAppliedSchema(rigExec::SchemaType::RigExecMoverAPI) &&
+            mover.AddAppliedSchema(kNodeGraphApi) &&
+            mover.CreateRelationship(rigExec::SchemaAttr::rigExecMoves, false)
+                .SetTargets(
+                    {mesh.GetPath().AppendProperty(UsdGeomTokens->points)});
+        if (!made) {
+            return Fail(OVRIG_ERROR,
+                        "edit: wrap: could not define " + op.path.GetString());
+        }
+    }
+    ovrig::WrapBinding binding;
+    std::string why;
+    if (!ovrig::ApplyWrapEdit(mover, mesh, driver, op.active, &binding,
+                              &why)) {
+        return Fail(OVRIG_INVALID_ARGUMENT, "edit: wrap: " + why);
+    }
+    if (const ovrig_status_t s = StillEvaluates(scene, rigPath, ran, "wrap")) {
+        return s;
+    }
+    out->primAfter = PrimSnapshot::Take(layer, root);
+    return OVRIG_OK;
+}
+
 ovrig_status_t
 ApplyValue(ovrig_scene &scene, const PendingOp &op, const SdfLayerHandle &layer,
            const SdfPath &spec, Change *out)
@@ -2618,9 +2924,41 @@ ApplyPrim(ovrig_scene &scene, const PendingOp &op, const SdfLayerHandle &layer,
     out->primPath = spec;
     out->primBefore = PrimSnapshot::Take(layer, spec);
     if (op.kind == PendingOp::Define) {
-        if (!scene.stage->DefinePrim(op.path, op.typeName)) {
+        const UsdPrim prim = scene.stage->DefinePrim(op.path, op.typeName);
+        if (!prim) {
             return Fail(OVRIG_ERROR,
                         "edit: could not define " + op.path.GetString());
+        }
+        // A mover or a constraint is one by carrying the mover API: without
+        // it the prim has no rigExec:moves to say what it changes, so the
+        // graph would show nothing to wire it to.
+        const bool moves =
+            rigExec::RigExecFindMoverHandler(op.typeName) ||
+            rigExec::RigExecRigEvaluator::IsConstraintOperatorType(op.typeName);
+        if (moves &&
+            !prim.AddAppliedSchema(rigExec::SchemaType::RigExecMoverAPI)) {
+            out->primBefore.Restore(layer, spec);
+            return Fail(OVRIG_ERROR,
+                        "edit: could not define " + op.path.GetString());
+        }
+    } else if (op.kind == PendingOp::DefineClass) {
+        // A class is a template: other prims inherit it, and it is never
+        // evaluated itself. It is a spec of its own, so a prim already
+        // there would be turned into one: refused.
+        if (scene.stage->GetPrimAtPath(op.path)) {
+            return Fail(OVRIG_INVALID_ARGUMENT,
+                        "edit: there is already a prim at " +
+                            op.path.GetString());
+        }
+        const SdfPrimSpecHandle prim = SdfCreatePrimInLayer(layer, spec);
+        if (!prim) {
+            return Fail(OVRIG_ERROR,
+                        "edit: could not define the class " +
+                            op.path.GetString());
+        }
+        prim->SetSpecifier(SdfSpecifierClass);
+        if (!op.typeName.IsEmpty()) {
+            prim->SetTypeName(op.typeName.GetString());
         }
     } else if (!scene.stage->RemovePrim(op.path)) {
         return Fail(OVRIG_ERROR, "edit: the edit target has no opinion on " +
@@ -2630,10 +2968,59 @@ ApplyPrim(ovrig_scene &scene, const PendingOp &op, const SdfLayerHandle &layer,
     return OVRIG_OK;
 }
 
+// The rest shape a cloth mover added to mesh takes: its primvars:rest, three
+// floats a point (point3f[]) at vertex or varying rate, one for each point.
+// An invalid attribute when it has none.
+UsdAttribute
+ClothRestOf(const UsdPrim &mesh)
+{
+    static const TfToken kRest("primvars:rest");
+    const UsdAttribute rest = mesh.GetAttribute(kRest);
+    const TfToken interpolation =
+        rest ? UsdGeomPrimvar(rest).GetInterpolation() : TfToken();
+    VtVec3fArray value, points;
+    if (!rest ||
+        (interpolation != UsdGeomTokens->vertex &&
+         interpolation != UsdGeomTokens->varying) ||
+        !rest.Get(&value) ||
+        !UsdGeomPointBased(mesh).GetPointsAttr().Get(&points) ||
+        value.size() != points.size() || value.empty()) {
+        return UsdAttribute();
+    }
+    return rest;
+}
+
+// The rigExec:windowFrames a cloth mover added to stage takes: every frame
+// of the stage's range and one second more. A cloth's solve at a frame is
+// simulated afresh over the window before it, so a window shorter than the
+// shot starts each later frame over from the unsimulated shape, and the
+// cloth jumps from frame to frame once the window runs out. One reaching
+// back past the first frame starts every frame's solve in the still pose
+// before the shot, so each frame carries on the motion of the frames before
+// it. At least rigExec's default of 16, at most its 1024-frame limit
+// (RigExecClothMaxWindowFrames).
+int
+ClothWindowOf(const UsdStageRefPtr &stage)
+{
+    constexpr double kLeast = 16.0, kMost = 1024.0;
+    const bool ranged = stage->HasAuthoredTimeCodeRange();
+    const double start = ranged ? stage->GetStartTimeCode() : 1.0;
+    const double end = ranged ? stage->GetEndTimeCode() : 1.0;
+    const double second = stage->GetTimeCodesPerSecond();
+    const double frames = std::floor(std::max(0.0, end - start)) + 1.0 +
+                          std::ceil(second > 0.0 ? second : 24.0);
+    return std::isfinite(frames) ? int(std::clamp(frames, kLeast, kMost))
+                                 : int(kLeast);
+}
+
 // Defines op.path as a point mover of op.typeName on the mesh op.targets
 // names, as RigExecRigBuilder's mover chain does: the typed prim, the mover
-// and node-graph APIs, and rigExec:moves on the mesh's points. Everything
-// else stays at its schema default.
+// and node-graph APIs, and rigExec:moves on the mesh's points. A cloth mover
+// also takes the mesh's primvars:rest, when it keeps one point for each of
+// its points, as its rest shape: a mesh authored hanging where the cloth
+// settles keeps its modelled shape there, and a cloth resting on the hanging
+// points would sag again. A cloth's window covers the whole shot
+// (ClothWindowOf). Everything else stays at its schema default.
 ovrig_status_t
 ApplyAddOperator(ovrig_scene &scene, const PendingOp &op,
                  const SdfLayerHandle &layer, const SdfPath &spec, Change *out)
@@ -2660,7 +3047,20 @@ ApplyAddOperator(ovrig_scene &scene, const PendingOp &op,
         prim.AddAppliedSchema(kNodeGraphApi) &&
         prim.CreateRelationship(rigExec::SchemaAttr::rigExecMoves, false)
             .SetTargets({mesh.GetPath().AppendProperty(UsdGeomTokens->points)});
-    if (!made) {
+    static const TfToken kRestShape(rigExec::SchemaAttrText::rigExecRestShape);
+    const UsdAttribute rest =
+        op.typeName == rigExec::SchemaType::RigExecClothMover
+            ? ClothRestOf(mesh)
+            : UsdAttribute();
+    const bool rests =
+        !made || !rest ||
+        prim.CreateRelationship(kRestShape, false).SetTargets({rest.GetPath()});
+    static const TfToken kWindow(rigExec::SchemaAttrText::rigExecWindowFrames);
+    const bool windowed =
+        !made || op.typeName != rigExec::SchemaType::RigExecClothMover ||
+        prim.CreateAttribute(kWindow, SdfValueTypeNames->Int, false)
+            .Set(ClothWindowOf(scene.stage));
+    if (!made || !rests || !windowed) {
         out->primBefore.Restore(layer, spec);
         return Fail(OVRIG_ERROR,
                     "edit: could not define " + op.path.GetString());
@@ -2710,6 +3110,187 @@ ApplyTimeCode(ovrig_scene &scene, const PendingOp &op, Change *out)
     out->field.Write(VtValue(op.values.at(0)));
     out->after = out->field.Read();
     return OVRIG_OK;
+}
+
+// Whether a layer sublayers, at any depth, one of the identifiers.
+bool
+SublayersAny(const SdfLayerRefPtr &layer, const std::set<std::string> &among,
+             std::set<std::string> *seen)
+{
+    for (const std::string &sub : layer->GetSubLayerPaths()) {
+        const std::string child = SdfComputeAssetPathRelativeToLayer(layer, sub);
+        if (among.count(child)) {
+            return true;
+        }
+        if (!seen->insert(child).second) {
+            continue;
+        }
+        if (const SdfLayerRefPtr next = SdfLayer::FindOrOpen(child);
+            next && SublayersAny(next, among, seen)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// A layer's sublayers are two fields of its pseudo-root, the paths and
+// their offsets, which change together.
+ovrig_status_t
+ApplySublayer(ovrig_scene &scene, const PendingOp &op, Change *out)
+{
+    const SdfLayerHandle parent = op.layer;
+    if (!parent) {
+        return Fail(OVRIG_NOT_FOUND, "edit: that layer is no longer open");
+    }
+    if (scene.live) {
+        return Fail(OVRIG_ERROR, "Layers are added outside a live session");
+    }
+    const std::string identifier =
+        SdfComputeAssetPathRelativeToLayer(parent, op.asset);
+    const std::string name = TfGetBaseName(op.asset);
+    if (identifier.empty()) {
+        return Fail(OVRIG_INVALID_ARGUMENT,
+                    "edit: " + op.asset + " is no layer path");
+    }
+    scene.RefreshLayers();
+    std::set<std::string> stack;
+    for (const auto &entry : scene.layerTree) {
+        stack.insert(entry.identifier);
+    }
+    if (stack.count(identifier)) {
+        return Fail(OVRIG_INVALID_ARGUMENT,
+                    name + " is in the layer stack already");
+    }
+    SdfLayerRefPtr layer = SdfLayer::FindOrOpen(identifier);
+    if (layer) {
+        std::set<std::string> seen;
+        if (SublayersAny(layer, stack, &seen)) {
+            return Fail(OVRIG_INVALID_ARGUMENT,
+                        name + " sublayers a layer of this stack, which "
+                               "would sublayer itself");
+        }
+    } else if (TfPathExists(identifier)) {
+        return Fail(OVRIG_ERROR, name + " does not open as a layer");
+    } else {
+        layer = SdfLayer::CreateNew(identifier);
+        if (!layer) {
+            return Fail(OVRIG_ERROR, "Could not make " + identifier);
+        }
+    }
+    scene.madeLayers.push_back(layer);
+    const SdfPath root = SdfPath::AbsoluteRootPath();
+    out->field = FieldOpinion{parent, root, SdfFieldKeys->SubLayers};
+    out->field2 = FieldOpinion{parent, root, SdfFieldKeys->SubLayerOffsets};
+    out->before = out->field.Read();
+    out->before2 = out->field2.Read();
+    {
+        SdfChangeBlock block;
+        parent->InsertSubLayerPath(op.asset, op.append ? -1 : 0);
+    }
+    out->after = out->field.Read();
+    out->after2 = out->field2.Read();
+    return OVRIG_OK;
+}
+
+// Sets one transform operation's value at its own precision.
+bool
+SetOpValue(const UsdGeomXformOp &xformOp, const GfVec3d &value)
+{
+    switch (xformOp.GetPrecision()) {
+    case UsdGeomXformOp::PrecisionDouble:
+        return xformOp.Set(value);
+    case UsdGeomXformOp::PrecisionFloat:
+        return xformOp.Set(GfVec3f(value));
+    case UsdGeomXformOp::PrecisionHalf:
+        return xformOp.Set(GfVec3h(GfVec3f(value)));
+    }
+    return false;
+}
+
+ovrig_status_t
+ApplyXform(ovrig_scene &scene, const PendingOp &op, const SdfLayerHandle &layer,
+           const SdfPath &spec, Change *out)
+{
+    const UsdPrim prim = scene.stage->GetPrimAtPath(op.path);
+    if (!prim) {
+        return Fail(OVRIG_NOT_FOUND, "edit: no prim " + op.path.GetString());
+    }
+    const UsdGeomXformable xformable(prim);
+    if (!xformable) {
+        return Fail(OVRIG_INVALID_ARGUMENT,
+                    op.path.GetName() + " takes no transform");
+    }
+    static const UsdGeomXformOp::Type kKinds[3] = {
+        UsdGeomXformOp::TypeTranslate, UsdGeomXformOp::TypeRotateXYZ,
+        UsdGeomXformOp::TypeScale};
+    bool resets = false;
+    std::vector<UsdGeomXformOp> ops = xformable.GetOrderedXformOps(&resets);
+    if (!ops.empty()) {
+        bool plain = ops.size() == 3 && !resets;
+        for (size_t i = 0; plain && i < 3; ++i) {
+            plain = ops[i].GetOpType() == kKinds[i] && !ops[i].IsInverseOp() &&
+                    ops[i].GetOpName() ==
+                        UsdGeomXformOp::GetOpName(kKinds[i]);
+        }
+        if (!plain) {
+            return Fail(OVRIG_INVALID_ARGUMENT,
+                        op.path.GetName() +
+                            "'s transform is not a translate, rotate and "
+                            "scale; edit its values instead");
+        }
+        for (const UsdGeomXformOp &xformOp : ops) {
+            if (xformOp.GetNumTimeSamples() > 0) {
+                return Fail(OVRIG_INVALID_ARGUMENT,
+                            op.path.GetName() +
+                                "'s transform is keyed; key it instead");
+            }
+        }
+    }
+    SdfPath root = spec.GetPrimPath();
+    while (!layer->GetPrimAtPath(root) &&
+           root.GetParentPath() != SdfPath::AbsoluteRootPath() &&
+           root.GetParentPath().IsPrimPath() &&
+           !layer->GetPrimAtPath(root.GetParentPath())) {
+        root = root.GetParentPath();
+    }
+    out->prim = true;
+    out->layer = layer;
+    out->primPath = root;
+    out->primBefore = PrimSnapshot::Take(layer, root);
+    if (ops.empty()) {
+        ops = {xformable.AddTranslateOp(UsdGeomXformOp::PrecisionDouble),
+               xformable.AddRotateXYZOp(UsdGeomXformOp::PrecisionFloat),
+               xformable.AddScaleOp(UsdGeomXformOp::PrecisionFloat)};
+    }
+    for (size_t i = 0; i < 3; ++i) {
+        const GfVec3d value(op.values.at(i * 3), op.values.at(i * 3 + 1),
+                            op.values.at(i * 3 + 2));
+        if (!ops[i] || !SetOpValue(ops[i], value)) {
+            return Fail(OVRIG_ERROR, "edit: could not set the transform of " +
+                                         op.path.GetString() + " in " +
+                                         layer->GetDisplayName());
+        }
+    }
+    out->primAfter = PrimSnapshot::Take(layer, root);
+    return OVRIG_OK;
+}
+
+// After sublayers come or go the tree is read again, and edits never go to
+// a layer the stage no longer composes.
+void
+AfterSublayers(ovrig_scene &scene, const Step &step)
+{
+    if (std::none_of(step.changes.begin(), step.changes.end(),
+                     [](const Change &change) { return change.Sublayers(); })) {
+        return;
+    }
+    const SdfLayerHandle target = scene.stage->GetEditTarget().GetLayer();
+    const SdfLayerHandleVector stack = scene.stage->GetLayerStack(false);
+    if (std::find(stack.begin(), stack.end(), target) == stack.end()) {
+        scene.stage->SetEditTarget(UsdEditTarget(scene.stage->GetRootLayer()));
+    }
+    scene.RefreshLayers();
+    scene.Push(OVRIG_CHANGE_LAYERS, SdfPath::AbsoluteRootPath());
 }
 
 ovrig_status_t
@@ -2866,6 +3447,251 @@ ApplyRemoveSpec(ovrig_scene &scene, const PendingOp &op, Change *out)
     // A snapshot of nothing, put back, takes the spec away.
     PrimSnapshot().Restore(op.layer, spec);
     out->primAfter = PrimSnapshot::Take(op.layer, spec);
+    return OVRIG_OK;
+}
+
+// The fields of a layer's specs that name prims by path and that a rename
+// fixes: what wires and points at a prim, and what takes from it.
+struct NamingField {
+    SdfPath spec;
+    TfToken field;
+};
+
+// Whether a field of spec names prefix or a path under it. A reference
+// counts only when it is internal (no asset), since only those name a
+// prim of this layer's stage.
+bool
+FieldNamesUnder(const SdfLayerHandle &layer, const SdfPath &spec,
+                const TfToken &field, const SdfPath &prefix)
+{
+    const VtValue value = layer->GetField(spec, field);
+    if (value.IsHolding<SdfPathListOp>()) {
+        const SdfPathListOp &paths = value.UncheckedGet<SdfPathListOp>();
+        for (const SdfPath &p : paths.GetAppliedItems()) {
+            if (p.HasPrefix(prefix)) {
+                return true;
+            }
+        }
+        for (const SdfPath &p : paths.GetDeletedItems()) {
+            if (p.HasPrefix(prefix)) {
+                return true;
+            }
+        }
+    } else if (value.IsHolding<SdfReferenceListOp>()) {
+        const SdfReferenceListOp &refs =
+            value.UncheckedGet<SdfReferenceListOp>();
+        for (const SdfReference &r : refs.GetAppliedItems()) {
+            if (r.GetAssetPath().empty() &&
+                r.GetPrimPath().HasPrefix(prefix)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+std::vector<NamingField>
+FieldsNaming(const SdfLayerHandle &layer, const SdfPath &prefix)
+{
+    std::vector<SdfPath> specs;
+    layer->Traverse(SdfPath::AbsoluteRootPath(),
+                    [&specs](const SdfPath &spec) { specs.push_back(spec); });
+    std::vector<NamingField> found;
+    for (const SdfPath &spec : specs) {
+        std::vector<TfToken> fields;
+        switch (layer->GetSpecType(spec)) {
+        case SdfSpecTypePrim:
+            fields = {SdfFieldKeys->InheritPaths, SdfFieldKeys->Specializes,
+                      SdfFieldKeys->References};
+            break;
+        case SdfSpecTypeAttribute:
+            fields = {SdfFieldKeys->ConnectionPaths};
+            break;
+        case SdfSpecTypeRelationship:
+            fields = {SdfFieldKeys->TargetPaths};
+            break;
+        default:
+            break;
+        }
+        for (const TfToken &field : fields) {
+            if (FieldNamesUnder(layer, spec, field, prefix)) {
+                NamingField named;
+                named.spec = spec;
+                named.field = field;
+                found.push_back(named);
+            }
+        }
+    }
+    return found;
+}
+
+// p, moved from under `from` to under `to`; any other path as it is.
+SdfPath
+MovedPath(const SdfPath &p, const SdfPath &from, const SdfPath &to)
+{
+    return p.HasPrefix(from) ? p.ReplacePrefix(from, to) : p;
+}
+
+// Points one field FieldsNaming found at the prim's new path.
+void
+FixNaming(const SdfLayerHandle &layer, const NamingField &named,
+          const SdfPath &from, const SdfPath &to)
+{
+    VtValue value = layer->GetField(named.spec, named.field);
+    if (value.IsHolding<SdfPathListOp>()) {
+        SdfPathListOp paths = value.UncheckedGet<SdfPathListOp>();
+        paths.ModifyOperations(
+            [&from, &to](const SdfPath &p) -> std::optional<SdfPath> {
+                return MovedPath(p, from, to);
+            });
+        layer->SetField(named.spec, named.field, VtValue(paths));
+    } else if (value.IsHolding<SdfReferenceListOp>()) {
+        SdfReferenceListOp refs = value.UncheckedGet<SdfReferenceListOp>();
+        refs.ModifyOperations(
+            [&from, &to](const SdfReference &r)
+                -> std::optional<SdfReference> {
+                if (!r.GetAssetPath().empty() ||
+                    !r.GetPrimPath().HasPrefix(from)) {
+                    return r;
+                }
+                SdfReference fixed = r;
+                fixed.SetPrimPath(MovedPath(r.GetPrimPath(), from, to));
+                return fixed;
+            });
+        layer->SetField(named.spec, named.field, VtValue(refs));
+    }
+}
+
+// Why the prim can't be renamed in layer alone: what else says something of
+// it. Empty when nothing does.
+std::string
+SaidElsewhere(const UsdPrim &prim, const SdfLayerHandle &layer)
+{
+    for (const PcpNodeRef &node : prim.GetPrimIndex().GetNodeRange()) {
+        if (!node.HasSpecs()) {
+            continue;
+        }
+        if (node.IsDueToAncestor()) {
+            return prim.GetName().GetString() +
+                   " comes from an arc on a prim above it";
+        }
+        if (!node.IsRootNode()) {
+            continue; // an arc of the prim's own, which moves with it
+        }
+        for (const SdfLayerRefPtr &other :
+             node.GetLayerStack()->GetLayers()) {
+            if (SdfLayerHandle(other) != layer &&
+                other->HasSpec(node.GetPath())) {
+                return other->GetDisplayName() + " also has opinions on " +
+                       prim.GetName().GetString();
+            }
+        }
+    }
+    return std::string();
+}
+
+// Renames the prim's spec in the edit target, keeping its place among its
+// siblings, and points the connections, targets and arcs of that layer that
+// named it at its new path. Undone, everything it touched comes back: the
+// smallest prim spec holding them all, or the whole layer when only the
+// layer holds them.
+ovrig_status_t
+ApplyRename(ovrig_scene &scene, const PendingOp &op, Change *out)
+{
+    const UsdEditTarget target = scene.stage->GetEditTarget();
+    const SdfLayerHandle layer = target.GetLayer();
+    if (!layer) {
+        return Fail(OVRIG_ERROR, "edit: no edit target layer");
+    }
+    const SdfPath spec = target.MapToSpecPath(op.path);
+    if (spec != op.path) {
+        return Fail(OVRIG_ERROR, "edit: rename " + op.path.GetName() +
+                                     " in a layer of the stage, not inside "
+                                     "a variant");
+    }
+    const UsdPrim prim = scene.stage->GetPrimAtPath(op.path);
+    const SdfPrimSpecHandle primSpec = layer->GetPrimAtPath(spec);
+    if (!prim || !primSpec) {
+        return Fail(OVRIG_NOT_FOUND, "edit: " + layer->GetDisplayName() +
+                                         " has no spec for " +
+                                         op.path.GetString());
+    }
+    if (op.text == op.path.GetName()) {
+        return Fail(OVRIG_INVALID_ARGUMENT,
+                    "edit: " + op.text + " is already its name");
+    }
+    if (!SdfPath::IsValidIdentifier(op.text)) {
+        return Fail(OVRIG_INVALID_ARGUMENT,
+                    "edit: '" + op.text + "' can't name a prim");
+    }
+    const SdfPath renamed = op.path.ReplaceName(TfToken(op.text));
+    if (scene.stage->GetPrimAtPath(renamed) || layer->HasSpec(renamed)) {
+        return Fail(OVRIG_INVALID_ARGUMENT,
+                    "edit: there is already a " + op.text + " beside " +
+                        op.path.GetName());
+    }
+    const std::string elsewhere = SaidElsewhere(prim, layer);
+    if (!elsewhere.empty()) {
+        return Fail(OVRIG_ERROR,
+                    "edit: can't rename " + op.path.GetName() + " here: " +
+                        elsewhere);
+    }
+
+    // Everything the rename writes, before it writes: the parent's children
+    // and order, and each field that names the prim or something under it.
+    const SdfPath parent = spec.GetParentPath();
+    const std::vector<NamingField> naming = FieldsNaming(layer, spec);
+    SdfPath held = parent;
+    for (const NamingField &named : naming) {
+        if (!named.spec.HasPrefix(spec)) {
+            // The prim spec that holds the field, outside any variant.
+            SdfPath owner = named.spec.GetPrimPath();
+            while (owner.ContainsPrimVariantSelection()) {
+                owner = owner.GetParentPath();
+            }
+            held = held.GetCommonPrefix(owner);
+        }
+    }
+    out->layer = layer;
+    if (held.IsPrimPath()) {
+        out->prim = true;
+        out->primPath = held;
+        out->primBefore = PrimSnapshot::Take(layer, held);
+    } else {
+        out->content = true;
+        out->contentBefore = SdfLayer::CreateAnonymous("ovrigUndo");
+        out->contentBefore->TransferContent(layer);
+    }
+
+    {
+        SdfChangeBlock block;
+        const TfToken was = primSpec->GetNameToken();
+        if (!primSpec->SetName(op.text)) {
+            return Fail(OVRIG_ERROR, "edit: could not rename " +
+                                         op.path.GetName() + " to " + op.text);
+        }
+        const VtValue order = layer->GetField(parent, SdfFieldKeys->PrimOrder);
+        if (order.IsHolding<std::vector<TfToken>>()) {
+            std::vector<TfToken> names =
+                order.UncheckedGet<std::vector<TfToken>>();
+            std::replace(names.begin(), names.end(), was, TfToken(op.text));
+            layer->SetField(parent, SdfFieldKeys->PrimOrder, VtValue(names));
+        }
+        for (const NamingField &named : naming) {
+            NamingField now = named;
+            if (now.spec.HasPrefix(spec)) {
+                now.spec = now.spec.ReplacePrefix(spec, renamed);
+            }
+            FixNaming(layer, now, spec, renamed);
+        }
+    }
+
+    if (out->prim) {
+        out->primAfter = PrimSnapshot::Take(layer, held);
+    } else {
+        out->contentAfter = SdfLayer::CreateAnonymous("ovrigUndo");
+        out->contentAfter->TransferContent(layer);
+    }
     return OVRIG_OK;
 }
 
@@ -3380,8 +4206,14 @@ Apply(ovrig_scene &scene, const PendingOp &op, Change *out)
     if (op.kind == PendingOp::RemoveSpec) {
         return ApplyRemoveSpec(scene, op, out);
     }
+    if (op.kind == PendingOp::Rename) {
+        return ApplyRename(scene, op, out);
+    }
     if (op.kind == PendingOp::TimeCode) {
         return ApplyTimeCode(scene, op, out);
+    }
+    if (op.kind == PendingOp::Sublayer) {
+        return ApplySublayer(scene, op, out);
     }
     if (op.kind == PendingOp::RemoveArc || op.kind == PendingOp::MoveArc) {
         return ApplyArcItem(scene, op, out);
@@ -3399,6 +4231,7 @@ Apply(ovrig_scene &scene, const PendingOp &op, Change *out)
     case PendingOp::Targets:
         return ApplyTargets(scene, op, layer, spec, out);
     case PendingOp::Define:
+    case PendingOp::DefineClass:
     case PendingOp::Remove:
         return ApplyPrim(scene, op, layer, spec, out);
     case PendingOp::AddOperator:
@@ -3427,11 +4260,17 @@ Apply(ovrig_scene &scene, const PendingOp &op, Change *out)
         return ApplySkinWeights(scene, op, layer, out);
     case PendingOp::Subset:
         return ApplySubset(scene, op, layer, out);
+    case PendingOp::Wrap:
+        return ApplyWrap(scene, op, layer, out);
+    case PendingOp::Xform:
+        return ApplyXform(scene, op, layer, spec, out);
     case PendingOp::ClearOpinion:
     case PendingOp::RemoveSpec:
+    case PendingOp::Rename:
     case PendingOp::RemoveArc:
     case PendingOp::MoveArc:
     case PendingOp::TimeCode:
+    case PendingOp::Sublayer:
         break; // handled above: each names its own layer
     }
     return Fail(OVRIG_INVALID_ARGUMENT, "edit: unknown operation");
@@ -3457,6 +4296,7 @@ NeedRig(ovrig_scene_t *scene, ovrig_path_id_t root, const char *call)
     if (NeedPath(scene, root, &path, call) != OVRIG_OK) {
         return nullptr;
     }
+    scene->SyncRigs();
     Rig *rig = scene->RigOf(path);
     if (!rig || rig->path != path) {
         Fail(OVRIG_NOT_FOUND, std::string(call) + ": not a rig root");
@@ -3829,6 +4669,17 @@ ovrig_scene_time_range(ovrig_scene_t *scene, ovrig_time_range_t *out_range)
     out_range->start = authored ? stage->GetStartTimeCode() : 1.0;
     out_range->end = authored ? stage->GetEndTimeCode() : 1.0;
     out_range->frames_per_second = stage->GetTimeCodesPerSecond();
+    return OVRIG_OK;
+}
+
+ovrig_status_t
+ovrig_scene_up_axis(ovrig_scene_t *scene, char *out_axis)
+{
+    if (!scene || !out_axis) {
+        return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_scene_up_axis: null");
+    }
+    *out_axis = UsdGeomGetStageUpAxis(scene->stage) == UsdGeomTokens->z ? 'Z'
+                                                                        : 'Y';
     return OVRIG_OK;
 }
 
@@ -6573,6 +7424,7 @@ ovrig_scene_rig_count(ovrig_scene_t *scene, uint32_t *out_count)
     if (!scene || !out_count) {
         return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_scene_rig_count: null");
     }
+    scene->SyncRigs();
     *out_count = uint32_t(scene->rigs.size());
     return OVRIG_OK;
 }
@@ -6584,6 +7436,7 @@ ovrig_scene_rig_root(ovrig_scene_t *scene, uint32_t index,
     if (!scene || !out_root) {
         return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_scene_rig_root: null");
     }
+    scene->SyncRigs();
     if (index >= scene->rigs.size()) {
         return Fail(OVRIG_NOT_FOUND, "ovrig_scene_rig_root: no such rig");
     }
@@ -7506,6 +8359,26 @@ ovrig_edit_define_prim(ovrig_edit_t *edit, ovrig_str_t path,
 }
 
 ovrig_status_t
+ovrig_edit_define_class(ovrig_edit_t *edit, ovrig_str_t path,
+                        ovrig_str_t type_name)
+{
+    if (!edit) {
+        return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_edit_define_class: null");
+    }
+    PendingOp op;
+    const std::string text = Text(path);
+    if (!SdfPath::IsValidPathString(text) ||
+        !(op.path = SdfPath(text)).IsAbsolutePath() || !op.path.IsPrimPath()) {
+        return Fail(OVRIG_INVALID_ARGUMENT,
+                    "ovrig_edit_define_class: not an absolute prim path");
+    }
+    op.kind = PendingOp::DefineClass;
+    op.typeName = TfToken(Text(type_name));
+    edit->ops.push_back(std::move(op));
+    return OVRIG_OK;
+}
+
+ovrig_status_t
 ovrig_edit_add_operator(ovrig_edit_t *edit, ovrig_str_t path,
                         ovrig_str_t type_name, ovrig_path_id_t mesh,
                         ovrig_path_id_t after)
@@ -7552,6 +8425,27 @@ ovrig_edit_remove_prim(ovrig_edit_t *edit, ovrig_path_id_t prim)
                     "ovrig_edit_remove_prim: not a prim");
     }
     op.kind = PendingOp::Remove;
+    edit->ops.push_back(std::move(op));
+    return OVRIG_OK;
+}
+
+ovrig_status_t
+ovrig_edit_rename_prim(ovrig_edit_t *edit, ovrig_path_id_t prim,
+                       ovrig_str_t name)
+{
+    PendingOp op;
+    if (!edit || !edit->scene->Path(prim, &op.path) || !op.path.IsPrimPath() ||
+        op.path.IsAbsoluteRootPath()) {
+        return Fail(OVRIG_INVALID_ARGUMENT,
+                    "ovrig_edit_rename_prim: not a prim");
+    }
+    op.text = Text(name);
+    if (!SdfPath::IsValidIdentifier(op.text)) {
+        return Fail(OVRIG_INVALID_ARGUMENT,
+                    "ovrig_edit_rename_prim: '" + op.text +
+                        "' can't name a prim");
+    }
+    op.kind = PendingOp::Rename;
     edit->ops.push_back(std::move(op));
     return OVRIG_OK;
 }
@@ -7723,6 +8617,91 @@ ovrig_edit_set_time_range(ovrig_edit_t *edit, double start, double end)
 }
 
 ovrig_status_t
+ovrig_edit_add_sublayer(ovrig_edit_t *edit, uint32_t layer_index,
+                        ovrig_str_t asset, bool weakest)
+{
+    const std::string call = "ovrig_edit_add_sublayer: ";
+    if (!edit) {
+        return Fail(OVRIG_INVALID_ARGUMENT, call + "null");
+    }
+    PendingOp op;
+    op.asset = TfStringTrim(Text(asset));
+    if (op.asset.empty()) {
+        return Fail(OVRIG_INVALID_ARGUMENT, call + "no layer named");
+    }
+    // A bare name is a search path to the resolver, which anchors a file
+    // that is not there yet nowhere: a name is the layer's neighbour.
+    if (TfIsRelativePath(op.asset) && !TfStringStartsWith(op.asset, "./") &&
+        !TfStringStartsWith(op.asset, "../")) {
+        op.asset = "./" + op.asset;
+    }
+    ovrig_scene &scene = *edit->scene;
+    scene.RefreshLayers();
+    const auto *entry = scene.LayerAt(layer_index);
+    if (!entry) {
+        return Fail(OVRIG_NOT_FOUND, call + "no layer");
+    }
+    if (entry->info.muted || entry->info.hidden || entry->info.missing) {
+        return Fail(OVRIG_INVALID_ARGUMENT,
+                    call + entry->name + " is muted or missing");
+    }
+    op.kind = PendingOp::Sublayer;
+    op.path = SdfPath::AbsoluteRootPath();
+    op.layer = entry->layer;
+    op.append = weakest;
+    edit->ops.push_back(std::move(op));
+    return OVRIG_OK;
+}
+
+ovrig_status_t
+ovrig_edit_set_xform(ovrig_edit_t *edit, ovrig_path_id_t prim,
+                     const double translate[3], const double rotate[3],
+                     const double scale[3])
+{
+    PendingOp op;
+    if (!edit || !translate || !rotate || !scale ||
+        !edit->scene->Path(prim, &op.path) || !op.path.IsPrimPath()) {
+        return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_edit_set_xform: not a prim");
+    }
+    for (const double *three : {translate, rotate, scale}) {
+        for (int i = 0; i < 3; ++i) {
+            if (!std::isfinite(three[i])) {
+                return Fail(OVRIG_INVALID_ARGUMENT,
+                            "ovrig_edit_set_xform: a value is not a number");
+            }
+            if (three == scale && three[i] == 0.0) {
+                return Fail(OVRIG_INVALID_ARGUMENT,
+                            "A scale of 0 flattens the prim to nothing");
+            }
+            op.values.push_back(three[i]);
+        }
+    }
+    op.kind = PendingOp::Xform;
+    edit->ops.push_back(std::move(op));
+    return OVRIG_OK;
+}
+
+ovrig_status_t
+ovrig_edit_wrap(ovrig_edit_t *edit, ovrig_path_id_t mover, ovrig_path_id_t mesh,
+                ovrig_path_id_t driver, uint32_t flags)
+{
+    PendingOp op;
+    SdfPath target, surface;
+    if (!edit || !edit->scene->Path(mover, &op.path) || !op.path.IsPrimPath() ||
+        !edit->scene->Path(mesh, &target) || !target.IsPrimPath() ||
+        !edit->scene->Path(driver, &surface) || !surface.IsPrimPath() ||
+        (flags & ~uint32_t(OVRIG_WRAP_EACH_PIECE))) {
+        return Fail(OVRIG_INVALID_ARGUMENT,
+                    "ovrig_edit_wrap: not a mover path, a mesh and a driver");
+    }
+    op.kind = PendingOp::Wrap;
+    op.targets = {target, surface};
+    op.active = (flags & OVRIG_WRAP_EACH_PIECE) != 0;
+    edit->ops.push_back(std::move(op));
+    return OVRIG_OK;
+}
+
+ovrig_status_t
 ovrig_edit_set_active(ovrig_edit_t *edit, ovrig_path_id_t prim, bool active)
 {
     PendingOp op;
@@ -7779,7 +8758,7 @@ MakePrimRow(ovrig_scene &scene, const UsdPrim &prim)
     }
     row.raw.path = scene.InternPath(prim.GetPath());
     uint32_t children = 0;
-    for (const UsdPrim &child : prim.GetFilteredChildren(!UsdPrimIsAbstract)) {
+    for (const UsdPrim &child : prim.GetAllChildren()) {
         (void)child;
         ++children;
     }
@@ -7787,6 +8766,7 @@ MakePrimRow(ovrig_scene &scene, const UsdPrim &prim)
     row.raw.active = prim.IsActive();
     row.raw.defined = prim.IsDefined();
     row.raw.instance = prim.IsInstance();
+    row.raw.abstract = prim.IsAbstract();
     row.raw.arcs = prim.HasAuthoredReferences() || prim.HasAuthoredPayloads() ||
                    prim.HasAuthoredInherits() ||
                    prim.HasAuthoredSpecializes() || prim.HasVariantSets();
@@ -7837,7 +8817,8 @@ ovrig_scene_prim_children(ovrig_scene_t *scene, ovrig_path_id_t parent,
     }
     auto &rows = scene->primRows;
     rows.clear();
-    for (const UsdPrim &child : prim.GetFilteredChildren(!UsdPrimIsAbstract)) {
+    // Classes too: a class is built and edited in place like any prim.
+    for (const UsdPrim &child : prim.GetAllChildren()) {
         rows.push_back(MakePrimRow(*scene, child));
     }
     *out_count = uint32_t(rows.size());
@@ -8062,6 +9043,45 @@ ovrig_scene_prim_types(ovrig_scene_t *scene, ovrig_str_t *out_types,
     return OVRIG_OK;
 }
 
+ovrig_status_t
+ovrig_scene_allowed_tokens(ovrig_scene_t *scene, ovrig_path_id_t attribute,
+                           ovrig_str_t *out_tokens, uint32_t capacity,
+                           uint32_t *out_count)
+{
+    if (!scene || !out_count || (capacity && !out_tokens)) {
+        return Fail(OVRIG_INVALID_ARGUMENT,
+                    "ovrig_scene_allowed_tokens: null");
+    }
+    SdfPath path;
+    if (const ovrig_status_t status =
+            NeedPath(scene, attribute, &path, "ovrig_scene_allowed_tokens");
+        status != OVRIG_OK) {
+        return status;
+    }
+    const UsdAttribute attr = path.IsPropertyPath()
+                                  ? scene->stage->GetAttributeAtPath(path)
+                                  : UsdAttribute();
+    if (!attr) {
+        return Fail(OVRIG_NOT_FOUND,
+                    "ovrig_scene_allowed_tokens: no attribute at " +
+                        path.GetString());
+    }
+    auto &words = scene->allowedTokens;
+    words.clear();
+    VtTokenArray allowed;
+    if (attr.GetTypeName() == SdfValueTypeNames->Token &&
+        attr.GetMetadata(SdfFieldKeys->AllowedTokens, &allowed)) {
+        for (const TfToken &word : allowed) {
+            words.push_back(word.GetString());
+        }
+    }
+    *out_count = uint32_t(words.size());
+    for (size_t i = 0; i < std::min<size_t>(words.size(), capacity); ++i) {
+        out_tokens[i] = View(words[i]);
+    }
+    return OVRIG_OK;
+}
+
 } // extern "C"
 
 namespace {
@@ -8075,11 +9095,13 @@ enum class Bare {
 
 // The family a menu lists a point mover under, and what its defaults do.
 // A mover with no family is one whose inputs are graph work (a cage, a
-// surface, a curve, a plugin's own): no menu offers it.
+// surface, a curve, a plugin's own): no menu offers it. A kind with a name
+// of its own is listed by it, not by its schema type.
 struct OperatorKind {
     const char *type;
     const char *family;
     Bare bare;
+    const char *name = nullptr;
 };
 
 const OperatorKind kOperatorKinds[] = {
@@ -8091,7 +9113,8 @@ const OperatorKind kOperatorKinds[] = {
     {"RigExecCurveMover", "", Bare::Breaks},
     {"RigExecLatticeMover", "", Bare::Waits},
     {"RigExecSurfaceMover", "", Bare::Waits},
-    {"RigExecSurfaceBindingMover", "", Bare::Waits},
+    // Wrap: it waits until the Wrap panel binds it to the mesh it rides.
+    {"RigExecSurfaceBindingMover", "Bind", Bare::Waits, "Wrap"},
     {"RigExecDeltaMushMover", "Relax", Bare::Runs},
     {"RigExecSmoothMover", "Relax", Bare::Runs},
     {"RigExecVolumeCorrectMover", "Relax", Bare::Runs},
@@ -8170,19 +9193,22 @@ ovrig_scene_operator_types(ovrig_scene_t *scene,
             }
             const std::string type(handler.schemaType);
             const char *family = "";
+            const char *named = nullptr;
             Bare bare = Bare::Waits;
             for (const OperatorKind &kind : kOperatorKinds) {
                 if (type == kind.type) {
                     family = kind.family;
                     bare = kind.bare;
+                    named = kind.name;
                 }
             }
             uint32_t capabilities = OperatorCapabilities(TfToken(type));
             if (*family && bare != Bare::Breaks) {
                 capabilities |= OVRIG_OPERATOR_OFFERED;
             }
-            types.push_back({type, OperatorName(type), family,
-                             bare == Bare::Waits, capabilities});
+            types.push_back({type,
+                             named ? std::string(named) : OperatorName(type),
+                             family, bare == Bare::Waits, capabilities});
         }
         std::stable_sort(
             types.begin(), types.end(), [](const auto &a, const auto &b) {
@@ -8228,7 +9254,8 @@ ovrig_edit_commit(ovrig_edit_t *edit)
             // Leave the layer as it was: undo what this edit already did.
             const std::string message = tLastError;
             try {
-                if (change.prim || (thrown && change.Began())) {
+                if (change.prim || change.content ||
+                    (thrown && change.Began())) {
                     change.Undo();
                 }
                 for (auto it = step.changes.rbegin(); it != step.changes.rend();
@@ -8237,11 +9264,13 @@ ovrig_edit_commit(ovrig_edit_t *edit)
                 }
             } catch (const std::exception &) {
             }
+            AfterSublayers(scene, step);
             return Fail(status, message);
         }
         step.changes.push_back(std::move(change));
     }
     if (!step.changes.empty()) {
+        AfterSublayers(scene, step);
         scene.undo.push_back(std::move(step));
         scene.redo.clear();
     }
@@ -8506,6 +9535,7 @@ ovrig_scene_undo(ovrig_scene_t *scene)
     } catch (const std::exception &refusal) {
         return RefusedByLive(SdfPath(), Said(&mark, refusal));
     }
+    AfterSublayers(*scene, step);
     scene->redo.push_back(std::move(step));
     return OVRIG_OK;
 }
@@ -8530,6 +9560,7 @@ ovrig_scene_redo(ovrig_scene_t *scene)
     } catch (const std::exception &refusal) {
         return RefusedByLive(SdfPath(), Said(&mark, refusal));
     }
+    AfterSublayers(*scene, step);
     scene->undo.push_back(std::move(step));
     return OVRIG_OK;
 }

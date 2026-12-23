@@ -83,6 +83,15 @@ can be overridden in `calib.txt`.
    A `^` in a `say:` line marks the word the steps start on; `assemble.py`
    starts the voice that much ahead, so the screen does what the voice says
    as it says it.
+   Storyboards that point at things by name (`glide TOOL WHAT`, `tap TOOL
+   WHAT`, `wire`, `pull`, as the rigging lessons do) let the app move the
+   pointer, and only the app knows where it landed. ovRig prints
+   `ovrig: saved <file> pointer X Y down|up` for each saved frame, so keep
+   each run's output (`... --script KIT/build/course.script > D:/ovrig_frames/run.log`)
+   and, before assembling, copy those points into the track:
+   `python KIT/tools/pointer_track.py D:/ovrig_frames/run.log --track KIT/build/track.json`.
+   It says how many frames took their cursor from the app; any it couldn't
+   match keep no cursor.
 5. **Assemble.** `python KIT/tools/assemble.py --frames D:/ovrig_frames --build KIT/build --voice KIT/build/voice --out KIT/site`
 6. **Page.** `python KIT/tools/make_page.py --build KIT/build --out KIT/site`, then
    republish the slug above with `index.html`, every `*.mp4` and `*.jpg` in `site`.

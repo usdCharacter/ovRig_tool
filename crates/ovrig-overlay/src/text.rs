@@ -18,6 +18,8 @@ pub const ROW: f32 = 26.0;
 const SIZE: f32 = 13.0;
 const LABEL: Rgba = Rgba::new(0.55, 0.56, 0.6, 1.0);
 const BOX: Rgba = Rgba::new(1.0, 1.0, 1.0, 0.08);
+/// Behind text that is all selected, as a rename field opens.
+const MARKED: Rgba = Rgba::new(0.95, 0.62, 0.18, 0.35);
 
 /// What an edit did to the field.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -64,6 +66,9 @@ pub struct TextField {
     completions: Vec<String>,
     /// How many suggestions to show at most.
     pub shown: usize,
+    /// The whole text is selected: what is typed next replaces it, as a
+    /// name does in a rename field. Moving the caret drops it.
+    selected: bool,
 }
 
 impl TextField {
@@ -75,7 +80,20 @@ impl TextField {
             cursor: text.chars().count(),
             completions: Vec::new(),
             shown: 6,
+            selected: false,
         }
+    }
+
+    /// Selects the whole text, so what is typed next replaces it: a rename
+    /// field opens holding the old name this way.
+    pub fn select_all(&mut self) {
+        self.selected = !self.text.is_empty();
+        self.cursor = self.text.chars().count();
+    }
+
+    /// Whether the whole text is selected.
+    pub fn is_selected(&self) -> bool {
+        self.selected
     }
 
     /// The text typed so far.
@@ -92,6 +110,7 @@ impl TextField {
     pub fn set_text(&mut self, text: &str) {
         self.text = text.to_string();
         self.cursor = text.chars().count();
+        self.selected = false;
     }
 
     /// The candidates suggestions are drawn from, in the caller's order.
@@ -141,6 +160,25 @@ impl TextField {
 
     /// Applies one edit.
     pub fn apply(&mut self, input: &TextInput) -> TextOutcome {
+        if std::mem::take(&mut self.selected) {
+            match input {
+                // Typing over a selection replaces it; taking it away
+                // empties the field.
+                TextInput::Insert(_) | TextInput::Backspace | TextInput::Delete => {
+                    self.text.clear();
+                    self.cursor = 0;
+                    if !matches!(input, TextInput::Insert(_)) {
+                        return TextOutcome::Editing;
+                    }
+                }
+                TextInput::Left | TextInput::Home => {
+                    self.cursor = 0;
+                    return TextOutcome::Editing;
+                }
+                TextInput::Right | TextInput::End => return TextOutcome::Editing,
+                _ => {}
+            }
+        }
         let count = self.text.chars().count();
         match input {
             TextInput::Insert(text) => {
@@ -260,6 +298,20 @@ impl TextField {
         let width = layout.field.max.x - layout.field.min.x;
         let (shown, caret) = self.visible(width);
         let origin = Vec2::new(layout.field.min.x + 8.0, layout.field.min.y + 6.0);
+        if self.selected {
+            list.rect(
+                Rect::from_xywh(
+                    origin.x - 2.0,
+                    layout.field.min.y + 4.0,
+                    font::width(&shown, SIZE) + 4.0,
+                    ROW - 8.0,
+                ),
+                2.0,
+                MARKED,
+                theme::NONE,
+                layer + 1,
+            );
+        }
         list.text(origin, SIZE, theme::TEXT, &shown, layer + 2);
         let before: String = shown.chars().take(caret).collect();
         let x = origin.x + font::width(&before, SIZE);
@@ -271,11 +323,14 @@ impl TextField {
             layer + 2,
         );
         for (i, row) in &layout.suggestions {
+            // A path longer than the row would run out past the panel, over
+            // whatever is beside it: its end, the name it leads to, shows.
+            let room = row.max.x - row.min.x - 16.0;
             list.text(
                 Vec2::new(row.min.x + 8.0, row.min.y + 6.0),
                 SIZE,
                 theme::TEXT,
-                &self.completions[*i],
+                &font::fit_end(&self.completions[*i], room, SIZE),
                 layer + 2,
             );
             list.rect(
@@ -295,6 +350,28 @@ mod tests {
 
     fn typed(field: &mut TextField, text: &str) {
         field.apply(&TextInput::Insert(text.into()));
+    }
+
+    #[test]
+    fn a_selected_name_is_replaced_by_what_is_typed() {
+        let mut field = TextField::new("Rename", "Control1");
+        field.select_all();
+        assert!(field.is_selected());
+        typed(&mut field, "Elbow");
+        assert_eq!(field.text(), "Elbow");
+        assert!(!field.is_selected());
+        typed(&mut field, "Ctrl");
+        assert_eq!(field.text(), "ElbowCtrl");
+        // Backspace over a selection empties the field.
+        field.select_all();
+        field.apply(&TextInput::Backspace);
+        assert_eq!(field.text(), "");
+        // Moving the caret keeps the text and drops the selection.
+        let mut field = TextField::new("Rename", "Control1");
+        field.select_all();
+        field.apply(&TextInput::Home);
+        typed(&mut field, "L_");
+        assert_eq!(field.text(), "L_Control1");
     }
 
     #[test]

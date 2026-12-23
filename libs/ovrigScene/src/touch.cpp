@@ -216,7 +216,7 @@ TouchIndex::Build(const UsdStageRefPtr &stage)
 
 void
 TouchIndex::Pose(const UsdStageRefPtr &stage, UsdTimeCode time,
-                 const MovedPoints &moved)
+                 const MovedPoints &moved, const PlacedMeshes &placed)
 {
     UsdGeomXformCache xforms(time);
     for (const std::unique_ptr<TouchMesh> &entry : _meshes) {
@@ -237,7 +237,9 @@ TouchIndex::Pose(const UsdStageRefPtr &stage, UsdTimeCode time,
             mesh.geometry.SetPoints(stagePoints);
             mesh.posed = true;
         }
-        mesh.geometry.SetTransform(xforms.GetLocalToWorldTransform(prim));
+        const GfMatrix4d *world = placed ? placed(mesh.path) : nullptr;
+        mesh.geometry.SetTransform(
+            world ? *world : xforms.GetLocalToWorldTransform(prim));
     }
 }
 
@@ -411,6 +413,12 @@ TouchIndex::Mesh(const SdfPath &mesh) const
     return nullptr;
 }
 
+bool
+TouchIndex::_Mirrored(const TouchMesh &mesh) const
+{
+    return mesh.geometry.GetTransform().GetDeterminant3() < 0.0;
+}
+
 GfVec3d
 TouchIndex::_WorldPoint(const TouchMesh &mesh, int point) const
 {
@@ -435,6 +443,10 @@ TouchIndex::Faces(int region, std::vector<GfVec3f> *centers,
     if (!mesh.valid || !mesh.geometry.HasPoints()) {
         return;
     }
+    // A mesh placed by a negative scale, such as an arm mirrored into the
+    // other side's, has its winding turned inside out in the world: its
+    // faces still face out, so the normal is turned back.
+    const double outward = _Mirrored(mesh) ? -1.0 : 1.0;
     for (int face : r.faces) {
         const int start = mesh.starts[face];
         const int count = std::max(mesh.counts[face], 0);
@@ -454,7 +466,7 @@ TouchIndex::Faces(int region, std::vector<GfVec3f> *centers,
         }
         const double length = normal.GetLength();
         centers->push_back(GfVec3f(sum / double(count)));
-        normals->push_back(length > 0.0 ? GfVec3f(normal / length)
+        normals->push_back(length > 0.0 ? GfVec3f(normal * (outward / length))
                                         : GfVec3f(0.0f));
     }
 }
@@ -476,6 +488,7 @@ TouchIndex::Polygons(int region, std::vector<uint32_t> *counts,
     if (!mesh.valid || !mesh.geometry.HasPoints()) {
         return;
     }
+    const bool mirrored = _Mirrored(mesh);
     for (int face : r.faces) {
         const int start = mesh.starts[face];
         const int count = std::max(mesh.counts[face], 0);
@@ -483,9 +496,12 @@ TouchIndex::Polygons(int region, std::vector<uint32_t> *counts,
             continue;
         }
         counts->push_back(uint32_t(count));
+        // Under a mirror the corners go the other way round, so the
+        // polygon keeps winding outward in the world.
         for (int k = 0; k < count; ++k) {
+            const int corner = mirrored ? count - 1 - k : k;
             points->push_back(
-                GfVec3f(_WorldPoint(mesh, mesh.indices[start + k])));
+                GfVec3f(_WorldPoint(mesh, mesh.indices[start + corner])));
         }
     }
 }

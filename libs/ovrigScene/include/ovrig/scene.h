@@ -55,6 +55,10 @@ typedef struct ovrig_time_range {
 
 OVRIG_API ovrig_status_t ovrig_scene_time_range(ovrig_scene_t *scene,
                                                 ovrig_time_range_t *out_range);
+/* The stage's up axis, 'Y' or 'Z': its upAxis metadata, or the fallback
+ * when it has none. */
+OVRIG_API ovrig_status_t ovrig_scene_up_axis(ovrig_scene_t *scene,
+                                             char *out_axis);
 /* Requests the displayed time. The background scheduler warms around it. */
 OVRIG_API ovrig_status_t ovrig_scene_set_time(ovrig_scene_t *scene,
                                               double time);
@@ -1319,11 +1323,13 @@ typedef struct ovrig_prim_info {
                       variant sets */
     bool rig;  /* a rig root the evaluator compiles, or the prim that
                   holds one: a character */
+    bool abstract; /* a class, or a prim under one: a template that other
+                      prims inherit, never evaluated itself */
 } ovrig_prim_info_t;
 
 /* A prim's children in namespace order, or the stage's root prims for
- * OVRIG_INVALID_PATH_ID. Inactive prims and overs are listed; classes are
- * not. Strings stay valid until the next call into the scene. */
+ * OVRIG_INVALID_PATH_ID. Inactive prims, overs and classes are listed (see
+ * abstract). Strings stay valid until the next call into the scene. */
 OVRIG_API ovrig_status_t ovrig_scene_prim_children(ovrig_scene_t *scene,
                                                    ovrig_path_id_t parent,
                                                    ovrig_prim_info_t *out_prims,
@@ -1380,6 +1386,14 @@ OVRIG_API ovrig_status_t ovrig_scene_prim_types(ovrig_scene_t *scene,
                                                 ovrig_str_t *out_types,
                                                 uint32_t capacity,
                                                 uint32_t *out_count);
+/* The words a token attribute's schema allows (its allowedTokens), in the
+ * order the schema lists them; none when it lists none. Strings stay valid
+ * until the next call into the scene. */
+OVRIG_API ovrig_status_t ovrig_scene_allowed_tokens(ovrig_scene_t *scene,
+                                                    ovrig_path_id_t attribute,
+                                                    ovrig_str_t *out_tokens,
+                                                    uint32_t capacity,
+                                                    uint32_t *out_count);
 
 /* What an operator of a type supports, as bits of
  * ovrig_operator_type_t::capabilities. */
@@ -1716,6 +1730,26 @@ ovrig_edit_subset(ovrig_edit_t *edit, ovrig_path_id_t mesh, ovrig_str_t name,
                   ovrig_subset_op_t op, ovrig_str_t text,
                   const int32_t *indices, uint32_t count);
 
+typedef enum ovrig_wrap_flags_t {
+    /* Each connected piece of the mesh follows the one piece of the driver
+     * nearest it as a whole, so pieces lying close never pull on each
+     * other. Without it every point follows the nearest spot anywhere. */
+    OVRIG_WRAP_EACH_PIECE = 1
+} ovrig_wrap_flags_t;
+
+/* Queues a wrap: `mesh`'s points ride `driver`'s surface. Each point is
+ * bound, where both meshes rest, to the nearest spot on the driver's
+ * triangles, as barycentric weights and an offset in that spot's frame, and
+ * the RigExecSurfaceBindingMover at `mover` carries the binding, reading the
+ * driver once its own movers have run. The mover is made on the mesh when
+ * there is none at that path; one already there is bound again. The commit
+ * fails with OVRIG_INVALID_ARGUMENT when the rig no longer evaluates. */
+OVRIG_API ovrig_status_t ovrig_edit_wrap(ovrig_edit_t *edit,
+                                         ovrig_path_id_t mover,
+                                         ovrig_path_id_t mesh,
+                                         ovrig_path_id_t driver,
+                                         uint32_t flags);
+
 /* An edit is one undoable transaction. Nothing reaches the layer until
  * commit; cancel drops it. */
 OVRIG_API ovrig_status_t ovrig_scene_begin_edit(ovrig_scene_t *scene,
@@ -1750,8 +1784,31 @@ OVRIG_API ovrig_status_t ovrig_edit_clear_opinion(ovrig_edit_t *edit,
 OVRIG_API ovrig_status_t ovrig_edit_define_prim(ovrig_edit_t *edit,
                                                 ovrig_str_t path,
                                                 ovrig_str_t type_name);
+/* Defines a class at path in the edit target: a prim spec whose specifier
+ * is class, of type_name (empty for an untyped one). A class is a template:
+ * prims that inherit it (ovrig_edit_add_arc, OVRIG_ARC_INHERIT) take
+ * everything under it, with paths inside it mapped to their own, and keep
+ * opinions of their own, so each can be posed on its own. The class itself
+ * is abstract: never evaluated, and no rig's mover. The commit fails with
+ * OVRIG_INVALID_ARGUMENT when a prim is already at path. */
+OVRIG_API ovrig_status_t ovrig_edit_define_class(ovrig_edit_t *edit,
+                                                 ovrig_str_t path,
+                                                 ovrig_str_t type_name);
 OVRIG_API ovrig_status_t ovrig_edit_remove_prim(ovrig_edit_t *edit,
                                                 ovrig_path_id_t prim);
+/* Renames the prim to name, a valid prim name, in the edit target, as a
+ * rigger renames a node: its spec keeps its place among its siblings and
+ * everything under it moves with it, and the connections, relationship
+ * targets, inherits, specializes and internal references in that layer
+ * that named the prim or anything under it name it by its new path. One
+ * undo step puts the name back. The commit fails with
+ * OVRIG_INVALID_ARGUMENT for a name that can't name a prim or one a sibling
+ * already has, and with OVRIG_ERROR when anything outside the edit target
+ * also says something of the prim: another layer of the stage, or an arc
+ * on a prim above it, so a rename here would leave a second prim behind. */
+OVRIG_API ovrig_status_t ovrig_edit_rename_prim(ovrig_edit_t *edit,
+                                                ovrig_path_id_t prim,
+                                                ovrig_str_t name);
 /* Removes the prim's spec, with everything under it, from the layer of the
  * tree at layer_index (as ovrig_scene_layers lists it), whatever the edit
  * target: the spec the prim's composition finds in that layer. The prim
@@ -1763,12 +1820,17 @@ OVRIG_API ovrig_status_t ovrig_edit_remove_prim_spec(ovrig_edit_t *edit,
                                                      ovrig_path_id_t prim);
 /* Defines a point mover of type_name at path in the edit target, with the
  * mover API applied and rigExec:moves naming mesh's points, and everything
- * else at its schema default. `after` is the mover it is to run right
- * after, a sibling of path: the new prim is ordered just above it, since
- * the lower sibling runs first. With OVRIG_INVALID_PATH_ID the order is
- * left to where path puts it. The commit fails with OVRIG_INVALID_ARGUMENT
- * when the type is no registered point mover or mesh has no points, and
- * with OVRIG_ERROR when a prim is already at path. */
+ * else at its schema default. A cloth mover's rigExec:restShape names mesh's
+ * primvars:rest when the mesh keeps one there, three floats for each of its
+ * points: the modelled shape of a mesh authored hanging where it settles.
+ * Its rigExec:windowFrames covers the stage's frame range and one second
+ * more (16 to 1024 frames), so every frame's solve starts before the shot
+ * and carries on the motion of the frames before it. `after` is the mover
+ * it is to run right after, a sibling of path: the new prim is ordered just
+ * above it, since the lower sibling runs first. With OVRIG_INVALID_PATH_ID
+ * the order is left to where path puts it. The commit fails with
+ * OVRIG_INVALID_ARGUMENT when the type is no registered point mover or mesh
+ * has no points, and with OVRIG_ERROR when a prim is already at path. */
 OVRIG_API ovrig_status_t ovrig_edit_add_operator(ovrig_edit_t *edit,
                                                  ovrig_str_t path,
                                                  ovrig_str_t type_name,
@@ -1786,6 +1848,36 @@ OVRIG_API ovrig_status_t ovrig_edit_create_attribute(ovrig_edit_t *edit,
  * alone. start must not be after end (OVRIG_INVALID_ARGUMENT otherwise). */
 OVRIG_API ovrig_status_t ovrig_edit_set_time_range(ovrig_edit_t *edit,
                                                    double start, double end);
+/* Adds a sublayer to a layer of the root layer's tree (layer_index, as
+ * ovrig_scene_layers numbers it), whatever the edit target. asset is the
+ * sublayer's path as the layer is to hold it, relative to that layer; a
+ * file that is not there is made, empty, and written at once, so the new
+ * layer can hold edits before the next save. It goes in strongest, above
+ * the layer's other sublayers, or weakest, below them. The edit target
+ * stays where it is: set it to the new layer to author there. Undo takes
+ * the sublayer out of the layer again and leaves the file, and an edit
+ * target the stack no longer holds moves to the root layer.
+ * OVRIG_INVALID_ARGUMENT when the layer is muted or missing, the asset is
+ * already in the stack or would sublayer a layer of it (a cycle);
+ * OVRIG_ERROR in a live session, or when the file cannot be made or does
+ * not open as a layer. */
+OVRIG_API ovrig_status_t ovrig_edit_add_sublayer(ovrig_edit_t *edit,
+                                                 uint32_t layer_index,
+                                                 ovrig_str_t asset,
+                                                 bool weakest);
+/* Sets a prim's transform in the edit target to a translate, a rotate in
+ * degrees about X, then Y, then Z, and a scale, each three values, as
+ * xformOp:translate, xformOp:rotateXYZ and xformOp:scale in that order. A
+ * prim with no transform gets those three; one whose transform is already
+ * those three has their values set. A negative scale on one axis mirrors
+ * the prim and everything under it, a reference included. The commit fails
+ * with OVRIG_INVALID_ARGUMENT for a prim that takes no transform, or whose
+ * transform is other operations or is keyed. */
+OVRIG_API ovrig_status_t ovrig_edit_set_xform(ovrig_edit_t *edit,
+                                              ovrig_path_id_t prim,
+                                              const double translate[3],
+                                              const double rotate[3],
+                                              const double scale[3]);
 OVRIG_API ovrig_status_t ovrig_edit_set_active(ovrig_edit_t *edit,
                                                ovrig_path_id_t prim,
                                                bool active);

@@ -162,6 +162,30 @@ pub fn text_input(key: &Key, text: Option<&str>, state: ModifiersState) -> Optio
     Some(TextInput::Insert(text.to_string()))
 }
 
+/// The edit a script's `key` chord makes in an open text field, as
+/// [`text_input`] gives it for the same key pressed in the window: Enter
+/// submits, Backspace erases, Space and a character key type themselves.
+pub fn script_key_text(chord: &KeyChord) -> Option<TextInput> {
+    if chord.ctrl || chord.alt {
+        return None;
+    }
+    if chord.key == "space" {
+        return Some(TextInput::Insert(" ".into()));
+    }
+    if let Some(input) = TextInput::from_key(&chord.key) {
+        return Some(input);
+    }
+    let mut chars = chord.key.chars();
+    match (chars.next(), chars.next()) {
+        (Some(c), None) if !c.is_control() => Some(TextInput::Insert(if chord.shift {
+            c.to_uppercase().collect()
+        } else {
+            c.to_string()
+        })),
+        _ => None,
+    }
+}
+
 /// The mouse's held buttons and position, turned into samples.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct MouseState {
@@ -450,6 +474,8 @@ struct Shell {
     timings: Timings,
     image: Image,
     clock: Instant,
+    // Frames drawn while a script plays: its clock (see `now`).
+    ticks: u64,
     last: f64,
     mouse: MouseState,
     held: ModifiersState,
@@ -466,6 +492,9 @@ struct Shell {
     until: Option<f64>,
     // Where the `pull` being played began.
     pull: Option<ovrig_types::Vec2>,
+    // Where the main window's pointer was last put, in view pixels, and
+    // whether a button held there.
+    pointed: Option<(ovrig_types::Vec2, bool)>,
     // The undocked panels' windows.
     panels: Vec<PanelWin>,
     // The panel's window the script's steps go to, or the main one.
@@ -505,7 +534,19 @@ enum Shot {
 }
 
 impl Shell {
+    /// The app's time. A script's runs on its frames, [`SCRIPT_FPS`] to the
+    /// second as its recording plays them back, so a frame that is slow to
+    /// draw doesn't make a tap a long press or speed an animation up.
     fn now(&self) -> f64 {
+        if self.script.is_some() {
+            self.ticks as f64 / SCRIPT_FPS
+        } else {
+            self.wall()
+        }
+    }
+
+    /// The time on the wall, which `until` waits by.
+    fn wall(&self) -> f64 {
         self.clock.elapsed().as_secs_f64()
     }
 
@@ -534,6 +575,10 @@ impl Shell {
             }
             self.carry = None;
         }
+        self.pointed = Some((
+            sample.position,
+            matches!(sample.phase, PointerPhase::Down | PointerPhase::Move),
+        ));
         let result = self.app.pointer(&sample);
         self.app.declined(result);
     }
@@ -593,6 +638,9 @@ impl Shell {
     }
 
     fn redraw(&mut self, event_loop: &ActiveEventLoop) {
+        if self.script.is_some() {
+            self.ticks += 1;
+        }
         let now = self.now();
         let dt = (now - self.last).clamp(0.0, 0.25);
         self.last = now;
@@ -837,7 +885,21 @@ impl Shell {
             }
             Step::Scroll(lines) => self.app.scroll(lines).map_err(|e| e.to_string())?,
             Step::Key(chord) => {
-                self.app.key(&chord).map_err(|e| e.to_string())?;
+                // As the window does with a key press: a focused editor
+                // takes the chord first, an open field takes a key that
+                // types (Enter submits, Backspace erases) and anything
+                // else is a hotkey.
+                let typed = script_key_text(&chord);
+                if self.app.wants_keys() {
+                    let taken = self.app.key(&chord).map_err(|e| e.to_string())?;
+                    if let (false, Some(input)) = (taken, typed) {
+                        self.app.text(&input).map_err(|e| e.to_string())?;
+                    }
+                } else if let Some(input) = typed.filter(|_| self.app.wants_text()) {
+                    self.app.text(&input).map_err(|e| e.to_string())?;
+                } else {
+                    self.app.key(&chord).map_err(|e| e.to_string())?;
+                }
                 self.app.key_up(&chord.key);
             }
             Step::KeyDown(chord) => {
@@ -958,6 +1020,58 @@ impl Shell {
                     self.ledger.failed += 1;
                 }
             },
+            Step::TapWith(tool, what, phase, held) => match self.app.target(&tool, &what) {
+                Some(at) => {
+                    let mut sample =
+                        PointerSample::new(PointerDevice::Mouse, phase, 0, now, at.x, at.y);
+                    sample.modifiers = held;
+                    self.pointer(sample);
+                }
+                None => {
+                    println!("ovrig: FAILED: {tool} has no {what} to tap");
+                    self.ledger.failed += 1;
+                }
+            },
+            Step::MenuOn(tool, what, phase) => match self.app.target(&tool, &what) {
+                Some(at) => {
+                    let mut sample =
+                        PointerSample::new(PointerDevice::Mouse, phase, 0, now, at.x, at.y);
+                    sample.buttons.primary = false;
+                    sample.buttons.secondary = phase != PointerPhase::Up;
+                    self.pointer(sample);
+                }
+                None => {
+                    println!("ovrig: FAILED: {tool} has no {what} to open the menu on");
+                    self.ledger.failed += 1;
+                }
+            },
+            Step::Toward {
+                tool,
+                what,
+                phase,
+                by,
+            } => match self.app.target(&tool, &what) {
+                Some(at) => {
+                    let from = self.pointed.map_or(at, |(from, _)| from);
+                    let sample = PointerSample::new(
+                        PointerDevice::Mouse,
+                        phase,
+                        0,
+                        now,
+                        from.x + (at.x - from.x) * by,
+                        from.y + (at.y - from.y) * by,
+                    );
+                    let authored = self.app.authored_here();
+                    self.pointer(sample);
+                    if phase == PointerPhase::Move {
+                        self.unauthored(authored, "a pointer move");
+                    }
+                }
+                None => {
+                    println!("ovrig: FAILED: {tool} has no {what} to go toward");
+                    self.ledger.failed += 1;
+                }
+            },
             Step::PullOn {
                 tool,
                 what,
@@ -1001,6 +1115,7 @@ impl Shell {
                 count => println!("ovrig: kept the weight field's {count} colours"),
             },
             Step::Until(check, seconds, required) => {
+                let now = self.wall();
                 let since = *self.until.get_or_insert(now);
                 match self.ledger.holds(&mut self.app, &check) {
                     Ok(found) => {
@@ -1091,7 +1206,19 @@ impl Shell {
         match shot {
             Shot::Save(path) => {
                 write_ppm(&shown, path).map_err(|e| e.to_string())?;
-                println!("ovrig: saved {path}");
+                // Where the pointer was, so a recording can draw it.
+                match self.pointed.filter(|_| panel.is_none()) {
+                    Some((at, held)) => {
+                        let (width, height) = self.app.view_size();
+                        println!(
+                            "ovrig: saved {path} pointer {:.4} {:.4} {}",
+                            at.x / width.max(1) as f32,
+                            at.y / height.max(1) as f32,
+                            if held { "down" } else { "up" }
+                        );
+                    }
+                    None => println!("ovrig: saved {path}"),
+                }
             }
             Shot::Sample(name, x, y) => {
                 let found = colour(*x, *y)?;
@@ -1999,18 +2126,31 @@ impl Shell {
             Step::Text(input) => {
                 self.panel_input(index, PanelInput::Text(input.clone()));
             }
-            Step::TapOn(tool, what, phase) => match self.app.panel_target(panel, what) {
-                Some(at) => {
-                    self.panel_input(index, PanelInput::Pointer(mouse(*phase, at)));
+            Step::Toward { tool, what, .. } | Step::MenuOn(tool, what, _) => {
+                println!(
+                    "ovrig: FAILED: going toward {tool}'s {what} plays in the main window, not the {} window",
+                    panel.name()
+                );
+                self.ledger.failed += 1;
+            }
+            Step::TapOn(tool, what, phase) | Step::TapWith(tool, what, phase, _) => {
+                match self.app.panel_target(panel, what) {
+                    Some(at) => {
+                        let mut sample = mouse(*phase, at);
+                        if let Step::TapWith(.., held) = step {
+                            sample.modifiers = *held;
+                        }
+                        self.panel_input(index, PanelInput::Pointer(sample));
+                    }
+                    None => {
+                        println!(
+                            "ovrig: FAILED: {tool} has no {what} to tap in the {} window",
+                            panel.name()
+                        );
+                        self.ledger.failed += 1;
+                    }
                 }
-                None => {
-                    println!(
-                        "ovrig: FAILED: {tool} has no {what} to tap in the {} window",
-                        panel.name()
-                    );
-                    self.ledger.failed += 1;
-                }
-            },
+            }
             Step::PullOn {
                 tool,
                 what,
@@ -2666,6 +2806,10 @@ impl ApplicationHandler for Shell {
     }
 }
 
+/// How many of a script's frames make a second: the rate its recording is
+/// played back at.
+const SCRIPT_FPS: f64 = 30.0;
+
 /// Opens the window and runs until it closes.
 pub fn run(app: App, options: &Options) -> Result<(), String> {
     let script = match &options.script {
@@ -2686,6 +2830,7 @@ pub fn run(app: App, options: &Options) -> Result<(), String> {
         timings: Timings::default(),
         image: Image::default(),
         clock: Instant::now(),
+        ticks: 0,
         last: 0.0,
         mouse: MouseState::default(),
         held: ModifiersState::empty(),
@@ -2698,6 +2843,7 @@ pub fn run(app: App, options: &Options) -> Result<(), String> {
         live: false,
         until: None,
         pull: None,
+        pointed: None,
         panels: Vec::new(),
         target: None,
         latencies: Vec::new(),
@@ -2784,6 +2930,32 @@ mod tests {
         assert_eq!(text_input(&a, Some("a"), ctrl), None);
         assert_eq!(text_input(&a, Some("a"), ModifiersState::ALT), None);
         assert_eq!(text_input(&Key::Named(NamedKey::F1), None, none), None);
+    }
+
+    #[test]
+    fn a_script_key_edits_an_open_field_as_the_same_key_pressed_would() {
+        assert_eq!(
+            script_key_text(&KeyChord::plain("enter")),
+            Some(TextInput::Submit)
+        );
+        assert_eq!(
+            script_key_text(&KeyChord::plain("backspace")),
+            Some(TextInput::Backspace)
+        );
+        assert_eq!(
+            script_key_text(&KeyChord::plain("space")),
+            Some(TextInput::Insert(" ".into()))
+        );
+        let shifted = KeyChord {
+            shift: true,
+            ..KeyChord::plain("a")
+        };
+        assert_eq!(
+            script_key_text(&shifted),
+            Some(TextInput::Insert("A".into()))
+        );
+        assert_eq!(script_key_text(&KeyChord::ctrl("z")), None);
+        assert_eq!(script_key_text(&KeyChord::plain("f1")), None);
     }
 
     #[test]

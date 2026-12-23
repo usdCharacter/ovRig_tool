@@ -24,7 +24,10 @@ use ovrig_overlay::text::{FieldHit, TextField, TextOutcome};
 use ovrig_overlay::{layers, theme, MenuItem};
 use ovrig_scene::Scene;
 use ovrig_types::draw::DrawList;
-use ovrig_types::{font, PathId, PointerDevice, PrimInfo, PropertyInfo, Rect, Result, Rgba, Vec2};
+use ovrig_types::{
+    font, ArcArm, ArcKind, NewArc, PathId, PointerDevice, PrimInfo, PropertyInfo, Rect, Result,
+    Rgba, Vec2,
+};
 use ovrig_viewport::Viewport;
 use std::collections::{HashMap, HashSet};
 use std::time::Instant;
@@ -47,11 +50,28 @@ pub fn tool() -> Box<dyn Tool> {
 /// The attribute a node's place is kept in, as UsdNoodles and UsdUI do.
 pub const POSITION: &str = "ui:nodegraph:node:pos";
 
+/// The word the create field takes to make a class: `Class Finger`.
+const CLASS_WORD: &str = "Class";
+
+/// What the create field makes.
+#[derive(Clone, Debug, PartialEq)]
+enum Making {
+    /// A prim of a type.
+    Prim,
+    /// A class.
+    Class,
+    /// A prim that inherits the class at this path.
+    Instance(String),
+}
+
 /// The attribute UsdNoodles keeps a node's collapse in.
 pub const EXPANSION: &str = "ui:nodegraph:node:expansionState";
 
 // UsdNoodles' node metrics (its RenderConfig), at 0.36 of their size.
 const TITLE_FONT: f32 = 17.0;
+/// The size a node's name is drawn at when the view is zoomed out too far
+/// for its title.
+const OVERVIEW_FONT: f32 = 12.0;
 const PIN_FONT: f32 = 13.0;
 const TYPE_FONT: f32 = 9.5;
 const MARGIN_H: f32 = 11.0;
@@ -315,11 +335,18 @@ pub struct Node {
     pub at: Vec2,
     /// Whether the place is authored rather than laid out.
     pub placed: bool,
+    /// Brought into this container's view from somewhere else in the
+    /// stage, so its wires can be drawn here; its place is kept for the
+    /// session and never authored.
+    pub guest: bool,
+    /// What it is to a class: `class` for one, `instance of NAME` for a
+    /// prim that inherits one; empty for neither.
+    pub note: String,
 }
 
 impl Node {
     fn title(&self) -> f32 {
-        if self.prim.type_name.is_empty() {
+        if self.subtitle().is_empty() {
             TITLE
         } else {
             TITLE + SUBTITLE
@@ -351,9 +378,17 @@ impl Node {
         }
     }
 
-    /// Where a relationship to the prim itself ends.
-    fn top(&self) -> Vec2 {
-        Vec2::new(self.at.x + self.width * 0.5, self.at.y)
+    /// Where a relationship to the prim itself ends: the middle of the
+    /// node's top, or of its bottom for a wire from below its middle, so
+    /// the wire never loops over the node to reach it.
+    fn top(&self, from: Vec2) -> (Vec2, bool) {
+        let rect = self.rect();
+        let x = self.at.x + self.width * 0.5;
+        if from.y > (rect.min.y + rect.max.y) * 0.5 {
+            (Vec2::new(x, rect.max.y), true)
+        } else {
+            (Vec2::new(x, rect.min.y), false)
+        }
     }
 
     fn row_at(&self, g: Vec2) -> Option<usize> {
@@ -364,11 +399,36 @@ impl Node {
         (row < self.rows.len()).then_some(row)
     }
 
+    /// The line under the title: the schema type, and for a guest where
+    /// on the stage it lives; for a class or an instance of one, that.
+    fn subtitle(&self) -> String {
+        if self.guest {
+            let home = self.path.rsplit_once('/').map_or("", |(home, _)| home);
+            format!("{} in {}", self.prim.type_name, short(home))
+        } else if self.note.is_empty() {
+            self.prim.type_name.clone()
+        } else if self.prim.type_name.is_empty() {
+            self.note.clone()
+        } else {
+            format!("{}, {}", self.prim.type_name, self.note)
+        }
+    }
+
+    /// Its title bar's colour: a class and its instances share one, so
+    /// they read as the same thing.
+    fn tint(&self) -> Rgba {
+        if self.note.is_empty() || self.guest {
+            header(&self.prim.type_name)
+        } else {
+            CLASS_TINT
+        }
+    }
+
     fn measure(&mut self) {
         let decor = TITLE_FONT * 2.0;
         let mut title = font::width(&self.prim.name, TITLE_FONT) + decor;
-        if !self.prim.type_name.is_empty() {
-            title = title.max(font::width(&self.prim.type_name, TITLE_FONT * 0.65) + decor);
+        if !self.subtitle().is_empty() {
+            title = title.max(font::width(&self.subtitle(), TITLE_FONT * 0.65) + decor);
         }
         let (mut left, mut right) = (0.0_f32, 0.0_f32);
         for row in &self.rows {
@@ -385,7 +445,13 @@ impl Node {
                 left = left.max(wide);
             }
         }
-        let pins = PORT_WIDTH * 2.0 + left + right + ROW_ICON * 2.0 + MARGIN_H * 2.0;
+        // A collapsed node shows only its title, so it is only as wide as
+        // that: its rows' labels would leave it wide and empty.
+        let pins = if self.collapsed {
+            0.0
+        } else {
+            PORT_WIDTH * 2.0 + left + right + ROW_ICON * 2.0 + MARGIN_H * 2.0
+        };
         self.width = (title + MARGIN_H * 2.0).max(pins).max(MIN_WIDTH).ceil();
     }
 }
@@ -447,6 +513,8 @@ enum Drag {
         at: Vec2,
         /// The input and target a wire was pulled off.
         detached: Option<(PathId, PathId)>,
+        /// The view's pan and zoom when the wire was picked up.
+        view: (Vec2, f32),
     },
     Map,
 }
@@ -458,6 +526,23 @@ struct Creating {
     place: Vec2,
     /// Where the field is drawn.
     origin: Vec2,
+    /// The field names a prim to bring in rather than a type to create.
+    bring: bool,
+    /// The prim whose new name the field holds, for a rename: it opens
+    /// over the node's title holding the old name, all selected, so what
+    /// is typed replaces it.
+    rename: Option<PathId>,
+}
+
+impl Creating {
+    /// How wide the field is drawn: a path wants more room than a type.
+    fn width(&self) -> f32 {
+        if self.bring {
+            420.0
+        } else {
+            280.0
+        }
+    }
 }
 
 /// What is under a point.
@@ -487,11 +572,17 @@ pub struct Noodles {
     scale: f32,
     views: HashMap<Option<PathId>, (Vec2, f32)>,
     frame_next: bool,
+    /// The container was entered for the first time: a prim made from a
+    /// class opens on the view its class was left at.
+    opened: bool,
     started: bool,
     /// Folded groups, by prim and group name.
     folds: HashSet<(PathId, String)>,
     /// Nodes whose collapse was toggled here, over what is authored.
     collapsed: HashMap<PathId, bool>,
+    /// Nodes already given their class's folds and collapse: a prim that
+    /// inherits a class opens as tidy as the class was left, once.
+    seeded: HashSet<PathId>,
     last_pin: Option<(PinRef, Instant)>,
     drag: Option<Drag>,
     wire_selected: Option<usize>,
@@ -504,6 +595,73 @@ pub struct Noodles {
     shown: bool,
     /// The container the layout last ran for.
     laid_for: Option<Option<PathId>>,
+    /// Prims brought into each container's view, in the order they came.
+    guests: HashMap<Option<PathId>, Vec<PathId>>,
+    /// Where a brought-in prim sits in a container's view.
+    guest_places: HashMap<(Option<PathId>, PathId), Vec2>,
+    /// For each wire made by a drag, newest last, whether it could be
+    /// followed on screen from start to end: `seen:` and the wire, or
+    /// `unseen:`, the wire and why not.
+    seen: Vec<String>,
+}
+
+/// The least zoom a wire is made at for its nodes and pins to read as
+/// they were drawn to.
+const READABLE_ZOOM: f32 = 1.0;
+
+/// How the course videos draw a held pointer over the app's frames
+/// (tutorial/tools/assemble.py), in screen px: an arrow this wide and
+/// tall below and right of its tip, and a ring of this radius round the
+/// tip while a button is down. A wire let go in a lesson is judged
+/// against it, so the words of both its nodes stay readable.
+const HELD_ARROW: (f32, f32) = (21.0, 31.0);
+const HELD_RING: f32 = 22.0;
+
+/// Whether a held pointer with its tip at `tip`, drawn as the course
+/// videos draw it, hides any of `rect`, with a couple of px to spare.
+fn hides(tip: Vec2, rect: Rect) -> bool {
+    let spare = 2.0;
+    let arrow = Rect {
+        min: Vec2::new(tip.x - spare, tip.y - spare),
+        max: Vec2::new(tip.x + HELD_ARROW.0 + spare, tip.y + HELD_ARROW.1 + spare),
+    };
+    let near = Vec2::new(
+        tip.x.clamp(rect.min.x, rect.max.x),
+        tip.y.clamp(rect.min.y, rect.max.y),
+    );
+    near.distance(tip) <= HELD_RING + spare || cut(arrow, rect).is_some()
+}
+
+/// Where a node's title words go on screen: its name after the caret
+/// and icon, and the line under it on the right.
+struct TitleWords {
+    name: String,
+    name_at: Vec2,
+    kind: String,
+    kind_at: Vec2,
+    size: f32,
+}
+
+impl TitleWords {
+    /// The boxes the words fill on screen.
+    fn rects(&self) -> Vec<Rect> {
+        let mut rects = vec![Rect::from_xywh(
+            self.name_at.x,
+            self.name_at.y,
+            font::width(&self.name, self.size),
+            self.size * 1.2,
+        )];
+        if !self.kind.is_empty() && self.size * 0.65 >= 6.0 {
+            let small = self.size * 0.65;
+            rects.push(Rect::from_xywh(
+                self.kind_at.x,
+                self.kind_at.y,
+                font::width(&self.kind, small),
+                small * 1.2,
+            ));
+        }
+        rects
+    }
 }
 
 fn add(a: Vec2, b: Vec2) -> Vec2 {
@@ -525,6 +683,9 @@ pub fn parse_place(text: &str) -> Option<Vec2> {
         _ => None,
     }
 }
+
+/// The title bar of a class, and of a prim that inherits one: teal.
+const CLASS_TINT: Rgba = Rgba::new(0.16, 0.52, 0.52, 0.97);
 
 /// A header colour for a prim type: rig types by what they do, the rest
 /// grey.
@@ -567,12 +728,12 @@ fn curve(from: Vec2, to: Vec2) -> Vec<Vec2> {
         .collect()
 }
 
-/// A wire that comes down onto a node's top.
-fn drop_curve(from: Vec2, to: Vec2) -> Vec<Vec2> {
+/// A wire that comes down onto a node's top, or up onto its bottom.
+fn drop_curve(from: Vec2, to: Vec2, up: bool) -> Vec<Vec2> {
     let reach = (from.distance(to) * 0.4).max(30.0);
     let (a, b) = (
         Vec2::new(from.x + reach, from.y),
-        Vec2::new(to.x, to.y - reach),
+        Vec2::new(to.x, if up { to.y + reach } else { to.y - reach }),
     );
     (0..=18)
         .map(|i| {
@@ -648,6 +809,116 @@ fn near_line(points: &[Vec2], point: Vec2, within: f32) -> bool {
     })
 }
 
+/// The prim type a word asks for: the one it names, ignoring case, else
+/// the first that starts with it, else the first that holds it, as the
+/// type-ahead suggests them.
+fn type_for(types: &[String], word: &str) -> Option<String> {
+    let word = word.to_lowercase();
+    if word.is_empty() {
+        return None;
+    }
+    let lowered: Vec<String> = types.iter().map(|t| t.to_lowercase()).collect();
+    // usdRig's types all start RigExec, so the word a rigger says is the
+    // rest: `Control`, `ParentConstraint`, `Root`.
+    let bare = |t: &String| t.strip_prefix("rigexec").unwrap_or(t).to_string();
+    let found = lowered
+        .iter()
+        .position(|t| *t == word)
+        .or_else(|| lowered.iter().position(|t| bare(t) == word))
+        .or_else(|| lowered.iter().position(|t| t.starts_with(&word)))
+        .or_else(|| lowered.iter().position(|t| bare(t).starts_with(&word)))
+        .or_else(|| lowered.iter().position(|t| t.contains(&word)))?;
+    Some(types[found].clone())
+}
+
+/// The path that a typed name brings in: the whole path, or else the prim
+/// whose own name it is, nearest the root, so `Elbow` is the joint and not
+/// a prim under it.
+fn named<'a>(paths: &'a [String], wanted: &str) -> Option<&'a String> {
+    let leaf = |p: &String| p.rsplit('/').next().unwrap_or("").to_lowercase();
+    paths.iter().find(|p| p.as_str() == wanted).or_else(|| {
+        paths
+            .iter()
+            .filter(|p| leaf(p) == wanted.to_lowercase())
+            .min_by_key(|p| p.matches('/').count())
+    })
+}
+
+/// Whether a name can be a prim's: a letter or `_`, then letters, digits
+/// and `_`.
+fn prim_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+fn leaf(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or(path)
+}
+
+/// The class a prim inherits, by path: the first inherit it authors whose
+/// target is a class on the stage.
+fn inherited_class(scene: &mut dyn Scene, prim: &PrimInfo) -> Option<String> {
+    if !prim.arcs {
+        return None;
+    }
+    scene
+        .arcs(prim.path)
+        .into_iter()
+        .filter(|arc| arc.kind == ArcKind::Inherit && arc.arm != ArcArm::Delete)
+        .map(|arc| arc.target)
+        .find(|target| {
+            target.starts_with('/')
+                && scene
+                    .path_id(target)
+                    .ok()
+                    .and_then(|id| scene.prim_info(id))
+                    .is_some_and(|info| info.class)
+        })
+}
+
+/// The prim in a class that `path` is made from, when `path` is a prim
+/// that inherits the class or one under it: the class's prim at the same
+/// place.
+fn class_twin(scene: &mut dyn Scene, path: &str) -> Option<PathId> {
+    let mut at = path.len();
+    loop {
+        let home = &path[..at];
+        if home.is_empty() {
+            return None;
+        }
+        let info = scene.path_id(home).ok().and_then(|id| scene.prim_info(id));
+        if let Some(class) = info.and_then(|info| inherited_class(scene, &info)) {
+            let twin = format!("{class}{}", &path[at..]);
+            return scene.path_id(&twin).ok().filter(|_| twin != path);
+        }
+        at = home.rfind('/')?;
+    }
+}
+
+/// The classes on the stage a new prim can be made from: their names and
+/// paths, outermost classes only.
+fn classes(scene: &mut dyn Scene) -> Vec<(String, String)> {
+    let listed = scene.arc_targets("", true).unwrap_or_default();
+    let mut out: Vec<(String, String)> = Vec::new();
+    for path in &listed {
+        let outer = path
+            .rsplit_once('/')
+            .is_none_or(|(parent, _)| !listed.iter().any(|p| p == parent));
+        let real = scene
+            .path_id(path)
+            .ok()
+            .and_then(|id| scene.prim_info(id))
+            .is_some_and(|info| info.class);
+        if outer && real && !out.iter().any(|(name, _)| name == leaf(path)) {
+            out.push((leaf(path).to_string(), path.clone()));
+        }
+    }
+    out
+}
+
 fn short(path: &str) -> String {
     let mut parts: Vec<&str> = path.rsplitn(3, '/').collect();
     parts.truncate(2);
@@ -670,10 +941,12 @@ impl Noodles {
             scale: 1.0,
             views: HashMap::new(),
             frame_next: true,
+            opened: false,
             started: false,
             laid_for: None,
             folds: HashSet::new(),
             collapsed: HashMap::new(),
+            seeded: HashSet::new(),
             last_pin: None,
             drag: None,
             wire_selected: None,
@@ -684,6 +957,9 @@ impl Noodles {
             followed: None,
             area: Rect::from_xywh(0.0, 0.0, 0.0, 0.0),
             shown: false,
+            guests: HashMap::new(),
+            guest_places: HashMap::new(),
+            seen: Vec::new(),
         }
     }
 
@@ -745,8 +1021,12 @@ impl Noodles {
                 self.pan = *pan;
                 self.scale = *scale;
                 self.frame_next = false;
+                self.opened = false;
             }
-            None => self.frame_next = true,
+            None => {
+                self.frame_next = true;
+                self.opened = true;
+            }
         }
     }
 
@@ -781,15 +1061,58 @@ impl Noodles {
         self.stubs.clear();
         let mut nodes: Vec<Node> = Vec::new();
         let mut links = Vec::new();
-        for prim in scene.prim_children(self.container) {
+        let mut prims: Vec<(PrimInfo, bool)> = scene
+            .prim_children(self.container)
+            .into_iter()
+            .map(|prim| (prim, false))
+            .collect();
+        // Prims brought in from elsewhere follow the container's own, once
+        // each, while they are still on the stage.
+        for guest in self
+            .guests
+            .get(&self.container)
+            .cloned()
+            .unwrap_or_default()
+        {
+            if prims.iter().all(|(prim, _)| prim.path != guest) {
+                if let Some(prim) = scene.prim_info(guest) {
+                    prims.push((prim, true));
+                }
+            }
+        }
+        let in_class = self
+            .container
+            .and_then(|c| scene.prim_info(c))
+            .is_some_and(|c| c.class);
+        for (prim, guest) in prims {
             let path = scene.path_text(prim.path)?;
+            let note = if guest {
+                String::new()
+            } else if prim.class && !in_class {
+                "class".to_string()
+            } else {
+                inherited_class(scene, &prim)
+                    .map(|class| format!("instance of {}", leaf(&class)))
+                    .unwrap_or_default()
+            };
+            if !guest && self.seeded.insert(prim.path) {
+                self.seed(scene, prim.path, &path);
+            }
             let schema = scene.schema_properties(prim.path);
             let listed = in_schema_order(scene.properties(prim.path), &schema);
-            let mut place = None;
+            // A guest's authored place is for the graph of its own
+            // container; here it sits where it was put this session.
+            let mut place = if guest {
+                self.guest_places.get(&(self.container, prim.path)).copied()
+            } else {
+                None
+            };
             let mut closed = false;
             for property in &listed {
                 if property.name == POSITION {
-                    place = parse_place(&property.value);
+                    if !guest {
+                        place = parse_place(&property.value);
+                    }
                 } else if property.name == EXPANSION {
                     closed =
                         property.value.contains("closed") || property.value.contains("minimized");
@@ -819,6 +1142,8 @@ impl Noodles {
                 width: MIN_WIDTH,
                 at: place.unwrap_or(Vec2::new(0.0, 0.0)),
                 placed: place.is_some(),
+                guest,
+                note,
             });
         }
         for (node, owner, relationship, hint, targets) in links {
@@ -829,12 +1154,19 @@ impl Noodles {
                     Some((prim, property)) => (prim, Some(property)),
                     None => (text.as_str(), None),
                 };
-                let found = nodes.iter().position(|other| {
-                    prim == other.path
-                        || prim
-                            .strip_prefix(other.path.as_str())
-                            .is_some_and(|rest| rest.starts_with('/'))
-                });
+                // The deepest node that holds the target takes it, so a prim
+                // brought in from under another node gets its own wires.
+                let found = nodes
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, other)| {
+                        prim == other.path
+                            || prim
+                                .strip_prefix(other.path.as_str())
+                                .is_some_and(|rest| rest.starts_with('/'))
+                    })
+                    .max_by_key(|(_, other)| other.path.len())
+                    .map(|(index, _)| index);
                 let Some(other) = found.filter(|other| *other != node) else {
                     // Several targets elsewhere share one stub.
                     let again = self
@@ -958,11 +1290,71 @@ impl Noodles {
                 node.at = *at;
             }
         }
+        if !kept.is_empty() {
+            self.clear_new_nodes(&kept);
+        }
         self.laid_for = Some(self.container);
         if self.wire_selected.is_some_and(|w| w >= self.wires.len()) {
             self.wire_selected = None;
         }
         Ok(())
+    }
+
+    /// The layout placed a new node as if every node moved, but the kept
+    /// ones went back where they were: a new node that lands on one of them
+    /// moves down until it covers none, so each can be seen and wired.
+    /// Gives a node of a prim that inherits a class what its twin in the
+    /// class has here: the caret's collapse and the folded groups, unless
+    /// the node has its own.
+    fn seed(&mut self, scene: &mut dyn Scene, prim: PathId, path: &str) {
+        let Some(twin) = class_twin(scene, path) else {
+            return;
+        };
+        if !self.collapsed.contains_key(&prim) {
+            if let Some(shut) = self.collapsed.get(&twin).copied() {
+                self.collapsed.insert(prim, shut);
+            }
+        }
+        let groups: Vec<String> = self
+            .folds
+            .iter()
+            .filter(|(p, _)| *p == twin)
+            .map(|(_, group)| group.clone())
+            .collect();
+        for group in groups {
+            self.folds.insert((prim, group));
+        }
+    }
+
+    fn clear_new_nodes(&mut self, kept: &HashMap<PathId, Vec2>) {
+        let overlaps = |a: &Rect, b: &Rect| {
+            a.min.x < b.max.x && b.min.x < a.max.x && a.min.y < b.max.y && b.min.y < a.max.y
+        };
+        let mut settled: Vec<Rect> = self
+            .nodes
+            .iter()
+            .filter(|node| node.placed || kept.contains_key(&node.prim.path))
+            .map(Node::rect)
+            .collect();
+        for index in 0..self.nodes.len() {
+            let node = &self.nodes[index];
+            if node.placed || kept.contains_key(&node.prim.path) {
+                continue;
+            }
+            let mut rect = node.rect();
+            while let Some(below) = settled
+                .iter()
+                .filter(|other| overlaps(&rect, other))
+                .map(|other| other.max.y)
+                .reduce(f32::max)
+            {
+                let down = below + ROW_GAP - rect.min.y;
+                rect.min.y += down;
+                rect.max.y += down;
+            }
+            self.nodes[index].at = rect.min;
+            settled.push(rect);
+        }
     }
 
     /// Places the nodes that have no authored place: columns from the
@@ -1106,8 +1498,11 @@ impl Noodles {
 
     fn frame(&mut self, only: Option<&[PathId]>) {
         let Some(bounds) = self.bounds(only).or_else(|| self.bounds(None)) else {
-            self.pan = Vec2::new(-40.0, -60.0);
-            self.scale = 1.0;
+            // An empty container opens at 100%, or at the closer zoom the
+            // view had: entering a node to build inside it keeps what is
+            // made there as easy to read as what was left outside.
+            self.scale = self.scale.clamp(1.0, 3.0);
+            self.pan = Vec2::new(-40.0 / self.scale, -60.0 / self.scale);
             return;
         };
         let (w, h) = (
@@ -1179,9 +1574,11 @@ impl Noodles {
     }
 
     fn wire_points(&self, wire: &Wire) -> Vec<Vec2> {
-        let from = self.to_screen(self.nodes[wire.from].port(false, wire.out));
+        let start = self.nodes[wire.from].port(false, wire.out);
+        let from = self.to_screen(start);
         if wire.top {
-            drop_curve(from, self.to_screen(self.nodes[wire.to].top()))
+            let (end, up) = self.nodes[wire.to].top(start);
+            drop_curve(from, self.to_screen(end), up)
         } else {
             curve(
                 from,
@@ -1328,7 +1725,14 @@ impl Noodles {
         let selected = ctx.session.selection.items().to_vec();
         let mut commands = Vec::new();
         for node in &self.nodes {
-            if all || selected.contains(&node.prim.path) {
+            if !(all || selected.contains(&node.prim.path)) {
+                continue;
+            }
+            if node.guest {
+                // A guest's place belongs to this view, not to its prim.
+                self.guest_places
+                    .insert((self.container, node.prim.path), node.at);
+            } else {
                 commands.extend(Self::place_commands(
                     ctx.scene,
                     node.prim.path,
@@ -1338,7 +1742,11 @@ impl Noodles {
                 )?);
             }
         }
-        self.apply(ctx, label.to_string(), commands);
+        if commands.is_empty() {
+            self.stamp = None;
+        } else {
+            self.apply(ctx, label.to_string(), commands);
+        }
         Ok(())
     }
 
@@ -1458,9 +1866,30 @@ impl Noodles {
             self.disconnect(ctx, wire.owner, wire.target);
             return true;
         }
-        let chosen = self.selected_nodes(ctx.session);
+        let mut chosen = self.selected_nodes(ctx.session);
         if chosen.is_empty() {
             return false;
+        }
+        // A guest only leaves this view: its prim is not this graph's.
+        let gone: Vec<PathId> = chosen
+            .iter()
+            .filter(|i| self.nodes[**i].guest)
+            .map(|i| self.nodes[*i].prim.path)
+            .collect();
+        if !gone.is_empty() {
+            if let Some(guests) = self.guests.get_mut(&self.container) {
+                guests.retain(|guest| !gone.contains(guest));
+            }
+            for guest in &gone {
+                self.guest_places.remove(&(self.container, *guest));
+            }
+            ctx.session.selection.apply(SelectMode::Remove, &gone);
+            self.followed = ctx.session.selection.lead();
+            self.stamp = None;
+            chosen.retain(|i| !self.nodes[*i].guest);
+            if chosen.is_empty() {
+                return true;
+            }
         }
         let commands = chosen
             .iter()
@@ -1478,7 +1907,48 @@ impl Noodles {
         true
     }
 
+    /// Opens the field that makes a prim here: of a type, a class
+    /// (`Class Finger`), or a prim that inherits a class (`Finger Index`).
     fn open_create(&mut self, ctx: &mut ToolContext<'_>, at: Vec2) {
+        let mut words: Vec<String> = classes(ctx.scene)
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect();
+        words.push(CLASS_WORD.to_string());
+        words.extend(ctx.scene.prim_types());
+        self.open_field(at, "Create", words, false);
+    }
+
+    /// Opens the field that brings a prim from anywhere on the stage into
+    /// this view, offering every prim not already shown, shallow ones
+    /// first so a joint comes before the parts under it.
+    fn open_bring(&mut self, ctx: &mut ToolContext<'_>, at: Vec2) {
+        let shown: HashSet<PathId> = self.nodes.iter().map(|node| node.prim.path).collect();
+        let mut found = Vec::new();
+        let mut open: Vec<Option<PathId>> = vec![None];
+        while let Some(parent) = open.pop() {
+            for prim in ctx.scene.prim_children(parent) {
+                // A class is a template: nothing in it is posed to wire to.
+                if prim.class {
+                    continue;
+                }
+                open.push(Some(prim.path));
+                if Some(prim.path) == self.container || shown.contains(&prim.path) {
+                    continue;
+                }
+                if let Ok(path) = ctx.scene.path_text(prim.path) {
+                    found.push(path);
+                }
+            }
+        }
+        found.sort_by(|a, b| {
+            let depth = |p: &String| p.matches('/').count();
+            depth(a).cmp(&depth(b)).then_with(|| a.cmp(b))
+        });
+        self.open_field(at, "Bring in", found, true);
+    }
+
+    fn open_field(&mut self, at: Vec2, label: &str, completions: Vec<String>, bring: bool) {
         let at = if self.area.contains(at) {
             at
         } else {
@@ -1487,61 +1957,304 @@ impl Noodles {
                 self.area.min.y + self.area.height() * 0.3,
             )
         };
-        let mut field = TextField::new("Create", "");
-        field.set_completions(ctx.scene.prim_types());
-        self.creating = Some(Creating {
+        let mut field = TextField::new(label, "");
+        field.set_completions(completions);
+        let creating = Creating {
+            bring,
             field,
             place: self.to_graph(at),
+            origin: at,
+            rename: None,
+        };
+        let room = creating.width() + 20.0;
+        self.creating = Some(Creating {
             origin: Vec2::new(
-                at.x.min(self.area.max.x - 300.0).max(self.area.min.x + 8.0),
+                at.x.min(self.area.max.x - room).max(self.area.min.x + 8.0),
                 at.y.min(self.area.max.y - 260.0)
                     .max(self.area.min.y + 44.0),
             ),
+            ..creating
         });
         self.note = None;
     }
 
-    fn create(&mut self, ctx: &mut ToolContext<'_>, typed: &str) -> Result<()> {
+    /// Opens the field that renames a node's prim, over its title: it
+    /// holds the old name, all selected, so typing replaces it, Enter
+    /// renames and Escape leaves the name as it was.
+    fn open_rename(&mut self, index: usize) {
+        let Some(node) = self.nodes.get(index) else {
+            return;
+        };
+        let head = self.head_rect(node);
+        let mut field = TextField::new(&format!("Rename {}", node.prim.name), &node.prim.name);
+        field.select_all();
+        let width = 280.0;
+        // The box itself lies on the title bar, its label just above it.
+        let origin = Vec2::new(
+            (head.min.x - 6.0)
+                .min(self.area.max.x - width - 8.0)
+                .max(self.area.min.x + 8.0),
+            (head.min.y - 22.0)
+                .min(self.area.max.y - 60.0)
+                .max(self.area.min.y + 8.0),
+        );
+        self.creating = Some(Creating {
+            field,
+            place: node.at,
+            origin,
+            bring: false,
+            rename: Some(node.prim.path),
+        });
+        self.note = None;
+    }
+
+    /// What the open field was asked to do with the text typed in it.
+    fn finish(&mut self, ctx: &mut ToolContext<'_>, typed: &str) -> Result<()> {
+        match &self.creating {
+            Some(creating) if creating.rename.is_some() => self.rename(ctx, typed),
+            Some(creating) if creating.bring => self.bring(ctx, typed),
+            _ => self.create(ctx, typed),
+        }
+    }
+
+    /// Renames the prim the open rename field is for to the name typed,
+    /// as one undo step, and selects it under its new name. Anything that
+    /// named it in the edit target (a wire, a relationship, an inherit)
+    /// follows the new name. A name that can't name a prim, or that a
+    /// sibling has, keeps the field open with a note; the old name, or
+    /// nothing, leaves the prim as it was.
+    fn rename(&mut self, ctx: &mut ToolContext<'_>, typed: &str) -> Result<()> {
+        let Some(prim) = self.creating.as_ref().and_then(|c| c.rename) else {
+            return Ok(());
+        };
+        let name = typed.trim();
+        let path = ctx.scene.path_text(prim)?;
+        let old = leaf(&path).to_string();
+        if name.is_empty() || name == old {
+            self.creating = None;
+            return Ok(());
+        }
+        if !prim_name(name) {
+            self.note = Some(format!(
+                "'{name}' can't name a prim: letters, digits and _, not starting with a digit"
+            ));
+            return Ok(());
+        }
+        let parent = path.rsplit_once('/').map_or("", |(parent, _)| parent);
+        let parent_id = if parent.is_empty() {
+            None
+        } else {
+            Some(ctx.scene.path_id(parent)?)
+        };
+        if ctx
+            .scene
+            .prim_children(parent_id)
+            .iter()
+            .any(|sibling| sibling.name == name)
+        {
+            self.note = Some(format!("there is already a {name} beside {old}"));
+            return Ok(());
+        }
+        self.creating = None;
+        self.apply(
+            ctx,
+            format!("Rename {old} to {name}"),
+            vec![Command::RenamePrim {
+                prim,
+                name: name.to_string(),
+            }],
+        );
+        if self.note.is_some() {
+            return Ok(());
+        }
+        let renamed = ctx.scene.path_id(&format!("{parent}/{name}"))?;
+        // What this view keeps by prim goes with it to its new name.
+        if let Some(collapsed) = self.collapsed.remove(&prim) {
+            self.collapsed.insert(renamed, collapsed);
+        }
+        if self.seeded.remove(&prim) {
+            self.seeded.insert(renamed);
+        }
+        self.folds = std::mem::take(&mut self.folds)
+            .into_iter()
+            .map(|(p, group)| (if p == prim { renamed } else { p }, group))
+            .collect();
+        if let Some(view) = self.views.remove(&Some(prim)) {
+            self.views.insert(Some(renamed), view);
+        }
+        for guests in self.guests.values_mut() {
+            for guest in guests.iter_mut().filter(|g| **g == prim) {
+                *guest = renamed;
+            }
+        }
+        self.guest_places = std::mem::take(&mut self.guest_places)
+            .into_iter()
+            .map(|((c, p), at)| ((c, if p == prim { renamed } else { p }), at))
+            .collect();
+        self.last_tap = None;
+        ctx.session.selection.apply(SelectMode::Replace, &[renamed]);
+        self.followed = Some(renamed);
+        Ok(())
+    }
+
+    /// Shows the prim the field names in this view as a guest, where the
+    /// field was opened, and selects it. Nothing is authored: the guest is
+    /// there so a wire can reach it.
+    fn bring(&mut self, ctx: &mut ToolContext<'_>, typed: &str) -> Result<()> {
         let Some(creating) = self.creating.as_ref() else {
             return Ok(());
         };
-        let types = creating.field.completions();
-        let type_name = types
-            .iter()
-            .find(|t| t.eq_ignore_ascii_case(typed.trim()))
+        let paths = creating.field.completions();
+        let wanted = typed.trim();
+        let path = named(paths, wanted)
             .or_else(|| {
                 creating
                     .field
                     .suggestions()
                     .first()
-                    .and_then(|index| types.get(*index))
+                    .and_then(|index| paths.get(*index))
             })
             .cloned();
-        let Some(type_name) = type_name.filter(|_| !typed.trim().is_empty()) else {
-            self.note = Some(format!("no prim type like '{}'", typed.trim()));
+        let Some(path) = path.filter(|_| !wanted.is_empty()) else {
+            self.note = Some(format!("no prim like '{wanted}'"));
             return Ok(());
+        };
+        let mut place = creating.place;
+        self.creating = None;
+        // A second guest brought in at the same spot goes under the first.
+        for _ in 0..self.nodes.len() {
+            match self.nodes.iter().find(|node| node.rect().contains(place)) {
+                Some(node) => place.y = node.rect().max.y + ROW_GAP,
+                None => break,
+            }
+        }
+        let prim = ctx.scene.path_id(&path)?;
+        let guests = self.guests.entry(self.container).or_default();
+        if !guests.contains(&prim) {
+            guests.push(prim);
+        }
+        self.guest_places.insert((self.container, prim), place);
+        ctx.session.selection.apply(SelectMode::Replace, &[prim]);
+        self.followed = Some(prim);
+        self.stamp = None;
+        Ok(())
+    }
+
+    /// Defines a prim of the type the field names, as a child of the
+    /// container where the field was opened, and selects it. A word after
+    /// the type is its name (`ParentConstraint ElbowParent`); with none
+    /// it is named for its type, or its class, and a number. `Class NAME` defines a
+    /// class, a template built like any prim; a class's own name for the
+    /// type makes a prim that inherits it (`Finger Index`), which takes
+    /// everything in the class and keeps its own values and wires.
+    fn create(&mut self, ctx: &mut ToolContext<'_>, typed: &str) -> Result<()> {
+        if self.creating.is_none() {
+            return Ok(());
+        }
+        let typed = typed.trim();
+        let (word, named) = match typed.split_once(char::is_whitespace) {
+            Some((word, named)) => (word, Some(named.trim())),
+            None => (typed, None),
+        };
+        let class = classes(ctx.scene)
+            .into_iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case(word));
+        let making = if word.eq_ignore_ascii_case(CLASS_WORD) {
+            Making::Class
+        } else if let Some((_, path)) = class {
+            Making::Instance(path)
+        } else {
+            Making::Prim
+        };
+        let Some(creating) = self.creating.as_ref() else {
+            return Ok(());
+        };
+        let type_name = match &making {
+            Making::Class => String::new(),
+            Making::Instance(class) => ctx
+                .scene
+                .path_id(class)
+                .ok()
+                .and_then(|id| ctx.scene.prim_info(id))
+                .map(|info| info.type_name)
+                .unwrap_or_default(),
+            Making::Prim => match type_for(creating.field.completions(), word) {
+                Some(type_name) => type_name,
+                None => {
+                    self.note = Some(format!("no prim type like '{word}'"));
+                    return Ok(());
+                }
+            },
+        };
+        let taken: HashSet<String> = ctx
+            .scene
+            .prim_children(self.container)
+            .into_iter()
+            .map(|prim| prim.name)
+            .collect();
+        let name = match named {
+            Some(name) if !prim_name(name) => {
+                self.note = Some(format!(
+                    "'{name}' can't name a prim: letters, digits and _, not starting with a digit"
+                ));
+                return Ok(());
+            }
+            Some(name) if taken.contains(name) => {
+                self.note = Some(format!("there is already a {name} here"));
+                return Ok(());
+            }
+            Some(name) => name.to_string(),
+            // Named for what it is and a number (Control1, Class1, Finger1
+            // for a prim made from the class Finger), for a double tap on
+            // its title to rename.
+            None => {
+                let base = match &making {
+                    Making::Class => CLASS_WORD.to_string(),
+                    Making::Instance(class) => leaf(class).to_string(),
+                    Making::Prim => type_name
+                        .strip_prefix("RigExec")
+                        .filter(|rest| !rest.is_empty())
+                        .unwrap_or(&type_name)
+                        .to_string(),
+                };
+                (1..)
+                    .map(|n| format!("{base}{n}"))
+                    .find(|name| !taken.contains(name))
+                    .unwrap_or(base)
+            }
         };
         let place = creating.place;
         self.creating = None;
-        let base = type_name
-            .strip_prefix("RigExec")
-            .filter(|rest| !rest.is_empty())
-            .unwrap_or(&type_name)
-            .to_string();
         let parent = match self.container {
             Some(container) => ctx.scene.path_text(container)?,
             None => String::new(),
         };
-        let name = (1..)
-            .map(|n| format!("{base}{n}"))
-            .find(|name| self.nodes.iter().all(|node| node.prim.name != *name))
-            .unwrap_or(base);
         let path = format!("{parent}/{name}");
         let prim = ctx.scene.path_id(&path)?;
-        let mut commands = vec![Command::DefinePrim {
-            path: path.clone(),
-            type_name,
-        }];
+        let mut commands = match making {
+            Making::Class => vec![Command::DefineClass {
+                path: path.clone(),
+                type_name,
+            }],
+            Making::Instance(class) => vec![
+                Command::DefinePrim {
+                    path: path.clone(),
+                    type_name,
+                },
+                Command::AddArc {
+                    prim,
+                    arc: NewArc {
+                        kind: ArcKind::Inherit,
+                        target: class,
+                        ..NewArc::default()
+                    },
+                },
+            ],
+            Making::Prim => vec![Command::DefinePrim {
+                path: path.clone(),
+                type_name,
+            }],
+        };
         commands.extend(Self::place_commands(ctx.scene, prim, &path, false, place)?);
         self.apply(ctx, format!("Create {name}"), commands);
         if self.note.is_none() {
@@ -1549,6 +2262,303 @@ impl Noodles {
             self.followed = Some(prim);
         }
         Ok(())
+    }
+
+    /// Where something in the graph is, for a script to tap or pull:
+    /// `node:NAME` for a node's title, `title:NAME` for its title bar and
+    /// never its body (where a second tap renames), `in:NAME.PIN` and `out:NAME.PIN`
+    /// for the left and right ports of its row of that pin's name
+    /// (`out:ElbowParent.rigExec:sources`, `in:Blend.sourceWeights`), or
+    /// the folded header the row is under, `caret:NAME` for the caret
+    /// that collapses its title, `fold:NAME.GROUP` for the header of one
+    /// of its groups (`fold:ElbowParent.inputs`), `drop:NAME` for where a
+    /// wire pulled in a recorded lesson is let go on a node's title (see
+    /// drop_spot; its title as `node:` where there is no such spot), and
+    /// `crumb:NAME` for a breadcrumb. A node out of view is brought into
+    /// it first.
+    fn find(&mut self, what: &str) -> Option<Vec2> {
+        if let Some(name) = what.strip_prefix("crumb:") {
+            let index = self.crumbs.iter().position(|(crumb, _)| crumb == name)?;
+            let rect = *self.crumb_rects().get(index)?;
+            return Some(Vec2::new(
+                (rect.min.x + rect.max.x) * 0.5,
+                (rect.min.y + rect.max.y) * 0.5,
+            ));
+        }
+        let (kind, rest) = what.split_once(':')?;
+        let (name, pin) = match kind {
+            "node" | "title" | "caret" | "drop" => (rest, None),
+            "in" | "out" | "fold" => {
+                let (name, pin) = rest.split_once('.')?;
+                (name, Some(pin))
+            }
+            _ => return None,
+        };
+        let node = self.nodes.iter().find(|node| node.prim.name == name)?;
+        let g = match pin {
+            None if kind == "caret" => {
+                Vec2::new(node.at.x + MARGIN_H + 3.0, node.at.y + TITLE * 0.5)
+            }
+            Some(group) if kind == "fold" => {
+                if node.collapsed {
+                    return None;
+                }
+                // In the middle of the header's row, clear of its ports at
+                // either edge at any zoom.
+                let row = node.rows.iter().position(|row| {
+                    row.name == group && matches!(row.kind, RowKind::Folded | RowKind::Unfolded)
+                })?;
+                Vec2::new(
+                    node.at.x + node.width * 0.5,
+                    node.at.y + node.title() + (row as f32 + 0.5) * PIN_ROW,
+                )
+            }
+            None if kind == "title" => {
+                let title = Vec2::new(node.at.x + node.width * 0.5, node.at.y + 12.0);
+                if !self.in_clear(self.to_screen(title)) {
+                    if let Some(at) = self.clear_title(node) {
+                        return Some(at);
+                    }
+                }
+                title
+            }
+            None if kind == "drop" => {
+                let index = self.nodes.iter().position(|node| node.prim.name == name)?;
+                let shown = self.find(&format!("node:{name}"))?;
+                return Some(self.drop_spot(index).unwrap_or(shown));
+            }
+            None => {
+                let title = Vec2::new(node.at.x + node.width * 0.5, node.at.y + 12.0);
+                // With the middle of its title out of view or under the
+                // minimap, a node in view is found on the rest of its
+                // title, or else on its body: a tap selects it there and
+                // a wire is let go over it just as well. Moving the view
+                // to the title instead would carry the graph under a
+                // drag's pointer, which then stays put and lets go as a
+                // tap: a tall node beside a tall constraint is often like
+                // this, and so is one brought in near the minimap.
+                if !self.in_clear(self.to_screen(title)) {
+                    if let Some(at) = self.clear_title(node).or_else(|| self.visible_body(node)) {
+                        return Some(at);
+                    }
+                }
+                title
+            }
+            Some(pin) => {
+                let input = kind == "in";
+                let row = node
+                    .rows
+                    .iter()
+                    .position(|row| row.name == pin && row.kind != RowKind::Unfolded)
+                    .or_else(|| {
+                        node.rows.iter().position(|row| {
+                            row.kind == RowKind::Folded
+                                && pin
+                                    .strip_prefix(row.name.as_str())
+                                    .is_some_and(|rest| rest.starts_with(':'))
+                        })
+                    })?;
+                if node.collapsed || (input && node.rows[row].relationship) {
+                    return None;
+                }
+                node.port(input, Some(row))
+            }
+        };
+        Some(self.shown_at(g))
+    }
+
+    /// Where a graph point is on screen, the view moved first to centre it
+    /// when it would be outside the pane, under the breadcrumbs or under
+    /// the minimap.
+    fn shown_at(&mut self, g: Vec2) -> Vec2 {
+        let at = self.to_screen(g);
+        if !self.in_clear(at) {
+            self.pan = Vec2::new(
+                g.x - self.area.width() / self.scale * 0.5,
+                g.y - self.area.height() / self.scale * 0.45,
+            );
+        }
+        self.to_screen(g)
+    }
+
+    /// A node's title bar on screen.
+    fn head_rect(&self, node: &Node) -> Rect {
+        let rect = self.screen_rect(node.rect());
+        Rect::from_xywh(
+            rect.min.x + 1.0,
+            rect.min.y + 1.0,
+            rect.width() - 2.0,
+            node.title() * self.scale - 1.0,
+        )
+    }
+
+    /// Where the words on a node's title bar `head` are drawn.
+    fn title_words(&self, node: &Node, head: Rect) -> TitleWords {
+        let size = TITLE_FONT * self.scale;
+        let margin = MARGIN_H * self.scale;
+        let icon = size;
+        let after = head.min.x + margin + size * 0.65;
+        let room = head.max.x - margin - after - icon - size * 0.15;
+        let name = font::fit(&node.prim.name, room, size);
+        let kind = font::fit(&node.subtitle(), head.width() - 2.0 * margin, size * 0.65);
+        TitleWords {
+            name_at: Vec2::new(
+                after + icon + size * 0.15,
+                head.min.y + (TITLE * self.scale - size * 1.2) * 0.5,
+            ),
+            name,
+            kind_at: Vec2::new(
+                head.max.x - margin - font::width(&kind, size * 0.65),
+                head.min.y + (TITLE - 6.0) * self.scale,
+            ),
+            kind,
+            size,
+        }
+    }
+
+    /// The boxes a node's title words fill on screen; none when zoomed
+    /// out too far for them.
+    fn title_rects(&self, node: &Node) -> Vec<Rect> {
+        if TITLE_FONT * self.scale < 7.0 {
+            return Vec::new();
+        }
+        self.title_words(node, self.head_rect(node)).rects()
+    }
+
+    /// Where a wire being pulled was pressed: its pin's port on screen.
+    fn pressed_at(&self) -> Option<(usize, Vec2)> {
+        match &self.drag {
+            Some(Drag::Wire { from, .. }) => {
+                let node = &self.nodes[from.node];
+                Some((
+                    from.node,
+                    self.to_screen(node.port(from.input, Some(from.pin))),
+                ))
+            }
+            _ => None,
+        }
+    }
+
+    /// Where to let go of a wire over node `index` in a recorded lesson:
+    /// on its title bar, where the held pointer, drawn as the course
+    /// videos draw it, hides no word of this node or of the node the wire
+    /// comes from, there or halfway along the drag; the spot nearest the
+    /// title's middle, and on top there, so the wire ends on this node.
+    /// `None` when no such spot is in the clear part of the pane.
+    fn drop_spot(&self, index: usize) -> Option<Vec2> {
+        let node = &self.nodes[index];
+        let rect = self.screen_rect(node.rect());
+        let pressed = self.pressed_at();
+        let mut words = self.title_rects(node);
+        if let Some((from, _)) = pressed {
+            words.extend(self.title_rects(&self.nodes[from]));
+        }
+        let goal = self.to_screen(Vec2::new(node.at.x + node.width * 0.5, node.at.y + 12.0));
+        let bottom = rect.min.y + node.title() * self.scale - 3.0;
+        let mut best: Option<(f32, Vec2)> = None;
+        let mut y = rect.min.y + 4.0;
+        while y <= bottom {
+            let mut x = rect.min.x + 4.0;
+            while x <= rect.max.x - 4.0 {
+                let tip = Vec2::new(x, y);
+                let halfway = pressed.map(|(_, at)| Vec2::new((at.x + x) * 0.5, (at.y + y) * 0.5));
+                let top = self
+                    .nodes
+                    .iter()
+                    .rposition(|other| other.rect().contains(self.to_graph(tip)));
+                let clean = self.in_clear(tip)
+                    && top == Some(index)
+                    && words.iter().all(|word| {
+                        !hides(tip, *word) && !halfway.is_some_and(|half| hides(half, *word))
+                    });
+                let far = tip.distance(goal);
+                if clean && !matches!(best, Some((nearest, _)) if nearest <= far) {
+                    best = Some((far, tip));
+                }
+                x += 3.0;
+            }
+            y += 3.0;
+        }
+        best.map(|(_, tip)| tip)
+    }
+
+    /// The part of the pane a script's target can be pressed in: inside
+    /// it, clear of the breadcrumbs and the edges, and off the minimap.
+    fn clear_rect(&self) -> Rect {
+        Rect::from_xywh(
+            self.area.min.x + 30.0,
+            self.area.min.y + 56.0,
+            (self.area.width() - 60.0).max(1.0),
+            (self.area.height() - 86.0).max(1.0),
+        )
+    }
+
+    fn in_clear(&self, at: Vec2) -> bool {
+        self.clear_rect().contains(at) && !self.map_rect().contains(at)
+    }
+
+    /// A point along a node's title that is on screen and clear, with room
+    /// either side of it, nearest the title's middle: past the fold caret,
+    /// which a tap folds the node on, in from the right edge, and not under
+    /// another node. `None` when no such point is in view.
+    fn clear_title(&self, node: &Node) -> Option<Vec2> {
+        let y = node.at.y + 12.0;
+        let left = self.to_screen(Vec2::new(node.at.x + MARGIN_H + TITLE_FONT * 0.75 + 8.0, y));
+        let right = self.to_screen(Vec2::new(node.at.x + node.width - 12.0, y));
+        let middle = self.to_screen(Vec2::new(node.at.x + node.width * 0.5, y)).x;
+        let steps = ((right.x - left.x) / 4.0).floor();
+        if steps < 0.0 {
+            return None;
+        }
+        (0..=steps as usize)
+            .map(|i| left.x + i as f32 * 4.0)
+            .filter(|x| {
+                [x - 12.0, *x, x + 12.0]
+                    .iter()
+                    .all(|x| self.in_clear(Vec2::new(*x, left.y)))
+            })
+            .filter(|x| {
+                let g = self.to_graph(Vec2::new(*x, left.y));
+                self.nodes
+                    .iter()
+                    .rfind(|other| other.rect().contains(g))
+                    .is_some_and(|top| top.prim.path == node.prim.path)
+            })
+            .map(|x| Vec2::new(x, left.y))
+            .min_by(|p, q| (p.x - middle).abs().total_cmp(&(q.x - middle).abs()))
+    }
+
+    /// A point on a node's body that is on screen and clear: the middle of
+    /// the row nearest the middle of what is in view, a row a tap selects
+    /// the node on (not a group's header, which folds), and a port's
+    /// reach in from the edges so it is not taken for a pin. `None` when
+    /// no such row is in view.
+    fn visible_body(&self, node: &Node) -> Option<Vec2> {
+        if node.collapsed {
+            return None;
+        }
+        let rect = node.rect();
+        let (a, b) = (self.to_screen(rect.min), self.to_screen(rect.max));
+        let clear = self.clear_rect();
+        let inset = 16.0;
+        let (x0, x1) = (a.x.max(clear.min.x) + inset, b.x.min(clear.max.x) - inset);
+        let (y0, y1) = (a.y.max(clear.min.y), b.y.min(clear.max.y));
+        if x0 >= x1 || y0 >= y1 {
+            return None;
+        }
+        let middle = (y0 + y1) * 0.5;
+        node.rows
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| !matches!(row.kind, RowKind::Folded | RowKind::Unfolded))
+            .map(|(index, _)| {
+                let y = node.at.y + node.title() + (index as f32 + 0.5) * PIN_ROW;
+                self.to_screen(Vec2::new(node.at.x, y)).y
+            })
+            .filter(|y| *y > y0 && *y < y1)
+            .map(|y| Vec2::new((x0 + x1) * 0.5, y))
+            .filter(|at| self.in_clear(*at))
+            .min_by(|p, q| (p.y - middle).abs().total_cmp(&(q.y - middle).abs()))
     }
 
     /// Goes to the container of a prim selected somewhere else, so the
@@ -1749,7 +2759,7 @@ impl Noodles {
                 list.rect(
                     head,
                     radius,
-                    fade(header(&node.prim.type_name), live),
+                    fade(node.tint(), live),
                     theme::NONE,
                     LAYER + 2,
                 );
@@ -1774,35 +2784,36 @@ impl Noodles {
                     icon,
                     LAYER + 3,
                 );
-                let room = head.max.x - margin - after - icon - size * 0.15;
-                let name = font::fit(&node.prim.name, room, size);
+                let words = self.title_words(node, head);
                 list.text(
-                    Vec2::new(
-                        after + icon + size * 0.15,
-                        head.min.y + (TITLE * self.scale - size * 1.2) * 0.5,
-                    ),
+                    words.name_at,
                     size,
                     fade(theme::TEXT, live),
-                    &name,
+                    &words.name,
                     LAYER + 3,
                 );
-                // The schema type, under the title on the right.
-                let kind = font::fit(
-                    &node.prim.type_name,
-                    head.width() - 2.0 * margin,
-                    size * 0.65,
-                );
-                if !kind.is_empty() && size * 0.65 >= 6.0 {
+                // The schema type, under the title on the right; a guest
+                // says where on the stage it lives.
+                if !words.kind.is_empty() && size * 0.65 >= 6.0 {
                     list.text(
-                        Vec2::new(
-                            head.max.x - margin - font::width(&kind, size * 0.65),
-                            head.min.y + (TITLE - 6.0) * self.scale,
-                        ),
+                        words.kind_at,
                         size * 0.65,
                         fade(theme::TEXT, 0.6 * live),
-                        &kind,
+                        &words.kind,
                         LAYER + 3,
                     );
+                }
+            } else if inside(&head) {
+                // Zoomed too far out for the title: the name still reads,
+                // at a size of its own, just above the node.
+                let name = font::fit(
+                    &node.prim.name,
+                    rect.width().max(OVERVIEW_FONT * 8.0),
+                    OVERVIEW_FONT,
+                );
+                let at = Vec2::new(rect.min.x, rect.min.y - OVERVIEW_FONT * 1.3);
+                if area.contains(at) {
+                    list.text(at, OVERVIEW_FONT, fade(theme::TEXT, live), &name, LAYER + 3);
                 }
             }
             let dot = (PORT_WIDTH * 0.32 * self.scale).max(2.0);
@@ -2032,7 +3043,7 @@ impl Noodles {
             let colour = if selected.contains(&node.prim.path) {
                 theme::ACTIVE
             } else {
-                header(&node.prim.type_name)
+                node.tint()
             };
             list.rect(
                 Rect::from_xywh(
@@ -2118,7 +3129,14 @@ impl Noodles {
                 self.wire_selected = None;
                 if again && !shift && !ctrl {
                     self.last_tap = None;
-                    if self.nodes[index].prim.children > 0 {
+                    let node = &self.nodes[index];
+                    let g = self.to_graph(position);
+                    // A second tap on the title renames the prim, as the
+                    // reference's does; on the body it enters a node with
+                    // children and collapses one without.
+                    if g.y < node.at.y + node.title() {
+                        self.open_rename(index);
+                    } else if node.prim.children > 0 {
                         self.go(Some(prim));
                     } else {
                         self.toggle_collapsed(&[prim]);
@@ -2226,12 +3244,128 @@ impl Noodles {
                 },
                 at,
                 detached: Some((wire.owner, wire.target)),
+                view: (self.pan, self.scale),
             },
             None => Drag::Wire {
                 from: pin,
                 at,
                 detached: None,
+                view: (self.pan, self.scale),
             },
+        }
+    }
+
+    /// Notes whether a wire being made by a drag could be followed on
+    /// screen: both nodes wholly in the pane's clear part and off the
+    /// minimap, the view where it was when the wire was picked up, at a
+    /// zoom its labels read at, and the wire itself in view and over no
+    /// node, and no word of either node's title hidden by the held
+    /// pointer, drawn as the course videos draw it, where it was let go
+    /// (`at`) or halfway there from the press. `to_pin` is the row let go
+    /// on, or `None` for a relationship let go over a node, which points
+    /// at its prim.
+    fn judge(
+        &mut self,
+        from: PinRef,
+        to: usize,
+        to_pin: Option<usize>,
+        view: (Vec2, f32),
+        at: Vec2,
+    ) {
+        let (source, target) = (&self.nodes[from.node], &self.nodes[to]);
+        // A pin pulled from an input runs the other way: name it as the
+        // wire will be listed, from its output.
+        let (out, into) = if from.input {
+            ((target, to_pin), (source, Some(from.pin)))
+        } else {
+            ((source, Some(from.pin)), (target, to_pin))
+        };
+        let pin = |node: &Node, row: Option<usize>| match row {
+            Some(row) => node.rows[row].name.clone(),
+            None => "(prim)".to_string(),
+        };
+        let wire = format!(
+            "{}.{}>{}.{}",
+            out.0.prim.name,
+            pin(out.0, out.1),
+            into.0.prim.name,
+            pin(into.0, into.1)
+        );
+        let mut why = Vec::new();
+        let moved = (view.0.x - self.pan.x).abs() > 0.5
+            || (view.0.y - self.pan.y).abs() > 0.5
+            || (view.1 - self.scale).abs() > 0.001;
+        if moved {
+            why.push("moved".to_string());
+        }
+        if self.scale < READABLE_ZOOM - 0.001 {
+            why.push(format!("zoom{:.0}", self.scale * 100.0));
+        }
+        let clear = self.clear_rect();
+        let map = self.map_rect();
+        for node in [source, target] {
+            let rect = self.screen_rect(node.rect());
+            let within = rect.min.x >= clear.min.x
+                && rect.min.y >= clear.min.y
+                && rect.max.x <= clear.max.x
+                && rect.max.y <= clear.max.y;
+            if !within {
+                why.push(format!("cut:{}", node.prim.name));
+            } else if cut(rect, map).is_some() {
+                why.push(format!("map:{}", node.prim.name));
+            }
+        }
+        let port = out.0.port(false, out.1);
+        let start = self.to_screen(port);
+        let points = match into.1 {
+            None => {
+                let (end, up) = into.0.top(port);
+                drop_curve(start, self.to_screen(end), up)
+            }
+            Some(row) => curve(start, self.to_screen(into.0.port(true, Some(row)))),
+        };
+        if points
+            .iter()
+            .any(|p| !clear.contains(*p) || map.contains(*p))
+        {
+            why.push("off".to_string());
+        }
+        let press = self.to_screen(source.port(from.input, Some(from.pin)));
+        let halfway = Vec2::new((press.x + at.x) * 0.5, (press.y + at.y) * 0.5);
+        for node in [source, target] {
+            let hidden = self
+                .title_rects(node)
+                .iter()
+                .any(|word| hides(at, *word) || hides(halfway, *word));
+            if hidden {
+                why.push(format!("covered:{}", node.prim.name));
+            }
+        }
+        // Wires are drawn under the nodes, so one through a node is lost.
+        for node in &self.nodes {
+            let rect = self.screen_rect(node.rect());
+            let inner = Rect {
+                min: Vec2::new(rect.min.x + 3.0, rect.min.y + 3.0),
+                max: Vec2::new(rect.max.x - 3.0, rect.max.y - 3.0),
+            };
+            if points.iter().any(|p| inner.contains(*p)) {
+                why.push(format!("under:{}", node.prim.name));
+            }
+        }
+        let word = if why.is_empty() {
+            format!("seen:{wire}")
+        } else {
+            format!("unseen:{wire}:{}", why.join(","))
+        };
+        self.seen.retain(|said| {
+            !said.strip_prefix("seen:").is_some_and(|rest| rest == wire)
+                && !said
+                    .strip_prefix("unseen:")
+                    .is_some_and(|rest| rest.starts_with(&format!("{wire}:")))
+        });
+        self.seen.push(word);
+        if self.seen.len() > 200 {
+            self.seen.remove(0);
         }
     }
 
@@ -2261,11 +3395,25 @@ impl Noodles {
                 ctx.session.selection.apply(mode, &inside);
                 self.followed = ctx.session.selection.lead();
             }
-            Drag::Wire { from, detached, .. } => {
+            Drag::Wire {
+                from,
+                detached,
+                view,
+                ..
+            } => {
                 let to = self.pin_at(at).or_else(|| self.edge_port(at));
                 let g = self.to_graph(at);
                 let over = self.nodes.iter().rposition(|node| node.rect().contains(g));
                 let source = self.nodes[from.node].rows[from.pin].clone();
+                match (to, over) {
+                    (Some(to), _) => self.judge(from, to.node, Some(to.pin), view, at),
+                    (None, Some(node))
+                        if source.relationship && !from.input && node != from.node =>
+                    {
+                        self.judge(from, node, None, view, at)
+                    }
+                    _ => {}
+                }
                 match (to, over, detached) {
                     (Some(to), _, _) => self.connect(ctx, from, to, detached),
                     // A relationship let go over a node points at its prim.
@@ -2297,21 +3445,39 @@ impl Tool for Noodles {
     }
 
     fn menu_items(&self, session: &Session) -> Vec<MenuItem> {
+        // Framing and layout share a wedge (F frames too), which leaves
+        // room at the root for Enter once a node is selected.
         let mut items = vec![
             MenuItem::new("noodles.create", "Create node"),
-            MenuItem::new("noodles.frame", "Frame all"),
-            MenuItem::new("noodles.layout", "Layout"),
+            MenuItem::new("noodles.bring", "Bring in"),
+            MenuItem::submenu(
+                "noodles.view",
+                "View",
+                vec![
+                    MenuItem::new("noodles.frame", "Frame all"),
+                    MenuItem::new("noodles.layout", "Layout"),
+                ],
+            ),
             MenuItem::new("noodles.up", "Up"),
         ];
-        if !self.selected_nodes(session).is_empty() {
-            // One wedge for the selected nodes keeps the ring at eight.
+        let chosen = self.selected_nodes(session);
+        if !chosen.is_empty() {
+            // Guests only leave the view; anything else is deactivated.
+            let off = if chosen.iter().all(|i| self.nodes[*i].guest) {
+                "Remove from view"
+            } else {
+                "Deactivate"
+            };
+            // Going into the selected node is a wedge of its own on the
+            // first ring; the rest of what acts on it shares one.
+            items.push(MenuItem::new("noodles.enter", "Enter"));
             items.push(MenuItem::submenu(
                 "noodles.node",
                 "Node",
                 vec![
-                    MenuItem::new("noodles.enter", "Enter"),
+                    MenuItem::new("noodles.rename", "Rename"),
                     MenuItem::new("noodles.collapse", "Collapse"),
-                    MenuItem::new("noodles.delete", "Deactivate"),
+                    MenuItem::new("noodles.delete", off),
                 ],
             ));
         } else if self.wire_selected.is_some() {
@@ -2372,6 +3538,12 @@ impl Tool for Noodles {
                 }
                 Ok(true)
             }
+            "noodles.rename" => {
+                if let Some(index) = self.selected_nodes(ctx.session).first().copied() {
+                    self.open_rename(index);
+                }
+                Ok(true)
+            }
             "noodles.collapse" => {
                 let chosen: Vec<PathId> = self
                     .selected_nodes(ctx.session)
@@ -2386,6 +3558,10 @@ impl Tool for Noodles {
                 self.open_create(ctx, self.pointer);
                 Ok(true)
             }
+            "noodles.bring" => {
+                self.open_bring(ctx, self.pointer);
+                Ok(true)
+            }
             _ => Ok(false),
         }
     }
@@ -2397,12 +3573,12 @@ impl Tool for Noodles {
         let area = self.area;
         if let Some(creating) = &mut self.creating {
             if let Gesture::Tap { position, .. } = gesture {
-                let layout = creating.field.layout(creating.origin, 280.0);
+                let layout = creating.field.layout(creating.origin, creating.width());
                 match TextField::hit(&layout, *position) {
                     Some(FieldHit::Suggestion(index)) => {
                         creating.field.pick(index);
                         let typed = creating.field.text().to_string();
-                        self.create(ctx, &typed)?;
+                        self.finish(ctx, &typed)?;
                     }
                     Some(_) => {}
                     None => self.creating = None,
@@ -2528,14 +3704,31 @@ impl Tool for Noodles {
             self.frame_next = false;
         }
         if self.frame_next && self.area.width() > 0.0 {
-            self.frame(None);
+            // A prim made from a class opens on the view its class was
+            // left at, so its nodes stand where they were built.
+            let twin = if self.opened {
+                self.container
+                    .and_then(|c| ctx.scene.path_text(c).ok())
+                    .and_then(|path| class_twin(ctx.scene, &path))
+                    .and_then(|twin| self.views.get(&Some(twin)).copied())
+            } else {
+                None
+            };
+            match twin {
+                Some((pan, scale)) => {
+                    self.pan = pan;
+                    self.scale = scale;
+                }
+                None => self.frame(None),
+            }
             self.frame_next = false;
+            self.opened = false;
         }
         viewport.dim_scene = 0.6;
         let mut list = std::mem::take(&mut viewport.editor_overlay);
         self.draw_graph(&mut list, ctx.session.selection.items());
         if let Some(creating) = &self.creating {
-            let layout = creating.field.layout(creating.origin, 280.0);
+            let layout = creating.field.layout(creating.origin, creating.width());
             creating.field.draw(&mut list, &layout, LAYER + 8);
         }
         viewport.editor_overlay = list;
@@ -2547,13 +3740,20 @@ impl Tool for Noodles {
         self.creating.is_some()
     }
 
+    fn target(&mut self, _pane: Rect, what: &str) -> Option<Vec2> {
+        if !self.shown {
+            return None;
+        }
+        self.find(what)
+    }
+
     fn on_text(&mut self, ctx: &mut ToolContext<'_>, input: &TextInput) -> Result<bool> {
         let Some(creating) = self.creating.as_mut() else {
             return Ok(false);
         };
         match creating.field.apply(input) {
             TextOutcome::Editing => self.note = None,
-            TextOutcome::Submitted(typed) => self.create(ctx, &typed)?,
+            TextOutcome::Submitted(typed) => self.finish(ctx, &typed)?,
             TextOutcome::Cancelled => self.creating = None,
         }
         Ok(true)
@@ -2584,8 +3784,11 @@ impl Tool for Noodles {
             format!("zoom={:.0}", self.scale * 100.0),
             format!("pan={:.0},{:.0}", self.pan.x, self.pan.y),
         ];
-        if self.creating.is_some() {
-            words.push("creating".to_string());
+        match &self.creating {
+            Some(creating) if creating.rename.is_some() => words.push("renaming".to_string()),
+            Some(creating) if creating.bring => words.push("bringing".to_string()),
+            Some(_) => words.push("creating".to_string()),
+            None => {}
         }
         if self.wire_selected.is_some() {
             words.push("wire".to_string());
@@ -2600,6 +3803,9 @@ impl Tool for Noodles {
             ));
             if !node.prim.active {
                 words.push(format!("off:{}", node.prim.name));
+            }
+            if node.guest {
+                words.push(format!("guest:{}", node.prim.name));
             }
         }
         for node in &self.nodes {
@@ -2628,6 +3834,7 @@ impl Tool for Noodles {
                 named(to, wire.pin, wire.top)
             ));
         }
+        words.extend(self.seen.iter().cloned());
         Some(words.join(" "))
     }
 }
@@ -2782,6 +3989,10 @@ mod tests {
         }
 
         fn declare(&mut self, prim: &str, name: &str) -> PathId {
+            self.declare_as(prim, name, "double")
+        }
+
+        fn declare_as(&mut self, prim: &str, name: &str, type_name: &str) -> PathId {
             let prim = self.scene.path_id(prim).unwrap();
             self.scene
                 .apply(&Transaction {
@@ -2789,12 +4000,42 @@ mod tests {
                     commands: vec![Command::CreateAttribute {
                         prim,
                         name: name.into(),
-                        type_name: "double".into(),
+                        type_name: type_name.into(),
                     }],
                 })
                 .unwrap();
             let path = format!("{}.{name}", self.scene.path_text(prim).unwrap());
             self.scene.path_id(&path).unwrap()
+        }
+    }
+
+    #[test]
+    fn nodes_added_one_by_one_never_land_on_each_other() {
+        // Operators added to a mesh one after another have no authored
+        // place: each is laid out fresh while the others keep theirs.
+        let mut rig = Rig::new();
+        for index in 1..=4 {
+            rig.scene
+                .apply(&Transaction {
+                    label: "add".into(),
+                    commands: vec![Command::DefinePrim {
+                        path: format!("/Rig/Mover{index}"),
+                        type_name: "RigExecMatrixMover".into(),
+                    }],
+                })
+                .unwrap();
+            rig.draw();
+            let nodes = rig.tool.nodes();
+            for (i, a) in nodes.iter().enumerate() {
+                for b in &nodes[i + 1..] {
+                    let (a_box, b_box) = (a.rect(), b.rect());
+                    let overlap = a_box.min.x < b_box.max.x
+                        && b_box.min.x < a_box.max.x
+                        && a_box.min.y < b_box.max.y
+                        && b_box.min.y < a_box.max.y;
+                    assert!(!overlap, "{} covers {}", b.prim.name, a.prim.name);
+                }
+            }
         }
     }
 
@@ -2814,6 +4055,30 @@ mod tests {
         let empty = Vec2::new(rig.tool.area.min.x + 3.0, rig.tool.area.max.y - 60.0);
         rig.tap(empty);
         assert_eq!(rig.session.selection.lead(), None);
+    }
+
+    #[test]
+    fn zoomed_out_too_far_for_titles_a_node_still_shows_its_name() {
+        let mut rig = Rig::new();
+        let name = rig.tool.nodes()[0].prim.name.clone();
+        let sized = |rig: &Rig, size: f32| {
+            let list = &rig.viewport.editor_overlay;
+            list.prims.iter().any(|p| {
+                p.kind == ovrig_types::draw::PrimKind::Text
+                    && (p.extra - size).abs() < 1e-3
+                    && list.text[p.first as usize..(p.first + p.count) as usize] == name
+            })
+        };
+        rig.tool.scale = 1.0;
+        rig.draw();
+        assert!(sized(&rig, TITLE_FONT), "the title reads at full size");
+        rig.tool.scale = 0.2;
+        rig.draw();
+        assert!(!sized(&rig, TITLE_FONT * 0.2), "no title too small to read");
+        assert!(
+            sized(&rig, OVERVIEW_FONT),
+            "the name is drawn at a size of its own"
+        );
     }
 
     #[test]
@@ -2907,6 +4172,409 @@ mod tests {
     }
 
     #[test]
+    fn a_name_after_the_type_names_the_prim_and_scripts_find_its_parts() {
+        let mut rig = Rig::new();
+        let count = rig.tool.node_count();
+        let make = |rig: &mut Rig, typed: &str| {
+            assert!(rig.command("noodles.create"));
+            for input in [TextInput::Insert(typed.into()), TextInput::Submit] {
+                let mut ctx = ToolContext {
+                    session: &mut rig.session,
+                    scene: &mut rig.scene,
+                    view: &view(),
+                };
+                rig.tool.on_text(&mut ctx, &input).unwrap();
+            }
+            rig.draw();
+        };
+        // Part of a type's name, then the prim's own.
+        make(&mut rig, "control Elbow_Ctrl");
+        assert!(!rig.tool.wants_text());
+        assert_eq!(rig.tool.node_count(), count + 1);
+        assert_eq!(rig.node("Elbow_Ctrl").prim.type_name, "RigExecControl");
+        let made = rig.session.selection.lead().unwrap();
+        assert_eq!(rig.scene.path_text(made).unwrap(), "/Rig/Elbow_Ctrl");
+        // A name that is taken, or that can't be a prim's, makes nothing
+        // and leaves the field open to fix it.
+        for typed in ["Xform Elbow_Ctrl", "Xform 2nd", "Xform has-dash"] {
+            make(&mut rig, typed);
+            assert!(rig.tool.wants_text(), "{typed}");
+            assert_eq!(rig.tool.node_count(), count + 1, "{typed}");
+            rig.tool.creating = None;
+        }
+        // With no name the type and a number name it, past those taken.
+        make(&mut rig, "control");
+        assert!(rig.tool.nodes().iter().any(|n| n.prim.name == "Control1"));
+
+        // A script finds a node's title and its ports by name.
+        let pane = view().rect;
+        let name = rig.tool.nodes()[0].prim.name.clone();
+        let path = rig.tool.nodes()[0].path.clone();
+        rig.declare(&path, "outputs:value");
+        rig.draw();
+        rig.command("noodles.frame");
+        let centre = rig.centre(&name);
+        assert_eq!(rig.tool.target(pane, &format!("node:{name}")), Some(centre));
+        let port = rig.pin(&name, false, "outputs:value");
+        assert_eq!(
+            rig.tool.target(pane, &format!("out:{name}.value")),
+            Some(port)
+        );
+        assert_eq!(rig.tool.target(pane, "node:Nothing"), None);
+        assert_eq!(rig.tool.target(pane, &format!("out:{name}.nothing")), None);
+        // A node out of view is brought into it.
+        rig.tool.pan = Vec2::new(-50_000.0, -50_000.0);
+        let at = rig.tool.target(pane, &format!("node:{name}")).unwrap();
+        assert!(rig.tool.area.contains(at), "{at:?}");
+        assert_eq!(at, rig.centre(&name));
+        // A node whose title is out of view but whose body is in it is
+        // found on its body, and the view stays put: panning to the title
+        // would carry the graph under a drag's pointer.
+        for i in 0..16 {
+            rig.declare("/Rig/Elbow_Ctrl", &format!("inputs:p{i:02}"));
+        }
+        rig.draw();
+        let ctrl = rig
+            .tool
+            .nodes()
+            .iter()
+            .position(|n| n.prim.name == "Elbow_Ctrl")
+            .unwrap();
+        let rect = rig.tool.nodes()[ctrl].rect();
+        assert!(rect.height() * rig.tool.scale > 300.0, "{rect:?}");
+        let pan = Vec2::new(rect.min.x - 60.0, rect.min.y + 80.0 / rig.tool.scale);
+        rig.tool.pan = pan;
+        let title = Vec2::new(rect.min.x + rect.width() * 0.5, rect.min.y + 12.0);
+        assert!(!rig.tool.in_clear(rig.tool.to_screen(title)));
+        let at = rig.tool.target(pane, "node:Elbow_Ctrl").unwrap();
+        assert_eq!(rig.tool.pan, pan);
+        assert!(rig.tool.in_clear(at), "{at:?}");
+        assert!(
+            matches!(rig.tool.hit(at), Some(Hit::Node(index)) if index == ctrl),
+            "a tap there selects the node"
+        );
+        // A node brought in with the middle of its title under the minimap
+        // and its body under it too is found on the clear part of its
+        // title, past the fold caret, and the view stays put. (Control1
+        // went under Elbow_Ctrl's title before Elbow_Ctrl grew; it moves
+        // aside first, so nothing covers that title.)
+        let made = rig
+            .tool
+            .nodes()
+            .iter()
+            .position(|n| n.prim.name == "Control1")
+            .unwrap();
+        rig.tool.nodes[made].at.x += 2000.0;
+        let map = rig.tool.map_rect();
+        let scale = rig.tool.scale;
+        let width = rig.tool.nodes()[ctrl].width;
+        let caret = (MARGIN_H + TITLE_FONT * 0.75) * scale;
+        let shown = Vec2::new(map.min.x - caret - 40.0, map.min.y + 4.0);
+        assert!(width * scale * 0.5 > caret + 40.0, "{width}");
+        let pan = Vec2::new(
+            rect.min.x - (shown.x - rig.tool.area.min.x) / scale,
+            rect.min.y - (shown.y - rig.tool.area.min.y) / scale,
+        );
+        rig.tool.pan = pan;
+        let title = Vec2::new(rect.min.x + width * 0.5, rect.min.y + 12.0);
+        assert!(map.contains(rig.tool.to_screen(title)));
+        assert_eq!(rig.tool.visible_body(&rig.tool.nodes()[ctrl]), None);
+        let at = rig.tool.target(pane, "node:Elbow_Ctrl").unwrap();
+        assert_eq!(rig.tool.pan, pan);
+        assert!(rig.tool.in_clear(at), "{at:?}");
+        assert!(at.x < map.min.x - 12.0, "{at:?} {map:?}");
+        assert_eq!(at.y, rig.tool.to_screen(title).y);
+        assert!(
+            matches!(rig.tool.hit(at), Some(Hit::Node(index)) if index == ctrl),
+            "a tap there selects the node, not its fold caret"
+        );
+    }
+
+    #[test]
+    fn a_class_is_built_once_and_each_prim_made_from_it_opens_as_tidy() {
+        let mut rig = Rig::new();
+        let make = |rig: &mut Rig, typed: &str| {
+            assert!(rig.command("noodles.create"));
+            for input in [TextInput::Insert(typed.into()), TextInput::Submit] {
+                let mut ctx = ToolContext {
+                    session: &mut rig.session,
+                    scene: &mut rig.scene,
+                    view: &view(),
+                };
+                rig.tool.on_text(&mut ctx, &input).unwrap();
+            }
+            rig.draw();
+        };
+        let root = rig.scene.path_id("/Rig").unwrap();
+        rig.session.selection.apply(SelectMode::Replace, &[root]);
+        rig.draw();
+        assert!(rig.command("noodles.enter"));
+        rig.draw();
+        // A class, named after the word Class; with no name it is Class1,
+        // renamed like any prim.
+        make(&mut rig, "Class");
+        assert!(!rig.tool.wants_text());
+        assert!(rig.node("Class1").prim.class);
+        assert!(rig.command("noodles.rename"));
+        for input in [TextInput::Insert("Finger".into()), TextInput::Submit] {
+            let mut ctx = ToolContext {
+                session: &mut rig.session,
+                scene: &mut rig.scene,
+                view: &view(),
+            };
+            rig.tool.on_text(&mut ctx, &input).unwrap();
+        }
+        rig.draw();
+        assert!(!rig.tool.wants_text());
+        let class = rig.node("Finger");
+        assert!(class.prim.class);
+        assert_eq!(class.subtitle(), "class");
+        assert_eq!(class.tint(), CLASS_TINT);
+        // Built inside like any prim: a control, its caret shut, and a
+        // constraint with its inputs folded.
+        assert!(rig.command("noodles.enter"));
+        rig.draw();
+        assert_eq!(rig.tool.container(), rig.scene.path_id("/Rig/Finger").ok());
+        make(&mut rig, "Control ProxCtrl");
+        assert!(rig.command("noodles.collapse"));
+        make(&mut rig, "Xform ProxParent");
+        rig.declare("/Rig/Finger/ProxParent", "inputs:weight");
+        rig.draw();
+        let parent = rig
+            .tool
+            .nodes()
+            .iter()
+            .position(|n| n.prim.name == "ProxParent")
+            .unwrap();
+        let group = rig.tool.nodes()[parent]
+            .rows
+            .iter()
+            .position(|row| row.name == "inputs")
+            .unwrap();
+        rig.tool.toggle_fold(parent, group);
+        rig.draw();
+        let inside = rig.node("ProxCtrl");
+        assert!(inside.prim.class && inside.collapsed);
+        assert_eq!(
+            inside.subtitle(),
+            "RigExecControl",
+            "only the class says class"
+        );
+        assert!(rig.command("noodles.up"));
+        rig.draw();
+        // A prim made from it: the class's name, then its own.
+        assert!(rig.command("noodles.create"));
+        let words = rig
+            .tool
+            .creating
+            .as_ref()
+            .unwrap()
+            .field
+            .completions()
+            .to_vec();
+        assert!(words.contains(&"Finger".to_string()) && words.contains(&"Class".to_string()));
+        rig.tool.creating = None;
+        // With no name it is named for its class and a number.
+        make(&mut rig, "Finger");
+        assert!(!rig.tool.wants_text());
+        assert_eq!(rig.node("Finger1").subtitle(), "instance of Finger");
+        rig.scene.undo().unwrap();
+        rig.draw();
+        make(&mut rig, "Finger Index");
+        let index = rig.node("Index");
+        assert!(!index.prim.class);
+        assert_eq!(index.subtitle(), "instance of Finger");
+        assert_eq!(index.tint(), CLASS_TINT);
+        let made = rig.session.selection.lead().unwrap();
+        assert_eq!(rig.scene.path_text(made).unwrap(), "/Rig/Index");
+        let arcs = rig.scene.arcs(made);
+        assert!(
+            arcs.iter()
+                .any(|a| a.kind == ArcKind::Inherit && a.target == "/Rig/Finger"),
+            "{arcs:?}"
+        );
+        assert_eq!(rig.session.history.undo(), Some("Create Index"));
+        rig.session.history.redo();
+        // Inside, it holds the class's prims, its own and not the class's,
+        // shut and folded as the class's were left, on the class's view.
+        let class_view = rig.tool.views[&rig.scene.path_id("/Rig/Finger").ok()];
+        assert!(rig.command("noodles.enter"));
+        rig.draw();
+        assert_eq!((rig.tool.pan, rig.tool.scale), class_view);
+        let ctrl = rig.node("ProxCtrl");
+        assert_eq!(ctrl.path, "/Rig/Index/ProxCtrl");
+        assert!(!ctrl.prim.class && ctrl.collapsed);
+        assert_eq!(ctrl.tint(), header("RigExecControl"));
+        let ctrl = ctrl.prim.path;
+        let parent = rig.node("ProxParent").prim.path;
+        assert!(rig.tool.folds.contains(&(parent, "inputs".to_string())));
+        // Its own caret stays its own.
+        rig.session.selection.apply(SelectMode::Replace, &[ctrl]);
+        assert!(rig.command("noodles.collapse"));
+        rig.draw();
+        assert!(!rig.node("ProxCtrl").collapsed);
+        let twin = rig.scene.path_id("/Rig/Finger/ProxCtrl").unwrap();
+        assert_eq!(rig.tool.collapsed.get(&twin), Some(&true));
+        // Nothing in a class is offered to bring in: it is never posed.
+        rig.tool.open_bring(
+            &mut ToolContext {
+                session: &mut rig.session,
+                scene: &mut rig.scene,
+                view: &view(),
+            },
+            Vec2::new(400.0, 300.0),
+        );
+        let offered = rig
+            .tool
+            .creating
+            .as_ref()
+            .unwrap()
+            .field
+            .completions()
+            .to_vec();
+        assert!(
+            !offered.iter().any(|p| p.starts_with("/Rig/Finger")),
+            "{offered:?}"
+        );
+    }
+
+    #[test]
+    fn a_second_tap_on_a_title_renames_and_enter_is_on_the_first_ring() {
+        let mut rig = Rig::new();
+        let typing = |rig: &mut Rig, inputs: Vec<TextInput>| {
+            for input in inputs {
+                let mut ctx = ToolContext {
+                    session: &mut rig.session,
+                    scene: &mut rig.scene,
+                    view: &view(),
+                };
+                rig.tool.on_text(&mut ctx, &input).unwrap();
+            }
+            rig.draw();
+        };
+        // With nothing selected the ring has no Enter; with a node it is a
+        // wedge of its own, beside the Node wedge that renames.
+        let ids = |rig: &Rig| -> Vec<String> {
+            rig.tool
+                .menu_items(&rig.session)
+                .iter()
+                .map(|item| item.id.clone())
+                .collect()
+        };
+        assert_eq!(
+            ids(&rig),
+            [
+                "noodles.create",
+                "noodles.bring",
+                "noodles.view",
+                "noodles.up"
+            ]
+        );
+        let root = rig.scene.path_id("/Rig").unwrap();
+        rig.session.selection.apply(SelectMode::Replace, &[root]);
+        rig.draw();
+        assert_eq!(
+            ids(&rig),
+            [
+                "noodles.create",
+                "noodles.bring",
+                "noodles.view",
+                "noodles.up",
+                "noodles.enter",
+                "noodles.node"
+            ]
+        );
+        let ring = rig.tool.menu_items(&rig.session);
+        let node = ring.iter().find(|item| item.id == "noodles.node").unwrap();
+        assert!(node.children.iter().any(|item| item.id == "noodles.rename"));
+        let view_ring = ring.iter().find(|item| item.id == "noodles.view").unwrap();
+        assert!(view_ring
+            .children
+            .iter()
+            .any(|item| item.id == "noodles.frame"));
+        assert!(rig.command("noodles.enter"));
+        assert_eq!(rig.tool.container(), Some(root));
+
+        // Tab, the type, Enter: the prim is named for its type.
+        assert!(rig.command("noodles.create"));
+        typing(
+            &mut rig,
+            vec![TextInput::Insert("control".into()), TextInput::Submit],
+        );
+        let made = rig.node("Control1").prim.path;
+        // Two taps on its title open a field over it holding the name,
+        // all selected, so the new name replaces it.
+        // (A script finds the title bar, bringing it into view first.)
+        let pane = view().rect;
+        let title = rig.tool.target(pane, "title:Control1").unwrap();
+        assert_eq!(title, rig.centre("Control1"));
+        rig.tap(title);
+        assert!(!rig.tool.wants_text());
+        rig.tap(title);
+        assert!(rig.tool.wants_text());
+        let creating = rig.tool.creating.as_ref().unwrap();
+        assert_eq!(creating.rename, Some(made));
+        assert_eq!(creating.field.text(), "Control1");
+        assert!(creating.field.is_selected());
+        assert!(rig.tool.describe().unwrap().contains("renaming"));
+        typing(
+            &mut rig,
+            vec![TextInput::Insert("ElbowCtrl".into()), TextInput::Submit],
+        );
+        assert!(!rig.tool.wants_text());
+        assert!(rig.tool.nodes().iter().all(|n| n.prim.name != "Control1"));
+        let renamed = rig.node("ElbowCtrl").prim.path;
+        assert_eq!(rig.session.selection.lead(), Some(renamed));
+        assert_eq!(rig.scene.path_text(renamed).unwrap(), "/Rig/ElbowCtrl");
+        // One undo step puts the old name back, and redo the new one.
+        rig.scene.undo().unwrap();
+        rig.draw();
+        assert!(rig.tool.nodes().iter().any(|n| n.prim.name == "Control1"));
+        rig.scene.redo().unwrap();
+        rig.draw();
+        assert!(rig.tool.nodes().iter().any(|n| n.prim.name == "ElbowCtrl"));
+
+        // A sibling's name, or one that can't name a prim, keeps the field
+        // open with a note; Escape leaves the name as it was.
+        let sibling = rig
+            .tool
+            .nodes()
+            .iter()
+            .find(|n| n.prim.name != "ElbowCtrl")
+            .map(|n| n.prim.name.clone())
+            .unwrap();
+        assert!(rig.command("noodles.rename"));
+        for typed in [sibling.as_str(), "2nd"] {
+            typing(
+                &mut rig,
+                vec![TextInput::Insert(typed.into()), TextInput::Submit],
+            );
+            assert!(rig.tool.wants_text(), "{typed}");
+            assert!(rig.tool.note.is_some(), "{typed}");
+            rig.tool.creating.as_mut().unwrap().field.set_text("");
+        }
+        typing(&mut rig, vec![TextInput::Cancel]);
+        assert!(!rig.tool.wants_text());
+        assert!(rig.tool.nodes().iter().any(|n| n.prim.name == "ElbowCtrl"));
+        // A second tap on the body collapses a node without children, as
+        // it did (and enters one with them).
+        rig.declare("/Rig/ElbowCtrl", "outputs:value");
+        rig.draw();
+        let body = {
+            let node = rig.node("ElbowCtrl");
+            assert!(!node.collapsed && !node.rows.is_empty());
+            rig.tool.to_screen(Vec2::new(
+                node.at.x + node.width * 0.5,
+                node.rect().max.y - 6.0,
+            ))
+        };
+        rig.tap(body);
+        rig.tap(body);
+        assert!(!rig.tool.wants_text());
+        assert!(rig.node("ElbowCtrl").collapsed);
+    }
+
+    #[test]
     fn a_selection_elsewhere_leads_the_graph_and_up_goes_back() {
         let mut rig = Rig::new();
         let root = rig.scene.path_id("/Rig").unwrap();
@@ -2918,6 +4586,156 @@ mod tests {
         assert_eq!(rig.tool.container(), Some(root));
         assert!(rig.command("noodles.up"));
         assert_eq!(rig.tool.container(), None);
+    }
+
+    #[test]
+    fn a_type_is_found_without_rigexec_and_a_prim_by_its_own_name() {
+        let types: Vec<String> = [
+            "RigExecControlRig",
+            "RigExecControl",
+            "RigExecParentConstraint",
+            "RigExecRoot",
+            "Xform",
+        ]
+        .iter()
+        .map(|t| t.to_string())
+        .collect();
+        assert_eq!(
+            type_for(&types, "Control").as_deref(),
+            Some("RigExecControl")
+        );
+        assert_eq!(
+            type_for(&types, "control").as_deref(),
+            Some("RigExecControl")
+        );
+        assert_eq!(
+            type_for(&types, "Parent").as_deref(),
+            Some("RigExecParentConstraint")
+        );
+        assert_eq!(type_for(&types, "Root").as_deref(), Some("RigExecRoot"));
+        assert_eq!(type_for(&types, "xform").as_deref(), Some("Xform"));
+        assert_eq!(type_for(&types, "Bone"), None);
+
+        let paths: Vec<String> = [
+            "/CyborgArm/Socket/Shoulder/Elbow/Elbow_Plate",
+            "/CyborgArm/Socket/Shoulder/Elbow",
+            "/CyborgArm/Rig/ElbowCtrl",
+            "/CyborgArm/Socket/Shoulder/Elbow/Wrist/Elbow",
+        ]
+        .iter()
+        .map(|p| p.to_string())
+        .collect();
+        assert_eq!(
+            named(&paths, "Elbow").map(String::as_str),
+            Some("/CyborgArm/Socket/Shoulder/Elbow")
+        );
+        assert_eq!(
+            named(&paths, "/CyborgArm/Rig/ElbowCtrl").map(String::as_str),
+            Some("/CyborgArm/Rig/ElbowCtrl")
+        );
+        assert_eq!(named(&paths, "Elb"), None, "a part is left to the field");
+    }
+
+    #[test]
+    fn bring_in_shows_a_prim_from_elsewhere_so_a_wire_can_reach_it() {
+        let mut rig = Rig::new();
+        let root = rig.scene.path_id("/Rig").unwrap();
+        let hand = rig.scene.path_id("/Rig/Arm_L/hand_ctl").unwrap();
+        let pole = rig.scene.path_id("/Rig/Arm_L/pole_ctl").unwrap();
+        let sources = rig.scene.path_id("/Rig/Root_ctl.rigExec:sources").unwrap();
+        rig.scene
+            .apply(&Transaction {
+                label: "wire".into(),
+                commands: vec![Command::SetTargets {
+                    relationship: sources,
+                    targets: vec![hand],
+                }],
+            })
+            .unwrap();
+        rig.draw();
+        // From the rig's own children the hand is out of reach, inside Arm_L.
+        let said = rig.tool.describe().unwrap();
+        assert!(
+            said.contains("Root_ctl.rigExec:sources>Arm_L.(prim)"),
+            "{said}"
+        );
+
+        let bring = |rig: &mut Rig, typed: &str| {
+            assert!(rig.command("noodles.bring"));
+            assert!(rig.tool.describe().unwrap().contains("bringing"));
+            for input in [TextInput::Insert(typed.into()), TextInput::Submit] {
+                let mut ctx = ToolContext {
+                    session: &mut rig.session,
+                    scene: &mut rig.scene,
+                    view: &view(),
+                };
+                rig.tool.on_text(&mut ctx, &input).unwrap();
+            }
+            rig.draw();
+        };
+        let authored = rig.scene.authored();
+        bring(&mut rig, "hand_ctl");
+        assert!(!rig.tool.wants_text());
+        assert_eq!(
+            rig.tool.container(),
+            Some(root),
+            "the graph stays where it is"
+        );
+        assert!(rig.node("hand_ctl").guest);
+        assert_eq!(rig.session.selection.lead(), Some(hand));
+        let said = rig.tool.describe().unwrap();
+        assert!(said.contains("guest:hand_ctl"), "{said}");
+        assert!(
+            said.contains("Root_ctl.rigExec:sources>hand_ctl.(prim)"),
+            "{said}"
+        );
+
+        // A guest moves in this view only: nothing is authored on its prim.
+        let before = rig.node("hand_ctl").at;
+        let from = rig.centre("hand_ctl");
+        rig.drag(from, Vec2::new(from.x + 60.0, from.y + 40.0));
+        assert!(rig.node("hand_ctl").at.x > before.x);
+        assert_eq!(rig.scene.authored(), authored);
+        assert!(rig
+            .scene
+            .properties(hand)
+            .iter()
+            .all(|p| p.name != POSITION));
+
+        // A relationship let go over a guest points at it.
+        bring(&mut rig, "/Rig/Arm_L/pole_ctl");
+        assert!(rig.node("pole_ctl").guest);
+        let (hand_box, pole_box) = (rig.node("hand_ctl").rect(), rig.node("pole_ctl").rect());
+        let overlap = hand_box.min.x < pole_box.max.x
+            && hand_box.max.x > pole_box.min.x
+            && hand_box.min.y < pole_box.max.y
+            && hand_box.max.y > pole_box.min.y;
+        assert!(!overlap, "the second guest does not cover the first");
+        rig.command("noodles.frame");
+        let from = rig.pin("Root_ctl", false, "rigExec:sources");
+        rig.drag(from, rig.centre("pole_ctl"));
+        assert_eq!(rig.scene.property_links(sources), vec![hand, pole]);
+
+        // Taken out of the view, a guest's prim stays as it was.
+        rig.tap(rig.centre("hand_ctl"));
+        let ring = rig.tool.menu_items(&rig.session);
+        let node = ring.iter().find(|item| item.id == "noodles.node").unwrap();
+        assert!(node
+            .children
+            .iter()
+            .any(|item| item.label == "Remove from view"));
+        assert!(rig.command("noodles.delete"));
+        assert!(rig.tool.nodes().iter().all(|n| n.prim.path != hand));
+        assert!(rig.scene.prim_info(hand).unwrap().active);
+        assert_eq!(rig.scene.property_links(sources), vec![hand, pole]);
+
+        // Guests belong to their container's view and come back with it.
+        assert!(rig.command("noodles.up"));
+        assert!(rig.tool.nodes().iter().all(|n| n.prim.path != pole));
+        rig.session.selection.apply(SelectMode::Replace, &[root]);
+        rig.draw();
+        assert!(rig.command("noodles.enter"));
+        assert!(rig.node("pole_ctl").guest);
     }
 
     #[test]
@@ -3051,6 +4869,241 @@ mod tests {
         // Nothing moved under the pointer: not a node, not the view.
         assert_eq!(places(&rig), still);
         assert_eq!((rig.tool.pan, rig.tool.scale), view);
+    }
+
+    #[test]
+    fn scripts_find_carets_and_headers_and_each_wire_says_if_it_was_seen() {
+        let mut rig = Rig::new();
+        let (a, b) = (
+            rig.tool.nodes()[0].path.clone(),
+            rig.tool.nodes()[1].path.clone(),
+        );
+        let (an, bn) = (
+            rig.tool.nodes()[0].prim.name.clone(),
+            rig.tool.nodes()[1].prim.name.clone(),
+        );
+        let out = rig.declare(&a, "outputs:value");
+        let input = rig.declare(&b, "inputs:value");
+        rig.declare(&a, "tune:a");
+        rig.declare(&a, "tune:b");
+        rig.draw();
+        rig.command("noodles.frame");
+        let pane = view().rect;
+        // The two nodes side by side at 100%, the rest far away.
+        let others: Vec<usize> = (0..rig.tool.nodes().len())
+            .filter(|&i| {
+                ![an.as_str(), bn.as_str()].contains(&rig.tool.nodes()[i].prim.name.as_str())
+            })
+            .collect();
+        for i in others {
+            rig.tool.nodes[i].at.x += 50_000.0;
+        }
+        let ia = rig
+            .tool
+            .nodes()
+            .iter()
+            .position(|n| n.prim.name == an)
+            .unwrap();
+        let ib = rig
+            .tool
+            .nodes()
+            .iter()
+            .position(|n| n.prim.name == bn)
+            .unwrap();
+        rig.tool.nodes[ia].at = Vec2::new(0.0, 0.0);
+        rig.tool.nodes[ib].at = Vec2::new(rig.tool.nodes[ia].width + 120.0, 0.0);
+        rig.tool.scale = 1.0;
+        rig.tool.pan = Vec2::new(-60.0, -80.0);
+        rig.draw();
+
+        // A script folds a group by its header and collapses a node by
+        // its caret, so a lesson can keep nodes small enough to read.
+        let fold = rig.tool.target(pane, &format!("fold:{an}.tune")).unwrap();
+        rig.tap(fold);
+        let node = rig.node(&an);
+        let row = node.rows.iter().position(|r| r.name == "tune").unwrap();
+        assert_eq!(node.rows[row].kind, RowKind::Folded);
+        assert_eq!(rig.tool.target(pane, &format!("fold:{an}.nothing")), None);
+        let wide = rig.node(&an).width;
+        let caret = rig.tool.target(pane, &format!("caret:{an}")).unwrap();
+        rig.tap(caret);
+        assert!(rig.node(&an).collapsed);
+        // Collapsed, it is only as wide as its title, and has no headers.
+        assert!(rig.node(&an).width <= wide);
+        assert_eq!(rig.tool.target(pane, &format!("fold:{an}.tune")), None);
+        let caret = rig.tool.target(pane, &format!("caret:{an}")).unwrap();
+        rig.tap(caret);
+        assert!(!rig.node(&an).collapsed);
+
+        // A wire drawn with both nodes whole on screen, at 100% or closer,
+        // with the view still, is listed as seen.
+        let wire = format!("{an}.value>{bn}.value");
+        let (from, to) = (
+            rig.pin(&an, false, "outputs:value"),
+            rig.pin(&bn, true, "inputs:value"),
+        );
+        rig.drag(from, to);
+        assert_eq!(rig.scene.property_links(input), vec![out]);
+        let said = rig.tool.describe().unwrap();
+        assert!(said.contains(&format!("seen:{wire}")), "{said}");
+        assert!(!said.contains("unseen:"), "{said}");
+
+        // Drawn again zoomed out, it is not: titles that small can't be
+        // read in a video.
+        rig.scene.undo().unwrap();
+        rig.tool.scale = 0.5;
+        rig.draw();
+        let (from, to) = (
+            rig.pin(&an, false, "outputs:value"),
+            rig.pin(&bn, true, "inputs:value"),
+        );
+        rig.drag(from, to);
+        let said = rig.tool.describe().unwrap();
+        assert!(said.contains(&format!("unseen:{wire}:zoom50")), "{said}");
+        assert!(!said.contains(&format!("seen:{wire} ")), "{said}");
+
+        // And with the other node pushed past the pane's edge, it is cut.
+        rig.scene.undo().unwrap();
+        rig.tool.scale = 1.0;
+        let edge = rig
+            .tool
+            .to_graph(Vec2::new(rig.tool.clear_rect().max.x, 0.0))
+            .x;
+        rig.tool.nodes[ib].at.x = edge - 40.0;
+        rig.draw();
+        let (from, to) = (
+            rig.pin(&an, false, "outputs:value"),
+            rig.pin(&bn, true, "inputs:value"),
+        );
+        rig.drag(from, to);
+        let said = rig.tool.describe().unwrap();
+        assert!(said.contains(&format!("unseen:{wire}:cut:{bn}")), "{said}");
+
+        // A relationship dropped on a node from below its middle ends at
+        // the node's bottom, so the wire never loops over the node.
+        let node = rig.node(&bn);
+        let rect = node.rect();
+        let (end, up) = node.top(Vec2::new(rect.min.x, rect.max.y + 100.0));
+        assert!(up);
+        assert_eq!(end.y, rect.max.y);
+        let (end, up) = node.top(Vec2::new(rect.min.x, rect.min.y - 100.0));
+        assert!(!up);
+        assert_eq!(end.y, rect.min.y);
+    }
+
+    #[test]
+    fn a_wire_let_go_on_a_title_is_unseen_and_drop_finds_a_clear_spot() {
+        let mut rig = Rig::new();
+        let (a, an, bn) = (
+            rig.tool.nodes()[0].path.clone(),
+            rig.tool.nodes()[0].prim.name.clone(),
+            rig.tool.nodes()[1].prim.name.clone(),
+        );
+        rig.declare_as(&a, "rigExec:sources", "rel");
+        rig.draw();
+        let pane = view().rect;
+        // The two nodes at 100%, the target below and right of the source,
+        // the rest far away.
+        for i in 0..rig.tool.nodes().len() {
+            let name = rig.tool.nodes()[i].prim.name.clone();
+            let width = rig.tool.nodes()[i].width;
+            rig.tool.nodes[i].at = if name == an {
+                Vec2::new(0.0, 0.0)
+            } else if name == bn {
+                Vec2::new(width + 200.0, 260.0)
+            } else {
+                Vec2::new(50_000.0, 0.0)
+            };
+        }
+        rig.tool.scale = 1.0;
+        rig.tool.pan = Vec2::new(-80.0, -100.0);
+        rig.draw();
+        let from = rig.pin(&an, false, "rigExec:sources");
+        let point = |position| StrokePoint {
+            position,
+            pressure: 1.0,
+            tilt: Vec2::new(0.0, 0.0),
+            contact_size: 0.0,
+            time: 0.0,
+        };
+
+        // Let go on the middle of the target's name, the held pointer
+        // drawn over the video hides part of it: the wire is made, but
+        // not listed as seen.
+        let words = rig.tool.title_rects(rig.node(&bn));
+        assert!(!words.is_empty());
+        let on_name = Vec2::new(
+            (words[0].min.x + words[0].max.x) * 0.5,
+            (words[0].min.y + words[0].max.y) * 0.5,
+        );
+        rig.drag(from, on_name);
+        let said = rig.tool.describe().unwrap();
+        assert!(said.contains(&format!(":covered:{bn}")), "{said}");
+        rig.scene.undo().unwrap();
+        rig.draw();
+
+        // A script that lets go at drop:NAME lets go on the target's
+        // title where the pointer hides no word of either title, there or
+        // halfway along, and the wire is seen.
+        rig.gesture(Gesture::DragBegin {
+            device: PointerDevice::Mouse,
+            point: point(from),
+            modifiers: Modifiers::default(),
+            buttons: Buttons {
+                primary: true,
+                ..Default::default()
+            },
+        });
+        rig.gesture(Gesture::Drag {
+            device: PointerDevice::Mouse,
+            point: point(Vec2::new(from.x + 20.0, from.y + 20.0)),
+        });
+        let spot = rig.tool.target(pane, &format!("drop:{bn}")).unwrap();
+        let node = rig.node(&bn);
+        let head = rig.tool.head_rect(node);
+        assert!(head.contains(spot), "{spot:?} off the title bar {head:?}");
+        let halfway = Vec2::new((from.x + spot.x) * 0.5, (from.y + spot.y) * 0.5);
+        let mut words = rig.tool.title_rects(node);
+        words.extend(rig.tool.title_rects(rig.node(&an)));
+        for word in &words {
+            assert!(!hides(spot, *word) && !hides(halfway, *word), "{word:?}");
+        }
+        rig.gesture(Gesture::Drag {
+            device: PointerDevice::Mouse,
+            point: point(spot),
+        });
+        rig.gesture(Gesture::DragEnd {
+            device: PointerDevice::Mouse,
+            point: point(spot),
+        });
+        let said = rig.tool.describe().unwrap();
+        assert!(said.contains(&format!("seen:{an}.")), "{said}");
+        assert!(!said.contains("unseen:"), "{said}");
+        // Without a wire being pulled, drop:NAME is just on the node.
+        assert!(rig.tool.target(pane, &format!("drop:{bn}")).is_some());
+    }
+
+    #[test]
+    fn an_empty_container_opens_at_a_readable_zoom() {
+        let mut rig = Rig::new();
+        rig.scene
+            .apply(&Transaction {
+                label: "make".into(),
+                commands: vec![Command::DefinePrim {
+                    path: "/Rig/Empty".into(),
+                    type_name: "Scope".into(),
+                }],
+            })
+            .unwrap();
+        rig.tool.scale = 1.21;
+        let empty = rig.scene.path_id("/Rig/Empty").unwrap();
+        rig.tool.go(Some(empty));
+        rig.draw();
+        assert_eq!(rig.tool.node_count(), 0);
+        assert!((rig.tool.scale - 1.21).abs() < 0.001, "{}", rig.tool.scale);
+        rig.tool.scale = 0.3;
+        rig.command("noodles.frame");
+        assert_eq!(rig.tool.scale, 1.0);
     }
 
     #[test]

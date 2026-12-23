@@ -634,14 +634,25 @@ In Rig: Rig the wheel on a mesh is Add operator, Shapes, Inspect (the exec
 stack and the profiler), Deformers, Gizmo, File, Playback and Workspace:
 eight wedges, so none is folded under More. Rig: Prim and Layer has Layers,
 Opinions, Arcs, File, Playback and Workspace; Rig: Graph has Create node,
-Frame all, Layout, Up, Node (enter, collapse or deactivate the selected
-nodes), File, Playback and Workspace. The File wedge (`file`) is on every
+Bring in, Frame all, Layout, Up, Node (enter, collapse or deactivate the
+selected nodes, or remove brought-in ones from the view), File, Playback and
+Workspace. The File wedge (`file`) is on every
 workspace's menu: Open, Save, Save as, Edit as text, Opinions and Live
 session (Animate's without Opinions), as `file.open`, `file.save`, `file.save_as`, `file.edit_text`,
 `file.opinions` and `file.live`. The first four are the File tool's (see
 File), Opinions opens the opinion debugger (see Layer opinions), and Live
 session answers that it is not built yet. Neither panel is a workspace of
 its own or on the Shift+Tab ring.
+
+Create node in Rig: Graph takes a prim type and, after a space, the new
+prim's name (`ParentConstraint ElbowParent`): a name that is taken or
+that can't be a prim's is refused in the field; with none the prim is
+named for its type and a number. A script taps the graph by name:
+`node:NAME` for a node's title, `in:NAME.PIN` and `out:NAME.PIN` for the
+ports of its row of that pin (`out:ElbowParent.rigExec:sources`), and
+`crumb:NAME` for a breadcrumb; a node out of view is brought into it.
+`pull noodles out:ElbowParent.rigExec:moves to node:Elbow` draws a wire
+between two of them.
 
 The list under a rigging wheel begins with what is the mesh's own: one
 row, Subsets, with how many it has, in Rig: Rig and Rig: Prim and Layer
@@ -875,6 +886,11 @@ prim where it was the edit is refused and the layer left as it was.
 The scene side is `prim_children`, `prim_info`, `properties`,
 `property_links` and `prim_types` on the `Scene` trait, backed by
 `ovrig_scene_prim_children` and its siblings in `ovrig/scene.h`.
+A script taps the panel by name: `row:NAME`, `arrow:NAME` and
+`attrs:NAME` for a prim's row, the arrow that opens it and the toggle that
+shows its properties, and `value:NAME.PROPERTY` for the value of a
+property shown under its prim (`tap outliner value:ElbowCtrl.rest:tz`),
+the row scrolled into view first.
 
 ## Layer opinions
 
@@ -1357,7 +1373,15 @@ edge by it; a face's is the row of four-sided faces across the edge
 nearest the pointer, or across the edge it shares with the face tapped
 before it when the two are side by side. Clear empties the subset and
 Invert puts what it does not hold in place of what it does ("by
-inverting"). A row dragged onto another row pours its subset into that
+inverting"). Under the tools, a mesh that a cloth mover moves has a
+"Pin" button for each such mover (script target `pin:<mover leaf>`): it
+authors the mover's `rigExec:pinWeights` at the default time, one weight
+for each point of the mesh, 1 for a point the active subset holds or that
+is a corner of one of its faces or edges and 0 for the rest, as one step
+("Pin Body_cloth to cap, 3 points"), and says so when the subset
+holds no point. The cloth mover reads its pins from that array and never
+from a subset, so the weights follow the subset only when Pin is tapped
+again. A row dragged onto another row pours its subset into that
 one ("Tag 5 faces in brim from cap"), which becomes the active one, when
 the two hold the same kind of element and are in the same family or both
 in none, and says why not otherwise; in a family that keeps its members

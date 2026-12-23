@@ -37,6 +37,10 @@ pub struct OrbitCamera {
     pub distance: f64,
     /// Vertical field of view.
     pub fov: f64,
+    /// Whether the stage's up is +z. The angles are kept as for a +y stage,
+    /// so the front view is the stage's front either way, and turned onto
+    /// the stage's axes only where the camera meets the world.
+    pub z_up: bool,
 }
 
 impl Default for OrbitCamera {
@@ -47,6 +51,7 @@ impl Default for OrbitCamera {
             pitch: 15.0,
             distance: 8.0,
             fov: 35.0,
+            z_up: false,
         }
     }
 }
@@ -69,7 +74,7 @@ impl OrbitCamera {
     pub fn pan(&mut self, delta: Vec2, viewport_height: f32) {
         let units_per_pixel = 2.0 * self.distance * (self.fov.to_radians() * 0.5).tan()
             / viewport_height.max(1.0) as f64;
-        let (right, up, _) = self.basis();
+        let (right, up, _) = self.world_basis();
         for i in 0..3 {
             self.target[i] +=
                 (-right[i] * delta.x as f64 + up[i] * delta.y as f64) * units_per_pixel;
@@ -93,9 +98,36 @@ impl OrbitCamera {
         (right, up, back)
     }
 
+    /// A direction as a +y stage has it, on this stage's axes: a quarter
+    /// turn about +x takes +y to +z.
+    fn on_stage(&self, v: [f64; 3]) -> [f64; 3] {
+        if self.z_up {
+            [v[0], -v[2], v[1]]
+        } else {
+            v
+        }
+    }
+
+    fn world_basis(&self) -> ([f64; 3], [f64; 3], [f64; 3]) {
+        let (r, u, b) = self.basis();
+        (self.on_stage(r), self.on_stage(u), self.on_stage(b))
+    }
+
+    /// The camera's turn alone, as for a +y stage: what the view cube draws,
+    /// whose faces are named for that.
+    pub fn view_from_camera(&self) -> Matrix4 {
+        let (r, u, b) = self.basis();
+        [
+            r[0], r[1], r[2], 0.0, //
+            u[0], u[1], u[2], 0.0, //
+            b[0], b[1], b[2], 0.0, //
+            0.0, 0.0, 0.0, 1.0,
+        ]
+    }
+
     /// Camera-to-world, row-vector.
     pub fn world_from_camera(&self) -> Matrix4 {
-        let (r, u, b) = self.basis();
+        let (r, u, b) = self.world_basis();
         let eye = [
             self.target[0] + b[0] * self.distance,
             self.target[1] + b[1] * self.distance,
@@ -570,13 +602,14 @@ impl Viewport {
                     hi[k] = hi[k].max(p[k]);
                 }
             }
+            // That fifth is the whole margin: a fixed half unit would be a
+            // metre on a stage in metres, and a hand there a speck.
             let extent = math::length(math::sub(hi, lo));
-            let least = if extent.is_finite() {
-                extent * 0.1
+            if extent.is_finite() && extent > 0.0 {
+                self.camera.frame_points_close(&selected, extent * 0.1);
             } else {
-                0.0
-            };
-            self.camera.frame_points_within(&selected, least);
+                self.camera.frame_points_within(&selected, 0.0);
+            }
         }
     }
 
@@ -1897,6 +1930,59 @@ mod tests {
         assert!(camera.distance > 20.0);
         camera.frame_points_within(&[[0.0, 140.0, 0.0]], f64::NAN);
         assert!(camera.distance.is_finite());
+    }
+
+    #[test]
+    fn framing_a_hand_on_a_stage_in_metres_comes_close() {
+        // A two-metre arm: its hand's controls, a few centimetres apart,
+        // are framed a fifth of the arm across, not a metre.
+        let mut scene = NullScene::new();
+        let mut session = Session::new(scene.time_range());
+        let mut viewport = Viewport::new(Box::new(NullRenderer::new(640, 360)), 640, 360);
+        viewport.frame(&mut scene, &mut session).unwrap();
+        scene.draw_box([-1.0, -0.2, 0.0], [1.0, 0.2, 1.0]);
+        let hand = scene.path_id("/Rig/Arm_L/hand_ctl").unwrap();
+        session.selection.apply(SelectMode::Replace, &[hand]);
+        viewport.frame_selection(&mut scene, &session);
+        let close = viewport.camera.distance;
+        let mut half_unit = viewport.camera;
+        half_unit.frame_points(&[half_unit.target]);
+        assert!(
+            close < half_unit.distance * 0.5,
+            "{close} against {}",
+            half_unit.distance
+        );
+        assert!(close > Camera::default().near_clip * 2.0);
+    }
+
+    #[test]
+    fn a_z_up_stage_is_seen_upright() {
+        // The front view of a +z stage looks along +y, with +z up the
+        // screen; its angles, and so the view cube, are as for +y.
+        let camera = OrbitCamera {
+            yaw: 0.0,
+            pitch: 0.0,
+            target: [0.0; 3],
+            z_up: true,
+            ..OrbitCamera::default()
+        };
+        let m = camera.world_from_camera();
+        let near = |a: [f64; 3], b: [f64; 3]| math::length(math::sub(a, b)) < 1e-9;
+        assert!(near(math::axis(&m, 0), [1.0, 0.0, 0.0]), "right is +x");
+        assert!(near(math::axis(&m, 1), [0.0, 0.0, 1.0]), "up is +z");
+        assert!(
+            near(math::translation(&m), [0.0, -camera.distance, 0.0]),
+            "the eye is in front, at -y"
+        );
+        let upright = OrbitCamera {
+            z_up: false,
+            ..camera
+        };
+        assert_eq!(camera.view_from_camera(), upright.view_from_camera());
+        // Panning up moves the target up the stage's own up.
+        let mut panned = camera;
+        panned.pan(Vec2::new(0.0, 10.0), 100.0);
+        assert!(panned.target[2] > 0.0 && panned.target[1].abs() < 1e-9);
     }
 
     #[test]

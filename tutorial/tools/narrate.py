@@ -35,6 +35,15 @@ import subprocess
 # How to say a word, for the voice only: pattern, then what to read out.
 SAY_AS = [
     (r"\bovRig\b", "Oh Vee rig"),
+    # An attribute's short name, "rest tz" or "avars ry", read letter by letter.
+    (r"\b([tr])([xyz])\b", lambda m: f"{m[1].upper()} {m[2].upper()}"),
+    # A prim's name: IndexTipCtrl is "IndexTip control", Index_Middle "Index Middle".
+    (r"(?<=[a-z])Ctrl\b", " control"),
+    # A file's name: ./CyborgArm.usda is "Cyborg Arm dot U S D A".
+    (r"(?<![\w.])\./", ""),
+    (r"\bCyborgArm", "Cyborg Arm"),
+    (r"\.usda\b", " dot U S D A"),
+    (r"(?<=[A-Za-z])_(?=[A-Za-z])", " "),
 ]
 
 

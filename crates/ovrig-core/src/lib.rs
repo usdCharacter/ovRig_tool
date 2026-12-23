@@ -108,10 +108,30 @@ pub enum Command {
         /// Schema type name.
         type_name: String,
     },
+    /// Define a class: a template that prims inheriting it take everything
+    /// under, each keeping opinions of its own (`ovrig_edit_define_class`).
+    /// Refused where a prim already is.
+    DefineClass {
+        /// Absolute path.
+        path: String,
+        /// Schema type name; empty for an untyped class.
+        type_name: String,
+    },
     /// Remove a prim.
     RemovePrim {
         /// The prim.
         prim: PathId,
+    },
+    /// Rename a prim in the edit target, keeping its place among its
+    /// siblings; what is under it moves with it, and the connections,
+    /// targets and arcs of that layer that named it follow
+    /// (`ovrig_edit_rename_prim`). Refused for a name a sibling has, or
+    /// when another layer or an arc above it also says something of it.
+    RenamePrim {
+        /// The prim.
+        prim: PathId,
+        /// Its new name: letters, digits and _, not starting with a digit.
+        name: String,
     },
     /// Give a mesh a point mover with its schema defaults
     /// (`ovrig_edit_add_operator`).
@@ -259,6 +279,31 @@ pub enum Command {
         /// The last frame, not before the first.
         end: f64,
     },
+    /// Adds a sublayer to a layer of the root layer's tree, whatever the
+    /// edit target (`ovrig_edit_add_sublayer`). A file that is not there
+    /// is made, empty. The edit target stays where it is.
+    AddSublayer {
+        /// The layer it goes in, by its place in the layer tree.
+        layer: u32,
+        /// The sublayer's path as the layer holds it, relative to it.
+        asset: String,
+        /// Whether it goes in weakest, below the other sublayers, and not
+        /// strongest, above them.
+        weakest: bool,
+    },
+    /// Sets a prim's transform in the edit target to a translate, a rotate
+    /// in degrees about X, then Y, then Z, and a scale
+    /// (`ovrig_edit_set_xform`). A negative scale on one axis mirrors it.
+    SetXform {
+        /// The prim.
+        prim: PathId,
+        /// Where it sits.
+        translate: [f64; 3],
+        /// Its turn, in degrees about X, then Y, then Z.
+        rotate: [f64; 3],
+        /// Its scale; one axis negative mirrors it.
+        scale: [f64; 3],
+    },
     /// Activates or deactivates a prim in the edit target
     /// (`ovrig_edit_set_active`).
     SetActive {
@@ -276,6 +321,28 @@ pub enum Command {
         beside: Option<PathId>,
         /// Whether it lands after that sibling and not before it.
         after: bool,
+    },
+    /// Sets a token or string attribute's default value in the edit target
+    /// (`ovrig_edit_set_string`): a prim's `visibility`, say.
+    SetText {
+        /// The attribute.
+        attribute: PathId,
+        /// Its new value.
+        text: String,
+    },
+    /// Binds a mesh to ride another's surface (`ovrig_edit_wrap`): each
+    /// point to the nearest spot on the driver, through the surface
+    /// binding mover at `mover`, made on the mesh when there is none.
+    Wrap {
+        /// The surface binding mover.
+        mover: PathId,
+        /// The mesh that follows.
+        mesh: PathId,
+        /// The mesh it follows.
+        driver: PathId,
+        /// Each connected piece of the mesh follows the driver's piece
+        /// nearest it as a whole.
+        each_piece: bool,
     },
 }
 

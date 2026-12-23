@@ -16,10 +16,13 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <initializer_list>
 #include <limits>
+#include <map>
 #include <sstream>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 // The Rust mirror in ovrig-sys asserts the same sizes.
@@ -1285,6 +1288,93 @@ CheckProxyAvars(const std::string &layer)
     ovrig_scene_close(scene);
 }
 
+// A cloth mover added to a mesh that keeps its modelled shape in
+// primvars:rest rests on that shape; on a mesh without one, or with one that
+// does not match its points, it rests on the mesh's points as before. Its
+// window covers the stage's 100 frames and one second more. One undo takes
+// the mover and its rest shape away together.
+void
+CheckClothRest(const char *scratchArg)
+{
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::u8path(scratchArg) / "cloth_rest";
+    std::error_code ignored;
+    fs::create_directories(dir, ignored);
+    std::ofstream(dir / "cloth.usda", std::ios::binary)
+        << "#usda 1.0\n"
+           "(\n    startTimeCode = 1\n    endTimeCode = 100\n"
+           "    timeCodesPerSecond = 24\n)\n"
+           "def Xform \"Cloth\"\n{\n"
+           "    def Mesh \"Hung\"\n    {\n"
+           "        int[] faceVertexCounts = [4]\n"
+           "        int[] faceVertexIndices = [0, 1, 2, 3]\n"
+           "        point3f[] points = [(0, 0, 0), (1, 0, 0), (1, 0, -1), "
+           "(0, 0, -1)]\n"
+           "        point3f[] primvars:rest = [(0, 0, 0), (1, 0, 0), "
+           "(1, 0.2, -1), (0, 0.2, -1)] (\n"
+           "            interpolation = \"vertex\"\n        )\n"
+           "    }\n"
+           "    def Mesh \"Plain\"\n    {\n"
+           "        int[] faceVertexCounts = [4]\n"
+           "        int[] faceVertexIndices = [0, 1, 2, 3]\n"
+           "        point3f[] points = [(0, 0, 0), (1, 0, 0), (1, 0, -1), "
+           "(0, 0, -1)]\n"
+           "        point3f[] primvars:rest = [(0, 0, 0)] (\n"
+           "            interpolation = \"constant\"\n        )\n"
+           "    }\n"
+           "    def Scope \"Rig\"\n    {\n    }\n"
+           "}\n";
+    ovrig_scene_desc_t desc;
+    std::memset(&desc, 0, sizeof(desc));
+    desc.abi_version = OVRIG_ABI_VERSION;
+    const std::string root = (dir / "cloth.usda").u8string();
+    desc.root_layer = Str(root.c_str());
+    ovrig_scene_t *scene = nullptr;
+    if (ovrig_scene_open(&desc, &scene) != OVRIG_OK || !scene) {
+        Check(false, "the cloth stage opens");
+        return;
+    }
+    const auto add = [&](const char *path, const char *mesh) {
+        ovrig_edit_t *edit = nullptr;
+        ovrig_scene_begin_edit(scene, Str("Add operator"), &edit);
+        ovrig_edit_add_operator(edit, Str(path), Str("RigExecClothMover"),
+                                Id(scene, mesh), OVRIG_INVALID_PATH_ID);
+        return ovrig_edit_commit(edit) == OVRIG_OK;
+    };
+    const auto rest = [&](const char *mover) {
+        const std::string rel = std::string(mover) + ".rigExec:restShape";
+        ovrig_path_id_t link = OVRIG_INVALID_PATH_ID;
+        uint32_t n = 0;
+        if (ovrig_scene_property_links(scene, Id(scene, rel.c_str()), &link, 1,
+                                       &n) != OVRIG_OK ||
+            n != 1) {
+            return std::string();
+        }
+        return Text(scene, link);
+    };
+    Check(add("/Cloth/Rig/hung", "/Cloth/Hung") &&
+              rest("/Cloth/Rig/hung") == "/Cloth/Hung.primvars:rest",
+          "a cloth on a mesh with a rest primvar rests on its modelled shape");
+    Check(add("/Cloth/Rig/plain", "/Cloth/Plain") &&
+              rest("/Cloth/Rig/plain").empty(),
+          "a rest primvar that is not a point for each point is passed over");
+    double window = 0.0;
+    uint32_t count = 0;
+    Check(ovrig_scene_attribute_value(
+              scene, Id(scene, "/Cloth/Rig/hung.rigExec:windowFrames"), &window,
+              1, &count) == OVRIG_OK &&
+              count == 1 && window == 124.0,
+          "a cloth's window is the whole shot and one second more");
+    ovrig_prim_info_t info;
+    Check(ovrig_scene_undo(scene) == OVRIG_OK &&
+              ovrig_scene_undo(scene) == OVRIG_OK &&
+              rest("/Cloth/Rig/hung").empty() &&
+              ovrig_scene_prim_info(scene, Id(scene, "/Cloth/Rig/hung"),
+                                    &info) == OVRIG_NOT_FOUND,
+          "one undo takes a cloth and its rest shape away");
+    ovrig_scene_close(scene);
+}
+
 // Deleting every key of a curve another layer animates (the graph editor):
 // under a weaker layer's curve the channel holds the value it shows; under
 // a stronger layer's nothing is deleted.
@@ -1667,6 +1757,35 @@ CheckPrims(const char *layer)
         mesh = mesh || Of(type) == "Mesh";
     }
     Check(scope && mesh, "the concrete prim types are listed");
+
+    auto allowed = [&](const char *attribute) {
+        std::vector<std::string> out;
+        uint32_t count = 0;
+        if (ovrig_scene_allowed_tokens(scene, Id(scene, attribute), nullptr, 0,
+                                       &count) != OVRIG_OK) {
+            out.push_back("(failed)");
+            return out;
+        }
+        std::vector<ovrig_str_t> raw(count);
+        ovrig_scene_allowed_tokens(scene, Id(scene, attribute), raw.data(),
+                                   count, &count);
+        for (const ovrig_str_t &word : raw) {
+            out.push_back(Of(word));
+        }
+        return out;
+    };
+    const std::vector<std::string> shown =
+        allowed("/Biped/Rig/Solvers.visibility");
+    Check(std::find(shown.begin(), shown.end(), "inherited") != shown.end() &&
+              std::find(shown.begin(), shown.end(), "invisible") !=
+                  shown.end(),
+          "a token's allowed words are listed");
+    Check(allowed("/Biped/Rig/Solvers.ui:nodegraph:node:pos").empty(),
+          "a value that is not a token allows any");
+    uint32_t none = 0;
+    Check(ovrig_scene_allowed_tokens(scene, Id(scene, "/Biped/Rig/Solvers"),
+                                     nullptr, 0, &none) == OVRIG_NOT_FOUND,
+          "a prim has no allowed words");
     ovrig_scene_close(scene);
 }
 
@@ -3467,6 +3586,134 @@ CheckTouch(const char *layer)
               ovrig_scene_touch_regions(scene, regions, 4, &n) == OVRIG_OK &&
               n == 2 && regions[0].control == sideCtl,
           "an edit to a region is seen at once");
+
+    // A whole part made a touch group as Rig: Rig's Touch groups panel does
+    // it: a scope for the visor under the rig, and a region of its every
+    // face that picks the side control, in one edit.
+    edit = nullptr;
+    ovrig_scene_begin_edit(scene, Str("Add visor to SideCtl's touch group"),
+                           &edit);
+    const ovrig_path_id_t visor = Id(scene, "/Touch/Props/visor");
+    const double alpha = 0.5, every[1] = {0}, green[3] = {0.2, 0.9, 0.3};
+    Check(
+        ovrig_edit_define_prim(edit, Str("/Touch/Rig/Touch"), Str("Scope")) ==
+                OVRIG_OK &&
+            ovrig_edit_define_prim(edit, Str("/Touch/Rig/Touch/visor"),
+                                   Str("RigExecTouchRegions")) == OVRIG_OK &&
+            ovrig_edit_set_targets(
+                edit, Id(scene, "/Touch/Rig/Touch/visor.rigExec:touch:mesh"),
+                &visor, 1) == OVRIG_OK &&
+            ovrig_edit_set_doubles(
+                edit, Id(scene, "/Touch/Rig/Touch/visor.rigExec:touch:alpha"),
+                std::nan(""), &alpha, 1) == OVRIG_OK &&
+            ovrig_edit_define_prim(edit, Str("/Touch/Rig/Touch/visor/SideCtl"),
+                                   Str("RigExecTouchRegion")) == OVRIG_OK &&
+            ovrig_edit_set_targets(
+                edit,
+                Id(scene,
+                   "/Touch/Rig/Touch/visor/SideCtl.rigExec:touch:control"),
+                &sideCtl, 1) == OVRIG_OK &&
+            ovrig_edit_set_doubles(
+                edit,
+                Id(scene, "/Touch/Rig/Touch/visor/SideCtl.rigExec:touch:faces"),
+                std::nan(""), every, 1) == OVRIG_OK &&
+            ovrig_edit_set_doubles(
+                edit,
+                Id(scene, "/Touch/Rig/Touch/visor/SideCtl.rigExec:touch:color"),
+                std::nan(""), green, 3) == OVRIG_OK,
+        "a part's touch group goes in one edit");
+    Check(ovrig_edit_commit(edit) == OVRIG_OK, "the touch group commits");
+    const ovrig_path_id_t made = Id(scene, "/Touch/Rig/Touch/visor/SideCtl");
+    Check(ovrig_scene_touch_regions(scene, regions, 4, &n) == OVRIG_OK &&
+              n == 3 && regions[2].region == made && regions[2].mesh == visor &&
+              regions[2].control == sideCtl &&
+              std::fabs(regions[2].color[1] - 0.9f) < 1e-6f &&
+              std::fabs(regions[2].color[3] - 0.5f) < 1e-6f,
+          "the new region names the visor, the control, its colour and alpha");
+    Check(ovrig_scene_touch_cast(scene, behind, down, &hit) == OVRIG_OK &&
+              hit.mesh == visor && hit.region == made,
+          "a touch on the visor now picks the side control");
+    edit = nullptr;
+    ovrig_scene_begin_edit(scene, Str("Take visor out of SideCtl's group"),
+                           &edit);
+    ovrig_edit_remove_prim(edit, Id(scene, "/Touch/Rig/Touch/visor"));
+    Check(ovrig_edit_commit(edit) == OVRIG_OK &&
+              ovrig_scene_touch_regions(scene, regions, 4, &n) == OVRIG_OK &&
+              n == 2,
+          "removing the part's scope takes its region with it");
+    Check(ovrig_scene_undo(scene) == OVRIG_OK &&
+              ovrig_scene_touch_regions(scene, regions, 4, &n) == OVRIG_OK &&
+              n == 3 && regions[2].region == made,
+          "undo puts the part's region back");
+    Check(ovrig_scene_undo(scene) == OVRIG_OK &&
+              ovrig_scene_touch_regions(scene, regions, 4, &n) == OVRIG_OK &&
+              n == 2 &&
+              ovrig_scene_touch_cast(scene, behind, down, &hit) ==
+                  OVRIG_NOT_FOUND,
+          "and undo again leaves the visor out of every group");
+
+    // A constraint that carries the floor away carries what it hides and
+    // what is touched on it: the posed floor, where the viewport draws it,
+    // not where the stage left it.
+    {
+        const ovrig_path_id_t floorMesh = Id(scene, "/Touch/Props/floor");
+        edit = nullptr;
+        ovrig_scene_begin_edit(scene, Str("Carry the floor"), &edit);
+        Check(ovrig_edit_define_prim(edit, Str("/Touch/FloorRig"),
+                                     Str("RigExecRoot")) == OVRIG_OK &&
+                  ovrig_edit_define_prim(edit, Str("/Touch/FloorRig/FloorCtl"),
+                                         Str("RigExecControl")) == OVRIG_OK &&
+                  ovrig_edit_define_prim(
+                      edit, Str("/Touch/FloorRig/FloorParent"),
+                      Str("RigExecParentConstraint")) == OVRIG_OK &&
+                  ovrig_edit_commit(edit) == OVRIG_OK,
+              "a rig with a control and a constraint is defined");
+        const ovrig_path_id_t floorCtl = Id(scene, "/Touch/FloorRig/FloorCtl");
+        const double farX = -30.0;
+        edit = nullptr;
+        ovrig_scene_begin_edit(scene, Str("Wire the floor"), &edit);
+        Check(ovrig_edit_set_doubles(
+                  edit, Id(scene, "/Touch/FloorRig/FloorCtl.rest:tx"),
+                  std::nan(""), &farX, 1) == OVRIG_OK &&
+                  ovrig_edit_set_targets(
+                      edit,
+                      Id(scene, "/Touch/FloorRig/FloorParent.rigExec:sources"),
+                      &floorCtl, 1) == OVRIG_OK &&
+                  ovrig_edit_set_targets(
+                      edit,
+                      Id(scene, "/Touch/FloorRig/FloorParent.rigExec:moves"),
+                      &floorMesh, 1) == OVRIG_OK &&
+                  ovrig_edit_commit(edit) == OVRIG_OK,
+              "the constraint carries the floor to the control");
+        float corners[12] = {};
+        uint32_t cornerCount = 0;
+        Check(ovrig_scene_mesh_points(scene, floorMesh, corners, 4,
+                                      &cornerCount) == OVRIG_OK &&
+                  cornerCount == 4 &&
+                  std::fabs(corners[0] - float(farX - 1.0)) < 1e-4f &&
+                  std::fabs(corners[3] - float(farX + 1.0)) < 1e-4f,
+              "the floor's points are where the constraint put it");
+        const double carried[3] = {farX, 0, 5};
+        const double beneath[3] = {farX, 0, -3};
+        Check(ovrig_scene_touch_occluded(scene, over, under, 1, hidden) ==
+                      OVRIG_OK &&
+                  hidden[0] == 0,
+              "where the floor was hides nothing now");
+        Check(ovrig_scene_touch_occluded(scene, carried, beneath, 1, hidden) ==
+                      OVRIG_OK &&
+                  hidden[0] == 1,
+              "the carried floor hides what is under it");
+        ovrig_mesh_hit_t met;
+        Check(ovrig_scene_mesh_cast(scene, carried, down, &met) == OVRIG_OK &&
+                  met.mesh == floorMesh,
+              "a ray down where the floor went meets it");
+        Check(ovrig_scene_undo(scene) == OVRIG_OK &&
+                  ovrig_scene_touch_occluded(scene, over, under, 1, hidden) ==
+                      OVRIG_OK &&
+                  hidden[0] == 1,
+              "unwired, the floor hides from where it stands again");
+        Check(ovrig_scene_undo(scene) == OVRIG_OK, "the floor's rig undoes");
+    }
     ovrig_scene_close(scene);
 }
 
@@ -5539,6 +5786,544 @@ CheckSubsets(const char *scratch)
           "nothing of the name a subset had");
 }
 
+// ---- New layers, transforms and an arm referenced twice -----------------
+
+ovrig_scene_t *
+OpenLayer(const std::string &path)
+{
+    ovrig_scene_desc_t desc;
+    std::memset(&desc, 0, sizeof(desc));
+    desc.abi_version = OVRIG_ABI_VERSION;
+    desc.load_payloads = true;
+    desc.root_layer = ovrig_str_t{path.data(), path.size()};
+    ovrig_scene_t *scene = nullptr;
+    if (ovrig_scene_open(&desc, &scene) != OVRIG_OK) {
+        return nullptr;
+    }
+    return scene;
+}
+
+std::vector<ovrig_layer_info_t>
+LayerTree(ovrig_scene_t *scene)
+{
+    uint32_t count = 0;
+    ovrig_scene_layers(scene, nullptr, 0, &count);
+    std::vector<ovrig_layer_info_t> layers(count);
+    ovrig_scene_layers(scene, layers.data(), count, &count);
+    layers.resize(count);
+    return layers;
+}
+
+uint32_t
+LayerNamed(const std::vector<ovrig_layer_info_t> &layers, const char *name)
+{
+    for (uint32_t i = 0; i < layers.size(); ++i) {
+        if (Of(layers[i].name) == name) {
+            return i;
+        }
+    }
+    return UINT32_MAX;
+}
+
+std::string
+LayerText(ovrig_scene_t *scene, const ovrig_layer_info_t &layer)
+{
+    const std::string identifier = Of(layer.identifier);
+    ovrig_str_t text{nullptr, 0};
+    uint64_t revision = 0;
+    if (ovrig_scene_layer_text(scene,
+                               ovrig_str_t{identifier.data(), identifier.size()},
+                               &text, &revision) != OVRIG_OK) {
+        return std::string();
+    }
+    return Of(text);
+}
+
+ovrig_status_t
+AddSublayer(ovrig_scene_t *scene, uint32_t into, const char *name,
+            bool weakest)
+{
+    ovrig_edit_t *edit = nullptr;
+    if (ovrig_scene_begin_edit(scene, Str("New layer"), &edit) != OVRIG_OK) {
+        return OVRIG_ERROR;
+    }
+    const ovrig_status_t queued =
+        ovrig_edit_add_sublayer(edit, into, Str(name), weakest);
+    if (queued != OVRIG_OK) {
+        ovrig_edit_cancel(edit);
+        return queued;
+    }
+    return ovrig_edit_commit(edit);
+}
+
+ovrig_status_t
+SetXform(ovrig_scene_t *scene, ovrig_path_id_t prim, const double t[3],
+         const double r[3], const double s[3])
+{
+    ovrig_edit_t *edit = nullptr;
+    if (ovrig_scene_begin_edit(scene, Str("Transform"), &edit) != OVRIG_OK) {
+        return OVRIG_ERROR;
+    }
+    const ovrig_status_t queued = ovrig_edit_set_xform(edit, prim, t, r, s);
+    if (queued != OVRIG_OK) {
+        ovrig_edit_cancel(edit);
+        return queued;
+    }
+    return ovrig_edit_commit(edit);
+}
+
+std::vector<double>
+Values(ovrig_scene_t *scene, ovrig_path_id_t attribute)
+{
+    double values[16];
+    uint32_t count = 0;
+    if (ovrig_scene_attribute_value(scene, attribute, values, 16, &count) !=
+        OVRIG_OK) {
+        return {};
+    }
+    return std::vector<double>(values, values + std::min<uint32_t>(count, 16));
+}
+
+// Work split into layers: a new layer is made beside the one it goes in,
+// sublayered on top of its others or under them, as one undo step; the
+// stack refuses a name it holds, a loop and a file that is no layer. A
+// prim's move, turn and scale are written as three plain operations.
+void
+CheckNewLayer(const char *scratch)
+{
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::u8path(scratch) / "new_layer";
+    fs::create_directories(dir);
+    for (const char *made : {"rig.usda", "anim.usda"}) {
+        std::error_code ignored;
+        fs::remove(dir / made, ignored);
+    }
+    std::ofstream(dir / "work.usda", std::ios::binary)
+        << "#usda 1.0\n(\n    defaultPrim = \"Arm\"\n"
+           "    subLayers = [\n        @./asset.usda@\n    ]\n)\n";
+    std::ofstream(dir / "asset.usda", std::ios::binary)
+        << "#usda 1.0\n(\n    defaultPrim = \"Arm\"\n)\n\n"
+           "def Xform \"Arm\"\n{\n}\n";
+    std::ofstream(dir / "notes.usda", std::ios::binary) << "not a layer\n";
+    ovrig_scene_t *scene = OpenLayer((dir / "work.usda").u8string());
+    if (!scene) {
+        Check(false, "a work file that sublayers its asset opens");
+        return;
+    }
+    std::vector<ovrig_layer_info_t> layers = LayerTree(scene);
+    const uint32_t asset = LayerNamed(layers, "asset.usda");
+    Check(layers.size() == 2 && asset == 1, "the work file sublayers the asset");
+    if (asset == UINT32_MAX) {
+        ovrig_scene_close(scene);
+        return;
+    }
+    Check(ovrig_scene_set_edit_target(scene, asset) == OVRIG_OK,
+          "edits go to the asset");
+    Check(AddSublayer(scene, asset, "rig.usda", false) == OVRIG_OK,
+          "a new layer is made inside the asset");
+    Check(fs::exists(dir / "rig.usda"),
+          "the new layer's file is written beside the asset");
+    layers = LayerTree(scene);
+    uint32_t rig = LayerNamed(layers, "rig.usda");
+    Check(layers.size() == 3 && rig != UINT32_MAX &&
+              layers[rig].parent == asset && layers[rig].depth == 2,
+          "the new layer sits under the asset in the tree");
+    Check(rig != UINT32_MAX && layers[asset].dirty && !layers[rig].dirty &&
+              layers[asset].edit_target,
+          "the asset now has an unsaved sublayer and still takes edits");
+    Check(LayerText(scene, layers[asset]).find("@./rig.usda@") !=
+              std::string::npos,
+          "the asset sublayers the new layer by its name");
+    Check(AddSublayer(scene, asset, "rig.usda", false) ==
+              OVRIG_INVALID_ARGUMENT,
+          "a layer in the stack is not added again");
+    Check(rig == UINT32_MAX ||
+              AddSublayer(scene, rig, "work.usda", false) ==
+                  OVRIG_INVALID_ARGUMENT,
+          "a layer cannot sublayer the stack it is in");
+    Check(AddSublayer(scene, asset, "notes.usda", false) == OVRIG_ERROR,
+          "a file that is no layer is refused");
+    Check(AddSublayer(scene, asset, "  ", false) == OVRIG_INVALID_ARGUMENT,
+          "an empty name is refused");
+    if (rig != UINT32_MAX) {
+        Check(ovrig_scene_set_edit_target(scene, rig) == OVRIG_OK,
+              "the new layer takes edits");
+        ovrig_edit_t *edit = nullptr;
+        ovrig_scene_begin_edit(scene, Str("Define Rig"), &edit);
+        ovrig_edit_define_prim(edit, Str("/Arm/Rig"), Str("Scope"));
+        Check(ovrig_edit_commit(edit) == OVRIG_OK,
+              "a prim is defined with the new layer as the edit target");
+        layers = LayerTree(scene);
+        Check(LayerText(scene, layers[rig]).find("def Scope \"Rig\"") !=
+                      std::string::npos &&
+                  LayerText(scene, layers[asset]).find("Rig") ==
+                      std::string::npos,
+              "the prim lands in the new layer and not in the asset");
+        Check(ovrig_scene_undo(scene) == OVRIG_OK, "the define undoes");
+    }
+    Check(ovrig_scene_undo(scene) == OVRIG_OK, "the new layer undoes");
+    layers = LayerTree(scene);
+    Check(layers.size() == 2 && layers[0].edit_target,
+          "undo takes the layer out, and edits go back to the root layer");
+    Check(ovrig_scene_redo(scene) == OVRIG_OK &&
+              LayerNamed(LayerTree(scene), "rig.usda") != UINT32_MAX,
+          "redo puts it back");
+    Check(AddSublayer(scene, 0, "anim.usda", true) == OVRIG_OK,
+          "a layer goes under the root's others when asked");
+    layers = LayerTree(scene);
+    const uint32_t anim = LayerNamed(layers, "anim.usda");
+    rig = LayerNamed(layers, "rig.usda");
+    Check(anim != UINT32_MAX && layers[anim].parent == 0 && rig != UINT32_MAX &&
+              anim > rig,
+          "the weakest layer comes after the asset and its sublayer");
+
+    // A move, a turn and a mirroring scale on a plain Xform.
+    Check(ovrig_scene_set_edit_target(scene, 0) == OVRIG_OK,
+          "edits go to the work file");
+    const ovrig_path_id_t prim = Id(scene, "/Arm");
+    const double t[3] = {1, 2, 3}, r[3] = {0, 0, 90}, s[3] = {-1, 1, 1};
+    Check(SetXform(scene, prim, t, r, s) == OVRIG_OK,
+          "an Xform takes a move, a turn and a scale");
+    const std::vector<double> scale = Values(scene, Id(scene, "/Arm.xformOp:scale"));
+    const std::vector<double> move =
+        Values(scene, Id(scene, "/Arm.xformOp:translate"));
+    Check(scale.size() == 3 && Near(scale.data(), s, 3) && move.size() == 3 &&
+              Near(move.data(), t, 3),
+          "the values read back");
+    const double t2[3] = {4, 5, 6}, one[3] = {1, 1, 1};
+    Check(SetXform(scene, prim, t2, r, one) == OVRIG_OK &&
+              Values(scene, Id(scene, "/Arm.xformOp:translate")) ==
+                  std::vector<double>{4, 5, 6},
+          "a second time sets the same three operations");
+    const double flat[3] = {1, 0, 1};
+    ovrig_edit_t *edit = nullptr;
+    ovrig_scene_begin_edit(scene, Str("Flat"), &edit);
+    Check(ovrig_edit_set_xform(edit, prim, t, r, flat) ==
+              OVRIG_INVALID_ARGUMENT,
+          "a scale of 0 is refused");
+    ovrig_edit_cancel(edit);
+    Check(ovrig_scene_undo(scene) == OVRIG_OK &&
+              Values(scene, Id(scene, "/Arm.xformOp:translate")) ==
+                  std::vector<double>{1, 2, 3},
+          "a transform undoes");
+    ovrig_scene_close(scene);
+}
+
+using Matrices = std::map<std::string, std::array<double, 16>>;
+using PointSets = std::map<std::string, std::vector<float>>;
+
+struct ArmPoses {
+    Matrices right, left;
+    PointSets rightPoints, leftPoints;
+};
+
+// The pose at `time`: every transform and point set under /Right and
+// /Left, by its path below them.
+bool
+PoseArms(ovrig_scene_t *scene, double time, ArmPoses *out)
+{
+    ovrig_pose_packet_t packet;
+    if (ovrig_scene_pose_at(scene, time, &packet) != OVRIG_OK) {
+        return false;
+    }
+    *out = ArmPoses();
+    auto below = [](const std::string &path, const char *root,
+                    std::string *rest) {
+        const size_t n = std::strlen(root);
+        if (path.size() > n && path.compare(0, n, root) == 0 &&
+            path[n] == '/') {
+            *rest = path.substr(n);
+            return true;
+        }
+        return false;
+    };
+    for (uint32_t i = 0; i < packet.xform_count; ++i) {
+        const std::string path = Text(scene, packet.xform_prims[i]);
+        std::array<double, 16> m;
+        std::memcpy(m.data(), packet.xform_matrices + 16 * i, sizeof(m));
+        std::string rest;
+        if (below(path, "/Right", &rest)) {
+            out->right[rest] = m;
+        } else if (below(path, "/Left", &rest)) {
+            out->left[rest] = m;
+        }
+    }
+    for (uint32_t i = 0; i < packet.points_count; ++i) {
+        const ovrig_points_span_t &span = packet.points[i];
+        const std::string path = Text(scene, span.prim);
+        std::vector<float> points(span.points, span.points + 3 * span.point_count);
+        std::string rest;
+        if (below(path, "/Right", &rest)) {
+            out->rightPoints[rest] = points;
+        } else if (below(path, "/Left", &rest)) {
+            out->leftPoints[rest] = points;
+        }
+    }
+    return true;
+}
+
+// Row vectors: the left, scaled by -1 in X and placed as far the other
+// way, is the right with its matrices' X column negated.
+bool
+MirrorImage(const Matrices &right, const Matrices &left, std::string *off,
+            double tolerance = 1e-4)
+{
+    if (right.empty() || right.size() != left.size()) {
+        *off = "the arms hold " + std::to_string(right.size()) + " and " +
+               std::to_string(left.size()) + " transforms";
+        return false;
+    }
+    for (const auto &entry : right) {
+        const auto found = left.find(entry.first);
+        if (found == left.end()) {
+            *off = entry.first + " is not on the left";
+            return false;
+        }
+        for (int i = 0; i < 16; ++i) {
+            const double want = i % 4 == 0 ? -entry.second[i] : entry.second[i];
+            if (!(std::abs(found->second[i] - want) <= tolerance)) {
+                *off = entry.first;
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+bool
+SamePoints(const PointSets &a, const PointSets &b, double tolerance = 1e-4)
+{
+    if (a.empty() || a.size() != b.size()) {
+        return false;
+    }
+    for (const auto &entry : a) {
+        const auto found = b.find(entry.first);
+        if (found == b.end() || found->second.size() != entry.second.size()) {
+            return false;
+        }
+        for (size_t i = 0; i < entry.second.size(); ++i) {
+            if (!(std::abs(found->second[i] - entry.second[i]) <= tolerance)) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+// A shot of two references to one asset: Right as it is, Left scaled by
+// -1 in X, each 40 from the middle, so Left is Right's mirror image.
+std::string
+TwoArms(const std::string &asset)
+{
+    return "#usda 1.0\n(\n    defaultPrim = \"Right\"\n)\n\n"
+           "def Xform \"Right\" (\n    prepend references = @" +
+           asset +
+           "@\n)\n{\n"
+           "    double3 xformOp:translate = (-40, 0, 0)\n"
+           "    uniform token[] xformOpOrder = [\"xformOp:translate\"]\n}\n\n"
+           "def Xform \"Left\" (\n    prepend references = @" +
+           asset +
+           "@\n)\n{\n"
+           "    double3 xformOp:translate = (40, 0, 0)\n"
+           "    float3 xformOp:scale = (-1, 1, 1)\n"
+           "    uniform token[] xformOpOrder = [\"xformOp:translate\", "
+           "\"xformOp:scale\"]\n}\n";
+}
+
+// One rig asset referenced twice, once mirrored by a negative scale: two
+// rigs whose relationships and connections resolve inside each copy, that
+// evaluate in their asset's space (the left the right's mirror image, the
+// meshes' own points the same), that pose on their own, and whose Touch
+// Pose faces still face out.
+void
+CheckMirroredArms(const char *scratch, const char *armRig, const char *touch)
+{
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::u8path(scratch) / "mirror";
+    fs::create_directories(dir);
+    const std::string arm = fs::absolute(fs::u8path(armRig)).generic_u8string();
+    std::ofstream(dir / "arms.usda", std::ios::binary) << TwoArms(arm);
+    ovrig_scene_t *scene = OpenLayer((dir / "arms.usda").u8string());
+    if (!scene) {
+        Check(false, "a shot of two references to the arm rig opens");
+        return;
+    }
+    uint32_t rigs = 0;
+    ovrig_scene_rig_count(scene, &rigs);
+    std::vector<std::string> roots;
+    for (uint32_t i = 0; i < rigs; ++i) {
+        ovrig_path_id_t root = OVRIG_INVALID_PATH_ID;
+        ovrig_scene_rig_root(scene, i, &root);
+        roots.push_back(Text(scene, root));
+    }
+    std::sort(roots.begin(), roots.end());
+    Check(roots == std::vector<std::string>{"/Left/Rig", "/Right/Rig"},
+          "one asset referenced twice is two rigs");
+    uint32_t rightControls = 0, leftControls = 0;
+    ovrig_scene_controls(scene, Id(scene, "/Right/Rig"), nullptr, 0,
+                         &rightControls);
+    ovrig_scene_controls(scene, Id(scene, "/Left/Rig"), nullptr, 0,
+                         &leftControls);
+    Check(rightControls > 0 && rightControls == leftControls,
+          "each copy has the asset's controls");
+
+    double time = 1.0;
+    ovrig_pose_packet_t packet;
+    if (ovrig_scene_acquire_pose(scene, &packet) == OVRIG_OK) {
+        time = packet.time;
+        ovrig_scene_release_pose(scene, &packet);
+    }
+    ArmPoses rest;
+    Check(PoseArms(scene, time, &rest), "the two arms evaluate");
+    std::string off;
+    const bool mirrored = MirrorImage(rest.right, rest.left, &off);
+    if (!mirrored) {
+        std::fprintf(stderr, "  mirror: %s\n", off.c_str());
+    }
+    Check(mirrored, "at rest the left arm is the right's mirror image");
+    Check(SamePoints(rest.rightPoints, rest.leftPoints),
+          "the meshes' own points are the same in both copies");
+    Check(rest.rightPoints.count("/Geom/ArmBody") == 1,
+          "the arm's skin is among the moved meshes");
+
+    // Bend the left elbow alone, then the right by as much.
+    auto rotateZ = [&](const char *control) {
+        ovrig_path_id_t channels[64];
+        uint32_t count = 0;
+        ovrig_scene_pose_channels(scene, Id(scene, control), false, channels, 64,
+                                  &count);
+        for (uint32_t i = 0; i < std::min<uint32_t>(count, 64); ++i) {
+            if (EndsWith(Text(scene, channels[i]), ":rz")) {
+                return channels[i];
+            }
+        }
+        return OVRIG_INVALID_PATH_ID;
+    };
+    const ovrig_path_id_t leftRz = rotateZ("/Left/Rig/Controls/ElbowFK");
+    const ovrig_path_id_t rightRz = rotateZ("/Right/Rig/Controls/ElbowFK");
+    Check(leftRz != OVRIG_INVALID_PATH_ID && rightRz != OVRIG_INVALID_PATH_ID,
+          "each elbow has its own rz");
+    auto bend = [&](ovrig_path_id_t channel, double degrees) {
+        ovrig_edit_t *edit = nullptr;
+        if (ovrig_scene_begin_edit(scene, Str("Bend"), &edit) != OVRIG_OK) {
+            return false;
+        }
+        ovrig_edit_set_doubles(edit, channel, time, &degrees, 1);
+        return ovrig_edit_commit(edit) == OVRIG_OK;
+    };
+    const std::string wrist = "/Rig/Joints/Shoulder/Elbow/Wrist";
+    ArmPoses bent;
+    Check(leftRz != OVRIG_INVALID_PATH_ID && bend(leftRz, 35.0) &&
+              PoseArms(scene, time, &bent),
+          "the left elbow bends");
+    const bool leftMoved = bent.left.count(wrist) && rest.left.count(wrist) &&
+                           !Near(bent.left[wrist].data() + 12,
+                                 rest.left[wrist].data() + 12, 3, 1e-3);
+    const bool rightHeld = bent.right.count(wrist) && rest.right.count(wrist) &&
+                           Near(bent.right[wrist].data(),
+                                rest.right[wrist].data(), 16, 1e-6);
+    Check(leftMoved && rightHeld,
+          "bending the left elbow moves the left wrist and not the right");
+    Check(!SamePoints(bent.leftPoints, rest.leftPoints) &&
+              SamePoints(bent.rightPoints, rest.rightPoints),
+          "and the left skin moves while the right's holds");
+    ArmPoses both;
+    Check(rightRz != OVRIG_INVALID_PATH_ID && bend(rightRz, 35.0) &&
+              PoseArms(scene, time, &both),
+          "the right elbow bends by as much");
+    const bool again = MirrorImage(both.right, both.left, &off);
+    if (!again) {
+        std::fprintf(stderr, "  mirror bent: %s\n", off.c_str());
+    }
+    Check(again && SamePoints(both.rightPoints, both.leftPoints),
+          "the same values pose the left as the right's mirror image");
+    ovrig_scene_close(scene);
+
+    // Touch Pose on a mirrored copy: the faces still face out, and each
+    // face's corners still wind about its normal.
+    const std::string box = fs::absolute(fs::u8path(touch)).generic_u8string();
+    std::ofstream(dir / "touch_pair.usda", std::ios::binary) << TwoArms(box);
+    scene = OpenLayer((dir / "touch_pair.usda").u8string());
+    if (!scene) {
+        Check(false, "a shot of two references to the touch box opens");
+        return;
+    }
+    auto faces = [&](const char *region) {
+        uint32_t count = 0;
+        const ovrig_path_id_t id = Id(scene, region);
+        ovrig_scene_touch_faces(scene, id, nullptr, 0, &count);
+        std::vector<ovrig_touch_face_t> out(count);
+        ovrig_scene_touch_faces(scene, id, out.data(), count, &count);
+        out.resize(std::min<size_t>(count, out.size()));
+        return out;
+    };
+    auto newell = [&](const char *region, std::vector<std::array<float, 3>> *out) {
+        const ovrig_path_id_t id = Id(scene, region);
+        uint32_t faceCount = 0, pointCount = 0;
+        ovrig_scene_touch_polygons(scene, id, nullptr, 0, &faceCount, nullptr,
+                                   0, &pointCount);
+        std::vector<uint32_t> counts(faceCount);
+        std::vector<float> xyz(3 * size_t(pointCount));
+        ovrig_scene_touch_polygons(scene, id, counts.data(), faceCount,
+                                   &faceCount, xyz.data(), pointCount,
+                                   &pointCount);
+        size_t at = 0;
+        for (uint32_t f = 0; f < std::min<size_t>(faceCount, counts.size()); ++f) {
+            std::array<float, 3> n = {0, 0, 0};
+            const uint32_t k = counts[f];
+            for (uint32_t c = 0; c < k && 3 * (at + c) + 2 < xyz.size(); ++c) {
+                const float *p = &xyz[3 * (at + c)];
+                const float *q = &xyz[3 * (at + (c + 1) % k)];
+                n[0] += (p[1] - q[1]) * (p[2] + q[2]);
+                n[1] += (p[2] - q[2]) * (p[0] + q[0]);
+                n[2] += (p[0] - q[0]) * (p[1] + q[1]);
+            }
+            out->push_back(n);
+            at += k;
+        }
+    };
+    for (const char *name : {"Top", "Sides"}) {
+        const std::string tail = std::string("/Rig/TouchPose/") + name;
+        const std::vector<ovrig_touch_face_t> right =
+            faces(("/Right" + tail).c_str());
+        const std::vector<ovrig_touch_face_t> left =
+            faces(("/Left" + tail).c_str());
+        bool outward = !right.empty() && right.size() == left.size();
+        for (size_t i = 0; outward && i < right.size(); ++i) {
+            const float wantCenter[3] = {-right[i].center[0], right[i].center[1],
+                                         right[i].center[2]};
+            const float wantNormal[3] = {-right[i].normal[0], right[i].normal[1],
+                                         right[i].normal[2]};
+            for (int k = 0; k < 3; ++k) {
+                outward = outward &&
+                          std::abs(left[i].center[k] - wantCenter[k]) < 1e-4f &&
+                          std::abs(left[i].normal[k] - wantNormal[k]) < 1e-4f;
+            }
+        }
+        Check(outward, name == std::string("Top")
+                           ? "a mirrored copy's top face faces out"
+                           : "a mirrored copy's side faces face out");
+        std::vector<std::array<float, 3>> rightWound, leftWound;
+        newell(("/Right" + tail).c_str(), &rightWound);
+        newell(("/Left" + tail).c_str(), &leftWound);
+        bool wound = rightWound.size() == right.size() &&
+                     leftWound.size() == left.size() && !left.empty();
+        for (size_t i = 0; wound && i < left.size(); ++i) {
+            const float r = rightWound[i][0] * right[i].normal[0] +
+                            rightWound[i][1] * right[i].normal[1] +
+                            rightWound[i][2] * right[i].normal[2];
+            const float l = leftWound[i][0] * left[i].normal[0] +
+                            leftWound[i][1] * left[i].normal[1] +
+                            leftWound[i][2] * left[i].normal[2];
+            wound = r > 0.0f && l > 0.0f;
+        }
+        Check(wound, name == std::string("Top")
+                         ? "the top face's corners wind about its normal on both"
+                         : "the side faces' corners wind about their normals");
+    }
+    ovrig_scene_close(scene);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -5891,6 +6676,523 @@ main(int argc, char **argv)
               ovrig_scene_undo(scene) == OVRIG_OK,
           "both prim edits undo");
 
+    // A constraint defined on its own carries the mover API, so it has a
+    // rigExec:moves to wire; a scope has none.
+    {
+        auto declares = [&](ovrig_path_id_t prim, ovrig_path_id_t property) {
+            std::vector<ovrig_path_id_t> declared(256);
+            uint32_t count = 0;
+            const bool ok =
+                ovrig_scene_schema_properties(scene, prim, declared.data(),
+                                              uint32_t(declared.size()),
+                                              &count) == OVRIG_OK &&
+                count <= declared.size();
+            declared.resize(ok ? count : 0);
+            return std::find(declared.begin(), declared.end(), property) !=
+                   declared.end();
+        };
+        edit = nullptr;
+        ovrig_scene_begin_edit(scene, Str("Add a constraint"), &edit);
+        Check(ovrig_edit_define_prim(edit, Str("/ArmAsset/Rig/ExtraParent"),
+                                     Str("RigExecParentConstraint")) ==
+                      OVRIG_OK &&
+                  ovrig_edit_define_prim(edit, Str("/ArmAsset/Rig/ExtraScope"),
+                                         Str("Scope")) == OVRIG_OK &&
+                  ovrig_edit_commit(edit) == OVRIG_OK,
+              "a constraint and a scope are defined");
+        Check(declares(Id(scene, "/ArmAsset/Rig/ExtraParent"),
+                       Id(scene, "/ArmAsset/Rig/ExtraParent.rigExec:moves")),
+              "the defined constraint declares rigExec:moves");
+        Check(!declares(Id(scene, "/ArmAsset/Rig/ExtraScope"),
+                        Id(scene, "/ArmAsset/Rig/ExtraScope.rigExec:moves")),
+              "the defined scope does not");
+        Check(ovrig_scene_undo(scene) == OVRIG_OK,
+              "the constraint and the scope undo");
+    }
+
+    // A root defined in the app is a rig from then on, its control one of
+    // its movers; undone, it is not a rig any more.
+    {
+        uint32_t before = 0, after = 0, undone = 0, movers = 0;
+        Check(ovrig_scene_rig_count(scene, &before) == OVRIG_OK,
+              "the rigs are counted");
+        edit = nullptr;
+        ovrig_scene_begin_edit(scene, Str("Add a rig"), &edit);
+        Check(ovrig_edit_define_prim(edit, Str("/ArmAsset/NewRig"),
+                                     Str("RigExecRoot")) == OVRIG_OK &&
+                  ovrig_edit_define_prim(edit, Str("/ArmAsset/NewRig/NewCtrl"),
+                                         Str("RigExecControl")) == OVRIG_OK &&
+                  ovrig_edit_commit(edit) == OVRIG_OK,
+              "a root and a control in it are defined");
+        Check(ovrig_scene_rig_count(scene, &after) == OVRIG_OK &&
+                  after == before + 1,
+              "the defined root is a rig");
+        bool listed = false;
+        for (uint32_t i = 0; i < after; ++i) {
+            ovrig_path_id_t root = OVRIG_INVALID_PATH_ID;
+            listed |= ovrig_scene_rig_root(scene, i, &root) == OVRIG_OK &&
+                      root == Id(scene, "/ArmAsset/NewRig");
+        }
+        Check(listed, "the new rig's root is listed");
+        Check(ovrig_scene_mover_count(scene, Id(scene, "/ArmAsset/NewRig"),
+                                      &movers) == OVRIG_OK &&
+                  movers >= 1,
+              "the new rig's control is one of its movers");
+        Check(ovrig_scene_undo(scene) == OVRIG_OK &&
+                  ovrig_scene_rig_count(scene, &undone) == OVRIG_OK &&
+                  undone == before,
+              "undone, the root is no longer a rig");
+    }
+
+    // A constraint that moves a plain Xform gives it, and what is under it,
+    // its control's frame in the pose; an Xform under it that a nested
+    // control's constraint moves takes that control's frame, once. Undone,
+    // they go back to their own.
+    {
+        // Each packet is taken once: a second take finds nothing newer.
+        const auto translations =
+            [&](std::initializer_list<std::pair<ovrig_path_id_t, double *>>
+                    wanted) {
+                ovrig_pose_packet_t packet{};
+                if (ovrig_scene_acquire_pose(scene, &packet) != OVRIG_OK) {
+                    return false;
+                }
+                size_t found = 0;
+                for (const auto &[prim, out] : wanted) {
+                    for (uint32_t i = 0; i < packet.xform_count; ++i) {
+                        if (packet.xform_prims[i] == prim) {
+                            std::copy_n(packet.xform_matrices + 16 * i + 12, 3,
+                                        out);
+                            ++found;
+                            break;
+                        }
+                    }
+                }
+                ovrig_scene_release_pose(scene, &packet);
+                return found == wanted.size();
+            };
+        edit = nullptr;
+        ovrig_scene_begin_edit(scene, Str("Add a driven xform"), &edit);
+        Check(ovrig_edit_define_prim(edit, Str("/ArmAsset/XRig"),
+                                     Str("RigExecRoot")) == OVRIG_OK &&
+                  ovrig_edit_define_prim(edit, Str("/ArmAsset/XRig/XCtrl"),
+                                         Str("RigExecControl")) == OVRIG_OK &&
+                  ovrig_edit_define_prim(edit, Str("/ArmAsset/XRig/XParent"),
+                                         Str("RigExecParentConstraint")) ==
+                      OVRIG_OK &&
+                  ovrig_edit_define_prim(edit, Str("/ArmAsset/XJoint"),
+                                         Str("Xform")) == OVRIG_OK &&
+                  ovrig_edit_define_prim(edit, Str("/ArmAsset/XJoint/XPart"),
+                                         Str("Xform")) == OVRIG_OK &&
+                  ovrig_edit_define_prim(edit,
+                                         Str("/ArmAsset/XRig/XCtrl/XInnerCtrl"),
+                                         Str("RigExecControl")) == OVRIG_OK &&
+                  ovrig_edit_define_prim(
+                      edit, Str("/ArmAsset/XRig/XCtrl/XInnerParent"),
+                      Str("RigExecParentConstraint")) == OVRIG_OK &&
+                  ovrig_edit_define_prim(edit, Str("/ArmAsset/XJoint/XInner"),
+                                         Str("Xform")) == OVRIG_OK &&
+                  ovrig_edit_commit(edit) == OVRIG_OK,
+              "a rig, constraints and nested Xforms are defined");
+        const double tx = 0.25, tz = 0.5;
+        const ovrig_path_id_t ctrl = Id(scene, "/ArmAsset/XRig/XCtrl");
+        const ovrig_path_id_t joint = Id(scene, "/ArmAsset/XJoint");
+        const ovrig_path_id_t part = Id(scene, "/ArmAsset/XJoint/XPart");
+        const ovrig_path_id_t innerCtrl =
+            Id(scene, "/ArmAsset/XRig/XCtrl/XInnerCtrl");
+        const ovrig_path_id_t inner = Id(scene, "/ArmAsset/XJoint/XInner");
+        const double ry = 90, innerTz = 0.2;
+        edit = nullptr;
+        ovrig_scene_begin_edit(scene, Str("Place and wire"), &edit);
+        Check(ovrig_edit_set_doubles(edit,
+                                     Id(scene, "/ArmAsset/XRig/XCtrl.rest:tx"),
+                                     NAN, &tx, 1) == OVRIG_OK &&
+                  ovrig_edit_set_doubles(
+                      edit, Id(scene, "/ArmAsset/XRig/XCtrl.rest:tz"), NAN,
+                      &tz, 1) == OVRIG_OK &&
+                  ovrig_edit_set_targets(
+                      edit, Id(scene, "/ArmAsset/XRig/XParent.rigExec:sources"),
+                      &ctrl, 1) == OVRIG_OK &&
+                  ovrig_edit_set_targets(
+                      edit, Id(scene, "/ArmAsset/XRig/XParent.rigExec:moves"),
+                      &joint, 1) == OVRIG_OK &&
+                  ovrig_edit_set_doubles(
+                      edit, Id(scene, "/ArmAsset/XRig/XCtrl.avars:ry"), NAN,
+                      &ry, 1) == OVRIG_OK &&
+                  ovrig_edit_set_doubles(
+                      edit,
+                      Id(scene, "/ArmAsset/XRig/XCtrl/XInnerCtrl.rest:tz"),
+                      NAN, &innerTz, 1) == OVRIG_OK &&
+                  ovrig_edit_set_targets(
+                      edit,
+                      Id(scene,
+                         "/ArmAsset/XRig/XCtrl/XInnerParent.rigExec:sources"),
+                      &innerCtrl, 1) == OVRIG_OK &&
+                  ovrig_edit_set_targets(
+                      edit,
+                      Id(scene,
+                         "/ArmAsset/XRig/XCtrl/XInnerParent.rigExec:moves"),
+                      &inner, 1) == OVRIG_OK &&
+                  ovrig_edit_commit(edit) == OVRIG_OK,
+              "the control is placed and the constraint wired");
+        double c[3] = {}, j[3] = {}, p[3] = {}, ic[3] = {}, in[3] = {};
+        Check(translations({{ctrl, c}, {joint, j}, {part, p}, {innerCtrl, ic},
+                            {inner, in}}),
+              "the pose places the controls and the Xforms");
+        Check(std::abs(c[0] - j[0]) < 1e-6 && std::abs(c[2] - j[2]) < 1e-6 &&
+                  std::abs(j[0] - p[0]) < 1e-6 && std::abs(j[2] - p[2]) < 1e-6,
+              "the Xform and its child take the control's frame");
+        Check(std::abs(ic[0] - c[0]) + std::abs(ic[2] - c[2]) > 0.1 &&
+                  std::abs(in[0] - ic[0]) < 1e-6 &&
+                  std::abs(in[1] - ic[1]) < 1e-6 &&
+                  std::abs(in[2] - ic[2]) < 1e-6,
+              "the inner Xform takes the turned inner control's frame once");
+        Check(ovrig_scene_undo(scene) == OVRIG_OK,
+              "the placing and wiring undo");
+        double back[3] = {1, 1, 1};
+        Check(translations({{joint, back}}) && std::abs(back[0] - c[0]) > 1e-3,
+              "unwired, the Xform goes back to its own frame");
+        Check(ovrig_scene_undo(scene) == OVRIG_OK, "the prims undo");
+    }
+
+    // A finger's chain built once as a class, and two fingers made from it
+    // by inherit under a control: each finger's constraints are wired to its
+    // own controls, each takes its own rest values, moves and avars, and
+    // each joint follows its own finger. The class is listed, as abstract,
+    // and is no rig's mover.
+    {
+        // A packet holds what its generation changed: a prim it leaves out
+        // keeps the place it had, and `some` accepts that.
+        const auto where =
+            [&](std::initializer_list<std::pair<ovrig_path_id_t, double *>>
+                    wanted,
+                bool some = false) {
+                ovrig_pose_packet_t packet{};
+                if (ovrig_scene_acquire_pose(scene, &packet) != OVRIG_OK) {
+                    return false;
+                }
+                size_t found = 0;
+                for (const auto &[prim, out] : wanted) {
+                    for (uint32_t i = 0; i < packet.xform_count; ++i) {
+                        if (packet.xform_prims[i] == prim) {
+                            std::copy_n(packet.xform_matrices + 16 * i + 12, 3,
+                                        out);
+                            ++found;
+                            break;
+                        }
+                    }
+                }
+                ovrig_scene_release_pose(scene, &packet);
+                return some ? found > 0 : found == wanted.size();
+            };
+        const auto apart = [](const double *a, const double *b) {
+            return std::sqrt((a[0] - b[0]) * (a[0] - b[0]) +
+                             (a[1] - b[1]) * (a[1] - b[1]) +
+                             (a[2] - b[2]) * (a[2] - b[2]));
+        };
+        const std::string rigPath = "/ArmAsset/CRig";
+        const std::string classPath = rigPath + "/Finger";
+        const std::string handPath = rigPath + "/HandCtrl";
+        edit = nullptr;
+        ovrig_scene_begin_edit(scene, Str("A finger class"), &edit);
+        bool made = ovrig_edit_define_prim(edit, Str(rigPath.c_str()),
+                                           Str("RigExecRoot")) == OVRIG_OK &&
+                    ovrig_edit_define_class(edit, Str(classPath.c_str()),
+                                            Str("")) == OVRIG_OK;
+        for (const char *name :
+             {"/ProxCtrl", "/ProxCtrl/MidCtrl", "/ProxParent", "/MidParent"}) {
+            const bool control = std::strstr(name, "Ctrl") != nullptr;
+            made &= ovrig_edit_define_prim(
+                        edit, Str((classPath + name).c_str()),
+                        Str(control ? "RigExecControl"
+                                    : "RigExecParentConstraint")) == OVRIG_OK;
+        }
+        made &= ovrig_edit_define_prim(edit, Str(handPath.c_str()),
+                                       Str("RigExecControl")) == OVRIG_OK;
+        for (const char *joint :
+             {"/ArmAsset/CJoints", "/ArmAsset/CJoints/IndexProx",
+              "/ArmAsset/CJoints/IndexProx/IndexMid",
+              "/ArmAsset/CJoints/ThumbProx",
+              "/ArmAsset/CJoints/ThumbProx/ThumbMid"}) {
+            made &= ovrig_edit_define_prim(edit, Str(joint), Str("Xform")) ==
+                    OVRIG_OK;
+        }
+        Check(made && ovrig_edit_commit(edit) == OVRIG_OK,
+              "a class, a control and joints are defined");
+        Check(Id(scene, (classPath + "/ProxCtrl").c_str()) !=
+                  OVRIG_INVALID_PATH_ID,
+              "the prims in the class have paths");
+        const ovrig_path_id_t classProx =
+            Id(scene, (classPath + "/ProxCtrl").c_str());
+        const ovrig_path_id_t classMid =
+            Id(scene, (classPath + "/ProxCtrl/MidCtrl").c_str());
+        const double midTz = 0.05;
+        edit = nullptr;
+        ovrig_scene_begin_edit(scene, Str("Wire the class"), &edit);
+        Check(
+            ovrig_edit_set_targets(
+                edit,
+                Id(scene, (classPath + "/ProxParent.rigExec:sources").c_str()),
+                &classProx, 1) == OVRIG_OK &&
+                ovrig_edit_set_targets(
+                    edit,
+                    Id(scene,
+                       (classPath + "/MidParent.rigExec:sources").c_str()),
+                    &classMid, 1) == OVRIG_OK &&
+                ovrig_edit_set_doubles(
+                    edit,
+                    Id(scene,
+                       (classPath + "/ProxCtrl/MidCtrl.rest:tz").c_str()),
+                    NAN, &midTz, 1) == OVRIG_OK &&
+                ovrig_edit_commit(edit) == OVRIG_OK,
+            "the class's constraints are wired to its controls");
+        ovrig_prim_info_t info{};
+        uint32_t count = 0;
+        const ovrig_path_id_t rig = Id(scene, rigPath.c_str());
+        std::vector<ovrig_prim_info_t> children;
+        if (ovrig_scene_prim_children(scene, rig, nullptr, 0, &count) ==
+            OVRIG_OK) {
+            children.resize(count);
+            ovrig_scene_prim_children(scene, rig, children.data(), count,
+                                      &count);
+        }
+        bool classListed = false;
+        for (const ovrig_prim_info_t &child : children) {
+            classListed |= Of(child.name) == "Finger" && child.abstract;
+        }
+        Check(classListed, "the class is listed among the rig's children");
+        Check(ovrig_scene_prim_info(scene, classMid, &info) == OVRIG_OK &&
+                  info.abstract,
+              "a prim in the class is abstract");
+
+        edit = nullptr;
+        ovrig_scene_begin_edit(scene, Str("Two fingers"), &edit);
+        ovrig_new_arc_t inherit;
+        std::memset(&inherit, 0, sizeof(inherit));
+        inherit.kind = OVRIG_ARC_INHERIT;
+        inherit.target = Str(classPath.c_str());
+        inherit.scale = 1.0;
+        made = true;
+        for (const char *finger : {"/Index", "/Thumb"}) {
+            const std::string path = handPath + finger;
+            made &= ovrig_edit_define_prim(edit, Str(path.c_str()), Str("")) ==
+                    OVRIG_OK;
+        }
+        Check(made && ovrig_edit_commit(edit) == OVRIG_OK,
+              "two typeless fingers are defined under the control");
+        edit = nullptr;
+        ovrig_scene_begin_edit(scene, Str("Made from the class"), &edit);
+        made = true;
+        for (const char *finger : {"/Index", "/Thumb"}) {
+            const std::string path = handPath + finger;
+            made &= ovrig_edit_add_arc(edit, Id(scene, path.c_str()),
+                                       &inherit) == OVRIG_OK;
+        }
+        Check(made && ovrig_edit_commit(edit) == OVRIG_OK,
+              "each finger inherits the class");
+        const auto in = [&](const char *finger, const char *rest) {
+            return Id(scene, (handPath + "/" + finger + rest).c_str());
+        };
+        Check(ovrig_scene_prim_info(scene, in("Index", "/ProxCtrl/MidCtrl"),
+                                    &info) == OVRIG_OK &&
+                  !info.abstract && Of(info.type_name) == "RigExecControl",
+              "a finger holds its own copy of the class's control");
+
+        const ovrig_path_id_t indexProx =
+            Id(scene, "/ArmAsset/CJoints/IndexProx");
+        const ovrig_path_id_t indexMid =
+            Id(scene, "/ArmAsset/CJoints/IndexProx/IndexMid");
+        const ovrig_path_id_t thumbProx =
+            Id(scene, "/ArmAsset/CJoints/ThumbProx");
+        const ovrig_path_id_t thumbMid =
+            Id(scene, "/ArmAsset/CJoints/ThumbProx/ThumbMid");
+        const double indexTx = 0.1, thumbTx = -0.1, curl = 90;
+        edit = nullptr;
+        ovrig_scene_begin_edit(scene, Str("Each finger's own"), &edit);
+        Check(
+            ovrig_edit_set_doubles(edit, in("Index", "/ProxCtrl.rest:tx"), NAN,
+                                   &indexTx, 1) == OVRIG_OK &&
+                ovrig_edit_set_doubles(edit, in("Thumb", "/ProxCtrl.rest:tx"),
+                                       NAN, &thumbTx, 1) == OVRIG_OK &&
+                ovrig_edit_set_targets(edit,
+                                       in("Index", "/ProxParent.rigExec:moves"),
+                                       &indexProx, 1) == OVRIG_OK &&
+                ovrig_edit_set_targets(edit,
+                                       in("Index", "/MidParent.rigExec:moves"),
+                                       &indexMid, 1) == OVRIG_OK &&
+                ovrig_edit_set_targets(edit,
+                                       in("Thumb", "/ProxParent.rigExec:moves"),
+                                       &thumbProx, 1) == OVRIG_OK &&
+                ovrig_edit_set_targets(edit,
+                                       in("Thumb", "/MidParent.rigExec:moves"),
+                                       &thumbMid, 1) == OVRIG_OK &&
+                ovrig_edit_commit(edit) == OVRIG_OK,
+            "each finger's rest values and joints are its own");
+        double ip[3] = {}, im[3] = {}, tp[3] = {}, tm[3] = {}, ic[3] = {},
+               icm[3] = {}, tc[3] = {};
+        Check(where({{indexProx, ip},
+                     {indexMid, im},
+                     {thumbProx, tp},
+                     {thumbMid, tm},
+                     {in("Index", "/ProxCtrl"), ic},
+                     {in("Index", "/ProxCtrl/MidCtrl"), icm},
+                     {in("Thumb", "/ProxCtrl"), tc}}),
+              "the pose places each finger's controls and joints");
+        Check(apart(ip, ic) < 1e-6 && apart(im, icm) < 1e-6 &&
+                  apart(tp, tc) < 1e-6,
+              "each joint follows its own finger's control");
+        Check(std::abs(apart(ic, tc) - 0.2) < 1e-6,
+              "each finger sits at its own rest value");
+        Check(std::abs(apart(im, ip) - midTz) < 1e-6 &&
+                  std::abs(apart(tm, tp) - midTz) < 1e-6,
+              "both fingers take the class's rest value");
+        uint32_t movers = 0;
+        bool classMoves = false, indexMoves = false;
+        if (ovrig_scene_mover_count(scene, rig, &movers) == OVRIG_OK) {
+            for (uint32_t i = 0; i < movers; ++i) {
+                ovrig_mover_info_t mover{};
+                if (ovrig_scene_mover_info(scene, rig, i, &mover) != OVRIG_OK) {
+                    continue;
+                }
+                classMoves |= mover.prim == classProx || mover.prim == classMid;
+                indexMoves |= mover.prim == in("Index", "/ProxCtrl/MidCtrl");
+            }
+        }
+        Check(indexMoves && !classMoves,
+              "a finger's controls are movers and the class's are not");
+
+        edit = nullptr;
+        ovrig_scene_begin_edit(scene, Str("Curl the index"), &edit);
+        Check(ovrig_edit_set_doubles(edit, in("Index", "/ProxCtrl.avars:rx"),
+                                     NAN, &curl, 1) == OVRIG_OK &&
+                  ovrig_edit_commit(edit) == OVRIG_OK,
+              "the index alone is curled");
+        double im2[3] = {im[0], im[1], im[2]}, tm2[3] = {tm[0], tm[1], tm[2]};
+        Check(where({{indexMid, im2}, {thumbMid, tm2}}, true),
+              "the curled pose is read");
+        Check(apart(im2, im) > 0.01 && apart(tm2, tm) < 1e-6,
+              "curling one finger leaves the other where it was");
+        for (const char *what :
+             {"the curl", "the fingers' own values", "the inherits",
+              "the fingers", "the class's wiring", "the class"}) {
+            Check(ovrig_scene_undo(scene) == OVRIG_OK,
+                  (std::string(what) + " undo").c_str());
+        }
+        Check(ovrig_scene_prim_info(scene, Id(scene, classPath.c_str()),
+                                    &info) == OVRIG_NOT_FOUND,
+              "undone, the class is gone");
+    }
+
+    // A node made with its type's name is renamed as a rigger names it: in
+    // place among its siblings, with what is under it, and the constraint
+    // wired to it follows. A name a sibling has, or one that can't name a
+    // prim, is refused; one undo step puts the old name back.
+    {
+        const std::string rigPath = "/ArmAsset/NRig";
+        const auto at = [&](const std::string &rest) {
+            return Id(scene, (rigPath + rest).c_str());
+        };
+        const auto names = [&]() {
+            std::vector<std::string> out;
+            uint32_t count = 0;
+            if (ovrig_scene_prim_children(scene, at(""), nullptr, 0, &count) !=
+                OVRIG_OK) {
+                return out;
+            }
+            std::vector<ovrig_prim_info_t> children(count);
+            ovrig_scene_prim_children(scene, at(""), children.data(), count,
+                                      &count);
+            for (uint32_t i = 0; i < count; ++i) {
+                out.push_back(Of(children[i].name));
+            }
+            return out;
+        };
+        const auto source = [&]() {
+            ovrig_path_id_t link = OVRIG_INVALID_PATH_ID;
+            uint32_t links = 0;
+            ovrig_scene_property_links(
+                scene, at("/ParentConstraint1.rigExec:sources"), &link, 1,
+                &links);
+            return links == 1 ? link : OVRIG_INVALID_PATH_ID;
+        };
+        ovrig_prim_info_t info{};
+        edit = nullptr;
+        ovrig_scene_begin_edit(scene, Str("Three nodes"), &edit);
+        bool made = ovrig_edit_define_prim(edit, Str(rigPath.c_str()),
+                                           Str("RigExecRoot")) == OVRIG_OK;
+        for (const auto &[name, type] :
+             std::vector<std::pair<const char *, const char *>>{
+                 {"/Control1", "RigExecControl"},
+                 {"/Control1/Inner", "RigExecControl"},
+                 {"/ParentConstraint1", "RigExecParentConstraint"},
+                 {"/Last", "Xform"}}) {
+            made &= ovrig_edit_define_prim(edit, Str((rigPath + name).c_str()),
+                                           Str(type)) == OVRIG_OK;
+        }
+        Check(made && ovrig_edit_commit(edit) == OVRIG_OK,
+              "nodes named for their types are made");
+        const ovrig_path_id_t inner = at("/Control1/Inner");
+        edit = nullptr;
+        ovrig_scene_begin_edit(scene, Str("Wire the constraint"), &edit);
+        Check(ovrig_edit_set_targets(edit,
+                                     at("/ParentConstraint1.rigExec:sources"),
+                                     &inner, 1) == OVRIG_OK &&
+                  ovrig_edit_commit(edit) == OVRIG_OK &&
+                  source() == inner,
+              "the constraint is wired to the control under the first node");
+        const std::vector<std::string> before = {"Control1",
+                                                 "ParentConstraint1", "Last"};
+        Check(names() == before, "the nodes are listed in the order made");
+
+        edit = nullptr;
+        ovrig_scene_begin_edit(scene, Str("Rename Control1 to ElbowCtrl"),
+                               &edit);
+        Check(ovrig_edit_rename_prim(edit, at("/Control1"),
+                                     Str("ElbowCtrl")) == OVRIG_OK &&
+                  ovrig_edit_commit(edit) == OVRIG_OK,
+              "a node is renamed");
+        const std::vector<std::string> after = {"ElbowCtrl",
+                                                "ParentConstraint1", "Last"};
+        Check(names() == after, "renamed, it keeps its place");
+        Check(ovrig_scene_prim_info(scene, at("/Control1"), &info) ==
+                      OVRIG_NOT_FOUND &&
+                  ovrig_scene_prim_info(scene, at("/ElbowCtrl/Inner"),
+                                        &info) == OVRIG_OK &&
+                  Of(info.type_name) == "RigExecControl",
+              "what was under it moves with it");
+        Check(source() == at("/ElbowCtrl/Inner"),
+              "the constraint is wired to it under its new name");
+
+        edit = nullptr;
+        ovrig_scene_begin_edit(scene, Str("Rename to a sibling's name"),
+                               &edit);
+        Check(ovrig_edit_rename_prim(edit, at("/ParentConstraint1"),
+                                     Str("ElbowCtrl")) == OVRIG_OK &&
+                  ovrig_edit_commit(edit) == OVRIG_INVALID_ARGUMENT,
+              "a name a sibling has is refused");
+        Check(names() == after, "refused, nothing changes");
+        edit = nullptr;
+        ovrig_scene_begin_edit(scene, Str("A bad name"), &edit);
+        Check(ovrig_edit_rename_prim(edit, at("/Last"), Str("9 lives")) ==
+                  OVRIG_INVALID_ARGUMENT,
+              "a name that can't name a prim is refused");
+        ovrig_edit_cancel(edit);
+
+        Check(ovrig_scene_undo(scene) == OVRIG_OK && names() == before &&
+                  source() == inner &&
+                  ovrig_scene_prim_info(scene, inner, &info) == OVRIG_OK,
+              "one undo puts the old name and the old wiring back");
+        Check(ovrig_scene_redo(scene) == OVRIG_OK && names() == after &&
+                  source() == at("/ElbowCtrl/Inner"),
+              "redone, the new name is back");
+        for (const char *what : {"the rename", "the wiring", "the nodes"}) {
+            Check(ovrig_scene_undo(scene) == OVRIG_OK,
+                  (std::string(what) + " undo").c_str());
+        }
+        Check(ovrig_scene_prim_info(scene, at(""), &info) == OVRIG_NOT_FOUND,
+              "undone, the nodes are gone");
+    }
+
     // Layers.
     uint32_t layers = 0;
     Check(ovrig_scene_layer_count(scene, &layers) == OVRIG_OK && layers >= 1,
@@ -5948,6 +7250,7 @@ main(int argc, char **argv)
     if (argc >= 11) {
         CheckLive(argv[10]);
         CheckWeakerKeys(argv[10]);
+        CheckClothRest(argv[10]);
     }
     {
         const std::string arm = argv[1];
@@ -5962,6 +7265,8 @@ main(int argc, char **argv)
         CheckRingsAndMirror(argc >= 11 ? argv[10] : nullptr);
         if (argc >= 11) {
             CheckSubsets(argv[10]);
+            CheckNewLayer(argv[10]);
+            CheckMirroredArms(argv[10], argv[1], argv[6]);
         }
     }
     if (argc >= 3) {

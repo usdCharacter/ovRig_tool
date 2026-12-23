@@ -51,9 +51,48 @@ pub fn fit(text: &str, width: f32, size: f32) -> String {
     cut
 }
 
+/// `text` cut to `width` pixels at `size` from its start, beginning with an
+/// ellipsis when cut: a long path keeps its last names, which tell paths
+/// with the same start apart.
+pub fn fit_end(text: &str, width: f32, size: f32) -> String {
+    if self::width(text, size) <= width {
+        return text.to_string();
+    }
+    let room = (width - advance('\u{2026}') * size).max(0.0);
+    let chars: Vec<char> = text.chars().collect();
+    let mut used = 0.0;
+    let mut start = chars.len();
+    while start > 0 {
+        let w = advance(chars[start - 1]) * size;
+        if used + w > room {
+            break;
+        }
+        used += w;
+        start -= 1;
+    }
+    let mut cut = String::from('\u{2026}');
+    cut.extend(&chars[start..]);
+    cut
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_long_path_cut_from_its_start_keeps_its_last_names() {
+        let path =
+            "/CyborgArm/Socket/Shoulder/Elbow/Wrist/Middle_Proximal/Middle_Middle/Middle_Distal";
+        assert_eq!(fit_end(path, 1000.0, 13.0), path, "what fits is left whole");
+        let room = width(path, 13.0) / 2.0;
+        let cut = fit_end(path, room, 13.0);
+        assert!(
+            cut.starts_with('\u{2026}') && cut.ends_with("/Middle_Distal"),
+            "{cut}"
+        );
+        assert!(width(&cut, 13.0) <= room);
+        assert_eq!(fit_end(path, 0.0, 13.0), "\u{2026}");
+    }
 
     #[test]
     fn text_measures_by_its_letters_not_their_count() {

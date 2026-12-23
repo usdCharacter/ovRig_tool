@@ -343,6 +343,9 @@ pub struct AvarHud {
     /// selected and wherever the control goes.
     pinned: Option<Vec2>,
     moving: Option<Moving>,
+    /// Where the HUD was last drawn and how many rows it showed, for a
+    /// script's taps.
+    drawn: Option<(Rect, usize)>,
 }
 
 impl AvarHud {
@@ -783,6 +786,7 @@ impl Tool for AvarHud {
     }
 
     fn draw(&mut self, ctx: &mut ToolContext<'_>, viewport: &mut Viewport) -> Result<()> {
+        self.drawn = None;
         if !Self::active(ctx.session) || self.hidden {
             self.prim = None;
             self.channels.clear();
@@ -797,6 +801,7 @@ impl Tool for AvarHud {
         let pane = ctx.view.rect;
         let rows = self.rows(pane);
         let panel = self.panel(ctx.view);
+        self.drawn = Some((panel, rows));
         let mut list = std::mem::take(&mut viewport.editor_overlay);
         self.draw_rows(&mut list, ctx.scene, panel, rows);
         self.draw_pin(&mut list, pin_rect(panel));
@@ -831,6 +836,21 @@ impl Tool for AvarHud {
             if self.moving.is_some() { "on" } else { "off" },
             self.pinned
                 .map_or("off".to_string(), |at| format!("{:.0},{:.0}", at.x, at.y)),
+        ))
+    }
+
+    /// `value:NAME` is the value of the row of channel NAME (its short
+    /// name, `ry` for `avars:ry`), where a tap types a new one.
+    fn target(&mut self, _pane: Rect, what: &str) -> Option<Vec2> {
+        let name = what.strip_prefix("value:")?;
+        let (panel, rows) = self.drawn?;
+        let n = self.channels[..rows.min(self.channels.len())]
+            .iter()
+            .position(|c| c.short_name() == name)?;
+        let value = value_rect(row_rect(panel, n));
+        Some(Vec2::new(
+            (value.min.x + value.max.x) * 0.5,
+            (value.min.y + value.max.y) * 0.5,
         ))
     }
 
@@ -1228,6 +1248,29 @@ mod tests {
         assert!(!tool.wants_text());
         assert_eq!(ctx.session.history.undo(), Some("Set ty on hand_ctl"));
         assert_eq!(ctx.scene.attribute_value(attribute), Some(vec![12.5]));
+    }
+
+    #[test]
+    fn a_script_names_a_value_by_its_channel_and_a_tap_there_types_one_in() {
+        let (mut scene, mut session, hand) = hand();
+        let panel = panel(&mut scene, hand);
+        let ry = row_of(&mut scene, hand, "avars:ry");
+        let mut tool = tool();
+        let view = view();
+        let mut ctx = ToolContext {
+            session: &mut session,
+            scene: &mut scene,
+            view: &view,
+        };
+        assert_eq!(tool.target(view.rect, "value:ry"), None, "not drawn yet");
+        let mut viewport = Viewport::new(Box::new(NullRenderer::new(1200, 800)), 1200, 800);
+        tool.draw(&mut ctx, &mut viewport).unwrap();
+        let at = tool.target(view.rect, "value:ry").unwrap();
+        assert_eq!(at, centre(value_rect(row_rect(panel, ry))));
+        assert_eq!(tool.target(view.rect, "value:nothing"), None);
+        assert_eq!(tool.target(view.rect, "ry"), None);
+        assert!(tool.on_gesture(&mut ctx, &tap(at)).unwrap());
+        assert!(tool.wants_text());
     }
 
     #[test]

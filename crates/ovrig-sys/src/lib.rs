@@ -358,6 +358,8 @@ pub struct ovrig_prim_info_t {
     pub instance: bool,
     pub arcs: bool,
     pub rig: bool,
+    /// A class, or a prim under one (`abstract`).
+    pub abstract_: bool,
 }
 
 impl Default for ovrig_prim_info_t {
@@ -377,6 +379,7 @@ impl Default for ovrig_prim_info_t {
             instance: false,
             arcs: false,
             rig: false,
+            abstract_: false,
         }
     }
 }
@@ -888,6 +891,10 @@ pub const OVRIG_SUBSET_DELETE: ovrig_subset_op_t = 3;
 pub const OVRIG_SUBSET_SET_FAMILY: ovrig_subset_op_t = 4;
 /// A family's type.
 pub const OVRIG_SUBSET_SET_FAMILY_TYPE: ovrig_subset_op_t = 5;
+
+/// `ovrig_wrap_flags_t`: each piece of the mesh follows its own nearest
+/// piece of the driver.
+pub const OVRIG_WRAP_EACH_PIECE: u32 = 1;
 
 /// `ovrig_operator_capability_t`: a menu may add one to a mesh.
 pub const OVRIG_OPERATOR_OFFERED: u32 = 1 << 0;
@@ -2058,6 +2065,10 @@ extern "C" {
         scene: *mut ovrig_scene_t,
         out: *mut ovrig_time_range_t,
     ) -> ovrig_status_t;
+    pub fn ovrig_scene_up_axis(
+        scene: *mut ovrig_scene_t,
+        out_axis: *mut std::ffi::c_char,
+    ) -> ovrig_status_t;
     pub fn ovrig_scene_set_time(scene: *mut ovrig_scene_t, time: f64) -> ovrig_status_t;
     pub fn ovrig_scene_bounds(
         scene: *mut ovrig_scene_t,
@@ -2667,6 +2678,16 @@ extern "C" {
         path: ovrig_str_t,
         type_name: ovrig_str_t,
     ) -> ovrig_status_t;
+    pub fn ovrig_edit_define_class(
+        edit: *mut ovrig_edit_t,
+        path: ovrig_str_t,
+        type_name: ovrig_str_t,
+    ) -> ovrig_status_t;
+    pub fn ovrig_edit_rename_prim(
+        edit: *mut ovrig_edit_t,
+        prim: ovrig_path_id_t,
+        name: ovrig_str_t,
+    ) -> ovrig_status_t;
     pub fn ovrig_edit_add_operator(
         edit: *mut ovrig_edit_t,
         path: ovrig_str_t,
@@ -2739,10 +2760,30 @@ extern "C" {
         start: f64,
         end: f64,
     ) -> ovrig_status_t;
+    pub fn ovrig_edit_add_sublayer(
+        edit: *mut ovrig_edit_t,
+        layer_index: u32,
+        asset: ovrig_str_t,
+        weakest: bool,
+    ) -> ovrig_status_t;
+    pub fn ovrig_edit_set_xform(
+        edit: *mut ovrig_edit_t,
+        prim: ovrig_path_id_t,
+        translate: *const f64,
+        rotate: *const f64,
+        scale: *const f64,
+    ) -> ovrig_status_t;
     pub fn ovrig_edit_set_active(
         edit: *mut ovrig_edit_t,
         prim: ovrig_path_id_t,
         active: bool,
+    ) -> ovrig_status_t;
+    pub fn ovrig_edit_wrap(
+        edit: *mut ovrig_edit_t,
+        mover: ovrig_path_id_t,
+        mesh: ovrig_path_id_t,
+        driver: ovrig_path_id_t,
+        flags: u32,
     ) -> ovrig_status_t;
     pub fn ovrig_edit_move_child(
         edit: *mut ovrig_edit_t,
@@ -2786,6 +2827,13 @@ extern "C" {
     pub fn ovrig_scene_prim_types(
         scene: *mut ovrig_scene_t,
         out_types: *mut ovrig_str_t,
+        capacity: u32,
+        out_count: *mut u32,
+    ) -> ovrig_status_t;
+    pub fn ovrig_scene_allowed_tokens(
+        scene: *mut ovrig_scene_t,
+        attribute: ovrig_path_id_t,
+        out_tokens: *mut ovrig_str_t,
         capacity: u32,
         out_count: *mut u32,
     ) -> ovrig_status_t;

@@ -23,7 +23,10 @@
 //! the mesh or off it or over a control: letting go tags, or with Remove
 //! untags, the faces and edges any part of which is inside it on screen
 //! ([`lasso::touched`]), or the points, leaving out what the mesh hides
-//! unless Through is on.
+//! unless Through is on. With Through on, a tap or a stroke that meets
+//! no face of the mesh, as where another mesh stands in front of it,
+//! takes the mesh's point nearest the pointer on screen, hidden or not,
+//! when one is within a few pixels of it.
 //! Escape drops an outline under way; the lasso stays armed until its
 //! button is tapped again.
 //!
@@ -76,7 +79,7 @@ use ovrig_types::draw::DrawList;
 use ovrig_types::math;
 use ovrig_types::{
     font, MeshHit, MeshTopology, Modifiers, PathId, PointerDevice, Rect, Result, Rgba, Subset,
-    SubsetEdit, SubsetElement, Vec2,
+    SubsetEdit, SubsetElement, Vec2, WeightEdit, WeightKind,
 };
 use ovrig_viewport::Viewport;
 use std::collections::BTreeSet;
@@ -112,6 +115,13 @@ const FILL: f32 = 0.5;
 const WIRE: Rgba = Rgba::new(0.0, 0.0, 0.0, 0.55);
 /// The axes a subset is mirrored across, as the panel names them.
 const AXES: [&str; 3] = ["X", "Y", "Z"];
+/// How near the pointer, in pixels, a point hidden from the eye is taken
+/// with Through on.
+const THROUGH_REACH: f32 = 10.0;
+/// The mover whose pin weights a subset can author.
+const CLOTH: &str = "RigExecClothMover";
+/// The mover whose painted weight a subset can author.
+const MATRIX: &str = "RigExecMatrixMover";
 /// How many subsets the list shows at once.
 const LIST_ROWS: usize = 8;
 const LAYER: u32 = layers::EDITOR;
@@ -320,6 +330,12 @@ enum What {
     Family,
     Type(&'static str),
     Delete,
+    /// The cloth mover of [`Subsets::cloths`] at this place, pinned to
+    /// what the subset holds.
+    Pin(usize),
+    /// The matrix mover of [`Subsets::matrices`] at this place, weighted
+    /// 1 on what the subset holds and 0 elsewhere.
+    Weigh(usize),
 }
 
 #[derive(Clone, Debug)]
@@ -392,6 +408,10 @@ struct Stroke {
     last: Vec2,
 }
 
+/// A matrix mover's weighting by a subset: the mover, each point and
+/// its weight, and the step's name.
+type Weighing = (PathId, Vec<(u32, f32)>, String);
+
 /// The tool.
 #[derive(Default)]
 struct Subsets {
@@ -406,6 +426,10 @@ struct Subsets {
     /// The colour each subset has, by name: its place in [`PALETTE`].
     slots: Vec<(String, usize)>,
     active: Option<String>,
+    /// The active subset the list last brought into its view: a new or
+    /// renamed subset is scrolled to once, and a scroll by hand stays
+    /// until another subset becomes the active one.
+    in_view: Option<String>,
     removing: bool,
     /// How far the brush reaches along the surface, in scene units; none
     /// takes the one face or point under the pointer.
@@ -465,6 +489,14 @@ struct Subsets {
     framed: usize,
     /// The last tap on a row: when, and whose.
     row_tapped: Option<(std::time::Instant, String)>,
+    /// The paths of the cloth movers that move the mesh, which a subset
+    /// can pin.
+    cloths: Vec<String>,
+    /// The paths of the matrix movers that move the mesh, which a subset
+    /// can weight.
+    matrices: Vec<String>,
+    /// A weighting waiting for the painted weight it asked for.
+    weighing: Option<Weighing>,
 }
 
 impl Subsets {
@@ -576,6 +608,19 @@ impl Subsets {
         };
         self.faces = Faces::new(topology);
         self.links = None;
+        let movers = ctx.scene.deformers();
+        let of = |kind: &str| -> Vec<String> {
+            movers
+                .iter()
+                .filter(|d| d.mesh == mesh && d.type_name == kind)
+                .filter_map(|d| ctx.scene.path_text(d.mover).ok())
+                .collect()
+        };
+        self.cloths = of(CLOTH);
+        self.matrices = of(MATRIX);
+        if let Some((mover, points, label)) = self.weighing.take() {
+            self.weigh_now(ctx, mover, points, label);
+        }
         self.edges = (0..self.faces.count())
             .flat_map(|face| self.faces.edges(face))
             .collect::<BTreeSet<Key>>()
@@ -644,6 +689,24 @@ impl Subsets {
         if self.seen.replace(now) != Some(now) {
             self.read(ctx);
         }
+        self.keep_active_in_view();
+    }
+
+    /// Scrolls the list to the active subset when it has just become the
+    /// active one, so a subset made or renamed past the list's last row
+    /// shows, lit, while its points are tapped.
+    fn keep_active_in_view(&mut self) {
+        if self.in_view == self.active {
+            return;
+        }
+        // A new subset is active before the scene has it: wait for it.
+        let Some(at) = self.active.as_deref().and_then(|name| self.entry(name)) else {
+            return;
+        };
+        if at < self.top || at >= self.top + LIST_ROWS {
+            self.top = at.min(self.list.len().saturating_sub(LIST_ROWS));
+        }
+        self.in_view = self.active.clone();
     }
 
     /// Puts the flat copy on the mesh, each face in its subset's colour
@@ -710,10 +773,15 @@ impl Subsets {
         let mesh = self.mesh?;
         let element = self.active_entry()?.subset.element;
         let (origin, direction) = ctx.view.ray(at);
-        let hit = ctx
+        let cast = ctx
             .scene
             .mesh_cast(origin, direction)
-            .filter(|hit| hit.mesh == mesh)?;
+            .filter(|hit| hit.mesh == mesh);
+        let hit = match cast {
+            Some(hit) => hit,
+            None if self.through => self.nearest_point(ctx, mesh, at)?,
+            None => return None,
+        };
         self.hover = Some((hit, at));
         let reached: Vec<u32> = if self.radius > 0.0 && element != SubsetElement::Edge {
             ctx.scene
@@ -747,6 +815,52 @@ impl Subsets {
                 }
                 keys
             }
+        })
+    }
+
+    /// The mesh's point nearest `at` on screen, within [`THROUGH_REACH`],
+    /// whether the scene hides it or not, as a hit on a face it is a corner
+    /// of: of points as near, the one nearest the eye.
+    fn nearest_point(
+        &mut self,
+        ctx: &mut ToolContext<'_>,
+        mesh: PathId,
+        at: Vec2,
+    ) -> Option<MeshHit> {
+        self.marks.refresh(ctx, mesh);
+        let projector = ctx.view.projector();
+        let origin = ctx.view.rect.min;
+        let eye = ctx.view.eye();
+        let far = |p: math::Vec3| {
+            let d = [p[0] - eye[0], p[1] - eye[1], p[2] - eye[2]];
+            (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
+        };
+        // Within a pixel or so of each other on screen, points are as near.
+        let (point, _, _) = self
+            .marks
+            .points
+            .iter()
+            .enumerate()
+            .filter_map(|(i, p)| {
+                let q = projector.project(*p)?;
+                let on = Vec2::new(q[0] as f32 + origin.x, q[1] as f32 + origin.y);
+                let gap = ((on.x - at.x).powi(2) + (on.y - at.y).powi(2)).sqrt();
+                (gap <= THROUGH_REACH).then(|| (i, gap.round(), far(*p)))
+            })
+            .min_by(|a, b| a.1.total_cmp(&b.1).then(a.2.total_cmp(&b.2)))?;
+        let face =
+            (0..self.faces.count()).find(|f| self.faces.corners(*f).contains(&(point as u32)))?;
+        let corners = self.faces.corners(face);
+        let at_corner = corners.iter().position(|c| *c as usize == point)?;
+        let next = corners[(at_corner + 1) % corners.len()];
+        let position = self.marks.points[point];
+        Some(MeshHit {
+            mesh,
+            face: face as u32,
+            point: point as u32,
+            edge: [(point as u32).min(next), (point as u32).max(next)],
+            position,
+            distance: far(position),
         })
     }
 
@@ -818,6 +932,171 @@ impl Subsets {
             _ => format!("Retag {name}{how}"),
         };
         self.commit(ctx, label, commands);
+    }
+
+    /// Pins a cloth mover of the mesh to what the active subset holds, as
+    /// one step: its pin weights, one a point, are 1 where the subset holds
+    /// the point, an edge or a face it is a corner of, and 0 elsewhere.
+    fn pin(&mut self, ctx: &mut ToolContext<'_>, cloth: usize) {
+        let (Some(mesh), Some(entry), Some(path)) = (
+            self.mesh,
+            self.active_entry().cloned(),
+            self.cloths.get(cloth).cloned(),
+        ) else {
+            return;
+        };
+        let points = self.held_points(&entry);
+        // As many weights as the mesh has points, or the cloth refuses them.
+        let count = self.point_count(ctx, mesh);
+        let weights: Vec<f64> = (0..count)
+            .map(|p| f64::from(u8::from(points.contains(&(p as i32)))))
+            .collect();
+        let pinned = weights.iter().filter(|w| **w > 0.0).count();
+        let name = entry.subset.name;
+        if pinned == 0 {
+            self.said = format!("{name} holds no point of the mesh to pin");
+            return;
+        }
+        let Ok(attribute) = ctx.scene.path_id(&format!("{path}.rigExec:pinWeights")) else {
+            self.said = format!("{} has no pin weights", leaf(&path));
+            return;
+        };
+        let label = format!(
+            "Pin {} to {name}, {}",
+            leaf(&path),
+            counted(SubsetElement::Point, pinned)
+        );
+        self.commit(
+            ctx,
+            label,
+            vec![Command::SetValues {
+                attribute,
+                time: f64::NAN,
+                values: weights,
+            }],
+        );
+    }
+
+    /// The points of the mesh a subset holds: those it names, the ends of
+    /// its edges, the corners of its faces.
+    fn held_points(&self, entry: &Entry) -> BTreeSet<i32> {
+        let mut points: BTreeSet<i32> = BTreeSet::new();
+        for key in &entry.keys {
+            match entry.subset.element {
+                SubsetElement::Point => {
+                    points.insert(key[0]);
+                }
+                SubsetElement::Edge => {
+                    points.extend(*key);
+                }
+                SubsetElement::Face if key[0] >= 0 => {
+                    let corners = self.faces.corners(key[0] as usize);
+                    points.extend(corners.iter().map(|c| *c as i32));
+                }
+                _ => {}
+            }
+        }
+        points
+    }
+
+    /// How many points the mesh has.
+    fn point_count(&self, ctx: &mut ToolContext<'_>, mesh: PathId) -> usize {
+        match ctx.scene.mesh_points(mesh).len() {
+            0 => self
+                .faces
+                .topology
+                .indices
+                .iter()
+                .max()
+                .map_or(0, |i| *i as usize + 1),
+            n => n,
+        }
+    }
+
+    /// Weights a matrix mover of the mesh by what the active subset holds:
+    /// 1 on the points it holds, the corners of its faces and the ends of
+    /// its edges, and 0 elsewhere, so the mover moves those points alone.
+    /// A mover with a painted weight of its own has it set, as one step. A
+    /// mover with no weight is given a painted one first, a step of its
+    /// own, and then set. A mover whose weight is more than one painted
+    /// weight is left to the Weights panel.
+    fn weigh(&mut self, ctx: &mut ToolContext<'_>, matrix: usize) {
+        let (Some(mesh), Some(entry), Some(path)) = (
+            self.mesh,
+            self.active_entry().cloned(),
+            self.matrices.get(matrix).cloned(),
+        ) else {
+            return;
+        };
+        let count = self.point_count(ctx, mesh);
+        let points: Vec<(u32, f32)> = self
+            .held_points(&entry)
+            .into_iter()
+            .filter(|p| *p >= 0 && (*p as usize) < count)
+            .map(|p| (p as u32, 1.0))
+            .collect();
+        let name = entry.subset.name;
+        if points.is_empty() {
+            self.said = format!("{name} holds no point of the mesh to weight");
+            return;
+        }
+        let Ok(mover) = ctx.scene.path_id(&path) else {
+            return;
+        };
+        let label = format!(
+            "Weight {} by {name}, {}",
+            leaf(&path),
+            counted(SubsetElement::Point, points.len())
+        );
+        if ctx.scene.weight_tree(mover).is_empty() {
+            self.commit(
+                ctx,
+                format!("Add a painted weight to {}", leaf(&path)),
+                vec![Command::Weight {
+                    mover,
+                    node: None,
+                    edit: WeightEdit::Add("painted".into()),
+                }],
+            );
+            self.weighing = Some((mover, points, label));
+            return;
+        }
+        self.weigh_now(ctx, mover, points, label);
+    }
+
+    /// Sets a mover's one painted weight to the points given and 0
+    /// elsewhere, or says why it cannot.
+    fn weigh_now(
+        &mut self,
+        ctx: &mut ToolContext<'_>,
+        mover: PathId,
+        points: Vec<(u32, f32)>,
+        label: String,
+    ) {
+        let tree = ctx.scene.weight_tree(mover);
+        let name = ctx
+            .scene
+            .path_text(mover)
+            .map(|p| leaf(&p).to_string())
+            .unwrap_or_default();
+        match tree.as_slice() {
+            [only] if only.kind == WeightKind::Static && only.editable => {
+                let node = only.prim;
+                self.commit(
+                    ctx,
+                    label,
+                    vec![Command::Weight {
+                        mover,
+                        node: Some(node),
+                        edit: WeightEdit::Sparse { points, rest: 0.0 },
+                    }],
+                );
+            }
+            [] => self.said = format!("{name} has no weight to set"),
+            _ => {
+                self.said = format!("{name} has more than one painted weight: set it in Weights");
+            }
+        }
     }
 
     fn commit(&mut self, ctx: &mut ToolContext<'_>, label: String, commands: Vec<Command>) {
@@ -1386,6 +1665,8 @@ impl Subsets {
             What::Ring(shrink) => self.ring(ctx, shrink),
             What::Mirror(add) => self.mirror(ctx, add),
             What::Axis(axis) => self.axis = axis.min(2),
+            What::Pin(cloth) => self.pin(ctx, cloth),
+            What::Weigh(matrix) => self.weigh(ctx, matrix),
             What::Header | What::Label | What::Wrong | What::Radius => {}
         }
     }
@@ -1581,6 +1862,25 @@ impl Subsets {
                         cell(What::Axis(axis), AXES[axis as usize], self.axis == axis)
                     }));
                 b.line(mirrors);
+                if !self.cloths.is_empty() {
+                    b.line(
+                        self.cloths
+                            .iter()
+                            .enumerate()
+                            .map(|(i, cloth)| {
+                                cell(What::Pin(i), &format!("Pin {}", leaf(cloth)), false)
+                            })
+                            .collect(),
+                    );
+                }
+                // One a line: a mover's name is long.
+                for (i, matrix) in self.matrices.iter().enumerate() {
+                    b.line(vec![cell(
+                        What::Weigh(i),
+                        &format!("Weight {}", leaf(matrix)),
+                        false,
+                    )]);
+                }
                 if subset.element != SubsetElement::Edge {
                     let reach = if self.radius > 0.0 {
                         format!("{:.3}", self.radius)
@@ -1657,6 +1957,8 @@ impl Subsets {
             What::Family => "family".into(),
             What::Type(token) => format!("type:{token}"),
             What::Delete => "delete".into(),
+            What::Pin(i) => format!("pin:{}", self.cloths.get(*i).map_or("", |c| leaf(c))),
+            What::Weigh(i) => format!("weight:{}", self.matrices.get(*i).map_or("", |m| leaf(m))),
         }
     }
 
@@ -2751,6 +3053,40 @@ mod tests {
     }
 
     #[test]
+    fn a_new_subset_past_the_last_row_is_scrolled_to_and_a_scroll_by_hand_stays() {
+        let mut r = Rig::open();
+        let in_view = |r: &Rig, name: &str| {
+            let at = r.tool.entry(name).unwrap();
+            at >= r.tool.top && at < r.tool.top + LIST_ROWS
+        };
+        for n in 0..LIST_ROWS + 3 {
+            let name = format!("ends{n:02}");
+            r.add("point", &name);
+            assert!(r.says(&format!("active={name}")));
+            assert!(in_view(&r, &name), "{name} is out of sight: {}", r.said());
+        }
+        assert!(r.tool.top > 0);
+        // Scrolled back up by hand, the list stays there while the same
+        // subset is active, however often it is read again.
+        r.tool.top = 0;
+        r.frame();
+        r.tap("through");
+        r.frame();
+        assert_eq!(r.tool.top, 0);
+        // A rename makes it the active one under a new name: back to it.
+        r.tool.top = 0;
+        let last = format!("ends{:02}", LIST_ROWS + 2);
+        r.tap("rename");
+        r.type_in("hand_ends");
+        assert!(r.says("active=hand_ends"), "{}", r.said());
+        assert!(
+            in_view(&r, "hand_ends") && !in_view(&r, "ends00"),
+            "{last}: {}",
+            r.said()
+        );
+    }
+
+    #[test]
     fn a_new_subset_is_named_as_it_is_made_one_step_each_and_a_bad_name_is_said() {
         let mut r = Rig::open();
         assert!(r.says("open=Body") && r.says("subsets=0") && r.says("tags=off"));
@@ -3335,6 +3671,41 @@ mod tests {
     }
 
     #[test]
+    fn with_through_on_a_tap_takes_the_point_nearest_it_though_hidden() {
+        let mut r = Rig::open();
+        r.add("point", "ends");
+        // Back where the rig's boxes stand between the eye and the ribbon.
+        r.scene.set_time(0.0).unwrap();
+        r.view.camera.world_from_camera[12..15].copy_from_slice(&[3.5, 0.0, 60.0]);
+        r.frame();
+        let places: Vec<math::Vec3> = (0..8).map(|i| [f64::from(i), 0.0, 0.0]).collect();
+        let hidden = r.scene.touch_occluded(r.view.eye(), &places);
+        let point = hidden.iter().position(|h| *h).expect("one is hidden");
+        let at = r.view.project(places[point]).unwrap();
+        let tap = |r: &mut Rig, position: Vec2| {
+            r.gesture(Gesture::Tap {
+                device: PointerDevice::Mouse,
+                position,
+                modifiers: Modifiers::default(),
+            });
+            r.frame();
+        };
+        // The ray meets no face of the mesh: with Through off, nothing.
+        assert!(r.scene.mesh_cast([0.0; 3], [0.0, 0.0, -1.0]).is_none());
+        tap(&mut r, at);
+        assert!(r.indices("ends").is_empty());
+        // With it on, the point there, hidden as it is.
+        r.tap("through");
+        tap(&mut r, Vec2::new(at.x + 4.0, at.y - 3.0));
+        assert_eq!(r.indices("ends"), vec![point as i32]);
+        assert_eq!(r.last(), "Tag 1 point in ends");
+        // Far from every point, still nothing.
+        let steps = r.steps();
+        tap(&mut r, Vec2::new(at.x, at.y + 80.0));
+        assert_eq!(r.steps(), steps);
+    }
+
+    #[test]
     fn grow_shrink_and_mirror_change_the_active_subset_one_step_each() {
         let mut r = Rig::open();
         r.add("face", "cheek");
@@ -3595,6 +3966,129 @@ mod tests {
         // Thirteen edges, less the one.
         assert_eq!(r.indices("seam").len(), 24);
         assert!(!r.indices("seam").chunks(2).any(|e| e == [1, 3]));
+    }
+
+    #[test]
+    fn pin_sets_the_cloths_pin_weights_from_what_the_subset_holds_as_one_step() {
+        // With no cloth on the mesh there is nothing to pin.
+        let mut r = Rig::open();
+        r.add("face", "cap");
+        assert!(!r.has("pin:Body_cloth"));
+        let mut r = Rig::new();
+        let body = r.scene.path_id(BODY).unwrap();
+        r.scene
+            .add_mover("/Rig/Deform/Body_cloth", "RigExecClothMover", body);
+        assert!(r.command("subsets.open"));
+        r.frame();
+        r.add("face", "cap");
+        // An empty subset pins nothing, and says so.
+        let steps = r.steps();
+        r.tap("pin:Body_cloth");
+        assert_eq!(r.steps(), steps);
+        assert!(r.says("said=cap_holds_no_point_of_the_mesh_to_pin"));
+        r.aim_face(1);
+        r.click(false);
+        let corners: Vec<u32> = {
+            let topology = r.scene.mesh_topology(body).unwrap();
+            let start: usize = topology.counts[..1].iter().map(|c| *c as usize).sum();
+            topology.indices[start..start + topology.counts[1] as usize].to_vec()
+        };
+        let steps = r.steps();
+        r.tap("pin:Body_cloth");
+        assert_eq!(r.steps(), steps + 1);
+        assert_eq!(
+            r.last(),
+            format!("Pin Body_cloth to cap, {} points", corners.len())
+        );
+        let weights = r
+            .scene
+            .path_id("/Rig/Deform/Body_cloth.rigExec:pinWeights")
+            .unwrap();
+        let expected: Vec<f64> = (0..8)
+            .map(|p| if corners.contains(&p) { 1.0 } else { 0.0 })
+            .collect();
+        assert_eq!(r.scene.value(weights, f64::NAN), Some(&expected[..]));
+        // Points and edges pin the points they name.
+        r.add("point", "ends");
+        r.tap("invert");
+        r.tap("pin:Body_cloth");
+        assert_eq!(r.scene.value(weights, f64::NAN), Some(&[1.0; 8][..]));
+        r.undo();
+        assert_eq!(r.scene.value(weights, f64::NAN), Some(&expected[..]));
+    }
+
+    #[test]
+    fn weight_sets_a_matrix_movers_painted_weight_from_what_the_subset_holds() {
+        let mut r = Rig::new();
+        let body = r.scene.path_id(BODY).unwrap();
+        let mover = r
+            .scene
+            .add_mover("/Rig/Deform/Body_matrix", "RigExecMatrixMover", body);
+        assert!(r.command("subsets.open"));
+        r.frame();
+        r.add("face", "cap");
+        // An empty subset weights nothing, and says so.
+        let steps = r.steps();
+        r.tap("weight:Body_matrix");
+        assert_eq!(r.steps(), steps);
+        assert!(r.says("said=cap_holds_no_point_of_the_mesh_to_weight"));
+        r.aim_face(1);
+        r.click(false);
+        let corners: Vec<u32> = {
+            let topology = r.scene.mesh_topology(body).unwrap();
+            let start: usize = topology.counts[..1].iter().map(|c| *c as usize).sum();
+            topology.indices[start..start + topology.counts[1] as usize].to_vec()
+        };
+        let expected: Vec<f32> = (0..8u32)
+            .map(|p| if corners.contains(&p) { 1.0 } else { 0.0 })
+            .collect();
+        // A mover with no weight is given a painted one, then it is set:
+        // a step each.
+        assert!(r.scene.weight_tree(mover).is_empty());
+        let steps = r.steps();
+        r.tap("weight:Body_matrix");
+        r.frame();
+        assert_eq!(r.steps(), steps + 2);
+        assert_eq!(
+            r.last(),
+            format!("Weight Body_matrix by cap, {} points", corners.len())
+        );
+        let tree = r.scene.weight_tree(mover);
+        assert_eq!(tree.len(), 1);
+        let node = tree[0].prim;
+        assert_eq!(
+            r.scene.weight_field(mover, Some(node)),
+            Some(expected.clone())
+        );
+        // With the weight there, another subset sets it as one step, and
+        // an undo puts it back.
+        r.add("point", "ends");
+        r.tap("invert");
+        let steps = r.steps();
+        r.tap("weight:Body_matrix");
+        r.frame();
+        assert_eq!(r.steps(), steps + 1);
+        assert_eq!(r.scene.weight_field(mover, Some(node)), Some(vec![1.0; 8]));
+        r.undo();
+        assert_eq!(r.scene.weight_field(mover, Some(node)), Some(expected));
+        // A weight of more than one painted weight is left to the Weights
+        // panel.
+        r.scene
+            .apply(&Transaction {
+                label: "Add sphere".into(),
+                commands: vec![Command::Weight {
+                    mover,
+                    node: Some(node),
+                    edit: WeightEdit::Add("sphere".into()),
+                }],
+            })
+            .unwrap();
+        r.frame();
+        let steps = r.steps();
+        r.tap("weight:Body_matrix");
+        r.frame();
+        assert_eq!(r.steps(), steps);
+        assert!(r.says("said=Body_matrix_has_more_than_one_painted_weight:_set_it_in_Weights"));
     }
 
     impl Rig {
