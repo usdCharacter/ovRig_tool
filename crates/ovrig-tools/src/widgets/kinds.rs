@@ -551,8 +551,9 @@ pub fn draw(
             let on = lit.is_some() && (handle.is_none() || *handle == lit);
             (if on || chosen { lift(colour) } else { colour }, on)
         }
-        // Solid, so a line's joints do not show where they overlap.
-        Tint::Track => (Rgba::new(0.17, 0.18, 0.2, colour.a), false),
+        // Solid, so the joints of a line do not show, and light enough to
+        // see on the empty viewport.
+        Tint::Track => (Rgba::new(0.4, 0.42, 0.46, colour.a), false),
         Tint::Core => (Rgba::new(0.08, 0.09, 0.1, colour.a), false),
         Tint::Text => (theme::TEXT, false),
     };
