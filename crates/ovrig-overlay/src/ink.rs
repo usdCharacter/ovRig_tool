@@ -19,6 +19,9 @@ pub const DIM: Rgba = Rgba::new(0.58, 0.6, 0.66, 1.0);
 /// What is said quietly over the scene: lighter than [`DIM`], to read at
 /// arm's length over bright skin.
 pub const SOFT: Rgba = Rgba::new(0.78, 0.8, 0.84, 1.0);
+/// The dark body behind words and icons on glass, so they read over bright
+/// skin.
+pub const BODY: Rgba = Rgba::new(0.05, 0.06, 0.08, 1.0);
 /// What is hardly said.
 pub const FAINT: Rgba = Rgba::new(0.58, 0.6, 0.66, 0.45);
 /// A keyed value.
@@ -161,20 +164,77 @@ impl Ink<'_> {
         if self.alpha <= 0.01 {
             return;
         }
-        let (first, count, [x0, y0, x1, y1]) = self.lay(points);
+        let (first, count, to) = self.lay(points);
         if count > 2 {
-            self.list.prims.push(Prim {
-                kind: PrimKind::Polygon,
-                bounds: [x0, y0, x1 - x0, y1 - y0],
-                radius_or_width: 1.0,
-                extra: 0.0,
-                fill: faded(fill, self.alpha),
-                stroke: NONE,
-                first,
-                count,
-                layer: self.layer,
-            });
+            self.outline(first as usize, count as usize, to, fill);
         }
+    }
+
+    /// A line laid as one shape, so where its pieces meet a see-through
+    /// colour is no darker. One that ends where it began is a loop.
+    pub fn ribbon(&mut self, points: impl IntoIterator<Item = Vec2>, width: f32, colour: Rgba) {
+        if self.alpha <= 0.01 {
+            return;
+        }
+        let (first, count, _) = self.lay(points);
+        let (first, count) = (first as usize, count as usize);
+        if count > 1 {
+            // Out along one side and back along the other, from the line
+            // just laid, which then makes way for them.
+            let start = first * 2;
+            let at = |list: &DrawList, n: usize| {
+                Vec2::new(list.points[start + 2 * n], list.points[start + 2 * n + 1])
+            };
+            let last = count - 1;
+            let ends = at(self.list, 0).distance(at(self.list, last));
+            let looped = count > 3 && ends < 0.01;
+            for step in 0..count * 2 {
+                let (n, side) = if step < count {
+                    (step, 0.5)
+                } else {
+                    (2 * count - 1 - step, -0.5)
+                };
+                let before = match n {
+                    0 if looped => last - 1,
+                    0 => 0,
+                    _ => n - 1,
+                };
+                let after = match n {
+                    _ if n < last => n + 1,
+                    _ if looped => 1,
+                    _ => last,
+                };
+                let way = at(self.list, after) - at(self.list, before);
+                let by = side * width / way.length().max(1e-6);
+                let p = at(self.list, n);
+                self.list
+                    .points
+                    .extend([p.x - way.y * by, p.y + way.x * by]);
+            }
+            self.list.points.drain(start..start + 2 * count);
+            let (mut lo, mut hi) = (at(self.list, 0), at(self.list, 0));
+            for n in 1..count * 2 {
+                let p = at(self.list, n);
+                lo = Vec2::new(lo.x.min(p.x), lo.y.min(p.y));
+                hi = Vec2::new(hi.x.max(p.x), hi.y.max(p.y));
+            }
+            self.outline(first, count * 2, [lo.x, lo.y, hi.x, hi.y], colour);
+        }
+    }
+
+    /// Fills what points already in the list go round.
+    fn outline(&mut self, first: usize, count: usize, [x0, y0, x1, y1]: [f32; 4], fill: Rgba) {
+        self.list.prims.push(Prim {
+            kind: PrimKind::Polygon,
+            bounds: [x0, y0, x1 - x0, y1 - y0],
+            radius_or_width: 1.0,
+            extra: 0.0,
+            fill: faded(fill, self.alpha),
+            stroke: NONE,
+            first: first as u32,
+            count: count as u32,
+            layer: self.layer,
+        });
     }
 
     /// Adds points to the list: where they start, how many, and the box
@@ -262,6 +322,28 @@ impl Ink<'_> {
         }
     }
 
+    /// A pill of glass dark enough inside to read words on over bright
+    /// skin.
+    pub fn dark_glass(&mut self, rect: Rect, radius: f32) {
+        self.glass(rect, radius, &theme::GLASS_PILL);
+        self.rect(inset(rect, 1.0), radius - 1.0, faded(BODY, 0.7), NONE);
+    }
+
+    /// A pill of glass lit with the accent, dark enough to read words on.
+    pub fn lit_glass(&mut self, rect: Rect, radius: f32) {
+        self.glass(rect, radius, &theme::GLASS_LIT);
+        let inside = inset(rect, 1.5);
+        self.rect(inside, radius - 1.5, faded(BODY, 0.78), NONE);
+        self.rect(inside, radius - 1.5, faded(ACTIVE, 0.3), NONE);
+    }
+
+    /// A bead of glass lit with the accent.
+    pub fn lit_bead(&mut self, centre: Vec2, radius: f32) {
+        let across = radius * 2.0;
+        let rect = Rect::from_xywh(centre.x - radius, centre.y - radius, across, across);
+        self.lit_glass(rect, radius);
+    }
+
     /// A bead of glass.
     pub fn bead(&mut self, centre: Vec2, radius: f32, glass: &Glass) {
         let across = radius * 2.0;
@@ -297,7 +379,7 @@ impl Ink<'_> {
     pub fn plate(&mut self, at: Vec2, size: f32, colour: Rgba, text: &str) {
         let wide = plate_width(text, size);
         let rect = Rect::from_xywh(at.x - wide * 0.5, at.y - 10.0, wide, 20.0);
-        self.glass(rect, 10.0, &theme::GLASS_PILL);
+        self.dark_glass(rect, 10.0);
         self.text_about(Vec2::new(at.x + 1.0, at.y + 1.0), size, theme::HALO, text);
         self.text_about(at, size, colour, text);
     }
@@ -666,6 +748,32 @@ mod tests {
             .map(|p| [p.bounds[0].round(), p.bounds[1].round()])
             .collect();
         assert_eq!(ends, [[50.0, 30.0], [70.0, 50.0]]);
+    }
+
+    #[test]
+    fn a_ribbon_is_one_shape_as_wide_as_asked_and_a_loop_has_no_ends() {
+        let mut list = DrawList::default();
+        let mut pen = Ink {
+            list: &mut list,
+            alpha: 1.0,
+            layer: 0,
+        };
+        pen.path([Vec2::new(0.0, 0.0), Vec2::new(9.0, 9.0)], 1.0, TEXT);
+        let flat = [0.0, 10.0, 20.0].map(|x| Vec2::new(x, 5.0));
+        pen.ribbon(flat, 4.0, TEXT);
+        let square = [(0.0, 0.0), (8.0, 0.0), (8.0, 8.0), (0.0, 8.0), (0.0, 0.0)];
+        pen.ribbon(square.map(|(x, y)| Vec2::new(x, y)), 2.0, TEXT);
+        pen.ribbon([Vec2::new(1.0, 1.0)], 2.0, TEXT);
+        let line = list.prims[1];
+        assert_eq!(
+            (line.kind, line.first, line.count),
+            (PrimKind::Polygon, 2, 6)
+        );
+        assert_eq!(line.bounds, [0.0, 3.0, 20.0, 4.0]);
+        let ring = list.prims[2];
+        assert_eq!((ring.first, ring.count), (8, 10));
+        let end = |n: usize| &list.points[2 * (8 + n)..2 * (8 + n) + 2];
+        assert_eq!((end(0), end(5)), (end(4), end(9)), "its ends meet");
     }
 
     #[test]

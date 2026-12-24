@@ -38,6 +38,14 @@ impl Spring {
         self
     }
 
+    /// The spring slack: it swings past and back a few times before it
+    /// rests, as a limb let go of does.
+    pub fn slack(mut self) -> Spring {
+        self.pull = 13.0;
+        self.damping = 0.28;
+        self
+    }
+
     /// Sets where it is going.
     pub fn aim(&mut self, to: f32) {
         self.to = to;
@@ -98,6 +106,8 @@ mod tests {
         assert!(most <= 1.0001 && plain.still() && plain.at == 1.0);
         let (most, lively) = run(Spring::new(0.0).lively());
         assert!(most > 1.03 && lively.still(), "{most}");
+        let (most, slack) = run(Spring::new(0.0).slack());
+        assert!(most > 1.3 && !slack.still(), "{most}");
     }
 
     #[test]
