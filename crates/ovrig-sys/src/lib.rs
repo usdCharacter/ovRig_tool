@@ -942,6 +942,16 @@ pub struct ovrig_sculpt_reach_t {
     pub rim_count: u32,
 }
 
+/// `ovrig_skin_rows_t`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct ovrig_skin_rows_t {
+    pub point_count: u32,
+    pub slots: u32,
+    pub influences: *const i32,
+    pub weights: *const f32,
+}
+
 /// `ovrig_brush_t`. `kind` and `distance` are C enums: int-sized.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
@@ -2470,6 +2480,11 @@ extern "C" {
         out_values: *mut *const f32,
         out_count: *mut u32,
     ) -> ovrig_status_t;
+    pub fn ovrig_sculpt_skin(
+        sculpt: *const ovrig_sculpt_t,
+        out_rows: *mut ovrig_skin_rows_t,
+    ) -> ovrig_status_t;
+    pub fn ovrig_sculpt_aim(sculpt: *mut ovrig_sculpt_t, influence: u32) -> ovrig_status_t;
     pub fn ovrig_sculpt_cast(
         sculpt: *const ovrig_sculpt_t,
         origin: *const f64,

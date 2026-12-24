@@ -7,13 +7,82 @@ use crate::sculpt::Sculpt;
 use ovrig_types::math::{self, Vec3};
 use ovrig_types::{
     Brush, BrushDistance, BrushKind, BrushSample, Error, MeshHit, MeshTopology, PathId, Result,
-    SculptChange, SculptHit, SculptInfo, SculptStroke, SculptTarget, Status, SurfaceReach,
+    SculptChange, SculptHit, SculptInfo, SculptStroke, SculptTarget, SkinRows, Status,
+    SurfaceReach,
 };
 use std::any::Any;
 use std::sync::{Arc, Mutex};
 
 /// The hit a test has put under every ray, shared with the scene.
 pub(crate) type Under = Arc<Mutex<Option<MeshHit>>>;
+
+/// The skin an influence is of: rows of `slots`.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Table {
+    pub(crate) slots: usize,
+    /// How many influences the skin has.
+    pub(crate) many: u32,
+    pub(crate) influences: Vec<i32>,
+    pub(crate) weights: Vec<f32>,
+}
+
+impl Table {
+    fn row(&self, point: usize) -> std::ops::Range<usize> {
+        point * self.slots..(point + 1) * self.slots
+    }
+
+    fn weight(&self, point: usize, influence: u32) -> f32 {
+        self.row(point)
+            .filter(|k| self.influences[*k] == influence as i32)
+            .map(|k| self.weights[k])
+            .sum()
+    }
+
+    /// A slot more a point, if one has no room for an influence.
+    fn make_room(&mut self, influence: u32) {
+        let full = |mut row: std::ops::Range<usize>| {
+            !row.any(|k| self.influences[k] == influence as i32 || self.weights[k] <= 0.0)
+        };
+        let points = self.weights.len() / self.slots.max(1);
+        if !(0..points).any(|p| full(self.row(p))) {
+            return;
+        }
+        self.weights = (self.weights.chunks(self.slots))
+            .flat_map(|row| row.iter().copied().chain([0.0]))
+            .collect();
+        self.influences = (self.influences.chunks(self.slots))
+            .flat_map(|row| row.iter().copied().chain([0]))
+            .collect();
+        self.slots += 1;
+    }
+
+    /// Gives a point's influence a weight, over the row as it was when the
+    /// stroke began, and says what it came to.
+    fn give(&mut self, was: &Table, point: usize, influence: u32, to: f32, share: bool) -> f32 {
+        let row = self.row(point);
+        self.influences[row.clone()].copy_from_slice(&was.influences[row.clone()]);
+        self.weights[row.clone()].copy_from_slice(&was.weights[row.clone()]);
+        let mine = |k: &usize| self.influences[*k] == influence as i32;
+        let others: f32 = (row.clone().filter(|k| !mine(k)))
+            .map(|k| self.weights[k])
+            .sum();
+        // A point's only influence keeps it whole.
+        let to = if share && others <= 1e-6 { 1.0 } else { to };
+        let slot = row
+            .clone()
+            .find(mine)
+            .or_else(|| row.clone().find(|k| self.weights[*k] <= 0.0));
+        for k in row {
+            if Some(k) == slot {
+                self.influences[k] = influence as i32;
+                self.weights[k] = to;
+            } else if share && others > 1e-6 {
+                self.weights[k] *= (1.0 - to) / others;
+            }
+        }
+        to
+    }
+}
 
 #[derive(Debug, Default)]
 struct Stroke {
@@ -27,6 +96,7 @@ struct Stroke {
     /// The most each point has been reached with.
     coat: Vec<f32>,
     before: Vec<f32>,
+    skin: Table,
     dabs: u32,
 }
 
@@ -40,8 +110,8 @@ pub(crate) struct NullSculpt {
     pub(crate) at: Vec3,
     /// A weight a point; empty for a target that is the points.
     pub(crate) field: Vec<f32>,
-    /// What a point's other influences have on it.
-    pub(crate) others: Vec<f32>,
+    /// An influence's skin.
+    pub(crate) skin: Option<Table>,
     /// A demo mesh: a ribbon along x, under every ray or none.
     pub(crate) under: Option<Under>,
     pub(crate) ready: bool,
@@ -69,7 +139,7 @@ impl NullSculpt {
             places,
             at,
             field: Vec::new(),
-            others: Vec::new(),
+            skin: None,
             under: None,
             ready: false,
             stroke: None,
@@ -83,6 +153,18 @@ impl NullSculpt {
         let ready = self.ready;
         *self = fresh;
         self.ready = ready;
+    }
+
+    /// Reads the influence's weights out of the skin.
+    pub(crate) fn take_influence(&mut self) {
+        if let (Some(skin), SculptTarget::Influence { influence, .. }) =
+            (&mut self.skin, self.target)
+        {
+            skin.make_room(influence);
+            self.field = (0..self.places.len() / 3)
+                .map(|p| skin.weight(p, influence))
+                .collect();
+        }
     }
 
     pub(crate) fn stroking(&self) -> bool {
@@ -205,9 +287,13 @@ impl NullSculpt {
                     _ => before[at] + brush.value * w,
                 }
             };
-            // A point's only influence keeps it whole.
-            let sole = brush.normalise && self.others.get(at).is_some_and(|o| *o <= 1e-6);
-            self.field[at] = if sole { 1.0 } else { value.clamp(0.0, 1.0) };
+            let value = value.clamp(0.0, 1.0);
+            self.field[at] = match (&mut self.skin, self.target) {
+                (Some(skin), SculptTarget::Influence { influence, .. }) => {
+                    skin.give(&stroke.skin, at, influence, value, brush.normalise)
+                }
+                _ => value,
+            };
             self.out.0.push(i);
         }
     }
@@ -278,6 +364,29 @@ impl Sculpt for NullSculpt {
         } else {
             &self.field
         }
+    }
+
+    fn skin(&self) -> Option<SkinRows<'_>> {
+        self.skin.as_ref().map(|skin| SkinRows {
+            slots: skin.slots as u32,
+            influences: &skin.influences,
+            weights: &skin.weights,
+        })
+    }
+
+    fn aim(&mut self, influence: u32) -> Result<()> {
+        if !self.ready || self.stroking() {
+            return Err(refused("not between strokes"));
+        }
+        let SculptTarget::Influence { influence: on, .. } = &mut self.target else {
+            return Err(refused("it is of no skin"));
+        };
+        if !(self.skin.as_ref()).is_some_and(|skin| influence < skin.many) {
+            return Err(Error::new(Status::NotFound, "no such influence"));
+        }
+        *on = influence;
+        self.take_influence();
+        Ok(())
     }
 
     fn cast(&self, origin: Vec3, direction: Vec3) -> Option<SculptHit> {
@@ -364,6 +473,7 @@ impl Sculpt for NullSculpt {
             brush: Some(brush.clone()),
             coat: vec![0.0; self.places.len() / 3],
             before: self.values().to_vec(),
+            skin: self.skin.clone().unwrap_or_default(),
             ..Stroke::default()
         });
         Ok(())
@@ -427,7 +537,7 @@ impl Sculpt for NullSculpt {
             points: Vec::new(),
             before: Vec::new(),
             after: Vec::new(),
-            normalise: stroke.brush.is_some_and(|b| b.normalise) && !self.others.is_empty(),
+            normalise: stroke.brush.is_some_and(|b| b.normalise) && self.skin.is_some(),
             dabs: stroke.dabs,
             seconds: 0.0,
         };
@@ -455,6 +565,9 @@ impl Sculpt for NullSculpt {
             self.places = stroke.before;
         } else {
             self.field = stroke.before;
+            if let Some(skin) = &mut self.skin {
+                *skin = stroke.skin;
+            }
         }
         Ok(self.answer())
     }
