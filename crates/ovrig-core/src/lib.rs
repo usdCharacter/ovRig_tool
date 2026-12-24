@@ -683,6 +683,49 @@ impl Undocked {
     }
 }
 
+/// Which entries of an array a tool has changed of late, by the stamps it
+/// gave the array, so that a frame passes on those and not a mesh's million.
+/// One that has seen neither stamp is told nothing and takes the whole.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Touched {
+    /// The stamp the first entries were changed from.
+    from: u64,
+    /// The stamp after each change, and where the entries after it start.
+    marks: Vec<(u64, usize)>,
+    entries: Vec<u32>,
+}
+
+impl Touched {
+    /// More entries than this are not worth telling apart.
+    const MOST: usize = 1 << 18;
+
+    /// Notes that these entries, and no others, changed between two stamps.
+    pub fn note(&mut self, from: u64, to: u64, entries: &[u32]) {
+        let last = self.marks.last().map(|(stamp, _)| *stamp);
+        if last != Some(from) || self.entries.len() + entries.len() > Touched::MOST {
+            self.marks.clear();
+            self.entries.clear();
+            self.from = from;
+        }
+        self.entries.extend_from_slice(entries);
+        self.marks.push((to, self.entries.len()));
+    }
+
+    /// The entries that changed between when the array had `stamp` and
+    /// `now`, the one it has, some more than once. `None` when that is not
+    /// known.
+    pub fn since(&self, stamp: u64, now: u64) -> Option<&[u32]> {
+        if self.marks.last()?.0 != now {
+            return None;
+        }
+        if stamp == self.from {
+            return Some(&self.entries);
+        }
+        let (_, start) = self.marks.iter().rev().find(|(s, _)| *s == stamp)?;
+        Some(&self.entries[*start..])
+    }
+}
+
 /// A weight field drawn on a mesh: what the viewport's heat mesh shows.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Heat {
@@ -696,6 +739,8 @@ pub struct Heat {
     /// Bumped whenever the colours change; the viewport sends them to the
     /// renderer only then.
     pub stamp: u64,
+    /// The colours that changed from stamp to stamp, where the tool says.
+    pub touched: Touched,
     /// The workspace it is drawn in; it is put away in any other.
     pub workspace: WorkspaceId,
 }
@@ -712,6 +757,8 @@ pub struct LivePoints {
     /// Bumped whenever a point moves; the viewport sends them to the
     /// renderer only then.
     pub stamp: u64,
+    /// The points that moved from stamp to stamp, where the tool says.
+    pub touched: Touched,
 }
 
 /// What is held ahead of the stage while a property is dragged. The viewport
@@ -1253,5 +1300,26 @@ mod tests {
         assert_eq!(session.time(), 1.0);
         session.set_time(100.0);
         assert_eq!(session.time(), 24.0);
+    }
+
+    #[test]
+    fn what_changed_is_told_from_a_stamp_that_was_seen_and_no_other() {
+        let mut touched = Touched::default();
+        assert_eq!(touched.since(0, 0), None);
+        touched.note(3, 4, &[7, 8]);
+        touched.note(4, 5, &[9]);
+        assert_eq!(touched.since(3, 5), Some(&[7, 8, 9][..]));
+        assert_eq!(touched.since(4, 5), Some(&[9][..]));
+        assert_eq!(touched.since(5, 5), Some(&[][..]));
+        assert_eq!(touched.since(2, 5), None);
+        assert_eq!(touched.since(5, 6), None, "it was changed and not told");
+        // The whole array was replaced between: nothing older is known.
+        touched.note(9, 10, &[1]);
+        assert_eq!(touched.since(5, 10), None);
+        assert_eq!(touched.since(9, 10), Some(&[1][..]));
+        let many: Vec<u32> = (0..Touched::MOST as u32).collect();
+        touched.note(10, 11, &many);
+        assert_eq!(touched.since(9, 11), None);
+        assert_eq!(touched.since(10, 11).map(<[u32]>::len), Some(many.len()));
     }
 }

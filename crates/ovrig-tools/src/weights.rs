@@ -1070,6 +1070,7 @@ impl Weights {
             colors,
             per_face: false,
             stamp: self.stamp,
+            touched: Default::default(),
             workspace: WORKSPACE,
         });
     }

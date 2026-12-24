@@ -31,7 +31,46 @@ pub struct Solid {
 #[derive(Clone, Debug, Default)]
 pub struct Solids {
     kept: Vec<(Solid, Vec<[f32; 3]>)>,
+    /// The triangles about each point of the mesh last bent.
+    about: Option<(Arc<Vec<[u32; 3]>>, About)>,
     changes: u64,
+}
+
+/// The triangles about each point, one point's after another's.
+#[derive(Clone, Debug)]
+struct About {
+    starts: Vec<u32>,
+    triangles: Vec<u32>,
+}
+
+impl About {
+    fn new(triangles: &[[u32; 3]], points: usize) -> About {
+        let mut starts = vec![0u32; points + 1];
+        for i in triangles.iter().flatten() {
+            starts[*i as usize + 1] += 1;
+        }
+        for i in 0..points {
+            starts[i + 1] += starts[i];
+        }
+        let mut next = starts.clone();
+        let mut about = vec![0; triangles.len() * 3];
+        for (t, corners) in triangles.iter().enumerate() {
+            for i in corners {
+                let slot = &mut next[*i as usize];
+                about[*slot as usize] = t as u32;
+                *slot += 1;
+            }
+        }
+        About {
+            starts,
+            triangles: about,
+        }
+    }
+
+    fn of(&self, point: u32) -> &[u32] {
+        let at = point as usize;
+        &self.triangles[self.starts[at] as usize..self.starts[at + 1] as usize]
+    }
 }
 
 type V3 = [f32; 3];
@@ -159,6 +198,48 @@ impl Solids {
             };
             self.kept.push(entry);
         }
+    }
+
+    /// Moves some points of a mesh, at the cost of the faces about them.
+    /// Returns false for a mesh or a point there is none of.
+    pub fn bend(&mut self, index: usize, points: &[u32], to: &[V3]) -> bool {
+        let Some((solid, normals)) = self.kept.get_mut(index) else {
+            return false;
+        };
+        let count = normals.len();
+        if points.len() != to.len() || points.iter().any(|i| *i as usize >= count) {
+            return false;
+        }
+        if !matches!(&self.about, Some((of, _)) if Arc::ptr_eq(of, &solid.triangles)) {
+            let about = About::new(&solid.triangles, count);
+            self.about = Some((solid.triangles.clone(), about));
+        }
+        let Some((_, about)) = &self.about else {
+            return false;
+        };
+        let mut due: Vec<u32> = points.iter().flat_map(|i| about.of(*i)).copied().collect();
+        due.sort_unstable();
+        due.dedup();
+        let places = Arc::make_mut(&mut solid.points);
+        let mut add = |places: &[f32], sign: f32| {
+            for t in &due {
+                let t = solid.triangles[*t as usize];
+                let [a, b, c] = t.map(|i| point(places, i));
+                let n = cross(sub(b, a), sub(c, a));
+                for i in t {
+                    for (sum, n) in normals[i as usize].iter_mut().zip(n) {
+                        *sum += n * sign;
+                    }
+                }
+            }
+        };
+        add(places, -1.0);
+        for (i, to) in points.iter().zip(to) {
+            places[*i as usize * 3..][..3].copy_from_slice(to);
+        }
+        add(places, 1.0);
+        self.changes += 1;
+        true
     }
 
     /// How many times the meshes have been other than the frame before's.
@@ -521,6 +602,24 @@ mod tests {
         for (a, b) in solids.kept[0].1.iter().zip(&whole) {
             assert!((0..3).all(|k| (a[k] - b[k]).abs() < 1e-5), "{a:?} {b:?}");
         }
+    }
+
+    #[test]
+    fn bending_some_points_leaves_what_handing_over_the_whole_would() {
+        let still = sheet(0.0, [1.0; 3]);
+        let mut solids = Solids::default();
+        solids.set(std::slice::from_ref(&still));
+        let first = solids.changes();
+        assert!(!solids.bend(1, &[0], &[[0.0; 3]]) && !solids.bend(0, &[9], &[[0.0; 3]]));
+        assert_eq!(solids.changes(), first);
+        assert!(solids.bend(0, &[0, 2], &[[-1.0, -1.0, 0.7], [1.0, 1.0, 1.4]]));
+        assert_eq!(solids.changes(), first + 1);
+        let (bent, found) = &solids.kept[0];
+        assert_eq!((bent.points[2], bent.points[8]), (0.7, 1.4));
+        for (a, b) in found.iter().zip(&normals(bent)) {
+            assert!((0..3).all(|k| (a[k] - b[k]).abs() < 1e-5), "{a:?} {b:?}");
+        }
+        assert_eq!(still.points[2], 0.0, "the one handed over is its owner's");
     }
 
     fn sheet(z: f32, colour: V3) -> Solid {

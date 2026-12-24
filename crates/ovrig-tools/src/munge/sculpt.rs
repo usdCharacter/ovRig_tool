@@ -386,6 +386,7 @@ impl Sculpt {
             mesh: self.mesh,
             points,
             stamp: self.stamp,
+            touched: Default::default(),
         });
         self.over = Some(met);
         self.stroke = Some(Stroke {
@@ -608,6 +609,7 @@ impl Sculpt {
             mesh: self.mesh,
             points: shown.to_vec(),
             stamp: 0,
+            touched: Default::default(),
         });
         for (i, before) in self.laid.drain(..) {
             let slot = i as usize * 3;

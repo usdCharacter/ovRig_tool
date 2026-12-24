@@ -225,6 +225,19 @@ pub trait Renderer {
     fn write_points(&mut self, _points: &[(PathId, &[f32])]) -> Result<()> {
         Ok(())
     }
+    /// As [`Renderer::write_colors`] for one prim of which only the colours
+    /// `changed` names are others than when it was last written. A renderer
+    /// that cannot take a part of an array is given the whole.
+    fn write_colors_at(&mut self, prim: PathId, colors: &[f32], changed: &[u32]) -> Result<()> {
+        let _ = changed;
+        self.write_colors(&[(prim, colors)])
+    }
+    /// As [`Renderer::write_points`] for one prim of which only the points
+    /// `changed` names have moved since it was last written.
+    fn write_points_at(&mut self, prim: PathId, points: &[f32], changed: &[u32]) -> Result<()> {
+        let _ = changed;
+        self.write_points(&[(prim, points)])
+    }
     /// Places bound prims in the world outside a pose.
     fn write_xforms(&mut self, _xforms: &[(PathId, Matrix4)]) -> Result<()> {
         Ok(())
@@ -250,6 +263,13 @@ pub trait Renderer {
     /// [takes them](Renderer::takes_solids).
     fn set_solids(&mut self, _solids: &[Solid]) -> Result<()> {
         Ok(())
+    }
+    /// Moves some points of the `index`th mesh of [`Renderer::set_solids`]'
+    /// last: `to` holds each one's place in the world. False when it has to
+    /// be handed the meshes for that.
+    fn bend_solid(&mut self, index: usize, points: &[u32], to: &[[f32; 3]]) -> Result<bool> {
+        let _ = (index, points, to);
+        Ok(false)
     }
     /// Authored prims changed; reload them.
     fn notify_edits(&mut self, prim_paths: &[String], structural: bool) -> Result<()>;
@@ -363,6 +383,8 @@ pub struct NullRenderer {
     pub colors: Vec<f32>,
     /// Writes outside a pose: colours, points, placements.
     pub writes: (u64, u64, u64),
+    /// How many writes, and moves of a mesh's points, were of a part of it.
+    pub partial: u64,
     /// The numbers of each value held over the stage, by prim and name.
     pub values: BTreeMap<(PathId, String), Vec<f64>>,
     solids: raster::solid::Solids,
@@ -439,6 +461,19 @@ impl Renderer for NullRenderer {
         Ok(())
     }
 
+    fn write_colors_at(&mut self, prim: PathId, colors: &[f32], changed: &[u32]) -> Result<()> {
+        if self.colors.len() != colors.len() {
+            return self.write_colors(&[(prim, colors)]);
+        }
+        for i in changed {
+            let at = *i as usize * 3;
+            self.colors[at..at + 3].copy_from_slice(&colors[at..at + 3]);
+        }
+        self.writes.0 += 1;
+        self.partial += 1;
+        Ok(())
+    }
+
     fn write_xforms(&mut self, _xforms: &[(PathId, Matrix4)]) -> Result<()> {
         self.writes.2 += 1;
         Ok(())
@@ -494,6 +529,12 @@ impl Renderer for NullRenderer {
     fn set_solids(&mut self, solids: &[Solid]) -> Result<()> {
         self.solids.set(solids);
         Ok(())
+    }
+
+    fn bend_solid(&mut self, index: usize, points: &[u32], to: &[[f32; 3]]) -> Result<bool> {
+        let bent = self.solids.bend(index, points, to);
+        self.partial += u64::from(bent);
+        Ok(bent)
     }
 
     fn notify_edits(&mut self, _prim_paths: &[String], _structural: bool) -> Result<()> {

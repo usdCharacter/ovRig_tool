@@ -1147,9 +1147,12 @@ impl Viewport {
     /// renderer has, from where the camera now is, under what the tools have
     /// drawn of what the scene last said. Nothing is asked of the scene, and
     /// what needs it (a pick, a change to pass on) waits for the next
-    /// [`Viewport::frame`].
+    /// [`Viewport::frame`]. A stroke that goes on without the scene is seen
+    /// to: its points and colours are the session's.
     pub fn still(&mut self, session: &mut Session) -> Result<()> {
         self.turn(session);
+        self.heat.still(session, self.renderer.as_mut())?;
+        self.live.still(&session.live, self.renderer.as_mut())?;
         let before = self.view.camera;
         self.compose(session)?;
         self.looked_away |= self.view.camera != before;

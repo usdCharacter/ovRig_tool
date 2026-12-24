@@ -18,7 +18,7 @@
 //! A renderer with no stage at all ([`Renderer::takes_solids`]) is handed
 //! every drawn mesh the same way.
 
-use ovrig_core::{Live, LiveValue, Session};
+use ovrig_core::{Live, LivePoints, LiveValue, Session};
 use ovrig_render::{Renderer, Solid, ValueWrite};
 use ovrig_scene::Scene;
 use ovrig_types::math::{self, Vec3};
@@ -238,7 +238,7 @@ impl LiveScene {
             }
             if let Some(held) = &live.points {
                 Self::bind(scene, renderer, bound, held.mesh)?;
-                renderer.write_points(&[(held.mesh, held.points.as_slice())])?;
+                Self::carry(renderer, held, before)?;
             }
         }
         if live.worlds != self.worlds {
@@ -255,6 +255,76 @@ impl LiveScene {
                 renderer.write_xforms(&live.worlds)?;
             }
         }
+        Ok(())
+    }
+
+    /// Hands over the points a hand has, or the ones it has moved since
+    /// `before`, the mesh and the stamp last handed over.
+    fn carry(
+        renderer: &mut dyn Renderer,
+        held: &LivePoints,
+        before: Option<(PathId, u64)>,
+    ) -> Result<()> {
+        let seen = before.filter(|(mesh, _)| *mesh == held.mesh);
+        match seen.and_then(|(_, stamp)| held.touched.since(stamp, held.stamp)) {
+            Some(moved) => renderer.write_points_at(held.mesh, &held.points, moved),
+            None => renderer.write_points(&[(held.mesh, held.points.as_slice())]),
+        }
+    }
+
+    /// Moves the points a hand has moved since the last frame in a renderer
+    /// that is handed its meshes, if nothing else about those has changed.
+    /// Returns whether it did.
+    fn bend(&mut self, live: &Live, renderer: &mut dyn Renderer) -> Result<bool> {
+        let (Some(held), Some((mesh, stamp))) = (&live.points, self.points) else {
+            return Ok(false);
+        };
+        let Some(moved) = held
+            .touched
+            .since(stamp, held.stamp)
+            .filter(|_| mesh == held.mesh)
+        else {
+            return Ok(false);
+        };
+        // A mesh that is itself being placed is somewhere else.
+        let placed = live.worlds.iter().any(|(prim, _)| *prim == mesh);
+        let Some(index) = self.kept.iter().position(|k| k.mesh == mesh && !placed) else {
+            return Ok(false);
+        };
+        let world = self.kept[index].world;
+        let to: Vec<[f32; 3]> = moved
+            .iter()
+            .map(|i| {
+                let at = *i as usize * 3;
+                let p = [held.points[at], held.points[at + 1], held.points[at + 2]];
+                math::transform_point(&world, p.map(f64::from)).map(|v| v as f32)
+            })
+            .collect();
+        let bent = renderer.bend_solid(index, moved, &to)?;
+        if bent {
+            self.points = Some((mesh, held.stamp));
+        }
+        Ok(bent)
+    }
+
+    /// What of [`LiveScene::update`] needs no scene: more points moved on a
+    /// mesh the renderer already has from a hand. Anything else waits for
+    /// the scene to be back.
+    pub(crate) fn still(&mut self, live: &Live, renderer: &mut dyn Renderer) -> Result<()> {
+        let Some(held) = &live.points else {
+            return Ok(());
+        };
+        let before = self.points;
+        if before.map(|(mesh, _)| mesh) != Some(held.mesh)
+            || before.map(|b| b.1) == Some(held.stamp)
+        {
+            return Ok(());
+        }
+        if renderer.takes_solids() {
+            return self.bend(live, renderer).map(|_| ());
+        }
+        Self::carry(renderer, held, before)?;
+        self.points = Some((held.mesh, held.stamp));
         Ok(())
     }
 
@@ -411,6 +481,9 @@ impl LiveScene {
         if !read && !valued && points == self.points && live.worlds == self.worlds {
             return Ok(());
         }
+        if !read && !valued && live.worlds == self.worlds && self.bend(live, renderer)? {
+            return Ok(());
+        }
         self.points = points;
         self.worlds.clone_from(&live.worlds);
         let shown: Vec<Solid> = self
@@ -540,7 +613,7 @@ fn triangles(counts: &[u32], indices: &[u32]) -> Vec<[u32; 3]> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ovrig_core::{Command, LivePoints, Transaction};
+    use ovrig_core::{Command, Transaction};
     use ovrig_render::NullRenderer;
     use ovrig_scene::NullScene;
     use ovrig_types::MeshTopology;
@@ -672,6 +745,7 @@ mod tests {
             mesh,
             points: pulled.clone(),
             stamp: 1,
+            touched: Default::default(),
         });
         step(&session, &mut renderer);
         step(&session, &mut renderer);
@@ -853,6 +927,7 @@ mod tests {
             mesh,
             points: vec![6.0; 9],
             stamp: 1,
+            touched: Default::default(),
         });
         live.update(
             &mut scene,
@@ -903,5 +978,45 @@ mod tests {
             vec![[0, 1, 2], [2, 1, 3], [2, 3, 4]]
         );
         assert!(triangles(&[4], &[0, 1]).is_empty());
+    }
+
+    #[test]
+    fn a_hand_that_says_what_it_moved_moves_that_much_with_the_scene_or_without() {
+        let (mut scene, mesh, _, _) = scene();
+        let mut session = Session::new(scene.time_range());
+        let mut live = LiveScene::default();
+        let mut bound = HashSet::new();
+        let mut null = NullRenderer::new(8, 8);
+        let none = HashMap::new();
+        let mut held = LivePoints {
+            mesh,
+            points: TRIANGLE.to_vec(),
+            stamp: 1,
+            touched: Default::default(),
+        };
+        session.live.points = Some(held.clone());
+        live.still(&session.live, &mut null).unwrap();
+        assert_eq!(live.points, None, "a mesh it has not been handed waits");
+        live.update(&mut scene, &session, &mut null, &mut bound, &none, true);
+        assert_eq!((live.points, null.partial), (Some((mesh, 1)), 0));
+        let mut lift = |stamp: u64, session: &mut Session| {
+            held.points[4] += 1.0;
+            held.stamp = stamp;
+            held.touched.note(stamp - 1, stamp, &[1]);
+            session.live.points = Some(held.clone());
+        };
+        lift(2, &mut session);
+        live.update(&mut scene, &session, &mut null, &mut bound, &none, false);
+        assert_eq!((live.points, null.partial), (Some((mesh, 2)), 1));
+        lift(3, &mut session);
+        live.still(&session.live, &mut null).unwrap();
+        assert_eq!((live.points, null.partial), (Some((mesh, 3)), 2));
+        // A renderer with a stage of its own has the whole by default.
+        let mut own = OwnStage::default();
+        live.still(&session.live, &mut own).unwrap();
+        assert!(own.points.is_empty(), "it has these already");
+        lift(4, &mut session);
+        live.still(&session.live, &mut own).unwrap();
+        assert_eq!(own.points[0].1[4], TRIANGLE[4] + 3.0);
     }
 }

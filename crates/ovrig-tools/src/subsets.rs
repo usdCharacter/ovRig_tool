@@ -699,6 +699,7 @@ impl Subsets {
             colors,
             per_face: true,
             stamp: self.stamp,
+            touched: Default::default(),
             workspace: ctx.session.workspace,
         });
     }
