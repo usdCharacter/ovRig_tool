@@ -5311,14 +5311,12 @@ impl NullScene {
             }
         };
         let path = self.path_text(mesh)?;
-        let topology = self
-            .prims
-            .iter()
-            .any(|(p, _)| *p == path)
+        let solid = self.solid(mesh).is_some();
+        let there = !solid || self.prims.iter().any(|(p, _)| *p == path);
+        let topology = there
             .then(|| self.mesh_topology(mesh))
             .flatten()
             .ok_or_else(|| none("no such mesh"))?;
-        let solid = self.solid(mesh).is_some();
         let world = self.prim_world(mesh, &[]).unwrap_or(IDENTITY);
         let places: Vec<f32> = if solid {
             let points = self.intern(&format!("{path}.points"));

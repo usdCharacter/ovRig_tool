@@ -30,6 +30,7 @@ pub mod key_shift;
 mod lasso;
 pub mod layer_opinions;
 pub mod layer_stack;
+mod mesh_in_hand;
 mod mesh_loops;
 mod mesh_marks;
 pub mod munge;
