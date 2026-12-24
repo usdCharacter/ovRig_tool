@@ -271,6 +271,12 @@ pub trait Renderer {
         let _ = (index, points, to);
         Ok(false)
     }
+    /// Colours some points of a mesh of [`Renderer::set_solids`]' last that
+    /// has a colour a point, as [`Renderer::bend_solid`] moves them.
+    fn tint_solid(&mut self, index: usize, points: &[u32], to: &[[f32; 3]]) -> Result<bool> {
+        let _ = (index, points, to);
+        Ok(false)
+    }
     /// Authored prims changed; reload them.
     fn notify_edits(&mut self, prim_paths: &[String], structural: bool) -> Result<()>;
     /// Whether the renderer reads the stage with a USD of its own (ovrtx's
@@ -387,7 +393,8 @@ pub struct NullRenderer {
     pub partial: u64,
     /// The numbers of each value held over the stage, by prim and name.
     pub values: BTreeMap<(PathId, String), Vec<f64>>,
-    solids: raster::solid::Solids,
+    /// The meshes it draws.
+    pub solids: raster::solid::Solids,
     /// The meshes on their grid, and what they were drawn from: the camera
     /// and [`raster::solid::Solids::changes`].
     stood: Image,
@@ -535,6 +542,12 @@ impl Renderer for NullRenderer {
         let bent = self.solids.bend(index, points, to);
         self.partial += u64::from(bent);
         Ok(bent)
+    }
+
+    fn tint_solid(&mut self, index: usize, points: &[u32], to: &[[f32; 3]]) -> Result<bool> {
+        let tinted = self.solids.tint(index, points, to);
+        self.partial += u64::from(tinted);
+        Ok(tinted)
     }
 
     fn notify_edits(&mut self, _prim_paths: &[String], _structural: bool) -> Result<()> {

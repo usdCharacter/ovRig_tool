@@ -242,6 +242,32 @@ impl Solids {
         true
     }
 
+    /// Colours some points of a mesh that has a colour a point. Returns false
+    /// for a mesh that has not, or a point there is none of.
+    pub fn tint(&mut self, index: usize, points: &[u32], to: &[V3]) -> bool {
+        let Some((solid, normals)) = self.kept.get_mut(index) else {
+            return false;
+        };
+        let count = normals.len();
+        if solid.colours.len() != count
+            || points.len() != to.len()
+            || points.iter().any(|i| *i as usize >= count)
+        {
+            return false;
+        }
+        let colours = Arc::make_mut(&mut solid.colours);
+        for (i, to) in points.iter().zip(to) {
+            colours[*i as usize] = *to;
+        }
+        self.changes += 1;
+        true
+    }
+
+    /// The meshes, as last handed over and changed since.
+    pub fn meshes(&self) -> impl Iterator<Item = &Solid> {
+        self.kept.iter().map(|(solid, _)| solid)
+    }
+
     /// How many times the meshes have been other than the frame before's.
     /// A picture drawn at this count, of the same view, is still right.
     pub fn changes(&self) -> u64 {
@@ -620,6 +646,22 @@ mod tests {
             assert!((0..3).all(|k| (a[k] - b[k]).abs() < 1e-5), "{a:?} {b:?}");
         }
         assert_eq!(still.points[2], 0.0, "the one handed over is its owner's");
+    }
+
+    #[test]
+    fn tinting_some_points_needs_a_colour_a_point() {
+        let mut still = sheet(0.0, [1.0; 3]);
+        let mut solids = Solids::default();
+        solids.set(std::slice::from_ref(&still));
+        assert!(!solids.tint(0, &[1], &[[0.5; 3]]), "one for them all");
+        still.colours = Arc::new(vec![[1.0; 3]; 4]);
+        solids.set(std::slice::from_ref(&still));
+        let first = solids.changes();
+        assert!(!solids.tint(0, &[4], &[[0.5; 3]]) && !solids.tint(1, &[0], &[[0.5; 3]]));
+        assert!(solids.tint(0, &[1], &[[0.5; 3]]));
+        assert_eq!(solids.changes(), first + 1);
+        assert_eq!(solids.kept[0].0.colours[..2], [[1.0; 3], [0.5; 3]]);
+        assert_eq!(still.colours[1], [1.0; 3]);
     }
 
     fn sheet(z: f32, colour: V3) -> Solid {
