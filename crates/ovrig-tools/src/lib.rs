@@ -142,6 +142,15 @@ pub trait Tool {
         false
     }
 
+    /// Whether the tool has a stroke under way that a second finger takes
+    /// back when it comes within a quarter second of the drag's beginning:
+    /// the tool is sent [`Gesture::Cancel`] in place of
+    /// [`Gesture::DragEnd`]. For a brush, whose first dabs a hand about to
+    /// pinch makes by mistake. Only a finger's stroke ends so.
+    fn takes_back(&self) -> bool {
+        false
+    }
+
     /// Whether the tool takes this tap or beginning of a drag, and what
     /// comes of it, with nothing asked of the scene. The app then gives it
     /// the gesture while a commit has the scene, and holds every other

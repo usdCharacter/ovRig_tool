@@ -21,6 +21,9 @@ pub struct GestureConfig {
     pub long_press_time: f64,
     /// Touch slop is larger: fingers wobble more than pen tips.
     pub touch_slop_scale: f32,
+    /// A second finger this soon after a finger's drag began can take the
+    /// drag back ([`GestureRecognizer::takes_back`]).
+    pub take_back_time: f64,
 }
 
 impl Default for GestureConfig {
@@ -30,6 +33,7 @@ impl Default for GestureConfig {
             tap_time: 0.3,
             long_press_time: 0.45,
             touch_slop_scale: 2.0,
+            take_back_time: 0.25,
         }
     }
 }
@@ -191,6 +195,8 @@ struct Contact {
     modifiers: Modifiers,
     buttons: Buttons,
     dragging: bool,
+    /// When the drag began.
+    begun: f64,
     menu: bool,
     /// A tool has it: it is no finger of a pinch and holds no menu open.
     claimed: bool,
@@ -204,6 +210,7 @@ pub struct GestureRecognizer {
     contacts: BTreeMap<(u8, u32), Contact>,
     max_touch_fingers: u32,
     touch_moved: bool,
+    takes_back: bool,
 }
 
 fn key(sample: &PointerSample) -> (u8, u32) {
@@ -245,6 +252,14 @@ impl GestureRecognizer {
         self.contacts.values().any(|contact| contact.dragging)
     }
 
+    /// Says whether what a finger draws now is a stroke that a second finger
+    /// takes back when it comes early: the two were going to pinch. The
+    /// drag then ends in a [`Gesture::Cancel`]; it otherwise ends in a
+    /// [`Gesture::DragEnd`], as one always does unless this was said.
+    pub fn takes_back(&mut self, takes_back: bool) {
+        self.takes_back = takes_back;
+    }
+
     /// Feeds the sample a contact comes down with, for a tool that claims
     /// it: the contact is that tool's until its [`Gesture::Release`]. It is
     /// left out of pinches and of taps of several fingers, does not end what
@@ -260,6 +275,7 @@ impl GestureRecognizer {
                 modifiers: sample.modifiers,
                 buttons: sample.buttons,
                 dragging: false,
+                begun: 0.0,
                 menu: false,
                 claimed: true,
             },
@@ -286,15 +302,25 @@ impl GestureRecognizer {
                 // A second finger makes a pinch of it: the stroke the first
                 // was drawing ends where it is, and is not left hanging.
                 if sample.device == PointerDevice::Touch {
+                    // A cancel is for every tool, so none is sent while the
+                    // pen or a button is at something.
+                    let alone = !(self.contacts.values())
+                        .any(|c| c.device != PointerDevice::Touch && (c.dragging || c.menu));
+                    let takes_back = self.takes_back && alone;
                     for contact in self.contacts.values_mut() {
                         if contact.device == PointerDevice::Touch
                             && contact.dragging
                             && !contact.claimed
                         {
                             contact.dragging = false;
-                            out.push(Gesture::DragEnd {
-                                device: contact.device,
-                                point: contact.last,
+                            let held = sample.time - contact.begun;
+                            out.push(if takes_back && held <= self.config.take_back_time {
+                                Gesture::Cancel
+                            } else {
+                                Gesture::DragEnd {
+                                    device: contact.device,
+                                    point: contact.last,
+                                }
                             });
                         }
                     }
@@ -313,6 +339,7 @@ impl GestureRecognizer {
                         modifiers: sample.modifiers,
                         buttons: sample.buttons,
                         dragging: false,
+                        begun: 0.0,
                         menu,
                         claimed: false,
                     },
@@ -413,6 +440,7 @@ impl GestureRecognizer {
         }
         if !contact.dragging && point.position.distance(contact.down.position) > slop {
             contact.dragging = true;
+            contact.begun = sample.time;
             if contact.device == PointerDevice::Touch {
                 self.touch_moved = true;
             }
@@ -604,6 +632,8 @@ pub enum Hold {
     StepSnap,
     /// Moves snap to the world grid.
     GridSnap,
+    /// A tap picks what a brush works on, and does not paint.
+    Pick,
 }
 
 /// A key with modifiers, as the shell reports it.
@@ -748,6 +778,28 @@ impl Default for InputMap {
             }
             keys.insert(KeyChord::plain(keys_of[1]), Action::Tool(command.into()));
         }
+        // The shape studio's brush: [ and ] for its size, and with Shift,
+        // as itself or as the character, for its strength; M mirrors it, V
+        // steps what the mesh shows, and D held picks.
+        for (key, shifted, size, strength) in [
+            ("[", "{", "studio.smaller", "studio.weaker"),
+            ("]", "}", "studio.bigger", "studio.stronger"),
+        ] {
+            keys.insert(KeyChord::plain(key), Action::Tool(size.into()));
+            keys.insert(KeyChord::plain(shifted), Action::Tool(strength.into()));
+            for key in [key, shifted] {
+                keys.insert(
+                    KeyChord {
+                        shift: true,
+                        ..KeyChord::plain(key)
+                    },
+                    Action::Tool(strength.into()),
+                );
+            }
+        }
+        keys.insert(KeyChord::plain("m"), Action::Tool("studio.mirror".into()));
+        keys.insert(KeyChord::plain("v"), Action::Tool("studio.view".into()));
+        keys.insert(KeyChord::plain("d"), Action::Hold(Hold::Pick));
         // The graph editor's: G opens and closes it; while it is open, A
         // frames every curve, I keys them at the current frame and Delete
         // removes the selected keys (F frames them through FrameSelection).
@@ -1075,6 +1127,23 @@ mod tests {
             Some(&Action::Hold(Hold::GridSnap))
         );
         // + is Shift and = on most keyboards.
+        assert_eq!(
+            map.action_for_key(&KeyChord::plain("d")),
+            Some(&Action::Hold(Hold::Pick))
+        );
+        for (chord, command) in [
+            (KeyChord::plain("["), "studio.smaller"),
+            (shifted("["), "studio.weaker"),
+            (shifted("{"), "studio.weaker"),
+            (KeyChord::plain("}"), "studio.stronger"),
+            (KeyChord::plain("v"), "studio.view"),
+            (shifted("v"), "view.cube"),
+        ] {
+            assert_eq!(
+                map.action_for_key(&chord),
+                Some(&Action::Tool(command.into()))
+            );
+        }
         for chord in [KeyChord::plain("="), shifted("="), shifted("+")] {
             assert_eq!(
                 map.action_for_key(&chord),
@@ -1166,6 +1235,52 @@ mod tests {
         );
         assert!(rec.feed(&of(Touch, PointerPhase::Up, 3, 100.0)).is_empty());
         assert!(!rec.pressed());
+    }
+
+    #[test]
+    fn a_second_finger_takes_back_an_early_stroke_that_says_so() {
+        use PointerDevice::{Pen, Touch};
+        let of = |device, phase, contact, time, x: f32| {
+            PointerSample::new(device, phase, contact, time, x, 0.0)
+        };
+        // Held a second before it moves: the time is the drag's own.
+        let second = |device, takes_back, at| {
+            let mut rec = GestureRecognizer::default();
+            rec.feed(&of(device, PointerPhase::Down, 1, 0.0, 10.0));
+            let drawn = rec.feed(&of(device, PointerPhase::Move, 1, 1.0, 50.0));
+            assert!(matches!(drawn[0], Gesture::DragBegin { .. }));
+            rec.takes_back(takes_back);
+            let out = rec.feed(&of(Touch, PointerPhase::Down, 2, at, 150.0));
+            (rec, out)
+        };
+        let (mut rec, out) = second(Touch, true, 1.2);
+        assert_eq!(out, [Gesture::Cancel]);
+        // The pinch goes on from where the two are.
+        let pinch = rec.feed(&of(Touch, PointerPhase::Move, 2, 1.3, 170.0));
+        let to = Vec2::new(110.0, 0.0);
+        assert!(
+            matches!(pinch[..], [Gesture::Navigate { center, pan, scale, .. }]
+                if center == to && pan == Vec2::new(10.0, 0.0) && scale == 1.2),
+            "{pinch:?}"
+        );
+        rec.feed(&of(Touch, PointerPhase::Up, 1, 1.4, 50.0));
+        assert!(rec
+            .feed(&of(Touch, PointerPhase::Up, 2, 1.4, 170.0))
+            .is_empty());
+        // Late, or for a drag that has said nothing (a gizmo's, a
+        // slider's), it ends the drag where it is.
+        for (takes_back, at) in [(true, 1.3), (false, 1.2), (false, 1.3)] {
+            let (_, out) = second(Touch, takes_back, at);
+            assert!(
+                matches!(out[..], [Gesture::DragEnd { point, .. }] if point.position.x == 50.0),
+                "{takes_back} {at}: {out:?}"
+            );
+        }
+        // The pen draws on, whatever comes down beside it.
+        let (mut rec, out) = second(Pen, true, 1.1);
+        assert!(out.is_empty());
+        let on = rec.feed(&of(Pen, PointerPhase::Move, 1, 1.2, 60.0));
+        assert!(matches!(on[..], [Gesture::Drag { .. }]));
     }
 
     #[test]

@@ -3357,10 +3357,12 @@ mod tests {
         assert_eq!(std::mem::size_of::<ovrig_sculpt_info_t>(), 72);
         assert_eq!(std::mem::size_of::<ovrig_sculpt_hit_t>(), 64);
         assert_eq!(std::mem::size_of::<ovrig_sculpt_reach_t>(), 40);
-        assert_eq!(std::mem::size_of::<ovrig_brush_t>(), 88);
+        assert_eq!(std::mem::size_of::<ovrig_brush_t>(), 104);
+        assert_eq!(std::mem::size_of::<ovrig_sculpt_mirror_t>(), 16);
+        assert_eq!(std::mem::size_of::<ovrig_skin_rows_t>(), 24);
         assert_eq!(std::mem::size_of::<ovrig_brush_sample_t>(), 112);
         assert_eq!(std::mem::size_of::<ovrig_sculpt_change_t>(), 24);
-        assert_eq!(std::mem::size_of::<ovrig_stroke_t>(), 112);
+        assert_eq!(std::mem::size_of::<ovrig_stroke_t>(), 168);
         assert_eq!(std::mem::size_of::<ovrig_sculpt_result_t>(), 40);
         assert_eq!(std::mem::size_of::<ovrig_operator_type_t>(), 56);
         assert_eq!(std::mem::size_of::<ovrig_touch_region_t>(), 80);
