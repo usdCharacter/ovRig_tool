@@ -14,8 +14,10 @@ use std::f32::consts::{PI, TAU};
 pub use ovrig_types::draw::{DrawList, Prim, PrimKind};
 
 pub mod code;
+pub mod feel;
 pub mod grip;
 pub mod icons;
+pub mod ink;
 pub mod spring;
 pub mod text;
 pub mod usda;
