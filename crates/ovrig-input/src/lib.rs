@@ -149,7 +149,8 @@ pub enum Gesture {
         /// Wheel lines; positive is the wheel turned away from the user.
         lines: f32,
     },
-    /// The platform cancelled input; drop any stroke in progress.
+    /// The platform cancelled input; drop any stroke in progress. Not made
+    /// for a contact that goes while another is drawing or has the menu.
     Cancel,
 }
 
@@ -273,9 +274,18 @@ impl GestureRecognizer {
             PointerPhase::Move => out.extend(self.on_move(sample, point)),
             PointerPhase::Up => out.extend(self.on_up(sample, point)),
             PointerPhase::Cancel => {
-                self.contacts.clear();
-                self.max_touch_fingers = 0;
-                out.push(Gesture::Cancel);
+                // Only this contact is gone: a palm the platform thinks
+                // better of does not end what the pen is drawing.
+                self.contacts.remove(&key(sample));
+                if self.touches().is_empty() {
+                    self.max_touch_fingers = 0;
+                } else {
+                    // What is left of a pinch is no tap of two fingers.
+                    self.touch_moved = true;
+                }
+                if !self.contacts.values().any(|c| c.dragging || c.menu) {
+                    out.push(Gesture::Cancel);
+                }
             }
         }
         out
@@ -1025,5 +1035,41 @@ mod tests {
         assert!(matches!(pinch[..], [Gesture::Navigate { .. }]));
         assert!(rec.feed(&touch(PointerPhase::Up, 1, 40.0)).is_empty());
         assert!(rec.feed(&touch(PointerPhase::Up, 2, 120.0)).is_empty());
+    }
+
+    #[test]
+    fn a_cancelled_palm_takes_nothing_but_itself() {
+        let of = |device, phase, contact, x: f32| {
+            PointerSample::new(device, phase, contact, 0.1, x, 0.0)
+        };
+        use PointerDevice::{Pen, Touch};
+        let mut rec = GestureRecognizer::default();
+        rec.feed(&of(Pen, PointerPhase::Down, 1, 0.0));
+        rec.feed(&of(Touch, PointerPhase::Down, 1, 300.0));
+        rec.feed(&of(Pen, PointerPhase::Move, 1, 40.0));
+        assert!(rec.dragging());
+        // The palm goes, and the pen draws on to its own end.
+        assert!(rec
+            .feed(&of(Touch, PointerPhase::Cancel, 1, 300.0))
+            .is_empty());
+        let drawn = rec.feed(&of(Pen, PointerPhase::Move, 1, 50.0));
+        assert!(matches!(drawn[..], [Gesture::Drag { .. }]), "{drawn:?}");
+        let ended = rec.feed(&of(Pen, PointerPhase::Up, 1, 50.0));
+        assert!(matches!(ended[..], [Gesture::DragEnd { .. }]));
+        // The pen's own going is a cancel, whatever rests on the glass.
+        rec.feed(&of(Touch, PointerPhase::Down, 2, 300.0));
+        rec.feed(&of(Pen, PointerPhase::Down, 1, 0.0));
+        rec.feed(&of(Pen, PointerPhase::Move, 1, 40.0));
+        let gone = rec.feed(&of(Pen, PointerPhase::Cancel, 1, 40.0));
+        assert_eq!(gone, [Gesture::Cancel]);
+        assert!(rec.feed(&of(Pen, PointerPhase::Move, 1, 60.0)).is_empty());
+        // One finger of two goes: the other lifts, and no undo comes of it.
+        rec.feed(&of(Touch, PointerPhase::Down, 3, 100.0));
+        assert_eq!(
+            rec.feed(&of(Touch, PointerPhase::Cancel, 2, 300.0)),
+            [Gesture::Cancel]
+        );
+        assert!(rec.feed(&of(Touch, PointerPhase::Up, 3, 100.0)).is_empty());
+        assert!(!rec.pressed());
     }
 }
