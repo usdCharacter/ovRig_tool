@@ -1152,7 +1152,7 @@ impl Viewport {
     pub fn still(&mut self, session: &mut Session) -> Result<()> {
         self.turn(session);
         self.heat.still(session, self.renderer.as_mut())?;
-        self.live.still(&session.live, self.renderer.as_mut())?;
+        self.live.still(session, self.renderer.as_mut())?;
         let before = self.view.camera;
         self.compose(session)?;
         self.looked_away |= self.view.camera != before;

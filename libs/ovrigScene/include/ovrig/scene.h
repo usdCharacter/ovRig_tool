@@ -2390,6 +2390,11 @@ typedef struct ovrig_brush_t {
     /* OVRIG_SCULPT_INFLUENCE: the influences whose weights are to stay. */
     const uint32_t *locked;
     uint32_t locked_count;
+    /* Paints the other side of the mesh too: 0 for no, or 1, 2 or 3 for
+     * the axis the mirror stands across, x, y or z of the mesh's own. An
+     * influence paints its partner there, and needs normalise if that is
+     * another one. See ovrig_sculpt_mirror. */
+    uint32_t mirror;
 } ovrig_brush_t;
 
 typedef struct ovrig_brush_sample_t {
@@ -2412,6 +2417,16 @@ typedef struct ovrig_sculpt_change_t {
     const float *values;
     uint32_t count;
 } ovrig_sculpt_change_t;
+
+/* How a mesh answers itself across a mirror. */
+typedef struct ovrig_sculpt_mirror_t {
+    uint32_t paired;    /* points with one on the other side */
+    uint32_t seam;      /* points on the plane */
+    uint32_t unmatched; /* points with none, which a stroke leaves alone */
+    /* OVRIG_SCULPT_INFLUENCE: the influence painted on the other side,
+     * itself for one in the middle. Otherwise 0. */
+    uint32_t influence;
+} ovrig_sculpt_mirror_t;
 
 /* A finished stroke as plain data, for ovrig_edit_sculpt: each point it
  * changed, ascending, and its value as authored before and after. A stroke
@@ -2437,6 +2452,14 @@ typedef struct ovrig_stroke_t {
     uint32_t lock_count;
 } ovrig_stroke_t;
 
+/* Whether a stroke can be mirrored, as ovrig_brush_t.mirror counts axes
+ * from 1, by the mesh and the joints as they rest. OVRIG_UNAVAILABLE, with
+ * the reason as the last error, when no point has a partner or the influence
+ * has none. The first call for an axis pairs the points, which grows with
+ * the mesh, and ovrig_sculpt_begin does so if nothing asked before it. */
+OVRIG_API ovrig_status_t ovrig_sculpt_mirror(ovrig_sculpt_t *sculpt,
+                                             uint32_t mirror,
+                                             ovrig_sculpt_mirror_t *out_mirror);
 /* Begins a stroke. Refused with a reason, and no stroke begun, for a brush
  * of the other sort, settings that are not finite numbers, and before the
  * object is ready. */

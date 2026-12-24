@@ -8,7 +8,7 @@
 use ovrig_types::math::Vec3;
 use ovrig_types::{
     Brush, BrushDistance, BrushSample, Error, Result, SculptChange, SculptHit, SculptInfo,
-    SculptStroke, SculptTarget, SkinRows, Status, SurfaceReach,
+    SculptMirror, SculptStroke, SculptTarget, SkinRows, Status, SurfaceReach,
 };
 use std::any::Any;
 use std::thread::JoinHandle;
@@ -37,6 +37,11 @@ pub trait Sculpt: Send {
     /// An influence: goes on with another of the same skin, between strokes.
     /// The target and the values are that one's from then on.
     fn aim(&mut self, influence: u32) -> Result<()>;
+
+    /// Whether a stroke can be mirrored across an axis of the mesh, 0, 1 or
+    /// 2 as in [`Brush::mirror`], and how much of the mesh that is. An error
+    /// is why not. The first call for an axis grows with the mesh.
+    fn mirrored(&mut self, axis: u32) -> Result<SculptMirror>;
 
     /// What of the mesh as it now is a world ray meets first.
     fn cast(&self, origin: Vec3, direction: Vec3) -> Option<SculptHit>;

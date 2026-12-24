@@ -15,11 +15,11 @@ use ovrig_types::{
     MeshTopology, MoverInfo, OperatorCaps, OperatorType, Opinion, OpinionKind, PathId, Picker,
     PickerButton, PickerButtonKind, PickerPanel, Pose, PoseInterpolator, PoseReader, PoseType,
     PrimInfo, Primvar, ProfileOp, ProfileReport, ProfileScope, PropertyInfo, Result, Rgba, RigRole,
-    RootAssets, SculptChange, SculptHit, SculptInfo, SculptNews, SculptResult, SculptStroke,
-    SculptTarget, SkinLayout, SkinRows, SpaceSwitch, StackArc, StackOpinion, Status, StrokeRows,
-    Subset, SubsetEdit, SubsetElement, SurfaceReach, Tangent, TextError, TextLayer, TimeRange,
-    TouchFace, TouchHit, TouchMesh, TouchRegion, ValueInfo, ValueSource, Vec2, WeightEdit,
-    WeightKind, WeightNode, ABI_VERSION,
+    RootAssets, SculptChange, SculptHit, SculptInfo, SculptMirror, SculptNews, SculptResult,
+    SculptStroke, SculptTarget, SkinLayout, SkinRows, SpaceSwitch, StackArc, StackOpinion, Status,
+    StrokeRows, Subset, SubsetEdit, SubsetElement, SurfaceReach, Tangent, TextError, TextLayer,
+    TimeRange, TouchFace, TouchHit, TouchMesh, TouchRegion, ValueInfo, ValueSource, Vec2,
+    WeightEdit, WeightKind, WeightNode, ABI_VERSION,
 };
 use std::collections::BTreeSet;
 
@@ -1581,6 +1581,22 @@ impl Sculpt for NativeSculpt {
         Ok(())
     }
 
+    fn mirrored(&mut self, axis: u32) -> Result<SculptMirror> {
+        let mut raw = sys::ovrig_sculpt_mirror_t::default();
+        // SAFETY: raw outlives the call and this thread has the object.
+        check(
+            unsafe { sys::ovrig_sculpt_mirror(self.raw, axis.saturating_add(1), &mut raw) },
+            "sculpt",
+        )?;
+        let influence = matches!(self.target, SculptTarget::Influence { .. });
+        Ok(SculptMirror {
+            paired: raw.paired,
+            seam: raw.seam,
+            unmatched: raw.unmatched,
+            influence: influence.then_some(raw.influence),
+        })
+    }
+
     fn cast(&self, origin: math::Vec3, direction: math::Vec3) -> Option<SculptHit> {
         let mut raw = sys::ovrig_sculpt_hit_t::default();
         // SAFETY: both arrays hold three doubles; the hit outlives the call.
@@ -1668,6 +1684,7 @@ impl Sculpt for NativeSculpt {
             all_influences: brush.all_influences,
             locked: brush.locked.as_ptr(),
             locked_count: count(brush.locked.len(), "locks")?,
+            mirror: brush.mirror.map_or(0, |axis| axis.saturating_add(1)),
         };
         // SAFETY: the brush, its curve and its locks are borrowed for the
         // call.

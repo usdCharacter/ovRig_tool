@@ -1594,11 +1594,14 @@ impl App {
         tool.is_some()
     }
 
-    /// Tells the tool a contact is claimed by that it is down or up again.
-    /// Neither waits for anything. Returns whether the gesture was such.
+    /// Tells the tool a contact is claimed by that it is down, has moved or
+    /// is up again. None waits for anything. Returns whether the gesture was such.
     fn press(&mut self, gesture: &Gesture) -> Result<bool> {
         let (down, ends) = match gesture {
             Gesture::Press {
+                contact, device, ..
+            }
+            | Gesture::Carry {
                 contact, device, ..
             } => ((*device, *contact), false),
             Gesture::Release {

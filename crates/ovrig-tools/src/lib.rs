@@ -110,9 +110,9 @@ pub trait Tool {
 
     /// Whether a finger, the pen or a button that comes down here is the
     /// tool's own from the first: a button of its panel that is held, say.
-    /// The tool is then sent [`Gesture::Press`] and, whatever comes between,
-    /// [`Gesture::Release`], at once and while a commit has the scene too,
-    /// so neither may need it. Not [`Tool::grabs`], which is asked only as a
+    /// The tool is then sent [`Gesture::Press`], [`Gesture::Carry`] as it
+    /// moves and, whatever comes between, [`Gesture::Release`], at once and
+    /// while a commit has the scene too, so none may need it. Not [`Tool::grabs`], which is asked only as a
     /// drag begins and leaves a finger free to pinch.
     fn claims_press(
         &mut self,

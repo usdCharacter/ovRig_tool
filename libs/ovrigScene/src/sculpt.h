@@ -39,6 +39,13 @@ struct SculptSource {
     VtFloatArray jointWeights;
     int elementSize = 1;
     int influenceCount = 0;
+    // What a mirror pairs: the mesh's points at rest, and for an influence
+    // where each rests, in the mesh's own space, and its name. Empty with a
+    // reason when there are none.
+    VtVec3fArray rest;
+    std::vector<GfVec3f> influenceRests;
+    std::vector<std::string> influenceNames;
+    std::string restless;
 };
 
 // Neither reads the stage nor does what grows with the mesh.

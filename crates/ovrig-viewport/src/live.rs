@@ -16,9 +16,10 @@
 //! come with a reload.
 //!
 //! A renderer with no stage at all ([`Renderer::takes_solids`]) is handed
-//! every drawn mesh the same way.
+//! every drawn mesh the same way, the one a weight field is over
+//! ([`Session::heat`]) in the field's colours.
 
-use ovrig_core::{Live, LivePoints, LiveValue, Session};
+use ovrig_core::{Heat, Live, LivePoints, LiveValue, Session};
 use ovrig_render::{Renderer, Solid, ValueWrite};
 use ovrig_scene::Scene;
 use ovrig_types::math::{self, Vec3};
@@ -43,6 +44,8 @@ pub(crate) struct LiveScene {
     /// The attributes held over the stage, without their numbers.
     values: Vec<LiveValue>,
     kept: Vec<Kept>,
+    /// The field the kept meshes were last handed over with.
+    heat: Option<(PathId, u64)>,
     /// The writes and the time the kept meshes were read for.
     read: Option<(u64, u64)>,
 }
@@ -99,6 +102,12 @@ pub fn reshapes(scene: &dyn Scene, change: &Change) -> bool {
     }
 }
 
+/// The field to draw on a mesh in place of its own colours. One of a colour
+/// a face has no such picture.
+fn field(session: &Session) -> Option<&Heat> {
+    (session.heat.as_ref()).filter(|heat| heat.workspace == session.workspace && !heat.per_face)
+}
+
 impl LiveScene {
     fn bind(
         scene: &dyn Scene,
@@ -131,7 +140,7 @@ impl LiveScene {
         let values = self.hold_values(scene, live, renderer, bound);
         let shapes = if solids {
             let changed = matches!(values, Ok(true));
-            self.solids(scene, live, renderer, fresh, changed)
+            self.solids(scene, session, renderer, fresh, changed)
         } else {
             self.writes(scene, live, renderer, bound, posed)
         };
@@ -307,10 +316,43 @@ impl LiveScene {
         Ok(bent)
     }
 
-    /// What of [`LiveScene::update`] needs no scene: more points moved on a
-    /// mesh the renderer already has from a hand. Anything else waits for
-    /// the scene to be back.
-    pub(crate) fn still(&mut self, live: &Live, renderer: &mut dyn Renderer) -> Result<()> {
+    /// Colours the points whose field has changed since the last frame in a
+    /// renderer that is handed its meshes, if it is still over the same mesh.
+    /// Returns whether it did.
+    fn tint(&mut self, heat: Option<&Heat>, renderer: &mut dyn Renderer) -> Result<bool> {
+        let (Some(heat), Some((mesh, stamp))) = (heat, self.heat) else {
+            return Ok(false);
+        };
+        let index = self.kept.iter().position(|k| k.mesh == mesh);
+        let (Some(index), Some(changed)) = (
+            index.filter(|_| mesh == heat.mesh),
+            heat.touched.since(stamp, heat.stamp),
+        ) else {
+            return Ok(false);
+        };
+        let colours = heat.colors.as_chunks::<3>().0;
+        let to: Option<Vec<[f32; 3]>> = changed
+            .iter()
+            .map(|i| colours.get(*i as usize).copied())
+            .collect();
+        let tinted = match to {
+            Some(to) => renderer.tint_solid(index, changed, &to)?,
+            None => false,
+        };
+        if tinted {
+            self.heat = Some((mesh, heat.stamp));
+        }
+        Ok(tinted)
+    }
+
+    /// What of [`LiveScene::update`] needs no scene: more points moved or
+    /// coloured on a mesh the renderer already has from a hand. Anything
+    /// else waits for the scene to be back.
+    pub(crate) fn still(&mut self, session: &Session, renderer: &mut dyn Renderer) -> Result<()> {
+        let live = &session.live;
+        if renderer.takes_solids() {
+            self.tint(field(session), renderer)?;
+        }
         let Some(held) = &live.points else {
             return Ok(());
         };
@@ -466,11 +508,12 @@ impl LiveScene {
     fn solids(
         &mut self,
         scene: &mut dyn Scene,
-        live: &Live,
+        session: &Session,
         renderer: &mut dyn Renderer,
         fresh: bool,
         valued: bool,
     ) -> Result<()> {
+        let (live, heat) = (&session.live, field(session));
         let now = (scene.authored(), 0);
         let read = fresh || self.read != Some(now);
         if read {
@@ -478,12 +521,16 @@ impl LiveScene {
             self.read_meshes(scene);
         }
         let points = live.points.as_ref().map(|p| (p.mesh, p.stamp));
-        if !read && !valued && points == self.points && live.worlds == self.worlds {
+        let hot = heat.map(|h| (h.mesh, h.stamp));
+        if !read
+            && !valued
+            && live.worlds == self.worlds
+            && (points == self.points || self.bend(live, renderer)?)
+            && (hot == self.heat || self.tint(heat, renderer)?)
+        {
             return Ok(());
         }
-        if !read && !valued && live.worlds == self.worlds && self.bend(live, renderer)? {
-            return Ok(());
-        }
+        self.heat = hot;
         self.points = points;
         self.worlds.clone_from(&live.worlds);
         let shown: Vec<Solid> = self
@@ -505,6 +552,11 @@ impl LiveScene {
                     .find(|v| v.prim == kept.mesh && v.name == "primvars:displayColor");
                 if let Some(colour) = colour {
                     solid.colours = Arc::new(colours(&colour.numbers, &solid.points));
+                }
+                if let Some(heat) =
+                    heat.filter(|h| h.mesh == kept.mesh && h.colors.len() == solid.points.len())
+                {
+                    solid.colours = Arc::new(heat.colors.as_chunks::<3>().0.to_vec());
                 }
                 solid
             })
@@ -972,6 +1024,52 @@ mod tests {
     }
 
     #[test]
+    fn a_field_colours_the_mesh_it_is_over_with_the_scene_or_without() {
+        let (mut scene, mesh, _, _) = scene();
+        let mut session = Session::new(scene.time_range());
+        let mut live = LiveScene::default();
+        let mut bound = HashSet::new();
+        let mut null = NullRenderer::new(8, 8);
+        let none = HashMap::new();
+        let shown = |null: &NullRenderer| null.solids.meshes().next().unwrap().colours.to_vec();
+        live.update(&mut scene, &session, &mut null, &mut bound, &none, true);
+        let own = shown(&null);
+        session.heat = Some(Heat {
+            mesh,
+            colors: vec![0.25; 9],
+            per_face: false,
+            stamp: 1,
+            touched: Default::default(),
+            workspace: session.workspace,
+        });
+        live.update(&mut scene, &session, &mut null, &mut bound, &none, false);
+        assert_eq!(shown(&null), [[0.25; 3]; 3]);
+        // A stroke that says what it changed hands over that alone.
+        let paint = |stamp: u64, session: &mut Session| {
+            let heat = session.heat.as_mut().unwrap();
+            heat.colors[3..6].fill(stamp as f32);
+            heat.stamp = stamp;
+            heat.touched.note(stamp - 1, stamp, &[1]);
+        };
+        paint(2, &mut session);
+        live.update(&mut scene, &session, &mut null, &mut bound, &none, false);
+        assert_eq!((shown(&null)[1], null.partial), ([2.0; 3], 1));
+        paint(3, &mut session);
+        live.still(&session, &mut null).unwrap();
+        assert_eq!((shown(&null)[1], null.partial), ([3.0; 3], 2));
+        // Another workspace has the mesh's own back, and so has no field.
+        let heat = session.heat.clone();
+        for kept in [None, heat] {
+            session.heat = kept.map(|heat| Heat {
+                workspace: "elsewhere",
+                ..heat
+            });
+            live.update(&mut scene, &session, &mut null, &mut bound, &none, false);
+            assert_eq!(shown(&null), own);
+        }
+    }
+
+    #[test]
     fn faces_of_any_size_are_fans() {
         assert_eq!(
             triangles(&[3, 4, 2], &[0, 1, 2, 2, 1, 3, 4, 5, 6]),
@@ -995,7 +1093,7 @@ mod tests {
             touched: Default::default(),
         };
         session.live.points = Some(held.clone());
-        live.still(&session.live, &mut null).unwrap();
+        live.still(&session, &mut null).unwrap();
         assert_eq!(live.points, None, "a mesh it has not been handed waits");
         live.update(&mut scene, &session, &mut null, &mut bound, &none, true);
         assert_eq!((live.points, null.partial), (Some((mesh, 1)), 0));
@@ -1009,14 +1107,14 @@ mod tests {
         live.update(&mut scene, &session, &mut null, &mut bound, &none, false);
         assert_eq!((live.points, null.partial), (Some((mesh, 2)), 1));
         lift(3, &mut session);
-        live.still(&session.live, &mut null).unwrap();
+        live.still(&session, &mut null).unwrap();
         assert_eq!((live.points, null.partial), (Some((mesh, 3)), 2));
         // A renderer with a stage of its own has the whole by default.
         let mut own = OwnStage::default();
-        live.still(&session.live, &mut own).unwrap();
+        live.still(&session, &mut own).unwrap();
         assert!(own.points.is_empty(), "it has these already");
         lift(4, &mut session);
-        live.still(&session.live, &mut own).unwrap();
+        live.still(&session, &mut own).unwrap();
         assert_eq!(own.points[0].1[4], TRIANGLE[4] + 3.0);
     }
 }
