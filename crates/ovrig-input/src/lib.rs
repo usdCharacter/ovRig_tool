@@ -150,8 +150,8 @@ pub enum Gesture {
         lines: f32,
     },
     /// A finger, the pen or a button came down where a tool had claimed it
-    /// ([`GestureRecognizer::claim`]), and goes to that tool alone. What the
-    /// contact then does comes as any other's: a tap, or a drag.
+    /// ([`GestureRecognizer::claim`]), and goes to that tool alone, as does
+    /// what it does then: it makes no tap and no drag.
     Press {
         /// Which contact of the device's.
         contact: u32,
@@ -160,14 +160,22 @@ pub enum Gesture {
         /// Device.
         device: PointerDevice,
     },
-    /// A contact that made a [`Gesture::Press`] is up again, after whatever
-    /// tap or drag it made. Always sent.
+    /// A contact that made a [`Gesture::Press`] moved, by however little.
+    Carry {
+        /// Which contact of the device's.
+        contact: u32,
+        /// Device.
+        device: PointerDevice,
+        /// Where it now is.
+        point: StrokePoint,
+    },
+    /// A contact that made a [`Gesture::Press`] is up again. Always sent.
     Release {
         /// Which contact of the device's.
         contact: u32,
         /// Device.
         device: PointerDevice,
-        /// The platform took it away: a tap or a drag of it is not to count.
+        /// The platform took it away: what it was doing is not to count.
         cancelled: bool,
     },
     /// The platform cancelled input; drop any stroke in progress. Not made
@@ -355,9 +363,17 @@ impl GestureRecognizer {
 
     fn on_move(&mut self, sample: &PointerSample, point: StrokePoint) -> Vec<Gesture> {
         let mut out = Vec::new();
+        if let Some(contact) = self.contacts.get_mut(&key(sample)).filter(|c| c.claimed) {
+            contact.last = point;
+            out.push(Gesture::Carry {
+                contact: sample.contact,
+                device: sample.device,
+                point,
+            });
+            return out;
+        }
         let touches_before = self.touches();
-        let claimed = self.contacts.get(&key(sample)).is_some_and(|c| c.claimed);
-        if sample.device == PointerDevice::Touch && touches_before.len() >= 2 && !claimed {
+        if sample.device == PointerDevice::Touch && touches_before.len() >= 2 {
             // Two-finger navigation from the first two contacts.
             let (a, b) = (touches_before[0], touches_before[1]);
             let before_center = midpoint(a.last.position, b.last.position);
@@ -397,7 +413,7 @@ impl GestureRecognizer {
         }
         if !contact.dragging && point.position.distance(contact.down.position) > slop {
             contact.dragging = true;
-            if contact.device == PointerDevice::Touch && !claimed {
+            if contact.device == PointerDevice::Touch {
                 self.touch_moved = true;
             }
             out.push(Gesture::DragBegin {
@@ -421,9 +437,22 @@ impl GestureRecognizer {
         let Some(contact) = self.contacts.remove(&key(sample)) else {
             return out;
         };
-        let was_multi = sample.device == PointerDevice::Touch
-            && self.max_touch_fingers >= 2
-            && !contact.claimed;
+        if contact.claimed {
+            if contact.last.position != point.position {
+                out.push(Gesture::Carry {
+                    contact: sample.contact,
+                    device: sample.device,
+                    point,
+                });
+            }
+            out.push(Gesture::Release {
+                contact: sample.contact,
+                device: sample.device,
+                cancelled: false,
+            });
+            return out;
+        }
+        let was_multi = sample.device == PointerDevice::Touch && self.max_touch_fingers >= 2;
         if was_multi {
             if self.touches().is_empty() {
                 if !self.touch_moved {
@@ -449,13 +478,6 @@ impl GestureRecognizer {
                 device: contact.device,
                 position: point.position,
                 modifiers: contact.modifiers,
-            });
-        }
-        if contact.claimed {
-            out.push(Gesture::Release {
-                contact: sample.contact,
-                device: sample.device,
-                cancelled: false,
             });
         }
         out
@@ -1190,16 +1212,19 @@ mod tests {
             rec.feed(&touch(PointerPhase::Up, 5, 3.1, 200.0)),
             [Gesture::MultiTap { fingers: 2 }]
         );
-        // Its own drag is one, and then it is let go of.
-        let drag = rec.feed(&touch(PointerPhase::Move, 3, 3.2, 90.0));
-        assert!(matches!(drag[0], Gesture::DragBegin { .. }));
-        let up = rec.feed(&touch(PointerPhase::Up, 3, 3.3, 90.0));
-        assert!(matches!(up[0], Gesture::DragEnd { .. }));
-        assert_eq!(up[1], release(3, false));
-        // And a quick one is a tap.
+        // It is followed from the first pixel, and makes no tap or drag.
+        let carry = |sample: &PointerSample| Gesture::Carry {
+            contact: sample.contact,
+            device: sample.device,
+            point: StrokePoint::from_sample(sample),
+        };
+        let nudged = touch(PointerPhase::Move, 3, 3.2, 11.0);
+        assert_eq!(rec.feed(&nudged), [carry(&nudged)]);
+        assert!(!rec.dragging());
+        let up = touch(PointerPhase::Up, 3, 3.3, 90.0);
+        assert_eq!(rec.feed(&up), [carry(&up), release(3, false)]);
         rec.claim(&touch(PointerPhase::Down, 6, 4.0, 10.0));
         let up = rec.feed(&touch(PointerPhase::Up, 6, 4.1, 10.0));
-        assert!(matches!(up[0], Gesture::Tap { .. }));
-        assert_eq!(up[1], release(6, false));
+        assert_eq!(up, [release(6, false)]);
     }
 }
