@@ -564,7 +564,7 @@ fn the_points_of_a_mesh_open_into_the_mesh() {
         .munge
         .sculpt
         .as_ref()
-        .and_then(|s| s.on_screen(&b.session, &b.view, 12 * 25 + 12))
+        .and_then(|s| s.on_screen(&b.view, 12 * 25 + 12))
         .expect("the middle point is in view");
     assert!(b.down(PEN, on, 0.5));
     for n in 1..=10 {
@@ -589,6 +589,90 @@ fn the_points_of_a_mesh_open_into_the_mesh() {
         .count();
     assert!(moved > 4 && moved < 400, "{moved}");
     assert_eq!(b.numbers("points").len(), points.len());
+    b.undo();
+    assert!(b.numbers("points").chunks(3).all(|p| p[1] == 0.0));
+}
+
+#[test]
+fn a_second_pull_begins_and_moves_points_while_the_first_is_being_written() {
+    let (points, topology) = grid(24);
+    let mut b = Bench::new(|scene| {
+        scene.add_solid("/Prop", &points, topology);
+    });
+    b.open("points");
+    for _ in 0..400 {
+        if b.munge.sculpt.as_mut().is_some_and(Sculpt::ready) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        b.frame();
+    }
+    let middle = 12 * 25 + 12;
+    let on = b
+        .munge
+        .sculpt
+        .as_ref()
+        .and_then(|s| s.on_screen(&b.view, middle))
+        .expect("the middle point is in view");
+    let up = |by: f32| Vec2::new(on.x, on.y - by);
+    assert!(b.down(PEN, on, 0.5));
+    b.to(PEN, up(40.0), 0.5);
+    b.up(PEN, up(40.0), 0.5);
+    assert_eq!(b.session.outbox.len(), 1);
+    // The scene goes off with it, as the app sends it, and the tool is asked
+    // whether it wants one.
+    let first = std::mem::take(&mut b.session.outbox);
+    b.session.landing = true;
+    let mut away = ovrig_scene::Away::new(b.scene.time_range());
+    let at = up(40.0);
+    let mut ctx = ToolContext {
+        session: &mut b.session,
+        scene: &mut away,
+        view: &b.view,
+    };
+    let point = |position| StrokePoint {
+        position,
+        pressure: 0.5,
+        tilt: Vec2::default(),
+        contact_size: 0.0,
+        time: 0.0,
+    };
+    let begin = Gesture::DragBegin {
+        device: PEN,
+        point: point(at),
+        modifiers: Default::default(),
+        buttons: Default::default(),
+    };
+    assert!(b.munge.goes_on(&mut ctx, &begin));
+    let stamp = ctx.session.live.points.as_ref().unwrap().stamp;
+    assert!(b.munge.on_gesture(&mut ctx, &begin).unwrap());
+    let carry = Gesture::Drag {
+        device: PEN,
+        point: point(up(80.0)),
+    };
+    assert!(b.munge.on_gesture(&mut ctx, &carry).unwrap());
+    b.munge.sculpts(&mut ctx);
+    let live = ctx.session.live.points.as_ref().unwrap();
+    let moved = live.touched.since(stamp, live.stamp).unwrap().len();
+    assert!(moved > 0 && moved < points.len() / 3, "{moved} are told");
+    let end = Gesture::DragEnd {
+        device: PEN,
+        point: point(up(80.0)),
+    };
+    assert!(b.munge.on_gesture(&mut ctx, &end).unwrap());
+    // It is back: both land, in order, and the second on top of the first.
+    b.session.landing = false;
+    let shown = b.session.live.points.as_ref().unwrap().points.clone();
+    b.session.outbox.splice(0..0, first);
+    b.settle();
+    let v = b.numbers("points");
+    assert!(b.session.live.points.is_none());
+    let most = v
+        .iter()
+        .zip(&shown)
+        .fold(0.0f64, |m, (a, b)| m.max((a - f64::from(*b)).abs()));
+    assert!(most < 1e-4, "{most}");
+    b.undo();
     b.undo();
     assert!(b.numbers("points").chunks(3).all(|p| p[1] == 0.0));
 }

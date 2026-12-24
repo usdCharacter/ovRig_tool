@@ -10,9 +10,8 @@
 //!
 //! A tap opens a strip into a pad with everything its type can do (see
 //! [`pad`]). A mesh's points open into the mesh: with them open a pen or a
-//! finger on the mesh pulls, smooths and puffs it where it stands, on one
-//! buffer that is the size of the mesh and costs what the brush reaches (see
-//! [`sculpt`]).
+//! finger on the mesh pulls, smooths and puffs it where it stands, at the
+//! cost of what the brush reaches (see [`sculpt`]).
 //!
 //! Nothing is authored while a hand is down. What it does is previewed, on
 //! the rig through overrides and in the viewport through
@@ -30,7 +29,6 @@ mod ink;
 mod look;
 mod pad;
 mod sculpt;
-mod surface;
 mod wave;
 
 pub use feel::{gear, gear_name};
@@ -251,6 +249,15 @@ fn home(session: &Session, pane: Rect) -> Vec2 {
         pane.max.x - 16.0
     };
     Vec2::new((right - WIDTH).max(pane.min.x + 8.0), pane.min.y + ABOVE)
+}
+
+/// How hard a stroke on the mesh presses. A finger has no pressure to speak
+/// of.
+fn pressed(device: PointerDevice, point: &StrokePoint) -> f32 {
+    match device {
+        PointerDevice::Pen | PointerDevice::Eraser => point.pressure,
+        _ => 0.6,
+    }
 }
 
 impl Munge {
@@ -597,7 +604,7 @@ impl Munge {
             Some(Shown::Texts(texts)) => self.ahead.texts(ctx, property, texts),
             Some(Shown::Array { all, moved, values }) => match (&mut self.sculpt, strip) {
                 // A mesh's points are its picture's own.
-                (Some(sculpt), None) => sculpt.lay(ctx.session, &moved, &values),
+                (Some(sculpt), None) => sculpt.lay(ctx.session, &moved, &values)?,
                 _ => self.ahead.array(ctx, property, all, moved, &values),
             },
             None => {}
@@ -607,7 +614,7 @@ impl Munge {
 
     fn drop_preview(&mut self, ctx: &mut ToolContext<'_>) -> Result<()> {
         if let Some(sculpt) = &mut self.sculpt {
-            sculpt.unlay(ctx.session);
+            sculpt.unlay(ctx.session)?;
         }
         self.ahead.cancel(ctx)
     }
@@ -748,7 +755,7 @@ impl Munge {
             if !sculpt.ready() {
                 return Ok(false);
             }
-            if !sculpt.begin(ctx.session, ctx.view, at, eraser) {
+            if !sculpt.begin(ctx.session, ctx.view, at, pressed(device, point), eraser)? {
                 // A stroke that misses is no marquee: that would drop the
                 // mesh out of the hand.
                 self.drag = Some(Drag::Orbit(at));
@@ -883,13 +890,7 @@ impl Munge {
             }
             Some(Drag::Stroke) => {
                 if let Some(sculpt) = &mut self.sculpt {
-                    // A finger has no pressure to speak of.
-                    let press = if device == PointerDevice::Pen || device == PointerDevice::Eraser {
-                        point.pressure
-                    } else {
-                        0.6
-                    };
-                    sculpt.drag(ctx.session, ctx.view, at, press);
+                    sculpt.drag(ctx.view, at, pressed(device, point), point.time);
                 }
                 Ok(true)
             }
@@ -940,7 +941,7 @@ impl Munge {
                         if let (Some(sculpt), Edit::Elements(elements, values)) =
                             (&mut self.sculpt, &edit)
                         {
-                            sculpt.laid(elements, values);
+                            sculpt.laid(elements, values)?;
                         }
                         self.author(ctx.session, &property, edit);
                     }
@@ -958,23 +959,13 @@ impl Munge {
                     PointerDevice::Touch => Some(f64::NEG_INFINITY),
                     _ => Some(self.clock.unwrap_or(0.0) + 0.6),
                 };
-                let attribute = sculpt.attribute;
-                if let Some(moved) = sculpt.end(ctx.session) {
-                    let points = moved.elements.len();
-                    let time = match self.pad.as_ref().map(|p| &p.property) {
-                        Some(property) if keys(ctx.session, property) => ctx.session.time(),
-                        _ => f64::NAN,
-                    };
+                if let Some(moved) = sculpt.end(ctx.session)? {
+                    let points = moved.stroke.points.len();
                     let noun = if points == 1 { "point" } else { "points" };
                     ctx.session.commit(
                         Transaction {
                             label: format!("{} {points} {noun}", moved.brush.label()),
-                            commands: vec![Command::SetElements {
-                                attribute,
-                                time,
-                                elements: moved.elements,
-                                values: moved.values,
-                            }],
+                            commands: vec![Command::Sculpt(moved.stroke)],
                         },
                         false,
                     );
@@ -1042,7 +1033,7 @@ impl Munge {
                 .sculpt
                 .as_ref()
                 .filter(|_| !on_panel)
-                .and_then(|s| s.nearest(ctx.session, ctx.view, at));
+                .and_then(|s| s.nearest(ctx.view, at));
             if let (Some(n), Some(pad)) = (near, &mut self.pad) {
                 pad.choose(n as usize);
                 return Ok(true);
@@ -1674,6 +1665,28 @@ impl Munge {
         }
     }
 
+    /// Keeps the mesh in hand in line with the stage, and moves its points by
+    /// what a stroke has gone over since the last frame.
+    fn sculpts(&mut self, ctx: &mut ToolContext<'_>) {
+        let time = match self.pad.as_ref().map(|p| &p.property) {
+            Some(property) if keys(ctx.session, property) => ctx.session.time(),
+            _ => f64::NAN,
+        };
+        let Some(sculpt) = &mut self.sculpt else {
+            // One put away with its last stroke still on the way there.
+            if !ctx.session.unsettled() {
+                ctx.session.live.points = None;
+            }
+            return;
+        };
+        sculpt.take_in_hand(ctx.scene, ctx.session, time);
+        if let Err(error) = sculpt.lay_down(ctx.session) {
+            sculpt.cancel(ctx.session);
+            self.drag = None;
+            self.say(error.message);
+        }
+    }
+
     /// The brush on the mesh: its ring, the points it has or would take,
     /// and the chosen point.
     fn draw_brush(&mut self, ctx: &mut ToolContext<'_>, list: &mut ovrig_types::draw::DrawList) {
@@ -1694,7 +1707,7 @@ impl Munge {
         if !sculpt.ready() {
             return;
         }
-        for (at, weight) in sculpt.dots(ctx.session, ctx.view, 700) {
+        for (at, weight) in sculpt.dots(ctx.view, 700) {
             let colour = mixed(Rgba::new(0.4, 0.66, 1.0, 0.75), ink::ACTIVE, weight);
             ink.disc(at, 1.3 + 1.9 * weight, faded(colour, 0.35 + 0.65 * weight));
         }
@@ -1705,7 +1718,7 @@ impl Munge {
             ink.over(2, lit).line(&outer, 1.8, ink::ACTIVE);
             ink.over(2, lit * 0.6).line(&firm, 1.2, ink::TEXT);
         }
-        if let Some(at) = chosen.and_then(|n| sculpt.on_screen(ctx.session, ctx.view, n)) {
+        if let Some(at) = chosen.and_then(|n| sculpt.on_screen(ctx.view, n)) {
             ink.over(3, 1.0)
                 .disc(at, 6.0, Rgba::new(0.0, 0.0, 0.0, 0.5));
             ink.over(4, 1.0).disc(at, 4.2, ink::TEXT);
@@ -1748,6 +1761,19 @@ impl Tool for Munge {
         Ok(true)
     }
 
+    fn goes_on(&mut self, ctx: &mut ToolContext<'_>, gesture: &Gesture) -> bool {
+        // A stroke on the mesh in hand; the panel's own drags read the stage.
+        let Gesture::DragBegin { point, .. } = gesture else {
+            return false;
+        };
+        let at = point.position;
+        self.show(ctx.session)
+            && self.drag.is_none()
+            && !self.panel.contains(at)
+            && !ctx.session.panels.iter().any(|p| p.contains(at))
+            && self.sculpt.as_ref().is_some_and(|s| s.under(ctx.view, at))
+    }
+
     fn on_gesture(&mut self, ctx: &mut ToolContext<'_>, gesture: &Gesture) -> Result<bool> {
         if !self.show(ctx.session) {
             return Ok(false);
@@ -1760,7 +1786,7 @@ impl Tool for Munge {
                     if covered {
                         sculpt.over = None;
                     } else {
-                        sculpt.hover(ctx.session, ctx.view, *position);
+                        sculpt.hover(ctx.view, *position);
                     }
                 }
                 Ok(false)
@@ -1809,6 +1835,7 @@ impl Tool for Munge {
             self.ahead.release(ctx.session);
         }
         self.refresh(ctx);
+        self.sculpts(ctx);
         self.step(viewport.clock);
         if !self.show(ctx.session) {
             if self.shown.at < 0.02 || !INFO.workspaces.contains(&ctx.session.workspace) {

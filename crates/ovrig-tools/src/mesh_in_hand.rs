@@ -111,18 +111,24 @@ impl MeshInHand {
         }
     }
 
+    /// What of the mesh is under a pixel, as it now is, whatever else is in
+    /// front of it.
+    pub fn cast(&self, view: &ViewState, at: Vec2) -> Option<SculptHit> {
+        let (origin, direction) = view.ray(at);
+        self.get()?.cast(origin, direction)
+    }
+
     /// What of the mesh is under a pixel, as it now is. `None` too where
     /// another mesh is in front, as far as can be told: that is the scene's
     /// to say, which is not asked while it is away, nor in the middle of a
     /// stroke once it has a new pose to work out for the answer.
     pub fn under(&self, ctx: &mut ToolContext<'_>, at: Vec2) -> Option<SculptHit> {
-        let sculpt = self.get()?;
-        let (origin, direction) = ctx.view.ray(at);
-        let hit = sculpt.cast(origin, direction)?;
+        let hit = self.cast(ctx.view, at)?;
         if ctx.session.landing || self.stroking && self.behind {
             return Some(hit);
         }
-        let mesh = sculpt.info().mesh;
+        let mesh = self.get()?.info().mesh;
+        let (origin, direction) = ctx.view.ray(at);
         ctx.scene
             .mesh_cast(origin, direction)
             .is_none_or(|front| front.mesh == mesh || front.distance >= hit.distance)
@@ -158,6 +164,8 @@ impl MeshInHand {
     /// Ends the stroke, everything put having been laid.
     pub fn end(&mut self) -> Result<(SculptStroke, SculptChange<'_>)> {
         self.stroking = false;
+        // What becomes of it is the stage's to say, once it is there.
+        self.behind = true;
         self.wait()?.end()
     }
 

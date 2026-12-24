@@ -2744,6 +2744,80 @@ mod tests {
         assert_eq!(weight(&mut app), 0.5, "one stroke is left of two");
     }
 
+    #[test]
+    fn an_undo_in_the_middle_of_a_stroke_takes_the_one_before_it() {
+        let mut app = app_painting();
+        stroke(&mut app, true);
+        app.wait_for_commits().unwrap();
+        assert_eq!(weight(&mut app), 0.5);
+        stroke(&mut app, false);
+        assert!(app.key(&KeyChord::ctrl("z")).unwrap());
+        app.frame(app.clock + 0.016, 0.016).unwrap();
+        assert!(!app.busy() && says(&app, "stroke=on"), "the hand has it");
+        mouse(&mut app, PointerPhase::Up, (900.0, 240.0), false);
+        app.frame(app.clock + 0.016, 0.016).unwrap();
+        app.wait_for_commits().unwrap();
+        // What the second took off is taken off what the undo left.
+        assert_eq!(weight(&mut app), 0.5);
+        app.frame(app.clock + 0.016, 0.016).unwrap();
+        assert!(says(&app, "least=0.500"), "and that is what is shown");
+    }
+
+    #[test]
+    fn a_stroke_the_workspace_leaves_or_the_platform_cancels_writes_nothing() {
+        let mut app = app_painting();
+        let landed = app.commit_log().landed;
+        for leave in [true, false] {
+            stroke(&mut app, false);
+            if leave {
+                app.command("workspace.animate").unwrap();
+                app.frame(app.clock + 0.016, 0.016).unwrap();
+                mouse(&mut app, PointerPhase::Up, (900.0, 240.0), false);
+                app.frame(app.clock + 0.016, 0.016).unwrap();
+                app.command("workspace.rig.rig").unwrap();
+                mouse(&mut app, PointerPhase::Hover, (900.0, 240.0), false);
+            } else {
+                mouse(&mut app, PointerPhase::Cancel, (900.0, 240.0), false);
+            }
+            app.frame(app.clock + 0.016, 0.016).unwrap();
+            assert!(says(&app, "stroke=off") && says(&app, "least=1.000"));
+        }
+        app.wait_for_commits().unwrap();
+        assert_eq!(app.commit_log().landed, landed);
+        // And the brush is as ready as it was.
+        stroke(&mut app, true);
+        app.wait_for_commits().unwrap();
+        assert_eq!(weight(&mut app), 0.5);
+    }
+
+    #[test]
+    fn a_stroke_whose_mesh_or_stage_goes_is_dropped() {
+        let mut app = app_painting();
+        stroke(&mut app, false);
+        // The layer goes from under it, as another's edit would have it.
+        app.scene.undo().unwrap();
+        app.frame(app.clock + 0.016, 0.016).unwrap();
+        assert!(says(&app, "stroke=off") && says(&app, "nodes=0"));
+        mouse(&mut app, PointerPhase::Up, (900.0, 240.0), false);
+        app.frame(app.clock + 0.016, 0.016).unwrap();
+        assert!(app.settled());
+        // Another stage asked for in the middle of one waits for the hand,
+        // and takes the mesh in it away with the tools.
+        let mut app = app_painting();
+        app.opener = |_| Ok(Box::new(ovrig_scene::NullScene::new()));
+        stroke(&mut app, false);
+        app.session.stage_request = Some(StageRequest::Open {
+            layer: "other.usda".into(),
+        });
+        app.frame(app.clock + 0.016, 0.016).unwrap();
+        assert!(app.opening.is_none() && says(&app, "stroke=on"));
+        mouse(&mut app, PointerPhase::Cancel, (900.0, 240.0), false);
+        app.frame(app.clock + 0.016, 0.016).unwrap();
+        assert!(app.opening.is_some());
+        app.wait_for_stage().unwrap();
+        assert!(says(&app, "open=none"));
+    }
+
     fn tap(app: &mut App, at: ovrig_types::Vec2) -> Result<()> {
         for phase in [PointerPhase::Down, PointerPhase::Up] {
             app.pointer(&PointerSample::new(
