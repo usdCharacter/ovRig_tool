@@ -3309,6 +3309,39 @@ mod tests {
     }
 
     #[test]
+    fn every_sample_between_two_frames_is_laid_down_with_one_call() {
+        let mut r = Rig::open();
+        r.tap("add:painted");
+        r.tap("brush:subtract");
+        r.pull("field:radius", -200.0);
+        let pen = PointerDevice::Pen;
+        r.aim(0.0);
+        assert!(r.gesture(Gesture::DragBegin {
+            device: pen,
+            point: Rig::point(ON_MESH, 1.0),
+            modifiers: Modifiers::default(),
+            buttons: Default::default(),
+        }));
+        let stamp = r.session.heat.as_ref().unwrap().stamp;
+        for x in 1..=7 {
+            r.aim(f64::from(x));
+            r.gesture(Gesture::Drag {
+                device: pen,
+                point: Rig::point(Vec2::new(ON_MESH.x + x as f32, ON_MESH.y), 1.0),
+            });
+        }
+        let heat = r.session.heat.as_ref().unwrap();
+        assert_eq!(heat.stamp, stamp, "they wait for the frame");
+        r.frame();
+        let heat = r.session.heat.as_ref().unwrap();
+        assert_eq!(heat.stamp, stamp + 1, "and are one change of it");
+        // None was left out: the brush went right over every point, or by
+        // it as near as its dabs are to each other.
+        assert!(r.tool.field.iter().all(|w| *w < 0.52), "{:?}", r.tool.field);
+        assert!(heat.touched.since(stamp, stamp + 1).is_some());
+    }
+
+    #[test]
     fn a_light_pen_paints_less_than_a_heavy_one() {
         let painted_at = |pressure: f32| {
             let mut r = Rig::open();
