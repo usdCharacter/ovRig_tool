@@ -6,6 +6,7 @@
 //! [`PosePacket`] per generation. [`NullScene`] is an in-memory stand-in with
 //! a small rig, so every crate above can be tested without USD or a GPU.
 
+use null_sculpt::NullSculpt;
 use ovrig_core::{Command, Commit, Session, Step, Switch, TextReply, TextRequest, Transaction};
 use ovrig_types::math::{self, Avars, RotationOrder};
 use ovrig_types::{
@@ -15,20 +16,24 @@ use ovrig_types::{
     LayerText, Limb, Matrix4, MeshHit, MeshTopology, MoverInfo, NewArc, OperatorCaps, OperatorType,
     Opinion, OpinionKind, PathId, Picker, PickerButton, PickerButtonKind, PickerPanel, Pose,
     PoseInterpolator, PoseReader, PoseType, PrimInfo, ProfileOp, ProfileReport, ProfileScope,
-    PropertyInfo, Result, Rgba, RigRole, RootAssets, SkinLayout, SpaceSwitch, StackArc,
-    StackOpinion, Status, Subset, SubsetEdit, SubsetElement, SurfaceReach, TextError, TextLayer,
-    TimeRange, TouchFace, TouchHit, TouchMesh, TouchRegion, ValueInfo, ValueSource, ValueType,
-    Vec2, WeightEdit, WeightKind, WeightNode, IDENTITY,
+    PropertyInfo, Result, Rgba, RigRole, RootAssets, SculptNews, SculptResult, SculptStroke,
+    SculptTarget, SkinLayout, SpaceSwitch, StackArc, StackOpinion, Status, Subset, SubsetEdit,
+    SubsetElement, SurfaceReach, TextError, TextLayer, TimeRange, TouchFace, TouchHit, TouchMesh,
+    TouchRegion, ValueInfo, ValueSource, ValueType, Vec2, WeightEdit, WeightKind, WeightNode,
+    IDENTITY,
 };
 use std::collections::HashMap;
 
 #[cfg(feature = "native")]
 mod native;
+mod null_sculpt;
 mod recall;
 mod sampled;
+mod sculpt;
 #[cfg(feature = "native")]
 pub use native::NativeScene;
 pub use recall::{Away, Left, Memo, Recording};
+pub use sculpt::{InHand, Sculpt};
 
 pub use ovrig_types::PosePacket;
 
@@ -799,6 +804,35 @@ pub trait Scene {
         None
     }
 
+    /// Takes a target in hand for the brushes (`ovrig_scene_sculpt_open`):
+    /// what it returns has yet to be prepared ([`InHand`]) and after that
+    /// needs no scene. The error says why it cannot be: no such prim, a
+    /// weight that is computed, a blend shape.
+    fn sculpt_open(&mut self, target: &SculptTarget) -> Result<Box<dyn Sculpt>> {
+        let _ = target;
+        Err(Error::new(
+            Status::Unavailable,
+            "this scene has no mesh to give",
+        ))
+    }
+
+    /// Has a mesh in hand take what the stage and the pose now say
+    /// (`ovrig_scene_sculpt_sync`): after an undo, another time, an edit by
+    /// other means. Refused with `Status::Pending` during a stroke, and
+    /// for a target that is gone or has other faces.
+    fn sculpt_sync(&mut self, sculpt: &mut dyn Sculpt) -> Result<SculptNews> {
+        let _ = sculpt;
+        Err(Error::new(
+            Status::Unavailable,
+            "this scene has no mesh to give",
+        ))
+    }
+
+    /// How the last [`Command::Sculpt`] landed.
+    fn sculpt_result(&mut self) -> Option<SculptResult> {
+        None
+    }
+
     /// What a brush of `radius` reaches on a posed mesh from `center`, a
     /// world point on its face `face` (a [`MeshHit`]'s): each point within
     /// the radius and its distance along the surface as the newest pose
@@ -1373,7 +1407,9 @@ pub struct NullScene {
     profiles: HashMap<PathId, ProfileReport>,
     profile_serial: u64,
     drawn: Option<(math::Vec3, math::Vec3)>,
-    mesh_under: Option<MeshHit>,
+    /// Shared with the meshes in hand, which see the same under a ray.
+    mesh_under: null_sculpt::Under,
+    sculpted: Option<SculptResult>,
     /// Points of the demo meshes that have no mirror image.
     unmirrored: Vec<u32>,
     weights: Vec<DemoWeight>,
@@ -1717,7 +1753,8 @@ impl NullScene {
             profiles: HashMap::new(),
             profile_serial: 0,
             drawn: None,
-            mesh_under: None,
+            mesh_under: Default::default(),
+            sculpted: None,
             unmirrored: Vec::new(),
             weights: Vec::new(),
             skins: HashMap::new(),
@@ -2203,7 +2240,9 @@ impl NullScene {
     /// Says what [`Scene::mesh_cast`] answers, for a test to put a mesh
     /// under the pointer.
     pub fn set_mesh_under(&mut self, hit: Option<MeshHit>) {
-        self.mesh_under = hit;
+        if let Ok(mut under) = self.mesh_under.lock() {
+            *under = hit;
+        }
     }
 
     /// Leaves these points of every demo mesh with no mirror image.
@@ -3462,6 +3501,28 @@ impl Scene for NullScene {
                         prim: *mover,
                     });
                 }
+                Command::Sculpt(stroke) => {
+                    let landed = self.land_stroke(stroke);
+                    self.sculpted = Some(match &landed {
+                        Ok(result) => result.clone(),
+                        Err(error) => SculptResult {
+                            reason: error.message.clone(),
+                            ..SculptResult::default()
+                        },
+                    });
+                    if let Err(error) = landed {
+                        self.restore_silently(before);
+                        return Err(error);
+                    }
+                    let (kind, prim) = match stroke.target {
+                        SculptTarget::Points { mesh, .. } | SculptTarget::Shape { shape: mesh } => {
+                            (ChangeKind::Values, mesh)
+                        }
+                        SculptTarget::Weights { mover, .. }
+                        | SculptTarget::Influence { mover, .. } => (ChangeKind::Structure, mover),
+                    };
+                    changes.push(Change { kind, prim });
+                }
                 Command::Subset { mesh, name, edit } => {
                     if let Err(error) = self.edit_subset(*mesh, name, edit) {
                         self.restore_silently(before);
@@ -4358,7 +4419,33 @@ impl Scene for NullScene {
     }
 
     fn mesh_cast(&mut self, _origin: math::Vec3, _direction: math::Vec3) -> Option<MeshHit> {
-        self.mesh_under
+        self.mesh_under.lock().ok().and_then(|under| *under)
+    }
+
+    fn sculpt_open(&mut self, target: &SculptTarget) -> Result<Box<dyn Sculpt>> {
+        self.take_in_hand(target)
+            .map(|sculpt| Box::new(sculpt) as Box<dyn Sculpt>)
+    }
+
+    fn sculpt_sync(&mut self, sculpt: &mut dyn Sculpt) -> Result<SculptNews> {
+        let Some(own) = sculpt.as_any().downcast_mut::<NullSculpt>() else {
+            return Err(Error::new(Status::InvalidArgument, "not this scene's"));
+        };
+        if own.stroking() {
+            return Err(Error::new(Status::Pending, "a stroke is under way"));
+        }
+        let fresh = self.take_in_hand(&own.target)?;
+        if fresh.topology != own.topology || fresh.places.len() != own.places.len() {
+            return Err(Error::new(Status::NotFound, "the mesh has other faces"));
+        }
+        let moved = fresh.places != own.places || fresh.at != own.at;
+        let values = fresh.field != own.field || own.field.is_empty() && moved;
+        own.take(fresh);
+        Ok(SculptNews { moved, values })
+    }
+
+    fn sculpt_result(&mut self) -> Option<SculptResult> {
+        self.sculpted.clone()
     }
 
     fn weight_tree(&mut self, mover: PathId) -> Vec<WeightNode> {
@@ -5205,6 +5292,131 @@ impl NullScene {
         Ok(())
     }
 
+    /// A target as the brushes' stand-in has it.
+    fn take_in_hand(&mut self, target: &SculptTarget) -> Result<NullSculpt> {
+        let none = |what: &str| Error::new(Status::NotFound, what);
+        let mesh = match *target {
+            SculptTarget::Points { mesh, .. } => mesh,
+            SculptTarget::Weights { mover, .. } | SculptTarget::Influence { mover, .. } => self
+                .deformers
+                .iter()
+                .find(|d| d.mover == mover)
+                .map(|d| d.mesh)
+                .ok_or_else(|| none("not a mover of points"))?,
+            SculptTarget::Shape { .. } => {
+                return Err(Error::new(
+                    Status::Unimplemented,
+                    "blend shapes cannot be sculpted yet",
+                ))
+            }
+        };
+        let path = self.path_text(mesh)?;
+        let topology = self
+            .prims
+            .iter()
+            .any(|(p, _)| *p == path)
+            .then(|| self.mesh_topology(mesh))
+            .flatten()
+            .ok_or_else(|| none("no such mesh"))?;
+        let solid = self.solid(mesh).is_some();
+        let world = self.prim_world(mesh, &[]).unwrap_or(IDENTITY);
+        let places: Vec<f32> = if solid {
+            let points = self.intern(&format!("{path}.points"));
+            self.value_triples(points)
+                .ok_or_else(|| none("no points"))?
+        } else {
+            self.mesh_points(mesh).into_iter().flatten().collect()
+        };
+        let mut sculpt =
+            NullSculpt::new(*target, mesh, topology, places, math::translation(&world));
+        if !solid {
+            sculpt.under = Some(self.mesh_under.clone());
+        }
+        match *target {
+            SculptTarget::Weights { mover, node } => {
+                sculpt.field = self
+                    .weight_field(mover, Some(node))
+                    .ok_or_else(|| none("no values to paint"))?;
+            }
+            SculptTarget::Influence { mover, influence } => {
+                sculpt.field = self
+                    .skin_weights(mover, influence)
+                    .ok_or_else(|| none("no such influence"))?;
+                let totals = self.skin_totals(mover).unwrap_or_default();
+                sculpt.others = totals
+                    .iter()
+                    .zip(&sculpt.field)
+                    .map(|(total, own)| (total - own).max(0.0))
+                    .collect();
+            }
+            _ => {}
+        }
+        Ok(sculpt)
+    }
+
+    /// Lands a stroke as the native scene does: over what it began from,
+    /// or by what it added.
+    fn land_stroke(&mut self, stroke: &SculptStroke) -> Result<SculptResult> {
+        let now = self.take_in_hand(&stroke.target)?;
+        let parts = if now.field.is_empty() { 3 } else { 1 };
+        let mut whole = match now.field.is_empty() {
+            true => now.places,
+            false => now.field,
+        };
+        let fits = whole.len() == stroke.point_count as usize * parts
+            && !stroke.points.is_empty()
+            && stroke.points.iter().all(|i| *i < stroke.point_count)
+            && stroke.before.len() == stroke.points.len() * parts
+            && stroke.after.len() == stroke.before.len();
+        if !fits {
+            return Err(Error::new(
+                Status::InvalidArgument,
+                "the mesh has other points than the stroke was made on",
+            ));
+        }
+        let mut result = SculptResult {
+            touched: stroke.points.len() as u32,
+            ..SculptResult::default()
+        };
+        for (n, i) in stroke.points.iter().enumerate() {
+            let mut rebased = false;
+            for k in 0..parts {
+                let (at, k) = (*i as usize * parts + k, n * parts + k);
+                let (before, after) = (stroke.before[k], stroke.after[k]);
+                let same = whole[at] == before;
+                rebased |= !same;
+                whole[at] = if same {
+                    after
+                } else {
+                    whole[at] + (after - before)
+                };
+            }
+            result.rebased += u32::from(rebased);
+        }
+        match stroke.target {
+            SculptTarget::Weights { mover, node } => {
+                self.edit_weight(mover, Some(node), &WeightEdit::Values(whole))?;
+            }
+            SculptTarget::Influence { mover, influence } => {
+                let points: Vec<(u32, f32)> = stroke
+                    .points
+                    .iter()
+                    .map(|i| (*i, whole[*i as usize]))
+                    .collect();
+                self.edit_skin(mover, influence, &points, stroke.normalise)?;
+            }
+            SculptTarget::Points { mesh, time } => {
+                let path = format!("{}.points", self.path_text(mesh)?);
+                let attribute = self.intern(&path);
+                let whole = whole.into_iter().map(f64::from).collect();
+                self.values.insert((attribute, time_key(time)), whole);
+                self.value_layers.insert(attribute, self.edit_target);
+            }
+            SculptTarget::Shape { .. } => {}
+        }
+        Ok(result)
+    }
+
     /// Whether a prim is one of the demo's meshes.
     fn is_demo_mesh(&self, prim: PathId) -> bool {
         self.path_text(prim).is_ok_and(|path| {
@@ -5892,6 +6104,7 @@ impl NullScene {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ovrig_types::{Brush, BrushKind, BrushSample};
 
     #[test]
     fn an_added_operator_runs_last_on_its_mesh_and_undo_takes_it_away() {
@@ -6537,5 +6750,123 @@ mod tests {
         assert!(classes
             .iter()
             .all(|p| p.rsplit('/').next().unwrap().starts_with("_class")));
+    }
+
+    /// A sheet of `n` by `n` points a unit apart on the ground, in hand.
+    fn sheet(n: u32) -> (NullScene, PathId, InHand) {
+        let points: Vec<f32> = (0..n * n)
+            .flat_map(|i| [(i % n) as f32, 0.0, (i / n) as f32])
+            .collect();
+        let corner = |i: u32| (i / (n - 1)) * n + i % (n - 1);
+        let topology = MeshTopology {
+            counts: vec![4; ((n - 1) * (n - 1)) as usize],
+            indices: (0..(n - 1) * (n - 1))
+                .map(corner)
+                .flat_map(|a| [a, a + n, a + n + 1, a + 1])
+                .collect(),
+        };
+        let mut scene = NullScene::new();
+        let mesh = scene.add_solid("/Sheet", &points, topology);
+        let target = SculptTarget::Points {
+            mesh,
+            time: f64::NAN,
+        };
+        let sculpt = InHand::new(scene.sculpt_open(&target).unwrap());
+        (scene, mesh, sculpt)
+    }
+
+    fn sample(x: f64, y: f64, z: f64) -> BrushSample {
+        BrushSample {
+            position: [x, y, z],
+            pressure: 1.0,
+            ..BrushSample::default()
+        }
+    }
+
+    fn land_one(scene: &mut NullScene, stroke: SculptStroke) -> Result<()> {
+        scene.apply(&Transaction {
+            label: "Stroke".into(),
+            commands: vec![Command::Sculpt(stroke)],
+        })
+    }
+
+    #[test]
+    fn a_stroke_goes_on_while_the_scene_is_away_and_lands_over_what_is_there() {
+        let (mut scene, mesh, mut hand) = sheet(11);
+        let sculpt = hand.wait().unwrap();
+        let points = scene.path_id("/Sheet.points").unwrap();
+        let before = scene.value_triples(points).unwrap();
+        let hit = sculpt.cast([5.1, 9.0, 5.1], [0.0, -2.0, 0.0]).unwrap();
+        assert_eq!((hit.point, hit.position[1]), (60, 0.0));
+        let grab = Brush::new(BrushKind::Grab, 2.5);
+        sculpt.begin(&grab).unwrap();
+        sculpt.dab(&[sample(5.0, 0.0, 5.0)]).unwrap();
+        let stage = std::thread::spawn(move || {
+            scene
+                .apply(&Transaction {
+                    label: "Lift".into(),
+                    commands: vec![Command::SetElements {
+                        attribute: points,
+                        time: f64::NAN,
+                        elements: vec![60],
+                        values: vec![5.0, 1.0, 5.0],
+                    }],
+                })
+                .unwrap();
+            scene
+        });
+        let change = sculpt.dab(&[sample(5.0, 2.0, 5.0)]).unwrap();
+        assert!(change.points.contains(&60) && change.values.len() == change.points.len() * 3);
+        assert_eq!(sculpt.values()[60 * 3 + 1], 2.0);
+        let (stroke, _) = sculpt.end().unwrap();
+        let mut scene = stage.join().unwrap();
+        land_one(&mut scene, stroke.clone()).unwrap();
+        let result = scene.sculpt_result().unwrap();
+        assert_eq!(
+            (result.touched, result.rebased),
+            (stroke.points.len() as u32, 1)
+        );
+        assert_eq!(scene.value_triples(points).unwrap()[60 * 3 + 1], 3.0);
+        assert_eq!(
+            scene.sculpt_sync(sculpt).unwrap(),
+            SculptNews {
+                moved: true,
+                values: true
+            }
+        );
+        assert_eq!(sculpt.values()[60 * 3 + 1], 3.0);
+        scene.undo().unwrap();
+        scene.undo().unwrap();
+        assert_eq!(scene.value_triples(points).unwrap(), before);
+        // Gone from under it: the stroke is refused and says why.
+        scene
+            .apply(&Transaction {
+                label: "Delete".into(),
+                commands: vec![Command::RemovePrim { prim: mesh }],
+            })
+            .unwrap();
+        assert!(land_one(&mut scene, stroke).is_err());
+        assert!(!scene.sculpt_result().unwrap().reason.is_empty());
+    }
+
+    #[test]
+    fn a_mesh_in_hand_is_refused_where_there_is_none_and_for_a_blend_shape() {
+        let (mut scene, mesh, _) = sheet(3);
+        let status = |scene: &mut NullScene, target| {
+            scene.sculpt_open(&target).err().map(|error| error.status)
+        };
+        let shape = SculptTarget::Shape { shape: mesh };
+        assert_eq!(status(&mut scene, shape), Some(Status::Unimplemented));
+        let rig = SculptTarget::Points {
+            mesh: scene.rigs()[0],
+            time: f64::NAN,
+        };
+        assert_eq!(status(&mut scene, rig), Some(Status::NotFound));
+        let mut away = Away::new(scene.time_range());
+        let target = SculptTarget::Points {
+            mesh,
+            time: f64::NAN,
+        };
+        assert!(away.sculpt_open(&target).is_err());
     }
 }

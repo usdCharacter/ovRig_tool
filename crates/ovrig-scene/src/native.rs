@@ -3,21 +3,23 @@
 #![allow(unsafe_code)]
 
 use crate::recall::{asked, Answer, Memo};
-use crate::{PosePacket, Scene};
+use crate::{PosePacket, Scene, Sculpt};
 use ovrig_core::{Command, Transaction};
 use ovrig_sys as sys;
 use ovrig_types::math::{self, Avars, RotationOrder};
 use ovrig_types::{
-    AnimBlend, AnimLayer, AnimLayerEdit, ArcArm, ArcKind, Change, ChangeKind, Channel, ChannelKind,
-    ChannelType, CompositionArc, ControlFrame, CurveEdit, CurveInfo, CurveSource, Deformer, Error,
-    ExecKind, ExecOp, Extrapolation, FileLayer, FrameState, GuideLine, Interp, Key, KeySide,
-    LayerInfo, LayerText, Limb, Matrix4, MeshHit, MeshTopology, MoverInfo, OperatorCaps,
-    OperatorType, Opinion, OpinionKind, PathId, Picker, PickerButton, PickerButtonKind,
-    PickerPanel, Pose, PoseInterpolator, PoseReader, PoseType, PrimInfo, Primvar, ProfileOp,
-    ProfileReport, ProfileScope, PropertyInfo, Result, Rgba, RigRole, RootAssets, SkinLayout,
-    SpaceSwitch, StackArc, StackOpinion, Status, Subset, SubsetEdit, SubsetElement, SurfaceReach,
-    Tangent, TextError, TextLayer, TimeRange, TouchFace, TouchHit, TouchMesh, TouchRegion,
-    ValueInfo, ValueSource, Vec2, WeightEdit, WeightKind, WeightNode, ABI_VERSION,
+    AnimBlend, AnimLayer, AnimLayerEdit, ArcArm, ArcKind, Brush, BrushDistance, BrushSample,
+    Change, ChangeKind, Channel, ChannelKind, ChannelType, CompositionArc, ControlFrame, CurveEdit,
+    CurveInfo, CurveSource, Deformer, Error, ExecKind, ExecOp, Extrapolation, FileLayer,
+    FrameState, GuideLine, Interp, Key, KeySide, LayerInfo, LayerText, Limb, Matrix4, MeshHit,
+    MeshTopology, MoverInfo, OperatorCaps, OperatorType, Opinion, OpinionKind, PathId, Picker,
+    PickerButton, PickerButtonKind, PickerPanel, Pose, PoseInterpolator, PoseReader, PoseType,
+    PrimInfo, Primvar, ProfileOp, ProfileReport, ProfileScope, PropertyInfo, Result, Rgba, RigRole,
+    RootAssets, SculptChange, SculptHit, SculptInfo, SculptNews, SculptResult, SculptStroke,
+    SculptTarget, SkinLayout, SpaceSwitch, StackArc, StackOpinion, Status, Subset, SubsetEdit,
+    SubsetElement, SurfaceReach, Tangent, TextError, TextLayer, TimeRange, TouchFace, TouchHit,
+    TouchMesh, TouchRegion, ValueInfo, ValueSource, Vec2, WeightEdit, WeightKind, WeightNode,
+    ABI_VERSION,
 };
 use std::collections::BTreeSet;
 
@@ -1207,6 +1209,38 @@ impl NativeScene {
                     )
                 }
             }
+            Command::Sculpt(stroke) => {
+                let parts = match stroke.target {
+                    SculptTarget::Points { .. } | SculptTarget::Shape { .. } => 3,
+                    _ => 1,
+                };
+                let numbers = stroke.points.len() * parts;
+                if stroke.before.len() != numbers || stroke.after.len() != numbers {
+                    return Err(Error::new(
+                        Status::InvalidArgument,
+                        "a stroke needs a value before and after for each point",
+                    ));
+                }
+                let raw = sys::ovrig_stroke_t {
+                    target: sculpt_desc(&stroke.target),
+                    point_count: stroke.point_count,
+                    indices: stroke.points.as_ptr(),
+                    before: stroke.before.as_ptr(),
+                    after: stroke.after.as_ptr(),
+                    count: count(stroke.points.len(), "stroke")?,
+                    normalise: stroke.normalise,
+                    dabs: stroke.dabs,
+                    reached: 0,
+                    masked: 0,
+                    locked: 0,
+                    unnormalized: 0,
+                    seconds: stroke.seconds,
+                };
+                // SAFETY: as above; the arrays hold count entries of the
+                // target's numbers and are borrowed for the call, which
+                // copies them.
+                unsafe { sys::ovrig_edit_sculpt(edit, &raw) }
+            }
             Command::Subset {
                 mesh,
                 name,
@@ -1378,6 +1412,324 @@ impl Drop for NativeScene {
     fn drop(&mut self) {
         // SAFETY: raw came from ovrig_scene_open and is closed once.
         unsafe { sys::ovrig_scene_close(self.raw) };
+    }
+}
+
+fn sculpt_desc(target: &SculptTarget) -> sys::ovrig_sculpt_desc_t {
+    let (kind, prim, node, index, time) = match *target {
+        SculptTarget::Points { mesh, time } => (sys::OVRIG_SCULPT_POINTS, mesh.0, 0, 0, time),
+        SculptTarget::Weights { mover, node } => {
+            (sys::OVRIG_SCULPT_WEIGHTS, mover.0, node.0, 0, f64::NAN)
+        }
+        SculptTarget::Influence { mover, influence } => {
+            (sys::OVRIG_SCULPT_INFLUENCE, mover.0, 0, influence, f64::NAN)
+        }
+        SculptTarget::Shape { shape } => (sys::OVRIG_SCULPT_SHAPE, shape.0, 0, 0, f64::NAN),
+    };
+    sys::ovrig_sculpt_desc_t {
+        abi_version: ABI_VERSION,
+        target: kind,
+        prim,
+        node,
+        index,
+        time,
+    }
+}
+
+/// `count` items a call lent, or none for none.
+///
+/// # Safety
+/// `from` is null or has `count` items that live as long as `'a`.
+unsafe fn lent<'a, T>(from: *const T, count: usize) -> &'a [T] {
+    if from.is_null() || count == 0 {
+        &[]
+    } else {
+        // SAFETY: the caller's word.
+        unsafe { std::slice::from_raw_parts(from, count) }
+    }
+}
+
+/// `ovrig_sculpt_t`.
+#[derive(Debug)]
+struct NativeSculpt {
+    raw: *mut sys::ovrig_sculpt_t,
+    target: SculptTarget,
+}
+
+// SAFETY: a mesh in hand is used by one thread at a time and can change
+// hands between uses. It holds no stage, and the arrays it shares with one
+// are USD's, whose counts are atomic and whose writers copy first.
+unsafe impl Send for NativeSculpt {}
+
+impl Drop for NativeSculpt {
+    fn drop(&mut self) {
+        // SAFETY: raw came from ovrig_scene_sculpt_open and is closed once.
+        unsafe { sys::ovrig_sculpt_close(self.raw) };
+    }
+}
+
+const NO_CHANGE: sys::ovrig_sculpt_change_t = sys::ovrig_sculpt_change_t {
+    indices: std::ptr::null(),
+    values: std::ptr::null(),
+    count: 0,
+};
+
+impl NativeSculpt {
+    /// How many numbers a value is.
+    fn parts(&self) -> usize {
+        match self.target {
+            SculptTarget::Points { .. } | SculptTarget::Shape { .. } => 3,
+            _ => 1,
+        }
+    }
+
+    /// What a call lent, for as long as the object is not called again.
+    fn change(&mut self, raw: sys::ovrig_sculpt_change_t) -> SculptChange<'_> {
+        let count = raw.count as usize;
+        // SAFETY: the call filled raw in: count points and a value each,
+        // which live until the next call, and that needs `self`.
+        unsafe {
+            SculptChange {
+                points: lent(raw.indices, count),
+                values: lent(raw.values, count * self.parts()),
+            }
+        }
+    }
+}
+
+impl Sculpt for NativeSculpt {
+    fn target(&self) -> SculptTarget {
+        self.target
+    }
+
+    fn prepare(&mut self) -> Result<()> {
+        // SAFETY: raw is live and this thread has it.
+        check(unsafe { sys::ovrig_sculpt_prepare(self.raw) }, "sculpt")
+    }
+
+    fn info(&self) -> SculptInfo {
+        let mut raw = sys::ovrig_sculpt_info_t::default();
+        // SAFETY: raw is live; the struct outlives the call.
+        unsafe { sys::ovrig_sculpt_info(self.raw, &mut raw) };
+        SculptInfo {
+            mesh: PathId(raw.mesh),
+            points: raw.point_count,
+            faces: raw.face_count,
+            deformed: raw.deformed,
+            bounds: [raw.bounds_min, raw.bounds_max],
+        }
+    }
+
+    fn values(&self) -> &[f32] {
+        let (mut values, mut count) = (std::ptr::null(), 0);
+        // SAFETY: both outputs outlive the call; what it lends stands until
+        // a call that changes the object, and those need `&mut self`.
+        unsafe {
+            sys::ovrig_sculpt_values(self.raw, &mut values, &mut count);
+            lent(values, count as usize)
+        }
+    }
+
+    fn cast(&self, origin: math::Vec3, direction: math::Vec3) -> Option<SculptHit> {
+        let mut raw = sys::ovrig_sculpt_hit_t::default();
+        // SAFETY: both arrays hold three doubles; the hit outlives the call.
+        let met = unsafe {
+            sys::ovrig_sculpt_cast(self.raw, origin.as_ptr(), direction.as_ptr(), &mut raw)
+        };
+        (met == 0).then_some(SculptHit {
+            face: raw.face,
+            point: raw.point,
+            position: raw.position,
+            normal: raw.normal,
+            distance: raw.distance,
+        })
+    }
+
+    fn reach(
+        &mut self,
+        position: math::Vec3,
+        face: u32,
+        radius: f64,
+        distance: BrushDistance,
+    ) -> SurfaceReach {
+        let mut raw = sys::ovrig_sculpt_reach_t {
+            points: std::ptr::null(),
+            distances: std::ptr::null(),
+            count: 0,
+            rim: std::ptr::null(),
+            rim_count: 0,
+        };
+        // SAFETY: position holds three doubles and raw outlives the call,
+        // which lends what it names until the next; it is copied here.
+        unsafe {
+            let said = sys::ovrig_sculpt_reach(
+                self.raw,
+                position.as_ptr(),
+                face,
+                radius,
+                distance as i32,
+                &mut raw,
+            );
+            if said != 0 {
+                return SurfaceReach::default();
+            }
+            let n = raw.count as usize;
+            SurfaceReach {
+                points: lent(raw.points, n)
+                    .iter()
+                    .copied()
+                    .zip(lent(raw.distances, n).iter().copied())
+                    .collect(),
+                rim: lent(raw.rim, raw.rim_count as usize * 6)
+                    .as_chunks::<6>()
+                    .0
+                    .iter()
+                    .map(|s| s.map(f64::from))
+                    .map(|[a, b, c, d, e, f]| [[a, b, c], [d, e, f]])
+                    .collect(),
+            }
+        }
+    }
+
+    fn begin(&mut self, brush: &Brush) -> Result<()> {
+        let raw = sys::ovrig_brush_t {
+            kind: brush.kind as i32,
+            distance: brush.distance as i32,
+            radius: brush.radius,
+            strength: brush.strength,
+            hardness: brush.hardness,
+            curve: brush.curve.as_ptr(),
+            curve_count: count(brush.curve.len(), "brush")?,
+            spacing: brush.spacing,
+            dabs_per_second: brush.dabs_per_second,
+            pressure_to_radius: brush.pressure_to_radius,
+            pressure_to_strength: brush.pressure_to_strength,
+            tilt_to_stretch: brush.tilt_to_stretch,
+            front_faces_only: brush.front_faces_only,
+            invert: brush.invert,
+            iterations: brush.iterations,
+            preserve_volume: brush.preserve_volume,
+            plane_offset: brush.plane_offset,
+            value: brush.value,
+            end_value: brush.end_value,
+            accumulate: brush.accumulate,
+            normalise: brush.normalise,
+        };
+        // SAFETY: the brush and its curve are borrowed for the call.
+        check(unsafe { sys::ovrig_sculpt_begin(self.raw, &raw) }, "sculpt")
+    }
+
+    fn dab(&mut self, samples: &[BrushSample]) -> Result<SculptChange<'_>> {
+        let raw: Vec<sys::ovrig_brush_sample_t> = samples
+            .iter()
+            .map(|s| sys::ovrig_brush_sample_t {
+                position: s.position,
+                normal: s.normal,
+                view: s.view,
+                tilt: s.tilt,
+                pressure: s.pressure,
+                amount: s.amount,
+                time: s.time,
+            })
+            .collect();
+        let mut change = NO_CHANGE;
+        // SAFETY: raw holds that many samples, borrowed for the call.
+        check(
+            unsafe {
+                sys::ovrig_sculpt_dab(
+                    self.raw,
+                    raw.as_ptr(),
+                    count(raw.len(), "samples")?,
+                    &mut change,
+                )
+            },
+            "sculpt",
+        )?;
+        Ok(self.change(change))
+    }
+
+    fn end(&mut self) -> Result<(SculptStroke, SculptChange<'_>)> {
+        let mut raw = sys::ovrig_stroke_t {
+            target: sculpt_desc(&self.target),
+            point_count: 0,
+            indices: std::ptr::null(),
+            before: std::ptr::null(),
+            after: std::ptr::null(),
+            count: 0,
+            normalise: false,
+            dabs: 0,
+            reached: 0,
+            masked: 0,
+            locked: 0,
+            unnormalized: 0,
+            seconds: 0.0,
+        };
+        let mut change = NO_CHANGE;
+        // SAFETY: both outlive the call.
+        check(
+            unsafe { sys::ovrig_sculpt_end(self.raw, &mut raw, &mut change) },
+            "sculpt",
+        )?;
+        let (n, numbers) = (raw.count as usize, raw.count as usize * self.parts());
+        // SAFETY: the call lent count points and their values before and
+        // after, which are copied before the object is called again.
+        let stroke = unsafe {
+            SculptStroke {
+                target: self.target,
+                point_count: raw.point_count,
+                points: lent(raw.indices, n).to_vec(),
+                before: lent(raw.before, numbers).to_vec(),
+                after: lent(raw.after, numbers).to_vec(),
+                normalise: raw.normalise,
+                dabs: raw.dabs,
+                seconds: raw.seconds,
+            }
+        };
+        Ok((stroke, self.change(change)))
+    }
+
+    fn cancel(&mut self) -> Result<SculptChange<'_>> {
+        let mut change = NO_CHANGE;
+        // SAFETY: the change outlives the call.
+        check(
+            unsafe { sys::ovrig_sculpt_cancel(self.raw, &mut change) },
+            "sculpt",
+        )?;
+        Ok(self.change(change))
+    }
+
+    fn hold(&mut self, points: &[u32], values: &[f64]) -> Result<SculptChange<'_>> {
+        if values.len() != points.len() * 3 {
+            return Err(Error::new(
+                Status::InvalidArgument,
+                "a point held needs three numbers",
+            ));
+        }
+        let mut change = NO_CHANGE;
+        // SAFETY: points holds count entries and values three for each,
+        // both borrowed for the call.
+        check(
+            unsafe {
+                sys::ovrig_sculpt_hold(
+                    self.raw,
+                    points.as_ptr(),
+                    values.as_ptr(),
+                    count(points.len(), "points")?,
+                    &mut change,
+                )
+            },
+            "sculpt",
+        )?;
+        Ok(self.change(change))
+    }
+
+    fn keep(&mut self) -> Result<()> {
+        // SAFETY: raw is live.
+        check(unsafe { sys::ovrig_sculpt_keep(self.raw) }, "sculpt")
+    }
+
+    fn as_any(&mut self) -> &mut dyn std::any::Any {
+        self
     }
 }
 
@@ -2661,6 +3013,59 @@ impl Scene for NativeScene {
         filled(0.0f32, |out, capacity, total| {
             // SAFETY: out holds capacity floats; total outlives the call.
             unsafe { sys::ovrig_scene_weight_field(self.raw, mover.0, node, out, capacity, total) }
+        })
+    }
+
+    fn sculpt_open(&mut self, target: &SculptTarget) -> Result<Box<dyn Sculpt>> {
+        let desc = sculpt_desc(target);
+        let mut raw = std::ptr::null_mut();
+        // SAFETY: desc is borrowed for the call and raw outlives it.
+        check(
+            unsafe { sys::ovrig_scene_sculpt_open(self.raw, &desc, &mut raw) },
+            "sculpt",
+        )?;
+        Ok(Box::new(NativeSculpt {
+            raw,
+            target: *target,
+        }))
+    }
+
+    fn sculpt_sync(&mut self, sculpt: &mut dyn Sculpt) -> Result<SculptNews> {
+        let Some(own) = sculpt.as_any().downcast_mut::<NativeSculpt>() else {
+            return Err(Error::new(
+                Status::InvalidArgument,
+                "sculpt: not a mesh of this scene's",
+            ));
+        };
+        let mut changed = 0;
+        // SAFETY: both objects are live, and `changed` outlives the call.
+        check(
+            unsafe { sys::ovrig_scene_sculpt_sync(self.raw, own.raw, &mut changed) },
+            "sculpt",
+        )?;
+        Ok(SculptNews {
+            moved: changed & sys::OVRIG_SCULPT_MOVED != 0,
+            values: changed & sys::OVRIG_SCULPT_VALUES != 0,
+        })
+    }
+
+    fn sculpt_result(&mut self) -> Option<SculptResult> {
+        let mut raw = sys::ovrig_sculpt_result_t {
+            touched: 0,
+            skipped: 0,
+            rebased: 0,
+            max_error: 0.0,
+            reason: empty_str(),
+        };
+        // SAFETY: raw outlives the call; the text is copied at once.
+        let said = unsafe { sys::ovrig_scene_sculpt_result(self.raw, &mut raw) };
+        (said == 0).then(|| SculptResult {
+            touched: raw.touched,
+            skipped: raw.skipped,
+            rebased: raw.rebased,
+            max_error: raw.max_error,
+            // SAFETY: as above.
+            reason: unsafe { raw.reason.to_string_lossy() },
         })
     }
 

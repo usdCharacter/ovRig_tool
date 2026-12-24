@@ -2564,7 +2564,12 @@ impl FrameState {
 
 pub mod font;
 pub mod math;
+mod sculpt;
 mod value;
+pub use sculpt::{
+    Brush, BrushDistance, BrushKind, BrushSample, SculptChange, SculptHit, SculptInfo, SculptNews,
+    SculptResult, SculptStroke, SculptTarget,
+};
 pub use value::{ValueForm, ValueInfo, ValueType};
 
 /// What the gizmo needs to edit a control: where it is, the space its

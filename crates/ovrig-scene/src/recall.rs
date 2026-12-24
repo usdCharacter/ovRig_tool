@@ -11,7 +11,7 @@
 //! The answers are from before the edit reached the stage, but with the
 //! hand's preview still up, so they are what the stage will say.
 
-use crate::{LiveJoin, Scene};
+use crate::{LiveJoin, Scene, Sculpt};
 use ovrig_core::Transaction;
 use ovrig_types::math;
 use ovrig_types::{
@@ -19,9 +19,9 @@ use ovrig_types::{
     Error, ExecOp, FileLayer, FrameState, GuideLine, Key, LayerInfo, LayerText, Limb, Matrix4,
     MeshHit, MeshTopology, MoverInfo, OperatorType, Opinion, PathId, Picker, Pose,
     PoseInterpolator, PosePacket, PoseReader, PrimInfo, ProfileReport, PropertyInfo, Result, Rgba,
-    RootAssets, SkinLayout, SpaceSwitch, StackOpinion, Status, Subset, SubsetElement, SurfaceReach,
-    TextError, TextLayer, TimeRange, TouchFace, TouchHit, TouchMesh, TouchRegion, ValueInfo,
-    WeightNode,
+    RootAssets, SculptNews, SculptResult, SculptTarget, SkinLayout, SpaceSwitch, StackOpinion,
+    Status, Subset, SubsetElement, SurfaceReach, TextError, TextLayer, TimeRange, TouchFace,
+    TouchHit, TouchMesh, TouchRegion, ValueInfo, WeightNode,
 };
 use std::any::Any;
 use std::cell::{Cell, RefCell};
@@ -471,6 +471,17 @@ questions! {
         self.scene.mesh_cast(origin, direction)
     }
 
+    // A mesh in hand needs no scene, so there is nothing of it to recall.
+    fn sculpt_open(&mut self, target: &SculptTarget) -> Result<Box<dyn Sculpt>> {
+        self.scene.sculpt_open(target)
+    }
+    fn sculpt_sync(&mut self, sculpt: &mut dyn Sculpt) -> Result<SculptNews> {
+        self.scene.sculpt_sync(sculpt)
+    }
+    fn sculpt_result(&mut self) -> Option<SculptResult> {
+        self.scene.sculpt_result()
+    }
+
     fn avar_source(&mut self, attribute: PathId) -> PathId {
         let source = self.scene.avar_source(attribute);
         self.memo.keep("avar_source", asked(&[&attribute]), &vec![source]);
@@ -643,6 +654,13 @@ questions! {
     fn preview_curves(&mut self, edits: &[(PathId, CurveEdit)]) -> Result<()> {
         self.note(|left| left.curves = Some(edits.to_vec()));
         Ok(())
+    }
+
+    fn sculpt_open(&mut self, _target: &SculptTarget) -> Result<Box<dyn Sculpt>> {
+        refused()
+    }
+    fn sculpt_sync(&mut self, _sculpt: &mut dyn Sculpt) -> Result<SculptNews> {
+        refused()
     }
 
     fn set_time(&mut self, _time: f64) -> Result<()> {

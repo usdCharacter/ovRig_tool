@@ -1,0 +1,263 @@
+//! What sculpting and painting a mesh is told in: targets, brushes, pen
+//! samples and finished strokes (`ovrig/scene.h`, "Sculpting and painting").
+
+use crate::math::Vec3;
+use crate::PathId;
+
+/// What a brush changes (`ovrig_sculpt_target_t`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum SculptTarget {
+    /// The points a mesh has on the stage.
+    Points {
+        /// The mesh.
+        mesh: PathId,
+        /// The time sample worked on, or NaN for the default value.
+        time: f64,
+    },
+    /// The values of a painted weight.
+    Weights {
+        /// The mover whose composite it is in.
+        mover: PathId,
+        /// The static weight.
+        node: PathId,
+    },
+    /// The weight one influence of a skin has.
+    Influence {
+        /// The skin mover.
+        mover: PathId,
+        /// The influence, by its place in the mover's list.
+        influence: u32,
+    },
+    /// A sample of a blend shape. No scene can open one yet: each refuses
+    /// it with `Status::Unimplemented`.
+    Shape {
+        /// The shape.
+        shape: PathId,
+    },
+}
+
+/// What a mesh in hand is (`ovrig_sculpt_info_t`).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SculptInfo {
+    /// The mesh.
+    pub mesh: PathId,
+    /// Its points.
+    pub points: u32,
+    /// Its faces.
+    pub faces: u32,
+    /// Its points are shown elsewhere than they are authored.
+    pub deformed: bool,
+    /// The corners of the box round what is shown, in the world.
+    pub bounds: [Vec3; 2],
+}
+
+/// Where a ray meets a mesh in hand (`ovrig_sculpt_hit_t`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SculptHit {
+    /// The face.
+    pub face: u32,
+    /// The corner of the face nearest the hit.
+    pub point: u32,
+    /// Where, in the world.
+    pub position: Vec3,
+    /// The face's outside, at length one.
+    pub normal: Vec3,
+    /// How far along the ray.
+    pub distance: f64,
+}
+
+/// How far a point is from a brush (`ovrig_brush_distance_t`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BrushDistance {
+    /// In a straight line.
+    #[default]
+    Volume = 0,
+    /// Along the surface.
+    Surface = 1,
+    /// In a straight line, where the surface joins up.
+    Connected = 2,
+}
+
+/// The brushes (`ovrig_brush_kind_t`), by the kernels' own names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(missing_docs)]
+pub enum BrushKind {
+    Grab = 0,
+    ElasticGrab = 1,
+    Thumb = 2,
+    SnakeHook = 3,
+    Nudge = 4,
+    Twist = 5,
+    ScalePoints = 6,
+    Draw = 7,
+    Layer = 8,
+    Clay = 9,
+    Inflate = 10,
+    Blob = 11,
+    Crease = 12,
+    Pinch = 13,
+    Flatten = 14,
+    Fill = 15,
+    Scrape = 16,
+    SmoothPoints = 17,
+    Relax = 18,
+    SharpenPoints = 19,
+    Add = 64,
+    Subtract = 65,
+    Replace = 66,
+    Scale = 67,
+    Smooth = 68,
+    Sharpen = 69,
+    Average = 70,
+    Gradient = 71,
+}
+
+/// A brush's settings (`ovrig_brush_t`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Brush {
+    /// What it does.
+    pub kind: BrushKind,
+    /// How it measures.
+    pub distance: BrushDistance,
+    /// Its reach, in world units.
+    pub radius: f32,
+    /// How much a dab does.
+    pub strength: f32,
+    /// The part of the radius that feels all of it.
+    pub hardness: f32,
+    /// The falloff at even steps from the rim to the centre; empty for a
+    /// smooth one.
+    pub curve: Vec<f32>,
+    /// Between dabs, in radii.
+    pub spacing: f32,
+    /// Dabs laid while the pen stands still.
+    pub dabs_per_second: f32,
+    /// How much the pen's pressure sizes it.
+    pub pressure_to_radius: f32,
+    /// How much the pen's pressure is its strength.
+    pub pressure_to_strength: f32,
+    /// How much the pen's lean stretches it.
+    pub tilt_to_stretch: f32,
+    /// It leaves faces turned away alone.
+    pub front_faces_only: bool,
+    /// It does the opposite.
+    pub invert: bool,
+    /// Passes a dab, for the brushes that even out.
+    pub iterations: u32,
+    /// Points: smoothing keeps the volume.
+    pub preserve_volume: bool,
+    /// Points: how far the plane of the flattening brushes is raised.
+    pub plane_offset: f32,
+    /// Weights: what it adds, or goes to.
+    pub value: f32,
+    /// Weights: the far end of a gradient.
+    pub end_value: f32,
+    /// Weights: going over a point again adds up.
+    pub accumulate: bool,
+    /// An influence: the point's others take up what it gains or loses.
+    pub normalise: bool,
+}
+
+impl Brush {
+    /// A brush of a kind with the plainest settings.
+    pub fn new(kind: BrushKind, radius: f32) -> Brush {
+        Brush {
+            kind,
+            distance: BrushDistance::Volume,
+            radius,
+            strength: 1.0,
+            hardness: 0.0,
+            curve: Vec::new(),
+            spacing: 0.25,
+            dabs_per_second: 0.0,
+            pressure_to_radius: 0.0,
+            pressure_to_strength: 0.0,
+            tilt_to_stretch: 0.0,
+            front_faces_only: false,
+            invert: false,
+            iterations: 1,
+            preserve_volume: false,
+            plane_offset: 0.0,
+            value: 1.0,
+            end_value: 0.0,
+            accumulate: false,
+            normalise: true,
+        }
+    }
+}
+
+/// Where the pen was (`ovrig_brush_sample_t`), in the world.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct BrushSample {
+    /// On the surface, or where the pointer has carried it.
+    pub position: Vec3,
+    /// The surface's normal there, or nought.
+    pub normal: Vec3,
+    /// The way the eye looks, or nought.
+    pub view: Vec3,
+    /// The way the pen leans, as long as the sine of how far.
+    pub tilt: Vec3,
+    /// How hard it is pressed, 0 to 1.
+    pub pressure: f32,
+    /// What a twist or a scale goes by.
+    pub amount: f32,
+    /// Seconds, never less than the sample before.
+    pub time: f64,
+}
+
+/// The points a call changed and their values now (`ovrig_sculpt_change_t`):
+/// three numbers a point in the mesh's own space, or a weight.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SculptChange<'a> {
+    /// The points, each once.
+    pub points: &'a [u32],
+    /// Their values, in that order.
+    pub values: &'a [f32],
+}
+
+/// A finished stroke (`ovrig_stroke_t`): what an edit of the stage is made
+/// of.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SculptStroke {
+    /// What it is of.
+    pub target: SculptTarget,
+    /// How many points the mesh has.
+    pub point_count: u32,
+    /// The points it changed, ascending.
+    pub points: Vec<u32>,
+    /// Their values as authored, before it: three numbers each, or a
+    /// weight.
+    pub before: Vec<f32>,
+    /// And after.
+    pub after: Vec<f32>,
+    /// An influence: the point's others take up the difference.
+    pub normalise: bool,
+    /// The dabs it was made of.
+    pub dabs: u32,
+    /// Seconds the brushes worked.
+    pub seconds: f64,
+}
+
+/// How the last stroke landed (`ovrig_sculpt_result_t`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SculptResult {
+    /// Points written.
+    pub touched: u32,
+    /// Points left, their values being no finite numbers.
+    pub skipped: u32,
+    /// Points something else had changed since the stroke began.
+    pub rebased: u32,
+    /// The most a value on the stage is from what it was to be.
+    pub max_error: f64,
+    /// Why it was refused; empty when it landed.
+    pub reason: String,
+}
+
+/// What reading the stage again found to be others.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SculptNews {
+    /// Where the points are shown.
+    pub moved: bool,
+    /// The values, or the points as authored.
+    pub values: bool,
+}
