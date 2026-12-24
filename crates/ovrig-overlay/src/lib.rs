@@ -19,6 +19,7 @@ pub mod grip;
 pub mod icons;
 pub mod ink;
 pub mod spring;
+pub mod studio;
 pub mod text;
 pub mod usda;
 pub use icons::Icon;
