@@ -545,6 +545,67 @@ impl Host {
         Ok(declined)
     }
 
+    /// The tool that takes a gesture while the scene is away
+    /// ([`Tool::goes_on`]), for [`Host::give`]. None does behind a modal
+    /// panel, or on a manipulator's handle.
+    pub fn goes_on(
+        &mut self,
+        gesture: &Gesture,
+        session: &mut Session,
+        scene: &mut dyn Scene,
+        view: &ViewState,
+    ) -> Option<&'static str> {
+        let at = match gesture {
+            Gesture::Tap { .. } => None,
+            Gesture::DragBegin { point, .. } => Some(point.position),
+            _ => return None,
+        };
+        if self.modal(session) {
+            return None;
+        }
+        let active = self.active(session).clone();
+        let mut ctx = ToolContext {
+            session,
+            scene,
+            view,
+        };
+        let mut found = None;
+        for tool in self
+            .tools
+            .iter_mut()
+            .filter(|t| active.tools.contains(&t.info().id))
+        {
+            if at.is_some_and(|at| tool.grabs(&mut ctx, at)) {
+                return None;
+            }
+            if found.is_none() && tool.goes_on(&mut ctx, gesture) {
+                found = Some(tool.info().id);
+            }
+        }
+        found
+    }
+
+    /// Gives one tool a gesture. Returns whether it took it.
+    pub fn give(
+        &mut self,
+        tool: &str,
+        gesture: &Gesture,
+        session: &mut Session,
+        scene: &mut dyn Scene,
+        view: &ViewState,
+    ) -> Result<bool> {
+        session.over_handle = false;
+        let mut ctx = ToolContext {
+            session,
+            scene,
+            view,
+        };
+        self.tools
+            .iter_mut()
+            .find(|t| t.info().id == tool)
+            .map_or(Ok(false), |t| t.on_gesture(&mut ctx, gesture))
+    }
+
     /// Reads the frame's change notices: a change to the stage's structure
     /// indexes the movers again and bumps the epoch tools cache on.
     fn absorb_changes(&mut self, session: &mut Session, scene: &mut dyn Scene) {

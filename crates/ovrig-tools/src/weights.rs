@@ -2641,6 +2641,26 @@ impl Tool for Weights {
         Ok(false)
     }
 
+    fn goes_on(&mut self, ctx: &mut ToolContext<'_>, gesture: &Gesture) -> bool {
+        let at = match gesture {
+            Gesture::Tap { position, .. } => *position,
+            Gesture::DragBegin { point, buttons, .. } if !buttons.tertiary => point.position,
+            _ => return false,
+        };
+        let open = self.subject.is_some()
+            && ctx.session.mesh_panel == INFO.id
+            && ctx.session.workspace == WORKSPACE;
+        let held = self
+            .painted_target()
+            .and_then(|target| self.sculpt_target(target))
+            .is_some_and(|target| self.mesh.holds(&target));
+        open && self.paints()
+            && held
+            && !ctx.session.panels.iter().any(|panel| panel.contains(at))
+            && !self.layout(ctx.view.rect).panel.contains(at)
+            && self.mesh.under(ctx, at).is_some()
+    }
+
     fn on_gesture(&mut self, ctx: &mut ToolContext<'_>, gesture: &Gesture) -> Result<bool> {
         if self.subject.is_some() && ctx.session.mesh_panel != INFO.id {
             self.close(ctx);

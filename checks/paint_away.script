@@ -1,0 +1,79 @@
+# Strokes that begin while the one before is still being written.
+#
+#   ovrig --layer extern/usdRig/examples/11_VolumeWeights.usda --size 1600x900 \
+#         --script checks/paint_away.script
+#
+# Every commit takes 300 ms longer than it has to and the steps play on
+# meanwhile, as a hand does. The second and the third stroke begin, draw
+# and end with the scene away; every one of them lands as a step of its own.
+# Edits are left unsaved: the stage on disk is as it was.
+#
+# The strip has twelve points, two apart, between 0.50 and 0.55 of the
+# viewport's width, so the brush is made wider before it paints. No point
+# is right under it: the nearest loses 0.314 a stroke.
+
+wait 10
+workspace rig.rig
+menu 0.5 0.5
+wait 4
+tap menu row:MidMatrix
+wait 3
+tap menu row:Weights
+wait 8
+tap weights add:painted
+until tool weights nodes=4 selected=MidMatrix_painted kind=Painted paint=on
+tap weights show:layer
+wait 3
+tap weights brush:subtract
+pull weights field:radius 0.08 0
+wait 2
+expect tool weights brush=subtract showing=layer most=1.000 least=1.000 stroke=off
+keep heat
+wait 20
+
+lag 300
+live on
+
+# The first: its colours go as soon as the pen does.
+press 0.525 0.30
+move 0.526 0.34
+move 0.527 0.38
+release 0.527 0.38
+wait 3
+expect tool weights stroke=off least=0.686
+expect heat changed 0.2
+
+# The second, with the first away: it is drawn before that one has landed.
+press 0.525 0.30
+move 0.526 0.34
+move 0.527 0.38
+expect tool weights stroke=on least=0.372
+move 0.528 0.44
+release 0.528 0.44
+
+# The third, at the strip's other end.
+wait 2
+press 0.525 0.62
+move 0.526 0.58
+move 0.527 0.56
+release 0.527 0.56
+live off
+lag 0
+wait 8
+expect live frames 6
+expect commit away
+expect tool weights stroke=off least=0.342
+
+# Three steps, taken back one at a time to where the strip began.
+key ctrl+z
+wait 8
+key ctrl+z
+wait 8
+expect tool weights least=0.686
+key ctrl+z
+wait 8
+expect tool weights least=1.000 most=1.000
+expect heat same
+key ctrl+shift+z
+wait 8
+expect tool weights least=0.686

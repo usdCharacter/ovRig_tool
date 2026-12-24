@@ -108,6 +108,14 @@ pub trait Tool {
         Ok(false)
     }
 
+    /// Whether the tool takes this tap or beginning of a drag, and what
+    /// comes of it, with nothing asked of the scene. The app then gives it
+    /// the gesture while a commit has the scene, and holds every other
+    /// until it is back.
+    fn goes_on(&mut self, _ctx: &mut ToolContext<'_>, _gesture: &Gesture) -> bool {
+        false
+    }
+
     /// Whether a drag begun at `position` would take one of the tool's own
     /// manipulator handles. The host asks every tool before it routes the
     /// drag and puts the answer in `Session::over_handle`, so a tool

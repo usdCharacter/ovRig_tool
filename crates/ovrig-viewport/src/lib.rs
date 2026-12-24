@@ -1206,20 +1206,22 @@ impl Viewport {
         self.navigating.is_some() || self.cube.dragging()
     }
 
-    /// Whether a press here begins to move the camera.
-    pub fn steers_at(&self, sample: &ovrig_types::PointerSample) -> bool {
-        self.steers(&Gesture::DragBegin {
-            device: sample.device,
-            point: ovrig_input::StrokePoint {
-                position: sample.position,
-                pressure: sample.pressure,
-                tilt: Vec2::default(),
-                contact_size: 0.0,
-                time: sample.time,
-            },
-            modifiers: sample.modifiers,
-            buttons: sample.buttons,
-        })
+    /// Whether a tap or the beginning of a drag is none of the viewport's:
+    /// on no panel, puck or cube, with no menu open and no camera moving.
+    /// Changes nothing, for a gesture made while a commit has the scene.
+    pub fn leaves(&self, gesture: &Gesture) -> bool {
+        let at = match gesture {
+            Gesture::Tap { position, .. } if self.tap_offered(gesture) => *position,
+            Gesture::DragBegin { point, .. } => point.position,
+            _ => return false,
+        };
+        self.menu.is_none()
+            && !self.steering()
+            && self.rect.contains(at)
+            && !self.claimed(gesture)
+            && !self.steers(gesture)
+            && self.puck_at(at).is_none()
+            && self.history_puck_at(at).is_none()
     }
 
     /// Whether a gesture only moves the camera, so that it asks nothing of

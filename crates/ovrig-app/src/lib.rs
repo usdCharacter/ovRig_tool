@@ -286,6 +286,8 @@ pub struct App {
     /// The commit thread, while the scene is with it.
     flight: Option<Flying>,
     held: Vec<Held>,
+    /// The tool with a stroke it began without the scene, and what draws it.
+    going: Option<(&'static str, ovrig_types::PointerDevice)>,
     /// The scene's count of edits made on this thread, as of when it left.
     authored: u64,
     /// The edits the commit threads have made.
@@ -404,6 +406,7 @@ impl App {
             scene,
             flight: None,
             held: Vec::new(),
+            going: None,
             authored: 0,
             authored_away: 0,
             authored_before: 0,
@@ -753,6 +756,7 @@ impl App {
         self.key_preview = None;
         self.recognizer = GestureRecognizer::default();
         self.held.clear();
+        self.going = None;
         // The new session has every panel docked.
         self.panels.clear();
         self.warmed = 0;
@@ -1547,9 +1551,17 @@ impl App {
         if self.grip_pointer(sample) {
             return Ok(());
         }
-        if sample.phase == PointerPhase::Down && self.busy() && !self.viewport.steers_at(sample) {
-            // A hand is about to need the scene.
-            self.hurry();
+        if sample.phase == PointerPhase::Down && self.busy() {
+            let begins = Gesture::DragBegin {
+                device: sample.device,
+                point: ovrig_input::StrokePoint::from_sample(sample),
+                modifiers: sample.modifiers,
+                buttons: sample.buttons,
+            };
+            if !self.viewport.steers(&begins) && self.going_on(&begins).is_none() {
+                // A hand is about to need the scene.
+                self.hurry();
+            }
         }
         let gestures = self.recognizer.feed(sample);
         self.route(gestures)
@@ -1568,8 +1580,80 @@ impl App {
         self.held.push(input);
     }
 
+    /// The tool that takes a tap or a drag begun now without the scene, if
+    /// nothing done before it still waits.
+    fn going_on(&mut self, gesture: &Gesture) -> Option<&'static str> {
+        let waits = |held: &Held| !matches!(held, Held::Gesture(Gesture::Hover { .. }));
+        if self.opening.is_some()
+            || self.held.iter().any(waits)
+            || !self.viewport.leaves(gesture)
+            || self.input_map.action_for_gesture(gesture).is_some()
+        {
+            return None;
+        }
+        self.host.goes_on(
+            gesture,
+            &mut self.session,
+            self.scene.as_mut(),
+            self.viewport.view(),
+        )
+    }
+
+    /// Gives a tool that needs no scene what it takes without one: a stroke
+    /// begins, goes on and ends while the one before it lands. Returns
+    /// whether the gesture was such.
+    fn go_on(&mut self, gesture: &Gesture) -> Result<bool> {
+        let (device, begins, ends) = match gesture {
+            Gesture::Tap {
+                device, position, ..
+            } => (Some(*device), Some(*position), true),
+            Gesture::DragBegin { device, point, .. } => {
+                (Some(*device), Some(point.position), false)
+            }
+            Gesture::Drag { device, .. } => (Some(*device), None, false),
+            Gesture::DragEnd { device, .. } => (Some(*device), None, true),
+            Gesture::Cancel => (None, None, true),
+            _ => return Ok(false),
+        };
+        if let Some(at) = begins {
+            if self.going.is_some() {
+                // Another hand, while the first still draws.
+                return Ok(false);
+            }
+            self.going = self.going_on(gesture).zip(device);
+            if self.going.is_some() {
+                let pane = self.viewport.view().rect;
+                self.host.blur(&self.session, pane, at);
+            }
+        }
+        let Some((tool, with)) = self.going else {
+            return Ok(false);
+        };
+        if device.is_some_and(|device| device != with) {
+            return Ok(false);
+        }
+        if ends {
+            self.going = None;
+        }
+        // Where the pointer was before the stroke is old news by now.
+        self.held
+            .retain(|held| !matches!(held, Held::Gesture(Gesture::Hover { .. })));
+        let taken = self.host.give(
+            tool,
+            gesture,
+            &mut self.session,
+            self.scene.as_mut(),
+            self.viewport.view(),
+        );
+        if begins.is_some() && !matches!(taken, Ok(true)) {
+            self.going = None;
+        }
+        taken
+    }
+
     /// A gesture made while the scene is away: one that moves the camera
-    /// does, unless something before it still waits, and any other waits.
+    /// does and one a tool takes without the scene goes to it, unless
+    /// something before it still waits, and any other waits.
     fn route_away(&mut self, gesture: Gesture) -> Result<()> {
         let first = !self
             .held
@@ -1578,6 +1662,9 @@ impl App {
         if first && self.viewport.steers(&gesture) {
             let nothing = |_: &Session| ovrig_overlay::MenuContent::default();
             self.viewport.handle(&gesture, &self.session, &nothing)?;
+            return Ok(());
+        }
+        if self.go_on(&gesture)? {
             return Ok(());
         }
         if matches!(gesture, Gesture::Hover { .. }) {
@@ -1649,6 +1736,9 @@ impl App {
             if self.away() {
                 self.route_away(gesture)?;
                 continue;
+            }
+            if matches!(gesture, Gesture::DragEnd { .. } | Gesture::Cancel) {
+                self.going = None;
             }
             if let Some(action) = self.input_map.action_for_gesture(&gesture) {
                 // Nothing to undo is not an error worth stopping the frame.
@@ -2533,6 +2623,125 @@ mod tests {
         app.scene = Box::new(scene);
         app.frame(0.0, 0.0).unwrap();
         (app, body)
+    }
+
+    /// An app with a painted layer on the body and the brush up, set to take
+    /// weight off.
+    fn app_painting() -> App {
+        let (mut app, _) = app_over_the_body("rig.rig");
+        app.command("weights.open.0").unwrap();
+        for what in ["add:painted", "brush:subtract"] {
+            app.frame(app.clock + 0.02, 0.02).unwrap();
+            let at = app.target("weights", what).unwrap();
+            tap(&mut app, at).unwrap();
+            app.frame(app.clock + 0.02, 0.02).unwrap();
+            app.wait_for_commits().unwrap();
+        }
+        app.frame(app.clock + 0.02, 0.02).unwrap();
+        assert!(says(&app, "paint=on") && says(&app, "brush=subtract"));
+        app
+    }
+
+    fn says(app: &App, word: &str) -> bool {
+        app.host
+            .describe("weights")
+            .is_some_and(|line| line.split(' ').any(|w| w == word))
+    }
+
+    /// A stroke down the pane, a frame a sample. `ends` lifts the button.
+    fn stroke(app: &mut App, ends: bool) {
+        mouse(app, PointerPhase::Down, (900.0, 200.0), false);
+        for n in 1..=4 {
+            mouse(
+                app,
+                PointerPhase::Move,
+                (900.0, 200.0 + 10.0 * n as f32),
+                false,
+            );
+            app.frame(app.clock + 0.016, 0.016).unwrap();
+        }
+        if ends {
+            mouse(app, PointerPhase::Up, (900.0, 240.0), false);
+            app.frame(app.clock + 0.016, 0.016).unwrap();
+        }
+    }
+
+    /// The painted layer's weight on the point under the brush.
+    fn weight(app: &mut App) -> f32 {
+        let mover = app.scene.path_id("/Rig/Deform/bulge").unwrap();
+        let node = app.scene.path_id("/Rig/Weights/bulge_painted").unwrap();
+        app.scene.weight_field(mover, Some(node)).unwrap()[0]
+    }
+
+    #[test]
+    fn a_stroke_begins_and_draws_while_the_one_before_it_lands() {
+        let mut app = app_painting();
+        let landed = app.commit_log().landed;
+        app.lag = std::time::Duration::from_millis(1500);
+        stroke(&mut app, true);
+        assert!(app.busy(), "the first is on its way");
+        let first = app.session.heat.clone().unwrap();
+        let frames = app.commit_log().live_frames;
+        stroke(&mut app, false);
+        assert!(app.busy() && says(&app, "stroke=on"));
+        assert!(app.held.is_empty(), "nothing waits for the scene");
+        let flying = app.flight.as_ref().unwrap();
+        assert!(!flying.wanted.load(Ordering::Relaxed), "nor hurries it");
+        let second = app.session.heat.clone().unwrap();
+        assert_ne!(first.colors[..3], second.colors[..3]);
+        assert_eq!(app.commit_log().live_frames, frames + 4);
+        assert_eq!(app.commit_log().missed, 0);
+        mouse(&mut app, PointerPhase::Up, (900.0, 240.0), false);
+        app.frame(app.clock + 0.016, 0.016).unwrap();
+        assert_eq!(app.session.outbox.len(), 1, "the second waits its turn");
+        app.wait_for_commits().unwrap();
+        assert_eq!(app.commit_log().landed, landed + 2);
+        assert_eq!(weight(&mut app), 0.0, "half off, twice");
+        app.lag = std::time::Duration::ZERO;
+        for left in [0.5, 1.0] {
+            assert!(app.key(&KeyChord::ctrl("z")).unwrap());
+            app.frame(app.clock + 0.016, 0.016).unwrap();
+            app.wait_for_commits().unwrap();
+            assert_eq!(weight(&mut app), left);
+        }
+    }
+
+    #[test]
+    fn a_stroke_under_way_when_the_one_before_it_lands_goes_on() {
+        let mut app = app_painting();
+        app.lag = std::time::Duration::from_millis(100);
+        stroke(&mut app, true);
+        stroke(&mut app, false);
+        // The scene comes back under the hand, which has more to do.
+        while app.busy() {
+            app.frame(app.clock + 0.016, 0.016).unwrap();
+        }
+        assert!(says(&app, "stroke=on"));
+        assert_eq!(weight(&mut app), 0.5);
+        for n in 0..3 {
+            let y = 245.0 + n as f32;
+            mouse(&mut app, PointerPhase::Move, (900.0, y), false);
+            app.frame(app.clock + 0.016, 0.016).unwrap();
+        }
+        mouse(&mut app, PointerPhase::Up, (900.0, 248.0), false);
+        app.frame(app.clock + 0.016, 0.016).unwrap();
+        app.wait_for_commits().unwrap();
+        assert_eq!(weight(&mut app), 0.0);
+    }
+
+    #[test]
+    fn an_undo_pressed_while_a_stroke_lands_comes_before_the_next_stroke() {
+        let mut app = app_painting();
+        app.lag = std::time::Duration::from_millis(300);
+        stroke(&mut app, true);
+        assert!(app.key(&KeyChord::ctrl("z")).unwrap());
+        // The next is held behind the undo, or it would take that one back.
+        stroke(&mut app, true);
+        assert!(app.busy() && !app.held.is_empty());
+        app.wait_for_commits().unwrap();
+        app.frame(app.clock + 0.016, 0.016).unwrap();
+        app.wait_for_commits().unwrap();
+        assert_eq!(weight(&mut app), 0.5, "one stroke is left of two");
     }
 
     fn tap(app: &mut App, at: ovrig_types::Vec2) -> Result<()> {

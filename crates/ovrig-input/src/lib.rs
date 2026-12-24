@@ -50,7 +50,8 @@ pub struct StrokePoint {
 }
 
 impl StrokePoint {
-    fn from_sample(sample: &PointerSample) -> StrokePoint {
+    /// The point a sample is at.
+    pub fn from_sample(sample: &PointerSample) -> StrokePoint {
         StrokePoint {
             position: sample.position,
             pressure: sample.pressure,
