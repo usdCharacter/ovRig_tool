@@ -47,7 +47,7 @@ the Rust crate graph below and where `unsafe` may appear, all from
 | Library | Public header | Owns | Links |
 |---|---|---|---|
 | `ovrigAbi` | `ovrig/abi.h` | The shared plain types: status, string and buffer views, path ids, ordinals, pose packets, camera, overlay draw lists, pointer samples. Header-only. | nothing |
-| `ovrigScene` | `ovrig/scene.h` | The USD stage, RigExec evaluators and the background frame scheduler, the path table, rig and mover discovery with each mover's rigExec space, pose packets for the renderer, interactive overrides, and every authored edit (transactions, undo and redo, edit target, layer muting). The only ovRig library that writes to a USD layer. Built only with `OVRIG_WITH_USD`. | `rigExec`, `rigExecScene` (private) |
+| `ovrigScene` | `ovrig/scene.h` | The USD stage, RigExec evaluators and the background frame scheduler, the path table, rig and mover discovery with each mover's rigExec space, pose packets for the renderer, interactive overrides, and every authored edit (transactions, undo and redo, edit target, layer muting). The only ovRig library that writes to a USD layer. Built only with `OVRIG_WITH_USD`. | `rigExec`, `rigExecScene`, `rigExecMathKernels` (the brushes) (private) |
 | `ovrigRender` | `ovrig/render.h` | The renderer API and its backends: `ovrtx` (Windows, Linux), `metal` (macOS) and `null` (tests, headless). Camera, pose publication, the overlay composite pass, picking, selection outlines and mapped point buffers for GPU writers. | the backend SDK, private |
 | `ovrigDeform` | `ovrig/deform.h` | Display-only GPU previews written straight into renderer-mapped buffers: weight and falloff heat maps, brush previews, shape-delta previews before commit, onion tints. Warp kernels compiled ahead of time to CUBIN and launched through the CUDA driver API; no Python at run time. | Warp's native runtime, CUDA driver, private |
 | `ovrigGraph` | `ovrig/graph.h` | The node-graph model, automatic layout and hit testing for graph authoring, built on the GL-free core of the noodles fork that usdNoodles used. | the vendored noodles core, private |
@@ -422,7 +422,9 @@ Input is sorted by what needs the scene:
 | Input while the scene is away | What becomes of it |
 |---|---|
 | Orbit, pan, dolly, pinch, the wheel over the scene, the view cube, a panel's grip | Happens at once |
-| A press on a tool, a tap, a key, text, a command | Waits, and is played in order when the scene is back |
+| A brush stroke on a mesh in hand, when nothing before it waits | Begins, draws and ends at once (`Tool::goes_on`); its commit follows the one that is away |
+| A press a tool claims, and its release | Told to the tool at once (`Tool::claims_press`) |
+| Any other press on a tool, a tap, a key, text, a command | Waits, and is played in order when the scene is back |
 
 A press that will need the scene also raises a flag the thread looks at
 between the reads of `settle`. The writing is finished and the reading ahead
@@ -479,6 +481,7 @@ evaluators and the authoring path.
 | Profiling | `ovrig_scene_profile` times a rig on demand: the shown frame evaluated again with nothing changed, then frames spread across the time range, with RigExec's profiler and operation timing on for both and restored after. It reads the compiled program's shape (`GetOpGraph`: operations, longest dependency chain, clusters), the profiler's scopes (`Summarize`) and each operation's last-run time (`GetLastOpTrace`), averaged over the runs that executed it and tied to the prim its label names. Nothing is authored; the shown frame is evaluated again on the next pose. `ovrig_scene_profile_write_trace` saves the Chrome trace. |
 | Animation curves | `ovrig_scene_curve` says where an attribute's animation comes from: a spline, time samples (value clips count, and stay samples), or nothing, with its key count, extrapolation, whether the edit target can take edits and whether it has tangents and whether a spline is Hermite. `ovrig_scene_curve_keys` gives each key's time, values (both sides of a dual-valued key), slopes and widths, interpolation to the next key, and whether its tangents are auto or broken; a sample is a held or linear key. A number set at a time (`ovrig_edit_set_doubles`, as a gizmo's key is) is a spline knot with auto tangents, on a spline and on a channel with no key yet; only a channel already held in time samples takes one more sample. A key set on a straight segment makes it a curve through the key that still leaves and arrives straight at its old ends, a key on a stepped one steps, and a slope set on a straight side (`OVRIG_CURVE_SET_TANGENT`) makes that side's segment a curve the same way. `ovrig_scene_curve_values` draws the curve at evenly spread times. `ovrig_edit_curve` moves keys (on whole frames, never past a still key), sets their value, inserts a key where the curve already is, deletes keys, sets tangents on either side, sets one side's slope and length (a handle drag), breaks or unifies them, sets or drops the value a dual-valued key arrives with, moves those values alone, replaces every key at once (a buffer curve swapped in), sets the curve type (Bezier or Hermite) and sets the extrapolation, as one undo step written to the edit target; samples stay samples and refuse what they cannot hold. `ovrig_scene_curve_preview` applies one such edit to a copy of the curve and gives back its keys and values, authoring nothing: it is what a drag draws until it is let go. `ovrig_scene_preview_curves` holds such edited copies for the rigs to read in place of the attributes' own animation, at the scene time and at the times `ovrig_scene_pose_at` evaluates, until it is called again; an attribute with an override shows the override. |
 | Animation layers | `ovrig_scene_anim_layers` lists every `RigExecAnimLayer`, stack by stack, top first, with its stack, rig root, blend, colour, influence at the scene time (and whether it is keyed), mute, solo, lock, mover count and whether it is the stack's active layer (the one its `usdRigAnimLayers:active` customData names, else the bottom one). `ovrig_scene_anim_layer_movers` lists a layer's `RigExecFloatMathMover` children. Edits to a layer's settings and its movers' `inputs:enabled` are ordinary value edits. `ovrig_edit_anim_layer` edits the stack itself (add, remove, raise, lower, activate, blend, rename, colour, duplicate, merge down), one snapshot of the stack's spec an undo step. While a rig has layers a keyed `ovrig_edit_set_doubles` on a control's scalar avar is routed to the active layer's mover, made if need be; `ovrig_scene_attribute_value` and the control frame read such an avar as the stack's mix; and an override on it holds its movers at no weight (`libs/ovrigScene/src/animLayers.cpp`). |
+| Meshes in hand | `ovrig_scene_sculpt_open` takes a mesh's points, a painted weight layer or a skin's influence from the stage for a brush, as an object of its own that goes on while the scene is away; see [Meshes in hand](#meshes-in-hand). `ovrig_edit_sculpt` lands a stroke of it and `ovrig_scene_sculpt_sync` reads what others changed. |
 | Notices | A `UsdNotice::ObjectsChanged` listener marks the frame cache stale and queues change records (values, structure, rig, layers) for `poll_changes`. |
 | Keys and frames | `key_times` lists the authored time samples on the given prims; `frame_states` reports each frame as empty, warming, stale or ready, and `warm` (`ovrig_scene_warm`), called once a frame, warms the timeline's frames around the playhead; see Background warming below. |
 
@@ -967,25 +970,68 @@ release, as one undo step.
 ### Points in place
 
 With a mesh's `points` open, a pen or a finger on the mesh pulls, smooths,
-puffs or dents it, and a pen's eraser smooths. `munge::sculpt` holds one copy
-of the points as `f32`, the size of the mesh, and a tree over its faces built
-on a thread; a sample costs what the brush reaches, and the tree is refitted
-only over the points that moved. On a mesh a rig deforms the pull is made in
-the pose and written at rest. When the stroke ends its points alone are
-written, as `Command::SetElements` (`ovrig_edit_set_elements`): the indices
-and three numbers each, with the same for undo, so neither the edit nor its
-undo step holds the array.
+puffs or dents it, and a pen's eraser smooths. `munge::sculpt` sets usdRig's
+Grab, SmoothPoints and Inflate brushes to do so on the mesh in hand (see
+[Meshes in hand](#meshes-in-hand)). The brush keeps the size in the world it
+began with. On a mesh a rig deforms the pull is made in the pose and written
+at rest. The indices alone and three numbers each are written, with the same
+for undo, so neither the edit nor its undo step holds the array.
 
-The editor's own cost of a frame of a stroke, measured on two cores of a
-cloud machine with a renderer that copies the points it is given (tool,
-viewport and the copy, four samples a frame, median and worst of 200 frames):
+### Meshes in hand
 
-| Points | A frame of the stroke | Landing the edit, on the commit thread | Opening the points |
+Painting weights and pulling points are one thing: a brush of usdRig's
+(`rigExecMathKernels`) on a mesh that has been taken from the stage. ovRig
+holds no brush, mirror, weight or shape arithmetic.
+
+`ovrig_sculpt_t` (`libs/ovrigScene/src/sculpt.cpp`) is the mesh in hand. Opening
+one needs the scene; every other call works on what it copied, on any one
+thread, so a stroke begins, draws and ends while a commit has the scene. What
+grows with the mesh is done in `ovrig_sculpt_prepare`, on a worker
+(`ovrig_scene::InHand`). A target is a kind and a path: points, a painted
+layer, or an influence of a skin. A blendshape's sample is declared and
+answers `OVRIG_UNIMPLEMENTED` until usdRig can write one.
+
+A stroke takes the samples since the last frame in one call
+(`ovrig_sculpt_dab`) and answers with the points it changed. Ending it gives
+the values before and after at those points, which
+`Command::Sculpt` carries to the commit thread. There a value the stage still
+has as the stroke found it gets what the stroke made, and any other gets what
+the stroke added, so two strokes made one upon the other both land whichever
+way the first was changed meanwhile. The scene's undo step holds the points
+touched.
+
+`mesh_in_hand` in `ovrig-tools` is what the two tools share: when to open,
+when to read again (`Scene::sculpt_sync`), the queue of samples and the ray
+under the pen. A stroke in progress ends with nothing written when the
+platform cancels it, on undo, and when the workspace, the stage or the mesh
+goes.
+
+What moved goes to the renderer by its points. `Session::heat` and
+`Session::live` carry the whole array and, in `Touched`, which points changed
+at which stamp:
+
+| Backend | A stroke's frame |
+|---|---|
+| null | the points that changed, in the colours and in the mesh it draws (`write_colors_at`, `bend_solid`) |
+| ovrtx | the whole array: ovstage writes an attribute at a time |
+| Metal | the whole array, and the normals of all of it |
+
+Measured through the app on a Threadripper 3970X with the null renderer, one
+sample a frame, from the sample's arrival to the renderer having the change;
+median of the frames that changed something:
+
+| Mesh | Stroke | Points changed a frame | Sample to renderer |
 |---|---|---|---|
-| 100,489 | 0.27 ms, 0.43 ms | 1.0 ms (552 points) | 7 ms, then ready in 27 ms |
-| 1,000,000 | 1.3 ms, 3.8 ms | 10 ms (5,486 points) | 93 ms, then ready in 0.3 s |
+| 100,489 points | a joint's weight, 5,000 under the brush | 2,500 | 5.4 ms |
+| 100,489 points | pulling points | 11,000 | 8.0 ms |
+| the biped's body, 26,276 points | a joint's weight | 170 | 4.6 ms |
+| the biped's body, 26,276 points | pulling points | 6,500 | 11.4 ms |
 
-What the renderer does with a million new points comes on top.
+Of that the brush itself takes about 0.8 ms for 5,000 points in a straight
+line, 1.5 ms along the surface and 1.9 ms for a joint's weights
+(`testOvrigSculpt <folder> 317`), which also has taking a mesh of 100,489 points in
+hand at 45 ms and preparing it at 40 ms. The null renderer then draws the
+picture on the CPU, which takes longer than all of it.
 
 ### Ahead of the stage
 
@@ -1298,30 +1344,22 @@ alone, from its authored values. A volume or a combine inside the tree has
 no field of its own to read back, and ovRig runs no evaluator of its own to
 make one, so with one selected the panel shows the composite and says so.
 
-**Painting.** Selecting a painted layer arms the brush. A stroke casts
-each sample onto the posed mesh (`mesh_cast`), takes the points within the
-radius along the surface (`points_along`) and weighs them by that distance,
+**Painting.** Selecting a painted layer arms the brush and takes the layer in
+hand (see [Meshes in hand](#meshes-in-hand)); the brush is usdRig's. A stroke
+weighs the points within the radius by their distance along the surface,
 falling off smoothly to nothing at the radius and scaled by the pen's
-pressure. The distance is the shortest path over the mesh from the hit
-(`libs/ovrigScene/src/surface.cpp`): a search outward from the hit face's
-corners that stops at the radius, over a graph joining each point to the
-others of every face it is on, so a quad's diagonals count and a triangle
-mesh reads up to about a sixth long. The graph is built once a mesh, with
-the first dab, and again when the topology changes. The brush therefore
-never reaches the far side of a thin part, the other leg or a shell the
-hit one is not joined to, and it stops at a seam whose two sides do not
-share points. The cursor is the line where the radius falls, drawn on the
-surface and dim where the body hides it. On the biped (26276 points) a
-dab at the panel's first radius reaches 257 points in about 40
-microseconds, and one four times as wide 3371 points in about 0.6
-milliseconds. A stroke keeps the layer as it found it and, a point, the
-most the brush reached it with, so passing over a point twice in one stroke
-does not pile up: Add and Subtract move by reach times strength, Replace
-moves toward the strength, Smooth toward the mean under the brush. The
-colours follow the stroke at once, written into the copy alone; the layer's
-values are authored once when it ends (`WeightEdit::Values`), away from the
-drawing thread, as one undo step. Radius and strength are numbers on the
-panel a drag changes. A tap on the mesh is a dab; a tap off it still picks.
+pressure. The brush therefore never reaches the far side of a thin part, the
+other leg or a shell the hit one is not joined to. Add, Subtract and Replace
+are one coat: passing over a point twice in one stroke does not pile up.
+Smooth is not, and goes on as long as the brush is moved over a place. The
+cursor is the line where the radius falls, drawn on the surface and dim where
+the body hides it (`points_along`: the scene's own search, a graph joining
+each point to the others of every face it is on). The colours follow the
+stroke at once, written into the copy alone; the layer's values are authored
+once when it ends (`Command::Sculpt`), away from the drawing thread, as one
+undo step, and the next stroke need not wait for that. A stroke that changes
+nothing authors nothing. Radius and strength are numbers on the panel a drag
+changes. A tap on the mesh is a dab; a tap off it still picks.
 
 **Volumes.** A selected volume is put in the selection, which gives it the
 gizmo, and its two shells are drawn in the scene: fully on within the
@@ -1334,8 +1372,8 @@ shells and the colours follow, and authors one edit when it ends.
 other's, and under it the joints it is bound to. A tap on one draws that
 joint's weights and arms the same brush on it, so a joint is painted as a
 layer is: the colours follow the stroke and the table is authored once when
-it ends, away from the drawing thread, as one undo step
-(`Command::SkinWeights`, `ovrig_edit_skin_weights`). The points do not
+it ends, away from the drawing thread, as one undo step (`Command::Sculpt`;
+a nudge is still `Command::SkinWeights`, `ovrig_edit_skin_weights`). The points do not
 follow during the stroke: the rig takes no array override, so there is
 nothing cheap to preview the deformation with, and it moves when the edit
 lands. The edit carries only the points the stroke changed and the scene
@@ -1670,6 +1708,15 @@ pressure, tilt, twist, hover and contact id, then into gestures:
 
 Tools receive gestures, never raw devices, so a tool written once works with
 all three.
+
+The platform cancelling a contact, a palm it thinks better of, takes that
+contact alone: the pen's stroke beside it goes on. A finger, the pen or a
+button that comes down where a tool says so (`Tool::claims_press`) is that
+tool's own until it is up: the tool is told by `Gesture::Press` and
+`Gesture::Release`, and the finger is no part of a pinch, a tap of several
+fingers or a long press, so one hand can hold a button while the other draws.
+A tool that draws keeps the samples it is given until the frame and lays them
+down together, so none of a fast pen's is lost and they cost one pass.
 
 The wheel is a gesture too. `App::scroll` offers `Gesture::Scroll`, at the
 pointer's last position, to the workspace's tools, and a panel that scrolls
