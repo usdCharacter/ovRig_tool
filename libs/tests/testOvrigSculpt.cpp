@@ -321,6 +321,18 @@ CheckPoints(ovrig_scene_t *scene)
               Near(hit.position[1], 10.0) && Near(hit.normal[1], 1.0) &&
               ovrig_sculpt_cast(sculpt, away, down, &hit) == OVRIG_NOT_FOUND,
           "a ray meets the sheet where it is in the world, or misses it");
+    // Straight at each point, as an exact front, side or top view does. The
+    // sign of a zero is no direction.
+    bool straight = true;
+    for (int i = 0; i < 21 * 21 * 4; ++i) {
+        const int p = i / 4;
+        const double over[3] = {2.0 * (p % 21), 50.0, 2.0 * (p / 21)};
+        const double way[3] = {i & 1 ? -0.0 : 0.0, -1.0, i & 2 ? -0.0 : 0.0};
+        straight = straight &&
+                   ovrig_sculpt_cast(sculpt, over, way, &hit) == OVRIG_OK &&
+                   hit.point == uint32_t(p);
+    }
+    Check(straight, "a ray along an axis meets every point it is aimed at");
     ovrig_sculpt_cast(sculpt, above, down, &hit);
     ovrig_sculpt_reach_t reach;
     Check(ovrig_sculpt_reach(sculpt, hit.position, hit.face, 5.0,

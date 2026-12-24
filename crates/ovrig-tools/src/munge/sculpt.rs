@@ -1,24 +1,27 @@
 //! A mesh's points edited where they are.
 //!
-//! The points live in one buffer of floats for as long as the mesh is in
-//! hand. A stroke moves some of them in that buffer, the viewport sends the
-//! buffer to the renderer, and when the hand lifts the points it moved go to
-//! the stage by index ([`Command::SetElements`](ovrig_core::Command)). What a
-//! sample of the pen costs is what it reaches, whatever the size of the mesh;
-//! the stage is not read, written or evaluated until the stroke is over.
+//! The mesh is in hand ([`MeshInHand`]) for as long as its points are open,
+//! and the brushes that move them are usdRig's. A stroke's points are kept
+//! in one buffer of floats in the session, of which the viewport sends on
+//! the ones that moved, and when the hand lifts they go to the stage as one
+//! [`Command::Sculpt`](ovrig_core::Command). What a sample of the pen costs
+//! is what it reaches, whatever the size of the mesh; the stage is not
+//! read, written or evaluated until the stroke is over, and a stroke begins
+//! and goes on while the one before it is being written.
 //!
 //! A mesh a rig deforms is pulled where it is seen and written where it is
-//! authored: each point's pull is turned back through the frame its surface
-//! has in the pose and at rest.
+//! authored.
 
-use super::surface::{point, Met, Surface};
 use super::wave::falloff;
+use crate::mesh_in_hand::{sample, MeshInHand};
 use ovrig_core::{LivePoints, Session};
 use ovrig_scene::Scene;
 use ovrig_types::math;
-use ovrig_types::{Matrix4, MeshTopology, PathId, Vec2, IDENTITY};
+use ovrig_types::{
+    BrushDistance, BrushKind, BrushSample, Matrix4, PathId, Rect, Result, SculptChange, SculptHit,
+    SculptStroke, SculptTarget, Vec2, IDENTITY,
+};
 use ovrig_viewport::ViewState;
-use std::thread::JoinHandle;
 
 /// What a stroke does.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -57,23 +60,17 @@ struct Stroke {
     last: Vec2,
     /// Pull: the points in hand and how much of the hand each feels.
     held: Vec<(u32, f32)>,
-    /// Pull: where they were, in the order of `held`.
-    from: Vec<[f32; 3]>,
-    /// Pull: where the surface was taken hold of, in the world.
-    anchor: math::Vec3,
+    /// Where the surface was taken hold of.
+    anchor: SculptHit,
     /// Where the pointer took hold.
     start: Vec2,
-    /// Every point moved so far and where the stage has it.
-    moved: Vec<(u32, [f32; 3])>,
 }
 
 /// What a finished stroke leaves for the stage.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Moved {
-    /// The points.
-    pub elements: Vec<u32>,
-    /// Where each now is, as authored.
-    pub values: Vec<f64>,
+    /// The points and where each was and is.
+    pub stroke: SculptStroke,
     /// What did it.
     pub brush: Brush,
 }
@@ -91,133 +88,101 @@ pub struct Sculpt {
     pub reach: f32,
     /// 0 to 1: how much of the brush is at full strength.
     pub firmness: f32,
+    hand: MeshInHand,
     /// The points as authored.
     rest: Vec<f32>,
-    /// The points as shown, in the mesh's space, where a rig moves them.
-    posed: Option<Vec<f32>>,
     world: Matrix4,
-    back: Matrix4,
-    surface: Option<Surface>,
-    building: Option<JoinHandle<Option<Surface>>>,
-    topology: MeshTopology,
     stroke: Option<Stroke>,
     /// What the pointer is over, for the ring.
-    pub over: Option<Met>,
-    /// Points already in the stroke, by its stamp.
-    marks: Vec<u32>,
-    mark: u32,
+    pub over: Option<SculptHit>,
     stamp: u64,
-    /// The scene's count of writes the points were read at.
-    read: u64,
+    /// The scene's count of writes the points were read at, and the time.
+    read: Option<(u64, u64)>,
     /// The points the last stroke moved, for the canvas to read again.
     pub touched: Vec<u32>,
-    /// Points held ahead of the stage by a pull on the wave or an element's
-    /// own pad, and where the stage has each.
-    laid: Vec<(u32, [f32; 3])>,
+    /// Points are held ahead of the stage by a pull on the wave or an
+    /// element's own pad.
+    laid: bool,
 }
 
-fn to_f32(p: math::Vec3) -> [f32; 3] {
-    p.map(|v| v as f32)
+/// Puts the points a call moved in the buffer the viewport draws, and says
+/// which they are.
+fn show_change(session: &mut Session, stamp: &mut u64, change: SculptChange<'_>) {
+    let Some(live) = session.live.points.as_mut() else {
+        return;
+    };
+    if change.points.is_empty() {
+        return;
+    }
+    for (i, to) in change.points.iter().zip(change.values.as_chunks::<3>().0) {
+        put(&mut live.points, *i, *to);
+    }
+    *stamp += 1;
+    live.touched.note(live.stamp, *stamp, change.points);
+    live.stamp = *stamp;
 }
 
-fn to_f64(p: [f32; 3]) -> math::Vec3 {
-    p.map(f64::from)
+fn put(points: &mut [f32], i: u32, to: [f32; 3]) {
+    let at = i as usize * 3;
+    if let Some(p) = points.get_mut(at..at + 3) {
+        p.copy_from_slice(&to);
+    }
+}
+
+fn point(points: &[f32], i: u32) -> math::Vec3 {
+    let at = i as usize * 3;
+    [points[at], points[at + 1], points[at + 2]].map(f64::from)
 }
 
 impl Sculpt {
     /// Takes a mesh in hand. `None` for a prim whose points are no mesh's.
-    /// The tree over its faces is built away from the caller, so a mesh of
-    /// a million points opens at once and takes a stroke a moment later.
+    /// What grows with the mesh is worked out away from the caller, so a
+    /// mesh of a million points opens at once and takes a stroke a moment
+    /// later.
     pub fn new(scene: &mut dyn Scene, mesh: PathId, attribute: PathId) -> Option<Sculpt> {
         let topology = scene.mesh_topology(mesh)?;
         let rest = scene.value_triples(attribute)?;
         if topology.counts.is_empty() || rest.is_empty() {
             return None;
         }
-        let mut sculpt = Sculpt {
+        Some(Sculpt {
             mesh,
             attribute,
             brush: Brush::Pull,
             reach: 90.0,
             firmness: 0.15,
-            marks: vec![0; rest.len() / 3],
-            mark: 0,
+            hand: MeshInHand::default(),
             rest,
-            posed: None,
-            world: IDENTITY,
-            back: IDENTITY,
-            surface: None,
-            building: None,
-            topology,
+            world: scene.prim_world(mesh, &[]).unwrap_or(IDENTITY),
             stroke: None,
             over: None,
             stamp: 0,
-            read: 0,
+            read: None,
             touched: Vec::new(),
-            laid: Vec::new(),
+            laid: false,
+        })
+    }
+
+    /// Has the mesh in hand as the stage has it, at `time` or by its
+    /// default, and lets go of what was shown ahead of the stage once it is
+    /// there.
+    pub fn take_in_hand(&mut self, scene: &mut dyn Scene, session: &mut Session, time: f64) {
+        let target = SculptTarget::Points {
+            mesh: self.mesh,
+            time,
         };
-        sculpt.place(scene);
-        sculpt.read = scene.authored();
-        let points = sculpt.shown(None).to_vec();
-        let (counts, indices) = (
-            sculpt.topology.counts.clone(),
-            sculpt.topology.indices.clone(),
-        );
-        sculpt.building = std::thread::Builder::new()
-            .name("ovrig-surface".into())
-            .spawn(move || Surface::new(&points, &counts, &indices))
-            .ok();
-        Some(sculpt)
-    }
-
-    /// Reads where the mesh is and whether a rig moves its points.
-    fn place(&mut self, scene: &mut dyn Scene) {
-        self.world = scene.prim_world(self.mesh, &[]).unwrap_or(IDENTITY);
-        self.back = math::inverse(&self.world).unwrap_or(IDENTITY);
-        let shown = scene.mesh_points(self.mesh);
-        self.posed = None;
-        if shown.len() * 3 != self.rest.len() {
-            return;
+        if !session.playing {
+            self.hand.aim(scene, session, Some(target));
         }
-        // A thousandth of a unit is what a float's trip to the world and
-        // back can cost a large scene; a rig's pose is more.
-        let size = shown
-            .iter()
-            .flatten()
-            .fold(1.0f32, |most, v| most.max(v.abs()));
-        let near = (size * 1e-5) as f64;
-        let still = shown
-            .iter()
-            .zip(self.rest.as_chunks::<3>().0.iter())
-            .all(|(p, r)| {
-                let at = math::transform_point(&self.world, to_f64([r[0], r[1], r[2]]));
-                (0..3).all(|k| (at[k] - f64::from(p[k])).abs() <= near)
-            });
-        if !still {
-            let local = shown
-                .iter()
-                .flat_map(|p| to_f32(math::transform_point(&self.back, to_f64(*p))))
-                .collect();
-            self.posed = Some(local);
+        self.hand.sync(scene, session);
+        if self.stroke.is_none() && !self.laid && !session.unsettled() {
+            self.release(session);
         }
     }
 
-    /// Whether the tree is ready for a stroke.
+    /// Whether the mesh is ready for a stroke.
     pub fn ready(&mut self) -> bool {
-        if self.building.as_ref().is_some_and(JoinHandle::is_finished) {
-            if let Some(done) = self.building.take() {
-                self.surface = done.join().ok().flatten();
-            }
-        }
-        self.surface.is_some()
-    }
-
-    /// Waits for the tree, for a test or a script.
-    #[cfg(test)]
-    pub fn wait(&mut self) {
-        while self.building.is_some() && !self.ready() {
-            std::thread::yield_now();
-        }
+        self.hand.ready().is_some()
     }
 
     /// Whether a stroke is under way.
@@ -227,22 +192,17 @@ impl Sculpt {
 
     /// How many points the mesh has.
     pub fn len(&self) -> usize {
-        self.marks.len()
+        self.rest.len() / 3
     }
 
     /// Whether a rig moves the mesh.
     pub fn deformed(&self) -> bool {
-        self.posed.is_some()
+        self.hand.get().is_some_and(|mesh| mesh.info().deformed)
     }
 
-    /// The points as shown: the session's while a stroke holds them there.
-    fn shown<'a>(&'a self, session: Option<&'a Session>) -> &'a [f32] {
-        if let Some(live) = session.and_then(|s| s.live.points.as_ref()) {
-            if live.mesh == self.mesh && !live.points.is_empty() {
-                return &live.points;
-            }
-        }
-        self.posed.as_deref().unwrap_or(&self.rest)
+    /// The points as shown, in the mesh's own space.
+    fn shown(&self) -> &[f32] {
+        self.hand.get().map_or(&self.rest, |mesh| mesh.values())
     }
 
     /// The points as authored, every stroke so far taken in.
@@ -250,97 +210,88 @@ impl Sculpt {
         &self.rest
     }
 
-    /// Takes the buffer back from the session once the stage has what it
-    /// showed, and reads the points again when something else wrote to the
-    /// stage: an undo, another tool. Returns whether they are others.
-    pub fn sync(&mut self, scene: &mut dyn Scene, session: &mut Session) -> bool {
+    /// Reads the points again when something else wrote to the stage: an
+    /// undo, another tool. Returns whether they are others.
+    pub fn sync(&mut self, scene: &mut dyn Scene, session: &Session) -> bool {
         if self.stroke.is_some() || session.unsettled() {
             return false;
         }
-        if session
-            .live
-            .points
-            .as_ref()
-            .is_some_and(|live| live.mesh == self.mesh)
-        {
-            if let Some(live) = session.live.points.take() {
-                match &mut self.posed {
-                    Some(posed) => *posed = live.points,
-                    None => self.rest = live.points,
-                }
-            }
-            self.laid.clear();
-        }
-        let writes = scene.authored();
-        if writes == self.read {
+        let now = Some((scene.authored(), session.time().to_bits()));
+        if now == self.read {
             return false;
         }
-        self.read = writes;
+        self.read = now;
+        self.hand.stage_moved();
+        self.world = scene.prim_world(self.mesh, &[]).unwrap_or(IDENTITY);
         let Some(rest) = scene.value_triples(self.attribute) else {
             return false;
         };
         let others = rest != self.rest;
-        let resized = rest.len() != self.rest.len();
-        if others {
-            self.rest = rest;
-        }
-        if resized {
-            // The mesh is another: start again.
-            if let Some(fresh) = Sculpt::new(scene, self.mesh, self.attribute) {
-                let (brush, reach, firmness) = (self.brush, self.reach, self.firmness);
-                *self = Sculpt {
-                    brush,
-                    reach,
-                    firmness,
-                    ..fresh
-                };
-            }
-            return true;
-        }
-        let before = self.world;
-        let deformed = self.posed.is_some();
-        if others || deformed || scene.prim_world(self.mesh, &[]) != Some(before) {
-            self.place(scene);
-            let points = self.posed.as_deref().unwrap_or(&self.rest);
-            if let Some(surface) = &mut self.surface {
-                surface.refit(points);
-            }
-        }
+        self.rest = rest;
         others
     }
 
-    /// Units of the mesh's space to a pixel at a place in the world.
-    fn units(&self, view: &ViewState, at: math::Vec3) -> f32 {
-        // The world's units in the mesh's, by volume: a mesh scaled
-        // unevenly has a round brush all the same.
-        let m = &self.back;
-        let volume = m[0] * (m[5] * m[10] - m[6] * m[9]) - m[1] * (m[4] * m[10] - m[6] * m[8])
-            + m[2] * (m[4] * m[9] - m[5] * m[8]);
-        (view.units_per_pixel(at) * volume.abs().cbrt()) as f32
+    /// What of the mesh is under a pixel.
+    fn cast(&self, view: &ViewState, at: Vec2) -> Option<SculptHit> {
+        self.hand.cast(view, at)
     }
 
-    /// What of the mesh is under a pixel.
-    pub fn cast(&self, session: &Session, view: &ViewState, at: Vec2) -> Option<Met> {
-        let (origin, direction) = view.ray(at);
-        let origin = math::transform_point(&self.back, origin);
-        let direction = math::transform_vector(&self.back, direction);
-        self.surface
-            .as_ref()?
-            .cast(self.shown(Some(session)), to_f32(origin), to_f32(direction))
+    /// Whether a stroke begun at a pixel would be on the mesh, which is
+    /// ready for one.
+    pub fn under(&self, view: &ViewState, at: Vec2) -> bool {
+        self.cast(view, at).is_some()
     }
 
     /// Follows a hovering pen or mouse with the ring.
-    pub fn hover(&mut self, session: &Session, view: &ViewState, at: Vec2) {
+    pub fn hover(&mut self, view: &ViewState, at: Vec2) {
         if self.stroke.is_none() {
-            self.over = self.cast(session, view, at);
+            self.over = self.cast(view, at);
         }
     }
 
-    /// How much of the brush a point `far` of the way out feels: all of it
-    /// inside the firm part.
+    /// How much of the brush a point `far` of the way out feels, for its
+    /// dot: all of it inside the firm part.
     fn weight(&self, far: f32) -> f32 {
         let firm = self.firmness.clamp(0.0, 0.95);
         falloff(f64::from(((far - firm) / (1.0 - firm)).max(0.0))) as f32
+    }
+
+    /// The brush's reach in the world, at a place on the mesh.
+    fn radius(&self, view: &ViewState, at: math::Vec3) -> f64 {
+        f64::from(self.reach) * view.units_per_pixel(at)
+    }
+
+    /// Each point the brush reaches from a place on the mesh, and what it
+    /// feels.
+    fn reached(&mut self, view: &ViewState, at: &SculptHit) -> Vec<(u32, f32)> {
+        let radius = self.radius(view, at.position);
+        let near = self
+            .hand
+            .ready()
+            .map(|mesh| mesh.reach(at.position, at.face, radius, BrushDistance::Volume))
+            .unwrap_or_default();
+        near.points
+            .into_iter()
+            .map(|(i, far)| (i, self.weight(far / radius as f32)))
+            .collect()
+    }
+
+    /// The kernels' brush for one of these, on the side of the surface the
+    /// eye sees: that is the outside.
+    fn brush_of(&self, brush: Brush, view: &ViewState, at: &SculptHit) -> ovrig_types::Brush {
+        let away = math::dot(at.normal, math::sub(at.position, view.eye())) > 0.0;
+        let (kind, strength, pressure) = match brush {
+            Brush::Pull => (BrushKind::Grab, 1.0, 0.0),
+            Brush::Smooth => (BrushKind::SmoothPoints, 0.7, 0.75),
+            Brush::Puff | Brush::Dent => (BrushKind::Inflate, 0.8, 0.75),
+        };
+        ovrig_types::Brush {
+            strength,
+            hardness: self.firmness.clamp(0.0, 0.95),
+            pressure_to_strength: pressure,
+            invert: kind == BrushKind::Inflate && (brush == Brush::Dent) != away,
+            ..ovrig_types::Brush::new(kind, self.radius(view, at.position) as f32)
+        }
     }
 
     /// Begins a stroke where a pen came down. False off the mesh.
@@ -349,249 +300,138 @@ impl Sculpt {
         session: &mut Session,
         view: &ViewState,
         at: Vec2,
+        press: f32,
         eraser: bool,
-    ) -> bool {
-        let Some(met) = self.cast(session, view, at) else {
-            return false;
+    ) -> Result<bool> {
+        let Some(met) = self.cast(view, at) else {
+            return Ok(false);
         };
-        let anchor = math::transform_point(&self.world, to_f64(met.at));
-        let radius = self.reach * self.units(view, anchor);
         let brush = if eraser { Brush::Smooth } else { self.brush };
-        // The buffer goes to the session, where the viewport sees it.
-        let points = match &mut self.posed {
-            Some(posed) => std::mem::take(posed),
-            None => self.rest.clone(),
+        let held = if brush == Brush::Pull {
+            self.reached(view, &met)
+        } else {
+            Vec::new()
         };
-        let mut held = Vec::new();
-        let mut from = Vec::new();
-        if brush == Brush::Pull {
-            if let Some(surface) = &mut self.surface {
-                for (i, far) in surface.within(&points, met.at, radius) {
-                    held.push((i, far / radius));
-                }
-            }
-            for (_, far) in &mut held {
-                *far = self.weight(*far);
-            }
-            held.retain(|(_, weight)| *weight > 0.0);
-            from.extend(held.iter().map(|(i, _)| point(&points, *i)));
-        }
-        self.mark = self.mark.wrapping_add(1);
-        if self.mark == 0 {
-            self.marks.fill(0);
-            self.mark = 1;
-        }
-        self.stamp += 1;
-        session.live.points = Some(LivePoints {
-            mesh: self.mesh,
-            points,
-            stamp: self.stamp,
-            touched: Default::default(),
-        });
+        self.show(session);
+        self.hand.begin(&self.brush_of(brush, view, &met))?;
         self.over = Some(met);
         self.stroke = Some(Stroke {
             brush,
             last: at,
             held,
-            from,
-            anchor,
+            anchor: met,
             start: at,
-            moved: Vec::new(),
         });
-        true
+        self.hand.put(sample(view, &met, press, 0.0));
+        self.lay_down(session)?;
+        Ok(true)
     }
 
-    /// Carries the stroke to where the pen is now. `pressure` is how hard
-    /// it is pressed: what a smoothing or a puffing one does goes by it.
-    pub fn drag(&mut self, session: &mut Session, view: &ViewState, at: Vec2, pressure: f32) {
-        let Some(mut stroke) = self.stroke.take() else {
+    /// Carries the stroke to where the pen is now. `press` is how hard it
+    /// is pressed: what a smoothing or a puffing one does goes by it. The
+    /// points move with [`Sculpt::lay_down`].
+    pub fn drag(&mut self, view: &ViewState, at: Vec2, press: f32, time: f64) {
+        let Some(stroke) = &mut self.stroke else {
             return;
         };
-        if session.live.points.is_some() {
-            match stroke.brush {
-                Brush::Pull => self.pull(session, view, &mut stroke, at),
-                brush => {
-                    // A dab every quarter of the reach, however fast the
-                    // pen went.
-                    let way = at.distance(stroke.last);
-                    let dabs = (way / (self.reach * 0.25)).ceil().clamp(1.0, 24.0) as u32;
-                    for n in 1..=dabs {
-                        let t = n as f32 / dabs as f32;
-                        let to = Vec2::new(
-                            stroke.last.x + (at.x - stroke.last.x) * t,
-                            stroke.last.y + (at.y - stroke.last.y) * t,
-                        );
-                        self.dab(session, view, &mut stroke, to, brush, pressure);
-                    }
-                }
-            }
-            stroke.last = at;
-        }
-        self.stroke = Some(stroke);
-    }
-
-    /// Moves the points in hand with the pointer, in the plane that faces
-    /// the camera where the surface was taken hold of.
-    fn pull(&mut self, session: &mut Session, view: &ViewState, stroke: &mut Stroke, at: Vec2) {
-        let per = view.units_per_pixel(stroke.anchor);
-        let camera = &view.camera.world_from_camera;
-        let (right, up) = (math::axis(camera, 0), math::axis(camera, 1));
-        let across = f64::from(at.x - stroke.start.x) * per;
-        let rise = -f64::from(at.y - stroke.start.y) * per;
-        let world = math::add(math::scaled(right, across), math::scaled(up, rise));
-        let by = to_f32(math::transform_vector(&self.back, world));
-        let Some(live) = session.live.points.as_mut() else {
-            return;
-        };
-        let first = stroke.moved.is_empty();
-        for ((i, weight), from) in stroke.held.iter().zip(&stroke.from) {
-            let slot = *i as usize * 3;
-            for k in 0..3 {
-                live.points[slot + k] = from[k] + by[k] * weight;
-            }
-        }
-        if first {
-            stroke.moved.extend(
-                stroke
-                    .held
-                    .iter()
-                    .zip(&stroke.from)
-                    .map(|((i, _), p)| (*i, *p)),
+        let last = std::mem::replace(&mut stroke.last, at);
+        if stroke.brush == Brush::Pull {
+            // In the plane that faces the camera where the surface was
+            // taken hold of.
+            let per = view.units_per_pixel(stroke.anchor.position);
+            let camera = &view.camera.world_from_camera;
+            let across = f64::from(at.x - stroke.start.x) * per;
+            let rise = -f64::from(at.y - stroke.start.y) * per;
+            let by = math::add(
+                math::scaled(math::axis(camera, 0), across),
+                math::scaled(math::axis(camera, 1), rise),
             );
+            let met = SculptHit {
+                position: math::add(stroke.anchor.position, by),
+                ..stroke.anchor
+            };
+            self.over = Some(met);
+            self.hand.put(BrushSample {
+                normal: [0.0; 3],
+                ..sample(view, &met, press, time)
+            });
+            return;
         }
-        if let Some(met) = &mut self.over {
-            let start = math::transform_point(&self.back, stroke.anchor);
-            met.at = [0, 1, 2].map(|k| start[k] as f32 + by[k]);
+        // The surface is followed every quarter of the reach, however fast
+        // the pen went.
+        let way = at.distance(last);
+        let steps = (way / (self.reach * 0.25)).ceil().clamp(1.0, 24.0) as u32;
+        for n in 1..=steps {
+            let t = n as f32 / steps as f32;
+            let to = Vec2::new(last.x + (at.x - last.x) * t, last.y + (at.y - last.y) * t);
+            if let Some(met) = self.cast(view, to) {
+                self.over = Some(met);
+                self.hand.put(sample(view, &met, press, time));
+            }
         }
-        self.stamp += 1;
-        live.stamp = self.stamp;
     }
 
-    fn dab(
-        &mut self,
-        session: &mut Session,
-        view: &ViewState,
-        stroke: &mut Stroke,
-        at: Vec2,
-        brush: Brush,
-        pressure: f32,
-    ) {
-        let Some(met) = self.cast(session, view, at) else {
-            return;
-        };
-        self.over = Some(met);
-        let centre = math::transform_point(&self.world, to_f64(met.at));
-        let radius = self.reach * self.units(view, centre);
-        let (Some(live), Some(surface)) = (session.live.points.as_mut(), self.surface.as_mut())
-        else {
-            return;
-        };
-        let near = surface.within(&live.points, met.at, radius);
-        let firm = self.firmness.clamp(0.0, 0.95);
-        let press = 0.25 + 0.75 * pressure.clamp(0.0, 1.0);
-        // Read them all before any is written: each goes by where its
-        // neighbours were, and not by the order they come in.
-        let to: Vec<(u32, [f32; 3])> = near
-            .iter()
-            .filter_map(|(i, far)| {
-                let far = (far / radius - firm).max(0.0) / (1.0 - firm);
-                let weight = falloff(f64::from(far)) as f32 * press;
-                if weight <= 0.0 {
-                    return None;
-                }
-                let p = point(&live.points, *i);
-                let to = match brush {
-                    Brush::Smooth => {
-                        let middle = surface.middle(&live.points, *i);
-                        [0, 1, 2].map(|k| p[k] + (middle[k] - p[k]) * weight * 0.7)
-                    }
-                    _ => {
-                        let sign = if brush == Brush::Dent { -1.0 } else { 1.0 };
-                        let n = surface.normal(&live.points, *i);
-                        // The side the camera sees is the outside.
-                        let side = if dot(n, met.normal) < 0.0 { -1.0 } else { 1.0 };
-                        [0, 1, 2].map(|k| p[k] + n[k] * side * sign * weight * radius * 0.05)
-                    }
-                };
-                Some((*i, to))
-            })
-            .collect();
-        let mut moved = Vec::with_capacity(to.len());
-        for (i, p) in to {
-            let slot = i as usize * 3;
-            if std::mem::replace(&mut self.marks[i as usize], self.mark) != self.mark {
-                stroke.moved.push((i, point(&live.points, i)));
-            }
-            live.points[slot..slot + 3].copy_from_slice(&p);
-            moved.push(i);
+    /// Moves the points by all the stroke has gone over since the last
+    /// frame, at once.
+    pub fn lay_down(&mut self, session: &mut Session) -> Result<()> {
+        if self.stroke.is_none() {
+            return Ok(());
         }
-        surface.refit_about(&live.points, &moved);
-        self.stamp += 1;
-        live.stamp = self.stamp;
+        if let Some(change) = self.hand.lay()? {
+            show_change(session, &mut self.stamp, change);
+        }
+        Ok(())
     }
 
     /// Ends the stroke. What it moved is the caller's to author; the
     /// session keeps showing it until the stage does.
-    pub fn end(&mut self, session: &mut Session) -> Option<Moved> {
-        let stroke = self.stroke.take()?;
-        let live = session.live.points.as_mut()?;
-        let mut elements = Vec::with_capacity(stroke.moved.len());
-        let mut to = Vec::with_capacity(stroke.moved.len());
-        for (i, before) in &stroke.moved {
-            let now = point(&live.points, *i);
-            if now != *before {
-                elements.push(*i);
-                to.push((now, *before));
-            }
+    pub fn end(&mut self, session: &mut Session) -> Result<Option<Moved>> {
+        self.lay_down(session)?;
+        let Some(ended) = self.stroke.take() else {
+            return Ok(None);
+        };
+        let (stroke, change) = self.hand.end()?;
+        show_change(session, &mut self.stamp, change);
+        if stroke.points.is_empty() {
+            self.let_go(session);
+            return Ok(None);
         }
-        let mut values = Vec::with_capacity(elements.len() * 3);
-        if self.posed.is_none() {
-            values.extend(to.iter().flat_map(|(now, _)| now.map(f64::from)));
-        } else {
-            // Back from the pose: each pull in the frame the surface had
-            // there before the stroke, laid along the one it has at rest.
-            let put = |points: &mut [f32], after: bool| {
-                for (i, (now, before)) in elements.iter().zip(&to) {
-                    let slot = *i as usize * 3;
-                    points[slot..slot + 3].copy_from_slice(if after { now } else { before });
-                }
-            };
-            put(&mut live.points, false);
-            for (i, (now, before)) in elements.iter().zip(&to) {
-                let slot = *i as usize * 3;
-                let by = [0, 1, 2].map(|k| now[k] - before[k]);
-                let by = unposed(self.surface.as_ref(), *i, by, &live.points, &self.rest);
-                values.extend((0..3).map(|k| f64::from(self.rest[slot + k] + by[k])));
-            }
-            put(&mut live.points, true);
+        for (i, to) in stroke.points.iter().zip(stroke.after.as_chunks::<3>().0) {
+            put(&mut self.rest, *i, *to);
         }
-        if let Some(surface) = &mut self.surface {
-            surface.refit_about(&live.points, &elements);
-        }
-        if elements.is_empty() {
-            self.release(session);
-            return None;
-        }
-        for (i, to) in elements.iter().zip(values.as_chunks::<3>().0.iter()) {
-            let slot = *i as usize * 3;
-            for (held, to) in self.rest[slot..].iter_mut().zip(to) {
-                *held = *to as f32;
-            }
-        }
-        self.touched.clone_from(&elements);
-        Some(Moved {
-            elements,
-            values,
-            brush: stroke.brush,
-        })
+        self.touched.clone_from(&stroke.points);
+        Ok(Some(Moved {
+            stroke,
+            brush: ended.brush,
+        }))
     }
 
-    /// Gives the buffer back to the mesh, nothing having come of it.
+    /// Has a buffer of the mesh as it is in the session, where the viewport
+    /// sees it.
+    fn show(&mut self, session: &mut Session) {
+        let live = session.live.points.as_ref();
+        if live.is_some_and(|live| live.mesh == self.mesh) {
+            return;
+        }
+        self.stamp += 1;
+        session.live.points = Some(LivePoints {
+            mesh: self.mesh,
+            points: self.shown().to_vec(),
+            stamp: self.stamp,
+            touched: Default::default(),
+        });
+    }
+
+    /// Takes the buffer from the session.
     fn release(&mut self, session: &mut Session) {
-        if let Some(live) = session.live.points.take() {
-            if let Some(posed) = &mut self.posed {
-                *posed = live.points;
-            }
+        session.live.points.take_if(|live| live.mesh == self.mesh);
+    }
+
+    /// As [`Sculpt::release`], unless a stroke before is in it that has yet
+    /// to land.
+    fn let_go(&mut self, session: &mut Session) {
+        if !session.unsettled() {
+            self.release(session);
         }
     }
 
@@ -600,93 +440,65 @@ impl Sculpt {
     /// numbers are of the points at rest: on a mesh a rig moves each goes
     /// from where the rig has it by the same move, turned as the pose turns
     /// the surface there.
-    pub fn lay(&mut self, session: &mut Session, elements: &[u32], values: &[f64]) {
+    pub fn lay(&mut self, session: &mut Session, elements: &[u32], values: &[f64]) -> Result<()> {
         if self.stroke.is_some() || values.len() != elements.len() * 3 {
-            return;
+            return Ok(());
         }
-        let shown = self.posed.as_deref().unwrap_or(&self.rest);
-        let live = session.live.points.get_or_insert_with(|| LivePoints {
-            mesh: self.mesh,
-            points: shown.to_vec(),
-            stamp: 0,
-            touched: Default::default(),
-        });
-        for (i, before) in self.laid.drain(..) {
-            let slot = i as usize * 3;
-            live.points[slot..slot + 3].copy_from_slice(&before);
-        }
-        for (i, to) in elements.iter().zip(values.as_chunks::<3>().0.iter()) {
-            let slot = *i as usize * 3;
-            self.laid.push((*i, point(&live.points, *i)));
-            let to = to.map(|v| v as f32);
-            let to = match &self.posed {
-                None => to,
-                Some(posed) => {
-                    let rest = point(&self.rest, *i);
-                    let by = [0, 1, 2].map(|k| to[k] - rest[k]);
-                    let by = unposed(self.surface.as_ref(), *i, by, &self.rest, posed);
-                    let at = point(posed, *i);
-                    [0, 1, 2].map(|k| at[k] + by[k])
-                }
-            };
-            live.points[slot..slot + 3].copy_from_slice(&to);
-        }
-        self.stamp += 1;
-        live.stamp = self.stamp;
+        self.hand.wait()?;
+        self.show(session);
+        self.laid = true;
+        let change = self.hand.wait()?.hold(elements, values)?;
+        show_change(session, &mut self.stamp, change);
+        Ok(())
     }
 
     /// Lets go of what [`Sculpt::lay`] held.
-    pub fn unlay(&mut self, session: &mut Session) {
-        if self.stroke.is_none() && !self.laid.is_empty() {
-            self.laid.clear();
-            session.live.points = None;
+    pub fn unlay(&mut self, session: &mut Session) -> Result<()> {
+        if std::mem::take(&mut self.laid) {
+            let change = self.hand.wait()?.hold(&[], &[])?;
+            show_change(session, &mut self.stamp, change);
+            self.let_go(session);
         }
+        Ok(())
     }
 
     /// Takes in points about to be authored, so the stage saying the same
     /// is no news.
-    pub fn laid(&mut self, elements: &[u32], values: &[f64]) {
-        for (i, to) in elements.iter().zip(values.as_chunks::<3>().0.iter()) {
-            let slot = *i as usize * 3;
-            for (held, to) in self.rest[slot..].iter_mut().zip(to) {
-                *held = *to as f32;
-            }
+    pub fn laid(&mut self, elements: &[u32], values: &[f64]) -> Result<()> {
+        self.laid = false;
+        for (i, to) in elements.iter().zip(values.as_chunks::<3>().0) {
+            put(&mut self.rest, *i, to.map(|v| v as f32));
         }
-        if self.posed.is_none() {
-            if let Some(surface) = &mut self.surface {
-                surface.refit_about(&self.rest, elements);
-            }
-        }
+        self.hand.stage_moved();
+        self.hand.wait()?.keep()
     }
 
     /// Drops the stroke: every point goes back.
     pub fn cancel(&mut self, session: &mut Session) {
-        let Some(stroke) = self.stroke.take() else {
+        if self.stroke.take().is_none() {
             return;
-        };
-        if let Some(live) = session.live.points.as_mut() {
-            let mut moved = Vec::with_capacity(stroke.moved.len());
-            for (i, before) in &stroke.moved {
-                let slot = *i as usize * 3;
-                live.points[slot..slot + 3].copy_from_slice(before);
-                moved.push(*i);
-            }
-            if let Some(surface) = &mut self.surface {
-                surface.refit_about(&live.points, &moved);
-            }
         }
-        self.release(session);
+        if let Some(change) = self.hand.cancel() {
+            show_change(session, &mut self.stamp, change);
+        }
+        self.let_go(session);
     }
 
     /// The ring the brush makes on the surface, on screen, and the ring of
     /// its firm part. `None` off the mesh.
     pub fn rings(&self, view: &ViewState) -> Option<(Vec<Vec2>, Vec<Vec2>)> {
         let met = self.over?;
-        let centre = math::transform_point(&self.world, to_f64(met.at));
+        let centre = met.position;
         // A ring in the surface's own plane, tipped toward the eye enough
         // that it never closes to a line.
-        let normal = math::normalize(math::transform_vector(&self.world, to_f64(met.normal)));
         let toward = math::normalize(math::sub(view.eye(), centre));
+        // The side the eye sees.
+        let side = if math::dot(met.normal, toward) < 0.0 {
+            -1.0
+        } else {
+            1.0
+        };
+        let normal = math::scaled(met.normal, side);
         let lean = math::normalize(math::add(
             math::scaled(normal, 0.8),
             math::scaled(toward, 0.45),
@@ -717,26 +529,15 @@ impl Sculpt {
     /// The points under the brush on screen with what each feels of it, at
     /// most `most` of them: those in hand during a pull, those a stroke
     /// would take otherwise.
-    pub fn dots(&mut self, session: &Session, view: &ViewState, most: usize) -> Vec<(Vec2, f32)> {
+    pub fn dots(&mut self, view: &ViewState, most: usize) -> Vec<(Vec2, f32)> {
         let Some(met) = self.over else {
             return Vec::new();
         };
         let held: Vec<(u32, f32)> = match &self.stroke {
             Some(stroke) if stroke.brush == Brush::Pull => stroke.held.clone(),
-            _ => {
-                let centre = math::transform_point(&self.world, to_f64(met.at));
-                let radius = self.reach * self.units(view, centre);
-                let Some(mut surface) = self.surface.take() else {
-                    return Vec::new();
-                };
-                let near = surface.within(self.shown(Some(session)), met.at, radius);
-                self.surface = Some(surface);
-                near.into_iter()
-                    .map(|(i, far)| (i, self.weight(far / radius)))
-                    .collect()
-            }
+            _ => self.reached(view, &met),
         };
-        let points = self.shown(Some(session));
+        let points = self.shown();
         // Of too many a share, scattered: every so many would fall in rows.
         let share = most as f64 / held.len().max(1) as f64;
         let least = (share.min(1.0) * f64::from(u32::MAX)) as u32;
@@ -746,7 +547,7 @@ impl Sculpt {
             // brush moves.
             .filter(|(i, _)| scattered(*i) <= least)
             .filter_map(|(i, weight)| {
-                let at = math::transform_point(&self.world, to_f64(point(points, *i)));
+                let at = math::transform_point(&self.world, point(points, *i));
                 let q = projector.project(at)?;
                 Some((
                     Vec2::new(q[0] as f32 + view.rect.min.x, q[1] as f32 + view.rect.min.y),
@@ -757,81 +558,41 @@ impl Sculpt {
     }
 
     /// The point of the mesh nearest a pixel on the face under it.
-    pub fn nearest(&self, session: &Session, view: &ViewState, at: Vec2) -> Option<u32> {
-        let met = self.cast(session, view, at)?;
-        let points = self.shown(Some(session));
-        let far = |i: &u32| {
-            let p = point(points, *i);
-            (0..3).map(|k| (p[k] - met.at[k]).powi(2)).sum::<f32>()
-        };
-        self.surface
-            .as_ref()?
-            .face(met.face)
-            .iter()
-            .copied()
-            .min_by(|a, b| far(a).total_cmp(&far(b)))
+    pub fn nearest(&self, view: &ViewState, at: Vec2) -> Option<u32> {
+        self.cast(view, at).map(|met| met.point)
     }
 
     /// Where a point is on screen.
-    pub fn on_screen(&self, session: &Session, view: &ViewState, i: u32) -> Option<Vec2> {
-        if i as usize >= self.len() {
+    pub fn on_screen(&self, view: &ViewState, i: u32) -> Option<Vec2> {
+        let points = self.shown();
+        if i as usize >= points.len() / 3 {
             return None;
         }
-        let at = to_f64(point(self.shown(Some(session)), i));
-        view.project(math::transform_point(&self.world, at))
+        view.project(math::transform_point(&self.world, point(points, i)))
     }
 
     /// The box round the mesh on screen.
-    pub fn screen_box(&self, view: &ViewState) -> Option<ovrig_types::Rect> {
-        let (low, high) = self.surface.as_ref()?.bounds()?;
-        let mut out: Option<ovrig_types::Rect> = None;
+    pub fn screen_box(&self, view: &ViewState) -> Option<Rect> {
+        let [low, high] = self.hand.get()?.info().bounds;
+        let mut out: Option<Rect> = None;
         for corner in 0..8 {
-            let pick = |k: usize| {
+            let at = [0, 1, 2].map(|k| {
                 if corner >> k & 1 == 0 {
                     low[k]
                 } else {
                     high[k]
                 }
-            };
-            let at = math::transform_point(&self.world, to_f64([pick(0), pick(1), pick(2)]));
+            });
             // A corner behind the eye: the mesh is all round it.
             let Some(q) = view.project(at) else {
                 return Some(view.rect);
             };
-            let rect = out.get_or_insert(ovrig_types::Rect { min: q, max: q });
+            let rect = out.get_or_insert(Rect { min: q, max: q });
             rect.min = Vec2::new(rect.min.x.min(q.x), rect.min.y.min(q.y));
             rect.max = Vec2::new(rect.max.x.max(q.x), rect.max.y.max(q.y));
         }
         out
     }
-}
-
-fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
-
-/// A move of a posed point as the same move of the point at rest; with the
-/// two the other way about, of a point at rest as the pose has it.
-fn unposed(
-    surface: Option<&Surface>,
-    i: u32,
-    by: [f32; 3],
-    posed: &[f32],
-    rest: &[f32],
-) -> [f32; 3] {
-    let frames =
-        surface.and_then(|surface| Some((surface.frame(posed, i)?, surface.frame(rest, i)?)));
-    let Some((from, to)) = frames else {
-        return by;
-    };
-    let mut out = [0.0f32; 3];
-    for (f, t) in from.iter().zip(&to) {
-        let along = dot(by, *f) / dot(*f, *f).max(1e-20);
-        for k in 0..3 {
-            out[k] += t[k] * along;
-        }
-    }
-    out
 }
 
 /// A number that goes with a point's and says nothing of where it is.
@@ -844,11 +605,26 @@ fn scattered(i: u32) -> u32 {
 
 #[cfg(test)]
 mod tests {
-    use super::super::surface::tests::sheet;
     use super::*;
     use ovrig_core::{Command, Transaction};
     use ovrig_scene::NullScene;
-    use ovrig_types::Rect;
+    use ovrig_types::{MeshTopology, Rect};
+
+    /// A sheet of `n` by `n` points a unit apart on the ground.
+    fn sheet(n: u32) -> (Vec<f32>, MeshTopology) {
+        let points = (0..n * n)
+            .flat_map(|i| [(i % n) as f32, 0.0, (i / n) as f32])
+            .collect();
+        let mut indices = Vec::new();
+        for z in 0..n - 1 {
+            for x in 0..n - 1 {
+                let a = z * n + x;
+                indices.extend([a, a + n, a + n + 1, a + 1]);
+            }
+        }
+        let counts = vec![4; ((n - 1) * (n - 1)) as usize];
+        (points, MeshTopology { counts, indices })
+    }
 
     /// A view straight down on the middle of a sheet of `n` by `n`.
     fn above(n: u32) -> ViewState {
@@ -881,28 +657,36 @@ mod tests {
     }
 
     fn open(n: u32) -> (NullScene, Session, Sculpt, ViewState) {
-        let (points, counts, indices) = sheet(n);
+        let (points, topology) = sheet(n);
         let mut scene = NullScene::new();
-        let mesh = scene.add_solid("/Sheet", &points, MeshTopology { counts, indices });
+        let mesh = scene.add_solid("/Sheet", &points, topology);
         let attribute = scene.path_id("/Sheet.points").unwrap();
-        let session = Session::new(scene.time_range());
+        let mut session = Session::new(scene.time_range());
         let mut sculpt = Sculpt::new(&mut scene, mesh, attribute).unwrap();
-        sculpt.wait();
+        ready(&mut scene, &mut session, &mut sculpt);
         (scene, session, sculpt, above(n))
     }
 
-    fn commit(scene: &mut NullScene, attribute: PathId, moved: &Moved) {
+    /// What a frame does with the mesh, once its worker is done.
+    fn ready(scene: &mut NullScene, session: &mut Session, sculpt: &mut Sculpt) {
+        sculpt.take_in_hand(scene, session, f64::NAN);
+        sculpt.hand.wait().unwrap();
+        sculpt.take_in_hand(scene, session, f64::NAN);
+    }
+
+    fn commit(scene: &mut NullScene, moved: &Moved) {
         scene
             .apply(&Transaction {
                 label: "Stroke".into(),
-                commands: vec![Command::SetElements {
-                    attribute,
-                    time: f64::NAN,
-                    elements: moved.elements.clone(),
-                    values: moved.values.clone(),
-                }],
+                commands: vec![Command::Sculpt(moved.stroke.clone())],
             })
             .unwrap();
+    }
+
+    /// A sample of the pen and the frame it is drawn in.
+    fn drag(session: &mut Session, sculpt: &mut Sculpt, view: &ViewState, to: Vec2) {
+        sculpt.drag(view, to, 1.0, 0.0);
+        sculpt.lay_down(session).unwrap();
     }
 
     #[test]
@@ -913,31 +697,35 @@ mod tests {
         assert!((view.units_per_pixel([20.0, 0.0, 20.0]) - 0.05).abs() < 1e-6);
         sculpt.reach = 60.0;
         sculpt.firmness = 0.0;
-        assert!(!sculpt.begin(&mut session, &view, Vec2::new(-200.0, 9.0), false));
-        assert!(sculpt.begin(&mut session, &view, centre, false));
-        sculpt.drag(&mut session, &view, Vec2::new(440.0, 400.0), 1.0);
+        assert!(!sculpt
+            .begin(&mut session, &view, Vec2::new(-200.0, 9.0), 1.0, false)
+            .unwrap());
+        assert!(sculpt
+            .begin(&mut session, &view, centre, 1.0, false)
+            .unwrap());
+        drag(&mut session, &mut sculpt, &view, Vec2::new(440.0, 400.0));
         let middle = 20 * 41 + 20;
         let live = session.live.points.as_ref().unwrap();
         assert!((live.points[middle * 3] - 22.0).abs() < 1e-3, "two units");
         // It follows the pen, it does not add up.
-        sculpt.drag(&mut session, &view, Vec2::new(420.0, 400.0), 1.0);
-        let moved = sculpt.end(&mut session).unwrap();
+        drag(&mut session, &mut sculpt, &view, Vec2::new(420.0, 400.0));
+        let moved = sculpt.end(&mut session).unwrap().unwrap();
         assert_eq!(moved.brush, Brush::Pull);
         // Three units of reach: 25 points inside it, 4 on its edge.
-        assert_eq!(moved.elements.len(), 25);
+        assert_eq!(moved.stroke.points.len(), 25);
         assert_eq!(scene.authored(), 0, "nothing was written by the stroke");
-        commit(&mut scene, sculpt.attribute, &moved);
-        assert!(
-            !sculpt.sync(&mut scene, &mut session),
-            "it is what it holds"
-        );
+        commit(&mut scene, &moved);
+        assert!(!sculpt.sync(&mut scene, &session), "it is what it holds");
+        ready(&mut scene, &mut session, &mut sculpt);
         assert!(session.live.points.is_none());
         let at = scene.value_triples(sculpt.attribute).unwrap();
         assert!((at[middle * 3] - 21.0).abs() < 1e-3);
         assert_eq!(at, sculpt.authored());
         // An undo is read again, and the next stroke starts from it.
         scene.undo().unwrap();
-        assert!(sculpt.sync(&mut scene, &mut session));
+        assert!(sculpt.sync(&mut scene, &session));
+        ready(&mut scene, &mut session, &mut sculpt);
+        assert_eq!(sculpt.shown()[middle * 3], 20.0);
         assert_eq!(sculpt.authored()[middle * 3], 20.0);
     }
 
@@ -947,12 +735,14 @@ mod tests {
         for brush in Brush::ALL {
             sculpt.brush = brush;
             let before = sculpt.authored().to_vec();
-            assert!(sculpt.begin(&mut session, &view, Vec2::new(300.0, 300.0), false));
-            sculpt.drag(&mut session, &view, Vec2::new(500.0, 420.0), 1.0);
+            assert!(sculpt
+                .begin(&mut session, &view, Vec2::new(300.0, 300.0), 1.0, false)
+                .unwrap());
+            drag(&mut session, &mut sculpt, &view, Vec2::new(500.0, 420.0));
             sculpt.cancel(&mut session);
             assert!(session.live.points.is_none());
             assert_eq!(sculpt.authored(), before, "{brush:?}");
-            assert!(sculpt.end(&mut session).is_none());
+            assert!(sculpt.end(&mut session).unwrap().is_none());
         }
     }
 
@@ -961,14 +751,19 @@ mod tests {
         let (mut scene, mut session, mut sculpt, view) = open(41);
         let centre = Vec2::new(400.0, 400.0);
         let mut stroke = |sculpt: &mut Sculpt, eraser: bool, n: usize| {
-            assert!(sculpt.begin(&mut session, &view, centre, eraser));
+            assert!(sculpt
+                .begin(&mut session, &view, centre, 1.0, eraser)
+                .unwrap());
             for k in 0..n {
-                let to = Vec2::new(400.0 + (k % 3) as f32, 400.0);
-                sculpt.drag(&mut session, &view, to, 1.0);
+                // To and fro a dab apart: one lands as the pen goes, not
+                // while it stays.
+                let to = Vec2::new(400.0 + 25.0 * (k % 3) as f32, 400.0);
+                drag(&mut session, sculpt, &view, to);
             }
-            let moved = sculpt.end(&mut session).unwrap();
-            commit(&mut scene, sculpt.attribute, &moved);
-            sculpt.sync(&mut scene, &mut session);
+            let moved = sculpt.end(&mut session).unwrap().unwrap();
+            commit(&mut scene, &moved);
+            sculpt.sync(&mut scene, &session);
+            ready(&mut scene, &mut session, sculpt);
             moved
         };
         let top = |sculpt: &Sculpt| {
@@ -994,49 +789,19 @@ mod tests {
     }
 
     #[test]
-    fn a_posed_mesh_is_pulled_where_it_is_and_written_where_it_is_authored() {
-        let (_scene, mut session, mut sculpt, view) = open(21);
-        // Posed a quarter turn about y from how it is authored: what is +x
-        // at rest is -z in the pose.
-        let turned: Vec<f32> = sculpt
-            .rest
-            .as_chunks::<3>()
-            .0
-            .iter()
-            .flat_map(|p| [p[2], p[1], 20.0 - p[0]])
-            .collect();
-        sculpt.surface.as_mut().unwrap().refit(&turned);
-        sculpt.posed = Some(turned);
-        assert!(sculpt.deformed());
-        sculpt.reach = 50.0;
-        assert!(sculpt.begin(&mut session, &view, Vec2::new(400.0, 400.0), false));
-        // Up the screen, which is -z in the pose.
-        sculpt.drag(&mut session, &view, Vec2::new(400.0, 360.0), 1.0);
-        let rest = sculpt.rest.clone();
-        let moved = sculpt.end(&mut session).unwrap();
-        let middle = 10 * 21 + 10;
-        let n = moved.elements.iter().position(|e| *e == middle).unwrap();
-        let by: Vec<f64> = (0..3)
-            .map(|k| moved.values[n * 3 + k] - f64::from(rest[middle as usize * 3 + k]))
-            .collect();
-        assert!(by[0] > 0.9, "along +x at rest: {by:?}");
-        assert!(by[1].abs() < 1e-3 && by[2].abs() < 0.2, "{by:?}");
-    }
-
-    #[test]
     fn what_a_sample_costs_is_what_it_reaches() {
         // Not a clock: the points a small brush weighs on a large sheet.
         let (_scene, mut session, mut sculpt, view) = open(301);
         sculpt.reach = 12.0;
-        assert!(sculpt.begin(&mut session, &view, Vec2::new(400.0, 400.0), false));
+        assert!(sculpt
+            .begin(&mut session, &view, Vec2::new(400.0, 400.0), 1.0, false)
+            .unwrap());
         let held = sculpt.stroke.as_ref().unwrap().held.len();
         assert!(held > 10 && held < 200, "{held} of {}", sculpt.len());
         assert!(sculpt.rings(&view).is_some());
-        assert!(sculpt.dots(&session, &view, 40).len() <= 48);
+        assert!(sculpt.dots(&view, 40).len() <= 48);
         sculpt.cancel(&mut session);
-        assert!(sculpt
-            .nearest(&session, &view, Vec2::new(400.0, 400.0))
-            .is_some());
+        assert!(sculpt.nearest(&view, Vec2::new(400.0, 400.0)).is_some());
         assert!(sculpt.screen_box(&view).is_some());
     }
 }

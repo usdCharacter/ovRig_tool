@@ -288,6 +288,8 @@ pub struct App {
     held: Vec<Held>,
     /// The tool with a stroke it began without the scene, and what draws it.
     going: Option<(&'static str, ovrig_types::PointerDevice)>,
+    /// The contacts that are down and a tool's own, and whose.
+    claimed: Vec<((ovrig_types::PointerDevice, u32), &'static str)>,
     /// The scene's count of edits made on this thread, as of when it left.
     authored: u64,
     /// The edits the commit threads have made.
@@ -407,6 +409,7 @@ impl App {
             flight: None,
             held: Vec::new(),
             going: None,
+            claimed: Vec::new(),
             authored: 0,
             authored_away: 0,
             authored_before: 0,
@@ -757,6 +760,7 @@ impl App {
         self.recognizer = GestureRecognizer::default();
         self.held.clear();
         self.going = None;
+        self.claimed.clear();
         // The new session has every panel docked.
         self.panels.clear();
         self.warmed = 0;
@@ -1563,8 +1567,56 @@ impl App {
                 self.hurry();
             }
         }
-        let gestures = self.recognizer.feed(sample);
+        let claims = sample.phase == PointerPhase::Down && self.claim(sample);
+        let gestures = if claims {
+            self.recognizer.claim(sample)
+        } else {
+            self.recognizer.feed(sample)
+        };
         self.route(gestures)
+    }
+
+    /// Notes the tool a contact that comes down is claimed by, if one does.
+    fn claim(&mut self, sample: &PointerSample) -> bool {
+        if self.viewport.menu_open() || self.viewport.steering() {
+            return false;
+        }
+        let tool = self.host.claims_press(
+            sample.position,
+            sample.device,
+            &mut self.session,
+            self.scene.as_mut(),
+            self.viewport.view(),
+        );
+        let contact = (sample.device, sample.contact);
+        self.claimed.retain(|(down, _)| *down != contact);
+        self.claimed.extend(tool.map(|tool| (contact, tool)));
+        tool.is_some()
+    }
+
+    /// Tells the tool a contact is claimed by that it is down or up again.
+    /// Neither waits for anything. Returns whether the gesture was such.
+    fn press(&mut self, gesture: &Gesture) -> Result<bool> {
+        let (down, ends) = match gesture {
+            Gesture::Press {
+                contact, device, ..
+            } => ((*device, *contact), false),
+            Gesture::Release {
+                contact, device, ..
+            } => ((*device, *contact), true),
+            _ => return Ok(false),
+        };
+        let Some(n) = self.claimed.iter().position(|(c, _)| *c == down) else {
+            return Ok(true);
+        };
+        let tool = self.claimed[n].1;
+        if ends {
+            self.claimed.remove(n);
+        }
+        let view = self.viewport.view();
+        let (session, scene) = (&mut self.session, self.scene.as_mut());
+        self.host.give(tool, gesture, session, scene, view)?;
+        Ok(true)
     }
 
     /// Asks for the scene back as soon as it has written what it left with.
@@ -1733,6 +1785,9 @@ impl App {
     fn route(&mut self, gestures: Vec<Gesture>) -> Result<()> {
         let pane = self.viewport.view().rect;
         for gesture in gestures {
+            if self.press(&gesture)? {
+                continue;
+            }
             if self.away() {
                 self.route_away(gesture)?;
                 continue;
@@ -2742,6 +2797,80 @@ mod tests {
         app.frame(app.clock + 0.016, 0.016).unwrap();
         app.wait_for_commits().unwrap();
         assert_eq!(weight(&mut app), 0.5, "one stroke is left of two");
+    }
+
+    #[test]
+    fn an_undo_in_the_middle_of_a_stroke_takes_the_one_before_it() {
+        let mut app = app_painting();
+        stroke(&mut app, true);
+        app.wait_for_commits().unwrap();
+        assert_eq!(weight(&mut app), 0.5);
+        stroke(&mut app, false);
+        assert!(app.key(&KeyChord::ctrl("z")).unwrap());
+        app.frame(app.clock + 0.016, 0.016).unwrap();
+        assert!(!app.busy() && says(&app, "stroke=on"), "the hand has it");
+        mouse(&mut app, PointerPhase::Up, (900.0, 240.0), false);
+        app.frame(app.clock + 0.016, 0.016).unwrap();
+        app.wait_for_commits().unwrap();
+        // What the second took off is taken off what the undo left.
+        assert_eq!(weight(&mut app), 0.5);
+        app.frame(app.clock + 0.016, 0.016).unwrap();
+        assert!(says(&app, "least=0.500"), "and that is what is shown");
+    }
+
+    #[test]
+    fn a_stroke_the_workspace_leaves_or_the_platform_cancels_writes_nothing() {
+        let mut app = app_painting();
+        let landed = app.commit_log().landed;
+        for leave in [true, false] {
+            stroke(&mut app, false);
+            if leave {
+                app.command("workspace.animate").unwrap();
+                app.frame(app.clock + 0.016, 0.016).unwrap();
+                mouse(&mut app, PointerPhase::Up, (900.0, 240.0), false);
+                app.frame(app.clock + 0.016, 0.016).unwrap();
+                app.command("workspace.rig.rig").unwrap();
+                mouse(&mut app, PointerPhase::Hover, (900.0, 240.0), false);
+            } else {
+                mouse(&mut app, PointerPhase::Cancel, (900.0, 240.0), false);
+            }
+            app.frame(app.clock + 0.016, 0.016).unwrap();
+            assert!(says(&app, "stroke=off") && says(&app, "least=1.000"));
+        }
+        app.wait_for_commits().unwrap();
+        assert_eq!(app.commit_log().landed, landed);
+        // And the brush is as ready as it was.
+        stroke(&mut app, true);
+        app.wait_for_commits().unwrap();
+        assert_eq!(weight(&mut app), 0.5);
+    }
+
+    #[test]
+    fn a_stroke_whose_mesh_or_stage_goes_is_dropped() {
+        let mut app = app_painting();
+        stroke(&mut app, false);
+        // The layer goes from under it, as another's edit would have it.
+        app.scene.undo().unwrap();
+        app.frame(app.clock + 0.016, 0.016).unwrap();
+        assert!(says(&app, "stroke=off") && says(&app, "nodes=0"));
+        mouse(&mut app, PointerPhase::Up, (900.0, 240.0), false);
+        app.frame(app.clock + 0.016, 0.016).unwrap();
+        assert!(app.settled());
+        // Another stage asked for in the middle of one waits for the hand,
+        // and takes the mesh in it away with the tools.
+        let mut app = app_painting();
+        app.opener = |_| Ok(Box::new(ovrig_scene::NullScene::new()));
+        stroke(&mut app, false);
+        app.session.stage_request = Some(StageRequest::Open {
+            layer: "other.usda".into(),
+        });
+        app.frame(app.clock + 0.016, 0.016).unwrap();
+        assert!(app.opening.is_none() && says(&app, "stroke=on"));
+        mouse(&mut app, PointerPhase::Cancel, (900.0, 240.0), false);
+        app.frame(app.clock + 0.016, 0.016).unwrap();
+        assert!(app.opening.is_some());
+        app.wait_for_stage().unwrap();
+        assert!(says(&app, "open=none"));
     }
 
     fn tap(app: &mut App, at: ovrig_types::Vec2) -> Result<()> {

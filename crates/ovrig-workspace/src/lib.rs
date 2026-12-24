@@ -14,7 +14,7 @@ use ovrig_overlay::{MenuContent, MenuItem, MenuRow};
 use ovrig_scene::{AvarIds, Scene};
 use ovrig_timeline::{Lane, Timeline};
 use ovrig_tools::{catalogue, Tool, ToolContext};
-use ovrig_types::{Error, PathId, Result, Status};
+use ovrig_types::{Error, PathId, PointerDevice, Result, Status, Vec2};
 use ovrig_viewport::{ViewState, Viewport, ViewportEvent};
 use std::collections::BTreeMap;
 
@@ -585,6 +585,33 @@ impl Host {
         found
     }
 
+    /// The tool that claims a press ([`Tool::claims_press`]). None does
+    /// behind another's modal panel.
+    pub fn claims_press(
+        &mut self,
+        position: Vec2,
+        device: PointerDevice,
+        session: &mut Session,
+        scene: &mut dyn Scene,
+        view: &ViewState,
+    ) -> Option<&'static str> {
+        let modal = self.modal(session);
+        let active = self.active(session).clone();
+        let mut ctx = ToolContext {
+            session,
+            scene,
+            view,
+        };
+        self.tools
+            .iter_mut()
+            .filter(|t| active.tools.contains(&t.info().id))
+            .filter(|t| !modal || t.modal())
+            .find_map(|t| {
+                t.claims_press(&mut ctx, position, device)
+                    .then(|| t.info().id)
+            })
+    }
+
     /// Gives one tool a gesture. Returns whether it took it.
     pub fn give(
         &mut self,
@@ -594,7 +621,9 @@ impl Host {
         scene: &mut dyn Scene,
         view: &ViewState,
     ) -> Result<bool> {
-        session.over_handle = false;
+        if matches!(gesture, Gesture::DragBegin { .. }) {
+            session.over_handle = false;
+        }
         let mut ctx = ToolContext {
             session,
             scene,
@@ -1311,5 +1340,64 @@ mod tests {
         let menu = host.menu(&session);
         assert_eq!(menu.last().unwrap().id, "workspace");
         assert_eq!(menu.last().unwrap().children.len(), 4);
+    }
+
+    /// A tool with a button held under a finger, in the place of another.
+    struct Holds(
+        ovrig_tools::ToolInfo,
+        std::rc::Rc<std::cell::RefCell<Vec<Gesture>>>,
+    );
+
+    impl Tool for Holds {
+        fn info(&self) -> &ovrig_tools::ToolInfo {
+            &self.0
+        }
+        fn claims_press(
+            &mut self,
+            _ctx: &mut ToolContext<'_>,
+            position: Vec2,
+            device: PointerDevice,
+        ) -> bool {
+            device == PointerDevice::Touch && position.x < 50.0
+        }
+        fn on_gesture(&mut self, _ctx: &mut ToolContext<'_>, gesture: &Gesture) -> Result<bool> {
+            self.1.borrow_mut().push(gesture.clone());
+            Ok(true)
+        }
+    }
+
+    #[test]
+    fn a_press_is_sent_to_the_tool_that_claims_it_and_to_no_other() {
+        let mut scene = NullScene::new();
+        let mut session = Session::new(scene.time_range());
+        let mut host = Host::new(&scene).unwrap();
+        let view = ViewState::default();
+        let mut asks = |host: &mut Host, session: &mut Session, x: f32, device| {
+            host.claims_press(Vec2::new(x, 0.0), device, session, &mut scene, &view)
+        };
+        let touch = PointerDevice::Touch;
+        session.workspace = "rig.rig";
+        assert_eq!(asks(&mut host, &mut session, 9.0, touch), None);
+        let got = std::rc::Rc::default();
+        let at = host
+            .tools
+            .iter()
+            .position(|t| t.info().id == "weights")
+            .unwrap();
+        host.tools[at] = Box::new(Holds(ovrig_tools::weights::INFO, std::rc::Rc::clone(&got)));
+        assert_eq!(asks(&mut host, &mut session, 9.0, touch), Some("weights"));
+        assert_eq!(asks(&mut host, &mut session, 99.0, touch), None);
+        assert_eq!(asks(&mut host, &mut session, 9.0, PointerDevice::Pen), None);
+        session.workspace = "animate";
+        assert_eq!(asks(&mut host, &mut session, 9.0, touch), None);
+        // It hears that the finger is up wherever it has gone since.
+        let up = Gesture::Release {
+            contact: 1,
+            device: touch,
+            cancelled: true,
+        };
+        host.give("weights", &up, &mut session, &mut scene, &view)
+            .unwrap();
+        assert_eq!(*got.borrow(), [up]);
     }
 }
