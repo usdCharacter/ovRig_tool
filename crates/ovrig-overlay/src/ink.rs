@@ -2,11 +2,11 @@
 //! together, a ruler that slides under a mark, a ball that turns, a colour
 //! wheel.
 
-use crate::theme;
-use ovrig_types::draw::DrawList;
+use crate::{theme, Icon};
+use ovrig_types::draw::{DrawList, Glass, Prim, PrimKind};
 use ovrig_types::math::{self, Vec3};
 use ovrig_types::{font, Matrix4, Rect, Rgba, Vec2};
-use std::f32::consts::TAU;
+use std::f32::consts::{PI, TAU};
 
 /// Behind everything.
 pub const FILL: Rgba = Rgba::new(0.098, 0.105, 0.12, 0.985);
@@ -16,6 +16,9 @@ pub const STRIP: Rgba = Rgba::new(1.0, 1.0, 1.0, 0.05);
 pub const WELL: Rgba = Rgba::new(0.0, 0.0, 0.0, 0.28);
 /// What is said quietly.
 pub const DIM: Rgba = Rgba::new(0.58, 0.6, 0.66, 1.0);
+/// What is said quietly over the scene: lighter than [`DIM`], to read at
+/// arm's length over bright skin.
+pub const SOFT: Rgba = Rgba::new(0.78, 0.8, 0.84, 1.0);
 /// What is hardly said.
 pub const FAINT: Rgba = Rgba::new(0.58, 0.6, 0.66, 0.45);
 /// A keyed value.
@@ -68,6 +71,11 @@ pub fn inset(r: Rect, by: f32) -> Rect {
         (r.width() - 2.0 * by).max(0.0),
         (r.height() - 2.0 * by).max(0.0),
     )
+}
+
+/// How wide the plate under a word is ([`Ink::plate`]).
+pub fn plate_width(text: &str, size: f32) -> f32 {
+    font::width(text, size) + 18.0
 }
 
 /// A pen that draws at one opacity, on one layer.
@@ -125,6 +133,173 @@ impl Ink<'_> {
             self.list
                 .polygon(points, faded(fill, self.alpha), NONE, self.layer);
         }
+    }
+
+    /// Joined lines through points as they come, with nothing kept.
+    pub fn path(&mut self, points: impl IntoIterator<Item = Vec2>, width: f32, colour: Rgba) {
+        if self.alpha <= 0.01 {
+            return;
+        }
+        let (first, count, _) = self.lay(points);
+        if count > 1 {
+            self.list.prims.push(Prim {
+                kind: PrimKind::Polyline,
+                bounds: [0.0; 4],
+                radius_or_width: width,
+                extra: 0.0,
+                fill: NONE,
+                stroke: faded(colour, self.alpha),
+                first,
+                count,
+                layer: self.layer,
+            });
+        }
+    }
+
+    /// A filled outline through points as they come.
+    pub fn fill(&mut self, points: impl IntoIterator<Item = Vec2>, fill: Rgba) {
+        if self.alpha <= 0.01 {
+            return;
+        }
+        let (first, count, [x0, y0, x1, y1]) = self.lay(points);
+        if count > 2 {
+            self.list.prims.push(Prim {
+                kind: PrimKind::Polygon,
+                bounds: [x0, y0, x1 - x0, y1 - y0],
+                radius_or_width: 1.0,
+                extra: 0.0,
+                fill: faded(fill, self.alpha),
+                stroke: NONE,
+                first,
+                count,
+                layer: self.layer,
+            });
+        }
+    }
+
+    /// Adds points to the list: where they start, how many, and the box
+    /// they fill.
+    fn lay(&mut self, points: impl IntoIterator<Item = Vec2>) -> (u32, u32, [f32; 4]) {
+        let first = self.list.points.len() / 2;
+        let mut to = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
+        for p in points {
+            self.list.points.extend([p.x, p.y]);
+            to = [
+                to[0].min(p.x),
+                to[1].min(p.y),
+                to[2].max(p.x),
+                to[3].max(p.y),
+            ];
+        }
+        let count = self.list.points.len() / 2 - first;
+        (first as u32, count as u32, to)
+    }
+
+    /// A segment of a ring between two angles, 0 being to the right and
+    /// going clockwise.
+    fn segment(&mut self, centre: Vec2, radii: (f32, f32), from: f32, to: f32, colour: Rgba) {
+        self.list.prims.push(Prim {
+            kind: PrimKind::Arc,
+            bounds: [centre.x, centre.y, radii.0.max(0.0), radii.1],
+            radius_or_width: from,
+            extra: to,
+            fill: faded(colour, self.alpha),
+            stroke: NONE,
+            first: 0,
+            count: 0,
+            layer: self.layer,
+        });
+    }
+
+    /// A whole ring, `width` across its line.
+    pub fn ring(&mut self, centre: Vec2, radius: f32, width: f32, colour: Rgba) {
+        if self.alpha > 0.01 && radius > 0.0 {
+            let half = width * 0.5;
+            self.segment(centre, (radius - half, radius + half), 0.0, TAU, colour);
+        }
+    }
+
+    /// `part` of a ring, 0 to 1, clockwise from the top with round ends.
+    pub fn sweep(&mut self, centre: Vec2, radius: f32, width: f32, part: f32, colour: Rgba) {
+        let part = part.clamp(0.0, 1.0);
+        if part > 0.995 {
+            self.ring(centre, radius, width, colour);
+        } else if part > 0.0 {
+            let from = -PI * 0.5;
+            self.arc(centre, radius, width, (from, from + part * TAU), colour);
+        }
+    }
+
+    /// The part of a ring between two angles, with round ends.
+    pub fn arc(&mut self, centre: Vec2, radius: f32, width: f32, ends: (f32, f32), colour: Rgba) {
+        if self.alpha <= 0.01 {
+            return;
+        }
+        let half = width * 0.5;
+        let (from, to) = ends;
+        self.segment(centre, (radius - half, radius + half), from, to, colour);
+        // Half a disc on each end, so nothing is drawn twice.
+        for (at, turn) in [(from, -PI), (to, 0.0)] {
+            let (s, c) = at.sin_cos();
+            let end = Vec2::new(centre.x + c * radius, centre.y + s * radius);
+            self.segment(end, (0.0, half), at + turn, at + turn + PI, colour);
+        }
+    }
+
+    /// A pane of glass, fading with the pen: its lens, frost and light go
+    /// together.
+    pub fn glass(&mut self, rect: Rect, radius: f32, glass: &Glass) {
+        if self.alpha > 0.02 {
+            let by = self.alpha.min(1.0);
+            let glass = Glass {
+                tint: faded(glass.tint, by),
+                rim: faded(glass.rim, by),
+                depth: glass.depth * by,
+                frost: glass.frost * by,
+                ..*glass
+            };
+            self.list.glass_rect(rect, radius, &glass, self.layer);
+        }
+    }
+
+    /// A bead of glass.
+    pub fn bead(&mut self, centre: Vec2, radius: f32, glass: &Glass) {
+        let across = radius * 2.0;
+        let rect = Rect::from_xywh(centre.x - radius, centre.y - radius, across, across);
+        self.glass(rect, radius, glass);
+    }
+
+    /// An icon.
+    pub fn icon(&mut self, icon: Icon, at: Vec2, size: f32, colour: Rgba) {
+        if self.alpha > 0.01 && size > 1.0 {
+            icon.draw(self.list, at, size, faded(colour, self.alpha), self.layer);
+        }
+    }
+
+    /// An icon with a halo behind it, to read over clear glass.
+    pub fn icon_haloed(&mut self, icon: Icon, at: Vec2, size: f32, colour: Rgba) {
+        self.icon(icon, Vec2::new(at.x + 1.0, at.y + 1.5), size, theme::HALO);
+        self.icon(icon, at, size, colour);
+    }
+
+    /// Text by the middle of its left edge.
+    pub fn text_at(&mut self, at: Vec2, size: f32, colour: Rgba, text: &str) {
+        self.text(Vec2::new(at.x, at.y - size * 0.48), size, colour, text);
+    }
+
+    /// Text about a point.
+    pub fn text_about(&mut self, at: Vec2, size: f32, colour: Rgba, text: &str) {
+        let x = at.x - font::width(text, size) * 0.5;
+        self.text_at(Vec2::new(x, at.y), size, colour, text);
+    }
+
+    /// A word on a plate of glass about a point, as the wheel's labels are.
+    pub fn plate(&mut self, at: Vec2, size: f32, colour: Rgba, text: &str) {
+        let wide = plate_width(text, size);
+        let rect = Rect::from_xywh(at.x - wide * 0.5, at.y - 10.0, wide, 20.0);
+        self.glass(rect, 10.0, &theme::GLASS_PILL);
+        self.text_about(Vec2::new(at.x + 1.0, at.y + 1.0), size, theme::HALO, text);
+        self.text_about(at, size, colour, text);
     }
 
     /// A circle drawn as a line.
@@ -469,6 +644,28 @@ mod tests {
         for v in [0.0, 0.002, 0.18, 1.0, 4.0] {
             assert!((linear(display(v)) - v).abs() < 1e-4 * v.max(1.0));
         }
+    }
+
+    #[test]
+    fn a_swept_ring_has_its_ends_past_its_part_and_a_faded_pen_draws_nothing() {
+        let mut list = DrawList::default();
+        let mut pen = Ink {
+            list: &mut list,
+            alpha: 1.0,
+            layer: 4,
+        };
+        let c = Vec2::new(50.0, 50.0);
+        pen.sweep(c, 20.0, 4.0, 0.25, TEXT);
+        pen.sweep(c, 20.0, 4.0, 0.0, TEXT);
+        pen.sweep(c, 20.0, 4.0, 1.0, TEXT);
+        pen.over(0, 0.0).plate(c, 13.0, TEXT, "nothing");
+        assert_eq!(list.prims.len(), 3 + 1);
+        // From the top to the right, an end on each.
+        let ends: Vec<[f32; 2]> = list.prims[1..3]
+            .iter()
+            .map(|p| [p.bounds[0].round(), p.bounds[1].round()])
+            .collect();
+        assert_eq!(ends, [[50.0, 30.0], [70.0, 50.0]]);
     }
 
     #[test]
