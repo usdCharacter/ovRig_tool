@@ -35,7 +35,7 @@ pub use native::NativeScene;
 pub use recall::{Away, Left, Memo, Recording};
 pub use sculpt::{InHand, Sculpt};
 
-pub use ovrig_types::PosePacket;
+pub use ovrig_types::{PosePacket, SkinRows};
 
 /// `avars:tx`, `avars:ty`, `avars:tz`.
 pub const AVAR_T: [&str; 3] = ["avars:tx", "avars:ty", "avars:tz"];
@@ -5337,15 +5337,18 @@ impl NullScene {
                     .ok_or_else(|| none("no values to paint"))?;
             }
             SculptTarget::Influence { mover, influence } => {
-                sculpt.field = self
-                    .skin_weights(mover, influence)
-                    .ok_or_else(|| none("no such influence"))?;
-                let totals = self.skin_totals(mover).unwrap_or_default();
-                sculpt.others = totals
-                    .iter()
-                    .zip(&sculpt.field)
-                    .map(|(total, own)| (total - own).max(0.0))
-                    .collect();
+                let many = self.skin_influences(mover).len() as u32;
+                if influence >= many {
+                    return Err(none("no such influence"));
+                }
+                let skin = self.skin(mover);
+                sculpt.skin = Some(null_sculpt::Table {
+                    slots: skin.size,
+                    many,
+                    influences: skin.indices.iter().map(|i| *i as i32).collect(),
+                    weights: skin.weights,
+                });
+                sculpt.take_influence();
             }
             _ => {}
         }
@@ -6845,6 +6848,45 @@ mod tests {
             .unwrap();
         assert!(land_one(&mut scene, stroke).is_err());
         assert!(!scene.sculpt_result().unwrap().reason.is_empty());
+    }
+
+    #[test]
+    fn a_skin_in_hand_shows_its_table_and_turns_to_another_influence() {
+        let mut scene = NullScene::new();
+        let mesh = scene.path_id("/Model/Body").unwrap();
+        scene
+            .apply(&Transaction {
+                label: "Add skin".into(),
+                commands: vec![Command::AddOperator {
+                    path: "/Rig/Deform/joints".into(),
+                    type_name: "RigExecSkinMover".into(),
+                    mesh,
+                    after: None,
+                }],
+            })
+            .unwrap();
+        let mover = scene.path_id("/Rig/Deform/joints").unwrap();
+        let target = |influence| SculptTarget::Influence { mover, influence };
+        let mut hand = InHand::new(scene.sculpt_open(&target(1)).unwrap());
+        // The demo skins blend from the one to the other along x.
+        let sculpt = hand.wait().unwrap();
+        let of = |rows: ovrig_types::SkinRows<'_>, influence| {
+            let weights = rows.of(3).filter(|(i, _)| *i == influence);
+            weights.map(|(_, w)| w).sum::<f32>()
+        };
+        assert_eq!(of(sculpt.skin().unwrap(), 1), 3.0 / 7.0);
+        sculpt.begin(&Brush::new(BrushKind::Add, 0.5)).unwrap();
+        sculpt.dab(&[sample(3.0, 0.0, 0.0)]).unwrap();
+        let rows = sculpt.skin().unwrap();
+        assert_eq!((of(rows, 1), of(rows, 0)), (1.0, 0.0));
+        assert!(sculpt.aim(0).is_err(), "not during a stroke");
+        sculpt.cancel().unwrap();
+        assert_eq!(of(sculpt.skin().unwrap(), 1), 3.0 / 7.0);
+        assert!(hand.aim(9).is_err());
+        hand.aim(0).unwrap();
+        assert_eq!(hand.target(), target(0));
+        let sculpt = hand.ready().unwrap();
+        assert_eq!(sculpt.values()[3], 1.0 - 3.0 / 7.0);
     }
 
     #[test]

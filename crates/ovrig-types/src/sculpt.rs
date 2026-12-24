@@ -215,6 +215,34 @@ pub struct SculptChange<'a> {
     pub values: &'a [f32],
 }
 
+/// A skin's table as a mesh in hand has it (`ovrig_skin_rows_t`): a row of
+/// slots for each point.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SkinRows<'a> {
+    /// Slots a point.
+    pub slots: u32,
+    /// The influence in each. In a slot of weight zero it means nothing.
+    pub influences: &'a [i32],
+    /// Its weight.
+    pub weights: &'a [f32],
+}
+
+impl SkinRows<'_> {
+    /// What one point has: each influence and its weight, the free slots
+    /// left out.
+    pub fn of(&self, point: u32) -> impl Iterator<Item = (u32, f32)> + '_ {
+        let slots = self.slots as usize;
+        let row = point as usize * slots..(point as usize + 1) * slots;
+        let influences = self.influences.get(row.clone()).unwrap_or_default();
+        let weights = self.weights.get(row).unwrap_or_default();
+        influences
+            .iter()
+            .zip(weights)
+            .filter(|(_, w)| **w > 0.0)
+            .map(|(i, w)| (*i as u32, *w))
+    }
+}
+
 /// A finished stroke (`ovrig_stroke_t`): what an edit of the stage is made
 /// of.
 #[derive(Clone, Debug, PartialEq)]

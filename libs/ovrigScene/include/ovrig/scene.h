@@ -2265,6 +2265,26 @@ OVRIG_API ovrig_status_t ovrig_sculpt_values(ovrig_sculpt_t *sculpt,
                                              const float **out_values,
                                              uint32_t *out_count);
 
+/* A skin's whole table as it now is, a stroke under way included: a row of
+ * `slots` influences and their weights for each point. A slot of weight zero
+ * is a free one, whatever influence it names. */
+typedef struct ovrig_skin_rows_t {
+    uint32_t point_count;
+    uint32_t slots;
+    const int32_t *influences;
+    const float *weights;
+} ovrig_skin_rows_t;
+
+/* OVRIG_SCULPT_INFLUENCE alone. Borrowed until the next call that changes
+ * the object. */
+OVRIG_API ovrig_status_t ovrig_sculpt_skin(const ovrig_sculpt_t *sculpt,
+                                           ovrig_skin_rows_t *out_rows);
+/* Goes on with another influence of the same skin, between strokes and
+ * without the scene. What the object is of and its values are that one's
+ * from then on. */
+OVRIG_API ovrig_status_t ovrig_sculpt_aim(ovrig_sculpt_t *sculpt,
+                                          uint32_t influence);
+
 typedef struct ovrig_sculpt_hit_t {
     uint32_t face;
     uint32_t point; /* the corner of the face nearest the hit */

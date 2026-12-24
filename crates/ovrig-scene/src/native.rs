@@ -16,10 +16,10 @@ use ovrig_types::{
     PickerButton, PickerButtonKind, PickerPanel, Pose, PoseInterpolator, PoseReader, PoseType,
     PrimInfo, Primvar, ProfileOp, ProfileReport, ProfileScope, PropertyInfo, Result, Rgba, RigRole,
     RootAssets, SculptChange, SculptHit, SculptInfo, SculptNews, SculptResult, SculptStroke,
-    SculptTarget, SkinLayout, SpaceSwitch, StackArc, StackOpinion, Status, Subset, SubsetEdit,
-    SubsetElement, SurfaceReach, Tangent, TextError, TextLayer, TimeRange, TouchFace, TouchHit,
-    TouchMesh, TouchRegion, ValueInfo, ValueSource, Vec2, WeightEdit, WeightKind, WeightNode,
-    ABI_VERSION,
+    SculptTarget, SkinLayout, SkinRows, SpaceSwitch, StackArc, StackOpinion, Status, Subset,
+    SubsetEdit, SubsetElement, SurfaceReach, Tangent, TextError, TextLayer, TimeRange, TouchFace,
+    TouchHit, TouchMesh, TouchRegion, ValueInfo, ValueSource, Vec2, WeightEdit, WeightKind,
+    WeightNode, ABI_VERSION,
 };
 use std::collections::BTreeSet;
 
@@ -1528,6 +1528,40 @@ impl Sculpt for NativeSculpt {
             sys::ovrig_sculpt_values(self.raw, &mut values, &mut count);
             lent(values, count as usize)
         }
+    }
+
+    fn skin(&self) -> Option<SkinRows<'_>> {
+        let mut raw = sys::ovrig_skin_rows_t {
+            point_count: 0,
+            slots: 0,
+            influences: std::ptr::null(),
+            weights: std::ptr::null(),
+        };
+        // SAFETY: raw outlives the call; what it lends stands until a call
+        // that changes the object, and those need `&mut self`.
+        unsafe {
+            if sys::ovrig_sculpt_skin(self.raw, &mut raw) != 0 {
+                return None;
+            }
+            let n = raw.point_count as usize * raw.slots as usize;
+            Some(SkinRows {
+                slots: raw.slots,
+                influences: lent(raw.influences, n),
+                weights: lent(raw.weights, n),
+            })
+        }
+    }
+
+    fn aim(&mut self, influence: u32) -> Result<()> {
+        // SAFETY: raw is live and this thread has it.
+        check(
+            unsafe { sys::ovrig_sculpt_aim(self.raw, influence) },
+            "sculpt",
+        )?;
+        if let SculptTarget::Influence { influence: on, .. } = &mut self.target {
+            *on = influence;
+        }
+        Ok(())
     }
 
     fn cast(&self, origin: math::Vec3, direction: math::Vec3) -> Option<SculptHit> {

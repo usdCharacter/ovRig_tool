@@ -104,6 +104,9 @@ struct ovrig_sculpt {
     // Weights: the target's, and for an influence the table it is of.
     std::vector<float> field;
     rigExec::RigExecSkinTable table;
+    // Whether a stroke has changed the table since it was read: an undo
+    // may bring back the very arrays it was read from.
+    bool strayed = false;
     // Points held, and what each showed before.
     std::vector<int> held;
     std::vector<RrVec3f> heldFrom;
@@ -179,7 +182,6 @@ struct ovrig_sculpt {
             return;
         }
         const size_t count = source.shown.size();
-        const int influence = int(desc.index);
         table.influenceCount = source.influenceCount;
         table.elementSize = source.elementSize;
         table.indices.assign(source.jointIndices.cbegin(),
@@ -191,6 +193,14 @@ struct ovrig_sculpt {
             table.indices.assign(count, 0);
             table.weights.assign(count, 0.0f);
         }
+        TakeInfluence();
+    }
+
+    // Reads the influence's weights out of the table.
+    void TakeInfluence()
+    {
+        const size_t count = table.PointCount();
+        const int influence = int(desc.index);
         // The stroke is to find room on every point, as the edit makes it.
         const size_t size = size_t(table.elementSize);
         bool full = false;
@@ -312,7 +322,43 @@ struct ovrig_sculpt {
             }
             outValues[i] = field[p];
         }
+        if (desc.target == OVRIG_SCULPT_INFLUENCE && !overTable) {
+            // The table goes along, its other weights as they are.
+            rigExec::RigExecSetSkinWeights(&table, int(desc.index),
+                                           change.indices.data(),
+                                           outValues.data(), outValues.size(),
+                                           true, false, nullptr);
+        }
         return Answer();
+    }
+
+    // Whether every point has the same influences at the same weights.
+    bool SameRows(const rigExec::RigExecSkinTable &other) const
+    {
+        const size_t count = table.PointCount();
+        if (other.PointCount() != count) {
+            return false;
+        }
+        const auto within = [](const rigExec::RigExecSkinTable &a,
+                               const rigExec::RigExecSkinTable &b, size_t p) {
+            const size_t size = size_t(a.elementSize);
+            for (size_t k = p * size; k < (p + 1) * size; ++k) {
+                if (a.weights[k] > 0.0f &&
+                    a.Weight(p, a.indices[k]) != b.Weight(p, a.indices[k])) {
+                    return false;
+                }
+            }
+            return true;
+        };
+        std::atomic<bool> same{true};
+        RunRanges(count, 4096, [&](size_t begin, size_t end) {
+            for (size_t p = begin; p < end && same; ++p) {
+                if (!within(table, other, p) || !within(other, table, p)) {
+                    same = false;
+                }
+            }
+        });
+        return same;
     }
 
     // Puts points somewhere, and says so in the answer.
@@ -380,14 +426,16 @@ SyncSculpt(ovrig_sculpt_t *sculpt, SculptSource source, uint32_t *out_changed)
                              AsKernel(source.authored));
     } else if (!influence) {
         values = source.field != sculpt->field;
-    } else if (!source.jointIndices.IsIdentical(have.jointIndices) ||
+    } else if (sculpt->strayed ||
+               !source.jointIndices.IsIdentical(have.jointIndices) ||
                !source.jointWeights.IsIdentical(have.jointWeights)) {
-        const std::vector<float> before = std::move(sculpt->field);
+        const rigExec::RigExecSkinTable before = std::move(sculpt->table);
         have.jointIndices = source.jointIndices;
         have.jointWeights = source.jointWeights;
         have.elementSize = source.elementSize;
         sculpt->TakeValues();
-        values = before != sculpt->field;
+        sculpt->strayed = false;
+        values = !sculpt->SameRows(before);
     }
     const bool turned = source.toWorld != have.toWorld;
     have = std::move(source);
@@ -562,6 +610,50 @@ ovrig_sculpt_values(ovrig_sculpt_t *sculpt, const float **out_values,
     } else {
         *out_values = sculpt->field.data();
         *out_count = uint32_t(sculpt->field.size());
+    }
+    return OVRIG_OK;
+}
+
+ovrig_status_t
+ovrig_sculpt_skin(const ovrig_sculpt_t *sculpt, ovrig_skin_rows_t *out_rows)
+{
+    const char *const call = "ovrig_sculpt_skin";
+    if (const ovrig_status_t s = NeedReady(sculpt, out_rows, call)) {
+        return s;
+    }
+    if (sculpt->desc.target != OVRIG_SCULPT_INFLUENCE) {
+        return SceneFail(OVRIG_UNAVAILABLE,
+                         std::string(call) + ": it is of no skin");
+    }
+    const rigExec::RigExecSkinTable &table = sculpt->table;
+    *out_rows = {uint32_t(table.PointCount()), uint32_t(table.elementSize),
+                 table.indices.data(), table.weights.data()};
+    return OVRIG_OK;
+}
+
+ovrig_status_t
+ovrig_sculpt_aim(ovrig_sculpt_t *sculpt, uint32_t influence)
+{
+    const char *const call = "ovrig_sculpt_aim";
+    if (const ovrig_status_t s = NeedReady(sculpt, true, call)) {
+        return s;
+    }
+    if (sculpt->Stroking()) {
+        return SceneFail(OVRIG_PENDING,
+                         std::string(call) + ": a stroke is under way");
+    }
+    if (sculpt->desc.target != OVRIG_SCULPT_INFLUENCE) {
+        return SceneFail(OVRIG_UNAVAILABLE,
+                         std::string(call) + ": it is of no skin");
+    }
+    if (influence >= uint32_t(sculpt->table.influenceCount)) {
+        return SceneFail(OVRIG_NOT_FOUND, std::string(call) +
+                                              ": no influence " +
+                                              std::to_string(influence));
+    }
+    if (influence != sculpt->desc.index) {
+        sculpt->desc.index = influence;
+        sculpt->TakeInfluence();
     }
     return OVRIG_OK;
 }
@@ -872,14 +964,7 @@ ovrig_sculpt_end(ovrig_sculpt_t *sculpt, ovrig_stroke_t *out_stroke,
         }
         change = sculpt->Tell(done);
         sculpt->outAfter = sculpt->outValues;
-        if (sculpt->desc.target == OVRIG_SCULPT_INFLUENCE &&
-            !sculpt->overTable) {
-            rigExec::RigExecSetSkinWeights(
-                &sculpt->table, int(sculpt->desc.index),
-                reinterpret_cast<const int *>(sculpt->outIndices.data()),
-                sculpt->outAfter.data(), sculpt->outIndices.size(), true,
-                false, nullptr);
-        }
+        sculpt->strayed = sculpt->strayed || !done.indices.empty();
     }
     *out_stroke = ovrig_stroke_t{};
     out_stroke->target = sculpt->desc;

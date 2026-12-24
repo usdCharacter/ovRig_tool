@@ -8,7 +8,7 @@
 use ovrig_types::math::Vec3;
 use ovrig_types::{
     Brush, BrushDistance, BrushSample, Error, Result, SculptChange, SculptHit, SculptInfo,
-    SculptStroke, SculptTarget, Status, SurfaceReach,
+    SculptStroke, SculptTarget, SkinRows, Status, SurfaceReach,
 };
 use std::any::Any;
 use std::thread::JoinHandle;
@@ -29,6 +29,14 @@ pub trait Sculpt: Send {
     /// Its values as they now are, a stroke under way included: the points
     /// in the mesh's own space as they are shown, or a weight a point.
     fn values(&self) -> &[f32];
+
+    /// An influence: the whole table it is in, as it now is, a stroke under
+    /// way included.
+    fn skin(&self) -> Option<SkinRows<'_>>;
+
+    /// An influence: goes on with another of the same skin, between strokes.
+    /// The target and the values are that one's from then on.
+    fn aim(&mut self, influence: u32) -> Result<()>;
 
     /// What of the mesh as it now is a world ray meets first.
     fn cast(&self, origin: Vec3, direction: Vec3) -> Option<SculptHit>;
@@ -111,6 +119,17 @@ impl InHand {
     /// What it was opened on.
     pub fn target(&self) -> SculptTarget {
         self.target
+    }
+
+    /// Goes on with another influence of the skin it is of, once it is
+    /// ready ([`Sculpt::aim`]).
+    pub fn aim(&mut self, influence: u32) -> Result<()> {
+        let sculpt = self
+            .ready()
+            .ok_or_else(|| Error::new(Status::Pending, "the mesh is not ready for a brush yet"))?;
+        sculpt.aim(influence)?;
+        self.target = sculpt.target();
+        Ok(())
     }
 
     /// The mesh once it is ready, without waiting for it.

@@ -520,10 +520,36 @@ CheckWeights(ovrig_scene_t *scene)
     }
     Check(same, "it lands as shown and every row sums to one");
     ovrig_scene_undo(scene);
-    ovrig_scene_sculpt_sync(scene, sculpt, &changed);
+    Check(ovrig_scene_sculpt_sync(scene, sculpt, &changed) == OVRIG_OK &&
+              changed == OVRIG_SCULPT_VALUES && Values(sculpt)[middle] == 0.0f,
+          "an undo is taken in when no sync came before it");
+    // Mid-stroke the whole table is there to read, as it is drawn.
+    ovrig_skin_rows_t rows;
+    ovrig_brush_sample_t sample = At(0, 10, 10);
+    ovrig_sculpt_change_t change;
+    const auto held = [&](uint32_t influence) {
+        ovrig_sculpt_skin(sculpt, &rows);
+        double sum = 0.0;
+        for (uint32_t k = middle * rows.slots; k < (middle + 1) * rows.slots;
+             ++k) {
+            sum += rows.influences[k] == int32_t(influence) ? rows.weights[k]
+                                                            : 0.0f;
+        }
+        return sum;
+    };
+    ovrig_sculpt_begin(sculpt, &brush);
+    ovrig_sculpt_dab(sculpt, &sample, 1, &change);
+    Check(Near(held(1), 0.5) && Near(held(0), 0.5) &&
+              rows.point_count == 441 &&
+              ovrig_sculpt_aim(sculpt, 0) == OVRIG_PENDING,
+          "a stroke is in the table, and the influence stays while it lasts");
+    ovrig_sculpt_cancel(sculpt, &change);
+    Check(held(1) == 0.0 && held(0) == 1.0, "and out of it when dropped");
     // The root's own: with no other to take what it gives up, it stays.
-    ovrig_sculpt_close(sculpt);
-    sculpt = Ready(scene, Target(OVRIG_SCULPT_INFLUENCE, skin));
+    Check(ovrig_sculpt_aim(sculpt, 9) == OVRIG_NOT_FOUND &&
+              ovrig_sculpt_aim(sculpt, 0) == OVRIG_OK &&
+              Values(sculpt)[middle] == 1.0f,
+          "another influence is taken without the scene");
     brush.kind = OVRIG_BRUSH_SUBTRACT;
     stroke = Stroke(sculpt, brush, {At(0, 10, 10)});
     Check(stroke.count == 0 && Values(sculpt)[middle] == 1.0f &&
@@ -531,7 +557,8 @@ CheckWeights(ovrig_scene_t *scene)
           "a point's only influence keeps it whole");
     brush.normalise = false;
     stroke = Stroke(sculpt, brush, {At(0, 10, 10)});
-    Check(Near(Values(sculpt)[middle], 0.5) &&
+    Check(Near(Values(sculpt)[middle], 0.5) && Near(held(0), 0.5) &&
+              held(1) == 0.0 &&
               Land(scene, stroke) == OVRIG_OK &&
               Near(Influence(scene, skin, 0)[middle], 0.5, 1e-6) &&
               Influence(scene, skin, 1)[middle] == 0.0f,

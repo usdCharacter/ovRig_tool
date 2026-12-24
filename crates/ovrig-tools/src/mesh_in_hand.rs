@@ -53,14 +53,35 @@ impl MeshInHand {
             *self = MeshInHand::default();
             return;
         };
+        if self.turn(&target) {
+            return;
+        }
         let refused = |r: &(SculptTarget, Error)| same(&r.0, &target) && !self.behind;
-        if self.holds(&target) || self.refused.as_ref().is_some_and(refused) || session.landing {
+        if self.refused.as_ref().is_some_and(refused) || session.landing {
             return;
         }
         *self = MeshInHand::default();
         match scene.sculpt_open(&target) {
             Ok(sculpt) => self.hand = Some(InHand::new(sculpt)),
             Err(error) => self.refused = Some((target, error)),
+        }
+    }
+
+    /// Whether `target` is in hand, or another influence of its skin is and
+    /// it could go on with this one, which needs no scene.
+    fn turn(&mut self, target: &SculptTarget) -> bool {
+        if self.holds(target) {
+            return true;
+        }
+        let Some(hand) = &mut self.hand else {
+            return false;
+        };
+        match (hand.target(), *target) {
+            (
+                SculptTarget::Influence { mover: on, .. },
+                SculptTarget::Influence { mover, influence },
+            ) if on == mover => hand.aim(influence).is_ok(),
+            _ => false,
         }
     }
 
