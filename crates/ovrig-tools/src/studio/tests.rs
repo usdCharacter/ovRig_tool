@@ -1,0 +1,563 @@
+use super::*;
+use ovrig_core::{Command, SelectMode, Transaction};
+use ovrig_render::NullRenderer;
+use ovrig_scene::{land_here, NullScene, Scene};
+use ovrig_types::MeshHit;
+use ovrig_viewport::ViewState;
+
+const PANE: Rect = Rect {
+    min: Vec2::new(0.0, 0.0),
+    max: Vec2::new(1280.0, 800.0),
+};
+const SKIN: Vec2 = Vec2::new(700.0, 400.0);
+const FINGER: PointerDevice = PointerDevice::Touch;
+const PEN: PointerDevice = PointerDevice::Pen;
+
+/// The demo body with a skin on it, whose weights go from the hip at its
+/// first point to the chest at its last.
+struct Rig {
+    scene: NullScene,
+    session: Session,
+    tool: Studio,
+    view: ViewState,
+    clock: f64,
+}
+
+impl Rig {
+    fn new() -> Rig {
+        let mut scene = NullScene::new();
+        let mut session = Session::new(scene.time_range());
+        session.workspace = WORKSPACE;
+        let mesh = scene.path_id("/Model/Body").unwrap();
+        session.commit(
+            Transaction {
+                label: "Add skin".into(),
+                commands: vec![Command::AddOperator {
+                    path: "/Rig/Deform/joints".into(),
+                    type_name: "RigExecSkinMover".into(),
+                    mesh,
+                    after: None,
+                }],
+            },
+            false,
+        );
+        let joints = ["Hip", "Chest"].map(|name| {
+            let joint = scene.path_id(&format!("/Rig/Joints/{name}")).unwrap();
+            (joint, ovrig_types::IDENTITY)
+        });
+        let mut rig = Rig {
+            scene,
+            session,
+            tool: Studio::default(),
+            view: ViewState {
+                rect: PANE,
+                world: joints.into_iter().collect(),
+                ..Default::default()
+            },
+            clock: 0.0,
+        };
+        rig.frame();
+        rig
+    }
+
+    /// With the Add brush flicked for on the body's point `x`.
+    fn at(x: f64) -> Rig {
+        let mut rig = Rig::new();
+        rig.aim(x);
+        rig.open_menu();
+        assert!(rig.command("studio.weight.add"));
+        rig.settle();
+        rig
+    }
+
+    fn ctx(&mut self) -> (ToolContext<'_>, &mut Studio) {
+        (
+            ToolContext {
+                session: &mut self.session,
+                scene: &mut self.scene,
+                view: &self.view,
+            },
+            &mut self.tool,
+        )
+    }
+
+    /// Has the wheel opened on the skin.
+    fn open_menu(&mut self) {
+        let mesh = self.scene.path_id("/Model/Body").unwrap();
+        self.session.selection.apply(SelectMode::Replace, &[mesh]);
+        self.session.menu_at = Some(SKIN);
+        let (mut ctx, tool) = self.ctx();
+        tool.menu_opening(&mut ctx);
+    }
+
+    fn command(&mut self, id: &str) -> bool {
+        let (mut ctx, tool) = self.ctx();
+        tool.on_command(&mut ctx, id).unwrap()
+    }
+
+    fn gesture(&mut self, gesture: Gesture) -> bool {
+        let (mut ctx, tool) = self.ctx();
+        tool.on_gesture(&mut ctx, &gesture).unwrap()
+    }
+
+    /// A frame with the scene away: nothing lands.
+    fn draw(&mut self) -> Viewport {
+        self.clock += 1.0 / 60.0;
+        let mut viewport = Viewport::new(Box::new(NullRenderer::new(1280, 800)), 1280, 800);
+        viewport.clock = self.clock;
+        let (mut ctx, tool) = self.ctx();
+        tool.draw(&mut ctx, &mut viewport).unwrap();
+        viewport
+    }
+
+    fn frame(&mut self) -> Viewport {
+        land_here(&mut self.scene, &mut self.session).unwrap();
+        self.draw()
+    }
+
+    /// Frames until the skin has been prepared.
+    fn settle(&mut self) {
+        for _ in 0..2000 {
+            self.frame();
+            if self.says("state=ready") {
+                self.frame();
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        panic!("never ready: {}", self.said());
+    }
+
+    /// Puts the body's point `x` under every ray.
+    fn aim(&mut self, x: f64) {
+        let mesh = self.scene.path_id("/Model/Body").unwrap();
+        self.scene.set_mesh_under(Some(MeshHit {
+            mesh,
+            face: 0,
+            point: x as u32,
+            edge: [0, 1],
+            position: [x, 0.0, 0.0],
+            distance: 1.0,
+        }));
+    }
+
+    fn begin(&mut self, device: PointerDevice) -> bool {
+        self.gesture(Gesture::DragBegin {
+            device,
+            point: Studio::tapped(SKIN),
+            modifiers: Modifiers::default(),
+            buttons: Default::default(),
+        })
+    }
+
+    fn drag(&mut self, device: PointerDevice, to: Vec2) {
+        let point = Studio::tapped(to);
+        assert!(self.gesture(Gesture::Drag { device, point }));
+    }
+
+    fn end(&mut self, device: PointerDevice) {
+        let point = Studio::tapped(SKIN);
+        assert!(self.gesture(Gesture::DragEnd { device, point }));
+    }
+
+    fn press(&mut self, what: &str) {
+        let at = self.tool.target(PANE, what).unwrap();
+        let (mut ctx, tool) = self.ctx();
+        assert!(tool.claims_press(&mut ctx, at, FINGER), "{what}");
+        self.gesture(Gesture::Press {
+            contact: 9,
+            position: at,
+            device: FINGER,
+        });
+    }
+
+    fn release(&mut self, cancelled: bool) {
+        self.gesture(Gesture::Release {
+            contact: 9,
+            device: FINGER,
+            cancelled,
+        });
+    }
+
+    fn tap(&mut self, what: &str) {
+        self.press(what);
+        self.release(false);
+        self.frame();
+    }
+
+    fn said(&self) -> String {
+        self.tool.describe().unwrap()
+    }
+
+    fn says(&self, word: &str) -> bool {
+        self.said().split(' ').any(|w| w == word)
+    }
+
+    fn weights(&mut self, influence: u32) -> Vec<f32> {
+        let mover = self.scene.path_id("/Rig/Deform/joints").unwrap();
+        self.scene.skin_weights(mover, influence).unwrap()
+    }
+
+    fn sums_to_one(&mut self) -> bool {
+        let mover = self.scene.path_id("/Rig/Deform/joints").unwrap();
+        let totals = self.scene.skin_totals(mover).unwrap();
+        totals.iter().all(|t| (t - 1.0).abs() < 1e-5)
+    }
+
+    fn undo(&mut self) {
+        let (mut ctx, tool) = self.ctx();
+        if !tool.on_command(&mut ctx, "undo").unwrap() {
+            self.session.undo();
+        }
+        self.frame();
+        self.frame();
+    }
+}
+
+#[test]
+fn a_mesh_offers_weights_and_says_why_it_cannot_sculpt_yet() {
+    let mut r = Rig::new();
+    r.open_menu();
+    let items = r.tool.menu_items(&r.session);
+    let ids: Vec<&str> = items.iter().map(|i| i.id.as_str()).collect();
+    assert_eq!(ids, WEDGES);
+    assert!(items[0].refused.is_some() && items[1].refused.is_none());
+    // Straight right on both rings is Add.
+    assert_eq!(items[1].children[2].id, "studio.weight.add");
+    assert_eq!(items[1].children.len(), 8);
+    // Off every mesh there is nothing.
+    r.session.selection = Default::default();
+    let (mut ctx, tool) = r.ctx();
+    tool.menu_opening(&mut ctx);
+    assert!(r.tool.menu_items(&r.session).is_empty());
+}
+
+#[test]
+fn a_mesh_with_no_skin_says_so_on_the_wedge() {
+    let mut r = Rig::new();
+    let skin = r.scene.path_id("/Rig/Deform/joints").unwrap();
+    r.scene.undo().unwrap();
+    assert!(r.scene.skin_influences(skin).is_empty());
+    r.open_menu();
+    let items = r.tool.menu_items(&r.session);
+    assert_eq!(
+        items[1].refused.as_deref(),
+        Some("This mesh has no skin to paint")
+    );
+    assert!(items[1].children.is_empty());
+}
+
+#[test]
+fn the_brush_paints_the_joint_that_owns_the_skin_it_was_flicked_for_on() {
+    let r = Rig::at(0.0);
+    assert!(r.says("joint=Hip") && r.says("brush=add"), "{}", r.said());
+    assert!(r.session.heat.is_some());
+    assert_eq!(r.session.mesh_panel, "studio");
+    let r = Rig::at(7.0);
+    assert!(r.says("joint=Chest"), "{}", r.said());
+}
+
+#[test]
+fn a_stroke_shows_as_it_goes_and_is_one_step_that_keeps_the_sums() {
+    for device in [PEN, FINGER, PointerDevice::Mouse] {
+        let mut r = Rig::at(0.0);
+        r.aim(6.0);
+        let (steps, authored) = (r.session.history.undo_depth(), r.scene.authored());
+        let before = r.weights(0);
+        let stamp = r.session.heat.as_ref().unwrap().stamp;
+        assert!(r.begin(device));
+        assert!(r.says("state=drawing"));
+        assert!(r.session.heat.as_ref().unwrap().stamp > stamp);
+        r.drag(device, Vec2::new(720.0, 400.0));
+        r.frame();
+        assert_eq!(r.scene.authored(), authored, "nothing is written yet");
+        r.end(device);
+        assert_eq!(r.session.outbox.len(), 1);
+        r.frame();
+        r.frame();
+        assert_eq!(r.session.history.undo_depth(), steps + 1);
+        assert!(r.weights(0)[6] > before[6] && r.sums_to_one());
+        assert!(r.says("sum_error=0.000000"), "{}", r.said());
+        r.undo();
+        assert_eq!(r.weights(0), before);
+    }
+}
+
+#[test]
+fn a_locked_joint_refuses_the_pen_and_writes_nothing() {
+    let mut r = Rig::at(0.0);
+    r.tap("lock");
+    assert!(r.says("locked=yes"));
+    assert!(
+        r.begin(PEN),
+        "the skin takes the drag, so nothing else does"
+    );
+    assert!(r.said().contains("refused=\"Hip_is_locked"), "{}", r.said());
+    r.end(PEN);
+    assert!(r.session.outbox.is_empty());
+    r.tap("lock");
+    assert!(r.begin(PEN) && r.says("state=drawing"));
+}
+
+#[test]
+fn a_mirrored_stroke_paints_the_joint_across_in_the_same_step() {
+    let mut r = Rig::at(0.0);
+    let (hip, head) = (r.weights(0), r.weights(2));
+    r.tap("mirror");
+    assert!(
+        r.says("mirror=on") && r.says("partner=Head"),
+        "{}",
+        r.said()
+    );
+    r.aim(3.0);
+    assert!(r.begin(PEN));
+    r.end(PEN);
+    r.frame();
+    r.frame();
+    assert_eq!(r.session.history.undo_depth(), 2);
+    assert!(r.weights(0) != hip && r.weights(2) != head && r.sums_to_one());
+    r.undo();
+    assert_eq!((r.weights(0), r.weights(2)), (hip, head));
+    // The joint in the middle is its own partner.
+    r.command("studio.joint Chest");
+    r.frame();
+    assert!(r.says("partner=none") && r.says("mirror=on"));
+    r.tap("mirror");
+    assert!(r.says("mirror=off"));
+}
+
+#[test]
+fn a_finger_draws_until_a_pen_is_seen_and_then_turns_the_camera() {
+    let mut r = Rig::at(0.0);
+    assert!(r.begin(FINGER) && r.says("stroke=yes"));
+    r.end(FINGER);
+    r.frame();
+    r.gesture(Gesture::Hover {
+        device: PEN,
+        position: SKIN,
+    });
+    assert!(r.begin(FINGER) && r.says("stroke=no"));
+    r.drag(FINGER, Vec2::new(730.0, 410.0));
+    assert_eq!(r.session.turn, Vec2::new(30.0, 10.0));
+    r.end(FINGER);
+    // A tap of a finger dabs nothing either.
+    let tap = Gesture::Tap {
+        device: FINGER,
+        position: SKIN,
+        modifiers: Modifiers::default(),
+    };
+    assert!(r.gesture(tap) && r.session.outbox.is_empty());
+}
+
+#[test]
+fn a_drag_off_the_skin_turns_the_camera() {
+    let mut r = Rig::at(0.0);
+    r.scene.set_mesh_under(None);
+    assert!(r.begin(PEN) && r.says("stroke=no"));
+    r.drag(PEN, Vec2::new(690.0, 400.0));
+    assert_eq!(r.session.turn, Vec2::new(-10.0, 0.0));
+}
+
+#[test]
+fn a_stroke_cancelled_or_undone_midway_leaves_no_trace() {
+    for by in ["cancel", "undo", "gizmo.cancel"] {
+        let mut r = Rig::at(0.0);
+        r.aim(6.0);
+        let (heat, steps) = (r.session.heat.clone(), r.session.history.undo_depth());
+        assert!(r.begin(PEN));
+        r.drag(PEN, Vec2::new(720.0, 400.0));
+        r.frame();
+        if by == "cancel" {
+            r.gesture(Gesture::Cancel);
+        } else {
+            assert!(r.command(by));
+        }
+        assert!(r.says("stroke=no") && r.says("state=ready"));
+        let colours = |h: &Option<ovrig_core::Heat>| h.as_ref().unwrap().colors.clone();
+        assert_eq!(colours(&r.session.heat), colours(&heat));
+        // The hand is still down, and does nothing more.
+        r.drag(PEN, Vec2::new(740.0, 400.0));
+        r.end(PEN);
+        r.frame();
+        assert_eq!(r.session.history.undo_depth(), steps, "{by}");
+    }
+}
+
+#[test]
+fn a_button_let_go_of_in_a_stroke_changes_nothing_about_it() {
+    for cancelled in [false, true] {
+        let mut r = Rig::at(0.0);
+        r.aim(1.0);
+        r.press("opposite");
+        r.frame();
+        assert!(r.says("mode=opposite"));
+        assert!(r.begin(PEN));
+        r.release(cancelled);
+        r.drag(PEN, SKIN);
+        r.frame();
+        assert!(r.says("mode=opposite") && r.says("stroke=yes"));
+        r.end(PEN);
+        r.frame();
+        assert!(r.says("mode=none"), "{}", r.said());
+        assert_eq!(r.session.history.undo_depth(), 2);
+        let mut history = r.session.history.clone();
+        assert_eq!(history.undo(), Some("Take weight from Hip"));
+    }
+}
+
+#[test]
+fn a_tap_on_a_button_keeps_it_on_until_the_next() {
+    let mut r = Rig::at(0.0);
+    r.tap("smooth");
+    assert!(r.says("mode=smooth") && r.says("brush=add"));
+    r.tap("smooth");
+    assert!(r.says("mode=none"));
+}
+
+#[test]
+fn a_joint_is_picked_by_touching_its_skin_once_or_for_as_long_as_the_button_is_held() {
+    let mut r = Rig::at(0.0);
+    r.tap("pick");
+    assert!(r.says("mode=pick") && r.says("view=all"));
+    r.aim(7.0);
+    assert!(r.begin(PEN) && r.says("lit=Chest"));
+    r.end(PEN);
+    r.frame();
+    assert!(r.says("joint=Chest") && r.says("mode=none") && r.says("view=one"));
+    assert!(r.session.outbox.is_empty(), "nothing was painted");
+    r.press("pick");
+    r.aim(0.0);
+    assert!(r.begin(PEN));
+    r.end(PEN);
+    assert!(r.says("joint=Hip") && r.says("mode=pick"), "{}", r.said());
+    r.release(false);
+    assert!(r.says("mode=none") && r.says("lit=none"), "{}", r.said());
+}
+
+#[test]
+fn the_next_stroke_and_joint_need_no_scene() {
+    let mut r = Rig::at(0.0);
+    r.aim(6.0);
+    assert!(r.begin(PEN));
+    r.end(PEN);
+    r.session.landing = true;
+    let again = Gesture::DragBegin {
+        device: PEN,
+        point: Studio::tapped(SKIN),
+        modifiers: Modifiers::default(),
+        buttons: Default::default(),
+    };
+    let (mut ctx, tool) = r.ctx();
+    assert!(tool.goes_on(&mut ctx, &again));
+    let authored = r.scene.authored();
+    assert!(r.command("studio.joint Chest"));
+    assert!(r.begin(PEN) && r.says("joint=Chest") && r.says("stroke=yes"));
+    r.draw();
+    r.end(PEN);
+    assert_eq!(r.scene.authored(), authored);
+    assert_eq!(r.session.outbox.len(), 2);
+    r.session.landing = false;
+    r.frame();
+    r.frame();
+    assert!(r.sums_to_one() && r.says("landing=no"));
+    assert_eq!(r.session.history.undo_depth(), 3);
+}
+
+#[test]
+fn the_wiggle_writes_nothing_and_goes_back_exactly() {
+    let mut r = Rig::at(0.0);
+    let authored = r.scene.authored();
+    let ball = r.tool.target(PANE, "ball").unwrap();
+    r.press("ball");
+    let point = Studio::tapped(Vec2::new(ball.x + 30.0, ball.y));
+    r.gesture(Gesture::Carry {
+        contact: 9,
+        device: FINGER,
+        point,
+    });
+    r.frame();
+    assert!(r.says("wiggle=on") && r.scene.overriding(), "{}", r.said());
+    r.release(false);
+    for _ in 0..600 {
+        r.frame();
+    }
+    assert!(r.says("wiggle=off") && !r.scene.overriding());
+    assert_eq!(r.scene.authored(), authored);
+}
+
+#[test]
+fn putting_the_brush_away_lets_go_of_everything_and_it_comes_back() {
+    let mut r = Rig::at(7.0);
+    r.command("studio.wiggle 0.5");
+    r.frame();
+    assert!(r.scene.overriding());
+    r.tap("done");
+    assert!(r.says("task=none") && !r.scene.overriding());
+    assert!(r.session.heat.is_none() && r.session.mesh_panel.is_empty());
+    // A key with no brush in hand is not the tool's.
+    assert!(!r.command("studio.bigger") && !r.command("gizmo.cancel"));
+    // The scene's own menu has the way back.
+    r.tool.aimed = Aimed::default();
+    assert_eq!(r.tool.menu_rows(&r.session)[0].id, "studio.resume");
+    assert!(r.command("studio.resume"));
+    r.settle();
+    assert!(r.says("joint=Chest"));
+}
+
+#[test]
+fn another_panel_that_takes_the_mesh_puts_the_brush_away() {
+    let mut r = Rig::at(0.0);
+    r.session.mesh_panel = "weights";
+    r.frame();
+    assert!(r.says("task=none"));
+    assert_eq!(r.session.mesh_panel, "weights");
+}
+
+#[test]
+fn a_brush_from_its_own_wheel_keeps_the_joint_and_the_bead_opens_it_pinned() {
+    let mut r = Rig::at(7.0);
+    r.tap("bead");
+    r.press("bead");
+    r.release(false);
+    let viewport = r.draw();
+    assert!(viewport.menu_open() && viewport.menu_of_tool());
+    assert!(viewport.describe_menu().contains("pinned=true"));
+    assert!(r.command("studio.weight.replace"));
+    r.frame();
+    assert!(r.says("brush=replace") && r.says("joint=Chest"));
+    // Set goes by a value, which its ruler slides.
+    let at = r.tool.target(PANE, "value").unwrap();
+    r.press("value");
+    r.gesture(Gesture::Carry {
+        contact: 9,
+        device: FINGER,
+        point: Studio::tapped(Vec2::new(at.x + 110.0, at.y)),
+    });
+    r.release(false);
+    assert!(r.says("value=0.50"), "{}", r.said());
+}
+
+#[test]
+fn a_right_press_on_the_skin_is_the_brushes_wheel_and_elsewhere_the_rigs() {
+    let mut r = Rig::at(0.0);
+    let (mut ctx, tool) = r.ctx();
+    let menu = tool.menu_instead(&mut ctx, SKIN, PointerDevice::Mouse);
+    let menu = menu.unwrap();
+    assert_eq!(menu.wedges().len(), 8);
+    assert_eq!(menu.rows().last().unwrap().id, RIG_MENU);
+    r.scene.set_mesh_under(None);
+    let (mut ctx, tool) = r.ctx();
+    assert!(tool
+        .menu_instead(&mut ctx, SKIN, PointerDevice::Mouse)
+        .is_none());
+}
+
+#[test]
+fn the_widgets_stand_on_the_side_of_the_hand_that_does_not_draw() {
+    let mut r = Rig::at(0.0);
+    assert!(r.tool.target(PANE, "bead").unwrap().x < 200.0);
+    assert!(r.command("studio.hand left"));
+    assert!(r.tool.target(PANE, "bead").unwrap().x > 1080.0);
+    assert!(r.command("studio.view") && r.says("view=all"));
+    assert!(r.command("studio.size 500") && r.says("size=160"));
+}

@@ -94,8 +94,8 @@ Open the menu on the biped's chest.
 ![The menu on the body: the wheel and the operator list](images/rigging-tutorial/mesh-menu.png)
 
 * The title over the wheel is the mesh: `body_geo`. The mesh is selected.
-* The wheel has eight wedges: **Add operator**, **Shapes**, **Inspect**,
-  **Deformers**, **Gizmo**, **File**, **Playback**, **Workspace**.
+* The wheel has eight wedges: **Sculpt**, **Add operator**, **Weights**,
+  **Inspect**, **Gizmo**, **File**, **Playback**, **Workspace**.
 * Under the wheel is a list. Its first row is **Properties**, which opens the
   mesh's properties to edit, and its second **Subsets**, with how many the
   mesh has (5). Under the heading *Operators on body_geo* are the 73
@@ -132,7 +132,7 @@ operator you were working on.
    names the operator; tapping the chip goes back to every interpolator.
 3. Menu on the chest again, **Firing poses**. The list keeps only the poses
    that carry weight at this frame.
-4. Menu on the chest, **Shapes**, **Hide shape editor** puts the list away.
+4. Menu on the chest, **Inspect**, **Shapes**, **Hide shape editor** puts the list away.
    It stays away on the next stage too, until you show it again.
 
 ### What runs, and in what order
@@ -151,8 +151,8 @@ Inspect also holds the Profiler, which measures how long each entry takes.
 While a mesh or one of its operators is selected, the panel at the top left
 lists the mesh's deformers with the same dots as the menu's list, and **All
 on**, **All off**, **Invert** and **Reset** along its bottom. A tap on a
-row, off its dot, solos that deformer. Menu, **Deformers**, **Hide panel**
-puts the panel away and **Show panel** brings it back; the same wheel has
+row, off its dot, solos that deformer. Menu, **Inspect**, **Deformers**,
+**Hide panel** puts the panel away and **Show panel** brings it back; the same wheel has
 the panel's buttons.
 
 ## 5. Your first rig, and the undo pucks
@@ -168,7 +168,7 @@ Two flat ribbons appear, one in front of the other. The note at the top
 says `Opened skin_mover.usda. 9 asset paths did not resolve`: the copies
 point at icon pictures beside the originals. It does no harm.
 
-Open the menu on the front ribbon. It is titled `StripDq`, there is no
+Open the menu on the front ribbon. It is titled `StripDq`, Inspect has no
 Shapes wedge (this stage has no pose interpolators), and the list has one
 operator: `StripDqSkin`, a Skin.
 

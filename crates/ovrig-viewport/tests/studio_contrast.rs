@@ -124,6 +124,7 @@ fn words_read_over_white() {
             name: "shoulder_l",
             hue: theme::TEXT,
             points: 952,
+            partner: None,
             locked: true,
             picking: false,
             view: View::All,

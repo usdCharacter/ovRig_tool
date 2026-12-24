@@ -692,9 +692,10 @@ the pointer's ray against every drawn mesh as posed, through the touch
 index and its per-pose BVH, and answers the mesh, the face, the nearest
 point of that face and the position.
 
-In Rig: Rig the wheel on a mesh is Add operator, Shapes, Inspect (the exec
-stack and the profiler), Deformers, Gizmo, File, Playback and Workspace:
-eight wedges, so none is folded under More. Rig: Prim and Layer has Layers,
+In Rig: Rig the wheel on a mesh is Sculpt, Add operator, Weights (Shape
+Studio's, see there), Inspect (Deformers, Shapes, the exec stack and the
+profiler), Gizmo, File, Playback and Workspace, from the top clockwise:
+eight wedges that keep their places, so none is folded under More. Rig: Prim and Layer has Layers,
 Opinions, Arcs, File, Playback and Workspace; Rig: Graph has Create node,
 Frame all, Layout, Up, Node (enter, collapse or deactivate the selected
 nodes), File, Playback and Workspace. The File wedge (`file`) is on every
@@ -721,7 +722,7 @@ operator (see Shape editor), and Weights for one a weight object can be
 bound to, which opens the weights panel on it (see Weights). A sub-row
 puts the menu away. There is no section of tools that are not an
 operator's: the exec stack and the deformer panel are on the wheel, under
-Inspect and Deformers.
+Inspect.
 
 Add operator (`operators`) opens the point-mover types the scene offers,
 by family, then by type. `ovrig_scene_operator_types` lists every

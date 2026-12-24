@@ -66,6 +66,7 @@
 //!                         # 30 steps to each, easing as a hand does
 //! stroke munge lane:0 30 0.1 0 held  # ... that stays down at its end
 //! lift munge lane:0 0.1 0 # ... and lets go there
+//! cancel munge lane:0 0.1 0 # ... or the system takes the contact away
 //! pinch munge wave 30 0.05 0.2  # two fingers set down on it that far
 //!                         # apart, and brought that far apart
 //! film out.ppm 60         # write every frame from here on into one file or
@@ -1089,9 +1090,10 @@ fn parse_line(line: &str, steps: &mut Vec<Step>) -> Result<(), String> {
                 .ok_or("write needs text")?;
             steps.push(Step::Text(TextInput::Insert(text.to_string())));
         }
-        "command" => steps.push(Step::Command(
-            words.get(1).ok_or("command needs an id")?.to_string(),
-        )),
+        "command" => {
+            words.get(1).ok_or("command needs an id")?;
+            steps.push(Step::Command(words[1..].join(" ")));
+        }
         "workspace" => steps.push(Step::Command(format!(
             "workspace.{}",
             words.get(1).ok_or("workspace needs an id")?
@@ -1171,7 +1173,8 @@ fn parse_line(line: &str, steps: &mut Vec<Step>) -> Result<(), String> {
         }
         "hand" => steps.push(hand::parse_hand(&words[1..])?),
         "stroke" => hand::parse_stroke(&words[1..], steps)?,
-        "lift" => steps.push(hand::parse_lift(&words[1..])?),
+        "lift" => steps.push(hand::parse_lift(&words[1..], PointerPhase::Up)?),
+        "cancel" => steps.push(hand::parse_lift(&words[1..], PointerPhase::Cancel)?),
         "pinch" => hand::parse_pinch(&words[1..], steps)?,
         "film" => steps.push(hand::parse_film(&words[1..])?),
         "until" | "require" => steps.push(Step::Until(

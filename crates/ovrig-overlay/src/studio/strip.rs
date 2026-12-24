@@ -116,6 +116,8 @@ pub struct JointStrip<'a> {
     pub hue: Rgba,
     /// How many points it moves.
     pub points: usize,
+    /// The joint painted on the other side with it, by its name.
+    pub partner: Option<&'a str>,
     /// Its weights are kept as they are.
     pub locked: bool,
     /// The hand is choosing: this is the joint it is over.
@@ -784,6 +786,9 @@ impl Strip {
             ("let go to choose", SOFT)
         } else if joint.locked {
             ("locked", GOING)
+        } else if let Some(partner) = joint.partner {
+            count = format!("with {partner}");
+            (count.as_str(), SOFT)
         } else {
             let points = if joint.points == 1 { "point" } else { "points" };
             count = format!("{} {points}", joint.points);
@@ -1009,6 +1014,7 @@ mod tests {
                 name: "shoulderNoTwist_l",
                 hue: Rgba::new(0.9, 0.5, 0.4, 1.0),
                 points: 952,
+                partner: None,
                 locked: false,
                 picking: false,
                 view: View::One,
@@ -1219,6 +1225,11 @@ mod tests {
         assert!(!drawn(&strip, &stage, &one).text.contains("into"));
         let mut state = joint();
         says(&state, "952 points");
+        let Subject::Joint(j) = &mut state.subject else {
+            unreachable!()
+        };
+        j.partner = Some("knee_r");
+        says(&state, "with knee_r");
         let Subject::Joint(j) = &mut state.subject else {
             unreachable!()
         };

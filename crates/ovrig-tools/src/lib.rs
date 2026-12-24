@@ -9,7 +9,7 @@
 
 use ovrig_core::{Panel, Session};
 use ovrig_input::{Gesture, KeyChord, TextInput};
-use ovrig_overlay::{MenuItem, MenuRow};
+use ovrig_overlay::{MarkingMenu, MenuContent, MenuItem, MenuRow};
 use ovrig_scene::Scene;
 use ovrig_types::{Rect, Result, Vec2};
 use ovrig_viewport::{ViewState, Viewport};
@@ -43,6 +43,7 @@ pub mod playblast;
 pub mod profiler;
 pub mod shape_editor;
 pub mod space_switch;
+pub mod studio;
 pub mod subsets;
 pub mod touch_pose;
 pub mod weights;
@@ -96,6 +97,24 @@ pub trait Tool {
     /// setting changed: the tool reads from the scene what its items and
     /// rows say about the selection, which is what the menu was aimed at.
     fn menu_opening(&mut self, _ctx: &mut ToolContext<'_>) {}
+
+    /// The tool's own wheel for a menu asked for here, in place of the
+    /// workspace's: that of the brush it has in hand, on what the brush
+    /// works on.
+    fn menu_instead(
+        &mut self,
+        _ctx: &mut ToolContext<'_>,
+        _position: Vec2,
+        _device: ovrig_types::PointerDevice,
+    ) -> Option<MarkingMenu> {
+        None
+    }
+
+    /// What the tool's own wheel, which is open, now says: a setting on it
+    /// was chosen.
+    fn menu_again(&self) -> Option<MenuContent> {
+        None
+    }
 
     /// A marking-menu command addressed to this tool. Returns true when the
     /// tool handled it.
@@ -293,6 +312,7 @@ impl Tool for Planned {
 /// them, so the graph editor and the node graph, which cover the viewport
 /// while they are open, come first, then the property editor, whose panel
 /// is in front of the rest and which draws on a mesh whose points are open,
+/// then Shape Studio, which has the whole skin while a brush is in hand,
 /// then the picker, the avar HUD and the layer stack,
 /// whose panels sit over the scene, then the motion trails, whose dots
 /// are small things in front of the character, then the control wires,
@@ -308,6 +328,7 @@ pub fn catalogue() -> Vec<Box<dyn Tool>> {
         graph_editor::tool(),
         noodles::tool(),
         munge::tool(),
+        studio::tool(),
         picker::tool(),
         avar::tool(),
         anim_layers::tool(),

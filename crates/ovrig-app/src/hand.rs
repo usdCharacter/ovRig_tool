@@ -122,8 +122,9 @@ fn fractions(words: &[&str]) -> Result<Vec<f32>, String> {
         .collect()
 }
 
-/// `lift TOOL WHAT DX DY`: the end of a stroke that was left held there.
-pub(crate) fn parse_lift(words: &[&str]) -> Result<Step, String> {
+/// `lift TOOL WHAT DX DY`: the end of a stroke that was left held there;
+/// or, as `cancel`, the system taking the contact away.
+pub(crate) fn parse_lift(words: &[&str], phase: PointerPhase) -> Result<Step, String> {
     let (Some(tool), Some(what)) = (words.first(), words.get(1)) else {
         return Err("lift needs a tool and what the stroke began on".into());
     };
@@ -133,7 +134,7 @@ pub(crate) fn parse_lift(words: &[&str]) -> Result<Step, String> {
     Ok(Step::PullOn {
         tool: tool.to_string(),
         what: what.to_string(),
-        phase: PointerPhase::Up,
+        phase,
         dx,
         dy,
     })

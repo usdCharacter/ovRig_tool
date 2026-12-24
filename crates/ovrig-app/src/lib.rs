@@ -1448,7 +1448,10 @@ impl App {
         match action {
             // With the commits, away from here: an undo recomposes and
             // evaluates as much as the edit did.
-            Action::Undo => self.session.undo(),
+            Action::Undo => {
+                self.host
+                    .undo(&mut self.session, self.scene.as_mut(), self.viewport.view())?
+            }
             Action::Redo => self.session.redo(),
             Action::TogglePlay => self.session.toggle_play(),
             Action::SetKey => {
@@ -1549,6 +1552,7 @@ impl App {
             return Ok(());
         }
         self.pointer_at = sample.position;
+        self.session.modifiers = sample.modifiers;
         self.touched_at = self.clock;
         self.touches.feed(sample);
         // A docked panel's grip takes the pointer before anything else.
@@ -1821,6 +1825,9 @@ impl App {
             if matches!(gesture, Gesture::MenuOpen { .. }) && self.host.modal(&self.session) {
                 continue;
             }
+            if self.tool_menu(&gesture) {
+                continue;
+            }
             // A menu is about what the pen is over when it opens.
             let aimed = match &gesture {
                 Gesture::MenuOpen { position, .. } if self.viewport.offers_menu(*position) => {
@@ -1837,7 +1844,17 @@ impl App {
             }
             let host = &self.host;
             let menu = |session: &Session| host.menu_content(session);
-            let events = self.viewport.handle(&gesture, &self.session, &menu)?;
+            let mut events = self.viewport.handle(&gesture, &self.session, &menu)?;
+            // From the brush's own wheel to the one it stood in for, at the
+            // same place.
+            let asks = |e: &ovrig_viewport::ViewportEvent| {
+                matches!(e, ovrig_viewport::ViewportEvent::MenuChosen(id)
+                    if id == ovrig_tools::studio::RIG_MENU)
+            };
+            if events.iter().any(asks) {
+                events.retain(|e| !asks(e));
+                self.rig_menu()?;
+            }
             if let Some((title, kept)) = aimed {
                 self.viewport.title_menu(&title);
                 if let Some(selection) = kept {
@@ -1854,14 +1871,66 @@ impl App {
                 self.viewport.decline(gesture)?;
             }
             if self.viewport.menu_stale() {
-                self.host.menu_opening(
-                    &mut self.session,
-                    self.scene.as_mut(),
-                    self.viewport.view(),
-                );
-                let content = self.host.menu_content(&self.session);
+                let content = if self.viewport.menu_of_tool() {
+                    self.host.menu_again(&self.session)
+                } else {
+                    self.host.menu_opening(
+                        &mut self.session,
+                        self.scene.as_mut(),
+                        self.viewport.view(),
+                    );
+                    self.host.menu_content(&self.session)
+                };
                 self.viewport.relabel_menu(content);
             }
+        }
+        Ok(())
+    }
+
+    /// Opens the wheel of the brush in hand where a menu is asked for on
+    /// what it works on. Returns whether there was one.
+    fn tool_menu(&mut self, gesture: &Gesture) -> bool {
+        let Gesture::MenuOpen { device, position } = gesture else {
+            return false;
+        };
+        if !self.viewport.offers_menu(*position) {
+            return false;
+        }
+        let menu = self.host.menu_instead(
+            *position,
+            *device,
+            &mut self.session,
+            self.scene.as_mut(),
+            self.viewport.view(),
+        );
+        self.session.menu_at = menu.is_some().then_some(*position);
+        let own = menu.is_some();
+        if let Some(menu) = menu {
+            self.viewport.open_menu(menu);
+        }
+        own
+    }
+
+    /// Opens the workspace's wheel, pinned, where the brush's own was.
+    fn rig_menu(&mut self) -> Result<()> {
+        let Some(at) = self.session.menu_at else {
+            return Ok(());
+        };
+        let (title, kept) = self.aim_menu(at);
+        self.host
+            .menu_opening(&mut self.session, self.scene.as_mut(), self.viewport.view());
+        let host = &self.host;
+        let menu = |session: &Session| host.menu_content(session);
+        let open = Gesture::MenuOpen {
+            device: ovrig_types::PointerDevice::Mouse,
+            position: at,
+        };
+        for gesture in [open, Gesture::MenuRelease { position: at }] {
+            self.viewport.handle(&gesture, &self.session, &menu)?;
+        }
+        self.viewport.title_menu(&title);
+        if let Some(selection) = kept {
+            self.session.selection = selection;
         }
         Ok(())
     }
@@ -1934,6 +2003,7 @@ impl App {
     /// items are gathered; it is handed back to put in place again.
     /// Returns the menu's title too.
     fn aim_menu(&mut self, position: ovrig_types::Vec2) -> (String, Option<ovrig_core::Selection>) {
+        self.session.menu_at = Some(position);
         let under = match self.mesh_under(position) {
             Some(mesh) => Some(mesh),
             None => self.control_under(position),
@@ -2907,6 +2977,21 @@ mod tests {
     }
 
     #[test]
+    fn the_panels_about_a_mesh_make_way_for_the_brush_on_it() {
+        let (mut app, body) = app_over_the_body("rig.rig");
+        let select = ovrig_core::SelectMode::Replace;
+        app.session.selection.apply(select, &[body]);
+        let mut claims = |panel: &'static str| {
+            app.session.mesh_panel = panel;
+            app.frame(0.0, 0.016).unwrap();
+            app.session.panels.len()
+        };
+        let before = claims("");
+        assert!(claims("studio") < before);
+        assert_eq!(claims(""), before);
+    }
+
+    #[test]
     fn a_rig_menu_is_about_the_mesh_under_the_pen() {
         let (mut app, body) = app_over_the_body("rig.rig");
         let spot = ovrig_types::Vec2::new(640.0, 200.0);
@@ -2915,7 +3000,10 @@ mod tests {
         assert_eq!(app.session.selection.items(), &[body]);
         let menu = app.viewport.describe_menu();
         assert!(menu.starts_with("open title=Body pinned=true"), "{menu}");
-        assert!(menu.contains(" wedges=operators.add,"), "{menu}");
+        assert!(
+            menu.contains(" wedges=studio.sculpt,operators.add,studio.weights,"),
+            "{menu}"
+        );
         assert!(menu.contains(",file,"), "{menu}");
         assert!(!menu.contains("header=Tools"), "{menu}");
         assert!(

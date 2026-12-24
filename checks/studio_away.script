@@ -1,0 +1,79 @@
+# Shape Studio drawn with while the scene is away: the next stroke begins
+# while the last one is being written, and undo takes them back in order.
+#
+#   ovrig --layer extern/usdRig/docs/examples/skin_mover.usda --size 1600x900 \
+#         --script checks/studio_away.script
+#
+# Nothing is saved.
+
+wait 10
+workspace rig.rig
+key right
+key right
+key right
+key right
+key right
+wait 6
+menu 0.42 0.49
+wait 4
+tap menu wedge:studio.weights
+wait 4
+tap menu wedge:studio.weight.add
+until tool studio task=weights state=ready joint=Mid
+wait 8
+keep heat
+keep points
+
+command studio.size 90
+wait 2
+lag 300
+live on
+hand pen 0.6
+drag 0.35 0.485 0.37 0.485 8
+wait 2
+expect tool studio stroke=no landing=yes
+
+# The second, with the first away.
+press 0.49 0.43
+move 0.50 0.42
+move 0.51 0.41
+expect tool studio stroke=yes landing=yes
+expect heat changed 0.05
+release 0.52 0.40
+
+# A third for another joint, chosen while the second is away.
+wait 2
+command studio.joint Root
+drag 0.50 0.43 0.52 0.41 8
+expect tool studio joint=Root
+live off
+lag 0
+until tool studio landing=no
+wait 8
+expect live frames 6
+expect commit away
+expect tool studio undo=3 sum_error=0.000000
+expect points moved 0.005
+
+# Undo right after a stroke, with it still on its way.
+command studio.joint Mid
+wait 4
+lag 300
+live on
+drag 0.50 0.43 0.52 0.41 8
+key ctrl+z
+live off
+lag 0
+until tool studio landing=no
+wait 8
+expect tool studio undo=3
+
+key ctrl+z
+wait 8
+key ctrl+z
+wait 8
+key ctrl+z
+wait 8
+expect tool studio undo=0 sum_error=0.000000
+expect heat same
+expect points same 0.0001

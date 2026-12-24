@@ -1,0 +1,260 @@
+# Shape Studio's weights: a joint's weights painted with a finger, a pen and
+# a mouse, on the skin itself.
+#
+#   ovrig --layer extern/usdRig/docs/examples/skin_mover.usda --size 1600x900 \
+#         --script checks/studio_weights.script
+
+D = $TMP/ovrig_studio_weights
+scratch $D
+scratch $D_shots
+copy extern/usdRig/docs/examples/skin_mover.usda $D/skin_copy.usda
+
+wait 10
+workspace rig.rig
+until tool file storage=ovstorage doc=skin_mover.usda dirty=0
+menu 0.15 0.5
+wait 3
+tap menu wedge:file
+wait 3
+tap menu wedge:file.open
+until tool file panel=open listing=ready
+tap file address
+wait 2
+type $D
+until tool file at=ovrig_studio_weights listing=ready rows=1
+tap file row:skin_copy.usda
+require tool file doc=skin_copy.usda job=none panel=closed
+wait 20
+key right
+key right
+key right
+key right
+key right
+wait 6
+
+# The wheel on the near ribbon: Sculpt up, Add operator beside it, Weights
+# to the right, and on its ring Add to the right again.
+menu 0.42 0.49
+wait 4
+expect tool menu title=StripDq wedges=studio.sculpt,operators.add,studio.weights,inspect,gizmo,file,playback,workspace
+save $D_shots/wheel.ppm
+tap menu wedge:studio.weights
+wait 4
+save $D_shots/kinds.ppm
+tap menu wedge:studio.weight.add
+until tool studio task=weights state=ready
+wait 8
+# The joint under the menu is the one it paints.
+expect tool studio brush=add joint=Mid view=one undo=0 sum_error=0.000000
+expect heat on
+save $D_shots/one.ppm
+
+# A pen: the colours go with it, and the points move when it lands.
+keep heat
+keep points
+hand pen 0.5
+press 0.35 0.485
+move 0.36 0.485
+move 0.37 0.485
+wait 2
+expect tool studio stroke=yes pen=yes
+expect heat changed 0.05
+expect points same 0.0001
+save $D_shots/stroke.ppm
+move 0.38 0.485
+release 0.38 0.485
+until tool studio stroke=no landing=no
+wait 8
+expect commit away
+expect tool studio undo=1 sum_error=0.000000
+expect points moved 0.005
+save $D_shots/painted.ppm
+
+# Undo right after a stroke takes it all back.
+key ctrl+z
+wait 8
+expect heat same
+expect points same 0.0001
+
+# Undo while the pen is still down drops the stroke and no step.
+press 0.35 0.485
+move 0.37 0.485
+wait 2
+key ctrl+z
+expect tool studio stroke=no
+move 0.38 0.485
+release 0.38 0.485
+wait 8
+expect heat same
+expect points same 0.0001
+
+# A finger only turns the camera once a pen has been seen.
+hand finger
+keep camera
+drag 0.35 0.485 0.38 0.485
+wait 4
+expect camera moved
+expect heat same
+drag 0.38 0.485 0.35 0.485
+wait 10
+
+# Taken away by the system, a stroke leaves nothing.
+hand mouse
+command studio.close
+wait 4
+expect heat off
+menu 0.42 0.49
+wait 4
+tap menu wedge:studio.weights
+wait 4
+tap menu wedge:studio.weight.add
+until tool studio task=weights state=ready
+wait 8
+
+# Held under a finger, Opposite takes weight off while the pen draws.
+keep heat
+hand finger
+stroke studio opposite 2 0 0 held
+hand pen 0.8
+wait 2
+expect tool studio mode=opposite
+drag 0.45 0.49 0.47 0.48 8
+until tool studio landing=no
+hand finger
+lift studio opposite 0 0
+wait 6
+expect tool studio mode=none undo=1
+expect heat changed 0.05
+key ctrl+z
+wait 8
+expect heat same
+
+# The bead: right for size, up for strength, in the eyes of the mesh.
+hand finger
+stroke studio bead 12 0.05 0
+expect tool studio strength=0.50
+stroke studio bead 12 0 -0.05
+save $D_shots/bead.ppm
+command studio.size 46
+command studio.strength 0.5
+wait 2
+expect tool studio size=46 strength=0.50
+
+# Another joint by touching its skin; the button held stays a picker.
+stroke studio pick 2 0 0 held
+wait 8
+expect tool studio mode=pick view=all
+save $D_shots/pick.ppm
+hand pen 0.5
+press 0.57 0.2
+move 0.57 0.19
+move 0.57 0.18
+wait 6
+expect tool studio lit=Tip
+save $D_shots/pick_lit.ppm
+release 0.57 0.18
+wait 3
+expect tool studio joint=Tip mode=pick
+hand finger
+lift studio pick 0 0
+wait 6
+expect tool studio joint=Tip mode=none view=one
+save $D_shots/tip.ppm
+
+# Locked, a joint takes no paint, and says why.
+tap studio lock
+wait 3
+expect tool studio locked=yes
+keep heat
+hand pen 0.5
+drag 0.55 0.3 0.56 0.25 6
+wait 4
+expect heat same
+save $D_shots/locked.ppm
+hand finger
+tap studio lock
+wait 3
+expect tool studio locked=no
+
+# The three views.
+tap studio view
+wait 8
+expect tool studio view=all
+save $D_shots/all.ppm
+tap studio view
+wait 8
+expect tool studio view=lines
+save $D_shots/lines.ppm
+tap studio view
+wait 8
+expect tool studio view=one
+
+# The ball turns the joint's control, writes nothing, and goes back exactly.
+keep points
+stroke studio ball 12 0.02 0 held
+wait 4
+expect tool studio wiggle=on
+expect points moved 0.05
+save $D_shots/wiggle.ppm
+lift studio ball 0.02 0
+until tool studio wiggle=off
+wait 4
+expect points same 0
+expect tool studio undo=0
+
+# The left hand's layout, and the size of a tablet.
+command studio.hand left
+wait 20
+save $D_shots/left.ppm
+command studio.hand right
+wait 20
+
+# Set goes by a value, slid on its ruler.
+command studio.weight.replace
+wait 8
+command studio.size 90
+stroke studio value 10 0.03 0
+wait 4
+save $D_shots/set.ppm
+hand pen 1
+drag 0.50 0.43 0.53 0.40 10
+until tool studio landing=no
+wait 8
+expect tool studio undo=1 sum_error=0.000000
+keep heat
+
+# Saved and opened again: the weights are stored, and every row is 1.
+command file.save
+until tool file dirty=0 job=none
+command studio.close
+wait 4
+menu 0.15 0.5
+wait 3
+tap menu wedge:file
+wait 3
+tap menu wedge:file.open
+until tool file panel=open listing=ready
+tap file row:skin_copy.usda
+until tool file panel=closed job=none
+wait 20
+key right
+key right
+key right
+key right
+key right
+wait 6
+hand mouse
+menu 0.57 0.25
+wait 4
+tap menu wedge:studio.weights
+wait 4
+tap menu wedge:studio.weight.replace
+until tool studio task=weights state=ready joint=Tip
+wait 8
+expect heat same
+expect tool studio undo=0 sum_error=0.000000
+save $D_shots/reopened.ppm
+
+resize 1366 1024
+wait 20
+save $D_shots/tablet.ppm

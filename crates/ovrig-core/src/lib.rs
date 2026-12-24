@@ -844,6 +844,11 @@ pub struct Session {
     pub edit_frame: Option<f64>,
     /// The keys held down that change a drag while they are.
     pub holds: Holds,
+    /// The keys the pointer's last sample came with.
+    pub modifiers: ovrig_types::Modifiers,
+    /// Where the marking menu about to open, or open, was asked for, while
+    /// it is one that is about what is there.
+    pub menu_at: Option<ovrig_types::Vec2>,
     /// The drag now beginning started on a manipulator's handle
     /// (`Tool::grabs`), which comes before whatever is drawn under it.
     pub over_handle: bool,
@@ -943,6 +948,8 @@ impl Session {
             onion: OnionSkin::default(),
             edit_frame: None,
             holds: Holds::default(),
+            modifiers: ovrig_types::Modifiers::default(),
+            menu_at: None,
             over_handle: false,
             poses: PoseCache::default(),
             outbox: Vec::new(),

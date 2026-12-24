@@ -85,6 +85,15 @@ impl MeshInHand {
         }
     }
 
+    /// Why what was aimed at cannot be had, once that is known.
+    pub fn refused(&self) -> Option<&str> {
+        match (&self.hand, &self.refused) {
+            (Some(hand), _) => hand.refused(),
+            (None, Some((_, error))) => Some(&error.message),
+            (None, None) => None,
+        }
+    }
+
     /// Whether it is this that is in hand.
     pub fn holds(&self, target: &SculptTarget) -> bool {
         self.hand

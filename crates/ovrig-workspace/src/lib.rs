@@ -10,7 +10,7 @@
 
 use ovrig_core::{Command, Panel, PlaybackRate, SelectMode, Session, Transaction, WorkspaceId};
 use ovrig_input::{Gesture, TextInput};
-use ovrig_overlay::{MenuContent, MenuItem, MenuRow};
+use ovrig_overlay::{MarkingMenu, MenuContent, MenuItem, MenuRow};
 use ovrig_scene::{AvarIds, Scene};
 use ovrig_timeline::{Lane, Timeline};
 use ovrig_tools::{catalogue, Tool, ToolContext};
@@ -111,6 +111,7 @@ pub fn builtin() -> Vec<Workspace> {
             focus: Focus::Rig,
             tools: vec![
                 "operators",
+                "studio",
                 "munge",
                 "gizmo",
                 "control_wires",
@@ -148,11 +149,25 @@ pub fn builtin() -> Vec<Workspace> {
     ]
 }
 
-/// The tool whose rows are the operators on the menu's mesh.
-/// The wedge that adds an operator.
-const ADD_OPERATOR: &str = "operators.add";
-/// The wedges that share the Inspect wedge.
-const INSPECTED: [&str; 2] = ["exec_stack", "profiler"];
+/// The wedges a mesh's wheel begins with, from the top clockwise, so that a
+/// hand can learn them: sculpting straight up, adding an operator beside it
+/// and weights straight to the right.
+const FIRST: [&str; 3] = [
+    ovrig_tools::studio::WEDGES[0],
+    "operators.add",
+    ovrig_tools::studio::WEDGES[1],
+];
+/// The panels that open by themselves about what is selected. They would lie
+/// under a brush's own controls, so they are put away while one is in hand.
+const ASIDE: [&str; 2] = ["deformer_toggles", "shape_editor"];
+
+/// Whether a tool has made way for the brush in hand.
+fn aside(tool: &dyn Tool, session: &Session) -> bool {
+    session.mesh_panel == ovrig_tools::studio::INFO.id && ASIDE.contains(&tool.info().id)
+}
+
+/// The wedges that share the Inspect wedge, in its order.
+const INSPECTED: [&str; 4] = ["deformer_toggles", "shape_editor", "exec_stack", "profiler"];
 
 /// Movers grouped by the rigExec space they evaluate in, from the scene's
 /// compiled rigs. Rebuilt when the rig changes.
@@ -254,9 +269,9 @@ impl Host {
 
     /// The marking menu for the current selection: the active tools' items,
     /// then the workspace ring. The ring holds no more wedges than it
-    /// shows at once, so none is folded away: adding an operator leads it,
-    /// and the exec stack and the profiler, which are read more than they
-    /// are reached for, share the Inspect wedge.
+    /// shows at once, so none is folded away: on a mesh, sculpting, adding
+    /// an operator and weights lead it, and the panels, which are read more
+    /// than they are reached for, share the Inspect wedge.
     pub fn menu(&self, session: &Session) -> Vec<MenuItem> {
         let active = self.active(session);
         let mut items: Vec<MenuItem> = self
@@ -265,18 +280,19 @@ impl Host {
             .filter(|t| active.tools.contains(&t.info().id))
             .flat_map(|t| t.menu_items(session))
             .collect();
-        if let Some(add) = items.iter().position(|i| i.id == ADD_OPERATOR) {
-            let add = items.remove(add);
-            items.insert(0, add);
-        }
+        items.sort_by_key(|item| {
+            let first = FIRST.iter().position(|id| item.id == *id);
+            first.unwrap_or(FIRST.len())
+        });
         if let Some(first) = items
             .iter()
             .position(|i| INSPECTED.contains(&i.id.as_str()))
         {
-            let (inspected, rest): (Vec<MenuItem>, Vec<MenuItem>) = items
+            let (mut inspected, rest): (Vec<MenuItem>, Vec<MenuItem>) = items
                 .into_iter()
                 .partition(|i| INSPECTED.contains(&i.id.as_str()));
             items = rest;
+            inspected.sort_by_key(|i| INSPECTED.iter().position(|id| i.id == *id));
             items.insert(first, MenuItem::submenu("inspect", "Inspect", inspected));
         }
         items.push(playback_menu(session));
@@ -309,6 +325,38 @@ impl Host {
             items: self.menu(session),
             rows: self.menu_rows(session),
         }
+    }
+
+    /// The wheel of the tool with a brush in hand on what is here, if there
+    /// is one ([`Tool::menu_instead`]).
+    pub fn menu_instead(
+        &mut self,
+        position: Vec2,
+        device: PointerDevice,
+        session: &mut Session,
+        scene: &mut dyn Scene,
+        view: &ViewState,
+    ) -> Option<MarkingMenu> {
+        let active = self.active(session).clone();
+        let mut ctx = ToolContext {
+            session,
+            scene,
+            view,
+        };
+        self.tools
+            .iter_mut()
+            .filter(|t| active.tools.contains(&t.info().id))
+            .find_map(|t| t.menu_instead(&mut ctx, position, device))
+    }
+
+    /// What a tool's own wheel now says ([`Tool::menu_again`]).
+    pub fn menu_again(&self, session: &Session) -> MenuContent {
+        let active = self.active(session);
+        self.tools
+            .iter()
+            .filter(|t| active.tools.contains(&t.info().id))
+            .find_map(|t| t.menu_again())
+            .unwrap_or_default()
     }
 
     /// Lets the active tools read what the menu about to open, or to be
@@ -467,6 +515,20 @@ impl Host {
         Ok(false)
     }
 
+    /// Takes back a stroke in progress, if a tool has one, and otherwise the
+    /// newest step.
+    pub fn undo(
+        &mut self,
+        session: &mut Session,
+        scene: &mut dyn Scene,
+        view: &ViewState,
+    ) -> Result<()> {
+        if !self.command("undo", session, scene, view)? {
+            session.undo();
+        }
+        Ok(())
+    }
+
     /// Routes viewport events to the active workspace's tools. Returns the
     /// gestures no tool took, for [`Viewport::decline`].
     pub fn dispatch(
@@ -487,7 +549,9 @@ impl Host {
                     playback_command(session, scene, &id)?;
                 }
                 // The viewport's history pucks: a step when there is one.
-                ViewportEvent::MenuChosen(id) if id == ovrig_viewport::UNDO => session.undo(),
+                ViewportEvent::MenuChosen(id) if id == ovrig_viewport::UNDO => {
+                    self.undo(session, scene, view)?;
+                }
                 ViewportEvent::MenuChosen(id) if id == ovrig_viewport::REDO => session.redo(),
                 ViewportEvent::MenuChosen(id) => {
                     self.command(&id, session, scene, view)?;
@@ -530,7 +594,10 @@ impl Host {
                                 (false, false) => rank == 2,
                             })
                         {
-                            if !taken && tool.on_gesture(&mut ctx, &gesture)? {
+                            if !taken
+                                && !aside(tool.as_ref(), ctx.session)
+                                && tool.on_gesture(&mut ctx, &gesture)?
+                            {
                                 taken = true;
                             }
                         }
@@ -968,7 +1035,9 @@ impl Host {
             .iter_mut()
             .filter(|t| active.tools.contains(&t.info().id))
         {
-            tool.draw(&mut ctx, viewport)?;
+            if !aside(tool.as_ref(), ctx.session) {
+                tool.draw(&mut ctx, viewport)?;
+            }
         }
         ctx.session.panels.clone_from(&viewport.claims);
         Ok(())
@@ -1194,6 +1263,13 @@ mod tests {
         host.menu(session).into_iter().map(|i| i.label).collect()
     }
 
+    /// A wedge of the Inspect wedge.
+    fn inspected(host: &Host, session: &Session, id: &str) -> MenuItem {
+        let menu = host.menu(session);
+        let inspect = menu.into_iter().find(|i| i.id == "inspect").unwrap();
+        inspect.children.into_iter().find(|i| i.id == id).unwrap()
+    }
+
     fn aimed(workspace: &'static str, path: &str) -> (NullScene, Host, Session) {
         let mut scene = NullScene::new();
         let mut host = Host::new(&scene).unwrap();
@@ -1206,15 +1282,15 @@ mod tests {
     }
 
     #[test]
-    fn the_rig_menu_on_a_mesh_leads_with_add_operator_and_fits_one_ring() {
+    fn the_rig_menu_on_a_mesh_has_a_place_for_each_wedge() {
         let (_scene, host, session) = aimed("rig.rig", "/Model/Body");
         assert_eq!(
             wedges(&host, &session),
             [
+                "Sculpt",
                 "Add operator",
-                "Shapes",
+                "Weights",
                 "Inspect",
-                "Deformers",
                 "Gizmo",
                 "File",
                 "Playback",
@@ -1224,7 +1300,8 @@ mod tests {
         let menu = host.menu(&session);
         let inspect = menu.iter().find(|i| i.id == "inspect").unwrap();
         // The profiler joins the exec stack there once it has read a rig.
-        assert_eq!(inspect.children[0].id, "exec_stack");
+        let inspected: Vec<&str> = inspect.children.iter().map(|i| i.id.as_str()).collect();
+        assert_eq!(inspected, INSPECTED[..3]);
     }
 
     #[test]
@@ -1315,8 +1392,7 @@ mod tests {
         let mover = scene.path_id("/Rig/Deform/skin").unwrap();
         assert_eq!(session.selection.items(), [mover]);
         // The panels the list once carried are on the wheel.
-        let menu = host.menu(&session);
-        let deformers = menu.iter().find(|i| i.id == "deformer_toggles").unwrap();
+        let deformers = inspected(&host, &session, "deformer_toggles");
         assert_eq!(deformers.children[0].id, "deformer_toggles.panel");
         assert_eq!(deformers.children[0].label, "Hide panel");
         host.dispatch(
@@ -1327,8 +1403,7 @@ mod tests {
         )
         .unwrap();
         host.menu_opening(&mut session, &mut scene, &view);
-        let menu = host.menu(&session);
-        let deformers = menu.iter().find(|i| i.id == "deformer_toggles").unwrap();
+        let deformers = inspected(&host, &session, "deformer_toggles");
         assert_eq!(deformers.children[0].label, "Show panel");
     }
 

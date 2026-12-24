@@ -99,6 +99,7 @@ fn joint() -> JointStrip<'static> {
         name: "shoulderNoTwist_l",
         hue: Rgba::new(0.87, 0.55, 0.47, 1.0),
         points: 952,
+        partner: None,
         locked: false,
         picking: false,
         view: View::One,
