@@ -518,6 +518,8 @@ if (OVRIG_BUILD_TESTS)
             target_link_libraries(testOvrigHeldValues PRIVATE ovrigAbi
                 arch tf gf vt sdf usd usdGeom usdShade usdLux geomUtil pxOsd
                 ${OVRIG_OSD_LIBRARY})
+            # OpenSubdiv's headers use M_PI, which MSVC hides by default.
+            target_compile_definitions(testOvrigHeldValues PRIVATE _USE_MATH_DEFINES)
             set_target_properties(testOvrigHeldValues PROPERTIES
                 RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/ovrig/lib)
             add_test(NAME testOvrigHeldValues COMMAND testOvrigHeldValues
