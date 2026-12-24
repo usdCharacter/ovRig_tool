@@ -585,6 +585,15 @@ impl Host {
         found
     }
 
+    /// Whether an active tool has a stroke under way that an early second
+    /// finger takes back ([`Tool::takes_back`]).
+    pub fn takes_back(&self, session: &Session) -> bool {
+        let active = self.active(session);
+        self.tools
+            .iter()
+            .any(|t| active.tools.contains(&t.info().id) && t.takes_back())
+    }
+
     /// The tool that claims a press ([`Tool::claims_press`]). None does
     /// behind another's modal panel.
     pub fn claims_press(
@@ -1360,6 +1369,9 @@ mod tests {
         ) -> bool {
             device == PointerDevice::Touch && position.x < 50.0
         }
+        fn takes_back(&self) -> bool {
+            true
+        }
         fn on_gesture(&mut self, _ctx: &mut ToolContext<'_>, gesture: &Gesture) -> Result<bool> {
             self.1.borrow_mut().push(gesture.clone());
             Ok(true)
@@ -1378,6 +1390,7 @@ mod tests {
         let touch = PointerDevice::Touch;
         session.workspace = "rig.rig";
         assert_eq!(asks(&mut host, &mut session, 9.0, touch), None);
+        assert!(!host.takes_back(&session), "no tool does unless it says so");
         let got = std::rc::Rc::default();
         let at = host
             .tools
@@ -1388,7 +1401,9 @@ mod tests {
         assert_eq!(asks(&mut host, &mut session, 9.0, touch), Some("weights"));
         assert_eq!(asks(&mut host, &mut session, 99.0, touch), None);
         assert_eq!(asks(&mut host, &mut session, 9.0, PointerDevice::Pen), None);
+        assert!(host.takes_back(&session));
         session.workspace = "animate";
+        assert!(!host.takes_back(&session));
         assert_eq!(asks(&mut host, &mut session, 9.0, touch), None);
         // It hears that the finger is up wherever it has gone since.
         let up = Gesture::Release {

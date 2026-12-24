@@ -1568,6 +1568,10 @@ impl App {
             }
         }
         let claims = sample.phase == PointerPhase::Down && self.claim(sample);
+        if sample.phase == PointerPhase::Down {
+            let takes_back = self.host.takes_back(&self.session);
+            self.recognizer.takes_back(takes_back);
+        }
         let gestures = if claims {
             self.recognizer.claim(sample)
         } else {
@@ -2819,6 +2823,35 @@ mod tests {
         assert_eq!(weight(&mut app), 0.5);
         app.frame(app.clock + 0.016, 0.016).unwrap();
         assert!(says(&app, "least=0.500"), "and that is what is shown");
+    }
+
+    #[test]
+    fn a_second_finger_ends_a_stroke_of_a_tool_that_does_not_give_it_up() {
+        let mut app = app_painting();
+        let touch = |app: &mut App, phase, contact, x: f32, y: f32| {
+            let sample = PointerSample::new(PointerDevice::Touch, phase, contact, app.clock, x, y);
+            app.pointer(&sample).unwrap();
+        };
+        touch(&mut app, PointerPhase::Down, 1, 900.0, 200.0);
+        for n in 1..=4 {
+            touch(
+                &mut app,
+                PointerPhase::Move,
+                1,
+                900.0,
+                200.0 + 10.0 * n as f32,
+            );
+            app.frame(app.clock + 0.016, 0.016).unwrap();
+        }
+        assert!(says(&app, "stroke=on"));
+        touch(&mut app, PointerPhase::Down, 2, 1000.0, 240.0);
+        app.frame(app.clock + 0.016, 0.016).unwrap();
+        app.wait_for_commits().unwrap();
+        assert_eq!(
+            weight(&mut app),
+            0.5,
+            "early as it came, the stroke is kept"
+        );
     }
 
     #[test]
