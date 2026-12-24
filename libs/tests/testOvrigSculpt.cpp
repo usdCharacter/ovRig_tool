@@ -1,0 +1,684 @@
+// The sculpt object: strokes on a mesh's points, a painted weight layer and
+// a skin influence, through ovrig/scene.h alone. A stroke reads and writes
+// no stage, outlives the scene it was opened from, and lands as one step.
+// With a second argument, the points along a side of a bigger sheet, it
+// says what each part of a stroke costs there.
+#include "ovrig/scene.h"
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <limits>
+#include <sstream>
+#include <string>
+#include <thread>
+#include <vector>
+
+namespace {
+
+int gFailures = 0;
+
+void
+Check(bool ok, const char *what)
+{
+    if (!ok) {
+        ++gFailures;
+        const ovrig_str_t said = ovrig_scene_last_error();
+        std::fprintf(stderr, "FAILED: %s (last error: %.*s)\n", what,
+                     int(said.size), said.data);
+    }
+}
+
+ovrig_str_t
+Str(const std::string &text)
+{
+    return ovrig_str_t{text.data(), text.size()};
+}
+
+const double kNan = std::numeric_limits<double>::quiet_NaN();
+
+// A sheet of n by n points a unit apart over the floor, twice: /Plain as it
+// is, and one a skin turns a quarter about z, so that what is +x at rest is
+// +y in the pose.
+std::string
+SheetRig(int n)
+{
+    std::ostringstream points, counts, indices, joints, weights;
+    for (int z = 0; z < n; ++z) {
+        for (int x = 0; x < n; ++x) {
+            points << "(" << x << ",0," << z << "),";
+            joints << "0,1,";
+            weights << "1,0,";
+        }
+    }
+    for (int z = 0; z + 1 < n; ++z) {
+        for (int x = 0; x + 1 < n; ++x) {
+            const int a = z * n + x;
+            counts << "4,";
+            indices << a << "," << a + n << "," << a + n + 1 << "," << a + 1
+                    << ",";
+        }
+    }
+    const std::string mesh =
+        "    int[] faceVertexCounts = [" + counts.str() +
+        "]\n    int[] faceVertexIndices = [" + indices.str() +
+        "]\n    point3f[] points = [" + points.str() +
+        "]\n    uniform token subdivisionScheme = \"none\"\n}\n";
+    const char *const one =
+        "((1,0,0,0),(0,1,0,0),(0,0,1,0),(0,0,0,1))";
+    std::ostringstream out;
+    out << "#usda 1.0\n(\n    upAxis = \"Y\"\n)\n"
+        << "def Mesh \"Plain\"\n{\n"
+        << "    double3 xformOp:translate = (0, 10, 0)\n"
+        << "    float3 xformOp:scale = (2, 2, 2)\n"
+        << "    uniform token[] xformOpOrder = [\"xformOp:translate\", "
+           "\"xformOp:scale\"]\n"
+        << mesh << "def Xform \"Asset\"\n{\ndef RigExecRoot \"Rig\"\n{\n"
+        << "uniform token rigExec:partition = \"Asset\"\n"
+        << "def RigExecControl \"Turn\" (prepend apiSchemas = "
+           "[\"RigExecControlAPI\"])\n{\n    double avars:rz = 90\n"
+        << "    matrix4d rest:space = " << one << "\n"
+        << "    def RigExecControl \"Two\" (prepend apiSchemas = "
+           "[\"RigExecControlAPI\"])\n    {\n        matrix4d rest:space = "
+        << one << "\n    }\n}\n"
+        << "def RigExecFkChain \"Chain\"\n{\n"
+        << "    rel rigExec:controls = [</Asset/Rig/Turn>, "
+           "</Asset/Rig/Turn/Two>]\n"
+        << "    uniform token rigExec:controlSpace = \"parentRelative\"\n"
+        << "    rel rigExec:joints = [</Asset/Rig/Root>, "
+           "</Asset/Rig/Root/Mid>]\n}\n"
+        << "def RigExecJoint \"Root\"\n{\n    matrix4d rest:space = " << one
+        << "\n    def RigExecJoint \"Mid\"\n    {\n"
+        << "        matrix4d rest:space = " << one << "\n    }\n}\n"
+        << "def RigExecSkinMover \"Skin\" (prepend apiSchemas = "
+           "[\"RigExecMoverAPI\"])\n{\n"
+        << "    uniform int rigExec:elementSize = 2\n"
+        << "    rel rigExec:influences = [</Asset/Rig/Root>, "
+           "</Asset/Rig/Root/Mid>] (\n        rigExecReadPhase = "
+           "\"final\"\n    )\n"
+        << "    int[] rigExec:jointIndices = [" << joints.str() << "]\n"
+        << "    float[] rigExec:jointWeights = [" << weights.str() << "]\n"
+        << "    rel rigExec:moves = </Asset/Sheet.points>\n"
+        << "    uniform token rigExec:skinningMethod = \"classicLinear\"\n"
+        << "}\n}\n" // the rig
+        << "def Mesh \"Sheet\"\n{\n" << mesh << "}\n";
+    return out.str();
+}
+
+ovrig_scene_t *
+Open(const std::string &file)
+{
+    ovrig_scene_desc_t desc;
+    std::memset(&desc, 0, sizeof(desc));
+    desc.abi_version = OVRIG_ABI_VERSION;
+    desc.root_layer = Str(file);
+    ovrig_scene_t *scene = nullptr;
+    return ovrig_scene_open(&desc, &scene) == OVRIG_OK ? scene : nullptr;
+}
+
+ovrig_path_id_t
+Id(ovrig_scene_t *scene, const std::string &path)
+{
+    ovrig_path_id_t id = OVRIG_INVALID_PATH_ID;
+    ovrig_scene_path_id(scene, Str(path), &id);
+    return id;
+}
+
+ovrig_sculpt_desc_t
+Target(ovrig_sculpt_target_t target, ovrig_path_id_t prim,
+       ovrig_path_id_t node = OVRIG_INVALID_PATH_ID, uint32_t index = 0)
+{
+    return {OVRIG_ABI_VERSION, target, prim, node, index, kNan};
+}
+
+ovrig_brush_t
+Brush(ovrig_brush_kind_t kind, float radius)
+{
+    ovrig_brush_t brush;
+    std::memset(&brush, 0, sizeof(brush));
+    brush.kind = kind;
+    brush.distance = OVRIG_BRUSH_SURFACE;
+    brush.radius = radius;
+    brush.strength = 1.0f;
+    brush.spacing = 0.25f;
+    brush.iterations = 1;
+    brush.value = 0.5f;
+    brush.end_value = 0.5f;
+    brush.normalise = true;
+    return brush;
+}
+
+ovrig_brush_sample_t
+At(double x, double y, double z)
+{
+    ovrig_brush_sample_t sample;
+    std::memset(&sample, 0, sizeof(sample));
+    sample.position[0] = x;
+    sample.position[1] = y;
+    sample.position[2] = z;
+    sample.pressure = 1.0f;
+    return sample;
+}
+
+// An object that is ready, prepared on a thread of its own.
+ovrig_sculpt_t *
+Ready(ovrig_scene_t *scene, const ovrig_sculpt_desc_t &desc)
+{
+    ovrig_sculpt_t *sculpt = nullptr;
+    if (ovrig_scene_sculpt_open(scene, &desc, &sculpt) != OVRIG_OK) {
+        return nullptr;
+    }
+    std::thread([sculpt] { ovrig_sculpt_prepare(sculpt); }).join();
+    return sculpt;
+}
+
+std::vector<float>
+Points(ovrig_scene_t *scene, const std::string &mesh)
+{
+    uint32_t n = 0;
+    const ovrig_path_id_t id = Id(scene, mesh + ".points");
+    ovrig_scene_value_triples(scene, id, nullptr, 0, &n);
+    std::vector<float> out(size_t(n) * 3);
+    ovrig_scene_value_triples(scene, id, out.data(), n, &n);
+    return out;
+}
+
+std::vector<float>
+Influence(ovrig_scene_t *scene, ovrig_path_id_t mover, uint32_t influence)
+{
+    uint32_t n = 0;
+    ovrig_scene_skin_weights(scene, mover, influence, nullptr, 0, &n);
+    std::vector<float> out(n);
+    ovrig_scene_skin_weights(scene, mover, influence, out.data(), n, &n);
+    return out;
+}
+
+ovrig_status_t
+Land(ovrig_scene_t *scene, const ovrig_stroke_t &stroke)
+{
+    ovrig_edit_t *edit = nullptr;
+    ovrig_scene_begin_edit(scene, Str("Stroke"), &edit);
+    if (const ovrig_status_t s = ovrig_edit_sculpt(edit, &stroke)) {
+        ovrig_edit_cancel(edit);
+        return s;
+    }
+    return ovrig_edit_commit(edit);
+}
+
+// A stroke through some samples; what it leaves is borrowed as ever.
+ovrig_stroke_t
+Stroke(ovrig_sculpt_t *sculpt, const ovrig_brush_t &brush,
+       const std::vector<ovrig_brush_sample_t> &samples)
+{
+    ovrig_sculpt_change_t change;
+    ovrig_stroke_t stroke;
+    std::memset(&stroke, 0, sizeof(stroke));
+    Check(ovrig_sculpt_begin(sculpt, &brush) == OVRIG_OK &&
+              ovrig_sculpt_dab(sculpt, samples.data(),
+                               uint32_t(samples.size()), &change) == OVRIG_OK &&
+              ovrig_sculpt_end(sculpt, &stroke, &change) == OVRIG_OK,
+          "a stroke begins, lands its dabs and ends");
+    return stroke;
+}
+
+std::vector<float>
+Values(ovrig_sculpt_t *sculpt)
+{
+    const float *values = nullptr;
+    uint32_t n = 0;
+    ovrig_sculpt_values(sculpt, &values, &n);
+    return {values, values + n};
+}
+
+ovrig_sculpt_result_t
+Result(ovrig_scene_t *scene)
+{
+    ovrig_sculpt_result_t result;
+    std::memset(&result, 0, sizeof(result));
+    ovrig_scene_sculpt_result(scene, &result);
+    return result;
+}
+
+bool
+Near(double a, double b, double by = 1e-4)
+{
+    return std::abs(a - b) <= by;
+}
+
+void
+CheckOpening(ovrig_scene_t *scene)
+{
+    const ovrig_path_id_t plain = Id(scene, "/Plain");
+    ovrig_sculpt_t *sculpt = nullptr;
+    ovrig_sculpt_desc_t desc = Target(OVRIG_SCULPT_SHAPE, plain);
+    Check(ovrig_scene_sculpt_open(scene, &desc, &sculpt) ==
+                  OVRIG_UNIMPLEMENTED &&
+              !sculpt && ovrig_scene_last_error().size > 0,
+          "a blend shape is refused, and said to be");
+    desc = Target(OVRIG_SCULPT_POINTS, Id(scene, "/Asset"));
+    Check(ovrig_scene_sculpt_open(scene, &desc, &sculpt) == OVRIG_NOT_FOUND,
+          "a prim that is no mesh is refused");
+    desc = Target(OVRIG_SCULPT_INFLUENCE, Id(scene, "/Asset/Rig/Skin"),
+                  OVRIG_INVALID_PATH_ID, 9);
+    Check(ovrig_scene_sculpt_open(scene, &desc, &sculpt) == OVRIG_NOT_FOUND,
+          "an influence the mover has not is refused");
+    desc = Target(OVRIG_SCULPT_POINTS, plain);
+    desc.abi_version = 0;
+    Check(ovrig_scene_sculpt_open(scene, &desc, &sculpt) == OVRIG_ABI_MISMATCH,
+          "another ABI version is refused");
+    desc.abi_version = OVRIG_ABI_VERSION;
+    Check(ovrig_scene_sculpt_open(scene, &desc, &sculpt) == OVRIG_OK,
+          "a mesh opens");
+    ovrig_sculpt_state_t state = OVRIG_SCULPT_READY;
+    ovrig_str_t reason;
+    ovrig_sculpt_state(sculpt, &state, &reason);
+    const ovrig_brush_t brush = Brush(OVRIG_BRUSH_INFLATE, 4.0f);
+    Check(state == OVRIG_SCULPT_PREPARING &&
+              ovrig_sculpt_begin(sculpt, &brush) == OVRIG_PENDING,
+          "it takes no stroke before it is prepared");
+    ovrig_sculpt_prepare(sculpt);
+    ovrig_sculpt_state(sculpt, &state, &reason);
+    ovrig_sculpt_info_t info;
+    Check(state == OVRIG_SCULPT_READY && reason.size == 0 &&
+              ovrig_sculpt_info(sculpt, &info) == OVRIG_OK &&
+              info.mesh == plain && info.point_count == 441 &&
+              info.face_count == 400 && info.components == 3 &&
+              !info.deformed && Near(info.bounds_max[0], 40.0) &&
+              Near(info.bounds_min[1], 10.0),
+          "and says what it is once it is");
+    const ovrig_brush_t paint = Brush(OVRIG_BRUSH_ADD, 4.0f);
+    ovrig_brush_t bad = brush;
+    bad.radius = std::numeric_limits<float>::quiet_NaN();
+    ovrig_sculpt_change_t change;
+    Check(ovrig_sculpt_begin(sculpt, &paint) == OVRIG_INVALID_ARGUMENT &&
+              ovrig_sculpt_begin(sculpt, &bad) == OVRIG_INVALID_ARGUMENT &&
+              ovrig_sculpt_dab(sculpt, nullptr, 0, &change) == OVRIG_NOT_FOUND,
+          "a brush of weights and one of no size begin no stroke on points");
+    ovrig_sculpt_close(sculpt);
+}
+
+void
+CheckPoints(ovrig_scene_t *scene)
+{
+    ovrig_sculpt_t *sculpt =
+        Ready(scene, Target(OVRIG_SCULPT_POINTS, Id(scene, "/Plain")));
+    if (!sculpt) {
+        Check(false, "the plain sheet is in hand");
+        return;
+    }
+    // Scaled by two and ten up: the middle point is at (20, 10, 20).
+    const uint32_t middle = 10 * 21 + 10;
+    const double above[3] = {20.2, 50.0, 20.2}, down[3] = {0.0, -3.0, 0.0};
+    const double away[3] = {200.0, 50.0, 20.0};
+    ovrig_sculpt_hit_t hit;
+    Check(ovrig_sculpt_cast(sculpt, above, down, &hit) == OVRIG_OK &&
+              hit.point == middle && Near(hit.distance, 40.0) &&
+              Near(hit.position[1], 10.0) && Near(hit.normal[1], 1.0) &&
+              ovrig_sculpt_cast(sculpt, away, down, &hit) == OVRIG_NOT_FOUND,
+          "a ray meets the sheet where it is in the world, or misses it");
+    ovrig_sculpt_cast(sculpt, above, down, &hit);
+    ovrig_sculpt_reach_t reach;
+    Check(ovrig_sculpt_reach(sculpt, hit.position, hit.face, 5.0,
+                             OVRIG_BRUSH_SURFACE, &reach) == OVRIG_OK &&
+              reach.count > 12 && reach.count < 32 && reach.rim_count > 8,
+          "a brush reaches a few points and has a line about them");
+    bool on = reach.count > 0;
+    for (uint32_t i = 0; i < reach.rim_count * 6; i += 3) {
+        const double far =
+            std::hypot(double(reach.rim[i]) - hit.position[0],
+                       double(reach.rim[i + 2]) - hit.position[2]);
+        on = on && far > 4.2 && far < 5.8 && Near(reach.rim[i + 1], 10.0);
+    }
+    Check(on, "the line is at the radius, in the world");
+
+    const std::vector<float> before = Points(scene, "/Plain");
+    ovrig_brush_t grab = Brush(OVRIG_BRUSH_GRAB, 6.0f);
+    grab.distance = OVRIG_BRUSH_VOLUME;
+    ovrig_stroke_t stroke =
+        Stroke(sculpt, grab, {At(20, 10, 20), At(20, 12, 20), At(20, 14, 20)});
+    Check(stroke.count > 20 && stroke.count < 40 &&
+              std::is_sorted(stroke.indices, stroke.indices + stroke.count) &&
+              Near(Values(sculpt)[middle * 3 + 1], 2.0),
+          "a pull of four units is two of the mesh's");
+    Check(Points(scene, "/Plain") == before, "nothing is written by a stroke");
+    Check(Land(scene, stroke) == OVRIG_OK, "the stroke lands");
+    const ovrig_sculpt_result_t result = Result(scene);
+    Check(result.touched == stroke.count && result.skipped == 0 &&
+              result.rebased == 0 && result.max_error == 0.0 &&
+              result.reason.size == 0,
+          "with every point where it was to be");
+    Check(Points(scene, "/Plain") == Values(sculpt),
+          "the stage has what the object shows");
+    uint32_t changed = 9;
+    Check(ovrig_scene_sculpt_sync(scene, sculpt, &changed) == OVRIG_OK &&
+              changed == 0,
+          "which is no news to it");
+
+    // A second stroke, landed after something else moved a point of it.
+    stroke = Stroke(sculpt, grab, {At(20, 14, 20), At(20, 16, 20)});
+    ovrig_edit_t *edit = nullptr;
+    ovrig_scene_begin_edit(scene, Str("Other"), &edit);
+    const double lifted[3] = {10.0, 5.0, 10.0};
+    ovrig_edit_set_elements(edit, Id(scene, "/Plain.points"), kNan, &middle, 1,
+                            lifted, 3);
+    ovrig_edit_commit(edit);
+    Check(Land(scene, stroke) == OVRIG_OK && Result(scene).rebased == 1 &&
+              Near(Points(scene, "/Plain")[middle * 3 + 1], 6.0),
+          "what a stroke added goes on what is there by now");
+    Check(ovrig_scene_sculpt_sync(scene, sculpt, &changed) == OVRIG_OK &&
+              changed == (OVRIG_SCULPT_MOVED | OVRIG_SCULPT_VALUES) &&
+              Near(Values(sculpt)[middle * 3 + 1], 6.0),
+          "and the object takes it in");
+    for (int i = 0; i < 3; ++i) {
+        ovrig_scene_undo(scene);
+    }
+    Check(Points(scene, "/Plain") == before &&
+              ovrig_scene_sculpt_sync(scene, sculpt, &changed) == OVRIG_OK &&
+              Values(sculpt) == before,
+          "three undos take it all back, exactly");
+
+    // A cancelled one leaves nothing, and says what it put back.
+    ovrig_sculpt_change_t change;
+    ovrig_brush_t inflate = Brush(OVRIG_BRUSH_INFLATE, 6.0f);
+    ovrig_brush_sample_t sample = At(20, 10, 20);
+    Check(ovrig_sculpt_begin(sculpt, &inflate) == OVRIG_OK &&
+              ovrig_sculpt_dab(sculpt, &sample, 1, &change) == OVRIG_OK &&
+              change.count > 0 && change.values[1] > 0.0f &&
+              ovrig_scene_sculpt_sync(scene, sculpt, &changed) ==
+                  OVRIG_PENDING &&
+              ovrig_sculpt_begin(sculpt, &inflate) == OVRIG_INVALID_ARGUMENT,
+          "a stroke under way is not synced over, nor another begun");
+    Check(ovrig_sculpt_cancel(sculpt, &change) == OVRIG_OK &&
+              change.count > 0 && Values(sculpt) == before,
+          "a cancelled stroke leaves every point where it was");
+
+    // Numbers a pad holds, and then writes.
+    const uint32_t held[2] = {3, 4};
+    const double to[6] = {3, 1, 0, 4, 2, 0};
+    Check(ovrig_sculpt_hold(sculpt, held, to, 2, &change) == OVRIG_OK &&
+              change.count == 2 && Values(sculpt)[13] == 2.0f &&
+              ovrig_sculpt_hold(sculpt, held, to, 1, &change) == OVRIG_OK &&
+              change.count == 2 && Values(sculpt)[13] == 0.0f &&
+              Values(sculpt)[10] == 1.0f &&
+              ovrig_sculpt_hold(sculpt, nullptr, nullptr, 0, &change) ==
+                  OVRIG_OK &&
+              Values(sculpt) == before,
+          "points are held and let go of");
+    ovrig_sculpt_close(sculpt);
+}
+
+void
+CheckDeformed(ovrig_scene_t *scene)
+{
+    ovrig_sculpt_t *sculpt =
+        Ready(scene, Target(OVRIG_SCULPT_POINTS, Id(scene, "/Asset/Sheet")));
+    ovrig_sculpt_info_t info;
+    if (!sculpt || ovrig_sculpt_info(sculpt, &info) != OVRIG_OK) {
+        Check(false, "the skinned sheet is in hand");
+        return;
+    }
+    Check(info.deformed && Near(info.bounds_max[1], 20.0) &&
+              Near(info.bounds_max[0], 0.0),
+          "it is worked on as the rig has it");
+    const std::vector<float> before = Points(scene, "/Asset/Sheet");
+    ovrig_brush_t grab = Brush(OVRIG_BRUSH_GRAB, 3.0f);
+    // Its middle is at (0, 10, 10); up in the pose is +x at rest.
+    const ovrig_stroke_t stroke =
+        Stroke(sculpt, grab, {At(0, 10, 10), At(0, 10.5, 10)});
+    const uint32_t middle = 10 * 21 + 10;
+    Check(Near(Values(sculpt)[middle * 3 + 1], 10.5) &&
+              Land(scene, stroke) == OVRIG_OK,
+          "a pull up in the pose lands");
+    const std::vector<float> after = Points(scene, "/Asset/Sheet");
+    Check(Near(after[middle * 3], 10.5, 1e-3) &&
+              Near(after[middle * 3 + 1], 0.0, 1e-3),
+          "as one along x at rest");
+    uint32_t changed = 9;
+    ovrig_scene_sculpt_sync(scene, sculpt, &changed);
+    Check(Near(Values(sculpt)[middle * 3 + 1], 10.5, 1e-3) &&
+              !(changed & OVRIG_SCULPT_VALUES),
+          "and the rig shows it where the hand left it");
+    ovrig_scene_undo(scene);
+    Check(Points(scene, "/Asset/Sheet") == before, "one undo takes it back");
+    ovrig_sculpt_close(sculpt);
+}
+
+void
+CheckWeights(ovrig_scene_t *scene)
+{
+    const ovrig_path_id_t skin = Id(scene, "/Asset/Rig/Skin");
+    ovrig_edit_t *edit = nullptr;
+    ovrig_scene_begin_edit(scene, Str("Add"), &edit);
+    ovrig_edit_weight(edit, skin, OVRIG_INVALID_PATH_ID, OVRIG_WEIGHT_ADD,
+                      Str("painted"), nullptr, 0);
+    ovrig_edit_commit(edit);
+    ovrig_weight_node_t node;
+    uint32_t n = 0;
+    ovrig_scene_weight_tree(scene, skin, &node, 1, &n);
+    ovrig_sculpt_t *sculpt =
+        Ready(scene, Target(OVRIG_SCULPT_WEIGHTS, skin, node.prim));
+    if (n != 1 || !sculpt) {
+        Check(false, "a painted layer is in hand");
+        return;
+    }
+    const uint32_t middle = 10 * 21 + 10;
+    const std::vector<float> before = Values(sculpt);
+    const auto authored = [&]() {
+        std::vector<float> field(441);
+        ovrig_scene_weight_field(scene, skin, node.prim, field.data(), 441, &n);
+        return field;
+    };
+    ovrig_brush_t brush = Brush(OVRIG_BRUSH_SUBTRACT, 3.0f);
+    // Twice over the same place: one even coat.
+    ovrig_stroke_t stroke = Stroke(
+        sculpt, brush, {At(0, 10, 10), At(0, 12, 10), At(0, 10, 10)});
+    Check(before[middle] == 1.0f && Values(sculpt)[middle] == 0.5f &&
+              authored() == before,
+          "a stroke takes the brush's value once, on the object alone");
+    Check(Land(scene, stroke) == OVRIG_OK && authored() == Values(sculpt) &&
+              Result(scene).max_error == 0.0,
+          "and lands as it was shown");
+    ovrig_scene_undo(scene);
+    uint32_t changed = 0;
+    Check(authored() == before &&
+              ovrig_scene_sculpt_sync(scene, sculpt, &changed) == OVRIG_OK &&
+              changed == OVRIG_SCULPT_VALUES && Values(sculpt) == before,
+          "an undo is taken in");
+    ovrig_sculpt_close(sculpt);
+
+    // An influence: its weight on the point goes up and the other's down.
+    sculpt = Ready(scene, Target(OVRIG_SCULPT_INFLUENCE, skin,
+                                 OVRIG_INVALID_PATH_ID, 1));
+    brush.kind = OVRIG_BRUSH_ADD;
+    stroke = Stroke(sculpt, brush, {At(0, 10, 10)});
+    const std::vector<float> shown = Values(sculpt);
+    Check(Near(shown[middle], 0.5) && Land(scene, stroke) == OVRIG_OK,
+          "an influence is painted");
+    const std::vector<float> mine = Influence(scene, skin, 1),
+                             other = Influence(scene, skin, 0);
+    bool same = mine.size() == shown.size();
+    for (size_t i = 0; same && i < mine.size(); ++i) {
+        same = Near(mine[i], shown[i], 1e-6) &&
+               Near(mine[i] + other[i], 1.0, 1e-6);
+    }
+    Check(same, "it lands as shown and every row sums to one");
+    ovrig_scene_undo(scene);
+    ovrig_scene_sculpt_sync(scene, sculpt, &changed);
+    // The root's own: with no other to take what it gives up, it stays.
+    ovrig_sculpt_close(sculpt);
+    sculpt = Ready(scene, Target(OVRIG_SCULPT_INFLUENCE, skin));
+    brush.kind = OVRIG_BRUSH_SUBTRACT;
+    stroke = Stroke(sculpt, brush, {At(0, 10, 10)});
+    Check(stroke.count == 0 && Values(sculpt)[middle] == 1.0f &&
+              stroke.reached > 0 && Land(scene, stroke) != OVRIG_OK,
+          "a point's only influence keeps it whole");
+    brush.normalise = false;
+    stroke = Stroke(sculpt, brush, {At(0, 10, 10)});
+    Check(Near(Values(sculpt)[middle], 0.5) &&
+              Land(scene, stroke) == OVRIG_OK &&
+              Near(Influence(scene, skin, 0)[middle], 0.5, 1e-6) &&
+              Influence(scene, skin, 1)[middle] == 0.0f,
+          "and gives it up when rows are not kept to one");
+    ovrig_scene_undo(scene);
+    ovrig_scene_undo(scene); // the layer
+    ovrig_sculpt_close(sculpt);
+}
+
+// What is under a stroke goes away: the mesh, and then the scene.
+void
+CheckGone(ovrig_scene_t *scene)
+{
+    ovrig_sculpt_t *sculpt =
+        Ready(scene, Target(OVRIG_SCULPT_POINTS, Id(scene, "/Plain")));
+    const ovrig_brush_t brush = Brush(OVRIG_BRUSH_INFLATE, 6.0f);
+    ovrig_brush_sample_t sample = At(20, 10, 20);
+    ovrig_sculpt_change_t change;
+    ovrig_sculpt_begin(sculpt, &brush);
+    ovrig_sculpt_dab(sculpt, &sample, 1, &change);
+    ovrig_edit_t *edit = nullptr;
+    ovrig_scene_begin_edit(scene, Str("Delete"), &edit);
+    ovrig_edit_remove_prim(edit, Id(scene, "/Plain"));
+    Check(ovrig_edit_commit(edit) == OVRIG_OK, "the mesh is deleted");
+    sample = At(24, 10, 20);
+    ovrig_stroke_t stroke;
+    Check(ovrig_sculpt_dab(sculpt, &sample, 1, &change) == OVRIG_OK &&
+              ovrig_sculpt_end(sculpt, &stroke, nullptr) == OVRIG_OK &&
+              stroke.count > 0,
+          "a stroke on a mesh deleted under it goes on to its end");
+    Check(Land(scene, stroke) == OVRIG_NOT_FOUND &&
+              Result(scene).reason.size > 0,
+          "and is refused with a reason when it would land");
+    uint32_t changed = 0;
+    Check(ovrig_scene_sculpt_sync(scene, sculpt, &changed) == OVRIG_NOT_FOUND,
+          "the object is to be opened anew");
+    ovrig_sculpt_begin(sculpt, &brush);
+    ovrig_scene_close(scene);
+    Check(ovrig_sculpt_dab(sculpt, &sample, 1, &change) == OVRIG_OK &&
+              ovrig_sculpt_cancel(sculpt, &change) == OVRIG_OK,
+          "with the scene closed a stroke still has its mesh");
+    ovrig_sculpt_close(sculpt);
+}
+
+double
+Ms(std::chrono::steady_clock::time_point since)
+{
+    return std::chrono::duration<double, std::milli>(
+               std::chrono::steady_clock::now() - since)
+        .count();
+}
+
+// What each part costs on a sheet of n by n points. No limits: a clock on a
+// busy machine is no test.
+void
+Measure(ovrig_scene_t *scene, int n)
+{
+    using Clock = std::chrono::steady_clock;
+    const double middle = (n - 1) / 2.0;
+    for (int which = 0; which < 3; ++which) {
+        const bool points = which < 2;
+        const ovrig_sculpt_desc_t desc =
+            points ? Target(OVRIG_SCULPT_POINTS, Id(scene, "/Plain"))
+                   : Target(OVRIG_SCULPT_INFLUENCE,
+                            Id(scene, "/Asset/Rig/Skin"),
+                            OVRIG_INVALID_PATH_ID, 1);
+        ovrig_sculpt_t *sculpt = nullptr;
+        auto t = Clock::now();
+        ovrig_scene_sculpt_open(scene, &desc, &sculpt);
+        const double open = Ms(t);
+        t = Clock::now();
+        ovrig_sculpt_prepare(sculpt);
+        const double prepare = Ms(t);
+        // Forty points of reach: about five thousand of them.
+        const double unit = points ? 2.0 : 1.0;
+        ovrig_brush_t brush = Brush(
+            points ? OVRIG_BRUSH_INFLATE : OVRIG_BRUSH_ADD, float(40 * unit));
+        brush.distance = which ? OVRIG_BRUSH_SURFACE : OVRIG_BRUSH_VOLUME;
+        const auto at = [&](double along) {
+            return points ? At(2 * (middle + along), 10, 2 * middle)
+                          : At(0, middle + along, middle);
+        };
+        t = Clock::now();
+        ovrig_sculpt_begin(sculpt, &brush);
+        const double begin = Ms(t);
+        std::vector<double> dabs;
+        size_t most = 0;
+        for (int i = 0; i < 21; ++i) {
+            const ovrig_brush_sample_t sample = at(10.0 * (i - 10));
+            ovrig_sculpt_change_t change;
+            t = Clock::now();
+            ovrig_sculpt_dab(sculpt, &sample, 1, &change);
+            dabs.push_back(Ms(t));
+            most = std::max(most, size_t(change.count));
+        }
+        ovrig_stroke_t stroke;
+        t = Clock::now();
+        ovrig_sculpt_end(sculpt, &stroke, nullptr);
+        const double end = Ms(t);
+        t = Clock::now();
+        const ovrig_status_t landed = Land(scene, stroke);
+        const double land = Ms(t);
+        uint32_t changed = 0;
+        ovrig_pose_packet_t pose;
+        t = Clock::now();
+        ovrig_scene_acquire_pose(scene, &pose);
+        const double evaluate = Ms(t);
+        ovrig_scene_release_pose(scene, &pose);
+        t = Clock::now();
+        ovrig_scene_sculpt_sync(scene, sculpt, &changed);
+        const double sync = Ms(t);
+        std::sort(dabs.begin(), dabs.end());
+        std::printf("%s, %d points: open %.2f ms, prepare %.1f, begin %.3f, "
+                    "a dab of %zu points %.2f (worst %.2f), end %.2f, commit "
+                    "%.1f of %u points (%s), pose %.1f, sync %.2f\n",
+                    points ? which ? "points, along" : "points, straight" : "influence",
+                    n * n, open, prepare,
+                    begin, most, dabs[dabs.size() / 2], dabs.back(), end, land,
+                    stroke.count, landed == OVRIG_OK ? "landed" : "refused",
+                    evaluate, sync);
+        ovrig_sculpt_close(sculpt);
+    }
+}
+
+} // namespace
+
+int
+main(int argc, char **argv)
+{
+    namespace fs = std::filesystem;
+    const fs::path folder = fs::u8path(argc > 1 ? argv[1] : "sculpt");
+    fs::create_directories(folder);
+    const auto write = [&](int n) {
+        const std::string file =
+            (folder / ("sheet" + std::to_string(n) + ".usda")).u8string();
+        std::ofstream(file, std::ios::binary) << SheetRig(n);
+        return file;
+    };
+    if (argc > 2) {
+        const int n = std::max(std::atoi(argv[2]), 101);
+        ovrig_scene_t *scene = Open(write(n));
+        Measure(scene, n);
+        ovrig_scene_close(scene);
+        return 0;
+    }
+    ovrig_scene_t *scene = Open(write(21));
+    if (!scene) {
+        Check(false, "the sheets open");
+        return 1;
+    }
+    CheckOpening(scene);
+    CheckPoints(scene);
+    CheckDeformed(scene);
+    CheckWeights(scene);
+    CheckGone(scene);
+    if (gFailures) {
+        std::fprintf(stderr, "%d failure(s)\n", gFailures);
+        return 1;
+    }
+    std::printf("testOvrigSculpt: ok\n");
+    return 0;
+}

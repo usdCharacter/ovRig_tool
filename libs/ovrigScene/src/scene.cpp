@@ -24,6 +24,7 @@
 #include "opinionStack.h"
 #include "touch.h"
 #include "warm.h"
+#include "sculpt.h"
 #include "select.h"
 #include "subsets.h"
 #include "surface.h"
@@ -315,6 +316,11 @@ struct PendingOp {
         // path: the skin mover; index: the influence; points and values:
         // each point and its weight; active: whether rows are normalised
         SkinWeights,
+        // A stroke: path: its target's prim; arcTarget: the weight's node;
+        // index: the influence; active: whether rows are normalised;
+        // points: which; strokeBefore and values: each as it was and is
+        // to be
+        Sculpt,
         // path: the mesh; text: the subset or family named; index: the
         // ovrig::SubsetOp; asset: its text; indices: its indices
         Subset,
@@ -352,6 +358,10 @@ struct PendingOp {
     std::vector<std::string> variants;
     // Curve: the curve edit.
     ovrig::CurveOp curve;
+    // Sculpt: what it is of, its values before, and the mesh's points.
+    ovrig_sculpt_target_t sculpt = OVRIG_SCULPT_POINTS;
+    std::vector<float> strokeBefore;
+    size_t pointCount = 0;
 };
 
 struct Rig {
@@ -807,6 +817,10 @@ struct ovrig_scene : public TfWeakBase {
     std::string ghostText;
     std::string heatText;
     ovrig::SurfaceReach reach;
+    // How the last commit's stroke landed, if it had one.
+    bool sculpted = false;
+    ovrig_sculpt_result_t sculptResult{};
+    std::string sculptReason;
     // ovrig_scene_subsets' rows, with the strings they point into.
     std::vector<ovrig::SubsetInfo> subsets;
     // ovrig_scene_mesh_mirror's pairings by mesh and axis, each with what
@@ -2474,6 +2488,155 @@ ApplySkinWeights(ovrig_scene &scene, const PendingOp &op,
     return OVRIG_OK;
 }
 
+// The weights a stroke of `target` paints, one a point.
+bool
+PaintedWeights(const UsdPrim &mover, const UsdPrim &node,
+               ovrig_sculpt_target_t target, uint32_t influence, size_t count,
+               std::vector<float> *out)
+{
+    if (target == OVRIG_SCULPT_WEIGHTS) {
+        return ovrig::StaticWeightValues(node, count, out) &&
+               out->size() == count;
+    }
+    ovrig::SkinTable table;
+    if (!ovrig::ReadSkinTable(mover, &table)) {
+        // No table yet: nothing has any weight.
+        out->assign(count, 0.0f);
+        return table.indices.empty() && table.weights.empty();
+    }
+    const size_t size = size_t(table.size);
+    if (table.indices.size() != count * size) {
+        return false;
+    }
+    out->assign(count, 0.0f);
+    for (size_t i = 0; i < table.indices.size(); ++i) {
+        if (table.indices.AsConst()[i] == int(influence)) {
+            (*out)[i / size] += table.weights.AsConst()[i];
+        }
+    }
+    return true;
+}
+
+// Declared ahead: a stroke on a mesh's points lands as elements.
+ovrig_status_t ApplyElements(ovrig_scene &scene, const PendingOp &op,
+                             const SdfLayerHandle &layer, const SdfPath &spec,
+                             Change *out);
+
+// Lands a stroke through the edit that writes such values. Where the stage
+// still has what the stroke began from it is given what the stroke made;
+// elsewhere what the stroke added goes on what is there.
+ovrig_status_t
+ApplySculpt(ovrig_scene &scene, const PendingOp &op,
+            const SdfLayerHandle &layer, const SdfPath &spec, Change *out)
+{
+    const bool points = op.sculpt == OVRIG_SCULPT_POINTS;
+    const size_t components = points ? 3 : 1;
+    const UsdPrim prim =
+        scene.stage->GetPrimAtPath(op.path.GetPrimPath());
+    const UsdPrim node = op.arcTarget.IsEmpty()
+                             ? UsdPrim()
+                             : scene.stage->GetPrimAtPath(op.arcTarget);
+    if (!prim || (op.sculpt == OVRIG_SCULPT_WEIGHTS && !node)) {
+        return Fail(OVRIG_NOT_FOUND,
+                    "edit: what the stroke was on is gone: " +
+                        (prim ? op.arcTarget : op.path).GetString());
+    }
+    const UsdTimeCode when =
+        std::isnan(op.time) ? UsdTimeCode::Default() : UsdTimeCode(op.time);
+    // What is there now, as floats: what a stroke works in.
+    VtVec3fArray held;
+    std::vector<float> field;
+    const auto read = [&]() {
+        if (points) {
+            const UsdAttribute attr =
+                scene.stage->GetAttributeAtPath(op.path);
+            return attr && attr.Get(&held, when) &&
+                   held.size() == op.pointCount;
+        }
+        const UsdGeomPointBased mesh(scene.stage->GetPrimAtPath(
+            ovrig::MoverWeightTarget(prim).GetPrimPath()));
+        VtVec3fArray rest;
+        return mesh &&
+               mesh.GetPointsAttr().Get(&rest, UsdTimeCode(scene.time)) &&
+               rest.size() == op.pointCount &&
+               PaintedWeights(prim, node, op.sculpt, op.index, op.pointCount,
+                              &field);
+    };
+    const auto numbers = [&]() {
+        return points ? reinterpret_cast<const float *>(held.cdata())
+                      : field.data();
+    };
+    if (!read()) {
+        return Fail(OVRIG_INVALID_ARGUMENT,
+                    "edit: " + op.path.GetPrimPath().GetString() +
+                        " has other points than the stroke was made on");
+    }
+    ovrig_sculpt_result_t &result = scene.sculptResult;
+    PendingOp write = op;
+    write.points.clear();
+    write.values.clear();
+    const float *const now = numbers();
+    for (size_t i = 0; i < op.points.size(); ++i) {
+        const size_t at = size_t(op.points[i]) * components;
+        double to[3] = {};
+        bool finite = true, rebased = false;
+        for (size_t k = 0; k < components; ++k) {
+            const float before = op.strokeBefore[i * components + k];
+            const double after = op.values[i * components + k];
+            const bool same = now[at + k] == before;
+            rebased = rebased || !same;
+            to[k] = same ? after
+                         : double(now[at + k]) + (after - double(before));
+            finite = finite && std::isfinite(to[k]);
+        }
+        if (!finite) {
+            ++result.skipped;
+            continue;
+        }
+        result.rebased += rebased ? 1 : 0;
+        write.points.push_back(op.points[i]);
+        write.values.insert(write.values.end(), to, to + components);
+    }
+    result.touched = uint32_t(write.points.size());
+    if (write.points.empty()) {
+        return Fail(OVRIG_INVALID_ARGUMENT, "edit: the stroke changed nothing");
+    }
+    ovrig_status_t status = OVRIG_OK;
+    if (points) {
+        status = ApplyElements(scene, write, layer, spec, out);
+    } else if (op.sculpt == OVRIG_SCULPT_INFLUENCE) {
+        status = ApplySkinWeights(scene, write, layer, out);
+    } else {
+        PendingOp whole = write;
+        whole.index = uint32_t(OVRIG_WEIGHT_SET_VALUES);
+        whole.values.assign(field.begin(), field.end());
+        for (size_t i = 0; i < write.points.size(); ++i) {
+            whole.values[write.points[i]] = write.values[i];
+        }
+        status = ApplyWeight(scene, whole, layer, out);
+    }
+    if (status != OVRIG_OK) {
+        return status;
+    }
+    // What the stage now says, against what it was to: a layer over the
+    // edit target's, or a type that holds less, shows here.
+    if (read()) {
+        const float *const landed = numbers();
+        for (size_t i = 0; i < write.points.size(); ++i) {
+            for (size_t k = 0; k < components; ++k) {
+                const size_t at = size_t(write.points[i]) * components + k;
+                const double wanted = write.values[i * components + k];
+                result.max_error =
+                    std::max(result.max_error,
+                             std::abs(double(landed[at]) -
+                                      (points ? double(float(wanted))
+                                              : std::clamp(wanted, 0.0, 1.0))));
+            }
+        }
+    }
+    return OVRIG_OK;
+}
+
 // A mesh's subsets: the change is the subset's own spec, the mesh's
 // family type alone, or the topmost spec the edit has to make.
 ovrig_status_t
@@ -3529,6 +3692,8 @@ Apply(ovrig_scene &scene, const PendingOp &op, Change *out)
         return ApplyWeight(scene, op, layer, out);
     case PendingOp::SkinWeights:
         return ApplySkinWeights(scene, op, layer, out);
+    case PendingOp::Sculpt:
+        return ApplySculpt(scene, op, layer, spec, out);
     case PendingOp::Subset:
         return ApplySubset(scene, op, layer, out);
     case PendingOp::ClearOpinion:
@@ -7225,7 +7390,104 @@ ovrig_scene_opinions(ovrig_scene_t *scene, ovrig_path_id_t prim,
 
 } // extern "C"
 
+namespace ovrig {
+
+ovrig_status_t
+SceneFail(ovrig_status_t status, std::string message)
+{
+    return Fail(status, std::move(message));
+}
+
+} // namespace ovrig
+
 namespace {
+
+// Reads a sculpt target as the stage has it and its mesh as the newest pose
+// has that.
+ovrig_status_t
+ReadSculpt(ovrig_scene_t *scene, const ovrig_sculpt_desc_t &desc,
+           const char *call, ovrig::SculptSource *out)
+{
+    static const TfToken kLeftHanded("leftHanded");
+    const std::string prefix = std::string(call) + ": ";
+    SdfPath path;
+    if (const ovrig_status_t s = NeedPath(scene, desc.prim, &path, call)) {
+        return s;
+    }
+    const UsdPrim prim = path.IsPrimPath()
+                             ? scene->stage->GetPrimAtPath(path)
+                             : UsdPrim();
+    if (!prim) {
+        return Fail(OVRIG_NOT_FOUND, prefix + "no prim " + path.GetString());
+    }
+    const bool points = desc.target == OVRIG_SCULPT_POINTS;
+    const SdfPath meshPath =
+        points ? path : ovrig::MoverWeightTarget(prim).GetPrimPath();
+    const ovrig::TouchMesh *posed =
+        meshPath.IsEmpty() ? nullptr : scene->Touch().Mesh(meshPath);
+    if (!posed) {
+        return Fail(OVRIG_NOT_FOUND,
+                    prefix + path.GetString() +
+                        (points ? " is not a posed mesh"
+                                : " moves no posed mesh"));
+    }
+    out->mesh = scene->InternPath(meshPath);
+    out->counts = posed->counts;
+    out->indices = posed->indices;
+    out->shown = posed->geometry.GetPoints();
+    out->toWorld = posed->geometry.GetTransform();
+    const UsdGeomMesh mesh(scene->stage->GetPrimAtPath(meshPath));
+    TfToken orientation;
+    if (mesh && mesh.GetOrientationAttr().Get(&orientation)) {
+        out->leftHanded = orientation == kLeftHanded;
+    }
+    const size_t count = out->shown.size();
+    if (points) {
+        const UsdTimeCode when = std::isnan(desc.time)
+                                     ? UsdTimeCode::Default()
+                                     : UsdTimeCode(desc.time);
+        if (!mesh || !mesh.GetPointsAttr().Get(&out->authored, when) ||
+            out->authored.size() != count) {
+            return Fail(OVRIG_UNAVAILABLE,
+                        prefix + path.GetString() +
+                            " has no points of its own to move there");
+        }
+        return OVRIG_OK;
+    }
+    if (desc.target == OVRIG_SCULPT_WEIGHTS) {
+        SdfPath node;
+        if (const ovrig_status_t s = NeedPath(scene, desc.node, &node, call)) {
+            return s;
+        }
+        if (!ovrig::StaticWeightValues(scene->stage->GetPrimAtPath(node),
+                                       count, &out->field)) {
+            return Fail(OVRIG_UNAVAILABLE,
+                        prefix + node.GetString() +
+                            " has no values to paint");
+        }
+        return OVRIG_OK;
+    }
+    out->influenceCount = int(ovrig::SkinInfluenceCount(prim));
+    if (desc.index >= uint32_t(out->influenceCount)) {
+        return Fail(OVRIG_NOT_FOUND, prefix + path.GetString() +
+                                         " has no influence " +
+                                         std::to_string(desc.index));
+    }
+    ovrig::SkinTable table;
+    const bool has = ovrig::ReadSkinTable(prim, &table);
+    if (has ? table.indices.size() != count * size_t(table.size)
+            : !(table.indices.empty() && table.weights.empty())) {
+        return Fail(OVRIG_UNAVAILABLE,
+                    prefix + path.GetString() +
+                        "'s joint weights do not fit its mesh");
+    }
+    if (has) {
+        out->jointIndices = table.indices;
+        out->jointWeights = table.weights;
+        out->elementSize = table.size;
+    }
+    return OVRIG_OK;
+}
 
 // A live layer's address in a file would be read by everyone who opens the
 // file. Joining never writes one; this refuses a save should one get there.
@@ -7873,6 +8135,113 @@ ovrig_edit_skin_weights(ovrig_edit_t *edit, ovrig_path_id_t mover,
     pending.points.assign(points, points + count);
     pending.values.assign(weights, weights + count);
     edit->ops.push_back(std::move(pending));
+    return OVRIG_OK;
+}
+
+ovrig_status_t
+ovrig_edit_sculpt(ovrig_edit_t *edit, const ovrig_stroke_t *stroke)
+{
+    const char *const call = "ovrig_edit_sculpt";
+    if (!edit || !stroke || !stroke->count || !stroke->indices ||
+        !stroke->before || !stroke->after) {
+        return Fail(OVRIG_INVALID_ARGUMENT, std::string(call) + ": no stroke");
+    }
+    const ovrig_sculpt_desc_t &target = stroke->target;
+    if (target.target == OVRIG_SCULPT_SHAPE) {
+        return Fail(OVRIG_UNIMPLEMENTED,
+                    std::string(call) + ": blend shapes cannot be sculpted yet");
+    }
+    PendingOp op;
+    if (target.target < OVRIG_SCULPT_POINTS ||
+        target.target > OVRIG_SCULPT_SHAPE ||
+        !edit->scene->Path(target.prim, &op.path) || !op.path.IsPrimPath() ||
+        (target.target == OVRIG_SCULPT_WEIGHTS &&
+         !edit->scene->Path(target.node, &op.arcTarget))) {
+        return Fail(OVRIG_INVALID_ARGUMENT, std::string(call) + ": no target");
+    }
+    const size_t components = target.target == OVRIG_SCULPT_POINTS ? 3 : 1;
+    op.kind = PendingOp::Sculpt;
+    op.sculpt = target.target;
+    if (components == 3) {
+        op.path = op.path.AppendProperty(UsdGeomTokens->points);
+        op.time = target.time;
+    }
+    op.index = target.index;
+    op.active = stroke->normalise;
+    op.pointCount = stroke->point_count;
+    for (uint32_t i = 0; i < stroke->count; ++i) {
+        if (stroke->indices[i] >= stroke->point_count) {
+            return Fail(OVRIG_INVALID_ARGUMENT,
+                        std::string(call) + ": a point the mesh has not");
+        }
+    }
+    const size_t numbers = size_t(stroke->count) * components;
+    op.points.assign(stroke->indices, stroke->indices + stroke->count);
+    op.strokeBefore.assign(stroke->before, stroke->before + numbers);
+    op.values.assign(stroke->after, stroke->after + numbers);
+    edit->ops.push_back(std::move(op));
+    return OVRIG_OK;
+}
+
+ovrig_status_t
+ovrig_scene_sculpt_open(ovrig_scene_t *scene, const ovrig_sculpt_desc_t *desc,
+                        ovrig_sculpt_t **out_sculpt)
+{
+    const char *const call = "ovrig_scene_sculpt_open";
+    if (!scene || !desc || !out_sculpt) {
+        return Fail(OVRIG_INVALID_ARGUMENT, std::string(call) + ": null");
+    }
+    *out_sculpt = nullptr;
+    if (desc->abi_version != OVRIG_ABI_VERSION) {
+        return Fail(OVRIG_ABI_MISMATCH,
+                    std::string(call) + ": ABI version mismatch");
+    }
+    if (desc->target == OVRIG_SCULPT_SHAPE) {
+        return Fail(OVRIG_UNIMPLEMENTED,
+                    std::string(call) + ": blend shapes cannot be sculpted yet");
+    }
+    if (desc->target < OVRIG_SCULPT_POINTS ||
+        desc->target > OVRIG_SCULPT_SHAPE) {
+        return Fail(OVRIG_INVALID_ARGUMENT,
+                    std::string(call) + ": no such target");
+    }
+    ovrig::SculptSource source;
+    if (const ovrig_status_t s = ReadSculpt(scene, *desc, call, &source)) {
+        return s;
+    }
+    *out_sculpt = ovrig::OpenSculpt(*desc, std::move(source));
+    return OVRIG_OK;
+}
+
+ovrig_status_t
+ovrig_scene_sculpt_sync(ovrig_scene_t *scene, ovrig_sculpt_t *sculpt,
+                        uint32_t *out_changed)
+{
+    const char *const call = "ovrig_scene_sculpt_sync";
+    if (!scene || !sculpt || !out_changed) {
+        return Fail(OVRIG_INVALID_ARGUMENT, std::string(call) + ": null");
+    }
+    ovrig::SculptSource source;
+    if (const ovrig_status_t s =
+            ReadSculpt(scene, ovrig::SculptTarget(*sculpt), call, &source)) {
+        return s;
+    }
+    return ovrig::SyncSculpt(sculpt, std::move(source), out_changed);
+}
+
+ovrig_status_t
+ovrig_scene_sculpt_result(ovrig_scene_t *scene,
+                          ovrig_sculpt_result_t *out_result)
+{
+    if (!scene || !out_result) {
+        return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_scene_sculpt_result: null");
+    }
+    if (!scene->sculpted) {
+        return Fail(OVRIG_NOT_FOUND,
+                    "ovrig_scene_sculpt_result: no stroke has landed");
+    }
+    *out_result = scene->sculptResult;
+    out_result->reason = View(scene->sculptReason);
     return OVRIG_OK;
 }
 
@@ -8618,6 +8987,11 @@ ovrig_edit_commit(ovrig_edit_t *edit)
     for (const PendingOp &op : owned->ops) {
         Change change;
         ovrig_status_t status = OVRIG_OK;
+        if (op.kind == PendingOp::Sculpt) {
+            scene.sculpted = true;
+            scene.sculptResult = ovrig_sculpt_result_t{};
+            scene.sculptReason.clear();
+        }
         bool thrown = false;
         TfErrorMark mark;
         try {
@@ -8631,6 +9005,10 @@ ovrig_edit_commit(ovrig_edit_t *edit)
         if (status != OVRIG_OK) {
             // Leave the layer as it was: undo what this edit already did.
             const std::string message = tLastError;
+            if (op.kind == PendingOp::Sculpt) {
+                scene.sculptResult = ovrig_sculpt_result_t{};
+                scene.sculptReason = message;
+            }
             try {
                 if (change.prim || (thrown && change.Began())) {
                     change.Undo();

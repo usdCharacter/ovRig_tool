@@ -1,0 +1,55 @@
+// A mesh in hand for the brushes: usdRig's sculpt surface and strokes over
+// what the scene had when it was read. Nothing here holds the stage: the
+// scene fills a SculptSource, and a finished stroke goes back to it as
+// plain data (ovrig_edit_sculpt).
+#ifndef OVRIG_SCENE_SCULPT_H
+#define OVRIG_SCENE_SCULPT_H
+
+#include "ovrig/scene.h"
+
+#include "pxr/base/gf/matrix4d.h"
+#include "pxr/base/vt/array.h"
+
+#include <cstdint>
+#include <string>
+#include <vector>
+
+PXR_NAMESPACE_USING_DIRECTIVE
+
+namespace ovrig {
+
+// Sets the message ovrig_scene_last_error gives and answers `status`.
+// Defined beside it.
+ovrig_status_t SceneFail(ovrig_status_t status, std::string message);
+
+// What a target is on the stage.
+struct SculptSource {
+    ovrig_path_id_t mesh = OVRIG_INVALID_PATH_ID;
+    VtIntArray counts, indices;
+    bool leftHanded = false;
+    // As the newest pose has them, in the mesh's own space.
+    VtVec3fArray shown;
+    GfMatrix4d toWorld{1.0};
+    // OVRIG_SCULPT_POINTS: as authored at the target's time.
+    VtVec3fArray authored;
+    // OVRIG_SCULPT_WEIGHTS: a weight a point.
+    std::vector<float> field;
+    // OVRIG_SCULPT_INFLUENCE: the mover's table.
+    VtIntArray jointIndices;
+    VtFloatArray jointWeights;
+    int elementSize = 1;
+    int influenceCount = 0;
+};
+
+// Neither reads the stage nor does what grows with the mesh.
+ovrig_sculpt_t *OpenSculpt(const ovrig_sculpt_desc_t &desc,
+                           SculptSource source);
+const ovrig_sculpt_desc_t &SculptTarget(const ovrig_sculpt_t &sculpt);
+// Takes the target as it now is; `*out_changed` is OVRIG_SCULPT_MOVED and
+// OVRIG_SCULPT_VALUES bits.
+ovrig_status_t SyncSculpt(ovrig_sculpt_t *sculpt, SculptSource source,
+                          uint32_t *out_changed);
+
+} // namespace ovrig
+
+#endif // OVRIG_SCENE_SCULPT_H

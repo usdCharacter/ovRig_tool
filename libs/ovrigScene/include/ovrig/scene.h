@@ -2191,6 +2191,285 @@ OVRIG_API ovrig_status_t ovrig_scene_preview_curves(
     ovrig_scene_t *scene, const ovrig_path_id_t *attributes,
     const ovrig_curve_op_t *ops, uint32_t count);
 
+/* ---- Sculpting and painting -------------------------------------------- */
+
+/* A mesh in hand: its surface, what a brush changes on it, and one stroke
+ * at a time. The scene is read when it opens and when it is synced, and is
+ * not needed between: a stroke goes on while a commit has the scene, and
+ * after the scene is closed. The kernels are usdRig's (rigExecMath).
+ *
+ * One thread at a time. Opening and preparing are apart so that a worker
+ * can do what grows with the mesh: hand it the object, and take it back. */
+typedef struct ovrig_sculpt ovrig_sculpt_t;
+
+/* What a brush changes. */
+typedef enum ovrig_sculpt_target_t {
+    /* The points a mesh has on the stage, `prim`. A mesh a rig deforms is
+     * worked on where it is seen and written where it is authored. */
+    OVRIG_SCULPT_POINTS = 0,
+    /* The values of a static weight `node` of the mover `prim`. */
+    OVRIG_SCULPT_WEIGHTS = 1,
+    /* The weight influence `index` of the skin mover `prim` has. */
+    OVRIG_SCULPT_INFLUENCE = 2,
+    /* One sample of a blend shape `prim`. Not there yet: opening one is
+     * refused with OVRIG_UNIMPLEMENTED. */
+    OVRIG_SCULPT_SHAPE = 3
+} ovrig_sculpt_target_t;
+
+typedef struct ovrig_sculpt_desc {
+    uint32_t abi_version; /* OVRIG_ABI_VERSION */
+    ovrig_sculpt_target_t target;
+    ovrig_path_id_t prim;
+    ovrig_path_id_t node; /* OVRIG_SCULPT_WEIGHTS */
+    uint32_t index;       /* OVRIG_SCULPT_INFLUENCE */
+    double time;          /* OVRIG_SCULPT_POINTS: the sample worked on; NaN
+                             for the default value */
+} ovrig_sculpt_desc_t;
+
+/* Reads the target, and the mesh as the newest pose has it. What it cannot
+ * open it says why: a prim that is no mesh or mover, a weight that is
+ * computed, a table that does not fit its mesh. */
+OVRIG_API ovrig_status_t ovrig_scene_sculpt_open(
+    ovrig_scene_t *scene, const ovrig_sculpt_desc_t *desc,
+    ovrig_sculpt_t **out_sculpt);
+OVRIG_API void ovrig_sculpt_close(ovrig_sculpt_t *sculpt);
+
+typedef enum ovrig_sculpt_state_t {
+    OVRIG_SCULPT_PREPARING = 0, /* ovrig_sculpt_prepare has not been done */
+    OVRIG_SCULPT_READY = 1,
+    OVRIG_SCULPT_REFUSED = 2 /* the mesh is none a brush can work on */
+} ovrig_sculpt_state_t;
+
+/* Builds the connectivity and the index over the faces. */
+OVRIG_API ovrig_status_t ovrig_sculpt_prepare(ovrig_sculpt_t *sculpt);
+/* `out_reason` is borrowed, and empty unless it is refused. */
+OVRIG_API ovrig_status_t
+ovrig_sculpt_state(const ovrig_sculpt_t *sculpt,
+                   ovrig_sculpt_state_t *out_state, ovrig_str_t *out_reason);
+
+typedef struct ovrig_sculpt_info_t {
+    ovrig_path_id_t mesh;
+    uint32_t point_count;
+    uint32_t face_count;
+    uint32_t components; /* of a value: 3 for a point, 1 for a weight */
+    bool deformed; /* OVRIG_SCULPT_POINTS: shown elsewhere than authored */
+    double bounds_min[3], bounds_max[3]; /* of what is shown, in the world */
+} ovrig_sculpt_info_t;
+
+OVRIG_API ovrig_status_t ovrig_sculpt_info(const ovrig_sculpt_t *sculpt,
+                                           ovrig_sculpt_info_t *out_info);
+/* The values as they now are, a stroke under way included, borrowed until
+ * the next call that changes them: the points in the mesh's own space as
+ * they are shown, or a weight a point. */
+OVRIG_API ovrig_status_t ovrig_sculpt_values(ovrig_sculpt_t *sculpt,
+                                             const float **out_values,
+                                             uint32_t *out_count);
+
+typedef struct ovrig_sculpt_hit_t {
+    uint32_t face;
+    uint32_t point; /* the corner of the face nearest the hit */
+    double position[3]; /* in the world, like everything here */
+    double normal[3];   /* the face's outside, unit */
+    double distance;
+} ovrig_sculpt_hit_t;
+
+/* What of the surface as it now is a ray meets first; OVRIG_NOT_FOUND for
+ * a miss. */
+OVRIG_API ovrig_status_t ovrig_sculpt_cast(const ovrig_sculpt_t *sculpt,
+                                           const double origin[3],
+                                           const double direction[3],
+                                           ovrig_sculpt_hit_t *out_hit);
+
+typedef enum ovrig_brush_distance_t {
+    OVRIG_BRUSH_VOLUME = 0,   /* a straight line */
+    OVRIG_BRUSH_SURFACE = 1,  /* along the surface */
+    OVRIG_BRUSH_CONNECTED = 2 /* straight, where the surface joins up */
+} ovrig_brush_distance_t;
+
+/* What a brush reaches, borrowed until the next call. */
+typedef struct ovrig_sculpt_reach_t {
+    const uint32_t *points;
+    const float *distances;
+    uint32_t count;
+    const float *rim; /* the line at the radius: six floats a segment */
+    uint32_t rim_count;
+} ovrig_sculpt_reach_t;
+
+/* The points within `radius` of a hit's position on its face, by either
+ * of the first two distances. The line at the radius is found along the
+ * surface only. */
+OVRIG_API ovrig_status_t ovrig_sculpt_reach(ovrig_sculpt_t *sculpt,
+                                            const double position[3],
+                                            uint32_t face, double radius,
+                                            ovrig_brush_distance_t distance,
+                                            ovrig_sculpt_reach_t *out_reach);
+
+/* The brushes of points, in the order of RigExecPointBrushKind, and from
+ * OVRIG_BRUSH_ADD those of weights, in that of RigExecWeightBrushKind. */
+typedef enum ovrig_brush_kind_t {
+    OVRIG_BRUSH_GRAB = 0,
+    OVRIG_BRUSH_ELASTIC_GRAB = 1,
+    OVRIG_BRUSH_THUMB = 2,
+    OVRIG_BRUSH_SNAKE_HOOK = 3,
+    OVRIG_BRUSH_NUDGE = 4,
+    OVRIG_BRUSH_TWIST = 5,
+    OVRIG_BRUSH_SCALE_POINTS = 6,
+    OVRIG_BRUSH_DRAW = 7,
+    OVRIG_BRUSH_LAYER = 8,
+    OVRIG_BRUSH_CLAY = 9,
+    OVRIG_BRUSH_INFLATE = 10,
+    OVRIG_BRUSH_BLOB = 11,
+    OVRIG_BRUSH_CREASE = 12,
+    OVRIG_BRUSH_PINCH = 13,
+    OVRIG_BRUSH_FLATTEN = 14,
+    OVRIG_BRUSH_FILL = 15,
+    OVRIG_BRUSH_SCRAPE = 16,
+    OVRIG_BRUSH_SMOOTH_POINTS = 17,
+    OVRIG_BRUSH_RELAX = 18,
+    OVRIG_BRUSH_SHARPEN_POINTS = 19,
+    OVRIG_BRUSH_ADD = 64,
+    OVRIG_BRUSH_SUBTRACT = 65,
+    OVRIG_BRUSH_REPLACE = 66,
+    OVRIG_BRUSH_SCALE = 67,
+    OVRIG_BRUSH_SMOOTH = 68,
+    OVRIG_BRUSH_SHARPEN = 69,
+    OVRIG_BRUSH_AVERAGE = 70,
+    OVRIG_BRUSH_GRADIENT = 71
+} ovrig_brush_kind_t;
+
+/* A brush. The fields are RigExecSculptTip's, RigExecPointBrush's and
+ * RigExecWeightBrush's, which say what each does. */
+typedef struct ovrig_brush_t {
+    ovrig_brush_kind_t kind;
+    ovrig_brush_distance_t distance;
+    float radius; /* world units */
+    float strength;
+    float hardness;
+    const float *curve; /* the falloff at even steps from the rim to the
+                           centre; null for a smooth one */
+    uint32_t curve_count;
+    float spacing; /* of dabs, in radii */
+    float dabs_per_second;
+    float pressure_to_radius;
+    float pressure_to_strength;
+    float tilt_to_stretch;
+    bool front_faces_only;
+    bool invert;
+    uint32_t iterations;
+    bool preserve_volume; /* points */
+    float plane_offset;   /* points */
+    float value;          /* weights */
+    float end_value;      /* weights */
+    bool accumulate;      /* weights */
+    /* OVRIG_SCULPT_INFLUENCE: a point's other influences take up what it
+     * gains or loses, so its weights sum to one. */
+    bool normalise;
+} ovrig_brush_t;
+
+typedef struct ovrig_brush_sample_t {
+    double position[3]; /* in the world: on the surface, or where the
+                           pointer has carried it */
+    double normal[3];   /* may be zero */
+    double view[3];     /* from the eye; may be zero */
+    double tilt[3];     /* the way the pen leans, as long as the sine of how
+                           far */
+    float pressure;
+    float amount;
+    double time; /* seconds, never less than the sample before */
+} ovrig_brush_sample_t;
+
+/* The points a call changed, each once, and their values now: `components`
+ * floats each, as ovrig_sculpt_values gives them. Borrowed until the next
+ * call. */
+typedef struct ovrig_sculpt_change_t {
+    const uint32_t *indices;
+    const float *values;
+    uint32_t count;
+} ovrig_sculpt_change_t;
+
+/* A finished stroke as plain data, for ovrig_edit_sculpt: each point it
+ * changed, ascending, and its value as authored before and after. */
+typedef struct ovrig_stroke_t {
+    ovrig_sculpt_desc_t target;
+    uint32_t point_count; /* the mesh's */
+    const uint32_t *indices;
+    const float *before;
+    const float *after;
+    uint32_t count;
+    bool normalise;
+    /* What the kernels say of it. */
+    uint32_t dabs, reached, masked, locked, unnormalized;
+    double seconds;
+} ovrig_stroke_t;
+
+/* Begins a stroke. Refused with a reason, and no stroke begun, for a brush
+ * of the other sort, settings that are not finite numbers, and before the
+ * object is ready. */
+OVRIG_API ovrig_status_t ovrig_sculpt_begin(ovrig_sculpt_t *sculpt,
+                                            const ovrig_brush_t *brush);
+/* Takes every sample since the last call at once, oldest first. */
+OVRIG_API ovrig_status_t ovrig_sculpt_dab(ovrig_sculpt_t *sculpt,
+                                          const ovrig_brush_sample_t *samples,
+                                          uint32_t count,
+                                          ovrig_sculpt_change_t *out_change);
+/* Ends it. The object goes on from what the stroke made, whether or not it
+ * is ever committed. The stroke is borrowed until the next call that
+ * changes the object; `out_change` may be null, and has what the end of the
+ * path still moved. */
+OVRIG_API ovrig_status_t ovrig_sculpt_end(ovrig_sculpt_t *sculpt,
+                                          ovrig_stroke_t *out_stroke,
+                                          ovrig_sculpt_change_t *out_change);
+/* Drops it: every point goes back. */
+OVRIG_API ovrig_status_t
+ovrig_sculpt_cancel(ovrig_sculpt_t *sculpt, ovrig_sculpt_change_t *out_change);
+
+/* Holds some points of an OVRIG_SCULPT_POINTS target where these numbers
+ * put them, three a point and as authored, and lets go of the ones held
+ * before: a preview of an edit by other means than a brush. A count of
+ * zero lets go of all. */
+OVRIG_API ovrig_status_t ovrig_sculpt_hold(ovrig_sculpt_t *sculpt,
+                                           const uint32_t *points,
+                                           const double *values,
+                                           uint32_t count,
+                                           ovrig_sculpt_change_t *out_change);
+/* Takes what is held as what is authored: it is about to be. */
+OVRIG_API ovrig_status_t ovrig_sculpt_keep(ovrig_sculpt_t *sculpt);
+
+/* Queues a stroke's landing: one op of an ordinary edit, undone with it.
+ * Where the stage still has what the stroke began from it is given what the
+ * stroke made, and elsewhere what the stroke added. Refused at commit when
+ * the target is gone or its mesh has other points. The arrays are copied. */
+OVRIG_API ovrig_status_t ovrig_edit_sculpt(ovrig_edit_t *edit,
+                                           const ovrig_stroke_t *stroke);
+
+/* How the last stroke of the last commit landed. */
+typedef struct ovrig_sculpt_result_t {
+    uint32_t touched; /* points written */
+    uint32_t skipped; /* values that were not finite numbers */
+    uint32_t rebased; /* of the touched, those something else had changed
+                         since the stroke began */
+    double max_error; /* the most a value on the stage is from what it was
+                         to be */
+    ovrig_str_t reason; /* why it was refused; empty when it landed */
+} ovrig_sculpt_result_t;
+
+/* OVRIG_NOT_FOUND before any. The reason is borrowed until the next
+ * commit. */
+OVRIG_API ovrig_status_t ovrig_scene_sculpt_result(
+    ovrig_scene_t *scene, ovrig_sculpt_result_t *out_result);
+
+/* What ovrig_scene_sculpt_sync found to be others. */
+#define OVRIG_SCULPT_MOVED 1u  /* where the points are shown */
+#define OVRIG_SCULPT_VALUES 2u /* the values, or the points as authored */
+
+/* Reads the stage again: after an undo, a new pose or time, or an edit by
+ * other means. Costs a comparison when nothing is other than it was.
+ * Refused during a stroke, OVRIG_PENDING, and for a target that is gone or
+ * whose mesh has other faces, which is to be opened anew. */
+OVRIG_API ovrig_status_t ovrig_scene_sculpt_sync(ovrig_scene_t *scene,
+                                                 ovrig_sculpt_t *sculpt,
+                                                 uint32_t *out_changed);
+
 /* ---- Change notices ---------------------------------------------------- */
 
 typedef enum ovrig_change_kind {

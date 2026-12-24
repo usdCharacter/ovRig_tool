@@ -369,6 +369,7 @@ if (OVRIG_WITH_USD)
         libs/ovrigScene/src/layerText.cpp
         libs/ovrigScene/src/live.cpp
         libs/ovrigScene/src/opinionStack.cpp
+        libs/ovrigScene/src/sculpt.cpp
         libs/ovrigScene/src/select.cpp
         libs/ovrigScene/src/subsets.cpp
         libs/ovrigScene/src/surface.cpp
@@ -379,7 +380,9 @@ if (OVRIG_WITH_USD)
         ${_ovrig_touch_mesh})
     # rigExecScene's interface source registers the USD scene translation in
     # this library, so RigExec evaluates stage rigs here.
-    target_link_libraries(ovrigScene PRIVATE rigExec::rigExec rigExec::rigExecScene work)
+    # rigExecMathKernels is the brushes: surfaces and strokes with no USD.
+    target_link_libraries(ovrigScene PRIVATE rigExec::rigExec rigExec::rigExecScene
+        rigExec::rigExecMathKernels work)
     # VtValue tells held types apart by their type_info. With hidden
     # visibility, macOS gives this library its own type_info for OpenUSD's
     # templates and enums (SdfListOp<SdfReference>, SdfSpecifier), so the
@@ -492,6 +495,15 @@ if (OVRIG_BUILD_TESTS)
             RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/ovrig/lib)
         add_test(NAME testOvrigSubsets COMMAND testOvrigSubsets
             "${CMAKE_CURRENT_BINARY_DIR}/testOvrigSubsetsFiles")
+        # Strokes on points, painted weights and a skin influence, through
+        # the C header only; run by hand with a sheet's side after the folder
+        # it says what each part of one costs.
+        add_executable(testOvrigSculpt libs/tests/testOvrigSculpt.cpp)
+        target_link_libraries(testOvrigSculpt PRIVATE ovrigScene)
+        set_target_properties(testOvrigSculpt PROPERTIES
+            RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/ovrig/lib)
+        add_test(NAME testOvrigSculpt COMMAND testOvrigSculpt
+            "${CMAKE_CURRENT_BINARY_DIR}/testOvrigSculptFiles")
         # Every value type Sdf has, both ways; it asks Sdf for the list, so
         # a type a newer OpenUSD brings is missed by no editor.
         add_executable(testOvrigValues libs/tests/testOvrigValues.cpp)
