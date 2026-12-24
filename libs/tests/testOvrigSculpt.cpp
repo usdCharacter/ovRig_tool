@@ -96,12 +96,20 @@ SheetRig(int n)
         << "\n    def RigExecJoint \"Mid\"\n    {\n"
         << "        matrix4d rest:space = " << one
         << "\n    }\n    def RigExecJoint \"Tip\"\n    {\n"
-        << "        matrix4d rest:space = " << one << "\n    }\n}\n"
+        << "        matrix4d rest:space = " << one
+        // Across x from each other, about the middle of the sheet.
+        << "\n    }\n    def RigExecJoint \"Side_l\"\n    {\n"
+        << "        matrix4d rest:space = ( (1, 0, 0, 0), (0, 1, 0, 0), "
+           "(0, 0, 1, 0), (5, 0, 10, 1) )\n    }\n"
+        << "    def RigExecJoint \"Side_r\"\n    {\n"
+        << "        matrix4d rest:space = ( (1, 0, 0, 0), (0, 1, 0, 0), "
+           "(0, 0, 1, 0), (15, 0, 10, 1) )\n    }\n}\n"
         << "def RigExecSkinMover \"Skin\" (prepend apiSchemas = "
            "[\"RigExecMoverAPI\"])\n{\n"
         << "    uniform int rigExec:elementSize = 2\n"
         << "    rel rigExec:influences = [</Asset/Rig/Root>, "
-           "</Asset/Rig/Root/Mid>, </Asset/Rig/Root/Tip>] (\n        rigExecReadPhase = "
+           "</Asset/Rig/Root/Mid>, </Asset/Rig/Root/Tip>, </Asset/Rig/Root/Side_l>, "
+           "</Asset/Rig/Root/Side_r>] (\n        rigExecReadPhase = "
            "\"final\"\n    )\n"
         << "    int[] rigExec:jointIndices = [" << joints.str() << "]\n"
         << "    float[] rigExec:jointWeights = [" << weights.str() << "]\n"
@@ -660,6 +668,64 @@ CheckRows(ovrig_scene_t *scene)
     ovrig_sculpt_close(sculpt);
 }
 
+// A stroke on both sides at once: points, and joints that rest across from
+// each other.
+void
+CheckMirror(ovrig_scene_t *scene)
+{
+    const ovrig_path_id_t skin = Id(scene, "/Asset/Rig/Skin");
+    const uint32_t here = 10 * 21 + 5, there = 10 * 21 + 15;
+    ovrig_sculpt_mirror_t mirror;
+    const auto said = [] {
+        const ovrig_str_t error = ovrig_scene_last_error();
+        return std::string(error.data, error.size);
+    };
+    ovrig_sculpt_t *sculpt =
+        Ready(scene, Target(OVRIG_SCULPT_POINTS, Id(scene, "/Plain")));
+    Check(ovrig_sculpt_mirror(sculpt, 1, &mirror) == OVRIG_OK &&
+              mirror.paired == 420 && mirror.seam == 21 &&
+              mirror.unmatched == 0,
+          "the sheet is the same across x");
+    Check(ovrig_sculpt_mirror(sculpt, 4, &mirror) == OVRIG_INVALID_ARGUMENT,
+          "there is no fourth axis");
+    ovrig_sculpt_close(sculpt);
+
+    sculpt = Ready(scene, Target(OVRIG_SCULPT_INFLUENCE, skin,
+                                 OVRIG_INVALID_PATH_ID, 0));
+    ovrig_brush_t brush = Brush(OVRIG_BRUSH_ADD, 3.0f);
+    brush.mirror = 1;
+    Check(ovrig_sculpt_mirror(sculpt, 1, &mirror) == OVRIG_UNAVAILABLE &&
+              ovrig_sculpt_begin(sculpt, &brush) == OVRIG_UNAVAILABLE &&
+              said().find("/Asset/Rig/Root ") != std::string::npos,
+          "a joint with none across from it is not mirrored, by name");
+    ovrig_sculpt_aim(sculpt, 3);
+    Check(ovrig_sculpt_mirror(sculpt, 1, &mirror) == OVRIG_OK &&
+              mirror.influence == 4,
+          "a side joint has the other");
+    brush.normalise = false;
+    Check(ovrig_sculpt_begin(sculpt, &brush) != OVRIG_OK,
+          "which one influence alone cannot reach");
+    brush.normalise = true;
+    // The sheet stands turned by the rig's pose; it is painted where it is.
+    const ovrig_stroke_t stroke = Stroke(sculpt, brush, {At(0, 5, 10)});
+    Check(stroke.count > 0 && Land(scene, stroke) == OVRIG_OK &&
+              Result(scene).max_error == 0.0,
+          "a mirrored stroke lands");
+    const std::vector<float> left = Influence(scene, skin, 3),
+                             right = Influence(scene, skin, 4);
+    bool same = left[here] == 0.5f && right[there] == 0.5f &&
+                left[there] == 0.0f && right[here] == 0.0f;
+    for (uint32_t z = 0; z < 21; ++z) {
+        for (uint32_t x = 0; x < 21; ++x) {
+            same = same && left[z * 21 + x] == right[z * 21 + 20 - x];
+        }
+    }
+    Check(same, "each side has its own joint, point for point");
+    ovrig_scene_undo(scene);
+    Check(Influence(scene, skin, 4)[there] == 0.0f, "in one step");
+    ovrig_sculpt_close(sculpt);
+}
+
 // What is under a stroke goes away: the mesh, and then the scene.
 void
 CheckGone(ovrig_scene_t *scene)
@@ -806,6 +872,7 @@ main(int argc, char **argv)
     CheckDeformed(scene);
     CheckWeights(scene);
     CheckRows(scene);
+    CheckMirror(scene);
     CheckGone(scene);
     if (gFailures) {
         std::fprintf(stderr, "%d failure(s)\n", gFailures);

@@ -7465,7 +7465,11 @@ ReadSculpt(ovrig_scene_t *scene, const ovrig_sculpt_desc_t &desc,
                         prefix + path.GetString() +
                             " has no points of its own to move there");
         }
+        out->rest = out->authored;
         return OVRIG_OK;
+    }
+    if (mesh && !mesh.GetPointsAttr().Get(&out->rest)) {
+        mesh.GetPointsAttr().Get(&out->rest, UsdTimeCode::EarliestTime());
     }
     if (desc.target == OVRIG_SCULPT_WEIGHTS) {
         SdfPath node;
@@ -7499,6 +7503,8 @@ ReadSculpt(ovrig_scene_t *scene, const ovrig_sculpt_desc_t &desc,
         out->jointWeights = table.weights;
         out->elementSize = table.size;
     }
+    ovrig::ReadInfluenceRests(prim, mesh.GetPrim(), &out->influenceRests,
+                              &out->influenceNames, &out->restless);
     return OVRIG_OK;
 }
 

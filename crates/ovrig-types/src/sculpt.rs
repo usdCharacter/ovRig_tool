@@ -161,6 +161,23 @@ pub struct Brush {
     pub all_influences: bool,
     /// An influence: the ones of its skin whose weights are to stay.
     pub locked: Vec<u32>,
+    /// Paints the other side of the mesh too, across this axis of it: 0, 1
+    /// or 2. An influence paints its partner there.
+    pub mirror: Option<u32>,
+}
+
+/// How a mesh answers itself across a mirror (`ovrig_sculpt_mirror_t`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SculptMirror {
+    /// Points with one on the other side.
+    pub paired: u32,
+    /// Points on the plane.
+    pub seam: u32,
+    /// Points with none, which a mirrored stroke does not carry over.
+    pub unmatched: u32,
+    /// An influence target: the one painted on the other side, itself for
+    /// one in the middle.
+    pub influence: Option<u32>,
 }
 
 impl Brush {
@@ -189,6 +206,7 @@ impl Brush {
             normalise: true,
             all_influences: true,
             locked: Vec::new(),
+            mirror: None,
         }
     }
 }

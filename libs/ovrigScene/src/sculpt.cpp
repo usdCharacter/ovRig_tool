@@ -1,6 +1,7 @@
 #include "sculpt.h"
 
 #include "rigExecMath/pointStroke.h"
+#include "rigExecMath/sculptMirrorMap.h"
 #include "rigExecMath/sculptBrushKernel.h"
 #include "rigExecMath/sculptSurface.h"
 #include "rigExecMath/skinTable.h"
@@ -119,6 +120,14 @@ struct ovrig_sculpt {
     // Whether the weight stroke is over the table, and not the field alone.
     bool overTable = false;
 
+    // Across each axis, once something asked.
+    struct Mirror {
+        rigExec::RigExecSculptMirrorMap::Ptr map;
+        rigExec::RigExecInfluencePairs influences;
+        std::string why; // it cannot be
+    };
+    std::unique_ptr<Mirror> mirrors[3];
+
     // What the last call answered with.
     std::vector<rigExec::RigExecSculptSample> samples;
     std::vector<uint32_t> outIndices;
@@ -220,6 +229,52 @@ struct ovrig_sculpt {
         for (size_t p = 0; p < count; ++p) {
             field[p] = table.Weight(p, influence);
         }
+    }
+
+    const Mirror &Across(uint32_t axis)
+    {
+        std::unique_ptr<Mirror> &kept = mirrors[axis];
+        if (kept) {
+            return *kept;
+        }
+        kept = std::make_unique<Mirror>();
+        if (source.rest.size() != source.shown.size()) {
+            kept->why = "the mesh has no points at rest to pair";
+            return *kept;
+        }
+        kept->map = rigExec::RigExecSculptMirrorMap::BuildCentred(
+            AsKernel(source.rest), source.rest.size(), int(axis));
+        const size_t alone =
+            kept->map ? kept->map->seamCount + kept->map->unmatchedCount : 0;
+        if (!kept->map || alone >= source.rest.size()) {
+            kept->why = std::string("the mesh is not symmetric across ") +
+                        "xyz"[axis];
+            return *kept;
+        }
+        if (desc.target != OVRIG_SCULPT_INFLUENCE) {
+            return *kept;
+        }
+        if (!source.restless.empty()) {
+            kept->why = source.restless;
+        } else if (!rigExec::RigExecPairInfluences(
+                       reinterpret_cast<const RrVec3f *>(
+                           source.influenceRests.data()),
+                       source.influenceNames.data(),
+                       source.influenceRests.size(), &kept->influences,
+                       int(axis), kept->map->plane)) {
+            kept->why = "the joints cannot be paired";
+        }
+        return *kept;
+    }
+    // Why a stroke cannot be mirrored there, or nothing.
+    std::string NoMirror(const Mirror &mirror) const
+    {
+        if (!mirror.why.empty() || desc.target != OVRIG_SCULPT_INFLUENCE ||
+            mirror.influences.partner[desc.index] >= 0) {
+            return mirror.why;
+        }
+        return source.influenceNames[desc.index] +
+               " has no joint across from it";
     }
 
     // Whether a rig has the points elsewhere than the stage. A float's trip
@@ -437,6 +492,16 @@ SyncSculpt(ovrig_sculpt_t *sculpt, SculptSource source, uint32_t *out_changed)
         sculpt->TakeValues();
         sculpt->strayed = false;
         values = !sculpt->SameRows(before);
+    }
+    // A mirror goes by the shape the object was opened on, or a stroke on
+    // one side would end it.
+    source.rest = have.rest;
+    if (source.influenceRests != have.influenceRests ||
+        source.influenceNames != have.influenceNames ||
+        source.restless != have.restless) {
+        for (std::unique_ptr<ovrig_sculpt::Mirror> &mirror : sculpt->mirrors) {
+            mirror.reset();
+        }
     }
     const bool turned = source.toWorld != have.toWorld;
     have = std::move(source);
@@ -794,6 +859,35 @@ ovrig_sculpt_reach(ovrig_sculpt_t *sculpt, const double position[3],
 }
 
 ovrig_status_t
+ovrig_sculpt_mirror(ovrig_sculpt_t *sculpt, uint32_t mirror,
+                    ovrig_sculpt_mirror_t *out_mirror)
+{
+    const char *const call = "ovrig_sculpt_mirror";
+    if (const ovrig_status_t s = NeedReady(sculpt, out_mirror, call)) {
+        return s;
+    }
+    if (mirror < 1 || mirror > 3) {
+        return SceneFail(OVRIG_INVALID_ARGUMENT,
+                         std::string(call) + ": no such axis");
+    }
+    const ovrig_sculpt::Mirror &across = sculpt->Across(mirror - 1);
+    const std::string why = sculpt->NoMirror(across);
+    if (!why.empty()) {
+        return SceneFail(OVRIG_UNAVAILABLE, std::string(call) + ": " + why);
+    }
+    *out_mirror = {};
+    out_mirror->seam = uint32_t(across.map->seamCount);
+    out_mirror->unmatched = uint32_t(across.map->unmatchedCount);
+    out_mirror->paired = uint32_t(across.map->partner.size()) -
+                         out_mirror->seam - out_mirror->unmatched;
+    if (sculpt->desc.target == OVRIG_SCULPT_INFLUENCE) {
+        out_mirror->influence =
+            uint32_t(across.influences.partner[sculpt->desc.index]);
+    }
+    return OVRIG_OK;
+}
+
+ovrig_status_t
 ovrig_sculpt_begin(ovrig_sculpt_t *sculpt, const ovrig_brush_t *brush)
 {
     const char *const call = "ovrig_sculpt_begin";
@@ -830,6 +924,14 @@ ovrig_sculpt_begin(ovrig_sculpt_t *sculpt, const ovrig_brush_t *brush)
     tip.invert = brush->invert;
     const int iterations = int(std::min(brush->iterations, 64u));
     std::string why;
+    if (brush->mirror > 3) {
+        return refuse("no such axis");
+    }
+    const ovrig_sculpt::Mirror *const across =
+        brush->mirror ? &sculpt->Across(brush->mirror - 1) : nullptr;
+    if (across && !(why = sculpt->NoMirror(*across)).empty()) {
+        return SceneFail(OVRIG_UNAVAILABLE, std::string(call) + ": " + why);
+    }
     if (sculpt->OfPoints()) {
         if (brush->kind < OVRIG_BRUSH_GRAB ||
             brush->kind > OVRIG_BRUSH_SHARPEN_POINTS) {
@@ -841,7 +943,9 @@ ovrig_sculpt_begin(ovrig_sculpt_t *sculpt, const ovrig_brush_t *brush)
         with.iterations = iterations;
         with.preserveVolume = brush->preserve_volume;
         with.planeOffset = brush->plane_offset;
-        return sculpt->points.Begin(sculpt->surface.get(), with, {}, &why)
+        rigExec::RigExecPointStrokeInputs reads;
+        reads.mirror = across ? across->map : nullptr;
+        return sculpt->points.Begin(sculpt->surface.get(), with, reads, &why)
                    ? OVRIG_OK
                    : refuse(why);
     }
@@ -880,12 +984,24 @@ ovrig_sculpt_begin(ovrig_sculpt_t *sculpt, const ovrig_brush_t *brush)
         sculpt->locks.assign(brush->locked,
                              brush->locked + brush->locked_count);
     }
+    rigExec::RigExecWeightStrokeInputs reads;
+    if (across) {
+        reads.mirror = across->map;
+        if (influence) {
+            const int index = int(sculpt->desc.index);
+            if (!overTable && across->influences.partner[size_t(index)] != index) {
+                return refuse("another joint's weights go with the mirror, "
+                              "which needs whole rows");
+            }
+            reads.mirrorInfluence = &across->influences.partner;
+        }
+    }
     const bool began =
         overTable
             ? sculpt->weights.Begin(sculpt->surface.get(), &sculpt->table,
-                                    int(sculpt->desc.index), with, {}, &why)
+                                    int(sculpt->desc.index), with, reads, &why)
             : sculpt->weights.Begin(sculpt->surface.get(),
-                                    sculpt->field.data(), with, {}, &why);
+                                    sculpt->field.data(), with, reads, &why);
     if (!began) {
         return refuse(why);
     }

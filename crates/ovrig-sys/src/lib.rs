@@ -980,6 +980,16 @@ pub struct ovrig_brush_t {
     pub all_influences: bool,
     pub locked: *const u32,
     pub locked_count: u32,
+    pub mirror: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ovrig_sculpt_mirror_t {
+    pub paired: u32,
+    pub seam: u32,
+    pub unmatched: u32,
+    pub influence: u32,
 }
 
 /// `ovrig_brush_sample_t`.
@@ -2508,6 +2518,11 @@ extern "C" {
         radius: f64,
         distance: i32,
         out_reach: *mut ovrig_sculpt_reach_t,
+    ) -> ovrig_status_t;
+    pub fn ovrig_sculpt_mirror(
+        sculpt: *mut ovrig_sculpt_t,
+        mirror: u32,
+        out_mirror: *mut ovrig_sculpt_mirror_t,
     ) -> ovrig_status_t;
     pub fn ovrig_sculpt_begin(
         sculpt: *mut ovrig_sculpt_t,

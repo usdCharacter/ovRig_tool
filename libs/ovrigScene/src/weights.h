@@ -143,6 +143,12 @@ struct SkinEdit {
 bool EditSkinTable(SkinTable *table, size_t influenceCount,
                    const SkinEdit &edit, std::string *why);
 
+// Where a skin's influences rest, in the space of the mesh it moves, and
+// their paths. Empty with a reason when one has no placement of its own.
+void ReadInfluenceRests(const UsdPrim &mover, const UsdPrim &mesh,
+                        std::vector<GfVec3f> *rests,
+                        std::vector<std::string> *names, std::string *why);
+
 // Puts a stroke's rows in the table. A row that is still what the stroke
 // began from becomes what the stroke made, to the bit; one that is not
 // takes what the stroke added to each influence, and is then normalised

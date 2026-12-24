@@ -6964,6 +6964,23 @@ mod tests {
         assert_eq!(scene.skin_weights(mover, 0).unwrap()[3], 1.0);
         assert_eq!(scene.skin_weights(mover, 1).unwrap()[3], 0.0);
         assert_eq!(scene.sculpt_result().unwrap().rebased, 0);
+        // Mirrored across x, the point opposite takes the influence
+        // opposite. The other axes have nothing to mirror.
+        let mut hand = InHand::new(scene.sculpt_open(&target(0)).unwrap());
+        let sculpt = hand.wait().unwrap();
+        assert_eq!(sculpt.mirrored(0).unwrap().influence, Some(2));
+        assert!(sculpt.mirrored(1).is_err());
+        let both = Brush {
+            mirror: Some(0),
+            ..Brush::new(BrushKind::Replace, 0.5)
+        };
+        sculpt.begin(&both).unwrap();
+        sculpt.dab(&[sample(1.0, 0.0, 0.0)]).unwrap();
+        assert_eq!(sculpt.values()[1], 1.0);
+        let (stroke, _) = sculpt.end().unwrap();
+        assert_eq!(stroke.points, [1, 6]);
+        land_one(&mut scene, stroke).unwrap();
+        assert_eq!(scene.skin_weights(mover, 2).unwrap()[6], 1.0);
     }
 
     #[test]

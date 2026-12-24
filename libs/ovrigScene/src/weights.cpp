@@ -3,6 +3,8 @@
 
 #include "rigExecMath/skinTable.h"
 #include "rigExecMath/weightOps.h"
+#include "rigExecScene/authoredRestSpace.h"
+#include "rigExecScene/setupTransform.h"
 
 #include "pxr/base/gf/matrix4d.h"
 #include "pxr/base/tf/stringUtils.h"
@@ -693,6 +695,48 @@ size_t
 SkinInfluenceCount(const UsdPrim &mover)
 {
     return Targets(mover, T().influences).size();
+}
+
+void
+ReadInfluenceRests(const UsdPrim &mover, const UsdPrim &mesh,
+                   std::vector<GfVec3f> *rests, std::vector<std::string> *names,
+                   std::string *why)
+{
+    // Joints rest in the space of the prim the rig is on; the mesh may have
+    // a transform of its own under it.
+    UsdPrim rig = mover;
+    while (rig && rig.GetTypeName() != "RigExecRoot") {
+        rig = rig.GetParent();
+    }
+    GfMatrix4d toAsset(1.0), toMesh(1.0);
+    SdfPathVector reads;
+    if (!rig || !mesh) {
+        *why = "the skin is in no rig";
+        return;
+    }
+    if (!rigExec::RigExecSetupTransform(
+            rigExec::RigExecStageXformReader{get_pointer(mover.GetStage())},
+            mesh.GetPath(), rig.GetPath().GetParentPath(), &toAsset, &toMesh,
+            &reads, why)) {
+        return;
+    }
+    for (const SdfPath &path : Targets(mover, T().influences)) {
+        const UsdPrim joint = mover.GetStage()->GetPrimAtPath(path);
+        bool rigid = false;
+        const GfMatrix4d rest =
+            joint ? rigExec::RigExecAuthoredGuideRestSpace(
+                        joint, UsdTimeCode::Default(), &rigid)
+                  : GfMatrix4d(1.0);
+        if (!rigid) {
+            *why = path.GetString() + " has no rest to pair it by";
+            rests->clear();
+            names->clear();
+            return;
+        }
+        rests->push_back(
+            GfVec3f(toMesh.Transform(rest.ExtractTranslation())));
+        names->push_back(path.GetString());
+    }
 }
 
 bool

@@ -7,8 +7,8 @@ use crate::sculpt::Sculpt;
 use ovrig_types::math::{self, Vec3};
 use ovrig_types::{
     Brush, BrushDistance, BrushKind, BrushSample, Error, MeshHit, MeshTopology, PathId, Result,
-    SculptChange, SculptHit, SculptInfo, SculptStroke, SculptTarget, SkinRows, Status, StrokeRows,
-    SurfaceReach,
+    SculptChange, SculptHit, SculptInfo, SculptMirror, SculptStroke, SculptTarget, SkinRows,
+    Status, StrokeRows, SurfaceReach,
 };
 use std::any::Any;
 use std::sync::{Arc, Mutex};
@@ -57,14 +57,14 @@ impl Table {
     }
 
     /// Gives a point's influence a weight, over the row as it was when the
-    /// stroke began, and says what it came to.
-    fn give(&mut self, was: &Table, point: usize, influence: u32, to: f32, brush: &Brush) -> f32 {
+    /// stroke began.
+    fn give(&mut self, was: &Table, point: usize, influence: u32, to: f32, brush: &Brush) {
         let row = self.row(point);
         self.influences[row.clone()].copy_from_slice(&was.influences[row.clone()]);
         self.weights[row.clone()].copy_from_slice(&was.weights[row.clone()]);
         let kept = |influence: i32| brush.locked.contains(&(influence as u32));
         if kept(influence as i32) {
-            return self.weight(point, influence);
+            return;
         }
         let mine = |k: &usize| self.influences[*k] == influence as i32;
         let of_others = |locked: bool| -> f32 {
@@ -92,7 +92,6 @@ impl Table {
                 self.weights[k] *= (left - to) / others;
             }
         }
-        to
     }
 
     /// The rows of some points.
@@ -288,34 +287,63 @@ impl NullSculpt {
             }
             return;
         }
-        let before = &stroke.before;
+        let mine = match self.target {
+            SculptTarget::Influence { influence, .. } => influence,
+            _ => 0,
+        };
+        self.weigh(stroke, brush, &near, mine);
+        if brush.mirror.is_some() {
+            let last = (self.places.len() / 3) as u32 - 1;
+            let across: Vec<(u32, f32)> = near.iter().map(|(i, w)| (last - i, *w)).collect();
+            let theirs = self.skin.as_ref().map_or(0, |skin| skin.many - 1 - mine);
+            self.weigh(stroke, brush, &across, theirs);
+        }
+    }
+
+    /// One dab on the weights of some points, or on one influence's.
+    fn weigh(&mut self, stroke: &mut Stroke, brush: &Brush, near: &[(u32, f32)], influence: u32) {
+        let now = |of: &NullSculpt, i: usize| match &of.skin {
+            Some(skin) => skin.weight(i, influence),
+            None => of.field[i],
+        };
         let (sum, total) = near.iter().fold((0.0, 0.0), |(sum, total), (i, w)| {
-            (sum + self.field[*i as usize] * w, total + w)
+            (sum + now(self, *i as usize) * w, total + w)
         });
         for (i, w) in near {
-            let at = i as usize;
+            let at = *i as usize;
             let w = w * brush.strength;
             let value = if brush.kind == BrushKind::Average {
-                self.field[at] + (sum / total - self.field[at]) * w
+                let is = now(self, at);
+                is + (sum / total - is) * w
             } else {
                 if w <= stroke.coat[at] {
                     continue;
                 }
                 stroke.coat[at] = w;
+                let was = match self.skin {
+                    Some(_) => stroke.skin.weight(at, influence),
+                    None => stroke.before[at],
+                };
                 match brush.kind {
-                    BrushKind::Subtract => before[at] - brush.value * w,
-                    BrushKind::Replace => before[at] + (brush.value - before[at]) * w,
-                    _ => before[at] + brush.value * w,
+                    BrushKind::Subtract => was - brush.value * w,
+                    BrushKind::Replace => was + (brush.value - was) * w,
+                    _ => was + brush.value * w,
                 }
             };
             let value = value.clamp(0.0, 1.0);
             self.field[at] = match (&mut self.skin, self.target) {
-                (Some(skin), SculptTarget::Influence { influence, .. }) => {
-                    skin.give(&stroke.skin, at, influence, value, brush)
+                (
+                    Some(skin),
+                    SculptTarget::Influence {
+                        influence: mine, ..
+                    },
+                ) => {
+                    skin.give(&stroke.skin, at, influence, value, brush);
+                    skin.weight(at, mine)
                 }
                 _ => value,
             };
-            self.out.0.push(i);
+            self.out.0.push(*i);
         }
     }
 
@@ -410,6 +438,33 @@ impl Sculpt for NullSculpt {
         Ok(())
     }
 
+    /// The demo's weighted points stand in a row along x, its influences in
+    /// order along them, and its other meshes are not symmetric.
+    fn mirrored(&mut self, axis: u32) -> Result<SculptMirror> {
+        if !self.ready {
+            return Err(refused("not ready"));
+        }
+        if self.of_points() || axis != 0 {
+            return Err(Error::new(
+                Status::Unavailable,
+                format!(
+                    "the mesh is not symmetric across {}",
+                    ["x", "y", "z"][axis.min(2) as usize]
+                ),
+            ));
+        }
+        Ok(SculptMirror {
+            paired: (self.places.len() / 3) as u32,
+            influence: match (&self.skin, self.target) {
+                (Some(skin), SculptTarget::Influence { influence, .. }) => {
+                    Some(skin.many - 1 - influence)
+                }
+                _ => None,
+            },
+            ..SculptMirror::default()
+        })
+    }
+
     fn cast(&self, origin: Vec3, direction: Vec3) -> Option<SculptHit> {
         if let Some(under) = &self.under {
             let hit = (*under.lock().ok()?)?;
@@ -493,6 +548,12 @@ impl Sculpt for NullSculpt {
         }
         if !self.ready || self.stroking() || !mine || brush.radius <= 0.0 {
             return Err(refused("the null scene has no such stroke"));
+        }
+        if let Some(axis) = brush.mirror {
+            let theirs = self.mirrored(axis)?.influence;
+            if let (Some(skin), Some(theirs)) = (&mut self.skin, theirs) {
+                skin.make_room(theirs);
+            }
         }
         self.stroke = Some(Stroke {
             brush: Some(brush.clone()),
