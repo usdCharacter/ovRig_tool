@@ -119,6 +119,7 @@ impl Operators {
 
     fn refresh(&mut self, scene: &mut dyn Scene, session: &Session) {
         self.deformers = scene.deformers();
+        crate::deformer_toggles::asked(&mut self.deformers, session);
         self.names = self
             .deformers
             .iter()
@@ -367,7 +368,7 @@ impl Tool for Operators {
         let Some((prim, wire)) = self.arriving else {
             return Ok(());
         };
-        if !ctx.session.outbox.is_empty() {
+        if ctx.session.unsettled() {
             return Ok(());
         }
         // The add has landed or was refused; only an operator the scene

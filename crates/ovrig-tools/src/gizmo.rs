@@ -1471,6 +1471,7 @@ mod tests {
             camera: camera.camera(),
             rect: Rect::from_xywh(0.0, 0.0, 800.0, 600.0),
             world: HashMap::new(),
+            ..ViewState::default()
         };
         Rig {
             scene,

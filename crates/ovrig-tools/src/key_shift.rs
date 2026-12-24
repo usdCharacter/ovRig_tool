@@ -113,20 +113,21 @@ impl LaneKeys {
     }
 }
 
-/// Moves, or copies, the selection's keys at `frames` by `delta` frames as
-/// one undo step. `Ok(false)` when there was nothing to move.
-pub fn shift_keys(
-    scene: &mut dyn Scene,
-    session: &mut Session,
+/// What moving, or copying, the keys at `frames` by `delta` frames makes of
+/// each of these curves that has one there. The first key that would land on
+/// one that stays is the error.
+pub fn shifts(
+    scene: &dyn Scene,
+    curves: &[PathId],
     frames: &[f64],
     delta: f64,
     copy: bool,
-) -> Result<bool> {
+) -> Result<Vec<(PathId, CurveEdit)>> {
     if delta == 0.0 || !delta.is_finite() || frames.is_empty() {
-        return Ok(false);
+        return Ok(Vec::new());
     }
-    let mut commands = Vec::new();
-    for attribute in LaneKeys::read(scene, session.selection.items()).curves {
+    let mut edits = Vec::new();
+    for &attribute in curves {
         if !scene.curve(attribute).is_some_and(|info| info.editable) {
             continue;
         }
@@ -139,21 +140,39 @@ pub fn shift_keys(
                     format!("Key not {verb}: frame {frame} already has a key."),
                 ));
             }
-            Some(Ok(keys)) => commands.push(Command::EditCurve {
+            Some(Ok(keys)) => edits.push((
                 attribute,
-                edit: CurveEdit::Replace {
+                CurveEdit::Replace {
                     keys,
                     pre: None,
                     post: None,
                 },
-            }),
+            )),
         }
     }
+    Ok(edits)
+}
+
+/// Moves, or copies, the selection's keys at `frames` by `delta` frames as
+/// one undo step. `Ok(false)` when there was nothing to move.
+pub fn shift_keys(
+    scene: &mut dyn Scene,
+    session: &mut Session,
+    frames: &[f64],
+    delta: f64,
+    copy: bool,
+) -> Result<bool> {
+    let curves = LaneKeys::read(scene, session.selection.items()).curves;
+    let commands: Vec<Command> = shifts(scene, &curves, frames, delta, copy)?
+        .into_iter()
+        .map(|(attribute, edit)| Command::EditCurve { attribute, edit })
+        .collect();
     if commands.is_empty() {
         return Ok(false);
     }
     let label = if copy { COPY_LABEL } else { MOVE_LABEL }.to_string();
-    session.commit(Transaction { label, commands }, false);
+    // The drag's preview of the curves goes as they land.
+    session.commit(Transaction { label, commands }, true);
     Ok(true)
 }
 

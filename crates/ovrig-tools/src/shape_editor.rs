@@ -201,15 +201,17 @@ pub fn set_enabled(
     let attribute = scene.path_id(&format!("{path}.inputs:enabled"))?;
     let verb = if on { "Enable" } else { "Disable" };
     let label = format!("{verb} {}", name_of(scene, prim));
-    scene.apply(&Transaction {
-        label: label.clone(),
-        commands: vec![Command::SetValues {
-            attribute,
-            time: f64::NAN,
-            values: vec![if on { 1.0 } else { 0.0 }],
-        }],
-    })?;
-    session.history.record(label);
+    session.commit(
+        Transaction {
+            label,
+            commands: vec![Command::SetValues {
+                attribute,
+                time: f64::NAN,
+                values: vec![if on { 1.0 } else { 0.0 }],
+            }],
+        },
+        false,
+    );
     Ok(())
 }
 
@@ -1023,6 +1025,7 @@ mod tests {
 
     fn drawn(tool: &mut ShapeEditor, r: &mut Rig) -> Viewport {
         let mut viewport = Viewport::new(Box::new(NullRenderer::new(800, 600)), 800, 600);
+        ovrig_scene::land_here(&mut r.scene, &mut r.session).unwrap();
         tool.draw(&mut ctx(r), &mut viewport).unwrap();
         viewport
     }
@@ -1174,8 +1177,8 @@ mod tests {
         // Row 2 is the bent pose.
         let switch = at(&tool, &r, 2, true);
         assert!(tool.on_gesture(&mut ctx(&mut r), &tap(switch)).unwrap());
-        assert_eq!(r.session.history.undo_depth(), 1);
         drawn(&mut tool, &mut r);
+        assert_eq!(r.session.history.undo_depth(), 1);
         let bent = &tool.entries()[0].poses[1];
         assert!(!bent.pose.enabled);
         assert_eq!(bent.weight, 0.0, "a disabled pose weighs nothing");

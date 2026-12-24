@@ -13,7 +13,7 @@
 //! Replaces: layerStackModel, layerStackUI.
 
 use crate::{Tool, ToolContext, ToolInfo};
-use ovrig_core::{Session, TextOpen};
+use ovrig_core::{Session, Switch, TextOpen};
 use ovrig_input::Gesture;
 use ovrig_overlay::{layers, theme, Anchor, Hud, MenuItem};
 use ovrig_scene::Scene;
@@ -124,15 +124,18 @@ pub fn unsaved(layers: &[LayerInfo]) -> Option<String> {
     }
 }
 
-/// Mutes the layer if it is on, unmutes it if muted. The root stays on.
-pub fn toggle_mute(scene: &mut dyn Scene, layers: &[LayerInfo], index: usize) -> Result<()> {
-    let Some(layer) = layers.get(index) else {
-        return Ok(());
+/// Asks for the layer to be muted if it is on, or not to be if it is muted.
+/// The root stays on. The stage is composed again without it away from the
+/// thread that draws; its dot turns at once.
+pub fn toggle_mute(session: &mut Session, layers: &[LayerInfo], index: usize) {
+    let Some(layer) = layers.get(index).filter(|l| l.can_mute()) else {
+        return;
     };
-    if !layer.can_mute() {
-        return Ok(());
-    }
-    scene.set_layer_muted(index as u32, !layer.muted)
+    let label = if layer.muted { "Unmute" } else { "Mute" };
+    session.switch(
+        &format!("{label} {}", layer.name),
+        Switch::Mute(index as u32, !layer.muted),
+    );
 }
 
 /// Makes a layer the edit target when the stage composes it.
@@ -198,6 +201,13 @@ impl LayerStack {
         if always || self.epoch != Some(epoch) {
             self.epoch = Some(epoch);
             self.layers = scene.layer_tree();
+            for switch in session.switches() {
+                if let Switch::Mute(index, muted) = switch {
+                    if let Some(layer) = self.layers.get_mut(*index as usize) {
+                        layer.muted = *muted;
+                    }
+                }
+            }
         }
     }
 
@@ -303,7 +313,7 @@ impl Tool for LayerStack {
         self.refresh(ctx.scene, ctx.session, true);
         match act {
             "target" => target(ctx.scene, ctx.session, index)?,
-            "mute" => toggle_mute(ctx.scene, &self.layers, index)?,
+            "mute" => toggle_mute(ctx.session, &self.layers, index),
             _ => return Ok(false),
         }
         self.refresh(ctx.scene, ctx.session, true);
@@ -321,7 +331,7 @@ impl Tool for LayerStack {
         match hit(ctx.view.rect, &self.layers, *position) {
             None => return Ok(false),
             Some(Hit::Panel) => {}
-            Some(Hit::Mute(i)) => toggle_mute(ctx.scene, &self.layers, i)?,
+            Some(Hit::Mute(i)) => toggle_mute(ctx.session, &self.layers, i),
             Some(Hit::Row(i)) => {
                 if self.layers[i].active() {
                     target(ctx.scene, ctx.session, i)?;
@@ -411,19 +421,31 @@ mod tests {
             rect: pane,
             ..Default::default()
         };
-        tool.on_gesture(
-            &mut ToolContext {
-                session,
-                scene,
-                view: &view,
-            },
-            &Gesture::Tap {
-                device: PointerDevice::Pen,
-                position: at,
-                modifiers: Modifiers::default(),
-            },
-        )
-        .unwrap()
+        let taken = tool
+            .on_gesture(
+                &mut ToolContext {
+                    session,
+                    scene,
+                    view: &view,
+                },
+                &Gesture::Tap {
+                    device: PointerDevice::Pen,
+                    position: at,
+                    modifiers: Modifiers::default(),
+                },
+            )
+            .unwrap();
+        // A switch shows at once and waits for the scene.
+        let muted: Vec<bool> = scene.layer_tree().iter().map(|l| l.muted).collect();
+        for switch in session.switches() {
+            let Switch::Mute(layer, on) = switch else {
+                panic!("{switch:?}");
+            };
+            assert_ne!(muted[*layer as usize], *on);
+        }
+        ovrig_scene::land_here(scene, session).unwrap();
+        assert!(session.switches().is_empty());
+        taken
     }
 
     fn in_tree(scene: &NullScene) -> Session {
@@ -662,6 +684,8 @@ mod tests {
         assert!(tool.on_command(&mut ctx, "layer_stack.target.1").unwrap());
         assert!(tool.on_command(&mut ctx, "layer_stack.mute.4").unwrap());
         assert!(!tool.on_command(&mut ctx, "space_switch.1").unwrap());
+        assert!(!scene.layer_tree()[4].muted, "the scene has yet to take it");
+        ovrig_scene::land_here(&mut scene, &mut session).unwrap();
         let layers = scene.layer_tree();
         assert!(layers[1].edit_target && layers[4].muted);
 

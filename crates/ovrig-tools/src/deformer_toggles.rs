@@ -31,7 +31,7 @@
 //! panel to the selected mesh.
 
 use crate::{Tool, ToolContext, ToolInfo};
-use ovrig_core::Session;
+use ovrig_core::{Session, Switch};
 use ovrig_input::Gesture;
 use ovrig_overlay::{layers, theme, Anchor, Hud, MenuItem};
 use ovrig_scene::Scene;
@@ -174,17 +174,31 @@ pub fn toggles(deformers: &[Deformer], mesh: PathId, act: Act) -> Vec<(PathId, b
     }
 }
 
-/// Carries out an act. Toggles go to the session layer, so nothing here is
-/// an undo step.
-pub fn act(scene: &mut dyn Scene, deformers: &[Deformer], mesh: PathId, act: Act) -> Result<()> {
+/// Asks for an act. Toggles go to the session layer, so nothing here is an
+/// undo step. The rig is posed again with them away from the thread that
+/// draws; [`asked`] shows them until then.
+pub fn act(session: &mut Session, deformers: &[Deformer], mesh: PathId, act: Act) {
     if act == Act::Reset {
-        return scene.reset_deformers();
+        session.switch("Reset deformers", Switch::ResetDeformers);
+        return;
     }
     let toggles = toggles(deformers, mesh, act);
-    if toggles.is_empty() {
-        return Ok(());
+    if !toggles.is_empty() {
+        session.switch("Turn deformers on or off", Switch::Deformers(toggles));
     }
-    scene.set_deformers_enabled(&toggles)
+}
+
+/// Shows the deformers as they were asked to be, before the stage has it.
+pub fn asked(deformers: &mut [Deformer], session: &Session) {
+    if session.switches().is_empty() {
+        return;
+    }
+    for deformer in deformers {
+        if let Some(on) = session.switched(deformer.mover) {
+            deformer.enabled = on;
+            deformer.toggled = true;
+        }
+    }
 }
 
 /// The last part of a path.
@@ -327,6 +341,7 @@ impl DeformerToggles {
     fn refresh(&mut self, scene: &mut dyn Scene, session: &Session) {
         self.workspace = session.workspace.to_string();
         self.deformers = scene.deformers();
+        asked(&mut self.deformers, session);
         self.names = self
             .deformers
             .iter()
@@ -362,8 +377,10 @@ impl DeformerToggles {
 
     fn run(&mut self, ctx: &mut ToolContext<'_>, chosen: Act) -> Result<()> {
         match self.mesh {
-            Some(mesh) => act(ctx.scene, &self.deformers, mesh, chosen)?,
-            None if chosen == Act::Reset => ctx.scene.reset_deformers()?,
+            Some(mesh) => act(ctx.session, &self.deformers, mesh, chosen),
+            None if chosen == Act::Reset => ctx
+                .session
+                .switch("Reset deformers", Switch::ResetDeformers),
             None => {}
         }
         self.refresh(ctx.scene, ctx.session);
@@ -699,22 +716,40 @@ mod tests {
             rect: pane,
             ..Default::default()
         };
-        tool.on_gesture(
-            &mut ToolContext {
-                session,
-                scene,
-                view: &view,
-            },
-            &Gesture::Tap {
-                device: PointerDevice::Touch,
-                position: at,
-                modifiers: Modifiers {
-                    alt,
-                    ..Default::default()
+        let taken = tool
+            .on_gesture(
+                &mut ToolContext {
+                    session,
+                    scene,
+                    view: &view,
                 },
-            },
-        )
-        .unwrap()
+                &Gesture::Tap {
+                    device: PointerDevice::Touch,
+                    position: at,
+                    modifiers: Modifiers {
+                        alt,
+                        ..Default::default()
+                    },
+                },
+            )
+            .unwrap();
+        land(tool, scene, session);
+        taken
+    }
+
+    /// Checks that the panel shows what was asked before the scene has it,
+    /// and has the scene take it.
+    fn land(tool: &mut Box<dyn Tool>, scene: &mut NullScene, session: &mut Session) {
+        let mut shown = scene.deformers();
+        asked(&mut shown, session);
+        let resets = session.switches().contains(&Switch::ResetDeformers);
+        if !session.switches().is_empty() && !resets {
+            assert_ne!(shown, scene.deformers());
+            draw(tool, scene, session);
+        }
+        ovrig_scene::land_here(scene, session).unwrap();
+        assert!(resets || shown == scene.deformers());
+        assert!(session.switches().is_empty());
     }
 
     fn enabled(scene: &mut NullScene) -> Vec<bool> {
@@ -1068,6 +1103,16 @@ mod tests {
             .on_command(&mut ctx, "deformer_toggles.solo.0")
             .unwrap());
         assert!(!tool.on_command(&mut ctx, "layer_stack.mute.1").unwrap());
+        // The menu says what was asked before the scene has it.
+        let states = |tool: &dyn Tool, session: &Session| -> Vec<String> {
+            let menu = tool.menu_items(session);
+            let rows = menu[0].children[1].children.iter();
+            rows.map(|i| i.label.clone()).collect()
+        };
+        assert_eq!(enabled(&mut scene), [false, true, true, true]);
+        let soloed = ["bulge: on", "skin: off", "smooth: off"];
+        assert_eq!(states(tool.as_ref(), &session), soloed);
+        land(&mut tool, &mut scene, &mut session);
         assert_eq!(enabled(&mut scene), [true, false, false, true]);
 
         // Animating, the badge and the reset stay; the per-mesh acts go.
@@ -1085,6 +1130,7 @@ mod tests {
             view: &Default::default(),
         };
         assert!(tool.on_command(&mut ctx, "deformer_toggles.reset").unwrap());
+        land(&mut tool, &mut scene, &mut session);
         assert!(scene.deformers().iter().all(|d| !d.toggled));
         assert!(draw(&mut tool, &mut scene, &mut session).huds.is_empty());
         assert!(tool.menu_items(&session).is_empty());

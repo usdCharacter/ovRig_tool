@@ -13,7 +13,9 @@
 //!
 //! The character occludes the wires: a segment whose middle is behind a
 //! touch mesh ([`Scene::touch_occluded`]) is neither drawn nor picked. A
-//! rig with no touch meshes shows every wire.
+//! rig with no touch meshes shows every wire. While a drag previews, a share
+//! of the segments is asked about in each frame ([`SHARES`]): thousands of
+//! rays would take a third of the frame the hand is waiting for.
 //!
 //! Replaces: controlPicking (wire controls).
 
@@ -70,17 +72,70 @@ pub struct ControlWires {
     stamp: Option<(u64, u64)>,
     drawn: Vec<Drawn>,
     picked: Option<PathId>,
-    /// Which segment middles the character hides, and what they were
-    /// worked out for.
-    occlusion: Option<(u64, Vec<bool>)>,
-    covered: usize,
+    occlusion: Occlusion,
+}
+
+/// In how many frames of a drag every segment's cover is asked for once.
+const SHARES: usize = 8;
+
+/// Which segment middles the character hides.
+#[derive(Default)]
+struct Occlusion {
+    hidden: Vec<bool>,
+    /// What they were all worked out for, when they were.
+    key: Option<u64>,
+    /// The share a drag asks for next.
+    share: usize,
+}
+
+impl Occlusion {
+    /// Brings the answers up to `middles`, which `key` stands for. A drag's
+    /// frames (`rolling`) each ask for one share of them and go by the older
+    /// answers for the rest; any other asks for all, once.
+    fn renew(
+        &mut self,
+        key: u64,
+        middles: &[math::Vec3],
+        rolling: bool,
+        mut ask: impl FnMut(&[math::Vec3]) -> Vec<bool>,
+    ) {
+        if self.key == Some(key) {
+            return;
+        }
+        if !rolling || self.hidden.len() != middles.len() {
+            self.hidden = ask(middles);
+            self.key = Some(key);
+            return;
+        }
+        let first = self.share;
+        self.share = (self.share + 1) % SHARES;
+        let some: Vec<math::Vec3> = middles
+            .iter()
+            .skip(first)
+            .step_by(SHARES)
+            .copied()
+            .collect();
+        let answers = ask(&some);
+        for (hidden, answer) in self
+            .hidden
+            .iter_mut()
+            .skip(first)
+            .step_by(SHARES)
+            .zip(answers)
+        {
+            *hidden = answer;
+        }
+        self.key = None;
+    }
 }
 
 /// Identifies the published pose: the rays are cast against meshes that
-/// move with it.
+/// move with it. A scene that is back from being away while the camera moved
+/// counts as another, so what a turned view hides is asked again.
 pub(crate) fn pose_stamp(view: &ViewState) -> u64 {
     use std::hash::{Hash, Hasher};
-    view.world.iter().fold(0_u64, |sum, (prim, matrix)| {
+    let looks = view.looks.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    view.world.iter().fold(looks, |sum, (prim, matrix)| {
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         prim.hash(&mut hasher);
         for c in matrix {
@@ -167,15 +222,13 @@ impl ControlWires {
         }
         let eye = view.eye();
         let key = occlusion_key(eye, &middles, pose_stamp(view));
-        if self.occlusion.as_ref().map(|o| o.0) != Some(key) {
-            self.occlusion = Some((key, scene.touch_occluded(eye, &middles)));
-        }
-        let covered = self
-            .occlusion
-            .as_ref()
-            .map(|o| o.1.as_slice())
-            .unwrap_or(&[]);
-        self.covered = covered.iter().filter(|c| **c).count();
+        // The frame that ends a drag asks for all: what it is told stands
+        // until the edit has landed.
+        let rolling = scene.overriding() && !session.unsettled();
+        self.occlusion.renew(key, &middles, rolling, |points| {
+            scene.touch_occluded(eye, points)
+        });
+        let covered = &self.occlusion.hidden[..];
 
         let projector = view.projector();
         let offset = view.rect.min;
@@ -335,7 +388,8 @@ impl Tool for ControlWires {
     }
 
     fn describe(&self) -> Option<String> {
-        let mut text = format!("wires={} covered={}", self.drawn.len(), self.covered);
+        let covered = self.occlusion.hidden.iter().filter(|h| **h).count();
+        let mut text = format!("wires={} covered={covered}", self.drawn.len());
         if let Some(picked) = self.picked {
             text.push_str(&format!(" picked={}", picked.0));
         }
@@ -402,6 +456,38 @@ mod tests {
         let wire = tool.drawn.iter().find(|w| w.control == control).unwrap();
         let (a, b) = wire.segments[0];
         Vec2::new((a.x + b.x) * 0.5, (a.y + b.y) * 0.5)
+    }
+
+    #[test]
+    fn a_drag_asks_a_share_of_the_segments_a_frame_and_its_end_asks_for_all() {
+        let middles: Vec<math::Vec3> = (0..20).map(|i| [f64::from(i), 0.0, 0.0]).collect();
+        let mut occlusion = Occlusion::default();
+        let mut asked = Vec::new();
+        // What is hidden: everything past `edge`.
+        let mut renew = |o: &mut Occlusion, key, rolling, edge: f64| {
+            let mut count = 0;
+            o.renew(key, &middles, rolling, |points| {
+                count += points.len();
+                points.iter().map(|p| p[0] >= edge).collect()
+            });
+            asked.push(count);
+            o.hidden.iter().filter(|h| **h).count()
+        };
+        assert_eq!(renew(&mut occlusion, 1, false, 15.0), 5);
+        assert_eq!(renew(&mut occlusion, 1, false, 15.0), 5, "asked once");
+        for key in 2..2 + SHARES as u64 {
+            renew(&mut occlusion, key, true, 10.0);
+        }
+        assert_eq!(
+            renew(&mut occlusion, 99, true, 10.0),
+            10,
+            "all have come by"
+        );
+        assert_eq!(renew(&mut occlusion, 99, false, 12.0), 8);
+        assert_eq!(asked[..2], [20, 0]);
+        assert_eq!(asked[2..10].iter().sum::<usize>(), 20);
+        assert!(asked[2..11].iter().all(|n| *n <= 3));
+        assert_eq!(asked[11], 20, "the end of the drag asks for all");
     }
 
     #[test]

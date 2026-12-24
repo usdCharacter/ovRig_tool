@@ -16,6 +16,7 @@
 // presenter's stream (presenter.h), and the CPU copy becomes optional.
 #include "backend.h"
 #include "cudaDriver.h"
+#include "valueBytes.h"
 
 #include <memory>
 
@@ -361,6 +362,71 @@ const DLDataType kFloat = Dtype(kDLFloat, 32, 1);
 const DLDataType kInt2 = Dtype(kDLInt, 32, 2);
 const DLDataType kBool = Dtype(kDLBool, 8, 1);
 const DLDataType kTokenId = Dtype(kDLUInt, 64, 1);
+
+// How ovstage's population lays out a value of a USD type: the numbers keep
+// their bytes and the semantic is the type's role.
+DLDataType
+DtypeOf(const PackedValue &value)
+{
+    switch (value.kind) {
+    case PackedValue::Kind::Int:
+        return Dtype(kDLInt, value.bits, value.lanes);
+    case PackedValue::Kind::UInt:
+        return Dtype(kDLUInt, value.bits, value.lanes);
+    case PackedValue::Kind::Bool:
+        return kBool;
+    case PackedValue::Kind::Token:
+        return kTokenId;
+    case PackedValue::Kind::Float:
+        break;
+    }
+    return Dtype(kDLFloat, value.bits, value.lanes);
+}
+
+ovstage_attribute_semantic_t
+SemanticOf(const PackedValue &value)
+{
+    if (value.kind == PackedValue::Kind::Token) {
+        return OVSTAGE_SEMANTIC_TOKEN_ID;
+    }
+    switch (value.role) {
+    case PackedValue::Role::Point:
+        return OVSTAGE_SEMANTIC_POINT;
+    case PackedValue::Role::Vector:
+        return OVSTAGE_SEMANTIC_VECTOR;
+    case PackedValue::Role::Normal:
+        return OVSTAGE_SEMANTIC_NORMAL;
+    case PackedValue::Role::Color:
+        return OVSTAGE_SEMANTIC_COLOR;
+    case PackedValue::Role::TexCoord:
+        return OVSTAGE_SEMANTIC_TEXTURE_COORDINATE;
+    case PackedValue::Role::Quaternion:
+        return OVSTAGE_SEMANTIC_QUATERNION;
+    case PackedValue::Role::Matrix:
+        return OVSTAGE_SEMANTIC_MATRIX;
+    case PackedValue::Role::Frame:
+        return OVSTAGE_SEMANTIC_FRAME;
+    case PackedValue::Role::TimeCode:
+        return OVSTAGE_SEMANTIC_TIME_CODE;
+    case PackedValue::Role::None:
+        break;
+    }
+    return OVSTAGE_SEMANTIC_NONE;
+}
+
+// Attributes that say how a prim is built. Counts and indices are only right
+// together, so they come with the whole stage and never one at a time.
+bool
+IsTopology(const std::string &name)
+{
+    static const std::set<std::string> names{
+        "faceVertexCounts",  "faceVertexIndices", "holeIndices",
+        "cornerIndices",     "cornerSharpnesses", "creaseIndices",
+        "creaseLengths",     "creaseSharpnesses", "subdivisionScheme",
+        "curveVertexCounts", "protoIndices",      "indices",
+        "elementType",       "familyName"};
+    return names.count(name) != 0;
+}
 
 // A uint32 param of a mapped render var.
 bool
@@ -719,6 +785,44 @@ public:
         return WaitPopulation(
             ovstage_population_apply_usd_changes(_stage, ordinal),
             "apply a layer beside the stage");
+    }
+
+    // ovstage takes an attribute as population would have written it. One it
+    // refuses, a type or a semantic other than the column has, is left as it
+    // was and not shown: the application then hands over the stage.
+    ovrig_status_t WriteValues(const std::vector<ValueWrite> &values,
+                               std::vector<uint8_t> *shown) override
+    {
+        for (size_t i = 0; i < values.size(); ++i) {
+            PackedValue packed;
+            if (IsTopology(values[i].name) || !PackValue(values[i], &packed)) {
+                continue;
+            }
+            std::vector<uint64_t> tokens;
+            const void *data = packed.bytes.data();
+            if (packed.kind == PackedValue::Kind::Token) {
+                tokens.reserve(packed.rows);
+                for (const std::string &text : packed.tokens) {
+                    ovx_token_t token{}; // the empty token is 0
+                    if (!text.empty() && !Intern(text.c_str(), &token)) {
+                        return Fail("ovrtx backend: could not intern a token");
+                    }
+                    tokens.push_back(token.raw_id);
+                }
+                data = tokens.data();
+            }
+            Query *query = QueryFor({values[i].prim}, /*worldXforms=*/false);
+            if (!query) {
+                continue;
+            }
+            int64_t rows = int64_t(packed.rows);
+            const std::vector<DLTensor> tensors{
+                CpuTensor(data, &rows, DtypeOf(packed))};
+            (*shown)[i] =
+                WriteTensors(query->handle, values[i].name.c_str(), tensors,
+                             packed.array, SemanticOf(packed)) == OVRIG_OK;
+        }
+        return OVRIG_OK;
     }
 
     ovrig_status_t NotifyEdits(const std::vector<std::string> &primPaths,

@@ -172,6 +172,22 @@ pub fn switch_limbs(
     session: &mut Session,
     limbs: &[Limb],
 ) -> Result<Vec<(Limb, bool)>> {
+    let Some((done, transaction)) = switched(scene, session, limbs)? else {
+        return Ok(Vec::new());
+    };
+    session.commit(transaction, false);
+    Ok(done)
+}
+
+/// Limbs switched, each with whether it went to IK.
+type Switched = Vec<(Limb, bool)>;
+
+/// What [`switch_limbs`] would author, and where each limb goes.
+fn switched(
+    scene: &mut dyn Scene,
+    session: &Session,
+    limbs: &[Limb],
+) -> Result<Option<(Switched, Transaction)>> {
     let time = if session.workspace.starts_with("rig") {
         f64::NAN
     } else {
@@ -191,15 +207,10 @@ pub fn switch_limbs(
         done.push((limb.clone(), to_ik));
     }
     if done.is_empty() {
-        return Ok(done);
+        return Ok(None);
     }
     let label = label(scene, &done);
-    scene.apply(&Transaction {
-        label: label.clone(),
-        commands,
-    })?;
-    session.history.record(label);
-    Ok(done)
+    Ok(Some((done, Transaction { label, commands })))
 }
 
 /// Which half of its limb a control is: `Some(true)` for the IK control,
@@ -257,7 +268,14 @@ pub fn present(
             wanted.push(limb.clone());
         }
     }
-    switch_limbs(scene, session, &wanted)
+    // The hand that picked the control is about to move it, so the limb has
+    // to be its already: this one edit is made here and now.
+    let Some((done, transaction)) = switched(scene, session, &wanted)? else {
+        return Ok(Vec::new());
+    };
+    scene.apply(&transaction)?;
+    session.history.record(transaction.label);
+    Ok(done)
 }
 
 /// The tool. The marking menu sees only the session, so each draw reads
@@ -428,6 +446,7 @@ mod tests {
         assert!(is_ik(&scene, &limb), "the demo arm starts in IK");
 
         let done = switch_limbs(&mut scene, &mut session, std::slice::from_ref(&limb)).unwrap();
+        ovrig_scene::land_here(&mut scene, &mut session).unwrap();
         assert_eq!(done, vec![(limb.clone(), false)]);
         // Every writable FK channel takes its published value, keyed.
         for (channel, value) in limb.fk_channels.iter().zip(&published) {
@@ -470,6 +489,7 @@ mod tests {
         scene.publish(ik_values, (0..11).map(|i| -f64::from(i)).collect());
 
         let done = switch_limbs(&mut scene, &mut session, &[limb.clone()]).unwrap();
+        ovrig_scene::land_here(&mut scene, &mut session).unwrap();
         assert!(done[0].1, "went to IK");
         // The rig workspaces author rest values.
         assert_eq!(
@@ -531,6 +551,8 @@ mod tests {
             )
             .unwrap();
         assert!(handled);
+        ovrig_scene::land_here(&mut scene, &mut session).unwrap();
+        draw(&mut tool, &mut scene, &mut session);
         assert_eq!(tool.menu_items(&session)[0].label, "Switch ik to IK");
         assert_eq!(session.history.undo(), Some("Switch ik to FK"));
     }

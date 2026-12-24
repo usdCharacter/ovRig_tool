@@ -1030,13 +1030,16 @@ impl File {
         self.poll_stats();
         self.poll_listing();
         self.advance(ctx);
-        if self.looked == 0 && !self.busy() {
-            let layers = ctx.scene.file_layers();
-            if !layers.is_empty() {
-                self.layers = layers;
+        // A scene away with an edit has nothing new to say.
+        if !ctx.session.landing {
+            if self.looked == 0 && !self.busy() {
+                let layers = ctx.scene.file_layers();
+                if !layers.is_empty() {
+                    self.layers = layers;
+                }
             }
+            self.looked = (self.looked + 1) % LOOK_EVERY;
         }
-        self.looked = (self.looked + 1) % LOOK_EVERY;
         if let Some(command) = self.deferred.take() {
             if let Err(error) = self.run(ctx, command) {
                 ctx.session.said = Some(error.message);

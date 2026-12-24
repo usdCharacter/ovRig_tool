@@ -28,7 +28,7 @@ pub mod hover;
 
 use crate::{ikfk, Tool, ToolContext, ToolInfo};
 use hover::{Layout, TabLayout, HANDLE_RADIUS, KNOB_RADIUS};
-use ovrig_core::{Command, SelectMode, Session, Transaction};
+use ovrig_core::{Command, SelectMode, Session, Switch, Transaction};
 use ovrig_input::Gesture;
 use ovrig_overlay::{layers, theme, MenuItem};
 use ovrig_scene::Scene;
@@ -123,11 +123,7 @@ pub fn zero_controls(scene: &mut dyn Scene, session: &mut Session, rig: PathId) 
         1 => "Zero control".to_string(),
         n => format!("Zero {n} controls"),
     };
-    scene.apply(&Transaction {
-        label: label.clone(),
-        commands,
-    })?;
-    session.history.record(label);
+    session.commit(Transaction { label, commands }, false);
     Ok(prims.len())
 }
 
@@ -465,7 +461,8 @@ impl PickerTool {
     /// controls show, again when the rig's structure or the time changes.
     fn refresh_shown(&mut self, scene: &mut dyn Scene, session: &Session) {
         let at = (session.structure_epoch, session.time().to_bits());
-        if self.shown_at == Some(at) {
+        // A switch on its way shows as it was asked for.
+        if self.shown_at == Some(at) || session.unsettled() && self.shown_at.is_none() {
             return;
         }
         self.shown_at = Some(at);
@@ -488,8 +485,14 @@ impl PickerTool {
             }
             "ctrl_vis" => {
                 let shown = ctx.scene.controls_visible(rig);
-                ctx.scene.set_controls_visible(rig, !shown)?;
-                self.shown.insert(rig, ctx.scene.controls_visible(rig));
+                let label = if shown {
+                    "Hide controls"
+                } else {
+                    "Show controls"
+                };
+                ctx.session.switch(label, Switch::Controls(rig, !shown));
+                self.shown.insert(rig, !shown);
+                self.shown_at = None;
             }
             _ => {}
         }
@@ -643,15 +646,17 @@ impl PickerTool {
                     b.text.clone()
                 };
                 let label = format!("{name}: {label}");
-                ctx.scene.apply(&Transaction {
-                    label: label.clone(),
-                    commands: vec![Command::SetValues {
-                        attribute: b.attribute,
-                        time,
-                        values: vec![value],
-                    }],
-                })?;
-                ctx.session.history.record(label);
+                ctx.session.commit(
+                    Transaction {
+                        label,
+                        commands: vec![Command::SetValues {
+                            attribute: b.attribute,
+                            time,
+                            values: vec![value],
+                        }],
+                    },
+                    false,
+                );
             }
             PickerButtonKind::Command => {
                 let (rig, command) = (picker.rig, b.command.clone());
@@ -1553,6 +1558,7 @@ mod tests {
         let at = centre(&mut tool, &r, "Arm");
         tool.on_gesture(&mut ctx(&mut r), &tap(at, Modifiers::default()))
             .unwrap();
+        ovrig_scene::land_here(&mut r.scene, &mut r.session).unwrap();
         assert_eq!(r.scene.attribute_value(dial), Some(vec![0.0]));
         assert_eq!(r.scene.attribute_value(upper_rz), Some(vec![35.0]));
         assert_eq!(r.session.history.undo(), Some("Switch ik to FK"));
@@ -1573,6 +1579,7 @@ mod tests {
         let at = centre(&mut tool, &r, "Arm");
         tool.on_gesture(&mut ctx(&mut r), &tap(at, Modifiers::default()))
             .unwrap();
+        ovrig_scene::land_here(&mut r.scene, &mut r.session).unwrap();
         assert_eq!(r.scene.attribute_value(dial), Some(vec![0.0]));
         assert_eq!(r.session.history.undo(), Some("Arm: FK"));
         // At FK the arm's IK buttons are gone, so the hand is not drawn.
@@ -1629,6 +1636,7 @@ mod tests {
         assert!(tool
             .on_gesture(&mut ctx(&mut r), &tap(zero, Modifiers::default()))
             .unwrap());
+        ovrig_scene::land_here(&mut r.scene, &mut r.session).unwrap();
         assert_eq!(r.scene.attribute_value(hand_ry), None);
         assert_eq!(r.scene.value(root_sx, f64::NAN), Some(&[2.0][..]));
         assert_eq!(r.session.history.undo(), Some("Zero control"));
@@ -1640,6 +1648,7 @@ mod tests {
         r.session.selection.apply(SelectMode::Replace, &[]);
         tool.on_gesture(&mut ctx(&mut r), &tap(zero, Modifiers::default()))
             .unwrap();
+        ovrig_scene::land_here(&mut r.scene, &mut r.session).unwrap();
         for attribute in [root_tx, root_sx, hand_ry] {
             assert_eq!(r.scene.attribute_value(attribute), None);
         }
@@ -1676,14 +1685,19 @@ mod tests {
         assert!(tool
             .on_gesture(&mut ctx(&mut r), &tap(vis, Modifiers::default()))
             .unwrap());
-        assert!(!r.scene.controls_visible(rig_id));
-        assert_eq!(tool.shown.get(&rig_id), Some(&false));
-        viewport.claims.clear();
-        viewport.editor_overlay = DrawList::default();
-        tool.draw(&mut ctx(&mut r), &mut viewport).unwrap();
-        assert_eq!(ticks(&viewport) + 1, ticked);
+        // The button shows it before the scene has it, and after.
+        for landed in [false, true] {
+            assert_eq!(r.scene.controls_visible(rig_id), !landed);
+            assert_eq!(tool.shown.get(&rig_id), Some(&false));
+            viewport.claims.clear();
+            viewport.editor_overlay = DrawList::default();
+            tool.draw(&mut ctx(&mut r), &mut viewport).unwrap();
+            assert_eq!(ticks(&viewport) + 1, ticked);
+            ovrig_scene::land_here(&mut r.scene, &mut r.session).unwrap();
+        }
         tool.on_gesture(&mut ctx(&mut r), &tap(vis, Modifiers::default()))
             .unwrap();
+        ovrig_scene::land_here(&mut r.scene, &mut r.session).unwrap();
         assert!(r.scene.controls_visible(rig_id));
         // Showing and hiding is not an undo step.
         assert_eq!(r.session.history.undo(), None);

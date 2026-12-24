@@ -2,6 +2,7 @@
 //! the C++ tree built with OpenUSD.
 #![allow(unsafe_code)]
 
+use crate::recall::{asked, Answer, Memo};
 use crate::{PosePacket, Scene};
 use ovrig_core::{Command, Transaction};
 use ovrig_sys as sys;
@@ -10,14 +11,15 @@ use ovrig_types::{
     AnimBlend, AnimLayer, AnimLayerEdit, ArcArm, ArcKind, Change, ChangeKind, Channel, ChannelKind,
     ChannelType, CompositionArc, ControlFrame, CurveEdit, CurveInfo, CurveSource, Deformer, Error,
     ExecKind, ExecOp, Extrapolation, FileLayer, FrameState, GuideLine, Interp, Key, KeySide,
-    LayerInfo, LayerText, Limb, MeshHit, MeshTopology, MoverInfo, OperatorCaps, OperatorType,
-    Opinion, OpinionKind, PathId, Picker, PickerButton, PickerButtonKind, PickerPanel, Pose,
-    PoseInterpolator, PoseReader, PoseType, PrimInfo, Primvar, ProfileOp, ProfileReport,
-    ProfileScope, PropertyInfo, Result, Rgba, RigRole, RootAssets, SkinLayout, SpaceSwitch,
-    StackArc, StackOpinion, Status, Subset, SubsetEdit, SubsetElement, SurfaceReach, Tangent,
-    TextError, TextLayer, TimeRange, TouchFace, TouchHit, TouchMesh, TouchRegion, ValueSource,
-    Vec2, WeightEdit, WeightKind, WeightNode, ABI_VERSION,
+    LayerInfo, LayerText, Limb, Matrix4, MeshHit, MeshTopology, MoverInfo, OperatorCaps,
+    OperatorType, Opinion, OpinionKind, PathId, Picker, PickerButton, PickerButtonKind,
+    PickerPanel, Pose, PoseInterpolator, PoseReader, PoseType, PrimInfo, Primvar, ProfileOp,
+    ProfileReport, ProfileScope, PropertyInfo, Result, Rgba, RigRole, RootAssets, SkinLayout,
+    SpaceSwitch, StackArc, StackOpinion, Status, Subset, SubsetEdit, SubsetElement, SurfaceReach,
+    Tangent, TextError, TextLayer, TimeRange, TouchFace, TouchHit, TouchMesh, TouchRegion,
+    ValueInfo, ValueSource, Vec2, WeightEdit, WeightKind, WeightNode, ABI_VERSION,
 };
+use std::collections::BTreeSet;
 
 fn last_error(context: &str) -> String {
     // SAFETY: the library returns a view of a thread-local string that stays
@@ -712,9 +714,258 @@ pub struct NativeScene {
     live: bool,
     /// Whether that session's client sends animation curves.
     live_curves: bool,
+    /// Answers read where a commit landed, for the frame after it.
+    foreseen: Memo,
+    /// The questions worth it: those asked so far that take long.
+    long: BTreeSet<&'static str>,
+    /// Changes read while settling, for the next poll.
+    polled: Vec<Change>,
+    /// The time last asked for.
+    time: f64,
 }
 
 impl NativeScene {
+    /// Counts a write to the stage. What was read ahead is from before it.
+    fn wrote(&mut self) {
+        self.authored += 1;
+        self.foreseen = Memo::default();
+    }
+
+    /// Answers a question that takes long: from what was read ahead, or by
+    /// `read`.
+    fn long<T: Answer>(
+        &mut self,
+        name: &'static str,
+        asked: u64,
+        read: impl FnOnce(&mut NativeScene) -> T,
+    ) -> T {
+        self.long.insert(name);
+        match self.foreseen.recall(name, asked) {
+            Some(said) => said,
+            None => read(self),
+        }
+    }
+
+    fn read_guide_lines(&mut self) -> Vec<GuideLine> {
+        let lines = filled(
+            sys::ovrig_guide_line_t::default(),
+            |out, capacity, total| {
+                // SAFETY: out holds capacity lines; total outlives the call.
+                unsafe { sys::ovrig_scene_guide_lines(self.raw, out, capacity, total) }
+            },
+        )
+        .unwrap_or_default();
+        if lines.is_empty() {
+            return Vec::new();
+        }
+        let xyz = filled(0.0_f32, |out, capacity, total| {
+            // SAFETY: out holds capacity floats, which is capacity / 3
+            // points; total outlives the call.
+            let status =
+                unsafe { sys::ovrig_scene_guide_points(self.raw, out, capacity / 3, total) };
+            // SAFETY: total is a valid pointer the call just wrote.
+            unsafe { *total *= 3 };
+            status
+        })
+        .unwrap_or_default();
+        lines
+            .iter()
+            .filter_map(|raw| {
+                let (first, count) = (raw.first as usize, raw.count as usize);
+                let floats = xyz.get(3 * first..3 * (first + count))?;
+                Some(GuideLine {
+                    control: PathId(raw.control),
+                    colour: Rgba::new(raw.rgba[0], raw.rgba[1], raw.rgba[2], raw.rgba[3]),
+                    points: floats
+                        .chunks(3)
+                        .map(|p| [p[0] as f64, p[1] as f64, p[2] as f64])
+                        .collect(),
+                })
+            })
+            .collect()
+    }
+
+    fn read_exec_stack(&mut self, rig: PathId) -> Vec<ExecOp> {
+        let raws = filled(sys::ovrig_exec_op_t::default(), |out, capacity, total| {
+            // SAFETY: out holds capacity entries; total outlives the call.
+            unsafe { sys::ovrig_scene_exec_stack(self.raw, rig.0, out, capacity, total) }
+        })
+        .unwrap_or_default();
+        // Copy the views before the next call into the scene.
+        let mut ops: Vec<ExecOp> = raws
+            .iter()
+            .map(|raw| ExecOp {
+                prim: PathId(raw.prim),
+                // SAFETY: the views are valid until the next call into the
+                // scene, and are copied here.
+                type_name: unsafe { raw.type_.to_string_lossy() },
+                // SAFETY: as above.
+                reason: unsafe { raw.reason.to_string_lossy() },
+                kind: match raw.kind {
+                    sys::OVRIG_EXEC_CONSTRAINT => ExecKind::Constraint,
+                    sys::OVRIG_EXEC_SOLVER => ExecKind::Solver,
+                    sys::OVRIG_EXEC_SKIPPED => ExecKind::Skipped,
+                    _ => ExecKind::Mover,
+                },
+                ordinal: u32::try_from(raw.ordinal).ok(),
+                targets: Vec::new(),
+                enabled: raw.flags & sys::OVRIG_EXEC_ENABLED != 0,
+            })
+            .collect();
+        for (index, op) in ops.iter_mut().enumerate() {
+            let Ok(index) = u32::try_from(index) else {
+                break;
+            };
+            op.targets = filled(0, |out, capacity, total| {
+                // SAFETY: out holds capacity ids; total outlives the call.
+                unsafe {
+                    sys::ovrig_scene_exec_targets(self.raw, rig.0, index, out, capacity, total)
+                }
+            })
+            .unwrap_or_default()
+            .into_iter()
+            .map(PathId)
+            .collect();
+        }
+        ops
+    }
+
+    fn read_pose_interpolators(&mut self) -> Vec<PoseInterpolator> {
+        let raws = filled(
+            sys::ovrig_pose_interpolator_t::default(),
+            |out, capacity, total| {
+                // SAFETY: out holds capacity interpolators; total outlives
+                // the call.
+                unsafe { sys::ovrig_scene_pose_interpolators(self.raw, out, capacity, total) }
+            },
+        )
+        .unwrap_or_default();
+        raws.iter()
+            .map(|raw| PoseInterpolator {
+                interpolator: PathId(raw.interpolator),
+                rig: PathId(raw.rig),
+                driver: PathId(raw.driver),
+                poses: raw.poses,
+                enabled: raw.flags & sys::OVRIG_POSE_ENABLED != 0,
+            })
+            .collect()
+    }
+
+    fn read_interpolator_poses(&mut self, interpolator: PathId) -> Vec<Pose> {
+        let raws = filled(sys::ovrig_pose_t::default(), |out, capacity, total| {
+            // SAFETY: out holds capacity poses; total outlives the call.
+            unsafe {
+                sys::ovrig_scene_interpolator_poses(self.raw, interpolator.0, out, capacity, total)
+            }
+        })
+        .unwrap_or_default();
+        raws.iter()
+            .map(|raw| Pose {
+                pose: PathId(raw.pose),
+                weight: PathId(raw.weight),
+                target: PathId(raw.target),
+                pose_type: match raw.pose_type {
+                    sys::OVRIG_POSE_WHOLE => PoseType::Whole,
+                    sys::OVRIG_POSE_TWIST => PoseType::Twist,
+                    _ => PoseType::Swing,
+                },
+                enabled: raw.flags & sys::OVRIG_POSE_ENABLED != 0,
+                neutral: raw.flags & sys::OVRIG_POSE_NEUTRAL != 0,
+            })
+            .collect()
+    }
+
+    fn read_pose_readers(&mut self, interpolator: PathId) -> Vec<PoseReader> {
+        let raws = filled(
+            sys::ovrig_pose_reader_t::default(),
+            |out, capacity, total| {
+                // SAFETY: out holds capacity readers; total outlives the call.
+                unsafe {
+                    sys::ovrig_scene_pose_readers(self.raw, interpolator.0, out, capacity, total)
+                }
+            },
+        )
+        .unwrap_or_default();
+        let vector = |v: [f32; 3]| [f64::from(v[0]), f64::from(v[1]), f64::from(v[2])];
+        raws.iter()
+            .map(|raw| PoseReader {
+                pose: PathId(raw.pose),
+                frame: PathId(raw.frame),
+                axis: vector(raw.axis),
+                side: vector(raw.side),
+                local_axis: vector(raw.local_axis),
+                radius: f64::from(raw.radius),
+                falloff: f64::from(raw.falloff),
+                pose_type: match raw.pose_type {
+                    sys::OVRIG_POSE_WHOLE => PoseType::Whole,
+                    sys::OVRIG_POSE_TWIST => PoseType::Twist,
+                    _ => PoseType::Swing,
+                },
+                enabled: raw.flags & sys::OVRIG_POSE_ENABLED != 0,
+                neutral: raw.flags & sys::OVRIG_POSE_NEUTRAL != 0,
+            })
+            .collect()
+    }
+
+    fn changes(&mut self) -> Vec<Change> {
+        const BATCH: usize = 64;
+        let mut out = Vec::new();
+        let mut buffer = [sys::ovrig_change_t::default(); BATCH];
+        loop {
+            let mut n = 0;
+            // SAFETY: buffer holds BATCH changes; n outlives the call.
+            let status = unsafe {
+                sys::ovrig_scene_poll_changes(self.raw, buffer.as_mut_ptr(), BATCH as u32, &mut n)
+            };
+            if status != 0 {
+                break;
+            }
+            let n = (n as usize).min(BATCH);
+            out.extend(buffer[..n].iter().map(|c| Change {
+                kind: ChangeKind::from_raw(c.kind),
+                prim: PathId(c.path),
+            }));
+            if n < BATCH {
+                break;
+            }
+        }
+        out
+    }
+
+    /// Reads ahead what the tools that are open ask again after an edit.
+    fn foresee(&mut self, stop: &dyn Fn() -> bool) {
+        // The changes so far are the ones being read up on.
+        let changes = self.changes();
+        self.polled.extend(changes);
+        self.foreseen = Memo::default();
+        if self.long.contains("guide_lines") && !stop() {
+            let said = self.read_guide_lines();
+            self.foreseen.keep("guide_lines", asked(&[]), &said);
+        }
+        if self.long.contains("exec_stack") {
+            for rig in self.rigs() {
+                if stop() {
+                    return;
+                }
+                let said = self.read_exec_stack(rig);
+                self.foreseen.keep("exec_stack", asked(&[&rig]), &said);
+            }
+        }
+        if self.long.contains("pose_interpolators") && !stop() {
+            let said = self.read_pose_interpolators();
+            self.foreseen.keep("pose_interpolators", asked(&[]), &said);
+            for of in said.iter().map(|i| i.interpolator) {
+                if stop() {
+                    return;
+                }
+                let poses = self.read_interpolator_poses(of);
+                self.foreseen
+                    .keep("interpolator_poses", asked(&[&of]), &poses);
+                let readers = self.read_pose_readers(of);
+                self.foreseen.keep("pose_readers", asked(&[&of]), &readers);
+            }
+        }
+    }
     /// Opens a root layer.
     pub fn open(root_layer: &str) -> Result<NativeScene> {
         let desc = sys::ovrig_scene_desc_t {
@@ -736,6 +987,10 @@ impl NativeScene {
             previewing: false,
             live: false,
             live_curves: false,
+            foreseen: Memo::default(),
+            long: BTreeSet::new(),
+            polled: Vec::new(),
+            time: f64::NAN,
         };
         scene.range = scene.read_range()?;
         Ok(scene)
@@ -772,6 +1027,41 @@ impl NativeScene {
                 // SAFETY: edit is live until commit or cancel; values is
                 // borrowed for the call and copied.
                 unsafe { sys::ovrig_edit_set_doubles(edit, attribute.0, *time, values.as_ptr(), n) }
+            }
+            Command::SetElements {
+                attribute,
+                time,
+                elements,
+                values,
+            } => {
+                let n = count(elements.len(), "set_elements")?;
+                let numbers = count(values.len(), "set_elements")?;
+                // SAFETY: as above, for both arrays.
+                unsafe {
+                    sys::ovrig_edit_set_elements(
+                        edit,
+                        attribute.0,
+                        *time,
+                        elements.as_ptr(),
+                        n,
+                        values.as_ptr(),
+                        numbers,
+                    )
+                }
+            }
+            Command::SetTexts {
+                attribute,
+                time,
+                texts,
+            } => {
+                let views: Vec<sys::ovrig_str_t> = texts
+                    .iter()
+                    .map(|t| sys::ovrig_str_t::borrowed(t))
+                    .collect();
+                let n = count(views.len(), "set_texts")?;
+                // SAFETY: the views and the text they borrow outlive the
+                // call, which copies them.
+                unsafe { sys::ovrig_edit_set_texts(edit, attribute.0, *time, views.as_ptr(), n) }
             }
             Command::SetTargets {
                 relationship,
@@ -1121,6 +1411,10 @@ impl Scene for NativeScene {
     }
 
     fn set_time(&mut self, time: f64) -> Result<()> {
+        if self.time != time {
+            self.time = time;
+            self.foreseen = Memo::default();
+        }
         // SAFETY: plain value call on a live scene.
         check(
             unsafe { sys::ovrig_scene_set_time(self.raw, time) },
@@ -1255,7 +1549,7 @@ impl Scene for NativeScene {
     }
 
     fn set_edit_target(&mut self, layer: u32) -> Result<()> {
-        self.authored += 1;
+        self.wrote();
         // SAFETY: plain value call on a live scene.
         check(
             unsafe { sys::ovrig_scene_set_edit_target(self.raw, layer) },
@@ -1264,7 +1558,7 @@ impl Scene for NativeScene {
     }
 
     fn apply(&mut self, transaction: &Transaction) -> Result<()> {
-        self.authored += 1;
+        self.wrote();
         let mut edit = std::ptr::null_mut();
         // SAFETY: the label is borrowed for the call; edit is owned below.
         check(
@@ -1292,55 +1586,51 @@ impl Scene for NativeScene {
         self.authored
     }
 
-    fn settle(&mut self) {
+    fn settle(&mut self, stop: &dyn Fn() -> bool) {
         // Each of these rebuilds what a change notice marked stale; the
         // touch meshes evaluate the rigs on the way.
-        for rig in self.rigs() {
-            self.movers(rig);
+        let rest: [fn(&mut NativeScene); 8] = [
+            |scene| {
+                for rig in scene.rigs() {
+                    scene.movers(rig);
+                }
+            },
+            |scene| drop(scene.touch_meshes()),
+            |scene| drop(scene.touch_regions()),
+            |scene| drop(scene.anim_layers()),
+            |scene| drop(scene.limbs()),
+            |scene| drop(scene.pickers()),
+            |scene| drop(scene.space_switches()),
+            |scene| drop(scene.deformers()),
+        ];
+        for read in rest {
+            if stop() {
+                return;
+            }
+            read(self);
         }
-        self.touch_meshes();
-        self.touch_regions();
-        self.anim_layers();
-        self.limbs();
-        self.pickers();
-        self.space_switches();
-        self.deformers();
+        self.foresee(stop);
     }
 
     fn undo(&mut self) -> Result<()> {
-        self.authored += 1;
+        self.wrote();
         // SAFETY: plain call on a live scene.
         check(unsafe { sys::ovrig_scene_undo(self.raw) }, "undo")
     }
 
     fn redo(&mut self) -> Result<()> {
-        self.authored += 1;
+        self.wrote();
         // SAFETY: plain call on a live scene.
         check(unsafe { sys::ovrig_scene_redo(self.raw) }, "redo")
     }
 
     fn poll_changes(&mut self) -> Vec<Change> {
-        const BATCH: usize = 64;
-        let mut out = Vec::new();
-        let mut buffer = [sys::ovrig_change_t::default(); BATCH];
-        loop {
-            let mut n = 0;
-            // SAFETY: buffer holds BATCH changes; n outlives the call.
-            let status = unsafe {
-                sys::ovrig_scene_poll_changes(self.raw, buffer.as_mut_ptr(), BATCH as u32, &mut n)
-            };
-            if status != 0 {
-                break;
-            }
-            let n = (n as usize).min(BATCH);
-            out.extend(buffer[..n].iter().map(|c| Change {
-                kind: ChangeKind::from_raw(c.kind),
-                prim: PathId(c.path),
-            }));
-            if n < BATCH {
-                break;
-            }
+        let mut out = std::mem::take(&mut self.polled);
+        let fresh = self.changes();
+        if !fresh.is_empty() {
+            self.foreseen = Memo::default();
         }
+        out.extend(fresh);
         out
     }
 
@@ -1367,6 +1657,19 @@ impl Scene for NativeScene {
             sys::ovrig_scene_warm(self.raw, range.start, range.end, budget_ms, &mut warmed);
         }
         warmed
+    }
+
+    fn warm_due(&self) -> bool {
+        let mut due = 0u8;
+        // SAFETY: due outlives the call.
+        unsafe { sys::ovrig_scene_warm_due(self.raw, &mut due) == 0 && due != 0 }
+    }
+
+    fn prepare_warm(&mut self) {
+        // SAFETY: plain call on a live scene.
+        unsafe {
+            sys::ovrig_scene_prepare_warm(self.raw);
+        }
     }
 
     fn control_frame(&self, mover: PathId) -> Result<ControlFrame> {
@@ -1698,7 +2001,7 @@ impl Scene for NativeScene {
     }
 
     fn adopt_root(&mut self, path: &str) -> Result<()> {
-        self.authored += 1;
+        self.wrote();
         // SAFETY: the string is borrowed for the call.
         check(
             unsafe { sys::ovrig_scene_adopt_root(self.raw, sys::ovrig_str_t::borrowed(path)) },
@@ -1712,7 +2015,7 @@ impl Scene for NativeScene {
     }
 
     fn join_live(&mut self, join: &crate::LiveJoin) -> Result<()> {
-        self.authored += 1;
+        self.wrote();
         let raw = sys::ovrig_live_join_t {
             layer_uri: sys::ovrig_str_t::borrowed(&join.layer_uri),
             create: join.create,
@@ -1746,7 +2049,7 @@ impl Scene for NativeScene {
         if !self.live {
             return Ok(());
         }
-        self.authored += 1;
+        self.wrote();
         self.live = false;
         // SAFETY: plain call on a live scene.
         check(
@@ -1762,6 +2065,9 @@ impl Scene for NativeScene {
         let mut ran = 0;
         // SAFETY: ran outlives the call.
         unsafe { sys::ovrig_scene_pump_live(self.raw, &mut ran) };
+        if ran > 0 {
+            self.foreseen = Memo::default();
+        }
         ran
     }
 
@@ -1774,7 +2080,7 @@ impl Scene for NativeScene {
     }
 
     fn set_layer_muted(&mut self, layer: u32, muted: bool) -> Result<()> {
-        self.authored += 1;
+        self.wrote();
         // SAFETY: plain value call on a live scene.
         check(
             unsafe { sys::ovrig_scene_set_layer_muted(self.raw, layer, muted) },
@@ -1847,6 +2153,114 @@ impl Scene for NativeScene {
         )
         .unwrap_or_default();
         raws.iter().map(property_info).collect()
+    }
+
+    fn value_info(&mut self, attribute: PathId) -> Option<ValueInfo> {
+        let mut raw = sys::ovrig_value_info_t::default();
+        // SAFETY: raw is a valid out pointer for the call.
+        if unsafe { sys::ovrig_scene_value_info(self.raw, attribute.0, &mut raw) } != 0 {
+            return None;
+        }
+        Some(ValueInfo {
+            stride: raw.stride,
+            length: raw.length,
+            array: raw.array,
+            low: raw.has_low.then_some(raw.low),
+            high: raw.has_high.then_some(raw.high),
+        })
+    }
+
+    fn value_texts(&mut self, attribute: PathId) -> Option<Vec<String>> {
+        let raws = filled(empty_str(), |out, capacity, total| {
+            // SAFETY: out holds capacity views; total outlives the call.
+            unsafe { sys::ovrig_scene_value_texts(self.raw, attribute.0, out, capacity, total) }
+        })?;
+        // SAFETY: the views stay valid until the next call into the scene.
+        Some(
+            raws.iter()
+                .map(|t| unsafe { t.to_string_lossy() })
+                .collect(),
+        )
+    }
+
+    fn value_choices(&mut self, attribute: PathId) -> Vec<String> {
+        filled(empty_str(), |out, capacity, total| {
+            // SAFETY: out holds capacity views; total outlives the call.
+            unsafe { sys::ovrig_scene_value_choices(self.raw, attribute.0, out, capacity, total) }
+        })
+        .unwrap_or_default()
+        .iter()
+        // SAFETY: the views stay valid until the next call into the scene.
+        .map(|t| unsafe { t.to_string_lossy() })
+        .collect()
+    }
+
+    fn value_triples(&mut self, attribute: PathId) -> Option<Vec<f32>> {
+        let mut total = 0;
+        // SAFETY: no room is offered; total outlives the call.
+        let status = unsafe {
+            sys::ovrig_scene_value_triples(
+                self.raw,
+                attribute.0,
+                std::ptr::null_mut(),
+                0,
+                &mut total,
+            )
+        };
+        if status != 0 {
+            return None;
+        }
+        let mut xyz = vec![0.0f32; total as usize * 3];
+        // SAFETY: xyz holds three floats for each of total elements, and
+        // nothing has written to the stage since they were counted.
+        let status = unsafe {
+            sys::ovrig_scene_value_triples(
+                self.raw,
+                attribute.0,
+                xyz.as_mut_ptr(),
+                total,
+                &mut total,
+            )
+        };
+        (status == 0).then_some(xyz)
+    }
+
+    fn prim_world(&mut self, prim: PathId, held: &[(PathId, Vec<f64>)]) -> Option<Matrix4> {
+        let raw: Vec<sys::ovrig_value_override_t> = held
+            .iter()
+            .map(|(id, v)| sys::ovrig_value_override_t {
+                attribute: id.0,
+                values: v.as_ptr(),
+                value_count: v.len() as u32,
+            })
+            .collect();
+        let mut out = [0.0f64; 16];
+        // SAFETY: raw and the vectors it points into outlive the call, and
+        // out holds the sixteen doubles it writes.
+        let status = unsafe {
+            sys::ovrig_scene_prim_world(
+                self.raw,
+                prim.0,
+                raw.as_ptr(),
+                raw.len() as u32,
+                out.as_mut_ptr(),
+            )
+        };
+        (status == 0).then_some(out)
+    }
+
+    fn drawn_meshes(&mut self) -> Vec<PathId> {
+        ids(|out, capacity, total| {
+            // SAFETY: out holds capacity ids; total outlives the call.
+            unsafe { sys::ovrig_scene_drawn_meshes(self.raw, out, capacity, total) }
+        })
+    }
+
+    fn placed_prims(&mut self, prim: PathId) -> Vec<PathId> {
+        ids(|out, capacity, total| {
+            // SAFETY: out holds capacity ids; total outlives the call.
+            unsafe { sys::ovrig_scene_placed_prims(self.raw, prim.0, out, capacity, total) }
+        })
     }
 
     fn schema_properties(&mut self, prim: PathId) -> Vec<PathId> {
@@ -2007,7 +2421,7 @@ impl Scene for NativeScene {
         match Status::from_raw(raw) {
             Status::Ok => {
                 if result.changed > 0 {
-                    self.authored += 1;
+                    self.wrote();
                 }
                 Ok(result.changed)
             }
@@ -2085,7 +2499,7 @@ impl Scene for NativeScene {
     }
 
     fn set_controls_visible(&mut self, scope: PathId, visible: bool) -> Result<()> {
-        self.authored += 1;
+        self.wrote();
         // SAFETY: plain call on a live scene.
         check(
             unsafe { sys::ovrig_scene_set_controls_visible(self.raw, scope.0, visible) },
@@ -2116,42 +2530,7 @@ impl Scene for NativeScene {
     }
 
     fn guide_lines(&mut self) -> Vec<GuideLine> {
-        let lines = filled(
-            sys::ovrig_guide_line_t::default(),
-            |out, capacity, total| {
-                // SAFETY: out holds capacity lines; total outlives the call.
-                unsafe { sys::ovrig_scene_guide_lines(self.raw, out, capacity, total) }
-            },
-        )
-        .unwrap_or_default();
-        if lines.is_empty() {
-            return Vec::new();
-        }
-        let xyz = filled(0.0_f32, |out, capacity, total| {
-            // SAFETY: out holds capacity floats, which is capacity / 3
-            // points; total outlives the call.
-            let status =
-                unsafe { sys::ovrig_scene_guide_points(self.raw, out, capacity / 3, total) };
-            // SAFETY: total is a valid pointer the call just wrote.
-            unsafe { *total *= 3 };
-            status
-        })
-        .unwrap_or_default();
-        lines
-            .iter()
-            .filter_map(|raw| {
-                let (first, count) = (raw.first as usize, raw.count as usize);
-                let floats = xyz.get(3 * first..3 * (first + count))?;
-                Some(GuideLine {
-                    control: PathId(raw.control),
-                    colour: Rgba::new(raw.rgba[0], raw.rgba[1], raw.rgba[2], raw.rgba[3]),
-                    points: floats
-                        .chunks(3)
-                        .map(|p| [p[0] as f64, p[1] as f64, p[2] as f64])
-                        .collect(),
-                })
-            })
-            .collect()
+        self.long("guide_lines", asked(&[]), |s| s.read_guide_lines())
     }
 
     fn touch_meshes(&mut self) -> Vec<TouchMesh> {
@@ -2822,93 +3201,19 @@ impl Scene for NativeScene {
     }
 
     fn pose_interpolators(&mut self) -> Vec<PoseInterpolator> {
-        let raws = filled(
-            sys::ovrig_pose_interpolator_t::default(),
-            |out, capacity, total| {
-                // SAFETY: out holds capacity interpolators; total outlives
-                // the call.
-                unsafe { sys::ovrig_scene_pose_interpolators(self.raw, out, capacity, total) }
-            },
-        )
-        .unwrap_or_default();
-        raws.iter()
-            .map(|raw| PoseInterpolator {
-                interpolator: PathId(raw.interpolator),
-                rig: PathId(raw.rig),
-                driver: PathId(raw.driver),
-                poses: raw.poses,
-                enabled: raw.flags & sys::OVRIG_POSE_ENABLED != 0,
-            })
-            .collect()
+        self.long("pose_interpolators", asked(&[]), |s| {
+            s.read_pose_interpolators()
+        })
     }
 
     fn interpolator_poses(&mut self, interpolator: PathId) -> Vec<Pose> {
-        let raws = filled(sys::ovrig_pose_t::default(), |out, capacity, total| {
-            // SAFETY: out holds capacity poses; total outlives the call.
-            unsafe {
-                sys::ovrig_scene_interpolator_poses(self.raw, interpolator.0, out, capacity, total)
-            }
+        self.long("interpolator_poses", asked(&[&interpolator]), |s| {
+            s.read_interpolator_poses(interpolator)
         })
-        .unwrap_or_default();
-        raws.iter()
-            .map(|raw| Pose {
-                pose: PathId(raw.pose),
-                weight: PathId(raw.weight),
-                target: PathId(raw.target),
-                pose_type: match raw.pose_type {
-                    sys::OVRIG_POSE_WHOLE => PoseType::Whole,
-                    sys::OVRIG_POSE_TWIST => PoseType::Twist,
-                    _ => PoseType::Swing,
-                },
-                enabled: raw.flags & sys::OVRIG_POSE_ENABLED != 0,
-                neutral: raw.flags & sys::OVRIG_POSE_NEUTRAL != 0,
-            })
-            .collect()
     }
 
     fn exec_stack(&mut self, rig: PathId) -> Vec<ExecOp> {
-        let raws = filled(sys::ovrig_exec_op_t::default(), |out, capacity, total| {
-            // SAFETY: out holds capacity entries; total outlives the call.
-            unsafe { sys::ovrig_scene_exec_stack(self.raw, rig.0, out, capacity, total) }
-        })
-        .unwrap_or_default();
-        // Copy the views before the next call into the scene.
-        let mut ops: Vec<ExecOp> = raws
-            .iter()
-            .map(|raw| ExecOp {
-                prim: PathId(raw.prim),
-                // SAFETY: the views are valid until the next call into the
-                // scene, and are copied here.
-                type_name: unsafe { raw.type_.to_string_lossy() },
-                // SAFETY: as above.
-                reason: unsafe { raw.reason.to_string_lossy() },
-                kind: match raw.kind {
-                    sys::OVRIG_EXEC_CONSTRAINT => ExecKind::Constraint,
-                    sys::OVRIG_EXEC_SOLVER => ExecKind::Solver,
-                    sys::OVRIG_EXEC_SKIPPED => ExecKind::Skipped,
-                    _ => ExecKind::Mover,
-                },
-                ordinal: u32::try_from(raw.ordinal).ok(),
-                targets: Vec::new(),
-                enabled: raw.flags & sys::OVRIG_EXEC_ENABLED != 0,
-            })
-            .collect();
-        for (index, op) in ops.iter_mut().enumerate() {
-            let Ok(index) = u32::try_from(index) else {
-                break;
-            };
-            op.targets = filled(0, |out, capacity, total| {
-                // SAFETY: out holds capacity ids; total outlives the call.
-                unsafe {
-                    sys::ovrig_scene_exec_targets(self.raw, rig.0, index, out, capacity, total)
-                }
-            })
-            .unwrap_or_default()
-            .into_iter()
-            .map(PathId)
-            .collect();
-        }
-        ops
+        self.long("exec_stack", asked(&[&rig]), |s| s.read_exec_stack(rig))
     }
 
     fn profile(&mut self, rig: PathId, samples: u32) -> Result<ProfileReport> {
@@ -3004,35 +3309,9 @@ impl Scene for NativeScene {
     }
 
     fn pose_readers(&mut self, interpolator: PathId) -> Vec<PoseReader> {
-        let raws = filled(
-            sys::ovrig_pose_reader_t::default(),
-            |out, capacity, total| {
-                // SAFETY: out holds capacity readers; total outlives the call.
-                unsafe {
-                    sys::ovrig_scene_pose_readers(self.raw, interpolator.0, out, capacity, total)
-                }
-            },
-        )
-        .unwrap_or_default();
-        let vector = |v: [f32; 3]| [f64::from(v[0]), f64::from(v[1]), f64::from(v[2])];
-        raws.iter()
-            .map(|raw| PoseReader {
-                pose: PathId(raw.pose),
-                frame: PathId(raw.frame),
-                axis: vector(raw.axis),
-                side: vector(raw.side),
-                local_axis: vector(raw.local_axis),
-                radius: f64::from(raw.radius),
-                falloff: f64::from(raw.falloff),
-                pose_type: match raw.pose_type {
-                    sys::OVRIG_POSE_WHOLE => PoseType::Whole,
-                    sys::OVRIG_POSE_TWIST => PoseType::Twist,
-                    _ => PoseType::Swing,
-                },
-                enabled: raw.flags & sys::OVRIG_POSE_ENABLED != 0,
-                neutral: raw.flags & sys::OVRIG_POSE_NEUTRAL != 0,
-            })
-            .collect()
+        self.long("pose_readers", asked(&[&interpolator]), |s| {
+            s.read_pose_readers(interpolator)
+        })
     }
 
     fn deformers(&mut self) -> Vec<Deformer> {
@@ -3045,7 +3324,7 @@ impl Scene for NativeScene {
     }
 
     fn set_deformers_enabled(&mut self, toggles: &[(PathId, bool)]) -> Result<()> {
-        self.authored += 1;
+        self.wrote();
         let movers: Vec<sys::ovrig_path_id_t> = toggles.iter().map(|(m, _)| m.0).collect();
         let enabled: Vec<bool> = toggles.iter().map(|(_, on)| *on).collect();
         // SAFETY: both arrays hold count entries and outlive the call.
@@ -3063,7 +3342,7 @@ impl Scene for NativeScene {
     }
 
     fn reset_deformers(&mut self) -> Result<()> {
-        self.authored += 1;
+        self.wrote();
         // SAFETY: plain call on a live scene.
         check(
             unsafe { sys::ovrig_scene_reset_deformers(self.raw) },

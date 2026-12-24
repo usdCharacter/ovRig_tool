@@ -14,6 +14,7 @@ use ovrig_scene::Scene;
 use ovrig_types::{Rect, Result, Vec2};
 use ovrig_viewport::{ViewState, Viewport};
 
+pub mod ahead;
 pub mod anim_layers;
 pub mod assistant;
 pub mod avar;
@@ -31,6 +32,7 @@ pub mod layer_opinions;
 pub mod layer_stack;
 mod mesh_loops;
 mod mesh_marks;
+pub mod munge;
 pub mod noodles;
 pub mod onion_skin;
 pub mod operators;
@@ -265,7 +267,9 @@ impl Tool for Planned {
 
 /// Every tool, in routing order: gestures go to the first tool that takes
 /// them, so the graph editor and the node graph, which cover the viewport
-/// while they are open, come first, then the picker, the avar HUD and the layer stack,
+/// while they are open, come first, then the property editor, whose panel
+/// is in front of the rest and which draws on a mesh whose points are open,
+/// then the picker, the avar HUD and the layer stack,
 /// whose panels sit over the scene, then the motion trails, whose dots
 /// are small things in front of the character, then the control wires,
 /// which take taps on a wire, then touch posing, which takes taps on
@@ -279,6 +283,7 @@ pub fn catalogue() -> Vec<Box<dyn Tool>> {
     vec![
         graph_editor::tool(),
         noodles::tool(),
+        munge::tool(),
         picker::tool(),
         avar::tool(),
         anim_layers::tool(),

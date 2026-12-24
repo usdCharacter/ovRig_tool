@@ -178,13 +178,7 @@ pub fn edit_label(arc: &CompositionArc, edit: ArcEdit) -> String {
 }
 
 /// Removes or moves one arc in its own layer as one undo step.
-pub fn edit_arc(
-    scene: &mut dyn Scene,
-    session: &mut Session,
-    prim: PathId,
-    arc: &CompositionArc,
-    edit: ArcEdit,
-) -> Result<()> {
+pub fn edit_arc(session: &mut Session, prim: PathId, arc: &CompositionArc, edit: ArcEdit) {
     let layer = arc.layer as u32;
     let command = match edit {
         ArcEdit::Remove => Command::RemoveArc {
@@ -204,12 +198,13 @@ pub fn edit_arc(
         },
     };
     let label = edit_label(arc, edit);
-    scene.apply(&Transaction {
-        label: label.clone(),
-        commands: vec![command],
-    })?;
-    session.history.record(label);
-    Ok(())
+    session.commit(
+        Transaction {
+            label,
+            commands: vec![command],
+        },
+        false,
+    );
 }
 
 /// One field of the add form.
@@ -619,7 +614,7 @@ impl CompositionArcs {
 
     fn edit(&mut self, ctx: &mut ToolContext<'_>, index: usize, edit: ArcEdit) -> Result<()> {
         if let (Some(prim), Some(arc)) = (self.prim, self.arcs.get(index).cloned()) {
-            edit_arc(ctx.scene, ctx.session, prim, &arc, edit)?;
+            edit_arc(ctx.session, prim, &arc, edit);
         }
         self.refresh(ctx.scene, ctx.session);
         Ok(())
@@ -1168,6 +1163,7 @@ mod tests {
         assert!(tool
             .on_gesture(&mut ctx, &tap(centre(cell(first, 1))))
             .unwrap());
+        ovrig_scene::land_here(ctx.scene, ctx.session).unwrap();
         assert_eq!(
             targets(ctx.scene, hand),
             ["/Rig/_class_Ctrl", "/Rig/_class_Arm"]
@@ -1175,6 +1171,7 @@ mod tests {
         assert!(tool
             .on_gesture(&mut ctx, &tap(centre(cell(first, 0))))
             .unwrap());
+        ovrig_scene::land_here(ctx.scene, ctx.session).unwrap();
         assert_eq!(targets(ctx.scene, hand), ["/Rig/_class_Arm"]);
         assert_eq!(
             ctx.session.history.undo(),

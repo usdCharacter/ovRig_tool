@@ -153,6 +153,13 @@ impl Vec2 {
     }
 }
 
+impl std::ops::Add for Vec2 {
+    type Output = Vec2;
+    fn add(self, other: Vec2) -> Vec2 {
+        Vec2::new(self.x + other.x, self.y + other.y)
+    }
+}
+
 impl std::ops::Sub for Vec2 {
     type Output = Vec2;
     fn sub(self, other: Vec2) -> Vec2 {
@@ -2557,6 +2564,8 @@ impl FrameState {
 
 pub mod font;
 pub mod math;
+mod value;
+pub use value::{ValueForm, ValueInfo, ValueType};
 
 /// What the gizmo needs to edit a control: where it is, the space its
 /// channels live in, and their current values (the RigExec control frame).
@@ -2903,6 +2912,15 @@ pub mod draw {
                 count: points.len() as u32,
                 layer,
             });
+        }
+
+        /// Puts everything on one layer, drawn in the order it was: a panel
+        /// that is in front of the rest however many layers they have.
+        pub fn flatten(&mut self, layer: u32) {
+            self.prims.sort_by_key(|prim| prim.layer);
+            for prim in &mut self.prims {
+                prim.layer = layer;
+            }
         }
 
         /// Adds everything `other` draws, moved by `offset`: a list drawn in

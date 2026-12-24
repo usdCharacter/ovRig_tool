@@ -1,0 +1,109 @@
+# A value under a hand is in the picture before it is on the stage, and the
+# stage has it after, written on a thread of its own while the camera, the
+# panels and the hand go on. The stage is made to be a heavy one: every
+# commit takes 400 ms longer than it has to.
+#
+#   ovrig --layer checks/ahead.usda --size 1600x900 --script checks/ahead.script
+#
+# Edits are left unsaved: the stage on disk is as it was.
+
+L = /World/Lamp
+B = /World/Set/Box
+F = /World/Set/Leaf
+S = /World/Paint/Surface
+
+wait 10
+workspace rig.rig
+wait 4
+command view.touches
+hand finger
+
+# --- In the picture first ----------------------------------------------------
+
+# A light's intensity, the finger still down: the renderer has it.
+select $L
+command munge.open
+wait 30
+expect tool munge open prim=Lamp
+expect value $L inputs:intensity 50
+stroke munge strip:inputs:intensity 14 0.06 0 held
+wait 2
+expect ahead $L inputs:intensity 74 1
+lift munge strip:inputs:intensity 0.06 0
+wait 4
+expect value $L inputs:intensity 74 1
+expect commit away
+
+# So is what a shader reads, a shape's size and a whole array.
+select $S
+wait 30
+stroke munge strip:inputs:roughness 14 0.03 0 held
+wait 2
+expect ahead $S inputs:roughness 0.65 0.15
+lift munge strip:inputs:roughness 0.03 0
+wait 4
+expect commit away
+select $B
+wait 30
+stroke munge strip:size 14 0.05 0 held
+wait 2
+expect ahead $B size 3 0.9
+lift munge strip:size 0.05 0
+wait 4
+expect value $B size 3 0.9
+expect commit away
+
+# --- While the stage is being written ------------------------------------------
+
+# The camera turns, and the panels are drawn, with the scene away.
+lag 400
+live on
+stroke munge strip:size 14 0.04 0
+keep camera
+hand mouse
+press 0.30 0.70 alt
+move 0.32 0.70 alt
+move 0.34 0.70 alt
+move 0.36 0.70 alt
+move 0.38 0.70 alt
+release 0.38 0.70 alt
+wait 1
+expect camera moved
+expect live frames 5
+live off
+wait 2
+expect commit away
+
+# A hand that comes down meanwhile loses nothing: the drag it makes is the
+# next edit.
+hand finger
+live on
+stroke munge strip:size 14 0.02 0
+stroke munge strip:size 14 0.02 0
+live off
+wait 4
+expect commit away
+
+# Undo and redo go the same way, and in order.
+lag 0
+expect value $B size 4.2 1.6
+key ctrl+z
+key ctrl+z
+key ctrl+z
+key ctrl+z
+wait 4
+expect value $B size 2
+expect commit away
+key ctrl+shift+z
+wait 4
+expect value $B size 3 0.9
+expect commit away
+# So do the pucks a finger taps.
+tap view undo
+wait 4
+expect value $B size 2
+expect commit away
+tap view redo
+wait 4
+expect value $B size 3 0.9
+expect commit away

@@ -88,6 +88,7 @@ TouchIndex::Build(const UsdStageRefPtr &stage)
             geom.GetFaceVertexCountsAttr().Get(&entry->counts);
             geom.GetFaceVertexIndicesAttr().Get(&entry->indices);
             geom.GetPointsAttr().Get(&rest);
+            entry->pointCount = rest.size();
             entry->varying = geom.GetPointsAttr().ValueMightBeTimeVarying();
             entry->valid = entry->geometry.SetTopology(
                 entry->counts, entry->indices, rest.size());
@@ -239,6 +240,25 @@ TouchIndex::Pose(const UsdStageRefPtr &stage, UsdTimeCode time,
         }
         mesh.geometry.SetTransform(xforms.GetLocalToWorldTransform(prim));
     }
+}
+
+bool
+TouchIndex::PointsChanged(const SdfPath &path, size_t count, bool varying)
+{
+    for (const std::unique_ptr<TouchMesh> &mesh : _meshes) {
+        if (mesh->path != path) {
+            continue;
+        }
+        if (mesh->pointCount != count) {
+            return false;
+        }
+        mesh->varying = varying;
+        mesh->posed = false;
+        mesh->surface.reset();
+        return true;
+    }
+    // One it does not have: hidden, or a guide.
+    return true;
 }
 
 int

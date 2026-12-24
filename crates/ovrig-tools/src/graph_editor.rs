@@ -738,7 +738,7 @@ impl GraphEditor {
     /// nothing changed does not. An edit the undo history never saw is
     /// picked up within [`STALE_FRAMES`].
     fn refresh_if_stale(&mut self, session: &Session, scene: &mut dyn Scene) {
-        self.age += 1;
+        self.age += u32::from(!session.landing);
         let fresh = self.age < STALE_FRAMES
             && self.seen.as_ref().is_some_and(|(items, changes, layer)| {
                 items == session.selection.items()

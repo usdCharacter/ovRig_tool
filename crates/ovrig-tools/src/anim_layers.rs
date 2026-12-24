@@ -229,22 +229,18 @@ pub fn edit_stack(
             format!("Lower layer {}", name_of(scene, l.layer)),
         ),
     };
-    commit(scene, session, target, edit, label)
+    commit(session, target, edit, label);
+    Ok(())
 }
 
-fn commit(
-    scene: &mut dyn Scene,
-    session: &mut Session,
-    target: PathId,
-    edit: AnimLayerEdit,
-    label: String,
-) -> Result<()> {
-    scene.apply(&Transaction {
-        label: label.clone(),
-        commands: vec![Command::AnimLayer { target, edit }],
-    })?;
-    session.history.record(label);
-    Ok(())
+fn commit(session: &mut Session, target: PathId, edit: AnimLayerEdit, label: String) {
+    session.commit(
+        Transaction {
+            label,
+            commands: vec![Command::AnimLayer { target, edit }],
+        },
+        false,
+    );
 }
 
 /// Makes a layer the one keys go to, as one undo step.
@@ -253,7 +249,8 @@ pub fn set_active(scene: &mut dyn Scene, session: &mut Session, layer: &AnimLaye
         return Ok(());
     }
     let label = format!("Active layer {}", name_of(scene, layer.layer));
-    commit(scene, session, layer.layer, AnimLayerEdit::Activate, label)
+    commit(session, layer.layer, AnimLayerEdit::Activate, label);
+    Ok(())
 }
 
 /// Flips a layer's blend as one undo step.
@@ -263,13 +260,8 @@ pub fn flip_blend(scene: &mut dyn Scene, session: &mut Session, layer: &AnimLaye
         AnimBlend::Combine => AnimBlend::Replace,
     };
     let label = format!("{:?} layer {}", blend, name_of(scene, layer.layer));
-    commit(
-        scene,
-        session,
-        layer.layer,
-        AnimLayerEdit::Blend(blend),
-        label,
-    )
+    commit(session, layer.layer, AnimLayerEdit::Blend(blend), label);
+    Ok(())
 }
 
 /// Whether a layer's movers play: a muted layer is off, and while any
@@ -305,7 +297,8 @@ pub fn next_color(scene: &mut dyn Scene, session: &mut Session, layer: &AnimLaye
     let at = COLORS.iter().position(|c| *c == now).map_or(0, |i| i + 1);
     let label = format!("Colour layer {}", name_of(scene, layer.layer));
     let edit = AnimLayerEdit::Color(COLORS[at % COLORS.len()].to_string());
-    commit(scene, session, layer.layer, edit, label)
+    commit(session, layer.layer, edit, label);
+    Ok(())
 }
 
 /// A property of a prim, by name.
@@ -352,11 +345,7 @@ pub fn set_switch(
         }
     }
     let label = switch.label(on, &name_of(scene, layer.layer));
-    scene.apply(&Transaction {
-        label: label.clone(),
-        commands,
-    })?;
-    session.history.record(label);
+    session.commit(Transaction { label, commands }, false);
     Ok(())
 }
 
@@ -375,15 +364,17 @@ pub fn set_influence(
     } else {
         f64::NAN
     };
-    scene.apply(&Transaction {
-        label: label.clone(),
-        commands: vec![Command::SetValues {
-            attribute,
-            time,
-            values: vec![influence.clamp(0.0, 1.0)],
-        }],
-    })?;
-    session.history.record(label);
+    session.commit(
+        Transaction {
+            label,
+            commands: vec![Command::SetValues {
+                attribute,
+                time,
+                values: vec![influence.clamp(0.0, 1.0)],
+            }],
+        },
+        true,
+    );
     Ok(())
 }
 
@@ -743,7 +734,7 @@ impl Tool for AnimLayers {
         } {
             if let Some(i) = self.active_index() {
                 let label = format!("{verb} layer {}", self.names[i]);
-                commit(ctx.scene, ctx.session, self.stack[i].layer, edit, label)?;
+                commit(ctx.session, self.stack[i].layer, edit, label);
             }
             return Ok(true);
         }
@@ -828,10 +819,12 @@ impl Tool for AnimLayers {
                 let Some(drag) = self.drag.take() else {
                     return Ok(true);
                 };
-                let _ = ctx.scene.set_overrides(&[]);
-                if let Some(layer) = self.stack.get(drag.index).cloned() {
-                    if (drag.value - drag.start).abs() > 1e-9 {
-                        set_influence(ctx.scene, ctx.session, &layer, drag.value)?;
+                // The preview stays up until the edit has landed.
+                let layer = self.stack.get(drag.index).cloned();
+                match layer.filter(|_| (drag.value - drag.start).abs() > 1e-9) {
+                    Some(layer) => set_influence(ctx.scene, ctx.session, &layer, drag.value)?,
+                    None => {
+                        let _ = ctx.scene.set_overrides(&[]);
                     }
                 }
                 Ok(true)
@@ -877,13 +870,7 @@ impl Tool for AnimLayers {
             TextOutcome::Submitted(name) => {
                 self.naming = None;
                 let label = format!("Rename layer {}", name_of(ctx.scene, layer));
-                commit(
-                    ctx.scene,
-                    ctx.session,
-                    layer,
-                    AnimLayerEdit::Rename { name },
-                    label,
-                )?;
+                commit(ctx.session, layer, AnimLayerEdit::Rename { name }, label);
             }
         }
         Ok(true)
@@ -952,6 +939,7 @@ mod tests {
 
     fn drawn(tool: &mut AnimLayers, r: &mut Rig) -> Viewport {
         let mut viewport = Viewport::new(Box::new(NullRenderer::new(800, 600)), 800, 600);
+        ovrig_scene::land_here(&mut r.scene, &mut r.session).unwrap();
         tool.draw(&mut ctx(r), &mut viewport).unwrap();
         viewport
     }
@@ -1187,8 +1175,12 @@ mod tests {
             point: point(left),
         };
         assert!(tool.on_gesture(&mut ctx(&mut r), &end).unwrap());
-        assert_eq!(r.session.history.undo_depth(), 1);
+        assert_eq!(r.session.outbox.len(), 1);
+        // What the drag showed stands until the stage has it.
+        assert!(r.scene.overriding() && r.session.outbox[0].release);
         drawn(&mut tool, &mut r);
+        assert!(!r.scene.overriding());
+        assert_eq!(r.session.history.undo_depth(), 1);
         assert!((tool.stack()[0].influence - 0.75).abs() < 1e-6);
 
         // Escape drops a preview.

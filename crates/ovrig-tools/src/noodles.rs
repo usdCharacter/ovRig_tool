@@ -1284,10 +1284,20 @@ impl Noodles {
             .map(Hit::Wire)
     }
 
+    /// Leaves an edit for the scene to take. The graph stays as the hand
+    /// left it until the stage has it, and is then read again, so an edit
+    /// the scene refuses goes back.
     fn apply(&mut self, ctx: &mut ToolContext<'_>, label: String, commands: Vec<Command>) {
         if commands.is_empty() {
             return;
         }
+        ctx.session.commit(Transaction { label, commands }, false);
+        self.note = None;
+        self.stamp = None;
+    }
+
+    /// Makes an edit here and now, for one whose outcome is needed at once.
+    fn apply_now(&mut self, ctx: &mut ToolContext<'_>, label: String, commands: Vec<Command>) {
         match ctx.scene.apply(&Transaction {
             label: label.clone(),
             commands,
@@ -1543,7 +1553,7 @@ impl Noodles {
             type_name,
         }];
         commands.extend(Self::place_commands(ctx.scene, prim, &path, false, place)?);
-        self.apply(ctx, format!("Create {name}"), commands);
+        self.apply_now(ctx, format!("Create {name}"), commands);
         if self.note.is_none() {
             ctx.session.selection.apply(SelectMode::Replace, &[prim]);
             self.followed = Some(prim);
@@ -2513,7 +2523,7 @@ impl Tool for Noodles {
         if !self.started {
             self.start(ctx);
         }
-        if self.drag.is_none() {
+        if self.drag.is_none() && !ctx.session.unsettled() {
             self.follow(ctx);
             let stamp = (ctx.scene.authored(), self.container);
             if self.stamp != Some(stamp) {
@@ -2674,6 +2684,7 @@ mod tests {
         fn draw(&mut self) {
             self.viewport.editor_overlay.clear();
             self.viewport.claims.clear();
+            ovrig_scene::land_here(&mut self.scene, &mut self.session).unwrap();
             self.tool
                 .draw(
                     &mut ToolContext {

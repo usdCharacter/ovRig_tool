@@ -26,7 +26,7 @@
 //! removed by the composition arcs tool.
 
 use crate::{Tool, ToolContext, ToolInfo};
-use ovrig_core::{Command, Commit, Panel, Session, TextOpen, Transaction, WorkspaceId};
+use ovrig_core::{Command, Panel, Session, TextOpen, Transaction, WorkspaceId};
 use ovrig_input::Gesture;
 use ovrig_overlay::{grip, layers, theme, MenuItem};
 use ovrig_types::draw::DrawList;
@@ -483,8 +483,8 @@ impl LayerOpinions {
             }
             Action::Clear => {
                 if let (Some(prim), Some(layer)) = (self.prim, opinion.layer) {
-                    ctx.session.outbox.push(Commit {
-                        transaction: Transaction {
+                    ctx.session.commit(
+                        Transaction {
                             label: label(&opinion),
                             commands: vec![Command::ClearOpinion {
                                 layer: layer as u32,
@@ -493,23 +493,23 @@ impl LayerOpinions {
                                 key: opinion.key.clone(),
                             }],
                         },
-                        release: false,
-                    });
+                        false,
+                    );
                     self.picked = None;
                 }
             }
             Action::RemoveSpec => {
                 if let (Some(prim), Some(layer)) = (self.prim, opinion.layer) {
-                    ctx.session.outbox.push(Commit {
-                        transaction: Transaction {
+                    ctx.session.commit(
+                        Transaction {
                             label: spec_label(&self.name, &opinion),
                             commands: vec![Command::RemovePrimSpec {
                                 layer: layer as u32,
                                 prim,
                             }],
                         },
-                        release: false,
-                    });
+                        false,
+                    );
                     self.picked = None;
                 }
             }
@@ -935,7 +935,7 @@ impl Tool for LayerOpinions {
         let authored = ctx.scene.authored()
             + ctx.session.structure_epoch
             + (u64::from(ctx.session.edit_target) << 40);
-        self.read.2 += 1;
+        self.read.2 += u32::from(!ctx.session.landing);
         if self.read.0 != lead || self.read.1 != authored || self.read.2 >= READ_EVERY {
             self.read = (lead, authored, 0);
             self.refresh(ctx);

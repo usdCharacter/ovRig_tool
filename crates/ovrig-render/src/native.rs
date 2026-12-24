@@ -4,6 +4,7 @@
 use crate::raster::{self, Image, LayerScratch};
 use crate::{
     Backend, Mode, NativeWindow, PickHit, PickTicket, PresentApi, PresentOptions, Renderer,
+    ValueWrite,
 };
 use ovrig_sys as sys;
 use ovrig_types::draw::DrawList;
@@ -345,6 +346,67 @@ impl Renderer for NativeRenderer {
                 )
             },
             "write_xforms",
+        )
+    }
+
+    fn write_values(&mut self, values: &[ValueWrite<'_>]) -> Result<Vec<bool>> {
+        let texts: Vec<Vec<sys::ovrig_str_t>> = values
+            .iter()
+            .map(|v| {
+                v.texts
+                    .iter()
+                    .map(|t| sys::ovrig_str_t::borrowed(t))
+                    .collect()
+            })
+            .collect();
+        let raw: Vec<sys::ovrig_value_write_t> = values
+            .iter()
+            .zip(&texts)
+            .map(|(v, texts)| sys::ovrig_value_write_t {
+                prim: v.prim.0,
+                name: sys::ovrig_str_t::borrowed(v.name),
+                type_name: sys::ovrig_str_t::borrowed(v.type_name),
+                numbers: v.numbers.as_ptr(),
+                number_count: v.numbers.len() as u64,
+                texts: texts.as_ptr(),
+                text_count: texts.len() as u32,
+            })
+            .collect();
+        let mut shown = vec![false; values.len()];
+        // SAFETY: every array and text outlives the call, which copies what
+        // it keeps, and `shown` has a place for each value.
+        check(
+            unsafe {
+                sys::ovrig_render_write_values(
+                    self.raw,
+                    raw.as_ptr(),
+                    raw.len() as u32,
+                    shown.as_mut_ptr(),
+                )
+            },
+            "write_values",
+        )?;
+        Ok(shown)
+    }
+
+    fn release_values(&mut self, values: &[(PathId, &str)]) -> Result<()> {
+        let raw: Vec<sys::ovrig_value_write_t> = values
+            .iter()
+            .map(|(prim, name)| sys::ovrig_value_write_t {
+                prim: prim.0,
+                name: sys::ovrig_str_t::borrowed(name),
+                type_name: sys::ovrig_str_t::borrowed(""),
+                numbers: std::ptr::null(),
+                number_count: 0,
+                texts: std::ptr::null(),
+                text_count: 0,
+            })
+            .collect();
+        // SAFETY: the array and its texts outlive the call; the empty arrays
+        // have no elements to read.
+        check(
+            unsafe { sys::ovrig_render_release_values(self.raw, raw.as_ptr(), raw.len() as u32) },
+            "release_values",
         )
     }
 
