@@ -5039,6 +5039,8 @@ ovrig_scene_frame_states(ovrig_scene_t *scene, double start, double step,
     return OVRIG_OK;
 }
 
+} // extern "C"
+
 namespace {
 
 // The evaluators have to stand at the stage as it is, and a pose held over it
@@ -5063,6 +5065,8 @@ Evaluators(ovrig_scene_t *scene)
 }
 
 } // namespace
+
+extern "C" {
 
 ovrig_status_t
 ovrig_scene_warm(ovrig_scene_t *scene, double start, double end,
