@@ -64,7 +64,7 @@ reads every `Cargo.toml` and fails on any other edge.
 | `ovrig-sys` | Raw `extern "C"` declarations for the seven C headers, and the system clipboard's text (`clipboard`, the Win32 calls on Windows and nothing elsewhere), which `ovrig-render` passes on so tools reach it. Links the C++ libraries when `OVRIG_NATIVE_LIB_DIR` is set. `unsafe` is allowed only here and in the `native.rs` of `ovrig-scene`, `ovrig-render`, `ovrig-deform`, `ovrig-graph`, `ovrig-storage` and `ovrig-live`, which wrap these calls in safe types. | `ovrig-types` |
 | `ovrig-core` | Session state: time, selection, edit target, commands and the undo stack's Rust side, the change bus. | `ovrig-types` |
 | `ovrig-input` | Pointer samples from mouse, pen, eraser and touch; gesture recognizers; hotkeys and the input map. | `ovrig-types` |
-| `ovrig-overlay` | The in-viewport UI system: marking menus, context menus, HUDs, full-viewport editor overlays, hit testing, layout and the overlay draw list; the multi-line text widget (`code`) and the usda lexer that colours it (`usda`). | `ovrig-types`, `ovrig-input` |
+| `ovrig-overlay` | The in-viewport UI system: marking menus, context menus, HUDs, full-viewport editor overlays, hit testing, layout and the overlay draw list; the multi-line text widget (`code`) and the usda lexer that colours it (`usda`); the pen in-viewport panels are drawn with (`ink`), the gear of a drag (`feel`) and the brush widgets (`studio`). | `ovrig-types`, `ovrig-input` |
 | `ovrig-scene` | The `Scene` trait, its native implementation over `ovrigScene` and a null implementation. | `ovrig-types`, `ovrig-core`, `ovrig-sys` |
 | `ovrig-render` | The `Renderer` trait, its native implementation over `ovrigRender`, a null implementation, and the CPU compositor (`raster`) the null renderer draws its frame with. | `ovrig-types`, `ovrig-sys` |
 | `ovrig-deform` | Safe wrapper over `ovrigDeform`. | `ovrig-types`, `ovrig-sys` |
@@ -658,6 +658,21 @@ picker button, adds its rectangle to `Viewport::claims` while drawing. Taps and
 drags that start in a claim go to the tools instead of the viewport's pick and
 navigation, so a middle-drag on a picker tab fades it rather than panning;
 everywhere else the viewport keeps them.
+
+## The brush widgets
+
+`ovrig_overlay::studio` holds what a brush tool shows: the bead by the free
+hand (size, strength and three held-or-tapped buttons), the strip along the
+bottom (a shape and its scrubber, or a joint and its wiggle ball), the brush
+ring, the weight numbers and the notice of a refusal. No tool uses them yet.
+Each is told its state every frame, draws into the draw list and answers a
+touch with an event; none sees the scene or does a brush's sums. Hands are
+told apart by device and contact, a cancelled touch answers `Undone` or
+nothing, and `Stage` carries the pane, the hand, the stroke and reduced motion.
+
+    cargo run --release -p ovrig-viewport --example studio_shots -- <folder>
+
+draws every state over a dark and a bright scene and times building them.
 
 ## The rigging menu
 
