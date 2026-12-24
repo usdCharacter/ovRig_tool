@@ -2384,6 +2384,12 @@ typedef struct ovrig_brush_t {
     /* OVRIG_SCULPT_INFLUENCE: a point's other influences take up what it
      * gains or loses, so its weights sum to one. */
     bool normalise;
+    /* OVRIG_SCULPT_INFLUENCE with normalise: the brushes that even out do
+     * so to every influence a point has, and not to the one alone. */
+    bool all_influences;
+    /* OVRIG_SCULPT_INFLUENCE: the influences whose weights are to stay. */
+    const uint32_t *locked;
+    uint32_t locked_count;
 } ovrig_brush_t;
 
 typedef struct ovrig_brush_sample_t {
@@ -2408,7 +2414,9 @@ typedef struct ovrig_sculpt_change_t {
 } ovrig_sculpt_change_t;
 
 /* A finished stroke as plain data, for ovrig_edit_sculpt: each point it
- * changed, ascending, and its value as authored before and after. */
+ * changed, ascending, and its value as authored before and after. A stroke
+ * on an influence with normalise also has the points' whole rows, `slots`
+ * influences and weights each, which are what lands. */
 typedef struct ovrig_stroke_t {
     ovrig_sculpt_desc_t target;
     uint32_t point_count; /* the mesh's */
@@ -2420,6 +2428,13 @@ typedef struct ovrig_stroke_t {
     /* What the kernels say of it. */
     uint32_t dabs, reached, masked, locked, unnormalized;
     double seconds;
+    uint32_t slots; /* 0 with no rows */
+    const int32_t *row_influences_before;
+    const float *row_weights_before;
+    const int32_t *row_influences_after;
+    const float *row_weights_after;
+    const uint32_t *locks; /* the brush's */
+    uint32_t lock_count;
 } ovrig_stroke_t;
 
 /* Begins a stroke. Refused with a reason, and no stroke begun, for a brush

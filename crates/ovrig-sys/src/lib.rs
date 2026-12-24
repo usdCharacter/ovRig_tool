@@ -977,6 +977,9 @@ pub struct ovrig_brush_t {
     pub end_value: f32,
     pub accumulate: bool,
     pub normalise: bool,
+    pub all_influences: bool,
+    pub locked: *const u32,
+    pub locked_count: u32,
 }
 
 /// `ovrig_brush_sample_t`.
@@ -1018,6 +1021,13 @@ pub struct ovrig_stroke_t {
     pub locked: u32,
     pub unnormalized: u32,
     pub seconds: f64,
+    pub slots: u32,
+    pub row_influences_before: *const i32,
+    pub row_weights_before: *const f32,
+    pub row_influences_after: *const i32,
+    pub row_weights_after: *const f32,
+    pub locks: *const u32,
+    pub lock_count: u32,
 }
 
 /// `ovrig_sculpt_result_t`.

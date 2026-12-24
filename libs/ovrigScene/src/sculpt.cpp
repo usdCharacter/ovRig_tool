@@ -115,6 +115,7 @@ struct ovrig_sculpt {
     rigExec::RigExecPointStroke points;
     rigExec::RigExecWeightStroke weights;
     bool normalise = false;
+    std::vector<uint32_t> locks;
     // Whether the weight stroke is over the table, and not the field alone.
     bool overTable = false;
 
@@ -854,8 +855,31 @@ ovrig_sculpt_begin(ovrig_sculpt_t *sculpt, const ovrig_brush_t *brush)
     with.endValue = brush->end_value;
     with.accumulate = brush->accumulate;
     with.iterations = iterations;
-    const bool overTable =
-        sculpt->desc.target == OVRIG_SCULPT_INFLUENCE && brush->normalise;
+    with.allInfluences = brush->all_influences;
+    const bool influence = sculpt->desc.target == OVRIG_SCULPT_INFLUENCE;
+    const bool overTable = influence && brush->normalise;
+    std::vector<uint8_t> locked;
+    if (influence && brush->locked_count) {
+        if (!brush->locked) {
+            return refuse("no locks");
+        }
+        locked.resize(size_t(sculpt->table.influenceCount));
+        for (uint32_t i = 0; i < brush->locked_count; ++i) {
+            if (brush->locked[i] >= locked.size()) {
+                return refuse("no influence " +
+                              std::to_string(brush->locked[i]) + " to lock");
+            }
+            locked[brush->locked[i]] = 1;
+        }
+        if (!overTable && locked[sculpt->desc.index]) {
+            return refuse("the influence is locked");
+        }
+    }
+    if (influence) {
+        sculpt->table.locked = std::move(locked);
+        sculpt->locks.assign(brush->locked,
+                             brush->locked + brush->locked_count);
+    }
     const bool began =
         overTable
             ? sculpt->weights.Begin(sculpt->surface.get(), &sculpt->table,
@@ -913,6 +937,7 @@ ovrig_sculpt_end(ovrig_sculpt_t *sculpt, ovrig_stroke_t *out_stroke,
     ovrig_sculpt_change_t change{};
     sculpt->outBefore.clear();
     sculpt->outAfter.clear();
+    ovrig_stroke_t rows{};
     rigExec::RigExecStrokeReport report;
     if (sculpt->OfPoints()) {
         const rigExec::RigExecSculptDeltas moved = sculpt->points.End();
@@ -965,8 +990,17 @@ ovrig_sculpt_end(ovrig_sculpt_t *sculpt, ovrig_stroke_t *out_stroke,
         change = sculpt->Tell(done);
         sculpt->outAfter = sculpt->outValues;
         sculpt->strayed = sculpt->strayed || !done.indices.empty();
+        if (sculpt->overTable) {
+            rows.slots = uint32_t(size);
+            rows.row_influences_before = done.oldSkinIndices.data();
+            rows.row_weights_before = done.oldWeights.data();
+            rows.row_influences_after = done.skinIndices.data();
+            rows.row_weights_after = done.weights.data();
+            rows.locks = sculpt->locks.data();
+            rows.lock_count = uint32_t(sculpt->locks.size());
+        }
     }
-    *out_stroke = ovrig_stroke_t{};
+    *out_stroke = rows;
     out_stroke->target = sculpt->desc;
     out_stroke->point_count = uint32_t(sculpt->surface->PointCount());
     out_stroke->indices = sculpt->outIndices.data();

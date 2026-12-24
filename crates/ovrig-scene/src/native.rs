@@ -16,10 +16,10 @@ use ovrig_types::{
     PickerButton, PickerButtonKind, PickerPanel, Pose, PoseInterpolator, PoseReader, PoseType,
     PrimInfo, Primvar, ProfileOp, ProfileReport, ProfileScope, PropertyInfo, Result, Rgba, RigRole,
     RootAssets, SculptChange, SculptHit, SculptInfo, SculptNews, SculptResult, SculptStroke,
-    SculptTarget, SkinLayout, SkinRows, SpaceSwitch, StackArc, StackOpinion, Status, Subset,
-    SubsetEdit, SubsetElement, SurfaceReach, Tangent, TextError, TextLayer, TimeRange, TouchFace,
-    TouchHit, TouchMesh, TouchRegion, ValueInfo, ValueSource, Vec2, WeightEdit, WeightKind,
-    WeightNode, ABI_VERSION,
+    SculptTarget, SkinLayout, SkinRows, SpaceSwitch, StackArc, StackOpinion, Status, StrokeRows,
+    Subset, SubsetEdit, SubsetElement, SurfaceReach, Tangent, TextError, TextLayer, TimeRange,
+    TouchFace, TouchHit, TouchMesh, TouchRegion, ValueInfo, ValueSource, Vec2, WeightEdit,
+    WeightKind, WeightNode, ABI_VERSION,
 };
 use std::collections::BTreeSet;
 
@@ -1221,6 +1221,16 @@ impl NativeScene {
                         "a stroke needs a value before and after for each point",
                     ));
                 }
+                let none = StrokeRows::default();
+                let rows = stroke.rows.as_ref().unwrap_or(&none);
+                let cells = stroke.points.len() * rows.slots as usize;
+                let whole = |(i, w): &(Vec<i32>, Vec<f32>)| i.len() == cells && w.len() == cells;
+                if !whole(&rows.before) || !whole(&rows.after) {
+                    return Err(Error::new(
+                        Status::InvalidArgument,
+                        "a stroke needs a whole row before and after for each point",
+                    ));
+                }
                 let raw = sys::ovrig_stroke_t {
                     target: sculpt_desc(&stroke.target),
                     point_count: stroke.point_count,
@@ -1235,6 +1245,13 @@ impl NativeScene {
                     locked: 0,
                     unnormalized: 0,
                     seconds: stroke.seconds,
+                    slots: rows.slots,
+                    row_influences_before: rows.before.0.as_ptr(),
+                    row_weights_before: rows.before.1.as_ptr(),
+                    row_influences_after: rows.after.0.as_ptr(),
+                    row_weights_after: rows.after.1.as_ptr(),
+                    locks: rows.locked.as_ptr(),
+                    lock_count: count(rows.locked.len(), "locks")?,
                 };
                 // SAFETY: as above; the arrays hold count entries of the
                 // target's numbers and are borrowed for the call, which
@@ -1648,8 +1665,12 @@ impl Sculpt for NativeSculpt {
             end_value: brush.end_value,
             accumulate: brush.accumulate,
             normalise: brush.normalise,
+            all_influences: brush.all_influences,
+            locked: brush.locked.as_ptr(),
+            locked_count: count(brush.locked.len(), "locks")?,
         };
-        // SAFETY: the brush and its curve are borrowed for the call.
+        // SAFETY: the brush, its curve and its locks are borrowed for the
+        // call.
         check(unsafe { sys::ovrig_sculpt_begin(self.raw, &raw) }, "sculpt")
     }
 
@@ -1697,6 +1718,13 @@ impl Sculpt for NativeSculpt {
             locked: 0,
             unnormalized: 0,
             seconds: 0.0,
+            slots: 0,
+            row_influences_before: std::ptr::null(),
+            row_weights_before: std::ptr::null(),
+            row_influences_after: std::ptr::null(),
+            row_weights_after: std::ptr::null(),
+            locks: std::ptr::null(),
+            lock_count: 0,
         };
         let mut change = NO_CHANGE;
         // SAFETY: both outlive the call.
@@ -1705,8 +1733,10 @@ impl Sculpt for NativeSculpt {
             "sculpt",
         )?;
         let (n, numbers) = (raw.count as usize, raw.count as usize * self.parts());
+        let cells = n * raw.slots as usize;
         // SAFETY: the call lent count points and their values before and
-        // after, which are copied before the object is called again.
+        // after, and with slots a row of that many each, which are copied
+        // before the object is called again.
         let stroke = unsafe {
             SculptStroke {
                 target: self.target,
@@ -1715,6 +1745,18 @@ impl Sculpt for NativeSculpt {
                 before: lent(raw.before, numbers).to_vec(),
                 after: lent(raw.after, numbers).to_vec(),
                 normalise: raw.normalise,
+                rows: (raw.slots > 0).then(|| StrokeRows {
+                    slots: raw.slots,
+                    before: (
+                        lent(raw.row_influences_before, cells).to_vec(),
+                        lent(raw.row_weights_before, cells).to_vec(),
+                    ),
+                    after: (
+                        lent(raw.row_influences_after, cells).to_vec(),
+                        lent(raw.row_weights_after, cells).to_vec(),
+                    ),
+                    locked: lent(raw.locks, raw.lock_count as usize).to_vec(),
+                }),
                 dabs: raw.dabs,
                 seconds: raw.seconds,
             }

@@ -1,6 +1,9 @@
 // Weight composites -- see weights.h.
 #include "weights.h"
 
+#include "rigExecMath/skinTable.h"
+#include "rigExecMath/weightOps.h"
+
 #include "pxr/base/gf/matrix4d.h"
 #include "pxr/base/tf/stringUtils.h"
 #include "pxr/base/tf/token.h"
@@ -793,8 +796,203 @@ EditSkinTable(SkinTable *table, size_t influenceCount, const SkinEdit &edit,
     return true;
 }
 
+namespace {
+
+// A row as each influence it has any weight of, once, in order.
+using Row = std::vector<std::pair<int, float>>;
+
+Row
+ReadRow(const int *indices, const float *weights, size_t size)
+{
+    Row row;
+    for (size_t k = 0; k < size; ++k) {
+        if (weights[k] > 0.0f) {
+            row.emplace_back(indices[k], weights[k]);
+        }
+    }
+    std::stable_sort(
+        row.begin(), row.end(),
+        [](const auto &a, const auto &b) { return a.first < b.first; });
+    size_t kept = 0;
+    for (size_t k = 1; k < row.size(); ++k) {
+        if (row[k].first == row[kept].first) {
+            row[kept].second += row[k].second;
+        } else {
+            row[++kept] = row[k];
+        }
+    }
+    row.resize(row.empty() ? 0 : kept + 1);
+    return row;
+}
+
+float
+WeightIn(const Row &row, int influence)
+{
+    for (const auto &[index, weight] : row) {
+        if (index == influence) {
+            return weight;
+        }
+    }
+    return 0.0f;
+}
+
+} // namespace
+
 bool
-ApplySkinEdit(const UsdPrim &mover, const SkinEdit &edit, std::string *why)
+LandSkinRows(SkinTable *table, size_t influenceCount, const SkinEdit &edit,
+             SkinLanding *landing, std::string *why)
+{
+    const SkinRows &rows = edit.rows;
+    const size_t slots = size_t(std::max(rows.size, 0));
+    const size_t numbers = edit.points.size() * slots;
+    if (!slots || rows.beforeIndices.size() != numbers ||
+        rows.beforeWeights.size() != numbers ||
+        rows.afterIndices.size() != numbers ||
+        rows.afterWeights.size() != numbers) {
+        *why = "a whole row is needed for each point";
+        return false;
+    }
+    if (table->indices.empty()) {
+        table->size = 1;
+        table->indices.assign(edit.pointCount, 0);
+        table->weights.assign(edit.pointCount, 0.0f);
+    }
+    const size_t size = size_t(table->size);
+    const size_t count = table->indices.size() / size;
+    // What each point is to have; and those of them something else has
+    // changed, in a table of their own for the kernels to normalise.
+    std::vector<Row> wanted(edit.points.size());
+    std::vector<size_t> rebased;
+    rigExec::RigExecSkinTable moved;
+    moved.influenceCount = int(influenceCount);
+    moved.elementSize = int(size + 2 * slots);
+    moved.locked.assign(influenceCount, 0);
+    for (const uint32_t influence : rows.locked) {
+        if (influence < influenceCount) {
+            moved.locked[influence] = 1;
+        }
+    }
+    std::vector<char> skip(edit.points.size(), 0);
+    for (size_t e = 0; e < edit.points.size(); ++e) {
+        if (edit.points[e] >= count) {
+            *why = "it has no point " + std::to_string(edit.points[e]);
+            return false;
+        }
+        for (size_t k = e * slots; k < (e + 1) * slots; ++k) {
+            if (size_t(rows.afterIndices[k]) >= influenceCount ||
+                size_t(rows.beforeIndices[k]) >= influenceCount) {
+                *why = "it has other influences than the stroke was made on";
+                return false;
+            }
+            skip[e] = skip[e] || !std::isfinite(rows.afterWeights[k]) ||
+                      !std::isfinite(rows.beforeWeights[k]);
+        }
+        if (skip[e]) {
+            ++landing->skipped;
+            continue;
+        }
+        const size_t at = size_t(edit.points[e]) * size;
+        const Row now = ReadRow(table->indices.cdata() + at,
+                                table->weights.cdata() + at, size);
+        const Row before = ReadRow(rows.beforeIndices.data() + e * slots,
+                                   rows.beforeWeights.data() + e * slots, slots);
+        const Row after = ReadRow(rows.afterIndices.data() + e * slots,
+                                  rows.afterWeights.data() + e * slots, slots);
+        if (now == before) {
+            wanted[e] = after;
+            continue;
+        }
+        Row to = now;
+        const auto add = [&](int influence, float by) {
+            for (auto &[index, weight] : to) {
+                if (index == influence) {
+                    weight = Unit(weight + by);
+                    return;
+                }
+            }
+            to.emplace_back(influence, Unit(by));
+        };
+        for (const auto &[influence, weight] : after) {
+            add(influence, weight - WeightIn(before, influence));
+        }
+        for (const auto &[influence, weight] : before) {
+            if (WeightIn(after, influence) == 0.0f) {
+                add(influence, -weight);
+            }
+        }
+        rebased.push_back(e);
+        to.resize(size_t(moved.elementSize));
+        for (const auto &[influence, weight] : to) {
+            moved.indices.push_back(influence);
+            moved.weights.push_back(weight);
+        }
+    }
+    if (!rebased.empty() && edit.normalise &&
+        !rigExec::RigExecNormalizeWeights(&moved)) {
+        *why = "its rows cannot be normalised";
+        return false;
+    }
+    for (size_t i = 0; i < rebased.size(); ++i) {
+        const size_t wide = size_t(moved.elementSize);
+        wanted[rebased[i]] = ReadRow(moved.indices.data() + i * wide,
+                                     moved.weights.data() + i * wide, wide);
+    }
+    landing->rebased = uint32_t(rebased.size());
+    size_t wide = size;
+    for (const Row &row : wanted) {
+        wide = std::max(wide, row.size());
+    }
+    if (wide > size) {
+        VtIntArray indices(count * wide, 0);
+        VtFloatArray weights(count * wide, 0.0f);
+        int *const toIndices = indices.data();
+        float *const toWeights = weights.data();
+        for (size_t p = 0; p < count; ++p) {
+            std::copy_n(table->indices.cdata() + p * size, size,
+                        toIndices + p * wide);
+            std::copy_n(table->weights.cdata() + p * size, size,
+                        toWeights + p * wide);
+        }
+        table->indices = indices;
+        table->weights = weights;
+        table->size = int(wide);
+    }
+    int *const indices = table->indices.data();
+    float *const weights = table->weights.data();
+    for (size_t e = 0; e < wanted.size(); ++e) {
+        if (skip[e]) {
+            continue;
+        }
+        ++landing->touched;
+        int *const index = indices + size_t(edit.points[e]) * wide;
+        float *const weight = weights + size_t(edit.points[e]) * wide;
+        // An influence keeps the slot it has.
+        Row left = wanted[e];
+        for (size_t k = 0; k < wide; ++k) {
+            const auto it = std::find_if(
+                left.begin(), left.end(), [&](const auto &entry) {
+                    return entry.first == index[k] && weight[k] > 0.0f;
+                });
+            weight[k] = it == left.end() ? 0.0f : it->second;
+            if (it != left.end()) {
+                left.erase(it);
+            }
+        }
+        size_t k = 0;
+        for (const auto &[influence, value] : left) {
+            while (weight[k] > 0.0f) {
+                ++k;
+            }
+            index[k] = influence;
+            weight[k] = value;
+        }
+    }
+    return true;
+}
+
+bool
+ApplySkinEdit(const UsdPrim &mover, const SkinEdit &edit, std::string *why,
+              SkinLanding *landing)
 {
     const Tokens &t = T();
     const std::string name = mover.GetName().GetString();
@@ -817,7 +1015,10 @@ ApplySkinEdit(const UsdPrim &mover, const SkinEdit &edit, std::string *why)
         return false;
     }
     const SkinTable before = table;
-    if (!EditSkinTable(&table, SkinInfluenceCount(mover), edit, why)) {
+    const size_t influences = SkinInfluenceCount(mover);
+    SkinLanding landed;
+    if (!(edit.rows.size ? LandSkinRows(&table, influences, edit, &landed, why)
+                         : EditSkinTable(&table, influences, edit, why))) {
         *why = name + ": " + *why;
         return false;
     }
@@ -833,6 +1034,32 @@ ApplySkinEdit(const UsdPrim &mover, const SkinEdit &edit, std::string *why)
     }
     if (!ok) {
         *why = "could not author " + name + "'s joint weights";
+    }
+    if (landing) {
+        // What the stage now says, against what it was to: a layer over the
+        // edit target's shows here.
+        SkinTable now;
+        if (ok && ReadSkinTable(mover, &now) &&
+            now.indices.size() / size_t(now.size) ==
+                table.indices.size() / size_t(table.size)) {
+            const auto row = [](const SkinTable &from, uint32_t point) {
+                const size_t size = size_t(from.size);
+                return ReadRow(from.indices.cdata() + point * size,
+                               from.weights.cdata() + point * size, size);
+            };
+            for (const uint32_t point : edit.points) {
+                const Row is = row(now, point), meant = row(table, point);
+                for (const Row *either : {&is, &meant}) {
+                    for (const auto &entry : *either) {
+                        landed.maxError = std::max(
+                            landed.maxError,
+                            std::abs(double(WeightIn(is, entry.first)) -
+                                     double(WeightIn(meant, entry.first))));
+                    }
+                }
+            }
+        }
+        *landing = landed;
     }
     return ok;
 }
