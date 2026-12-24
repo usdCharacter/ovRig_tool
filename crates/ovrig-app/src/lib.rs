@@ -1162,6 +1162,7 @@ impl App {
         match hold {
             ovrig_input::Hold::StepSnap => self.session.holds.step = down,
             ovrig_input::Hold::GridSnap => self.session.holds.grid = down,
+            ovrig_input::Hold::Pick => self.session.holds.pick = down,
         }
     }
 

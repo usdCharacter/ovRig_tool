@@ -460,13 +460,15 @@ pub enum PlaybackRate {
 }
 
 /// Keys that change a drag for as long as they are held, as the usdview
-/// plugin's did: J snaps to steps and X to the world grid.
+/// plugin's did: J snaps to steps and X to the world grid. D is a brush's.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Holds {
     /// Step snap (J).
     pub step: bool,
     /// Grid snap (X).
     pub grid: bool,
+    /// A tap picks what a brush works on, and does not paint (D).
+    pub pick: bool,
 }
 
 /// What the File menu asks of the app, which owns the scene and the

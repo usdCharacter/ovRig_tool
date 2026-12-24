@@ -632,6 +632,8 @@ pub enum Hold {
     StepSnap,
     /// Moves snap to the world grid.
     GridSnap,
+    /// A tap picks what a brush works on, and does not paint.
+    Pick,
 }
 
 /// A key with modifiers, as the shell reports it.
@@ -776,6 +778,28 @@ impl Default for InputMap {
             }
             keys.insert(KeyChord::plain(keys_of[1]), Action::Tool(command.into()));
         }
+        // The shape studio's brush: [ and ] for its size, and with Shift,
+        // as itself or as the character, for its strength; M mirrors it, V
+        // steps what the mesh shows, and D held picks.
+        for (key, shifted, size, strength) in [
+            ("[", "{", "studio.smaller", "studio.weaker"),
+            ("]", "}", "studio.bigger", "studio.stronger"),
+        ] {
+            keys.insert(KeyChord::plain(key), Action::Tool(size.into()));
+            keys.insert(KeyChord::plain(shifted), Action::Tool(strength.into()));
+            for key in [key, shifted] {
+                keys.insert(
+                    KeyChord {
+                        shift: true,
+                        ..KeyChord::plain(key)
+                    },
+                    Action::Tool(strength.into()),
+                );
+            }
+        }
+        keys.insert(KeyChord::plain("m"), Action::Tool("studio.mirror".into()));
+        keys.insert(KeyChord::plain("v"), Action::Tool("studio.view".into()));
+        keys.insert(KeyChord::plain("d"), Action::Hold(Hold::Pick));
         // The graph editor's: G opens and closes it; while it is open, A
         // frames every curve, I keys them at the current frame and Delete
         // removes the selected keys (F frames them through FrameSelection).
@@ -1103,6 +1127,23 @@ mod tests {
             Some(&Action::Hold(Hold::GridSnap))
         );
         // + is Shift and = on most keyboards.
+        assert_eq!(
+            map.action_for_key(&KeyChord::plain("d")),
+            Some(&Action::Hold(Hold::Pick))
+        );
+        for (chord, command) in [
+            (KeyChord::plain("["), "studio.smaller"),
+            (shifted("["), "studio.weaker"),
+            (shifted("{"), "studio.weaker"),
+            (KeyChord::plain("}"), "studio.stronger"),
+            (KeyChord::plain("v"), "studio.view"),
+            (shifted("v"), "view.cube"),
+        ] {
+            assert_eq!(
+                map.action_for_key(&chord),
+                Some(&Action::Tool(command.into()))
+            );
+        }
         for chord in [KeyChord::plain("="), shifted("="), shifted("+")] {
             assert_eq!(
                 map.action_for_key(&chord),
