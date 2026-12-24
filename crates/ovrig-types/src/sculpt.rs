@@ -156,6 +156,11 @@ pub struct Brush {
     pub accumulate: bool,
     /// An influence: the point's others take up what it gains or loses.
     pub normalise: bool,
+    /// An influence, with `normalise`: the brushes that even out do so to
+    /// every influence a point has, and not to the one alone.
+    pub all_influences: bool,
+    /// An influence: the ones of its skin whose weights are to stay.
+    pub locked: Vec<u32>,
 }
 
 impl Brush {
@@ -182,6 +187,8 @@ impl Brush {
             end_value: 0.0,
             accumulate: false,
             normalise: true,
+            all_influences: true,
+            locked: Vec::new(),
         }
     }
 }
@@ -243,6 +250,20 @@ impl SkinRows<'_> {
     }
 }
 
+/// The whole rows of a skin's table a stroke changed: `slots` influences
+/// and weights for each of its points.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct StrokeRows {
+    /// Slots a row.
+    pub slots: u32,
+    /// As they were.
+    pub before: (Vec<i32>, Vec<f32>),
+    /// As the stroke left them.
+    pub after: (Vec<i32>, Vec<f32>),
+    /// The influences the stroke kept, and its landing is to.
+    pub locked: Vec<u32>,
+}
+
 /// A finished stroke (`ovrig_stroke_t`): what an edit of the stage is made
 /// of.
 #[derive(Clone, Debug, PartialEq)]
@@ -260,6 +281,9 @@ pub struct SculptStroke {
     pub after: Vec<f32>,
     /// An influence: the point's others take up the difference.
     pub normalise: bool,
+    /// An influence, with `normalise`: the points' rows, which is what
+    /// lands.
+    pub rows: Option<StrokeRows>,
     /// The dabs it was made of.
     pub dabs: u32,
     /// Seconds the brushes worked.

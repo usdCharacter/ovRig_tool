@@ -362,6 +362,7 @@ struct PendingOp {
     ovrig_sculpt_target_t sculpt = OVRIG_SCULPT_POINTS;
     std::vector<float> strokeBefore;
     size_t pointCount = 0;
+    ovrig::SkinRows skinRows;
 };
 
 struct Rig {
@@ -2452,7 +2453,8 @@ ApplyWeight(ovrig_scene &scene, const PendingOp &op,
 // A skin mover's joint weights: the mover's own spec is the change.
 ovrig_status_t
 ApplySkinWeights(ovrig_scene &scene, const PendingOp &op,
-                 const SdfLayerHandle &layer, Change *out)
+                 const SdfLayerHandle &layer, Change *out,
+                 ovrig::SkinLanding *landing = nullptr)
 {
     const UsdPrim mover = scene.stage->GetPrimAtPath(op.path);
     Rig *rig = scene.RigOf(op.path);
@@ -2465,6 +2467,7 @@ ApplySkinWeights(ovrig_scene &scene, const PendingOp &op,
     edit.points = op.points;
     edit.weights.assign(op.values.begin(), op.values.end());
     edit.normalise = op.active;
+    edit.rows = op.skinRows;
     ovrig::WeightEdit measure;
     MoverPoints(scene, *rig, mover, &measure);
     edit.pointCount = measure.pointCount;
@@ -2478,7 +2481,7 @@ ApplySkinWeights(ovrig_scene &scene, const PendingOp &op,
     out->primPath = scene.stage->GetEditTarget().MapToSpecPath(op.path);
     out->primBefore = PrimSnapshot::Take(layer, out->primPath);
     std::string why;
-    if (!ovrig::ApplySkinEdit(mover, edit, &why)) {
+    if (!ovrig::ApplySkinEdit(mover, edit, &why, landing)) {
         return Fail(OVRIG_INVALID_ARGUMENT, "edit: joint weights: " + why);
     }
     if (const ovrig_status_t s = StillEvaluates(scene, rigPath, ran)) {
@@ -2572,6 +2575,16 @@ ApplySculpt(ovrig_scene &scene, const PendingOp &op,
                         " has other points than the stroke was made on");
     }
     ovrig_sculpt_result_t &result = scene.sculptResult;
+    if (op.skinRows.size) {
+        ovrig::SkinLanding landing;
+        const ovrig_status_t s =
+            ApplySkinWeights(scene, op, layer, out, &landing);
+        result.touched = landing.touched;
+        result.skipped = landing.skipped;
+        result.rebased = landing.rebased;
+        result.max_error = landing.maxError;
+        return s;
+    }
     PendingOp write = op;
     write.points.clear();
     write.values.clear();
@@ -8179,6 +8192,26 @@ ovrig_edit_sculpt(ovrig_edit_t *edit, const ovrig_stroke_t *stroke)
     op.points.assign(stroke->indices, stroke->indices + stroke->count);
     op.strokeBefore.assign(stroke->before, stroke->before + numbers);
     op.values.assign(stroke->after, stroke->after + numbers);
+    if (stroke->slots && target.target == OVRIG_SCULPT_INFLUENCE) {
+        if (!stroke->row_influences_before || !stroke->row_weights_before ||
+            !stroke->row_influences_after || !stroke->row_weights_after ||
+            (stroke->lock_count && !stroke->locks)) {
+            return Fail(OVRIG_INVALID_ARGUMENT,
+                        std::string(call) + ": no rows");
+        }
+        const size_t slots = size_t(stroke->count) * stroke->slots;
+        ovrig::SkinRows &rows = op.skinRows;
+        rows.size = int(stroke->slots);
+        rows.beforeIndices.assign(stroke->row_influences_before,
+                                  stroke->row_influences_before + slots);
+        rows.beforeWeights.assign(stroke->row_weights_before,
+                                  stroke->row_weights_before + slots);
+        rows.afterIndices.assign(stroke->row_influences_after,
+                                 stroke->row_influences_after + slots);
+        rows.afterWeights.assign(stroke->row_weights_after,
+                                 stroke->row_weights_after + slots);
+        rows.locked.assign(stroke->locks, stroke->locks + stroke->lock_count);
+    }
     edit->ops.push_back(std::move(op));
     return OVRIG_OK;
 }

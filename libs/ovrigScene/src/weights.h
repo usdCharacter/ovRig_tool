@@ -106,11 +106,30 @@ bool ReadSkinTable(const UsdPrim &mover, SkinTable *out);
 // How many influences the mover names.
 size_t SkinInfluenceCount(const UsdPrim &mover);
 
-// The weight one influence is to have on each of some points.
+// Whole rows a stroke has changed, `size` slots each, one for each of an
+// edit's points, as they were when it began and as it left them.
+struct SkinRows {
+    int size = 0; // 0 for none
+    std::vector<int> beforeIndices, afterIndices;
+    std::vector<float> beforeWeights, afterWeights;
+    std::vector<uint32_t> locked; // the influences it kept
+};
+
+// How a stroke's rows landed.
+struct SkinLanding {
+    uint32_t touched = 0;
+    uint32_t skipped = 0; // for a number that is none
+    uint32_t rebased = 0; // onto a row that had been changed since
+    double maxError = 0.0; // of a weight on the stage from what was meant
+};
+
+// The weight one influence is to have on each of some points, or their
+// whole rows, in which case the influence and the weights are not read.
 struct SkinEdit {
     uint32_t influence = 0;
     std::vector<uint32_t> points;
     std::vector<float> weights;
+    SkinRows rows;
     // Scales a point's other influences so its weights sum to one. Where
     // it has no other, this one takes it whole.
     bool normalise = true;
@@ -124,9 +143,17 @@ struct SkinEdit {
 bool EditSkinTable(SkinTable *table, size_t influenceCount,
                    const SkinEdit &edit, std::string *why);
 
-// Authors the edit on the mover in the stage's edit target.
-bool ApplySkinEdit(const UsdPrim &mover, const SkinEdit &edit,
-                   std::string *why);
+// Puts a stroke's rows in the table. A row that is still what the stroke
+// began from becomes what the stroke made, to the bit; one that is not
+// takes what the stroke added to each influence, and is then normalised
+// around the locked ones if the edit says so.
+bool LandSkinRows(SkinTable *table, size_t influenceCount, const SkinEdit &edit,
+                  SkinLanding *landing, std::string *why);
+
+// Authors the edit on the mover in the stage's edit target. `landing` is of
+// an edit of rows, and may be null.
+bool ApplySkinEdit(const UsdPrim &mover, const SkinEdit &edit, std::string *why,
+                   SkinLanding *landing = nullptr);
 
 } // namespace ovrig
 

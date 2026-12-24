@@ -94,12 +94,14 @@ SheetRig(int n)
            "</Asset/Rig/Root/Mid>]\n}\n"
         << "def RigExecJoint \"Root\"\n{\n    matrix4d rest:space = " << one
         << "\n    def RigExecJoint \"Mid\"\n    {\n"
+        << "        matrix4d rest:space = " << one
+        << "\n    }\n    def RigExecJoint \"Tip\"\n    {\n"
         << "        matrix4d rest:space = " << one << "\n    }\n}\n"
         << "def RigExecSkinMover \"Skin\" (prepend apiSchemas = "
            "[\"RigExecMoverAPI\"])\n{\n"
         << "    uniform int rigExec:elementSize = 2\n"
         << "    rel rigExec:influences = [</Asset/Rig/Root>, "
-           "</Asset/Rig/Root/Mid>] (\n        rigExecReadPhase = "
+           "</Asset/Rig/Root/Mid>, </Asset/Rig/Root/Tip>] (\n        rigExecReadPhase = "
            "\"final\"\n    )\n"
         << "    int[] rigExec:jointIndices = [" << joints.str() << "]\n"
         << "    float[] rigExec:jointWeights = [" << weights.str() << "]\n"
@@ -568,6 +570,96 @@ CheckWeights(ovrig_scene_t *scene)
     ovrig_sculpt_close(sculpt);
 }
 
+// Locks, and landing by whole rows, on a skin of three joints.
+void
+CheckRows(ovrig_scene_t *scene)
+{
+    const ovrig_path_id_t skin = Id(scene, "/Asset/Rig/Skin");
+    const uint32_t middle = 10 * 21 + 10;
+    const auto open = [&](uint32_t influence) {
+        return Ready(scene, Target(OVRIG_SCULPT_INFLUENCE, skin,
+                                   OVRIG_INVALID_PATH_ID, influence));
+    };
+    const auto at = [&](uint32_t influence) {
+        return double(Influence(scene, skin, influence)[middle]);
+    };
+    // A half each for the first two.
+    ovrig_sculpt_t *sculpt = open(1);
+    ovrig_brush_t brush = Brush(OVRIG_BRUSH_ADD, 3.0f);
+    Land(scene, Stroke(sculpt, brush, {At(0, 10, 10)}));
+    Check(at(0) == 0.5 && at(1) == 0.5, "two joints share a point");
+
+    // The first locked: the third takes from the second alone, and no more
+    // than it has.
+    const uint32_t first = 0, none = 9;
+    ovrig_sculpt_aim(sculpt, 2);
+    brush.locked = &first;
+    brush.locked_count = 1;
+    brush.value = 0.9f;
+    ovrig_stroke_t stroke = Stroke(sculpt, brush, {At(0, 10, 10)});
+    Check(stroke.slots > 0 && stroke.lock_count == 1 &&
+              Land(scene, stroke) == OVRIG_OK && at(0) == 0.5 &&
+              Near(at(1), 0.0, 1e-6) && at(2) == 0.5 && Result(scene).max_error == 0.0,
+          "a locked joint keeps its weight, in hand and on the stage");
+    ovrig_scene_undo(scene);
+    Check(at(1) == 0.5 && at(2) == 0.0, "and it is one step to undo");
+
+    // Something else writes the row first: what the stroke added goes on
+    // that, and the lock holds there too.
+    uint32_t changed = 0;
+    ovrig_scene_sculpt_sync(scene, sculpt, &changed);
+    brush.value = 0.2f;
+    stroke = Stroke(sculpt, brush, {At(0, 10, 10)});
+    ovrig_edit_t *edit = nullptr;
+    const float less = 0.4f;
+    ovrig_scene_begin_edit(scene, Str("Other"), &edit);
+    ovrig_edit_skin_weights(edit, skin, 0, &middle, &less, 1, true);
+    ovrig_edit_commit(edit);
+    Check(Land(scene, stroke) == OVRIG_OK && Result(scene).rebased == 1 &&
+              Near(at(0), 0.4, 1e-6) && Near(at(1), 0.4, 1e-6) &&
+              Near(at(2), 0.2, 1e-6),
+          "it lands on what is there, around the lock");
+
+    // Refusals: a joint there is not, and a locked one with rows left open.
+    brush.locked = &none;
+    Check(ovrig_sculpt_begin(sculpt, &brush) != OVRIG_OK,
+          "a lock on no influence is refused");
+    ovrig_sculpt_aim(sculpt, 0);
+    brush.locked = &first;
+    brush.normalise = false;
+    Check(ovrig_sculpt_begin(sculpt, &brush) != OVRIG_OK,
+          "a locked joint is not painted by itself");
+
+    // Every influence evened out at once, as previewed.
+    ovrig_scene_sculpt_sync(scene, sculpt, &changed);
+    brush = Brush(OVRIG_BRUSH_SMOOTH, 3.0f);
+    brush.all_influences = true;
+    stroke = Stroke(sculpt, brush, {At(0, 10, 10), At(0, 11, 10)});
+    ovrig_skin_rows_t rows;
+    Check(stroke.count > 0 && Land(scene, stroke) == OVRIG_OK &&
+              ovrig_sculpt_skin(sculpt, &rows) == OVRIG_OK,
+          "a stroke on all influences lands");
+    bool same = true;
+    for (uint32_t influence = 0; influence < 3; ++influence) {
+        const std::vector<float> landed = Influence(scene, skin, influence);
+        for (uint32_t p = 0; p < rows.point_count; ++p) {
+            float shown = 0.0f;
+            for (uint32_t k = p * rows.slots; k < (p + 1) * rows.slots; ++k) {
+                shown += rows.influences[k] == int32_t(influence)
+                             ? rows.weights[k]
+                             : 0.0f;
+            }
+            same = same && shown == landed[p];
+        }
+    }
+    Check(same && Result(scene).max_error == 0.0,
+          "and every joint has what was shown, to the bit");
+    for (int i = 0; i < 4; ++i) {
+        ovrig_scene_undo(scene);
+    }
+    ovrig_sculpt_close(sculpt);
+}
+
 // What is under a stroke goes away: the mesh, and then the scene.
 void
 CheckGone(ovrig_scene_t *scene)
@@ -713,6 +805,7 @@ main(int argc, char **argv)
     CheckPoints(scene);
     CheckDeformed(scene);
     CheckWeights(scene);
+    CheckRows(scene);
     CheckGone(scene);
     if (gFailures) {
         std::fprintf(stderr, "%d failure(s)\n", gFailures);

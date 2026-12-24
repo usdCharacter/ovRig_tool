@@ -5398,6 +5398,9 @@ impl NullScene {
             SculptTarget::Weights { mover, node } => {
                 self.edit_weight(mover, Some(node), &WeightEdit::Values(whole))?;
             }
+            SculptTarget::Influence { mover, .. } if stroke.rows.is_some() => {
+                result.rebased = self.land_rows(mover, stroke);
+            }
             SculptTarget::Influence { mover, influence } => {
                 let points: Vec<(u32, f32)> = stroke
                     .points
@@ -5416,6 +5419,62 @@ impl NullScene {
             SculptTarget::Shape { .. } => {}
         }
         Ok(result)
+    }
+
+    /// Puts a stroke's rows in a demo skin: as they are where the skin still
+    /// has what the stroke began from, and by what it added elsewhere.
+    /// Answers how many it was elsewhere.
+    fn land_rows(&mut self, mover: PathId, stroke: &SculptStroke) -> u32 {
+        let Some(rows) = &stroke.rows else {
+            return 0;
+        };
+        let many = self.skin_influences(mover).len();
+        let skin = self.skin(mover);
+        // A slot for each influence, which any row fits in.
+        let mut whole = vec![0.0; DEMO_POINTS * many];
+        for (slot, (i, w)) in skin.indices.iter().zip(&skin.weights).enumerate() {
+            whole[slot / skin.size * many + *i as usize] += w;
+        }
+        let mut rebased = 0;
+        let slots = rows.slots as usize;
+        for (n, point) in stroke.points.iter().enumerate() {
+            let spread = |(influences, weights): &(Vec<i32>, Vec<f32>)| {
+                let mut row = vec![0.0; many];
+                for k in n * slots..(n + 1) * slots {
+                    row[influences[k] as usize] += weights[k];
+                }
+                row
+            };
+            let (before, after) = (spread(&rows.before), spread(&rows.after));
+            let now = &mut whole[*point as usize * many..][..many];
+            if *now == *before {
+                now.copy_from_slice(&after);
+                continue;
+            }
+            rebased += 1;
+            for (k, weight) in now.iter_mut().enumerate() {
+                *weight = (*weight + (after[k] - before[k])).clamp(0.0, 1.0);
+            }
+        }
+        // As few slots as hold every row, and no fewer than there were.
+        let fullest = (whole.chunks(many))
+            .map(|row| row.iter().filter(|w| **w > 0.0).count())
+            .max();
+        let size = skin.size.max(fullest.unwrap_or(0));
+        let mut packed = DemoSkin {
+            size,
+            indices: vec![0; DEMO_POINTS * size],
+            weights: vec![0.0; DEMO_POINTS * size],
+        };
+        for (point, row) in whole.chunks(many).enumerate() {
+            let held = row.iter().enumerate().filter(|(_, w)| **w > 0.0);
+            for (k, (influence, weight)) in held.enumerate() {
+                packed.indices[point * size + k] = influence as u32;
+                packed.weights[point * size + k] = *weight;
+            }
+        }
+        self.skins.insert(mover, packed);
+        rebased
     }
 
     /// Whether a prim is one of the demo's meshes.
@@ -6887,6 +6946,24 @@ mod tests {
         assert_eq!(hand.target(), target(0));
         let sculpt = hand.ready().unwrap();
         assert_eq!(sculpt.values()[3], 1.0 - 3.0 / 7.0);
+        // With the other locked this one can have what that leaves, which
+        // it has: nothing changes, and nothing lands.
+        let locked = Brush {
+            locked: vec![1],
+            ..Brush::new(BrushKind::Add, 0.5)
+        };
+        sculpt.begin(&locked).unwrap();
+        sculpt.dab(&[sample(3.0, 0.0, 0.0)]).unwrap();
+        assert_eq!(sculpt.end().unwrap().0.points, []);
+        // A stroke lands as whole rows, over what is there.
+        sculpt.begin(&Brush::new(BrushKind::Add, 0.5)).unwrap();
+        sculpt.dab(&[sample(3.0, 0.0, 0.0)]).unwrap();
+        let (stroke, _) = sculpt.end().unwrap();
+        assert_eq!(stroke.rows.as_ref().unwrap().before.1.len(), 2);
+        land_one(&mut scene, stroke).unwrap();
+        assert_eq!(scene.skin_weights(mover, 0).unwrap()[3], 1.0);
+        assert_eq!(scene.skin_weights(mover, 1).unwrap()[3], 0.0);
+        assert_eq!(scene.sculpt_result().unwrap().rebased, 0);
     }
 
     #[test]

@@ -2568,7 +2568,7 @@ mod sculpt;
 mod value;
 pub use sculpt::{
     Brush, BrushDistance, BrushKind, BrushSample, SculptChange, SculptHit, SculptInfo, SculptNews,
-    SculptResult, SculptStroke, SculptTarget, SkinRows,
+    SculptResult, SculptStroke, SculptTarget, SkinRows, StrokeRows,
 };
 pub use value::{ValueForm, ValueInfo, ValueType};
 

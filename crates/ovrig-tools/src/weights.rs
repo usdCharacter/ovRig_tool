@@ -335,6 +335,7 @@ fn brush_of(mode: BrushMode, radius: f64, strength: f64, normalise: bool) -> ovr
             .collect(),
         pressure_to_strength: 1.0,
         normalise,
+        all_influences: false,
         ..ovrig_types::Brush::new(kind, radius as f32)
     }
 }
