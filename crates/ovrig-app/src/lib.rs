@@ -288,6 +288,8 @@ pub struct App {
     held: Vec<Held>,
     /// The tool with a stroke it began without the scene, and what draws it.
     going: Option<(&'static str, ovrig_types::PointerDevice)>,
+    /// The contacts that are down and a tool's own, and whose.
+    claimed: Vec<((ovrig_types::PointerDevice, u32), &'static str)>,
     /// The scene's count of edits made on this thread, as of when it left.
     authored: u64,
     /// The edits the commit threads have made.
@@ -407,6 +409,7 @@ impl App {
             flight: None,
             held: Vec::new(),
             going: None,
+            claimed: Vec::new(),
             authored: 0,
             authored_away: 0,
             authored_before: 0,
@@ -757,6 +760,7 @@ impl App {
         self.recognizer = GestureRecognizer::default();
         self.held.clear();
         self.going = None;
+        self.claimed.clear();
         // The new session has every panel docked.
         self.panels.clear();
         self.warmed = 0;
@@ -1563,8 +1567,56 @@ impl App {
                 self.hurry();
             }
         }
-        let gestures = self.recognizer.feed(sample);
+        let claims = sample.phase == PointerPhase::Down && self.claim(sample);
+        let gestures = if claims {
+            self.recognizer.claim(sample)
+        } else {
+            self.recognizer.feed(sample)
+        };
         self.route(gestures)
+    }
+
+    /// Notes the tool a contact that comes down is claimed by, if one does.
+    fn claim(&mut self, sample: &PointerSample) -> bool {
+        if self.viewport.menu_open() || self.viewport.steering() {
+            return false;
+        }
+        let tool = self.host.claims_press(
+            sample.position,
+            sample.device,
+            &mut self.session,
+            self.scene.as_mut(),
+            self.viewport.view(),
+        );
+        let contact = (sample.device, sample.contact);
+        self.claimed.retain(|(down, _)| *down != contact);
+        self.claimed.extend(tool.map(|tool| (contact, tool)));
+        tool.is_some()
+    }
+
+    /// Tells the tool a contact is claimed by that it is down or up again.
+    /// Neither waits for anything. Returns whether the gesture was such.
+    fn press(&mut self, gesture: &Gesture) -> Result<bool> {
+        let (down, ends) = match gesture {
+            Gesture::Press {
+                contact, device, ..
+            } => ((*device, *contact), false),
+            Gesture::Release {
+                contact, device, ..
+            } => ((*device, *contact), true),
+            _ => return Ok(false),
+        };
+        let Some(n) = self.claimed.iter().position(|(c, _)| *c == down) else {
+            return Ok(true);
+        };
+        let tool = self.claimed[n].1;
+        if ends {
+            self.claimed.remove(n);
+        }
+        let view = self.viewport.view();
+        let (session, scene) = (&mut self.session, self.scene.as_mut());
+        self.host.give(tool, gesture, session, scene, view)?;
+        Ok(true)
     }
 
     /// Asks for the scene back as soon as it has written what it left with.
@@ -1733,6 +1785,9 @@ impl App {
     fn route(&mut self, gestures: Vec<Gesture>) -> Result<()> {
         let pane = self.viewport.view().rect;
         for gesture in gestures {
+            if self.press(&gesture)? {
+                continue;
+            }
             if self.away() {
                 self.route_away(gesture)?;
                 continue;

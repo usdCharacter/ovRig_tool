@@ -108,6 +108,21 @@ pub trait Tool {
         Ok(false)
     }
 
+    /// Whether a finger, the pen or a button that comes down here is the
+    /// tool's own from the first: a button of its panel that is held, say.
+    /// The tool is then sent [`Gesture::Press`] and, whatever comes between,
+    /// [`Gesture::Release`], at once and while a commit has the scene too,
+    /// so neither may need it. Not [`Tool::grabs`], which is asked only as a
+    /// drag begins and leaves a finger free to pinch.
+    fn claims_press(
+        &mut self,
+        _ctx: &mut ToolContext<'_>,
+        _position: Vec2,
+        _device: ovrig_types::PointerDevice,
+    ) -> bool {
+        false
+    }
+
     /// Whether the tool takes this tap or beginning of a drag, and what
     /// comes of it, with nothing asked of the scene. The app then gives it
     /// the gesture while a commit has the scene, and holds every other
