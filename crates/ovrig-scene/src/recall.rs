@@ -19,9 +19,10 @@ use ovrig_types::{
     Error, ExecOp, FileLayer, FiringShape, FrameState, GuideLine, Key, LayerInfo, LayerText, Limb,
     Matrix4, MeshHit, MeshTopology, MoverInfo, OperatorType, Opinion, PathId, Picker, Pose,
     PoseGoal, PoseInterpolator, PosePacket, PoseReader, PrimInfo, ProfileReport, PropertyInfo,
-    Result, Rgba, RootAssets, SculptNews, SculptResult, SculptTarget, Shape, ShapeResult,
-    SkinLayout, SpaceSwitch, StackOpinion, Status, Subset, SubsetElement, SurfaceReach, TextError,
-    TextLayer, TimeRange, TouchFace, TouchHit, TouchMesh, TouchRegion, ValueInfo, WeightNode,
+    Result, Rgba, RootAssets, SculptNews, SculptResult, SculptTarget, Shape, ShapeDeltas,
+    ShapeResult, SkinLayout, SpaceSwitch, StackOpinion, Status, Subset, SubsetElement,
+    SurfaceReach, TextError, TextLayer, TimeRange, TouchFace, TouchHit, TouchMesh, TouchRegion,
+    ValueInfo, WeightNode,
 };
 use std::any::Any;
 use std::cell::{Cell, RefCell};
@@ -442,8 +443,11 @@ questions! {
         fn subsets(self, mesh: PathId) -> Vec<Subset>;
         fn subset_indices(self, subset: PathId) -> Vec<i32>;
         fn shape_mover(self, mesh: PathId) -> Option<PathId>;
+        fn shape_movers(self, mesh: PathId) -> Vec<PathId>;
         fn shapes(self, mover: PathId) -> Vec<Shape>;
         fn pose_goal(self, pose: PathId, amount: f64) -> Result<PoseGoal>;
+        fn pose_weights(self, pose: PathId) -> Result<Vec<f32>>;
+        fn shape_deltas(self, sample: PathId) -> Option<ShapeDeltas>;
         fn firing(self, mesh: PathId, points: &[u32]) -> Vec<FiringShape>;
         fn skin_influences(self, mover: PathId) -> Vec<PathId>;
         fn skin_weights(self, mover: PathId, influence: u32) -> Option<Vec<f32>>;

@@ -16,11 +16,11 @@ use ovrig_types::{
     Picker, PickerButton, PickerButtonKind, PickerPanel, Pose, PoseGoal, PoseInterpolator,
     PoseReader, PoseType, PrimInfo, Primvar, ProfileOp, ProfileReport, ProfileScope, PropertyInfo,
     Result, Rgba, RigRole, RootAssets, SculptChange, SculptHit, SculptInfo, SculptMirror,
-    SculptNews, SculptPose, SculptResult, SculptStroke, SculptTarget, Shape, ShapeEdit,
-    ShapeResult, ShapeSample, SkinLayout, SkinRows, SpaceSwitch, StackArc, StackOpinion, Status,
-    StrokeRows, Subset, SubsetEdit, SubsetElement, SurfaceReach, Tangent, TextError, TextLayer,
-    TimeRange, TouchFace, TouchHit, TouchMesh, TouchRegion, ValueInfo, ValueSource, Vec2,
-    WeightEdit, WeightKind, WeightNode, ABI_VERSION,
+    SculptNews, SculptPose, SculptResult, SculptStroke, SculptTarget, Shape, ShapeDeltas,
+    ShapeEdit, ShapeResult, ShapeSample, SkinLayout, SkinRows, SpaceSwitch, StackArc, StackOpinion,
+    Status, StrokeRows, Subset, SubsetEdit, SubsetElement, SurfaceReach, Tangent, TextError,
+    TextLayer, TimeRange, TouchFace, TouchHit, TouchMesh, TouchRegion, ValueInfo, ValueSource,
+    Vec2, WeightEdit, WeightKind, WeightNode, ABI_VERSION,
 };
 use std::collections::BTreeSet;
 
@@ -1272,14 +1272,25 @@ impl NativeScene {
                     amount: 0.0,
                     flag: false,
                     from_positive: false,
+                    points: std::ptr::null(),
+                    offsets: std::ptr::null(),
+                    point_count: 0,
                 };
                 let name = |name: &str| sys::ovrig_str_t {
                     data: name.as_ptr().cast(),
                     size: name.len(),
                 };
                 (raw.op, raw.prim) = match shape {
-                    ShapeEdit::Create { mesh, name: called } => {
+                    ShapeEdit::Create {
+                        mesh,
+                        name: called,
+                        shapes,
+                        minimum,
+                    } => {
                         raw.name = name(called);
+                        raw.shapes = shapes.as_ptr().cast();
+                        raw.shape_count = count(shapes.len(), "shapes")?;
+                        raw.flag = *minimum;
                         (sys::OVRIG_SHAPE_CREATE, mesh.0)
                     }
                     ShapeEdit::CreateAtPose {
@@ -1333,13 +1344,34 @@ impl NativeScene {
                         raw.other = to.map_or(0, |to| to.0);
                         (sys::OVRIG_SHAPE_MIRROR, sample.0)
                     }
+                    ShapeEdit::Paste {
+                        sample,
+                        deltas,
+                        add,
+                    } => {
+                        if deltas.points.len() != deltas.offsets.len() {
+                            return Err(Error::new(
+                                Status::InvalidArgument,
+                                "an offset a point is needed",
+                            ));
+                        }
+                        raw.points = deltas.points.as_ptr();
+                        raw.offsets = deltas.offsets.as_ptr().cast();
+                        raw.point_count = count(deltas.points.len(), "offsets")?;
+                        raw.flag = *add;
+                        (sys::OVRIG_SHAPE_PASTE, sample.0)
+                    }
+                    ShapeEdit::Prune { sample, tolerance } => {
+                        raw.amount = *tolerance;
+                        (sys::OVRIG_SHAPE_PRUNE, sample.0)
+                    }
                     ShapeEdit::GoToPose { pose, amount } => {
                         raw.amount = *amount as f32;
                         (sys::OVRIG_SHAPE_GO_TO_POSE, pose.0)
                     }
                 };
-                // SAFETY: as above; the name and the shapes are borrowed for
-                // the call, which copies them.
+                // SAFETY: as above; the name, the shapes and the
+                // offsets are borrowed for the call, which copies them.
                 unsafe { sys::ovrig_edit_shape(edit, &raw) }
             }
             Command::Subset {
@@ -3276,11 +3308,15 @@ impl Scene for NativeScene {
         })
     }
 
-    fn shape_mover(&mut self, mesh: PathId) -> Option<PathId> {
-        let mut mover = 0;
-        // SAFETY: mover outlives the call.
-        let said = unsafe { sys::ovrig_scene_shape_mover(self.raw, mesh.0, &mut mover) };
-        (said == 0).then_some(PathId(mover))
+    fn shape_movers(&mut self, mesh: PathId) -> Vec<PathId> {
+        filled(0, |out, capacity, total| {
+            // SAFETY: out holds capacity ids; total outlives the call.
+            unsafe { sys::ovrig_scene_shape_movers(self.raw, mesh.0, out, capacity, total) }
+        })
+        .unwrap_or_default()
+        .into_iter()
+        .map(PathId)
+        .collect()
     }
 
     fn shapes(&mut self, mover: PathId) -> Vec<Shape> {
@@ -3356,6 +3392,40 @@ impl Scene for NativeScene {
             // SAFETY: as above.
             unmatched: unsafe { lent(raw.unmatched, raw.unmatched_count as usize) }.to_vec(),
         })
+    }
+
+    fn pose_weights(&mut self, pose: PathId) -> Result<Vec<f32>> {
+        let mut weights = vec![0.0; crate::POSE_STEPS];
+        // SAFETY: weights has room for as many as are asked for.
+        check(
+            unsafe {
+                sys::ovrig_scene_pose_weights(
+                    self.raw,
+                    pose.0,
+                    weights.as_mut_ptr(),
+                    crate::POSE_STEPS as u32,
+                )
+            },
+            "pose",
+        )?;
+        Ok(weights)
+    }
+
+    fn shape_deltas(&mut self, sample: PathId) -> Option<ShapeDeltas> {
+        let mut raw = sys::ovrig_shape_deltas_t {
+            points: std::ptr::null(),
+            offsets: std::ptr::null(),
+            count: 0,
+        };
+        // SAFETY: raw outlives the call; what it lends lives until the next,
+        // and is copied at once.
+        unsafe {
+            let said = sys::ovrig_scene_shape_deltas(self.raw, sample.0, &mut raw);
+            (said == 0).then(|| ShapeDeltas {
+                points: lent(raw.points, raw.count as usize).to_vec(),
+                offsets: lent(raw.offsets.cast::<[f32; 3]>(), raw.count as usize).to_vec(),
+            })
+        }
     }
 
     fn pose_goal(&mut self, pose: PathId, amount: f64) -> Result<PoseGoal> {

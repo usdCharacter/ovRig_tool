@@ -2566,11 +2566,13 @@ OVRIG_API ovrig_status_t ovrig_scene_sculpt_sync(ovrig_scene_t *scene,
                                                  ovrig_sculpt_t *sculpt,
                                                  uint32_t *out_changed);
 
-/* The blend shape mover that runs first on a mesh; OVRIG_NOT_FOUND with
- * none. */
-OVRIG_API ovrig_status_t ovrig_scene_shape_mover(ovrig_scene_t *scene,
-                                                 ovrig_path_id_t mesh,
-                                                 ovrig_path_id_t *out_mover);
+/* A mesh's blend shape movers, the one that runs first at the front and new
+ * shapes in it. *out_count as for ovrig_scene_controls. */
+OVRIG_API ovrig_status_t ovrig_scene_shape_movers(ovrig_scene_t *scene,
+                                                  ovrig_path_id_t mesh,
+                                                  ovrig_path_id_t *out_movers,
+                                                  uint32_t capacity,
+                                                  uint32_t *out_count);
 
 typedef struct ovrig_shape_sample_t {
     ovrig_path_id_t prim; /* what OVRIG_SCULPT_SHAPE is opened on */
@@ -2634,8 +2636,8 @@ typedef struct ovrig_pose_goal_t {
                               rig changed since may be short of it with */
 } ovrig_pose_goal_t;
 
-/* The controls `amount` of the way, 0 to 1, from where they are at the scene
- * time with nothing held to the RigExecPose `pose`. The values the pose
+/* The controls `amount` of the way, 0 to 1, from their neutral values to the
+ * RigExecPose `pose`, at the scene time. The values the pose
  * recorded are corrected until the rig is nearest to it. The first call for a
  * pose evaluates the rig for that, up to some dozens of times, and the ones
  * after it nothing until the stage or what else is held changes. Borrowed
@@ -2646,8 +2648,28 @@ OVRIG_API ovrig_status_t ovrig_scene_pose_goal(ovrig_scene_t *scene,
                                                float amount,
                                                ovrig_pose_goal_t *out_goal);
 
+/* The weight the pose has at `count` even steps of that way, the ends
+ * included. Evaluates the rig for each the first time. */
+OVRIG_API ovrig_status_t ovrig_scene_pose_weights(ovrig_scene_t *scene,
+                                                  ovrig_path_id_t pose,
+                                                  float *out_weights,
+                                                  uint32_t count);
+
+/* The offsets a sample has, x y z a point. */
+typedef struct ovrig_shape_deltas_t {
+    const uint32_t *points;
+    const float *offsets;
+    uint32_t count;
+} ovrig_shape_deltas_t;
+
+/* Borrowed until the next call. */
+OVRIG_API ovrig_status_t
+ovrig_scene_shape_deltas(ovrig_scene_t *scene, ovrig_path_id_t sample,
+                         ovrig_shape_deltas_t *out_deltas);
+
 typedef enum ovrig_shape_op_t {
-    /* A shape `name` for the mesh `prim`, off and with nothing in it. */
+    /* A shape `name` for the mesh `prim`, off and with nothing in it; with
+     * `shapes`, on as OVRIG_SHAPE_COMBINE has it. */
     OVRIG_SHAPE_CREATE = 0,
     /* One that a new pose where the rig now is drives. `other` is the joint
      * or control the pose goes by, or invalid for the joint that has turned
@@ -2671,7 +2693,12 @@ typedef enum ovrig_shape_op_t {
     OVRIG_SHAPE_MIRROR = 7,
     /* Authors ovrig_scene_pose_goal's values for the pose `prim`. A control
      * with time samples gets one at the scene time. */
-    OVRIG_SHAPE_GO_TO_POSE = 8
+    OVRIG_SHAPE_GO_TO_POSE = 8,
+    /* Gives the sample `prim` the `offsets` of `points` in place of all it
+     * has, or with `flag` on top of it. */
+    OVRIG_SHAPE_PASTE = 9,
+    /* Drops the sample's offsets no longer than `amount`. */
+    OVRIG_SHAPE_PRUNE = 10
 } ovrig_shape_op_t;
 
 typedef struct ovrig_shape_edit_t {
@@ -2679,12 +2706,15 @@ typedef struct ovrig_shape_edit_t {
     ovrig_path_id_t prim;
     ovrig_path_id_t other;
     ovrig_str_t name;
-    const ovrig_path_id_t *shapes; /* OVRIG_SHAPE_COMBINE */
+    const ovrig_path_id_t *shapes;
     uint32_t shape_count;
     uint32_t axis; /* 0, 1 or 2 */
     float amount;
     bool flag;
     bool from_positive;
+    const uint32_t *points; /* OVRIG_SHAPE_PASTE */
+    const float *offsets;
+    uint32_t point_count;
 } ovrig_shape_edit_t;
 
 /* Queues an edit of a mesh's shapes: one op of an ordinary edit, undone with
@@ -2702,8 +2732,8 @@ typedef struct ovrig_shape_result_t {
     ovrig_path_id_t most_changed;
     float largest_change;
     float weight; /* OVRIG_SHAPE_GO_TO_POSE: what the pose has there */
-    /* OVRIG_SHAPE_MIRROR: the points it has offsets for, and those whose
-     * offset has no other side to go to. */
+    /* OVRIG_SHAPE_MIRROR, PASTE and PRUNE: the points it then has offsets
+     * for, and of a mirror those whose offset has no other side to go to. */
     uint32_t touched;
     uint32_t unmatched_count;
     const uint32_t *unmatched;

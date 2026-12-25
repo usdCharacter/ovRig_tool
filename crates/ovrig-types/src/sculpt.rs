@@ -3,6 +3,7 @@
 
 use crate::math::Vec3;
 use crate::PathId;
+use std::sync::Arc;
 
 /// What a brush changes (`ovrig_sculpt_target_t`).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -418,6 +419,11 @@ pub enum ShapeEdit {
         mesh: PathId,
         /// Its name, made unique.
         name: String,
+        /// The shapes it is on as far as, as in [`ShapeEdit::Combine`], or
+        /// none.
+        shapes: Vec<PathId>,
+        /// By the least of their weights, and not their product.
+        minimum: bool,
     },
     /// One that a new pose where the rig now is drives.
     CreateAtPose {
@@ -477,6 +483,22 @@ pub enum ShapeEdit {
         /// The sample the outcome goes to, or itself.
         to: Option<PathId>,
     },
+    /// Gives a sample offsets that `Scene::shape_deltas` answered.
+    Paste {
+        /// The sample.
+        sample: PathId,
+        /// The offsets.
+        deltas: Arc<ShapeDeltas>,
+        /// On top of what it has, and not in place of it.
+        add: bool,
+    },
+    /// Drops a sample's smallest offsets.
+    Prune {
+        /// The sample.
+        sample: PathId,
+        /// Those no longer than this.
+        tolerance: f32,
+    },
     /// Authors what `Scene::pose_goal` answers.
     GoToPose {
         /// The pose.
@@ -502,9 +524,10 @@ pub struct ShapeResult {
     pub largest_change: f32,
     /// [`ShapeEdit::GoToPose`]: the weight the pose has at its end.
     pub weight: f32,
-    /// [`ShapeEdit::Mirror`]: the points the sample then moves.
+    /// [`ShapeEdit::Mirror`], `Paste` and `Prune`: the points the sample then
+    /// moves.
     pub touched: u32,
-    /// And those whose offset has no other side to go to.
+    /// And of a mirror those whose offset has no other side to go to.
     pub unmatched: Vec<u32>,
 }
 
@@ -520,4 +543,13 @@ pub struct PoseGoal {
     /// And with the values it recorded, which a rig changed since may fall
     /// short with.
     pub recorded_weight: f32,
+}
+
+/// The offsets a blend shape's sample has (`ovrig_shape_deltas_t`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ShapeDeltas {
+    /// The points it moves.
+    pub points: Vec<u32>,
+    /// How far, a point each.
+    pub offsets: Vec<[f32; 3]>,
 }

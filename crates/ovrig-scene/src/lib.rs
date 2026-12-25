@@ -17,10 +17,11 @@ use ovrig_types::{
     OperatorType, Opinion, OpinionKind, PathId, Picker, PickerButton, PickerButtonKind,
     PickerPanel, Pose, PoseGoal, PoseInterpolator, PoseReader, PoseType, PrimInfo, ProfileOp,
     ProfileReport, ProfileScope, PropertyInfo, Result, Rgba, RigRole, RootAssets, SculptNews,
-    SculptResult, SculptStroke, SculptTarget, Shape, ShapeEdit, ShapeResult, ShapeSample,
-    SkinLayout, SpaceSwitch, StackArc, StackOpinion, Status, Subset, SubsetEdit, SubsetElement,
-    SurfaceReach, TextError, TextLayer, TimeRange, TouchFace, TouchHit, TouchMesh, TouchRegion,
-    ValueInfo, ValueSource, ValueType, Vec2, WeightEdit, WeightKind, WeightNode, IDENTITY,
+    SculptResult, SculptStroke, SculptTarget, Shape, ShapeDeltas, ShapeEdit, ShapeResult,
+    ShapeSample, SkinLayout, SpaceSwitch, StackArc, StackOpinion, Status, Subset, SubsetEdit,
+    SubsetElement, SurfaceReach, TextError, TextLayer, TimeRange, TouchFace, TouchHit, TouchMesh,
+    TouchRegion, ValueInfo, ValueSource, ValueType, Vec2, WeightEdit, WeightKind, WeightNode,
+    IDENTITY,
 };
 use std::collections::HashMap;
 
@@ -835,14 +836,20 @@ pub trait Scene {
         None
     }
 
-    /// The blend shape mover that runs first on a mesh
-    /// (`ovrig_scene_shape_mover`).
-    fn shape_mover(&mut self, mesh: PathId) -> Option<PathId> {
+    /// The blend shape movers of a mesh, the one that runs first at the front
+    /// (`ovrig_scene_shape_movers`).
+    fn shape_movers(&mut self, mesh: PathId) -> Vec<PathId> {
         let _ = mesh;
-        None
+        Vec::new()
     }
 
-    /// A blend shape mover's shapes, in its order (`ovrig_scene_shapes`).
+    /// The first of them, which new shapes go in.
+    fn shape_mover(&mut self, mesh: PathId) -> Option<PathId> {
+        self.shape_movers(mesh).first().copied()
+    }
+
+    /// A blend shape mover's shapes, in its order (`ovrig_scene_shapes`),
+    /// with their weights in the pose shown. Cheap to ask for each pose.
     fn shapes(&mut self, mover: PathId) -> Vec<Shape> {
         let _ = mover;
         Vec::new()
@@ -854,8 +861,23 @@ pub trait Scene {
         None
     }
 
-    /// The controls `amount` of the way, 0 to 1, from where they are with
-    /// nothing held to a `RigExecPose`, for [`Scene::set_overrides`] to show
+    /// The offsets a blend shape's sample has (`ovrig_scene_shape_deltas`),
+    /// to keep and paste.
+    fn shape_deltas(&mut self, sample: PathId) -> Option<ShapeDeltas> {
+        let _ = sample;
+        None
+    }
+
+    /// The weight a pose has at [`POSE_STEPS`] even steps of
+    /// [`Scene::pose_goal`]'s way (`ovrig_scene_pose_weights`). Found by
+    /// [`Switch::FindPose`] too.
+    fn pose_weights(&mut self, pose: PathId) -> Result<Vec<f32>> {
+        let _ = pose;
+        Err(Error::new(Status::Unavailable, "this scene has no poses"))
+    }
+
+    /// The controls `amount` of the way, 0 to 1, from their neutral values
+    /// to a `RigExecPose`, for [`Scene::set_overrides`] to show
     /// (`ovrig_scene_pose_goal`). The first question about a pose evaluates
     /// the rig a few times, to find where the pose is really reached, so
     /// have [`Switch::FindPose`] ask it away from the thread that draws. The
@@ -1157,7 +1179,7 @@ pub fn land(scene: &mut dyn Scene, commits: Vec<Commit>, stop: &dyn Fn() -> bool
                     Switch::Controls(scope, shown) => scene.set_controls_visible(*scope, *shown),
                     Switch::FindPose(pose) => {
                         // Refused again, with the reason, when it is asked for.
-                        let _ = scene.pose_goal(*pose, 1.0);
+                        let _ = scene.pose_weights(*pose);
                         Ok(())
                     }
                 },
@@ -1240,6 +1262,9 @@ pub struct LiveJoin {
     /// A stand-in for a session whose client cannot send a spline.
     pub without_curves: bool,
 }
+
+/// How many weights [`Scene::pose_weights`] answers, both ends included.
+pub const POSE_STEPS: usize = 17;
 
 /// Half the side of a demo touch box.
 const TOUCH_HALF: f64 = 0.3;
@@ -4536,11 +4561,12 @@ impl Scene for NullScene {
         self.sculpted.clone()
     }
 
-    fn shape_mover(&mut self, mesh: PathId) -> Option<PathId> {
+    fn shape_movers(&mut self, mesh: PathId) -> Vec<PathId> {
         self.deformers
             .iter()
-            .find(|d| d.mesh == mesh && d.type_name == "RigExecBlendShapeMover")
+            .filter(|d| d.mesh == mesh && d.type_name == "RigExecBlendShapeMover")
             .map(|d| d.mover)
+            .collect()
     }
 
     /// The demo's: each has one sample, and is all on where nothing says
@@ -4572,6 +4598,27 @@ impl Scene for NullScene {
         self.shaped.clone()
     }
 
+    fn shape_deltas(&mut self, sample: PathId) -> Option<ShapeDeltas> {
+        let moves = self.shape_moves.get(&sample).cloned().unwrap_or_default();
+        let mut moves: Vec<_> = moves.into_iter().collect();
+        moves.sort_by_key(|(point, _)| *point);
+        let (points, offsets) = moves.into_iter().unzip();
+        Some(ShapeDeltas { points, offsets })
+    }
+
+    fn pose_weights(&mut self, pose: PathId) -> Result<Vec<f32>> {
+        self.pose_goal(pose, 0.0)?;
+        let places = self.interpolators.iter().find_map(|demo| {
+            let at = demo.poses.iter().position(|p| p.pose == pose)?;
+            Some(at as f32)
+        });
+        let at = places.unwrap_or(1.0);
+        let step = |i: usize| i as f32 / (POSE_STEPS - 1) as f32;
+        Ok((0..POSE_STEPS)
+            .map(|i| (1.0 - (at * step(i) - at).abs()).max(0.0))
+            .collect())
+    }
+
     /// The demo's poses go by one control, which is all the way there at the
     /// last of them.
     fn pose_goal(&mut self, pose: PathId, amount: f64) -> Result<PoseGoal> {
@@ -4587,12 +4634,8 @@ impl Scene for NullScene {
             ));
         };
         let attribute = self.intern(&format!("{control}.{avar}"));
-        let held = self.overrides.remove(&attribute);
-        let from = self.numbers(attribute).and_then(|v| v.first().copied());
-        let from = from.unwrap_or(0.0);
-        self.overrides.extend(held.map(|held| (attribute, held)));
         Ok(PoseGoal {
-            values: vec![(attribute, from + (far - from) * amount)],
+            values: vec![(attribute, far * amount)],
             refused: Vec::new(),
             weight: 1.0,
             recorded_weight: 1.0,
@@ -5596,7 +5639,7 @@ impl NullScene {
         };
         let none = Error::new(Status::NotFound, "no such shape");
         match edit {
-            ShapeEdit::Create { mesh, name } | ShapeEdit::CreateAtPose { mesh, name, .. } => {
+            ShapeEdit::Create { mesh, name, .. } | ShapeEdit::CreateAtPose { mesh, name, .. } => {
                 let mover = self.shape_mover(*mesh).ok_or(none)?;
                 let at = self.path_text(mover)?;
                 let shape = self.intern(&format!("{at}/{name}"));
@@ -5610,6 +5653,13 @@ impl NullScene {
                 let posed = matches!(edit, ShapeEdit::CreateAtPose { .. });
                 if posed {
                     demo.driver = Some(self.intern(&format!("/Rig/Poses/{name}")));
+                }
+                if let ShapeEdit::Create {
+                    shapes, minimum, ..
+                } = edit
+                {
+                    demo.combined.clone_from(shapes);
+                    demo.minimum = *minimum;
                 }
                 result.pose = demo.driver;
                 self.demo_shapes.insert(shape, demo);
@@ -5730,6 +5780,28 @@ impl NullScene {
                 result.touched = moves.len() as u32;
                 self.shape_moves.insert(to, moves);
                 result.prim = Some(to);
+            }
+            ShapeEdit::Paste {
+                sample,
+                deltas,
+                add,
+            } => {
+                let moves = self.shape_moves.entry(*sample).or_default();
+                if !add {
+                    moves.clear();
+                }
+                for (point, offset) in deltas.points.iter().zip(&deltas.offsets) {
+                    let at = moves.entry(*point).or_default();
+                    (0..3).for_each(|i| at[i] += offset[i]);
+                }
+                result.touched = moves.len() as u32;
+                result.prim = Some(*sample);
+            }
+            ShapeEdit::Prune { sample, tolerance } => {
+                let moves = self.shape_moves.entry(*sample).or_default();
+                moves.retain(|_, d| d.iter().map(|v| v * v).sum::<f32>().sqrt() > *tolerance);
+                result.touched = moves.len() as u32;
+                result.prim = Some(*sample);
             }
             ShapeEdit::GoToPose { pose, amount } => {
                 let goal = self.pose_goal(*pose, *amount)?;
@@ -7459,6 +7531,8 @@ mod tests {
             ShapeEdit::Create {
                 mesh,
                 name: name("Smile"),
+                shapes: Vec::new(),
+                minimum: false,
             },
         );
         let smile = smile.prim.unwrap();
@@ -7466,6 +7540,8 @@ mod tests {
         let again = ShapeEdit::Create {
             mesh,
             name: name("Smile"),
+            shapes: Vec::new(),
+            minimum: false,
         };
         assert!(!edit(&mut scene, again).reason.is_empty());
         let posed = ShapeEdit::CreateAtPose {
@@ -7485,13 +7561,30 @@ mod tests {
         let listed = scene.shapes(mover);
         assert_eq!((listed.len(), listed[1].weight), (3, 1.0));
         assert_eq!(listed[1].combined, shapes);
+        let deltas = std::sync::Arc::new(ShapeDeltas {
+            points: vec![3, 5],
+            offsets: vec![[0.0, 1.0, 0.0], [0.0, 0.01, 0.0]],
+        });
+        let sample = listed[2].samples[0].prim;
+        for (add, tolerance, left) in [(false, 0.0, 2), (true, 0.1, 1)] {
+            let paste = ShapeEdit::Paste {
+                sample,
+                deltas: deltas.clone(),
+                add,
+            };
+            edit(&mut scene, paste);
+            let prune = ShapeEdit::Prune { sample, tolerance };
+            assert_eq!(edit(&mut scene, prune).touched, left);
+        }
+        let left = scene.shape_deltas(sample).unwrap();
+        assert_eq!(left.offsets, [[0.0, 2.0, 0.0]]);
         let half = ShapeEdit::InBetween {
             shape: bulge.prim,
             activation: 0.5,
         };
         let half = edit(&mut scene, half).prim.unwrap();
         assert_eq!(scene.shapes(mover)[0].samples[0].prim, half);
-        for _ in 0..4 {
+        for _ in 0..8 {
             scene.undo().unwrap();
         }
         assert_eq!(scene.shapes(mover), std::slice::from_ref(&bulge));
@@ -7506,6 +7599,7 @@ mod tests {
         );
         let goal = scene.pose_goal(pose, 0.5).unwrap();
         assert_eq!((goal.values[0].1, goal.weight), (1.0, 1.0));
+        assert_eq!(scene.pose_weights(pose).unwrap().last(), Some(&1.0));
         edit(&mut scene, ShapeEdit::GoToPose { pose, amount: 1.0 });
         assert_eq!(scene.attribute_value(goal.values[0].0).unwrap(), [2.0]);
     }

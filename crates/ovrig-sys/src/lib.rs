@@ -1137,6 +1137,10 @@ pub const OVRIG_SHAPE_COMBINE: ovrig_shape_op_t = 6;
 pub const OVRIG_SHAPE_MIRROR: ovrig_shape_op_t = 7;
 /// The controls to a pose.
 pub const OVRIG_SHAPE_GO_TO_POSE: ovrig_shape_op_t = 8;
+/// Offsets given.
+pub const OVRIG_SHAPE_PASTE: ovrig_shape_op_t = 9;
+/// The smallest dropped.
+pub const OVRIG_SHAPE_PRUNE: ovrig_shape_op_t = 10;
 
 /// `ovrig_shape_edit_t`.
 #[repr(C)]
@@ -1152,6 +1156,18 @@ pub struct ovrig_shape_edit_t {
     pub amount: f32,
     pub flag: bool,
     pub from_positive: bool,
+    pub points: *const u32,
+    pub offsets: *const f32,
+    pub point_count: u32,
+}
+
+/// `ovrig_shape_deltas_t`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct ovrig_shape_deltas_t {
+    pub points: *const u32,
+    pub offsets: *const f32,
+    pub count: u32,
 }
 
 /// `ovrig_shape_result_t`.
@@ -2617,10 +2633,12 @@ extern "C" {
         scene: *mut ovrig_scene_t,
         out_result: *mut ovrig_sculpt_result_t,
     ) -> ovrig_status_t;
-    pub fn ovrig_scene_shape_mover(
+    pub fn ovrig_scene_shape_movers(
         scene: *mut ovrig_scene_t,
         mesh: ovrig_path_id_t,
-        out_mover: *mut ovrig_path_id_t,
+        out_movers: *mut ovrig_path_id_t,
+        capacity: u32,
+        out_count: *mut u32,
     ) -> ovrig_status_t;
     pub fn ovrig_scene_shapes(
         scene: *mut ovrig_scene_t,
@@ -2643,6 +2661,17 @@ extern "C" {
         pose: ovrig_path_id_t,
         amount: f32,
         out_goal: *mut ovrig_pose_goal_t,
+    ) -> ovrig_status_t;
+    pub fn ovrig_scene_pose_weights(
+        scene: *mut ovrig_scene_t,
+        pose: ovrig_path_id_t,
+        out_weights: *mut f32,
+        count: u32,
+    ) -> ovrig_status_t;
+    pub fn ovrig_scene_shape_deltas(
+        scene: *mut ovrig_scene_t,
+        sample: ovrig_path_id_t,
+        out_deltas: *mut ovrig_shape_deltas_t,
     ) -> ovrig_status_t;
     pub fn ovrig_scene_shape_result(
         scene: *mut ovrig_scene_t,
@@ -3537,7 +3566,7 @@ mod tests {
         assert_eq!(std::mem::size_of::<ovrig_firing_shape_t>(), 24);
         assert_eq!(std::mem::size_of::<ovrig_refused_control_t>(), 24);
         assert_eq!(std::mem::size_of::<ovrig_pose_goal_t>(), 32);
-        assert_eq!(std::mem::size_of::<ovrig_shape_edit_t>(), 64);
+        assert_eq!(std::mem::size_of::<ovrig_shape_edit_t>(), 88);
         assert_eq!(std::mem::size_of::<ovrig_shape_result_t>(), 64);
         assert_eq!(std::mem::size_of::<ovrig_operator_type_t>(), 56);
         assert_eq!(std::mem::size_of::<ovrig_touch_region_t>(), 80);
