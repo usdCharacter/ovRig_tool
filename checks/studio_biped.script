@@ -77,9 +77,15 @@ until tool studio undo=0
 until scene here
 expect heat same
 
-# Once the hand has been still for half a second the scene goes off to get
-# frames ready ahead of time, for most of a second here. A stroke begun then
-# waits for nothing: it draws before the scene is back.
+# The scene is not taken away for anything else while a brush has a mesh in
+# hand, so there is no wait in the next stroke but that of the one before. One
+# that begins while that lands draws before the scene is back.
+wait 60
+expect scene here
+lag 800
+press 0.52 0.36
+move 0.518 0.364
+release 0.516 0.368
 until scene away
 lap
 press 0.55 0.33
@@ -94,10 +100,13 @@ save $D/begun.ppm
 move 0.539 0.354
 release 0.536 0.36
 live off
-until tool studio stroke=no landing=no
+lag 0
+until tool studio stroke=no landing=no undo=2
 wait 10
-expect tool studio undo=1 sum_error=0.000000
+expect tool studio undo=2 sum_error=0.000000
 key ctrl+z
+key ctrl+z
+until tool studio undo=0
 wait 20
 expect heat same
 

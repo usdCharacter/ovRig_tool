@@ -69,7 +69,8 @@ wait 8
 expect commit away
 
 # The frame that was ready before the stroke shows it, made again by the
-# workers...
+# workers once the brush is put away...
+tap weights close
 until cached 12
 key right
 key right
@@ -82,6 +83,10 @@ wait 6
 
 # ... and, after a second stroke that takes some of it away, when it is
 # stepped to at once.
+command weights.open.0
+wait 8
+tap weights influence:Mid
+wait 4
 tap weights brush:subtract
 wait 4
 # The first stroke turned that end away, so this one is further along.
@@ -104,8 +109,10 @@ key left
 wait 4
 key ctrl+z
 wait 8
-until cached 12
 key right
 key right
 wait 8
+expect points same 0.0001
+tap weights close
+until cached 12
 expect points same 0.0001
