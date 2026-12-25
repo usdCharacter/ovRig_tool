@@ -917,6 +917,8 @@ LandSkinRows(SkinTable *table, size_t influenceCount, const SkinEdit &edit,
         }
     }
     std::vector<char> skip(edit.points.size(), 0);
+    // The usual row is slot for slot what the stroke began from.
+    std::vector<char> plain(edit.points.size(), 0);
     for (size_t e = 0; e < edit.points.size(); ++e) {
         if (edit.points[e] >= count) {
             *why = "it has no point " + std::to_string(edit.points[e]);
@@ -936,6 +938,16 @@ LandSkinRows(SkinTable *table, size_t influenceCount, const SkinEdit &edit,
             continue;
         }
         const size_t at = size_t(edit.points[e]) * size;
+        if (size == slots &&
+            std::equal(rows.beforeIndices.data() + e * slots,
+                       rows.beforeIndices.data() + (e + 1) * slots,
+                       table->indices.cdata() + at) &&
+            std::equal(rows.beforeWeights.data() + e * slots,
+                       rows.beforeWeights.data() + (e + 1) * slots,
+                       table->weights.cdata() + at)) {
+            plain[e] = 1;
+            continue;
+        }
         const Row now = ReadRow(table->indices.cdata() + at,
                                 table->weights.cdata() + at, size);
         const Row before = ReadRow(rows.beforeIndices.data() + e * slots,
@@ -1010,6 +1022,12 @@ LandSkinRows(SkinTable *table, size_t influenceCount, const SkinEdit &edit,
         ++landing->touched;
         int *const index = indices + size_t(edit.points[e]) * wide;
         float *const weight = weights + size_t(edit.points[e]) * wide;
+        if (plain[e]) {
+            std::copy_n(rows.afterIndices.data() + e * slots, slots, index);
+            std::copy_n(rows.afterWeights.data() + e * slots, slots, weight);
+            std::fill(weight + slots, weight + wide, 0.0f);
+            continue;
+        }
         // An influence keeps the slot it has.
         Row left = wanted[e];
         for (size_t k = 0; k < wide; ++k) {
@@ -1091,7 +1109,18 @@ ApplySkinEdit(const UsdPrim &mover, const SkinEdit &edit, std::string *why,
                 return ReadRow(from.indices.cdata() + point * size,
                                from.weights.cdata() + point * size, size);
             };
+            const bool alike = now.size == table.size;
             for (const uint32_t point : edit.points) {
+                const size_t at = size_t(point) * size_t(table.size);
+                if (alike &&
+                    std::equal(now.indices.cdata() + at,
+                               now.indices.cdata() + at + table.size,
+                               table.indices.cdata() + at) &&
+                    std::equal(now.weights.cdata() + at,
+                               now.weights.cdata() + at + table.size,
+                               table.weights.cdata() + at)) {
+                    continue;
+                }
                 const Row is = row(now, point), meant = row(table, point);
                 for (const Row *either : {&is, &meant}) {
                     for (const auto &entry : *either) {

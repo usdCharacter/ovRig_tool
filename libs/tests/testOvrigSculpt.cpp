@@ -638,6 +638,27 @@ CheckRows(ovrig_scene_t *scene)
     Check(ovrig_sculpt_begin(sculpt, &brush) != OVRIG_OK,
           "a locked joint is not painted by itself");
 
+    // However the samples are shared out over the calls, it is one stroke.
+    ovrig_scene_sculpt_sync(scene, sculpt, &changed);
+    brush = Brush(OVRIG_BRUSH_SMOOTH, 3.0f);
+    brush.all_influences = true;
+    std::vector<ovrig_brush_sample_t> way;
+    for (int i = 0; i < 12; ++i) {
+        way.push_back(At(0, 6 + 0.7 * i, 10 + 0.3 * i));
+    }
+    std::vector<float> weights[2];
+    for (size_t each : {way.size(), size_t(1)}) {
+        ovrig_sculpt_change_t change;
+        ovrig_sculpt_begin(sculpt, &brush);
+        for (size_t i = 0; i < way.size(); i += each) {
+            ovrig_sculpt_dab(sculpt, &way[i], uint32_t(each), &change);
+        }
+        weights[each == 1] = Values(sculpt);
+        ovrig_sculpt_cancel(sculpt, &change);
+    }
+    Check(weights[0] == weights[1] && weights[0] != Values(sculpt),
+          "samples laid together or one by one come to the same bits");
+
     // Every influence evened out at once, as previewed.
     ovrig_scene_sculpt_sync(scene, sculpt, &changed);
     brush = Brush(OVRIG_BRUSH_SMOOTH, 3.0f);
