@@ -572,11 +572,14 @@ impl App {
 
     /// Whether to have the rigs prepared for the workers that warm frames.
     /// The scene is away for that as long as for an edit, so it is left until
-    /// the hand has been still a while; playback needs the frames now.
+    /// the hand has been still a while and has no brush, whose every stroke
+    /// makes it due again; playback needs the frames now.
     fn warms(&self) -> bool {
         self.scene.warm_due()
             && !self.recognizer.pressed()
-            && (self.session.playing || self.clock - self.touched_at >= STILL_SECONDS)
+            && (self.session.playing
+                || self.clock - self.touched_at >= STILL_SECONDS
+                    && !self.host.brushes(&self.session))
     }
 
     /// Sends the scene to a thread of its own with `work`. `memo` is what it
@@ -2972,8 +2975,14 @@ mod tests {
 
     /// An app whose scene answers every mesh cast with the body.
     fn app_over_the_body(workspace: &str) -> (App, ovrig_types::PathId) {
+        app_with_the_body(workspace, ovrig_scene::NullScene::new())
+    }
+
+    fn app_with_the_body(
+        workspace: &str,
+        mut scene: ovrig_scene::NullScene,
+    ) -> (App, ovrig_types::PathId) {
         let mut app = null_app(workspace);
-        let mut scene = ovrig_scene::NullScene::new();
         let body = scene.path_id("/Model/Body").unwrap();
         scene.set_mesh_under(Some(ovrig_types::MeshHit {
             mesh: body,
@@ -2991,7 +3000,11 @@ mod tests {
     /// An app with a painted layer on the body and the brush up, set to take
     /// weight off.
     fn app_painting() -> App {
-        let (mut app, _) = app_over_the_body("rig.rig");
+        app_painting_in(ovrig_scene::NullScene::new())
+    }
+
+    fn app_painting_in(scene: ovrig_scene::NullScene) -> App {
+        let (mut app, _) = app_with_the_body("rig.rig", scene);
         app.command("weights.open.0").unwrap();
         for what in ["add:painted", "brush:subtract"] {
             app.frame(app.clock + 0.02, 0.02).unwrap();
@@ -3019,6 +3032,36 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
         app
+    }
+
+    #[test]
+    fn a_brush_in_hand_keeps_the_scene_until_it_is_put_down_or_the_time_runs() {
+        let unprepared = || {
+            let mut scene = ovrig_scene::NullScene::new();
+            scene.unprepared = true;
+            app_painting_in(scene)
+        };
+        let mut app = unprepared();
+        assert!(app.scene.warm_due());
+        let still = |app: &mut App| {
+            for _ in 0..2 {
+                app.frame(app.clock + 2.0 * STILL_SECONDS, 0.02).unwrap();
+            }
+        };
+        still(&mut app);
+        assert!(!app.busy() && app.scene.warm_due(), "a stroke may be next");
+        app.session.playing = true;
+        app.frame(app.clock + 0.02, 0.02).unwrap();
+        assert!(app.busy(), "playback needs the frames now");
+
+        let mut app = unprepared();
+        app.command("workspace.animate").unwrap();
+        still(&mut app);
+        app.wait_for_commits().unwrap();
+        assert!(
+            !app.scene.warm_due(),
+            "nothing is waiting for the scene now"
+        );
     }
 
     fn says(app: &App, word: &str) -> bool {

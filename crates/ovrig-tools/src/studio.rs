@@ -2218,6 +2218,10 @@ impl Tool for Studio {
         matches!(self.drag, Some(Drag::Stroke(..)))
     }
 
+    fn brushes(&self) -> bool {
+        self.work.as_ref().is_some_and(Work::ready)
+    }
+
     fn strokes(&self) -> Option<PointerDevice> {
         self.drag.filter(|_| self.takes_back()).map(Drag::device)
     }

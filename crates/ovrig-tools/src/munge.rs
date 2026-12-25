@@ -1788,6 +1788,10 @@ impl Tool for Munge {
             && self.sculpt.as_ref().is_some_and(|s| s.under(ctx.view, at))
     }
 
+    fn brushes(&self) -> bool {
+        self.sculpt.as_ref().is_some_and(Sculpt::in_hand)
+    }
+
     fn strokes(&self) -> Option<PointerDevice> {
         matches!(self.drag, Some(Drag::Stroke)).then_some(self.hand?.1)
     }

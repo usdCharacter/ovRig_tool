@@ -735,6 +735,14 @@ impl Host {
             .any(|t| active.tools.contains(&t.info().id) && t.takes_back())
     }
 
+    /// Whether an active tool has a mesh in hand ([`Tool::brushes`]).
+    pub fn brushes(&self, session: &Session) -> bool {
+        let active = self.active(session);
+        self.tools
+            .iter()
+            .any(|t| active.tools.contains(&t.info().id) && t.brushes())
+    }
+
     /// Has the tool whose drag a contact was making put it back: the
     /// platform took the contact away, and others may go on. Returns whether
     /// a tool had taken it.

@@ -179,6 +179,13 @@ pub trait Tool {
         None
     }
 
+    /// Whether the tool has a mesh in hand for its brushes, so that another
+    /// stroke is likely at any moment. The scene is then not taken away for
+    /// work nobody asked for, which the stroke would wait for.
+    fn brushes(&self) -> bool {
+        false
+    }
+
     /// Something is about to happen that has to come after what a hand has
     /// let go of: an undo, a command. A tool that is still at work on such a
     /// thing over the frames finishes it now.

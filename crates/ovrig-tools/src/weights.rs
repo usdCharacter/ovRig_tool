@@ -2730,6 +2730,10 @@ impl Tool for Weights {
         self.settle_stroke(ctx)
     }
 
+    fn brushes(&self) -> bool {
+        self.mesh.get().is_some()
+    }
+
     fn strokes(&self) -> Option<PointerDevice> {
         self.stroke.filter(|s| !s.ended).map(|s| s.device)
     }
