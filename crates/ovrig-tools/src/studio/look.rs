@@ -51,6 +51,25 @@ pub fn rings(view: &ViewState, centre: Vec3, normal: Vec3, size: f32) -> [Vec<Ve
     })
 }
 
+/// Marks points that no brush can move here.
+pub fn draw_stuck(list: &mut DrawList, points: &[Vec2]) {
+    const ARM: f32 = 2.5;
+    let mut ink = Ink {
+        list,
+        alpha: 0.6,
+        layer: layers::HANDLES,
+    };
+    for at in points {
+        for way in [-ARM, ARM] {
+            let ends = [
+                Vec2::new(at.x - ARM, at.y - way),
+                Vec2::new(at.x + ARM, at.y + way),
+            ];
+            ink.line(&ends, 1.4, ovrig_overlay::ink::GOING);
+        }
+    }
+}
+
 /// A joint a hand can choose.
 #[derive(Clone, Copy, Debug)]
 pub struct Dot {

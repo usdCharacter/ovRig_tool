@@ -215,18 +215,20 @@ impl Rig {
 }
 
 #[test]
-fn a_mesh_offers_both_and_says_why_its_shapes_cannot_be_sculpted_yet() {
+fn a_mesh_offers_both_and_says_so_when_none_of_its_shapes_is_on() {
     let mut r = Rig::new();
     r.open_menu();
     let items = r.tool.menu_items(&r.session);
     let ids: Vec<&str> = items.iter().map(|i| i.id.as_str()).collect();
     assert_eq!(ids, WEDGES);
-    assert!(items[0].refused.is_some() && items[1].refused.is_none());
-    assert_eq!(
-        r.tool.menu_rows(&r.session)[0].id,
-        "studio.sculpt.itself",
-        "which the list has a way round"
-    );
+    assert!(items.iter().all(|item| item.refused.is_none()));
+    weigh(&mut r, 0.0);
+    r.open_menu();
+    let items = r.tool.menu_items(&r.session);
+    assert_eq!(items[0].refused.as_deref(), Some(NONE_ON));
+    let rows = r.tool.menu_rows(&r.session);
+    let ids: Vec<&str> = rows.iter().map(|row| row.id.as_str()).collect();
+    assert_eq!(ids, ["studio.sculpt.itself"], "a way round it");
     // Straight right on both rings is Add.
     assert_eq!(items[1].children[2].id, "studio.weight.add");
     assert_eq!(items[1].children.len(), 8);
@@ -603,7 +605,7 @@ fn sculpting(x: f64, kind: &str) -> Rig {
 
 #[test]
 fn the_wheel_has_the_straight_flicks_where_a_hand_looks_for_them() {
-    let wheel = Studio::sculpt_wheel();
+    let wheel = Studio::sculpt_wheel(false);
     assert_eq!(wheel.len(), 8);
     let id = |n: usize| wheel[n].id.as_str();
     assert_eq!(id(0), "studio.sculpt.grab");
@@ -731,4 +733,144 @@ fn a_mesh_put_away_with_its_last_stroke_on_the_way_is_let_go_once_it_lands() {
     r.frame();
     r.frame();
     assert!(shown(&r).is_none());
+}
+
+/// With the body's one shape in hand, which is on.
+fn shaped() -> Rig {
+    let mut r = Rig::new();
+    r.aim(3.0);
+    r.open_menu();
+    assert!(r.command("studio.shape.select ElbowBulge_L"));
+    r.settle();
+    r
+}
+
+fn weigh(r: &mut Rig, weight: f64) {
+    let mesh = r.scene.path_id("/Model/Body").unwrap();
+    let mover = r.scene.shape_mover(mesh).unwrap();
+    let attribute = r.scene.shapes(mover)[0].weight_attr;
+    r.session.commit(
+        Transaction {
+            label: "Weigh".into(),
+            commands: vec![Command::SetValues {
+                attribute,
+                time: f64::NAN,
+                values: vec![weight],
+            }],
+        },
+        false,
+    );
+    for _ in 0..6 {
+        r.frame();
+    }
+}
+
+#[test]
+fn a_shape_is_sculpted_and_the_wheel_finds_it_by_the_skin_it_moves() {
+    let mut r = shaped();
+    assert!(
+        r.says("shape=ElbowBulge_L") && r.says("weight=1.000") && r.says("sample=1.00"),
+        "{}",
+        r.said()
+    );
+    assert!(r.begin(PEN) && r.says("stroke=yes"), "{}", r.said());
+    r.drag(PEN, Vec2::new(740.0, 400.0));
+    r.frame();
+    assert!(shown(&r).is_some());
+    r.end(PEN);
+    r.frame();
+    r.frame();
+    assert!(r.says("undo=2") && shown(&r).is_none(), "{}", r.said());
+    assert_eq!(
+        r.session.history.clone().undo(),
+        Some("Grab on ElbowBulge_L")
+    );
+    // Now that it moves this skin, a flick on it takes it.
+    r.command("studio.close");
+    r.open_menu();
+    let rows = r.tool.menu_rows(&r.session);
+    assert_eq!(rows[0].label, "Shapes here");
+    assert_eq!(
+        (rows[1].label.as_str(), rows[1].weight),
+        ("ElbowBulge_L", Some(1.0))
+    );
+    let items = r.tool.menu_items(&r.session);
+    assert!(items[0].refused.is_none());
+    assert!(items[0].children.iter().all(|item| item.refused.is_none()));
+    assert!(r.command("studio.sculpt.erase_delta"));
+    r.settle();
+    assert!(r.says("shape=ElbowBulge_L") && r.says("brush=erase_delta"));
+}
+
+#[test]
+fn a_shape_too_little_on_offers_to_be_held_on_and_nothing_moves_by_itself() {
+    let mut r = shaped();
+    weigh(&mut r, 0.01);
+    assert!(r.says("weight=0.010"), "{}", r.said());
+    assert!(r.begin(PEN) && r.says("stroke=no"));
+    r.end(PEN);
+    assert!(
+        r.said().contains("refused=\"ElbowBulge_L_is_at_0.01_here"),
+        "{}",
+        r.said()
+    );
+    assert!(!r.scene.overriding());
+    let authored = r.scene.authored();
+    let at = r.tool.notice.places(&r.tool.stage(PANE))[0];
+    let at = ovrig_overlay::ink::middle(at);
+    let (mut ctx, tool) = r.ctx();
+    assert!(tool.claims_press(&mut ctx, at, FINGER));
+    r.gesture(Gesture::Press {
+        contact: 9,
+        position: at,
+        device: FINGER,
+    });
+    r.release(false);
+    r.settle();
+    assert!(r.says("held=yes") && r.says("weight=1.000") && r.scene.overriding());
+    assert_eq!(r.scene.authored(), authored, "it is a preview");
+    assert!(r.begin(PEN) && r.says("stroke=yes"), "{}", r.said());
+    r.end(PEN);
+    // Put away, the rig is as it was.
+    r.command("studio.close");
+    r.frame();
+    assert!(!r.scene.overriding());
+}
+
+#[test]
+fn before_shows_the_mesh_without_the_shape_and_refuses_the_pen() {
+    let mut r = shaped();
+    r.press("pick");
+    r.frame();
+    assert!(r.says("mode=before") && r.scene.overriding());
+    assert!(r.begin(PEN) && r.says("stroke=no"));
+    r.end(PEN);
+    assert!(r.said().contains("refused=\"Before_shows"), "{}", r.said());
+    r.release(true);
+    r.settle();
+    assert!(r.says("mode=none") && !r.scene.overriding());
+    assert!(r.begin(PEN) && r.says("stroke=yes"), "{}", r.said());
+}
+
+#[test]
+fn the_strips_name_opens_the_shapes_wheel_and_a_mesh_itself_has_none() {
+    let mut r = shaped();
+    r.press("name");
+    r.release(false);
+    let viewport = r.draw();
+    let menu = viewport.describe_menu();
+    assert!(menu.contains("title=ElbowBulge_L"), "{menu}");
+    assert!(menu.contains("wedges=studio.shape.go,studio.shape.inbetween,"));
+    assert!(r.command("studio.shape.hold"));
+    r.settle();
+    assert!(r.says("held=yes"));
+    assert!(r.command("studio.shape.hold off"));
+    r.settle();
+    assert!(!r.scene.overriding());
+    // Erase has nothing to take from the mesh itself.
+    let mut r = sculpting(3.0, "grab");
+    let (mut ctx, tool) = r.ctx();
+    let refused = tool.on_command(&mut ctx, "studio.sculpt.erase_delta");
+    assert_eq!(refused.unwrap_err().message, NO_SHAPE);
+    assert!(r.says("brush=grab"));
 }

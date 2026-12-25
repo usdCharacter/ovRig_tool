@@ -62,6 +62,12 @@ pub enum Kind {
     SmoothPoints,
     /// Heightens its detail.
     SharpenPoints,
+    /// Takes a shape away.
+    Erase,
+    /// Smooths a shape and not the surface.
+    SmoothShape,
+    /// Makes more of a shape.
+    Amplify,
 }
 
 /// All that is said of a brush: its task, its name in a command, which is
@@ -70,7 +76,7 @@ type Entry = (Task, &'static str, &'static str, Icon, BrushKind);
 
 impl Kind {
     /// All of them.
-    pub const ALL: [Kind; 20] = [
+    pub const ALL: [Kind; 23] = [
         Kind::Add,
         Kind::Subtract,
         Kind::Set,
@@ -91,6 +97,9 @@ impl Kind {
         Kind::Relax,
         Kind::SmoothPoints,
         Kind::SharpenPoints,
+        Kind::Erase,
+        Kind::SmoothShape,
+        Kind::Amplify,
     ];
 
     #[rustfmt::skip]
@@ -117,6 +126,9 @@ impl Kind {
             Kind::Relax => (Sculpt, "relax", "Relax", Icon::RelaxPoints, BrushKind::Relax),
             Kind::SmoothPoints => (Sculpt, "smooth", "Smooth", Icon::Smooth, BrushKind::SmoothPoints),
             Kind::SharpenPoints => (Sculpt, "sharpen", "Sharpen", Icon::Sharpen, BrushKind::SharpenPoints),
+            Kind::Erase => (Sculpt, "erase_delta", "Erase", Icon::EraseShape, BrushKind::EraseDelta),
+            Kind::SmoothShape => (Sculpt, "smooth_delta", "Smooth shape", Icon::SmoothShape, BrushKind::SmoothDelta),
+            Kind::Amplify => (Sculpt, "amplify_delta", "Amplify", Icon::AmplifyShape, BrushKind::AmplifyDelta),
         }
     }
 
@@ -160,11 +172,23 @@ impl Kind {
         matches!(self, Kind::Grab | Kind::Elastic)
     }
 
+    /// Whether it is of a shape, and there is none on a mesh itself.
+    pub fn of_shape(self) -> bool {
+        matches!(self, Kind::Erase | Kind::SmoothShape | Kind::Amplify)
+    }
+
     /// Whether turning it over makes another brush of it.
     fn turns(self) -> bool {
         !matches!(
             self,
-            Kind::Set | Kind::Scale | Kind::Average | Kind::Grab | Kind::Elastic | Kind::Relax
+            Kind::Set
+                | Kind::Scale
+                | Kind::Average
+                | Kind::Grab
+                | Kind::Elastic
+                | Kind::Relax
+                | Kind::Erase
+                | Kind::SmoothShape
         )
     }
 
@@ -335,7 +359,8 @@ impl Hold {
             (Kind::Scale, _) => Tone::Adds,
             (Kind::Sharpen | Kind::SharpenPoints, on) => evens(on),
             (Kind::Smooth | Kind::SmoothPoints, on) => evens(!on),
-            (Kind::Average | Kind::Relax | Kind::Flatten, _) => Tone::Evens,
+            (Kind::Average | Kind::Relax | Kind::Flatten | Kind::SmoothShape, _) => Tone::Evens,
+            (Kind::Erase, _) => Tone::Takes,
             (_, false) => Tone::Adds,
             (_, true) => Tone::Takes,
         }

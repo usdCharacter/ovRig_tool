@@ -1,4 +1,9 @@
-//! A mesh in hand to be sculpted: its own points, and the stroke.
+//! A mesh in hand to be sculpted, its own points or one of its shapes, and
+//! the stroke.
+//!
+//! A shape is sculpted in the pose shown, by where it has the points there;
+//! what that makes of its offsets is the engine's to work out. A stroke goes
+//! into the sample at the shape's weight or the next above it.
 //!
 //! The brushes are the engine's ([`ovrig_scene::Sculpt`]). What a stroke
 //! moves is held ahead of the stage in [`ovrig_core::LivePoints`], of which
@@ -9,12 +14,38 @@
 use super::paint::{Began, Ended};
 use super::pen::Pen;
 use crate::control_wires::pose_stamp;
+use crate::mesh_in_hand::HandState;
 use crate::ToolContext;
 use ovrig_core::{Command, LivePoints, Session, Transaction};
-use ovrig_types::{Brush, PathId, Result, SculptTarget, Vec2};
+use ovrig_types::math::{self, Vec3};
+use ovrig_types::{
+    Brush, Matrix4, PathId, Result, SculptResult, SculptTarget, Shape, ShapeSample, Vec2, IDENTITY,
+};
 
 /// The axis of the mesh the sides are across: its left and right.
 const ACROSS: u32 = 0;
+/// A shape on by less than this shows too little of itself to be sculpted.
+pub const LEAST: f32 = 0.05;
+/// How many frames a pose stands before the shape is prepared in it: a rig
+/// that is being moved would have it done over and over.
+const STANDS: u8 = 3;
+
+/// The shape in hand.
+#[derive(Clone, Debug)]
+pub struct OfShape {
+    mover: PathId,
+    /// The shape, its weight as it is in the pose shown.
+    pub shape: Shape,
+}
+
+impl OfShape {
+    /// The sample a stroke goes into.
+    pub fn into(&self) -> Option<ShapeSample> {
+        let samples = &self.shape.samples;
+        let above = |s: &&ShapeSample| s.activation >= self.shape.weight - 1e-4;
+        samples.iter().find(above).or(samples.last()).copied()
+    }
+}
 
 /// The mesh in hand.
 #[derive(Debug)]
@@ -23,6 +54,12 @@ pub struct Sculpt {
     pub mesh: PathId,
     /// Its name.
     pub name: String,
+    /// The shape sculpted; the mesh's own points without one.
+    pub of: Option<OfShape>,
+    /// The shape is held on, whatever the rig does.
+    pub held: bool,
+    /// How the last stroke landed.
+    pub landed: SculptResult,
     /// The mesh in the hand and the pen on it.
     pub pen: Pen,
     /// Why it cannot be sculpted.
@@ -37,6 +74,9 @@ pub struct Sculpt {
     /// What the mesh was last read at: edits, structure and time, and the
     /// pose.
     seen: Option<([u64; 3], u64)>,
+    /// Frames the pose has stood.
+    stood: u8,
+    world: Matrix4,
 }
 
 /// Whether a mesh's points are written at the scene's time.
@@ -49,12 +89,20 @@ fn keyed(ctx: &mut ToolContext<'_>, mesh: PathId) -> bool {
 }
 
 impl Sculpt {
-    /// Takes a mesh's own points in hand.
-    pub fn open(ctx: &mut ToolContext<'_>, mesh: PathId) -> Sculpt {
+    /// Takes a mesh's own points in hand, or one of its shapes.
+    pub fn open(ctx: &mut ToolContext<'_>, mesh: PathId, shape: Option<PathId>) -> Sculpt {
         let path = ctx.scene.path_text(mesh).unwrap_or_default();
+        let of = shape.and_then(|prim| {
+            let mover = ctx.scene.shape_mover(mesh)?;
+            let shape = find(ctx, mover, prim)?;
+            Some(OfShape { mover, shape })
+        });
         Sculpt {
             mesh,
             name: path.rsplit('/').next().unwrap_or(&path).to_string(),
+            of,
+            held: false,
+            landed: SculptResult::default(),
             pen: Pen::default(),
             refused: None,
             touched: 0,
@@ -62,7 +110,20 @@ impl Sculpt {
             keyed: keyed(ctx, mesh),
             stamp: ctx.session.live.points.as_ref().map_or(0, |p| p.stamp),
             seen: None,
+            stood: STANDS,
+            world: IDENTITY,
         }
+    }
+
+    /// What is in hand: the shape, or the mesh.
+    pub fn title(&self) -> &str {
+        self.of.as_ref().map_or(&self.name, |of| &of.shape.name)
+    }
+
+    /// The scene shows something else than it did, and not by an edit.
+    pub fn stage_moved(&mut self) {
+        self.seen = None;
+        self.pen.hand.stage_moved();
     }
 
     /// Whether the mesh is there to be drawn on.
@@ -82,8 +143,14 @@ impl Sculpt {
     }
 
     /// Keeps up with the stage, before anything is drawn. Returns whether
-    /// the mesh is still there.
+    /// what is in hand is still there.
     pub fn keep_up(&mut self, ctx: &mut ToolContext<'_>) -> Result<bool> {
+        self.keep(ctx, false)
+    }
+
+    /// `now` has a shape prepared in the pose without waiting for the pose
+    /// to stand.
+    fn keep(&mut self, ctx: &mut ToolContext<'_>, at_once: bool) -> Result<bool> {
         if !ctx.session.landing {
             let now = (
                 [
@@ -100,25 +167,103 @@ impl Sculpt {
                 }
                 self.keyed = keyed(ctx, self.mesh);
             }
+            if seen != Some(now) {
+                if let Some(of) = &mut self.of {
+                    match find(ctx, of.mover, of.shape.prim) {
+                        Some(shape) => of.shape = shape,
+                        None => return Ok(false),
+                    }
+                }
+                self.world = ctx.scene.prim_world(self.mesh, &[]).unwrap_or(IDENTITY);
+            }
             if seen.is_some_and(|seen| seen != now) {
                 self.pen.hand.stage_moved();
+                self.stood = 0;
+            } else {
+                self.stood = self.stood.saturating_add(1);
             }
         }
-        let target = SculptTarget::Points {
-            mesh: self.mesh,
-            time: if self.keyed {
-                ctx.session.time()
-            } else {
-                f64::NAN
-            },
-        };
-        self.pen.hand.aim(ctx.scene, ctx.session, Some(target));
-        self.pen.hand.ready();
-        self.refused = self.pen.hand.refused().map(str::to_string);
-        self.pen.hand.sync(ctx.scene, ctx.session);
+        // A shape follows a rig that moves once it stands still.
+        let stands = self.stood >= STANDS && !ctx.session.playing;
+        if self.of.is_none() || stands || at_once {
+            let target = self.target(ctx.session);
+            self.pen.hand.sync(ctx.scene, ctx.session);
+            self.pen.hand.aim(ctx.scene, ctx.session, target);
+            self.refused = match self.pen.hand.state() {
+                HandState::Refused(why) => Some(why.to_string()),
+                _ => None,
+            };
+        }
         self.lay(ctx.session)?;
         self.let_go(ctx.session);
         Ok(true)
+    }
+
+    fn target(&self, session: &Session) -> Option<SculptTarget> {
+        let mesh = self.mesh;
+        Some(match &self.of {
+            Some(of) => SculptTarget::Shape {
+                mesh,
+                sample: of.into()?.prim,
+            },
+            None => SculptTarget::Points {
+                mesh,
+                time: if self.keyed { session.time() } else { f64::NAN },
+            },
+        })
+    }
+
+    /// Whether the mesh is under a pane position. The scene says so while
+    /// the mesh is not in hand.
+    fn meets(&self, ctx: &mut ToolContext<'_>, at: Vec2) -> bool {
+        if self.ready() {
+            return self.pen.under(ctx, at).is_some();
+        }
+        let (origin, direction) = ctx.view.ray(at);
+        let met = ctx.scene.mesh_cast(origin, direction);
+        met.is_some_and(|hit| hit.mesh == self.mesh)
+    }
+
+    /// Why a shape is not to be sculpted now, if it is not.
+    fn hindered(&mut self) -> Option<Began> {
+        let of = self.of.as_ref()?;
+        let (name, weight) = (&of.shape.name, of.shape.weight);
+        if weight < LEAST {
+            return Some(Began::TooLittle(format!(
+                "{name} is at {weight:.2} here: too little to sculpt"
+            )));
+        }
+        // It is not waited for: preparing takes as long as the rig's compile.
+        let preparing = format!("{name} is still being prepared in this pose");
+        matches!(
+            self.pen.hand.state(),
+            HandState::Preparing | HandState::Empty
+        )
+        .then_some(Began::Refused(preparing))
+    }
+
+    /// The points under a brush, by where they are on screen, that the shape
+    /// cannot take along in this pose; at most `most` of them.
+    pub fn stuck(&self, ctx: &ToolContext<'_>, size: f32, most: usize) -> Vec<Vec2> {
+        let (Some((hit, _)), Some(sculpt)) = (self.pen.over, self.pen.hand.get()) else {
+            return Vec::new();
+        };
+        let Some(pose) = sculpt.pose() else {
+            return Vec::new();
+        };
+        let radius = f64::from(size) * ctx.view.units_per_pixel(hit.position);
+        let points = sculpt.values().as_chunks::<3>().0;
+        let place = |i: &u32| -> Option<Vec3> {
+            let at = points.get(*i as usize)?.map(f64::from);
+            Some(math::transform_point(&self.world, at))
+        };
+        pose.singular
+            .iter()
+            .filter_map(place)
+            .filter(|at| math::length(math::sub(*at, hit.position)) < radius)
+            .filter_map(|at| ctx.view.project(at))
+            .take(most)
+            .collect()
     }
 
     /// Begins a stroke at a pane position with a brush `size` pixels round.
@@ -134,13 +279,16 @@ impl Sculpt {
     ) -> Result<Began> {
         self.drop_stroke(ctx.session);
         if !ctx.session.landing {
-            self.keep_up(ctx)?;
+            self.keep(ctx, true)?;
+        }
+        if let Some(why) = self.hindered() {
+            let met = self.meets(ctx, at);
+            return Ok(if met { why } else { Began::Missed });
         }
         // A mesh that is still being opened is waited for: a hand is on it.
         if let Err(error) = self.pen.hand.wait() {
-            let (origin, direction) = ctx.view.ray(at);
-            let met = ctx.scene.mesh_cast(origin, direction).map(|hit| hit.mesh);
-            return Ok(if met == Some(self.mesh) {
+            let met = self.meets(ctx, at);
+            return Ok(if met {
                 Began::Refused(error.message)
             } else {
                 Began::Missed
@@ -187,7 +335,7 @@ impl Sculpt {
         }
         session.commit(
             Transaction {
-                label: format!("{did} {}", self.name),
+                label: format!("{did} {}", self.title()),
                 commands: vec![Command::Sculpt(stroke)],
             },
             false,
@@ -230,6 +378,12 @@ impl Sculpt {
             release(session, self.mesh);
         }
     }
+}
+
+/// A shape of a mover, as it is in the pose shown.
+fn find(ctx: &mut ToolContext<'_>, mover: PathId, prim: PathId) -> Option<Shape> {
+    let shapes = ctx.scene.shapes(mover);
+    shapes.into_iter().find(|shape| shape.prim == prim)
 }
 
 /// Has a mesh shown as the stage has it.

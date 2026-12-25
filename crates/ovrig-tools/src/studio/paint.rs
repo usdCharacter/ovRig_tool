@@ -55,6 +55,8 @@ pub enum Began {
     Missed,
     /// It cannot be drawn, and why.
     Refused(String),
+    /// The shape is not on enough to be sculpted, in so many words.
+    TooLittle(String),
     /// It is under way.
     Yes,
 }

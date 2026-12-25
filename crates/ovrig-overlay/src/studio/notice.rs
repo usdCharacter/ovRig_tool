@@ -100,7 +100,15 @@ impl Notice {
         Rect::from_xywh(x, pane.min.y + 60.0 + more, BUTTON.0, BUTTON.1)
     }
 
-    fn hit(&self, at: Vec2, stage: &Stage) -> Option<Fix> {
+    /// Where its buttons are, while it has any.
+    pub fn places(&self, stage: &Stage) -> Vec<Rect> {
+        let there = self.fixes && self.left > 0.0;
+        let fixes = Fix::ALL.iter().filter(|_| there);
+        fixes.map(|fix| self.place(*fix, stage)).collect()
+    }
+
+    /// The button at a place.
+    pub fn hit(&self, at: Vec2, stage: &Stage) -> Option<Fix> {
         if !self.fixes || self.left <= 0.0 || !stage.reachable() {
             return None;
         }
