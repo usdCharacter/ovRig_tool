@@ -3424,6 +3424,27 @@ mod tests {
     }
 
     #[test]
+    fn a_finger_taken_back_while_the_pen_scrubs_leaves_nothing() {
+        use PointerDevice::{Pen, Touch};
+        let mut app = app_painting();
+        let landed = app.commit_log().landed;
+        let bar = app.timeline.rect;
+        let y = (bar.min.y + bar.max.y) * 0.5;
+        touches(&mut app, Touch, 900.0);
+        contact(&mut app, Pen, PointerPhase::Down, 700.0, y);
+        contact(&mut app, Pen, PointerPhase::Move, 760.0, y);
+        assert!(says(&app, "stroke=on") && says(&app, "least=0.500"));
+        contact(&mut app, Touch, PointerPhase::Cancel, 900.0, 240.0);
+        assert!(says(&app, "stroke=off") && says(&app, "least=1.000"));
+        let time = app.session.time();
+        contact(&mut app, Pen, PointerPhase::Move, 800.0, y);
+        assert_ne!(app.session.time(), time, "the pen still scrubs");
+        contact(&mut app, Pen, PointerPhase::Up, 800.0, y);
+        app.wait_for_commits().unwrap();
+        assert_eq!(app.commit_log().landed, landed);
+    }
+
+    #[test]
     fn a_stroke_whose_mesh_or_stage_goes_is_dropped() {
         let mut app = app_painting();
         stroke(&mut app, false);
