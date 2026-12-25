@@ -34,6 +34,33 @@ pub struct Solids {
     /// The triangles about each point of the mesh last bent.
     about: Option<(Arc<Vec<[u32; 3]>>, About)>,
     changes: u64,
+    changed: Changed,
+}
+
+/// What is not as the meshes were last drawn.
+#[derive(Clone, Debug, Default)]
+struct Changed {
+    /// A mesh is another, or more of one moved than is worth telling apart.
+    whole: bool,
+    /// Otherwise, the corners of every triangle that looks different, where
+    /// they were and where they are.
+    corners: Vec<V3>,
+}
+
+/// Past this many corners a frame is drawn whole.
+const MANY: usize = 60_000;
+
+impl Changed {
+    /// Notes `points` of a mesh.
+    fn note(&mut self, places: &[f32], points: &[u32]) {
+        if self.whole || self.corners.len() + points.len() > MANY {
+            self.whole = true;
+            self.corners.clear();
+            return;
+        }
+        self.corners
+            .extend(points.iter().map(|i| point(places, *i)));
+    }
 }
 
 /// The triangles about each point, one point's after another's.
@@ -71,6 +98,36 @@ impl About {
         let at = point as usize;
         &self.triangles[self.starts[at] as usize..self.starts[at + 1] as usize]
     }
+
+    /// The triangles about some points, each once.
+    fn all(&self, points: &[u32]) -> Vec<u32> {
+        let mut due: Vec<u32> = points.iter().flat_map(|i| self.of(*i)).copied().collect();
+        due.sort_unstable();
+        due.dedup();
+        due
+    }
+
+    /// [`About::all`] of a mesh, worked out when the mesh is another.
+    fn kept<'a>(
+        kept: &'a mut Option<(Arc<Vec<[u32; 3]>>, About)>,
+        triangles: &Arc<Vec<[u32; 3]>>,
+        points: usize,
+    ) -> &'a About {
+        if !matches!(kept, Some((of, _)) if Arc::ptr_eq(of, triangles)) {
+            *kept = None;
+        }
+        &kept
+            .get_or_insert_with(|| (triangles.clone(), About::new(triangles, points)))
+            .1
+    }
+}
+
+/// The corners of some triangles, each once.
+fn corners(triangles: &[[u32; 3]], some: &[u32]) -> Vec<u32> {
+    let mut out: Vec<u32> = some.iter().flat_map(|t| triangles[*t as usize]).collect();
+    out.sort_unstable();
+    out.dedup();
+    out
 }
 
 type V3 = [f32; 3];
@@ -162,6 +219,7 @@ impl Solids {
             return;
         }
         self.changes += 1;
+        self.changed.whole = true;
         let mut before = std::mem::take(&mut self.kept);
         for solid in solids {
             let same = before.iter().position(|(old, _)| {
@@ -210,17 +268,14 @@ impl Solids {
         if points.len() != to.len() || points.iter().any(|i| *i as usize >= count) {
             return false;
         }
-        if !matches!(&self.about, Some((of, _)) if Arc::ptr_eq(of, &solid.triangles)) {
-            let about = About::new(&solid.triangles, count);
-            self.about = Some((solid.triangles.clone(), about));
-        }
-        let Some((_, about)) = &self.about else {
-            return false;
-        };
-        let mut due: Vec<u32> = points.iter().flat_map(|i| about.of(*i)).copied().collect();
-        due.sort_unstable();
-        due.dedup();
+        let about = About::kept(&mut self.about, &solid.triangles, count);
+        let due = about.all(points);
+        // A moved point turns the normals of its neighbours, and so shades
+        // the triangles about those.
+        let turned = about.all(&corners(&solid.triangles, &due));
+        let looks = corners(&solid.triangles, &turned);
         let places = Arc::make_mut(&mut solid.points);
+        self.changed.note(places, points);
         let mut add = |places: &[f32], sign: f32| {
             for t in &due {
                 let t = solid.triangles[*t as usize];
@@ -238,6 +293,7 @@ impl Solids {
             places[*i as usize * 3..][..3].copy_from_slice(to);
         }
         add(places, 1.0);
+        self.changed.note(places, &looks);
         self.changes += 1;
         true
     }
@@ -259,6 +315,9 @@ impl Solids {
         for (i, to) in points.iter().zip(to) {
             colours[*i as usize] = *to;
         }
+        let about = About::kept(&mut self.about, &solid.triangles, count);
+        let looks = corners(&solid.triangles, &about.all(points));
+        self.changed.note(&solid.points, &looks);
         self.changes += 1;
         true
     }
@@ -279,8 +338,40 @@ impl Solids {
         self.kept.is_empty()
     }
 
+    /// Brings `image` up to the meshes: over `ground`, the picture without
+    /// them. An image that already has them, as last drawn by this through
+    /// the same camera, is drawn again only where they have changed; one
+    /// that has not is said to be `anew`.
+    pub fn renew(&mut self, image: &mut Image, ground: &Image, camera: &Camera, anew: bool) {
+        let changed = std::mem::take(&mut self.changed);
+        if anew || changed.whole || (image.width, image.height) != (ground.width, ground.height) {
+            image.clone_from(ground);
+            self.draw(image, camera);
+            return;
+        }
+        let Some((columns, rows)) = span(&changed.corners, camera, image) else {
+            return;
+        };
+        let across = image.width as usize;
+        for y in rows.clone() {
+            let row = y * across + columns.start..y * across + columns.end;
+            image.pixels[row.clone()].copy_from_slice(&ground.pixels[row]);
+        }
+        self.draw_in(image, camera, Some((columns, rows)));
+    }
+
     /// Draws the meshes over what the image holds.
     pub fn draw(&self, image: &mut Image, camera: &Camera) {
+        self.draw_in(image, camera, None);
+    }
+
+    /// Draws the meshes, or what of them is in some columns and rows.
+    fn draw_in(
+        &self,
+        image: &mut Image,
+        camera: &Camera,
+        only: Option<(Range<usize>, Range<usize>)>,
+    ) {
         let count: usize = self.kept.iter().map(|(s, _)| s.triangles.len()).sum();
         if count == 0 || image.width == 0 || image.height == 0 {
             return;
@@ -293,12 +384,27 @@ impl Solids {
             .iter()
             .map(|(solid, normals)| Seen::new(solid, normals, &projector))
             .collect();
-        let Some((columns, rows)) = covered(&seen, width, height, fine) else {
+        let Some((mut columns, mut rows)) = covered(&seen, width, height, fine) else {
             return;
         };
+        // For a part of the picture, the triangles that can be in it are
+        // found once and not by every band.
+        let mut some: Vec<Option<Vec<u32>>> = vec![None; seen.len()];
+        if let Some((x, y)) = only {
+            columns = columns.start.max(x.start)..columns.end.min(x.end);
+            rows = rows.start.max(y.start)..rows.end.min(y.end);
+            if columns.is_empty() || rows.is_empty() {
+                return;
+            }
+            let scaled = |r: &Range<usize>| [(r.start * fine) as f32, (r.end * fine) as f32];
+            let part = [scaled(&columns), scaled(&rows)];
+            some = seen.iter().map(|mesh| Some(mesh.within(part))).collect();
+        }
         let light = Light::new();
         let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
-        let threads = threads.clamp(1, 16);
+        // A small part is drawn before many threads have begun.
+        let worth = 1 + columns.len() * rows.len() / 8192;
+        let threads = threads.min(worth).clamp(1, 16);
         let across = image.width as usize;
         // More bands than threads: a figure fills some rows and not others,
         // and a thread that is through with its own takes the next.
@@ -317,8 +423,17 @@ impl Solids {
                         let first = rows.start + n * band;
                         let tall = pixels.len() / across;
                         samples.start(&columns, first, tall, fine);
-                        for (n, mesh) in seen.iter().enumerate() {
-                            mesh.cover(n as u32, &mut samples);
+                        for (n, (mesh, some)) in seen.iter().zip(&some).enumerate() {
+                            match some {
+                                Some(some) => {
+                                    let triangles = some.iter().copied();
+                                    mesh.cover(n as u32, triangles, &mut samples);
+                                }
+                                None => {
+                                    let all = 0..mesh.solid.triangles.len() as u32;
+                                    mesh.cover(n as u32, all, &mut samples);
+                                }
+                            }
                         }
                         samples.resolve(pixels, across, fine, &seen, &light);
                     }
@@ -326,6 +441,31 @@ impl Solids {
             }
         });
     }
+}
+
+/// The columns and rows of the image that some places are in, with one to
+/// spare all round for the pixels a triangle shares.
+fn span(places: &[V3], camera: &Camera, image: &Image) -> Option<(Range<usize>, Range<usize>)> {
+    let projector = Projector::new(camera, image.width, image.height);
+    let (mut low, mut high) = ([f64::MAX; 2], [f64::MIN; 2]);
+    let seen = places.iter().filter_map(|p| {
+        let c = projector.to_camera(p.map(f64::from));
+        projector.to_pixel(c)
+    });
+    for p in seen {
+        for k in 0..2 {
+            low[k] = low[k].min(p[k]);
+            high[k] = high[k].max(p[k]);
+        }
+    }
+    let span = |k: usize, size: u32| {
+        let first = (low[k] - 1.0).max(0.0) as usize;
+        let end = (high[k] + 2.0).max(0.0) as usize;
+        first..end.min(size as usize)
+    };
+    let (columns, rows) = (span(0, image.width), span(1, image.height));
+    let some = low[0] <= high[0] && !columns.is_empty() && !rows.is_empty();
+    some.then_some((columns, rows))
 }
 
 /// The pixels the meshes can touch, columns and rows, or none. `width` and
@@ -469,13 +609,30 @@ impl<'a> Seen<'a> {
         Seen { solid, at, facing }
     }
 
-    /// Puts the mesh's triangles, as those of mesh `mesh`, in the samples
-    /// they are nearest in.
-    fn cover(&self, mesh: u32, out: &mut Samples) {
+    /// The triangles that can be in some columns and rows of samples.
+    fn within(&self, [x, y]: [[f32; 2]; 2]) -> Vec<u32> {
+        let meets = |t: &[u32; 3]| {
+            let [a, b, c] = t.map(|i| self.at[i as usize]);
+            let on = |k: usize, [first, end]: [f32; 2]| {
+                a[k].min(b[k]).min(c[k]) <= end && a[k].max(b[k]).max(c[k]) >= first
+            };
+            on(0, x) && on(1, y)
+        };
+        (0..)
+            .zip(self.solid.triangles.iter())
+            .filter(|(_, t)| meets(t))
+            .map(|(n, _)| n)
+            .collect()
+    }
+
+    /// Puts some of the mesh's triangles, as those of mesh `mesh`, in the
+    /// samples they are nearest in. What a sample gets does not depend on
+    /// which part of the picture is drawn.
+    fn cover(&self, mesh: u32, triangles: impl Iterator<Item = u32>, out: &mut Samples) {
         let (top, bottom) = (out.first as f32, (out.first + out.tall) as f32);
         let (from, to) = (out.left as f32, (out.left + out.width) as f32);
-        for (n, t) in self.solid.triangles.iter().enumerate() {
-            let [a, b, c] = t.map(|i| self.at[i as usize]);
+        for n in triangles {
+            let [a, b, c] = self.solid.triangles[n as usize].map(|i| self.at[i as usize]);
             if a[2] <= 0.0 || b[2] <= 0.0 || c[2] <= 0.0 {
                 continue;
             }
@@ -493,29 +650,32 @@ impl<'a> Seen<'a> {
             let start = |low: f32, least: f32| (low - 0.5).max(least).ceil() as usize;
             let end = |high: f32, most: f32| (high + 0.5).min(most).floor().max(0.0) as usize;
             let (y0, y1) = (start(y0, top), end(y1, bottom));
-            let x0 = start(a[0].min(b[0]).min(c[0]), from);
+            let left = a[0].min(b[0]).min(c[0]);
+            let x0 = start(left, from);
             let x1 = end(a[0].max(b[0]).max(c[0]), to);
             if x0 >= x1 {
                 continue;
             }
             let over = 1.0 / area;
             let (ux, vx) = ((b[1] - c[1]) * over, (c[1] - a[1]) * over);
+            // Along a row the shares go up from the triangle's own first
+            // sample, wherever the part drawn begins.
+            let own = start(left, 0.0);
             for y in y0..y1 {
-                let [mut u, mut v] = shares(a, b, c, over, x0 as f32 + 0.5, y as f32 + 0.5);
+                let [u0, v0] = shares(a, b, c, over, own as f32 + 0.5, y as f32 + 0.5);
                 let row = (y - out.first) * out.width + x0 - out.left;
                 let near = &mut out.near[row..row + x1 - x0];
                 let face = &mut out.face[row..row + x1 - x0];
-                for (near, face) in near.iter_mut().zip(face) {
+                for (k, (near, face)) in (x0 - own..).zip(near.iter_mut().zip(face)) {
+                    let (u, v) = (u0 + ux * k as f32, v0 + vx * k as f32);
                     let w = 1.0 - u - v;
                     if u >= 0.0 && v >= 0.0 && w >= 0.0 {
                         let here = u * a[2] + v * b[2] + w * c[2];
                         if here > *near {
                             *near = here;
-                            *face = [mesh, n as u32];
+                            *face = [mesh, n];
                         }
                     }
-                    u += ux;
-                    v += vx;
                 }
             }
         }
@@ -662,6 +822,77 @@ mod tests {
         assert_eq!(solids.changes(), first + 1);
         assert_eq!(solids.kept[0].0.colours[..2], [[1.0; 3], [0.5; 3]]);
         assert_eq!(still.colours[1], [1.0; 3]);
+    }
+
+    /// A bumpy ball in front of the camera, a colour a point.
+    fn ball(turns: u32) -> Solid {
+        let (mut points, mut triangles) = (Vec::new(), Vec::new());
+        for i in 0..=turns {
+            for j in 0..=turns {
+                let (a, b) = (i as f32 / turns as f32 * 3.1, j as f32 / turns as f32 * 6.2);
+                let r = 1.5 + 0.1 * (a * 9.0).sin() * (b * 7.0).cos();
+                points.extend([r * a.sin() * b.cos(), r * a.cos(), r * a.sin() * b.sin()]);
+                if i < turns && j < turns {
+                    let at = i * (turns + 1) + j;
+                    triangles.push([at, at + 1, at + turns + 1]);
+                    triangles.push([at + 1, at + turns + 2, at + turns + 1]);
+                }
+            }
+        }
+        let count = points.len() / 3;
+        Solid {
+            points: Arc::new(points),
+            triangles: Arc::new(triangles),
+            colours: Arc::new(
+                (0..count)
+                    .map(|i| [0.2, i as f32 / count as f32, 0.5])
+                    .collect(),
+            ),
+        }
+    }
+
+    #[test]
+    fn a_part_drawn_again_is_the_picture_drawn_whole() {
+        let mut solids = Solids::default();
+        solids.set(&[sheet(-1.0, [0.9, 0.2, 0.1]), ball(40)]);
+        let mut ground = Image::new(233, 171);
+        crate::raster::backdrop(&mut ground);
+        let camera = camera();
+        let whole = |solids: &Solids| {
+            let mut image = ground.clone();
+            solids.draw(&mut image, &camera);
+            image
+        };
+        let mut image = Image::default();
+        solids.renew(&mut image, &ground, &camera, true);
+        assert!(image == whole(&solids));
+        let mut shown = 0;
+        for n in 0..30u32 {
+            let before = image.clone();
+            let some: Vec<u32> = (0..9).map(|k| (n * 53 + k * 41) % 1681).collect();
+            if n % 3 == 0 {
+                assert!(solids.tint(1, &some, &[[1.0, 0.1, 0.3]; 9]));
+            } else {
+                let points = solids.kept[1].0.points.clone();
+                let to: Vec<V3> = some
+                    .iter()
+                    .map(|i| point(&points, *i).map(|v| v * 1.13))
+                    .collect();
+                assert!(solids.bend(1, &some, &to));
+            }
+            solids.renew(&mut image, &ground, &camera, false);
+            shown += u32::from(image != before);
+            assert!(image == whole(&solids), "{n}");
+        }
+        assert!(shown > 15, "only {shown} of the changes were in sight");
+        // Nothing changed: nothing is drawn, whatever the image holds.
+        let mut bare = ground.clone();
+        solids.renew(&mut bare, &ground, &camera, false);
+        assert!(bare == ground);
+        // Another mesh is drawn whole.
+        solids.set(&[ball(12)]);
+        solids.renew(&mut image, &ground, &camera, false);
+        assert!(image == whole(&solids));
     }
 
     fn sheet(z: f32, colour: V3) -> Solid {

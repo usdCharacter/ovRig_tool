@@ -859,15 +859,9 @@ fn glyph(
 /// Composites a frame: backdrop, ground grid, the scene dim, then the overlay
 /// in layer order (submission order within a layer).
 pub fn composite(image: &mut Image, camera: &Camera, overlay: &DrawList) {
-    stand(image, camera, &solid::Solids::default());
-    over_scene(image, overlay);
-}
-
-/// The backdrop, the grid and the meshes standing on it, before the overlay.
-pub fn stand(image: &mut Image, camera: &Camera, solids: &solid::Solids) {
     backdrop(image);
     grid(image, camera, 1.0, 20.0);
-    solids.draw(image, camera);
+    over_scene(image, overlay);
 }
 
 /// Lays the overlay over a rendered scene: the scene dim, then the prims in

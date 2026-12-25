@@ -399,6 +399,9 @@ pub struct NullRenderer {
     /// and [`raster::solid::Solids::changes`].
     stood: Image,
     stood_for: Option<(Camera, u64)>,
+    /// The backdrop and the grid alone, for that camera: what a part of the
+    /// picture is drawn over again when a mesh changes there.
+    ground: Image,
 }
 
 impl NullRenderer {
@@ -607,7 +610,16 @@ impl Renderer for NullRenderer {
         // laid over them.
         let shows = Some((self.camera, self.solids.changes()));
         if self.stood_for != shows {
-            raster::stand(&mut self.stood, &self.camera, &self.solids);
+            let anew = self
+                .stood_for
+                .is_none_or(|(camera, _)| camera != self.camera);
+            if anew {
+                self.ground.resize(width, height);
+                raster::backdrop(&mut self.ground);
+                raster::grid(&mut self.ground, &self.camera, 1.0, 20.0);
+            }
+            self.solids
+                .renew(&mut self.stood, &self.ground, &self.camera, anew);
             self.stood_for = shows;
         }
         (image.width, image.height) = self.size;
