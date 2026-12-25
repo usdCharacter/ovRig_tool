@@ -110,6 +110,15 @@ pub enum Gesture {
         /// The last point.
         point: StrokePoint,
     },
+    /// The platform took back the contact that was making a stroke while
+    /// another goes on with one or has the menu. The app sends whoever has
+    /// the drag a [`Gesture::Cancel`], and nobody this.
+    DragLost {
+        /// Device.
+        device: PointerDevice,
+        /// The last point.
+        point: StrokePoint,
+    },
     /// Open the marking menu here: pen barrel, long press, right button.
     MenuOpen {
         /// Device.
@@ -184,7 +193,7 @@ pub enum Gesture {
     },
     /// The platform cancelled input; drop any stroke in progress. Not made
     /// for a contact that goes while another is drawing or has the menu: what
-    /// that one was drawing ends in a [`Gesture::DragEnd`] of its own.
+    /// that one was drawing ends in a [`Gesture::DragLost`].
     Cancel,
 }
 
@@ -414,7 +423,10 @@ impl GestureRecognizer {
                     out.push(Gesture::Cancel);
                 } else {
                     // A cancel would drop what the others are at too.
-                    out.extend(gone.and_then(|c| c.ends()));
+                    out.extend(gone.filter(|c| c.dragging).map(|c| Gesture::DragLost {
+                        device: c.device,
+                        point: c.last,
+                    }));
                 }
             }
         }
@@ -1286,7 +1298,7 @@ mod tests {
         rec.feed(&of(Pen, PointerPhase::Move, 1, 60.0));
         let gone = rec.feed(&of(Touch, PointerPhase::Cancel, 1, 360.0));
         assert!(
-            matches!(gone[..], [Gesture::DragEnd { device: Touch, point }]
+            matches!(gone[..], [Gesture::DragLost { device: Touch, point }]
                 if point.position.x == 360.0),
             "{gone:?}"
         );
@@ -1356,7 +1368,7 @@ mod tests {
                         Gesture::Drag { device, .. } => {
                             assert!(open.contains(&device), "of none: {told:#?}");
                         }
-                        Gesture::DragEnd { device, .. } => {
+                        Gesture::DragEnd { device, .. } | Gesture::DragLost { device, .. } => {
                             let at = open.iter().position(|d| *d == device);
                             open.remove(at.unwrap_or_else(|| panic!("of none: {told:#?}")));
                         }

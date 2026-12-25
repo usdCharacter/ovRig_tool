@@ -172,6 +172,13 @@ pub trait Tool {
         false
     }
 
+    /// Whose brush stroke is under way, the hand still down. The tool then
+    /// takes the drags other hands begin and does nothing with them, so it is
+    /// not sent [`Gesture::Cancel`] when the platform takes one of those away.
+    fn strokes(&self) -> Option<ovrig_types::PointerDevice> {
+        None
+    }
+
     /// Something is about to happen that has to come after what a hand has
     /// let go of: an undo, a command. A tool that is still at work on such a
     /// thing over the frames finishes it now.

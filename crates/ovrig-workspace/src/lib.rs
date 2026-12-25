@@ -220,6 +220,8 @@ pub struct Host {
     /// The workspace last drawn, and the tools it left something of.
     drawn: &'static str,
     leaving: Vec<&'static str>,
+    /// The drags under way that a tool took, by what makes them.
+    drags: Vec<(PointerDevice, &'static str)>,
 }
 
 impl Host {
@@ -244,6 +246,7 @@ impl Host {
             index: MoverSpaceIndex::build(scene),
             drawn: "",
             leaving: Vec::new(),
+            drags: Vec::new(),
         })
     }
 
@@ -547,6 +550,9 @@ impl Host {
         let mut declined = Vec::new();
         let active = self.active(session).clone();
         for event in events {
+            if matches!(event, ViewportEvent::Gesture(Gesture::Cancel)) {
+                self.drags.clear();
+            }
             if matches!(event, ViewportEvent::MenuChosen(_)) {
                 self.settle(session, scene, view)?;
             }
@@ -591,7 +597,7 @@ impl Host {
                     }
                     // A modal panel comes before every other tool, and a
                     // panel in front before the rest.
-                    let mut taken = false;
+                    let mut taken = None;
                     for rank in [0, 1, 2] {
                         for tool in self
                             .tools
@@ -603,15 +609,16 @@ impl Host {
                                 (false, false) => rank == 2,
                             })
                         {
-                            if !taken
+                            if taken.is_none()
                                 && !aside(tool.as_ref(), ctx.session)
                                 && tool.on_gesture(&mut ctx, &gesture)?
                             {
-                                taken = true;
+                                taken = Some(tool.info().id);
                             }
                         }
                     }
-                    if !taken {
+                    self.drags_with(taken, &gesture);
+                    if taken.is_none() {
                         declined.push(gesture);
                     }
                 }
@@ -728,6 +735,40 @@ impl Host {
             .any(|t| active.tools.contains(&t.info().id) && t.takes_back())
     }
 
+    /// Has the tool whose drag a contact was making put it back: the
+    /// platform took the contact away, and others may go on. Returns whether
+    /// a tool had taken it.
+    pub fn take_back(
+        &mut self,
+        device: PointerDevice,
+        session: &mut Session,
+        scene: &mut dyn Scene,
+        view: &ViewState,
+    ) -> Result<bool> {
+        let Some(n) = self.drags.iter().position(|(with, _)| *with == device) else {
+            return Ok(false);
+        };
+        let (_, tool) = self.drags.swap_remove(n);
+        let beside = (self.tools.iter())
+            .find(|t| t.info().id == tool)
+            .and_then(|t| t.strokes())
+            .is_some_and(|with| with != device);
+        if !beside {
+            self.give(tool, &Gesture::Cancel, session, scene, view)?;
+        }
+        Ok(true)
+    }
+
+    /// Notes whose a drag is, once it was offered.
+    fn drags_with(&mut self, tool: Option<&'static str>, gesture: &Gesture) {
+        if let Gesture::DragBegin { device, .. } | Gesture::DragEnd { device, .. } = gesture {
+            self.drags.retain(|(with, _)| with != device);
+            if let (Gesture::DragBegin { .. }, Some(tool)) = (gesture, tool) {
+                self.drags.push((*device, tool));
+            }
+        }
+    }
+
     /// The tool that claims a press ([`Tool::claims_press`]). None does
     /// behind another's modal panel.
     pub fn claims_press(
@@ -772,10 +813,13 @@ impl Host {
             scene,
             view,
         };
-        self.tools
-            .iter_mut()
-            .find(|t| t.info().id == tool)
-            .map_or(Ok(false), |t| t.on_gesture(&mut ctx, gesture))
+        let Some(tool) = self.tools.iter_mut().find(|t| t.info().id == tool) else {
+            return Ok(false);
+        };
+        let taken = tool.on_gesture(&mut ctx, gesture)?;
+        let tool = taken.then_some(tool.info().id);
+        self.drags_with(tool, gesture);
+        Ok(taken)
     }
 
     /// Reads the frame's change notices: a change to the stage's structure

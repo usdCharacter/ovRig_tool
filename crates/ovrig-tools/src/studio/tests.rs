@@ -1072,6 +1072,26 @@ fn offsets_are_copied_from_one_shape_and_pasted_in_another() {
     }
 }
 
+/// A palm that draws gives way to the pen, and one beside the pen draws
+/// nothing.
+#[test]
+fn a_finger_gives_way_to_the_pen_and_its_stroke_is_put_back() {
+    let mut r = sculpting(3.0, "grab");
+    assert!(r.begin(PointerDevice::Touch));
+    r.drag(PointerDevice::Touch, Vec2::new(740.0, 400.0));
+    r.frame();
+    assert_eq!(r.tool.strokes(), Some(PointerDevice::Touch));
+    assert!(r.begin(PEN));
+    assert_eq!(r.tool.strokes(), Some(PEN));
+    r.end(PointerDevice::Touch);
+    assert!(r.begin(PointerDevice::Touch) && r.says("stroke=yes"));
+    assert_eq!(r.tool.strokes(), Some(PEN));
+    r.drag(PEN, Vec2::new(740.0, 400.0));
+    r.end(PEN);
+    assert_eq!(r.session.outbox.len(), 1);
+    assert_eq!(r.tool.strokes(), None);
+}
+
 /// Studio turned the beginning of the drag down, and then took the rest of
 /// it: the gizmo's drag never ended.
 #[test]

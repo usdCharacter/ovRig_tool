@@ -73,7 +73,7 @@
 //! Replaces: volumeWeightModel, volumeWeightUI, weightViewport.
 
 use crate::lasso::{self, Lasso};
-use crate::mesh_in_hand::{sample, MeshInHand};
+use crate::mesh_in_hand::{sample, takes_over, MeshInHand};
 use crate::mesh_marks::{self, MeshMarks};
 use crate::{Tool, ToolContext, ToolInfo};
 use ovrig_core::{Command, Heat, SelectMode, Transaction};
@@ -551,6 +551,7 @@ enum Target {
 #[derive(Clone, Copy, Debug)]
 struct Stroke {
     target: Target,
+    device: PointerDevice,
     /// Where the pointer last was, to follow the surface between samples.
     last: Vec2,
     /// Where the brush last met the mesh, until its rim is drawn there.
@@ -2209,6 +2210,7 @@ impl Weights {
         ))?;
         self.stroke = Some(Stroke {
             target,
+            device: *device,
             last: at,
             met: None,
             ended: false,
@@ -2728,6 +2730,10 @@ impl Tool for Weights {
         self.settle_stroke(ctx)
     }
 
+    fn strokes(&self) -> Option<PointerDevice> {
+        self.stroke.filter(|s| !s.ended).map(|s| s.device)
+    }
+
     fn on_gesture(&mut self, ctx: &mut ToolContext<'_>, gesture: &Gesture) -> Result<bool> {
         if !matches!(gesture, Gesture::Hover { .. }) {
             self.settle_stroke(ctx)?;
@@ -2806,6 +2812,12 @@ impl Tool for Weights {
                 buttons,
             } => {
                 let at = point.position;
+                if self
+                    .strokes()
+                    .is_some_and(|with| !takes_over(*device, with))
+                {
+                    return Ok(true);
+                }
                 if buttons.tertiary && !modifiers.alt && self.nudges() {
                     return self.begin_nudge(ctx, at, modifiers.shift);
                 }
@@ -2907,7 +2919,11 @@ impl Tool for Weights {
                     }
                     return Ok(true);
                 }
-                if self.stroke.is_some() {
+                if let Some(stroke) = self.stroke {
+                    if stroke.device != *device {
+                        // Another hand's.
+                        return Ok(true);
+                    }
                     self.carry_stroke(ctx, point, device);
                     if ended {
                         self.end_stroke(ctx)?;

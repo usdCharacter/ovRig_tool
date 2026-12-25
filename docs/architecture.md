@@ -1866,7 +1866,10 @@ Tools receive gestures, never raw devices, so a tool written once works with
 all three.
 
 The platform cancelling a contact, a palm it thinks better of, takes that
-contact alone: the pen's stroke beside it goes on. A finger, the pen or a
+contact alone. What it was drawing or dragging is put back and nothing of it is
+written (`Host::take_back`), and the pen's stroke beside it goes on. A finger's
+brush stroke also gives way to a pen that comes down, and a finger beside the
+pen's draws nothing. A finger, the pen or a
 button that comes down where a tool says so (`Tool::claims_press`) is that
 tool's own until it is up: the tool is told by `Gesture::Press`, `Carry` for
 every move and `Release`, and the finger is no part of a pinch, a tap of
