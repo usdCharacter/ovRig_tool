@@ -16,9 +16,11 @@ use ovrig_types::{PathId, ShapeSample};
 const SECONDS: f32 = 0.32;
 /// A sample is not added this near another, nor where the shape is hardly
 /// on.
-const APART: f32 = 0.02;
-/// Less than this at its pose is said.
+const APART: f32 = 0.05;
+/// Less than this of the shape at its pose is said.
 pub const REACHED: f32 = 0.95;
+/// And more than this at the pose's rest.
+pub const LEFT: f32 = 0.05;
 
 /// A control's channel on the way: at rest, and at the pose.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -63,10 +65,14 @@ pub struct Road {
     going: Option<Going>,
     /// To go as soon as the way is found.
     then: Option<To>,
-    /// It is at the pose, or as near as it gets, once that is written.
-    arriving: bool,
-    /// The full sample, once the pose is known to have all of it.
+    /// Where it is, or as near as it gets, once that is written.
+    arriving: Option<To>,
+    /// The pose's weight at even steps along the way.
+    curve: Vec<f32>,
+    /// The shape's samples that weight comes to, by how far along.
     marks: Vec<Sample>,
+    /// Which of them a stroke goes into.
+    into: usize,
     between: Option<f32>,
 }
 
@@ -97,9 +103,9 @@ impl Road {
         write(ctx, &self.values(at), "Scrub to a pose");
     }
 
-    /// Whether the rig has just come to the pose.
-    pub fn arrived(&mut self) -> bool {
-        std::mem::take(&mut self.arriving)
+    /// Where the rig has just come to.
+    pub fn arrived(&mut self) -> Option<To> {
+        self.arriving.take()
     }
 
     /// The edits since the way was found were strokes, which move no control.
@@ -152,7 +158,7 @@ impl Road {
                         To::Pose => "Go to pose",
                         To::Rest => "Go to neutral",
                     };
-                    self.arriving = going.to == To::Pose;
+                    self.arriving = Some(going.to);
                     self.going = None;
                     write(ctx, &values, label);
                 }
@@ -197,31 +203,31 @@ impl Road {
 
     fn found(&mut self, ctx: &mut ToolContext<'_>, pose: PathId) {
         self.ends.clear();
-        self.marks.clear();
+        self.curve.clear();
         self.no = None;
-        let goal = match ctx.scene.pose_goal(pose, 1.0) {
-            Ok(goal) => goal,
+        let ways = ctx.scene.pose_goal(pose, 0.0);
+        let ways = ways.and_then(|rest| Ok((rest, ctx.scene.pose_goal(pose, 1.0)?)));
+        let (rest, goal) = match ways {
+            Ok(ways) => ways,
             Err(error) => {
                 self.no = Some(error.message);
                 return;
             }
         };
-        for (attribute, goal) in &goal.values {
-            self.ends.push(End {
+        let ends = rest.values.iter().zip(&goal.values);
+        self.ends = ends
+            .map(|((attribute, rest), (_, goal))| End {
                 attribute: *attribute,
-                rest: rest(ctx, *attribute),
+                rest: *rest,
                 goal: *goal,
-            });
-        }
+            })
+            .collect();
         if self.ends.is_empty() {
             let why = goal.refused.into_iter().next().map(|(_, why)| why);
             self.no = Some(why.unwrap_or_else(|| "no control moves it".into()));
-        } else if goal.weight >= REACHED {
-            self.marks.push(Sample {
-                along: 1.0,
-                activation: 1.0,
-            });
+            return;
         }
+        self.curve = ctx.scene.pose_weights(pose).unwrap_or_default();
     }
 
     /// The controls part of the way.
@@ -248,13 +254,24 @@ impl Road {
         }
     }
 
-    /// Says where a sample could be added: the shape's weight now, away from
-    /// the samples it has.
-    pub fn between(&mut self, weight: f32, samples: &[ShapeSample]) {
+    /// Takes in how much of the shape is on, and the samples it has.
+    pub fn weigh(&mut self, weight: f32, samples: &[ShapeSample], into: Option<ShapeSample>) {
         let clear = samples
             .iter()
             .all(|s| (s.activation - weight).abs() > APART);
         self.between = (clear && weight > APART && weight < 1.0 - APART).then_some(weight);
+        let marks = samples.iter().filter_map(|sample| {
+            Some(Sample {
+                along: reaches(&self.curve, sample.activation)?,
+                activation: sample.activation,
+            })
+        });
+        self.marks = marks.collect();
+        let into = into.map(|into| into.activation);
+        let mut marks = self.marks.iter();
+        self.into = marks
+            .position(|m| Some(m.activation) == into)
+            .unwrap_or(usize::MAX);
     }
 
     /// The weight a new sample would be at.
@@ -265,9 +282,9 @@ impl Road {
     /// What the strip shows of it, once the way is known.
     pub fn scrubber(&self) -> Option<Scrubber<'_>> {
         (!self.ends.is_empty()).then_some(Scrubber {
-            curve: &[],
+            curve: &self.curve,
             samples: &self.marks,
-            into: 0,
+            into: self.into,
             at: self.at,
             in_between: self.between,
         })
@@ -278,16 +295,21 @@ fn value(ctx: &ToolContext<'_>, attribute: PathId) -> Option<f64> {
     ctx.scene.attribute_value(attribute)?.first().copied()
 }
 
-/// What a control's channel is at rest.
-fn rest(ctx: &mut ToolContext<'_>, attribute: PathId) -> f64 {
-    let path = ctx.scene.path_text(attribute).unwrap_or_default();
-    let prim = path.rsplit_once('.').map_or("", |(prim, _)| prim);
-    let Ok(prim) = ctx.scene.path_id(prim) else {
-        return 0.0;
-    };
-    let channels = ctx.scene.channels(prim);
-    let channel = channels.iter().find(|c| c.attribute == attribute);
-    channel.map_or(0.0, |c| c.fallback)
+/// How far along a curve of even steps first comes to a weight, or to within
+/// what counts as reached of it. Nothing where it does not.
+fn reaches(curve: &[f32], weight: f32) -> Option<f32> {
+    let steps = curve.len().checked_sub(1).filter(|n| *n > 0)? as f32;
+    if curve[0] >= weight {
+        return Some(0.0);
+    }
+    let up = curve.windows(2).position(|w| w[1] >= weight);
+    if let Some(n) = up {
+        let (a, b) = (curve[n], curve[n + 1]);
+        return Some((n as f32 + (weight - a) / (b - a)) / steps);
+    }
+    let near = curve.iter().position(|w| *w >= weight * REACHED)?;
+    let most = |a: usize, b: usize| if curve[b] > curve[a] { b } else { a };
+    Some((near..curve.len()).fold(near, most) as f32 / steps)
 }
 
 /// Writes the controls as a rig has them, at every time, in one step.
@@ -304,4 +326,19 @@ fn write(ctx: &mut ToolContext<'_>, values: &[(PathId, f64)], label: &str) {
         },
         false,
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_sample_is_marked_where_the_weight_first_comes_to_it() {
+        let curve = [0.0, 0.2, 0.6, 0.97, 0.9];
+        assert_eq!(reaches(&curve, 0.0), Some(0.0));
+        assert!((reaches(&curve, 0.4).unwrap() - 0.375).abs() < 1e-6);
+        assert_eq!(reaches(&curve, 1.0), Some(0.75), "near enough");
+        assert_eq!(reaches(&[0.0, 0.5, 0.79], 1.0), None, "never there");
+        assert_eq!(reaches(&[], 1.0), None);
+    }
 }

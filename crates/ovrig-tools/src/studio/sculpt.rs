@@ -94,9 +94,11 @@ impl Sculpt {
     pub fn open(ctx: &mut ToolContext<'_>, mesh: PathId, shape: Option<PathId>) -> Sculpt {
         let path = ctx.scene.path_text(mesh).unwrap_or_default();
         let of = shape.and_then(|prim| {
-            let mover = ctx.scene.shape_mover(mesh)?;
-            let shape = find(ctx, mover, prim)?;
-            Some(OfShape { mover, shape })
+            let mut movers = ctx.scene.shape_movers(mesh).into_iter();
+            movers.find_map(|mover| {
+                let shape = find(ctx, mover, prim)?;
+                Some(OfShape { mover, shape })
+            })
         });
         Sculpt {
             mesh,
@@ -171,17 +173,10 @@ impl Sculpt {
             }
             if seen != Some(now) {
                 if let Some(of) = &mut self.of {
-                    // Every shape there is takes far longer to read than the
-                    // ones that are on.
-                    if seen.is_some_and(|seen| seen.0[1] != now.0[1]) {
-                        match find(ctx, of.mover, of.shape.prim) {
-                            Some(shape) => of.shape = shape,
-                            None => return Ok(false),
-                        }
+                    match find(ctx, of.mover, of.shape.prim) {
+                        Some(shape) => of.shape = shape,
+                        None => return Ok(false),
                     }
-                    let on = ctx.scene.firing(self.mesh, &[]);
-                    let mine = on.iter().find(|on| on.shape == of.shape.prim);
-                    of.shape.weight = mine.map_or(0.0, |on| on.weight);
                 }
                 self.world = ctx.scene.prim_world(self.mesh, &[]).unwrap_or(IDENTITY);
             }
@@ -194,7 +189,12 @@ impl Sculpt {
         }
         // A shape follows a rig that moves once it stands still.
         let stands = self.stood >= STANDS && !ctx.session.playing;
-        if self.of.is_none() || stands || at_once {
+        // One that is hardly on is not worth preparing.
+        let little = self.of.as_ref().filter(|of| of.shape.weight < LEAST);
+        if let Some(of) = little.filter(|_| !ctx.session.landing) {
+            let weight = of.shape.weight;
+            self.refused = Some(format!("{weight:.2} on: too little to sculpt"));
+        } else if self.of.is_none() || stands || at_once {
             let target = self.target(ctx.session);
             self.pen.hand.sync(ctx.scene, ctx.session);
             self.pen.hand.aim(ctx.scene, ctx.session, target);

@@ -45,7 +45,8 @@ use ovrig_overlay::studio::{
 };
 use ovrig_overlay::{MarkingMenu, MenuContent, MenuItem, MenuRow};
 use ovrig_types::{
-    Error, Modifiers, PathId, PointerDevice, Rect, Result, Rgba, Shape, ShapeEdit, Status, Vec2,
+    Error, Modifiers, PathId, PointerDevice, Rect, Result, Rgba, Shape, ShapeDeltas, ShapeEdit,
+    Status, Vec2,
 };
 use ovrig_viewport::Viewport;
 use paint::{Began, Ended, Paint, Want};
@@ -54,6 +55,7 @@ use pin::Pin;
 use road::{Road, To};
 use ruler::Ruler;
 use sculpt::{OfShape, Sculpt};
+use std::sync::Arc;
 use wiggle::Wiggle;
 
 /// The workspace it works in.
@@ -103,6 +105,9 @@ const NONE_ON: &str =
 
 /// A new pose that takes this much of another's weight says so.
 const CHANGED: f32 = 0.1;
+
+/// Offsets shorter than this, in the mesh's units, are tiny.
+const TINY: f32 = 1e-4;
 
 /// The most points marked as ones a shape cannot take along.
 const STUCK: usize = 200;
@@ -318,6 +323,8 @@ struct Studio {
     road: Road,
     /// What the scene is held at.
     pin: Pin,
+    /// The offsets that were copied, and of what.
+    copied: Option<(String, Arc<ShapeDeltas>)>,
     /// An edit of shapes that is landing.
     making: Option<Making>,
     /// A mesh put away whose last stroke may still be on its way.
@@ -364,6 +371,12 @@ fn on_here(ctx: &mut ToolContext<'_>, mesh: PathId, point: Option<u32>) -> Vec<O
         weight: on.weight,
     };
     firing.iter().map(&mut on).collect()
+}
+
+/// Every shape of a mesh, whichever operator adds it.
+fn shapes_of(ctx: &mut ToolContext<'_>, mesh: PathId) -> Vec<Shape> {
+    let movers = ctx.scene.shape_movers(mesh).into_iter();
+    movers.flat_map(|mover| ctx.scene.shapes(mover)).collect()
 }
 
 /// A shape's name on the other side of the body.
@@ -840,23 +853,17 @@ impl Studio {
     /// A shape that is on as far as two others both are.
     fn combine(&mut self, ctx: &mut ToolContext<'_>, mesh: PathId, of: [PathId; 2]) -> Result<()> {
         let none = || Error::new(Status::NotFound, "no such shapes");
-        let mover = ctx.scene.shape_mover(mesh).ok_or_else(none)?;
-        let shapes = ctx.scene.shapes(mover);
+        let shapes = shapes_of(ctx, mesh);
         let name = |prim: PathId| shapes.iter().find(|s| s.prim == prim).map(|s| &s.name);
         let (a, b) = (name(of[0]).ok_or_else(none)?, name(of[1]).ok_or_else(none)?);
         let label = format!("Combine {a} and {b}");
         let name = unused(&shapes, &format!("{a}_{b}"));
-        // A shape is made under the operator that adds it.
-        let at = ctx.scene.path_text(mover)?;
-        let shape = ctx.scene.path_id(&format!("{at}/{name}"))?;
-        let edits = vec![
-            ShapeEdit::Create { mesh, name },
-            ShapeEdit::Combine {
-                shape,
-                shapes: of.to_vec(),
-                minimum: false,
-            },
-        ];
+        let edits = vec![ShapeEdit::Create {
+            mesh,
+            name,
+            shapes: of.to_vec(),
+            minimum: false,
+        }];
         self.make(ctx, label, edits, Some(mesh));
         Ok(())
     }
@@ -945,6 +952,40 @@ impl Studio {
                     (label, ShapeEdit::Rename { shape: prim, name })
                 };
                 self.make(ctx, label, vec![edit], Some(mesh));
+            }
+            "copy" => {
+                let sample = sculpt.of.as_ref().and_then(OfShape::into);
+                let deltas = sample.and_then(|sample| ctx.scene.shape_deltas(sample.prim));
+                let Some(deltas) = deltas else {
+                    return refused(format!("{} has nothing to copy", shape.name));
+                };
+                self.notice.say(&format!("Copied {}", shape.name), false);
+                self.copied = Some((shape.name, Arc::new(deltas)));
+            }
+            "paste_add" | "paste_over" | "prune" => {
+                let Some(sample) = sculpt.of.as_ref().and_then(OfShape::into) else {
+                    return refused(format!("{} has no sample", shape.name));
+                };
+                let sample = sample.prim;
+                let (label, edit) = if edit == "prune" {
+                    let label = format!("Drop tiny offsets of {}", shape.name);
+                    let tolerance = TINY;
+                    (label, ShapeEdit::Prune { sample, tolerance })
+                } else {
+                    let Some((from, deltas)) = self.copied.clone() else {
+                        return refused("Nothing is copied yet".into());
+                    };
+                    let add = edit == "paste_add";
+                    let how = if add { "Add" } else { "Paste" };
+                    let label = format!("{how} {from} to {}", shape.name);
+                    let edit = ShapeEdit::Paste {
+                        sample,
+                        deltas,
+                        add,
+                    };
+                    (label, edit)
+                };
+                self.make(ctx, label, vec![edit], None);
             }
             "delete" => {
                 let label = format!("Delete {}", shape.name);
@@ -1313,11 +1354,6 @@ impl Studio {
 
     /// The wheel of the shape in hand.
     fn shape_content(&self) -> MenuContent {
-        let later = |id: &str, label: &str, icon: Icon| {
-            MenuItem::new(&format!("studio.shape.{id}"), label)
-                .with_icon(icon)
-                .refusing(&format!("{label} is still to come"))
-        };
         let can = |id: &str, label: &str, icon: Icon, no: Option<String>| {
             let item = MenuItem::new(&format!("studio.shape.{id}"), label).with_icon(icon);
             match no {
@@ -1344,20 +1380,24 @@ impl Studio {
             .then(|| "Its name has no side to mirror to".into());
         let no_sample = self.road.new_sample().is_none();
         let no_sample = no_sample.then(|| "The shape has a sample here, or is not on".into());
+        let copied = self.copied.is_some();
+        let no_copy = || (!copied).then(|| "Nothing is copied yet".into());
         let items = vec![
             can("go", "Go to pose", Icon::GoToPose, no_way()),
             can("inbetween", "In-between here", Icon::InBetween, no_sample),
-            later("paste_add", "Paste add", Icon::PasteAdd),
+            can("paste_add", "Paste add", Icon::PasteAdd, no_copy()),
             can("mirror", &mirror, Icon::Mirror, no_side),
             can("neutral", "Neutral", Icon::Neutral, no_way()),
             MenuItem::new("studio.shape.hold", hold)
                 .with_icon(Icon::HoldOn)
                 .staying(),
-            later("copy", "Copy", Icon::Copy),
+            can("copy", "Copy", Icon::Copy, None),
             can("combine", "Combine", Icon::Combine, None),
         ];
         let rows = vec![
             MenuRow::new("studio.shape.new", "New shape at this pose").with_icon(Icon::NewShape),
+            MenuRow::new("studio.shape.paste_over", "Paste in place").with_icon(Icon::PasteOver),
+            MenuRow::new("studio.shape.prune", "Drop tiny offsets").with_icon(Icon::EraseShape),
             MenuRow::new("studio.shape.duplicate", "Duplicate").with_icon(Icon::Copy),
             MenuRow::new("studio.shape.delete", "Delete").with_icon(Icon::Cross),
         ];
@@ -1553,8 +1593,7 @@ impl Studio {
                 let mesh = self.aimed.mesh.or(self.sculpt().map(|s| s.mesh));
                 let from = std::mem::take(&mut self.aimed).at;
                 let shape = mesh.and_then(|mesh| {
-                    let mover = ctx.scene.shape_mover(mesh)?;
-                    let shapes = ctx.scene.shapes(mover);
+                    let shapes = shapes_of(ctx, mesh);
                     let path = ctx.scene.path_id(word).ok();
                     let named = |s: &&Shape| Some(s.prim) == path || s.name == word;
                     shapes.iter().find(named).map(|s| (mesh, s.prim))
@@ -2246,6 +2285,8 @@ impl Tool for Studio {
             "ball" => middle(parts.middle),
             "view" => middle(parts.view?.0),
             "lock" => middle(parts.view?.1),
+            "fix:hold" => middle(*self.notice.places(&stage).first()?),
+            "fix:go" => middle(*self.notice.places(&stage).get(1)?),
             "scrub" => middle(parts.middle),
             "inbetween" => middle(strip::in_between_place(&stage, &state)?),
             "mirror" => middle(parts.mirror),
@@ -2355,12 +2396,18 @@ impl Studio {
             return;
         };
         let Some(of) = &sculpt.of else { return };
-        self.road.between(of.shape.weight, &of.shape.samples);
-        if self.road.arrived() && of.shape.weight < road::REACHED {
-            let (name, weight) = (&of.shape.name, of.shape.weight);
-            let say = format!("{name} is {weight:.2} on: as near to its pose as the rig gets");
-            self.notice.say(&say, false);
-        }
+        let (name, weight) = (&of.shape.name, of.shape.weight);
+        self.road.weigh(weight, &of.shape.samples, of.into());
+        let say = match self.road.arrived() {
+            Some(To::Pose) if weight < road::REACHED => {
+                format!("{name} is {weight:.2} on: as near to its pose as the rig gets")
+            }
+            Some(To::Rest) if weight > road::LEFT => {
+                format!("The pose's own controls are at rest, and {name} is still {weight:.2} on")
+            }
+            _ => return,
+        };
+        self.notice.say(&say, false);
     }
 
     /// The last stroke is on the stage: says what it could not do.

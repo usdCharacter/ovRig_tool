@@ -817,8 +817,7 @@ fn a_shape_too_little_on_offers_to_be_held_on_and_nothing_moves_by_itself() {
     );
     assert!(!r.scene.overriding());
     let authored = r.scene.authored();
-    let at = r.tool.notice.places(&r.tool.stage(PANE))[0];
-    let at = ovrig_overlay::ink::middle(at);
+    let at = r.tool.target(PANE, "fix:hold").unwrap();
     let (mut ctx, tool) = r.ctx();
     assert!(tool.claims_press(&mut ctx, at, FINGER));
     r.gesture(Gesture::Press {
@@ -1038,5 +1037,34 @@ fn a_shape_is_mirrored_to_the_one_named_for_the_other_side() {
         ("jaw_open", None),
     ] {
         assert_eq!(other_side(name).as_deref(), other);
+    }
+}
+
+#[test]
+fn offsets_are_copied_from_one_shape_and_pasted_in_another() {
+    let mut r = on_its_way();
+    let paste = |r: &mut Rig| {
+        let (mut ctx, tool) = r.ctx();
+        tool.on_command(&mut ctx, "studio.shape.paste_add")
+    };
+    assert_eq!(paste(&mut r).unwrap_err().message, "Nothing is copied yet");
+    assert!(r.begin(PEN));
+    r.drag(PEN, Vec2::new(740.0, 400.0));
+    r.end(PEN);
+    frames(&mut r, 6);
+    assert!(r.command("studio.shape.copy"));
+    r.command("studio.shape.new Other");
+    frames(&mut r, 10);
+    assert!(paste(&mut r).unwrap());
+    frames(&mut r, 4);
+    let did = |r: &Rig| r.session.history.clone().undo().map(str::to_string);
+    assert_eq!(did(&r).as_deref(), Some("Add ElbowBulge_L to Other"));
+    for (edit, label) in [
+        ("paste_over", "Paste ElbowBulge_L to Other"),
+        ("prune", "Drop tiny offsets of Other"),
+    ] {
+        assert!(r.command(&format!("studio.shape.{edit}")));
+        frames(&mut r, 4);
+        assert_eq!(did(&r).as_deref(), Some(label));
     }
 }
