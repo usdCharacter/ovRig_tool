@@ -1424,7 +1424,8 @@ falling off smoothly to nothing at the radius and scaled by the pen's
 pressure. The brush therefore never reaches the far side of a thin part, the
 other leg or a shell the hit one is not joined to. Add, Subtract and Replace
 are one coat: passing over a point twice in one stroke does not pile up.
-Smooth is not, and goes on as long as the brush is moved over a place. The
+Smooth is not, and goes on as long as the brush is moved over a place; once
+over evens it out by the strength, as a tap does. The
 cursor is the line where the radius falls, drawn on the surface and dim where
 the body hides it (`points_along`: the scene's own search, a graph joining
 each point to the others of every face it is on). The colours follow the

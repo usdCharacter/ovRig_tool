@@ -317,9 +317,20 @@ impl Soften {
 /// Steps from the brush's edge to its centre its falloff is told in.
 const CURVE: u8 = 64;
 
-/// The brush that paints as the panel says.
-fn brush_of(mode: BrushMode, radius: f64, strength: f64, normalise: bool) -> ovrig_types::Brush {
-    let strength = strength as f32;
+/// The brush that paints as the panel says. Smoothing adds up along a stroke
+/// (`along`), a dab each quarter of the reach, and once over a place is to
+/// even it out by the strength, as the one dab of a tap does.
+fn brush_of(
+    mode: BrushMode,
+    radius: f64,
+    strength: f64,
+    normalise: bool,
+    along: bool,
+) -> ovrig_types::Brush {
+    let strength = match mode {
+        BrushMode::Smooth if along => 1.0 - (1.0 - strength.clamp(0.0, 1.0)).powf(0.25),
+        _ => strength,
+    } as f32;
     let (kind, strength, value) = match mode {
         BrushMode::Add => (BrushKind::Add, 1.0, strength),
         BrushMode::Subtract => (BrushKind::Subtract, 1.0, strength),
@@ -2167,6 +2178,7 @@ impl Weights {
         ctx: &mut ToolContext<'_>,
         point: &StrokePoint,
         device: &PointerDevice,
+        along: bool,
     ) -> Result<bool> {
         self.drop_stroke(ctx);
         let Some(target) = self.painted_target() else {
@@ -2193,6 +2205,7 @@ impl Weights {
             radius,
             self.brush.strength,
             self.brush.normalise,
+            along,
         ))?;
         self.stroke = Some(Stroke {
             target,
@@ -2747,7 +2760,7 @@ impl Tool for Weights {
                     contact_size: 0.0,
                     time: 0.0,
                 };
-                if !self.paints() || !self.begin_stroke(ctx, &point, device)? {
+                if !self.paints() || !self.begin_stroke(ctx, &point, device, false)? {
                     return Ok(false);
                 }
                 self.end_stroke(ctx)?;
@@ -2838,7 +2851,7 @@ impl Tool for Weights {
                     self.begin_picking(ctx, at, op);
                     return Ok(true);
                 }
-                self.begin_stroke(ctx, point, device)
+                self.begin_stroke(ctx, point, device, true)
             }
             Gesture::Drag { point, device } | Gesture::DragEnd { point, device } => {
                 let ended = matches!(gesture, Gesture::DragEnd { .. });
@@ -3226,6 +3239,26 @@ mod tests {
         assert!(after[3] < before[3], "to the mean of what is about it");
         assert!(after[2] > before[2] || before[2] == 1.0);
         assert_eq!(after[0], before[0], "beyond its reach");
+    }
+
+    #[test]
+    fn smoothing_once_over_a_place_is_as_strong_as_a_tap() {
+        let brush = |mode, along| brush_of(mode, 2.0, 0.5, true, along);
+        let (tap, dab) = (
+            brush(BrushMode::Smooth, false),
+            brush(BrushMode::Smooth, true),
+        );
+        assert_eq!(tap.strength, 0.5);
+        // Four whole dabs' worth reach the middle of a stroke's way.
+        assert!((1.0 - (1.0 - dab.strength).powi(4) - tap.strength).abs() < 1e-6);
+        assert_eq!(
+            brush_of(BrushMode::Smooth, 2.0, 1.0, true, true).strength,
+            1.0
+        );
+        // The others lay one even coat, however they go.
+        for mode in [BrushMode::Add, BrushMode::Subtract, BrushMode::Replace] {
+            assert_eq!(brush(mode, true), brush(mode, false));
+        }
     }
 
     #[test]
