@@ -1089,6 +1089,86 @@ pub struct ovrig_shape_t {
     pub weight: f32,
 }
 
+/// `ovrig_control_value_t`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct ovrig_control_value_t {
+    pub attribute: ovrig_path_id_t,
+    pub value: f64,
+}
+
+/// `ovrig_refused_control_t`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct ovrig_refused_control_t {
+    pub attribute: ovrig_path_id_t,
+    pub reason: ovrig_str_t,
+}
+
+/// `ovrig_pose_goal_t`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct ovrig_pose_goal_t {
+    pub values: *const ovrig_control_value_t,
+    pub refused: *const ovrig_refused_control_t,
+    pub value_count: u32,
+    pub refused_count: u32,
+    pub weight: f32,
+    pub recorded_weight: f32,
+}
+
+/// `ovrig_shape_op_t`.
+pub type ovrig_shape_op_t = i32;
+/// An empty shape.
+pub const OVRIG_SHAPE_CREATE: ovrig_shape_op_t = 0;
+/// One a new pose drives.
+pub const OVRIG_SHAPE_CREATE_AT_POSE: ovrig_shape_op_t = 1;
+/// A sample between.
+pub const OVRIG_SHAPE_IN_BETWEEN: ovrig_shape_op_t = 2;
+/// Another name.
+pub const OVRIG_SHAPE_RENAME: ovrig_shape_op_t = 3;
+/// A copy.
+pub const OVRIG_SHAPE_DUPLICATE: ovrig_shape_op_t = 4;
+/// Takes a shape or a sample away.
+pub const OVRIG_SHAPE_REMOVE: ovrig_shape_op_t = 5;
+/// A weight made of others.
+pub const OVRIG_SHAPE_COMBINE: ovrig_shape_op_t = 6;
+/// Across the mesh.
+pub const OVRIG_SHAPE_MIRROR: ovrig_shape_op_t = 7;
+/// The controls to a pose.
+pub const OVRIG_SHAPE_GO_TO_POSE: ovrig_shape_op_t = 8;
+
+/// `ovrig_shape_edit_t`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct ovrig_shape_edit_t {
+    pub op: ovrig_shape_op_t,
+    pub prim: ovrig_path_id_t,
+    pub other: ovrig_path_id_t,
+    pub name: ovrig_str_t,
+    pub shapes: *const ovrig_path_id_t,
+    pub shape_count: u32,
+    pub axis: u32,
+    pub amount: f32,
+    pub flag: bool,
+    pub from_positive: bool,
+}
+
+/// `ovrig_shape_result_t`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct ovrig_shape_result_t {
+    pub reason: ovrig_str_t,
+    pub prim: ovrig_path_id_t,
+    pub pose: ovrig_path_id_t,
+    pub most_changed: ovrig_path_id_t,
+    pub largest_change: f32,
+    pub weight: f32,
+    pub touched: u32,
+    pub unmatched_count: u32,
+    pub unmatched: *const u32,
+}
+
 /// `ovrig_firing_shape_t`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
@@ -2558,6 +2638,20 @@ extern "C" {
         capacity: u32,
         out_count: *mut u32,
     ) -> ovrig_status_t;
+    pub fn ovrig_scene_pose_goal(
+        scene: *mut ovrig_scene_t,
+        pose: ovrig_path_id_t,
+        amount: f32,
+        out_goal: *mut ovrig_pose_goal_t,
+    ) -> ovrig_status_t;
+    pub fn ovrig_scene_shape_result(
+        scene: *mut ovrig_scene_t,
+        out_result: *mut ovrig_shape_result_t,
+    ) -> ovrig_status_t;
+    pub fn ovrig_edit_shape(
+        edit: *mut ovrig_edit_t,
+        shape: *const ovrig_shape_edit_t,
+    ) -> ovrig_status_t;
     pub fn ovrig_sculpt_pose(
         sculpt: *const ovrig_sculpt_t,
         out_pose: *mut ovrig_sculpt_pose_t,
@@ -3441,6 +3535,10 @@ mod tests {
         assert_eq!(std::mem::size_of::<ovrig_shape_sample_t>(), 16);
         assert_eq!(std::mem::size_of::<ovrig_shape_t>(), 56);
         assert_eq!(std::mem::size_of::<ovrig_firing_shape_t>(), 24);
+        assert_eq!(std::mem::size_of::<ovrig_refused_control_t>(), 24);
+        assert_eq!(std::mem::size_of::<ovrig_pose_goal_t>(), 32);
+        assert_eq!(std::mem::size_of::<ovrig_shape_edit_t>(), 64);
+        assert_eq!(std::mem::size_of::<ovrig_shape_result_t>(), 64);
         assert_eq!(std::mem::size_of::<ovrig_operator_type_t>(), 56);
         assert_eq!(std::mem::size_of::<ovrig_touch_region_t>(), 80);
         assert_eq!(std::mem::size_of::<ovrig_touch_mesh_t>(), 56);

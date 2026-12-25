@@ -18,10 +18,10 @@ use ovrig_types::{
     AnimLayer, Change, Channel, CompositionArc, ControlFrame, CurveEdit, CurveInfo, Deformer,
     Error, ExecOp, FileLayer, FiringShape, FrameState, GuideLine, Key, LayerInfo, LayerText, Limb,
     Matrix4, MeshHit, MeshTopology, MoverInfo, OperatorType, Opinion, PathId, Picker, Pose,
-    PoseInterpolator, PosePacket, PoseReader, PrimInfo, ProfileReport, PropertyInfo, Result, Rgba,
-    RootAssets, SculptNews, SculptResult, SculptTarget, Shape, SkinLayout, SpaceSwitch,
-    StackOpinion, Status, Subset, SubsetElement, SurfaceReach, TextError, TextLayer, TimeRange,
-    TouchFace, TouchHit, TouchMesh, TouchRegion, ValueInfo, WeightNode,
+    PoseGoal, PoseInterpolator, PosePacket, PoseReader, PrimInfo, ProfileReport, PropertyInfo,
+    Result, Rgba, RootAssets, SculptNews, SculptResult, SculptTarget, Shape, ShapeResult,
+    SkinLayout, SpaceSwitch, StackOpinion, Status, Subset, SubsetElement, SurfaceReach, TextError,
+    TextLayer, TimeRange, TouchFace, TouchHit, TouchMesh, TouchRegion, ValueInfo, WeightNode,
 };
 use std::any::Any;
 use std::cell::{Cell, RefCell};
@@ -443,6 +443,7 @@ questions! {
         fn subset_indices(self, subset: PathId) -> Vec<i32>;
         fn shape_mover(self, mesh: PathId) -> Option<PathId>;
         fn shapes(self, mover: PathId) -> Vec<Shape>;
+        fn pose_goal(self, pose: PathId, amount: f64) -> Result<PoseGoal>;
         fn firing(self, mesh: PathId, points: &[u32]) -> Vec<FiringShape>;
         fn skin_influences(self, mover: PathId) -> Vec<PathId>;
         fn skin_weights(self, mover: PathId, influence: u32) -> Option<Vec<f32>>;
@@ -483,6 +484,9 @@ questions! {
     }
     fn sculpt_result(&mut self) -> Option<SculptResult> {
         self.scene.sculpt_result()
+    }
+    fn shape_result(&mut self) -> Option<ShapeResult> {
+        self.scene.shape_result()
     }
 
     fn avar_source(&mut self, attribute: PathId) -> PathId {
