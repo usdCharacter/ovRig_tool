@@ -15,6 +15,7 @@ use ovrig_overlay::DrawList;
 use ovrig_render::{raster, Backend, Image, NativeWindow, PresentApi, PresentOptions};
 use ovrig_scene::{Away, Landed, Left, Memo, NullScene, Recording, Scene};
 use ovrig_timeline::Timeline;
+use ovrig_tools::Brushed;
 use ovrig_types::{Change, Error, PointerPhase, PointerSample, Rect, Result, Status};
 use ovrig_viewport::Viewport;
 use ovrig_workspace::Host;
@@ -526,13 +527,19 @@ impl App {
     /// ready to be sculpted, away from this thread: in a rigging workspace,
     /// where they may be next, and again after each edit. That compiles the
     /// rig a second time and keeps it, so it is let go of some time after.
+    /// A commit waits for that, so it is not begun while the hand is on its
+    /// way to a brush for weights, or has one, which need none of it.
     fn look_ahead(&mut self, now: f64) {
         if self.away() || self.readying.as_ref().is_some_and(|t| !t.is_finished()) {
             return;
         }
         let rigs = self.session.workspace.starts_with("rig.");
+        let next = match self.host.brushes(&self.session) {
+            Some(brushed) => brushed == Brushed::Points,
+            None => self.is_still() && !self.viewport.menu_open(),
+        };
         let work = match self.session.selection.lead().filter(|_| rigs) {
-            Some(lead) if self.ahead != Some((lead, self.scene.authored())) => {
+            Some(lead) if next && self.ahead != Some((lead, self.scene.authored())) => {
                 self.ahead = Some((lead, self.scene.authored()));
                 let operators = self.scene.deformers();
                 let mesh = operators.iter().find(|d| d.mover == lead);
@@ -578,8 +585,12 @@ impl App {
         self.scene.warm_due()
             && !self.recognizer.pressed()
             && (self.session.playing
-                || self.clock - self.touched_at >= STILL_SECONDS
-                    && !self.host.brushes(&self.session))
+                || self.is_still() && self.host.brushes(&self.session).is_none())
+    }
+
+    /// Whether the pointer and the keys have been still for a while.
+    fn is_still(&self) -> bool {
+        self.clock - self.touched_at >= STILL_SECONDS
     }
 
     /// Sends the scene to a thread of its own with `work`. `memo` is what it
@@ -3568,21 +3579,45 @@ mod tests {
             assert!(app.readying.is_none());
             let select = ovrig_core::SelectMode::Replace;
             app.session.selection.apply(select, &[body]);
+            app.touched_at = 0.1;
             app.frame(0.2, 0.016).unwrap();
+            assert!(app.readying.is_none(), "the hand is on its way");
+            let still = 0.1 + STILL_SECONDS;
+            app.frame(still, 0.016).unwrap();
             assert_eq!(app.readying.is_some(), ready, "{workspace}");
             if let Some(thread) = app.readying.take() {
                 thread.join().unwrap();
                 assert!(app.scene.shapes_ahead(body).is_none());
-                app.frame(0.3, 0.016).unwrap();
+                app.frame(still + 0.1, 0.016).unwrap();
                 // Let go of, but not at once.
                 app.session.selection = Default::default();
                 app.frame(20.0, 0.016).unwrap();
                 assert!(app.readying.is_none());
-                app.frame(0.4 + KEEP_SHAPES, 0.016).unwrap();
+                app.frame(still + 0.2 + KEEP_SHAPES, 0.016).unwrap();
                 app.readying.take().unwrap().join().unwrap();
                 assert!(app.scene.shapes_ahead(body).is_some());
             }
         }
+    }
+
+    #[test]
+    fn a_weights_brush_has_no_shapes_made_ready() {
+        let mut app = app_painting();
+        let body = app.scene.path_id("/Model/Body").unwrap();
+        let select = ovrig_core::SelectMode::Replace;
+        app.session.selection.apply(select, &[body]);
+        app.ahead = None;
+        for _ in 0..2 {
+            app.frame(app.clock + 2.0 * STILL_SECONDS, 0.02).unwrap();
+        }
+        assert!(app.host.brushes(&app.session) == Some(Brushed::Weights));
+        assert!(app.readying.is_none() && app.ahead.is_none());
+        let at = app.target("weights", "close").unwrap();
+        tap(&mut app, at).unwrap();
+        for _ in 0..2 {
+            app.frame(app.clock + 2.0 * STILL_SECONDS, 0.02).unwrap();
+        }
+        assert!(app.ahead.is_some(), "the brush is down");
     }
 
     #[test]

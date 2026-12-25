@@ -1788,8 +1788,10 @@ impl Tool for Munge {
             && self.sculpt.as_ref().is_some_and(|s| s.under(ctx.view, at))
     }
 
-    fn brushes(&self) -> bool {
-        self.sculpt.as_ref().is_some_and(Sculpt::in_hand)
+    fn brushes(&self) -> Option<crate::Brushed> {
+        (self.sculpt.as_ref())
+            .filter(|s| s.in_hand())
+            .map(|_| crate::Brushed::Points)
     }
 
     fn strokes(&self) -> Option<PointerDevice> {

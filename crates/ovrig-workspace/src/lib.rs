@@ -13,7 +13,7 @@ use ovrig_input::{Gesture, TextInput};
 use ovrig_overlay::{MarkingMenu, MenuContent, MenuItem, MenuRow};
 use ovrig_scene::{AvarIds, Scene};
 use ovrig_timeline::{Lane, Timeline};
-use ovrig_tools::{catalogue, Tool, ToolContext};
+use ovrig_tools::{catalogue, Brushed, Tool, ToolContext};
 use ovrig_types::{Error, PathId, PointerDevice, Result, Status, Vec2};
 use ovrig_viewport::{ViewState, Viewport, ViewportEvent};
 use std::collections::BTreeMap;
@@ -735,12 +735,12 @@ impl Host {
             .any(|t| active.tools.contains(&t.info().id) && t.takes_back())
     }
 
-    /// Whether an active tool has a mesh in hand ([`Tool::brushes`]).
-    pub fn brushes(&self, session: &Session) -> bool {
+    /// What an active tool has a mesh in hand for ([`Tool::brushes`]).
+    pub fn brushes(&self, session: &Session) -> Option<Brushed> {
         let active = self.active(session);
-        self.tools
-            .iter()
-            .any(|t| active.tools.contains(&t.info().id) && t.brushes())
+        (self.tools.iter())
+            .filter(|t| active.tools.contains(&t.info().id))
+            .find_map(|t| t.brushes())
     }
 
     /// Has the tool whose drag a contact was making put it back: the

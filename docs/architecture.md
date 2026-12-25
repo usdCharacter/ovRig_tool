@@ -1055,8 +1055,10 @@ values and rebuilds nothing.
 Compiling that rig takes seconds, on the first shape and after an edit that
 adds, removes or renames one. So the app has it done ahead of time
 (`Scene::shapes_ahead`), away from the drawing thread, when a mesh with shapes
-is selected in a rigging workspace, which opening its wheel does too, and after
-every edit while it is. The rig takes as much memory as the scene's. There is
+is selected in a rigging workspace, once the hand has been still for half a
+second with no menu open, and after every edit while it is. A brush for weights
+needs none of it and would have its commits wait, so nothing is made ready while
+one has a mesh in hand (`Tool::brushes`). The rig takes as much memory as the scene's. There is
 one, of the rig last sculpted, and it is let go of (`Scene::shapes_done`) half a
 minute after its mesh was last selected, unless a mesh in hand still needs it.
 
