@@ -217,12 +217,12 @@ tap subsets add:face
 wait 3
 type brim
 until tool subsets subsets=4 active=brim element=face count=0
-pull subsets row:cap 0 0.0274
+pull subsets row:cap 0 0.0822
 until tool subsets active=brim count=5 carry=none
 expect tool subsets subset=cap:face:5:shown subset=brim:face:5:shown
 save $D_shots/subsets_poured.ppm
 # Onto a subset of points it is said and not done.
-pull subsets row:cap 0 -0.0274
+pull subsets row:cap 0 0.0548
 wait 3
 expect tool subsets said=cap_holds_faces_and_pins_holds_points
 

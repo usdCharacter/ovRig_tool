@@ -76,6 +76,15 @@ pub struct ToolContext<'a> {
     pub view: &'a ViewState,
 }
 
+/// What a brush changes of the mesh in hand ([`Tool::brushes`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Brushed {
+    /// How a mover's joints or its own weight share the points.
+    Weights,
+    /// The points themselves, or a shape's.
+    Points,
+}
+
 /// A tool.
 pub trait Tool {
     /// Catalogue entry.
@@ -179,11 +188,11 @@ pub trait Tool {
         None
     }
 
-    /// Whether the tool has a mesh in hand for its brushes, so that another
-    /// stroke is likely at any moment. The scene is then not taken away for
-    /// work nobody asked for, which the stroke would wait for.
-    fn brushes(&self) -> bool {
-        false
+    /// What the tool has a mesh in hand for its brushes to change, so that
+    /// another stroke is likely at any moment. Work nobody asked for, which
+    /// the stroke's commit would wait for, is then left.
+    fn brushes(&self) -> Option<Brushed> {
+        None
     }
 
     /// Something is about to happen that has to come after what a hand has

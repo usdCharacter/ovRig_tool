@@ -189,6 +189,9 @@ struct PrimSnapshot {
     static void Copy(const SdfLayerHandle &from, const SdfLayerHandle &to,
                      const SdfPath &path)
     {
+        // In one notice: of one that names nothing but new empty specs an
+        // evaluator cannot tell that the rig is as it was.
+        const SdfChangeBlock block;
         const SdfPath parent = path.GetParentPath();
         if (parent != SdfPath::AbsoluteRootPath()) {
             SdfCreatePrimInLayer(to, parent);

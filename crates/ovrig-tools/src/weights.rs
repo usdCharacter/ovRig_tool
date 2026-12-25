@@ -2730,8 +2730,8 @@ impl Tool for Weights {
         self.settle_stroke(ctx)
     }
 
-    fn brushes(&self) -> bool {
-        self.mesh.get().is_some()
+    fn brushes(&self) -> Option<crate::Brushed> {
+        self.mesh.get().map(|_| crate::Brushed::Weights)
     }
 
     fn strokes(&self) -> Option<PointerDevice> {
