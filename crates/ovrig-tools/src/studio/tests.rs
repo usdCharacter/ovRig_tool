@@ -1138,3 +1138,61 @@ fn a_preview_goes_with_the_workspace() {
         assert!(!r.scene.overriding() && r.says("task=none"));
     }
 }
+
+/// The control the demo's pose goes by, keyed twice.
+fn key_the_control(r: &mut Rig) -> PathId {
+    let of = r.tool.shape().unwrap().shape.clone();
+    let goal = r.scene.pose_goal(of.driver.unwrap(), 1.0).unwrap();
+    let (control, _) = goal.values[0];
+    let key = |time: f64| Command::SetValues {
+        attribute: control,
+        time,
+        values: vec![0.0],
+    };
+    let commands = vec![key(1.0), key(20.0)];
+    let label = "Key".into();
+    r.session.commit(Transaction { label, commands }, false);
+    frames(r, 8);
+    control
+}
+
+#[test]
+fn a_keyed_control_goes_to_the_pose_by_a_key() {
+    let mut r = on_its_way();
+    let control = key_the_control(&mut r);
+    assert!(r.command("studio.shape.go"));
+    frames(&mut r, 60);
+    assert_eq!(said_of(&r, "way="), "1.00", "{}", r.said());
+    assert!(!r.scene.overriding());
+    let time = r.session.time();
+    // It is a key: the ones it had are as they were.
+    r.session.set_time(20.0);
+    r.scene.set_time(20.0).unwrap();
+    assert_eq!(r.scene.attribute_value(control), Some(vec![0.0]));
+    r.scene.set_time(time).unwrap();
+}
+
+#[test]
+fn a_control_that_does_not_hold_the_pose_is_named() {
+    let mut r = on_its_way();
+    let control = key_the_control(&mut r);
+    // Told to write its default, which its keys are stronger than.
+    r.session.edit_keys.insert(control, false);
+    assert!(r.command("studio.shape.go"));
+    frames(&mut r, 60);
+    assert_eq!(said_of(&r, "way="), "0.00", "{}", r.said());
+    assert!(r.said().contains("did_not_go_there"), "{}", r.said());
+}
+
+#[test]
+fn an_edit_of_shapes_goes_by_its_own_result_and_not_by_the_steps_there_are() {
+    let mut r = on_its_way();
+    // Taken back before the tool looks: the depth is as it was, and nothing
+    // was refused.
+    r.command("studio.shape.new Both");
+    land_here(&mut r.scene, &mut r.session).unwrap();
+    r.session.undo();
+    frames(&mut r, 6);
+    assert!(!r.said().contains("refused="), "{}", r.said());
+    assert!(r.says("shape=ElbowBulge_L"), "{}", r.said());
+}

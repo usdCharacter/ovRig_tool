@@ -338,12 +338,17 @@ impl MeshInHand {
     }
 
     /// Ends the stroke, once everything put has been laid. The change is all
-    /// the stroke made.
+    /// the stroke made. One that cannot be laid is dropped, and what was shown
+    /// of it is the caller's to let go of.
     pub fn end(&mut self) -> Result<(SculptStroke, SculptChange<'_>)> {
-        self.lay_for(Duration::MAX)?;
-        self.stroking = false;
+        let laid = self.lay_for(Duration::MAX).map(|_| ());
         // What becomes of it is the stage's to say, once it is there.
         self.behind = true;
+        if let Err(error) = laid {
+            self.cancel();
+            return Err(error);
+        }
+        self.stroking = false;
         self.now()?.end()
     }
 
@@ -410,6 +415,30 @@ mod tests {
         turn(&mut hand, 1.0);
         assert_eq!(hand.state(), HandState::Ready);
         hand.begin(&brush).unwrap();
+    }
+
+    #[test]
+    fn a_stroke_that_cannot_be_laid_leaves_the_hand_free() {
+        let mut scene = NullScene::new();
+        let mesh = scene.path_id("/Model/Body").unwrap();
+        let session = Session::new(scene.time_range());
+        let time = f64::NAN;
+        let mut hand = MeshInHand::default();
+        let points = Some(SculptTarget::Points { mesh, time });
+        hand.aim(&mut scene, &session, points);
+        let brush = Brush::new(BrushKind::Grab, 2.0);
+        hand.wait().unwrap();
+        hand.begin(&brush).unwrap();
+        hand.put(BrushSample::default());
+        // The mesh knows of no stroke, and refuses the sample.
+        hand.wait().unwrap().cancel().unwrap();
+        assert!(hand.end().is_err());
+        assert!(!hand.stroking && !hand.laying());
+        // It is read again, and takes the next.
+        assert!(hand.sync(&mut scene, &session).is_some());
+        hand.begin(&brush).unwrap();
+        hand.put(BrushSample::default());
+        assert!(hand.end().is_ok());
     }
 
     #[test]

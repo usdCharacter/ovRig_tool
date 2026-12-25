@@ -1440,7 +1440,8 @@ falling off smoothly to nothing at the radius and scaled by the pen's
 pressure. The brush therefore never reaches the far side of a thin part, the
 other leg or a shell the hit one is not joined to. Add, Subtract and Replace
 are one coat: passing over a point twice in one stroke does not pile up.
-Smooth is not, and goes on as long as the brush is moved over a place. The
+Smooth is not, and goes on as long as the brush is moved over a place; once
+over evens it out by the strength, as a tap does. The
 cursor is the line where the radius falls, drawn on the surface and dim where
 the body hides it (`points_along`: the scene's own search, a graph joining
 each point to the others of every face it is on). The colours follow the
@@ -1586,7 +1587,9 @@ engine seconds to find the first time; strokes are drawn meanwhile and land
 once it is found. A shape on by less than 0.05 refuses and offers to be held
 on or to go to its pose. `road.rs` is the way there: `Switch::FindPose` has
 it found off the drawing thread, the scrubber and Go to pose preview it, and
-where it ends is one step. The weight shown is always the rig's own, so a
+where it ends is one step: a key at the current time on a control that is
+keyed, as an edit by hand is, and its value at every time on any other. A
+control that something stronger holds is named. The weight shown is always the rig's own, so a
 pose that is not reached says how near it got. `pin.rs` is what the scene is
 held at meanwhile, including a shape held on, or off for Before.
 

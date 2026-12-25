@@ -7,10 +7,10 @@
 //! from the rig and never taken for granted: a pose recorded with other
 //! values than the rig now needs is not quite reached.
 
-use crate::ToolContext;
+use crate::{munge, ToolContext};
 use ovrig_core::{Command, Switch, Transaction};
 use ovrig_overlay::studio::{Sample, Scrubber};
-use ovrig_types::{PathId, ShapeSample};
+use ovrig_types::{PathId, PropertyInfo, ShapeSample};
 
 /// How long going to a pose takes, in seconds.
 const SECONDS: f32 = 0.32;
@@ -67,6 +67,8 @@ pub struct Road {
     then: Option<To>,
     /// Where it is, or as near as it gets, once that is written.
     arriving: Option<To>,
+    /// What the controls were last written to, to see that they hold it.
+    wrote: Vec<(PathId, f64)>,
     /// The pose's weight at even steps along the way.
     curve: Vec<f32>,
     /// The shape's samples that weight comes to, by how far along.
@@ -100,12 +102,27 @@ impl Road {
     pub fn leave(&mut self, ctx: &mut ToolContext<'_>, at: f32) {
         self.hand = None;
         self.at = at;
-        write(ctx, &self.values(at), "Scrub to a pose");
+        self.wrote = self.values(at);
+        write(ctx, &self.wrote, "Scrub to a pose");
     }
 
     /// Where the rig has just come to.
     pub fn arrived(&mut self) -> Option<To> {
         self.arriving.take()
+    }
+
+    /// The first control that is not where it was written to be, once that is
+    /// on the stage: something stronger than the edit holds it.
+    pub fn held_back(&mut self, ctx: &ToolContext<'_>) -> Option<String> {
+        let wrote = std::mem::take(&mut self.wrote);
+        let (attribute, _) = wrote.into_iter().find(|(attribute, wanted)| {
+            let end = self.ends.iter().find(|end| end.attribute == *attribute);
+            let way = end.map_or(1.0, |end| (end.goal - end.rest).abs());
+            let near = 1e-3 * way.max(1.0);
+            value(ctx, *attribute).is_none_or(|now| (now - wanted).abs() > near)
+        })?;
+        let path = ctx.scene.path_text(attribute).unwrap_or_default();
+        Some(path.rsplit('/').next().unwrap_or(&path).to_string())
     }
 
     /// The edits since the way was found were strokes, which move no control.
@@ -161,6 +178,7 @@ impl Road {
                     self.arriving = Some(going.to);
                     self.going = None;
                     write(ctx, &values, label);
+                    self.wrote.clone_from(&values);
                 }
                 values
             }
@@ -312,20 +330,28 @@ fn reaches(curve: &[f32], weight: f32) -> Option<f32> {
     Some((near..curve.len()).fold(near, most) as f32 / steps)
 }
 
-/// Writes the controls as a rig has them, at every time, in one step.
+/// Writes the controls in one step, each as an edit of it by hand is: a key
+/// at the current time where it is keyed, which its default would not show
+/// through, and its value at every time otherwise.
 fn write(ctx: &mut ToolContext<'_>, values: &[(PathId, f64)], label: &str) {
-    let commands = values.iter().map(|(attribute, value)| Command::SetValues {
-        attribute: *attribute,
-        time: f64::NAN,
-        values: vec![*value],
-    });
-    ctx.session.commit(
-        Transaction {
-            label: label.into(),
-            commands: commands.collect(),
-        },
-        false,
-    );
+    let mut commands = Vec::with_capacity(values.len());
+    for (attribute, value) in values {
+        let keyed = property(ctx, *attribute).is_some_and(|p| munge::keys(ctx.session, &p));
+        commands.push(Command::SetValues {
+            attribute: *attribute,
+            time: if keyed { ctx.session.time() } else { f64::NAN },
+            values: vec![*value],
+        });
+    }
+    let label = label.into();
+    ctx.session.commit(Transaction { label, commands }, false);
+}
+
+fn property(ctx: &mut ToolContext<'_>, attribute: PathId) -> Option<PropertyInfo> {
+    let path = ctx.scene.path_text(attribute).ok()?;
+    let prim = ctx.scene.path_id(path.rsplit_once('.')?.0).ok()?;
+    let properties = ctx.scene.properties(prim);
+    properties.into_iter().find(|p| p.path == attribute)
 }
 
 #[cfg(test)]

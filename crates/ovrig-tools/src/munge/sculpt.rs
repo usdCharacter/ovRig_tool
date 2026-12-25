@@ -7,7 +7,8 @@
 //! [`Command::Sculpt`](ovrig_core::Command). What a sample of the pen costs
 //! is what it reaches, whatever the size of the mesh; the stage is not
 //! read, written or evaluated until the stroke is over, and a stroke begins
-//! and goes on while the one before it is being written.
+//! and goes on while the one before it is being written. Smooth, Puff and
+//! Dent go on under a pen held still.
 //!
 //! A mesh a rig deforms is pulled where it is seen and written where it is
 //! authored.
@@ -52,10 +53,28 @@ impl Brush {
     }
 }
 
+/// The dabs a second under a pen held still: the brushes that go over the
+/// surface build up there.
+const HELD: f64 = 60.0;
+/// The most a stroke makes up for of the time since it was last heard of, so
+/// that a slow frame is not followed by a slower one.
+const CATCH_UP: f64 = 0.05;
+/// How many dabs a second of the brush's own clock is. A dab is then a quarter
+/// of a pass, as one a quarter of the reach on is.
+const DABS: f64 = 16.0;
+
 /// A stroke under way.
 #[derive(Debug)]
 struct Stroke {
     brush: Brush,
+    /// How hard the pen pressed at the last sample, and when that was.
+    press: f32,
+    heard: f64,
+    /// The pen has been heard of since the last frame.
+    fresh: bool,
+    /// The brush's clock, in dabs: it runs by the way the pen has gone or by
+    /// the time, whichever asks for more.
+    dabs: f64,
     /// Where the pointer was at the last sample.
     last: Vec2,
     /// Pull: the points in hand and how much of the hand each feels.
@@ -289,6 +308,11 @@ impl Sculpt {
             strength,
             hardness: self.firmness.clamp(0.0, 0.95),
             pressure_to_strength: pressure,
+            dabs_per_second: if brush == Brush::Pull {
+                0.0
+            } else {
+                DABS as f32
+            },
             invert: kind == BrushKind::Inflate && (brush == Brush::Dent) != away,
             ..ovrig_types::Brush::new(kind, self.radius(view, at.position) as f32)
         }
@@ -301,6 +325,7 @@ impl Sculpt {
         view: &ViewState,
         at: Vec2,
         press: f32,
+        time: f64,
         eraser: bool,
     ) -> Result<bool> {
         let Some(met) = self.cast(view, at) else {
@@ -317,6 +342,10 @@ impl Sculpt {
         self.over = Some(met);
         self.stroke = Some(Stroke {
             brush,
+            press,
+            heard: time,
+            fresh: true,
+            dabs: 0.0,
             last: at,
             held,
             anchor: met,
@@ -335,6 +364,10 @@ impl Sculpt {
             return;
         };
         let last = std::mem::replace(&mut stroke.last, at);
+        let since = (time - stroke.heard).clamp(0.0, CATCH_UP);
+        stroke.heard = stroke.heard.max(time);
+        stroke.press = press;
+        stroke.fresh = true;
         if stroke.brush == Brush::Pull {
             // In the plane that faces the camera where the surface was
             // taken hold of.
@@ -359,15 +392,35 @@ impl Sculpt {
         }
         // The surface is followed every quarter of the reach, however fast
         // the pen went.
-        let way = at.distance(last);
-        let steps = (way / (self.reach * 0.25)).ceil().clamp(1.0, 24.0) as u32;
+        let way = f64::from(at.distance(last) / (self.reach * 0.25));
+        let steps = way.ceil().clamp(1.0, 24.0) as u32;
+        let due = way.max(since * HELD) / f64::from(steps);
         for n in 1..=steps {
             let t = n as f32 / steps as f32;
             let to = Vec2::new(last.x + (at.x - last.x) * t, last.y + (at.y - last.y) * t);
             if let Some(met) = self.cast(view, to) {
                 self.over = Some(met);
-                self.hand.put(sample(view, &met, press, time));
+                if let Some(stroke) = &mut self.stroke {
+                    stroke.dabs += due;
+                    self.hand.put(sample(view, &met, press, stroke.dabs / DABS));
+                }
             }
+        }
+    }
+
+    /// Goes on with the stroke under a pen that has not been heard of since
+    /// the last frame.
+    pub fn hold(&mut self, view: &ViewState, time: f64) {
+        let Some(stroke) = &mut self.stroke else {
+            return;
+        };
+        if std::mem::take(&mut stroke.fresh) || stroke.brush == Brush::Pull {
+            return;
+        }
+        let (at, press) = (stroke.last, stroke.press);
+        self.drag(view, at, press, time);
+        if let Some(stroke) = &mut self.stroke {
+            stroke.fresh = false;
         }
     }
 
@@ -386,11 +439,16 @@ impl Sculpt {
     /// Ends the stroke. What it moved is the caller's to author; the
     /// session keeps showing it until the stage does.
     pub fn end(&mut self, session: &mut Session) -> Result<Option<Moved>> {
-        self.lay_down(session)?;
         let Some(ended) = self.stroke.take() else {
             return Ok(None);
         };
-        let (stroke, change) = self.hand.end()?;
+        let (stroke, change) = match self.hand.end() {
+            Ok(ended) => ended,
+            Err(error) => {
+                self.let_go(session);
+                return Err(error);
+            }
+        };
         show_change(session, &mut self.stamp, change);
         if stroke.points.is_empty() {
             self.let_go(session);
@@ -706,10 +764,10 @@ mod tests {
         sculpt.reach = 60.0;
         sculpt.firmness = 0.0;
         assert!(!sculpt
-            .begin(&mut session, &view, Vec2::new(-200.0, 9.0), 1.0, false)
+            .begin(&mut session, &view, Vec2::new(-200.0, 9.0), 1.0, 0.0, false)
             .unwrap());
         assert!(sculpt
-            .begin(&mut session, &view, centre, 1.0, false)
+            .begin(&mut session, &view, centre, 1.0, 0.0, false)
             .unwrap());
         drag(&mut session, &mut sculpt, &view, Vec2::new(440.0, 400.0));
         let middle = 20 * 41 + 20;
@@ -744,7 +802,14 @@ mod tests {
             sculpt.brush = brush;
             let before = sculpt.authored().to_vec();
             assert!(sculpt
-                .begin(&mut session, &view, Vec2::new(300.0, 300.0), 1.0, false)
+                .begin(
+                    &mut session,
+                    &view,
+                    Vec2::new(300.0, 300.0),
+                    1.0,
+                    0.0,
+                    false
+                )
                 .unwrap());
             drag(&mut session, &mut sculpt, &view, Vec2::new(500.0, 420.0));
             sculpt.cancel(&mut session);
@@ -760,11 +825,10 @@ mod tests {
         let centre = Vec2::new(400.0, 400.0);
         let mut stroke = |sculpt: &mut Sculpt, eraser: bool, n: usize| {
             assert!(sculpt
-                .begin(&mut session, &view, centre, 1.0, eraser)
+                .begin(&mut session, &view, centre, 1.0, 0.0, eraser)
                 .unwrap());
             for k in 0..n {
-                // To and fro a dab apart: one lands as the pen goes, not
-                // while it stays.
+                // To and fro a dab apart: no time goes by.
                 let to = Vec2::new(400.0 + 25.0 * (k % 3) as f32, 400.0);
                 drag(&mut session, sculpt, &view, to);
             }
@@ -797,12 +861,50 @@ mod tests {
     }
 
     #[test]
+    fn all_but_a_pull_build_up_under_a_pen_held_still() {
+        let centre = Vec2::new(400.0, 400.0);
+        // For so long, in so many frames a second: how high the middle is.
+        let puff = |brush: Brush, seconds: f64, rate: f64| {
+            let (_scene, mut session, mut sculpt, view) = open(41);
+            sculpt.brush = brush;
+            assert!(sculpt
+                .begin(&mut session, &view, centre, 1.0, 5.0, false)
+                .unwrap());
+            for n in 0..=(seconds * rate).round() as u32 {
+                sculpt.hold(&view, 5.0 + f64::from(n) / rate);
+                sculpt.lay_down(&mut session).unwrap();
+            }
+            sculpt.shown()[(20 * 41 + 20) * 3 + 1]
+        };
+        // The one dab of the press and sixty a second.
+        let first = puff(Brush::Puff, 0.0, 60.0);
+        let half = puff(Brush::Puff, 0.5, 60.0);
+        assert!((half / first - 31.0).abs() < 0.5, "{half} of {first}");
+        // Whatever the frames.
+        for rate in [30.0, 120.0] {
+            let other = puff(Brush::Puff, 0.5, rate);
+            assert!((other - half).abs() < 0.05 * half, "{other}, not {half}");
+        }
+        // Slower ones than it catches up with are fewer dabs.
+        assert!(puff(Brush::Puff, 0.5, 4.0) < half * 0.5);
+        assert!(puff(Brush::Dent, 0.5, 60.0) < -0.5);
+        assert_eq!(puff(Brush::Pull, 0.5, 60.0), 0.0);
+    }
+
+    #[test]
     fn what_a_sample_costs_is_what_it_reaches() {
         // Not a clock: the points a small brush weighs on a large sheet.
         let (_scene, mut session, mut sculpt, view) = open(301);
         sculpt.reach = 12.0;
         assert!(sculpt
-            .begin(&mut session, &view, Vec2::new(400.0, 400.0), 1.0, false)
+            .begin(
+                &mut session,
+                &view,
+                Vec2::new(400.0, 400.0),
+                1.0,
+                0.0,
+                false
+            )
             .unwrap());
         let held = sculpt.stroke.as_ref().unwrap().held.len();
         assert!(held > 10 && held < 200, "{held} of {}", sculpt.len());

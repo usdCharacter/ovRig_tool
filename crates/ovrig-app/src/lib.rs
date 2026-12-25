@@ -868,6 +868,7 @@ impl App {
                     if matches!(step, Step::Undo | Step::Redo)
                         && error.status == Status::NotFound => {}
                 Err(error) => {
+                    self.session.turned_down(&step, &label, &error.message);
                     self.note(&format!("{label}: {error}"));
                     self.commits.refused += 1;
                 }

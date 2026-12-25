@@ -898,6 +898,9 @@ pub struct Session {
     /// Something a tool has to say that is no refusal ("Saved 2 layers"):
     /// the app shows it at the top of the viewport for a few seconds.
     pub said: Option<String>,
+    /// The last edit the scene would not make: its label, and why. A tool
+    /// that waits for one of its own clears it first.
+    pub refused: Option<(String, String)>,
     /// How many times the File menu has saved layers. What shows which
     /// layers have unsaved edits reads them again when it moves.
     pub saves: u64,
@@ -983,6 +986,7 @@ impl Session {
             text_dock: 0.0,
             undocked: Undocked::default(),
             said: None,
+            refused: None,
             saves: 0,
             graph_frame: false,
             heat: None,
@@ -1075,6 +1079,14 @@ impl Session {
             if let Some(at) = self.switches.iter().position(|s| s == switch) {
                 self.switches.remove(at);
             }
+        }
+    }
+
+    /// The scene would not take a step.
+    pub fn turned_down(&mut self, step: &Step, label: &str, why: &str) {
+        self.over(step);
+        if *step == Step::Edit {
+            self.refused = Some((label.into(), why.into()));
         }
     }
 

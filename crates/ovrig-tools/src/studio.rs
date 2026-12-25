@@ -280,8 +280,8 @@ impl Work {
 struct Making {
     /// The mesh whose shape is taken in hand when it is there.
     take: Option<PathId>,
-    /// How many steps there were before it.
-    undo: usize,
+    /// Its transaction's label.
+    label: String,
     /// What it is mirrored to.
     onto: String,
 }
@@ -851,9 +851,10 @@ impl Studio {
         self.drop_drag(ctx);
         self.making = Some(Making {
             take,
-            undo: ctx.session.history.undo_depth(),
+            label: label.clone(),
             onto: String::new(),
         });
+        ctx.session.refused = None;
         let commands = edits.into_iter().map(Command::Shape).collect();
         ctx.session.commit(Transaction { label, commands }, false);
     }
@@ -861,15 +862,21 @@ impl Studio {
     /// The edit is on the stage, or was refused.
     fn made(&mut self, ctx: &mut ToolContext<'_>, making: &Making) {
         let result = ctx.scene.shape_result().unwrap_or_default();
-        if ctx.session.history.undo_depth() == making.undo {
+        let refused = ctx.session.refused.take();
+        if let Some((_, why)) = refused.filter(|(label, _)| *label == making.label) {
+            // The scene says it for people where it can.
             let why = if result.reason.is_empty() {
-                "The shapes could not be edited"
+                &why
             } else {
                 &result.reason
             };
             return self.refuse(why);
         }
-        if let (Some(mesh), Some(shape)) = (making.take, result.prim) {
+        let there = |(mesh, shape): &(PathId, PathId)| {
+            // It may have been taken back already.
+            shapes_of(ctx, *mesh).iter().any(|s| s.prim == *shape)
+        };
+        if let Some((mesh, shape)) = making.take.zip(result.prim).filter(there) {
             self.hold_mesh(ctx, mesh, Some(shape));
             if self.hold.kind.task() != Task::Sculpt {
                 self.hold.take(Kind::Grab);
@@ -2288,7 +2295,7 @@ impl Tool for Studio {
             _ => true,
         };
         if there && !before && !ctx.session.unsettled() {
-            self.weigh();
+            self.weigh(ctx);
         }
         self.paired();
         if !there {
@@ -2510,14 +2517,19 @@ impl Tool for Studio {
 
 impl Studio {
     /// How much of the shape is on has been read again: what goes by it.
-    fn weigh(&mut self) {
+    fn weigh(&mut self, ctx: &ToolContext<'_>) {
         let Some(Work::Sculpt(sculpt)) = &self.work else {
             return;
         };
         let Some(of) = &sculpt.of else { return };
         let (name, weight) = (&of.shape.name, of.shape.weight);
         self.road.weigh(weight, &of.shape.samples, of.into());
+        let held_back = self.road.held_back(ctx);
         let say = match self.road.arrived() {
+            _ if held_back.is_some() => format!(
+                "{} did not go there: something stronger than this edit holds it. {name} is {weight:.2} on",
+                held_back.unwrap_or_default()
+            ),
             Some(To::Pose) if weight < road::REACHED => {
                 format!("{name} is {weight:.2} on: as near to its pose as the rig gets")
             }

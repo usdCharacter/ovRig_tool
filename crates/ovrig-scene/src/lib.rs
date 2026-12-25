@@ -1241,7 +1241,7 @@ pub fn land_here(scene: &mut dyn Scene, session: &mut Session) -> Result<()> {
         match landed.result {
             Ok(()) => session.stepped(landed.step, landed.label),
             Err(error) => {
-                session.over(&landed.step);
+                session.turned_down(&landed.step, &landed.label, &error.message);
                 first = first.and(Err(error));
             }
         }
