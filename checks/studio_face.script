@@ -1,0 +1,66 @@
+# A face shape, from Animate: the jaw is opened by its control, and the menu
+# on the chin has the row that takes a brush to the shape that is on there.
+#
+#   ovrig --layer extern/usdRig/examples/biped/Biped_stack.usda --size 1600x900 \
+#         --script checks/studio_face.script
+#
+# Nothing is saved.
+
+D = $TMP/ovrig_studio_face_shots
+scratch $D
+wait 20
+workspace animate
+wait 10
+select M_Jaw
+wait 4
+key f
+wait 30
+drag 0.7425 0.368 0.7525 0.368 20
+wait 30
+menu 0.49 0.64
+wait 10
+tap menu row:Fix_the_shape_here
+until tool studio task=sculpt state=ready
+until tool studio pose=known
+expect tool studio shape=jaw_open_22 way=0.86
+save $D/open.ppm
+keep points
+hand pen 0.6
+command studio.size 45
+hover 0.49 0.64
+press 0.49 0.64
+move 0.495 0.65
+move 0.50 0.66
+move 0.505 0.67
+move 0.51 0.68
+wait 4
+expect tool studio stroke=yes
+save $D/pull.ppm
+release 0.51 0.68
+until tool studio undo=2 landing=no
+wait 10
+expect tool studio short=0
+expect points moved 0.1
+save $D/pulled.ppm
+hand finger
+command studio.before on
+wait 30
+save $D/before.ppm
+command studio.before off
+wait 20
+command studio.shape.go
+until tool studio way=1.00
+wait 30
+expect tool studio weight=1.000
+save $D/gone.ppm
+
+# Its name, typed in the field over it. An undo takes it back.
+command studio.shape.rename
+wait 10
+save $D/naming.ppm
+type _b
+until tool studio shape=jaw_open_22_b landing=no
+wait 20
+save $D/named.ppm
+key ctrl+z
+until tool studio shape=jaw_open_22

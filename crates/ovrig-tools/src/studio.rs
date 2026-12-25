@@ -35,7 +35,7 @@ use crate::{Tool, ToolContext, ToolInfo};
 use brush::{pressed, Hold, Kind, Meaning, Task};
 use contours::Contours;
 use look::Dot;
-use ovrig_core::{Command, Session, Transaction};
+use ovrig_core::{Command, SelectMode, Session, Transaction};
 use ovrig_input::{Gesture, StrokePoint, TextInput};
 use ovrig_overlay::icons::Icon;
 use ovrig_overlay::studio::{
@@ -1670,9 +1670,16 @@ impl Studio {
                     ))
                 }
             };
+            let aimed = self.aimed.mesh;
             self.take(ctx, kind, itself)?;
-            // From Animate's row: the brush is the Rig workspace's.
-            ctx.session.workspace = WORKSPACE;
+            // From Animate's row: the brush is the Rig workspace's, where the
+            // press for the menu would have selected the mesh.
+            if ctx.session.workspace == ANIMATE {
+                ctx.session.workspace = WORKSPACE;
+                if let Some(mesh) = aimed {
+                    ctx.session.selection.apply(SelectMode::Replace, &[mesh]);
+                }
+            }
             return Ok(true);
         }
         match name {
@@ -2032,11 +2039,17 @@ impl Tool for Studio {
             let deformers = ctx.scene.deformers();
             crate::deformer_toggles::focus(&deformers, Some(lead))
         });
-        let point = at.and_then(|at| {
+        let under = at.and_then(|at| {
             let (origin, direction) = ctx.view.ray(at);
-            let hit = ctx.scene.mesh_cast(origin, direction)?;
-            (Some(hit.mesh) == mesh).then_some(hit.point)
+            ctx.scene.mesh_cast(origin, direction)
         });
+        // A press on a character's skin selects a control in Animate, and
+        // the skin under it is what is to be fixed.
+        let mesh = match under {
+            Some(hit) if ctx.session.workspace == ANIMATE => Some(hit.mesh),
+            _ => mesh,
+        };
+        let point = under.and_then(|hit| (Some(hit.mesh) == mesh).then_some(hit.point));
         let shaped = mesh.filter(|mesh| ctx.scene.shape_mover(*mesh).is_some());
         self.aimed = Aimed {
             mesh,

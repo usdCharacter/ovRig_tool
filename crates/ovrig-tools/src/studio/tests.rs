@@ -1329,15 +1329,23 @@ fn a_shape_is_named_in_a_field_over_its_name() {
 
 #[test]
 fn the_shape_under_the_pen_is_fixed_from_animate() {
-    let mut r = Rig::new();
+    // A shape that moves the skin there.
+    let mut r = shaped();
+    assert!(r.begin(PEN));
+    r.drag(PEN, Vec2::new(740.0, 400.0));
+    r.end(PEN);
+    frames(&mut r, 6);
+    r.command("studio.close");
     r.session.workspace = "animate";
-    r.aim(3.0);
+    r.tool.aimed = Aimed::default();
     assert!(
         r.tool.menu_rows(&r.session).is_empty(),
         "nothing is aimed at"
     );
-    let mesh = r.scene.path_id("/Model/Body").unwrap();
-    r.session.selection.apply(SelectMode::Replace, &[mesh]);
+    // The press on the skin selected the control behind it.
+    let control = r.scene.path_id("/Rig/Arm_L/hand_ctl").unwrap();
+    r.session.selection.apply(SelectMode::Replace, &[control]);
+    r.session.menu_at = Some(SKIN);
     let (mut ctx, tool) = r.ctx();
     tool.menu_opening(&mut ctx);
     let rows = r.tool.menu_rows(&r.session);
@@ -1346,6 +1354,8 @@ fn the_shape_under_the_pen_is_fixed_from_animate() {
     let id = rows[0].id.clone();
     assert!(r.command(&id));
     assert_eq!(r.session.workspace, WORKSPACE);
+    let mesh = r.scene.path_id("/Model/Body").unwrap();
+    assert_eq!(r.session.selection.items(), [mesh], "no gizmo in the way");
     r.settle();
     assert!(r.says("shape=ElbowBulge_L") && r.says("brush=grab"));
 }
