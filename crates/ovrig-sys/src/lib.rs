@@ -2617,10 +2617,12 @@ extern "C" {
         scene: *mut ovrig_scene_t,
         out_result: *mut ovrig_sculpt_result_t,
     ) -> ovrig_status_t;
-    pub fn ovrig_scene_shape_mover(
+    pub fn ovrig_scene_shape_movers(
         scene: *mut ovrig_scene_t,
         mesh: ovrig_path_id_t,
-        out_mover: *mut ovrig_path_id_t,
+        out_movers: *mut ovrig_path_id_t,
+        capacity: u32,
+        out_count: *mut u32,
     ) -> ovrig_status_t;
     pub fn ovrig_scene_shapes(
         scene: *mut ovrig_scene_t,

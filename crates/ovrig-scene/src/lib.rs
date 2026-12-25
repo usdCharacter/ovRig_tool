@@ -835,14 +835,20 @@ pub trait Scene {
         None
     }
 
-    /// The blend shape mover that runs first on a mesh
-    /// (`ovrig_scene_shape_mover`).
-    fn shape_mover(&mut self, mesh: PathId) -> Option<PathId> {
+    /// The blend shape movers of a mesh, the one that runs first at the front
+    /// (`ovrig_scene_shape_movers`).
+    fn shape_movers(&mut self, mesh: PathId) -> Vec<PathId> {
         let _ = mesh;
-        None
+        Vec::new()
     }
 
-    /// A blend shape mover's shapes, in its order (`ovrig_scene_shapes`).
+    /// The first of them, which new shapes go in.
+    fn shape_mover(&mut self, mesh: PathId) -> Option<PathId> {
+        self.shape_movers(mesh).first().copied()
+    }
+
+    /// A blend shape mover's shapes, in its order (`ovrig_scene_shapes`),
+    /// with their weights in the pose shown. Cheap to ask for each pose.
     fn shapes(&mut self, mover: PathId) -> Vec<Shape> {
         let _ = mover;
         Vec::new()
@@ -4536,11 +4542,12 @@ impl Scene for NullScene {
         self.sculpted.clone()
     }
 
-    fn shape_mover(&mut self, mesh: PathId) -> Option<PathId> {
+    fn shape_movers(&mut self, mesh: PathId) -> Vec<PathId> {
         self.deformers
             .iter()
-            .find(|d| d.mesh == mesh && d.type_name == "RigExecBlendShapeMover")
+            .filter(|d| d.mesh == mesh && d.type_name == "RigExecBlendShapeMover")
             .map(|d| d.mover)
+            .collect()
     }
 
     /// The demo's: each has one sample, and is all on where nothing says

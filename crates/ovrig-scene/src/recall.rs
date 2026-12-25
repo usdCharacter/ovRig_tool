@@ -442,6 +442,7 @@ questions! {
         fn subsets(self, mesh: PathId) -> Vec<Subset>;
         fn subset_indices(self, subset: PathId) -> Vec<i32>;
         fn shape_mover(self, mesh: PathId) -> Option<PathId>;
+        fn shape_movers(self, mesh: PathId) -> Vec<PathId>;
         fn shapes(self, mover: PathId) -> Vec<Shape>;
         fn pose_goal(self, pose: PathId, amount: f64) -> Result<PoseGoal>;
         fn firing(self, mesh: PathId, points: &[u32]) -> Vec<FiringShape>;

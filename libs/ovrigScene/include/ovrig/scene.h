@@ -2566,11 +2566,13 @@ OVRIG_API ovrig_status_t ovrig_scene_sculpt_sync(ovrig_scene_t *scene,
                                                  ovrig_sculpt_t *sculpt,
                                                  uint32_t *out_changed);
 
-/* The blend shape mover that runs first on a mesh; OVRIG_NOT_FOUND with
- * none. */
-OVRIG_API ovrig_status_t ovrig_scene_shape_mover(ovrig_scene_t *scene,
-                                                 ovrig_path_id_t mesh,
-                                                 ovrig_path_id_t *out_mover);
+/* A mesh's blend shape movers, the one that runs first at the front and new
+ * shapes in it. *out_count as for ovrig_scene_controls. */
+OVRIG_API ovrig_status_t ovrig_scene_shape_movers(ovrig_scene_t *scene,
+                                                  ovrig_path_id_t mesh,
+                                                  ovrig_path_id_t *out_movers,
+                                                  uint32_t capacity,
+                                                  uint32_t *out_count);
 
 typedef struct ovrig_shape_sample_t {
     ovrig_path_id_t prim; /* what OVRIG_SCULPT_SHAPE is opened on */

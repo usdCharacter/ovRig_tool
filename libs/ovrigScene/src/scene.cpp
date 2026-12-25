@@ -1103,6 +1103,19 @@ struct ovrig_scene : public TfWeakBase {
         }
     }
 
+    // The blend shape movers of the rigs, and the shapes of those asked for.
+    // Listing them walks the rig, and only an edit to what they are of makes
+    // it needed again: not a pose, a stroke or a key.
+    struct ShapeMover {
+        SdfPath rig, mover, mesh;
+        SdfPathVector shapes;
+        bool listed = false;
+        std::vector<rigExec::RigExecShapeInfo> infos;
+    };
+    std::vector<ShapeMover> shapeMovers;
+    uint64_t shapeMoversEdits = 0;
+    uint64_t shapeEdits = 1;
+
     // Where the influences of a skin in hand rest, and the count of edits
     // to such places it was read at.
     struct InfluenceRests {
@@ -1133,7 +1146,13 @@ struct ovrig_scene : public TfWeakBase {
                    path.GetName() == "rigExec:influences" ||
                    path.GetNameToken() == kMoves;
         };
+        const auto shapes = [](const SdfPath &path) {
+            return !path.IsPropertyPath() ||
+                   TfStringStartsWith(path.GetName(), "rigExec:") ||
+                   TfStringStartsWith(path.GetName(), "inputs:");
+        };
         for (const SdfPath &path : notice.GetResyncedPaths()) {
+            shapeEdits += shapes(path) ? 1 : 0;
             restEdits += rests(path) ? 1 : 0;
             drivenStale = true;
             // An attribute's first opinion resyncs it. Where that only says
@@ -1148,6 +1167,7 @@ struct ovrig_scene : public TfWeakBase {
             Push(rig ? OVRIG_CHANGE_RIG : OVRIG_CHANGE_STRUCTURE, path);
         }
         for (const SdfPath &path : notice.GetChangedInfoOnlyPaths()) {
+            shapeEdits += path.IsPropertyPath() && shapes(path) ? 1 : 0;
             restEdits += path.IsPropertyPath() && rests(path) ? 1 : 0;
             if (path.IsPropertyPath() && path.GetNameToken() == kMoves) {
                 drivenStale = true;
@@ -2761,6 +2781,129 @@ FindPoseWay(ovrig_scene &scene, const SdfPath &pose, float amount,
     return OVRIG_OK;
 }
 
+// Every blend shape mover, a mesh's in the order they run.
+std::vector<ovrig_scene::ShapeMover> &
+ShapeMovers(ovrig_scene &scene)
+{
+    if (scene.shapeMoversEdits == scene.shapeEdits) {
+        return scene.shapeMovers;
+    }
+    static const TfToken kMoves("rigExec:moves");
+    static const TfToken kInputs("rigExec:blendInputs");
+    scene.shapeMovers.clear();
+    scene.shapeMoversEdits = scene.shapeEdits;
+    for (const Rig &rig : scene.rigs) {
+        for (const UsdPrim &prim :
+             UsdPrimRange(scene.stage->GetPrimAtPath(rig.path))) {
+            if (prim.GetTypeName() !=
+                rigExec::SchemaType::RigExecBlendShapeMover) {
+                continue;
+            }
+            SdfPathVector moves;
+            ovrig_scene::ShapeMover found;
+            prim.GetRelationship(kMoves).GetTargets(&moves);
+            prim.GetRelationship(kInputs).GetTargets(&found.shapes);
+            if (moves.empty()) {
+                continue;
+            }
+            found.rig = rig.path;
+            found.mover = prim.GetPath();
+            found.mesh = moves.front().GetPrimPath();
+            scene.shapeMovers.push_back(std::move(found));
+        }
+        // The walk is in the stage's order, which reorders of a scope's
+        // children do not have to be the running one: usdRig says which is
+        // first.
+        std::set<SdfPath> meshes;
+        for (const ovrig_scene::ShapeMover &one : scene.shapeMovers) {
+            meshes.insert(one.mesh);
+        }
+        for (const SdfPath &mesh : meshes) {
+            SdfPath first;
+            try {
+                first = rigExec::RigExecFindBlendShapeMover(scene.stage,
+                                                            rig.path, mesh);
+            } catch (const std::exception &) {
+            }
+            std::stable_partition(
+                scene.shapeMovers.begin(), scene.shapeMovers.end(),
+                [&](const auto &one) { return one.mover == first; });
+        }
+    }
+    return scene.shapeMovers;
+}
+
+// The mover a sample's shape is of, and the shape.
+const ovrig_scene::ShapeMover *
+MoverOfSample(ovrig_scene &scene, const SdfPath &sample, SdfPath *shape)
+{
+    static const TfToken kSamples("rigExec:samples");
+    for (const ovrig_scene::ShapeMover &mover : ShapeMovers(scene)) {
+        for (const SdfPath &path : mover.shapes) {
+            const UsdPrim prim = scene.stage->GetPrimAtPath(path);
+            SdfPathVector samples;
+            if (prim && prim.GetRelationship(kSamples).GetTargets(&samples) &&
+                std::find(samples.begin(), samples.end(), sample) !=
+                    samples.end()) {
+                *shape = path;
+                return &mover;
+            }
+        }
+    }
+    return nullptr;
+}
+
+// A mover's shapes. Throws what usdRig does.
+const std::vector<rigExec::RigExecShapeInfo> &
+ShapesOf(ovrig_scene &scene, const SdfPath &mover)
+{
+    for (ovrig_scene::ShapeMover &one : ShapeMovers(scene)) {
+        if (one.mover == mover) {
+            if (!one.listed) {
+                one.infos = rigExec::RigExecListShapes(scene.stage, mover);
+                one.listed = true;
+            }
+            return one.infos;
+        }
+    }
+    throw std::invalid_argument(mover.GetString() +
+                                " is not a blend shape mover");
+}
+
+// A shape's weight in the pose shown: what the rig made of it, else what is
+// held, else what it is connected to or has.
+float
+ShapeWeight(const ovrig_scene &scene, const Rig &rig,
+            const rigExec::RigExecShapeInfo &shape)
+{
+    static const TfToken kWeight("inputs:weight");
+    for (const SdfPath &path :
+         {shape.path.AppendProperty(kWeight), shape.weightSource}) {
+        size_t index = 0;
+        if (!path.IsEmpty() && rig.frame &&
+            rig.frame->FindIndex(rigExec::RigExecFrameDomain::MovedProperty,
+                                 path, &index)) {
+            VtValue value = rig.frame->GetMovedValue(index);
+            if (value.Cast<float>().IsHolding<float>()) {
+                return value.UncheckedGet<float>();
+            }
+        }
+        for (const auto &[held, value] : rig.standing) {
+            if (held == path) {
+                return VtValue::Cast<float>(value).GetWithDefault<float>();
+            }
+        }
+    }
+    float value = shape.weight;
+    const UsdAttribute attribute = scene.stage->GetAttributeAtPath(
+        shape.weightSource.IsEmpty() ? shape.path.AppendProperty(kWeight)
+                                     : shape.weightSource);
+    if (attribute) {
+        attribute.Get(&value, UsdTimeCode(scene.time));
+    }
+    return value;
+}
+
 // The rig that moves a mesh, or the only one there is.
 Rig *
 RigOfMesh(ovrig_scene &scene, const SdfPath &mesh)
@@ -3084,16 +3227,11 @@ ApplyShapeMirror(ovrig_scene &scene, const PendingOp &op,
                  const SdfLayerHandle &layer, Change *out)
 {
     const SdfPath to = op.arcTarget.IsEmpty() ? op.path : op.arcTarget;
-    // The mesh is the one the sample's mover moves.
-    UsdPrim mover = scene.stage->GetPrimAtPath(op.path);
-    while (mover &&
-           mover.GetTypeName() != rigExec::SchemaType::RigExecBlendShapeMover) {
-        mover = mover.GetParent();
-    }
+    SdfPath shape;
+    const ovrig_scene::ShapeMover *const mover =
+        MoverOfSample(scene, op.path, &shape);
     const UsdGeomPointBased mesh(
-        mover ? scene.stage->GetPrimAtPath(
-                    ovrig::MoverWeightTarget(mover).GetPrimPath())
-              : UsdPrim());
+        mover ? scene.stage->GetPrimAtPath(mover->mesh) : UsdPrim());
     VtVec3fArray rest;
     if (!mesh || (!mesh.GetPointsAttr().Get(&rest) &&
                   !mesh.GetPointsAttr().Get(&rest,
@@ -8043,13 +8181,11 @@ FiringOn(ovrig_scene &scene, const SdfPath &mesh, std::vector<int> points,
         scene.Evaluate();
     }
     for (Rig &rig : scene.rigs) {
-        SdfPath mover;
-        try {
-            mover = rigExec::RigExecFindBlendShapeMover(scene.stage, rig.path,
-                                                        mesh);
-        } catch (const std::exception &) {
-        }
-        if (mover.IsEmpty()) {
+        const std::vector<ovrig_scene::ShapeMover> &movers =
+            ShapeMovers(scene);
+        if (std::none_of(movers.begin(), movers.end(), [&](const auto &one) {
+                return one.rig == rig.path && one.mesh == mesh;
+            })) {
             continue;
         }
         const auto *const reader =
@@ -8111,29 +8247,25 @@ ShapeBase(ovrig_scene &scene, const Rig &rig, const SdfPath &mesh)
     static const TfToken kWeight("inputs:weight");
     const SdfPath &sample = scene.sculptPose->sample->Sample();
     std::map<SdfPath, float> weights;
+    if (scene.dirty) {
+        scene.Evaluate();
+    }
+    SdfPath shape;
+    const ovrig_scene::ShapeMover *const mover =
+        MoverOfSample(scene, sample, &shape);
+    if (!mover) {
+        return scene.shapeBase;
+    }
+    weights[shape] = 0.0f;
     try {
-        for (const rigExec::RigExecShapeInfo &shape :
-             rigExec::RigExecListShapes(
-                 scene.stage, rigExec::RigExecFindBlendShapeMover(
-                                  scene.stage, rig.path, mesh))) {
-            for (const rigExec::RigExecShapeSampleInfo &one : shape.samples) {
-                if (one.path == sample) {
-                    weights[shape.path] = 0.0f;
-                }
+        for (const rigExec::RigExecShapeInfo &one :
+             ShapesOf(scene, mover->mover)) {
+            const SdfPathVector &of = one.combinedShapes;
+            if (std::find(of.begin(), of.end(), shape) != of.end()) {
+                weights[one.path] = ShapeWeight(scene, rig, one);
             }
         }
     } catch (const std::exception &) {
-    }
-    std::vector<rigExec::RigExecFiringShape> firing;
-    if (weights.empty() || FiringOn(scene, mesh, {}, &firing) != OVRIG_OK) {
-        return scene.shapeBase;
-    }
-    const SdfPath shape = weights.begin()->first;
-    for (const rigExec::RigExecFiringShape &one : firing) {
-        const SdfPathVector &of = one.combinedShapes;
-        if (std::find(of.begin(), of.end(), shape) != of.end()) {
-            weights[one.shape] = one.weight;
-        }
     }
     std::vector<rigExec::RigExecValueOverride> stood, without;
     const auto put = [](std::vector<rigExec::RigExecValueOverride> *list,
@@ -9168,33 +9300,28 @@ ovrig_scene_pose_goal(ovrig_scene_t *scene, ovrig_path_id_t pose, float amount,
 }
 
 ovrig_status_t
-ovrig_scene_shape_mover(ovrig_scene_t *scene, ovrig_path_id_t mesh,
-                        ovrig_path_id_t *out_mover)
+ovrig_scene_shape_movers(ovrig_scene_t *scene, ovrig_path_id_t mesh,
+                         ovrig_path_id_t *out_movers, uint32_t capacity,
+                         uint32_t *out_count)
 {
-    const char *const call = "ovrig_scene_shape_mover";
+    const char *const call = "ovrig_scene_shape_movers";
     SdfPath path;
     if (const ovrig_status_t s = NeedPath(scene, mesh, &path, call)) {
         return s;
     }
-    if (!out_mover) {
+    if (!out_count || (capacity && !out_movers)) {
         return Fail(OVRIG_INVALID_ARGUMENT, std::string(call) + ": null");
     }
-    *out_mover = OVRIG_INVALID_PATH_ID;
-    for (const Rig &rig : scene->rigs) {
-        SdfPath mover;
-        try {
-            mover = rigExec::RigExecFindBlendShapeMover(scene->stage, rig.path,
-                                                        path);
-        } catch (const std::exception &) {
-            continue; // not a mesh it could be of
-        }
-        if (!mover.IsEmpty()) {
-            *out_mover = scene->InternPath(mover);
-            return OVRIG_OK;
+    *out_count = 0;
+    for (const ovrig_scene::ShapeMover &one : ShapeMovers(*scene)) {
+        if (one.mesh == path) {
+            if (*out_count < capacity) {
+                out_movers[*out_count] = scene->InternPath(one.mover);
+            }
+            ++*out_count;
         }
     }
-    return Fail(OVRIG_NOT_FOUND, std::string(call) + ": " + path.GetString() +
-                                     " has no blend shapes");
+    return OVRIG_OK;
 }
 
 ovrig_status_t
@@ -9211,23 +9338,18 @@ ovrig_scene_shapes(ovrig_scene_t *scene, ovrig_path_id_t mover,
         return Fail(OVRIG_INVALID_ARGUMENT, std::string(call) + ": null");
     }
     *out_count = 0;
-    std::vector<rigExec::RigExecShapeInfo> shapes;
-    std::map<SdfPath, float> weights;
-    bool posed = false;
+    const std::vector<rigExec::RigExecShapeInfo> *list = nullptr;
     try {
-        shapes = rigExec::RigExecListShapes(scene->stage, path);
-        const SdfPath mesh =
-            ovrig::MoverWeightTarget(scene->stage->GetPrimAtPath(path))
-                .GetPrimPath();
-        std::vector<rigExec::RigExecFiringShape> firing;
-        posed = FiringOn(*scene, mesh, {}, &firing) == OVRIG_OK;
-        for (const rigExec::RigExecFiringShape &one : firing) {
-            weights[one.shape] = one.weight;
-        }
+        list = &ShapesOf(*scene, path);
     } catch (const std::exception &error) {
         return Fail(OVRIG_INVALID_ARGUMENT,
                     std::string(call) + ": " + error.what());
     }
+    if (scene->dirty) {
+        scene->Evaluate();
+    }
+    const std::vector<rigExec::RigExecShapeInfo> &shapes = *list;
+    const Rig *const rig = scene->RigOf(path);
     static const TfToken kWeight("inputs:weight");
     scene->shapeParts.assign(shapes.size(), {});
     scene->shapeSamples.assign(shapes.size(), {});
@@ -9246,7 +9368,6 @@ ovrig_scene_shapes(ovrig_scene_t *scene, ovrig_path_id_t mover,
         if (i >= capacity) {
             continue;
         }
-        const auto weight = weights.find(shape.path);
         ovrig_shape_t &row = out_shapes[i];
         row = {};
         row.prim = scene->InternPath(shape.path);
@@ -9257,10 +9378,7 @@ ovrig_scene_shapes(ovrig_scene_t *scene, ovrig_path_id_t mover,
         row.combined_count = uint32_t(parts.size());
         row.samples = samples.data();
         row.sample_count = uint32_t(samples.size());
-        // One that is not on is not in the list.
-        row.weight = weight != weights.end() ? weight->second
-                     : posed                 ? 0.0f
-                                             : shape.weight;
+        row.weight = rig ? ShapeWeight(*scene, *rig, shape) : shape.weight;
     }
     return OVRIG_OK;
 }

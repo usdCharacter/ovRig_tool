@@ -919,7 +919,9 @@ CheckShapes(const std::string &file)
     const ovrig_path_id_t full = Id(scene, "/Asset/Rig/Shapes/Bend/Full");
 
     ovrig_path_id_t mover = 0;
-    Check(ovrig_scene_shape_mover(scene, mesh, &mover) == OVRIG_OK &&
+    uint32_t movers = 0;
+    Check(ovrig_scene_shape_movers(scene, mesh, &mover, 1, &movers) == OVRIG_OK &&
+              movers == 1 &&
               mover == Id(scene, "/Asset/Rig/Shapes"),
           "the mesh's shapes are found");
     ovrig_shape_t shapes[4];

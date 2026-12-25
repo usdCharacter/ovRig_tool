@@ -3276,11 +3276,15 @@ impl Scene for NativeScene {
         })
     }
 
-    fn shape_mover(&mut self, mesh: PathId) -> Option<PathId> {
-        let mut mover = 0;
-        // SAFETY: mover outlives the call.
-        let said = unsafe { sys::ovrig_scene_shape_mover(self.raw, mesh.0, &mut mover) };
-        (said == 0).then_some(PathId(mover))
+    fn shape_movers(&mut self, mesh: PathId) -> Vec<PathId> {
+        filled(0, |out, capacity, total| {
+            // SAFETY: out holds capacity ids; total outlives the call.
+            unsafe { sys::ovrig_scene_shape_movers(self.raw, mesh.0, out, capacity, total) }
+        })
+        .unwrap_or_default()
+        .into_iter()
+        .map(PathId)
+        .collect()
     }
 
     fn shapes(&mut self, mover: PathId) -> Vec<Shape> {
