@@ -34,6 +34,7 @@ mod wave;
 pub use feel::{gear, gear_name};
 
 use crate::ahead::Ahead;
+use crate::mesh_in_hand::takes_over;
 use crate::{outliner, Tool, ToolContext, ToolInfo};
 use ink::{faded, inset, middle, mixed, Ink};
 use look::{Parts, Scenery};
@@ -745,6 +746,12 @@ impl Munge {
         point: &StrokePoint,
     ) -> Result<bool> {
         let at = point.position;
+        if let Some(with) = self.strokes() {
+            if !takes_over(device, with) {
+                return Ok(true);
+            }
+            self.cancelled(ctx)?;
+        }
         let hand = self.hand(ctx.session, ctx.view, point, device);
         if !self.panel.contains(at) {
             // On the mesh whose points are open, but not through a panel.
@@ -1781,6 +1788,14 @@ impl Tool for Munge {
             && self.sculpt.as_ref().is_some_and(|s| s.under(ctx.view, at))
     }
 
+    fn brushes(&self) -> bool {
+        self.sculpt.as_ref().is_some_and(Sculpt::in_hand)
+    }
+
+    fn strokes(&self) -> Option<PointerDevice> {
+        matches!(self.drag, Some(Drag::Stroke)).then_some(self.hand?.1)
+    }
+
     fn on_gesture(&mut self, ctx: &mut ToolContext<'_>, gesture: &Gesture) -> Result<bool> {
         if !self.show(ctx.session) {
             return Ok(false);
@@ -1800,6 +1815,11 @@ impl Tool for Munge {
             }
             Gesture::Tap { position, .. } => self.tapped(ctx, *position),
             Gesture::DragBegin { device, point, .. } => self.begin(ctx, *device, point),
+            Gesture::Drag { device, .. } | Gesture::DragEnd { device, .. }
+                if self.strokes().is_some_and(|with| with != *device) =>
+            {
+                Ok(true) // another hand's
+            }
             Gesture::Drag { device, point } => self.moved(ctx, *device, point),
             Gesture::DragEnd { device, point } => self.ended(ctx, *device, point),
             Gesture::Cancel => self.cancelled(ctx),

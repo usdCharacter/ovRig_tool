@@ -247,6 +247,15 @@ pub struct CommitLog {
     pub longest: f64,
 }
 
+/// The end of a drag for a camera that is turned: it stays where it is, also
+/// when the platform took the contact away.
+fn ended(gesture: Gesture) -> Gesture {
+    match gesture {
+        Gesture::DragLost { device, point } => Gesture::DragEnd { device, point },
+        other => other,
+    }
+}
+
 /// How long shapes are kept ready once their mesh is no longer selected, in
 /// seconds: the rig they are on is as large as the scene's.
 const KEEP_SHAPES: f64 = 30.0;
@@ -300,6 +309,8 @@ pub struct App {
     held: Vec<Held>,
     /// The tool with a stroke it began without the scene, and what draws it.
     going: Option<(&'static str, ovrig_types::PointerDevice)>,
+    /// What drags on the timeline.
+    scrubs: Option<ovrig_types::PointerDevice>,
     /// The contacts that are down and a tool's own, and whose.
     claimed: Vec<((ovrig_types::PointerDevice, u32), &'static str)>,
     /// The scene's count of edits made on this thread, as of when it left.
@@ -428,6 +439,7 @@ impl App {
             flight: None,
             held: Vec::new(),
             going: None,
+            scrubs: None,
             claimed: Vec::new(),
             authored: 0,
             authored_away: 0,
@@ -560,11 +572,14 @@ impl App {
 
     /// Whether to have the rigs prepared for the workers that warm frames.
     /// The scene is away for that as long as for an edit, so it is left until
-    /// the hand has been still a while; playback needs the frames now.
+    /// the hand has been still a while and has no brush, whose every stroke
+    /// makes it due again; playback needs the frames now.
     fn warms(&self) -> bool {
         self.scene.warm_due()
             && !self.recognizer.pressed()
-            && (self.session.playing || self.clock - self.touched_at >= STILL_SECONDS)
+            && (self.session.playing
+                || self.clock - self.touched_at >= STILL_SECONDS
+                    && !self.host.brushes(&self.session))
     }
 
     /// Sends the scene to a thread of its own with `work`. `memo` is what it
@@ -1783,7 +1798,9 @@ impl App {
                 (Some(*device), Some(point.position), false)
             }
             Gesture::Drag { device, .. } => (Some(*device), None, false),
-            Gesture::DragEnd { device, .. } => (Some(*device), None, true),
+            Gesture::DragEnd { device, .. } | Gesture::DragLost { device, .. } => {
+                (Some(*device), None, true)
+            }
             Gesture::Cancel => (None, None, true),
             _ => return Ok(false),
         };
@@ -1810,6 +1827,10 @@ impl App {
         // Where the pointer was before the stroke is old news by now.
         self.held
             .retain(|held| !matches!(held, Held::Gesture(Gesture::Hover { .. })));
+        if let Gesture::DragLost { device, .. } = gesture {
+            self.take_back(*device)?;
+            return Ok(true);
+        }
         let taken = self.host.give(
             tool,
             gesture,
@@ -1832,6 +1853,7 @@ impl App {
             .iter()
             .any(|held| matches!(held, Held::Gesture(g) if !matches!(g, Gesture::Hover { .. })));
         if first && self.viewport.steers(&gesture) {
+            let gesture = ended(gesture);
             let nothing = |_: &Session| ovrig_overlay::MenuContent::default();
             self.viewport.handle(&gesture, &self.session, &nothing)?;
             return Ok(());
@@ -1840,6 +1862,24 @@ impl App {
             self.wait_gesture(gesture);
         }
         Ok(())
+    }
+
+    /// The platform took away the contact that was making a drag while
+    /// another goes on: whoever has the drag puts it back, as for a cancel.
+    /// Returns whether anybody but the camera had it.
+    fn take_back(&mut self, device: ovrig_types::PointerDevice) -> Result<bool> {
+        if self.scrubs == Some(device) {
+            self.scrubs = None;
+            self.timeline.handle(&Gesture::Cancel, &mut self.session);
+            self.preview_timeline_keys();
+            return Ok(true);
+        }
+        self.host.take_back(
+            device,
+            &mut self.session,
+            self.scene.as_mut(),
+            self.viewport.view(),
+        )
     }
 
     /// Holds a gesture until the scene is back.
@@ -1921,6 +1961,12 @@ impl App {
                 self.route_away(gesture)?;
                 continue;
             }
+            if let Gesture::DragLost { device, .. } = gesture {
+                if self.take_back(device)? {
+                    continue;
+                }
+            }
+            let gesture = ended(gesture);
             if matches!(gesture, Gesture::DragEnd { .. } | Gesture::Cancel) {
                 self.going = None;
             }
@@ -1929,7 +1975,18 @@ impl App {
                 let _ = self.run_action(&action);
                 continue;
             }
-            if !self.viewport.menu_open() && self.timeline.handle(&gesture, &mut self.session) {
+            // What another hand draws is none of a scrub's.
+            let beside = matches!(gesture, Gesture::Drag { device, .. } | Gesture::DragEnd { device, .. }
+                if self.scrubs.is_some_and(|with| with != device));
+            if !beside
+                && !self.viewport.menu_open()
+                && self.timeline.handle(&gesture, &mut self.session)
+            {
+                match gesture {
+                    Gesture::DragBegin { device, .. } => self.scrubs = Some(device),
+                    Gesture::DragEnd { .. } | Gesture::Cancel => self.scrubs = None,
+                    _ => {}
+                }
                 self.move_timeline_keys();
                 self.preview_timeline_keys();
                 continue;
@@ -2757,6 +2814,66 @@ mod tests {
     }
 
     #[test]
+    fn a_gizmo_drag_the_platform_takes_back_is_put_back() {
+        use ovrig_core::SelectMode;
+        use ovrig_types::math;
+        use PointerDevice::{Pen, Touch};
+        for with_pen in [false, true] {
+            let mut app = null_app("animate");
+            let hand = app.scene.path_id("/Rig/Arm_L/hand_ctl").unwrap();
+            app.session.selection.apply(SelectMode::Replace, &[hand]);
+            app.key(&KeyChord::plain("f")).unwrap();
+            app.frame(0.0, 0.0).unwrap();
+            let before = math::translation(&app.scene.control_frame(hand).unwrap().world);
+            let c = app.viewport.view().project(before).unwrap();
+            let put = |app: &mut App, device, phase, x: f32, y: f32| {
+                app.pointer(&PointerSample::new(device, phase, 1, app.clock, x, y))
+                    .unwrap();
+                app.frame(app.clock + 0.016, 0.016).unwrap();
+            };
+            put(&mut app, Touch, PointerPhase::Down, c.x, c.y);
+            put(&mut app, Touch, PointerPhase::Move, c.x + 30.0, c.y);
+            put(&mut app, Touch, PointerPhase::Move, c.x + 60.0, c.y);
+            if with_pen {
+                put(&mut app, Pen, PointerPhase::Down, c.x + 300.0, c.y + 200.0);
+                put(&mut app, Pen, PointerPhase::Move, c.x + 340.0, c.y + 200.0);
+            }
+            put(&mut app, Touch, PointerPhase::Cancel, c.x + 60.0, c.y);
+            app.wait_for_commits().unwrap();
+            if with_pen {
+                put(&mut app, Pen, PointerPhase::Up, c.x + 340.0, c.y + 200.0);
+            }
+            app.frame(app.clock + 0.016, 0.016).unwrap();
+            app.wait_for_commits().unwrap();
+            let after = math::translation(&app.scene.control_frame(hand).unwrap().world);
+            let moved = math::length(math::sub(after, before));
+            assert_eq!(app.commit_log().landed, 0);
+            assert!(moved < 1e-9, "{moved}");
+        }
+    }
+
+    #[test]
+    fn a_scrub_the_platform_takes_back_is_over_and_the_pen_goes_on() {
+        use PointerDevice::{Pen, Touch};
+        let mut app = app_painting();
+        let bar = app.timeline.rect;
+        let y = (bar.min.y + bar.max.y) * 0.5;
+        contact(&mut app, Touch, PointerPhase::Down, 700.0, y);
+        contact(&mut app, Touch, PointerPhase::Move, 760.0, y);
+        let time = app.session.time();
+        touches(&mut app, Pen, 900.0);
+        contact(&mut app, Touch, PointerPhase::Cancel, 760.0, y);
+        assert!(says(&app, "stroke=on"), "the pen's stroke is its own");
+        contact(&mut app, Pen, PointerPhase::Up, 900.0, 240.0);
+        app.wait_for_commits().unwrap();
+        assert_eq!(app.session.time(), time);
+        assert_eq!(weight(&mut app), 0.5);
+        // The timeline has let go too.
+        touches(&mut app, Pen, 900.0);
+        assert!(says(&app, "stroke=on"));
+    }
+
+    #[test]
     fn a_tap_on_a_touch_region_goes_to_touch_pose_first() {
         use ovrig_core::SelectMode;
         use ovrig_types::{math, Modifiers};
@@ -2861,8 +2978,14 @@ mod tests {
 
     /// An app whose scene answers every mesh cast with the body.
     fn app_over_the_body(workspace: &str) -> (App, ovrig_types::PathId) {
+        app_with_the_body(workspace, ovrig_scene::NullScene::new())
+    }
+
+    fn app_with_the_body(
+        workspace: &str,
+        mut scene: ovrig_scene::NullScene,
+    ) -> (App, ovrig_types::PathId) {
         let mut app = null_app(workspace);
-        let mut scene = ovrig_scene::NullScene::new();
         let body = scene.path_id("/Model/Body").unwrap();
         scene.set_mesh_under(Some(ovrig_types::MeshHit {
             mesh: body,
@@ -2880,7 +3003,11 @@ mod tests {
     /// An app with a painted layer on the body and the brush up, set to take
     /// weight off.
     fn app_painting() -> App {
-        let (mut app, _) = app_over_the_body("rig.rig");
+        app_painting_in(ovrig_scene::NullScene::new())
+    }
+
+    fn app_painting_in(scene: ovrig_scene::NullScene) -> App {
+        let (mut app, _) = app_with_the_body("rig.rig", scene);
         app.command("weights.open.0").unwrap();
         for what in ["add:painted", "brush:subtract"] {
             app.frame(app.clock + 0.02, 0.02).unwrap();
@@ -2912,6 +3039,36 @@ mod tests {
             assert!(began.elapsed().as_secs() < 10, "it is never ready");
             app.frame(app.clock + 0.016, 0.016).unwrap();
         }
+    }
+
+    #[test]
+    fn a_brush_in_hand_keeps_the_scene_until_it_is_put_down_or_the_time_runs() {
+        let unprepared = || {
+            let mut scene = ovrig_scene::NullScene::new();
+            scene.unprepared = true;
+            app_painting_in(scene)
+        };
+        let mut app = unprepared();
+        assert!(app.scene.warm_due());
+        let still = |app: &mut App| {
+            for _ in 0..2 {
+                app.frame(app.clock + 2.0 * STILL_SECONDS, 0.02).unwrap();
+            }
+        };
+        still(&mut app);
+        assert!(!app.busy() && app.scene.warm_due(), "a stroke may be next");
+        app.session.playing = true;
+        app.frame(app.clock + 0.02, 0.02).unwrap();
+        assert!(app.busy(), "playback needs the frames now");
+
+        let mut app = unprepared();
+        app.command("workspace.animate").unwrap();
+        still(&mut app);
+        app.wait_for_commits().unwrap();
+        assert!(
+            !app.scene.warm_due(),
+            "nothing is waiting for the scene now"
+        );
     }
 
     fn says(app: &App, word: &str) -> bool {
@@ -3299,6 +3456,98 @@ mod tests {
         stroke(&mut app, true);
         app.wait_for_commits().unwrap();
         assert_eq!(weight(&mut app), 0.5);
+    }
+
+    /// A finger's stroke down the pane from `x`, not lifted, a frame a sample.
+    fn touches(app: &mut App, device: PointerDevice, x: f32) {
+        contact(app, device, PointerPhase::Down, x, 200.0);
+        for n in 1..=4 {
+            contact(app, device, PointerPhase::Move, x, 200.0 + 10.0 * n as f32);
+            app.frame(app.clock + 0.016, 0.016).unwrap();
+        }
+    }
+
+    fn contact(app: &mut App, device: PointerDevice, phase: PointerPhase, x: f32, y: f32) {
+        let sample = PointerSample::new(device, phase, 1, app.clock, x, y);
+        app.pointer(&sample).unwrap();
+        app.frame(app.clock + 0.016, 0.016).unwrap();
+    }
+
+    /// A palm draws before the platform knows it for one. What the pen does
+    /// meanwhile is not lost, and nothing of the palm's is kept, with the
+    /// scene here or away with the commit before.
+    #[test]
+    fn a_finger_the_platform_takes_back_leaves_nothing_and_the_pen_goes_on() {
+        use PointerDevice::{Pen, Touch};
+        for away in [false, true] {
+            for order in [
+                "finger",
+                "finger, pen",
+                "pen, finger",
+                "both, pen lifts first",
+            ] {
+                let mut app = app_painting();
+                if away {
+                    app.lag = std::time::Duration::from_millis(400);
+                    stroke(&mut app, true);
+                    assert!(app.busy());
+                }
+                let before = app.commit_log().landed;
+                let pen = order.contains("pen");
+                if order == "pen, finger" {
+                    touches(&mut app, Pen, 900.0);
+                }
+                touches(&mut app, Touch, 900.0);
+                if pen && order != "pen, finger" {
+                    touches(&mut app, Pen, 900.0);
+                }
+                if order == "both, pen lifts first" {
+                    contact(&mut app, Pen, PointerPhase::Up, 900.0, 240.0);
+                }
+                contact(&mut app, Touch, PointerPhase::Cancel, 900.0, 240.0);
+                if pen && order != "both, pen lifts first" {
+                    contact(&mut app, Pen, PointerPhase::Up, 900.0, 240.0);
+                }
+                app.lag = std::time::Duration::ZERO;
+                for _ in 0..4 {
+                    app.wait_for_commits().unwrap();
+                    app.frame(app.clock + 0.016, 0.016).unwrap();
+                }
+                // Each takes half off.
+                let left = |strokes: i32| (1.0 - 0.5 * strokes as f32).max(0.0);
+                let strokes = i32::from(away) + i32::from(pen);
+                let case = format!("{order}, away {away}: {:?}", app.host.describe("weights"));
+                assert!(says(&app, "stroke=off"), "{case}");
+                assert_eq!(weight(&mut app), left(strokes), "{case}");
+                assert_eq!(app.commit_log().landed - before, strokes as u64, "{case}");
+                // And the next stroke is taken as ever.
+                touches(&mut app, Pen, 900.0);
+                contact(&mut app, Pen, PointerPhase::Up, 900.0, 240.0);
+                app.wait_for_commits().unwrap();
+                assert_eq!(weight(&mut app), left(strokes + 1), "{case}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_finger_taken_back_while_the_pen_scrubs_leaves_nothing() {
+        use PointerDevice::{Pen, Touch};
+        let mut app = app_painting();
+        let landed = app.commit_log().landed;
+        let bar = app.timeline.rect;
+        let y = (bar.min.y + bar.max.y) * 0.5;
+        touches(&mut app, Touch, 900.0);
+        contact(&mut app, Pen, PointerPhase::Down, 700.0, y);
+        contact(&mut app, Pen, PointerPhase::Move, 760.0, y);
+        assert!(says(&app, "stroke=on") && says(&app, "least=0.500"));
+        contact(&mut app, Touch, PointerPhase::Cancel, 900.0, 240.0);
+        assert!(says(&app, "stroke=off") && says(&app, "least=1.000"));
+        let time = app.session.time();
+        contact(&mut app, Pen, PointerPhase::Move, 800.0, y);
+        assert_ne!(app.session.time(), time, "the pen still scrubs");
+        contact(&mut app, Pen, PointerPhase::Up, 800.0, y);
+        app.wait_for_commits().unwrap();
+        assert_eq!(app.commit_log().landed, landed);
     }
 
     #[test]

@@ -31,6 +31,7 @@ mod ruler;
 pub mod sculpt;
 mod wiggle;
 
+use crate::mesh_in_hand::takes_over;
 use crate::{Tool, ToolContext, ToolInfo};
 use brush::{pressed, Hold, Kind, Meaning, Task};
 use contours::Contours;
@@ -2004,7 +2005,7 @@ impl Studio {
                 if buttons.tertiary || ctx.session.over_handle {
                     return Ok(false);
                 }
-                if self.drag.is_some_and(|drag| drag.device() != *device) {
+                if (self.drag).is_some_and(|drag| !takes_over(*device, drag.device())) {
                     // Another hand is drawing.
                     return Ok(true);
                 }
@@ -2284,6 +2285,14 @@ impl Tool for Studio {
 
     fn takes_back(&self) -> bool {
         matches!(self.drag, Some(Drag::Stroke(..)))
+    }
+
+    fn brushes(&self) -> bool {
+        self.work.as_ref().is_some_and(Work::ready)
+    }
+
+    fn strokes(&self) -> Option<PointerDevice> {
+        self.drag.filter(|_| self.takes_back()).map(Drag::device)
     }
 
     fn goes_on(&mut self, ctx: &mut ToolContext<'_>, gesture: &Gesture) -> bool {

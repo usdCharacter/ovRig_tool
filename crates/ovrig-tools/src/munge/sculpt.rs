@@ -204,6 +204,11 @@ impl Sculpt {
         self.hand.ready().is_some()
     }
 
+    /// Whether the mesh is open for strokes.
+    pub fn in_hand(&self) -> bool {
+        self.hand.get().is_some()
+    }
+
     /// Whether a stroke is under way.
     pub fn stroking(&self) -> bool {
         self.stroke.is_some()

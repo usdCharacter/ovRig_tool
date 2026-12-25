@@ -489,6 +489,11 @@ if (OVRIG_BUILD_TESTS)
             "${USDRIG_SOURCE_DIR}/docs/examples/pose_interpolator.usda"
             "${USDRIG_SOURCE_DIR}/examples/ArmShotAnim.usda"
             "${CMAKE_CURRENT_BINARY_DIR}/testOvrigSceneFiles")
+        # What an edit leaves unread, against reading everything again. By
+        # itself, as it has the biped compiled some twenty times.
+        add_test(NAME testOvrigReadAgain COMMAND testOvrigScene again
+            "${USDRIG_SOURCE_DIR}/examples/biped/Biped_stack.usda"
+            "${CMAKE_CURRENT_BINARY_DIR}/testOvrigReadAgainFiles")
         # The one test that reads what the scene library authored back
         # through OpenUSD's own UsdGeomSubset, and the other way about.
         add_executable(testOvrigSubsets libs/tests/testOvrigSubsets.cpp)

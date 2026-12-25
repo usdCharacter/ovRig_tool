@@ -574,6 +574,15 @@ typedef struct ovrig_guide_line {
     uint32_t count;
 } ovrig_guide_line_t;
 
+/* A number that is another one after every edit of the stage and every compile
+ * of a rig, but for edits of the numbers a mover has for each point of a mesh:
+ * joint weights, painted weights and the offsets of shapes. While it is the
+ * same, so are the answers of ovrig_scene_guide_lines, _exec_stack,
+ * _pose_interpolators, _interpolator_poses, _pose_readers, _deformers,
+ * _pickers, _limbs and _space_switches at one time. */
+OVRIG_API ovrig_status_t ovrig_scene_layout_stamp(ovrig_scene_t *scene,
+                                                  uint64_t *out_stamp);
+
 /* Every visible control's wire lines, in stage order. *out_count as for
  * ovrig_scene_controls. */
 OVRIG_API ovrig_status_t ovrig_scene_guide_lines(ovrig_scene_t *scene,

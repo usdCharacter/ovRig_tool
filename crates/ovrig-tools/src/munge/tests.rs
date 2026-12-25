@@ -702,6 +702,52 @@ fn a_stroke_that_misses_the_mesh_turns_the_camera_and_keeps_the_mesh() {
 }
 
 #[test]
+fn a_finger_gives_way_to_the_pen_and_what_it_drew_is_put_back() {
+    let (points, topology) = grid(24);
+    let mut b = Bench::new(|scene| {
+        scene.add_solid("/Prop", &points, topology);
+    });
+    b.open("points");
+    for _ in 0..400 {
+        if b.munge.sculpt.as_mut().is_some_and(Sculpt::ready) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        b.frame();
+    }
+    let was = b.numbers("points");
+    let at = b
+        .munge
+        .sculpt
+        .as_ref()
+        .and_then(|s| s.on_screen(&b.view, 12 * 25 + 12))
+        .expect("the middle point is in view");
+    let up = Vec2::new(at.x, at.y - 60.0);
+    // The platform takes a finger's stroke back.
+    assert!(b.down(FINGER, at, 1.0));
+    b.to(FINGER, up, 1.0);
+    b.frame();
+    assert_eq!(b.munge.strokes(), Some(FINGER));
+    assert!(b.send(Gesture::Cancel));
+    b.settle();
+    assert_eq!(b.munge.strokes(), None);
+    assert_eq!(b.numbers("points"), was);
+    assert_eq!(b.session.history.undo_depth(), 0);
+    // The pen takes over, and a finger beside it draws nothing.
+    assert!(b.down(FINGER, at, 1.0));
+    b.to(FINGER, up, 1.0);
+    assert!(b.down(PEN, at, 1.0));
+    b.up(FINGER, up, 1.0);
+    assert!(b.down(FINGER, up, 1.0));
+    assert_eq!(b.munge.strokes(), Some(PEN));
+    b.to(PEN, up, 1.0);
+    b.up(PEN, up, 1.0);
+    b.settle();
+    assert_ne!(b.numbers("points"), was);
+    assert_eq!(b.session.history.undo_depth(), 1);
+}
+
+#[test]
 fn what_is_dropped_leaves_nothing_behind() {
     let mut b = with("size", "double", &[2.0]);
     let at = b.find("strip:size");

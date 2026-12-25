@@ -1247,7 +1247,10 @@ impl Viewport {
             return false;
         }
         if self.steering() {
-            return matches!(gesture, Gesture::Drag { .. } | Gesture::DragEnd { .. });
+            return matches!(
+                gesture,
+                Gesture::Drag { .. } | Gesture::DragEnd { .. } | Gesture::DragLost { .. }
+            );
         }
         let on_cube = |at: Vec2| self.cube.hit(&self.camera, self.rect, at).is_some();
         match gesture {

@@ -400,7 +400,10 @@ the whole scene into a thread, with the preview still up. The thread drops the
 overrides, applies the transactions and calls `Scene::settle`, which does the
 reading the edit made stale (the pose, the touch meshes, what the panels
 list, and the answers that take long and that an open panel will ask for
-again). `App::frame` asks the thread whether it is finished and takes the scene
+again). An edit of nothing but the numbers a mover has for each point of a mesh
+(joint weights, a painted weight, a shape's offsets) leaves the lists and those
+answers as they were read: `ovrig_scene_layout_stamp` says whether an edit was
+more than that, or a rig was compiled again. `App::frame` asks the thread whether it is finished and takes the scene
 back when it is, records the undo steps that landed and logs the ones refused.
 Nothing waits: there is no lock, no channel and no join on a thread that is
 still running. The scene has one owner at a time, and that owner is the only
@@ -432,7 +435,8 @@ is left out, so the hand waits for the edit alone. While a tool has a drag
 under way nothing is sent off at all (`App::in_hand`): what was asked meanwhile
 goes when the hand lets go. The scene is also sent away to ready the rigs for
 [background warming](#background-warming), which nobody asked for and so waits
-until the pointer and the keys have been still for half a second.
+until the pointer and the keys have been still for half a second, and while a
+brush has a mesh in hand (`Tool::brushes`) for playback only.
 
 Still made on the thread that draws, because what follows needs the result at
 once: picking a control of the half of a limb that is not in charge (the drag
@@ -1866,7 +1870,10 @@ Tools receive gestures, never raw devices, so a tool written once works with
 all three.
 
 The platform cancelling a contact, a palm it thinks better of, takes that
-contact alone: the pen's stroke beside it goes on. A finger, the pen or a
+contact alone. What it was drawing or dragging is put back and nothing of it is
+written (`Host::take_back`), and the pen's stroke beside it goes on. A finger's
+brush stroke also gives way to a pen that comes down, and a finger beside the
+pen's draws nothing. A finger, the pen or a
 button that comes down where a tool says so (`Tool::claims_press`) is that
 tool's own until it is up: the tool is told by `Gesture::Press`, `Carry` for
 every move and `Release`, and the finger is no part of a pinch, a tap of

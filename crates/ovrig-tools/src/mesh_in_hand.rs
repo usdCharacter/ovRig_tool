@@ -13,8 +13,8 @@ use crate::ToolContext;
 use ovrig_core::Session;
 use ovrig_scene::{InHand, Scene, Sculpt};
 use ovrig_types::{
-    Brush, BrushSample, Error, PathId, Result, SculptChange, SculptHit, SculptNews, SculptStroke,
-    SculptTarget, Status, Vec2,
+    Brush, BrushSample, Error, PathId, PointerDevice, Result, SculptChange, SculptHit, SculptNews,
+    SculptStroke, SculptTarget, Status, Vec2,
 };
 use ovrig_viewport::ViewState;
 use std::time::{Duration, Instant};
@@ -360,6 +360,13 @@ impl MeshInHand {
         }
         self.now().ok()?.cancel().ok()
     }
+}
+
+/// Whether a drag of `device` takes the place of the brush stroke `with` is
+/// making. A hand that rests on the glass while the pen draws does not, and
+/// one that came first gives way to the pen: it was not meant.
+pub fn takes_over(device: PointerDevice, with: PointerDevice) -> bool {
+    device == with || (with == PointerDevice::Touch && device != PointerDevice::Touch)
 }
 
 /// A sample of the pen where it meets the surface.

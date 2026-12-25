@@ -2566,6 +2566,10 @@ extern "C" {
         capacity: u32,
         out_count: *mut u32,
     ) -> ovrig_status_t;
+    pub fn ovrig_scene_layout_stamp(
+        scene: *mut ovrig_scene_t,
+        out_stamp: *mut u64,
+    ) -> ovrig_status_t;
     pub fn ovrig_scene_guide_lines(
         scene: *mut ovrig_scene_t,
         out_lines: *mut ovrig_guide_line_t,
