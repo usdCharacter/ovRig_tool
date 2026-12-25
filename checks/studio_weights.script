@@ -88,17 +88,7 @@ wait 8
 expect heat same
 expect points same 0.0001
 
-# A finger only turns the camera once a pen has been seen.
-hand finger
-keep camera
-drag 0.35 0.485 0.38 0.485
-wait 4
-expect camera moved
-expect heat same
-drag 0.38 0.485 0.35 0.485
-wait 10
-
-# Taken away by the system, a stroke leaves nothing.
+# Put away and taken up again.
 hand mouse
 command studio.close
 wait 4
@@ -160,6 +150,19 @@ lift studio pick 0 0
 wait 6
 expect tool studio joint=Tip mode=none view=one
 save $D_shots/tip.ppm
+
+# D held picks with the pen or the mouse alone.
+keydown d
+hand pen 0.5
+press 0.42 0.49
+move 0.425 0.488
+move 0.43 0.486
+release 0.43 0.486
+keyup d
+wait 3
+expect tool studio joint=Mid mode=none lit=none
+command studio.joint Tip
+hand finger
 
 # Locked, a joint takes no paint, and says why.
 tap studio lock
@@ -254,6 +257,15 @@ wait 8
 expect heat same
 expect tool studio undo=0 sum_error=0.000000
 save $D_shots/reopened.ppm
+
+# A finger only turns the camera once a pen has been seen.
+hand finger
+keep camera
+drag 0.50 0.43 0.53 0.43
+wait 10
+expect camera moved
+expect heat same
+expect tool studio undo=0
 
 resize 1366 1024
 wait 20

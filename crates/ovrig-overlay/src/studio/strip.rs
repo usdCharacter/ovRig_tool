@@ -719,9 +719,9 @@ impl Strip {
     fn draw_words(pen: &mut Ink<'_>, at: Rect, from: f32, name: &str, second: (&str, Rgba)) {
         let left = at.min.x + from;
         let room = at.max.x - left - 2.0;
-        let name = font::fit(name, room, 15.0);
+        let name = font::fit_name(name, room, 15.0);
         pen.text_at(Vec2::new(left, at.min.y + 16.0), 15.0, theme::TEXT, &name);
-        let said = font::fit(second.0, room, 13.0);
+        let said = font::fit_name(second.0, room, 13.0);
         pen.text_at(Vec2::new(left, at.min.y + 37.0), 13.0, second.1, &said);
     }
 

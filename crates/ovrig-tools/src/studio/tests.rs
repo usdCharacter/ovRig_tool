@@ -505,6 +505,24 @@ fn putting_the_brush_away_lets_go_of_everything_and_it_comes_back() {
 }
 
 #[test]
+fn another_stage_keeps_the_brush_and_nothing_of_the_last_one() {
+    let mut r = Rig::at(7.0);
+    r.command("studio.size 80");
+    r.command("studio.hand left");
+    r.gesture(Gesture::Hover {
+        device: PEN,
+        position: SKIN,
+    });
+    r.tool.stage_opened();
+    assert!(r.says("task=none") && r.tool.last.is_none());
+    r.session.mesh_panel = "";
+    r.open_menu();
+    r.command("studio.weight.add");
+    r.settle();
+    assert!(r.says("size=80") && r.says("hand=left") && r.says("pen=yes"));
+}
+
+#[test]
 fn another_panel_that_takes_the_mesh_puts_the_brush_away() {
     let mut r = Rig::at(0.0);
     r.session.mesh_panel = "weights";

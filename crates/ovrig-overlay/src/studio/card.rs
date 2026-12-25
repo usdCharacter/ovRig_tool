@@ -77,7 +77,7 @@ pub fn draw(list: &mut DrawList, stage: &Stage, at: Vec2, size: f32, rows: &[Car
             (theme::TEXT, SOFT)
         };
         pen.disc(left, 4.0, row.hue);
-        let word = font::fit(row.name, 130.0, 12.0);
+        let word = font::fit_name(row.name, 130.0, 12.0);
         pen.text_at(moved(left, 11.0, 0.0), 12.0, name, &word);
         let figure = format!("{:.3}", row.weight);
         let x = card.max.x - 10.0 - font::width(&figure, 12.0);

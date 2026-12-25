@@ -751,6 +751,7 @@ impl App {
         let mut host = Host::new(self.scene.as_ref())?;
         host.switch(&mut session, self.session.workspace)?;
         host.keep_tool(&mut self.host, "file");
+        host.keep_tool(&mut self.host, ovrig_tools::studio::INFO.id);
         session.stage_reply = Some(Ok(()));
         self.session = session;
         self.host = host;

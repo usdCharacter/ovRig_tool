@@ -768,6 +768,7 @@ impl Host {
         let find = |host: &Host| host.tools.iter().position(|t| t.info().id == id);
         if let (Some(mine), Some(theirs)) = (find(self), find(from)) {
             std::mem::swap(&mut self.tools[mine], &mut from.tools[theirs]);
+            self.tools[mine].stage_opened();
         }
     }
 

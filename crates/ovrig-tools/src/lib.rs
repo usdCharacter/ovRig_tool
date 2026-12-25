@@ -98,6 +98,10 @@ pub trait Tool {
     /// rows say about the selection, which is what the menu was aimed at.
     fn menu_opening(&mut self, _ctx: &mut ToolContext<'_>) {}
 
+    /// The tool has been kept while another stage took the place of its own:
+    /// it lets go of everything that was that stage's.
+    fn stage_opened(&mut self) {}
+
     /// The tool's own wheel for a menu asked for here, in place of the
     /// workspace's: that of the brush it has in hand, on what the brush
     /// works on.

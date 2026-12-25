@@ -143,6 +143,8 @@ pub struct Hold {
     pub kept: [bool; 3],
     /// The keys held with a mouse.
     pub keys: Modifiers,
+    /// The key held that picks.
+    pub pick: bool,
 }
 
 impl Default for Hold {
@@ -157,6 +159,7 @@ impl Default for Hold {
             held: [false; 3],
             kept: [false; 3],
             keys: Modifiers::default(),
+            pick: false,
         }
     }
 }
@@ -179,7 +182,7 @@ impl Hold {
         let key = match slot {
             Slot::Smooth => self.keys.shift,
             Slot::Opposite => self.keys.ctrl,
-            Slot::Look => false,
+            Slot::Look => self.pick,
         };
         self.held[n] || self.kept[n] || key
     }

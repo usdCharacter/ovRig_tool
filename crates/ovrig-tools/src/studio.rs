@@ -1018,6 +1018,25 @@ impl Tool for Studio {
         self.on_widget(ctx.view.rect, position)
     }
 
+    /// The brush, the side it is laid out for and whether there is a pen are
+    /// the user's, whatever is open.
+    fn stage_opened(&mut self) {
+        (self.hold.held, self.hold.kept) = Default::default();
+        *self = Studio {
+            dock: self.dock,
+            hold: self.hold,
+            view: self.view,
+            pen_seen: self.pen_seen,
+            introduced: self.introduced,
+            calm: self.calm,
+            ..Studio::default()
+        };
+    }
+
+    fn takes_back(&self) -> bool {
+        matches!(self.drag, Some(Drag::Stroke(..)))
+    }
+
     fn goes_on(&mut self, ctx: &mut ToolContext<'_>, gesture: &Gesture) -> bool {
         let (device, at, drag) = match gesture {
             Gesture::Tap {
@@ -1230,6 +1249,7 @@ impl Tool for Studio {
         } else {
             Modifiers::default()
         };
+        self.hold.pick = self.open() && ctx.session.holds.pick;
         if self.open() && (ctx.session.mesh_panel != INFO.id || ctx.session.workspace != WORKSPACE)
         {
             self.close(ctx);
@@ -1246,6 +1266,9 @@ impl Tool for Studio {
         self.place_dots(ctx);
         if let Some(paint) = &mut self.paint {
             paint.show_as(view);
+            if view != View::All || !self.hold.on(Slot::Look) {
+                paint.light(None);
+            }
         }
         let stage = self.stage(viewport.rect);
         // A stroke stays on the pose it began on: the ball waits for it.
@@ -1323,6 +1346,7 @@ impl Tool for Studio {
         let middle = ovrig_overlay::ink::middle;
         Some(match what {
             "bead" => beads.bead,
+            "skin" => self.pointer?,
             "grip" => beads.grip,
             "smooth" => beads.buttons[0],
             "opposite" => beads.buttons[1],

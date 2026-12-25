@@ -1,0 +1,73 @@
+# Shape Studio by finger alone, on a tablet's window: a finger draws, and
+# what it drew by mistake is taken back.
+#
+#   ovrig --layer extern/usdRig/docs/examples/skin_mover.usda --size 1600x900 \
+#         --script checks/studio_touch.script
+#
+# Nothing is saved.
+
+D = $TMP/ovrig_studio_touch_shots
+scratch $D
+wait 10
+resize 1366 1024
+wait 10
+workspace rig.rig
+key right
+key right
+key right
+key right
+key right
+wait 6
+hand finger
+# A finger held still opens the wheel, and let go of leaves it open.
+press 0.42 0.492
+until tool menu title=StripDq
+release 0.42 0.492
+wait 4
+tap menu wedge:studio.weights
+wait 4
+save $D/kinds.ppm
+tap menu wedge:studio.weight.add
+until tool studio task=weights state=ready joint=Mid
+wait 8
+
+# A finger draws for as long as no pen has been seen.
+command view.touches
+keep heat
+keep points
+press 0.29 0.51
+move 0.30 0.512
+move 0.31 0.515
+wait 2
+expect tool studio stroke=yes pen=no
+expect heat changed 0.05
+save $D/finger.ppm
+release 0.31 0.515
+until tool studio stroke=no landing=no
+wait 8
+expect tool studio undo=1 sum_error=0.000000
+tap view undo
+wait 8
+expect tool studio undo=0
+expect heat same
+expect points same 0.0001
+
+# The system takes the finger away in the middle: nothing is left of it.
+hover 0.29 0.51
+wait 2
+stroke studio skin 4 0.02 0 held
+expect tool studio stroke=yes
+cancel studio skin 0.02 0
+wait 4
+expect tool studio stroke=no undo=0
+expect heat same
+
+# A second finger a moment after the first was meant for the camera: what
+# the first had drawn is taken back.
+press 0.29 0.51
+move 0.30 0.512
+pinch studio skin 2 0.05 0.05
+release 0.30 0.512
+wait 8
+expect tool studio stroke=no undo=0
+expect heat same

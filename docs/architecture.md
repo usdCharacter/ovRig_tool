@@ -667,7 +667,7 @@ everywhere else the viewport keeps them.
 `ovrig_overlay::studio` holds what a brush tool shows: the bead by the free
 hand (size, strength and three held-or-tapped buttons), the strip along the
 bottom (a shape and its scrubber, or a joint and its wiggle ball), the brush
-ring, the weight numbers and the notice of a refusal. No tool uses them yet.
+ring, the weight numbers and the notice of a refusal, for Shape Studio.
 Each is told its state every frame, draws into the draw list and answers a
 touch with an event; none sees the scene or does a brush's sums. Hands are
 told apart by device and contact, a cancelled touch answers `Undone` or
@@ -1493,6 +1493,41 @@ nothing that depends on the mesh. With Through on the same outline costs under a
 the figure's visible points, 5716, all have an image across X; the frame
 that first makes the table took 98 ms and a later mirror's 64 ms, Grow's
 77 ms and Shrink's 63 ms, in a view whose frames are about 45 ms.
+
+## Shape Studio
+
+`studio` paints a skin's joint weights with the brush widgets, from the
+Weights wedge of a mesh's wheel in Rig: Rig. The Sculpt wedge above it is
+its too, and says that it is still to come. Its ring is the engine's
+brushes (Add, Subtract, Set, Scale, Smooth, Sharpen, Average); Gradient
+refuses until usdRig has it. The joint with the most weight under the menu
+is the one painted, and the mesh stays in hand (see Meshes in hand) from one
+joint to the next, so neither choosing one nor beginning a stroke asks the
+scene for anything.
+
+- `studio.rs` is the tool: gestures, commands (`studio.*`) and what is
+  drawn. `brush.rs` is the brush in hand and what the buttons and keys make
+  of it, `paint.rs` the skin, `wiggle.rs` the ball, `contours.rs` the lines,
+  `ruler.rs` the value for Set and Scale, `look.rs` the rings, dots and pill.
+- A stroke is one `Command::Sculpt`. Its weights, its locks, its other side
+  and the rows summing to one are the engine's; the tool shows what comes
+  back. Locked joints are the session's own and are not written.
+- A finger draws until a pen has been seen, and after that only turns the
+  camera, as any drag off the skin does. A second finger just after the
+  first takes its stroke back (`Tool::takes_back`). Undo during a stroke
+  drops it and no step.
+- The bead's buttons hold for as long as a finger is on them, or stay on
+  after a tap: Smooth, Opposite and Pick, or Shift, Ctrl and D.
+- The ball turns the control nearest the joint through
+  `Scene::set_overrides`, which writes nothing, and puts it back exactly. It
+  is held still during a stroke, which stays on the pose it began on.
+- While the brush is in hand (`Session::mesh_panel`) the panels that open by
+  themselves about a mesh stand aside, and a right press on the skin opens
+  the brush's own wheel (`Tool::menu_instead`) with a row back to the rig's.
+
+The weights panel (see Weights) is still the way to envelopes, weight
+objects and their layers, to choosing and nudging points, and to painting
+without keeping the sums.
 
 ## Subsets
 
