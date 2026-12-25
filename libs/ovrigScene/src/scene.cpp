@@ -905,7 +905,7 @@ struct ovrig_scene : public TfWeakBase {
     std::map<std::pair<SdfPath, int>, std::pair<size_t, ovrig::MirrorTable>>
         mirrors;
     // ovrig_scene_weight_tree's rows, with the strings they point into.
-    std::vector<ovrig::WeightNode> weightNodes;
+    std::vector<rigExec::RigExecWeightNode> weightNodes;
     std::vector<std::string> weightTypes;
     // Control wires, read again after any change.
     ovrig::GuideIndex guides;
@@ -1652,7 +1652,7 @@ struct ovrig_scene : public TfWeakBase {
             if (!attr || !attr.IsDefined()) {
                 const UsdPrim prim =
                     stage->GetPrimAtPath(entry.first.GetPrimPath());
-                if (prim && ovrig::WeightKindOf(prim) != ovrig::WeightOther) {
+                if (prim && ovrig::IsWeight(prim)) {
                     continue;
                 }
             }
@@ -2481,171 +2481,6 @@ ApplyAnimLayer(ovrig_scene &scene, const PendingOp &op,
     return OVRIG_OK;
 }
 
-// The points a mover weights: how many, and the ball around them in the
-// rig's asset space.
-void
-MoverPoints(ovrig_scene &scene, const Rig &rig, const UsdPrim &mover,
-            ovrig::WeightEdit *edit)
-{
-    const UsdGeomPointBased mesh(scene.stage->GetPrimAtPath(
-        ovrig::MoverWeightTarget(mover).GetPrimPath()));
-    VtVec3fArray points;
-    if (!mesh || !mesh.GetPointsAttr().Get(&points, UsdTimeCode(scene.time))) {
-        return;
-    }
-    edit->pointCount = points.size();
-    UsdGeomXformCache xforms{UsdTimeCode(scene.time)};
-    const UsdPrim asset = scene.stage->GetPrimAtPath(rig.path.GetParentPath());
-    const GfMatrix4d toAsset =
-        xforms.GetLocalToWorldTransform(mesh.GetPrim()) *
-        (asset ? xforms.GetLocalToWorldTransform(asset) : GfMatrix4d(1.0))
-            .GetInverse();
-    GfRange3d box;
-    for (const GfVec3f &point : points) {
-        box.UnionWith(toAsset.Transform(GfVec3d(point)));
-    }
-    if (!box.IsEmpty()) {
-        edit->centre = box.GetMidpoint();
-        edit->radius = std::max(box.GetSize().GetLength() * 0.5, 1e-6);
-    }
-}
-
-// The rig has to evaluate with what an edit authored, or the edit is not
-// kept. `ran` is whether it did before.
-ovrig_status_t
-StillEvaluates(ovrig_scene &scene, const SdfPath &rigPath, bool ran)
-{
-    scene.Evaluate();
-    const Rig *rig = scene.RigOf(rigPath);
-    if (ran && rig && !rig->frame) {
-        std::string problems;
-        const rigExec::RigExecSharedFrame frame = rigExec::RigExecShareFrame(
-            rig->evaluator->Evaluate(UsdTimeCode(scene.time)));
-        const size_t n = frame ? frame->GetDiagnosticCount() : 0;
-        for (size_t i = 0; i < n; ++i) {
-            problems += " " + frame->GetDiagnostic(i) + ";";
-        }
-        return Fail(OVRIG_INVALID_ARGUMENT,
-                    "edit: weights: the rig does not evaluate with it:" +
-                        problems);
-    }
-    return OVRIG_OK;
-}
-
-// A weight composite edit. The change is the node's own spec for a value
-// and the rig's otherwise: an add or a remove touches the mover, the
-// combines and the Weights scope together.
-ovrig_status_t
-ApplyWeight(ovrig_scene &scene, const PendingOp &op,
-            const SdfLayerHandle &layer, Change *out)
-{
-    const UsdPrim mover = scene.stage->GetPrimAtPath(op.path);
-    Rig *rig = scene.RigOf(op.path);
-    if (!mover || !rig) {
-        return Fail(OVRIG_NOT_FOUND,
-                    "edit: " + op.path.GetString() + " is not in a rig");
-    }
-    const UsdPrim node = op.arcTarget.IsEmpty()
-                             ? UsdPrim()
-                             : scene.stage->GetPrimAtPath(op.arcTarget);
-    ovrig::WeightEdit edit;
-    edit.op = int(op.index);
-    edit.text = op.text;
-    edit.values = op.values;
-    MoverPoints(scene, *rig, mover, &edit);
-    if (scene.dirty) {
-        scene.Evaluate();
-    }
-    const bool ran = bool(rig->frame);
-    const SdfPath rigPath = rig->path;
-    out->prim = true;
-    out->layer = layer;
-    out->primPath = scene.stage->GetEditTarget().MapToSpecPath(
-        ovrig::WeightEditIsLocal(edit.op) && node ? node.GetPath() : rigPath);
-    out->primBefore = PrimSnapshot::Take(layer, out->primPath);
-    std::string why;
-    if (!ovrig::ApplyWeightEdit(scene.stage,
-                                scene.stage->GetPrimAtPath(rigPath), mover,
-                                node, edit, &why)) {
-        return Fail(OVRIG_INVALID_ARGUMENT, "edit: weights: " + why);
-    }
-    if (const ovrig_status_t s = StillEvaluates(scene, rigPath, ran)) {
-        return s;
-    }
-    out->primAfter = PrimSnapshot::Take(layer, out->primPath);
-    return OVRIG_OK;
-}
-
-// A skin mover's joint weights: the mover's own spec is the change.
-ovrig_status_t
-ApplySkinWeights(ovrig_scene &scene, const PendingOp &op,
-                 const SdfLayerHandle &layer, Change *out,
-                 ovrig::SkinLanding *landing = nullptr)
-{
-    const UsdPrim mover = scene.stage->GetPrimAtPath(op.path);
-    Rig *rig = scene.RigOf(op.path);
-    if (!mover || !rig) {
-        return Fail(OVRIG_NOT_FOUND,
-                    "edit: " + op.path.GetString() + " is not in a rig");
-    }
-    ovrig::SkinEdit edit;
-    edit.influence = op.index;
-    edit.points = op.points;
-    edit.weights.assign(op.values.begin(), op.values.end());
-    edit.normalise = op.active;
-    edit.rows = op.skinRows;
-    ovrig::WeightEdit measure;
-    MoverPoints(scene, *rig, mover, &measure);
-    edit.pointCount = measure.pointCount;
-    if (scene.dirty) {
-        scene.Evaluate();
-    }
-    const bool ran = bool(rig->frame);
-    const SdfPath rigPath = rig->path;
-    out->prim = true;
-    out->layer = layer;
-    out->primPath = scene.stage->GetEditTarget().MapToSpecPath(op.path);
-    out->primBefore = PrimSnapshot::Take(layer, out->primPath);
-    std::string why;
-    if (!ovrig::ApplySkinEdit(mover, edit, &why, landing)) {
-        return Fail(OVRIG_INVALID_ARGUMENT, "edit: joint weights: " + why);
-    }
-    if (const ovrig_status_t s = StillEvaluates(scene, rigPath, ran)) {
-        return s;
-    }
-    out->primAfter = PrimSnapshot::Take(layer, out->primPath);
-    return OVRIG_OK;
-}
-
-// The weights a stroke of `target` paints, one a point.
-bool
-PaintedWeights(const UsdPrim &mover, const UsdPrim &node,
-               ovrig_sculpt_target_t target, uint32_t influence, size_t count,
-               std::vector<float> *out)
-{
-    if (target == OVRIG_SCULPT_WEIGHTS) {
-        return ovrig::StaticWeightValues(node, count, out) &&
-               out->size() == count;
-    }
-    ovrig::SkinTable table;
-    if (!ovrig::ReadSkinTable(mover, &table)) {
-        // No table yet: nothing has any weight.
-        out->assign(count, 0.0f);
-        return table.indices.empty() && table.weights.empty();
-    }
-    const size_t size = size_t(table.size);
-    if (table.indices.size() != count * size) {
-        return false;
-    }
-    out->assign(count, 0.0f);
-    for (size_t i = 0; i < table.indices.size(); ++i) {
-        if (table.indices.AsConst()[i] == int(influence)) {
-            (*out)[i / size] += table.weights.AsConst()[i];
-        }
-    }
-    return true;
-}
-
 // Runs an edit of usdRig's. It leaves the stage as it was when it throws,
 // and what() is the reason.
 template <class Edit>
@@ -2690,6 +2525,217 @@ KeepFields(std::vector<Change::Field> fields, Change *out)
             out->fields.push_back(std::move(field));
         }
     }
+}
+
+// Runs an edit of a prim's values, which its fields undo. One that gives the
+// layer its first word on them is undone with its specs.
+template <class Edit>
+ovrig_status_t
+AuthorValues(const SdfLayerHandle &layer, const SdfPath &spec, Change *out,
+             const Edit &edit)
+{
+    const auto properties = [&]() {
+        SdfPathVector paths;
+        if (const SdfPrimSpecHandle prim = layer->GetPrimAtPath(spec)) {
+            for (const SdfPropertySpecHandle &property :
+                 prim->GetProperties()) {
+                paths.push_back(property->GetPath());
+            }
+        }
+        return paths;
+    };
+    const SdfPathVector had = properties();
+    std::vector<Change::Field> fields = ReadFields(layer, had);
+    const PrimSnapshot whole = PrimSnapshot::Take(layer, spec);
+    if (const ovrig_status_t s = Author(layer, edit)) {
+        return s;
+    }
+    if (!had.empty() && had == properties()) {
+        KeepFields(std::move(fields), out);
+        return OVRIG_OK;
+    }
+    out->prim = true;
+    out->layer = layer;
+    out->primPath = spec;
+    out->primBefore = whole;
+    out->primAfter = PrimSnapshot::Take(layer, spec);
+    return OVRIG_OK;
+}
+
+// The points a mover weights: how many, and the ball around them in the
+// rig's asset space.
+void
+MoverPoints(ovrig_scene &scene, const Rig &rig, const UsdPrim &mover,
+            rigExec::RigExecWeightEdit *edit)
+{
+    const UsdGeomPointBased mesh(scene.stage->GetPrimAtPath(
+        ovrig::MoverWeightTarget(mover).GetPrimPath()));
+    VtVec3fArray points;
+    if (!mesh || !mesh.GetPointsAttr().Get(&points, UsdTimeCode(scene.time))) {
+        return;
+    }
+    edit->pointCount = points.size();
+    UsdGeomXformCache xforms{UsdTimeCode(scene.time)};
+    const UsdPrim asset = scene.stage->GetPrimAtPath(rig.path.GetParentPath());
+    const GfMatrix4d toAsset =
+        xforms.GetLocalToWorldTransform(mesh.GetPrim()) *
+        (asset ? xforms.GetLocalToWorldTransform(asset) : GfMatrix4d(1.0))
+            .GetInverse();
+    GfRange3d box;
+    for (const GfVec3f &point : points) {
+        box.UnionWith(toAsset.Transform(GfVec3d(point)));
+    }
+    if (!box.IsEmpty()) {
+        edit->center = box.GetMidpoint();
+        edit->radius = std::max(box.GetSize().GetLength() * 0.5, 1e-6);
+    }
+}
+
+// The rig has to evaluate with what an edit authored, or the edit is not
+// kept. `ran` is whether it did before.
+ovrig_status_t
+StillEvaluates(ovrig_scene &scene, const SdfPath &rigPath, bool ran)
+{
+    scene.Evaluate();
+    const Rig *rig = scene.RigOf(rigPath);
+    if (ran && rig && !rig->frame) {
+        std::string problems;
+        const rigExec::RigExecSharedFrame frame = rigExec::RigExecShareFrame(
+            rig->evaluator->Evaluate(UsdTimeCode(scene.time)));
+        const size_t n = frame ? frame->GetDiagnosticCount() : 0;
+        for (size_t i = 0; i < n; ++i) {
+            problems += " " + frame->GetDiagnostic(i) + ";";
+        }
+        return Fail(OVRIG_INVALID_ARGUMENT,
+                    "edit: the rig does not evaluate with it:" +
+                        problems);
+    }
+    return OVRIG_OK;
+}
+
+// A weight composite edit. The change is the node's own spec for a value
+// and the rig's otherwise: an add or a remove touches the mover, the
+// combines and the Weights scope together.
+ovrig_status_t
+ApplyWeight(ovrig_scene &scene, const PendingOp &op,
+            const SdfLayerHandle &layer, Change *out)
+{
+    const UsdPrim mover = scene.stage->GetPrimAtPath(op.path);
+    Rig *rig = scene.RigOf(op.path);
+    if (!mover || !rig) {
+        return Fail(OVRIG_NOT_FOUND,
+                    "edit: " + op.path.GetString() + " is not in a rig");
+    }
+    rigExec::RigExecWeightEdit edit;
+    edit.op = rigExec::RigExecWeightOp(op.index);
+    edit.text = op.text;
+    edit.values = op.values;
+    MoverPoints(scene, *rig, mover, &edit);
+    if (scene.dirty) {
+        scene.Evaluate();
+    }
+    const bool ran = bool(rig->frame);
+    const SdfPath rigPath = rig->path;
+    // From the mode on, an edit is of the node's own values.
+    const bool local = op.index >= uint32_t(rigExec::RigExecWeightOp::Mode) &&
+                       scene.stage->GetPrimAtPath(op.arcTarget);
+    out->prim = true;
+    out->layer = layer;
+    out->primPath = scene.stage->GetEditTarget().MapToSpecPath(
+        local ? op.arcTarget : rigPath);
+    out->primBefore = PrimSnapshot::Take(layer, out->primPath);
+    if (const ovrig_status_t s = Author(layer, [&]() {
+            rigExec::RigExecApplyWeightEdit(scene.stage, rigPath, op.path,
+                                            op.arcTarget, edit);
+        })) {
+        return s;
+    }
+    if (const ovrig_status_t s = StillEvaluates(scene, rigPath, ran)) {
+        return s;
+    }
+    out->primAfter = PrimSnapshot::Take(layer, out->primPath);
+    return OVRIG_OK;
+}
+
+// A skin mover's joint weights.
+ovrig_status_t
+ApplySkinWeights(ovrig_scene &scene, const PendingOp &op,
+                 const SdfLayerHandle &layer, Change *out,
+                 ovrig::SkinLanding *landing = nullptr)
+{
+    const UsdPrim mover = scene.stage->GetPrimAtPath(op.path);
+    Rig *rig = scene.RigOf(op.path);
+    if (!mover || !rig) {
+        return Fail(OVRIG_NOT_FOUND,
+                    "edit: " + op.path.GetString() + " is not in a rig");
+    }
+    rigExec::RigExecWeightEdit measure;
+    MoverPoints(scene, *rig, mover, &measure);
+    if (scene.dirty) {
+        scene.Evaluate();
+    }
+    const bool ran = bool(rig->frame);
+    const SdfPath rigPath = rig->path;
+    if (const ovrig_status_t s = AuthorValues(
+            layer, scene.stage->GetEditTarget().MapToSpecPath(op.path), out,
+            [&]() {
+                if (op.skinRows.size) {
+                    ovrig::SkinEdit edit;
+                    edit.points = op.points;
+                    edit.rows = op.skinRows;
+                    edit.normalise = op.active;
+                    edit.pointCount = measure.pointCount;
+                    const ovrig::SkinLanding landed =
+                        ovrig::ApplySkinRows(mover, edit);
+                    if (landing) {
+                        *landing = landed;
+                    }
+                    return;
+                }
+                rigExec::RigExecSkinEdit edit;
+                edit.influence = int(op.index);
+                edit.points.assign(op.points.begin(), op.points.end());
+                edit.weights.assign(op.values.begin(), op.values.end());
+                edit.normalize = op.active;
+                edit.pointCount = measure.pointCount;
+                rigExec::RigExecApplySkinEdit(scene.stage, op.path, edit);
+            })) {
+        return s;
+    }
+    if (const ovrig_status_t s = StillEvaluates(scene, rigPath, ran)) {
+        out->Undo();
+        return s;
+    }
+    return OVRIG_OK;
+}
+
+// The weights a stroke of `target` paints, one a point.
+bool
+PaintedWeights(const UsdPrim &mover, const UsdPrim &node,
+               ovrig_sculpt_target_t target, uint32_t influence, size_t count,
+               std::vector<float> *out)
+{
+    if (target == OVRIG_SCULPT_WEIGHTS) {
+        return ovrig::StaticWeightValues(node, count, out) &&
+               out->size() == count;
+    }
+    const std::optional<ovrig::SkinTable> read = ovrig::ReadSkinTable(mover);
+    if (!read) {
+        return false;
+    }
+    const ovrig::SkinTable &table = *read;
+    const size_t size = size_t(table.elementSize);
+    // With no table yet nothing has any weight.
+    if (!table.indices.empty() && table.indices.size() != count * size) {
+        return false;
+    }
+    out->assign(count, 0.0f);
+    for (size_t i = 0; i < table.indices.size(); ++i) {
+        if (table.indices.AsConst()[i] == int(influence)) {
+            (*out)[i / size] += table.weights.AsConst()[i];
+        }
+    }
+    return true;
 }
 
 // What a control's channel has in the pose shown.
@@ -3171,40 +3217,16 @@ ovrig_status_t
 EditOffsets(ovrig_scene &scene, const SdfLayerHandle &layer,
             const SdfPath &sample, Change *out, const Edit &edit)
 {
-    const SdfPath owner = scene.stage->GetEditTarget().MapToSpecPath(
-        ovrig::ShapeOwner(scene.stage, sample));
-    // One of what the layer already says is undone by its fields. One that
-    // says it first takes its specs along.
-    const auto properties = [&]() {
-        SdfPathVector paths;
-        if (const SdfPrimSpecHandle prim = layer->GetPrimAtPath(owner)) {
-            for (const SdfPropertySpecHandle &property :
-                 prim->GetProperties()) {
-                paths.push_back(property->GetPath());
-            }
-        }
-        return paths;
-    };
-    const SdfPathVector had = properties();
-    std::vector<Change::Field> fields = ReadFields(layer, had);
-    const PrimSnapshot whole = PrimSnapshot::Take(layer, owner);
     const bool based = scene.shapeBaseEdits == *scene.stageEdits;
-    if (const ovrig_status_t s = Author(layer, edit)) {
-        return s;
-    }
-    if (based) {
+    const ovrig_status_t status = AuthorValues(
+        layer,
+        scene.stage->GetEditTarget().MapToSpecPath(
+            ovrig::ShapeOwner(scene.stage, sample)),
+        out, edit);
+    if (status == OVRIG_OK && based) {
         scene.shapeBaseEdits = *scene.stageEdits;
     }
-    if (!had.empty() && had == properties()) {
-        KeepFields(std::move(fields), out);
-        return OVRIG_OK;
-    }
-    out->prim = true;
-    out->layer = layer;
-    out->primPath = owner;
-    out->primBefore = whole;
-    out->primAfter = PrimSnapshot::Take(layer, owner);
-    return OVRIG_OK;
+    return status;
 }
 
 // Lands a stroke on a blend shape: what the sample needs for the points to
@@ -5364,17 +5386,19 @@ ovrig_scene_weight_tree(ovrig_scene_t *scene, ovrig_path_id_t mover,
         return Fail(OVRIG_NOT_FOUND,
                     std::string(call) + ": no prim at " + path.GetString());
     }
-    scene->weightNodes = ovrig::ReadWeightTree(prim, UsdTimeCode(scene->time));
+    scene->weightNodes = rigExec::RigExecReadWeightTree(
+        scene->stage, path, UsdTimeCode(scene->time));
     scene->weightTypes.clear();
-    for (const ovrig::WeightNode &node : scene->weightNodes) {
-        scene->weightTypes.push_back(node.prim.GetTypeName().GetString());
+    for (const rigExec::RigExecWeightNode &node : scene->weightNodes) {
+        scene->weightTypes.push_back(
+            scene->stage->GetPrimAtPath(node.path).GetTypeName().GetString());
     }
     *out_count = uint32_t(scene->weightNodes.size());
     for (size_t i = 0;
          i < std::min<size_t>(scene->weightNodes.size(), capacity); ++i) {
-        const ovrig::WeightNode &node = scene->weightNodes[i];
+        const rigExec::RigExecWeightNode &node = scene->weightNodes[i];
         ovrig_weight_node_t raw{};
-        raw.prim = scene->InternPath(node.prim.GetPath());
+        raw.prim = scene->InternPath(node.path);
         raw.parent = node.parent;
         raw.depth = node.depth;
         raw.kind = ovrig_weight_kind_t(node.kind);
@@ -5386,8 +5410,8 @@ ovrig_scene_weight_tree(ovrig_scene_t *scene, ovrig_path_id_t mover,
         raw.invert = node.invert;
         raw.falloff_min = node.falloffMin;
         raw.falloff_max = node.falloffMax;
-        std::copy_n(node.shape, 3, raw.shape);
-        raw.value_count = node.valueCount;
+        std::copy_n(node.shape.data(), 3, raw.shape);
+        raw.value_count = uint32_t(node.valueCount);
         out_nodes[i] = raw;
     }
     return OVRIG_OK;
@@ -5429,8 +5453,9 @@ ovrig_scene_weight_field(ovrig_scene_t *scene, ovrig_path_id_t mover,
         }
         return GiveWeights(weights, out_weights, capacity, out_count);
     }
-    const std::vector<ovrig::WeightNode> tree =
-        ovrig::ReadWeightTree(prim, UsdTimeCode(scene->time));
+    const std::vector<rigExec::RigExecWeightNode> tree =
+        rigExec::RigExecReadWeightTree(scene->stage, prim.GetPath(),
+                                       UsdTimeCode(scene->time));
     if (tree.empty()) {
         weights.assign(count, 1.0f);
         return GiveWeights(weights, out_weights, capacity, out_count);
@@ -5439,10 +5464,10 @@ ovrig_scene_weight_field(ovrig_scene_t *scene, ovrig_path_id_t mover,
     const auto domain = rigExec::RigExecFrameDomain::WeightField;
     size_t index = 0;
     if (!rig->frame ||
-        !rig->frame->FindIndex(domain, tree[0].prim.GetPath(), &index)) {
+        !rig->frame->FindIndex(domain, tree[0].path, &index)) {
         return Fail(OVRIG_UNAVAILABLE, std::string(call) +
                                            ": the rig published no field for " +
-                                           tree[0].prim.GetPath().GetString());
+                                           tree[0].path.GetString());
     }
     const VtFloatArray field = rig->frame->GetWeightFieldWeights(index);
     weights.assign(field.begin(), field.end());
@@ -5840,14 +5865,16 @@ ovrig_scene_skin_weights(ovrig_scene_t *scene, ovrig_path_id_t mover,
     if (const ovrig_status_t s = NeedPath(scene, mover, &path, call)) {
         return s;
     }
-    ovrig::SkinTable table;
     const UsdPrim prim = scene->stage->GetPrimAtPath(path);
-    if (!prim || !ovrig::ReadSkinTable(prim, &table)) {
+    const std::optional<ovrig::SkinTable> read =
+        prim ? ovrig::ReadSkinTable(prim) : std::nullopt;
+    if (!read || read->indices.empty()) {
         return Fail(OVRIG_NOT_FOUND, std::string(call) + ": " +
                                          path.GetString() +
                                          " has no joint weights");
     }
-    const size_t size = size_t(table.size);
+    const ovrig::SkinTable &table = *read;
+    const size_t size = size_t(table.elementSize);
     const bool all = influence == OVRIG_SKIN_ALL_INFLUENCES;
     std::vector<float> weights(table.indices.size() / size, 0.0f);
     for (size_t i = 0; i < weights.size() * size; ++i) {
@@ -5875,16 +5902,15 @@ ovrig_scene_skin_layout(ovrig_scene_t *scene, ovrig_path_id_t mover,
         return Fail(OVRIG_NOT_FOUND,
                     std::string(call) + ": no prim at " + path.GetString());
     }
-    ovrig::SkinTable table;
-    const bool has = ovrig::ReadSkinTable(prim, &table);
+    const std::optional<ovrig::SkinTable> table = ovrig::ReadSkinTable(prim);
     *out_layout = ovrig_skin_layout_t{};
-    out_layout->element_size = uint32_t(std::max(table.size, 1));
+    out_layout->element_size =
+        uint32_t(table ? std::max(table->elementSize, 1) : 1);
     out_layout->point_count =
-        has ? uint32_t(table.indices.size() / size_t(table.size)) : 0;
+        table ? uint32_t(table->indices.size() / out_layout->element_size) : 0;
     out_layout->influence_count = uint32_t(ovrig::SkinInfluenceCount(prim));
     out_layout->editable =
-        !prim.IsInstanceProxy() && out_layout->influence_count > 0 &&
-        (has || (table.indices.empty() && table.weights.empty()));
+        !prim.IsInstanceProxy() && out_layout->influence_count > 0 && table;
     return OVRIG_OK;
 }
 
@@ -6140,10 +6166,7 @@ ovrig_scene_control_frame(ovrig_scene_t *scene, ovrig_path_id_t control,
     }
     const UsdPrim prim = scene->stage->GetPrimAtPath(path);
     Rig *rig = scene->RigOf(path);
-    const ovrig::WeightKind weight = ovrig::WeightKindOf(prim);
-    const bool volume = weight == ovrig::WeightSphere ||
-                        weight == ovrig::WeightPlane ||
-                        weight == ovrig::WeightCurve;
+    const bool volume = ovrig::IsWeightVolume(prim);
     if (!prim || !rig ||
         (!volume &&
          prim.GetTypeName() != rigExec::SchemaType::RigExecControl)) {
@@ -8468,18 +8491,18 @@ ReadSculpt(ovrig_scene_t *scene, const ovrig_sculpt_desc_t &desc,
                                          " has no influence " +
                                          std::to_string(desc.index));
     }
-    ovrig::SkinTable table;
-    const bool has = ovrig::ReadSkinTable(prim, &table);
-    if (has ? table.indices.size() != count * size_t(table.size)
-            : !(table.indices.empty() && table.weights.empty())) {
+    const std::optional<ovrig::SkinTable> table = ovrig::ReadSkinTable(prim);
+    if (!table || (!table->indices.empty() &&
+                   table->indices.size() !=
+                       count * size_t(table->elementSize))) {
         return Fail(OVRIG_UNAVAILABLE,
                     prefix + path.GetString() +
                         "'s joint weights do not fit its mesh");
     }
-    if (has) {
-        out->jointIndices = table.indices;
-        out->jointWeights = table.weights;
-        out->elementSize = table.size;
+    if (!table->indices.empty()) {
+        out->jointIndices = table->indices;
+        out->jointWeights = table->weights;
+        out->elementSize = table->elementSize;
     }
     // Composing them up the hierarchy takes a while on a character, and a
     // stroke changes none of them.

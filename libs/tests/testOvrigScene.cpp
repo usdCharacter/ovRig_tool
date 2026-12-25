@@ -3238,6 +3238,9 @@ CheckWeights(const std::string &examples, const char *biped)
         ovrig_scene_undo(volumes.scene);
         ovrig_scene_undo(volumes.scene);
         Check(undone(3), "the move, the band and the sphere undo");
+        Check(ovrig_scene_control_frame(volumes.scene, placed[3].raw.prim,
+                                        &frame) != OVRIG_OK,
+              "and the sphere has no frame any more");
         Check(volumes.Edit(mid, none, OVRIG_WEIGHT_ADD, "plane") == OVRIG_OK &&
                   volumes.Tree(mid).size() == 4 &&
                   volumes.Tree(mid)[3].raw.kind == OVRIG_WEIGHT_PLANE && same(),
