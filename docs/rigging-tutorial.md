@@ -56,7 +56,7 @@ ovRig opens in Animate, whose menu has posing and keying tools, and File to
 save the animation.
 
 1. Open the menu on the empty background, left of the character.
-2. Tap **Workspace**, then **Rig: Rig**.
+2. Tap **More**, **Workspace**, then **Rig: Rig**.
 
 The controls' wires stay, and a tap on one still selects its control; any
 other press lands on a mesh. Open the menu on the background again: it is
