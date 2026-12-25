@@ -1222,16 +1222,72 @@ struct ovrig_scene : public TfWeakBase {
     std::map<SdfPath, InfluenceRests> influenceRests;
     uint64_t restEdits = 1;
 
+    // Edits of anything but a mesh's numbers (IsMeshNumbers).
+    uint64_t layoutEdits = 1;
+
+    // Whether a change is of the numbers a mover has for each of a mesh's
+    // points and no more: its joint weights, a painted weight, a shape's
+    // offsets. They say how points move. What the panels list, the order the
+    // rig runs in and where a control or a pose stands say nothing of them, so
+    // none of that is read again after a stroke.
+    bool IsMeshNumbers(const SdfPath &path) const
+    {
+        using namespace rigExec::SchemaAttrText;
+        static const std::set<TfToken> kSkin{TfToken(rigExecJointIndices),
+                                             TfToken(rigExecJointWeights),
+                                             TfToken(rigExecElementSize)};
+        static const std::set<TfToken> kPainted{TfToken(rigExecValues),
+                                                TfToken(rigExecIndices),
+                                                TfToken(rigExecDefaultWeight),
+                                                TfToken(
+                                                    rigExecRepresentation)};
+        static const std::set<TfToken> kOffsets{TfToken("offsets"),
+                                                TfToken("normalOffsets"),
+                                                TfToken("pointIndices")};
+        if (!path.IsPrimPropertyPath()) {
+            return false;
+        }
+        const TfToken &name = path.GetNameToken();
+        const bool skin = kSkin.count(name), painted = kPainted.count(name),
+                   offsets = kOffsets.count(name);
+        if (!skin && !painted && !offsets) {
+            return false;
+        }
+        const UsdPrim prim = stage->GetPrimAtPath(path.GetPrimPath());
+        const std::string type =
+            prim ? prim.GetTypeName().GetString() : std::string();
+        return skin ? type == "RigExecSkinMover" ||
+                          type == "RigExecLayeredSkinMover"
+                    : type == (painted ? "RigExecStaticWeight" : "BlendShape");
+    }
+
     void OnObjectsChanged(const UsdNotice::ObjectsChanged &notice,
                           const UsdStageWeakPtr &)
     {
         ++*stageEdits;
         MarkStale();
-        pickersStale = true;
-        deformersStale = true;
-        guidesStale = true;
-        limbsStale = true;
-        spaceSwitchesStale = true;
+        const auto numbers = [&](const SdfPath &path) {
+            return IsMeshNumbers(path);
+        };
+        const auto resynced = notice.GetResyncedPaths();
+        const auto changed = notice.GetChangedInfoOnlyPaths();
+        // The first edit of a prim in a layer makes specs there, for it and
+        // its ancestors, that say nothing; its undo removes them.
+        const auto empty = [&](const SdfPath &path) {
+            return path.IsPrimPath() && !notice.HasChangedFields(path);
+        };
+        if (!std::all_of(resynced.begin(), resynced.end(), numbers) ||
+            !std::all_of(changed.begin(), changed.end(),
+                         [&](const SdfPath &path) {
+                             return numbers(path) || empty(path);
+                         })) {
+            ++layoutEdits;
+            pickersStale = true;
+            deformersStale = true;
+            guidesStale = true;
+            limbsStale = true;
+            spaceSwitchesStale = true;
+        }
         static const TfToken kMoves("rigExec:moves");
         // What places a joint or its mesh at rest, or says which they are.
         const auto rests = [](const SdfPath &path) {
@@ -2131,6 +2187,15 @@ struct ovrig_scene : public TfWeakBase {
             all =
                 all * 1099511628211u +
                 (rig.evaluator ? rig.evaluator->GetCompiledRigSignature() : 0);
+            if (!rig.evaluator) {
+                continue;
+            }
+            // Not in the signature: what the compile set aside.
+            for (const auto &[path, reason] :
+                 rig.evaluator->GetSkippedOperations()) {
+                all = all * 1099511628211u + SdfPath::Hash{}(path);
+                all = all * 1099511628211u + std::hash<std::string>{}(reason);
+            }
         }
         return all;
     }
@@ -6216,6 +6281,16 @@ ovrig_scene_warm(ovrig_scene_t *scene, double start, double end,
     if (out_warmed) {
         *out_warmed = scene->warmer.Warmed();
     }
+    return OVRIG_OK;
+}
+
+ovrig_status_t
+ovrig_scene_layout_stamp(ovrig_scene_t *scene, uint64_t *out_stamp)
+{
+    if (!scene || !out_stamp) {
+        return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_scene_layout_stamp: null");
+    }
+    *out_stamp = scene->layoutEdits * 1099511628211u + scene->CompiledRigs();
     return OVRIG_OK;
 }
 

@@ -5564,6 +5564,432 @@ CheckSubsets(const char *scratch)
           "nothing of the name a subset had");
 }
 
+std::vector<ovrig_limb_t>
+LimbsOf(ovrig_scene_t *scene)
+{
+    uint32_t n = 0;
+    ovrig_scene_limbs(scene, nullptr, 0, &n);
+    std::vector<ovrig_limb_t> limbs(n);
+    ovrig_scene_limbs(scene, limbs.data(), n, &n);
+    return limbs;
+}
+
+// Everything that ovrig_scene_layout_stamp stands for, as text: a line for
+// each entry of each list.
+std::string
+LayoutText(ovrig_scene_t *scene)
+{
+    std::ostringstream out;
+    ovrig_pose_packet_t packet;
+    if (ovrig_scene_acquire_pose(scene, &packet) == OVRIG_OK) {
+        ovrig_scene_release_pose(scene, &packet);
+    }
+    const auto path = [&](ovrig_path_id_t id) {
+        out << (id == OVRIG_INVALID_PATH_ID ? "-" : Text(scene, id)) << ' ';
+    };
+    const auto text = [&](ovrig_str_t said) {
+        out << std::string(said.data ? said.data : "", said.size) << ' ';
+    };
+    const auto numbers = [&](const auto *of, size_t n) {
+        for (size_t i = 0; i < n; ++i) {
+            out << double(of[i]) << ' ';
+        }
+    };
+    uint32_t n = 0;
+    ovrig_scene_guide_lines(scene, nullptr, 0, &n);
+    std::vector<ovrig_guide_line_t> lines(n);
+    ovrig_scene_guide_lines(scene, lines.data(), n, &n);
+    for (const ovrig_guide_line_t &line : lines) {
+        out << "guide ";
+        path(line.control);
+        numbers(line.rgba, 4);
+        out << line.first << ' ' << line.count << '\n';
+    }
+    ovrig_scene_guide_points(scene, nullptr, 0, &n);
+    std::vector<float> points(size_t(n) * 3);
+    ovrig_scene_guide_points(scene, points.data(), n, &n);
+    numbers(points.data(), points.size());
+    uint32_t rigs = 0;
+    ovrig_scene_rig_count(scene, &rigs);
+    for (uint32_t rig = 0; rig < rigs; ++rig) {
+        ovrig_path_id_t root = OVRIG_INVALID_PATH_ID;
+        ovrig_scene_rig_root(scene, rig, &root);
+        ovrig_scene_exec_stack(scene, root, nullptr, 0, &n);
+        std::vector<ovrig_exec_op_t> ops(n);
+        ovrig_scene_exec_stack(scene, root, ops.data(), n, &n);
+        for (uint32_t i = 0; i < n; ++i) {
+            const ovrig_exec_op_t &op = ops[i];
+            out << "\nexec ";
+            path(op.prim);
+            text(op.type);
+            text(op.reason);
+            out << op.kind << ' ' << op.ordinal << ' ' << op.flags << ' ';
+            std::vector<ovrig_path_id_t> targets(op.target_count);
+            uint32_t filled = 0;
+            ovrig_scene_exec_targets(scene, root, i, targets.data(),
+                                     op.target_count, &filled);
+            for (const ovrig_path_id_t target : targets) {
+                path(target);
+            }
+        }
+    }
+    ovrig_scene_pose_interpolators(scene, nullptr, 0, &n);
+    std::vector<ovrig_pose_interpolator_t> interpolators(n);
+    ovrig_scene_pose_interpolators(scene, interpolators.data(), n, &n);
+    for (const ovrig_pose_interpolator_t &one : interpolators) {
+        out << "\ninterpolator ";
+        path(one.interpolator);
+        path(one.rig);
+        path(one.driver);
+        out << one.poses << ' ' << one.flags << ' ';
+        std::vector<ovrig_pose_t> poses(one.poses);
+        ovrig_scene_interpolator_poses(scene, one.interpolator, poses.data(),
+                                       one.poses, &n);
+        for (const ovrig_pose_t &pose : poses) {
+            path(pose.pose);
+            path(pose.weight);
+            path(pose.target);
+            out << pose.pose_type << ' ' << pose.flags << ' ';
+        }
+        std::vector<ovrig_pose_reader_t> readers(one.poses);
+        ovrig_scene_pose_readers(scene, one.interpolator, readers.data(),
+                                 one.poses, &n);
+        for (const ovrig_pose_reader_t &pose : readers) {
+            path(pose.pose);
+            path(pose.frame);
+            numbers(pose.axis, 3);
+            numbers(pose.side, 3);
+            numbers(pose.local_axis, 3);
+            out << pose.radius << ' ' << pose.falloff << ' ' << pose.pose_type
+                << ' ' << pose.flags << ' ';
+        }
+    }
+    ovrig_scene_deformers(scene, nullptr, 0, &n);
+    std::vector<ovrig_deformer_t> deformers(n);
+    ovrig_scene_deformers(scene, deformers.data(), n, &n);
+    for (const ovrig_deformer_t &one : deformers) {
+        out << "\ndeformer ";
+        path(one.mover);
+        path(one.mesh);
+        path(one.weight);
+        text(one.type_name);
+        out << one.ordinal << ' ' << one.enabled << ' ' << one.toggled;
+    }
+    uint32_t pickers = 0;
+    ovrig_scene_picker_count(scene, &pickers);
+    for (uint32_t i = 0; i < pickers; ++i) {
+        ovrig_picker_info_t info;
+        ovrig_scene_picker_info(scene, i, &info);
+        out << "\npicker ";
+        path(info.prim);
+        path(info.rig);
+        text(info.label);
+        for (uint32_t k = 0; k < info.panel_count; ++k) {
+            ovrig_picker_panel_t panel;
+            ovrig_scene_picker_panel(scene, i, k, &panel);
+            path(panel.prim);
+            text(panel.label);
+            numbers(panel.size, 2);
+        }
+        for (uint32_t k = 0; k < info.button_count; ++k) {
+            ovrig_picker_button_t button;
+            ovrig_scene_picker_button(scene, i, k, &button);
+            out << "\nbutton ";
+            path(button.prim);
+            out << button.panel << ' ' << button.kind << ' ' << button.live
+                << ' ';
+            numbers(button.position, 2);
+            numbers(button.size, 2);
+            text(button.text);
+            for (uint32_t c = 0; c < button.control_count; ++c) {
+                path(button.controls[c]);
+            }
+            path(button.attribute);
+            path(button.mode_dial);
+            path(button.mirror);
+        }
+    }
+    for (const ovrig_limb_t &limb : LimbsOf(scene)) {
+        out << "\nlimb ";
+        path(limb.match);
+        path(limb.rig_root);
+        path(limb.switch_control);
+        path(limb.switch_attribute);
+        out << limb.ik_value << ' ';
+        for (const ovrig_path_id_t joint : limb.joints) {
+            path(joint);
+        }
+        for (const ovrig_path_id_t control : limb.fk_controls) {
+            path(control);
+        }
+        path(limb.ik_control);
+        path(limb.effector);
+        path(limb.pole);
+        for (const ovrig_path_id_t channel : limb.ik_channels) {
+            path(channel);
+        }
+        for (const ovrig_path_id_t channel : limb.fk_channels) {
+            path(channel);
+        }
+        path(limb.pin);
+        path(limb.twist);
+    }
+    ovrig_scene_space_switches(scene, nullptr, 0, &n);
+    std::vector<ovrig_space_switch_t> switches(n);
+    ovrig_scene_space_switches(scene, switches.data(), n, &n);
+    for (const ovrig_space_switch_t &one : switches) {
+        out << "\nswitch ";
+        path(one.prim);
+        path(one.rig_root);
+        path(one.control);
+        path(one.active);
+        for (const ovrig_path_id_t channel : one.channels) {
+            path(channel);
+        }
+        for (uint32_t i = 0; i < one.label_count; ++i) {
+            text(one.labels[i]);
+        }
+    }
+    return out.str();
+}
+
+// What an edit of a mesh's numbers leaves unread is what reading it again
+// would give, and any other edit has it read. A second scene on the same
+// layers, given an edit of its own each time, reads everything again.
+void
+CheckReadAgain(const std::string &folder, const std::string &biped)
+{
+    namespace fs = std::filesystem;
+    const auto write = [&](const char *name, const std::string &under) {
+        const std::string file = (fs::u8path(folder) / name).u8string();
+        std::ofstream(fs::u8path(file), std::ios::binary)
+            << "#usda 1.0\n(\n    subLayers = [@" << under << "@]\n)\n";
+        return file;
+    };
+    fs::create_directories(fs::u8path(folder));
+    const std::string file = write("again.usda", biped);
+    const std::string other = write("again_other.usda", "./again.usda");
+    ovrig_scene_desc_t desc;
+    std::memset(&desc, 0, sizeof(desc));
+    desc.abi_version = OVRIG_ABI_VERSION;
+    desc.load_payloads = true;
+    ovrig_scene_t *scene = nullptr, *whole = nullptr;
+    desc.root_layer = Str(file.c_str());
+    ovrig_scene_open(&desc, &scene);
+    desc.root_layer = Str(other.c_str());
+    ovrig_scene_open(&desc, &whole);
+    if (!scene || !whole) {
+        Check(false, "the biped opens twice");
+        return;
+    }
+    const auto stamp = [](ovrig_scene_t *of) {
+        uint64_t now = 0;
+        Check(ovrig_scene_layout_stamp(of, &now) == OVRIG_OK, "a stamp");
+        return now;
+    };
+    {
+        ovrig_edit_t *edit = nullptr;
+        ovrig_scene_begin_edit(whole, Str("Else"), &edit);
+        ovrig_edit_define_prim(edit, Str("/Else"), Str("Sphere"));
+        Check(ovrig_edit_commit(edit) == OVRIG_OK, "something else is there");
+    }
+    double size = 1;
+    const auto readWhole = [&] {
+        const uint64_t before = stamp(whole);
+        ovrig_edit_t *edit = nullptr;
+        ovrig_scene_begin_edit(whole, Str("Else"), &edit);
+        ++size;
+        ovrig_edit_set_doubles(edit, Id(whole, "/Else.radius"), std::nan(""),
+                               &size, 1);
+        Check(ovrig_edit_commit(edit) == OVRIG_OK && stamp(whole) != before,
+              "the other scene is to read everything again");
+        return LayoutText(whole);
+    };
+    std::string held = LayoutText(scene);
+    for (const char *kind : {"guide ", "exec ", "interpolator ", "deformer ",
+                             "picker ", "button ", "limb ", "switch "}) {
+        Check(held.find(kind) != std::string::npos, kind);
+    }
+    Check(held == readWhole(), "two scenes on the same layers say the same");
+
+    const std::string rig = "/Biped/Rig/";
+    const ovrig_path_id_t mesh = Id(scene, "/Biped/Geom/body_geo");
+    const ovrig_path_id_t skin =
+        Id(scene, (rig + "Movers/skin_body_geo/body_geo_skin").c_str());
+    const std::string painted =
+        rig + "Weights/lashes/blinkLower_l_cluster_on_lash_upper_l_proxy";
+    uint32_t n = 0;
+    ovrig_path_id_t mover = OVRIG_INVALID_PATH_ID;
+    ovrig_scene_shape_movers(scene, mesh, &mover, 1, &n);
+    ovrig_scene_shapes(scene, mover, nullptr, 0, &n);
+    std::vector<ovrig_shape_t> shapes(n);
+    ovrig_scene_shapes(scene, mover, shapes.data(), n, &n);
+    ovrig_path_id_t moved = OVRIG_INVALID_PATH_ID;
+    ovrig_scene_deformers(scene, nullptr, 0, &n);
+    std::vector<ovrig_deformer_t> deformers(n);
+    ovrig_scene_deformers(scene, deformers.data(), n, &n);
+    for (const ovrig_deformer_t &one : deformers) {
+        moved = Text(scene, one.weight) == painted ? one.mover : moved;
+    }
+    Check(!shapes.empty() && moved != OVRIG_INVALID_PATH_ID,
+          "the body has shapes and a lash a painted weight");
+    if (shapes.empty() || moved == OVRIG_INVALID_PATH_ID) {
+        return;
+    }
+    const ovrig_path_id_t sample = shapes[0].samples[0].prim;
+    const std::string control =
+        Text(scene, LimbsOf(scene).at(0).fk_controls[0]);
+
+    // The edit, landed, undone and landed again.
+    std::string layer;
+    {
+        uint32_t many = 0;
+        ovrig_scene_layers(scene, nullptr, 0, &many);
+        std::vector<ovrig_layer_info_t> layers(many);
+        ovrig_scene_layers(scene, layers.data(), many, &many);
+        layer.assign(layers[0].identifier.data, layers[0].identifier.size);
+    }
+    const auto authored = [&] {
+        ovrig_str_t text{nullptr, 0};
+        uint64_t revision = 0;
+        Check(ovrig_scene_layer_text(scene, Str(layer.c_str()), &text,
+                                     &revision) == OVRIG_OK,
+              "the layer's text");
+        return std::string(text.data ? text.data : "", text.size);
+    };
+    const auto check = [&](const std::string &what, bool numbers,
+                           const auto &queue) {
+        const std::string clean = authored();
+        std::string landed;
+        for (const char *step : {"", ", undone", ", redone"}) {
+            const uint64_t before = stamp(scene);
+            ovrig_status_t status;
+            if (!*step) {
+                ovrig_edit_t *edit = nullptr;
+                ovrig_scene_begin_edit(scene, Str(what.c_str()), &edit);
+                queue(edit);
+                status = ovrig_edit_commit(edit);
+            } else {
+                status = step[2] == 'u' ? ovrig_scene_undo(scene)
+                                        : ovrig_scene_redo(scene);
+            }
+            Check(status == OVRIG_OK, (what + step).c_str());
+            const std::string text = authored();
+            landed = *step ? landed : text;
+            // A value's undo leaves the attribute's empty spec.
+            Check(!numbers || (text == (*step && step[2] == 'u' ? clean
+                                                                : landed) &&
+                               landed != clean),
+                  (what + step + ": the layer is as it was").c_str());
+            const std::string said = LayoutText(scene);
+            Check(said == readWhole(),
+                  (what + step + ": the same as reading everything").c_str());
+            const bool kept = stamp(scene) == before;
+            Check(kept == numbers,
+                  (what + step + (numbers ? ": keeps" : ": reads again"))
+                      .c_str());
+            // What a caller that goes by the stamp has.
+            Check(!kept || said == held, (what + step + ": holds").c_str());
+            held = said;
+        }
+    };
+    const auto shaped = [&](ovrig_shape_op_t op, ovrig_path_id_t prim,
+                            const char *name = "") {
+        ovrig_shape_edit_t edit;
+        std::memset(&edit, 0, sizeof(edit));
+        edit.op = op;
+        edit.prim = prim;
+        edit.name = Str(name);
+        return edit;
+    };
+    const uint32_t of[] = {10, 11, 12};
+    const float some[] = {0.25f, 0.5f, 0.75f};
+    const float offsets[] = {0, 0.1f, 0, 0, 0.2f, 0, 0.1f, 0, 0};
+
+    // Which points a sparse weight has is part of what is compiled.
+    check("a painted weight on other points", false, [&](auto *edit) {
+        const double pairs[] = {0, 0.25, 2, 0.5, 0};
+        ovrig_edit_weight(edit, moved, Id(scene, painted.c_str()),
+                          OVRIG_WEIGHT_SET_SPARSE, Str(""), pairs, 5);
+    });
+    // Twice, as the first makes the specs that the second finds.
+    for (const char *time : {"", " again"}) {
+        check(std::string("joint weights") + time, true, [&](auto *edit) {
+            const float more = *time ? 0.1f : 0.0f;
+            const float weights[] = {some[0] + more, some[1], some[2]};
+            ovrig_edit_skin_weights(edit, skin, 1, of, weights, 3, true);
+        });
+        check(std::string("a painted weight") + time, true, [&](auto *edit) {
+            const double pairs[] = {0, *time ? 0.5 : 0.75, 2, 0.5, 0};
+            ovrig_edit_weight(edit, moved, Id(scene, painted.c_str()),
+                              OVRIG_WEIGHT_SET_SPARSE, Str(""), pairs, 5);
+        });
+        check(std::string("offsets") + time, true, [&](auto *edit) {
+            ovrig_shape_edit_t paste = shaped(OVRIG_SHAPE_PASTE, sample);
+            paste.flag = true;
+            paste.points = of;
+            paste.offsets = offsets;
+            paste.point_count = 3;
+            ovrig_edit_shape(edit, &paste);
+        });
+    }
+    check("offsets dropped", true, [&](auto *edit) {
+        ovrig_shape_edit_t prune = shaped(OVRIG_SHAPE_PRUNE, sample);
+        prune.amount = 0.05f;
+        ovrig_edit_shape(edit, &prune);
+    });
+    check("offsets reflected", true, [&](auto *edit) {
+        ovrig_shape_edit_t mirror = shaped(OVRIG_SHAPE_MIRROR, sample);
+        mirror.from_positive = true;
+        ovrig_edit_shape(edit, &mirror);
+    });
+    check("a weight layer", false, [&](auto *edit) {
+        ovrig_edit_weight(edit, moved, Id(scene, painted.c_str()),
+                          OVRIG_WEIGHT_ADD, Str("painted"), nullptr, 0);
+    });
+    check("a shape made", false, [&](auto *edit) {
+        const ovrig_shape_edit_t make =
+            shaped(OVRIG_SHAPE_CREATE, mesh, "Made");
+        ovrig_edit_shape(edit, &make);
+    });
+    check("a shape renamed", false, [&](auto *edit) {
+        const ovrig_shape_edit_t rename = shaped(
+            OVRIG_SHAPE_RENAME, Id(scene, (Text(scene, mover) + "/Made").c_str()),
+            "Else");
+        ovrig_edit_shape(edit, &rename);
+    });
+    check("a pose value", false, [&](auto *edit) {
+        const double turn = 20;
+        ovrig_edit_set_doubles(edit, Id(scene, (control + ".avars:rz").c_str()),
+                               std::nan(""), &turn, 1);
+    });
+    check("a key", false, [&](auto *edit) {
+        ovrig_curve_op_t key;
+        std::memset(&key, 0, sizeof(key));
+        key.kind = OVRIG_CURVE_INSERT_KEY;
+        key.time = 3;
+        ovrig_edit_curve(edit, Id(scene, (control + ".avars:ry").c_str()),
+                         &key);
+    });
+    check("a control's color", false, [&](auto *edit) {
+        const double red[] = {1, 0, 0};
+        ovrig_edit_set_doubles(
+            edit, Id(scene, (control + ".guide:displayColor").c_str()), std::nan(""),
+            red, 3);
+    });
+    check("a mover off", false, [&](auto *edit) {
+        ovrig_edit_set_active(edit, moved, false);
+    });
+    check("weights and a pose value", false, [&](auto *edit) {
+        const double turn = 30;
+        ovrig_edit_skin_weights(edit, skin, 2, of, some, 3, true);
+        ovrig_edit_set_doubles(edit, Id(scene, (control + ".avars:rx").c_str()),
+                               std::nan(""), &turn, 1);
+    });
+    ovrig_scene_close(scene);
+    ovrig_scene_close(whole);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -5578,6 +6004,11 @@ main(int argc, char **argv)
     std::signal(SIGSEGV, OnCrash);
     std::signal(SIGABRT, OnCrash);
     std::signal(SIGFPE, OnCrash);
+    if (argc == 4 && std::string(argv[1]) == "again") {
+        CheckReadAgain(argv[3], argv[2]);
+        std::fprintf(stderr, "%d failure(s)\n", gFailures);
+        return gFailures ? 1 : 0;
+    }
     ovrig_scene_desc_t desc;
     std::memset(&desc, 0, sizeof(desc));
     desc.abi_version = OVRIG_ABI_VERSION;

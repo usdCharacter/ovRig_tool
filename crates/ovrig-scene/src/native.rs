@@ -717,8 +717,12 @@ pub struct NativeScene {
     live: bool,
     /// Whether that session's client sends animation curves.
     live_curves: bool,
-    /// Answers read where a commit landed, for the frame after it.
+    /// Answers that take long, read where a commit landed for the frames
+    /// after it.
     foreseen: Memo,
+    /// [`NativeScene::layout`] as of when they were read. No other edit
+    /// changes them.
+    foreseen_at: u64,
     /// The questions worth it: those asked so far that take long.
     long: BTreeSet<&'static str>,
     /// Changes read while settling, for the next poll.
@@ -728,10 +732,43 @@ pub struct NativeScene {
 }
 
 impl NativeScene {
-    /// Counts a write to the stage. What was read ahead is from before it.
+    /// Counts a write to the stage.
     fn wrote(&mut self) {
         self.authored += 1;
-        self.foreseen = Memo::default();
+    }
+
+    /// Another number after each edit of more than a mesh's numbers
+    /// (`ovrig_scene_layout_stamp`).
+    fn layout(&self) -> u64 {
+        let mut stamp = 0;
+        // SAFETY: a live scene; stamp outlives the call.
+        unsafe { sys::ovrig_scene_layout_stamp(self.raw, &mut stamp) };
+        stamp
+    }
+
+    /// The answers that still hold.
+    fn foreseen(&mut self) -> &mut Memo {
+        let now = self.layout();
+        if self.foreseen_at != now {
+            self.foreseen_at = now;
+            self.foreseen = Memo::default();
+        }
+        &mut self.foreseen
+    }
+
+    /// Reads the answer to a question unless the one there is holds.
+    fn ahead<T: Answer>(
+        &mut self,
+        name: &'static str,
+        asked: u64,
+        read: impl FnOnce(&mut NativeScene) -> T,
+    ) -> T {
+        if let Some(said) = self.foreseen().recall(name, asked) {
+            return said;
+        }
+        let said = read(self);
+        self.foreseen().keep(name, asked, &said);
+        said
     }
 
     /// Answers a question that takes long: from what was read ahead, or by
@@ -743,10 +780,7 @@ impl NativeScene {
         read: impl FnOnce(&mut NativeScene) -> T,
     ) -> T {
         self.long.insert(name);
-        match self.foreseen.recall(name, asked) {
-            Some(said) => said,
-            None => read(self),
-        }
+        self.ahead(name, asked, read)
     }
 
     fn read_guide_lines(&mut self) -> Vec<GuideLine> {
@@ -940,32 +974,29 @@ impl NativeScene {
         // The changes so far are the ones being read up on.
         let changes = self.changes();
         self.polled.extend(changes);
-        self.foreseen = Memo::default();
         if self.long.contains("guide_lines") && !stop() {
-            let said = self.read_guide_lines();
-            self.foreseen.keep("guide_lines", asked(&[]), &said);
+            self.ahead("guide_lines", asked(&[]), |s| s.read_guide_lines());
         }
         if self.long.contains("exec_stack") {
             for rig in self.rigs() {
                 if stop() {
                     return;
                 }
-                let said = self.read_exec_stack(rig);
-                self.foreseen.keep("exec_stack", asked(&[&rig]), &said);
+                self.ahead("exec_stack", asked(&[&rig]), |s| s.read_exec_stack(rig));
             }
         }
         if self.long.contains("pose_interpolators") && !stop() {
-            let said = self.read_pose_interpolators();
-            self.foreseen.keep("pose_interpolators", asked(&[]), &said);
+            let said = self.ahead("pose_interpolators", asked(&[]), |s| {
+                s.read_pose_interpolators()
+            });
             for of in said.iter().map(|i| i.interpolator) {
                 if stop() {
                     return;
                 }
-                let poses = self.read_interpolator_poses(of);
-                self.foreseen
-                    .keep("interpolator_poses", asked(&[&of]), &poses);
-                let readers = self.read_pose_readers(of);
-                self.foreseen.keep("pose_readers", asked(&[&of]), &readers);
+                self.ahead("interpolator_poses", asked(&[&of]), |s| {
+                    s.read_interpolator_poses(of)
+                });
+                self.ahead("pose_readers", asked(&[&of]), |s| s.read_pose_readers(of));
             }
         }
     }
@@ -991,6 +1022,7 @@ impl NativeScene {
             live: false,
             live_curves: false,
             foreseen: Memo::default(),
+            foreseen_at: 0,
             long: BTreeSet::new(),
             polled: Vec::new(),
             time: f64::NAN,
@@ -2265,11 +2297,7 @@ impl Scene for NativeScene {
 
     fn poll_changes(&mut self) -> Vec<Change> {
         let mut out = std::mem::take(&mut self.polled);
-        let fresh = self.changes();
-        if !fresh.is_empty() {
-            self.foreseen = Memo::default();
-        }
-        out.extend(fresh);
+        out.extend(self.changes());
         out
     }
 
