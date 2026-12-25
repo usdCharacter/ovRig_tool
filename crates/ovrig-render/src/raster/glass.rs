@@ -404,13 +404,18 @@ const KEPT: usize = 16;
 
 /// The panes of `list` in groups whose boxes are apart, each in layer order,
 /// so that glass at one side of a window and glass at the other are not one
-/// box with everything between them.
+/// box with everything between them. Their colours are left out: a map has
+/// none, and a pane that fades keeps its own.
 fn groups(list: &DrawList, width: u32, height: u32) -> Vec<Vec<Prim>> {
     let mut glass: Vec<Prim> = list
         .prims
         .iter()
         .filter(|p| matches!(p.kind, PrimKind::GlassRect | PrimKind::GlassArc))
-        .copied()
+        .map(|p| Prim {
+            fill: Rgba::default(),
+            stroke: Rgba::default(),
+            ..*p
+        })
         .collect();
     glass.sort_by_key(|p| p.layer);
     // A group is its box and its panes' places in the list.
@@ -999,6 +1004,12 @@ mod tests {
         let moved = boxes(&apart(9.0));
         assert_eq!((first[0], first[2]), (moved[0], moved[2]));
         assert_ne!(first[1], moved[1]);
+        let mut faded = apart(9.0);
+        for prim in &mut faded.prims {
+            prim.fill.a *= 0.5;
+            prim.stroke.a *= 0.5;
+        }
+        assert_eq!(boxes(&faded), moved);
         // Until it reaches one of them.
         assert_eq!(boxes(&apart(60.0)).len(), 2);
     }
