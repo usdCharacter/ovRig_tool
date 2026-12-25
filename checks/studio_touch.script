@@ -4,7 +4,7 @@
 #   ovrig --layer extern/usdRig/docs/examples/skin_mover.usda --size 1600x900 \
 #         --script checks/studio_touch.script
 #
-# Nothing is saved.
+# Then the mouse, whose drag draws as well. Nothing is saved.
 
 D = $TMP/ovrig_studio_touch_shots
 scratch $D
@@ -70,4 +70,25 @@ pinch studio skin 2 0.05 0.05
 release 0.30 0.512
 wait 8
 expect tool studio stroke=no undo=0
+expect heat same
+
+# The mouse draws, and Escape in the middle of a stroke drops it.
+hand mouse
+drag 0.29 0.51 0.31 0.515 8
+until tool studio stroke=no landing=no
+wait 8
+expect tool studio undo=1 sum_error=0.000000 pen=no
+expect heat changed 0.05
+key ctrl+z
+wait 8
+expect tool studio undo=0
+expect heat same
+press 0.29 0.51
+move 0.30 0.512
+move 0.31 0.515
+expect tool studio stroke=yes
+key escape
+release 0.31 0.515
+wait 8
+expect tool studio task=weights stroke=no undo=0
 expect heat same
