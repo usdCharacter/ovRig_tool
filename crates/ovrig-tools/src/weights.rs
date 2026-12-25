@@ -2271,7 +2271,13 @@ impl Weights {
         // The mesh may move under the line with what the stroke authors.
         self.cursor = None;
         self.rim.clear();
-        let (done, change) = self.mesh.end()?;
+        let (done, change) = match self.mesh.end() {
+            Ok(ended) => ended,
+            Err(error) => {
+                self.leave(ctx);
+                return Err(error);
+            }
+        };
         show_change(ctx, &mut self.field, &mut self.stamp, self.display, change);
         let subject = self.subject.as_ref().map(|s| s.name.clone());
         let Some(subject) = subject

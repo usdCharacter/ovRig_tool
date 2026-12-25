@@ -1593,8 +1593,12 @@ struct NativeSculpt {
 }
 
 // SAFETY: a mesh in hand is used by one thread at a time and can change
-// hands between uses. It holds no stage, and the arrays it shares with one
-// are USD's, whose counts are atomic and whose writers copy first.
+// hands between uses. The arrays it shares with a stage are USD's, whose
+// counts are atomic and whose writers copy first. A shape's holds the stage
+// and a private one over the same layers too: neither is touched but under the
+// library's lock on layers, by whichever thread finds how the shape stands or
+// lands its stroke, and the private one is let go of under that lock as well,
+// not by the thread that drops this.
 unsafe impl Send for NativeSculpt {}
 
 impl Drop for NativeSculpt {

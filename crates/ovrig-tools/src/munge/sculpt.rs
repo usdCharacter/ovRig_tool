@@ -386,11 +386,16 @@ impl Sculpt {
     /// Ends the stroke. What it moved is the caller's to author; the
     /// session keeps showing it until the stage does.
     pub fn end(&mut self, session: &mut Session) -> Result<Option<Moved>> {
-        self.lay_down(session)?;
         let Some(ended) = self.stroke.take() else {
             return Ok(None);
         };
-        let (stroke, change) = self.hand.end()?;
+        let (stroke, change) = match self.hand.end() {
+            Ok(ended) => ended,
+            Err(error) => {
+                self.let_go(session);
+                return Err(error);
+            }
+        };
         show_change(session, &mut self.stamp, change);
         if stroke.points.is_empty() {
             self.let_go(session);
