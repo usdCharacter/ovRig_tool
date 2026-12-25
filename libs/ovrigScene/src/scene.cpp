@@ -1033,6 +1033,17 @@ struct ovrig_scene : public TfWeakBase {
         }
     }
 
+    // Where the influences of a skin in hand rest, and the count of edits
+    // to such places it was read at.
+    struct InfluenceRests {
+        uint64_t edits = 0;
+        std::vector<GfVec3f> rests;
+        std::vector<std::string> names;
+        std::string why;
+    };
+    std::map<SdfPath, InfluenceRests> influenceRests;
+    uint64_t restEdits = 1;
+
     void OnObjectsChanged(const UsdNotice::ObjectsChanged &notice,
                           const UsdStageWeakPtr &)
     {
@@ -1043,7 +1054,16 @@ struct ovrig_scene : public TfWeakBase {
         limbsStale = true;
         spaceSwitchesStale = true;
         static const TfToken kMoves("rigExec:moves");
+        // What places a joint or its mesh at rest, or says which they are.
+        const auto rests = [](const SdfPath &path) {
+            return !path.IsPropertyPath() ||
+                   TfStringStartsWith(path.GetName(), "rest:") ||
+                   TfStringStartsWith(path.GetName(), "xformOp") ||
+                   path.GetName() == "rigExec:influences" ||
+                   path.GetNameToken() == kMoves;
+        };
         for (const SdfPath &path : notice.GetResyncedPaths()) {
+            restEdits += rests(path) ? 1 : 0;
             drivenStale = true;
             // An attribute's first opinion resyncs it. Where that only says
             // where a mesh is or how it looks, its touch triangles are what
@@ -1057,6 +1077,7 @@ struct ovrig_scene : public TfWeakBase {
             Push(rig ? OVRIG_CHANGE_RIG : OVRIG_CHANGE_STRUCTURE, path);
         }
         for (const SdfPath &path : notice.GetChangedInfoOnlyPaths()) {
+            restEdits += path.IsPropertyPath() && rests(path) ? 1 : 0;
             if (path.IsPropertyPath() && path.GetNameToken() == kMoves) {
                 drivenStale = true;
             }
@@ -7503,8 +7524,18 @@ ReadSculpt(ovrig_scene_t *scene, const ovrig_sculpt_desc_t &desc,
         out->jointWeights = table.weights;
         out->elementSize = table.size;
     }
-    ovrig::ReadInfluenceRests(prim, mesh.GetPrim(), &out->influenceRests,
-                              &out->influenceNames, &out->restless);
+    // Composing them up the hierarchy takes a while on a character, and a
+    // stroke changes none of them.
+    ovrig_scene::InfluenceRests &rests = scene->influenceRests[path];
+    if (rests.edits != scene->restEdits) {
+        rests = {};
+        rests.edits = scene->restEdits;
+        ovrig::ReadInfluenceRests(prim, mesh.GetPrim(), &rests.rests,
+                                  &rests.names, &rests.why);
+    }
+    out->influenceRests = rests.rests;
+    out->influenceNames = rests.names;
+    out->restless = rests.why;
     return OVRIG_OK;
 }
 

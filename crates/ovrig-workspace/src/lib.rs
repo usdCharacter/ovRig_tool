@@ -541,6 +541,9 @@ impl Host {
         let mut declined = Vec::new();
         let active = self.active(session).clone();
         for event in events {
+            if matches!(event, ViewportEvent::MenuChosen(_)) {
+                self.settle(session, scene, view)?;
+            }
             match event {
                 ViewportEvent::MenuChosen(id) if id.starts_with("workspace.") => {
                     self.switch(session, &id["workspace.".len()..])?;
@@ -650,6 +653,26 @@ impl Host {
             }
         }
         found
+    }
+
+    /// Has the active tools finish what a hand has let go of
+    /// ([`Tool::settle`]).
+    pub fn settle(
+        &mut self,
+        session: &mut Session,
+        scene: &mut dyn Scene,
+        view: &ViewState,
+    ) -> Result<()> {
+        let active = self.active(session).clone();
+        let mut ctx = ToolContext {
+            session,
+            scene,
+            view,
+        };
+        self.tools
+            .iter_mut()
+            .filter(|t| active.tools.contains(&t.info().id))
+            .try_for_each(|t| t.settle(&mut ctx))
     }
 
     /// Whether an active tool has a stroke under way that an early second

@@ -423,7 +423,7 @@ Input is sorted by what needs the scene:
 |---|---|
 | Orbit, pan, dolly, pinch, the wheel over the scene, the view cube, a panel's grip | Happens at once |
 | A brush stroke on a mesh in hand, when nothing before it waits | Begins, draws and ends at once (`Tool::goes_on`); its commit follows the one that is away |
-| A press a tool claims, and its release | Told to the tool at once (`Tool::claims_press`) |
+| A press a tool claims, its moves and its release | Told to the tool at once (`Tool::claims_press`) |
 | Any other press on a tool, a tap, a key, text, a command | Waits, and is played in order when the scene is back |
 
 A press that will need the scene also raises a flag the thread looks at
@@ -1016,6 +1016,29 @@ the stroke added, so two strokes made one upon the other both land whichever
 way the first was changed meanwhile. The scene's undo step holds the points
 touched.
 
+An influence is in hand with its whole table (`Sculpt::skin`), which a stroke
+changes as it goes, and `Sculpt::aim` turns to another influence of it between
+strokes without the scene. What a brush takes away from one influence or gives
+it the others make up for, so such a stroke lands by whole rows: a row the
+stage still has as the stroke found it becomes what was shown, to the bit, and
+any other gets what the stroke added to each influence and is normalised again
+by usdRig. `Brush::locked` names the influences that keep their weights, in the
+preview and in the landing both.
+
+`Brush::mirror` paints the other side of the mesh too. usdRig pairs the points
+by the mesh at rest as it was opened, and the influences by where they rest and
+what they are called; ovRig gives it the rests, composed by usdRig's
+`RigExecAuthoredGuideRestSpace` and carried into the mesh's space, and decides
+no pair. `Sculpt::mirrored` says before a stroke whether the mesh and the
+influence have another side, and how many points have none.
+
+A stroke is laid once a frame. The weights tool lays for about 8 ms of it
+(`MeshInHand::lay_some`) and leaves the samples a wide brush on a dense mesh
+has over to the next frames, in order; the bits are those of laying them all
+at once. The frames go on with it after the pen is up and it lands when they
+are through, or at once when something has to come after it (`Tool::settle`):
+a press, an undo or a command.
+
 `mesh_in_hand` in `ovrig-tools` is what the two tools share: when to open,
 when to read again (`Scene::sculpt_sync`), the queue of samples and the ray
 under the pen. A stroke in progress ends with nothing written when the
@@ -1038,10 +1061,14 @@ median of the frames that changed something:
 
 | Mesh | Stroke | Points changed a frame | Sample to renderer |
 |---|---|---|---|
-| 100,489 points | a joint's weight, 5,000 under the brush | 2,500 | 5.4 ms |
-| 100,489 points | pulling points | 11,000 | 8.0 ms |
-| the biped's body, 26,276 points | a joint's weight | 170 | 4.6 ms |
-| the biped's body, 26,276 points | pulling points | 6,500 | 11.4 ms |
+| 100,489 points | a joint's weight, 5,000 under the brush | 2,500 | 4 to 6 ms |
+| 100,489 points | pulling points | 11,000 | 4 ms |
+| the biped's body, 26,276 points | a joint's weight | 170 | 3 to 4 ms |
+| the biped's body, 26,276 points | pulling points | 6,500 | 4.5 to 6 ms |
+
+A hand that crosses the 100,489 points in a few frames, four long samples in
+each, has a worst frame of 22 to 26 ms on the same path, against 35 ms laid
+all at once.
 
 Of that the brush itself takes about 0.8 ms for 5,000 points in a straight
 line, 1.5 ms along the surface and 1.9 ms for a joint's weights
@@ -1347,7 +1374,9 @@ would fight its material binding and would have to be undone exactly on
 close, and an overlay drawn in screen space cannot be hidden by the body in
 front of it. The copy costs one more mesh to draw; colours are sent only
 when they change and points only with a new pose
-(`ovrig-viewport/src/heat.rs`). `Session::heat` is the contract: a tool sets the colours and a
+(`ovrig-viewport/src/heat.rs`). A renderer that is handed its meshes draws the
+mesh itself in the field's colours, one a point and not one a face
+(`ovrig-viewport/src/live.rs`). `Session::heat` is the contract: a tool sets the colours and a
 stamp, and names the workspace that shows them, so the field is put away
 in Animate without the tool being asked. Heatmap, bands and tint are the
 three displays (`guide:weightDisplay` on the root picks the first one shown;
@@ -1763,9 +1792,12 @@ all three.
 The platform cancelling a contact, a palm it thinks better of, takes that
 contact alone: the pen's stroke beside it goes on. A finger, the pen or a
 button that comes down where a tool says so (`Tool::claims_press`) is that
-tool's own until it is up: the tool is told by `Gesture::Press` and
-`Gesture::Release`, and the finger is no part of a pinch, a tap of several
-fingers or a long press, so one hand can hold a button while the other draws.
+tool's own until it is up: the tool is told by `Gesture::Press`, `Carry` for
+every move and `Release`, and the finger is no part of a pinch, a tap of
+several fingers or a long press, so one hand can hold a button while the other
+draws. Two fingers going to pinch seldom land together. A second one ends what
+the first draws, and a tool can ask that a stroke of its own is taken back
+instead when that comes within a quarter second of it (`Tool::takes_back`).
 A tool that draws keeps the samples it is given until the frame and lays them
 down together, so none of a fast pen's is lost and they cost one pass.
 
@@ -1816,7 +1848,7 @@ The hotkeys are the usdview plugin's where it had one. Undo is Ctrl+Z and
 redo Ctrl+Shift+Z, Shift+Z or Ctrl+Y. A binding can be a hold
 (`Action::Hold`): the shell reports the key coming up as well as going down
 (`App::key_up`), the session's `Holds` say what is held, and losing the
-keyboard lets go of them all; J (step snap) and X (grid snap) are holds. A
+keyboard lets go of them all; J (step snap), X (grid snap) and D (pick with a brush) are holds. A
 key can also mean one thing in an open editor and another in the viewport
 (`Action::Tools`, the first command a tool takes): 1 to 5 make tangents
 auto, spline, linear, flat or stepped and T breaks or unifies them, on the
