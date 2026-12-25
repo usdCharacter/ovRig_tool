@@ -11,15 +11,15 @@ use ovrig_types::{
     AnimBlend, AnimLayer, AnimLayerEdit, ArcArm, ArcKind, Brush, BrushDistance, BrushSample,
     Change, ChangeKind, Channel, ChannelKind, ChannelType, CompositionArc, ControlFrame, CurveEdit,
     CurveInfo, CurveSource, Deformer, Error, ExecKind, ExecOp, Extrapolation, FileLayer,
-    FrameState, GuideLine, Interp, Key, KeySide, LayerInfo, LayerText, Limb, Matrix4, MeshHit,
-    MeshTopology, MoverInfo, OperatorCaps, OperatorType, Opinion, OpinionKind, PathId, Picker,
-    PickerButton, PickerButtonKind, PickerPanel, Pose, PoseInterpolator, PoseReader, PoseType,
-    PrimInfo, Primvar, ProfileOp, ProfileReport, ProfileScope, PropertyInfo, Result, Rgba, RigRole,
-    RootAssets, SculptChange, SculptHit, SculptInfo, SculptMirror, SculptNews, SculptResult,
-    SculptStroke, SculptTarget, SkinLayout, SkinRows, SpaceSwitch, StackArc, StackOpinion, Status,
-    StrokeRows, Subset, SubsetEdit, SubsetElement, SurfaceReach, Tangent, TextError, TextLayer,
-    TimeRange, TouchFace, TouchHit, TouchMesh, TouchRegion, ValueInfo, ValueSource, Vec2,
-    WeightEdit, WeightKind, WeightNode, ABI_VERSION,
+    FiringShape, FrameState, GuideLine, Interp, Key, KeySide, LayerInfo, LayerText, Limb, Matrix4,
+    MeshHit, MeshTopology, MoverInfo, OperatorCaps, OperatorType, Opinion, OpinionKind, PathId,
+    Picker, PickerButton, PickerButtonKind, PickerPanel, Pose, PoseInterpolator, PoseReader,
+    PoseType, PrimInfo, Primvar, ProfileOp, ProfileReport, ProfileScope, PropertyInfo, Result,
+    Rgba, RigRole, RootAssets, SculptChange, SculptHit, SculptInfo, SculptMirror, SculptNews,
+    SculptPose, SculptResult, SculptStroke, SculptTarget, Shape, ShapeSample, SkinLayout, SkinRows,
+    SpaceSwitch, StackArc, StackOpinion, Status, StrokeRows, Subset, SubsetEdit, SubsetElement,
+    SurfaceReach, Tangent, TextError, TextLayer, TimeRange, TouchFace, TouchHit, TouchMesh,
+    TouchRegion, ValueInfo, ValueSource, Vec2, WeightEdit, WeightKind, WeightNode, ABI_VERSION,
 };
 use std::collections::BTreeSet;
 
@@ -1252,6 +1252,7 @@ impl NativeScene {
                     row_weights_after: rows.after.1.as_ptr(),
                     locks: rows.locked.as_ptr(),
                     lock_count: count(rows.locked.len(), "locks")?,
+                    pose: stroke.pose,
                 };
                 // SAFETY: as above; the arrays hold count entries of the
                 // target's numbers and are borrowed for the call, which
@@ -1441,7 +1442,9 @@ fn sculpt_desc(target: &SculptTarget) -> sys::ovrig_sculpt_desc_t {
         SculptTarget::Influence { mover, influence } => {
             (sys::OVRIG_SCULPT_INFLUENCE, mover.0, 0, influence, f64::NAN)
         }
-        SculptTarget::Shape { shape } => (sys::OVRIG_SCULPT_SHAPE, shape.0, 0, 0, f64::NAN),
+        SculptTarget::Shape { mesh, sample } => {
+            (sys::OVRIG_SCULPT_SHAPE, mesh.0, sample.0, 0, f64::NAN)
+        }
     };
     sys::ovrig_sculpt_desc_t {
         abi_version: ABI_VERSION,
@@ -1534,6 +1537,26 @@ impl Sculpt for NativeSculpt {
             faces: raw.face_count,
             deformed: raw.deformed,
             bounds: [raw.bounds_min, raw.bounds_max],
+        }
+    }
+
+    fn pose(&self) -> Option<SculptPose> {
+        let mut raw = sys::ovrig_sculpt_pose_t {
+            effect: 0.0,
+            singular_count: 0,
+            singular: std::ptr::null(),
+            limited: std::ptr::null(),
+            limited_count: 0,
+            seconds: 0.0,
+        };
+        // SAFETY: raw is live; what the call lends is copied at once.
+        unsafe {
+            (sys::ovrig_sculpt_pose(self.raw, &mut raw) == 0).then(|| SculptPose {
+                effect: raw.effect,
+                singular: lent(raw.singular, raw.singular_count as usize).to_vec(),
+                limited: lent(raw.limited, raw.limited_count as usize).to_vec(),
+                seconds: raw.seconds,
+            })
         }
     }
 
@@ -1742,6 +1765,7 @@ impl Sculpt for NativeSculpt {
             row_weights_after: std::ptr::null(),
             locks: std::ptr::null(),
             lock_count: 0,
+            pose: 0,
         };
         let mut change = NO_CHANGE;
         // SAFETY: both outlive the call.
@@ -1776,6 +1800,7 @@ impl Sculpt for NativeSculpt {
                 }),
                 dabs: raw.dabs,
                 seconds: raw.seconds,
+                pose: raw.pose,
             }
         };
         Ok((stroke, self.change(change)))
@@ -3149,6 +3174,9 @@ impl Scene for NativeScene {
             rebased: 0,
             max_error: 0.0,
             reason: empty_str(),
+            unreached: std::ptr::null(),
+            unreached_count: 0,
+            spill: 0.0,
         };
         // SAFETY: raw outlives the call; the text is copied at once.
         let said = unsafe { sys::ovrig_scene_sculpt_result(self.raw, &mut raw) };
@@ -3159,7 +3187,96 @@ impl Scene for NativeScene {
             max_error: raw.max_error,
             // SAFETY: as above.
             reason: unsafe { raw.reason.to_string_lossy() },
+            // SAFETY: as above.
+            unreached: unsafe { lent(raw.unreached, raw.unreached_count as usize) }.to_vec(),
+            spill: raw.spill,
         })
+    }
+
+    fn shape_mover(&mut self, mesh: PathId) -> Option<PathId> {
+        let mut mover = 0;
+        // SAFETY: mover outlives the call.
+        let said = unsafe { sys::ovrig_scene_shape_mover(self.raw, mesh.0, &mut mover) };
+        (said == 0).then_some(PathId(mover))
+    }
+
+    fn shapes(&mut self, mover: PathId) -> Vec<Shape> {
+        let empty = sys::ovrig_shape_t {
+            prim: 0,
+            weight_attr: 0,
+            driver: 0,
+            combined: std::ptr::null(),
+            samples: std::ptr::null(),
+            combined_count: 0,
+            sample_count: 0,
+            weight: 0.0,
+        };
+        filled(empty, |out, capacity, total| {
+            // SAFETY: out holds capacity shapes; total outlives the call.
+            unsafe { sys::ovrig_scene_shapes(self.raw, mover.0, out, capacity, total) }
+        })
+        .unwrap_or_default()
+        .into_iter()
+        .map(|raw| {
+            // SAFETY: the parts live until the next ovrig_scene_shapes; they
+            // are copied at once.
+            let (combined, samples) = unsafe {
+                (
+                    lent(raw.combined, raw.combined_count as usize),
+                    lent(raw.samples, raw.sample_count as usize),
+                )
+            };
+            let path = self.path_text(PathId(raw.prim)).unwrap_or_default();
+            Shape {
+                prim: PathId(raw.prim),
+                name: path.rsplit('/').next().unwrap_or_default().into(),
+                weight: raw.weight,
+                weight_attr: PathId(raw.weight_attr),
+                driver: (raw.driver != 0).then_some(PathId(raw.driver)),
+                combined: combined.iter().map(|shape| PathId(*shape)).collect(),
+                samples: samples
+                    .iter()
+                    .map(|sample| ShapeSample {
+                        prim: PathId(sample.prim),
+                        activation: sample.activation,
+                    })
+                    .collect(),
+            }
+        })
+        .collect()
+    }
+
+    fn firing(&mut self, mesh: PathId, points: &[u32]) -> Vec<FiringShape> {
+        let Ok(asked) = count(points.len(), "points") else {
+            return Vec::new();
+        };
+        filled(
+            sys::ovrig_firing_shape_t::default(),
+            |out, capacity, total| {
+                // SAFETY: points are borrowed for the call, out holds capacity
+                // shapes and total outlives the call.
+                unsafe {
+                    sys::ovrig_scene_firing(
+                        self.raw,
+                        mesh.0,
+                        points.as_ptr(),
+                        asked,
+                        out,
+                        capacity,
+                        total,
+                    )
+                }
+            },
+        )
+        .unwrap_or_default()
+        .into_iter()
+        .map(|raw| FiringShape {
+            shape: PathId(raw.shape),
+            weight: raw.weight,
+            pose: (raw.pose != 0).then_some(PathId(raw.pose)),
+            offset: raw.offset,
+        })
+        .collect()
     }
 
     fn points_along(

@@ -2211,8 +2211,11 @@ typedef enum ovrig_sculpt_target_t {
     OVRIG_SCULPT_WEIGHTS = 1,
     /* The weight influence `index` of the skin mover `prim` has. */
     OVRIG_SCULPT_INFLUENCE = 2,
-    /* One sample of a blend shape `prim`. Not there yet: opening one is
-     * refused with OVRIG_UNIMPLEMENTED. */
+    /* The blend shape sample `node`, by where it has the points of the mesh
+     * `prim` in the pose shown. The values are those points; what they need
+     * of the sample is worked out when a stroke lands. The pose is the scene
+     * time and the overrides then set, and an object is of one: in another
+     * it is to be opened anew. */
     OVRIG_SCULPT_SHAPE = 3
 } ovrig_sculpt_target_t;
 
@@ -2220,7 +2223,7 @@ typedef struct ovrig_sculpt_desc {
     uint32_t abi_version; /* OVRIG_ABI_VERSION */
     ovrig_sculpt_target_t target;
     ovrig_path_id_t prim;
-    ovrig_path_id_t node; /* OVRIG_SCULPT_WEIGHTS */
+    ovrig_path_id_t node; /* OVRIG_SCULPT_WEIGHTS, OVRIG_SCULPT_SHAPE */
     uint32_t index;       /* OVRIG_SCULPT_INFLUENCE */
     double time;          /* OVRIG_SCULPT_POINTS: the sample worked on; NaN
                              for the default value */
@@ -2228,7 +2231,7 @@ typedef struct ovrig_sculpt_desc {
 
 /* Reads the target, and the mesh as the newest pose has it. What it cannot
  * open it says why: a prim that is no mesh or mover, a weight that is
- * computed, a table that does not fit its mesh. */
+ * computed, a table that does not fit its mesh, a prim that is no sample. */
 OVRIG_API ovrig_status_t ovrig_scene_sculpt_open(
     ovrig_scene_t *scene, const ovrig_sculpt_desc_t *desc,
     ovrig_sculpt_t **out_sculpt);
@@ -2240,7 +2243,10 @@ typedef enum ovrig_sculpt_state_t {
     OVRIG_SCULPT_REFUSED = 2 /* the mesh is none a brush can work on */
 } ovrig_sculpt_state_t;
 
-/* Builds the connectivity and the index over the faces. */
+/* Builds the connectivity and the index over the faces, and for a shape finds
+ * how each point follows it in the pose, which evaluates the rig on a stage
+ * of its own and the first time compiles it there. Refused for a shape that
+ * does not reach the mesh in the pose. An edit waits for as long. */
 OVRIG_API ovrig_status_t ovrig_sculpt_prepare(ovrig_sculpt_t *sculpt);
 /* `out_reason` is borrowed, and empty unless it is refused. */
 OVRIG_API ovrig_status_t
@@ -2258,6 +2264,23 @@ typedef struct ovrig_sculpt_info_t {
 
 OVRIG_API ovrig_status_t ovrig_sculpt_info(const ovrig_sculpt_t *sculpt,
                                            ovrig_sculpt_info_t *out_info);
+
+/* How a shape reaches its mesh in the pose. The points are ascending and
+ * borrowed for as long as the object is open. */
+typedef struct ovrig_sculpt_pose_t {
+    float effect; /* the part of an offset the mesh shows, at the median */
+    uint32_t singular_count;
+    const uint32_t *singular; /* points no offset takes where a brush does */
+    const uint32_t *limited;  /* points that may stay short of the brush: all
+                                 the way would take an offset out of all
+                                 proportion */
+    uint32_t limited_count;
+    double seconds; /* it took to find out */
+} ovrig_sculpt_pose_t;
+
+/* OVRIG_SCULPT_SHAPE alone. */
+OVRIG_API ovrig_status_t ovrig_sculpt_pose(const ovrig_sculpt_t *sculpt,
+                                           ovrig_sculpt_pose_t *out_pose);
 /* The values as they now are, a stroke under way included, borrowed until
  * the next call that changes them: the points in the mesh's own space as
  * they are shown, or a weight a point. */
@@ -2347,6 +2370,11 @@ typedef enum ovrig_brush_kind_t {
     OVRIG_BRUSH_SMOOTH_POINTS = 17,
     OVRIG_BRUSH_RELAX = 18,
     OVRIG_BRUSH_SHARPEN_POINTS = 19,
+    /* OVRIG_SCULPT_SHAPE alone: these work on how far the shape has the
+     * points from where they are without it. */
+    OVRIG_BRUSH_ERASE_DELTA = 20,
+    OVRIG_BRUSH_SMOOTH_DELTA = 21,
+    OVRIG_BRUSH_AMPLIFY_DELTA = 22,
     OVRIG_BRUSH_ADD = 64,
     OVRIG_BRUSH_SUBTRACT = 65,
     OVRIG_BRUSH_REPLACE = 66,
@@ -2450,6 +2478,8 @@ typedef struct ovrig_stroke_t {
     const float *row_weights_after;
     const uint32_t *locks; /* the brush's */
     uint32_t lock_count;
+    uint64_t pose; /* OVRIG_SCULPT_SHAPE: which it was made in, for the scene
+                      it is of; otherwise 0 */
 } ovrig_stroke_t;
 
 /* Whether a stroke can be mirrored, as ovrig_brush_t.mirror counts axes
@@ -2495,7 +2525,8 @@ OVRIG_API ovrig_status_t ovrig_sculpt_keep(ovrig_sculpt_t *sculpt);
 
 /* Queues a stroke's landing: one op of an ordinary edit, undone with it.
  * Where the stage still has what the stroke began from it is given what the
- * stroke made, and elsewhere what the stroke added. Refused at commit when
+ * stroke made, and elsewhere what the stroke added; a shape is always given
+ * what the stroke added, in the pose it was made in. Refused at commit when
  * the target is gone or its mesh has other points. The arrays are copied. */
 OVRIG_API ovrig_status_t ovrig_edit_sculpt(ovrig_edit_t *edit,
                                            const ovrig_stroke_t *stroke);
@@ -2509,10 +2540,17 @@ typedef struct ovrig_sculpt_result_t {
     double max_error; /* the most a value on the stage is from what it was
                          to be */
     ovrig_str_t reason; /* why it was refused; empty when it landed */
+    /* OVRIG_SCULPT_SHAPE: points that stay short of where the stroke had
+     * them, ascending, whose error is not in max_error. */
+    const uint32_t *unreached;
+    uint32_t unreached_count;
+    /* OVRIG_SCULPT_SHAPE: the farthest a point the stroke left alone moved
+     * with the others, as a mover after the shape may have it. */
+    double spill;
 } ovrig_sculpt_result_t;
 
-/* OVRIG_NOT_FOUND before any. The reason is borrowed until the next
- * commit. */
+/* OVRIG_NOT_FOUND before any. The reason and the points are borrowed until
+ * the next commit. */
 OVRIG_API ovrig_status_t ovrig_scene_sculpt_result(
     ovrig_scene_t *scene, ovrig_sculpt_result_t *out_result);
 
@@ -2527,6 +2565,53 @@ OVRIG_API ovrig_status_t ovrig_scene_sculpt_result(
 OVRIG_API ovrig_status_t ovrig_scene_sculpt_sync(ovrig_scene_t *scene,
                                                  ovrig_sculpt_t *sculpt,
                                                  uint32_t *out_changed);
+
+/* The blend shape mover that runs first on a mesh; OVRIG_NOT_FOUND with
+ * none. */
+OVRIG_API ovrig_status_t ovrig_scene_shape_mover(ovrig_scene_t *scene,
+                                                 ovrig_path_id_t mesh,
+                                                 ovrig_path_id_t *out_mover);
+
+typedef struct ovrig_shape_sample_t {
+    ovrig_path_id_t prim; /* what OVRIG_SCULPT_SHAPE is opened on */
+    float activation;     /* the weight at which it is the whole shape */
+} ovrig_shape_sample_t;
+
+typedef struct ovrig_shape_t {
+    ovrig_path_id_t prim;
+    ovrig_path_id_t weight_attr;
+    ovrig_path_id_t driver; /* the prim its weight is connected to, a pose
+                               for one; invalid with none */
+    const ovrig_path_id_t *combined; /* the shapes its weight is made of */
+    const ovrig_shape_sample_t *samples; /* by activation */
+    uint32_t combined_count;
+    uint32_t sample_count;
+    float weight; /* in the pose shown */
+} ovrig_shape_t;
+
+/* The shapes of a blend shape mover, in its order, borrowed until the next
+ * call. */
+OVRIG_API ovrig_status_t ovrig_scene_shapes(ovrig_scene_t *scene,
+                                            ovrig_path_id_t mover,
+                                            ovrig_shape_t *out_shapes,
+                                            uint32_t capacity,
+                                            uint32_t *out_count);
+
+typedef struct ovrig_firing_shape_t {
+    ovrig_path_id_t shape;
+    ovrig_path_id_t pose; /* the RigExecPose that drives it; invalid with
+                             none, as for one other shapes make up */
+    float weight;
+    float offset; /* the longest it adds on the points asked about, before
+                     what moves them after it */
+} ovrig_firing_shape_t;
+
+/* The shapes that are on for a mesh in the pose shown, heaviest first: with
+ * points, those that move one of them. */
+OVRIG_API ovrig_status_t ovrig_scene_firing(
+    ovrig_scene_t *scene, ovrig_path_id_t mesh, const uint32_t *points,
+    uint32_t point_count, ovrig_firing_shape_t *out_shapes, uint32_t capacity,
+    uint32_t *out_count);
 
 /* ---- Change notices ---------------------------------------------------- */
 

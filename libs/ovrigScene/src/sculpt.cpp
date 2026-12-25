@@ -113,6 +113,9 @@ struct ovrig_sculpt {
     std::vector<RrVec3f> heldFrom;
     std::vector<float> heldTo; // as authored
 
+    // OVRIG_SCULPT_SHAPE: how the sample answers in the pose.
+    rigExec::RigExecPosedMeasure measured;
+
     rigExec::RigExecPointStroke points;
     rigExec::RigExecWeightStroke weights;
     bool normalise = false;
@@ -140,7 +143,8 @@ struct ovrig_sculpt {
 
     bool OfPoints() const
     {
-        return desc.target == OVRIG_SCULPT_POINTS;
+        return desc.target == OVRIG_SCULPT_POINTS ||
+               desc.target == OVRIG_SCULPT_SHAPE;
     }
     bool Ready() const
     {
@@ -466,6 +470,10 @@ SyncSculpt(ovrig_sculpt_t *sculpt, SculptSource source, uint32_t *out_changed)
         return SceneFail(OVRIG_NOT_FOUND,
                          std::string(call) + ": the mesh has other faces");
     }
+    if (source.pose != have.pose) {
+        return SceneFail(OVRIG_NOT_FOUND,
+                         std::string(call) + ": the rig is in another pose");
+    }
     const bool influence = sculpt->desc.target == OVRIG_SCULPT_INFLUENCE;
     if (influence && source.influenceCount != have.influenceCount) {
         return SceneFail(OVRIG_NOT_FOUND,
@@ -583,6 +591,18 @@ ovrig_sculpt_prepare(ovrig_sculpt_t *sculpt)
     const ovrig::SculptSource &source = sculpt->source;
     const rigExec::RigExecRangeRunner ranges = RunRanges;
     std::string why;
+    if (source.pose) {
+        // Held until it is read: a stroke that lands may stand it elsewhere.
+        const ovrig::LayerLock lock;
+        ovrig::PosedSample &sample = *source.pose->sample;
+        if (!sample.Stand(source.pose->pose, &why)) {
+            return refuse("the shape cannot be sculpted in this pose: " + why);
+        }
+        if (sample.Points().size() != source.shown.size()) {
+            return refuse("the rig gives the mesh other points");
+        }
+        sculpt->measured = sample.Measured();
+    }
     const auto topology = rigExec::RigExecSculptTopology::Create(
         source.shown.size(), source.counts.cdata(), source.counts.size(),
         source.indices.cdata(), source.indices.size(), &why, source.leftHanded,
@@ -658,6 +678,28 @@ ovrig_sculpt_info(const ovrig_sculpt_t *sculpt, ovrig_sculpt_info_t *out_info)
         out_info->bounds_min[k] = low[k];
         out_info->bounds_max[k] = high[k];
     }
+    return OVRIG_OK;
+}
+
+ovrig_status_t
+ovrig_sculpt_pose(const ovrig_sculpt_t *sculpt, ovrig_sculpt_pose_t *out_pose)
+{
+    const char *const call = "ovrig_sculpt_pose";
+    if (const ovrig_status_t s = NeedReady(sculpt, out_pose, call)) {
+        return s;
+    }
+    if (sculpt->desc.target != OVRIG_SCULPT_SHAPE) {
+        return SceneFail(OVRIG_UNAVAILABLE,
+                         std::string(call) + ": it is of no shape");
+    }
+    const rigExec::RigExecPosedMeasure &measured = sculpt->measured;
+    *out_pose = {};
+    out_pose->effect = measured.effect;
+    out_pose->singular_count = uint32_t(measured.singular.size());
+    out_pose->singular = AsIndices(measured.singular.data());
+    out_pose->limited = AsIndices(measured.limited.data());
+    out_pose->limited_count = uint32_t(measured.limited.size());
+    out_pose->seconds = measured.seconds;
     return OVRIG_OK;
 }
 
@@ -934,8 +976,12 @@ ovrig_sculpt_begin(ovrig_sculpt_t *sculpt, const ovrig_brush_t *brush)
     }
     if (sculpt->OfPoints()) {
         if (brush->kind < OVRIG_BRUSH_GRAB ||
-            brush->kind > OVRIG_BRUSH_SHARPEN_POINTS) {
+            brush->kind > OVRIG_BRUSH_AMPLIFY_DELTA) {
             return refuse("not a brush of points");
+        }
+        if (brush->kind >= OVRIG_BRUSH_ERASE_DELTA &&
+            sculpt->source.base.size() != sculpt->source.shown.size()) {
+            return refuse("this brush works on the offsets of a blend shape");
         }
         rigExec::RigExecPointBrush with;
         with.kind = PointKind(brush->kind);
@@ -945,6 +991,9 @@ ovrig_sculpt_begin(ovrig_sculpt_t *sculpt, const ovrig_brush_t *brush)
         with.planeOffset = brush->plane_offset;
         rigExec::RigExecPointStrokeInputs reads;
         reads.mirror = across ? across->map : nullptr;
+        if (!sculpt->source.base.empty()) {
+            reads.base = AsKernel(sculpt->source.base);
+        }
         return sculpt->points.Begin(sculpt->surface.get(), with, reads, &why)
                    ? OVRIG_OK
                    : refuse(why);
@@ -1118,6 +1167,7 @@ ovrig_sculpt_end(ovrig_sculpt_t *sculpt, ovrig_stroke_t *out_stroke,
     }
     *out_stroke = rows;
     out_stroke->target = sculpt->desc;
+    out_stroke->pose = sculpt->source.pose ? sculpt->source.pose->id : 0;
     out_stroke->point_count = uint32_t(sculpt->surface->PointCount());
     out_stroke->indices = sculpt->outIndices.data();
     out_stroke->before = sculpt->outBefore.data();

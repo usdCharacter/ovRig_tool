@@ -7,8 +7,8 @@ use crate::sculpt::Sculpt;
 use ovrig_types::math::{self, Vec3};
 use ovrig_types::{
     Brush, BrushDistance, BrushKind, BrushSample, Error, MeshHit, MeshTopology, PathId, Result,
-    SculptChange, SculptHit, SculptInfo, SculptMirror, SculptStroke, SculptTarget, SkinRows,
-    Status, StrokeRows, SurfaceReach,
+    SculptChange, SculptHit, SculptInfo, SculptMirror, SculptPose, SculptStroke, SculptTarget,
+    SkinRows, Status, StrokeRows, SurfaceReach,
 };
 use std::any::Any;
 use std::sync::{Arc, Mutex};
@@ -134,6 +134,11 @@ pub(crate) struct NullSculpt {
     pub(crate) skin: Option<Table>,
     /// A demo mesh: a ribbon along x, under every ray or none.
     pub(crate) under: Option<Under>,
+    /// A shape: its weight, the mesh without it, and the time and the
+    /// overrides it was opened in.
+    pub(crate) weight: Option<f32>,
+    pub(crate) base: Vec<f32>,
+    pub(crate) pose: (f64, Vec<(PathId, Vec<f64>)>),
     pub(crate) ready: bool,
     stroke: Option<Stroke>,
     held: Vec<(u32, [f32; 3])>,
@@ -161,6 +166,9 @@ impl NullSculpt {
             field: Vec::new(),
             skin: None,
             under: None,
+            weight: None,
+            base: Vec::new(),
+            pose: Default::default(),
             ready: false,
             stroke: None,
             held: Vec::new(),
@@ -192,7 +200,10 @@ impl NullSculpt {
     }
 
     fn of_points(&self) -> bool {
-        matches!(self.target, SculptTarget::Points { .. })
+        matches!(
+            self.target,
+            SculptTarget::Points { .. } | SculptTarget::Shape { .. }
+        )
     }
 
     fn place(&self, i: u32) -> [f32; 3] {
@@ -274,6 +285,9 @@ impl NullSculpt {
                     let to = if brush.kind == BrushKind::Inflate {
                         let by = 0.25 * brush.radius * brush.strength * brush.spacing * w * sign;
                         [0, 1, 2].map(|k| p[k] + normal[k] as f32 * by)
+                    } else if brush.kind == BrushKind::EraseDelta {
+                        let base = &self.base[*i as usize * 3..][..3];
+                        [0, 1, 2].map(|k| p[k] + (base[k] - p[k]) * w * brush.strength)
                     } else {
                         let n = beside.len().max(1) as f32;
                         let sum = |k: usize| beside.iter().map(|j| self.place(*j)[k]).sum::<f32>();
@@ -385,6 +399,9 @@ impl Sculpt for NullSculpt {
     }
 
     fn prepare(&mut self) -> Result<()> {
+        if self.weight.is_some_and(|weight| weight <= 0.0) {
+            return Err(refused("the shape is off in this pose"));
+        }
         self.ready = true;
         Ok(())
     }
@@ -405,6 +422,13 @@ impl Sculpt for NullSculpt {
             deformed: false,
             bounds,
         }
+    }
+
+    fn pose(&self) -> Option<SculptPose> {
+        self.weight.map(|effect| SculptPose {
+            effect,
+            ..SculptPose::default()
+        })
     }
 
     fn values(&self) -> &[f32] {
@@ -535,7 +559,7 @@ impl Sculpt for NullSculpt {
             matches!(
                 brush.kind,
                 BrushKind::Grab | BrushKind::Inflate | BrushKind::SmoothPoints
-            )
+            ) || brush.kind == BrushKind::EraseDelta && !self.base.is_empty()
         } else {
             matches!(
                 brush.kind,
@@ -631,6 +655,7 @@ impl Sculpt for NullSculpt {
             rows: None,
             dabs: stroke.dabs,
             seconds: 0.0,
+            pose: 0,
         };
         let now = self.values();
         for (i, (was, is)) in stroke
