@@ -782,10 +782,10 @@ impl Strip {
             (Some(why), _) => why.to_string(),
             (_, false) => "no shape yet".to_string(),
             _ if shape.before => "before".to_string(),
-            _ if shape.held => format!("{:.2}, held on", shape.weight),
+            _ if shape.held => format!("{}, held on", weight_said(shape.weight)),
             _ => match several {
-                Some(s) => format!("{:.2} on, into {:.2}", shape.weight, s.activation),
-                None => format!("{:.2} on", shape.weight),
+                Some(s) => format!("{} on, into {:.2}", weight_said(shape.weight), s.activation),
+                None => format!("{} on", weight_said(shape.weight)),
             },
         };
         let colour = if refused.is_some() && !waits {
@@ -998,8 +998,19 @@ fn wheel_place(stage: &Stage, subject: &Subject<'_>) -> Vec2 {
     Vec2::new(x, y)
 }
 
+/// How far a shape is on, in words: a driver's rounding is no `-0.00`.
+pub fn weight_said(weight: f32) -> String {
+    format!("{:.2}", (weight * 100.0).round() / 100.0 + 0.0)
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn nothing_is_not_said_to_be_less_than_nothing() {
+        let said = [-1e-9, -0.0, 0.966, -0.2].map(super::weight_said);
+        assert_eq!(said, ["0.00", "0.00", "0.97", "-0.20"]);
+    }
+
     use super::super::testing::{stage, stages, strongest, touch, FINGER, PANES, PEN};
     use super::*;
 

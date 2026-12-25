@@ -17,6 +17,7 @@ use crate::control_wires::pose_stamp;
 use crate::mesh_in_hand::HandState;
 use crate::ToolContext;
 use ovrig_core::{Command, LivePoints, Session, Transaction};
+use ovrig_overlay::studio::strip::weight_said;
 use ovrig_types::math::{self, Vec3};
 use ovrig_types::{
     Brush, Matrix4, PathId, Result, SculptResult, SculptTarget, Shape, ShapeSample, Vec2, IDENTITY,
@@ -230,7 +231,7 @@ impl Sculpt {
         let little = self.of.as_ref().filter(|of| of.shape.weight < LEAST);
         if let Some(of) = little.filter(|_| !ctx.session.landing) {
             let weight = of.shape.weight;
-            self.refused = Some(format!("{weight:.2} on: too little to sculpt"));
+            self.refused = Some(format!("{} on: too little to sculpt", weight_said(weight)));
         } else if self.of.is_none() || stands || at_once {
             let target = self.target(ctx.session);
             self.pen.hand.sync(ctx.scene, ctx.session);
@@ -277,7 +278,8 @@ impl Sculpt {
         let (name, weight) = (&of.shape.name, of.shape.weight);
         if weight < LEAST {
             return Some(Began::TooLittle(format!(
-                "{name} is at {weight:.2} here: too little to sculpt"
+                "{name} is at {} here: too little to sculpt",
+                weight_said(weight)
             )));
         }
         None
