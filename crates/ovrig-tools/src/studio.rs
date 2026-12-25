@@ -1603,7 +1603,9 @@ impl Studio {
                 .paint()
                 .and_then(Paint::joint)
                 .is_some_and(|j| j.locked);
-            let tone = if self.refused || locked || work.refused().is_some() {
+            // As long as it says why.
+            let refused = self.refused && self.notice.why().is_some();
+            let tone = if refused || locked || work.refused().is_some() {
                 Tone::Refused
             } else {
                 self.hold.tone(kind)

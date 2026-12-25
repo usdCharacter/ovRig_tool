@@ -923,7 +923,8 @@ impl App {
                     if matches!(step, Step::Undo | Step::Redo)
                         && error.status == Status::NotFound => {}
                 Err(error) => {
-                    self.session.turned_down(&step, &label, &error.message);
+                    let why = notice_text(&error.message);
+                    self.session.turned_down(&step, &label, &why);
                     self.note(&format!("{label}: {error}"));
                     self.commits.refused += 1;
                 }
@@ -999,7 +1000,9 @@ impl App {
         // One a tool has up is about what the hand is on: this goes under
         // it, and not at all where it says the same.
         let above = self.session.notice.as_ref();
-        if above.is_some_and(|(_, said)| said.contains(text.as_str())) {
+        if above
+            .is_some_and(|(_, said)| said.contains(text.as_str()) || text.contains(said.as_str()))
+        {
             self.notice = None;
             return;
         }
@@ -4183,8 +4186,10 @@ mod tests {
         assert!(!drawn.is_empty());
         assert!(drawn.iter().all(|b| b[1] >= theirs.max.y), "{drawn:?}");
         app.session.notice = Some((theirs, "The layer is locked".into()));
-        app.note("The layer is locked");
-        assert!(boxes(&mut app).is_empty() && app.notice().is_none());
+        for said in ["The layer is locked", "Rename it: The layer is locked"] {
+            app.note(said);
+            assert!(boxes(&mut app).is_empty() && app.notice().is_none());
+        }
     }
 
     #[test]
