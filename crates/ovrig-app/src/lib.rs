@@ -3103,6 +3103,8 @@ mod tests {
             app.command(&format!("studio.shape.{edit}")).unwrap();
             app.frame(app.clock + 0.016, 0.016).unwrap();
             assert!(app.busy());
+            // The drag before this one was the gizmo's.
+            app.session.over_handle = true;
             stroke(&mut app, true);
             assert!(!app.held.is_empty(), "{edit}: it waits");
             app.lag = Default::default();

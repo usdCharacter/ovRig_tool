@@ -684,14 +684,15 @@ impl Host {
             scene,
             view,
         };
-        for tool in self
-            .tools
-            .iter_mut()
+        let mut tools: Vec<_> = (self.tools.iter_mut())
             .filter(|t| active.tools.contains(&t.info().id))
-        {
-            if tool.grabs(&mut ctx, at) {
-                return false;
-            }
+            .collect();
+        // Asked anew: what the session has is of the last drag that began.
+        ctx.session.over_handle = tools.iter_mut().any(|t| t.grabs(&mut ctx, at));
+        if ctx.session.over_handle {
+            return false;
+        }
+        for tool in tools {
             if tool.not_yet(&mut ctx, gesture) {
                 return true;
             }
