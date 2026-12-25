@@ -8,7 +8,7 @@
 use ovrig_types::math::Vec3;
 use ovrig_types::{
     Brush, BrushDistance, BrushSample, Error, Result, SculptChange, SculptHit, SculptInfo,
-    SculptMirror, SculptStroke, SculptTarget, SkinRows, Status, SurfaceReach,
+    SculptMirror, SculptPose, SculptStroke, SculptTarget, SkinRows, Status, SurfaceReach,
 };
 use std::any::Any;
 use std::thread::JoinHandle;
@@ -25,6 +25,9 @@ pub trait Sculpt: Send {
     /// What the mesh is. The calls from here on are refused or empty
     /// before it is prepared.
     fn info(&self) -> SculptInfo;
+
+    /// A shape: how it reaches the mesh in the pose.
+    fn pose(&self) -> Option<SculptPose>;
 
     /// Its values as they now are, a stroke under way included: the points
     /// in the mesh's own space as they are shown, or a weight a point.

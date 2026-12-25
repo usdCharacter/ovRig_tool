@@ -1004,8 +1004,7 @@ one needs the scene; every other call works on what it copied, on any one
 thread, so a stroke begins, draws and ends while a commit has the scene. What
 grows with the mesh is done in `ovrig_sculpt_prepare`, on a worker
 (`ovrig_scene::InHand`). A target is a kind and a path: points, a painted
-layer, or an influence of a skin. A blendshape's sample is declared and
-answers `OVRIG_UNIMPLEMENTED` until usdRig can write one.
+layer, an influence of a skin, or a blend shape's sample.
 
 A stroke takes the samples since the last frame in one call
 (`ovrig_sculpt_dab`) and answers with the points it changed. Ending it gives
@@ -1031,6 +1030,30 @@ what they are called; ovRig gives it the rests, composed by usdRig's
 `RigExecAuthoredGuideRestSpace` and carried into the mesh's space, and decides
 no pair. `Sculpt::mirrored` says before a stroke whether the mesh and the
 influence have another side, and how many points have none.
+
+A blend shape's sample is in hand by where it has the mesh in the pose shown:
+the brush works on the posed points and the values are those. usdRig finds how
+each point of the pose follows an offset of the sample
+(`rigExec/api/posedShape.h`), on a private stage over the same layers and
+with a rig of its own. `ovrig_sculpt_prepare` does that, so a pose costs the
+drawing thread nothing but one evaluation without the shape, which the brushes
+that erase and even out offsets go by. The pose is the scene time and the
+overrides the rig then has. In another one `sculpt_sync` has the sample opened
+anew, and `MeshInHand::state` says it is being prepared; a stroke is refused
+for as long. A stroke carries the pose it was made in, and its landing there
+has usdRig correct the offsets until the rig shows what the brush made, then
+add them (`rigExecAuthoring/shapeAuthoring.h`). `SculptResult` says which points
+stay short of it. The undo step is the fields the edit changed, which moves
+values and rebuilds nothing.
+
+The private stage reads the layers an edit writes, which must not be at the
+same time. Layers belong to the process, and so does the lock that keeps the
+two apart (`ovrig::LayerLock` in `libs/ovrigScene/src/shapes.h`): everything here
+that writes a layer holds it, so a commit waits on its own thread while a shape
+is prepared, and what a live session sent waits for a later frame.
+
+`Scene::shapes` lists a mesh's shapes with their weights in the pose, and
+`Scene::firing` those that are on, for some points or all of them.
 
 A stroke is laid once a frame. The weights tool lays for about 8 ms of it
 (`MeshInHand::lay_some`) and leaves the samples a wide brush on a dense mesh
@@ -1065,6 +1088,11 @@ median of the frames that changed something:
 | 100,489 points | pulling points | 11,000 | 4 ms |
 | the biped's body, 26,276 points | a joint's weight | 170 | 3 to 4 ms |
 | the biped's body, 26,276 points | pulling points | 6,500 | 4.5 to 6 ms |
+
+A shape on 100,489 points, through the C ABI alone (`testOvrigSculpt` with a
+second argument), in milliseconds: opening it in a pose 4 to 7, preparing it on
+a worker 80 to 130, a dab of 5,000 points along the surface 2 to 2.6, ending a
+stroke of 11,000 points 2, and landing it 10 to 15.
 
 A hand that crosses the 100,489 points in a few frames, four long samples in
 each, has a worst frame of 22 to 26 ms on the same path, against 35 ms laid

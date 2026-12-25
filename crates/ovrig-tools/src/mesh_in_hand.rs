@@ -28,6 +28,19 @@ const LAYING: Duration = Duration::from_millis(8);
 #[cfg(test)]
 thread_local!(pub static HURRIED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
 
+/// How far a mesh in hand is, for a panel to say.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HandState<'a> {
+    /// No mesh.
+    Empty,
+    /// A worker has it. A stroke on a shape is refused for as long.
+    Preparing,
+    /// A stroke can begin.
+    Ready,
+    /// It cannot be worked on, and why.
+    Refused(&'a str),
+}
+
 /// A mesh in a tool's hand.
 #[derive(Debug, Default)]
 pub struct MeshInHand {
@@ -126,11 +139,16 @@ impl MeshInHand {
         if !self.behind || self.stroking || session.unsettled() {
             return None;
         }
+        // What was refused may be otherwise now, a shape that was off for one.
+        if self.hand.as_ref()?.refused().is_some() {
+            self.hand = None;
+            return None;
+        }
         let sculpt = self.hand.as_mut()?.ready()?;
         self.behind = false;
         let news = scene.sculpt_sync(sculpt);
         if news.is_err() {
-            // Gone, or another mesh by now: it is opened anew.
+            // Gone, or another mesh or pose by now: it is opened anew.
             self.hand = None;
         }
         news.ok()
@@ -139,6 +157,21 @@ impl MeshInHand {
     /// The mesh, once it is ready.
     pub fn ready(&mut self) -> Option<&mut dyn Sculpt> {
         self.hand.as_mut()?.ready()
+    }
+
+    /// How far it is.
+    pub fn state(&mut self) -> HandState<'_> {
+        if self.ready().is_some() {
+            return HandState::Ready;
+        }
+        match (&self.hand, &self.refused) {
+            (Some(hand), _) => match hand.refused() {
+                Some(why) => HandState::Refused(why),
+                None => HandState::Preparing,
+            },
+            (None, Some((_, error))) => HandState::Refused(&error.message),
+            (None, None) => HandState::Empty,
+        }
     }
 
     /// The mesh, if [`MeshInHand::ready`] has found it so.
@@ -179,8 +212,16 @@ impl MeshInHand {
             .then_some(hit)
     }
 
-    /// Begins a stroke.
+    /// Begins a stroke. A mesh is waited for if a worker still has it, and a
+    /// shape is not: that may take as long as the rig takes to compile.
     pub fn begin(&mut self, brush: &Brush) -> Result<()> {
+        let shape = |hand: &InHand| matches!(hand.target(), SculptTarget::Shape { .. });
+        if self.hand.as_ref().is_some_and(shape) && self.state() == HandState::Preparing {
+            return Err(Error::new(
+                Status::Pending,
+                "The shape is still being prepared in this pose",
+            ));
+        }
         self.samples.clear();
         self.clock = 0.0;
         self.wait()?.begin(brush)?;
@@ -288,6 +329,40 @@ mod tests {
     use ovrig_core::{Command, Transaction};
     use ovrig_scene::NullScene;
     use ovrig_types::BrushKind;
+
+    #[test]
+    fn a_shape_follows_the_pose_and_says_what_it_waits_for() {
+        let mut scene = NullScene::new();
+        let mesh = scene.path_id("/Model/Body").unwrap();
+        let session = Session::new(scene.time_range());
+        let mover = scene.shape_mover(mesh).unwrap();
+        let shape = scene.shapes(mover).remove(0);
+        let sample = shape.samples[0].prim;
+        let target = Some(SculptTarget::Shape { mesh, sample });
+        let mut hand = MeshInHand::default();
+        assert_eq!(hand.state(), HandState::Empty);
+        hand.aim(&mut scene, &session, target);
+        hand.wait().unwrap();
+        assert_eq!(hand.state(), HandState::Ready);
+        // Off: opened anew, and refused.
+        let mut turn = |hand: &mut MeshInHand, weight: f64| {
+            let held = [(shape.weight_attr, vec![weight])];
+            scene.set_overrides(&held).unwrap();
+            hand.stage_moved();
+            assert_eq!(hand.sync(&mut scene, &session), None);
+            assert_eq!(hand.state(), HandState::Empty);
+            hand.aim(&mut scene, &session, target);
+            let _ = hand.wait();
+        };
+        turn(&mut hand, 0.0);
+        assert!(matches!(hand.state(), HandState::Refused(_)));
+        let brush = Brush::new(BrushKind::Grab, 2.0);
+        assert!(hand.begin(&brush).is_err());
+        // On again.
+        turn(&mut hand, 1.0);
+        assert_eq!(hand.state(), HandState::Ready);
+        hand.begin(&brush).unwrap();
+    }
 
     #[test]
     fn what_a_frame_has_no_time_for_goes_on_in_the_next_and_changes_nothing() {

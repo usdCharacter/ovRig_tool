@@ -7,10 +7,13 @@
 
 #include "ovrig/scene.h"
 
+#include "shapes.h"
+
 #include "pxr/base/gf/matrix4d.h"
 #include "pxr/base/vt/array.h"
 
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -31,7 +34,11 @@ struct SculptSource {
     VtVec3fArray shown;
     GfMatrix4d toWorld{1.0};
     // OVRIG_SCULPT_POINTS: as authored at the target's time.
+    // OVRIG_SCULPT_SHAPE: as shown, and the sample in the pose.
     VtVec3fArray authored;
+    std::shared_ptr<const SculptPose> pose;
+    // And the pose without the shape, or empty.
+    VtVec3fArray base;
     // OVRIG_SCULPT_WEIGHTS: a weight a point.
     std::vector<float> field;
     // OVRIG_SCULPT_INFLUENCE: the mover's table.

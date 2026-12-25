@@ -120,6 +120,102 @@ SheetRig(int n)
     return out.str();
 }
 
+// A strip along x that a joint at x = 3 bends a quarter about z, so that its
+// far half stands along y. The bend drives the shape Bend, which is empty;
+// the shape Bump has one point and is half on.
+std::string
+ShapeRig(int along, int across)
+{
+    std::ostringstream points, counts, indices, joints, weights;
+    for (int i = 0; i < along; ++i) {
+        for (int k = 0; k < across; ++k) {
+            const double x = 6.0 * i / (along - 1);
+            const double w = std::min(1.0, std::max(0.0, x - 2.5));
+            points << "(" << x << ",0," << 2.0 * k / (across - 1) << "),";
+            joints << "0,1,";
+            weights << 1.0 - w << "," << w << ",";
+        }
+    }
+    for (int i = 0; i + 1 < along; ++i) {
+        for (int k = 0; k + 1 < across; ++k) {
+            const int a = i * across + k;
+            counts << "4,";
+            indices << a << "," << a + 1 << "," << a + across + 1 << ","
+                    << a + across << ",";
+        }
+    }
+    const auto at = [](int x) {
+        return "((1,0,0,0),(0,1,0,0),(0,0,1,0),(" + std::to_string(x) +
+               ",0,0,1))";
+    };
+    const std::string mover = "/Asset/Rig/Shapes", mesh = "/Asset/Strip";
+    std::ostringstream out;
+    const auto shape = [&](const char *name, const char *weight,
+                           const char *offsets, const char *of) {
+        const std::string sample = mover + "/" + name + "/Full";
+        out << "def RigExecBlendInput \"" << name << "\"\n{\n    " << weight
+            << "\n    rel rigExec:samples = <" << sample << ">\n"
+            << "    def RigExecBlendSample \"Full\"\n    {\n"
+            << "        float rigExec:activation = 1\n"
+            << "        rel rigExec:blendShape = <" << sample << "/Shape>\n"
+            << "        def BlendShape \"Shape\"\n        {\n"
+            << "            uniform vector3f[] offsets = [" << offsets
+            << "]\n            uniform int[] pointIndices = [" << of
+            << "]\n        }\n    }\n}\n";
+    };
+    out << "#usda 1.0\n(\n    upAxis = \"Y\"\n)\n"
+        << "def Xform \"Asset\"\n{\ndef RigExecRoot \"Rig\"\n{\n"
+        << "def RigExecControl \"Upper\" (prepend apiSchemas = "
+           "[\"RigExecControlAPI\"])\n{\n    matrix4d rest:space = "
+        << at(0)
+        << "\n}\ndef RigExecControl \"Elbow\" (prepend apiSchemas = "
+           "[\"RigExecControlAPI\"])\n{\n    double avars:rz = 90\n"
+        << "    matrix4d rest:space = " << at(3) << "\n}\n"
+        << "def RigExecJoint \"Arm\"\n{\n    matrix4d rest:space = " << at(0)
+        << "\n    def RigExecJoint \"Fore\"\n    {\n"
+        << "        matrix4d rest:space = " << at(3) << "\n    }\n}\n"
+        << "def RigExecFkChain \"Chain\"\n{\n"
+        << "    rel rigExec:controls = [</Asset/Rig/Upper>, "
+           "</Asset/Rig/Elbow>]\n    rel rigExec:joints = [</Asset/Rig/Arm>, "
+           "</Asset/Rig/Arm/Fore>]\n}\n"
+        << "def RigExecSkinMover \"Skin\" (prepend apiSchemas = "
+           "[\"RigExecMoverAPI\"])\n{\n"
+        << "    uniform int rigExec:elementSize = 2\n"
+        << "    rel rigExec:influences = [</Asset/Rig/Arm>, "
+           "</Asset/Rig/Arm/Fore>] (\n        rigExecReadPhase = "
+           "\"final\"\n    )\n"
+        << "    int[] rigExec:jointIndices = [" << joints.str() << "]\n"
+        << "    float[] rigExec:jointWeights = [" << weights.str() << "]\n"
+        << "    rel rigExec:moves = <" << mesh << ".points>\n}\n"
+        << "def RigExecBlendShapeMover \"Shapes\" (prepend apiSchemas = "
+           "[\"RigExecMoverAPI\"])\n{\n"
+        << "    rel rigExec:blendInputs = [<" << mover << "/Bend>, <" << mover
+        << "/Bump>]\n    rel rigExec:moves = <" << mesh << ".points>\n";
+    shape("Bend",
+          "float inputs:weight = 0\n    float inputs:weight.connect = "
+          "</Asset/Rig/Poses/Bent.outputs:weight>",
+          "", "");
+    shape("Bump", "float inputs:weight = 0.5", "(0, 0.5, 0)", "0");
+    const auto pose = [&](const char *name, const char *rotation) {
+        out << "    def RigExecPose \"" << name << "\"\n    {\n"
+            << "        float outputs:weight = 0\n"
+            << "        uniform token rigExec:poseType = \"whole\"\n"
+            << "        quatf rigExec:rotation = " << rotation << "\n"
+            << "        float rigExec:rotationRadius = 2\n"
+            << "        float rigExec:translationRadius = 0\n    }\n";
+    };
+    out << "}\ndef RigExecPoseInterpolator \"Poses\"\n{\n"
+        << "    rel rigExec:driver = </Asset/Rig/Arm/Fore>\n";
+    pose("Neutral", "(1, 0, 0, 0)");
+    pose("Bent", "(0.7071068, 0, 0, 0.7071068)");
+    out << "}\n}\n" // the interpolator and the rig
+        << "def Mesh \"Strip\"\n{\n    int[] faceVertexCounts = ["
+        << counts.str() << "]\n    int[] faceVertexIndices = ["
+        << indices.str() << "]\n    point3f[] points = [" << points.str()
+        << "]\n    uniform token subdivisionScheme = \"none\"\n}\n}\n";
+    return out.str();
+}
+
 ovrig_scene_t *
 Open(const std::string &file)
 {
@@ -265,11 +361,10 @@ CheckOpening(ovrig_scene_t *scene)
 {
     const ovrig_path_id_t plain = Id(scene, "/Plain");
     ovrig_sculpt_t *sculpt = nullptr;
-    ovrig_sculpt_desc_t desc = Target(OVRIG_SCULPT_SHAPE, plain);
-    Check(ovrig_scene_sculpt_open(scene, &desc, &sculpt) ==
-                  OVRIG_UNIMPLEMENTED &&
+    ovrig_sculpt_desc_t desc = Target(OVRIG_SCULPT_SHAPE, plain, plain);
+    Check(ovrig_scene_sculpt_open(scene, &desc, &sculpt) == OVRIG_NOT_FOUND &&
               !sculpt && ovrig_scene_last_error().size > 0,
-          "a blend shape is refused, and said to be");
+          "a prim that is no blend shape's sample is refused");
     desc = Target(OVRIG_SCULPT_POINTS, Id(scene, "/Asset"));
     Check(ovrig_scene_sculpt_open(scene, &desc, &sculpt) == OVRIG_NOT_FOUND,
           "a prim that is no mesh is refused");
@@ -783,6 +878,208 @@ CheckGone(ovrig_scene_t *scene)
 }
 
 double
+Apart(const std::vector<float> &a, const std::vector<float> &b)
+{
+    double most = a.size() == b.size() ? 0.0 : 1e9;
+    for (size_t i = 0; i < std::min(a.size(), b.size()); ++i) {
+        most = std::max(most, double(std::abs(a[i] - b[i])));
+    }
+    return most;
+}
+
+// The elbow, held at an angle over what is authored, or let go.
+void
+Bend(ovrig_scene_t *scene, const double *angle)
+{
+    ovrig_value_override_t held;
+    std::memset(&held, 0, sizeof(held));
+    held.attribute = Id(scene, "/Asset/Rig/Elbow.avars:rz");
+    held.values = angle;
+    held.value_count = 1;
+    Check(ovrig_scene_set_overrides(scene, &held, angle ? 1 : 0) == OVRIG_OK,
+          "the elbow is held");
+}
+
+void
+CheckShapes(const std::string &file)
+{
+    ovrig_scene_t *scene = Open(file);
+    if (!scene) {
+        Check(false, "the strip opens");
+        return;
+    }
+    const ovrig_path_id_t mesh = Id(scene, "/Asset/Strip");
+    const ovrig_path_id_t bend = Id(scene, "/Asset/Rig/Shapes/Bend");
+    const ovrig_path_id_t bump = Id(scene, "/Asset/Rig/Shapes/Bump");
+    const ovrig_path_id_t full = Id(scene, "/Asset/Rig/Shapes/Bend/Full");
+
+    ovrig_path_id_t mover = 0;
+    Check(ovrig_scene_shape_mover(scene, mesh, &mover) == OVRIG_OK &&
+              mover == Id(scene, "/Asset/Rig/Shapes"),
+          "the mesh's shapes are found");
+    ovrig_shape_t shapes[4];
+    uint32_t n = 0;
+    Check(ovrig_scene_shapes(scene, mover, shapes, 4, &n) == OVRIG_OK &&
+              n == 2 && shapes[0].prim == bend && shapes[1].prim == bump &&
+              Near(shapes[0].weight, 1.0) && Near(shapes[1].weight, 0.5) &&
+              shapes[0].driver == Id(scene, "/Asset/Rig/Poses/Bent") &&
+              shapes[1].driver == OVRIG_INVALID_PATH_ID &&
+              shapes[0].weight_attr ==
+                  Id(scene, "/Asset/Rig/Shapes/Bend.inputs:weight") &&
+              shapes[0].sample_count == 1 && shapes[0].samples[0].prim == full &&
+              shapes[0].samples[0].activation == 1.0f,
+          "and listed with their weights in the pose and their samples");
+    ovrig_firing_shape_t firing[4];
+    Check(ovrig_scene_firing(scene, mesh, nullptr, 0, firing, 4, &n) ==
+                  OVRIG_OK &&
+              n == 2 && firing[0].shape == bend &&
+              firing[0].pose == Id(scene, "/Asset/Rig/Poses/Bent") &&
+              firing[1].shape == bump && Near(firing[1].offset, 0.25),
+          "both are on, the heavier first");
+    uint32_t point = 0;
+    Check(ovrig_scene_firing(scene, mesh, &point, 1, firing, 4, &n) ==
+                  OVRIG_OK &&
+              n == 1 && firing[0].shape == bump,
+          "and one of them moves the first point");
+
+    const ovrig_sculpt_desc_t desc = Target(OVRIG_SCULPT_SHAPE, mesh, full);
+    ovrig_sculpt_t *sculpt = Ready(scene, desc);
+    ovrig_sculpt_state_t state = OVRIG_SCULPT_PREPARING;
+    ovrig_str_t why{};
+    ovrig_sculpt_state(sculpt, &state, &why);
+    ovrig_sculpt_pose_t pose;
+    Check(state == OVRIG_SCULPT_READY &&
+              ovrig_sculpt_pose(sculpt, &pose) == OVRIG_OK &&
+              pose.effect > 0.9f && pose.singular_count == 0,
+          "a sample is ready to be sculpted in the pose");
+    const std::vector<float> bent = Values(sculpt);
+    // On the half that stands up.
+    const ovrig_brush_t inflate = Brush(OVRIG_BRUSH_INFLATE, 0.8f);
+    ovrig_stroke_t stroke =
+        Stroke(sculpt, inflate, {At(3, 1.2, 1), At(3, 2, 1)});
+    const std::vector<float> made = Values(sculpt);
+    Check(stroke.count > 10 && Apart(made, bent) > 0.05,
+          "a stroke moves the posed points");
+    Check(Land(scene, stroke) == OVRIG_OK, "it lands");
+    ovrig_sculpt_result_t result = Result(scene);
+    Check(result.touched == stroke.count && result.max_error < 1e-3 &&
+              result.unreached_count == 0 && result.reason.size == 0,
+          "every point of it");
+    uint32_t changed = 0;
+    Check(ovrig_scene_sculpt_sync(scene, sculpt, &changed) == OVRIG_OK &&
+              Apart(Values(sculpt), made) < 1e-3,
+          "the rig has the mesh where the brush had it");
+
+    ovrig_scene_undo(scene);
+    ovrig_scene_sculpt_sync(scene, sculpt, &changed);
+    Check(changed && Apart(Values(sculpt), bent) < 1e-5,
+          "an undo takes it back");
+    ovrig_scene_redo(scene);
+    ovrig_scene_sculpt_sync(scene, sculpt, &changed);
+    Check(Apart(Values(sculpt), made) < 1e-3, "and a redo brings it again");
+
+    // Two more, the second made before the first has landed.
+    const std::vector<ovrig_brush_sample_t> middle = {At(3, 1.5, 1)};
+    const auto keep = [](const ovrig_stroke_t &of) {
+        struct {
+            ovrig_stroke_t stroke;
+            std::vector<uint32_t> points;
+            std::vector<float> before, after;
+        } out{of,
+              {of.indices, of.indices + of.count},
+              {of.before, of.before + 3 * of.count},
+              {of.after, of.after + 3 * of.count}};
+        return out;
+    };
+    auto first = keep(Stroke(sculpt, inflate, middle));
+    auto second = keep(Stroke(sculpt, inflate, middle));
+    const std::vector<float> both = Values(sculpt);
+    for (auto *one : {&first, &second}) {
+        one->stroke.indices = one->points.data();
+        one->stroke.before = one->before.data();
+        one->stroke.after = one->after.data();
+        Check(Land(scene, one->stroke) == OVRIG_OK, "each lands");
+    }
+    ovrig_scene_sculpt_sync(scene, sculpt, &changed);
+    Check(Apart(Values(sculpt), both) < 1e-3, "and both are there");
+
+    // Erased, the mesh is where the pose has it without the shape.
+    ovrig_brush_t erase = Brush(OVRIG_BRUSH_ERASE_DELTA, 50.0f);
+    erase.distance = OVRIG_BRUSH_VOLUME;
+    erase.hardness = 1.0f;
+    std::vector<ovrig_brush_sample_t> hold;
+    for (int i = 0; i < 40; ++i) {
+        hold.push_back(At(3 + 13.0 * (i % 2), 1.5, 1));
+        hold.back().time = i;
+    }
+    stroke = Stroke(sculpt, erase, hold);
+    Check(Apart(Values(sculpt), bent) < 1e-3 && Land(scene, stroke) == OVRIG_OK,
+          "what the shape does can be erased");
+    ovrig_scene_undo(scene);
+    ovrig_scene_sculpt_sync(scene, sculpt, &changed);
+
+    // Another pose is another object; a stroke made in this one lands in it.
+    auto late = keep(Stroke(sculpt, inflate, middle));
+    late.stroke.indices = late.points.data();
+    late.stroke.before = late.before.data();
+    late.stroke.after = late.after.data();
+    const std::vector<float> then = Values(sculpt);
+    const double less = 60;
+    Bend(scene, &less);
+    Check(ovrig_scene_sculpt_sync(scene, sculpt, &changed) == OVRIG_NOT_FOUND,
+          "in another pose it is to be opened anew");
+    // While the new one is being prepared: the one waits for the other.
+    ovrig_sculpt_t *other = nullptr;
+    ovrig_scene_sculpt_open(scene, &desc, &other);
+    std::thread worker([other] { ovrig_sculpt_prepare(other); });
+    Check(Land(scene, late.stroke) == OVRIG_OK,
+          "the stroke lands all the same");
+    worker.join();
+    Check(ovrig_scene_sculpt_sync(scene, other, &changed) == OVRIG_OK &&
+              ovrig_sculpt_pose(other, &pose) == OVRIG_OK &&
+              pose.effect > 0.05f && pose.effect < 0.95f,
+          "with the shape partly on in the new pose");
+    stroke = Stroke(other, inflate, {At(3.6, 1.04, 1)});
+    const std::vector<float> partly = Values(other);
+    Check(stroke.count > 0 && Land(scene, stroke) == OVRIG_OK &&
+              ovrig_scene_sculpt_sync(scene, other, &changed) == OVRIG_OK &&
+              Apart(Values(other), partly) < 1e-3,
+          "a stroke there is as deep as it was made");
+    ovrig_scene_undo(scene);
+    ovrig_sculpt_close(other);
+    Bend(scene, nullptr);
+    Check(ovrig_scene_sculpt_sync(scene, sculpt, &changed) == OVRIG_NOT_FOUND,
+          "back again it is another pose still");
+    ovrig_sculpt_close(sculpt);
+    sculpt = Ready(scene, desc);
+    Check(Apart(Values(sculpt), then) < 1e-3,
+          "and the late stroke is where it was made");
+
+    // The one point no brush of the pose should be asked about.
+    const double none = 0;
+    Bend(scene, &none);
+    other = Ready(scene, desc);
+    ovrig_sculpt_state(other, &state, &why);
+    Check(state == OVRIG_SCULPT_REFUSED && why.size > 0,
+          "a shape that is off is refused with the reason");
+    ovrig_sculpt_close(other);
+    Bend(scene, nullptr);
+
+    stroke = Stroke(sculpt, inflate, middle);
+    ovrig_edit_t *edit = nullptr;
+    ovrig_scene_begin_edit(scene, Str("Delete"), &edit);
+    ovrig_edit_remove_prim(edit, bend);
+    Check(ovrig_edit_commit(edit) == OVRIG_OK, "the shape is deleted");
+    Check(Land(scene, stroke) != OVRIG_OK && Result(scene).reason.size > 0,
+          "its stroke is refused with a reason");
+    ovrig_scene_undo(scene);
+    Check(Land(scene, stroke) == OVRIG_OK,
+          "and lands once the shape is there again");
+    ovrig_scene_close(scene);
+    ovrig_sculpt_close(sculpt);
+}
+
+double
 Ms(std::chrono::steady_clock::time_point since)
 {
     return std::chrono::duration<double, std::milli>(
@@ -862,6 +1159,77 @@ Measure(ovrig_scene_t *scene, int n)
     }
 }
 
+// The same for a shape on a strip of n by n points, with a stroke where the
+// strip stands up.
+void
+MeasureShape(ovrig_scene_t *scene, int n)
+{
+    using Clock = std::chrono::steady_clock;
+    const ovrig_path_id_t mesh = Id(scene, "/Asset/Strip");
+    const ovrig_sculpt_desc_t desc = Target(
+        OVRIG_SCULPT_SHAPE, mesh, Id(scene, "/Asset/Rig/Shapes/Bend/Full"));
+    for (int round = 0; round < 3; ++round) {
+        const double angle = 90 - round;
+        Bend(scene, &angle);
+        ovrig_pose_packet_t packet;
+        ovrig_scene_acquire_pose(scene, &packet);
+        ovrig_scene_release_pose(scene, &packet);
+        ovrig_sculpt_t *sculpt = nullptr;
+        auto t = Clock::now();
+        ovrig_scene_sculpt_open(scene, &desc, &sculpt);
+        const double open = Ms(t);
+        t = Clock::now();
+        std::thread([sculpt] { ovrig_sculpt_prepare(sculpt); }).join();
+        const double prepare = Ms(t);
+        ovrig_sculpt_pose_t pose{};
+        ovrig_sculpt_pose(sculpt, &pose);
+        ovrig_brush_t brush = Brush(OVRIG_BRUSH_INFLATE, 0.44f);
+        brush.strength = 0.2f;
+        t = Clock::now();
+        ovrig_sculpt_begin(sculpt, &brush);
+        const double begin = Ms(t);
+        std::vector<double> dabs;
+        size_t most = 0;
+        for (int i = 0; i < 9; ++i) {
+            const ovrig_brush_sample_t sample = At(3, 1.0 + 0.11 * i, 1);
+            ovrig_sculpt_change_t change;
+            t = Clock::now();
+            ovrig_sculpt_dab(sculpt, &sample, 1, &change);
+            dabs.push_back(Ms(t));
+            most = std::max(most, size_t(change.count));
+        }
+        std::sort(dabs.begin(), dabs.end());
+        ovrig_stroke_t stroke;
+        t = Clock::now();
+        ovrig_sculpt_end(sculpt, &stroke, nullptr);
+        const double end = Ms(t);
+        t = Clock::now();
+        const ovrig_status_t landed = Land(scene, stroke);
+        const double land = Ms(t);
+        const ovrig_sculpt_result_t result = Result(scene);
+        t = Clock::now();
+        ovrig_scene_acquire_pose(scene, &packet);
+        const double evaluate = Ms(t);
+        ovrig_scene_release_pose(scene, &packet);
+        uint32_t changed = 0;
+        t = Clock::now();
+        ovrig_scene_sculpt_sync(scene, sculpt, &changed);
+        const double sync = Ms(t);
+        ovrig_firing_shape_t firing[4];
+        t = Clock::now();
+        ovrig_scene_firing(scene, mesh, nullptr, 0, firing, 4, &changed);
+        std::printf("shape, %d points: open %.2f ms, prepare %.1f (%.1f of it "
+                    "the pose), begin %.3f, a dab of %zu points %.2f (worst "
+                    "%.2f), end %.2f, commit %.1f of %u points (%s, error "
+                    "%.1e), pose %.1f, sync %.2f, firing %.2f\n",
+                    n * n, open, prepare, 1e3 * pose.seconds, begin, most,
+                    dabs[dabs.size() / 2], dabs.back(), end, land, stroke.count,
+                    landed == OVRIG_OK ? "landed" : "refused",
+                    result.max_error, evaluate, sync, Ms(t));
+        ovrig_sculpt_close(sculpt);
+    }
+}
+
 } // namespace
 
 int
@@ -881,6 +1249,11 @@ main(int argc, char **argv)
         ovrig_scene_t *scene = Open(write(n));
         Measure(scene, n);
         ovrig_scene_close(scene);
+        const std::string strip = (folder / "wide.usda").u8string();
+        std::ofstream(strip, std::ios::binary) << ShapeRig(n, n);
+        scene = Open(strip);
+        MeasureShape(scene, n);
+        ovrig_scene_close(scene);
         return 0;
     }
     ovrig_scene_t *scene = Open(write(21));
@@ -895,6 +1268,9 @@ main(int argc, char **argv)
     CheckRows(scene);
     CheckMirror(scene);
     CheckGone(scene);
+    const std::string strip = (folder / "strip.usda").u8string();
+    std::ofstream(strip, std::ios::binary) << ShapeRig(41, 11);
+    CheckShapes(strip);
     if (gFailures) {
         std::fprintf(stderr, "%d failure(s)\n", gFailures);
         return 1;

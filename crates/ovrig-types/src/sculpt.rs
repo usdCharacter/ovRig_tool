@@ -28,11 +28,14 @@ pub enum SculptTarget {
         /// The influence, by its place in the mover's list.
         influence: u32,
     },
-    /// A sample of a blend shape. No scene can open one yet: each refuses
-    /// it with `Status::Unimplemented`.
+    /// A sample of a blend shape, by where it has the mesh's points in the
+    /// pose shown. The pose is the scene time and the overrides then in
+    /// force: in another it is to be opened anew.
     Shape {
-        /// The shape.
-        shape: PathId,
+        /// The mesh.
+        mesh: PathId,
+        /// The sample ([`ShapeSample`]), a whole shape or an in-between.
+        sample: PathId,
     },
 }
 
@@ -102,6 +105,13 @@ pub enum BrushKind {
     SmoothPoints = 17,
     Relax = 18,
     SharpenPoints = 19,
+    /// Takes points back to where they are without the shape. This and the
+    /// next two are for a [`SculptTarget::Shape`] alone.
+    EraseDelta = 20,
+    /// Smooths how far the shape has them from there.
+    SmoothDelta = 21,
+    /// Grows that, or shrinks it when inverted.
+    AmplifyDelta = 22,
     Add = 64,
     Subtract = 65,
     Replace = 66,
@@ -306,6 +316,8 @@ pub struct SculptStroke {
     pub dabs: u32,
     /// Seconds the brushes worked.
     pub seconds: f64,
+    /// A shape: which pose it was made in, for the scene to land it there.
+    pub pose: u64,
 }
 
 /// How the last stroke landed (`ovrig_sculpt_result_t`).
@@ -321,6 +333,70 @@ pub struct SculptResult {
     pub max_error: f64,
     /// Why it was refused; empty when it landed.
     pub reason: String,
+    /// A shape: the points that stay short of where the stroke had them,
+    /// ascending. Their error is not in `max_error`.
+    pub unreached: Vec<u32>,
+    /// A shape: the farthest a point the stroke left alone moved with the
+    /// others.
+    pub spill: f64,
+}
+
+/// How a shape reaches its mesh in the pose it is sculpted in
+/// (`ovrig_sculpt_pose_t`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SculptPose {
+    /// The part of an offset the mesh shows, at the median.
+    pub effect: f32,
+    /// Points no offset takes where a brush does, ascending.
+    pub singular: Vec<u32>,
+    /// Points that may stay short of the brush: all the way would take an
+    /// offset out of all proportion.
+    pub limited: Vec<u32>,
+    /// Seconds it took to find out.
+    pub seconds: f64,
+}
+
+/// One sample of a [`Shape`] (`ovrig_shape_sample_t`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ShapeSample {
+    /// The sample, which a [`SculptTarget::Shape`] is opened on.
+    pub prim: PathId,
+    /// The weight at which it is the whole shape.
+    pub activation: f32,
+}
+
+/// A blend shape of a mesh (`ovrig_shape_t`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Shape {
+    /// Its prim.
+    pub prim: PathId,
+    /// The prim's name.
+    pub name: String,
+    /// Its weight in the pose shown.
+    pub weight: f32,
+    /// The attribute the weight is, which an override holds on at 1 and
+    /// mutes at 0.
+    pub weight_attr: PathId,
+    /// The prim the weight is connected to, a pose for one.
+    pub driver: Option<PathId>,
+    /// The shapes a combination takes its weight from.
+    pub combined: Vec<PathId>,
+    /// By activation.
+    pub samples: Vec<ShapeSample>,
+}
+
+/// A shape that is on in the pose shown (`ovrig_firing_shape_t`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FiringShape {
+    /// The shape.
+    pub shape: PathId,
+    /// How much of it.
+    pub weight: f32,
+    /// The pose that drives it. A combination has none of its own.
+    pub pose: Option<PathId>,
+    /// The longest it adds on the points asked about, before what moves
+    /// them after it.
+    pub offset: f32,
 }
 
 /// What reading the stage again found to be others.

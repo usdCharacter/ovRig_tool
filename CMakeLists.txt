@@ -371,6 +371,7 @@ if (OVRIG_WITH_USD)
         libs/ovrigScene/src/opinionStack.cpp
         libs/ovrigScene/src/sculpt.cpp
         libs/ovrigScene/src/select.cpp
+        libs/ovrigScene/src/shapes.cpp
         libs/ovrigScene/src/subsets.cpp
         libs/ovrigScene/src/surface.cpp
         libs/ovrigScene/src/touch.cpp
@@ -381,8 +382,9 @@ if (OVRIG_WITH_USD)
     # rigExecScene's interface source registers the USD scene translation in
     # this library, so RigExec evaluates stage rigs here.
     # rigExecMathKernels is the brushes: surfaces and strokes with no USD.
+    # rigExecAuthoring edits blend shapes.
     target_link_libraries(ovrigScene PRIVATE rigExec::rigExec rigExec::rigExecScene
-        rigExec::rigExecMathKernels work)
+        rigExec::rigExecAuthoring rigExec::rigExecMathKernels work)
     # VtValue tells held types apart by their type_info. With hidden
     # visibility, macOS gives this library its own type_info for OpenUSD's
     # templates and enums (SdfListOp<SdfReference>, SdfSpecifier), so the
