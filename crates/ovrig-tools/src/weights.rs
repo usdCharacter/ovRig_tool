@@ -2176,7 +2176,7 @@ impl Weights {
         let at = point.position;
         self.take_in_hand(ctx);
         // One that cannot be painted says so where the brush lands on it.
-        if let Err(error) = self.mesh.wait() {
+        if let Err(error) = self.mesh.now() {
             let mesh = self.subject.as_ref().map(|s| s.mesh);
             let (origin, direction) = ctx.view.ray(at);
             let met = ctx.scene.mesh_cast(origin, direction).map(|hit| hit.mesh);
@@ -2186,7 +2186,7 @@ impl Weights {
         if self.mesh.under(ctx, at).is_none() {
             return Ok(false);
         }
-        let before = self.mesh.wait()?.values().to_vec();
+        let before = self.mesh.now()?.values().to_vec();
         self.show_target(ctx, target, before);
         self.mesh.begin(&brush_of(
             self.brush.mode,
@@ -2682,6 +2682,29 @@ impl Tool for Weights {
             && self.mesh.under(ctx, at).is_some()
     }
 
+    fn not_yet(&mut self, ctx: &mut ToolContext<'_>, gesture: &Gesture) -> bool {
+        let at = match gesture {
+            Gesture::Tap { position, .. } => *position,
+            Gesture::DragBegin { point, buttons, .. } if !buttons.tertiary => point.position,
+            _ => return false,
+        };
+        let open = ctx.session.mesh_panel == INFO.id && ctx.session.workspace == WORKSPACE;
+        let Some(mesh) = self.subject.as_ref().map(|s| s.mesh).filter(|_| open) else {
+            return false;
+        };
+        if ctx.session.over_handle
+            || self.stroke.is_some()
+            || self.painted_target().is_none()
+            || !self.paints()
+            || ctx.session.panels.iter().any(|panel| panel.contains(at))
+            || self.layout(ctx.view.rect).panel.contains(at)
+        {
+            return false;
+        }
+        self.take_in_hand(ctx);
+        self.mesh.not_yet(ctx, mesh, at)
+    }
+
     fn settle(&mut self, ctx: &mut ToolContext<'_>) -> Result<()> {
         self.settle_stroke(ctx)
     }
@@ -3075,6 +3098,10 @@ mod tests {
 
         fn gesture(&mut self, gesture: Gesture) -> bool {
             let (mut ctx, tool) = self.ctx();
+            // The app gives it again a frame later.
+            while tool.not_yet(&mut ctx, &gesture) {
+                std::thread::yield_now();
+            }
             tool.on_gesture(&mut ctx, &gesture).unwrap()
         }
 

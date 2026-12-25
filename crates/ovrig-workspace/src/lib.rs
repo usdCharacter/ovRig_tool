@@ -660,6 +660,44 @@ impl Host {
         found
     }
 
+    /// Whether an active tool is to be given a gesture later
+    /// ([`Tool::not_yet`]).
+    pub fn not_yet(
+        &mut self,
+        gesture: &Gesture,
+        session: &mut Session,
+        scene: &mut dyn Scene,
+        view: &ViewState,
+    ) -> bool {
+        let at = match gesture {
+            Gesture::Tap { position, .. } => *position,
+            Gesture::DragBegin { point, .. } => point.position,
+            _ => return false,
+        };
+        if self.modal(session) {
+            return false;
+        }
+        let active = self.active(session).clone();
+        let mut ctx = ToolContext {
+            session,
+            scene,
+            view,
+        };
+        for tool in self
+            .tools
+            .iter_mut()
+            .filter(|t| active.tools.contains(&t.info().id))
+        {
+            if tool.grabs(&mut ctx, at) {
+                return false;
+            }
+            if tool.not_yet(&mut ctx, gesture) {
+                return true;
+            }
+        }
+        false
+    }
+
     /// Has the active tools finish what a hand has let go of
     /// ([`Tool::settle`]).
     pub fn settle(

@@ -107,6 +107,10 @@ pub struct Paint {
     stale: bool,
     /// Strokes go on both sides, and the joint the partner was found for.
     mirror: bool,
+    /// The engine has found the other side, or why it did not.
+    paired: bool,
+    /// Why the skin has no other side, once a mirror was asked for.
+    pub alone: Option<String>,
     across: Option<usize>,
 }
 
@@ -207,6 +211,8 @@ impl Paint {
             stale: true,
             partner: None,
             mirror: false,
+            paired: false,
+            alone: None,
             across: None,
         };
         paint.read_joints(ctx);
@@ -291,22 +297,42 @@ impl Paint {
         self.pen
             .hand
             .aim(ctx.scene, ctx.session, Some(self.target()));
-        if self.mirror && self.across != Some(self.joint) {
+        self.pair();
+        if self.mirror && self.paired && self.across != Some(self.joint) {
             self.meet_partner();
         }
     }
 
     /// Has strokes go on both sides, or on one. The engine finds the other
-    /// side; an error is why it cannot.
-    pub fn set_mirror(&mut self, on: bool) -> Result<()> {
-        (self.mirror, self.partner, self.across) = (false, None, None);
-        if on {
-            let sculpt = self.pen.hand.wait()?;
-            sculpt.mirrored(ACROSS)?;
-            self.mirror = true;
-            self.meet_partner();
+    /// side.
+    pub fn set_mirror(&mut self, on: bool) {
+        (self.mirror, self.partner, self.across) = (on, None, None);
+        (self.paired, self.alone) = (false, None);
+        self.pair();
+    }
+
+    /// Finds the other side once the mesh is there to ask.
+    fn pair(&mut self) {
+        if !self.mirror || self.paired {
+            return;
         }
-        Ok(())
+        if let Some(sculpt) = self.pen.hand.ready() {
+            self.paired = true;
+            match sculpt.mirrored(ACROSS) {
+                Ok(_) => self.meet_partner(),
+                Err(error) => {
+                    self.mirror = false;
+                    self.alone = Some(error.message);
+                }
+            }
+        }
+    }
+
+    /// Whether a stroke begun here is to be held: the skin is still being
+    /// made ready.
+    pub fn not_yet(&mut self, ctx: &mut ToolContext<'_>, at: Vec2) -> bool {
+        let there = self.keep_up(ctx).unwrap_or(false);
+        there && self.pen.hand.not_yet(ctx, self.mesh, at)
     }
 
     /// Finds the joint across from the one in hand. One with none says why
@@ -463,8 +489,7 @@ impl Paint {
         if !ctx.session.landing {
             self.keep_up(ctx)?;
         }
-        // A skin that is still being opened is waited for: a hand is on it.
-        if let Err(error) = self.pen.hand.wait() {
+        if let Err(error) = self.pen.hand.now() {
             let (origin, direction) = ctx.view.ray(at);
             let met = ctx.scene.mesh_cast(origin, direction).map(|hit| hit.mesh);
             return Ok(if met == Some(self.mesh) {

@@ -642,11 +642,17 @@ impl App {
     }
 
     /// Whether a gesture begins work on the scene that an undo or a redo
-    /// still on its way has to come before.
-    fn too_soon(&self, gesture: &Gesture) -> bool {
-        self.session.reverting()
-            && self.viewport.leaves(gesture)
+    /// still on its way has to come before, or that a tool is not ready for.
+    fn too_soon(&mut self, gesture: &Gesture) -> bool {
+        self.viewport.leaves(gesture)
             && self.input_map.action_for_gesture(gesture).is_none()
+            && (self.session.reverting()
+                || self.host.not_yet(
+                    gesture,
+                    &mut self.session,
+                    self.scene.as_mut(),
+                    self.viewport.view(),
+                ))
     }
 
     /// Plays the input held while the scene was away. What has to wait again
@@ -1844,7 +1850,8 @@ impl App {
                 continue;
             }
             if self.queues() || self.too_soon(&gesture) {
-                self.wait_gesture(gesture);
+                // The camera has nothing to wait for.
+                self.route_away(gesture)?;
                 continue;
             }
             if matches!(gesture, Gesture::DragEnd { .. } | Gesture::Cancel) {
@@ -2128,6 +2135,7 @@ impl App {
             return self.still(now);
         }
         self.viewport.clock = now;
+        self.replay();
         self.pump_live();
         // The text editor, an undo or a live participant can move the
         // stage's startTimeCode or endTimeCode; the timeline follows.
@@ -2918,6 +2926,63 @@ mod tests {
         app.frame(app.clock + 0.016, 0.016).unwrap();
         app.wait_for_commits().unwrap();
         assert_eq!(weight(&mut app), 0.5, "one stroke is left of two");
+    }
+
+    /// Nothing waits on the thread that draws for a mesh a worker still has:
+    /// the stroke is held, whole, and Mirror is found when it can be.
+    #[test]
+    fn a_stroke_on_a_mesh_not_yet_ready_is_held_and_no_frame_waits_for_it() {
+        let slow = std::time::Duration::from_millis(500);
+        let mut made = Vec::new();
+        for slow in [Default::default(), slow] {
+            let mut app = null_app("rig.rig");
+            let mut scene = ovrig_scene::NullScene::new();
+            let body = scene.path_id("/Model/Body").unwrap();
+            scene.set_mesh_under(Some(ovrig_types::MeshHit {
+                mesh: body,
+                face: 0,
+                point: 0,
+                edge: [0, 1],
+                position: [0.0; 3],
+                distance: 1.0,
+            }));
+            scene.set_slow_sculpt(slow);
+            app.scene = Box::new(scene);
+            app.frame(0.0, 0.0).unwrap();
+            let shown = |app: &App| app.session.live.points.as_ref().map(|p| p.points.clone());
+            open_menu(&mut app, ovrig_types::Vec2::new(900.0, 200.0));
+            app.command("studio.sculpt.itself").unwrap();
+            app.command("studio.sculpt.grab").unwrap();
+            app.viewport.close_menu();
+            let began = std::time::Instant::now();
+            app.frame(app.clock + 0.016, 0.016).unwrap();
+            if slow.is_zero() {
+                while !app.host.describe("studio").unwrap().contains("state=ready") {
+                    app.frame(app.clock + 0.016, 0.016).unwrap();
+                }
+            }
+            app.command("studio.mirror on").unwrap();
+            stroke(&mut app, true);
+            if !slow.is_zero() {
+                assert!(began.elapsed() < slow, "it was drawn meanwhile");
+                assert!(!app.held.is_empty(), "and is held");
+            }
+            // What the stroke came to, held until it lands.
+            app.lag = std::time::Duration::from_millis(20);
+            let mut now = shown(&app);
+            while app.session.history.undo_depth() == 0 {
+                now = shown(&app).or(now);
+                let said = app.host.describe("studio");
+                assert!(began.elapsed().as_secs() < 10, "it never landed: {said:?}");
+                app.frame(app.clock + 0.016, 0.016).unwrap();
+            }
+            assert!(now.is_some(), "it moved nothing");
+            made.push(now);
+            // The stand-in's body has no other side, and says so.
+            let said = app.host.describe("studio").unwrap();
+            assert!(said.contains(" mirror=off "), "{said}");
+        }
+        assert_eq!(made[0], made[1], "nothing of the stroke is lost");
     }
 
     /// A stroke and its points belong to the workspace whose tool made them,

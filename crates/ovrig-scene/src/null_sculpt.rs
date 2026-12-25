@@ -140,6 +140,8 @@ pub(crate) struct NullSculpt {
     pub(crate) base: Vec<f32>,
     pub(crate) pose: (f64, Vec<(PathId, Vec<f64>)>),
     pub(crate) ready: bool,
+    /// How long preparing it takes.
+    pub(crate) slow: std::time::Duration,
     stroke: Option<Stroke>,
     held: Vec<(u32, [f32; 3])>,
     out: (Vec<u32>, Vec<f32>),
@@ -170,6 +172,7 @@ impl NullSculpt {
             base: Vec::new(),
             pose: Default::default(),
             ready: false,
+            slow: Default::default(),
             stroke: None,
             held: Vec::new(),
             out: Default::default(),
@@ -399,6 +402,7 @@ impl Sculpt for NullSculpt {
     }
 
     fn prepare(&mut self) -> Result<()> {
+        std::thread::sleep(self.slow);
         self.ready = true;
         Ok(())
     }

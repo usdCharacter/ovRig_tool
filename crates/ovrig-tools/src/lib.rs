@@ -102,6 +102,14 @@ pub trait Tool {
     /// it lets go of everything that was that stage's.
     fn stage_opened(&mut self) {}
 
+    /// Whether a gesture begins work on what is still being made ready away
+    /// from the thread that draws. It is given again a frame later, with all
+    /// that came after it, until this says no: nothing waits on that thread,
+    /// and nothing the hand did is lost.
+    fn not_yet(&mut self, _ctx: &mut ToolContext<'_>, _gesture: &Gesture) -> bool {
+        false
+    }
+
     /// The workspace has been left for one without this tool, so nothing the
     /// tool holds ahead of the stage may stay: no drag, stroke or preview.
     /// Asked once a frame until it returns that nothing is left; an edit on

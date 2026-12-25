@@ -67,7 +67,11 @@ pub struct Sculpt {
     pub refused: Option<String>,
     /// How many points the last stroke moved.
     pub touched: usize,
+    /// Strokes go on both sides, once the engine has found the other.
     mirror: bool,
+    paired: bool,
+    /// Why the mesh has no other side, once a mirror was asked for.
+    pub alone: Option<String>,
     /// Its points are written at the scene's time and not as they are at
     /// every time.
     keyed: bool,
@@ -110,6 +114,8 @@ impl Sculpt {
             refused: None,
             touched: 0,
             mirror: false,
+            paired: false,
+            alone: None,
             keyed: keyed(ctx, mesh),
             stamp: ctx.session.live.points.as_ref().map_or(0, |p| p.stamp),
             seen: None,
@@ -141,15 +147,24 @@ impl Sculpt {
         self.pen.hand.standing()
     }
 
-    /// Has strokes go on both sides, or on one. An error is why the mesh has
-    /// no other side.
-    pub fn set_mirror(&mut self, on: bool) -> Result<()> {
-        self.mirror = false;
-        if on {
-            self.pen.hand.wait()?.mirrored(ACROSS)?;
-            self.mirror = true;
+    /// Has strokes go on both sides, or on one.
+    pub fn set_mirror(&mut self, on: bool) {
+        (self.mirror, self.paired, self.alone) = (on, false, None);
+        self.pair();
+    }
+
+    /// Finds the other side once the mesh is there to ask.
+    fn pair(&mut self) {
+        if !self.mirror || self.paired {
+            return;
         }
-        Ok(())
+        if let Some(sculpt) = self.pen.hand.ready() {
+            self.paired = true;
+            if let Err(error) = sculpt.mirrored(ACROSS) {
+                self.mirror = false;
+                self.alone = Some(error.message);
+            }
+        }
     }
 
     /// Keeps up with the stage, before anything is drawn. Returns whether
@@ -209,6 +224,7 @@ impl Sculpt {
                 _ => None,
             };
         }
+        self.pair();
         self.lay(ctx.session)?;
         self.let_go(ctx.session);
         Ok(true)
@@ -275,6 +291,13 @@ impl Sculpt {
             .collect()
     }
 
+    /// Whether a stroke begun here is to be held: the mesh is still being
+    /// made ready.
+    pub fn not_yet(&mut self, ctx: &mut ToolContext<'_>, at: Vec2) -> bool {
+        let there = self.keep(ctx, true).unwrap_or(false);
+        there && self.hindered().is_none() && self.pen.hand.not_yet(ctx, self.mesh, at)
+    }
+
     /// Begins a stroke at a pane position with a brush `size` pixels round.
     /// `brush` makes the engine's brush of the radius that is in the world,
     /// and says whether it pulls.
@@ -294,8 +317,7 @@ impl Sculpt {
             let met = self.meets(ctx, at);
             return Ok(if met { why } else { Began::Missed });
         }
-        // A mesh that is still being opened is waited for: a hand is on it.
-        if let Err(error) = self.pen.hand.wait() {
+        if let Err(error) = self.pen.hand.now() {
             let met = self.meets(ctx, at);
             return Ok(if met {
                 Began::Refused(error.message)

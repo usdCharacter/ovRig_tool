@@ -444,10 +444,13 @@ impl Sculpt {
         if self.stroke.is_some() || values.len() != elements.len() * 3 {
             return Ok(());
         }
-        self.hand.wait()?;
+        // One still being made ready shows it at the next change.
+        if !self.ready() {
+            return Ok(());
+        }
         self.show(session);
         self.laid = true;
-        let change = self.hand.wait()?.hold(elements, values)?;
+        let change = self.hand.now()?.hold(elements, values)?;
         show_change(session, &mut self.stamp, change);
         Ok(())
     }
@@ -455,7 +458,7 @@ impl Sculpt {
     /// Lets go of what [`Sculpt::lay`] held.
     pub fn unlay(&mut self, session: &mut Session) -> Result<()> {
         if std::mem::take(&mut self.laid) {
-            let change = self.hand.wait()?.hold(&[], &[])?;
+            let change = self.hand.now()?.hold(&[], &[])?;
             show_change(session, &mut self.stamp, change);
             self.let_go(session);
         }
@@ -465,12 +468,15 @@ impl Sculpt {
     /// Takes in points about to be authored, so the stage saying the same
     /// is no news.
     pub fn laid(&mut self, elements: &[u32], values: &[f64]) -> Result<()> {
-        self.laid = false;
+        let shown = std::mem::take(&mut self.laid);
         for (i, to) in elements.iter().zip(values.as_chunks::<3>().0) {
             put(&mut self.rest, *i, to.map(|v| v as f32));
         }
         self.hand.stage_moved();
-        self.hand.wait()?.keep()
+        if shown {
+            self.hand.now()?.keep()?;
+        }
+        Ok(())
     }
 
     /// Drops the stroke: every point goes back.
@@ -670,7 +676,9 @@ mod tests {
     /// What a frame does with the mesh, once its worker is done.
     fn ready(scene: &mut NullScene, session: &mut Session, sculpt: &mut Sculpt) {
         sculpt.take_in_hand(scene, session, f64::NAN);
-        sculpt.hand.wait().unwrap();
+        while !sculpt.ready() {
+            std::thread::yield_now();
+        }
         sculpt.take_in_hand(scene, session, f64::NAN);
     }
 

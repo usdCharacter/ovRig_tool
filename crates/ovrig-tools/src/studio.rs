@@ -210,10 +210,27 @@ impl Work {
         }
     }
 
-    fn set_mirror(&mut self, on: bool) -> Result<()> {
+    fn set_mirror(&mut self, on: bool) {
         match self {
             Work::Weights(paint) => paint.set_mirror(on),
             Work::Sculpt(sculpt) => sculpt.set_mirror(on),
+        }
+    }
+
+    /// Why strokes go on one side alone though both were asked for, once.
+    fn alone(&mut self) -> Option<String> {
+        match self {
+            Work::Weights(paint) => paint.alone.take(),
+            Work::Sculpt(sculpt) => sculpt.alone.take(),
+        }
+    }
+
+    /// Whether a stroke begun here is to be held until what is in hand is
+    /// ready.
+    fn not_yet(&mut self, ctx: &mut ToolContext<'_>, at: Vec2) -> bool {
+        match self {
+            Work::Weights(paint) => paint.not_yet(ctx, at),
+            Work::Sculpt(sculpt) => sculpt.not_yet(ctx, at),
         }
     }
 
@@ -1055,16 +1072,18 @@ impl Studio {
         let Some(work) = &mut self.work else {
             return;
         };
-        match work.set_mirror(on) {
-            Ok(()) => {
-                self.mirror = on;
-                self.notice.clear();
-                self.refused = false;
-            }
-            Err(error) => {
-                self.mirror = false;
-                self.refuse(&error.message);
-            }
+        work.set_mirror(on);
+        self.mirror = on;
+        self.notice.clear();
+        self.refused = false;
+        self.paired();
+    }
+
+    /// Says that what is in hand has no other side, once that is known.
+    fn paired(&mut self) {
+        if let Some(why) = self.work.as_mut().and_then(Work::alone) {
+            self.mirror = false;
+            self.refuse(&why);
         }
     }
 
@@ -2162,6 +2181,29 @@ impl Tool for Studio {
         drag || (self.work.as_ref()).is_some_and(|w| w.pen().under(ctx, at).is_some())
     }
 
+    fn not_yet(&mut self, ctx: &mut ToolContext<'_>, gesture: &Gesture) -> bool {
+        let (device, at) = match gesture {
+            Gesture::Tap {
+                device, position, ..
+            } => (*device, *position),
+            Gesture::DragBegin {
+                device,
+                point,
+                buttons,
+                ..
+            } if !buttons.tertiary && !ctx.session.over_handle => (*device, point.position),
+            _ => return false,
+        };
+        let begins = ctx.session.workspace == WORKSPACE
+            && ctx.session.mesh_panel == INFO.id
+            && self.drag.is_none()
+            && self.draws(device)
+            && self.free(ctx, at)
+            && !self.before()
+            && !self.road.moving();
+        begins && self.work.as_mut().is_some_and(|w| w.not_yet(ctx, at))
+    }
+
     fn on_gesture(&mut self, ctx: &mut ToolContext<'_>, gesture: &Gesture) -> Result<bool> {
         // A drag this left to another is that one's until it ends.
         if let Gesture::Drag { device, .. } | Gesture::DragEnd { device, .. } = gesture {
@@ -2248,6 +2290,7 @@ impl Tool for Studio {
         if there && !before && !ctx.session.unsettled() {
             self.weigh();
         }
+        self.paired();
         if !there {
             let what = match (self.paint(), self.shape()) {
                 (Some(_), _) => "skin",

@@ -1479,6 +1479,7 @@ pub struct NullScene {
     drawn: Option<(math::Vec3, math::Vec3)>,
     /// Shared with the meshes in hand, which see the same under a ray.
     mesh_under: null_sculpt::Under,
+    slow_sculpt: std::time::Duration,
     sculpted: Option<SculptResult>,
     shaped: Option<ShapeResult>,
     demo_shapes: HashMap<PathId, DemoShape>,
@@ -1840,6 +1841,7 @@ impl NullScene {
             profile_serial: 0,
             drawn: None,
             mesh_under: Default::default(),
+            slow_sculpt: Default::default(),
             sculpted: None,
             shaped: None,
             demo_shapes: HashMap::new(),
@@ -2324,6 +2326,12 @@ impl NullScene {
         ];
         deformers[1].weight = self.intern("/Rig/Weights/arm");
         deformers
+    }
+
+    /// Has a mesh take this long to be made ready for a brush, for a test
+    /// to draw on it meanwhile.
+    pub fn set_slow_sculpt(&mut self, slow: std::time::Duration) {
+        self.slow_sculpt = slow;
     }
 
     /// Says what [`Scene::mesh_cast`] answers, for a test to put a mesh
@@ -5546,6 +5554,7 @@ impl NullScene {
         };
         let mut sculpt =
             NullSculpt::new(*target, mesh, topology, places, math::translation(&world));
+        sculpt.slow = self.slow_sculpt;
         if !solid {
             sculpt.under = Some(self.mesh_under.clone());
         }
