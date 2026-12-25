@@ -1,0 +1,111 @@
+# A painted stroke reaches the frames that are in the frame cache already.
+#
+#   ovrig --layer extern/usdRig/docs/examples/skin_mover.usda --size 1600x900 \
+#         --script checks/paint_cached.script
+#
+# The ribbons' joints are animated. With every frame ready in the cache, a
+# stroke at frame 1006 changes how the joints share the points, so frame
+# 1008 has to be another picture too, and after an undo the one it was.
+# ovRig drops the frames it keeps at every edit (libs/ovrigScene/src/warm.h);
+# usdRig's own evaluators and frozen programs have to follow the edit as well.
+# The stage it edits is a copy under the system's temporary directory.
+
+D = $TMP/ovrig_paint_cached
+scratch $D
+copy extern/usdRig/docs/examples/skin_mover.usda $D/cached_copy.usda
+
+wait 10
+workspace rig.rig
+until tool file storage=ovstorage doc=skin_mover.usda dirty=0
+menu 0.15 0.5
+wait 3
+tap menu wedge:file
+wait 3
+tap menu wedge:file.open
+until tool file panel=open listing=ready
+tap file address
+wait 2
+type $D
+until tool file at=ovrig_paint_cached listing=ready rows=1
+tap file row:cached_copy.usda
+require tool file doc=cached_copy.usda job=none panel=closed
+until cached 12
+
+# What frame 1008 holds before, then back to 1006 to paint.
+key right
+key right
+key right
+key right
+key right
+key right
+key right
+wait 6
+keep points
+key left
+key left
+wait 6
+expect points moved 0.01
+
+menu 0.42 0.49
+wait 4
+tap menu row:StripDqSkin
+wait 3
+tap menu row:Weights
+wait 8
+tap weights influence:Mid
+wait 4
+pull weights field:radius 0.05 0
+wait 2
+pull weights header -0.21 0.12
+wait 3
+until cached 12
+press 0.35 0.485
+move 0.36 0.485
+move 0.37 0.485
+move 0.38 0.485
+release 0.38 0.485
+until tool weights stroke=off
+wait 8
+expect commit away
+
+# The frame that was ready before the stroke shows it, made again by the
+# workers...
+until cached 12
+key right
+key right
+wait 8
+expect points moved 0.01
+keep points
+key left
+key left
+wait 6
+
+# ... and, after a second stroke that takes some of it away, when it is
+# stepped to at once.
+tap weights brush:subtract
+wait 4
+# The first stroke turned that end away, so this one is further along.
+press 0.450 0.463
+move 0.460 0.463
+move 0.470 0.463
+wait 2
+expect tool weights stroke=on
+move 0.480 0.463
+release 0.480 0.463
+until tool weights stroke=off
+key right
+key right
+wait 8
+expect points moved 0.001
+
+# The undo gives back the frame the first stroke made.
+key left
+key left
+wait 4
+key ctrl+z
+wait 8
+until cached 12
+key right
+key right
+wait 8
+expect points same 0.0001
