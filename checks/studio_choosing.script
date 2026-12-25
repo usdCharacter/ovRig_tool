@@ -74,6 +74,23 @@ until tool studio shape=shoulder_l_up_0 state=ready pose=known
 expect tool studio undo=1
 command studio.size 60
 
+# An undo asked for while a shape is being made comes after it and takes it
+# away, from the scene's rig and from the one the shapes are sculpted on.
+wait 60
+keep points
+live on
+command studio.shape.new
+wait 2
+key ctrl+z
+wait 2
+expect tool studio state=making
+live off
+wait 100
+until tool studio shape=shoulder_l_up_0 state=ready pose=known landing=no
+expect tool studio undo=1
+expect points same 0.0001
+save $D/unmade.ppm
+
 # Another shape, chosen before the new one is there: it is drawn on.
 lag 1500
 live on
@@ -135,19 +152,3 @@ wait 60
 expect tool studio !sample=1.00 short=0
 expect points moved 0.1
 save $D/between.ppm
-
-# An undo asked for while a shape is being made comes after it and takes it
-# away: the scene's rig and the shapes' have both had it, and both let it go.
-command studio.shape.select shoulder_l_up_0
-until tool studio shape=shoulder_l_up_0 state=ready
-wait 60
-keep points
-live on
-command studio.shape.new
-wait 2
-key ctrl+z
-live off
-wait 100
-until tool studio shape=shoulder_l_up_0 state=ready landing=no
-expect points same 0.0001
-save $D/unmade.ppm
