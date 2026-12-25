@@ -1525,10 +1525,17 @@ that first makes the table took 98 ms and a later mirror's 64 ms, Grow's
 
 ## Shape Studio
 
-`studio` paints a skin's joint weights with the brush widgets, from the
-Weights wedge of a mesh's wheel in Rig: Rig. The Sculpt wedge above it is
-its too, and says that it is still to come. Its ring is the engine's
-brushes (Add, Subtract, Set, Scale, Smooth, Sharpen, Average); Gradient
+`studio` sculpts a mesh and paints a skin's joint weights with the brush
+widgets, from the Sculpt and Weights wedges of a mesh's wheel in Rig: Rig.
+
+Sculpt moves the mesh's own points: where the rig has them, written where
+they are authored, at the scene's time only if the points are keyed. What a
+stroke moves is shown ahead of the stage (`Live::points`) until it lands. A
+mesh with blend shapes refuses on the wedge, since sculpting a shape is
+still to come, and has a row to sculpt the mesh itself. Erase and the Shape
+ring work on a shape, and refuse without one.
+
+The Weights ring is the engine's brushes (Add, Subtract, Set, Scale, Smooth, Sharpen, Average); Gradient
 refuses until usdRig has it. The joint with the most weight under the menu
 is the one painted, and the mesh stays in hand (see Meshes in hand) from one
 joint to the next, so neither choosing one nor beginning a stroke asks the
@@ -1536,11 +1543,14 @@ scene for anything.
 
 - `studio.rs` is the tool: gestures, commands (`studio.*`) and what is
   drawn. `brush.rs` is the brush in hand and what the buttons and keys make
-  of it, `paint.rs` the skin, `wiggle.rs` the ball, `contours.rs` the lines,
+  of it, `pen.rs` the mesh in hand and the way of a stroke over it,
+  `paint.rs` the skin, `sculpt.rs` the points, `wiggle.rs` the ball, `contours.rs` the lines,
   `ruler.rs` the value for Set and Scale, `look.rs` the rings, dots and pill.
 - A stroke is one `Command::Sculpt`. Its weights, its locks, its other side
   and the rows summing to one are the engine's; the tool shows what comes
-  back. Locked joints are the session's own and are not written.
+  back. Locked joints are the session's own and are not written. A stroke
+  that changed nothing says so; a brush smaller than the faces under it
+  takes the nearest point.
 - A finger draws until a pen has been seen, and after that only turns the
   camera, as any drag off the skin does. A second finger just after the
   first takes its stroke back (`Tool::takes_back`). Undo during a stroke

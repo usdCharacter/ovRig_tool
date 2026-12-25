@@ -6,14 +6,13 @@
 //! stroke is one [`Command::Sculpt`], written away from the thread that
 //! draws; what is shown stands until the stage can be read again.
 
+use super::pen::Pen;
 use crate::control_wires::pose_stamp;
-use crate::mesh_in_hand::{sample, MeshInHand};
 use crate::weights::{colour as heat_colour, Display};
 use crate::ToolContext;
 use ovrig_core::{Command, Heat, Transaction};
 use ovrig_overlay::studio::View;
-use ovrig_types::math::{self, Vec3};
-use ovrig_types::{Brush, PathId, Result, Rgba, SculptHit, SculptTarget, SkinRows, Vec2};
+use ovrig_types::{Brush, PathId, Result, Rgba, SculptTarget, SkinRows, Vec2};
 
 /// What has no weight is shown as: clay, not a colour of the ramp.
 const CLAY: [f32; 3] = [0.4, 0.4, 0.41];
@@ -60,11 +59,15 @@ pub enum Began {
     Yes,
 }
 
-/// A stroke under way.
-#[derive(Clone, Copy, Debug)]
-struct Stroke {
-    last: Vec2,
-    radius: f64,
+/// How a stroke's end went.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ended {
+    /// There was none.
+    None,
+    /// It changed nothing.
+    Same,
+    /// It is on its way to the stage.
+    Sent,
 }
 
 /// The skin in hand.
@@ -90,13 +93,11 @@ pub struct Paint {
     pub lit: Option<usize>,
     /// Why the skin cannot be painted.
     pub refused: Option<String>,
-    /// Where the brush meets the skin, and its smoothed normal.
-    pub over: Option<(SculptHit, Vec3)>,
+    /// The mesh in the hand and the pen on it.
+    pub pen: Pen,
     /// Goes up with every change of the colours.
     pub stamp: u64,
     want: Option<Want>,
-    hand: MeshInHand,
-    stroke: Option<Stroke>,
     /// What the mesh was last read at: edits, structure and time, and the
     /// pose.
     seen: Option<([u64; 3], u64)>,
@@ -197,11 +198,9 @@ impl Paint {
             view,
             lit: None,
             refused: None,
-            over: None,
+            pen: Pen::default(),
             stamp: ctx.session.heat.as_ref().map_or(0, |heat| heat.stamp),
             want: Some(want),
-            hand: MeshInHand::default(),
-            stroke: None,
             seen: None,
             stale: true,
             partner: None,
@@ -237,22 +236,17 @@ impl Paint {
 
     /// Whether the skin is there to be drawn on.
     pub fn ready(&self) -> bool {
-        self.hand.get().is_some() && self.want.is_none()
-    }
-
-    /// Whether a stroke is under way.
-    pub fn stroking(&self) -> bool {
-        self.stroke.is_some()
+        self.pen.hand.get().is_some() && self.want.is_none()
     }
 
     /// The weights as they now are, a stroke under way included.
     pub fn rows(&self) -> Option<SkinRows<'_>> {
-        self.hand.get()?.skin()
+        self.pen.hand.get()?.skin()
     }
 
     /// The painted joint's weight on every point.
     pub fn values(&self) -> &[f32] {
-        self.hand.get().map_or(&[], |sculpt| sculpt.values())
+        self.pen.hand.get().map_or(&[], |sculpt| sculpt.values())
     }
 
     /// The joint that has most of a point.
@@ -273,7 +267,7 @@ impl Paint {
 
     /// Paints another joint. It waits for nothing.
     pub fn choose(&mut self, joint: usize) {
-        if joint < self.joints.len() && self.stroke.is_none() {
+        if joint < self.joints.len() && !self.pen.stroking() {
             self.want = None;
             self.joint = joint;
             self.stale = true;
@@ -283,7 +277,7 @@ impl Paint {
     /// Goes to the joint wanted, once the skin can say which it is, and has
     /// that one in hand. Another of the same skin needs no scene.
     fn settle(&mut self, ctx: &mut ToolContext<'_>) {
-        if let (Some(want), true) = (self.want, self.hand.get().is_some()) {
+        if let (Some(want), true) = (self.want, self.pen.hand.get().is_some()) {
             self.want = None;
             let joint = match want {
                 Want::Owner(point) => self.owner(point).unwrap_or(self.joint),
@@ -292,7 +286,9 @@ impl Paint {
             self.joint = joint.min(self.joints.len().saturating_sub(1));
             self.stale = true;
         }
-        self.hand.aim(ctx.scene, ctx.session, Some(self.target()));
+        self.pen
+            .hand
+            .aim(ctx.scene, ctx.session, Some(self.target()));
         if self.mirror && self.across != Some(self.joint) {
             self.meet_partner();
         }
@@ -303,7 +299,7 @@ impl Paint {
     pub fn set_mirror(&mut self, on: bool) -> Result<()> {
         (self.mirror, self.partner, self.across) = (false, None, None);
         if on {
-            let sculpt = self.hand.wait()?;
+            let sculpt = self.pen.hand.wait()?;
             sculpt.mirrored(ACROSS)?;
             self.mirror = true;
             self.meet_partner();
@@ -314,7 +310,7 @@ impl Paint {
     /// Finds the joint across from the one in hand. One with none says why
     /// when a stroke begins.
     fn meet_partner(&mut self) {
-        let Some(sculpt) = self.hand.ready() else {
+        let Some(sculpt) = self.pen.hand.ready() else {
             return;
         };
         let partner = sculpt.mirrored(ACROSS).ok().and_then(|m| m.influence);
@@ -354,16 +350,16 @@ impl Paint {
                 }
             }
             if seen.is_some_and(|seen| seen != now) {
-                self.hand.stage_moved();
+                self.pen.hand.stage_moved();
             }
         }
         self.settle(ctx);
-        let fresh = self.hand.ready().is_some();
-        self.refused = self.hand.refused().map(str::to_string);
+        let fresh = self.pen.hand.ready().is_some();
+        self.refused = self.pen.hand.refused().map(str::to_string);
         if fresh && self.want.is_some() {
             self.settle(ctx);
         }
-        if let Some(news) = self.hand.sync(ctx.scene, ctx.session) {
+        if let Some(news) = self.pen.hand.sync(ctx.scene, ctx.session) {
             self.stale |= news.values;
         }
         self.lay(ctx)?;
@@ -400,7 +396,7 @@ impl Paint {
     /// Colours the whole mesh.
     fn colour(&mut self, ctx: &mut ToolContext<'_>) {
         let hues = self.hues();
-        let Some(sculpt) = self.hand.get() else {
+        let Some(sculpt) = self.pen.hand.get() else {
             return;
         };
         let (values, rows) = (sculpt.values(), sculpt.skin());
@@ -432,7 +428,7 @@ impl Paint {
         } else {
             Vec::new()
         };
-        let (Some(sculpt), Some(heat)) = (self.hand.get(), ctx.session.heat.as_mut()) else {
+        let (Some(sculpt), Some(heat)) = (self.pen.hand.get(), ctx.session.heat.as_mut()) else {
             return;
         };
         if points.is_empty() || heat.mesh != self.mesh {
@@ -451,35 +447,6 @@ impl Paint {
         heat.stamp = self.stamp;
     }
 
-    /// Where the brush meets the skin under a pane position, for the ring.
-    /// Returns whether it does.
-    pub fn hover(&mut self, ctx: &mut ToolContext<'_>, at: Vec2) -> bool {
-        let hit = self.hand.under(ctx, at);
-        self.rest_on(hit);
-        self.over.is_some()
-    }
-
-    /// The ring's normal follows the surface's and does not jump with each
-    /// face.
-    fn rest_on(&mut self, hit: Option<SculptHit>) {
-        self.over = hit.map(|hit| {
-            let normal = match self.over {
-                Some((_, last)) if math::dot(last, hit.normal) > 0.0 => math::normalize(math::add(
-                    math::scaled(last, 0.7),
-                    math::scaled(hit.normal, 0.3),
-                )),
-                _ => hit.normal,
-            };
-            (hit, normal)
-        });
-    }
-
-    /// Whether the skin is under a pane position, asking nothing of a scene
-    /// that is away.
-    pub fn under(&self, ctx: &mut ToolContext<'_>, at: Vec2) -> Option<SculptHit> {
-        self.hand.under(ctx, at)
-    }
-
     /// Begins a stroke at a pane position with a brush `size` pixels round.
     /// `brush` makes the engine's brush of the radius that is in the world.
     pub fn begin(
@@ -487,8 +454,7 @@ impl Paint {
         ctx: &mut ToolContext<'_>,
         at: Vec2,
         size: f32,
-        press: f32,
-        time: f64,
+        press: (f32, f64),
         brush: impl FnOnce(f64) -> Brush,
     ) -> Result<Began> {
         self.drop_stroke(ctx);
@@ -496,7 +462,7 @@ impl Paint {
             self.keep_up(ctx)?;
         }
         // A skin that is still being opened is waited for: a hand is on it.
-        if let Err(error) = self.hand.wait() {
+        if let Err(error) = self.pen.hand.wait() {
             let (origin, direction) = ctx.view.ray(at);
             let met = ctx.scene.mesh_cast(origin, direction).map(|hit| hit.mesh);
             return Ok(if met == Some(self.mesh) {
@@ -506,7 +472,7 @@ impl Paint {
             });
         }
         self.settle(ctx);
-        let Some(hit) = self.hand.under(ctx, at) else {
+        let Some(hit) = self.pen.under(ctx, at) else {
             return Ok(Began::Missed);
         };
         if let Some(joint) = self.joint().filter(|joint| joint.locked) {
@@ -527,53 +493,20 @@ impl Paint {
             mirror: self.mirror.then_some(ACROSS),
             ..brush(radius)
         };
-        if let Err(error) = self.hand.begin(&brush) {
+        if let Err(error) = self.pen.begin(ctx, at, hit, &brush, false, press) {
             return Ok(Began::Refused(error.message));
         }
-        self.stroke = Some(Stroke { last: at, radius });
-        self.meet(ctx, at, press, time);
         self.lay(ctx)?;
         Ok(Began::Yes)
-    }
-
-    /// The pen is over a pane position.
-    fn meet(&mut self, ctx: &mut ToolContext<'_>, at: Vec2, press: f32, time: f64) {
-        if let Some(hit) = self.hand.under(ctx, at) {
-            self.hand.put(sample(ctx.view, &hit, press, time));
-            self.rest_on(Some(hit));
-        }
-    }
-
-    /// Carries the stroke to a pane position, following the surface on the
-    /// way so that a fast hand leaves no gaps.
-    pub fn carry(&mut self, ctx: &mut ToolContext<'_>, to: Vec2, press: f32, time: f64) {
-        let Some(Stroke { last, radius }) = self.stroke else {
-            return;
-        };
-        let pixels = self.over.map_or(16.0, |(hit, _)| {
-            (radius / ctx.view.units_per_pixel(hit.position).max(1e-9)) as f32
-        });
-        let steps = ((to.distance(last) / (pixels * 0.5).max(2.0)).ceil() as usize).clamp(1, 4);
-        for step in 1..=steps {
-            let t = step as f32 / steps as f32;
-            let at = Vec2::new(last.x + (to.x - last.x) * t, last.y + (to.y - last.y) * t);
-            self.meet(ctx, at, press, time);
-        }
-        self.stroke = Some(Stroke { last: to, radius });
-    }
-
-    /// Where the stroke under way is.
-    pub fn stroke_at(&self) -> Option<Vec2> {
-        self.stroke.map(|stroke| stroke.last)
     }
 
     /// Lays down what the stroke has gone over since it last did, in one
     /// call.
     fn lay(&mut self, ctx: &mut ToolContext<'_>) -> Result<()> {
-        if self.stroke.is_none() {
+        if !self.pen.stroking() {
             return Ok(());
         }
-        let points = self.hand.lay()?.map(|change| change.points.to_vec());
+        let points = self.pen.hand.lay()?.map(|change| change.points.to_vec());
         if let Some(points) = points {
             self.touch_up(ctx, &points);
         }
@@ -581,14 +514,14 @@ impl Paint {
     }
 
     /// Ends the stroke and sends it to the stage as one step, named after
-    /// what was done. Returns whether anything changed.
-    pub fn end(&mut self, ctx: &mut ToolContext<'_>, did: &str) -> Result<bool> {
+    /// what was done.
+    pub fn end(&mut self, ctx: &mut ToolContext<'_>, did: &str) -> Result<Ended> {
         self.lay(ctx)?;
-        if self.stroke.take().is_none() {
-            return Ok(false);
+        if !self.pen.lift() {
+            return Ok(Ended::None);
         }
         let (stroke, points) = {
-            let (stroke, change) = self.hand.end()?;
+            let (stroke, change) = self.pen.hand.end()?;
             (stroke, change.points.to_vec())
         };
         self.touch_up(ctx, &points);
@@ -604,7 +537,7 @@ impl Paint {
             self.sum_error = most;
         }
         if stroke.points.is_empty() {
-            return Ok(false);
+            return Ok(Ended::Same);
         }
         let name = self.joint().map(Joint::name).unwrap_or_default();
         ctx.session.commit(
@@ -614,17 +547,17 @@ impl Paint {
             },
             false,
         );
-        Ok(true)
+        Ok(Ended::Sent)
     }
 
     /// Drops the stroke: the weights and their colours go back to what it
     /// began on. Returns whether there was one.
     pub fn drop_stroke(&mut self, ctx: &mut ToolContext<'_>) -> bool {
-        let points = self.hand.cancel().map(|change| change.points.to_vec());
+        let points = self.pen.hand.cancel().map(|change| change.points.to_vec());
         if let Some(points) = points {
             self.touch_up(ctx, &points);
         }
-        self.stroke.take().is_some()
+        self.pen.lift()
     }
 }
 

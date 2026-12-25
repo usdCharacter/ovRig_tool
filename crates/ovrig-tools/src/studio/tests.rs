@@ -215,13 +215,18 @@ impl Rig {
 }
 
 #[test]
-fn a_mesh_offers_weights_and_says_why_it_cannot_sculpt_yet() {
+fn a_mesh_offers_both_and_says_why_its_shapes_cannot_be_sculpted_yet() {
     let mut r = Rig::new();
     r.open_menu();
     let items = r.tool.menu_items(&r.session);
     let ids: Vec<&str> = items.iter().map(|i| i.id.as_str()).collect();
     assert_eq!(ids, WEDGES);
     assert!(items[0].refused.is_some() && items[1].refused.is_none());
+    assert_eq!(
+        r.tool.menu_rows(&r.session)[0].id,
+        "studio.sculpt.itself",
+        "which the list has a way round"
+    );
     // Straight right on both rings is Add.
     assert_eq!(items[1].children[2].id, "studio.weight.add");
     assert_eq!(items[1].children.len(), 8);
@@ -578,4 +583,152 @@ fn the_widgets_stand_on_the_side_of_the_hand_that_does_not_draw() {
     assert!(r.tool.target(PANE, "bead").unwrap().x > 1080.0);
     assert!(r.command("studio.view") && r.says("view=all"));
     assert!(r.command("studio.size 500") && r.says("size=160"));
+}
+
+/// Every point as the viewport is shown them, while something is held ahead
+/// of the stage.
+fn shown(r: &Rig) -> Option<Vec<f32>> {
+    r.session.live.points.as_ref().map(|p| p.points.clone())
+}
+
+fn sculpting(x: f64, kind: &str) -> Rig {
+    let mut r = Rig::new();
+    r.aim(x);
+    r.open_menu();
+    assert!(r.command("studio.sculpt.itself"));
+    assert!(r.command(&format!("studio.sculpt.{kind}")));
+    r.settle();
+    r
+}
+
+#[test]
+fn the_wheel_has_the_straight_flicks_where_a_hand_looks_for_them() {
+    let wheel = Studio::sculpt_wheel();
+    assert_eq!(wheel.len(), 8);
+    let id = |n: usize| wheel[n].id.as_str();
+    assert_eq!(id(0), "studio.sculpt.grab");
+    assert_eq!(id(2), "studio.sculpt.clay");
+    assert_eq!(id(4), "studio.sculpt.smooth");
+    assert_eq!(id(7), "studio.sculpt.elastic_grab");
+    // The one in line with a ring's wedge is a short way further.
+    let straight = |ring: usize| {
+        let items = &wheel[ring].children;
+        let along = ring as f32 / 8.0 * items.len() as f32;
+        items[along.round() as usize].label.clone()
+    };
+    assert_eq!(straight(1), "Inflate");
+    assert_eq!(straight(3), "Relax");
+    // What a mesh with no shape in hand has no use for says so.
+    for n in [5, 6] {
+        assert_eq!(wheel[n].refused.as_deref(), Some(NO_SHAPE));
+    }
+    for item in wheel.iter().flat_map(|i| &i.children) {
+        let word = item.id.strip_prefix("studio.sculpt.").unwrap();
+        assert!(Kind::named(Task::Sculpt, word).is_some(), "{word}");
+    }
+}
+
+#[test]
+fn a_mesh_is_sculpted_ahead_of_the_stage_and_lands_as_one_step() {
+    for device in [PEN, FINGER, PointerDevice::Mouse] {
+        let mut r = sculpting(3.0, "grab");
+        assert!(r.says("task=sculpt") && r.says("brush=grab") && r.says("shape=none"));
+        assert!(r.session.heat.is_none() && shown(&r).is_none());
+        let (steps, authored) = (r.session.history.undo_depth(), r.scene.authored());
+        assert!(r.begin(device));
+        let before = shown(&r).unwrap();
+        r.drag(device, Vec2::new(740.0, 400.0));
+        r.frame();
+        assert_ne!(shown(&r).unwrap(), before, "it goes with the hand");
+        assert!(r.says("stroke=yes"));
+        assert_eq!(r.scene.authored(), authored, "nothing is written yet");
+        r.end(device);
+        assert_eq!(r.session.outbox.len(), 1);
+        assert!(shown(&r).is_some(), "and stands until the stage has it");
+        r.frame();
+        r.frame();
+        assert!(shown(&r).is_none() && r.says("landing=no"));
+        assert_eq!(r.session.history.undo_depth(), steps + 1);
+        assert_eq!(r.session.history.clone().undo(), Some("Grab on Body"));
+    }
+}
+
+#[test]
+fn a_sculpting_stroke_undone_or_cancelled_midway_leaves_no_trace() {
+    for by in ["cancel", "undo", "gizmo.cancel"] {
+        let mut r = sculpting(3.0, "grab");
+        let steps = r.session.history.undo_depth();
+        assert!(r.begin(PEN));
+        r.drag(PEN, Vec2::new(740.0, 400.0));
+        r.frame();
+        if by == "cancel" {
+            r.gesture(Gesture::Cancel);
+        } else {
+            assert!(r.command(by));
+        }
+        assert!(r.says("stroke=no") && shown(&r).is_none(), "{by}");
+        r.drag(PEN, Vec2::new(760.0, 400.0));
+        r.end(PEN);
+        r.frame();
+        assert_eq!(r.session.history.undo_depth(), steps, "{by}");
+    }
+}
+
+#[test]
+fn a_stroke_that_changes_nothing_says_so_and_a_pull_that_never_left_does_not() {
+    let mut r = sculpting(3.0, "grab");
+    assert!(r.begin(PEN));
+    r.end(PEN);
+    assert!(!r.said().contains("refused="), "{}", r.said());
+    // Nothing is left to add where the joint has it all.
+    let mut r = Rig::at(0.0);
+    r.command("studio.weight.replace");
+    r.command("studio.value 1");
+    r.command("studio.strength 1");
+    for _ in 0..40 {
+        assert!(r.begin(PEN));
+        r.end(PEN);
+        r.frame();
+        r.frame();
+        if r.said().contains("refused=") {
+            break;
+        }
+    }
+    assert!(r.said().contains("refused=\"That_stroke_changed_nothing"));
+}
+
+#[test]
+fn the_brush_goes_from_weights_to_points_and_back() {
+    let mut r = Rig::at(7.0);
+    assert!(r.session.heat.is_some());
+    r.open_menu();
+    assert!(r.command("studio.sculpt.itself"));
+    r.settle();
+    assert!(r.says("task=sculpt") && r.session.heat.is_none());
+    // Before is of a shape.
+    r.tap("pick");
+    assert!(r.said().contains("refused=\"This_works_on_a_shape"));
+    assert!(r.says("mode=none"));
+    r.command("studio.close");
+    assert!(r.command("studio.resume"));
+    r.settle();
+    assert!(r.says("task=sculpt") && r.says("mesh=Body"));
+    r.open_menu();
+    assert!(r.command("studio.weight.add"));
+    r.settle();
+    assert!(r.says("task=weights") && r.session.heat.is_some());
+}
+
+#[test]
+fn a_mesh_put_away_with_its_last_stroke_on_the_way_is_let_go_once_it_lands() {
+    let mut r = sculpting(3.0, "grab");
+    assert!(r.begin(PEN));
+    r.drag(PEN, Vec2::new(740.0, 400.0));
+    r.end(PEN);
+    r.command("studio.close");
+    r.draw();
+    assert!(shown(&r).is_some());
+    r.frame();
+    r.frame();
+    assert!(shown(&r).is_none());
 }

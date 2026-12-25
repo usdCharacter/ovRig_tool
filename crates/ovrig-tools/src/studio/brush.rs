@@ -8,7 +8,17 @@ use ovrig_types::{BrushDistance, BrushKind, Modifiers, PointerDevice};
 /// The part of the radius that feels all of the brush.
 pub const FIRM: f32 = 0.35;
 
-/// The weight brushes, by what a hand calls them.
+/// What the brushes work on.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Task {
+    /// A skin's weights.
+    #[default]
+    Weights,
+    /// Points.
+    Sculpt,
+}
+
+/// The brushes, by what a hand calls them.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Kind {
     /// Raises the weight.
@@ -26,11 +36,41 @@ pub enum Kind {
     Sharpen,
     /// Goes to the average under the brush.
     Average,
+    /// Carries the surface with the hand.
+    Grab,
+    /// The same, giving like soft rubber.
+    Elastic,
+    /// Raises the surface.
+    Draw,
+    /// Raises each point along its own normal.
+    Inflate,
+    /// Raises to one even height.
+    Layer,
+    /// Swells into a lump.
+    Blob,
+    /// Cuts a line in.
+    Crease,
+    /// Draws points together.
+    Pinch,
+    /// Builds up in strips.
+    Clay,
+    /// Presses to a plane.
+    Flatten,
+    /// Evens the spacing and keeps the form.
+    Relax,
+    /// Evens the surface out.
+    SmoothPoints,
+    /// Heightens its detail.
+    SharpenPoints,
 }
+
+/// All that is said of a brush: its task, its name in a command, which is
+/// the engine's own, its name on the wheel, its picture and its engine.
+type Entry = (Task, &'static str, &'static str, Icon, BrushKind);
 
 impl Kind {
     /// All of them.
-    pub const ALL: [Kind; 7] = [
+    pub const ALL: [Kind; 20] = [
         Kind::Add,
         Kind::Subtract,
         Kind::Set,
@@ -38,69 +78,93 @@ impl Kind {
         Kind::Smooth,
         Kind::Sharpen,
         Kind::Average,
+        Kind::Grab,
+        Kind::Elastic,
+        Kind::Draw,
+        Kind::Inflate,
+        Kind::Layer,
+        Kind::Blob,
+        Kind::Crease,
+        Kind::Pinch,
+        Kind::Clay,
+        Kind::Flatten,
+        Kind::Relax,
+        Kind::SmoothPoints,
+        Kind::SharpenPoints,
     ];
 
-    /// Its name in a command: the engine's own.
-    pub fn word(self) -> &'static str {
+    #[rustfmt::skip]
+    fn entry(self) -> Entry {
+        use Task::{Sculpt, Weights};
         match self {
-            Kind::Add => "add",
-            Kind::Subtract => "subtract",
-            Kind::Set => "replace",
-            Kind::Scale => "scale",
-            Kind::Smooth => "smooth",
-            Kind::Sharpen => "sharpen",
-            Kind::Average => "average",
+            Kind::Add => (Weights, "add", "Add", Icon::WeightAdd, BrushKind::Add),
+            Kind::Subtract => (Weights, "subtract", "Subtract", Icon::WeightTake, BrushKind::Subtract),
+            Kind::Set => (Weights, "replace", "Set", Icon::WeightSet, BrushKind::Replace),
+            Kind::Scale => (Weights, "scale", "Scale", Icon::WeightScale, BrushKind::Scale),
+            Kind::Smooth => (Weights, "smooth", "Smooth", Icon::Smooth, BrushKind::Smooth),
+            Kind::Sharpen => (Weights, "sharpen", "Sharpen", Icon::Sharpen, BrushKind::Sharpen),
+            Kind::Average => (Weights, "average", "Average", Icon::WeightAverage, BrushKind::Average),
+            Kind::Grab => (Sculpt, "grab", "Grab", Icon::Grab, BrushKind::Grab),
+            Kind::Elastic => (Sculpt, "elastic_grab", "Elastic", Icon::ElasticGrab, BrushKind::ElasticGrab),
+            Kind::Draw => (Sculpt, "draw", "Draw", Icon::Draw, BrushKind::Draw),
+            Kind::Inflate => (Sculpt, "inflate", "Inflate", Icon::Inflate, BrushKind::Inflate),
+            Kind::Layer => (Sculpt, "layer", "Layer", Icon::Layer, BrushKind::Layer),
+            Kind::Blob => (Sculpt, "blob", "Blob", Icon::Blob, BrushKind::Blob),
+            Kind::Crease => (Sculpt, "crease", "Crease", Icon::Crease, BrushKind::Crease),
+            Kind::Pinch => (Sculpt, "pinch", "Pinch", Icon::Pinch, BrushKind::Pinch),
+            Kind::Clay => (Sculpt, "clay", "Clay", Icon::Clay, BrushKind::Clay),
+            Kind::Flatten => (Sculpt, "flatten", "Flatten", Icon::Flatten, BrushKind::Flatten),
+            Kind::Relax => (Sculpt, "relax", "Relax", Icon::RelaxPoints, BrushKind::Relax),
+            Kind::SmoothPoints => (Sculpt, "smooth", "Smooth", Icon::Smooth, BrushKind::SmoothPoints),
+            Kind::SharpenPoints => (Sculpt, "sharpen", "Sharpen", Icon::Sharpen, BrushKind::SharpenPoints),
         }
     }
 
-    /// The brush a command names.
-    pub fn named(word: &str) -> Option<Kind> {
-        Kind::ALL.into_iter().find(|kind| kind.word() == word)
+    /// What it works on.
+    pub fn task(self) -> Task {
+        self.entry().0
+    }
+
+    /// Its name in a command.
+    pub fn word(self) -> &'static str {
+        self.entry().1
+    }
+
+    /// The brush of a task a command names.
+    pub fn named(task: Task, word: &str) -> Option<Kind> {
+        Kind::ALL
+            .into_iter()
+            .find(|kind| kind.task() == task && kind.word() == word)
     }
 
     /// Its name on the wheel.
     pub fn label(self) -> &'static str {
-        match self {
-            Kind::Add => "Add",
-            Kind::Subtract => "Subtract",
-            Kind::Set => "Set",
-            Kind::Scale => "Scale",
-            Kind::Smooth => "Smooth",
-            Kind::Sharpen => "Sharpen",
-            Kind::Average => "Average",
-        }
+        self.entry().2
     }
 
     /// Its picture.
     pub fn icon(self) -> Icon {
-        match self {
-            Kind::Add => Icon::WeightAdd,
-            Kind::Subtract => Icon::WeightTake,
-            Kind::Set => Icon::WeightSet,
-            Kind::Scale => Icon::WeightScale,
-            Kind::Smooth => Icon::Smooth,
-            Kind::Sharpen => Icon::Sharpen,
-            Kind::Average => Icon::WeightAverage,
+        self.entry().3
+    }
+
+    /// What the Smooth button makes of any other of its task.
+    fn smooth(self) -> Kind {
+        match self.task() {
+            Task::Weights => Kind::Smooth,
+            Task::Sculpt => Kind::SmoothPoints,
         }
     }
 
-    fn engine(self) -> BrushKind {
-        match self {
-            Kind::Add => BrushKind::Add,
-            Kind::Subtract => BrushKind::Subtract,
-            Kind::Set => BrushKind::Replace,
-            Kind::Scale => BrushKind::Scale,
-            Kind::Smooth => BrushKind::Smooth,
-            Kind::Sharpen => BrushKind::Sharpen,
-            Kind::Average => BrushKind::Average,
-        }
+    /// Whether it carries what is under it with the hand.
+    pub fn pulls(self) -> bool {
+        matches!(self, Kind::Grab | Kind::Elastic)
     }
 
     /// Whether turning it over makes another brush of it.
     fn turns(self) -> bool {
-        matches!(
+        !matches!(
             self,
-            Kind::Add | Kind::Subtract | Kind::Smooth | Kind::Sharpen
+            Kind::Set | Kind::Scale | Kind::Average | Kind::Grab | Kind::Elastic | Kind::Relax
         )
     }
 
@@ -132,8 +196,10 @@ pub struct Hold {
     before: Kind,
     /// Its radius, in screen pixels.
     pub size: f32,
-    /// 0 to 1.
-    pub strength: f32,
+    /// 0 to 1, of the brushes that lay something down and of those that
+    /// pull, which come all the way with the hand unless told otherwise.
+    laying: f32,
+    pulling: f32,
     /// What Set goes to and what Scale multiplies by.
     set: f32,
     scale: f32,
@@ -153,7 +219,8 @@ impl Default for Hold {
             kind: Kind::Add,
             before: Kind::Add,
             size: 46.0,
-            strength: 0.5,
+            laying: 0.5,
+            pulling: 1.0,
             set: 1.0,
             scale: 0.5,
             held: [false; 3],
@@ -168,7 +235,12 @@ impl Hold {
     /// Takes another brush.
     pub fn take(&mut self, kind: Kind) {
         if kind != self.kind {
-            if self.kind != Kind::Smooth {
+            if self.kind.task() != kind.task() {
+                self.before = match kind.task() {
+                    Task::Weights => Kind::Add,
+                    Task::Sculpt => Kind::Grab,
+                };
+            } else if self.kind != self.kind.smooth() {
                 self.before = self.kind;
             }
             self.kind = kind;
@@ -189,10 +261,11 @@ impl Hold {
 
     /// What the Smooth button makes of the brush.
     fn other(&self) -> Kind {
-        if self.kind == Kind::Smooth {
+        let smooth = self.kind.smooth();
+        if self.kind == smooth {
             self.before
         } else {
-            Kind::Smooth
+            smooth
         }
     }
 
@@ -206,6 +279,25 @@ impl Hold {
         Meaning {
             kind,
             opposite: self.on(Slot::Opposite) && kind.turns(),
+        }
+    }
+
+    /// How strong a brush is.
+    pub fn strength(&self, kind: Kind) -> f32 {
+        if kind.pulls() {
+            self.pulling
+        } else {
+            self.laying
+        }
+    }
+
+    /// Has the brush in hand another strength.
+    pub fn strengthen(&mut self, strength: f32) {
+        let strength = strength.clamp(0.0, 1.0);
+        if self.kind.pulls() {
+            self.pulling = strength;
+        } else {
+            self.laying = strength;
         }
     }
 
@@ -235,13 +327,17 @@ impl Hold {
 
     /// The colour of what it does.
     pub fn tone(&self, meaning: Meaning) -> Tone {
+        let evens = |on: bool| if on { Tone::Evens } else { Tone::Adds };
         match (meaning.kind, meaning.opposite) {
             (Kind::Add, false) | (Kind::Subtract, true) | (Kind::Set, _) => Tone::Adds,
             (Kind::Add, true) | (Kind::Subtract, false) => Tone::Takes,
             (Kind::Scale, _) if self.scale < 1.0 => Tone::Takes,
             (Kind::Scale, _) => Tone::Adds,
-            (Kind::Sharpen, false) | (Kind::Smooth, true) => Tone::Adds,
-            (Kind::Smooth, false) | (Kind::Sharpen, true) | (Kind::Average, _) => Tone::Evens,
+            (Kind::Sharpen | Kind::SharpenPoints, on) => evens(on),
+            (Kind::Smooth | Kind::SmoothPoints, on) => evens(!on),
+            (Kind::Average | Kind::Relax | Kind::Flatten, _) => Tone::Evens,
+            (_, false) => Tone::Adds,
+            (_, true) => Tone::Takes,
         }
     }
 
@@ -264,15 +360,19 @@ impl Hold {
             kept: self.kept[slot as usize],
         };
         let other = self.other();
+        let look = match self.kind.task() {
+            Task::Weights => (Icon::Pick, "Pick joint"),
+            Task::Sculpt => (Icon::Eye, "Before"),
+        };
         BeadState {
             icon: self.kind.icon(),
             size: self.size,
-            strength: self.strength,
+            strength: self.strength(self.kind),
             tone: self.tone(self.meaning()),
             buttons: [
                 button(Slot::Smooth, other.icon(), other.label()),
                 button(Slot::Opposite, Icon::Flip, "Opposite"),
-                button(Slot::Look, Icon::Pick, "Pick joint"),
+                button(Slot::Look, look.0, look.1),
             ],
             wait,
             refused,
@@ -283,12 +383,17 @@ impl Hold {
     pub fn engine(&self, meaning: Meaning, radius: f64) -> ovrig_types::Brush {
         ovrig_types::Brush {
             distance: BrushDistance::Surface,
-            strength: self.strength,
+            strength: self.strength(meaning.kind),
             hardness: FIRM,
             value: self.value(meaning.kind),
             invert: meaning.opposite,
-            pressure_to_strength: 1.0,
-            ..ovrig_types::Brush::new(meaning.kind.engine(), radius as f32)
+            // A pull goes with the hand, however lightly it is on.
+            pressure_to_strength: if meaning.kind.pulls() { 0.0 } else { 1.0 },
+            iterations: match meaning.kind.task() {
+                Task::Weights => 1,
+                Task::Sculpt => 3,
+            },
+            ..ovrig_types::Brush::new(meaning.kind.entry().4, radius as f32)
         }
     }
 }
@@ -318,6 +423,23 @@ mod tests {
     }
 
     #[test]
+    fn each_task_has_its_own_smooth_and_a_pull_its_own_strength() {
+        let mut hold = Hold::default();
+        hold.take(Kind::Set);
+        hold.take(Kind::SmoothPoints);
+        hold.held[Slot::Smooth as usize] = true;
+        assert_eq!(hold.meaning().kind, Kind::Grab, "no weight brush");
+        hold.take(Kind::Clay);
+        assert_eq!(hold.meaning().kind, Kind::SmoothPoints);
+        hold.strengthen(0.3);
+        hold.take(Kind::Grab);
+        assert_eq!(hold.strength(hold.kind), 1.0);
+        hold.strengthen(0.8);
+        assert_eq!(hold.strength(Kind::Elastic), 0.8);
+        assert_eq!(hold.strength(Kind::Add), 0.3);
+    }
+
+    #[test]
     fn the_opposite_turns_only_a_brush_that_has_one() {
         let mut hold = Hold::default();
         hold.kept[Slot::Opposite as usize] = true;
@@ -331,9 +453,10 @@ mod tests {
     #[test]
     fn a_brush_goes_by_the_names_the_engine_gives_it() {
         for kind in Kind::ALL {
-            assert_eq!(Kind::named(kind.word()), Some(kind));
+            assert_eq!(Kind::named(kind.task(), kind.word()), Some(kind));
         }
-        assert_eq!(Kind::named("gradient"), None);
+        assert_eq!(Kind::named(Task::Weights, "gradient"), None);
+        assert_eq!(Kind::named(Task::Weights, "grab"), None);
     }
 
     #[test]

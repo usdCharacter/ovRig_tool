@@ -62,7 +62,7 @@ menu 0.5 0.40
 wait 4
 expect selected body_geo
 expect tool menu title=body_geo pinned=true wedges=studio.sculpt,operators.add,studio.weights,inspect,gizmo,file,playback,workspace
-expect tool menu rows=76 row=Subsets:5 header=Operators_on_body_geo row=body_geo_shapes:BlendShape:on:shut row=body_geo_skin:Skin:on:shut
+expect tool menu rows=77 row=Subsets:5 header=Operators_on_body_geo row=body_geo_shapes:BlendShape:on:shut row=body_geo_skin:Skin:on:shut
 save $D_shots/04_mesh_menu.ppm
 
 # A row selects the operator and opens it to its tools.
@@ -72,7 +72,7 @@ expect selected body_geo_skin
 expect tool menu row=body_geo_skin:Skin:on:open sub=Weights
 tap menu row:body_geo_skin
 wait 3
-expect tool menu rows=76 row=body_geo_skin:Skin:on:shut
+expect tool menu rows=77 row=body_geo_skin:Skin:on:shut
 
 # Its dot turns it off and on: a session toggle, so no file is unsaved.
 keep points

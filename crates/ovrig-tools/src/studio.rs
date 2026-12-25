@@ -1,9 +1,9 @@
-//! Shape Studio: weights by hand, on the character.
+//! Shape Studio: weights and sculpting by hand, on the character.
 //!
 //! A flick on a mesh puts a brush in the hand. The wheel's hub becomes the
-//! bead at the pane's edge, which is the brush; a low strip says which joint
-//! it paints: the one that owns the skin the wheel was opened on. Nothing
-//! else opens, and when the brush is put away both are gone.
+//! bead at the pane's edge, which is the brush; a low strip says what it
+//! works on: the mesh, or the joint that owns the skin the wheel was opened
+//! on. Nothing else opens, and when the brush is put away both are gone.
 //!
 //! What a drag means goes by where it begins and what it is made with. On
 //! the skin the pen, the left button and, until a pen has been seen, one
@@ -12,8 +12,8 @@
 //! What a stroke does is fixed as it begins, so a button let go of or a palm
 //! the platform takes away changes nothing about it.
 //!
-//! The widgets are [`ovrig_overlay::studio`]'s and the weights the
-//! engine's ([`paint`]); this is what joins them. Neither the widgets nor a
+//! The widgets are [`ovrig_overlay::studio`]'s, and the weights and points
+//! the engine's ([`paint`], [`sculpt`]); this is what joins them. Neither the widgets nor a
 //! stroke wait for the scene, so a hand goes on while a commit lands.
 //!
 //! Replaces the slider panel ([`crate::weights`]) for a skin's joints. The
@@ -24,11 +24,13 @@ mod brush;
 mod contours;
 mod look;
 pub mod paint;
+mod pen;
 mod ruler;
+pub mod sculpt;
 mod wiggle;
 
 use crate::{Tool, ToolContext, ToolInfo};
-use brush::{pressed, Hold, Kind, Meaning};
+use brush::{pressed, Hold, Kind, Meaning, Task};
 use contours::Contours;
 use look::Dot;
 use ovrig_core::Session;
@@ -36,13 +38,16 @@ use ovrig_input::{Gesture, StrokePoint};
 use ovrig_overlay::icons::Icon;
 use ovrig_overlay::studio::{
     bead, card, strip, Answer, Bead, BeadEvent, BrushRing, CardRow, Dock, Hand, JointStrip, Notice,
-    RingState, Slot, Stage, Strip, StripEvent, StripState, Subject, Tone, Touch, View, Wait,
+    RingState, ShapeStrip, Slot, Stage, Strip, StripEvent, StripState, Subject, Tone, Touch, View,
+    Wait,
 };
 use ovrig_overlay::{MarkingMenu, MenuContent, MenuItem, MenuRow};
 use ovrig_types::{Error, Modifiers, PathId, PointerDevice, Rect, Result, Rgba, Status, Vec2};
 use ovrig_viewport::Viewport;
-use paint::{Began, Paint, Want};
+use paint::{Began, Ended, Paint, Want};
+use pen::Pen;
 use ruler::Ruler;
+use sculpt::Sculpt;
 use wiggle::Wiggle;
 
 /// The workspace it works in.
@@ -53,7 +58,7 @@ pub const INFO: ToolInfo = ToolInfo {
     id: "studio",
     name: "Shape Studio",
     workspaces: &[WORKSPACE],
-    surface: "Marking menu on a mesh: Weights, and the bead and strip while a brush is in hand",
+    surface: "Marking menu on a mesh: Sculpt and Weights, and the bead and strip while a brush is in hand",
     milestone: 5,
     replaces: "weightPainter: the joint weights of a skin",
 };
@@ -83,10 +88,18 @@ const WHEEL: [Option<Kind>; 8] = [
     Some(Kind::Sharpen),
 ];
 
+/// What the brush of a shape says while there is no shape in hand.
+const NO_SHAPE: &str = "This works on a shape, and in hand is the mesh itself";
+
+/// What the wheel says of a mesh with shapes.
+const SHAPES_TO_COME: &str = "Sculpting a shape is still to come; the list has the mesh itself";
+
 /// What the wheel on a mesh was opened on.
 #[derive(Clone, Debug, Default)]
 struct Aimed {
     mesh: Option<PathId>,
+    /// The mesh has blend shapes.
+    shapes: bool,
     /// The skin that moves it, or why there is none to paint.
     skin: Option<std::result::Result<PathId, String>>,
     /// Where on the screen, and the nearest point of the mesh there.
@@ -110,10 +123,112 @@ impl Drag {
     }
 }
 
+/// What the brush is on.
+#[derive(Debug)]
+enum Work {
+    /// A skin's weights.
+    Weights(Paint),
+    /// A mesh's points.
+    Sculpt(Sculpt),
+}
+
+impl Work {
+    fn pen(&self) -> &Pen {
+        match self {
+            Work::Weights(paint) => &paint.pen,
+            Work::Sculpt(sculpt) => &sculpt.pen,
+        }
+    }
+
+    fn pen_mut(&mut self) -> &mut Pen {
+        match self {
+            Work::Weights(paint) => &mut paint.pen,
+            Work::Sculpt(sculpt) => &mut sculpt.pen,
+        }
+    }
+
+    fn ready(&self) -> bool {
+        match self {
+            Work::Weights(paint) => paint.ready(),
+            Work::Sculpt(sculpt) => sculpt.ready(),
+        }
+    }
+
+    /// Why there is no working on it.
+    fn refused(&self) -> Option<&str> {
+        match self {
+            Work::Weights(paint) => paint.refused.as_deref(),
+            Work::Sculpt(sculpt) => sculpt.refused.as_deref(),
+        }
+    }
+
+    /// Keeps up with the stage. Returns whether it is still there.
+    fn keep_up(&mut self, ctx: &mut ToolContext<'_>) -> Result<bool> {
+        match self {
+            Work::Weights(paint) => paint.keep_up(ctx),
+            Work::Sculpt(sculpt) => sculpt.keep_up(ctx),
+        }
+    }
+
+    fn drop_stroke(&mut self, ctx: &mut ToolContext<'_>) -> bool {
+        match self {
+            Work::Weights(paint) => paint.drop_stroke(ctx),
+            Work::Sculpt(sculpt) => sculpt.drop_stroke(ctx.session),
+        }
+    }
+
+    fn set_mirror(&mut self, on: bool) -> Result<()> {
+        match self {
+            Work::Weights(paint) => paint.set_mirror(on),
+            Work::Sculpt(sculpt) => sculpt.set_mirror(on),
+        }
+    }
+
+    /// What the strip says of it.
+    fn strip(&self, picking: bool, mirror: bool, view: View) -> StripState<'_> {
+        let subject = match self {
+            Work::Weights(paint) => joint_strip(paint, picking, view),
+            Work::Sculpt(sculpt) => Subject::Shape(ShapeStrip {
+                name: &sculpt.name,
+                exists: false,
+                weight: 0.0,
+                before: false,
+                held: false,
+                scrub: None,
+            }),
+        };
+        StripState {
+            subject,
+            mirror,
+            refused: self.refused(),
+        }
+    }
+
+    /// How the scene stands for the bead.
+    fn wait(&self, landing: bool) -> Wait {
+        if landing {
+            Wait::Landing
+        } else if self.ready() || self.refused().is_some() {
+            Wait::None
+        } else {
+            Wait::Opening
+        }
+    }
+}
+
+/// What was put away, to be taken up again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Last {
+    /// A skin on a mesh, and the joint.
+    Skin(PathId, PathId, usize),
+    /// A mesh.
+    Mesh(PathId),
+}
+
 /// The tool.
 #[derive(Default)]
 struct Studio {
-    paint: Option<Paint>,
+    work: Option<Work>,
     hold: Hold,
     view: View,
     mirror: bool,
@@ -149,8 +264,9 @@ struct Studio {
     dots: Vec<Dot>,
     /// The dot just reached, swelling.
     swell: f32,
-    /// What was put away: the skin, the mesh and the joint.
-    last: Option<(PathId, PathId, usize)>,
+    last: Option<Last>,
+    /// A mesh put away whose last stroke may still be on its way.
+    left: Option<PathId>,
     clock: Option<f64>,
     undo: usize,
     /// A stroke of the tool's is on its way to the stage.
@@ -181,6 +297,36 @@ fn skin_of(ctx: &mut ToolContext<'_>, mesh: PathId) -> std::result::Result<PathI
     Err(why.to_string())
 }
 
+/// Whether a mesh has blend shapes.
+fn has_shapes(ctx: &mut ToolContext<'_>, mesh: PathId) -> bool {
+    let deformers = ctx.scene.deformers();
+    deformers
+        .iter()
+        .any(|d| d.mesh == mesh && d.type_name.contains("BlendShape"))
+}
+
+/// What a stroke did to a joint's weights, for the history.
+fn did(meaning: Meaning) -> &'static str {
+    match (meaning.kind, meaning.opposite) {
+        (Kind::Add, false) | (Kind::Subtract, true) => "Add weight to",
+        (Kind::Subtract, false) | (Kind::Add, true) => "Take weight from",
+        (Kind::Set, _) => "Set the weight of",
+        (Kind::Scale, _) => "Scale the weight of",
+        (Kind::Sharpen, false) | (Kind::Smooth, true) => "Sharpen the weight of",
+        (Kind::Average, _) => "Average the weight of",
+        _ => "Smooth the weight of",
+    }
+}
+
+/// A brush on a wheel.
+fn item(kind: Kind) -> MenuItem {
+    let task = match kind.task() {
+        Task::Weights => "weight",
+        Task::Sculpt => "sculpt",
+    };
+    MenuItem::new(&format!("studio.{task}.{}", kind.word()), kind.label()).with_icon(kind.icon())
+}
+
 fn on_off(word: &str, now: bool) -> Result<bool> {
     match word {
         "on" => Ok(true),
@@ -207,41 +353,40 @@ fn view_word(view: View) -> &'static str {
 }
 
 /// What the strip says of a skin in hand.
-fn strip_state(paint: &Paint, picking: bool, mirror: bool, view: View) -> StripState<'_> {
+fn joint_strip(paint: &Paint, picking: bool, view: View) -> Subject<'_> {
     let shown = paint.lit.filter(|_| picking).unwrap_or(paint.joint);
     let joint = paint.joints.get(shown);
-    StripState {
-        subject: Subject::Joint(JointStrip {
-            name: joint.map_or("", |j| j.name()),
-            hue: joint.map_or(Rgba::new(0.5, 0.5, 0.5, 1.0), |j| j.hue),
-            points: paint.count,
-            partner: paint
-                .partner
-                .and_then(|j| paint.joints.get(j))
-                .map(|j| j.name()),
-            locked: joint.is_some_and(|j| j.locked),
-            picking,
-            view,
-        }),
-        mirror,
-        refused: paint.refused.as_deref(),
-    }
-}
-
-/// How the scene stands for the bead.
-fn wait_of(paint: &Paint, landing: bool) -> Wait {
-    if landing {
-        Wait::Landing
-    } else if paint.ready() || paint.refused.is_some() {
-        Wait::None
-    } else {
-        Wait::Opening
-    }
+    Subject::Joint(JointStrip {
+        name: joint.map_or("", |j| j.name()),
+        hue: joint.map_or(Rgba::new(0.5, 0.5, 0.5, 1.0), |j| j.hue),
+        points: paint.count,
+        partner: paint
+            .partner
+            .and_then(|j| paint.joints.get(j))
+            .map(|j| j.name()),
+        locked: joint.is_some_and(|j| j.locked),
+        picking,
+        view,
+    })
 }
 
 impl Studio {
     fn open(&self) -> bool {
-        self.paint.is_some()
+        self.work.is_some()
+    }
+
+    fn paint(&self) -> Option<&Paint> {
+        match &self.work {
+            Some(Work::Weights(paint)) => Some(paint),
+            _ => None,
+        }
+    }
+
+    fn paint_mut(&mut self) -> Option<&mut Paint> {
+        match &mut self.work {
+            Some(Work::Weights(paint)) => Some(paint),
+            _ => None,
+        }
     }
 
     fn stage(&self, pane: Rect) -> Stage {
@@ -250,14 +395,14 @@ impl Studio {
             dock: self.dock,
             open: self.open(),
             menu: self.menu,
-            stroke: self.paint.as_ref().and_then(Paint::stroke_at),
+            stroke: self.work.as_ref().and_then(|w| w.pen().stroke_at()),
             calm: self.calm,
         }
     }
 
     /// A drag or a tap on the skin chooses a joint, and draws nothing.
     fn picking(&self) -> bool {
-        self.hold.on(Slot::Look)
+        self.hold.on(Slot::Look) && self.paint().is_some()
     }
 
     /// The weights are shown so while a joint is chosen; otherwise as the
@@ -271,35 +416,49 @@ impl Studio {
     }
 
     /// Puts a brush in the hand on what the wheel was opened on, or on what
-    /// is selected.
-    fn take(&mut self, ctx: &mut ToolContext<'_>, kind: Kind) -> Result<()> {
+    /// is selected. `itself` has a mesh with shapes sculpted all the same.
+    fn take(&mut self, ctx: &mut ToolContext<'_>, kind: Kind, itself: bool) -> Result<()> {
         let asked = std::mem::take(&mut self.aimed);
-        self.hold.take(kind);
-        if self.open() && asked.at.is_none() {
-            // The brush's own wheel: the joint stays.
+        let task = match self.work {
+            Some(Work::Weights(_)) => Some(Task::Weights),
+            Some(Work::Sculpt(_)) => Some(Task::Sculpt),
+            None => None,
+        };
+        if task == Some(kind.task()) && asked.at.is_none() {
+            // The brush's own wheel: what it works on stays.
+            self.hold.take(kind);
             return Ok(());
         }
-        let from = asked.at;
+        let refuse = |why: &str| Err(Error::new(Status::InvalidArgument, why));
         let mesh = asked.mesh.or_else(|| {
             let lead = ctx.session.selection.lead()?;
             let deformers = ctx.scene.deformers();
-            crate::deformer_toggles::focus(&deformers, Some(lead))
+            crate::deformer_toggles::focus(&deformers, Some(lead)).or_else(|| {
+                let info = ctx.scene.prim_info(lead)?;
+                (info.type_name == "Mesh").then_some(lead)
+            })
         });
-        let refuse = |why: String| Err(Error::new(Status::InvalidArgument, why));
         let Some(mesh) = mesh else {
-            return refuse("Open the wheel on a mesh to paint its weights".into());
+            return refuse("Open the wheel on a mesh to take a brush to it");
         };
-        let mover = match asked.skin.unwrap_or_else(|| skin_of(ctx, mesh)) {
-            Ok(mover) => mover,
-            Err(why) => return refuse(why),
-        };
-        let want = match (asked.point, self.last) {
-            (Some(point), _) => Want::Owner(point),
-            (None, Some((last, _, joint))) if last == mover => Want::Joint(joint),
-            _ => Want::Joint(0),
-        };
-        self.hold_skin(ctx, mover, mesh, want);
-        if let Some(from) = from {
+        match kind.task() {
+            Task::Weights => {
+                let mover = match asked.skin.unwrap_or_else(|| skin_of(ctx, mesh)) {
+                    Ok(mover) => mover,
+                    Err(why) => return refuse(&why),
+                };
+                let want = match (asked.point, self.last) {
+                    (Some(point), _) => Want::Owner(point),
+                    (None, Some(Last::Skin(last, _, joint))) if last == mover => Want::Joint(joint),
+                    _ => Want::Joint(0),
+                };
+                self.hold_skin(ctx, mover, mesh, want);
+            }
+            Task::Sculpt if !itself && has_shapes(ctx, mesh) => return refuse(SHAPES_TO_COME),
+            Task::Sculpt => self.hold_mesh(ctx, mesh),
+        }
+        self.hold.take(kind);
+        if let Some(from) = asked.at {
             self.bead.arrive(from);
         }
         Ok(())
@@ -308,7 +467,8 @@ impl Studio {
     /// Has a skin in hand, with the bead and the strip.
     fn hold_skin(&mut self, ctx: &mut ToolContext<'_>, mover: PathId, mesh: PathId, want: Want) {
         self.settle_down(ctx);
-        let same = self.paint.as_mut().filter(|p| p.mover == mover);
+        let view = self.view;
+        let same = self.paint_mut().filter(|p| p.mover == mover);
         match (same, want) {
             (Some(paint), Want::Joint(joint)) => paint.choose(joint),
             (Some(paint), Want::Owner(point)) if paint.ready() => {
@@ -317,10 +477,26 @@ impl Studio {
                 }
             }
             _ => {
-                self.paint = Some(Paint::open(ctx, mover, mesh, want, self.view));
+                self.work = Some(Work::Weights(Paint::open(ctx, mover, mesh, want, view)));
                 self.mirror = false;
             }
         }
+        self.taken(ctx);
+    }
+
+    /// Has a mesh's own points in hand, with the bead and the strip.
+    fn hold_mesh(&mut self, ctx: &mut ToolContext<'_>, mesh: PathId) {
+        self.settle_down(ctx);
+        if !matches!(&self.work, Some(Work::Sculpt(sculpt)) if sculpt.mesh == mesh) {
+            self.work = Some(Work::Sculpt(Sculpt::open(ctx, mesh)));
+            self.mirror = false;
+        }
+        // The skin is seen as it is.
+        ctx.session.heat = None;
+        self.taken(ctx);
+    }
+
+    fn taken(&mut self, ctx: &mut ToolContext<'_>) {
         ctx.session.mesh_panel = INFO.id;
         ctx.session.mesh_panel_rect = None;
         self.notice.clear();
@@ -336,9 +512,9 @@ impl Studio {
         self.drop_drag(ctx);
         self.wiggle.drop();
         let stage = self.stage(ctx.view.rect);
-        let Some(paint) = &self.paint else { return };
+        let Some(work) = &self.work else { return };
         let bead = self.hold.bead(Wait::None, false);
-        let state = strip_state(paint, self.picking(), self.mirror, self.view);
+        let state = work.strip(self.picking(), self.mirror, self.view);
         let events = self.bead.drop_all(&stage, &bead);
         self.strip.drop_all(&stage, &state);
         for event in events {
@@ -357,9 +533,14 @@ impl Studio {
         self.dots.clear();
         self.contours = Contours::default();
         self.notice.clear();
-        if let Some(paint) = self.paint.take() {
-            self.last = Some((paint.mover, paint.mesh, paint.joint));
-        }
+        self.last = match self.work.take() {
+            Some(Work::Weights(paint)) => Some(Last::Skin(paint.mover, paint.mesh, paint.joint)),
+            Some(Work::Sculpt(sculpt)) => {
+                self.left = Some(sculpt.mesh);
+                Some(Last::Mesh(sculpt.mesh))
+            }
+            None => self.last,
+        };
         // Another tool that has taken the mesh keeps its colours on it.
         if ctx.session.mesh_panel == INFO.id {
             ctx.session.mesh_panel = "";
@@ -372,8 +553,10 @@ impl Studio {
     /// something.
     fn drop_drag(&mut self, ctx: &mut ToolContext<'_>) -> bool {
         let drag = self.drag.take();
-        if let Some(paint) = &mut self.paint {
-            paint.drop_stroke(ctx);
+        if let Some(work) = &mut self.work {
+            work.drop_stroke(ctx);
+        }
+        if let Some(paint) = self.paint_mut() {
             paint.light(None);
         }
         matches!(drag, Some(Drag::Stroke(..) | Drag::Pick(_)))
@@ -383,12 +566,14 @@ impl Studio {
     fn choose(&mut self, ctx: &mut ToolContext<'_>, joint: usize) {
         self.drop_drag(ctx);
         let stage = self.stage(ctx.view.rect);
-        if let Some(paint) = &mut self.paint {
-            if paint.joint != joint {
+        if let Some(work) = &mut self.work {
+            if !matches!(work, Work::Weights(paint) if paint.joint == joint) {
                 self.wiggle.drop();
-                let state = strip_state(paint, false, self.mirror, self.view);
+                let state = work.strip(false, self.mirror, self.view);
                 self.strip.drop_all(&stage, &state);
             }
+        }
+        if let Some(paint) = self.paint_mut() {
             paint.choose(joint);
         }
         self.notice.clear();
@@ -397,8 +582,7 @@ impl Studio {
 
     /// Finds a joint by its path or its name.
     fn joint_named(&self, name: &str) -> Result<usize> {
-        self.paint
-            .as_ref()
+        self.paint()
             .and_then(|paint| {
                 let by = |f: &dyn Fn(&paint::Joint) -> bool| paint.joints.iter().position(f);
                 by(&|j| j.path == name).or_else(|| by(&|j| j.name() == name))
@@ -407,7 +591,7 @@ impl Studio {
     }
 
     fn lock(&mut self, joint: usize, on: bool) {
-        if let Some(joint) = self.paint.as_mut().and_then(|p| p.joints.get_mut(joint)) {
+        if let Some(joint) = self.paint_mut().and_then(|p| p.joints.get_mut(joint)) {
             joint.locked = on;
         }
         self.notice.clear();
@@ -422,10 +606,10 @@ impl Studio {
 
     /// Strokes on both sides, or on one. The engine finds the other side.
     fn set_mirror(&mut self, on: bool) {
-        let Some(paint) = &mut self.paint else {
+        let Some(work) = &mut self.work else {
             return;
         };
-        match paint.set_mirror(on) {
+        match work.set_mirror(on) {
             Ok(()) => {
                 self.mirror = on;
                 self.notice.clear();
@@ -442,11 +626,11 @@ impl Studio {
 
     /// Whether a contact that lands here is a widget's.
     fn on_widget(&self, pane: Rect, at: Vec2) -> bool {
-        let Some(paint) = &self.paint else {
+        let Some(work) = &self.work else {
             return false;
         };
         let stage = self.stage(pane);
-        let state = strip_state(paint, self.picking(), self.mirror, self.view);
+        let state = work.strip(self.picking(), self.mirror, self.view);
         !self.menu
             && (self.bead.hit(at, &stage).is_some()
                 || self.strip.hit(at, &stage, &state).is_some()
@@ -455,9 +639,9 @@ impl Studio {
 
     /// Where the value ruler is, for a brush that goes by one.
     fn ruler_place(&self, stage: &Stage) -> Option<Rect> {
-        let paint = self.paint.as_ref()?;
+        let work = self.work.as_ref()?;
         self.hold.kind.most()?;
-        let state = strip_state(paint, false, false, View::One);
+        let state = work.strip(false, false, View::One);
         Some(ruler::place(stage, &state.subject))
     }
 
@@ -465,11 +649,11 @@ impl Studio {
     fn touch(&mut self, ctx: &mut ToolContext<'_>, touch: Touch, phase: Phase) {
         let stage = self.stage(ctx.view.rect);
         let place = self.ruler_place(&stage);
-        let Some(paint) = &self.paint else { return };
+        let Some(work) = &self.work else { return };
         let bead = self
             .hold
-            .bead(wait_of(paint, self.landing), paint.refused.is_some());
-        let state = strip_state(paint, self.picking(), self.mirror, self.view);
+            .bead(work.wait(self.landing), work.refused().is_some());
+        let state = work.strip(self.picking(), self.mirror, self.view);
         let kind = self.hold.kind;
         let value = self.hold.value(kind);
         let (strip, bead) = match phase {
@@ -514,7 +698,7 @@ impl Studio {
     fn bead_did(&mut self, event: BeadEvent) {
         match event {
             BeadEvent::Size(change) => self.hold.resize(change.value()),
-            BeadEvent::Strength(change) => self.hold.strength = change.value().clamp(0.0, 1.0),
+            BeadEvent::Strength(change) => self.hold.strengthen(change.value()),
             BeadEvent::Wheel(at) => self.wheel = Some(at),
             BeadEvent::Held(slot) => self.hold.held[slot as usize] = true,
             BeadEvent::LetGo { slot, kept } => {
@@ -534,17 +718,15 @@ impl Studio {
             StripEvent::Wiggle(at) => self.wiggle.set(at, true),
             StripEvent::View(view) => self.view = view,
             StripEvent::Lock(on) => {
-                if let Some(joint) = self.paint.as_ref().map(|p| p.joint) {
+                if let Some(joint) = self.paint().map(|p| p.joint) {
                     self.lock(joint, on);
                 }
             }
             StripEvent::Mirror(on) => self.set_mirror(on),
             StripEvent::Done => self.close(ctx),
+            StripEvent::NewShape => self.notice.say("New shapes are still to come", false),
             // A shape's.
-            StripEvent::Scrub(_)
-            | StripEvent::InBetween
-            | StripEvent::NewShape
-            | StripEvent::HoldOn(_) => {}
+            StripEvent::Scrub(_) | StripEvent::InBetween | StripEvent::HoldOn(_) => {}
         }
     }
 
@@ -566,18 +748,20 @@ impl Studio {
         if let Some(joint) = look::dot_at(&self.dots, at) {
             return Some(joint);
         }
-        let paint = self.paint.as_ref()?;
-        let hit = paint.under(ctx, at)?;
+        let paint = self.paint()?;
+        let hit = paint.pen.under(ctx, at)?;
         paint.owner(hit.point)
     }
 
     fn light(&mut self, ctx: &mut ToolContext<'_>, at: Vec2) {
         let joint = self.joint_under(ctx, at);
-        if let Some(paint) = &mut self.paint {
-            if joint.is_some() && joint != paint.lit {
-                self.swell = 1.0;
-            }
-            paint.light(joint);
+        let Some(paint) = self.paint_mut() else {
+            return;
+        };
+        let other = joint.is_some() && joint != paint.lit;
+        paint.light(joint);
+        if other {
+            self.swell = 1.0;
         }
     }
 
@@ -601,18 +785,17 @@ impl Studio {
     ) -> Result<bool> {
         let meaning = self.hold.meaning();
         let hold = self.hold;
-        let Some(paint) = &mut self.paint else {
-            return Ok(false);
+        let press = (pressed(device, point.pressure), point.time);
+        let at = point.position;
+        let began = match &mut self.work {
+            Some(Work::Weights(paint)) => paint.begin(ctx, at, hold.size, press, |radius| {
+                hold.engine(meaning, radius)
+            })?,
+            Some(Work::Sculpt(sculpt)) => sculpt.begin(ctx, at, hold.size, press, |radius| {
+                (hold.engine(meaning, radius), meaning.kind.pulls())
+            })?,
+            None => return Ok(false),
         };
-        let press = pressed(device, point.pressure);
-        let began = paint.begin(
-            ctx,
-            point.position,
-            hold.size,
-            press,
-            point.time,
-            |radius| hold.engine(meaning, radius),
-        )?;
         self.pointer = Some(point.position);
         match began {
             Began::Missed => return Ok(false),
@@ -628,28 +811,33 @@ impl Studio {
     }
 
     fn end_stroke(&mut self, ctx: &mut ToolContext<'_>, meaning: Meaning) -> Result<()> {
-        let Some(paint) = &mut self.paint else {
+        let Some(work) = &mut self.work else {
             return Ok(());
         };
-        let kind = match (meaning.kind, meaning.opposite) {
-            (Kind::Add, true) => Kind::Subtract,
-            (Kind::Subtract, true) => Kind::Add,
-            (Kind::Smooth, true) => Kind::Sharpen,
-            (Kind::Sharpen, true) => Kind::Smooth,
-            (kind, _) => kind,
+        // A pull that went nowhere is no news.
+        let meant = !meaning.kind.pulls() || work.pen().moved();
+        let ended = match work {
+            Work::Weights(paint) => paint.end(ctx, did(meaning))?,
+            Work::Sculpt(sculpt) => {
+                let label = meaning.kind.label();
+                let did = if meaning.opposite {
+                    format!("{label}, turned over, on")
+                } else {
+                    format!("{label} on")
+                };
+                sculpt.end(ctx.session, &did)?
+            }
         };
-        let did = match kind {
-            Kind::Add => "Add weight to",
-            Kind::Subtract => "Take weight from",
-            Kind::Set => "Set the weight of",
-            Kind::Scale => "Scale the weight of",
-            Kind::Smooth => "Smooth the weight of",
-            Kind::Sharpen => "Sharpen the weight of",
-            Kind::Average => "Average the weight of",
-        };
-        if paint.end(ctx, did)? {
-            self.landing = true;
-            self.ring.landed();
+        match ended {
+            Ended::Sent => {
+                self.landing = true;
+                self.ring.landed();
+            }
+            Ended::Same if meant => self.notice.say(
+                "That stroke changed nothing: there is nothing here for this brush to do",
+                false,
+            ),
+            _ => {}
         }
         Ok(())
     }
@@ -667,41 +855,91 @@ impl Studio {
 
     // The menus.
 
-    /// The brush's own wheel and its list.
-    fn wheel_content(&self) -> MenuContent {
-        let items = WHEEL
+    /// The weight brushes' wheel.
+    fn weights_wheel() -> Vec<MenuItem> {
+        WHEEL
             .iter()
             .map(|kind| match kind {
-                Some(kind) => {
-                    MenuItem::new(&format!("studio.weight.{}", kind.word()), kind.label())
-                        .with_icon(kind.icon())
-                }
+                Some(kind) => item(*kind),
                 None => MenuItem::new("studio.weight.gradient", "Gradient")
                     .with_icon(Icon::WeightRamp)
                     .refusing("Gradient is still to come"),
             })
-            .collect();
+            .collect()
+    }
+
+    /// The sculpting brushes' wheel. A ring's order has the one it is best
+    /// known for in line with its wedge.
+    fn sculpt_wheel() -> Vec<MenuItem> {
+        let ring = |id: &str, label: &str, icon: Icon, kinds: &[Kind]| {
+            MenuItem::submenu(id, label, kinds.iter().copied().map(item).collect()).with_icon(icon)
+        };
+        let of_shape = |id: &str, label: &str, icon: Icon| {
+            MenuItem::new(id, label).with_icon(icon).refusing(NO_SHAPE)
+        };
+        let build = [
+            Kind::Draw,
+            Kind::Inflate,
+            Kind::Layer,
+            Kind::Blob,
+            Kind::Crease,
+            Kind::Pinch,
+        ];
+        let even = [Kind::Flatten, Kind::Relax, Kind::SharpenPoints];
+        vec![
+            item(Kind::Grab),
+            ring("studio.build", "Build", Icon::Draw, &build),
+            item(Kind::Clay),
+            ring("studio.even", "Even", Icon::Flatten, &even),
+            item(Kind::SmoothPoints),
+            of_shape("studio.shape", "Shape", Icon::SmoothShape),
+            of_shape("studio.sculpt.erase_delta", "Erase", Icon::EraseShape),
+            item(Kind::Elastic),
+        ]
+    }
+
+    /// The brush's own wheel and its list.
+    fn wheel_content(&self) -> MenuContent {
+        let items = match &self.work {
+            Some(Work::Sculpt(_)) => Studio::sculpt_wheel(),
+            _ => Studio::weights_wheel(),
+        };
         let mut rows = Vec::new();
-        if let Some(paint) = &self.paint {
-            let joint = paint.joint();
-            rows.push(MenuRow::header(joint.map_or("Weights", |j| j.name())));
-            rows.push(MenuRow::new("studio.pick on", "Pick another joint").with_icon(Icon::Pick));
-            rows.push(
-                MenuRow::new("studio.lock", "Lock this joint")
-                    .state(joint.is_some_and(|j| j.locked))
-                    .staying(),
-            );
-            for (view, label) in [
-                (View::One, "This joint"),
-                (View::All, "All joints"),
-                (View::Lines, "Lines of equal weight"),
-            ] {
+        match &self.work {
+            Some(Work::Weights(paint)) => {
+                let joint = paint.joint();
+                rows.push(MenuRow::header(joint.map_or("Weights", |j| j.name())));
                 rows.push(
-                    MenuRow::new(&format!("studio.view {}", view_word(view)), label)
-                        .state(self.view == view)
+                    MenuRow::new("studio.pick on", "Pick another joint").with_icon(Icon::Pick),
+                );
+                rows.push(
+                    MenuRow::new("studio.lock", "Lock this joint")
+                        .state(joint.is_some_and(|j| j.locked))
+                        .staying(),
+                );
+                for (view, label) in [
+                    (View::One, "This joint"),
+                    (View::All, "All joints"),
+                    (View::Lines, "Lines of equal weight"),
+                ] {
+                    rows.push(
+                        MenuRow::new(&format!("studio.view {}", view_word(view)), label)
+                            .state(self.view == view)
+                            .staying(),
+                    );
+                }
+            }
+            Some(Work::Sculpt(sculpt)) => {
+                rows.push(MenuRow::header(&sculpt.name));
+                rows.push(
+                    MenuRow::new("studio.mirror", "Both sides")
+                        .state(self.mirror)
                         .staying(),
                 );
             }
+            None => {}
+        }
+        if self.open() {
             rows.push(MenuRow::new("studio.close", "Put the brush away").with_icon(Icon::Cross));
         }
         if self.on_skin {
@@ -717,7 +955,10 @@ impl Studio {
         menu.set_rows(content.rows);
         menu.list_when_pinned = true;
         menu.bounds = Some(pane);
-        menu.title = "Weights".into();
+        menu.title = match self.work {
+            Some(Work::Sculpt(_)) => "Sculpt".into(),
+            _ => "Weights".into(),
+        };
         menu
     }
 
@@ -729,7 +970,9 @@ impl Studio {
         if !self.picking() {
             return;
         }
-        let Some(paint) = &self.paint else { return };
+        let Some(Work::Weights(paint)) = &self.work else {
+            return;
+        };
         for (joint, it) in paint.joints.iter().enumerate() {
             let at = wiggle::place(ctx, it.prim).and_then(|p| ctx.view.project(p));
             if let Some(at) = at.filter(|at| ctx.view.rect.contains(*at)) {
@@ -749,8 +992,8 @@ impl Studio {
         stage: &Stage,
         list: &mut ovrig_types::draw::DrawList,
     ) {
-        let Some(paint) = &self.paint else { return };
-        let (Some((hit, normal)), Some(at)) = (paint.over, self.pointer) else {
+        let Some(work) = &self.work else { return };
+        let (Some((hit, normal)), Some(at)) = (work.pen().over, self.pointer) else {
             return;
         };
         let (kind, mode) = match self.drag {
@@ -761,8 +1004,11 @@ impl Studio {
         if !self.picking() {
             let [reach, firm] = look::rings(ctx.view, hit.position, normal, size);
             let centre = ctx.view.project(hit.position).unwrap_or(at);
-            let locked = paint.joint().is_some_and(|j| j.locked);
-            let tone = if self.refused || locked || paint.refused.is_some() {
+            let locked = self
+                .paint()
+                .and_then(Paint::joint)
+                .is_some_and(|j| j.locked);
+            let tone = if self.refused || locked || work.refused().is_some() {
                 Tone::Refused
             } else {
                 self.hold.tone(kind)
@@ -773,11 +1019,13 @@ impl Studio {
                 centre,
                 tone,
                 mode,
-                pulled_from: None,
+                pulled_from: work.pen().pulled_from(),
             };
             self.ring.draw(list, stage, &state);
         }
-        let Some(rows) = paint.rows() else { return };
+        let Some((paint, rows)) = self.paint().and_then(|p| Some((p, p.rows()?))) else {
+            return;
+        };
         let mut on: Vec<(usize, f32)> = rows.of(hit.point).map(|(j, w)| (j as usize, w)).collect();
         on.sort_by(|a, b| b.1.total_cmp(&a.1));
         let cards: Vec<CardRow<'_>> = on
@@ -801,13 +1049,29 @@ impl Studio {
         let (name, word) = command.split_once(' ').unwrap_or((command, ""));
         let word = word.trim();
         if let Some(kind) = name.strip_prefix("weight.") {
-            let Some(kind) = Kind::named(kind) else {
+            let Some(kind) = Kind::named(Task::Weights, kind) else {
                 return Err(Error::new(
                     Status::NotFound,
                     format!("no weight brush {kind}"),
                 ));
             };
-            self.take(ctx, kind)?;
+            self.take(ctx, kind, false)?;
+            return Ok(true);
+        }
+        if let Some(word) = name.strip_prefix("sculpt.") {
+            let itself = word == "itself";
+            let kind = match Kind::named(Task::Sculpt, word) {
+                Some(kind) => kind,
+                None if itself && self.hold.kind.task() == Task::Sculpt => self.hold.kind,
+                None if itself => Kind::Grab,
+                None => {
+                    return Err(Error::new(
+                        Status::NotFound,
+                        format!("no sculpting brush {word}"),
+                    ))
+                }
+            };
+            self.take(ctx, kind, itself)?;
             return Ok(true);
         }
         match name {
@@ -824,32 +1088,33 @@ impl Studio {
                 return Ok(true);
             }
             "resume" => {
-                let Some((mover, mesh, joint)) = self.last.filter(|_| !self.open()) else {
-                    return Ok(true);
-                };
-                self.hold_skin(ctx, mover, mesh, Want::Joint(joint));
+                match self.last.filter(|_| !self.open()) {
+                    Some(Last::Skin(mover, mesh, joint)) => {
+                        self.hold_skin(ctx, mover, mesh, Want::Joint(joint));
+                    }
+                    Some(Last::Mesh(mesh)) => self.hold_mesh(ctx, mesh),
+                    None => {}
+                }
                 return Ok(true);
             }
             _ => {}
         }
         // The rest is for a brush in hand; with none the command, which may
         // be a key's, is not this tool's.
-        let Some(paint) = &self.paint else {
+        if !self.open() {
             return Ok(false);
-        };
-        let joint = paint.joint;
-        let locked = paint.joint().is_some_and(|j| j.locked);
+        }
         let size = self.hold.size;
-        let strength = self.hold.strength;
+        let strength = self.hold.strength(self.hold.kind);
         match name {
             "size" => self.hold.resize(number(word)?),
             "bigger" => self.hold.resize(size * 1.15),
             "smaller" => self.hold.resize(size / 1.15),
-            "strength" => self.hold.strength = number(word)?.clamp(0.0, 1.0),
-            "stronger" => self.hold.strength = (strength + 0.05).min(1.0),
-            "weaker" => self.hold.strength = (strength - 0.05).max(0.0),
+            "strength" => self.hold.strengthen(number(word)?),
+            "stronger" => self.hold.strengthen(strength + 0.05),
+            "weaker" => self.hold.strengthen(strength - 0.05),
             "value" => self.hold.set_value(self.hold.kind, number(word)?),
-            "smooth" | "opposite" | "pick" => {
+            "smooth" | "opposite" | "pick" | "before" => {
                 let slot = match name {
                     "smooth" => Slot::Smooth,
                     "opposite" => Slot::Opposite,
@@ -862,10 +1127,16 @@ impl Studio {
                 let joint = self.joint_named(word)?;
                 self.choose(ctx, joint);
             }
-            "lock" if word.is_empty() => self.lock(joint, !locked),
+            "lock" if word.is_empty() => {
+                if let Some(joint) = self.paint().map(|p| p.joint) {
+                    let locked = self.paint().and_then(Paint::joint);
+                    let locked = locked.is_some_and(|j| j.locked);
+                    self.lock(joint, !locked);
+                }
+            }
             "lock" => {
                 let joint = self.joint_named(word)?;
-                let locked = self.paint.as_ref().is_some_and(|p| p.joints[joint].locked);
+                let locked = self.paint().is_some_and(|p| p.joints[joint].locked);
                 self.lock(joint, !locked);
             }
             "view" => {
@@ -922,6 +1193,7 @@ impl Tool for Studio {
         });
         self.aimed = Aimed {
             mesh,
+            shapes: mesh.is_some_and(|mesh| has_shapes(ctx, mesh)),
             skin: mesh.map(|mesh| skin_of(ctx, mesh)),
             at,
             point: at.and_then(|at| {
@@ -936,8 +1208,8 @@ impl Tool for Studio {
         if session.workspace != WORKSPACE || self.aimed.mesh.is_none() {
             return Vec::new();
         }
-        let weights = MenuItem::submenu(WEDGES[1], "Weights", self.wheel_content().items)
-            .with_icon(Icon::Brush);
+        let weights =
+            MenuItem::submenu(WEDGES[1], "Weights", Studio::weights_wheel()).with_icon(Icon::Brush);
         let weights = match &self.aimed.skin {
             Some(Err(why)) => MenuItem {
                 children: Vec::new(),
@@ -945,17 +1217,21 @@ impl Tool for Studio {
             },
             _ => weights,
         };
-        vec![
-            MenuItem::new(WEDGES[0], "Sculpt")
-                .with_icon(Icon::Grab)
-                .refusing("Sculpting is still to come"),
-            weights,
-        ]
+        let sculpt = if self.aimed.shapes {
+            MenuItem::new(WEDGES[0], "Sculpt").refusing(SHAPES_TO_COME)
+        } else {
+            MenuItem::submenu(WEDGES[0], "Sculpt", Studio::sculpt_wheel())
+        };
+        vec![sculpt.with_icon(Icon::Grab), weights]
     }
 
     fn menu_rows(&self, session: &Session) -> Vec<MenuRow> {
-        if session.workspace != WORKSPACE || self.aimed.mesh.is_some() {
+        if session.workspace != WORKSPACE {
             return Vec::new();
+        }
+        if self.aimed.mesh.is_some() {
+            let itself = MenuRow::new("studio.sculpt.itself", "Sculpt the mesh itself");
+            return Vec::from_iter(self.aimed.shapes.then(|| itself.with_icon(Icon::Grab)));
         }
         if self.open() {
             return vec![MenuRow::new("studio.close", "Put the brush away").with_icon(Icon::Cross)];
@@ -976,7 +1252,7 @@ impl Tool for Studio {
         if ctx.session.workspace != WORKSPACE || ctx.session.mesh_panel != INFO.id {
             return None;
         }
-        self.paint.as_ref()?.under(ctx, at)?;
+        self.work.as_ref()?.pen().under(ctx, at)?;
         self.aimed = Aimed::default();
         self.on_skin = true;
         Some(self.own_wheel(at, device, ctx.view.rect))
@@ -1047,7 +1323,7 @@ impl Tool for Studio {
         };
         let ready = ctx.session.workspace == WORKSPACE
             && ctx.session.mesh_panel == INFO.id
-            && self.paint.as_ref().is_some_and(Paint::ready)
+            && self.work.as_ref().is_some_and(Work::ready)
             && self.free(ctx, at);
         if !ready {
             return false;
@@ -1055,8 +1331,7 @@ impl Tool for Studio {
         if drag && !self.draws(device) {
             return true;
         }
-        let on_skin = |paint: &Paint, ctx: &mut ToolContext<'_>| paint.under(ctx, at).is_some();
-        drag || self.paint.as_ref().is_some_and(|p| on_skin(p, ctx))
+        drag || (self.work.as_ref()).is_some_and(|w| w.pen().under(ctx, at).is_some())
     }
 
     fn on_gesture(&mut self, ctx: &mut ToolContext<'_>, gesture: &Gesture) -> Result<bool> {
@@ -1199,10 +1474,10 @@ impl Tool for Studio {
                     Some(drag) if drag.device() != *device => return Ok(true),
                     Some(Drag::Stroke(..)) => {
                         self.pointer = Some(at);
-                        if let Some(paint) = self.paint.as_mut().filter(|_| !ends) {
+                        if let Some(work) = self.work.as_mut().filter(|_| !ends) {
                             // A pen that has lifted presses with nothing.
                             let press = pressed(*device, point.pressure);
-                            paint.carry(ctx, at, press, point.time);
+                            work.pen_mut().carry(ctx, at, press, point.time);
                         }
                     }
                     Some(Drag::Pick(_)) => {
@@ -1254,35 +1529,52 @@ impl Tool for Studio {
         {
             self.close(ctx);
         }
-        let there = match &mut self.paint {
-            Some(paint) => paint.keep_up(ctx)?,
+        let there = match &mut self.work {
+            Some(work) => work.keep_up(ctx)?,
             None => true,
         };
         if !there {
+            let what = if self.paint().is_some() {
+                "skin"
+            } else {
+                "mesh"
+            };
             self.close(ctx);
-            ctx.session.said = Some("The skin was removed: the brush is away".into());
+            ctx.session.said = Some(format!("The {what} was removed: the brush is away"));
+        }
+        if let Some(mesh) = self.left.filter(|_| !ctx.session.unsettled()) {
+            self.left = None;
+            if !matches!(&self.work, Some(Work::Sculpt(_))) {
+                sculpt::release(ctx.session, mesh);
+            }
+        }
+        if self.hold.on(Slot::Look) && matches!(self.work, Some(Work::Sculpt(_))) {
+            // The weight it would hold at nought is a shape's.
+            self.notice.say(NO_SHAPE, false);
+            self.hold.kept[Slot::Look as usize] = false;
         }
         let view = self.shown_as();
         self.place_dots(ctx);
-        if let Some(paint) = &mut self.paint {
+        let picking = self.picking();
+        if let Some(paint) = self.paint_mut() {
             paint.show_as(view);
-            if view != View::All || !self.hold.on(Slot::Look) {
+            if view != View::All || !picking {
                 paint.light(None);
             }
         }
         let stage = self.stage(viewport.rect);
         // A stroke stays on the pose it began on: the ball waits for it.
         if stage.stroke.is_none() {
-            let joint = self.paint.as_ref().and_then(|p| p.joint()).map(|j| j.prim);
+            let joint = self.paint().and_then(|p| p.joint()).map(|j| j.prim);
             self.wiggle.show(ctx, joint)?;
         }
-        let Some(paint) = &self.paint else {
+        let Some(work) = &self.work else {
             return Ok(());
         };
         let bead = self
             .hold
-            .bead(wait_of(paint, self.landing), paint.refused.is_some());
-        let state = strip_state(paint, self.picking(), self.mirror, self.view);
+            .bead(work.wait(self.landing), work.refused().is_some());
+        let state = work.strip(self.picking(), self.mirror, self.view);
         self.bead.step(dt, &stage, &bead);
         if let Some(StripEvent::Wiggle(at)) = self.strip.step(dt, &stage, &state) {
             self.wiggle.set(at, false);
@@ -1297,20 +1589,21 @@ impl Tool for Studio {
 
         let mut list = std::mem::take(&mut viewport.editor_overlay);
         let lines = view == View::Lines && stage.stroke.is_none() && !ctx.session.landing;
-        if lines && paint.ready() {
+        let paint = match work {
+            Work::Weights(paint) => Some(paint),
+            Work::Sculpt(_) => None,
+        };
+        if let Some(paint) = paint.filter(|paint| lines && paint.ready()) {
             let (values, stamp) = (paint.values(), paint.stamp);
             self.contours.refresh(ctx, paint.mesh, values, stamp);
             self.contours.draw(ctx, &mut list);
         }
-        if self.picking() {
+        if let Some(paint) = paint.filter(|_| picking) {
             look::draw_dots(&mut list, &self.dots, paint.lit, self.swell);
         }
         self.draw_brush(ctx, &stage, &mut list);
-        if let (true, Some(at), Some(joint)) = (
-            self.picking() && !self.menu,
-            self.pointer,
-            paint.lit.and_then(|n| paint.joints.get(n)),
-        ) {
+        let lit = paint.and_then(|paint| paint.joints.get(paint.lit?));
+        if let (true, Some(at), Some(joint)) = (picking && !self.menu, self.pointer, lit) {
             look::draw_name(&mut list, stage.pane, at, joint.name(), joint.hue);
         }
         self.strip.draw(&mut list, &stage, &state);
@@ -1339,9 +1632,9 @@ impl Tool for Studio {
 
     fn target(&mut self, pane: Rect, what: &str) -> Option<Vec2> {
         let stage = self.stage(pane);
-        let paint = self.paint.as_ref()?;
+        let work = self.work.as_ref()?;
         let beads = bead::places(&stage);
-        let state = strip_state(paint, false, false, View::One);
+        let state = work.strip(false, false, View::One);
         let parts = strip::places(&stage, &state.subject);
         let middle = ovrig_overlay::ink::middle;
         Some(match what {
@@ -1367,7 +1660,7 @@ impl Tool for Studio {
     }
 
     fn describe(&self) -> Option<String> {
-        let Some(paint) = &self.paint else {
+        let Some(work) = &self.work else {
             return Some(format!(
                 "studio task=none state=away last={}",
                 if self.last.is_some() { "yes" } else { "no" }
@@ -1388,17 +1681,59 @@ impl Tool for Studio {
         } else {
             "none"
         };
-        let state = if paint.refused.is_some() {
+        let state = if work.refused().is_some() {
             "refused"
-        } else if paint.stroking() {
+        } else if work.pen().stroking() {
             "drawing"
-        } else if paint.ready() {
+        } else if work.ready() {
             "ready"
         } else {
             "opening"
         };
+        let kind = self.hold.kind;
+        let head = format!(
+            "brush={} mode={mode} state={state} mirror={} size={:.0} strength={:.2} stroke={} \
+             undo={} hand={} landing={} pen={}",
+            kind.word(),
+            on(self.mirror),
+            self.hold.size,
+            self.hold.strength(kind),
+            yes(work.pen().stroking()),
+            self.undo,
+            match self.dock.hand {
+                Hand::Left => "left",
+                Hand::Right => "right",
+            },
+            yes(self.landing),
+            yes(self.pen_seen),
+        );
+        let mut line = match work {
+            Work::Weights(paint) => {
+                format!(
+                    "studio task=weights {head} {}",
+                    self.describe_weights(paint)
+                )
+            }
+            Work::Sculpt(sculpt) => format!(
+                "studio task=sculpt {head} shape=none mesh={} touched={} over={}",
+                sculpt.name,
+                sculpt.touched,
+                yes(sculpt.pen.over.is_some()),
+            ),
+        };
+        let why = self.notice.why().or(work.refused());
+        if let Some(why) = why {
+            line += &format!(" refused=\"{}\"", why.replace(' ', "_"));
+        }
+        Some(line)
+    }
+}
+
+impl Studio {
+    /// The words of a skin in hand.
+    fn describe_weights(&self, paint: &Paint) -> String {
         let weight = |joint: usize| {
-            let (hit, _) = paint.over?;
+            let (hit, _) = paint.pen.over?;
             let rows = paint.rows()?;
             let on: f32 = rows
                 .of(hit.point)
@@ -1412,66 +1747,49 @@ impl Tool for Studio {
                 .and_then(|n| paint.joints.get(n))
                 .map_or("none", |j| j.name())
         };
-        let mut line = format!(
-            "studio task=weights brush={} mode={mode} state={state} mirror={} partner={} size={:.0} \
-             strength={:.2} stroke={} undo={} joint={} value={:.2} view={} locked={} points={} \
-             sum_error={:.6} lines={} wiggle={} control={} hand={} landing={} pen={} over={} lit={}",
-            self.hold.kind.word(),
-            on(self.mirror),
+        format!(
+            "partner={} joint={} value={:.2} view={} locked={} points={} sum_error={:.6} lines={} \
+             wiggle={} control={} over={} lit={}",
             named(paint.partner),
-            self.hold.size,
-            self.hold.strength,
-            yes(paint.stroking()),
-            self.undo,
             named(Some(paint.joint)),
             self.hold.value(self.hold.kind),
             view_word(self.shown_as()),
-            yes(paint.joint().is_some_and(|j| j.locked)),
+            if paint.joint().is_some_and(|j| j.locked) {
+                "yes"
+            } else {
+                "no"
+            },
             paint.count,
             paint.sum_error,
             self.contours.len(),
-            on(self.wiggle.moving()),
+            if self.wiggle.moving() { "on" } else { "off" },
             self.wiggle.control().unwrap_or("none"),
-            match self.dock.hand {
-                Hand::Left => "left",
-                Hand::Right => "right",
-            },
-            yes(self.landing),
-            yes(self.pen_seen),
             weight(paint.joint).map_or("none".into(), |w| format!("{w:.3}")),
             named(paint.lit),
-        );
-        let why = self.notice.why().or(paint.refused.as_deref());
-        if let Some(why) = why {
-            line += &format!(" refused=\"{}\"", why.replace(' ', "_"));
-        }
-        Some(line)
+        )
     }
-}
 
-impl Studio {
     /// The brush follows a pointer with nothing down.
     fn hover(&mut self, ctx: &mut ToolContext<'_>, at: Vec2) {
         self.pointer = None;
         self.refused = self.notice.why().is_some() && self.refused;
         let free = self.free(ctx, at);
-        let Some(paint) = &mut self.paint else { return };
-        if free && paint.hover(ctx, at) || self.hold.on(Slot::Look) && free {
+        let picking = self.picking();
+        let Some(work) = &mut self.work else { return };
+        if free && work.pen_mut().hover(ctx, at) || picking && free {
             self.pointer = Some(at);
         }
-        if self.hold.on(Slot::Look) {
-            if free {
-                self.light(ctx, at);
-            } else {
-                paint.light(None);
-            }
+        if picking && free {
+            self.light(ctx, at);
+        } else if let Some(paint) = self.paint_mut().filter(|_| picking) {
+            paint.light(None);
         }
     }
 
     /// What the widgets cover: no menu opens there and nothing behind them
     /// is touched.
     fn rects(&self, stage: &Stage) -> Vec<Rect> {
-        let Some(paint) = &self.paint else {
+        let Some(work) = &self.work else {
             return Vec::new();
         };
         let at = bead::places(stage);
@@ -1480,7 +1798,7 @@ impl Studio {
             min: Vec2::new(at.bead.x - half, at.grip.y - 24.0),
             max: Vec2::new(at.bead.x + half, at.buttons[2].y + bead::BUTTON_REACH),
         };
-        let state = strip_state(paint, false, false, View::One);
+        let state = work.strip(false, false, View::One);
         let mut rects = vec![column, strip::places(stage, &state.subject).strip];
         rects.extend(self.ruler_place(stage));
         rects
