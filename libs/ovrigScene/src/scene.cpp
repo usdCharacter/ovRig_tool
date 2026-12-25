@@ -182,6 +182,9 @@ struct FieldOpinion {
 // A whole prim spec of one layer, kept in an anonymous layer, or its absence.
 struct PrimSnapshot {
     SdfLayerRefPtr copy;
+    // With no spec, the nearest prim above that has one: those between are
+    // made with it, and go with it.
+    SdfPath above;
 
     static void Copy(const SdfLayerHandle &from, const SdfLayerHandle &to,
                      const SdfPath &path)
@@ -199,13 +202,101 @@ struct PrimSnapshot {
         if (layer && layer->GetObjectAtPath(path)) {
             snapshot.copy = SdfLayer::CreateAnonymous("ovrigUndo");
             Copy(layer, snapshot.copy, path);
+        } else if (layer) {
+            snapshot.above = path.GetParentPath();
+            while (!snapshot.above.IsAbsoluteRootPath() &&
+                   !layer->GetPrimAtPath(snapshot.above)) {
+                snapshot.above = snapshot.above.GetParentPath();
+            }
         }
         return snapshot;
+    }
+
+    // Whether an `over` holds opinions on attributes and nothing else.
+    static bool OnlyAttributes(const SdfPrimSpecHandle &spec)
+    {
+        const std::vector<TfToken> fields = spec->ListFields();
+        const auto relationships = spec->GetRelationships();
+        return spec->GetSpecifier() == SdfSpecifierOver &&
+               relationships.empty() &&
+               std::all_of(fields.begin(), fields.end(), [](const auto &f) {
+                   return f == SdfFieldKeys->Specifier ||
+                          f == SdfChildrenKeys->PropertyChildren;
+               });
+    }
+
+    // Whether two specs of a prim are the same but for their attributes.
+    static bool OnlyAttributesDiffer(const SdfPrimSpecHandle &a,
+                                     const SdfPrimSpecHandle &b)
+    {
+        std::vector<TfToken> all = a->ListFields();
+        const std::vector<TfToken> more = b->ListFields();
+        all.insert(all.end(), more.begin(), more.end());
+        // Children may differ inside, and nothing here says.
+        return a->GetRelationships().empty() &&
+               b->GetRelationships().empty() &&
+               std::all_of(all.begin(), all.end(), [&](const TfToken &f) {
+                   return f == SdfChildrenKeys->PropertyChildren ||
+                          (f != SdfChildrenKeys->PrimChildren &&
+                           f != SdfChildrenKeys->VariantSetChildren &&
+                           a->GetField(f) == b->GetField(f));
+               });
+    }
+
+    static void Remove(const SdfLayerHandle &layer,
+                       const SdfPrimSpecHandle &spec)
+    {
+        if (SdfPrimSpecHandle parent = spec->GetNameParent()) {
+            parent->RemoveNameChild(spec);
+        } else {
+            layer->RemoveRootPrim(spec);
+        }
+    }
+
+    // Removes the specs that were made to hold one that is gone again.
+    void RemoveMade(const SdfLayerHandle &layer, SdfPath path) const
+    {
+        for (; !above.IsEmpty() && path != above &&
+               !path.IsAbsoluteRootPath();
+             path = path.GetParentPath()) {
+            const SdfPrimSpecHandle spec = layer->GetPrimAtPath(path);
+            if (!spec || !path.IsPrimPath() || !spec->IsInert()) {
+                return;
+            }
+            Remove(layer, spec);
+        }
     }
 
     void Restore(const SdfLayerHandle &layer, const SdfPath &path) const
     {
         if (!layer) {
+            return;
+        }
+        // Opinions on attributes alone are put back one by one: a prim's own
+        // spec coming or going has the rig compiled again.
+        const SdfPrimSpecHandle now = layer->GetPrimAtPath(path);
+        const SdfPrimSpecHandle then = copy ? copy->GetPrimAtPath(path)
+                                            : SdfPrimSpecHandle();
+        if (now && (copy ? then && OnlyAttributesDiffer(now, then)
+                         : OnlyAttributes(now))) {
+            const SdfChangeBlock block;
+            const std::vector<SdfPropertySpecHandle> held =
+                now->GetProperties().values();
+            for (const SdfPropertySpecHandle &property : held) {
+                if (!copy || !copy->GetPropertyAtPath(property->GetPath())) {
+                    now->RemoveProperty(property);
+                }
+            }
+            if (!copy) {
+                Remove(layer, now);
+                RemoveMade(layer, path.GetParentPath());
+                return;
+            }
+            for (const SdfPropertySpecHandle &property :
+                 then->GetProperties()) {
+                SdfCopySpec(copy, property->GetPath(), layer,
+                            property->GetPath());
+            }
             return;
         }
         if (SdfPropertySpecHandle property = layer->GetPropertyAtPath(path)) {
@@ -214,14 +305,12 @@ struct PrimSnapshot {
                 owner->RemoveProperty(property);
             }
         } else if (SdfPrimSpecHandle existing = layer->GetPrimAtPath(path)) {
-            if (SdfPrimSpecHandle parent = existing->GetNameParent()) {
-                parent->RemoveNameChild(existing);
-            } else {
-                layer->RemoveRootPrim(existing);
-            }
+            Remove(layer, existing);
         }
         if (copy) {
             Copy(copy, layer, path);
+        } else {
+            RemoveMade(layer, path.GetParentPath());
         }
     }
 };
