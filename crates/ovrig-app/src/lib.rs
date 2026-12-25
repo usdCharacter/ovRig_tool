@@ -221,6 +221,14 @@ enum Held {
     Panel(Panel, PanelInput),
 }
 
+impl Held {
+    /// Whether what comes after it waits behind it: where a pointer rested
+    /// on the way is of no use later.
+    fn first(&self) -> bool {
+        !matches!(self, Held::Gesture(Gesture::Hover { .. }))
+    }
+}
+
 /// What has become of the commits tools left on the session's outbox.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct CommitLog {
@@ -494,9 +502,12 @@ impl App {
     }
 
     /// Whether a drag the tools have is under way. The scene stays while
-    /// one is: it previews what the hand does.
+    /// one is: it previews what the hand does. One that waits for the scene
+    /// has it do nothing yet, and what it waits for has to get there.
     fn in_hand(&self) -> bool {
-        self.recognizer.dragging() && !self.viewport.steering() || self.panels_in_hand()
+        let waits = |held: &Held| matches!(held, Held::Gesture(Gesture::DragBegin { .. }));
+        self.recognizer.dragging() && !self.viewport.steering() && !self.held.iter().any(waits)
+            || self.panels_in_hand()
     }
 
     /// Has the shapes of the mesh that is selected, or whose operator is,
@@ -615,6 +626,7 @@ impl App {
             return Ok(());
         }
         let commits = std::mem::take(&mut self.session.outbox);
+        self.session.turning_back = commits.iter().any(|commit| commit.step.turns_back());
         self.send("ovrig-commit", memo, move |scene, stop| Errand {
             landed: ovrig_scene::land(scene, commits, stop),
             ..Errand::default()
@@ -678,12 +690,36 @@ impl App {
         self.busy() || self.opening.is_some()
     }
 
-    /// Plays the input held while the scene was away.
+    /// Whether input waits behind other input that does, or for the scene.
+    fn queues(&self) -> bool {
+        self.away() || self.held.iter().any(Held::first)
+    }
+
+    /// Whether a gesture begins work on the scene that an undo or a redo
+    /// still on its way has to come before, or that a tool is not ready for.
+    fn too_soon(&mut self, gesture: &Gesture) -> bool {
+        self.viewport.leaves(gesture)
+            && self.input_map.action_for_gesture(gesture).is_none()
+            && (self.session.reverting()
+                || self.host.not_yet(
+                    gesture,
+                    &mut self.session,
+                    self.scene.as_mut(),
+                    self.viewport.view(),
+                ))
+    }
+
+    /// Plays the input held while the scene was away. What has to wait again
+    /// has all after it wait behind it.
     fn replay(&mut self) {
         if self.away() {
             return;
         }
         for held in std::mem::take(&mut self.held) {
+            if self.queues() {
+                self.held.push(held);
+                continue;
+            }
             let played = match held {
                 Held::Pointer(sample) => self.pointer(&sample),
                 Held::Gesture(gesture) => self.route(vec![gesture]),
@@ -805,6 +841,7 @@ impl App {
         let mut host = Host::new(self.scene.as_ref())?;
         host.switch(&mut session, self.session.workspace)?;
         host.keep_tool(&mut self.host, "file");
+        host.keep_tool(&mut self.host, ovrig_tools::studio::INFO.id);
         session.stage_reply = Some(Ok(()));
         self.session = session;
         self.host = host;
@@ -844,6 +881,7 @@ impl App {
             .join()
             .map_err(|_| Error::new(Status::Error, "the commit thread died with the scene"))?;
         self.session.landing = false;
+        self.session.turning_back = false;
         self.scene = flight.scene;
         self.authored_away += flight.authored;
         self.viewport.scene_back();
@@ -885,6 +923,7 @@ impl App {
                     if matches!(step, Step::Undo | Step::Redo)
                         && error.status == Status::NotFound => {}
                 Err(error) => {
+                    self.session.turned_down(&step, &label, &error.message);
                     self.note(&format!("{label}: {error}"));
                     self.commits.refused += 1;
                 }
@@ -957,6 +996,14 @@ impl App {
             self.notice = None;
             return;
         }
+        // One a tool has up is about what the hand is on: this goes under
+        // it, and not at all where it says the same.
+        let above = self.session.notice.as_ref();
+        if above.is_some_and(|(_, said)| said.contains(text.as_str())) {
+            self.notice = None;
+            return;
+        }
+        let under = above.map(|(rect, _)| rect.max.y + 8.0);
         let mut pane = self.viewport.view().rect;
         // A panel docked down the pane's left has the place under it.
         let top = pane.min.y + 25.0;
@@ -973,7 +1020,7 @@ impl App {
         let width = ovrig_types::font::width(text, 13.0) + 24.0;
         let rect = ovrig_types::Rect::from_xywh(
             (pane.min.x + pane.max.x - width) / 2.0,
-            pane.min.y + 12.0,
+            under.unwrap_or(pane.min.y + 12.0),
             width,
             26.0,
         );
@@ -1163,7 +1210,7 @@ impl App {
             if types {
                 return Ok(false);
             }
-            if self.away() {
+            if self.queues() {
                 self.wait_with(Held::Key(chord.clone()));
                 return Ok(true);
             }
@@ -1181,7 +1228,7 @@ impl App {
             self.hold(hold, true);
             return Ok(true);
         }
-        if self.away() {
+        if self.queues() {
             self.wait_with(Held::Key(chord.clone()));
             return Ok(true);
         }
@@ -1255,7 +1302,7 @@ impl App {
     /// Feeds one text edit from the shell. Returns whether a field took it.
     pub fn text(&mut self, input: &TextInput) -> Result<bool> {
         self.touched_at = self.clock;
-        if self.away() {
+        if self.queues() {
             self.wait_with(Held::Text(input.clone()));
             return Ok(true);
         }
@@ -1281,7 +1328,7 @@ impl App {
             self.viewport.camera.dolly(1.1f32.powf(lines));
             return Ok(());
         }
-        if self.away() {
+        if self.queues() {
             self.wait_with(Held::Scroll(lines));
             return Ok(());
         }
@@ -1422,7 +1469,7 @@ impl App {
     /// Runs a tool or menu command by id, as its hotkey or marking-menu item
     /// would (`gizmo.rotate`, `workspace.rig.rig`, `playback.play`).
     pub fn command(&mut self, id: &str) -> Result<()> {
-        if self.away() {
+        if self.queues() {
             self.wait_with(Held::Command(id.to_string()));
             return Ok(());
         }
@@ -1507,7 +1554,10 @@ impl App {
         match action {
             // With the commits, away from here: an undo recomposes and
             // evaluates as much as the edit did.
-            Action::Undo => self.session.undo(),
+            Action::Undo => {
+                self.host
+                    .undo(&mut self.session, self.scene.as_mut(), self.viewport.view())?
+            }
             Action::Redo => self.session.redo(),
             Action::TogglePlay => self.session.toggle_play(),
             Action::SetKey => {
@@ -1608,6 +1658,7 @@ impl App {
             return Ok(());
         }
         self.pointer_at = sample.position;
+        self.session.modifiers = sample.modifiers;
         self.touched_at = self.clock;
         self.touches.feed(sample);
         // A docked panel's grip takes the pointer before anything else.
@@ -1701,9 +1752,9 @@ impl App {
     /// The tool that takes a tap or a drag begun now without the scene, if
     /// nothing done before it still waits.
     fn going_on(&mut self, gesture: &Gesture) -> Option<&'static str> {
-        let waits = |held: &Held| !matches!(held, Held::Gesture(Gesture::Hover { .. }));
         if self.opening.is_some()
-            || self.held.iter().any(waits)
+            || self.held.iter().any(Held::first)
+            || self.session.reverting()
             || !self.viewport.leaves(gesture)
             || self.input_map.action_for_gesture(gesture).is_some()
         {
@@ -1782,9 +1833,14 @@ impl App {
             self.viewport.handle(&gesture, &self.session, &nothing)?;
             return Ok(());
         }
-        if self.go_on(&gesture)? {
-            return Ok(());
+        if !self.go_on(&gesture)? {
+            self.wait_gesture(gesture);
         }
+        Ok(())
+    }
+
+    /// Holds a gesture until the scene is back.
+    fn wait_gesture(&mut self, gesture: Gesture) {
         if matches!(gesture, Gesture::Hover { .. }) {
             // Only where the pointer ended up is of use later.
             self.held
@@ -1793,7 +1849,6 @@ impl App {
         } else {
             self.wait_with(Held::Gesture(gesture));
         }
-        Ok(())
     }
 
     /// Authors the key move a middle drag on the timeline finished with. A
@@ -1858,6 +1913,11 @@ impl App {
                 self.route_away(gesture)?;
                 continue;
             }
+            if self.queues() || self.too_soon(&gesture) {
+                // The camera has nothing to wait for.
+                self.route_away(gesture)?;
+                continue;
+            }
             if matches!(gesture, Gesture::DragEnd { .. } | Gesture::Cancel) {
                 self.going = None;
             }
@@ -1884,6 +1944,9 @@ impl App {
             if matches!(gesture, Gesture::MenuOpen { .. }) && self.host.modal(&self.session) {
                 continue;
             }
+            if self.tool_menu(&gesture) {
+                continue;
+            }
             // A menu is about what the pen is over when it opens.
             let aimed = match &gesture {
                 Gesture::MenuOpen { position, .. } if self.viewport.offers_menu(*position) => {
@@ -1900,7 +1963,17 @@ impl App {
             }
             let host = &self.host;
             let menu = |session: &Session| host.menu_content(session);
-            let events = self.viewport.handle(&gesture, &self.session, &menu)?;
+            let mut events = self.viewport.handle(&gesture, &self.session, &menu)?;
+            // From the brush's own wheel to the one it stood in for, at the
+            // same place.
+            let asks = |e: &ovrig_viewport::ViewportEvent| {
+                matches!(e, ovrig_viewport::ViewportEvent::MenuChosen(id)
+                    if id == ovrig_tools::studio::RIG_MENU)
+            };
+            if events.iter().any(asks) {
+                events.retain(|e| !asks(e));
+                self.rig_menu()?;
+            }
             if let Some((title, kept)) = aimed {
                 self.viewport.title_menu(&title);
                 if let Some(selection) = kept {
@@ -1917,14 +1990,66 @@ impl App {
                 self.viewport.decline(gesture)?;
             }
             if self.viewport.menu_stale() {
-                self.host.menu_opening(
-                    &mut self.session,
-                    self.scene.as_mut(),
-                    self.viewport.view(),
-                );
-                let content = self.host.menu_content(&self.session);
+                let content = if self.viewport.menu_of_tool() {
+                    self.host.menu_again(&self.session)
+                } else {
+                    self.host.menu_opening(
+                        &mut self.session,
+                        self.scene.as_mut(),
+                        self.viewport.view(),
+                    );
+                    self.host.menu_content(&self.session)
+                };
                 self.viewport.relabel_menu(content);
             }
+        }
+        Ok(())
+    }
+
+    /// Opens the wheel of the brush in hand where a menu is asked for on
+    /// what it works on. Returns whether there was one.
+    fn tool_menu(&mut self, gesture: &Gesture) -> bool {
+        let Gesture::MenuOpen { device, position } = gesture else {
+            return false;
+        };
+        if !self.viewport.offers_menu(*position) {
+            return false;
+        }
+        let menu = self.host.menu_instead(
+            *position,
+            *device,
+            &mut self.session,
+            self.scene.as_mut(),
+            self.viewport.view(),
+        );
+        self.session.menu_at = menu.is_some().then_some(*position);
+        let own = menu.is_some();
+        if let Some(menu) = menu {
+            self.viewport.open_menu(menu);
+        }
+        own
+    }
+
+    /// Opens the workspace's wheel, pinned, where the brush's own was.
+    fn rig_menu(&mut self) -> Result<()> {
+        let Some(at) = self.session.menu_at else {
+            return Ok(());
+        };
+        let (title, kept) = self.aim_menu(at);
+        self.host
+            .menu_opening(&mut self.session, self.scene.as_mut(), self.viewport.view());
+        let host = &self.host;
+        let menu = |session: &Session| host.menu_content(session);
+        let open = Gesture::MenuOpen {
+            device: ovrig_types::PointerDevice::Mouse,
+            position: at,
+        };
+        for gesture in [open, Gesture::MenuRelease { position: at }] {
+            self.viewport.handle(&gesture, &self.session, &menu)?;
+        }
+        self.viewport.title_menu(&title);
+        if let Some(selection) = kept {
+            self.session.selection = selection;
         }
         Ok(())
     }
@@ -1997,6 +2122,7 @@ impl App {
     /// items are gathered; it is handed back to put in place again.
     /// Returns the menu's title too.
     fn aim_menu(&mut self, position: ovrig_types::Vec2) -> (String, Option<ovrig_core::Selection>) {
+        self.session.menu_at = Some(position);
         let under = match self.mesh_under(position) {
             Some(mesh) => Some(mesh),
             None => self.control_under(position),
@@ -2073,6 +2199,7 @@ impl App {
             return self.still(now);
         }
         self.viewport.clock = now;
+        self.replay();
         self.pump_live();
         // The text editor, an undo or a live participant can move the
         // stage's startTimeCode or endTimeCode; the timeline follows.
@@ -2866,6 +2993,160 @@ mod tests {
         assert_eq!(weight(&mut app), 0.5, "one stroke is left of two");
     }
 
+    /// Nothing waits on the thread that draws for a mesh a worker still has:
+    /// the stroke is held, whole, and Mirror is found when it can be.
+    #[test]
+    fn a_stroke_on_a_mesh_not_yet_ready_is_held_and_no_frame_waits_for_it() {
+        let slow = std::time::Duration::from_millis(500);
+        let mut made = Vec::new();
+        for slow in [Default::default(), slow] {
+            let mut app = null_app("rig.rig");
+            let mut scene = ovrig_scene::NullScene::new();
+            let body = scene.path_id("/Model/Body").unwrap();
+            scene.set_mesh_under(Some(ovrig_types::MeshHit {
+                mesh: body,
+                face: 0,
+                point: 0,
+                edge: [0, 1],
+                position: [0.0; 3],
+                distance: 1.0,
+            }));
+            scene.set_slow_sculpt(slow);
+            app.scene = Box::new(scene);
+            app.frame(0.0, 0.0).unwrap();
+            let shown = |app: &App| app.session.live.points.as_ref().map(|p| p.points.clone());
+            open_menu(&mut app, ovrig_types::Vec2::new(900.0, 200.0));
+            app.command("studio.sculpt.itself").unwrap();
+            app.command("studio.sculpt.grab").unwrap();
+            app.viewport.close_menu();
+            let began = std::time::Instant::now();
+            app.frame(app.clock + 0.016, 0.016).unwrap();
+            if slow.is_zero() {
+                while !app.host.describe("studio").unwrap().contains("state=ready") {
+                    app.frame(app.clock + 0.016, 0.016).unwrap();
+                }
+            }
+            app.command("studio.mirror on").unwrap();
+            stroke(&mut app, true);
+            if !slow.is_zero() {
+                assert!(began.elapsed() < slow, "it was drawn meanwhile");
+                assert!(!app.held.is_empty(), "and is held");
+            }
+            // What the stroke came to, held until it lands.
+            app.lag = std::time::Duration::from_millis(20);
+            let mut now = shown(&app);
+            while app.session.history.undo_depth() == 0 {
+                now = shown(&app).or(now);
+                let said = app.host.describe("studio");
+                assert!(began.elapsed().as_secs() < 10, "it never landed: {said:?}");
+                app.frame(app.clock + 0.016, 0.016).unwrap();
+            }
+            assert!(now.is_some(), "it moved nothing");
+            made.push(now);
+            // The stand-in's body has no other side, and says so.
+            let said = app.host.describe("studio").unwrap();
+            assert!(said.contains(" mirror=off "), "{said}");
+        }
+        assert_eq!(made[0], made[1], "nothing of the stroke is lost");
+    }
+
+    /// A stroke and its points belong to the workspace whose tool made them,
+    /// whether it is still being drawn or on its way to the stage.
+    #[test]
+    fn nothing_of_a_brush_stays_when_its_workspace_is_left() {
+        for lands in [false, true] {
+            let (mut app, _) = app_over_the_body("rig.rig");
+            open_menu(&mut app, ovrig_types::Vec2::new(900.0, 200.0));
+            app.command("studio.sculpt.itself").unwrap();
+            app.command("studio.sculpt.grab").unwrap();
+            app.viewport.close_menu();
+            for _ in 0..40 {
+                app.frame(app.clock + 0.016, 0.016).unwrap();
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            app.lag = std::time::Duration::from_millis(60);
+            stroke(&mut app, lands);
+            assert!(app.session.live.points.is_some(), "a stroke is seen");
+            app.command("workspace.animate").unwrap();
+            for _ in 0..4 {
+                app.wait_for_commits().unwrap();
+                app.frame(app.clock + 0.016, 0.016).unwrap();
+            }
+            assert!(app.session.live.points.is_none(), "landing: {lands}");
+            let said = app.host.describe("studio").unwrap_or_default();
+            assert!(said.contains("task=none"), "{said}");
+        }
+    }
+
+    /// What the brush is on begins from what an undo leaves, whether the undo
+    /// still waits for its frame, is being carried out, or came just before.
+    #[test]
+    fn a_stroke_after_an_undo_begins_from_what_the_undo_leaves() {
+        for away in [false, true] {
+            let mut app = app_painting();
+            // One that sets the weight: over what is set already it does
+            // nothing, which is what a stroke begun too soon came to.
+            let at = app.target("weights", "brush:replace").unwrap();
+            tap(&mut app, at).unwrap();
+            app.frame(app.clock + 0.02, 0.02).unwrap();
+            let before = weight(&mut app);
+            stroke(&mut app, true);
+            app.wait_for_commits().unwrap();
+            let once = weight(&mut app);
+            assert_ne!(once, before);
+            app.lag = std::time::Duration::from_millis(100);
+            assert!(app.key(&KeyChord::ctrl("z")).unwrap());
+            if away {
+                app.frame(app.clock + 0.016, 0.016).unwrap();
+                assert!(app.busy(), "the undo is being carried out");
+            }
+            stroke(&mut app, true);
+            // A second undo comes after the stroke it was pressed after.
+            for _ in 0..4 {
+                app.wait_for_commits().unwrap();
+                app.frame(app.clock + 0.016, 0.016).unwrap();
+            }
+            app.wait_for_commits().unwrap();
+            assert!(app.held.is_empty(), "nothing is left waiting");
+            assert_eq!(weight(&mut app), once, "away: {away}");
+            assert!(app.key(&KeyChord::ctrl("z")).unwrap());
+            app.wait_for_commits().unwrap();
+            assert_ne!(weight(&mut app), once);
+        }
+    }
+
+    #[test]
+    fn what_comes_after_a_stroke_that_waits_for_an_undo_waits_behind_it() {
+        let mut app = app_painting();
+        stroke(&mut app, true);
+        app.wait_for_commits().unwrap();
+        let once = weight(&mut app);
+        // All before the frame that sends the undo away.
+        assert!(app.key(&KeyChord::ctrl("z")).unwrap());
+        mouse(&mut app, PointerPhase::Down, (900.0, 200.0), false);
+        for n in 1..=4 {
+            mouse(
+                &mut app,
+                PointerPhase::Move,
+                (900.0, 200.0 + 10.0 * n as f32),
+                false,
+            );
+        }
+        assert!(!app.held.is_empty(), "the stroke waits");
+        app.frame(app.clock + 0.016, 0.016).unwrap();
+        assert!(app.busy(), "and the undo not for the hand to let go");
+        mouse(&mut app, PointerPhase::Up, (900.0, 240.0), false);
+        assert!(app.key(&KeyChord::ctrl("z")).unwrap());
+        for _ in 0..6 {
+            app.wait_for_commits().unwrap();
+            app.frame(app.clock + 0.016, 0.016).unwrap();
+        }
+        assert_ne!(weight(&mut app), once, "both strokes are taken back");
+        assert!(app.key(&KeyChord::ctrl("y")).unwrap());
+        app.wait_for_commits().unwrap();
+        assert_eq!(weight(&mut app), once, "and the last comes back");
+    }
+
     #[test]
     fn an_undo_in_the_middle_of_a_stroke_takes_the_one_before_it() {
         let mut app = app_painting();
@@ -3000,6 +3281,21 @@ mod tests {
     }
 
     #[test]
+    fn the_panels_about_a_mesh_make_way_for_the_brush_on_it() {
+        let (mut app, body) = app_over_the_body("rig.rig");
+        let select = ovrig_core::SelectMode::Replace;
+        app.session.selection.apply(select, &[body]);
+        let mut claims = |panel: &'static str| {
+            app.session.mesh_panel = panel;
+            app.frame(0.0, 0.016).unwrap();
+            app.session.panels.len()
+        };
+        let before = claims("");
+        assert!(claims("studio") < before);
+        assert_eq!(claims(""), before);
+    }
+
+    #[test]
     fn the_shapes_of_a_mesh_are_made_ready_once_it_is_selected() {
         for (workspace, ready) in [("animate", false), ("rig.rig", true)] {
             let (mut app, body) = app_over_the_body(workspace);
@@ -3033,29 +3329,33 @@ mod tests {
         assert_eq!(app.session.selection.items(), &[body]);
         let menu = app.viewport.describe_menu();
         assert!(menu.starts_with("open title=Body pinned=true"), "{menu}");
-        assert!(menu.contains(" wedges=operators.add,"), "{menu}");
+        assert!(
+            menu.contains(" wedges=studio.sculpt,operators.add,studio.weights,"),
+            "{menu}"
+        );
         assert!(menu.contains(",file,"), "{menu}");
         assert!(!menu.contains("header=Tools"), "{menu}");
         assert!(
             menu.contains(
-                " row=Properties row=Subsets:none header=Operators_on_Body row=skin:Matrix:on:shut \
-                 row=bulge:BlendShape:off:shut"
+                " row=Properties row=New_shape_at_this_pose row=Sculpt_the_mesh_itself \
+                 row=Subsets:none \
+                 header=Operators_on_Body row=skin:Matrix:on:shut row=bulge:BlendShape:off:shut"
             ),
             "{menu}"
         );
 
         // The wheel over the open menu moves its list, not the camera.
         let eye = app.viewport.camera;
-        assert!(menu.contains(" rows=6 lines=6 top=0 shown=6 "), "{menu}");
+        assert!(menu.contains(" rows=8 lines=8 top=0 shown=8 "), "{menu}");
         app.scroll(-1.0).unwrap();
         assert_eq!(app.viewport.camera, eye);
 
-        // The skin's row is the fourth line, under the mesh's own rows and
+        // The skin's row is the sixth line, under the mesh's own rows and
         // the operators' title: its label selects the
         // operator and opens it on its tools, its dot turns it off, and
         // the menu stays up for both.
         let skin = app.scene.path_id("/Rig/Deform/skin").unwrap();
-        let row = list_line(&app, 3, 0.5);
+        let row = list_line(&app, 5, 0.5);
         tap(&mut app, row).unwrap();
         assert_eq!(app.session.selection.items(), &[skin]);
         assert!(app.viewport.menu_open());
@@ -3064,7 +3364,7 @@ mod tests {
             menu.contains(" row=skin:Matrix:on:open sub=Weights row=bulge"),
             "{menu}"
         );
-        let dot = list_line(&app, 3, 0.06);
+        let dot = list_line(&app, 5, 0.06);
         tap(&mut app, dot).unwrap();
         let menu = app.viewport.describe_menu();
         assert!(menu.contains(" row=skin:Matrix:off:open "), "{menu}");
@@ -3865,6 +4165,26 @@ mod tests {
         until_file(&mut app, "panel=closed job=none doc=next.usda");
         assert!(app.held.is_empty(), "played once the load had failed");
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_apps_notice_goes_under_a_tools_and_does_not_say_it_twice() {
+        let mut app = null_app("rig.rig");
+        let theirs = ovrig_types::Rect::from_xywh(400.0, 60.0, 300.0, 80.0);
+        let boxes = |app: &mut App| {
+            app.viewport.editor_overlay = Default::default();
+            app.draw_notice();
+            let prims = &app.viewport.editor_overlay.prims;
+            prims.iter().map(|p| p.bounds).collect::<Vec<_>>()
+        };
+        app.note("the layer is locked");
+        app.session.notice = Some((theirs, "too little to sculpt".into()));
+        let drawn = boxes(&mut app);
+        assert!(!drawn.is_empty());
+        assert!(drawn.iter().all(|b| b[1] >= theirs.max.y), "{drawn:?}");
+        app.session.notice = Some((theirs, "The layer is locked".into()));
+        app.note("The layer is locked");
+        assert!(boxes(&mut app).is_empty() && app.notice().is_none());
     }
 
     #[test]

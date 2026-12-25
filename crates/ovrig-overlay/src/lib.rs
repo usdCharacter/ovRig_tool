@@ -14,9 +14,12 @@ use std::f32::consts::{PI, TAU};
 pub use ovrig_types::draw::{DrawList, Prim, PrimKind};
 
 pub mod code;
+pub mod feel;
 pub mod grip;
 pub mod icons;
+pub mod ink;
 pub mod spring;
+pub mod studio;
 pub mod text;
 pub mod usda;
 pub use icons::Icon;
@@ -84,6 +87,15 @@ pub mod theme {
         frost: 0.3,
         corner: 0.0,
     };
+    /// A list or a strip that is read, not looked through: frosted and
+    /// darker than the wheel.
+    pub const GLASS_PANE: Glass = Glass {
+        tint: Rgba::new(0.05, 0.06, 0.08, 0.55),
+        bevel: 16.0,
+        depth: 12.0,
+        frost: 1.0,
+        ..GLASS
+    };
     /// The halo behind text and icons on clear glass, so they read over
     /// anything without darkening the whole wheel.
     pub const HALO: Rgba = Rgba::new(0.0, 0.0, 0.0, 0.55);
@@ -102,6 +114,9 @@ pub struct MenuItem {
     pub children: Vec<MenuItem>,
     /// A setting: choosing it leaves the menu open on its ring.
     pub stays: bool,
+    /// Why it cannot be chosen now, when it cannot: its wedge is dim, and
+    /// the reason is said over the wheel while the pointer is on it.
+    pub refused: Option<String>,
 }
 
 impl MenuItem {
@@ -113,7 +128,14 @@ impl MenuItem {
             icon: Icon::for_command(id),
             children: Vec::new(),
             stays: false,
+            refused: None,
         }
+    }
+
+    /// The item as one that cannot be chosen now, and why.
+    pub fn refusing(mut self, why: &str) -> MenuItem {
+        self.refused = Some(why.to_string());
+        self
     }
 
     /// The item as a setting, whose choice leaves the menu open.
@@ -136,6 +158,7 @@ impl MenuItem {
             icon: Icon::for_command(id),
             children,
             stays: false,
+            refused: None,
         }
     }
 }
@@ -171,6 +194,9 @@ pub struct MenuRow {
     /// Whether the row's own sub-rows are showing, drawn as an arrow at
     /// its right; `None` for a row that has none to show.
     pub open: Option<bool>,
+    /// 0..1, how much of what the row names is on, drawn as an arc at the
+    /// row's left in place of its icon.
+    pub weight: Option<f32>,
 }
 
 impl MenuRow {
@@ -188,6 +214,7 @@ impl MenuRow {
             half: false,
             sub: false,
             open: None,
+            weight: None,
         }
     }
 
@@ -208,6 +235,12 @@ impl MenuRow {
     /// The row with an on/off dot.
     pub fn state(mut self, on: bool) -> MenuRow {
         self.state = Some(on);
+        self
+    }
+
+    /// The row with an arc for how much of it is on, 0..1.
+    pub fn weight(mut self, on: f32) -> MenuRow {
+        self.weight = Some(on);
         self
     }
 
@@ -290,10 +323,18 @@ pub const RING_BAND: f32 = 62.0;
 /// The gap between a ring and the one round it.
 const RING_GAP: f32 = 4.0;
 
-/// The height of a list row in pixels: a finger's worth.
+/// The height of a list row in pixels, unless the menu says otherwise
+/// ([`MarkingMenu::row_height`]).
 pub const LIST_ROW: f32 = 28.0;
+/// The height of a row a finger or a pen chooses.
+pub const LIST_ROW_TOUCH: f32 = 44.0;
 /// The most rows the list shows before it scrolls.
 pub const LIST_ROWS: usize = 10;
+/// The most rows of [`LIST_ROW_TOUCH`] it shows.
+pub const LIST_ROWS_TOUCH: usize = 7;
+/// A flick this much flatter than its run is sideways, not toward the
+/// list: a little over half of one of eight wedges.
+const SIDEWAYS: f32 = 0.42;
 /// The list's width in pixels.
 pub const LIST_WIDTH: f32 = 320.0;
 /// The width of a row's dot, a target of its own when the dot toggles.
@@ -368,6 +409,12 @@ pub struct MarkingMenu {
     pub dead_zone: f32,
     /// Outer radius of the ring in pixels.
     pub radius: f32,
+    /// The height of a list row: [`LIST_ROW`], or [`LIST_ROW_TOUCH`] for a
+    /// menu a finger or a pen opened.
+    pub row_height: f32,
+    /// Shows the list only once the menu is pinned, so a flick down opens
+    /// the ring of the wedge it goes through.
+    pub list_when_pinned: bool,
 }
 
 impl MarkingMenu {
@@ -387,6 +434,8 @@ impl MarkingMenu {
             title: String::new(),
             dead_zone: 18.0,
             radius: 110.0,
+            row_height: LIST_ROW,
+            list_when_pinned: false,
         }
     }
 
@@ -432,6 +481,30 @@ impl MarkingMenu {
         }
     }
 
+    /// The menu with rows as tall as what opened it needs: a fingertip for
+    /// a finger or a pen, a line of text for a mouse.
+    pub fn sized_for(mut self, device: ovrig_types::PointerDevice) -> MarkingMenu {
+        self.row_height = match device {
+            ovrig_types::PointerDevice::Mouse => LIST_ROW,
+            _ => LIST_ROW_TOUCH,
+        };
+        self
+    }
+
+    /// The most lines the list shows before it scrolls.
+    fn most_lines(&self) -> usize {
+        if self.row_height >= LIST_ROW_TOUCH {
+            LIST_ROWS_TOUCH
+        } else {
+            LIST_ROWS
+        }
+    }
+
+    /// The width of a row's dot: never less than the row is tall.
+    fn dot_width(&self) -> f32 {
+        LIST_DOT.max(self.row_height)
+    }
+
     /// The list's rows.
     pub fn rows(&self) -> &[MenuRow] {
         &self.rows
@@ -474,13 +547,15 @@ impl MarkingMenu {
 
     /// Where the list is drawn and how many lines it shows: under the
     /// wheel, above it when the pane has no room below, and never off the
-    /// pane. `None` when there is no list or a nested ring is open.
+    /// pane. `None` when there is no list, a nested ring is open, or the
+    /// list waits for the menu to be pinned.
     pub fn list_rect(&self) -> Option<(Rect, usize)> {
-        if !self.path.is_empty() || self.rows.is_empty() {
+        let waits = self.list_when_pinned && !self.pinned;
+        if !self.path.is_empty() || self.rows.is_empty() || waits {
             return None;
         }
-        let want = self.list_lines().min(LIST_ROWS);
-        let height = |rows: usize| rows as f32 * LIST_ROW + 2.0 * LIST_PAD;
+        let want = self.list_lines().min(self.most_lines());
+        let height = |rows: usize| rows as f32 * self.row_height + 2.0 * LIST_PAD;
         let below = self.center.y + self.radius + LIST_BELOW;
         let above = self.center.y - self.radius - LIST_ABOVE;
         let mut x = self.center.x - LIST_WIDTH * 0.5;
@@ -490,7 +565,7 @@ impl MarkingMenu {
                 x = x
                     .min(pane.max.x - LIST_WIDTH - LIST_EDGE)
                     .max(pane.min.x + LIST_EDGE);
-                let fits = |room: f32| ((room - 2.0 * LIST_PAD) / LIST_ROW).floor().max(0.0);
+                let fits = |room: f32| ((room - 2.0 * LIST_PAD) / self.row_height).floor().max(0.0);
                 let under = fits(pane.max.y - LIST_EDGE - below) as usize;
                 let over = fits(above - pane.min.y - LIST_EDGE) as usize;
                 if under >= want {
@@ -514,7 +589,7 @@ impl MarkingMenu {
         if point.distance(self.center) <= self.radius || !rect.contains(point) {
             return None;
         }
-        let line = ((point.y - rect.min.y - LIST_PAD) / LIST_ROW).floor();
+        let line = ((point.y - rect.min.y - LIST_PAD) / self.row_height).floor();
         if line < 0.0 || line as usize >= shown {
             return Some(ListHit::Panel);
         }
@@ -527,7 +602,8 @@ impl MarkingMenu {
         let row = &self.rows[index];
         if row.header {
             Some(ListHit::Panel)
-        } else if row.state.is_some() && !row.toggle.is_empty() && point.x < left + LIST_DOT {
+        } else if row.state.is_some() && !row.toggle.is_empty() && point.x < left + self.dot_width()
+        {
             Some(ListHit::Dot(index))
         } else {
             Some(ListHit::Row(index))
@@ -546,8 +622,13 @@ impl MarkingMenu {
 
     /// Whether `point` is between the wheel and the list, where a drag
     /// from the hub to a row passes: a wedge with a ring behind it must not
-    /// open there.
+    /// open there. A flick to the side is not on its way to the list
+    /// however wide the list is, even when it dips.
     fn toward_list(&self, point: Vec2) -> bool {
+        let run = point - self.center;
+        if run.y.abs() < SIDEWAYS * run.x.abs() {
+            return false;
+        }
         let Some((rect, _)) = self.list_rect() else {
             return false;
         };
@@ -628,11 +709,11 @@ impl MarkingMenu {
             _ => rect.min.x + LIST_PAD,
         };
         let x = match kind {
-            "dot" => left + LIST_DOT * 0.5,
+            "dot" => left + self.dot_width() * 0.5,
             "row" => left + LIST_WIDTH * 0.25,
             _ => return None,
         };
-        let y = rect.min.y + LIST_PAD + ((line - top) as f32 + 0.5) * LIST_ROW;
+        let y = rect.min.y + LIST_PAD + ((line - top) as f32 + 0.5) * self.row_height;
         Some(Vec2::new(x, y))
     }
 
@@ -753,7 +834,11 @@ impl MarkingMenu {
 
     /// Picks a wedge of the outermost ring, or opens its ring round it.
     fn pick(&mut self, index: usize) -> MenuOutcome {
-        if self.ring()[index].stays {
+        if self.ring()[index].refused.is_some() {
+            // Nothing runs; the menu stays, saying why.
+            self.pinned = true;
+            MenuOutcome::Open
+        } else if self.ring()[index].stays {
             self.pinned = true;
             MenuOutcome::Applied(self.ring()[index].id.clone())
         } else if self.ring()[index].children.is_empty() {
@@ -780,6 +865,7 @@ impl MarkingMenu {
                     if level == self.path.len()
                         && flicked_out
                         && !self.ring()[index].children.is_empty()
+                        && self.ring()[index].refused.is_none()
                         && !self.toward_list(self.pointer)
                     {
                         self.path.push(index);
@@ -794,8 +880,9 @@ impl MarkingMenu {
                 }
                 match self.hot() {
                     Some((level, index)) => {
-                        let leaf = self.ring_at(level)[index].children.is_empty();
-                        if leaf || (self.pinned && !self.beyond()) {
+                        let item = &self.ring_at(level)[index];
+                        let ends = item.children.is_empty() || item.refused.is_some();
+                        if ends || (self.pinned && !self.beyond()) {
                             self.pick_at(level, index)
                         } else {
                             MenuOutcome::Dismissed
@@ -844,7 +931,7 @@ impl MarkingMenu {
             Gesture::Drag { point, .. } | Gesture::DragEnd { point, .. } if self.pull.is_some() => {
                 if let Some((from, top)) = self.pull {
                     // The list follows the pointer: dragging up moves down it.
-                    let by = ((from - point.position.y) / LIST_ROW).round() as i64;
+                    let by = ((from - point.position.y) / self.row_height).round() as i64;
                     self.top = top;
                     self.scroll_list(by);
                 }
@@ -870,28 +957,20 @@ impl MarkingMenu {
         let Some((rect, shown)) = self.list_rect() else {
             return;
         };
+        let (row_height, dot) = (self.row_height, self.dot_width());
         let top = self.list_top();
         let hot = self.highlighted_row();
         let lines = self.lines();
-        // A list of rows is read, not looked through: frosted and darker
-        // than the wheel.
-        let pane = ovrig_types::draw::Glass {
-            tint: ovrig_types::Rgba::new(0.05, 0.06, 0.08, 0.55),
-            bevel: 16.0,
-            depth: 12.0,
-            frost: 1.0,
-            ..theme::GLASS
-        };
-        list.glass_rect(rect, 12.0, &pane, layer);
+        list.glass_rect(rect, 12.0, &theme::GLASS_PANE, layer);
         let inner = LIST_WIDTH - 2.0 * LIST_PAD;
         let cells =
             lines[top..top + shown]
                 .iter()
                 .enumerate()
                 .flat_map(|(line, &(first, second))| {
-                    let y = rect.min.y + LIST_PAD + line as f32 * LIST_ROW;
+                    let y = rect.min.y + LIST_PAD + line as f32 * row_height;
                     let x = rect.min.x + LIST_PAD;
-                    let cell = |x: f32, width: f32| Rect::from_xywh(x, y, width, LIST_ROW);
+                    let cell = |x: f32, width: f32| Rect::from_xywh(x, y, width, row_height);
                     match second {
                         Some(second) => vec![
                             (line, first, cell(x, inner * 0.5)),
@@ -902,7 +981,7 @@ impl MarkingMenu {
                 });
         for (line, index, at) in cells {
             let row = &self.rows[index];
-            let mid = at.min.y + LIST_ROW * 0.5;
+            let mid = at.min.y + row_height * 0.5;
             if row.header {
                 if line > 0 {
                     let rule =
@@ -919,12 +998,12 @@ impl MarkingMenu {
                 // On the dot only the dot's own target lights, so it reads
                 // as the other thing a tap can do.
                 Some((_, true)) => {
-                    let cell = Rect::from_xywh(at.min.x, at.min.y + 1.0, LIST_DOT, LIST_ROW - 2.0);
+                    let cell = Rect::from_xywh(at.min.x, at.min.y + 1.0, dot, row_height - 2.0);
                     list.rect(cell, 5.0, theme::ACTIVE, theme::NONE, layer + 1);
                 }
                 Some((_, false)) => {
                     let cell =
-                        Rect::from_xywh(at.min.x, at.min.y + 1.0, at.width(), LIST_ROW - 2.0);
+                        Rect::from_xywh(at.min.x, at.min.y + 1.0, at.width(), row_height - 2.0);
                     list.rect(cell, 5.0, theme::ACTIVE, theme::NONE, layer + 1);
                 }
                 None => {}
@@ -934,11 +1013,10 @@ impl MarkingMenu {
             let indent = if row.sub { LIST_SUB } else { 0.0 };
             if row.sub {
                 // A rail down the left ties the sub-rows to their row.
-                let rail =
-                    Rect::from_xywh(at.min.x + LIST_DOT * 0.5 - 0.5, at.min.y, 1.0, LIST_ROW);
+                let rail = Rect::from_xywh(at.min.x + dot * 0.5 - 0.5, at.min.y, 1.0, row_height);
                 list.rect(rail, 0.0, theme::LINE, theme::NONE, layer + 1);
             }
-            let marker = Vec2::new(at.min.x + indent + LIST_DOT * 0.5, mid);
+            let marker = Vec2::new(at.min.x + indent + dot * 0.5, mid);
             match row.state {
                 Some(true) => list.disc(marker, 6.0, ink(lit.is_some(), ON), layer + 2),
                 Some(false) => list.arc(
@@ -950,9 +1028,22 @@ impl MarkingMenu {
                     ink(lit.is_some(), DIM),
                     layer + 2,
                 ),
-                None => row
-                    .icon
-                    .draw(list, marker, 14.0, ink(whole, theme::TEXT), layer + 2),
+                None => match row.weight {
+                    Some(on) => {
+                        let plain = ovrig_types::Rgba::new(1.0, 1.0, 1.0, 0.14);
+                        let mut pen = ink::Ink {
+                            list: &mut *list,
+                            alpha: 1.0,
+                            layer: layer + 2,
+                        };
+                        let track = if whole { ink::faded(INK, 0.3) } else { plain };
+                        pen.ring(marker, 7.0, 3.0, track);
+                        pen.sweep(marker, 7.0, 3.0, on, ink(whole, theme::ACTIVE));
+                    }
+                    None => row
+                        .icon
+                        .draw(list, marker, 14.0, ink(whole, theme::TEXT), layer + 2),
+                },
             }
             let detail = font::fit(&row.detail, at.width() * 0.4, 12.0);
             let detail_width = font::width(&detail, 12.0);
@@ -980,7 +1071,7 @@ impl MarkingMenu {
                 let origin = Vec2::new(right - detail_width, mid - 7.0);
                 list.text(origin, 12.0, ink(whole, DIM), &detail, layer + 2);
             }
-            let left = at.min.x + indent + LIST_DOT + 2.0;
+            let left = at.min.x + indent + dot + 2.0;
             let room = right - detail_width - 10.0 - left;
             let label = font::fit(&row.label, room, 13.0);
             let colour = match row.state {
@@ -1088,7 +1179,7 @@ impl MarkingMenu {
                 if let Some(arc) = list.prims.last_mut() {
                     arc.stroke = EDGE;
                 }
-                if lit || open {
+                if (lit && item.refused.is_none()) || open {
                     // A lozenge of brighter glass, inset from the wedge.
                     let glass = if lit {
                         &theme::GLASS_LIT
@@ -1107,9 +1198,13 @@ impl MarkingMenu {
                 let (cos, sin) = (mid.cos(), mid.sin());
                 let at = Vec2::new(self.center.x + cos * icon_at, self.center.y + sin * icon_at);
                 let shade = Vec2::new(at.x + 1.0, at.y + 1.5);
-                item.icon
-                    .draw(list, shade, icon_size, theme::HALO, layer + 1);
-                item.icon.draw(list, at, icon_size, theme::TEXT, layer + 1);
+                let light = if item.refused.is_some() { 0.35 } else { 1.0 };
+                let (halo, text) = (
+                    ink::faded(theme::HALO, light),
+                    ink::faded(theme::TEXT, light),
+                );
+                item.icon.draw(list, shade, icon_size, halo, layer + 1);
+                item.icon.draw(list, at, icon_size, text, layer + 1);
                 if level < last {
                     continue;
                 }
@@ -1126,7 +1221,11 @@ impl MarkingMenu {
                         width * 0.5
                     };
                 let y = self.center.y + sin * reach - size * 0.5 + sin * size * 0.6;
-                let colour = if lit { theme::ACTIVE } else { theme::TEXT };
+                let colour = match &item.refused {
+                    Some(_) => ink::DIM,
+                    None if lit => theme::ACTIVE,
+                    None => theme::TEXT,
+                };
                 let plate = Rect::from_xywh(x - 7.0, y - 3.0, width + 14.0, size + 7.0);
                 list.glass_rect(plate, plate.height() * 0.5, &theme::GLASS_PILL, layer);
                 list.text(
@@ -1142,7 +1241,10 @@ impl MarkingMenu {
         // Over the wheel: the wedge of an inner ring under the pointer, whose
         // own label gave way to the ring round it; else the wedge the
         // outermost ring came from; else what the menu is about.
+        // A wedge that cannot be chosen says why.
+        let why = hot.and_then(|(level, index)| self.ring_at(level)[index].refused.as_deref());
         let heading = match hot.filter(|(level, _)| *level < last) {
+            _ if why.is_some() => why.unwrap_or_default(),
             Some((level, index)) => self.ring_at(level)[index].label.as_str(),
             None => match self.path.last() {
                 Some(index) => self.ring_at(last - 1)[*index].label.as_str(),
@@ -1719,6 +1821,151 @@ mod tests {
         });
         assert_eq!(m.path, vec![1]);
         assert_eq!(m.list_rect(), None);
+    }
+
+    /// Eight wedges, each with a ring, and a list under them.
+    fn eight() -> MarkingMenu {
+        let ring =
+            |i: usize| MenuItem::submenu(&format!("w{i}"), "W", vec![MenuItem::new("x", "X"); 8]);
+        let mut m = MarkingMenu::open((0..8).map(ring).collect(), Vec2::new(200.0, 200.0));
+        m.set_rows(rows(2));
+        m
+    }
+
+    #[test]
+    fn a_flick_to_the_side_opens_its_ring_even_when_it_dips_toward_the_list() {
+        // Every pixel of the way out, dead level and dipping a little, past
+        // the rim but still over the width of the list.
+        for (dx, wedge) in [(125.0f32, 2), (-125.0, 6), (155.0, 2)] {
+            for dy in [0.0, 1.0, 8.0, 40.0, -1.0, -40.0] {
+                let mut m = eight();
+                m.handle(&Gesture::MenuTrack {
+                    position: Vec2::new(200.0 + dx, 200.0 + dy),
+                });
+                assert_eq!(m.path, vec![wedge], "{dx} {dy}");
+            }
+        }
+        // The three wedges on the list's side still leave the way to it.
+        for (dx, dy) in [(0.0, 125.0), (90.0, 90.0), (-90.0, 90.0)] {
+            let mut m = eight();
+            m.handle(&Gesture::MenuTrack {
+                position: Vec2::new(200.0 + dx, 200.0 + dy),
+            });
+            assert!(m.path.is_empty(), "{dx} {dy}");
+        }
+        // With the list above the wheel it is the same the other way up.
+        let mut m = eight();
+        m.bounds = Some(Rect::from_xywh(0.0, -400.0, 800.0, 760.0));
+        assert!(m.list_rect().unwrap().0.max.y < 200.0);
+        m.handle(&Gesture::MenuTrack {
+            position: Vec2::new(325.0, 199.0),
+        });
+        assert_eq!(m.path, vec![2]);
+    }
+
+    #[test]
+    fn a_list_that_waits_for_the_pin_lets_every_wedge_open_on_a_flick() {
+        let mut m = eight();
+        m.list_when_pinned = true;
+        assert_eq!(m.list_rect(), None);
+        m.handle(&Gesture::MenuTrack {
+            position: Vec2::new(290.0, 290.0),
+        });
+        assert_eq!(m.path, vec![3]);
+        let mut m = eight();
+        m.list_when_pinned = true;
+        pin(&mut m);
+        assert_eq!(m.list_rect().unwrap().1, 5);
+        let row = m.target("row:Paint_weights").unwrap();
+        assert_eq!(
+            tap(&mut m, row.x, row.y),
+            MenuOutcome::Chosen("weights.paint".into())
+        );
+    }
+
+    #[test]
+    fn a_menu_a_finger_opened_has_rows_a_finger_can_hit() {
+        use ovrig_types::PointerDevice::{Mouse, Pen, Touch};
+        assert_eq!(
+            listed(3).sized_for(Mouse).list_rect(),
+            listed(3).list_rect()
+        );
+        for device in [Touch, Pen] {
+            let mut m = listed(30).sized_for(device);
+            let (rect, shown) = m.list_rect().unwrap();
+            assert_eq!(shown, 7);
+            assert_eq!(rect.height(), 7.0 * 44.0 + 2.0 * LIST_PAD);
+            pin(&mut m);
+            // Both ends of a row 44 tall, and of its dot 44 wide.
+            let top = rect.min.y + LIST_PAD + 44.0;
+            for y in [top + 1.0, top + 43.0] {
+                assert_eq!(
+                    tap(&mut m, rect.min.x + LIST_PAD + 43.0, y),
+                    MenuOutcome::Applied("op.toggle.0".into())
+                );
+                assert_eq!(
+                    tap(&mut m, rect.max.x - 10.0, y),
+                    MenuOutcome::Applied("op.select.0".into())
+                );
+            }
+            let dot = m.target("dot:op9").unwrap();
+            assert_eq!(
+                tap(&mut m, dot.x, dot.y),
+                MenuOutcome::Applied("op.toggle.9".into())
+            );
+        }
+    }
+
+    #[test]
+    fn a_wedge_that_cannot_be_chosen_says_why_and_runs_nothing() {
+        let mut items = menu().root;
+        items[0] = MenuItem::new("key", "Key").refusing("The layer is locked");
+        items[1].refused = Some("No skin here".into());
+        let mut m = MarkingMenu::open(items, Vec2::new(200.0, 200.0));
+        // A flick through one with a ring opens nothing.
+        m.handle(&Gesture::MenuTrack {
+            position: Vec2::new(330.0, 200.0),
+        });
+        assert_eq!(m.rings(), 1);
+        let says = |m: &MarkingMenu, what: &str| {
+            let mut list = DrawList::default();
+            m.draw(&mut list, 30);
+            list.text.contains(what)
+        };
+        assert!(says(&m, "No skin here") && !says(&m, "locked"));
+        let up = Vec2::new(200.0, 140.0);
+        assert_eq!(
+            m.handle(&Gesture::MenuRelease { position: up }),
+            MenuOutcome::Open
+        );
+        assert!(m.pinned() && says(&m, "The layer is locked"));
+        assert_eq!(tap(&mut m, up.x, up.y), MenuOutcome::Open);
+        assert_eq!(
+            tap(&mut m, 200.0, 260.0),
+            MenuOutcome::Chosen("select".into())
+        );
+    }
+
+    #[test]
+    fn a_row_shows_how_much_is_on_as_an_arc() {
+        let arcs = |on: f32| {
+            let mut m = MarkingMenu::open(Vec::new(), Vec2::new(200.0, 200.0));
+            m.set_rows(vec![MenuRow::new("s", "elbow").weight(on)]);
+            let mut list = DrawList::default();
+            m.draw_list(&mut list, 0);
+            let sweep = |p: &Prim| p.extra - p.radius_or_width;
+            let whole: Vec<f32> = list
+                .prims
+                .iter()
+                .filter(|p| p.kind == PrimKind::Arc && p.bounds[2] > 0.0)
+                .map(sweep)
+                .collect();
+            whole
+        };
+        assert_eq!(arcs(0.0), [TAU]);
+        let half = arcs(0.5);
+        assert_eq!(half.len(), 2);
+        assert!((half[1] - PI).abs() < 1e-5);
     }
 
     #[test]

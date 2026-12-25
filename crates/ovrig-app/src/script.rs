@@ -66,6 +66,7 @@
 //!                         # 30 steps to each, easing as a hand does
 //! stroke munge lane:0 30 0.1 0 held  # ... that stays down at its end
 //! lift munge lane:0 0.1 0 # ... and lets go there
+//! cancel munge lane:0 0.1 0 # ... or the system takes the contact away
 //! pinch munge wave 30 0.05 0.2  # two fingers set down on it that far
 //!                         # apart, and brought that far apart
 //! film out.ppm 60         # write every frame from here on into one file or
@@ -154,6 +155,8 @@
 //! expect live frames 5                 # ... and 5 frames or more were drawn
 //!                                      # anew with the scene away: put it
 //!                                      # before `expect commit away`
+//! expect scene away                    # a thread of its own has the scene
+//!                                      # now (or `here`)
 //! expect ahead /World/Lamp inputs:intensity 80 5 # a value under a hand is
 //!                                      # in the picture and not on the stage
 //! keep camera                          # remember where the camera is
@@ -246,6 +249,9 @@ pub enum Check {
     /// and all of them were applied away from the thread that draws, whose
     /// frames meanwhile asked the scene nothing it had not said.
     CommitAway,
+    /// The scene is on another thread now, with a commit or the warming of
+    /// frames, or it is here.
+    SceneAway(bool),
     /// An attribute's value held ahead of the stage, which the renderer has
     /// been handed.
     Ahead {
@@ -679,6 +685,12 @@ impl Ledger {
                     ))
                 }
             }
+            Check::SceneAway(away) => match (app.busy(), *away) {
+                (true, true) => Ok("the scene is away".into()),
+                (false, false) => Ok("the scene is here".into()),
+                (true, false) => Err("the scene is away".into()),
+                (false, true) => Err("the scene is here".into()),
+            },
             Check::CommitAway => {
                 let (was, wrote) = self.commits;
                 let (now, writes) = (app.commit_log(), app.authored_here());
@@ -1089,9 +1101,10 @@ fn parse_line(line: &str, steps: &mut Vec<Step>) -> Result<(), String> {
                 .ok_or("write needs text")?;
             steps.push(Step::Text(TextInput::Insert(text.to_string())));
         }
-        "command" => steps.push(Step::Command(
-            words.get(1).ok_or("command needs an id")?.to_string(),
-        )),
+        "command" => {
+            words.get(1).ok_or("command needs an id")?;
+            steps.push(Step::Command(words[1..].join(" ")));
+        }
         "workspace" => steps.push(Step::Command(format!(
             "workspace.{}",
             words.get(1).ok_or("workspace needs an id")?
@@ -1171,7 +1184,8 @@ fn parse_line(line: &str, steps: &mut Vec<Step>) -> Result<(), String> {
         }
         "hand" => steps.push(hand::parse_hand(&words[1..])?),
         "stroke" => hand::parse_stroke(&words[1..], steps)?,
-        "lift" => steps.push(hand::parse_lift(&words[1..])?),
+        "lift" => steps.push(hand::parse_lift(&words[1..], PointerPhase::Up)?),
+        "cancel" => steps.push(hand::parse_lift(&words[1..], PointerPhase::Cancel)?),
         "pinch" => hand::parse_pinch(&words[1..], steps)?,
         "film" => steps.push(hand::parse_film(&words[1..])?),
         "until" | "require" => steps.push(Step::Until(
@@ -1258,6 +1272,8 @@ fn expectation(words: &[&str]) -> Result<Check, String> {
         ["heat", "off"] => Ok(Check::HeatOn(false)),
         ["worst", below] => Ok(Check::Worst(number(below)?)),
         ["commit", "away"] => Ok(Check::CommitAway),
+        ["scene", "away"] => Ok(Check::SceneAway(true)),
+        ["scene", "here"] => Ok(Check::SceneAway(false)),
         ["live", "frames", least] => Ok(Check::LiveFrames(number(least)? as u64)),
         ["camera", "moved"] => Ok(Check::Camera(true)),
         ["camera", "same"] => Ok(Check::Camera(false)),

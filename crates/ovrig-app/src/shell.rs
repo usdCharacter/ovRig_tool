@@ -1000,7 +1000,7 @@ impl Shell {
                         self.unauthored(authored, "a pointer move");
                     }
                 }
-                if phase == PointerPhase::Up {
+                if matches!(phase, PointerPhase::Up | PointerPhase::Cancel) {
                     self.pull = None;
                 }
             }

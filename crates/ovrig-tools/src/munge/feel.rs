@@ -3,44 +3,19 @@
 //! One drag has two directions to work with. Along the value's own line it
 //! moves the number; away from that line it changes the gear, as on a
 //! slide rule: up for finer, down for coarser, a decade for every
-//! [`DECADE`] pixels past a still zone the hand can wander in. Travel is
+//! 84 pixels past a still zone the hand can wander in ([`gear`]). Travel is
 //! added up as it happens, so a change of gear never makes the value jump,
 //! and what is written is tidied to the smallest step that gear can feel.
 
+pub use ovrig_overlay::feel::{gear, gear_name, show};
 use ovrig_types::{ValueForm, ValueInfo, ValueType, Vec2};
 
-/// How far from its line a drag may stray before the gear changes.
-pub const STILL: f32 = 28.0;
-/// Pixels past the still zone that make ten times the difference.
-pub const DECADE: f32 = 84.0;
 /// Pen pressure that holds a drag to steps, as it does the gizmo.
 pub const FIRM: f32 = 0.9;
 /// How much of its travel a drag keeps past the end of a range.
 const STRETCH: f64 = 0.22;
 /// Pixels to cross a range from end to end.
 const ACROSS: f64 = 280.0;
-
-/// The gear a drag `away` pixels from its line is in, down being positive:
-/// 1 in the still zone, a hundredth at the most and a thousandth at the
-/// least.
-pub fn gear(away: f32) -> f64 {
-    let past = (away.abs() - STILL).max(0.0) * away.signum();
-    10f64.powf(f64::from(past / DECADE)).clamp(1e-3, 1e2)
-}
-
-/// What a gear is called beside the value.
-pub fn gear_name(gear: f64) -> Option<String> {
-    if (0.97..1.03).contains(&gear) {
-        return None;
-    }
-    let word = if gear < 1.0 { "finer" } else { "coarser" };
-    let times = if gear < 1.0 { 1.0 / gear } else { gear };
-    Some(if times < 9.95 {
-        format!("{times:.1}x {word}")
-    } else {
-        format!("{times:.0}x {word}")
-    })
-}
 
 /// How a value answers a drag.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -216,38 +191,6 @@ fn stretched(raw: f64, travel: f64, low: Option<f64>, high: Option<f64>) -> f64 
     to
 }
 
-/// A number as a value reads: as many places as say something, and no
-/// trailing noughts.
-pub fn show(value: f64) -> String {
-    if value == 0.0 {
-        return "0".into();
-    }
-    let size = value.abs();
-    if !value.is_finite() || !(1e-6..1e7).contains(&size) {
-        return format!("{value:.3e}");
-    }
-    let places = if size >= 1000.0 {
-        1
-    } else if size >= 100.0 {
-        2
-    } else if size >= 1.0 {
-        3
-    } else {
-        (3.0 - size.log10().ceil()).clamp(3.0, 8.0) as usize
-    };
-    let text = format!("{value:.places$}");
-    let text = if text.contains('.') {
-        text.trim_end_matches('0').trim_end_matches('.')
-    } else {
-        &text
-    };
-    if text == "-0" {
-        "0".into()
-    } else {
-        text.into()
-    }
-}
-
 /// The runs of digits in a text, as character ranges: what of
 /// `shot_010.v3` a hand can turn.
 pub fn runs(text: &str) -> Vec<(usize, usize)> {
@@ -291,20 +234,6 @@ mod tests {
 
     fn at(x: f32, y: f32) -> Vec2 {
         Vec2::new(x, y)
-    }
-
-    #[test]
-    fn up_is_finer_down_is_coarser_and_wandering_is_neither() {
-        assert_eq!(gear(0.0), 1.0);
-        assert_eq!(gear(STILL), 1.0);
-        assert_eq!(gear(-STILL), 1.0);
-        assert!((gear(-STILL - DECADE) - 0.1).abs() < 1e-6);
-        assert!((gear(STILL + DECADE) - 10.0).abs() < 1e-4);
-        assert_eq!(gear(-4000.0), 1e-3);
-        assert_eq!(gear(4000.0), 1e2);
-        assert_eq!(gear_name(1.0), None);
-        assert_eq!(gear_name(0.1).as_deref(), Some("10x finer"));
-        assert_eq!(gear_name(2.0).as_deref(), Some("2.0x coarser"));
     }
 
     #[test]
@@ -355,21 +284,6 @@ mod tests {
         assert!(past > 0.0 && past < 1.0, "{past}");
         // And straight back in at full speed.
         assert!(scrub.drag(at(210.0, 0.0), false) < 10.0);
-    }
-
-    #[test]
-    fn numbers_read_with_the_places_that_say_something() {
-        for (value, text) in [
-            (0.0, "0"),
-            (1.5, "1.5"),
-            (-2.0, "-2"),
-            (0.001234, "0.00123"),
-            (123.456, "123.46"),
-            (48_000.0, "48000"),
-            (0.1 + 0.2, "0.3"),
-        ] {
-            assert_eq!(show(value), text);
-        }
     }
 
     #[test]

@@ -349,6 +349,13 @@ pub enum Step {
     Switch(Switch),
 }
 
+impl Step {
+    /// Whether it takes a step back or puts one back.
+    pub fn turns_back(&self) -> bool {
+        matches!(self, Step::Undo | Step::Redo)
+    }
+}
+
 /// Something the session turns on or off over the stage: an opinion in the
 /// session layer or a muted layer. Nothing on disk changes, so it is no undo
 /// step, but the stage may have to be composed or its rigs posed again.
@@ -853,6 +860,11 @@ pub struct Session {
     pub edit_frame: Option<f64>,
     /// The keys held down that change a drag while they are.
     pub holds: Holds,
+    /// The keys the pointer's last sample came with.
+    pub modifiers: ovrig_types::Modifiers,
+    /// Where the marking menu about to open, or open, was asked for, while
+    /// it is one that is about what is there.
+    pub menu_at: Option<ovrig_types::Vec2>,
     /// The drag now beginning started on a manipulator's handle
     /// (`Tool::grabs`), which comes before whatever is drawn under it.
     pub over_handle: bool,
@@ -865,6 +877,9 @@ pub struct Session {
     /// Whether the scene is away taking what was on the outbox; the app
     /// says ([`Session::unsettled`]).
     pub landing: bool,
+    /// What is away takes a step back or puts one back
+    /// ([`Session::reverting`]).
+    pub turning_back: bool,
     /// What the File menu wants done with the stage's files.
     pub stage_request: Option<StageRequest>,
     /// How the last [`StageRequest`] went: done, or why not.
@@ -883,6 +898,12 @@ pub struct Session {
     /// Something a tool has to say that is no refusal ("Saved 2 layers"):
     /// the app shows it at the top of the viewport for a few seconds.
     pub said: Option<String>,
+    /// The last edit the scene would not make: its label, and why. A tool
+    /// that waits for one of its own clears it first.
+    pub refused: Option<(String, String)>,
+    /// What a tool says at the top of the viewport in the frame being drawn,
+    /// and where, its buttons included: the app's own notice goes under it.
+    pub notice: Option<(ovrig_types::Rect, String)>,
     /// How many times the File menu has saved layers. What shows which
     /// layers have unsaved edits reads them again when it moves.
     pub saves: u64,
@@ -952,11 +973,14 @@ impl Session {
             onion: OnionSkin::default(),
             edit_frame: None,
             holds: Holds::default(),
+            modifiers: ovrig_types::Modifiers::default(),
+            menu_at: None,
             over_handle: false,
             poses: PoseCache::default(),
             outbox: Vec::new(),
             switches: Vec::new(),
             landing: false,
+            turning_back: false,
             stage_request: None,
             stage_reply: None,
             text_request: None,
@@ -965,6 +989,8 @@ impl Session {
             text_dock: 0.0,
             undocked: Undocked::default(),
             said: None,
+            refused: None,
+            notice: None,
             saves: 0,
             graph_frame: false,
             heat: None,
@@ -1044,12 +1070,27 @@ impl Session {
         self.landing || !self.outbox.is_empty()
     }
 
+    /// Whether an undo or a redo is on its way: what the stage has is then
+    /// neither what it had nor what a hand is about to work on, and work
+    /// begun from it would be from the wrong values.
+    pub fn reverting(&self) -> bool {
+        self.turning_back || self.outbox.iter().any(|commit| commit.step.turns_back())
+    }
+
     /// The scene took a step or refused it: a switch is no longer on its way.
     pub fn over(&mut self, step: &Step) {
         if let Step::Switch(switch) = step {
             if let Some(at) = self.switches.iter().position(|s| s == switch) {
                 self.switches.remove(at);
             }
+        }
+    }
+
+    /// The scene would not take a step.
+    pub fn turned_down(&mut self, step: &Step, label: &str, why: &str) {
+        self.over(step);
+        if *step == Step::Edit {
+            self.refused = Some((label.into(), why.into()));
         }
     }
 

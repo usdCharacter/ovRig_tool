@@ -13,7 +13,7 @@ use crate::ToolContext;
 use ovrig_core::Session;
 use ovrig_scene::{InHand, Scene, Sculpt};
 use ovrig_types::{
-    Brush, BrushSample, Error, Result, SculptChange, SculptHit, SculptNews, SculptStroke,
+    Brush, BrushSample, Error, PathId, Result, SculptChange, SculptHit, SculptNews, SculptStroke,
     SculptTarget, Status, Vec2,
 };
 use ovrig_viewport::ViewState;
@@ -33,7 +33,8 @@ thread_local!(pub static HURRIED: std::cell::Cell<bool> = const { std::cell::Cel
 pub enum HandState<'a> {
     /// No mesh.
     Empty,
-    /// A worker has it. A stroke that begins waits for it.
+    /// A worker has it. A stroke that begins is held until it is there
+    /// ([`MeshInHand::not_yet`]).
     Preparing,
     /// A stroke can begin.
     Ready,
@@ -112,6 +113,15 @@ impl MeshInHand {
         }
     }
 
+    /// Why what was aimed at cannot be had, once that is known.
+    pub fn refused(&self) -> Option<&str> {
+        match (&self.hand, &self.refused) {
+            (Some(hand), _) => hand.refused(),
+            (None, Some((_, error))) => Some(&error.message),
+            (None, None) => None,
+        }
+    }
+
     /// Whether it is this that is in hand.
     pub fn holds(&self, target: &SculptTarget) -> bool {
         self.hand
@@ -151,7 +161,6 @@ impl MeshInHand {
     }
 
     /// How far it is.
-    #[allow(dead_code)] // a panel's to ask, and none sculpts shapes yet
     pub fn state(&mut self) -> HandState<'_> {
         if self.ready().is_some() {
             return match self.unposed() {
@@ -177,7 +186,6 @@ impl MeshInHand {
 
     /// Whether how the shape in hand stands in the pose is still being found.
     /// A stroke can be drawn all the same, and lands once it is.
-    #[allow(dead_code)] // as above
     pub fn standing(&self) -> bool {
         let shape = |hand: &InHand| matches!(hand.target(), SculptTarget::Shape { .. });
         self.hand.as_ref().is_some_and(shape)
@@ -191,13 +199,44 @@ impl MeshInHand {
         self.hand.as_ref()?.get()
     }
 
-    /// The mesh, waited for if a worker still has it.
-    pub fn wait(&mut self) -> Result<&mut dyn Sculpt> {
-        match (&mut self.hand, &self.refused) {
-            (Some(hand), _) => hand.wait(),
-            (None, Some((_, error))) => Err(error.clone()),
-            (None, None) => Err(Error::new(Status::NotFound, "no mesh is in hand")),
+    /// The mesh, or why it is not there. Never waits for the worker that has
+    /// it: this is the thread that draws.
+    pub fn now(&mut self) -> Result<&mut dyn Sculpt> {
+        let Some(hand) = &mut self.hand else {
+            return Err(match &self.refused {
+                Some((_, error)) => error.clone(),
+                None => Error::new(Status::NotFound, "no mesh is in hand"),
+            });
+        };
+        if hand.ready().is_none() {
+            let (status, why) = match hand.refused() {
+                Some(why) => (Status::InvalidArgument, why),
+                None => (Status::Pending, "the mesh is still being made ready"),
+            };
+            return Err(Error::new(status, why));
         }
+        hand.get_mut()
+            .ok_or_else(|| Error::new(Status::Pending, "the mesh is still being made ready"))
+    }
+
+    /// The mesh, waited for: for tests, which have no frames to draw.
+    #[cfg(test)]
+    pub fn wait(&mut self) -> Result<&mut dyn Sculpt> {
+        while self.state() == HandState::Preparing {
+            std::thread::yield_now();
+        }
+        self.now()
+    }
+
+    /// Whether a pane position is on `mesh`, which is to be in hand and a
+    /// worker still has: what a hand begins there is to be held.
+    pub fn not_yet(&mut self, ctx: &mut ToolContext<'_>, mesh: PathId, at: Vec2) -> bool {
+        if self.state() != HandState::Preparing {
+            return false;
+        }
+        let (origin, direction) = ctx.view.ray(at);
+        let met = ctx.scene.mesh_cast(origin, direction);
+        met.is_some_and(|hit| hit.mesh == mesh)
     }
 
     /// What of the mesh is under a pixel, as it now is, whatever else is in
@@ -224,15 +263,15 @@ impl MeshInHand {
             .then_some(hit)
     }
 
-    /// Begins a stroke. The mesh is waited for if a worker still has it, and
-    /// how a shape stands in the pose is not ([`MeshInHand::standing`]).
+    /// Begins a stroke. The mesh has to be there, and how a shape stands in
+    /// the pose does not ([`MeshInHand::standing`]).
     pub fn begin(&mut self, brush: &Brush) -> Result<()> {
         if let Some(why) = self.unposed() {
             return Err(Error::new(Status::InvalidArgument, why));
         }
         self.samples.clear();
         self.clock = 0.0;
-        self.wait()?.begin(brush)?;
+        self.now()?.begin(brush)?;
         self.stroking = true;
         Ok(())
     }
@@ -275,7 +314,7 @@ impl MeshInHand {
         let mut changed = std::mem::take(&mut self.changed);
         changed.0.clear();
         changed.1.clear();
-        let sculpt = self.wait()?;
+        let sculpt = self.now()?;
         let began = Instant::now();
         // The first says what one costs, and then as many go together as fit.
         let (mut laid, mut next) = (0, 1);
@@ -310,7 +349,7 @@ impl MeshInHand {
             return Err(error);
         }
         self.stroking = false;
-        self.wait()?.end()
+        self.now()?.end()
     }
 
     /// Drops the stroke: every point goes back.
@@ -319,7 +358,7 @@ impl MeshInHand {
         if !std::mem::take(&mut self.stroking) {
             return None;
         }
-        self.wait().ok()?.cancel().ok()
+        self.now().ok()?.cancel().ok()
     }
 }
 
@@ -388,6 +427,7 @@ mod tests {
         let points = Some(SculptTarget::Points { mesh, time });
         hand.aim(&mut scene, &session, points);
         let brush = Brush::new(BrushKind::Grab, 2.0);
+        hand.wait().unwrap();
         hand.begin(&brush).unwrap();
         hand.put(BrushSample::default());
         // The mesh knows of no stroke, and refuses the sample.
@@ -423,6 +463,7 @@ mod tests {
             let influence = 0;
             let target = SculptTarget::Influence { mover, influence };
             hand.aim(&mut scene, &session, Some(target));
+            hand.wait().unwrap();
             let brush = Brush::new(BrushKind::Average, 2.0);
             hand.begin(&brush).unwrap();
             for n in 0..9 {

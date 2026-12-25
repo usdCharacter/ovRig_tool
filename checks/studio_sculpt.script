@@ -1,0 +1,272 @@
+# Shape Studio's Sculpt: a mesh's own points moved with a pen, a finger and a
+# mouse, where the rig has them, and written once a stroke is over.
+#
+#   ovrig --layer extern/usdRig/docs/examples/skin_mover.usda --size 1600x900 \
+#         --script checks/studio_sculpt.script
+
+D = $TMP/ovrig_studio_sculpt
+scratch $D
+scratch $D_shots
+copy extern/usdRig/docs/examples/skin_mover.usda $D/skin_copy.usda
+
+wait 10
+workspace rig.rig
+until tool file storage=ovstorage doc=skin_mover.usda dirty=0
+menu 0.15 0.5
+wait 3
+tap menu wedge:file
+wait 3
+tap menu wedge:file.open
+until tool file panel=open listing=ready
+tap file address
+wait 2
+type $D
+until tool file at=ovrig_studio_sculpt listing=ready rows=1
+tap file row:skin_copy.usda
+require tool file doc=skin_copy.usda job=none panel=closed
+wait 20
+key right
+key right
+key right
+key right
+key right
+wait 6
+
+# Sculpt is straight up on the wheel, and on its ring Grab is up again.
+menu 0.42 0.49
+wait 4
+tap menu wedge:studio.sculpt
+wait 4
+save $D_shots/kinds.ppm
+tap menu wedge:studio.sculpt.grab
+until tool studio task=sculpt state=ready
+wait 20
+expect tool studio brush=grab mesh=StripDq shape=none undo=0
+expect heat off
+save $D_shots/taken.ppm
+
+# A pen pulls the skin: it goes with the hand, and nothing is written until
+# the pen is up.
+keep points
+hand pen 0.5
+press 0.42 0.49
+move 0.42 0.47
+move 0.42 0.45
+wait 2
+expect tool studio stroke=yes pen=yes
+expect points same 0
+save $D_shots/pull.ppm
+move 0.42 0.42
+release 0.42 0.42
+until tool studio stroke=no landing=no
+wait 8
+expect commit away
+expect tool studio undo=1
+expect points moved 0.05
+save $D_shots/pulled.ppm
+
+# Undo right after it takes it all back, and undo with the pen down drops
+# the stroke and no step.
+key ctrl+z
+wait 8
+expect points same 0.0001
+key ctrl+shift+z
+wait 8
+expect points moved 0.05
+key ctrl+z
+wait 8
+press 0.42 0.49
+move 0.42 0.45
+wait 2
+key ctrl+z
+expect tool studio stroke=no
+move 0.42 0.42
+release 0.42 0.42
+wait 8
+expect tool studio undo=0
+expect points same 0.0001
+
+# A brush smaller than the faces under it takes the nearest point.
+command studio.sculpt.draw
+command studio.size 10
+hand pen 1
+drag 0.42 0.49 0.425 0.485 6
+until tool studio landing=no
+wait 8
+expect tool studio brush=draw undo=1
+expect points moved 0.001
+expect tool studio touched=1
+save $D_shots/small.ppm
+key ctrl+z
+wait 8
+command studio.size 46
+
+# Every brush of the wheel does something to a surface that has been bent.
+command studio.sculpt.draw
+drag 0.42 0.49 0.44 0.47 8
+until tool studio landing=no
+wait 6
+keep points
+command studio.sculpt.inflate
+drag 0.42 0.49 0.44 0.46 8
+until tool studio landing=no
+wait 6
+expect tool studio brush=inflate undo=2
+expect points moved 0.0001
+key ctrl+z
+wait 6
+expect points same 0.0001
+command studio.sculpt.layer
+drag 0.42 0.49 0.44 0.46 8
+until tool studio landing=no
+wait 6
+expect tool studio brush=layer undo=2
+expect points moved 0.0001
+key ctrl+z
+wait 6
+expect points same 0.0001
+command studio.sculpt.blob
+drag 0.42 0.49 0.44 0.46 8
+until tool studio landing=no
+wait 6
+expect tool studio brush=blob undo=2
+expect points moved 0.0001
+key ctrl+z
+wait 6
+expect points same 0.0001
+command studio.sculpt.crease
+drag 0.42 0.49 0.44 0.46 8
+until tool studio landing=no
+wait 6
+expect tool studio brush=crease undo=2
+expect points moved 0.0001
+key ctrl+z
+wait 6
+expect points same 0.0001
+command studio.sculpt.pinch
+drag 0.42 0.49 0.44 0.46 8
+until tool studio landing=no
+wait 6
+expect tool studio brush=pinch undo=2
+expect points moved 0.0001
+key ctrl+z
+wait 6
+expect points same 0.0001
+command studio.sculpt.clay
+drag 0.42 0.49 0.44 0.46 8
+until tool studio landing=no
+wait 6
+expect tool studio brush=clay undo=2
+expect points moved 0.0001
+key ctrl+z
+wait 6
+expect points same 0.0001
+command studio.sculpt.flatten
+drag 0.42 0.49 0.44 0.46 8
+until tool studio landing=no
+wait 6
+expect tool studio brush=flatten undo=2
+expect points moved 0.0001
+key ctrl+z
+wait 6
+expect points same 0.0001
+command studio.sculpt.relax
+drag 0.42 0.49 0.44 0.46 8
+until tool studio landing=no
+wait 6
+expect tool studio brush=relax undo=2
+expect points moved 0.0001
+key ctrl+z
+wait 6
+expect points same 0.0001
+command studio.sculpt.smooth
+drag 0.42 0.49 0.44 0.46 8
+until tool studio landing=no
+wait 6
+expect tool studio brush=smooth undo=2
+expect points moved 0.0001
+key ctrl+z
+wait 6
+expect points same 0.0001
+command studio.sculpt.sharpen
+drag 0.42 0.49 0.44 0.46 8
+until tool studio landing=no
+wait 6
+expect tool studio brush=sharpen undo=2
+expect points moved 0.0001
+key ctrl+z
+wait 6
+expect points same 0.0001
+command studio.sculpt.elastic_grab
+drag 0.42 0.49 0.44 0.46 8
+until tool studio landing=no
+wait 6
+expect tool studio brush=elastic_grab undo=2
+expect points moved 0.0001
+key ctrl+z
+wait 6
+expect points same 0.0001
+
+# With a finger on Opposite, Draw digs.
+command studio.sculpt.draw
+hand finger
+stroke studio opposite 2 0 0 held
+hand pen 0.8
+wait 2
+expect tool studio mode=opposite
+press 0.42 0.49
+move 0.425 0.485
+move 0.43 0.48
+wait 2
+save $D_shots/dig.ppm
+release 0.43 0.48
+until tool studio landing=no
+hand finger
+lift studio opposite 0 0
+wait 6
+expect tool studio undo=2
+key ctrl+z
+wait 8
+expect points same 0.0001
+
+# Before is a shape's, and the mesh itself says so.
+tap studio pick
+wait 4
+expect tool studio mode=none refused="This_works_on_a_shape,_and_in_hand_is_the_mesh_itself"
+save $D_shots/before.ppm
+
+# Weights and back, by the rig's wheel.
+hand mouse
+command studio.close
+wait 4
+menu 0.42 0.49
+wait 4
+tap menu wedge:studio.weights
+wait 4
+tap menu wedge:studio.weight.add
+until tool studio task=weights state=ready
+expect heat on
+command studio.close
+wait 6
+
+# Saved and opened again: the points are stored.
+keep points
+command file.save
+until tool file dirty=0 job=none
+menu 0.15 0.5
+wait 3
+tap menu wedge:file
+wait 3
+tap menu wedge:file.open
+until tool file panel=open listing=ready
+tap file row:skin_copy.usda
+until tool file panel=closed job=none
+wait 20
+key right
+key right
+key right
+key right
+key right
+wait 6
+expect points same 0.0001
+save $D_shots/reopened.ppm

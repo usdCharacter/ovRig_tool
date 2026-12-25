@@ -1,0 +1,132 @@
+# What Shape Studio must not leave behind when an undo, another tool, another
+# task or another workspace comes in between.
+#
+#   ovrig --layer extern/usdRig/docs/examples/skin_mover.usda --size 1600x900 \
+#         --script checks/studio_leaves.script
+#
+# Nothing is saved.
+
+wait 10
+workspace rig.rig
+key right
+key right
+key right
+key right
+key right
+wait 6
+keep points
+menu 0.42 0.49
+wait 4
+tap menu wedge:studio.weights
+wait 4
+tap menu wedge:studio.weight.add
+until tool studio task=weights state=ready joint=Mid
+wait 8
+
+# The same stroke again while its undo is on its way: it begins from what the
+# undo leaves, so the picture is what the first one left.
+command studio.weight.replace
+command studio.value 1
+command studio.strength 1
+command studio.size 90
+wait 4
+keep heat
+hand pen 1
+drag 0.35 0.485 0.37 0.485 8
+until tool studio landing=no
+wait 8
+expect heat changed 0.05
+expect tool studio undo=1
+keep heat
+lag 1500
+live on
+key ctrl+z
+wait 1
+drag 0.35 0.485 0.37 0.485 8
+live off
+lag 0
+wait 20
+until tool studio landing=no
+wait 12
+expect heat same
+expect tool studio undo=1
+key ctrl+z
+until tool studio undo=0
+wait 8
+expect points same 0.0001
+
+# The gizmo has its own handle while a brush is in hand, to the end.
+hand mouse
+select Elbow
+key w
+wait 10
+hover 0.4525 0.365
+wait 2
+expect tool gizmo hover=axis1
+keep Elbow
+press 0.4525 0.365
+move 0.4525 0.33
+move 0.4525 0.28
+wait 2
+expect moved Elbow 0.05
+release 0.4525 0.28
+wait 10
+expect tool gizmo drag=none
+key ctrl+z
+wait 12
+expect points same 0.0001
+
+# A wiggle goes with the workspace.
+command studio.wiggle 0.5
+wait 30
+expect points moved 0.005
+workspace animate
+wait 30
+expect points same 0.0001
+expect tool studio task=none
+workspace rig.rig
+wait 6
+
+# So does a stroke that is being drawn.
+menu 0.42 0.49
+wait 4
+tap menu wedge:studio.sculpt
+wait 4
+tap menu wedge:studio.sculpt.grab
+until tool studio task=sculpt state=ready
+wait 20
+hand pen 0.5
+command studio.size 60
+press 0.42 0.49
+move 0.42 0.45
+move 0.42 0.42
+wait 2
+expect tool studio stroke=yes
+workspace animate
+wait 3
+release 0.42 0.42
+wait 20
+expect points same 0.0001
+workspace rig.rig
+wait 6
+
+# And one that lands while the skin is taken up instead.
+menu 0.42 0.49
+wait 4
+tap menu wedge:studio.sculpt
+wait 4
+tap menu wedge:studio.sculpt.grab
+until tool studio task=sculpt state=ready
+wait 20
+lag 500
+live on
+drag 0.42 0.49 0.42 0.45 8
+expect tool studio landing=yes
+command studio.weight.add
+live off
+lag 0
+until tool studio task=weights state=ready
+wait 20
+key ctrl+z
+wait 40
+expect points same 0.001

@@ -64,7 +64,7 @@ reads every `Cargo.toml` and fails on any other edge.
 | `ovrig-sys` | Raw `extern "C"` declarations for the seven C headers, and the system clipboard's text (`clipboard`, the Win32 calls on Windows and nothing elsewhere), which `ovrig-render` passes on so tools reach it. Links the C++ libraries when `OVRIG_NATIVE_LIB_DIR` is set. `unsafe` is allowed only here and in the `native.rs` of `ovrig-scene`, `ovrig-render`, `ovrig-deform`, `ovrig-graph`, `ovrig-storage` and `ovrig-live`, which wrap these calls in safe types. | `ovrig-types` |
 | `ovrig-core` | Session state: time, selection, edit target, commands and the undo stack's Rust side, the change bus. | `ovrig-types` |
 | `ovrig-input` | Pointer samples from mouse, pen, eraser and touch; gesture recognizers; hotkeys and the input map. | `ovrig-types` |
-| `ovrig-overlay` | The in-viewport UI system: marking menus, context menus, HUDs, full-viewport editor overlays, hit testing, layout and the overlay draw list; the multi-line text widget (`code`) and the usda lexer that colours it (`usda`). | `ovrig-types`, `ovrig-input` |
+| `ovrig-overlay` | The in-viewport UI system: marking menus, context menus, HUDs, full-viewport editor overlays, hit testing, layout and the overlay draw list; the multi-line text widget (`code`) and the usda lexer that colours it (`usda`); the pen in-viewport panels are drawn with (`ink`), the gear of a drag (`feel`) and the brush widgets (`studio`). | `ovrig-types`, `ovrig-input` |
 | `ovrig-scene` | The `Scene` trait, its native implementation over `ovrigScene` and a null implementation. | `ovrig-types`, `ovrig-core`, `ovrig-sys` |
 | `ovrig-render` | The `Renderer` trait, its native implementation over `ovrigRender`, a null implementation, and the CPU compositor (`raster`) the null renderer draws its frame with. | `ovrig-types`, `ovrig-sys` |
 | `ovrig-deform` | Safe wrapper over `ovrigDeform`. | `ovrig-types`, `ovrig-sys` |
@@ -662,6 +662,21 @@ drags that start in a claim go to the tools instead of the viewport's pick and
 navigation, so a middle-drag on a picker tab fades it rather than panning;
 everywhere else the viewport keeps them.
 
+## The brush widgets
+
+`ovrig_overlay::studio` holds what a brush tool shows: the bead by the free
+hand (size, strength and three held-or-tapped buttons), the strip along the
+bottom (a shape and its scrubber, or a joint and its wiggle ball), the brush
+ring, the weight numbers and the notice of a refusal, for Shape Studio.
+Each is told its state every frame, draws into the draw list and answers a
+touch with an event; none sees the scene or does a brush's sums. Hands are
+told apart by device and contact, a cancelled touch answers `Undone` or
+nothing, and `Stage` carries the pane, the hand, the stroke and reduced motion.
+
+    cargo run --release -p ovrig-viewport --example studio_shots -- <folder>
+
+draws every state over a dark and a bright scene and times building them.
+
 ## The rigging menu
 
 In Animate a marking menu off every control is the scene's. In the three
@@ -677,9 +692,10 @@ the pointer's ray against every drawn mesh as posed, through the touch
 index and its per-pose BVH, and answers the mesh, the face, the nearest
 point of that face and the position.
 
-In Rig: Rig the wheel on a mesh is Add operator, Shapes, Inspect (the exec
-stack and the profiler), Deformers, Gizmo, File, Playback and Workspace:
-eight wedges, so none is folded under More. Rig: Prim and Layer has Layers,
+In Rig: Rig the wheel on a mesh is Sculpt, Add operator, Weights (Shape
+Studio's, see there), Inspect (Deformers, Shapes, the exec stack and the
+profiler), Gizmo, File, Playback and Workspace, from the top clockwise:
+eight wedges that keep their places, so none is folded under More. Rig: Prim and Layer has Layers,
 Opinions, Arcs, File, Playback and Workspace; Rig: Graph has Create node,
 Frame all, Layout, Up, Node (enter, collapse or deactivate the selected
 nodes), File, Playback and Workspace. The File wedge (`file`) is on every
@@ -706,7 +722,7 @@ operator (see Shape editor), and Weights for one a weight object can be
 bound to, which opens the weights panel on it (see Weights). A sub-row
 puts the menu away. There is no section of tools that are not an
 operator's: the exec stack and the deformer panel are on the wheel, under
-Inspect and Deformers.
+Inspect.
 
 Add operator (`operators`) opens the point-mover types the scene offers,
 by family, then by type. `ovrig_scene_operator_types` lists every
@@ -1559,6 +1575,64 @@ nothing that depends on the mesh. With Through on the same outline costs under a
 the figure's visible points, 5716, all have an image across X; the frame
 that first makes the table took 98 ms and a later mirror's 64 ms, Grow's
 77 ms and Shrink's 63 ms, in a view whose frames are about 45 ms.
+
+## Shape Studio
+
+`studio` sculpts a mesh and paints a skin's joint weights with the brush
+widgets, from the Sculpt and Weights wedges of a mesh's wheel in Rig: Rig.
+
+Sculpt moves the mesh's own points: where the rig has them, written where
+they are authored, at the scene's time only if the points are keyed. What a
+stroke moves is shown ahead of the stage (`Live::points`) until it lands.
+On a mesh with blend shapes the wedge takes the one that moves the skin
+under the menu the farthest, and the rows name the ones that are on there;
+with none on it refuses, and a row sculpts the mesh itself. Erase and the
+Shape ring work on a shape, and refuse without one.
+
+A shape is sculpted in the pose shown, and a stroke goes into its sample at
+the weight it has or the next above. How it stands in the pose takes the
+engine seconds to find the first time; strokes are drawn meanwhile and land
+once it is found. A shape on by less than 0.05 refuses and offers to be held
+on or to go to its pose. `road.rs` is the way there: `Switch::FindPose` has
+it found off the drawing thread, the scrubber and Go to pose preview it, and
+where it ends is one step: a key at the current time on a control that is
+keyed, as an edit by hand is, and its value at every time on any other. A
+control that something stronger holds is named. The weight shown is always the rig's own, so a
+pose that is not reached says how near it got. `pin.rs` is what the scene is
+held at meanwhile, including a shape held on, or off for Before.
+
+The Weights ring is the engine's brushes (Add, Subtract, Set, Scale, Smooth, Sharpen, Average); Gradient
+refuses until usdRig has it. The joint with the most weight under the menu
+is the one painted, and the mesh stays in hand (see Meshes in hand) from one
+joint to the next, so neither choosing one nor beginning a stroke asks the
+scene for anything.
+
+- `studio.rs` is the tool: gestures, commands (`studio.*`) and what is
+  drawn. `brush.rs` is the brush in hand and what the buttons and keys make
+  of it, `pen.rs` the mesh in hand and the way of a stroke over it,
+  `paint.rs` the skin, `sculpt.rs` the points, `wiggle.rs` the ball, `contours.rs` the lines,
+  `ruler.rs` the value for Set and Scale, `look.rs` the rings, dots and pill.
+- A stroke is one `Command::Sculpt`. Its weights, its locks, its other side
+  and the rows summing to one are the engine's; the tool shows what comes
+  back. Locked joints are the session's own and are not written. A stroke
+  that changed nothing says so; a brush smaller than the faces under it
+  takes the nearest point.
+- A finger draws until a pen has been seen, and after that only turns the
+  camera, as any drag off the skin does. A second finger just after the
+  first takes its stroke back (`Tool::takes_back`). Undo during a stroke
+  drops it and no step.
+- The bead's buttons hold for as long as a finger is on them, or stay on
+  after a tap: Smooth, Opposite and Pick, or Shift, Ctrl and D.
+- The ball turns the control nearest the joint through
+  `Scene::set_overrides`, which writes nothing, and puts it back exactly. It
+  is held still during a stroke, which stays on the pose it began on.
+- While the brush is in hand (`Session::mesh_panel`) the panels that open by
+  themselves about a mesh stand aside, and a right press on the skin opens
+  the brush's own wheel (`Tool::menu_instead`) with a row back to the rig's.
+
+The weights panel (see Weights) is still the way to envelopes, weight
+objects and their layers, to choosing and nudging points, and to painting
+without keeping the sums.
 
 ## Subsets
 

@@ -283,6 +283,8 @@ pub struct Viewport {
     /// Pane rectangle in window pixels.
     pub rect: Rect,
     menu: Option<MarkingMenu>,
+    /// The open menu is a tool's own.
+    menu_of_tool: bool,
     /// A setting was chosen from the open menu: its labels are out of date.
     menu_stale: bool,
     /// HUDs drawn this frame; tools and workspaces push them.
@@ -351,6 +353,7 @@ impl Viewport {
             camera: OrbitCamera::default(),
             rect: Rect::from_xywh(0.0, 0.0, width as f32, height as f32),
             menu: None,
+            menu_of_tool: false,
             menu_stale: false,
             huds: Vec::new(),
             dim_scene: 0.0,
@@ -761,6 +764,18 @@ impl Viewport {
         }
     }
 
+    /// Opens a tool's own menu in place of the workspace's. It is read again
+    /// from the tool, not from the workspace, when a setting on it changes.
+    pub fn open_menu(&mut self, menu: MarkingMenu) {
+        self.menu = Some(menu);
+        self.menu_of_tool = true;
+    }
+
+    /// Whether the menu that is open is a tool's own.
+    pub fn menu_of_tool(&self) -> bool {
+        self.menu.is_some() && self.menu_of_tool
+    }
+
     /// Closes the menu without a choice. Returns whether one was open.
     pub fn close_menu(&mut self) -> bool {
         self.menu.take().is_some()
@@ -1069,6 +1084,7 @@ impl Viewport {
                 menu.set_rows(content.rows);
                 menu.bounds = Some(self.rect);
                 self.menu = Some(menu);
+                self.menu_of_tool = false;
             }
             Gesture::Navigate {
                 pan, scale, rotate, ..

@@ -51,9 +51,34 @@ pub fn fit(text: &str, width: f32, size: f32) -> String {
     cut
 }
 
+/// `name` cut to `width` pixels at `size` with its end kept, which is where
+/// a rig's names say their side: `shoulderN…_l_def`.
+pub fn fit_name(name: &str, width: f32, size: f32) -> String {
+    const END: usize = 6;
+    let count = name.chars().count();
+    if self::width(name, size) <= width || count <= 2 * END {
+        return fit(name, width, size);
+    }
+    let end: String = name.chars().skip(count - END).collect();
+    let room = width - self::width(&end, size);
+    fit(name, room, size) + &end
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_name_too_long_keeps_its_side() {
+        let name = "shoulderNoTwist_l_def";
+        assert_eq!(fit_name(name, 900.0, 15.0), name);
+        let cut = fit_name(name, 110.0, 15.0);
+        assert!(
+            cut.starts_with("shoul") && cut.ends_with("\u{2026}_l_def"),
+            "{cut}"
+        );
+        assert!(width(&cut, 15.0) <= 110.0);
+    }
 
     #[test]
     fn text_measures_by_its_letters_not_their_count() {

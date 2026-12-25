@@ -1,0 +1,218 @@
+# Shapes sculpted on a whole character: the shoulder of an arm that is up.
+#
+#   ovrig --layer extern/usdRig/examples/biped/Biped_stack.usda --size 1600x900 \
+#         --script checks/studio_shapes.script
+#
+# Nothing is saved.
+
+D = $TMP/ovrig_studio_shapes_shots
+scratch $D
+wait 20
+workspace rig.rig
+wait 10
+
+# The arm is raised by its control, and the wheel on the chest lists the
+# shapes that are on there, the one that does the most first.
+select L_UpArm
+wait 4
+command gizmo.rotate
+wait 4
+press 0.5997 0.3855
+move 0.6017 0.3720
+move 0.6031 0.3582
+move 0.6037 0.3442
+move 0.6036 0.3302
+move 0.6027 0.3162
+move 0.6011 0.3025
+move 0.5988 0.2892
+move 0.5958 0.2765
+move 0.5922 0.2644
+move 0.5880 0.2532
+release 0.5880 0.2532
+wait 30
+scroll 0.535 0.27 9
+wait 20
+menu 0.55 0.24
+wait 4
+expect tool menu header=Shapes_here
+expect tool menu row=shoulder_l_up_0:0.97
+save $D/menu.ppm
+tap menu wedge:studio.sculpt
+wait 4
+lap
+tap menu wedge:studio.sculpt.grab
+until tool studio task=sculpt state=ready
+lap open
+expect tool studio shape=shoulder_l_up_0 sample=1.00 weight=0.966 held=no pose=finding
+
+# How the shape stands in the pose takes seconds to find. The first stroke
+# does not wait for it, and is taken back here before it lands.
+hand pen 0.5
+press 0.55 0.30
+move 0.55 0.29
+wait 2
+expect tool studio stroke=yes pose=finding
+key ctrl+z
+release 0.55 0.29
+wait 2
+expect tool studio stroke=no undo=1
+hand finger
+until tool studio pose=known
+wait 60
+save $D/taken.ppm
+
+# A pull: the skin follows the pen at once, and the stage says the same.
+hand pen 0.5
+command studio.size 60
+hover 0.55 0.24
+wait 10
+keep points
+press 0.55 0.24
+move 0.55 0.232
+wait 2
+expect tool studio stroke=yes
+lap
+move 0.5500 0.2320
+move 0.5500 0.2290
+move 0.5500 0.2260
+move 0.5500 0.2230
+move 0.5500 0.2200
+move 0.5500 0.2170
+move 0.5500 0.2140
+move 0.5500 0.2110
+move 0.5500 0.2080
+move 0.5500 0.2050
+move 0.5500 0.2020
+move 0.5500 0.1990
+move 0.5500 0.1960
+move 0.5500 0.1930
+move 0.5500 0.1900
+move 0.5500 0.1870
+lap pull
+save $D/pull.ppm
+lap
+release 0.55 0.187
+until tool studio undo=2 landing=no
+lap land
+wait 20
+expect tool studio undo=2 short=0
+expect commit away
+expect points moved 0.5
+save $D/pulled.ppm
+
+# Undo takes the stroke back and not the arm's pose.
+hand finger
+key ctrl+z
+wait 30
+expect points same 0.0001
+expect tool studio undo=1 shape=shoulder_l_up_0
+
+# Before shows the skin without the shape, and lets it go again.
+command studio.before on
+wait 20
+expect points moved 0.5
+save $D/before.ppm
+command studio.before off
+until tool studio state=ready
+wait 5
+expect points same 0.0001
+
+# The way to its pose, and back to the rest of the controls the pose goes
+# by. Another one raised the arm, so the shape is still on there, and the
+# tool says so.
+save $D/way.ppm
+lap
+command studio.shape.go
+until tool studio way=1.00
+lap go
+wait 20
+expect tool studio weight=1.000 undo=2
+save $D/gone.ppm
+command studio.shape.neutral
+until tool studio way=0.00
+wait 20
+expect tool studio refused="The_pose's_own_controls_are_at_rest,_and_shoulder_l_up_0_is_still_0.97_on"
+save $D/neutral.ppm
+
+# A shape that is not on here offers its two ways out, and nothing moves by
+# itself.
+command studio.shape.select shoulder_l_down_90
+wait 60
+expect tool studio shape=shoulder_l_down_90 state=refused way=0.00
+hand pen 0.5
+hover 0.55 0.24
+press 0.55 0.24
+move 0.55 0.23
+move 0.55 0.22
+release 0.55 0.22
+expect tool studio stroke=no undo=3
+save $D/little.ppm
+hand finger
+tap studio fix:hold
+until tool studio held=yes state=ready weight=1.000
+wait 20
+save $D/held.ppm
+command studio.shape.hold off
+until tool studio held=no
+wait 20
+expect tool studio state=refused undo=3
+command studio.shape.go
+until tool studio way=1.00 state=ready
+expect tool studio weight=1.000 undo=4
+save $D/down.ppm
+
+# Part of the way, a sample where the shape is partly on, and a stroke goes
+# into it.
+command studio.scrub 0.5
+wait 40
+expect tool studio way=0.50 sample=1.00 undo=5
+save $D/scrubbed.ppm
+keep points
+tap studio inbetween
+until tool studio sample=0.59 state=ready
+expect tool studio undo=6
+expect points same 0.001
+save $D/between.ppm
+hand pen 0.5
+press 0.55 0.24
+move 0.55 0.235
+move 0.55 0.225
+move 0.55 0.215
+release 0.55 0.21
+wait 30
+expect tool studio undo=7 sample=0.59
+expect points moved 0.1
+hand finger
+
+tap studio name
+wait 10
+save $D/wheel.ppm
+tap menu wedge:studio.shape.mirror
+wait 60
+report
+expect tool studio undo=7
+save $D/mirrored.ppm
+
+# One pose the rig does not quite reach.
+command studio.shape.select shoulder_l_back_135
+wait 60
+command studio.shape.go
+until tool studio way=1.00 state=ready
+expect tool studio undo=8
+save $D/short.ppm
+
+# A new shape where the rig now is goes by the joint of the shape in hand,
+# and all of it is on there.
+command studio.shape.new
+until tool studio undo=9 state=ready
+expect tool studio weight=1.000
+save $D/new.ppm
+hand pen 0.5
+press 0.55 0.24
+move 0.55 0.235
+move 0.55 0.225
+move 0.55 0.215
+release 0.55 0.21
+until tool studio undo=10
+expect tool studio weight=1.000
+save $D/new_pulled.ppm

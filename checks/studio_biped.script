@@ -1,0 +1,156 @@
+# Shape Studio on a whole character: 26,000 points of skin and more than a
+# hundred joints, painted at the frame rate.
+#
+#   ovrig --layer extern/usdRig/examples/biped/Biped_stack.usda --size 1600x900 \
+#         --script checks/studio_biped.script
+#
+# Nothing is saved.
+
+D = $TMP/ovrig_studio_biped_shots
+scratch $D
+wait 20
+workspace rig.rig
+wait 10
+scroll 0.52 0.34 9
+wait 10
+save $D/near.ppm
+menu 0.55 0.36
+wait 4
+tap menu wedge:studio.weights
+wait 4
+save $D/kinds.ppm
+tap menu wedge:studio.weight.add
+until tool studio task=weights state=ready
+wait 10
+expect tool studio undo=0
+expect heat on
+report
+save $D/one.ppm
+
+hand pen 0.5
+hover 0.55 0.36
+wait 10
+lap
+hover 0.552 0.36
+hover 0.554 0.36
+hover 0.556 0.36
+hover 0.558 0.36
+hover 0.56 0.36
+lap hover
+
+keep heat
+press 0.55 0.33
+move 0.549 0.336
+wait 2
+lap
+move 0.548 0.342
+move 0.544 0.346
+move 0.540 0.350
+move 0.536 0.354
+move 0.532 0.358
+move 0.528 0.362
+move 0.524 0.366
+move 0.520 0.370
+move 0.516 0.374
+move 0.512 0.378
+move 0.508 0.382
+move 0.504 0.386
+move 0.500 0.390
+move 0.496 0.394
+move 0.492 0.398
+move 0.488 0.402
+lap stroke
+expect tool studio stroke=yes
+expect heat changed 0.02
+save $D/stroke.ppm
+lap
+release 0.488 0.402
+until tool studio stroke=no landing=no
+lap commit
+wait 10
+expect commit away
+expect tool studio undo=1
+save $D/painted.ppm
+live on
+key ctrl+z
+until tool studio undo=0
+until scene here
+expect heat same
+
+# Once the hand has been still for half a second the scene goes off to get
+# frames ready ahead of time, for most of a second here. A stroke begun then
+# waits for nothing: it draws before the scene is back.
+until scene away
+lap
+press 0.55 0.33
+move 0.548 0.336
+move 0.545 0.342
+move 0.542 0.348
+lap begun
+expect tool studio stroke=yes
+expect heat changed 0.02
+expect scene away
+save $D/begun.ppm
+move 0.539 0.354
+release 0.536 0.36
+live off
+until tool studio stroke=no landing=no
+wait 10
+expect tool studio undo=1 sum_error=0.000000
+key ctrl+z
+wait 20
+expect heat same
+
+# Both sides in one stroke and one step: the arm across follows.
+command studio.joint shoulderNoTwist_l_def
+wait 10
+lap
+tap studio mirror
+lap mirror
+wait 4
+expect tool studio mirror=on partner=shoulderNoTwist_r_def
+command studio.size 70
+keep heat
+drag 0.60 0.13 0.605 0.16 12
+until tool studio stroke=no landing=no
+wait 10
+expect heat changed 0.02
+expect tool studio undo=1 sum_error=0.000000
+save $D/mirrored.ppm
+command studio.joint shoulderNoTwist_r_def
+wait 6
+save $D/across.ppm
+key ctrl+z
+wait 20
+expect tool studio undo=0
+tap studio mirror
+
+hand finger
+stroke studio pick 2 0 0 held
+wait 10
+save $D/pick.ppm
+hover 0.55 0.36
+wait 10
+save $D/pick_over.ppm
+lift studio pick 0 0
+wait 10
+tap studio view
+wait 10
+save $D/all.ppm
+tap studio view
+wait 10
+save $D/lines.ppm
+tap studio view
+wait 10
+keep points
+stroke studio ball 12 0.02 0 held
+wait 10
+expect tool studio wiggle=on
+expect points moved 0.05
+save $D/wiggle.ppm
+lap
+stroke studio ball 12 -0.02 0
+lap wiggle
+until tool studio wiggle=off
+wait 10
+expect points same 0

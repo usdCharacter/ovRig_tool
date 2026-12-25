@@ -394,32 +394,107 @@ fn in_bands<T: Send>(data: &mut [T], row: usize, work: impl Fn(usize, &mut [T]) 
     });
 }
 
-/// Calls `f` with the map of `list`'s panes, kept from the last call on this
-/// thread while the panes and the size stay the same: a menu held still
-/// over a playing scene maps its glass once.
-pub fn with_map<R>(
-    list: &DrawList,
-    width: u32,
-    height: u32,
-    f: impl FnOnce(Option<&GlassMap>) -> R,
-) -> R {
-    type Kept = (Vec<Prim>, u32, u32, Option<GlassMap>);
-    thread_local! {
-        static KEPT: std::cell::RefCell<Option<Kept>> = const { std::cell::RefCell::new(None) };
-    }
-    let glass: Vec<Prim> = list
+/// The box round some maps.
+pub fn round_all(maps: &[&GlassMap]) -> Option<[u32; 4]> {
+    maps.iter().map(|m| m.rect).reduce(|a, b| join(&a, &b))
+}
+
+/// How many maps are kept from one call to the next.
+const KEPT: usize = 16;
+
+/// The panes of `list` in groups whose boxes are apart, each in layer order,
+/// so that glass at one side of a window and glass at the other are not one
+/// box with everything between them. Their colours are left out: a map has
+/// none, and a pane that fades keeps its own.
+fn groups(list: &DrawList, width: u32, height: u32) -> Vec<Vec<Prim>> {
+    let mut glass: Vec<Prim> = list
         .prims
         .iter()
         .filter(|p| matches!(p.kind, PrimKind::GlassRect | PrimKind::GlassArc))
-        .copied()
+        .map(|p| Prim {
+            fill: Rgba::default(),
+            stroke: Rgba::default(),
+            ..*p
+        })
         .collect();
-    KEPT.with(|kept| {
-        let mut kept = kept.borrow_mut();
-        let fresh = !matches!(&*kept, Some((prims, w, h, _)) if *prims == glass && *w == width && *h == height);
-        if fresh {
-            *kept = Some((glass, width, height, map(list, width, height)));
+    glass.sort_by_key(|p| p.layer);
+    // A group is its box and its panes' places in the list.
+    let mut groups: Vec<([u32; 4], Vec<usize>)> = Vec::new();
+    for (n, prim) in glass.iter().enumerate() {
+        let Some(pane) = Pane::of(prim) else { continue };
+        let Some(mut rect) = footprint(&[(prim.layer, pane)], width, height) else {
+            continue;
+        };
+        let mut panes = vec![n];
+        // A box that grew may meet another it had not.
+        while let Some(at) = groups.iter().position(|(other, _)| meet(&rect, other)) {
+            let (other, more) = groups.swap_remove(at);
+            rect = join(&rect, &other);
+            panes.extend(more);
         }
-        f(kept.as_ref().and_then(|k| k.3.as_ref()))
+        groups.push((rect, panes));
+    }
+    groups
+        .into_iter()
+        .map(|(_, mut panes)| {
+            panes.sort_unstable();
+            panes.into_iter().map(|n| glass[n]).collect()
+        })
+        .collect()
+}
+
+/// Whether two boxes, corner and size, share a pixel.
+fn meet(a: &[u32; 4], b: &[u32; 4]) -> bool {
+    (0..2).all(|k| a[k] < b[k] + b[k + 2] && b[k] < a[k] + a[k + 2])
+}
+
+/// The box round two.
+fn join(a: &[u32; 4], b: &[u32; 4]) -> [u32; 4] {
+    let low = [a[0].min(b[0]), a[1].min(b[1])];
+    let high = [0, 1].map(|k| (a[k] + a[k + 2]).max(b[k] + b[k + 2]));
+    [low[0], low[1], high[0] - low[0], high[1] - low[1]]
+}
+
+/// Calls `f` with the maps of `list`'s panes, one for each group of panes
+/// that are together. A group's is kept from the last calls on this thread
+/// while its panes and the size stay the same: a pane that moves over a
+/// scene has only its own made again.
+pub fn with_maps<R>(
+    list: &DrawList,
+    width: u32,
+    height: u32,
+    f: impl FnOnce(&[&GlassMap]) -> R,
+) -> R {
+    type Kept = (Vec<Prim>, [u32; 2], Option<GlassMap>);
+    thread_local! {
+        static MAPS: std::cell::RefCell<Vec<Kept>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+    let size = [width, height];
+    MAPS.with(|kept| {
+        let mut before = kept.take();
+        let mut now: Vec<Kept> = Vec::new();
+        for panes in groups(list, width, height) {
+            let same = before
+                .iter()
+                .position(|(prims, of, _)| *of == size && *prims == panes);
+            now.push(match same {
+                Some(at) => before.remove(at),
+                None => {
+                    let alone = DrawList {
+                        prims: panes,
+                        ..DrawList::default()
+                    };
+                    let map = map(&alone, width, height);
+                    (alone.prims, size, map)
+                }
+            });
+        }
+        let maps: Vec<&GlassMap> = now.iter().filter_map(|k| k.2.as_ref()).collect();
+        let out = f(&maps);
+        now.extend(before);
+        now.truncate(KEPT);
+        kept.replace(now);
+        out
     })
 }
 
@@ -535,7 +610,14 @@ fn bilinear(image: &Image, x: f32, y: f32) -> u32 {
 impl<'a> Backdrop<'a> {
     /// The scene in `image` behind `map`'s glass, frosted with [`FROST`].
     pub fn from_image(image: &Image, map: &'a GlassMap) -> Backdrop<'a> {
-        Backdrop::frosted(image, map, FROST)
+        Backdrop::frosted(image, map, FROST, map.rect)
+    }
+
+    /// [`Backdrop::from_image`] for one map of several, whose cells of frost
+    /// lie as they would for a single map of the box round them all: glass
+    /// that comes near other glass does not shimmer.
+    pub fn among(image: &Image, map: &'a GlassMap, all: [u32; 4]) -> Backdrop<'a> {
+        Backdrop::frosted(image, map, FROST, all)
     }
 
     /// The image behind `map`'s glass, read through the lens with no frost:
@@ -578,9 +660,11 @@ impl<'a> Backdrop<'a> {
         (sharp, [lx0 as f32, ly0 as f32])
     }
 
-    /// [`Backdrop::from_image`] with another frost.
-    pub fn frosted(image: &Image, map: &'a GlassMap, frost: Frost) -> Backdrop<'a> {
+    /// [`Backdrop::from_image`] with another frost, its cells counted from
+    /// the box `all` that the map is in.
+    pub fn frosted(image: &Image, map: &'a GlassMap, frost: Frost, all: [u32; 4]) -> Backdrop<'a> {
         let [mx, my, mw, mh] = map.rect.map(i64::from);
+        let [ax, ay, aw, ah] = all.map(i64::from);
         let (iw, ih) = (i64::from(image.width), i64::from(image.height));
         let clip = |lo: i64, hi: i64, reach: i64, end: i64| {
             ((lo - reach).clamp(0, end), (hi + reach).clamp(0, end))
@@ -591,8 +675,17 @@ impl<'a> Backdrop<'a> {
         let scale = frost.scale.max(1);
         let stride = frost.stride.clamp(1, scale);
         let frost_reach = lens_reach + (scale * (frost.radius * frost.passes + 2)) as i64;
-        let (sx0, sx1) = clip(mx, mx + mw, frost_reach, iw);
-        let (sy0, sy1) = clip(my, my + mh, frost_reach, ih);
+        let cells = scale as i64;
+        // What it reads, in whole cells of the box round all.
+        let part = |lo: i64, size: i64, all_lo: i64, all_size: i64, end: i64| {
+            let (first, last) = clip(all_lo, all_lo + all_size, frost_reach, end);
+            let (lo, hi) = clip(lo, lo + size, frost_reach, end);
+            let from = first + (lo - first).max(0) / cells * cells;
+            let to = first + ((hi - first).max(0) as u64).div_ceil(scale as u64) as i64 * cells;
+            (from, to.min(last))
+        };
+        let (sx0, sx1) = part(mx, mw, ax, aw, iw);
+        let (sy0, sy1) = part(my, mh, ay, ah, ih);
         let (sx0, sx1, sy0, sy1) = (
             sx0 as usize,
             sx1 as usize,
@@ -656,6 +749,12 @@ impl<'a> Backdrop<'a> {
         }
     }
 
+    /// Whether a pane is of this backdrop's group.
+    fn holds(&self, pane: &Pane) -> bool {
+        let end = |k: usize| self.map.rect[k] + self.map.rect[k + 2];
+        footprint(&[(0, *pane)], end(0), end(1)).is_some_and(|rect| meet(&rect, &self.map.rect))
+    }
+
     /// The scene at a pixel of the image as its glass shows it: read at the
     /// lens's shift, frosted as much as the map says, the shift a little
     /// longer for red and shorter for blue. None where the map has no glass.
@@ -717,7 +816,8 @@ pub(crate) enum Under<'a> {
     /// below the glass on the CPU, frosted; or, in a presenter's layer, the
     /// prims below the glass over the black or white the layer is drawn
     /// over, sharp, which the presenter lays over the scene it lenses.
-    Lensed(&'a Backdrop<'a>),
+    /// One backdrop for each group of panes, whose boxes are apart.
+    Lensed(&'a [Backdrop<'a>]),
 }
 
 /// Draws a pane: its shadow below it, then over it the lensed scene, its
@@ -746,10 +846,11 @@ pub(super) fn shade(canvas: &mut Canvas<'_>, pane: &Pane, under: Under<'_>) {
         ]
     };
     let pack = pack_rgb;
-    let behind = |x: i64, y: i64| match under {
+    let under = match under {
         Under::Nothing => None,
-        Under::Lensed(backdrop) => backdrop.at(x, y),
+        Under::Lensed(groups) => groups.iter().find(|group| group.holds(pane)),
     };
+    let behind = |x: i64, y: i64| under.and_then(|group| group.at(x, y));
     let flat = pane.bevel + 2.0;
     for y in y0..y1 {
         let row = (y - i64::from(canvas.first)) as usize * width;
@@ -867,6 +968,67 @@ mod tests {
             m[2],
             m[3],
         )
+    }
+
+    /// A list of glass at both sides of an image and, near the middle, two
+    /// panes that overlap.
+    fn apart(shift: f32) -> DrawList {
+        let mut list = DrawList::default();
+        for (x, y, w, h) in [
+            (6.0, 20.0, 40.0, 60.0),
+            (250.0, 90.0, 60.0, 50.0),
+            (120.0 + shift, 30.0, 50.0, 40.0),
+            (150.0 + shift, 50.0, 50.0, 40.0),
+        ] {
+            let glass = Glass {
+                rim: Rgba::new(1.0, 1.0, 1.0, 0.6),
+                ..CLEAR
+            };
+            list.glass_rect(Rect::from_xywh(x, y, w, h), 9.0, &glass, 2);
+        }
+        list
+    }
+
+    #[test]
+    fn panes_apart_have_maps_of_their_own_and_one_that_moves_leaves_the_rest() {
+        let boxes = |list: &DrawList| {
+            with_maps(list, 320, 160, |maps| {
+                let mut all: Vec<_> = maps.iter().map(|m| (m.rect, m.rgba.as_ptr())).collect();
+                all.sort_unstable();
+                all
+            })
+        };
+        let first = boxes(&apart(0.0));
+        assert_eq!(first.len(), 3);
+        assert_eq!(first[1].0[2], 82, "the two that overlap are one");
+        let moved = boxes(&apart(9.0));
+        assert_eq!((first[0], first[2]), (moved[0], moved[2]));
+        assert_ne!(first[1], moved[1]);
+        let mut faded = apart(9.0);
+        for prim in &mut faded.prims {
+            prim.fill.a *= 0.5;
+            prim.stroke.a *= 0.5;
+        }
+        assert_eq!(boxes(&faded), moved);
+        // Until it reaches one of them.
+        assert_eq!(boxes(&apart(60.0)).len(), 2);
+    }
+
+    #[test]
+    fn glass_in_groups_looks_as_it_does_in_one_box() {
+        let list = apart(3.0);
+        let mut image = stripes(320, 160);
+        let mut one = image.clone();
+        raster::draw(&mut image, &list);
+        let map = map(&list, 320, 160).unwrap();
+        let behind = [Backdrop::from_image(&one, &map)];
+        let mut canvas = one.canvas();
+        for (_, pane) in panes(&list) {
+            shade(&mut canvas, &pane, Under::Lensed(&behind));
+        }
+        // The blur adds up floats from another end.
+        let worst = raster::difference(&image, &one).unwrap().0;
+        assert!(worst <= 1, "{worst}");
     }
 
     #[test]

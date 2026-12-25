@@ -26,11 +26,13 @@ copy extern/usdRig/examples/ArmRig.usda $D/ArmRig.usda
 
 wait 10
 
-# 2. The workspace: the menu's Workspace wedge, then Rig: Rig. Animate's
+# 2. The workspace: the menu's More, its Workspace wedge, then Rig: Rig. Animate's
 # menu has no File; Rig: Rig's has.
 menu 0.15 0.5
 wait 3
-expect tool menu pinned=true title=Scene wedges=graph_editor.toggle,picker,anim_layers,onion_skin,gizmo,playback,workspace
+expect tool menu pinned=true title=Scene wedges=graph_editor.toggle,picker,avar,anim_layers,onion_skin,gizmo,file,more
+tap menu wedge:more
+wait 3
 tap menu wedge:workspace
 wait 3
 tap menu wedge:workspace.rig.rig
@@ -59,8 +61,8 @@ wait 30
 menu 0.5 0.40
 wait 4
 expect selected body_geo
-expect tool menu title=body_geo pinned=true wedges=operators.add,shape_editor,inspect,deformer_toggles,gizmo,file,playback,workspace
-expect tool menu rows=76 row=Subsets:5 header=Operators_on_body_geo row=body_geo_shapes:BlendShape:on:shut row=body_geo_skin:Skin:on:shut
+expect tool menu title=body_geo pinned=true wedges=studio.sculpt,operators.add,studio.weights,inspect,gizmo,file,playback,workspace
+expect tool menu rows=78 row=Subsets:5 header=Operators_on_body_geo row=body_geo_shapes:BlendShape:on:shut row=body_geo_skin:Skin:on:shut
 save $D_shots/04_mesh_menu.ppm
 
 # A row selects the operator and opens it to its tools.
@@ -70,7 +72,7 @@ expect selected body_geo_skin
 expect tool menu row=body_geo_skin:Skin:on:open sub=Weights
 tap menu row:body_geo_skin
 wait 3
-expect tool menu rows=76 row=body_geo_skin:Skin:on:shut
+expect tool menu rows=78 row=body_geo_skin:Skin:on:shut
 
 # Its dot turns it off and on: a session toggle, so no file is unsaved.
 keep points
@@ -104,6 +106,8 @@ save $D_shots/04_firing_poses.ppm
 # The Shapes wedge puts the list away.
 menu 0.5 0.40
 wait 4
+tap menu wedge:inspect
+wait 3
 tap menu wedge:shape_editor
 wait 3
 tap menu wedge:shape_editor.toggle
@@ -135,6 +139,8 @@ expect tool exec_stack shown=false
 expect tool deformer_toggles panel=shown deformers=153
 menu 0.5 0.40
 wait 4
+tap menu wedge:inspect
+wait 3
 tap menu wedge:deformer_toggles
 wait 3
 tap menu wedge:deformer_toggles.panel
@@ -142,6 +148,8 @@ wait 4
 expect tool deformer_toggles panel=hidden
 menu 0.5 0.40
 wait 4
+tap menu wedge:inspect
+wait 3
 tap menu wedge:deformer_toggles
 wait 3
 tap menu wedge:deformer_toggles.panel
@@ -165,8 +173,8 @@ require tool file doc=skin_mover.usda job=none panel=closed dirty=0
 wait 20
 menu 0.4375 0.52
 wait 4
-expect tool menu title=StripDq wedges=operators.add,inspect,deformer_toggles,gizmo,file,playback,workspace
-expect tool menu rows=4 row=Subsets:none header=Operators_on_StripDq row=StripDqSkin:Skin:on:shut
+expect tool menu title=StripDq wedges=studio.sculpt,operators.add,studio.weights,inspect,gizmo,file,playback,workspace
+expect tool menu rows=5 row=Subsets:none header=Operators_on_StripDq row=StripDqSkin:Skin:on:shut
 
 # Add operator: four families and Open graph. A Smooth from Relax lands on
 # the ribbon, as one step the undo puck takes back.
@@ -189,7 +197,7 @@ until tool deformer_toggles deformers=2
 wait 6
 menu 0.4375 0.52
 wait 4
-expect tool menu title=StripDq rows=4 row=StripDqSkin:Skin:on:shut
+expect tool menu title=StripDq rows=5 row=StripDqSkin:Skin:on:shut
 
 # Open graph is the node graph on the ribbon's operators; the Workspace
 # wedge comes back.
@@ -726,7 +734,7 @@ expect tool layer_opinions panel=closed
 # Discard leaves its file as it was.
 menu 0.80 0.80
 wait 3
-expect tool menu title=Scene wedges=inspect,deformer_toggles,gizmo,file,playback,workspace
+expect tool menu title=Scene wedges=inspect,gizmo,file,playback,workspace
 tap menu wedge:file
 wait 3
 tap menu wedge:file.open

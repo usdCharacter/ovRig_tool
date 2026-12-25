@@ -859,15 +859,9 @@ fn glyph(
 /// Composites a frame: backdrop, ground grid, the scene dim, then the overlay
 /// in layer order (submission order within a layer).
 pub fn composite(image: &mut Image, camera: &Camera, overlay: &DrawList) {
-    stand(image, camera, &solid::Solids::default());
-    over_scene(image, overlay);
-}
-
-/// The backdrop, the grid and the meshes standing on it, before the overlay.
-pub fn stand(image: &mut Image, camera: &Camera, solids: &solid::Solids) {
     backdrop(image);
     grid(image, camera, 1.0, 20.0);
-    solids.draw(image, camera);
+    over_scene(image, overlay);
 }
 
 /// Lays the overlay over a rendered scene: the scene dim, then the prims in
@@ -909,7 +903,9 @@ const MAX_BANDS: usize = 16;
 /// editor overlay that changes every frame of a drag is the case this is
 /// for: one thread took 60 ms a frame at 1600x900.
 pub fn draw(image: &mut Image, list: &DrawList) {
-    draw_glass(image, list, |image, map| Backdrop::from_image(image, map));
+    draw_glass(image, list, |image, map, all| {
+        Backdrop::among(image, map, all)
+    });
 }
 
 /// Every layer.
@@ -929,19 +925,19 @@ fn glass_floor(list: &DrawList) -> Option<u64> {
 fn draw_glass(
     image: &mut Image,
     list: &DrawList,
-    backdrop: impl for<'m> Fn(&Image, &'m glass::GlassMap) -> Backdrop<'m>,
+    backdrop: impl for<'m> Fn(&Image, &'m glass::GlassMap, [u32; 4]) -> Backdrop<'m>,
 ) {
     let Some(floor) = glass_floor(list) else {
         return draw_under(image, list, Under::Nothing, ALL_LAYERS);
     };
     let (width, height) = (image.width, image.height);
-    glass::with_map(list, width, height, |map| match map {
-        Some(map) => {
-            draw_under(image, list, Under::Nothing, 0..floor);
-            let backdrop = backdrop(image, map);
-            draw_under(image, list, Under::Lensed(&backdrop), floor..u64::MAX);
-        }
-        None => draw_under(image, list, Under::Nothing, ALL_LAYERS),
+    glass::with_maps(list, width, height, |maps| {
+        let Some(all) = glass::round_all(maps) else {
+            return draw_under(image, list, Under::Nothing, ALL_LAYERS);
+        };
+        draw_under(image, list, Under::Nothing, 0..floor);
+        let behind: Vec<Backdrop<'_>> = maps.iter().map(|m| backdrop(image, m, all)).collect();
+        draw_under(image, list, Under::Lensed(&behind), floor..u64::MAX);
     });
 }
 
@@ -1099,7 +1095,7 @@ pub fn layer(
         view.pixels.fill(fill);
         // Under its panes the layer holds the prims below them, lensed,
         // over clear; the presenter shows the lensed scene through that.
-        draw_glass(view, overlay, |image, map| Backdrop::sharp(image, map));
+        draw_glass(view, overlay, |image, map, _| Backdrop::sharp(image, map));
         let base = &mut scratch.base[i];
         base.resize(window.0, window.1);
         base.pixels.fill(fill);
