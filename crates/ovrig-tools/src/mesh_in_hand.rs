@@ -33,7 +33,7 @@ thread_local!(pub static HURRIED: std::cell::Cell<bool> = const { std::cell::Cel
 pub enum HandState<'a> {
     /// No mesh.
     Empty,
-    /// A worker has it. A stroke on a shape is refused for as long.
+    /// A worker has it. A stroke that begins waits for it.
     Preparing,
     /// A stroke can begin.
     Ready,
@@ -131,7 +131,7 @@ impl MeshInHand {
             return None;
         }
         // What was refused may be otherwise now, a shape that was off for one.
-        if self.hand.as_ref()?.refused().is_some() {
+        if self.hand.as_ref()?.refused().is_some() || self.unposed().is_some() {
             self.hand = None;
             return None;
         }
@@ -151,9 +151,13 @@ impl MeshInHand {
     }
 
     /// How far it is.
+    #[allow(dead_code)] // a panel's to ask, and none sculpts shapes yet
     pub fn state(&mut self) -> HandState<'_> {
         if self.ready().is_some() {
-            return HandState::Ready;
+            return match self.unposed() {
+                Some(why) if !self.stroking => HandState::Refused(why),
+                _ => HandState::Ready,
+            };
         }
         match (&self.hand, &self.refused) {
             (Some(hand), _) => match hand.refused() {
@@ -163,6 +167,23 @@ impl MeshInHand {
             (None, Some((_, error))) => HandState::Refused(&error.message),
             (None, None) => HandState::Empty,
         }
+    }
+
+    /// Why the shape in hand cannot be sculpted in the pose, once that is
+    /// known.
+    fn unposed(&self) -> Option<&str> {
+        self.get()?.unposed()
+    }
+
+    /// Whether how the shape in hand stands in the pose is still being found.
+    /// A stroke can be drawn all the same, and lands once it is.
+    #[allow(dead_code)] // as above
+    pub fn standing(&self) -> bool {
+        let shape = |hand: &InHand| matches!(hand.target(), SculptTarget::Shape { .. });
+        self.hand.as_ref().is_some_and(shape)
+            && self
+                .get()
+                .is_none_or(|mesh| mesh.pose().is_none() && mesh.unposed().is_none())
     }
 
     /// The mesh, if [`MeshInHand::ready`] has found it so.
@@ -203,15 +224,11 @@ impl MeshInHand {
             .then_some(hit)
     }
 
-    /// Begins a stroke. A mesh is waited for if a worker still has it, and a
-    /// shape is not: that may take as long as the rig takes to compile.
+    /// Begins a stroke. The mesh is waited for if a worker still has it, and
+    /// how a shape stands in the pose is not ([`MeshInHand::standing`]).
     pub fn begin(&mut self, brush: &Brush) -> Result<()> {
-        let shape = |hand: &InHand| matches!(hand.target(), SculptTarget::Shape { .. });
-        if self.hand.as_ref().is_some_and(shape) && self.state() == HandState::Preparing {
-            return Err(Error::new(
-                Status::Pending,
-                "The shape is still being prepared in this pose",
-            ));
+        if let Some(why) = self.unposed() {
+            return Err(Error::new(Status::InvalidArgument, why));
         }
         self.samples.clear();
         self.clock = 0.0;
@@ -335,6 +352,7 @@ mod tests {
         hand.aim(&mut scene, &session, target);
         hand.wait().unwrap();
         assert_eq!(hand.state(), HandState::Ready);
+        assert!(!hand.standing(), "the stand-in knows at once");
         // Off: opened anew, and refused.
         let mut turn = |hand: &mut MeshInHand, weight: f64| {
             let held = [(shape.weight_attr, vec![weight])];

@@ -1589,6 +1589,7 @@ unsafe fn lent<'a, T>(from: *const T, count: usize) -> &'a [T] {
 struct NativeSculpt {
     raw: *mut sys::ovrig_sculpt_t,
     target: SculptTarget,
+    unposed: std::sync::OnceLock<String>,
 }
 
 // SAFETY: a mesh in hand is used by one thread at a time and can change
@@ -1602,6 +1603,37 @@ impl Drop for NativeSculpt {
         unsafe { sys::ovrig_sculpt_close(self.raw) };
     }
 }
+
+/// What a shape's standing is found through.
+struct NativeStanding(*mut sys::ovrig_standing_t);
+
+// SAFETY: it may be found on any thread, and shares with the mesh only what
+// its state says is written.
+unsafe impl Send for NativeStanding {}
+
+impl NativeStanding {
+    fn find(&self) {
+        // SAFETY: the pointer is live until it is dropped. What comes of it
+        // the mesh says.
+        unsafe { sys::ovrig_standing_find(self.0) };
+    }
+}
+
+impl Drop for NativeStanding {
+    fn drop(&mut self) {
+        // SAFETY: it came from ovrig_sculpt_standing and is closed once.
+        unsafe { sys::ovrig_standing_close(self.0) };
+    }
+}
+
+const NO_POSE: sys::ovrig_sculpt_pose_t = sys::ovrig_sculpt_pose_t {
+    effect: 0.0,
+    singular_count: 0,
+    singular: std::ptr::null(),
+    limited: std::ptr::null(),
+    limited_count: 0,
+    seconds: 0.0,
+};
 
 const NO_CHANGE: sys::ovrig_sculpt_change_t = sys::ovrig_sculpt_change_t {
     indices: std::ptr::null(),
@@ -1642,6 +1674,17 @@ impl Sculpt for NativeSculpt {
         check(unsafe { sys::ovrig_sculpt_prepare(self.raw) }, "sculpt")
     }
 
+    fn standing(&self) -> Option<Box<dyn FnOnce() + Send>> {
+        let mut raw = std::ptr::null_mut();
+        // SAFETY: the mesh is live; raw outlives the call.
+        let given = unsafe { sys::ovrig_sculpt_standing(self.raw, &mut raw) };
+        (given == 0).then(|| {
+            let standing = NativeStanding(raw);
+            let find: Box<dyn FnOnce() + Send> = Box::new(move || standing.find());
+            find
+        })
+    }
+
     fn info(&self) -> SculptInfo {
         let mut raw = sys::ovrig_sculpt_info_t::default();
         // SAFETY: raw is live; the struct outlives the call.
@@ -1656,14 +1699,7 @@ impl Sculpt for NativeSculpt {
     }
 
     fn pose(&self) -> Option<SculptPose> {
-        let mut raw = sys::ovrig_sculpt_pose_t {
-            effect: 0.0,
-            singular_count: 0,
-            singular: std::ptr::null(),
-            limited: std::ptr::null(),
-            limited_count: 0,
-            seconds: 0.0,
-        };
+        let mut raw = NO_POSE;
         // SAFETY: raw is live; what the call lends is copied at once.
         unsafe {
             (sys::ovrig_sculpt_pose(self.raw, &mut raw) == 0).then(|| SculptPose {
@@ -1673,6 +1709,19 @@ impl Sculpt for NativeSculpt {
                 seconds: raw.seconds,
             })
         }
+    }
+
+    fn unposed(&self) -> Option<&str> {
+        if self.unposed.get().is_none() {
+            let mut raw = NO_POSE;
+            // SAFETY: raw is live and outlives the call.
+            let said = unsafe { sys::ovrig_sculpt_pose(self.raw, &mut raw) };
+            if Status::from_raw(said) == Status::InvalidArgument {
+                let why = check(said, "sculpt").err().map(|e| e.message);
+                let _ = self.unposed.set(why.unwrap_or_default());
+            }
+        }
+        self.unposed.get().map(String::as_str)
     }
 
     fn values(&self) -> &[f32] {
@@ -3260,6 +3309,7 @@ impl Scene for NativeScene {
         Ok(Box::new(NativeSculpt {
             raw,
             target: *target,
+            unposed: std::sync::OnceLock::new(),
         }))
     }
 

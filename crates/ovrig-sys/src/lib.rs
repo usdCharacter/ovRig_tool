@@ -879,6 +879,12 @@ pub struct ovrig_sculpt_t {
     _opaque: [u8; 0],
 }
 
+/// Opaque: how a shape stands in a pose, while it is found.
+#[repr(C)]
+pub struct ovrig_standing_t {
+    _opaque: [u8; 0],
+}
+
 /// `ovrig_sculpt_target_t`.
 pub type ovrig_sculpt_target_t = i32;
 /// A mesh's own points.
@@ -2681,6 +2687,12 @@ extern "C" {
         edit: *mut ovrig_edit_t,
         shape: *const ovrig_shape_edit_t,
     ) -> ovrig_status_t;
+    pub fn ovrig_sculpt_standing(
+        sculpt: *const ovrig_sculpt_t,
+        out_standing: *mut *mut ovrig_standing_t,
+    ) -> ovrig_status_t;
+    pub fn ovrig_standing_find(standing: *mut ovrig_standing_t) -> ovrig_status_t;
+    pub fn ovrig_standing_close(standing: *mut ovrig_standing_t);
     pub fn ovrig_sculpt_pose(
         sculpt: *const ovrig_sculpt_t,
         out_pose: *mut ovrig_sculpt_pose_t,

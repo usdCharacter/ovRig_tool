@@ -85,6 +85,24 @@ AsIndices(const int *indices)
 
 } // namespace
 
+namespace ovrig {
+
+// How a sample answers in a pose, found while the mesh is already drawn on.
+// What it has is written before `state` says so and not after.
+struct Standing {
+    std::shared_ptr<const SculptPose> pose;
+    size_t count = 0; // of the points it is for
+    std::atomic<int> state{OVRIG_SCULPT_PREPARING};
+    std::string reason;
+    rigExec::RigExecPosedMeasure measured;
+};
+
+} // namespace ovrig
+
+struct ovrig_standing {
+    std::shared_ptr<ovrig::Standing> found;
+};
+
 struct ovrig_sculpt {
     ovrig_sculpt_desc_t desc{};
     // As last read. Its arrays are shared with the stage's until either is
@@ -114,7 +132,7 @@ struct ovrig_sculpt {
     std::vector<float> heldTo; // as authored
 
     // OVRIG_SCULPT_SHAPE: how the sample answers in the pose.
-    rigExec::RigExecPosedMeasure measured;
+    std::shared_ptr<ovrig::Standing> standing;
 
     rigExec::RigExecPointStroke points;
     rigExec::RigExecWeightStroke weights;
@@ -440,6 +458,11 @@ OpenSculpt(const ovrig_sculpt_desc_t &desc, SculptSource source)
     auto sculpt = std::make_unique<ovrig_sculpt>();
     sculpt->desc = desc;
     sculpt->source = std::move(source);
+    if (sculpt->source.pose) {
+        sculpt->standing = std::make_shared<Standing>();
+        sculpt->standing->pose = sculpt->source.pose;
+        sculpt->standing->count = sculpt->source.shown.size();
+    }
     // Ownership passes to the caller until ovrig_sculpt_close.
     return sculpt.release();
 }
@@ -591,18 +614,6 @@ ovrig_sculpt_prepare(ovrig_sculpt_t *sculpt)
     const ovrig::SculptSource &source = sculpt->source;
     const rigExec::RigExecRangeRunner ranges = RunRanges;
     std::string why;
-    if (source.pose) {
-        // Held until it is read: a stroke that lands may stand it elsewhere.
-        const ovrig::LayerLock lock;
-        ovrig::PosedSample &sample = *source.pose->sample;
-        if (!sample.Stand(source.pose->pose, &why)) {
-            return refuse("the shape cannot be sculpted in this pose: " + why);
-        }
-        if (sample.Points().size() != source.shown.size()) {
-            return refuse("the rig gives the mesh other points");
-        }
-        sculpt->measured = sample.Measured();
-    }
     const auto topology = rigExec::RigExecSculptTopology::Create(
         source.shown.size(), source.counts.cdata(), source.counts.size(),
         source.indices.cdata(), source.indices.size(), &why, source.leftHanded,
@@ -682,17 +693,81 @@ ovrig_sculpt_info(const ovrig_sculpt_t *sculpt, ovrig_sculpt_info_t *out_info)
 }
 
 ovrig_status_t
+ovrig_sculpt_standing(const ovrig_sculpt_t *sculpt,
+                      ovrig_standing_t **out_standing)
+{
+    if (!sculpt || !out_standing) {
+        return SceneFail(OVRIG_INVALID_ARGUMENT,
+                         "ovrig_sculpt_standing: null");
+    }
+    if (!sculpt->standing) {
+        return SceneFail(OVRIG_UNAVAILABLE,
+                         "ovrig_sculpt_standing: it is of no shape");
+    }
+    *out_standing = new ovrig_standing{sculpt->standing};
+    return OVRIG_OK;
+}
+
+void
+ovrig_standing_close(ovrig_standing_t *standing)
+{
+    delete standing;
+}
+
+ovrig_status_t
+ovrig_standing_find(ovrig_standing_t *standing)
+{
+    if (!standing) {
+        return SceneFail(OVRIG_INVALID_ARGUMENT, "ovrig_standing_find: null");
+    }
+    ovrig::Standing &found = *standing->found;
+    if (found.state.load(std::memory_order_acquire) != OVRIG_SCULPT_PREPARING) {
+        return OVRIG_OK;
+    }
+    const auto refuse = [&](std::string why) {
+        found.reason = std::move(why);
+        found.state.store(OVRIG_SCULPT_REFUSED, std::memory_order_release);
+        return SceneFail(OVRIG_INVALID_ARGUMENT, found.reason);
+    };
+    // Held until it is read: a stroke that lands may stand it elsewhere.
+    const ovrig::LayerLock lock;
+    if (standing->found.use_count() == 1) {
+        return OVRIG_OK; // the mesh was closed while this waited
+    }
+    std::string why;
+    ovrig::PosedSample &sample = *found.pose->sample;
+    if (!sample.Stand(found.pose->pose, &why)) {
+        return refuse("the shape cannot be sculpted in this pose: " + why);
+    }
+    if (sample.Points().size() != found.count) {
+        return refuse("the rig gives the mesh other points");
+    }
+    found.measured = sample.Measured();
+    found.state.store(OVRIG_SCULPT_READY, std::memory_order_release);
+    return OVRIG_OK;
+}
+
+ovrig_status_t
 ovrig_sculpt_pose(const ovrig_sculpt_t *sculpt, ovrig_sculpt_pose_t *out_pose)
 {
     const char *const call = "ovrig_sculpt_pose";
-    if (const ovrig_status_t s = NeedReady(sculpt, out_pose, call)) {
-        return s;
+    if (!sculpt || !out_pose) {
+        return SceneFail(OVRIG_INVALID_ARGUMENT, std::string(call) + ": null");
     }
-    if (sculpt->desc.target != OVRIG_SCULPT_SHAPE) {
+    if (!sculpt->standing) {
         return SceneFail(OVRIG_UNAVAILABLE,
                          std::string(call) + ": it is of no shape");
     }
-    const rigExec::RigExecPosedMeasure &measured = sculpt->measured;
+    switch (sculpt->standing->state.load(std::memory_order_acquire)) {
+    case OVRIG_SCULPT_PREPARING:
+        return SceneFail(OVRIG_PENDING,
+                         std::string(call) + ": it is yet to be found");
+    case OVRIG_SCULPT_REFUSED:
+        return SceneFail(OVRIG_INVALID_ARGUMENT, sculpt->standing->reason);
+    default:
+        break;
+    }
+    const rigExec::RigExecPosedMeasure &measured = sculpt->standing->measured;
     *out_pose = {};
     out_pose->effect = measured.effect;
     out_pose->singular_count = uint32_t(measured.singular.size());

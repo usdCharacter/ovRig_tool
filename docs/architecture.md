@@ -1019,12 +1019,14 @@ A blend shape's sample is in hand by where it has the mesh in the pose shown:
 the brush works on the posed points and the values are those. usdRig finds how
 each point of the pose follows an offset of the sample
 (`rigExec/api/posedShape.h`), on a private stage over the same layers and
-with a rig of its own. `ovrig_sculpt_prepare` does that, so a pose costs the
-drawing thread nothing but one evaluation without the shape, which the brushes
+with a rig of its own. That can take seconds the first time, so it is found on
+a thread of its own (`Sculpt::standing`) and no stroke waits for it: a brush
+needs only the points shown. What it finds is what the landing solves the
+offsets with. A pose costs the drawing thread nothing but one evaluation without the shape, which the brushes
 that erase and even out offsets go by. The pose is the scene time and the
 overrides the rig then has. In another one `sculpt_sync` has the sample opened
-anew, and `MeshInHand::state` says it is being prepared; a stroke is refused
-for as long. A stroke carries the pose it was made in, and its landing there
+anew; `MeshInHand::standing` says that the finding goes on, and
+`Sculpt::unposed` why a shape turned out not to reach the mesh. A stroke carries the pose it was made in, and its landing there
 has usdRig correct the offsets until the rig shows what the brush made, then
 add them (`rigExecAuthoring/shapeAuthoring.h`). `SculptResult` says which points
 stay short of it. The undo step is the fields the edit changed, which moves

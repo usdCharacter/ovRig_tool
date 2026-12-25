@@ -399,9 +399,6 @@ impl Sculpt for NullSculpt {
     }
 
     fn prepare(&mut self) -> Result<()> {
-        if self.weight.is_some_and(|weight| weight <= 0.0) {
-            return Err(refused("the shape is off in this pose"));
-        }
         self.ready = true;
         Ok(())
     }
@@ -425,10 +422,16 @@ impl Sculpt for NullSculpt {
     }
 
     fn pose(&self) -> Option<SculptPose> {
-        self.weight.map(|effect| SculptPose {
+        let on = self.weight.filter(|weight| *weight > 0.0);
+        on.map(|effect| SculptPose {
             effect,
             ..SculptPose::default()
         })
+    }
+
+    fn unposed(&self) -> Option<&str> {
+        let off = self.weight.is_some_and(|weight| weight <= 0.0);
+        off.then_some("the shape is off in this pose")
     }
 
     fn values(&self) -> &[f32] {
