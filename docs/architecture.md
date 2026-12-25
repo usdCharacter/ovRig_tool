@@ -1381,7 +1381,8 @@ takes the mesh from, or the other way about, is not counted
 (`Session::mesh_panel_rect`). Once the header has been dragged the panel
 stays where it was put, for every mesh after.
 
-The scene reads the tree and edits it (`libs/ovrigScene/src/weights.cpp`):
+The scene reads the tree (`libs/ovrigScene/src/weights.cpp`) and has usdRig
+edit it (`rigExecAuthoring/weightAuthoring.h`):
 
 | | |
 | --- | --- |
@@ -1459,17 +1460,16 @@ a nudge is still `Command::SkinWeights`, `ovrig_edit_skin_weights`). The points 
 follow during the stroke: the rig takes no array override, so there is
 nothing cheap to preview the deformation with, and it moves when the edit
 lands. The edit carries only the points the stroke changed and the scene
-lays the table out again (`EditSkinTable` in
-`libs/ovrigScene/src/weights.cpp`): the joint takes the slot a point
+has usdRig lay the table out again
+(`rigExecAuthoring/weightAuthoring.h`): the joint takes the slot a point
 already has for it, else an empty one, and when a point has neither every
 point grows by a slot (`rigExec:elementSize`), which the panel says. With
 "Keep each point's weights summing to 1" on, as it is to start with, a
 point's other joints are scaled to make room; a joint that is a point's
 only one stays whole, since there is nothing to give the rest to. Off, the
 one joint is set and the sum is left as it falls. Instance proxies and
-animated or connected weights are refused. On the biped the write itself
-is under a millisecond and the rig's evaluation after it about three
-seconds, during which input is held; that time is the engine's.
+animated or connected weights are refused. On the biped the commit takes
+about 25 ms, the rig's evaluation included.
 
 **Selecting and nudging.** The brush has a second hand, Select, beside
 Paint on the panel. A tap takes the point of the hit face nearest the

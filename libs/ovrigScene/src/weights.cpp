@@ -45,6 +45,9 @@ Unit(double value)
 bool
 IsWeightVolume(const UsdPrim &prim)
 {
+    if (!prim) {
+        return false;
+    }
     const std::string &type = prim.GetTypeName().GetString();
     return type == "RigExecSphereWeight" || type == "RigExecPlaneWeight" ||
            type == "RigExecCurveWeight";
@@ -53,6 +56,9 @@ IsWeightVolume(const UsdPrim &prim)
 bool
 IsWeight(const UsdPrim &prim)
 {
+    if (!prim) {
+        return false;
+    }
     const std::string &type = prim.GetTypeName().GetString();
     return IsWeightVolume(prim) || type == "RigExecStaticWeight" ||
            type == "RigExecDynamicWeight" || type == "RigExecCombineWeight";
