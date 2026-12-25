@@ -26,8 +26,21 @@ pub trait Sculpt: Send {
     /// before it is prepared.
     fn info(&self) -> SculptInfo;
 
-    /// A shape: how it reaches the mesh in the pose.
+    /// A shape: finds how it reaches the mesh in the pose, on another thread
+    /// than has the mesh, as it can take seconds. A stroke does not wait for
+    /// it; its landing does. [`InHand`] has it done.
+    fn standing(&self) -> Option<Box<dyn FnOnce() + Send>> {
+        None
+    }
+
+    /// A shape: how it reaches the mesh in the pose, once that is found.
     fn pose(&self) -> Option<SculptPose>;
+
+    /// Why it does not reach it, once that is found: a stroke on it would be
+    /// refused.
+    fn unposed(&self) -> Option<&str> {
+        None
+    }
 
     /// Its values as they now are, a stroke under way included: the points
     /// in the mesh's own space as they are shown, or a weight a point.
@@ -111,7 +124,15 @@ impl InHand {
         let target = sculpt.target();
         let worker = std::thread::Builder::new()
             .name("ovrig-sculpt".into())
-            .spawn(move || sculpt.prepare().map(|()| sculpt));
+            .spawn(move || {
+                if let Some(find) = sculpt.standing() {
+                    // Without a thread its landing finds it.
+                    let _ = std::thread::Builder::new()
+                        .name("ovrig-standing".into())
+                        .spawn(find);
+                }
+                sculpt.prepare().map(|()| sculpt)
+            });
         InHand {
             target,
             state: match worker {

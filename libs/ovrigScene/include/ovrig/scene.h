@@ -2243,10 +2243,7 @@ typedef enum ovrig_sculpt_state_t {
     OVRIG_SCULPT_REFUSED = 2 /* the mesh is none a brush can work on */
 } ovrig_sculpt_state_t;
 
-/* Builds the connectivity and the index over the faces, and for a shape finds
- * how each point follows it in the pose, which evaluates the rig on a stage
- * of its own and the first time compiles it there. Refused for a shape that
- * does not reach the mesh in the pose. An edit waits for as long. */
+/* Builds the connectivity and the index over the faces. */
 OVRIG_API ovrig_status_t ovrig_sculpt_prepare(ovrig_sculpt_t *sculpt);
 /* `out_reason` is borrowed, and empty unless it is refused. */
 OVRIG_API ovrig_status_t
@@ -2265,7 +2262,21 @@ typedef struct ovrig_sculpt_info_t {
 OVRIG_API ovrig_status_t ovrig_sculpt_info(const ovrig_sculpt_t *sculpt,
                                            ovrig_sculpt_info_t *out_info);
 
-/* How a shape reaches its mesh in the pose. The points are ascending and
+/* How each point of a mesh follows a shape in the pose, which is found apart
+ * from ovrig_sculpt_prepare: a stroke is made on the points as they are shown
+ * and does not wait for it, its landing does. Finding it evaluates the rig on
+ * a stage of its own and the first time compiles it there, which can take
+ * seconds, and an edit waits for as long.
+ *
+ * A standing may be found on any thread while the mesh is in use on another,
+ * and closed after it. OVRIG_UNAVAILABLE for what is no shape. */
+typedef struct ovrig_standing ovrig_standing_t;
+OVRIG_API ovrig_status_t ovrig_sculpt_standing(const ovrig_sculpt_t *sculpt,
+                                               ovrig_standing_t **out_standing);
+OVRIG_API ovrig_status_t ovrig_standing_find(ovrig_standing_t *standing);
+OVRIG_API void ovrig_standing_close(ovrig_standing_t *standing);
+
+/* What was found. The points are ascending and
  * borrowed for as long as the object is open. */
 typedef struct ovrig_sculpt_pose_t {
     float effect; /* the part of an offset the mesh shows, at the median */
@@ -2278,7 +2289,9 @@ typedef struct ovrig_sculpt_pose_t {
     double seconds; /* it took to find out */
 } ovrig_sculpt_pose_t;
 
-/* OVRIG_SCULPT_SHAPE alone. */
+/* OVRIG_SCULPT_SHAPE alone. OVRIG_PENDING until it is found, and
+ * OVRIG_INVALID_ARGUMENT with the reason for a shape that does not reach the
+ * mesh in the pose: a stroke on it would be refused. */
 OVRIG_API ovrig_status_t ovrig_sculpt_pose(const ovrig_sculpt_t *sculpt,
                                            ovrig_sculpt_pose_t *out_pose);
 /* The values as they now are, a stroke under way included, borrowed until

@@ -277,6 +277,17 @@ At(double x, double y, double z)
 }
 
 // An object that is ready, prepared on a thread of its own.
+// How a shape stands in the pose, as a worker finds it.
+void
+FindStanding(ovrig_sculpt_t *sculpt)
+{
+    ovrig_standing_t *standing = nullptr;
+    if (ovrig_sculpt_standing(sculpt, &standing) == OVRIG_OK) {
+        ovrig_standing_find(standing);
+        ovrig_standing_close(standing);
+    }
+}
+
 ovrig_sculpt_t *
 Ready(ovrig_scene_t *scene, const ovrig_sculpt_desc_t &desc)
 {
@@ -284,7 +295,10 @@ Ready(ovrig_scene_t *scene, const ovrig_sculpt_desc_t &desc)
     if (ovrig_scene_sculpt_open(scene, &desc, &sculpt) != OVRIG_OK) {
         return nullptr;
     }
-    std::thread([sculpt] { ovrig_sculpt_prepare(sculpt); }).join();
+    std::thread([sculpt] {
+        ovrig_sculpt_prepare(sculpt);
+        FindStanding(sculpt);
+    }).join();
     return sculpt;
 }
 
@@ -1038,7 +1052,16 @@ CheckShapes(const std::string &file)
     // While the new one is being prepared: the one waits for the other.
     ovrig_sculpt_t *other = nullptr;
     ovrig_scene_sculpt_open(scene, &desc, &other);
-    std::thread worker([other] { ovrig_sculpt_prepare(other); });
+    ovrig_sculpt_prepare(other);
+    ovrig_sculpt_change_t drawn;
+    const ovrig_brush_sample_t there = At(3.6, 1.04, 1);
+    Check(ovrig_sculpt_pose(other, &pose) == OVRIG_PENDING &&
+              ovrig_sculpt_begin(other, &inflate) == OVRIG_OK &&
+              ovrig_sculpt_dab(other, &there, 1, &drawn) == OVRIG_OK &&
+              drawn.count > 0,
+          "a stroke does not wait for how the shape stands");
+    ovrig_sculpt_cancel(other, &drawn);
+    std::thread worker([other] { FindStanding(other); });
     Check(Land(scene, late.stroke) == OVRIG_OK,
           "the stroke lands all the same");
     worker.join();
@@ -1066,8 +1089,8 @@ CheckShapes(const std::string &file)
     const double none = 0;
     Bend(scene, &none);
     other = Ready(scene, desc);
-    ovrig_sculpt_state(other, &state, &why);
-    Check(state == OVRIG_SCULPT_REFUSED && why.size > 0,
+    Check(ovrig_sculpt_pose(other, &pose) == OVRIG_INVALID_ARGUMENT &&
+              ovrig_scene_last_error().size > 0,
           "a shape that is off is refused with the reason");
     ovrig_sculpt_close(other);
     Bend(scene, nullptr);
@@ -1404,7 +1427,10 @@ MeasureShape(ovrig_scene_t *scene, int n)
         ovrig_scene_sculpt_open(scene, &desc, &sculpt);
         const double open = Ms(t);
         t = Clock::now();
-        std::thread([sculpt] { ovrig_sculpt_prepare(sculpt); }).join();
+        std::thread([sculpt] {
+            ovrig_sculpt_prepare(sculpt);
+            FindStanding(sculpt);
+        }).join();
         const double prepare = Ms(t);
         ovrig_sculpt_pose_t pose{};
         ovrig_sculpt_pose(sculpt, &pose);

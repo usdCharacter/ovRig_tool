@@ -7499,8 +7499,8 @@ mod tests {
         scene.set_overrides(&off).unwrap();
         assert!(scene.sculpt_sync(sculpt).is_err());
         let mut hand = InHand::new(scene.sculpt_open(&target).unwrap());
-        assert!(hand.wait().is_err());
-        assert!(hand.refused().is_some());
+        let mesh_only = hand.wait().unwrap();
+        assert!(mesh_only.pose().is_none() && mesh_only.unposed().is_some());
         // The mesh itself has no shape to erase.
         let target = SculptTarget::Points {
             mesh,
