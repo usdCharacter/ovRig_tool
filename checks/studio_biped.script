@@ -77,10 +77,11 @@ until tool studio undo=0
 until scene here
 expect heat same
 
-# Once the hand has been still for half a second the scene goes off to get
-# frames ready ahead of time, for most of a second here. A stroke begun then
-# waits for nothing: it draws before the scene is back.
-until scene away
+# A hand still for more than half a second does not send the scene off to get
+# frames ready while the brush is out: the next stroke has it at once.
+# (studio_away draws while a commit has the scene.)
+wait 60
+expect scene here
 lap
 press 0.55 0.33
 move 0.548 0.336
@@ -89,7 +90,7 @@ move 0.542 0.348
 lap begun
 expect tool studio stroke=yes
 expect heat changed 0.02
-expect scene away
+expect scene here
 save $D/begun.ppm
 move 0.539 0.354
 release 0.536 0.36

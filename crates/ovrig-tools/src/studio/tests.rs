@@ -1431,3 +1431,59 @@ fn an_undo_of_a_name_keeps_the_shape_in_hand() {
         assert_eq!(r.session.said, None);
     }
 }
+
+#[test]
+fn an_in_between_a_combo_and_a_mirror_hold_the_pen_too() {
+    let mut r = on_its_way();
+    r.command("studio.shape.new ElbowBulge_R");
+    frames(&mut r, 10);
+    for edit in ["combine", "mirror", "inbetween"] {
+        r.command("studio.shape.select ElbowBulge_L");
+        weigh(&mut r, if edit == "inbetween" { 0.5 } else { 1.0 });
+        frames(&mut r, 10);
+        let begins = Gesture::Tap {
+            device: PEN,
+            position: SKIN,
+            modifiers: Modifiers::default(),
+        };
+        let (mut ctx, tool) = r.ctx();
+        assert!(!tool.not_yet(&mut ctx, &begins), "{edit}: ready before");
+        let depth = r.session.history.undo_depth();
+        assert!(r.command(&format!("studio.shape.{edit}")));
+        let (mut ctx, tool) = r.ctx();
+        assert!(tool.not_yet(&mut ctx, &begins), "{edit}");
+        frames(&mut r, 10);
+        assert_eq!(r.session.history.undo_depth(), depth + 1, "{edit}");
+    }
+}
+
+#[test]
+fn a_stroke_for_a_shape_that_is_refused_is_not_drawn_on_the_one_in_hand() {
+    let mut r = on_its_way();
+    assert!(r.command("studio.shape.duplicate"));
+    frames(&mut r, 10);
+    assert!(r.command("studio.shape.select ElbowBulge_L"));
+    frames(&mut r, 10);
+    r.settle();
+    assert!(r.says("shape=ElbowBulge_L"), "{}", r.said());
+    assert!(r.command("studio.shape.rename ElbowBulge_L_copy"));
+    let mut point = Studio::tapped(SKIN);
+    point.time = r.clock;
+    assert!(land_here(&mut r.scene, &mut r.session).is_err());
+    frames(&mut r, 4);
+    let depth = r.session.history.undo_depth();
+    for late in [false, true] {
+        if late {
+            point.time = r.clock;
+        }
+        let begins = Gesture::DragBegin {
+            device: PEN,
+            point,
+            modifiers: Modifiers::default(),
+            buttons: Default::default(),
+        };
+        r.gesture(begins);
+        assert_eq!(r.says("stroke=yes"), late, "{}", r.said());
+    }
+    assert_eq!(r.session.history.undo_depth(), depth);
+}
