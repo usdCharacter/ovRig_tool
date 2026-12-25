@@ -42,6 +42,8 @@ const CELL: f32 = 58.0;
 const LEAST: f32 = 104.0;
 /// The widest the place of a name gets; a longer one is shortened.
 const NAME_MOST: f32 = 340.0;
+/// The longest thing said under a shape's name, which is never cut.
+const LONGEST_STATE: &str = "-0.05 on: too little to sculpt";
 /// Inside the scrubber's well, at each end.
 const SCRUB_PAD: f32 = 12.0;
 /// How far the ball goes from its rest.
@@ -246,7 +248,16 @@ fn words(name: &str) -> f32 {
 /// Where the strip's parts are on a stage, at rest.
 pub fn places(stage: &Stage, subject: &Subject<'_>) -> StripPlaces {
     let (full, name, between, cells, said) = match subject {
-        Subject::Shape(s) => (SHAPE_WIDTH, 200.0, 232.0, 2.0, 42.0 + words(s.name)),
+        Subject::Shape(s) => {
+            let least = font::width(LONGEST_STATE, 13.0).ceil() + 4.0;
+            (
+                SHAPE_WIDTH,
+                200.0,
+                232.0,
+                2.0,
+                42.0 + words(s.name).max(least),
+            )
+        }
         Subject::Joint(j) => (JOINT_WIDTH, 194.0, 116.0, 4.0, 36.0 + words(j.name)),
     };
     // The strip is as long as the name asks for, within reason.
