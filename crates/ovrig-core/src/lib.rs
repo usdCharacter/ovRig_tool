@@ -362,6 +362,10 @@ pub enum Switch {
     Mute(u32, bool),
     /// The controls under a prim: shown or not.
     Controls(PathId, bool),
+    /// Nothing, but the way to a pose is worked out, which can take a second
+    /// on a large rig: `Scene::pose_goal` then answers at once. What refuses
+    /// the pose, that says too.
+    FindPose(PathId),
 }
 
 /// The Rust side of the undo history: labels for the HUD and the cursor. The
@@ -1060,6 +1064,7 @@ impl Session {
     pub fn stepped(&mut self, step: Step, label: String) {
         self.over(&step);
         match step {
+            Step::Switch(Switch::FindPose(_)) => {}
             // No step of the history, but views of the stage are stale.
             Step::Switch(_) => self.history.touch(),
             Step::Edit => self.history.record(label),

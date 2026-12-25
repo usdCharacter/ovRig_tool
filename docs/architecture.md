@@ -1065,7 +1065,8 @@ the rig stands to a pose, for an override to show and
 `ShapeEdit::GoToPose` to author. A rig changed since a pose recorded its values
 falls short with them, so usdRig turns the controls until the pose is
 reached (`RigExecReachPose`) and the answer has the weight it got to. That is
-worked out once for a pose.
+worked out once for a pose, away from the thread that draws when
+`Switch::FindPose` asks for it.
 
 A stroke is laid once a frame. The weights tool lays for about 8 ms of it
 (`MeshInHand::lay_some`) and leaves the samples a wide brush on a dense mesh
