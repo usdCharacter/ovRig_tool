@@ -54,13 +54,36 @@ wait 30
 expect tool studio weight=1.000
 save $D/gone.ppm
 
-# Its name, typed in the field over it. An undo takes it back.
+# Its name, typed in the field over it. Another layer defines this one, so
+# the stage turns it down, says why and leaves the brush as it was.
 command studio.shape.rename
 wait 10
 save $D/naming.ppm
 type _b
-until tool studio shape=jaw_open_22_b landing=no
+wait 30
+save $D/unnamed.ppm
+expect tool studio shape=jaw_open_22 state=ready undo=3 landing=no
+hand pen 0.6
+hover 0.51 0.67
+press 0.51 0.67
+move 0.51 0.66
+move 0.51 0.65
+expect tool studio stroke=yes
+release 0.51 0.65
+until tool studio undo=4 landing=no
+
+# One made here takes it.
+hand finger
+command studio.scrub 0.5
+until tool studio undo=5 landing=no
+wait 30
+command studio.shape.new
+until tool studio undo=6 state=ready landing=no
 wait 20
+command studio.shape.rename
+wait 4
+type _b
+until tool studio undo=7 landing=no
+wait 20
+report
 save $D/named.ppm
-key ctrl+z
-until tool studio shape=jaw_open_22
