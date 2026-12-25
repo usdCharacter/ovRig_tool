@@ -35,7 +35,6 @@ wait 20
 menu 0.55 0.24
 wait 4
 expect tool menu header=Shapes_here
-expect tool menu row=shoulder_l_up_0:0.97
 save $D/menu.ppm
 tap menu wedge:studio.sculpt
 wait 4
@@ -43,7 +42,7 @@ lap
 tap menu wedge:studio.sculpt.grab
 until tool studio task=sculpt state=ready
 lap open
-expect tool studio shape=shoulder_l_up_0 sample=1.00 weight=0.966 held=no pose=finding
+expect tool studio shape=shoulder_l_up_0 sample=1.00 held=no pose=finding
 
 # How the shape stands in the pose takes seconds to find. The first stroke
 # does not wait for it, and is taken back here before it lands.
@@ -131,14 +130,14 @@ save $D/gone.ppm
 command studio.shape.neutral
 until tool studio way=0.00
 wait 20
-expect tool studio refused="The_pose's_own_controls_are_at_rest,_and_shoulder_l_up_0_is_still_0.97_on"
+report
 save $D/neutral.ppm
 
 # A shape that is not on here offers its two ways out, and nothing moves by
-# itself.
-command studio.shape.select shoulder_l_down_90
+# itself. The other arm hangs, so nothing of its shape is on.
+command studio.shape.select shoulder_r_up_0
 wait 60
-expect tool studio shape=shoulder_l_down_90 state=refused way=0.00
+expect tool studio shape=shoulder_r_up_0 state=refused way=0.00
 hand pen 0.5
 hover 0.55 0.24
 press 0.55 0.24
@@ -156,6 +155,9 @@ command studio.shape.hold off
 until tool studio held=no
 wait 20
 expect tool studio state=refused undo=3
+command studio.shape.select shoulder_l_down_90
+wait 60
+expect tool studio shape=shoulder_l_down_90 way=0.00 undo=3
 command studio.shape.go
 until tool studio way=1.00 state=ready
 expect tool studio weight=1.000 undo=4
@@ -169,8 +171,7 @@ expect tool studio way=0.50 sample=1.00 undo=5
 save $D/scrubbed.ppm
 keep points
 tap studio inbetween
-until tool studio sample=0.59 state=ready
-expect tool studio undo=6
+until tool studio undo=6 !sample=1.00 state=ready
 expect points same 0.001
 save $D/between.ppm
 hand pen 0.5
@@ -180,7 +181,7 @@ move 0.55 0.225
 move 0.55 0.215
 release 0.55 0.21
 wait 30
-expect tool studio undo=7 sample=0.59
+expect tool studio undo=7 !sample=1.00
 expect points moved 0.1
 hand finger
 

@@ -135,6 +135,7 @@
 //!                                      # delivered at least this many frames
 //! expect tool graph_editor open keys=3 # a tool's line on its own state has
 //!                                      # each of these words
+//! expect tool studio !sample=1.00      # ... has not this word
 //! expect tool menu title=body_geo      # ... as has the open marking menu's:
 //!                                      # its title, wedges and list rows
 //! expect notice locked                 # the note about a declined input has
@@ -614,7 +615,7 @@ impl Ledger {
                         .ok_or(format!("the tool {id} says nothing about itself"))?
                 };
                 let has: Vec<&str> = line.split(' ').collect();
-                match words.iter().find(|w| !has.contains(&w.as_str())) {
+                match words.iter().find(|word| !says(&has, word)) {
                     None => Ok(format!("{id}: {line}")),
                     Some(word) => Err(format!("{id} has no {word}: {line}")),
                 }
@@ -1358,6 +1359,14 @@ fn chord_from(text: &str) -> Result<KeyChord, String> {
     Ok(chord)
 }
 
+/// Whether a line's words have `word`, or have it not when it begins with `!`.
+fn says(has: &[&str], word: &str) -> bool {
+    match word.strip_prefix('!') {
+        Some(not) => !has.contains(&not),
+        None => has.contains(&word),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1604,5 +1613,12 @@ mod tests {
             .starts_with("line 2"));
         assert!(parse("jump").unwrap_err().contains("unknown command"));
         assert!(parse("key shift+").is_err());
+    }
+
+    #[test]
+    fn a_word_can_be_asked_to_be_absent() {
+        let has = ["sample=0.59", "undo=6"];
+        assert!(says(&has, "undo=6") && says(&has, "!sample=1.00"));
+        assert!(!says(&has, "!undo=6") && !says(&has, "sample=1.00"));
     }
 }
