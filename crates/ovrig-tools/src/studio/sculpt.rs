@@ -33,7 +33,8 @@ const STANDS: u8 = 3;
 /// The shape in hand.
 #[derive(Clone, Debug)]
 pub struct OfShape {
-    mover: PathId,
+    /// The operator that adds it to the mesh.
+    pub mover: PathId,
     /// The shape, its weight as it is in the pose shown.
     pub shape: Shape,
 }
@@ -123,6 +124,7 @@ impl Sculpt {
     /// The scene shows something else than it did, and not by an edit.
     pub fn stage_moved(&mut self) {
         self.seen = None;
+        self.stood = 0;
         self.pen.hand.stage_moved();
     }
 
@@ -162,7 +164,7 @@ impl Sculpt {
             );
             let seen = self.seen.replace(now);
             if seen.is_some_and(|seen| seen.0[1] != now.0[1]) {
-                if ctx.scene.prim_info(self.mesh).is_none() {
+                if self.of.is_none() && ctx.scene.prim_info(self.mesh).is_none() {
                     return Ok(false);
                 }
                 self.keyed = keyed(ctx, self.mesh);

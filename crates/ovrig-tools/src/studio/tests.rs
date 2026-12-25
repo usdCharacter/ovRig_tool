@@ -228,7 +228,8 @@ fn a_mesh_offers_both_and_says_so_when_none_of_its_shapes_is_on() {
     assert_eq!(items[0].refused.as_deref(), Some(NONE_ON));
     let rows = r.tool.menu_rows(&r.session);
     let ids: Vec<&str> = rows.iter().map(|row| row.id.as_str()).collect();
-    assert_eq!(ids, ["studio.sculpt.itself"], "a way round it");
+    let round = ["studio.shape.new", "studio.sculpt.itself"];
+    assert_eq!(ids, round, "ways round it");
     // Straight right on both rings is Add.
     assert_eq!(items[1].children[2].id, "studio.weight.add");
     assert_eq!(items[1].children.len(), 8);
@@ -827,6 +828,7 @@ fn a_shape_too_little_on_offers_to_be_held_on_and_nothing_moves_by_itself() {
     });
     r.release(false);
     r.settle();
+    frames(&mut r, 6);
     assert!(r.says("held=yes") && r.says("weight=1.000") && r.scene.overriding());
     assert_eq!(r.scene.authored(), authored, "it is a preview");
     assert!(r.begin(PEN) && r.says("stroke=yes"), "{}", r.said());
@@ -873,4 +875,168 @@ fn the_strips_name_opens_the_shapes_wheel_and_a_mesh_itself_has_none() {
     let refused = tool.on_command(&mut ctx, "studio.sculpt.erase_delta");
     assert_eq!(refused.unwrap_err().message, NO_SHAPE);
     assert!(r.says("brush=grab"));
+}
+
+/// What a `key=` of the tool's words is.
+fn said_of(r: &Rig, key: &str) -> String {
+    let said = r.said();
+    let at = said.find(key).unwrap_or_else(|| panic!("{key} in {said}"));
+    said[at + key.len()..].split(' ').next().unwrap().into()
+}
+
+/// Frames after an edit, which the workspace says may have changed what is
+/// on the stage.
+fn frames(r: &mut Rig, count: usize) {
+    r.frame();
+    r.session.structure_epoch += 1;
+    for _ in 0..count {
+        r.frame();
+    }
+}
+
+/// With the shape in hand, driven by its weight's pose and not by a value.
+fn on_its_way() -> Rig {
+    let mut r = shaped();
+    frames(&mut r, 8);
+    assert_ne!(said_of(&r, "way="), "none", "{}", r.said());
+    r
+}
+
+#[test]
+fn going_to_a_pose_shows_it_on_the_way_and_writes_one_step() {
+    let mut r = on_its_way();
+    let depth = r.session.history.undo_depth();
+    assert!(r.command("studio.shape.go"));
+    frames(&mut r, 3);
+    assert_eq!(said_of(&r, "way="), "moving");
+    assert!(r.begin(PEN) && r.says("stroke=no"), "{}", r.said());
+    r.end(PEN);
+    frames(&mut r, 60);
+    assert_eq!(said_of(&r, "way="), "1.00", "{}", r.said());
+    assert!(!r.scene.overriding(), "it is written");
+    assert_eq!(r.session.history.undo_depth(), depth + 1, "{}", r.said());
+    assert_eq!(r.session.history.clone().undo(), Some("Go to pose"));
+    assert!(r.command("studio.shape.neutral"));
+    frames(&mut r, 60);
+    assert_eq!(said_of(&r, "way="), "0.00", "{}", r.said());
+    assert_eq!(r.session.history.undo_depth(), depth + 2);
+}
+
+#[test]
+fn the_scrubber_previews_while_it_is_held_and_a_cancel_leaves_the_rig() {
+    let mut r = on_its_way();
+    let authored = r.scene.authored();
+    r.press("scrub");
+    frames(&mut r, 2);
+    assert!(r.scene.overriding(), "{}", r.said());
+    assert_eq!(r.scene.authored(), authored);
+    r.release(true);
+    frames(&mut r, 3);
+    assert!(!r.scene.overriding());
+    assert_eq!(r.scene.authored(), authored);
+    r.press("scrub");
+    frames(&mut r, 2);
+    r.release(false);
+    frames(&mut r, 10);
+    assert!(!r.scene.overriding());
+    assert_ne!(r.scene.authored(), authored);
+    let at: f32 = said_of(&r, "way=").parse().unwrap();
+    assert!((at - 0.5).abs() < 0.1, "{at}");
+}
+
+#[test]
+fn a_pose_not_reached_is_said_to_be_as_near_as_the_rig_gets() {
+    let mut r = on_its_way();
+    weigh(&mut r, 0.62);
+    r.command("studio.shape.go");
+    frames(&mut r, 60);
+    let said = r.said();
+    assert!(said.contains("weight=0.620"), "{said}");
+    assert!(said.contains("0.62_on:_as_near"), "{said}");
+}
+
+#[test]
+fn an_in_between_goes_where_the_shape_is_partly_on_and_strokes_go_into_it() {
+    let mut r = on_its_way();
+    let (mut ctx, tool) = r.ctx();
+    let refused = tool.on_command(&mut ctx, "studio.shape.inbetween");
+    assert!(refused.is_err(), "all of it is on, where it has a sample");
+    weigh(&mut r, 0.5);
+    let depth = r.session.history.undo_depth();
+    r.press("inbetween");
+    r.release(false);
+    frames(&mut r, 10);
+    assert_eq!(r.session.history.undo_depth(), depth + 1, "{}", r.said());
+    assert!(r.says("sample=0.50"), "{}", r.said());
+    let (mut ctx, tool) = r.ctx();
+    assert!(tool.on_command(&mut ctx, "studio.shape.inbetween").is_err());
+}
+
+#[test]
+fn shapes_are_made_combined_copied_and_deleted_in_one_step_each() {
+    let mut r = on_its_way();
+    let depth = r.session.history.undo_depth();
+    assert!(r.command("studio.shape.new Raise"));
+    frames(&mut r, 10);
+    assert!(
+        r.says("shape=Raise"),
+        "the new one is in hand: {}",
+        r.said()
+    );
+    assert_eq!(r.session.history.undo_depth(), depth + 1);
+    assert!(r.command("studio.shape.combine"));
+    frames(&mut r, 10);
+    assert!(r.says("shape=Raise_ElbowBulge_L"), "{}", r.said());
+    assert_eq!(r.session.history.undo_depth(), depth + 2);
+    assert!(r.command("studio.shape.duplicate"));
+    frames(&mut r, 10);
+    assert!(r.says("shape=Raise_ElbowBulge_L_copy"), "{}", r.said());
+    assert!(r.command("studio.shape.rename Both"));
+    frames(&mut r, 10);
+    assert!(r.says("shape=Both"), "{}", r.said());
+    // A name that is taken is refused, and the shape stays in hand.
+    assert!(r.command("studio.shape.rename Raise"));
+    assert!(land_here(&mut r.scene, &mut r.session).is_err());
+    frames(&mut r, 10);
+    assert!(r.says("shape=Both") && r.said().contains("refused="));
+    assert!(r.command("studio.shape.delete"));
+    frames(&mut r, 10);
+    assert!(r.said().is_empty() || !r.said().contains("shape=Both"));
+}
+
+#[test]
+fn a_shape_is_mirrored_to_the_one_named_for_the_other_side() {
+    let mut r = on_its_way();
+    let (mut ctx, tool) = r.ctx();
+    let none = tool
+        .on_command(&mut ctx, "studio.shape.mirror")
+        .unwrap_err();
+    assert_eq!(none.message, "There is no ElbowBulge_R to mirror to");
+    r.command("studio.shape.new ElbowBulge_R");
+    frames(&mut r, 10);
+    r.command("studio.shape.select ElbowBulge_L");
+    frames(&mut r, 10);
+    let depth = r.session.history.undo_depth();
+    assert!(r.command("studio.shape.mirror"));
+    frames(&mut r, 4);
+    assert_eq!(r.session.history.undo_depth(), depth + 1);
+    assert_eq!(
+        r.session.history.clone().undo(),
+        Some("Mirror ElbowBulge_L to ElbowBulge_R")
+    );
+    assert!(
+        r.said().contains("Mirrored_to_ElbowBulge_R"),
+        "{}",
+        r.said()
+    );
+    // Both sides of the mesh in a shape of one would be another shape.
+    r.command("studio.mirror on");
+    assert!(r.says("mirror=off") && r.said().contains("is_of_one_side"));
+    for (name, other) in [
+        ("shoulder_l_up_45", Some("shoulder_r_up_45")),
+        ("R_Shldr", Some("L_Shldr")),
+        ("jaw_open", None),
+    ] {
+        assert_eq!(other_side(name).as_deref(), other);
+    }
 }

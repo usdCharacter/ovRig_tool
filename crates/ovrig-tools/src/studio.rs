@@ -26,6 +26,7 @@ mod look;
 pub mod paint;
 mod pen;
 mod pin;
+mod road;
 mod ruler;
 pub mod sculpt;
 mod wiggle;
@@ -34,20 +35,23 @@ use crate::{Tool, ToolContext, ToolInfo};
 use brush::{pressed, Hold, Kind, Meaning, Task};
 use contours::Contours;
 use look::Dot;
-use ovrig_core::Session;
+use ovrig_core::{Command, Session, Transaction};
 use ovrig_input::{Gesture, StrokePoint};
 use ovrig_overlay::icons::Icon;
 use ovrig_overlay::studio::{
-    bead, card, strip, Answer, Bead, BeadEvent, BrushRing, CardRow, Dock, Fix, Hand, JointStrip,
-    Notice, RingState, ShapeStrip, Slot, Stage, Strip, StripEvent, StripState, Subject, Tone,
-    Touch, View, Wait,
+    bead, card, strip, Answer, Bead, BeadEvent, BrushRing, CardRow, Change, Dock, Fix, Hand,
+    JointStrip, Notice, RingState, ShapeStrip, Slot, Stage, Strip, StripEvent, StripState, Subject,
+    Tone, Touch, View, Wait,
 };
 use ovrig_overlay::{MarkingMenu, MenuContent, MenuItem, MenuRow};
-use ovrig_types::{Error, Modifiers, PathId, PointerDevice, Rect, Result, Rgba, Status, Vec2};
+use ovrig_types::{
+    Error, Modifiers, PathId, PointerDevice, Rect, Result, Rgba, Shape, ShapeEdit, Status, Vec2,
+};
 use ovrig_viewport::Viewport;
 use paint::{Began, Ended, Paint, Want};
 use pen::Pen;
 use pin::Pin;
+use road::{Road, To};
 use ruler::Ruler;
 use sculpt::{OfShape, Sculpt};
 use wiggle::Wiggle;
@@ -97,8 +101,8 @@ const NO_SHAPE: &str = "This works on a shape, and in hand is the mesh itself";
 const NONE_ON: &str =
     "No shape is on here: pose the rig first, or take the mesh itself in the list";
 
-/// What the way to a shape's pose says.
-const POSES_TO_COME: &str = "Going to a pose is still to come: pose the rig by its controls";
+/// A new pose that takes this much of another's weight says so.
+const CHANGED: f32 = 0.1;
 
 /// The most points marked as ones a shape cannot take along.
 const STUCK: usize = 200;
@@ -118,6 +122,8 @@ struct On {
 #[derive(Clone, Debug, Default)]
 struct Aimed {
     mesh: Option<PathId>,
+    /// A rig moves the mesh.
+    rigged: bool,
     /// The mesh has blend shapes.
     shapes: bool,
     /// Those on here, the one that does the most first.
@@ -149,7 +155,7 @@ impl Drag {
 #[derive(Debug)]
 enum Work {
     /// A skin's weights.
-    Weights(Paint),
+    Weights(Box<Paint>),
     /// A mesh's points.
     Sculpt(Box<Sculpt>),
 }
@@ -207,7 +213,13 @@ impl Work {
     }
 
     /// What the strip says of it.
-    fn strip(&self, (picking, before): (bool, bool), mirror: bool, view: View) -> StripState<'_> {
+    fn strip<'a>(
+        &'a self,
+        (picking, before): (bool, bool),
+        mirror: bool,
+        view: View,
+        road: &'a Road,
+    ) -> StripState<'a> {
         let subject = match self {
             Work::Weights(paint) => joint_strip(paint, picking, view),
             Work::Sculpt(sculpt) => Subject::Shape(ShapeStrip {
@@ -216,7 +228,7 @@ impl Work {
                 weight: sculpt.of.as_ref().map_or(0.0, |of| of.shape.weight),
                 before,
                 held: sculpt.held,
-                scrub: None,
+                scrub: road.scrubber().filter(|_| !sculpt.held),
             }),
         };
         StripState {
@@ -236,6 +248,17 @@ impl Work {
             Wait::Opening
         }
     }
+}
+
+/// An edit of shapes on its way to the stage.
+#[derive(Clone, Debug)]
+struct Making {
+    /// The mesh whose shape is taken in hand when it is there.
+    take: Option<PathId>,
+    /// How many steps there were before it.
+    undo: usize,
+    /// What it is mirrored to.
+    onto: String,
 }
 
 /// What was put away, to be taken up again.
@@ -291,8 +314,12 @@ struct Studio {
     /// The dot just reached, swelling.
     swell: f32,
     last: Option<Last>,
-    /// The shape's weight that is held.
+    /// The way to the shape's pose.
+    road: Road,
+    /// What the scene is held at.
     pin: Pin,
+    /// An edit of shapes that is landing.
+    making: Option<Making>,
     /// A mesh put away whose last stroke may still be on its way.
     left: Option<PathId>,
     clock: Option<f64>,
@@ -337,6 +364,32 @@ fn on_here(ctx: &mut ToolContext<'_>, mesh: PathId, point: Option<u32>) -> Vec<O
         weight: on.weight,
     };
     firing.iter().map(&mut on).collect()
+}
+
+/// A shape's name on the other side of the body.
+fn other_side(name: &str) -> Option<String> {
+    const SIDES: [(&str, &str); 4] = [("l", "r"), ("L", "R"), ("left", "right"), ("Left", "Right")];
+    let mut words: Vec<&str> = name.split('_').collect();
+    let (at, other) = words.iter().enumerate().find_map(|(at, word)| {
+        SIDES.iter().find_map(|(a, b)| match word {
+            word if word == a => Some((at, *b)),
+            word if word == b => Some((at, *a)),
+            _ => None,
+        })
+    })?;
+    words[at] = other;
+    Some(words.join("_"))
+}
+
+/// A name none of the shapes has.
+fn unused(shapes: &[Shape], name: &str) -> String {
+    let taken = |name: &str| shapes.iter().any(|shape| shape.name == name);
+    let mut names = std::iter::once(name.to_string());
+    let more = (2..).map(|n| format!("{name}_{n}"));
+    names.find(|n| !taken(n)).unwrap_or_else(|| {
+        let mut more = more;
+        more.find(|n| !taken(n)).unwrap_or_default()
+    })
 }
 
 /// The last part of a path.
@@ -562,7 +615,9 @@ impl Studio {
                 }
             }
             _ => {
-                self.work = Some(Work::Weights(Paint::open(ctx, mover, mesh, want, view)));
+                self.work = Some(Work::Weights(Box::new(Paint::open(
+                    ctx, mover, mesh, want, view,
+                ))));
                 self.mirror = false;
             }
         }
@@ -598,10 +653,11 @@ impl Studio {
     fn settle_down(&mut self, ctx: &mut ToolContext<'_>) {
         self.drop_drag(ctx);
         self.wiggle.drop();
+        self.road.scrub(None);
         let stage = self.stage(ctx.view.rect);
         let Some(work) = &self.work else { return };
         let bead = self.hold.bead(Wait::None, false);
-        let state = work.strip(self.looking(), self.mirror, self.view);
+        let state = work.strip(self.looking(), self.mirror, self.view, &self.road);
         let events = self.bead.drop_all(&stage, &bead);
         self.strip.drop_all(&stage, &state);
         for event in events {
@@ -656,7 +712,7 @@ impl Studio {
         if let Some(work) = &mut self.work {
             if !matches!(work, Work::Weights(paint) if paint.joint == joint) {
                 self.wiggle.drop();
-                let state = work.strip((false, false), self.mirror, self.view);
+                let state = work.strip((false, false), self.mirror, self.view, &self.road);
                 self.strip.drop_all(&stage, &state);
             }
         }
@@ -693,6 +749,7 @@ impl Studio {
 
     /// Holds the shape on whatever the rig does, or lets it go.
     fn hold_on(&mut self, on: bool) {
+        self.road.scrub(None);
         if let Some(sculpt) = self.sculpt_mut().filter(|s| s.of.is_some()) {
             sculpt.held = on;
         }
@@ -700,8 +757,216 @@ impl Studio {
         self.refused = false;
     }
 
+    /// Takes the rig to the shape's pose, or to rest.
+    fn go(&mut self, to: To) {
+        let Some(of) = self.shape() else {
+            return self.refuse(NO_SHAPE);
+        };
+        if of.shape.driver.is_none() {
+            let why = format!("No pose drives {}: hold it on instead", of.shape.name);
+            return self.notice.say(&why, false);
+        }
+        // Held on, the shape would seem to be there wherever the rig is.
+        self.hold_on(false);
+        self.road.go(to);
+    }
+
+    /// Sends an edit of shapes to the stage as one step.
+    fn make(
+        &mut self,
+        ctx: &mut ToolContext<'_>,
+        label: String,
+        edits: Vec<ShapeEdit>,
+        take: Option<PathId>,
+    ) {
+        self.drop_drag(ctx);
+        self.making = Some(Making {
+            take,
+            undo: ctx.session.history.undo_depth(),
+            onto: String::new(),
+        });
+        let commands = edits.into_iter().map(Command::Shape).collect();
+        ctx.session.commit(Transaction { label, commands }, false);
+    }
+
+    /// The edit is on the stage, or was refused.
+    fn made(&mut self, ctx: &mut ToolContext<'_>, making: &Making) {
+        let result = ctx.scene.shape_result().unwrap_or_default();
+        if ctx.session.history.undo_depth() == making.undo {
+            let why = if result.reason.is_empty() {
+                "The shapes could not be edited"
+            } else {
+                &result.reason
+            };
+            return self.refuse(why);
+        }
+        if let (Some(mesh), Some(shape)) = (making.take, result.prim) {
+            self.hold_mesh(ctx, mesh, Some(shape));
+            if self.hold.kind.task() != Task::Sculpt {
+                self.hold.take(Kind::Grab);
+            }
+        }
+        if let Some(pose) = result
+            .most_changed
+            .filter(|_| result.largest_change > CHANGED)
+        {
+            let path = ctx.scene.path_text(pose).unwrap_or_default();
+            let (name, by) = (leaf(&path), result.largest_change);
+            let say = format!("The new pose takes up to {by:.2} of {name} on the way to it");
+            self.notice.say(&say, false);
+        } else if !making.onto.is_empty() {
+            let mut say = format!("Mirrored to {}", making.onto);
+            let alone = result.unmatched.len();
+            if alone > 0 {
+                say += &format!(": {alone} points have no other side");
+            }
+            self.notice.say(&say, false);
+        }
+    }
+
+    /// A shape that a new pose where the rig is drives.
+    fn new_shape(&mut self, ctx: &mut ToolContext<'_>, mesh: PathId, name: &str) {
+        if self.road.moving() {
+            return self.refuse("The rig is still on its way to a pose");
+        }
+        let edit = ShapeEdit::CreateAtPose {
+            mesh,
+            driver: None,
+            name: name.into(),
+        };
+        self.make(ctx, "New shape at this pose".into(), vec![edit], Some(mesh));
+    }
+
+    /// A shape that is on as far as two others both are.
+    fn combine(&mut self, ctx: &mut ToolContext<'_>, mesh: PathId, of: [PathId; 2]) -> Result<()> {
+        let none = || Error::new(Status::NotFound, "no such shapes");
+        let mover = ctx.scene.shape_mover(mesh).ok_or_else(none)?;
+        let shapes = ctx.scene.shapes(mover);
+        let name = |prim: PathId| shapes.iter().find(|s| s.prim == prim).map(|s| &s.name);
+        let (a, b) = (name(of[0]).ok_or_else(none)?, name(of[1]).ok_or_else(none)?);
+        let label = format!("Combine {a} and {b}");
+        let name = unused(&shapes, &format!("{a}_{b}"));
+        // A shape is made under the operator that adds it.
+        let at = ctx.scene.path_text(mover)?;
+        let shape = ctx.scene.path_id(&format!("{at}/{name}"))?;
+        let edits = vec![
+            ShapeEdit::Create { mesh, name },
+            ShapeEdit::Combine {
+                shape,
+                shapes: of.to_vec(),
+                minimum: false,
+            },
+        ];
+        self.make(ctx, label, edits, Some(mesh));
+        Ok(())
+    }
+
+    /// Runs one of the edits of the shape in hand.
+    fn edit_shape(&mut self, ctx: &mut ToolContext<'_>, edit: &str, word: &str) -> Result<bool> {
+        let refused = |why: String| Err(Error::new(Status::InvalidArgument, why));
+        let Some(Work::Sculpt(sculpt)) = &self.work else {
+            return refused(NO_SHAPE.into());
+        };
+        let mesh = sculpt.mesh;
+        let Some((mover, shape)) = sculpt.of.as_ref().map(|of| (of.mover, of.shape.clone())) else {
+            return refused(NO_SHAPE.into());
+        };
+        let prim = shape.prim;
+        match edit {
+            "inbetween" => {
+                let Some(activation) = self.road.new_sample() else {
+                    return refused(format!(
+                        "{} is at {:.2}: an in-between goes where it is partly on and has no sample",
+                        shape.name, shape.weight
+                    ));
+                };
+                let edit = ShapeEdit::InBetween {
+                    shape: prim,
+                    activation,
+                };
+                let label = format!("In-between of {} at {activation:.2}", shape.name);
+                self.make(ctx, label, vec![edit], None);
+            }
+            "combine" => {
+                let on = on_here(ctx, mesh, None);
+                let Some(other) = on.iter().find(|on| on.shape != prim) else {
+                    return refused(
+                        "Combining takes a second shape that is on in this pose".into(),
+                    );
+                };
+                if shape.weight < sculpt::LEAST {
+                    return refused(format!("{} is not on in this pose", shape.name));
+                }
+                self.combine(ctx, mesh, [prim, other.shape])?;
+            }
+            "mirror" => {
+                let Some(onto) = other_side(&shape.name) else {
+                    return refused(format!("The name {} has no side to mirror to", shape.name));
+                };
+                let shapes = ctx.scene.shapes(mover);
+                let Some(other) = shapes.iter().find(|s| s.name == onto) else {
+                    return refused(format!("There is no {onto} to mirror to"));
+                };
+                let mut edits = Vec::new();
+                for sample in &shape.samples {
+                    let near = |s: &&ovrig_types::ShapeSample| {
+                        (s.activation - sample.activation).abs() < 1e-3
+                    };
+                    let Some(to) = other.samples.iter().find(near) else {
+                        let at = sample.activation;
+                        return refused(format!("{onto} has no in-between at {at:.2}"));
+                    };
+                    edits.push(ShapeEdit::Mirror {
+                        sample: sample.prim,
+                        axis: 0,
+                        flip: true,
+                        from_positive: false,
+                        to: Some(to.prim),
+                    });
+                }
+                self.make(ctx, format!("Mirror {} to {onto}", shape.name), edits, None);
+                if let Some(making) = &mut self.making {
+                    making.onto = onto;
+                }
+            }
+            "rename" | "duplicate" => {
+                let copies = edit == "duplicate";
+                let shapes = ctx.scene.shapes(mover);
+                let name = match word {
+                    "" if copies => unused(&shapes, &format!("{}_copy", shape.name)),
+                    "" => return refused("A shape needs a name".into()),
+                    word => word.to_string(),
+                };
+                let (label, edit) = if copies {
+                    let label = format!("Duplicate {}", shape.name);
+                    (label, ShapeEdit::Duplicate { shape: prim, name })
+                } else {
+                    let label = format!("Rename {} to {name}", shape.name);
+                    (label, ShapeEdit::Rename { shape: prim, name })
+                };
+                self.make(ctx, label, vec![edit], Some(mesh));
+            }
+            "delete" => {
+                let label = format!("Delete {}", shape.name);
+                self.make(ctx, label, vec![ShapeEdit::Remove { prim }], None);
+            }
+            _ => return Ok(false),
+        }
+        Ok(true)
+    }
+
     /// Strokes on both sides, or on one. The engine finds the other side.
     fn set_mirror(&mut self, on: bool) {
+        let sided = self.shape().and_then(|of| {
+            let onto = other_side(&of.shape.name)?;
+            Some(format!(
+                "{} is of one side: its wheel mirrors it to {onto}",
+                of.shape.name
+            ))
+        });
+        if let Some(why) = sided.filter(|_| on) {
+            return self.refuse(&why);
+        }
         let Some(work) = &mut self.work else {
             return;
         };
@@ -726,7 +991,7 @@ impl Studio {
             return false;
         };
         let stage = self.stage(pane);
-        let state = work.strip(self.looking(), self.mirror, self.view);
+        let state = work.strip(self.looking(), self.mirror, self.view, &self.road);
         !self.menu
             && (self.notice.hit(at, &stage).is_some()
                 || self.bead.hit(at, &stage).is_some()
@@ -738,7 +1003,7 @@ impl Studio {
     fn ruler_place(&self, stage: &Stage) -> Option<Rect> {
         let work = self.work.as_ref()?;
         self.hold.kind.most()?;
-        let state = work.strip((false, false), false, View::One);
+        let state = work.strip((false, false), false, View::One, &self.road);
         Some(ruler::place(stage, &state.subject))
     }
 
@@ -754,14 +1019,14 @@ impl Studio {
         match fix {
             Answer::Missed => {}
             Answer::Did(Fix::HoldOn) => return self.hold_on(true),
-            Answer::Did(Fix::GoToPose) => return self.notice.say(POSES_TO_COME, false),
+            Answer::Did(Fix::GoToPose) => return self.go(To::Pose),
             Answer::Took => return,
         }
         let Some(work) = &self.work else { return };
         let bead = self
             .hold
             .bead(work.wait(self.landing), work.refused().is_some());
-        let state = work.strip(self.looking(), self.mirror, self.view);
+        let state = work.strip(self.looking(), self.mirror, self.view, &self.road);
         let kind = self.hold.kind;
         let value = self.hold.value(kind);
         let (strip, bead) = match phase {
@@ -834,9 +1099,28 @@ impl Studio {
             }
             StripEvent::Mirror(on) => self.set_mirror(on),
             StripEvent::Done => self.close(ctx),
-            StripEvent::NewShape => self.notice.say("New shapes are still to come", false),
-            // A shape's.
-            StripEvent::Scrub(_) | StripEvent::InBetween => {}
+            StripEvent::NewShape => {
+                if let Some(mesh) = self.sculpt().map(|s| s.mesh) {
+                    self.new_shape(ctx, mesh, "");
+                }
+            }
+            StripEvent::Scrub(change) => self.scrub(ctx, change),
+            StripEvent::InBetween => {
+                if let Err(error) = self.edit_shape(ctx, "inbetween", "") {
+                    self.refuse(&error.message);
+                }
+            }
+        }
+    }
+
+    /// The scrubber has the rig part of the way to the pose.
+    fn scrub(&mut self, ctx: &mut ToolContext<'_>, change: Change<f32>) {
+        self.notice.clear();
+        self.refused = false;
+        match change {
+            Change::Live(at) => self.road.scrub(Some(at)),
+            Change::Undone(_) => self.road.scrub(None),
+            Change::Done(at) => self.road.leave(ctx, at),
         }
     }
 
@@ -905,6 +1189,9 @@ impl Studio {
             Some(Work::Sculpt(_)) if before => Began::Refused(
                 "Before shows the mesh without the shape: let go of it to draw".into(),
             ),
+            Some(Work::Sculpt(_)) if self.road.moving() => {
+                Began::Refused("The rig is still on its way to the pose".into())
+            }
             Some(Work::Sculpt(sculpt)) => sculpt.begin(ctx, at, hold.size, press, |radius| {
                 (hold.engine(meaning, radius), meaning.kind.pulls())
             })?,
@@ -1031,24 +1318,50 @@ impl Studio {
                 .with_icon(icon)
                 .refusing(&format!("{label} is still to come"))
         };
+        let can = |id: &str, label: &str, icon: Icon, no: Option<String>| {
+            let item = MenuItem::new(&format!("studio.shape.{id}"), label).with_icon(icon);
+            match no {
+                Some(why) => item.refusing(&why),
+                None => item,
+            }
+        };
         let held = self.sculpt().is_some_and(|s| s.held);
         let hold = if held { "Let go" } else { "Hold on" };
+        let shape = self.shape().map(|of| &of.shape);
+        let driven = shape.is_some_and(|shape| shape.driver.is_some());
+        let no_way = || match (driven, &self.road.no) {
+            (false, _) => Some("No pose drives this shape".to_string()),
+            (_, Some(why)) => Some(format!("Its pose cannot be gone to: {why}")),
+            _ => None,
+        };
+        let onto = shape.and_then(|shape| other_side(&shape.name));
+        let mirror = match &onto {
+            Some(onto) => format!("Mirror to {onto}"),
+            None => "Mirror to the other side".into(),
+        };
+        let no_side = onto
+            .is_none()
+            .then(|| "Its name has no side to mirror to".into());
+        let no_sample = self.road.new_sample().is_none();
+        let no_sample = no_sample.then(|| "The shape has a sample here, or is not on".into());
         let items = vec![
-            later("go", "Go to pose", Icon::GoToPose),
-            later("inbetween", "In-between here", Icon::InBetween),
+            can("go", "Go to pose", Icon::GoToPose, no_way()),
+            can("inbetween", "In-between here", Icon::InBetween, no_sample),
             later("paste_add", "Paste add", Icon::PasteAdd),
-            later("mirror", "Mirror to the other side", Icon::Mirror),
-            later("neutral", "Neutral", Icon::Neutral),
+            can("mirror", &mirror, Icon::Mirror, no_side),
+            can("neutral", "Neutral", Icon::Neutral, no_way()),
             MenuItem::new("studio.shape.hold", hold)
                 .with_icon(Icon::HoldOn)
                 .staying(),
             later("copy", "Copy", Icon::Copy),
-            later("combine", "Combine", Icon::Combine),
+            can("combine", "Combine", Icon::Combine, None),
         ];
-        MenuContent {
-            items,
-            rows: Vec::new(),
-        }
+        let rows = vec![
+            MenuRow::new("studio.shape.new", "New shape at this pose").with_icon(Icon::NewShape),
+            MenuRow::new("studio.shape.duplicate", "Duplicate").with_icon(Icon::Copy),
+            MenuRow::new("studio.shape.delete", "Delete").with_icon(Icon::Cross),
+        ];
+        MenuContent { items, rows }
     }
 
     /// The brush's own wheel and its list, or the shape's.
@@ -1243,7 +1556,7 @@ impl Studio {
                     let mover = ctx.scene.shape_mover(mesh)?;
                     let shapes = ctx.scene.shapes(mover);
                     let path = ctx.scene.path_id(word).ok();
-                    let named = |s: &&ovrig_types::Shape| Some(s.prim) == path || s.name == word;
+                    let named = |s: &&Shape| Some(s.prim) == path || s.name == word;
                     shapes.iter().find(named).map(|s| (mesh, s.prim))
                 });
                 let Some((mesh, shape)) = shape else {
@@ -1256,6 +1569,25 @@ impl Studio {
                 if let Some(from) = from {
                     self.bead.arrive(from);
                 }
+                return Ok(true);
+            }
+            "shape.new" => {
+                let mesh = self.aimed.mesh.or(self.sculpt().map(|s| s.mesh));
+                self.aimed = Aimed::default();
+                let Some(mesh) = mesh else {
+                    return Err(Error::new(Status::InvalidArgument, "no mesh is selected"));
+                };
+                self.new_shape(ctx, mesh, word);
+                return Ok(true);
+            }
+            // Of two that are named; the wedge's is of the one in hand.
+            "shape.combine" if !word.is_empty() => {
+                let mesh = self.aimed.mesh.or(self.sculpt().map(|s| s.mesh));
+                self.aimed = Aimed::default();
+                let (a, b) = word.split_once(' ').unwrap_or((word, ""));
+                let of = [ctx.scene.path_id(a)?, ctx.scene.path_id(b.trim())?];
+                let none = || Error::new(Status::InvalidArgument, "no mesh is selected");
+                self.combine(ctx, mesh.ok_or_else(none)?, of)?;
                 return Ok(true);
             }
             "hand" => {
@@ -1341,8 +1673,23 @@ impl Studio {
                 let on = on_off(word, self.sculpt().is_some_and(|s| s.held))?;
                 self.hold_on(on);
             }
+            "shape.go" => self.go(To::Pose),
+            "shape.neutral" => self.go(To::Rest),
+            "scrub" => {
+                if self.road.scrubber().is_none() {
+                    return Err(Error::new(Status::Unavailable, "no way to a pose is known"));
+                }
+                let at = number(word)?.clamp(0.0, 1.0);
+                if let Some(sculpt) = self.sculpt_mut() {
+                    sculpt.held = false;
+                }
+                self.scrub(ctx, Change::Done(at));
+            }
             "close" => self.close(ctx),
-            _ => return Ok(false),
+            _ => match name.strip_prefix("shape.") {
+                Some(edit) => return self.edit_shape(ctx, edit, word),
+                None => return Ok(false),
+            },
         }
         Ok(true)
     }
@@ -1386,6 +1733,7 @@ impl Tool for Studio {
         let shaped = mesh.filter(|mesh| ctx.scene.shape_mover(*mesh).is_some());
         self.aimed = Aimed {
             mesh,
+            rigged: mesh.is_some_and(|mesh| ctx.scene.deformers().iter().any(|d| d.mesh == mesh)),
             shapes: shaped.is_some(),
             on: shaped.map_or_else(Vec::new, |mesh| on_here(ctx, mesh, point)),
             skin: mesh.map(|mesh| skin_of(ctx, mesh)),
@@ -1432,6 +1780,15 @@ impl Tool for Studio {
                         .weight(on.weight)
                         .detail(&format!("{:.2}", on.weight)),
                 );
+            }
+            if self.aimed.rigged {
+                let new = MenuRow::new("studio.shape.new", "New shape at this pose");
+                rows.push(new.with_icon(Icon::NewShape));
+            }
+            if let [a, b, ..] = self.aimed.on.as_slice() {
+                let id = format!("studio.shape.combine {} {}", a.path, b.path);
+                let label = format!("New combo of {} + {}", leaf(&a.path), leaf(&b.path));
+                rows.push(MenuRow::new(&id, &label).with_icon(Icon::Combine));
             }
             if self.aimed.shapes {
                 let itself = MenuRow::new("studio.sculpt.itself", "Sculpt the mesh itself");
@@ -1728,6 +2085,10 @@ impl Tool for Studio {
         if self.landing && !ctx.session.unsettled() {
             self.landing = false;
             self.landed(ctx);
+            self.road.still_good(ctx);
+        }
+        if let Some(making) = self.making.take_if(|_| !ctx.session.unsettled()) {
+            self.made(ctx, &making);
         }
         self.hold.keys = if self.open() {
             ctx.session.modifiers
@@ -1748,7 +2109,12 @@ impl Tool for Studio {
                 (false, true) => Some(1.0),
                 _ => None,
             };
-            if self.pin.show(ctx, attribute.zip(to))? {
+            let pose = self.shape().and_then(|of| of.shape.driver);
+            let free = !ctx.session.unsettled() && !ctx.session.playing;
+            let step = if self.calm { 1.0 } else { dt };
+            let mut held = self.road.frame(ctx, step, pose, free);
+            held.extend(attribute.zip(to));
+            if self.pin.show(ctx, held)? {
                 if let Some(sculpt) = self.sculpt_mut() {
                     sculpt.stage_moved();
                 }
@@ -1760,6 +2126,9 @@ impl Tool for Studio {
             Some(work) if !before => work.keep_up(ctx)?,
             _ => true,
         };
+        if there && !before && !ctx.session.unsettled() {
+            self.weigh();
+        }
         if !there {
             let what = match (self.paint(), self.shape()) {
                 (Some(_), _) => "skin",
@@ -1801,7 +2170,7 @@ impl Tool for Studio {
         let bead = self
             .hold
             .bead(work.wait(self.landing), work.refused().is_some());
-        let state = work.strip(self.looking(), self.mirror, self.view);
+        let state = work.strip(self.looking(), self.mirror, self.view, &self.road);
         self.bead.step(dt, &stage, &bead);
         if let Some(StripEvent::Wiggle(at)) = self.strip.step(dt, &stage, &state) {
             self.wiggle.set(at, false);
@@ -1863,7 +2232,7 @@ impl Tool for Studio {
         let stage = self.stage(pane);
         let work = self.work.as_ref()?;
         let beads = bead::places(&stage);
-        let state = work.strip((false, false), false, View::One);
+        let state = work.strip((false, false), false, View::One, &self.road);
         let parts = strip::places(&stage, &state.subject);
         let middle = ovrig_overlay::ink::middle;
         Some(match what {
@@ -1877,6 +2246,8 @@ impl Tool for Studio {
             "ball" => middle(parts.middle),
             "view" => middle(parts.view?.0),
             "lock" => middle(parts.view?.1),
+            "scrub" => middle(parts.middle),
+            "inbetween" => middle(strip::in_between_place(&stage, &state)?),
             "mirror" => middle(parts.mirror),
             "done" => middle(parts.done),
             "value" => middle(self.ruler_place(&stage)?),
@@ -1948,12 +2319,17 @@ impl Tool for Studio {
             Work::Sculpt(sculpt) => {
                 let of = sculpt.of.as_ref();
                 format!(
-                    "studio task=sculpt {head} shape={} sample={:.2} weight={:.3} held={} mesh={} \
+                    "studio task=sculpt {head} shape={} sample={:.2} weight={:.3} held={} way={} mesh={} \
                      touched={} skipped={} short={} error={:.5} spill={:.5} over={}",
                     of.map_or("none", |of| &of.shape.name),
                     of.and_then(OfShape::into).map_or(0.0, |s| s.activation),
                     of.map_or(0.0, |of| of.shape.weight),
                     yes(sculpt.held),
+                    match self.road.scrubber() {
+                        _ if self.road.moving() => "moving".into(),
+                        Some(scrub) => format!("{:.2}", scrub.at),
+                        None => "none".to_string(),
+                    },
                     sculpt.name,
                     sculpt.touched,
                     sculpt.landed.skipped,
@@ -1973,6 +2349,20 @@ impl Tool for Studio {
 }
 
 impl Studio {
+    /// How much of the shape is on has been read again: what goes by it.
+    fn weigh(&mut self) {
+        let Some(Work::Sculpt(sculpt)) = &self.work else {
+            return;
+        };
+        let Some(of) = &sculpt.of else { return };
+        self.road.between(of.shape.weight, &of.shape.samples);
+        if self.road.arrived() && of.shape.weight < road::REACHED {
+            let (name, weight) = (&of.shape.name, of.shape.weight);
+            let say = format!("{name} is {weight:.2} on: as near to its pose as the rig gets");
+            self.notice.say(&say, false);
+        }
+    }
+
     /// The last stroke is on the stage: says what it could not do.
     fn landed(&mut self, ctx: &mut ToolContext<'_>) {
         let Some(sculpt) = self.sculpt_mut() else {
@@ -2058,7 +2448,7 @@ impl Studio {
             min: Vec2::new(at.bead.x - half, at.grip.y - 24.0),
             max: Vec2::new(at.bead.x + half, at.buttons[2].y + bead::BUTTON_REACH),
         };
-        let state = work.strip((false, false), false, View::One);
+        let state = work.strip((false, false), false, View::One, &self.road);
         let mut rects = vec![column, strip::places(stage, &state.subject).strip];
         rects.extend(self.ruler_place(stage));
         rects.extend(self.notice.places(stage));
