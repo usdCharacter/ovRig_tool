@@ -160,7 +160,6 @@ impl MeshInHand {
     }
 
     /// How far it is.
-    #[allow(dead_code)] // a panel's to ask, and none sculpts shapes yet
     pub fn state(&mut self) -> HandState<'_> {
         if self.ready().is_some() {
             return match self.unposed() {
@@ -186,7 +185,6 @@ impl MeshInHand {
 
     /// Whether how the shape in hand stands in the pose is still being found.
     /// A stroke can be drawn all the same, and lands once it is.
-    #[allow(dead_code)] // as above
     pub fn standing(&self) -> bool {
         let shape = |hand: &InHand| matches!(hand.target(), SculptTarget::Shape { .. });
         self.hand.as_ref().is_some_and(shape)

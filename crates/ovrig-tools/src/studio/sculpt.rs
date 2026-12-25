@@ -135,6 +135,12 @@ impl Sculpt {
         self.pen.hand.get().is_some()
     }
 
+    /// How the shape stands in this pose is still being worked out. Strokes
+    /// are drawn all the same, and land once it is.
+    pub fn standing(&self) -> bool {
+        self.pen.hand.standing()
+    }
+
     /// Has strokes go on both sides, or on one. An error is why the mesh has
     /// no other side.
     pub fn set_mirror(&mut self, on: bool) -> Result<()> {
@@ -242,13 +248,7 @@ impl Sculpt {
                 "{name} is at {weight:.2} here: too little to sculpt"
             )));
         }
-        // It is not waited for: preparing takes as long as the rig's compile.
-        let preparing = format!("{name} is still being prepared in this pose");
-        matches!(
-            self.pen.hand.state(),
-            HandState::Preparing | HandState::Empty
-        )
-        .then_some(Began::Refused(preparing))
+        None
     }
 
     /// The points under a brush, by where they are on screen, that the shape

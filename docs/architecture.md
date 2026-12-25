@@ -1574,10 +1574,21 @@ widgets, from the Sculpt and Weights wedges of a mesh's wheel in Rig: Rig.
 
 Sculpt moves the mesh's own points: where the rig has them, written where
 they are authored, at the scene's time only if the points are keyed. What a
-stroke moves is shown ahead of the stage (`Live::points`) until it lands. A
-mesh with blend shapes refuses on the wedge, since sculpting a shape is
-still to come, and has a row to sculpt the mesh itself. Erase and the Shape
-ring work on a shape, and refuse without one.
+stroke moves is shown ahead of the stage (`Live::points`) until it lands.
+On a mesh with blend shapes the wedge takes the one that moves the skin
+under the menu the farthest, and the rows name the ones that are on there;
+with none on it refuses, and a row sculpts the mesh itself. Erase and the
+Shape ring work on a shape, and refuse without one.
+
+A shape is sculpted in the pose shown, and a stroke goes into its sample at
+the weight it has or the next above. How it stands in the pose takes the
+engine seconds to find the first time; strokes are drawn meanwhile and land
+once it is found. A shape on by less than 0.05 refuses and offers to be held
+on or to go to its pose. `road.rs` is the way there: `Switch::FindPose` has
+it found off the drawing thread, the scrubber and Go to pose preview it, and
+where it ends is one step. The weight shown is always the rig's own, so a
+pose that is not reached says how near it got. `pin.rs` is what the scene is
+held at meanwhile, including a shape held on, or off for Before.
 
 The Weights ring is the engine's brushes (Add, Subtract, Set, Scale, Smooth, Sharpen, Average); Gradient
 refuses until usdRig has it. The joint with the most weight under the menu

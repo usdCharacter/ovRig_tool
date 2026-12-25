@@ -245,8 +245,11 @@ impl Work {
 
     /// How the scene stands for the bead.
     fn wait(&self, landing: bool) -> Wait {
+        let standing = matches!(self, Work::Sculpt(sculpt) if sculpt.standing());
         if landing {
             Wait::Landing
+        } else if standing && self.refused().is_none() {
+            Wait::Opening
         } else if self.ready() || self.refused().is_some() {
             Wait::None
         } else {
@@ -377,6 +380,17 @@ fn on_here(ctx: &mut ToolContext<'_>, mesh: PathId, point: Option<u32>) -> Vec<O
 fn shapes_of(ctx: &mut ToolContext<'_>, mesh: PathId) -> Vec<Shape> {
     let movers = ctx.scene.shape_movers(mesh).into_iter();
     movers.flat_map(|mover| ctx.scene.shapes(mover)).collect()
+}
+
+/// The joint that the pose of a shape goes by.
+fn driver_of(ctx: &mut ToolContext<'_>, mesh: PathId, shape: PathId) -> Option<PathId> {
+    let shapes = shapes_of(ctx, mesh);
+    let pose = shapes.iter().find(|s| s.prim == shape)?.driver?;
+    let path = ctx.scene.path_text(pose).ok()?;
+    let at = ctx.scene.path_id(path.rsplit_once('/')?.0).ok()?;
+    let readers = ctx.scene.pose_interpolators();
+    let reader = readers.iter().find(|reader| reader.interpolator == at)?;
+    Some(reader.driver).filter(|driver| driver.is_valid())
 }
 
 /// A shape's name on the other side of the body.
@@ -838,13 +852,18 @@ impl Studio {
     }
 
     /// A shape that a new pose where the rig is drives.
-    fn new_shape(&mut self, ctx: &mut ToolContext<'_>, mesh: PathId, name: &str) {
+    fn new_shape(&mut self, ctx: &mut ToolContext<'_>, mesh: PathId, on: &[On], name: &str) {
         if self.road.moving() {
             return self.refuse("The rig is still on its way to a pose");
         }
+        // It goes by what the shape in hand goes by, or the one that is most
+        // on where the wheel was opened: that is the joint being worked on.
+        let near = self.shape().map(|of| of.shape.prim);
+        let near = near.or_else(|| on.first().map(|on| on.shape));
+        let driver = near.and_then(|near| driver_of(ctx, mesh, near));
         let edit = ShapeEdit::CreateAtPose {
             mesh,
-            driver: None,
+            driver,
             name: name.into(),
         };
         self.make(ctx, "New shape at this pose".into(), vec![edit], Some(mesh));
@@ -1142,7 +1161,7 @@ impl Studio {
             StripEvent::Done => self.close(ctx),
             StripEvent::NewShape => {
                 if let Some(mesh) = self.sculpt().map(|s| s.mesh) {
-                    self.new_shape(ctx, mesh, "");
+                    self.new_shape(ctx, mesh, &[], "");
                 }
             }
             StripEvent::Scrub(change) => self.scrub(ctx, change),
@@ -1612,11 +1631,11 @@ impl Studio {
             }
             "shape.new" => {
                 let mesh = self.aimed.mesh.or(self.sculpt().map(|s| s.mesh));
-                self.aimed = Aimed::default();
+                let on = std::mem::take(&mut self.aimed).on;
                 let Some(mesh) = mesh else {
                     return Err(Error::new(Status::InvalidArgument, "no mesh is selected"));
                 };
-                self.new_shape(ctx, mesh, word);
+                self.new_shape(ctx, mesh, &on, word);
                 return Ok(true);
             }
             // Of two that are named; the wedge's is of the one in hand.
@@ -2360,11 +2379,12 @@ impl Tool for Studio {
             Work::Sculpt(sculpt) => {
                 let of = sculpt.of.as_ref();
                 format!(
-                    "studio task=sculpt {head} shape={} sample={:.2} weight={:.3} held={} way={} mesh={} \
+                    "studio task=sculpt {head} shape={} sample={:.2} weight={:.3} pose={} held={} way={} mesh={} \
                      touched={} skipped={} short={} error={:.5} spill={:.5} over={}",
                     of.map_or("none", |of| &of.shape.name),
                     of.and_then(OfShape::into).map_or(0.0, |s| s.activation),
                     of.map_or(0.0, |of| of.shape.weight),
+                    if sculpt.standing() { "finding" } else { "known" },
                     yes(sculpt.held),
                     match self.road.scrubber() {
                         _ if self.road.moving() => "moving".into(),

@@ -1367,6 +1367,10 @@ mod tests {
             labels(&host, &session),
             [
                 "Properties",
+                "Shapes here",
+                "ElbowBulge_L",
+                "New shape at this pose",
+                "Sculpt the mesh itself",
                 "Subsets",
                 "Operators on Body",
                 "skin",
@@ -1377,7 +1381,7 @@ mod tests {
         // A tap on the blend shape operator opens it: its tools, and no
         // one else's.
         let view = ViewState::default();
-        let bulge = host.menu_rows(&session)[4].id.clone();
+        let bulge = host.menu_rows(&session)[8].id.clone();
         host.dispatch(
             vec![ViewportEvent::MenuChosen(bulge)],
             &mut session,
@@ -1391,6 +1395,10 @@ mod tests {
             labels(&host, &session),
             [
                 "Properties",
+                "Shapes here",
+                "ElbowBulge_L",
+                "New shape at this pose",
+                "Sculpt the mesh itself",
                 "Subsets",
                 "Operators on Body",
                 "skin",
@@ -1402,9 +1410,9 @@ mod tests {
             ]
         );
         let rows = host.menu_rows(&session);
-        assert!(rows[5].sub && rows[6].sub && rows[7].sub && !rows[8].sub);
-        assert_eq!(rows[4].open, Some(true));
-        assert_eq!(rows[3].open, Some(false));
+        assert!(rows[9].sub && rows[10].sub && rows[11].sub && !rows[12].sub);
+        assert_eq!(rows[8].open, Some(true));
+        assert_eq!(rows[7].open, Some(false));
     }
 
     #[test]

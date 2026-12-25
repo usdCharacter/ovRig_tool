@@ -3046,7 +3046,8 @@ mod tests {
         assert!(!menu.contains("header=Tools"), "{menu}");
         assert!(
             menu.contains(
-                " row=Properties row=Sculpt_the_mesh_itself row=Subsets:none \
+                " row=Properties row=New_shape_at_this_pose row=Sculpt_the_mesh_itself \
+                 row=Subsets:none \
                  header=Operators_on_Body row=skin:Matrix:on:shut row=bulge:BlendShape:off:shut"
             ),
             "{menu}"
@@ -3054,16 +3055,16 @@ mod tests {
 
         // The wheel over the open menu moves its list, not the camera.
         let eye = app.viewport.camera;
-        assert!(menu.contains(" rows=7 lines=7 top=0 shown=7 "), "{menu}");
+        assert!(menu.contains(" rows=8 lines=8 top=0 shown=8 "), "{menu}");
         app.scroll(-1.0).unwrap();
         assert_eq!(app.viewport.camera, eye);
 
-        // The skin's row is the fifth line, under the mesh's own rows and
+        // The skin's row is the sixth line, under the mesh's own rows and
         // the operators' title: its label selects the
         // operator and opens it on its tools, its dot turns it off, and
         // the menu stays up for both.
         let skin = app.scene.path_id("/Rig/Deform/skin").unwrap();
-        let row = list_line(&app, 4, 0.5);
+        let row = list_line(&app, 5, 0.5);
         tap(&mut app, row).unwrap();
         assert_eq!(app.session.selection.items(), &[skin]);
         assert!(app.viewport.menu_open());
@@ -3072,7 +3073,7 @@ mod tests {
             menu.contains(" row=skin:Matrix:on:open sub=Weights row=bulge"),
             "{menu}"
         );
-        let dot = list_line(&app, 4, 0.06);
+        let dot = list_line(&app, 5, 0.06);
         tap(&mut app, dot).unwrap();
         let menu = app.viewport.describe_menu();
         assert!(menu.contains(" row=skin:Matrix:off:open "), "{menu}");

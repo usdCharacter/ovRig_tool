@@ -43,7 +43,21 @@ lap
 tap menu wedge:studio.sculpt.grab
 until tool studio task=sculpt state=ready
 lap open
-expect tool studio shape=shoulder_l_up_0 sample=1.00 weight=0.966 held=no
+expect tool studio shape=shoulder_l_up_0 sample=1.00 weight=0.966 held=no pose=finding
+
+# How the shape stands in the pose takes seconds to find. The first stroke
+# does not wait for it, and is taken back here before it lands.
+hand pen 0.5
+press 0.55 0.30
+move 0.55 0.29
+wait 2
+expect tool studio stroke=yes pose=finding
+key ctrl+z
+release 0.55 0.29
+wait 2
+expect tool studio stroke=no undo=1
+hand finger
+until tool studio pose=known
 wait 60
 save $D/taken.ppm
 
@@ -78,7 +92,7 @@ lap pull
 save $D/pull.ppm
 lap
 release 0.55 0.187
-until tool studio landing=no
+until tool studio undo=2 landing=no
 lap land
 wait 20
 expect tool studio undo=2 short=0
@@ -155,7 +169,7 @@ expect tool studio way=0.50 sample=1.00 undo=5
 save $D/scrubbed.ppm
 keep points
 tap studio inbetween
-until tool studio sample=0.61 state=ready
+until tool studio sample=0.59 state=ready
 expect tool studio undo=6
 expect points same 0.001
 save $D/between.ppm
@@ -166,7 +180,7 @@ move 0.55 0.225
 move 0.55 0.215
 release 0.55 0.21
 wait 30
-expect tool studio undo=7 sample=0.61
+expect tool studio undo=7 sample=0.59
 expect points moved 0.1
 hand finger
 
@@ -187,9 +201,18 @@ until tool studio way=1.00 state=ready
 expect tool studio undo=8
 save $D/short.ppm
 
-# A new shape where the rig now is.
+# A new shape where the rig now is goes by the joint of the shape in hand,
+# and all of it is on there.
 command studio.shape.new
-wait 60
-until tool studio state=ready
+until tool studio undo=9 state=ready
+expect tool studio weight=1.000
 save $D/new.ppm
-expect tool studio brush=nothing
+hand pen 0.5
+press 0.55 0.24
+move 0.55 0.235
+move 0.55 0.225
+move 0.55 0.215
+release 0.55 0.21
+until tool studio undo=10
+expect tool studio weight=1.000
+save $D/new_pulled.ppm
