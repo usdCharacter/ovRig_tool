@@ -1028,9 +1028,12 @@ fn a_shape_is_mirrored_to_the_one_named_for_the_other_side() {
         "{}",
         r.said()
     );
-    // Both sides of the mesh in a shape of one would be another shape.
-    r.command("studio.mirror on");
-    assert!(r.says("mirror=off") && r.said().contains("is_of_one_side"));
+    // So does the strip: a shape of one side has the other in its partner.
+    r.tap("mirror");
+    frames(&mut r, 4);
+    assert!(r.says("mirror=off") && r.says("shape=ElbowBulge_L"));
+    assert_eq!(r.session.history.undo_depth(), depth + 2, "{}", r.said());
+    assert!(r.said().contains("Mirrored_to_ElbowBulge_R"));
     for (name, other) in [
         ("shoulder_l_up_45", Some("shoulder_r_up_45")),
         ("R_Shldr", Some("L_Shldr")),
@@ -1195,4 +1198,154 @@ fn an_edit_of_shapes_goes_by_its_own_result_and_not_by_the_steps_there_are() {
     frames(&mut r, 6);
     assert!(!r.said().contains("refused="), "{}", r.said());
     assert!(r.says("shape=ElbowBulge_L"), "{}", r.said());
+}
+
+/// What a brush can hold ahead of the stage.
+fn holding(what: &str) -> Rig {
+    let mut r = match what {
+        "wiggle" => Rig::at(0.0),
+        _ => shaped(),
+    };
+    match what {
+        "stroke" => {
+            assert!(r.begin(PEN) && r.says("stroke=yes"));
+            r.drag(PEN, Vec2::new(740.0, 400.0));
+        }
+        "wiggle" => assert!(r.command("studio.wiggle 0.5")),
+        "hold" => assert!(r.command("studio.shape.hold on")),
+        _ => assert!(r.command("studio.before on")),
+    }
+    r.session.landing = what == "stroke";
+    for _ in 0..6 {
+        r.draw();
+    }
+    r.session.landing = false;
+    assert!(holds(&r), "{what}: {}", r.said());
+    r
+}
+
+fn holds(r: &Rig) -> bool {
+    r.scene.overriding() || shown(r).is_some()
+}
+
+const HOLDINGS: [&str; 4] = ["stroke", "wiggle", "hold", "before"];
+
+#[test]
+fn another_selection_leaves_what_is_in_hand_and_done_takes_it_all_away() {
+    for what in HOLDINGS {
+        let mut r = holding(what);
+        let other = r.scene.path_id("/Rig/Arm_L/hand_ctl").unwrap();
+        r.session.selection.apply(SelectMode::Replace, &[other]);
+        frames(&mut r, 3);
+        assert!(holds(&r) && !r.says("task=none"), "{what}: {}", r.said());
+        r.command("studio.close");
+        frames(&mut r, 3);
+        assert!(!holds(&r) && r.says("task=none"), "{what}: {}", r.said());
+        assert_eq!(r.session.selection.items(), [other]);
+    }
+}
+
+#[test]
+fn a_mesh_or_shape_that_is_gone_takes_all_that_was_held_with_it() {
+    for what in HOLDINGS {
+        let mut r = holding(what);
+        // The skin's making is undone; the shape is deleted by another tool.
+        match r.tool.shape().map(|of| of.shape.prim) {
+            Some(prim) => r.session.commit(
+                Transaction {
+                    label: "Delete".into(),
+                    commands: vec![Command::Shape(ShapeEdit::Remove { prim })],
+                },
+                false,
+            ),
+            None => r.session.undo(),
+        }
+        r.session.structure_epoch += 1;
+        frames(&mut r, 6);
+        assert!(!holds(&r) && r.says("task=none"), "{what}: {}", r.said());
+    }
+}
+
+#[test]
+fn a_reload_of_the_stage_keeps_the_brush_and_leaves_nothing_behind_it() {
+    for what in HOLDINGS {
+        let mut r = holding(what);
+        // The scene is built again: what it held is gone, and the rig is
+        // another as far as anyone can tell.
+        r.scene.set_overrides(&[]).unwrap();
+        r.session.structure_epoch += 1;
+        frames(&mut r, 6);
+        assert!(!r.says("task=none"), "{what}: {}", r.said());
+        if what == "hold" || what == "before" {
+            assert!(r.scene.overriding(), "it is held on still: {what}");
+        }
+        r.command("studio.close");
+        frames(&mut r, 3);
+        assert!(!holds(&r), "{what}: {}", r.said());
+    }
+}
+
+#[test]
+fn another_file_starts_with_nothing_held() {
+    for what in HOLDINGS {
+        let mut r = holding(what);
+        // As the app does it: another scene and session, the tool kept.
+        r.scene = NullScene::new();
+        r.session = Session::new(r.scene.time_range());
+        r.session.workspace = WORKSPACE;
+        r.tool.stage_opened();
+        frames(&mut r, 6);
+        assert!(!holds(&r) && r.says("task=none"), "{what}: {}", r.said());
+        assert_eq!(r.scene.authored(), NullScene::new().authored());
+    }
+}
+
+#[test]
+fn a_shape_is_named_in_a_field_over_its_name() {
+    let mut r = shaped();
+    assert!(!r.tool.wants_text());
+    r.command("studio.shape.rename");
+    assert!(r.tool.wants_text());
+    let typed = |r: &mut Rig, input: TextInput| {
+        let (mut ctx, tool) = r.ctx();
+        assert!(tool.on_text(&mut ctx, &input).unwrap());
+    };
+    // A tap beside it leaves the name as it is, one on it does not.
+    let place = r.tool.naming_place(&r.tool.stage(PANE)).unwrap().field;
+    r.tool.blur(PANE, place.min + Vec2::new(4.0, 4.0));
+    assert!(r.tool.wants_text());
+    r.tool.blur(PANE, SKIN);
+    assert!(!r.tool.wants_text());
+    r.command("studio.shape.rename");
+    typed(&mut r, TextInput::Insert("_2".into()));
+    typed(&mut r, TextInput::Submit);
+    frames(&mut r, 8);
+    assert!(r.says("shape=ElbowBulge_L_2"), "{}", r.said());
+    assert_eq!(
+        r.session.history.clone().undo(),
+        Some("Rename ElbowBulge_L to ElbowBulge_L_2")
+    );
+}
+
+#[test]
+fn the_shape_under_the_pen_is_fixed_from_animate() {
+    let mut r = Rig::new();
+    r.session.workspace = "animate";
+    r.aim(3.0);
+    assert!(
+        r.tool.menu_rows(&r.session).is_empty(),
+        "nothing is aimed at"
+    );
+    let mesh = r.scene.path_id("/Model/Body").unwrap();
+    r.session.selection.apply(SelectMode::Replace, &[mesh]);
+    let (mut ctx, tool) = r.ctx();
+    tool.menu_opening(&mut ctx);
+    let rows = r.tool.menu_rows(&r.session);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].label, "Fix the shape here");
+    let id = rows[0].id.clone();
+    assert!(r.command(&id));
+    assert_eq!(r.session.workspace, WORKSPACE);
+    r.settle();
+    assert!(r.says("shape=ElbowBulge_L") && r.says("brush=grab"));
 }

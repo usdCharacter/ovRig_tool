@@ -996,6 +996,14 @@ impl App {
             self.notice = None;
             return;
         }
+        // One a tool has up is about what the hand is on: this goes under
+        // it, and not at all where it says the same.
+        let above = self.session.notice.as_ref();
+        if above.is_some_and(|(_, said)| said.contains(text.as_str())) {
+            self.notice = None;
+            return;
+        }
+        let under = above.map(|(rect, _)| rect.max.y + 8.0);
         let mut pane = self.viewport.view().rect;
         // A panel docked down the pane's left has the place under it.
         let top = pane.min.y + 25.0;
@@ -1012,7 +1020,7 @@ impl App {
         let width = ovrig_types::font::width(text, 13.0) + 24.0;
         let rect = ovrig_types::Rect::from_xywh(
             (pane.min.x + pane.max.x - width) / 2.0,
-            pane.min.y + 12.0,
+            under.unwrap_or(pane.min.y + 12.0),
             width,
             26.0,
         );
@@ -4157,6 +4165,26 @@ mod tests {
         until_file(&mut app, "panel=closed job=none doc=next.usda");
         assert!(app.held.is_empty(), "played once the load had failed");
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_apps_notice_goes_under_a_tools_and_does_not_say_it_twice() {
+        let mut app = null_app("rig.rig");
+        let theirs = ovrig_types::Rect::from_xywh(400.0, 60.0, 300.0, 80.0);
+        let boxes = |app: &mut App| {
+            app.viewport.editor_overlay = Default::default();
+            app.draw_notice();
+            let prims = &app.viewport.editor_overlay.prims;
+            prims.iter().map(|p| p.bounds).collect::<Vec<_>>()
+        };
+        app.note("the layer is locked");
+        app.session.notice = Some((theirs, "too little to sculpt".into()));
+        let drawn = boxes(&mut app);
+        assert!(!drawn.is_empty());
+        assert!(drawn.iter().all(|b| b[1] >= theirs.max.y), "{drawn:?}");
+        app.session.notice = Some((theirs, "The layer is locked".into()));
+        app.note("The layer is locked");
+        assert!(boxes(&mut app).is_empty() && app.notice().is_none());
     }
 
     #[test]

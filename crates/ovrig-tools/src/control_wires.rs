@@ -9,7 +9,8 @@
 //! the picker's rules (Shift toggles, Ctrl or the eraser removes); when
 //! several wires are that close the nearest wins. A tap that misses every
 //! wire is left to the tools after this one. Selected controls are drawn
-//! wider and brighter. Hidden controls draw nothing and cannot be picked.
+//! wider and brighter. Hidden controls draw nothing and cannot be picked, and
+//! while Shape Studio has a brush in hand only the selected ones are there.
 //!
 //! The character occludes the wires: a segment whose middle is behind a
 //! touch mesh ([`Scene::touch_occluded`]) is neither drawn nor picked. A
@@ -182,6 +183,14 @@ impl ControlWires {
         }
     }
 
+    /// Whether a control's wire is out of the way: a brush is in hand, whose
+    /// surface the wires would cover, and the control is not one the user has
+    /// selected to pose with it.
+    fn aside(session: &Session, control: PathId) -> bool {
+        session.mesh_panel == crate::studio::INFO.id
+            && !session.selection.items().contains(&control)
+    }
+
     /// Projects every wire with the posed world matrices, leaving out the
     /// segments the character hides.
     fn project(&mut self, scene: &mut dyn Scene, session: &Session, view: &ViewState) {
@@ -190,7 +199,10 @@ impl ControlWires {
         let mut placed: Vec<(usize, Vec<math::Vec3>)> = Vec::new();
         let mut middles: Vec<math::Vec3> = Vec::new();
         for (index, line) in self.lines.iter().enumerate() {
-            if session.hidden.contains(&line.control) || line.points.len() < 2 {
+            if session.hidden.contains(&line.control)
+                || line.points.len() < 2
+                || ControlWires::aside(session, line.control)
+            {
                 continue;
             }
             let world = match worlds.iter().find(|(c, _)| *c == line.control) {
@@ -488,6 +500,29 @@ mod tests {
         assert_eq!(asked[2..10].iter().sum::<usize>(), 20);
         assert!(asked[2..11].iter().all(|n| *n <= 3));
         assert_eq!(asked[11], 20, "the end of the drag asks for all");
+    }
+
+    #[test]
+    fn the_wires_make_way_for_a_brush_but_for_those_of_what_is_selected() {
+        let mut r = rig();
+        let mut tool = ControlWires::default();
+        let mut viewport = Viewport::new(Box::new(NullRenderer::new(800, 600)), 800, 600);
+        let mut drawn = |r: &mut Rig| {
+            tool.draw(&mut ctx(r), &mut viewport).unwrap();
+            let controls = tool.drawn.iter().map(|w| w.control);
+            controls.collect::<Vec<PathId>>()
+        };
+        let all = drawn(&mut r);
+        assert!(all.len() > 1);
+        r.session.mesh_panel = crate::studio::INFO.id;
+        assert!(drawn(&mut r).is_empty());
+        r.session.selection.apply(SelectMode::Replace, &[all[1]]);
+        assert_eq!(drawn(&mut r), [all[1]]);
+        // As they were: those the user has hidden stay so.
+        r.session.selection = Default::default();
+        r.session.hidden.insert(all[0]);
+        r.session.mesh_panel = "";
+        assert_eq!(drawn(&mut r), all[1..]);
     }
 
     #[test]

@@ -80,6 +80,7 @@ pub fn builtin() -> Vec<Workspace> {
                 "graph_editor",
                 "playblast",
                 "deformer_toggles",
+                "studio",
                 "layer_stack",
                 "file",
                 "assistant",
@@ -1100,6 +1101,7 @@ impl Host {
         viewport.claims.clear();
         viewport.tap_claims.clear();
         viewport.middle_claim = false;
+        session.notice = None;
         let view = viewport.view().clone();
         let mut ctx = ToolContext {
             session,
@@ -1410,8 +1412,8 @@ mod tests {
         // What is selected has its properties to edit, and nothing of the
         // rigging menus'.
         let rows = host.menu_rows(&session);
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].id, "munge.open");
+        let labels: Vec<&str> = rows.iter().map(|r| r.label.as_str()).collect();
+        assert_eq!(labels, ["Properties", "Fix the shape here"]);
     }
 
     #[test]

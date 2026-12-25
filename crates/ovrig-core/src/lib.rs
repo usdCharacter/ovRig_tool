@@ -901,6 +901,9 @@ pub struct Session {
     /// The last edit the scene would not make: its label, and why. A tool
     /// that waits for one of its own clears it first.
     pub refused: Option<(String, String)>,
+    /// What a tool says at the top of the viewport in the frame being drawn,
+    /// and where, its buttons included: the app's own notice goes under it.
+    pub notice: Option<(ovrig_types::Rect, String)>,
     /// How many times the File menu has saved layers. What shows which
     /// layers have unsaved edits reads them again when it moves.
     pub saves: u64,
@@ -987,6 +990,7 @@ impl Session {
             undocked: Undocked::default(),
             said: None,
             refused: None,
+            notice: None,
             saves: 0,
             graph_frame: false,
             heat: None,

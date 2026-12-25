@@ -40,6 +40,8 @@ const GAP: f32 = 4.0;
 const CELL: f32 = 58.0;
 /// The narrowest a name and what is beside it get.
 const LEAST: f32 = 104.0;
+/// The widest the place of a name gets; a longer one is shortened.
+const NAME_MOST: f32 = 340.0;
 /// Inside the scrubber's well, at each end.
 const SCRUB_PAD: f32 = 12.0;
 /// How far the ball goes from its rest.
@@ -236,12 +238,20 @@ pub fn rect(stage: &Stage, width: f32) -> Rect {
     Rect::from_xywh(x, pane.max.y - LIFT - HEIGHT - lift, width, HEIGHT)
 }
 
+/// The room a name takes, with what is left free after it.
+fn words(name: &str) -> f32 {
+    font::width(name, 15.0).ceil() + 4.0
+}
+
 /// Where the strip's parts are on a stage, at rest.
 pub fn places(stage: &Stage, subject: &Subject<'_>) -> StripPlaces {
-    let (full, name, between, cells) = match subject {
-        Subject::Shape(_) => (SHAPE_WIDTH, 200.0, 232.0, 2.0),
-        Subject::Joint(_) => (JOINT_WIDTH, 194.0, 116.0, 4.0),
+    let (full, name, between, cells, said) = match subject {
+        Subject::Shape(s) => (SHAPE_WIDTH, 200.0, 232.0, 2.0, 42.0 + words(s.name)),
+        Subject::Joint(j) => (JOINT_WIDTH, 194.0, 116.0, 4.0, 36.0 + words(j.name)),
     };
+    // The strip is as long as the name asks for, within reason.
+    let more = (said.min(NAME_MOST) - name).max(0.0);
+    let (full, name) = (full + more, name + more);
     let strip = rect(stage, full);
     // Short of room, the name gives way first, then what is beside it, and
     // last the cells, which stay a fingertip wide.
@@ -1364,6 +1374,32 @@ mod tests {
         let other = with(shape(0.6, None), |s| s.name = "elbow");
         strip.step(1.0 / 120.0, &stage, &other);
         assert_eq!(strip.born.at, 0.0);
+    }
+
+    #[test]
+    fn a_name_is_whole_where_the_pane_has_room_for_it() {
+        for stage in stages() {
+            for name in ["Hip", "shoulder_l_down_90", "shoulder_l_driver_rz_135"] {
+                for mut state in [shape(0.0, None), joint()] {
+                    let from = match &mut state.subject {
+                        Subject::Shape(shape) => {
+                            shape.name = name;
+                            42.0
+                        }
+                        Subject::Joint(joint) => {
+                            joint.name = name;
+                            36.0
+                        }
+                    };
+                    let place = places(&stage, &state.subject);
+                    assert!(place.done.max.x <= place.strip.max.x + 0.1);
+                    if stage.pane.width() >= 900.0 {
+                        let room = place.name.width() - from - 2.0;
+                        assert_eq!(font::fit_name(name, room, 15.0), name);
+                    }
+                }
+            }
+        }
     }
 
     #[test]

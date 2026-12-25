@@ -162,6 +162,30 @@ impl Notice {
         }
     }
 
+    /// The words' plate.
+    fn plate(&self, stage: &Stage) -> Rect {
+        let (first, second) = self.lines(stage);
+        let words =
+            font::width(&first, 14.0).max(font::width(second.as_deref().unwrap_or(""), 14.0));
+        let tall = if second.is_some() { 36.0 + LINE } else { 36.0 };
+        let wide = words + 44.0;
+        let x = (stage.pane.min.x + stage.pane.max.x - wide) * 0.5;
+        Rect::from_xywh(x, stage.pane.min.y + 20.0, wide, tall)
+    }
+
+    /// What it covers, buttons and all, while it is drawn.
+    pub fn covers(&self, stage: &Stage) -> Option<Rect> {
+        if self.left <= 0.0 || !stage.reachable() {
+            return None;
+        }
+        let plate = self.plate(stage);
+        let around = |a: Rect, b: Rect| Rect {
+            min: Vec2::new(a.min.x.min(b.min.x), a.min.y.min(b.min.y)),
+            max: Vec2::new(a.max.x.max(b.max.x), a.max.y.max(b.max.y)),
+        };
+        Some(self.places(stage).into_iter().fold(plate, around))
+    }
+
     /// Draws the notice.
     pub fn draw(&self, list: &mut DrawList, stage: &Stage) {
         if self.left <= 0.0 || !stage.reachable() {
@@ -173,12 +197,8 @@ impl Notice {
             layer: layers::EDITOR,
         };
         let (first, second) = self.lines(stage);
-        let words =
-            font::width(&first, 14.0).max(font::width(second.as_deref().unwrap_or(""), 14.0));
-        let tall = if second.is_some() { 36.0 + LINE } else { 36.0 };
-        let wide = words + 44.0;
-        let x = (stage.pane.min.x + stage.pane.max.x - wide) * 0.5;
-        let plate = Rect::from_xywh(x, stage.pane.min.y + 20.0, wide, tall);
+        let plate = self.plate(stage);
+        let x = plate.min.x;
         pen.dark_glass(plate, 18.0);
         pen.disc(Vec2::new(x + 18.0, plate.min.y + 18.0), 4.0, GOING);
         let lines = [Some(first.as_str()), second.as_deref()];

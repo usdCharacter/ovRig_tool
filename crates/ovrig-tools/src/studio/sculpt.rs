@@ -79,6 +79,8 @@ pub struct Sculpt {
     /// What the mesh was last read at: edits, structure and time, and the
     /// pose.
     seen: Option<([u64; 3], u64)>,
+    /// What the prims were when [`Sculpt::there`] last looked.
+    looked: Option<u64>,
     /// Frames the pose has stood.
     stood: u8,
     world: Matrix4,
@@ -119,6 +121,7 @@ impl Sculpt {
             keyed: keyed(ctx, mesh),
             stamp: ctx.session.live.points.as_ref().map_or(0, |p| p.stamp),
             seen: None,
+            looked: None,
             stood: STANDS,
             world: IDENTITY,
         }
@@ -165,6 +168,19 @@ impl Sculpt {
                 self.alone = Some(error.message);
             }
         }
+    }
+
+    /// Whether what is in hand is still there, for while it is shown without
+    /// the shape and does not keep up. Looks when prims came or went.
+    pub fn there(&mut self, ctx: &mut ToolContext<'_>) -> bool {
+        let epoch = Some(ctx.session.structure_epoch);
+        if ctx.session.landing || self.looked == epoch {
+            return true;
+        }
+        self.looked = epoch;
+        self.of
+            .as_ref()
+            .is_none_or(|of| find(ctx, of.mover, of.shape.prim).is_some())
     }
 
     /// Keeps up with the stage, before anything is drawn. Returns whether

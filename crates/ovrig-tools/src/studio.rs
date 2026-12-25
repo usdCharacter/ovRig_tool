@@ -36,14 +36,16 @@ use brush::{pressed, Hold, Kind, Meaning, Task};
 use contours::Contours;
 use look::Dot;
 use ovrig_core::{Command, Session, Transaction};
-use ovrig_input::{Gesture, StrokePoint};
+use ovrig_input::{Gesture, StrokePoint, TextInput};
 use ovrig_overlay::icons::Icon;
 use ovrig_overlay::studio::{
     bead, card, strip, Answer, Bead, BeadEvent, BrushRing, CardRow, Change, Dock, Fix, Hand,
     JointStrip, Notice, RingState, ShapeStrip, Slot, Stage, Strip, StripEvent, StripState, Subject,
     Tone, Touch, View, Wait,
 };
-use ovrig_overlay::{MarkingMenu, MenuContent, MenuItem, MenuRow};
+use ovrig_overlay::{
+    layers, MarkingMenu, MenuContent, MenuItem, MenuRow, TextField, TextFieldLayout, TextOutcome,
+};
 use ovrig_types::{
     Error, Modifiers, PathId, PointerDevice, Rect, Result, Rgba, Shape, ShapeDeltas, ShapeEdit,
     Status, Vec2,
@@ -65,11 +67,14 @@ pub const WORKSPACE: &str = "rig.rig";
 pub const INFO: ToolInfo = ToolInfo {
     id: "studio",
     name: "Shape Studio",
-    workspaces: &[WORKSPACE],
+    workspaces: &[ANIMATE, WORKSPACE],
     surface: "Marking menu on a mesh: Sculpt and Weights, and the bead and strip while a brush is in hand",
     milestone: 5,
     replaces: "weightPainter: the joint weights of a skin",
 };
+
+/// Where a mesh's menu has a row that comes here.
+const ANIMATE: &str = "animate";
 
 /// The tool.
 pub fn tool() -> Box<dyn Tool> {
@@ -347,6 +352,8 @@ struct Studio {
     copied: Option<(String, Arc<ShapeDeltas>)>,
     /// An edit of shapes that is landing.
     making: Option<Making>,
+    /// The new name of the shape in hand, while it is typed.
+    naming: Option<TextField>,
     /// Whose drags were left to another tool, until they end.
     declined: Vec<PointerDevice>,
     /// A mesh put away whose last stroke may still be on its way.
@@ -719,6 +726,7 @@ impl Studio {
         if let Some(Work::Sculpt(sculpt)) = &self.work {
             self.left = Some(sculpt.mesh);
         }
+        self.naming = None;
         std::mem::replace(&mut self.work, work)
     }
 
@@ -1009,7 +1017,10 @@ impl Studio {
                 let shapes = ctx.scene.shapes(mover);
                 let name = match word {
                     "" if copies => unused(&shapes, &format!("{}_copy", shape.name)),
-                    "" => return refused("A shape needs a name".into()),
+                    "" => {
+                        self.naming = Some(TextField::new("Name of the shape", &shape.name));
+                        return Ok(true);
+                    }
                     word => word.to_string(),
                 };
                 let (label, edit) = if copies {
@@ -1064,17 +1075,20 @@ impl Studio {
         Ok(true)
     }
 
-    /// Strokes on both sides, or on one. The engine finds the other side.
-    fn set_mirror(&mut self, on: bool) {
-        let sided = self.shape().and_then(|of| {
-            let onto = other_side(&of.shape.name)?;
-            Some(format!(
-                "{} is of one side: its wheel mirrors it to {onto}",
-                of.shape.name
-            ))
-        });
-        if let Some(why) = sided.filter(|_| on) {
-            return self.refuse(&why);
+    /// Strokes on both sides, or on one; the engine finds the other side. A
+    /// shape of one side is mirrored as it is to its partner instead.
+    fn set_mirror(&mut self, ctx: &mut ToolContext<'_>, on: bool) {
+        // What is of one side has the other as a shape of its own.
+        if on
+            && self
+                .shape()
+                .is_some_and(|of| other_side(&of.shape.name).is_some())
+        {
+            self.notice.clear();
+            if let Err(error) = self.edit_shape(ctx, "mirror", "") {
+                self.refuse(&error.message);
+            }
+            return;
         }
         let Some(work) = &mut self.work else {
             return;
@@ -1208,7 +1222,7 @@ impl Studio {
                     self.lock(joint, on);
                 }
             }
-            StripEvent::Mirror(on) => self.set_mirror(on),
+            StripEvent::Mirror(on) => self.set_mirror(ctx, on),
             StripEvent::Done => self.close(ctx),
             StripEvent::NewShape => {
                 if let Some(mesh) = self.sculpt().map(|s| s.mesh) {
@@ -1468,6 +1482,7 @@ impl Studio {
             MenuRow::new("studio.shape.new", "New shape at this pose").with_icon(Icon::NewShape),
             MenuRow::new("studio.shape.paste_over", "Paste in place").with_icon(Icon::PasteOver),
             MenuRow::new("studio.shape.prune", "Drop tiny offsets").with_icon(Icon::EraseShape),
+            MenuRow::new("studio.shape.rename", "Rename").with_icon(Icon::Rename),
             MenuRow::new("studio.shape.duplicate", "Duplicate").with_icon(Icon::Copy),
             MenuRow::new("studio.shape.delete", "Delete").with_icon(Icon::Cross),
         ];
@@ -1656,6 +1671,8 @@ impl Studio {
                 }
             };
             self.take(ctx, kind, itself)?;
+            // From Animate's row: the brush is the Rig workspace's.
+            ctx.session.workspace = WORKSPACE;
             return Ok(true);
         }
         match name {
@@ -1773,7 +1790,7 @@ impl Studio {
             }
             "mirror" => {
                 let on = on_off(word, self.mirror)?;
-                self.set_mirror(on);
+                self.set_mirror(ctx, on);
             }
             "wiggle" => self
                 .wiggle
@@ -2055,6 +2072,10 @@ impl Tool for Studio {
     }
 
     fn menu_rows(&self, session: &Session) -> Vec<MenuRow> {
+        if session.workspace == ANIMATE && !self.aimed.on.is_empty() {
+            let fix = MenuRow::new("studio.sculpt.grab", "Fix the shape here");
+            return vec![fix.with_icon(Icon::Grab)];
+        }
         if session.workspace != WORKSPACE {
             return Vec::new();
         }
@@ -2161,6 +2182,35 @@ impl Tool for Studio {
             calm: self.calm,
             ..Studio::default()
         };
+    }
+
+    fn wants_text(&self) -> bool {
+        self.naming.is_some()
+    }
+
+    fn on_text(&mut self, ctx: &mut ToolContext<'_>, input: &TextInput) -> Result<bool> {
+        let Some(field) = &mut self.naming else {
+            return Ok(false);
+        };
+        let outcome = field.apply(input);
+        if outcome != TextOutcome::Editing {
+            self.naming = None;
+        }
+        if let TextOutcome::Submitted(name) = outcome {
+            let name = name.trim();
+            let same = self.shape().is_some_and(|of| of.shape.name == name);
+            if !name.is_empty() && !same {
+                self.edit_shape(ctx, "rename", name)?;
+            }
+        }
+        Ok(true)
+    }
+
+    fn blur(&mut self, pane: Rect, position: Vec2) {
+        let place = self.naming_place(&self.stage(pane));
+        if !place.is_some_and(|place| place.panel.contains(position)) {
+            self.naming = None;
+        }
     }
 
     fn takes_back(&self) -> bool {
@@ -2292,6 +2342,7 @@ impl Tool for Studio {
         let before = self.before();
         let there = match &mut self.work {
             Some(work) if !before => work.keep_up(ctx)?,
+            Some(Work::Sculpt(sculpt)) => sculpt.there(ctx),
             _ => true,
         };
         if there && !before && !ctx.session.unsettled() {
@@ -2374,6 +2425,11 @@ impl Tool for Studio {
         }
         self.bead.draw(&mut list, &stage, &bead);
         self.notice.draw(&mut list, &stage);
+        if let (Some(field), Some(place)) = (&self.naming, self.naming_place(&stage)) {
+            field.draw(&mut list, &place, layers::EDITOR + 4);
+        }
+        let covers = self.notice.covers(&stage);
+        ctx.session.notice = covers.zip(self.notice.why().map(String::from));
         viewport.editor_overlay = list;
 
         viewport.claims.extend(self.rects(&stage));
@@ -2630,7 +2686,18 @@ impl Studio {
         let mut rects = vec![column, strip::places(stage, &state.subject).strip];
         rects.extend(self.ruler_place(stage));
         rects.extend(self.notice.places(stage));
+        rects.extend(self.naming_place(stage).map(|place| place.panel));
         rects
+    }
+
+    /// Where the name is typed: over the name on the strip.
+    fn naming_place(&self, stage: &Stage) -> Option<TextFieldLayout> {
+        let field = self.naming.as_ref()?;
+        let work = self.work.as_ref()?;
+        let state = work.strip((false, false), false, View::One, &self.road);
+        let name = strip::places(stage, &state.subject).name;
+        let at = Vec2::new(name.min.x, name.min.y - 66.0);
+        Some(field.layout(at, name.width().max(260.0)))
     }
 
     /// Whether a place is under the widgets.
