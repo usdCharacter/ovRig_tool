@@ -13,13 +13,14 @@ use ovrig_types::{
     CurveInfo, CurveSource, Deformer, Error, ExecKind, ExecOp, Extrapolation, FileLayer,
     FiringShape, FrameState, GuideLine, Interp, Key, KeySide, LayerInfo, LayerText, Limb, Matrix4,
     MeshHit, MeshTopology, MoverInfo, OperatorCaps, OperatorType, Opinion, OpinionKind, PathId,
-    Picker, PickerButton, PickerButtonKind, PickerPanel, Pose, PoseInterpolator, PoseReader,
-    PoseType, PrimInfo, Primvar, ProfileOp, ProfileReport, ProfileScope, PropertyInfo, Result,
-    Rgba, RigRole, RootAssets, SculptChange, SculptHit, SculptInfo, SculptMirror, SculptNews,
-    SculptPose, SculptResult, SculptStroke, SculptTarget, Shape, ShapeSample, SkinLayout, SkinRows,
-    SpaceSwitch, StackArc, StackOpinion, Status, StrokeRows, Subset, SubsetEdit, SubsetElement,
-    SurfaceReach, Tangent, TextError, TextLayer, TimeRange, TouchFace, TouchHit, TouchMesh,
-    TouchRegion, ValueInfo, ValueSource, Vec2, WeightEdit, WeightKind, WeightNode, ABI_VERSION,
+    Picker, PickerButton, PickerButtonKind, PickerPanel, Pose, PoseGoal, PoseInterpolator,
+    PoseReader, PoseType, PrimInfo, Primvar, ProfileOp, ProfileReport, ProfileScope, PropertyInfo,
+    Result, Rgba, RigRole, RootAssets, SculptChange, SculptHit, SculptInfo, SculptMirror,
+    SculptNews, SculptPose, SculptResult, SculptStroke, SculptTarget, Shape, ShapeEdit,
+    ShapeResult, ShapeSample, SkinLayout, SkinRows, SpaceSwitch, StackArc, StackOpinion, Status,
+    StrokeRows, Subset, SubsetEdit, SubsetElement, SurfaceReach, Tangent, TextError, TextLayer,
+    TimeRange, TouchFace, TouchHit, TouchMesh, TouchRegion, ValueInfo, ValueSource, Vec2,
+    WeightEdit, WeightKind, WeightNode, ABI_VERSION,
 };
 use std::collections::BTreeSet;
 
@@ -1258,6 +1259,88 @@ impl NativeScene {
                 // target's numbers and are borrowed for the call, which
                 // copies them.
                 unsafe { sys::ovrig_edit_sculpt(edit, &raw) }
+            }
+            Command::Shape(shape) => {
+                let mut raw = sys::ovrig_shape_edit_t {
+                    op: sys::OVRIG_SHAPE_CREATE,
+                    prim: 0,
+                    other: 0,
+                    name: empty_str(),
+                    shapes: std::ptr::null(),
+                    shape_count: 0,
+                    axis: 0,
+                    amount: 0.0,
+                    flag: false,
+                    from_positive: false,
+                };
+                let name = |name: &str| sys::ovrig_str_t {
+                    data: name.as_ptr().cast(),
+                    size: name.len(),
+                };
+                (raw.op, raw.prim) = match shape {
+                    ShapeEdit::Create { mesh, name: called } => {
+                        raw.name = name(called);
+                        (sys::OVRIG_SHAPE_CREATE, mesh.0)
+                    }
+                    ShapeEdit::CreateAtPose {
+                        mesh,
+                        driver,
+                        name: called,
+                    } => {
+                        raw.name = name(called);
+                        raw.other = driver.map_or(0, |driver| driver.0);
+                        (sys::OVRIG_SHAPE_CREATE_AT_POSE, mesh.0)
+                    }
+                    ShapeEdit::InBetween { shape, activation } => {
+                        raw.amount = *activation;
+                        (sys::OVRIG_SHAPE_IN_BETWEEN, shape.0)
+                    }
+                    ShapeEdit::Rename {
+                        shape,
+                        name: called,
+                    } => {
+                        raw.name = name(called);
+                        (sys::OVRIG_SHAPE_RENAME, shape.0)
+                    }
+                    ShapeEdit::Duplicate {
+                        shape,
+                        name: called,
+                    } => {
+                        raw.name = name(called);
+                        (sys::OVRIG_SHAPE_DUPLICATE, shape.0)
+                    }
+                    ShapeEdit::Remove { prim } => (sys::OVRIG_SHAPE_REMOVE, prim.0),
+                    ShapeEdit::Combine {
+                        shape,
+                        shapes,
+                        minimum,
+                    } => {
+                        raw.shapes = shapes.as_ptr().cast();
+                        raw.shape_count = count(shapes.len(), "shapes")?;
+                        raw.flag = *minimum;
+                        (sys::OVRIG_SHAPE_COMBINE, shape.0)
+                    }
+                    ShapeEdit::Mirror {
+                        sample,
+                        axis,
+                        flip,
+                        from_positive,
+                        to,
+                    } => {
+                        raw.axis = *axis;
+                        raw.flag = *flip;
+                        raw.from_positive = *from_positive;
+                        raw.other = to.map_or(0, |to| to.0);
+                        (sys::OVRIG_SHAPE_MIRROR, sample.0)
+                    }
+                    ShapeEdit::GoToPose { pose, amount } => {
+                        raw.amount = *amount as f32;
+                        (sys::OVRIG_SHAPE_GO_TO_POSE, pose.0)
+                    }
+                };
+                // SAFETY: as above; the name and the shapes are borrowed for
+                // the call, which copies them.
+                unsafe { sys::ovrig_edit_shape(edit, &raw) }
             }
             Command::Subset {
                 mesh,
@@ -3244,6 +3327,66 @@ impl Scene for NativeScene {
             }
         })
         .collect()
+    }
+
+    fn shape_result(&mut self) -> Option<ShapeResult> {
+        let mut raw = sys::ovrig_shape_result_t {
+            reason: empty_str(),
+            prim: 0,
+            pose: 0,
+            most_changed: 0,
+            largest_change: 0.0,
+            weight: 0.0,
+            touched: 0,
+            unmatched_count: 0,
+            unmatched: std::ptr::null(),
+        };
+        // SAFETY: raw outlives the call.
+        let said = unsafe { sys::ovrig_scene_shape_result(self.raw, &mut raw) };
+        let some = |id: u64| (id != 0).then_some(PathId(id));
+        (said == 0).then(|| ShapeResult {
+            // SAFETY: borrowed until the next commit; copied at once.
+            reason: unsafe { raw.reason.to_string_lossy() },
+            prim: some(raw.prim),
+            pose: some(raw.pose),
+            most_changed: some(raw.most_changed),
+            largest_change: raw.largest_change,
+            weight: raw.weight,
+            touched: raw.touched,
+            // SAFETY: as above.
+            unmatched: unsafe { lent(raw.unmatched, raw.unmatched_count as usize) }.to_vec(),
+        })
+    }
+
+    fn pose_goal(&mut self, pose: PathId, amount: f64) -> Result<PoseGoal> {
+        let mut raw = sys::ovrig_pose_goal_t {
+            values: std::ptr::null(),
+            refused: std::ptr::null(),
+            value_count: 0,
+            refused_count: 0,
+            weight: 0.0,
+            recorded_weight: 0.0,
+        };
+        // SAFETY: raw outlives the call; what it lends lives until the next,
+        // and is copied at once.
+        unsafe {
+            check(
+                sys::ovrig_scene_pose_goal(self.raw, pose.0, amount as f32, &mut raw),
+                "pose",
+            )?;
+            Ok(PoseGoal {
+                values: lent(raw.values, raw.value_count as usize)
+                    .iter()
+                    .map(|one| (PathId(one.attribute), one.value))
+                    .collect(),
+                refused: lent(raw.refused, raw.refused_count as usize)
+                    .iter()
+                    .map(|one| (PathId(one.attribute), one.reason.to_string_lossy()))
+                    .collect(),
+                weight: raw.weight,
+                recorded_weight: raw.recorded_weight,
+            })
+        }
     }
 
     fn firing(&mut self, mesh: PathId, points: &[u32]) -> Vec<FiringShape> {

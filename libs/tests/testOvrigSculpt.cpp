@@ -196,18 +196,23 @@ ShapeRig(int along, int across)
           "</Asset/Rig/Poses/Bent.outputs:weight>",
           "", "");
     shape("Bump", "float inputs:weight = 0.5", "(0, 0.5, 0)", "0");
-    const auto pose = [&](const char *name, const char *rotation) {
+    const auto pose = [&](const char *name, const char *rotation,
+                          const char *reached) {
         out << "    def RigExecPose \"" << name << "\"\n    {\n"
             << "        float outputs:weight = 0\n"
             << "        uniform token rigExec:poseType = \"whole\"\n"
             << "        quatf rigExec:rotation = " << rotation << "\n"
             << "        float rigExec:rotationRadius = 2\n"
-            << "        float rigExec:translationRadius = 0\n    }\n";
+            << "        float rigExec:translationRadius = 0\n" << reached
+            << "    }\n";
     };
     out << "}\ndef RigExecPoseInterpolator \"Poses\"\n{\n"
         << "    rel rigExec:driver = </Asset/Rig/Arm/Fore>\n";
-    pose("Neutral", "(1, 0, 0, 0)");
-    pose("Bent", "(0.7071068, 0, 0, 0.7071068)");
+    pose("Neutral", "(1, 0, 0, 0)", "");
+    // Recorded short of where it stands, as on a rig changed since.
+    pose("Bent", "(0.7071068, 0, 0, 0.7071068)",
+         "        rel rigExec:poseControls = </Asset/Rig/Elbow.avars:rz>\n"
+         "        double[] rigExec:poseControlValues = [70]\n");
     out << "}\n}\n" // the interpolator and the rig
         << "def Mesh \"Strip\"\n{\n    int[] faceVertexCounts = ["
         << counts.str() << "]\n    int[] faceVertexIndices = ["
@@ -1079,6 +1084,178 @@ CheckShapes(const std::string &file)
     ovrig_sculpt_close(sculpt);
 }
 
+// One edit of the shapes, and what came of it.
+ovrig_shape_result_t
+EditShape(ovrig_scene_t *scene, const ovrig_shape_edit_t &what)
+{
+    ovrig_edit_t *edit = nullptr;
+    ovrig_scene_begin_edit(scene, Str("Shapes"), &edit);
+    Check(ovrig_edit_shape(edit, &what) == OVRIG_OK, "a shape edit is queued");
+    const ovrig_status_t landed = ovrig_edit_commit(edit);
+    ovrig_shape_result_t result;
+    std::memset(&result, 0, sizeof(result));
+    Check(ovrig_scene_shape_result(scene, &result) == OVRIG_OK &&
+              (landed == OVRIG_OK) == (result.reason.size == 0),
+          "it says what came of it");
+    return result;
+}
+
+ovrig_shape_edit_t
+ShapeEdit(ovrig_shape_op_t op, ovrig_path_id_t prim, const char *name = "")
+{
+    ovrig_shape_edit_t edit;
+    std::memset(&edit, 0, sizeof(edit));
+    edit.op = op;
+    edit.prim = prim;
+    edit.name = ovrig_str_t{name, std::strlen(name)};
+    return edit;
+}
+
+std::vector<ovrig_shape_t>
+Shapes(ovrig_scene_t *scene)
+{
+    std::vector<ovrig_shape_t> shapes(16);
+    uint32_t n = 0;
+    ovrig_scene_shapes(scene, Id(scene, "/Asset/Rig/Shapes"), shapes.data(), 16,
+                       &n);
+    shapes.resize(n);
+    return shapes;
+}
+
+double
+Elbow(ovrig_scene_t *scene)
+{
+    double value = 0;
+    uint32_t n = 0;
+    ovrig_scene_attribute_value(scene, Id(scene, "/Asset/Rig/Elbow.avars:rz"),
+                                &value, 1, &n);
+    return value;
+}
+
+void
+CheckShapeEdits(const std::string &file)
+{
+    ovrig_scene_t *scene = Open(file);
+    const ovrig_path_id_t mesh = Id(scene, "/Asset/Strip");
+    const ovrig_path_id_t bend = Id(scene, "/Asset/Rig/Shapes/Bend");
+    const ovrig_path_id_t bump = Id(scene, "/Asset/Rig/Shapes/Bump");
+    const ovrig_path_id_t bent = Id(scene, "/Asset/Rig/Poses/Bent");
+    const double less = 30;
+
+    // To a pose.
+    ovrig_shape_edit_t edit = ShapeEdit(OVRIG_SHAPE_GO_TO_POSE, bent);
+    edit.amount = 0.5f;
+    Bend(scene, &less);
+    ovrig_pose_goal_t goal;
+    Check(ovrig_scene_pose_goal(scene, bent, 1, &goal) == OVRIG_OK &&
+              goal.value_count == 1 && goal.refused_count == 0 &&
+              Near(goal.values[0].value, 90, 0.1) && goal.weight > 0.998f &&
+              goal.recorded_weight < 0.95f && Near(Elbow(scene), less),
+          "a pose is reached where it is and not where it was recorded");
+    Check(ovrig_scene_pose_goal(scene, bump, 1, &goal) != OVRIG_OK,
+          "what is no pose is refused");
+    Bend(scene, nullptr);
+    ovrig_shape_result_t result = EditShape(scene, edit);
+    Check(result.prim == bent && Near(Elbow(scene), 90, 0.1),
+          "half the way from where it stands already is there");
+    ovrig_scene_undo(scene);
+    Check(Elbow(scene) == 90, "undone");
+
+    // A shape, and one at a pose.
+    result = EditShape(scene, ShapeEdit(OVRIG_SHAPE_CREATE, mesh, "Smile"));
+    const ovrig_path_id_t smile = result.prim;
+    Check(smile == Id(scene, "/Asset/Rig/Shapes/Smile") &&
+              Shapes(scene).size() == 3 && Shapes(scene)[2].weight == 0,
+          "a shape is made, off");
+    Bend(scene, &less);
+    result = EditShape(scene,
+                       ShapeEdit(OVRIG_SHAPE_CREATE_AT_POSE, mesh, "Third"));
+    std::vector<ovrig_shape_t> shapes = Shapes(scene);
+    Check(shapes.size() == 4 && result.prim == shapes[3].prim &&
+              result.pose == shapes[3].driver &&
+              Near(shapes[3].weight, 1, 1e-3) &&
+              result.most_changed != OVRIG_INVALID_PATH_ID &&
+              result.largest_change > 0,
+          "one at this pose is on in it and says what it takes from");
+    ovrig_sculpt_t *sculpt = Ready(
+        scene, Target(OVRIG_SCULPT_SHAPE, mesh, shapes[3].samples[0].prim));
+    const ovrig_brush_t inflate = Brush(OVRIG_BRUSH_INFLATE, 0.8f);
+    ovrig_stroke_t stroke = Stroke(sculpt, inflate, {At(4.5, 0.87, 1)});
+    const std::vector<float> made = Values(sculpt);
+    uint32_t changed = 0;
+    Check(stroke.count > 0 && Land(scene, stroke) == OVRIG_OK &&
+              ovrig_scene_sculpt_sync(scene, sculpt, &changed) == OVRIG_OK &&
+              Apart(Values(sculpt), made) < 1e-3,
+          "and takes a stroke there");
+    ovrig_sculpt_close(sculpt);
+    result = EditShape(scene,
+                       ShapeEdit(OVRIG_SHAPE_CREATE_AT_POSE, mesh, "Again"));
+    Check(result.reason.size > 0 && Shapes(scene).size() == 4,
+          "a second there is refused with the reason, and leaves nothing");
+    ovrig_scene_undo(scene);
+    ovrig_scene_undo(scene);
+    Check(Shapes(scene).size() == 3, "undone");
+    ovrig_scene_redo(scene);
+    Check(Shapes(scene).size() == 4, "and redone");
+    ovrig_scene_undo(scene);
+    Bend(scene, nullptr);
+
+    // An in-between, on the shape Bump.
+    edit = ShapeEdit(OVRIG_SHAPE_IN_BETWEEN, bump);
+    edit.amount = 0.5f;
+    result = EditShape(scene, edit);
+    shapes = Shapes(scene);
+    ovrig_firing_shape_t firing[4];
+    uint32_t n = 0;
+    ovrig_scene_firing(scene, mesh, nullptr, 0, firing, 4, &n);
+    Check(shapes[1].sample_count == 2 &&
+              shapes[1].samples[0].prim == result.prim &&
+              shapes[1].samples[0].activation == 0.5f && n == 2 &&
+              Near(firing[1].offset, 0.25),
+          "an in-between holds what the shape was there");
+    result = EditShape(scene, ShapeEdit(OVRIG_SHAPE_REMOVE, result.prim));
+    Check(Shapes(scene)[1].sample_count == 1, "and is removed");
+
+    // The first point's bump, on the other side.
+    ovrig_shape_edit_t mirror =
+        ShapeEdit(OVRIG_SHAPE_MIRROR, shapes[1].samples[1].prim);
+    mirror.axis = 2;
+    result = EditShape(scene, mirror);
+    const uint32_t across = 10;
+    ovrig_scene_firing(scene, mesh, &across, 1, firing, 4, &n);
+    Check(result.touched == 2 && result.unmatched_count == 0 && n == 1 &&
+              firing[0].shape == bump,
+          "a sample is mirrored onto its other side");
+    ovrig_scene_undo(scene);
+    ovrig_scene_firing(scene, mesh, &across, 1, firing, 4, &n);
+    Check(n == 0, "undone");
+    mirror.axis = 1;
+    Check(EditShape(scene, mirror).reason.size > 0,
+          "and not across an axis the mesh is flat in");
+
+    // A combination, a copy and a name.
+    const ovrig_path_id_t parts[] = {bend, bump};
+    edit = ShapeEdit(OVRIG_SHAPE_COMBINE, smile);
+    edit.shapes = parts;
+    edit.shape_count = 2;
+    result = EditShape(scene, edit);
+    shapes = Shapes(scene);
+    Check(shapes[2].combined_count == 2 && shapes[2].combined[0] == bend &&
+              Near(shapes[2].weight, 0.5, 1e-3),
+          "a combination is on as far as both are");
+    Check(EditShape(scene, ShapeEdit(OVRIG_SHAPE_REMOVE, bump)).reason.size > 0,
+          "a shape others read is not removed");
+    result = EditShape(scene, ShapeEdit(OVRIG_SHAPE_DUPLICATE, bump, "Copy"));
+    Check(result.prim == Id(scene, "/Asset/Rig/Shapes/Copy") &&
+              Shapes(scene).size() == 4,
+          "a shape is copied");
+    result = EditShape(scene, ShapeEdit(OVRIG_SHAPE_RENAME, bump, "Lump"));
+    Check(result.prim == Id(scene, "/Asset/Rig/Shapes/Lump") &&
+              Shapes(scene)[2].combined[1] == result.prim,
+          "and renamed, where others name it too");
+    ovrig_scene_close(scene);
+}
+
 double
 Ms(std::chrono::steady_clock::time_point since)
 {
@@ -1271,6 +1448,7 @@ main(int argc, char **argv)
     const std::string strip = (folder / "strip.usda").u8string();
     std::ofstream(strip, std::ios::binary) << ShapeRig(41, 11);
     CheckShapes(strip);
+    CheckShapeEdits(strip);
     if (gFailures) {
         std::fprintf(stderr, "%d failure(s)\n", gFailures);
         return 1;

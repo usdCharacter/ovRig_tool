@@ -15,12 +15,12 @@ use ovrig_types::{
     ExecKind, ExecOp, FileLayer, FiringShape, FrameState, Generation, GuideLine, Interp, Key,
     LayerInfo, LayerText, Limb, Matrix4, MeshHit, MeshTopology, MoverInfo, NewArc, OperatorCaps,
     OperatorType, Opinion, OpinionKind, PathId, Picker, PickerButton, PickerButtonKind,
-    PickerPanel, Pose, PoseInterpolator, PoseReader, PoseType, PrimInfo, ProfileOp, ProfileReport,
-    ProfileScope, PropertyInfo, Result, Rgba, RigRole, RootAssets, SculptNews, SculptResult,
-    SculptStroke, SculptTarget, Shape, ShapeSample, SkinLayout, SpaceSwitch, StackArc,
-    StackOpinion, Status, Subset, SubsetEdit, SubsetElement, SurfaceReach, TextError, TextLayer,
-    TimeRange, TouchFace, TouchHit, TouchMesh, TouchRegion, ValueInfo, ValueSource, ValueType,
-    Vec2, WeightEdit, WeightKind, WeightNode, IDENTITY,
+    PickerPanel, Pose, PoseGoal, PoseInterpolator, PoseReader, PoseType, PrimInfo, ProfileOp,
+    ProfileReport, ProfileScope, PropertyInfo, Result, Rgba, RigRole, RootAssets, SculptNews,
+    SculptResult, SculptStroke, SculptTarget, Shape, ShapeEdit, ShapeResult, ShapeSample,
+    SkinLayout, SpaceSwitch, StackArc, StackOpinion, Status, Subset, SubsetEdit, SubsetElement,
+    SurfaceReach, TextError, TextLayer, TimeRange, TouchFace, TouchHit, TouchMesh, TouchRegion,
+    ValueInfo, ValueSource, ValueType, Vec2, WeightEdit, WeightKind, WeightNode, IDENTITY,
 };
 use std::collections::HashMap;
 
@@ -848,6 +848,22 @@ pub trait Scene {
         Vec::new()
     }
 
+    /// What the last [`Command::Shape`] did, or why it did not
+    /// (`ovrig_scene_shape_result`).
+    fn shape_result(&mut self) -> Option<ShapeResult> {
+        None
+    }
+
+    /// The controls `amount` of the way, 0 to 1, from where they are with
+    /// nothing held to a `RigExecPose`, for [`Scene::set_overrides`] to show
+    /// (`ovrig_scene_pose_goal`). The first question about a pose evaluates
+    /// the rig a few times, to find where the pose is really reached; the
+    /// next ones do not.
+    fn pose_goal(&mut self, pose: PathId, amount: f64) -> Result<PoseGoal> {
+        let _ = (pose, amount);
+        Err(Error::new(Status::Unavailable, "this scene has no poses"))
+    }
+
     /// The shapes that are on for a mesh in the pose shown, heaviest first:
     /// with points, those that move one of them (`ovrig_scene_firing`).
     fn firing(&mut self, mesh: PathId, points: &[u32]) -> Vec<FiringShape> {
@@ -1432,6 +1448,8 @@ pub struct NullScene {
     /// Shared with the meshes in hand, which see the same under a ray.
     mesh_under: null_sculpt::Under,
     sculpted: Option<SculptResult>,
+    shaped: Option<ShapeResult>,
+    demo_shapes: HashMap<PathId, DemoShape>,
     /// What strokes have given a blend shape's sample, by point.
     shape_moves: HashMap<PathId, HashMap<u32, [f32; 3]>>,
     /// Points of the demo meshes that have no mirror image.
@@ -1440,6 +1458,16 @@ pub struct NullScene {
     skins: HashMap<PathId, DemoSkin>,
     subsets: Vec<DemoSubset>,
     family_types: Vec<(PathId, String, String)>,
+}
+
+/// What a demo blend shape is, where an edit has made it other than one that
+/// has a sample at 1 and is driven by the demo pose that names it.
+#[derive(Clone, Debug, Default)]
+struct DemoShape {
+    samples: Vec<(PathId, f32)>,
+    driver: Option<PathId>,
+    combined: Vec<PathId>,
+    minimum: bool,
 }
 
 /// How many points every demo mesh has, in a row along x a unit apart.
@@ -1679,6 +1707,7 @@ struct Snapshot {
     deformers: Vec<Deformer>,
     weights: Vec<DemoWeight>,
     skins: HashMap<PathId, DemoSkin>,
+    demo_shapes: HashMap<PathId, DemoShape>,
     shape_moves: HashMap<PathId, HashMap<u32, [f32; 3]>>,
     subsets: Vec<DemoSubset>,
     family_types: Vec<(PathId, String, String)>,
@@ -1780,6 +1809,8 @@ impl NullScene {
             drawn: None,
             mesh_under: Default::default(),
             sculpted: None,
+            shaped: None,
+            demo_shapes: HashMap::new(),
             shape_moves: HashMap::new(),
             unmirrored: Vec::new(),
             weights: Vec::new(),
@@ -2624,6 +2655,7 @@ impl NullScene {
             deformers: self.deformers.clone(),
             weights: self.weights.clone(),
             skins: self.skins.clone(),
+            demo_shapes: self.demo_shapes.clone(),
             shape_moves: self.shape_moves.clone(),
             subsets: self.subsets.clone(),
             family_types: self.family_types.clone(),
@@ -2653,6 +2685,7 @@ impl NullScene {
         self.deformers = snapshot.deformers;
         self.weights = snapshot.weights;
         self.skins = snapshot.skins;
+        self.demo_shapes = snapshot.demo_shapes;
         self.shape_moves = snapshot.shape_moves;
         self.subsets = snapshot.subsets;
         self.family_types = snapshot.family_types;
@@ -3551,6 +3584,23 @@ impl Scene for NullScene {
                     };
                     changes.push(Change { kind, prim });
                 }
+                Command::Shape(edit) => match self.edit_shape(edit) {
+                    Ok(result) => {
+                        changes.push(Change {
+                            kind: ChangeKind::Structure,
+                            prim: result.prim.unwrap_or(PathId::INVALID),
+                        });
+                        self.shaped = Some(result);
+                    }
+                    Err(error) => {
+                        self.shaped = Some(ShapeResult {
+                            reason: error.message.clone(),
+                            ..ShapeResult::default()
+                        });
+                        self.restore_silently(before);
+                        return Err(error);
+                    }
+                },
                 Command::Subset { mesh, name, edit } => {
                     if let Err(error) = self.edit_subset(*mesh, name, edit) {
                         self.restore_silently(before);
@@ -4495,27 +4545,51 @@ impl Scene for NullScene {
         let mut found = Vec::new();
         for prim in shapes {
             let path = self.path_text(prim).unwrap_or_default();
-            let weight_attr = self.intern(&format!("{path}.inputs:weight"));
-            let drives = |pose: &&Pose| pose.target == prim;
+            let demo = self.demo_shape(prim);
             found.push(Shape {
                 prim,
                 name: path.rsplit('/').next().unwrap_or_default().into(),
-                weight: self
-                    .attribute_value(weight_attr)
-                    .and_then(|v| v.first().copied())
-                    .unwrap_or(1.0) as f32,
-                weight_attr,
-                driver: (self.interpolators.iter())
-                    .find_map(|d| d.poses.iter().find(drives))
-                    .map(|pose| pose.pose),
-                combined: Vec::new(),
-                samples: vec![ShapeSample {
-                    prim: self.intern(&format!("{path}/Full")),
-                    activation: 1.0,
-                }],
+                weight: self.shape_weight(prim),
+                weight_attr: self.intern(&format!("{path}.inputs:weight")),
+                driver: demo.driver,
+                combined: demo.combined,
+                samples: (demo.samples.into_iter())
+                    .map(|(prim, activation)| ShapeSample { prim, activation })
+                    .collect(),
             });
         }
         found
+    }
+
+    fn shape_result(&mut self) -> Option<ShapeResult> {
+        self.shaped.clone()
+    }
+
+    /// The demo's poses go by one control, which is all the way there at the
+    /// last of them.
+    fn pose_goal(&mut self, pose: PathId, amount: f64) -> Result<PoseGoal> {
+        let found = self.interpolators.iter().find_map(|demo| {
+            let at = demo.poses.iter().position(|p| p.pose == pose)?;
+            let far = demo.scale * at as f64 / (demo.poses.len() - 1) as f64;
+            Some((demo.avar, far))
+        });
+        let Some(((control, avar), far)) = found else {
+            return Err(Error::new(
+                Status::Unavailable,
+                "the pose does not say how it is reached",
+            ));
+        };
+        let attribute = self.intern(&format!("{control}.{avar}"));
+        let held = self.overrides.remove(&attribute);
+        let from = self.numbers(attribute).and_then(|v| v.first().copied());
+        let from = from.unwrap_or(0.0);
+        self.overrides.extend(held.map(|held| (attribute, held)));
+        Ok(PoseGoal {
+            values: vec![(attribute, from + (far - from) * amount)],
+            refused: Vec::new(),
+            weight: 1.0,
+            recorded_weight: 1.0,
+        })
     }
 
     fn firing(&mut self, mesh: PathId, points: &[u32]) -> Vec<FiringShape> {
@@ -5291,6 +5365,7 @@ impl NullScene {
         self.deformers = snapshot.deformers;
         self.weights = snapshot.weights;
         self.skins = snapshot.skins;
+        self.demo_shapes = snapshot.demo_shapes;
         self.shape_moves = snapshot.shape_moves;
         (self.range.start, self.range.end) = snapshot.range;
     }
@@ -5466,6 +5541,200 @@ impl NullScene {
             SculptTarget::Points { .. } => {}
         }
         Ok(sculpt)
+    }
+
+    fn demo_shape(&mut self, shape: PathId) -> DemoShape {
+        if let Some(demo) = self.demo_shapes.get(&shape) {
+            return demo.clone();
+        }
+        let path = self.path_text(shape).unwrap_or_default();
+        let drives = |pose: &&Pose| pose.target == shape;
+        DemoShape {
+            samples: vec![(self.intern(&format!("{path}/Full")), 1.0)],
+            driver: (self.interpolators.iter())
+                .find_map(|d| d.poses.iter().find(drives))
+                .map(|pose| pose.pose),
+            ..DemoShape::default()
+        }
+    }
+
+    /// All on where nothing says otherwise.
+    fn shape_weight(&mut self, shape: PathId) -> f32 {
+        let path = self.path_text(shape).unwrap_or_default();
+        let attribute = self.intern(&format!("{path}.inputs:weight"));
+        let demo = self.demo_shape(shape);
+        if !demo.combined.is_empty() && !self.overrides.contains_key(&attribute) {
+            let parts = demo.combined.iter().map(|part| self.shape_weight(*part));
+            return match demo.minimum {
+                true => parts.fold(1.0, f32::min),
+                false => parts.product(),
+            };
+        }
+        let value = self.numbers(attribute).and_then(|v| v.first().copied());
+        value.unwrap_or(1.0) as f32
+    }
+
+    /// Edits the demo's shapes, by the plainest means.
+    fn edit_shape(&mut self, edit: &ShapeEdit) -> Result<ShapeResult> {
+        let refused = |why: &str| Err(Error::new(Status::InvalidArgument, why));
+        let mut result = ShapeResult::default();
+        let inputs = |scene: &mut NullScene, mover: PathId| {
+            let path = scene.path_text(mover).unwrap_or_default();
+            scene.intern(&format!("{path}.rigExec:blendInputs"))
+        };
+        let of = |scene: &mut NullScene, prim: PathId| {
+            let lists = scene.targets.iter();
+            let mut lists = lists.filter(|(_, list)| list.contains(&prim));
+            lists.next().map(|(input, _)| *input)
+        };
+        let none = Error::new(Status::NotFound, "no such shape");
+        match edit {
+            ShapeEdit::Create { mesh, name } | ShapeEdit::CreateAtPose { mesh, name, .. } => {
+                let mover = self.shape_mover(*mesh).ok_or(none)?;
+                let at = self.path_text(mover)?;
+                let shape = self.intern(&format!("{at}/{name}"));
+                let input = inputs(self, mover);
+                let list = self.targets.entry(input).or_default();
+                if name.is_empty() || list.contains(&shape) {
+                    return refused("a shape needs a name of its own");
+                }
+                list.push(shape);
+                let mut demo = self.demo_shape(shape);
+                let posed = matches!(edit, ShapeEdit::CreateAtPose { .. });
+                if posed {
+                    demo.driver = Some(self.intern(&format!("/Rig/Poses/{name}")));
+                }
+                result.pose = demo.driver;
+                self.demo_shapes.insert(shape, demo);
+                let weight = self.intern(&format!("{at}/{name}.inputs:weight"));
+                self.values.insert(
+                    (weight, time_key(f64::NAN)),
+                    vec![f64::from(u8::from(posed))],
+                );
+                result.prim = Some(shape);
+            }
+            ShapeEdit::InBetween { shape, activation } => {
+                let mut demo = self.demo_shape(*shape);
+                if demo.samples.iter().any(|(_, at)| at == activation) {
+                    return refused("the shape has a sample there");
+                }
+                let path = self.path_text(*shape)?;
+                let sample = self.intern(&format!("{path}/At{}", (activation * 100.0) as i32));
+                let full = self.shape_moves.get(&demo.samples[0].0).cloned();
+                let mut moves = full.unwrap_or_default();
+                moves.values_mut().flatten().for_each(|v| *v *= activation);
+                self.shape_moves.insert(sample, moves);
+                demo.samples.push((sample, *activation));
+                demo.samples.sort_by(|a, b| a.1.total_cmp(&b.1));
+                self.demo_shapes.insert(*shape, demo);
+                result.prim = Some(sample);
+            }
+            ShapeEdit::Rename { shape, name } | ShapeEdit::Duplicate { shape, name } => {
+                let input = of(self, *shape).ok_or(none)?;
+                let path = self.path_text(*shape)?;
+                let parent = path.rsplit_once('/').map_or("", |(parent, _)| parent);
+                let next = self.intern(&format!("{parent}/{name}"));
+                let list = self.targets.entry(input).or_default();
+                if name.is_empty() || list.contains(&next) {
+                    return refused("a shape needs a name of its own");
+                }
+                let mut demo = self.demo_shape(*shape);
+                let list = self.targets.entry(input).or_default();
+                if matches!(edit, ShapeEdit::Rename { .. }) {
+                    list.iter_mut()
+                        .filter(|p| **p == *shape)
+                        .for_each(|p| *p = next);
+                    let parts = self.demo_shapes.values_mut();
+                    for part in parts.flat_map(|demo| &mut demo.combined) {
+                        if part == shape {
+                            *part = next;
+                        }
+                    }
+                } else {
+                    list.push(next);
+                    demo.driver = None;
+                    demo.combined.clear();
+                    let weight = self.intern(&format!("{parent}/{name}.inputs:weight"));
+                    self.values.insert((weight, time_key(f64::NAN)), vec![0.0]);
+                }
+                for (sample, at) in &mut demo.samples {
+                    let copy = self.intern(&format!("{parent}/{name}/At{}", (*at * 100.0) as i32));
+                    let moves = self.shape_moves.get(sample).cloned();
+                    self.shape_moves.insert(copy, moves.unwrap_or_default());
+                    *sample = copy;
+                }
+                self.demo_shapes.insert(next, demo);
+                result.prim = Some(next);
+            }
+            ShapeEdit::Remove { prim } => {
+                let used = |demo: &DemoShape| demo.combined.contains(prim);
+                if self.demo_shapes.values().any(used) {
+                    return refused("another shape reads it");
+                }
+                if let Some(input) = of(self, *prim) {
+                    let list = self.targets.entry(input).or_default();
+                    list.retain(|p| p != prim);
+                    self.demo_shapes.remove(prim);
+                } else {
+                    let holds = |demo: &&mut DemoShape| {
+                        demo.samples.len() > 1 && demo.samples.iter().any(|(s, _)| s == prim)
+                    };
+                    let demo = self.demo_shapes.values_mut().find(holds).ok_or(none)?;
+                    demo.samples.retain(|(sample, _)| sample != prim);
+                }
+            }
+            ShapeEdit::Combine {
+                shape,
+                shapes,
+                minimum,
+            } => {
+                if shapes.len() < 2 || shapes.contains(shape) {
+                    return refused("a combination is of two other shapes or more");
+                }
+                let mut demo = self.demo_shape(*shape);
+                demo.combined.clone_from(shapes);
+                demo.minimum = *minimum;
+                demo.driver = None;
+                self.demo_shapes.insert(*shape, demo);
+                result.prim = Some(*shape);
+            }
+            ShapeEdit::Mirror {
+                sample,
+                axis,
+                flip,
+                from_positive,
+                to,
+            } => {
+                if *axis != 0 {
+                    return refused("the mesh is not symmetric across it");
+                }
+                let from = self.shape_moves.get(sample).cloned().unwrap_or_default();
+                let to = to.unwrap_or(*sample);
+                let mut moves = self.shape_moves.get(&to).cloned().unwrap_or_default();
+                let last = DEMO_POINTS as u32 - 1;
+                for i in 0..=last {
+                    if *flip || (i > last / 2) == *from_positive {
+                        match from.get(&i) {
+                            Some([x, y, z]) => moves.insert(last - i, [-x, *y, *z]),
+                            None => moves.remove(&(last - i)),
+                        };
+                    }
+                }
+                result.touched = moves.len() as u32;
+                self.shape_moves.insert(to, moves);
+                result.prim = Some(to);
+            }
+            ShapeEdit::GoToPose { pose, amount } => {
+                let goal = self.pose_goal(*pose, *amount)?;
+                for (attribute, value) in goal.values {
+                    self.values
+                        .insert((attribute, time_key(f64::NAN)), vec![value]);
+                }
+                result.prim = Some(*pose);
+                result.weight = goal.weight;
+            }
+        }
+        Ok(result)
     }
 
     /// Lands a stroke as the native scene does: over what it began from,
@@ -7160,6 +7429,71 @@ mod tests {
         };
         let mut hand = InHand::new(scene.sculpt_open(&target).unwrap());
         assert!(hand.wait().unwrap().begin(&erase).is_err());
+    }
+
+    #[test]
+    fn shapes_are_made_combined_mirrored_and_undone() {
+        let mut scene = NullScene::new();
+        let mesh = scene.path_id("/Model/Body").unwrap();
+        let mover = scene.shape_mover(mesh).unwrap();
+        let bulge = scene.shapes(mover)[0].clone();
+        let edit = |scene: &mut NullScene, edit: ShapeEdit| {
+            let landed = scene.apply(&Transaction {
+                label: "Shapes".into(),
+                commands: vec![Command::Shape(edit)],
+            });
+            let result = scene.shape_result().unwrap();
+            assert_eq!(landed.is_ok(), result.reason.is_empty());
+            result
+        };
+        let name = |name: &str| name.to_string();
+        let smile = edit(
+            &mut scene,
+            ShapeEdit::Create {
+                mesh,
+                name: name("Smile"),
+            },
+        );
+        let smile = smile.prim.unwrap();
+        assert_eq!(scene.shapes(mover)[1].weight, 0.0);
+        let again = ShapeEdit::Create {
+            mesh,
+            name: name("Smile"),
+        };
+        assert!(!edit(&mut scene, again).reason.is_empty());
+        let posed = ShapeEdit::CreateAtPose {
+            mesh,
+            driver: None,
+            name: name("Raise"),
+        };
+        let raise = edit(&mut scene, posed);
+        assert!(raise.pose.is_some());
+        let shapes = vec![bulge.prim, raise.prim.unwrap()];
+        let both = ShapeEdit::Combine {
+            shape: smile,
+            shapes: shapes.clone(),
+            minimum: false,
+        };
+        edit(&mut scene, both);
+        let listed = scene.shapes(mover);
+        assert_eq!((listed.len(), listed[1].weight), (3, 1.0));
+        assert_eq!(listed[1].combined, shapes);
+        let half = ShapeEdit::InBetween {
+            shape: bulge.prim,
+            activation: 0.5,
+        };
+        let half = edit(&mut scene, half).prim.unwrap();
+        assert_eq!(scene.shapes(mover)[0].samples[0].prim, half);
+        for _ in 0..4 {
+            scene.undo().unwrap();
+        }
+        assert_eq!(scene.shapes(mover), std::slice::from_ref(&bulge));
+        // To a pose, as a preview and authored.
+        let pose = bulge.driver.unwrap();
+        let goal = scene.pose_goal(pose, 0.5).unwrap();
+        assert_eq!((goal.values[0].1, goal.weight), (1.0, 1.0));
+        edit(&mut scene, ShapeEdit::GoToPose { pose, amount: 1.0 });
+        assert_eq!(scene.attribute_value(goal.values[0].0).unwrap(), [2.0]);
     }
 
     #[test]

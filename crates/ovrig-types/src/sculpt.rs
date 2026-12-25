@@ -407,3 +407,117 @@ pub struct SculptNews {
     /// The values, or the points as authored.
     pub values: bool,
 }
+
+/// An edit of a mesh's shapes (`ovrig_shape_op_t`). What it made, or why it
+/// was refused, `Scene::shape_result` says once it has landed.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ShapeEdit {
+    /// A shape, off and with nothing in it.
+    Create {
+        /// The mesh it is for.
+        mesh: PathId,
+        /// Its name, made unique.
+        name: String,
+    },
+    /// One that a new pose where the rig now is drives.
+    CreateAtPose {
+        /// The mesh it is for.
+        mesh: PathId,
+        /// The joint or control the pose goes by, or the joint that has
+        /// turned most.
+        driver: Option<PathId>,
+        /// The name of the shape and the pose.
+        name: String,
+    },
+    /// A sample with what the shape already is at a weight.
+    InBetween {
+        /// The shape.
+        shape: PathId,
+        /// The weight.
+        activation: f32,
+    },
+    /// Another name.
+    Rename {
+        /// The shape.
+        shape: PathId,
+        /// The name.
+        name: String,
+    },
+    /// A copy that nothing drives.
+    Duplicate {
+        /// The shape.
+        shape: PathId,
+        /// The copy's name.
+        name: String,
+    },
+    /// Takes a shape or an in-between away.
+    Remove {
+        /// Which.
+        prim: PathId,
+    },
+    /// Has a shape be on as far as others are together.
+    Combine {
+        /// The shape.
+        shape: PathId,
+        /// The others, two or more.
+        shapes: Vec<PathId>,
+        /// By the least of their weights, and not their product.
+        minimum: bool,
+    },
+    /// Reflects a sample across the mesh at rest.
+    Mirror {
+        /// The sample.
+        sample: PathId,
+        /// Across x, y or z: 0, 1 or 2.
+        axis: u32,
+        /// Each side goes to the other, and not one onto the other.
+        flip: bool,
+        /// The side copied is that of the greater coordinates.
+        from_positive: bool,
+        /// The sample the outcome goes to, or itself.
+        to: Option<PathId>,
+    },
+    /// Authors what `Scene::pose_goal` answers.
+    GoToPose {
+        /// The pose.
+        pose: PathId,
+        /// How much of the way.
+        amount: f64,
+    },
+}
+
+/// What the last [`ShapeEdit`] did (`ovrig_shape_result_t`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ShapeResult {
+    /// Why it was refused; empty when it landed.
+    pub reason: String,
+    /// What it made or changed, by its name now.
+    pub prim: Option<PathId>,
+    /// [`ShapeEdit::CreateAtPose`]: the new pose.
+    pub pose: Option<PathId>,
+    /// And the pose it takes most weight from somewhere on the way to it,
+    /// with how much. Negative where that is not known.
+    pub most_changed: Option<PathId>,
+    /// How much of its weight.
+    pub largest_change: f32,
+    /// [`ShapeEdit::GoToPose`]: the weight the pose has at its end.
+    pub weight: f32,
+    /// [`ShapeEdit::Mirror`]: the points the sample then moves.
+    pub touched: u32,
+    /// And those whose offset has no other side to go to.
+    pub unmatched: Vec<u32>,
+}
+
+/// The way to a pose (`ovrig_pose_goal_t`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PoseGoal {
+    /// The controls and where they go, to override or to author.
+    pub values: Vec<(PathId, f64)>,
+    /// The controls that cannot be moved, and why.
+    pub refused: Vec<(PathId, String)>,
+    /// The weight the pose has all the way there.
+    pub weight: f32,
+    /// And with the values it recorded, which a rig changed since may fall
+    /// short with.
+    pub recorded_weight: f32,
+}

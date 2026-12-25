@@ -8,7 +8,7 @@
 
 use ovrig_types::{
     AnimLayerEdit, ArcArm, ArcKind, Change, CurveEdit, Matrix4, NewArc, OpinionKind, PathId,
-    SculptStroke, SubsetEdit, TimeRange, Vec2, WeightEdit,
+    SculptStroke, ShapeEdit, SubsetEdit, TimeRange, Vec2, WeightEdit,
 };
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
@@ -270,6 +270,9 @@ pub enum Command {
     /// has changed a point since the stroke began, what the stroke added
     /// goes on what is there.
     Sculpt(SculptStroke),
+    /// Edits a mesh's blend shapes and the poses that drive them
+    /// (`ovrig_edit_shape`).
+    Shape(ShapeEdit),
     /// Edits a mesh's `UsdGeomSubset`s (`ovrig_edit_subset`).
     Subset {
         /// The mesh.

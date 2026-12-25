@@ -2613,6 +2613,106 @@ OVRIG_API ovrig_status_t ovrig_scene_firing(
     uint32_t point_count, ovrig_firing_shape_t *out_shapes, uint32_t capacity,
     uint32_t *out_count);
 
+typedef struct ovrig_control_value_t {
+    ovrig_path_id_t attribute;
+    double value;
+} ovrig_control_value_t;
+
+typedef struct ovrig_refused_control_t {
+    ovrig_path_id_t attribute;
+    ovrig_str_t reason;
+} ovrig_refused_control_t;
+
+/* The way to a pose. */
+typedef struct ovrig_pose_goal_t {
+    const ovrig_control_value_t *values; /* to override, or to author */
+    const ovrig_refused_control_t *refused; /* those that cannot be moved */
+    uint32_t value_count;
+    uint32_t refused_count;
+    float weight; /* the pose's own, all the way there */
+    float recorded_weight; /* and with the values the pose recorded, which a
+                              rig changed since may be short of it with */
+} ovrig_pose_goal_t;
+
+/* The controls `amount` of the way, 0 to 1, from where they are at the scene
+ * time with nothing held to the RigExecPose `pose`. The values the pose
+ * recorded are corrected until the rig is nearest to it. The first call for a
+ * pose evaluates the rig for that, up to some dozens of times, and the ones
+ * after it nothing until the stage or what else is held changes. Borrowed
+ * until the next call. OVRIG_UNAVAILABLE for a pose that does not say how it
+ * is reached. */
+OVRIG_API ovrig_status_t ovrig_scene_pose_goal(ovrig_scene_t *scene,
+                                               ovrig_path_id_t pose,
+                                               float amount,
+                                               ovrig_pose_goal_t *out_goal);
+
+typedef enum ovrig_shape_op_t {
+    /* A shape `name` for the mesh `prim`, off and with nothing in it. */
+    OVRIG_SHAPE_CREATE = 0,
+    /* One that a new pose where the rig now is drives. `other` is the joint
+     * or control the pose goes by, or invalid for the joint that has turned
+     * most. */
+    OVRIG_SHAPE_CREATE_AT_POSE = 1,
+    /* A sample of the shape `prim` at the weight `amount`, with what the
+     * shape already is there. `name` may be empty. */
+    OVRIG_SHAPE_IN_BETWEEN = 2,
+    OVRIG_SHAPE_RENAME = 3,
+    /* A copy of the shape `prim`, which nothing drives. */
+    OVRIG_SHAPE_DUPLICATE = 4,
+    /* The shape or the in-between `prim`. */
+    OVRIG_SHAPE_REMOVE = 5,
+    /* The shape `prim` is on as far as `shapes` are together: their weights
+     * multiplied, or with `flag` the least of them. */
+    OVRIG_SHAPE_COMBINE = 6,
+    /* Reflects the sample `prim` across `axis` of the mesh at rest: one side
+     * of it, that of the greater coordinates with from_positive, onto the
+     * other, or with `flag` each onto the other. The sample `other` gets
+     * the outcome, or itself where that is invalid. */
+    OVRIG_SHAPE_MIRROR = 7,
+    /* Authors ovrig_scene_pose_goal's values for the pose `prim`. A control
+     * with time samples gets one at the scene time. */
+    OVRIG_SHAPE_GO_TO_POSE = 8
+} ovrig_shape_op_t;
+
+typedef struct ovrig_shape_edit_t {
+    ovrig_shape_op_t op;
+    ovrig_path_id_t prim;
+    ovrig_path_id_t other;
+    ovrig_str_t name;
+    const ovrig_path_id_t *shapes; /* OVRIG_SHAPE_COMBINE */
+    uint32_t shape_count;
+    uint32_t axis; /* 0, 1 or 2 */
+    float amount;
+    bool flag;
+    bool from_positive;
+} ovrig_shape_edit_t;
+
+/* Queues an edit of a mesh's shapes: one op of an ordinary edit, undone with
+ * it. */
+OVRIG_API ovrig_status_t ovrig_edit_shape(ovrig_edit_t *edit,
+                                          const ovrig_shape_edit_t *shape);
+
+/* What the last shape edit of the last commit that had one did. */
+typedef struct ovrig_shape_result_t {
+    ovrig_str_t reason;   /* why it was refused; empty when it landed */
+    ovrig_path_id_t prim; /* what it made or changed, by its name now */
+    ovrig_path_id_t pose; /* OVRIG_SHAPE_CREATE_AT_POSE: the new pose */
+    /* And the pose it takes most weight from somewhere on the way to it,
+     * with how much; negative where that is not known. */
+    ovrig_path_id_t most_changed;
+    float largest_change;
+    float weight; /* OVRIG_SHAPE_GO_TO_POSE: what the pose has there */
+    /* OVRIG_SHAPE_MIRROR: the points it has offsets for, and those whose
+     * offset has no other side to go to. */
+    uint32_t touched;
+    uint32_t unmatched_count;
+    const uint32_t *unmatched;
+} ovrig_shape_result_t;
+
+/* OVRIG_NOT_FOUND before any. Borrowed until the next commit. */
+OVRIG_API ovrig_status_t ovrig_scene_shape_result(
+    ovrig_scene_t *scene, ovrig_shape_result_t *out_result);
+
 /* ---- Change notices ---------------------------------------------------- */
 
 typedef enum ovrig_change_kind {
