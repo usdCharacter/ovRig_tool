@@ -115,7 +115,7 @@ expect tool menu top=0
 # and the row itself stays in it.
 tap menu row:socketStretch_l_cluster
 wait 3
-expect tool menu rows=79 top=4 row=socketStretch_l_cluster:Matrix:on:open sub=Weights
+expect tool menu rows=79 top=5 row=socketStretch_l_cluster:Matrix:on:open sub=Weights
 tap menu row:socketStretch_l_cluster
 wait 3
 expect tool menu rows=78

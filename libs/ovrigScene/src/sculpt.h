@@ -58,6 +58,9 @@ struct SculptSource {
 // Neither reads the stage nor does what grows with the mesh.
 ovrig_sculpt_t *OpenSculpt(const ovrig_sculpt_desc_t &desc,
                            SculptSource source);
+// What has a rig ready for its shapes when it is found, or for none closes
+// what was let go of.
+ovrig_standing_t *StandingAhead(std::shared_ptr<RigSession> rig);
 const ovrig_sculpt_desc_t &SculptTarget(const ovrig_sculpt_t &sculpt);
 // Takes the target as it now is; `*out_changed` is OVRIG_SCULPT_MOVED and
 // OVRIG_SCULPT_VALUES bits.

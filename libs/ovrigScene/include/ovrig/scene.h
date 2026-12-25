@@ -2265,8 +2265,9 @@ OVRIG_API ovrig_status_t ovrig_sculpt_info(const ovrig_sculpt_t *sculpt,
 /* How each point of a mesh follows a shape in the pose, which is found apart
  * from ovrig_sculpt_prepare: a stroke is made on the points as they are shown
  * and does not wait for it, its landing does. Finding it evaluates the rig on
- * a stage of its own and the first time compiles it there, which can take
- * seconds, and an edit waits for as long.
+ * a stage of its own and compiles it there if nothing has before
+ * (ovrig_scene_shapes_ahead), which can take seconds; an edit waits for as
+ * long.
  *
  * A standing may be found on any thread while the mesh is in use on another,
  * and closed after it. OVRIG_UNAVAILABLE for what is no shape. */
@@ -2586,6 +2587,21 @@ OVRIG_API ovrig_status_t ovrig_scene_shape_movers(ovrig_scene_t *scene,
                                                   ovrig_path_id_t *out_movers,
                                                   uint32_t capacity,
                                                   uint32_t *out_count);
+
+/* Has a mesh's shapes ready to be sculpted before one is: its rig is compiled
+ * on the stage of its own that all the rig's shapes share, or what was written
+ * since is taken in there. *out_standing is to be found on another thread and
+ * closed, and an edit waits for as long; it is null for a mesh without shapes
+ * and when there is nothing to do, which costs next to nothing to ask. */
+OVRIG_API ovrig_status_t
+ovrig_scene_shapes_ahead(ovrig_scene_t *scene, ovrig_path_id_t mesh,
+                         ovrig_standing_t **out_standing);
+/* Lets go of the rig that is kept for them, which takes as much memory as the
+ * scene's own; it is freed where *out_standing is found. Null when none is
+ * kept or a mesh open for sculpting still needs it. The next shape has it
+ * made again. */
+OVRIG_API ovrig_status_t
+ovrig_scene_shapes_done(ovrig_scene_t *scene, ovrig_standing_t **out_standing);
 
 typedef struct ovrig_shape_sample_t {
     ovrig_path_id_t prim; /* what OVRIG_SCULPT_SHAPE is opened on */

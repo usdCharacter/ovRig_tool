@@ -247,6 +247,10 @@ pub struct CommitLog {
     pub longest: f64,
 }
 
+/// How long shapes are kept ready once their mesh is no longer selected, in
+/// seconds: the rig they are on is as large as the scene's.
+const KEEP_SHAPES: f64 = 30.0;
+
 /// The most a frame spends sampling inputs for the background workers that
 /// warm the frames around the playhead, in milliseconds.
 const WARM_BUDGET_MS: f64 = 2.0;
@@ -327,6 +331,13 @@ pub struct App {
     key_lane: ovrig_tools::key_shift::LaneKeys,
     /// How far the keys a drag on the timeline has in hand are shown gone.
     key_preview: Option<f64>,
+    /// What was selected, and the scene's count of writes, when its shapes
+    /// were last looked at, and the thread that has them ready.
+    ahead: Option<(ovrig_types::PathId, u64)>,
+    readying: Option<std::thread::JoinHandle<()>>,
+    /// What is selected when it has shapes, and when it last was.
+    shapes_of: Option<ovrig_types::PathId>,
+    shapes_seen: f64,
     /// The workspaces and tools.
     pub host: Host,
     recognizer: GestureRecognizer,
@@ -433,6 +444,10 @@ impl App {
             timeline,
             key_lane: Default::default(),
             key_preview: None,
+            ahead: None,
+            readying: None,
+            shapes_of: None,
+            shapes_seen: 0.0,
             host,
             recognizer: GestureRecognizer::default(),
             pointer_at: ovrig_types::Vec2::new(0.0, 0.0),
@@ -493,6 +508,45 @@ impl App {
         let waits = |held: &Held| matches!(held, Held::Gesture(Gesture::DragBegin { .. }));
         self.recognizer.dragging() && !self.viewport.steering() && !self.held.iter().any(waits)
             || self.panels_in_hand()
+    }
+
+    /// Has the shapes of the mesh that is selected, or whose operator is,
+    /// ready to be sculpted, away from this thread: in a rigging workspace,
+    /// where they may be next, and again after each edit. That compiles the
+    /// rig a second time and keeps it, so it is let go of some time after.
+    fn look_ahead(&mut self, now: f64) {
+        if self.away() || self.readying.as_ref().is_some_and(|t| !t.is_finished()) {
+            return;
+        }
+        let rigs = self.session.workspace.starts_with("rig.");
+        let work = match self.session.selection.lead().filter(|_| rigs) {
+            Some(lead) if self.ahead != Some((lead, self.scene.authored())) => {
+                self.ahead = Some((lead, self.scene.authored()));
+                let operators = self.scene.deformers();
+                let mesh = operators.iter().find(|d| d.mover == lead);
+                let mesh = mesh.map_or(lead, |d| d.mesh);
+                self.shapes_of = self.scene.shape_mover(mesh).map(|_| lead);
+                self.scene.shapes_ahead(mesh)
+            }
+            Some(lead) if self.shapes_of == Some(lead) => {
+                self.shapes_seen = now;
+                None
+            }
+            _ if now - self.shapes_seen > KEEP_SHAPES => {
+                let freed = self.scene.shapes_done();
+                if freed.is_some() {
+                    self.ahead = None;
+                }
+                freed
+            }
+            _ => None,
+        };
+        // Without a thread the first shape has it done.
+        self.readying = work.and_then(|work| {
+            (std::thread::Builder::new().name("ovrig-shapes".into()))
+                .spawn(work)
+                .ok()
+        });
     }
 
     /// Whether something waits for the scene to be sent away with it.
@@ -794,6 +848,7 @@ impl App {
         self.timeline = Timeline::new(timeline_rect(width, height));
         self.key_lane = Default::default();
         self.key_preview = None;
+        self.ahead = None;
         self.recognizer = GestureRecognizer::default();
         self.held.clear();
         self.going = None;
@@ -2184,6 +2239,7 @@ impl App {
             &mut self.timeline,
         );
         if !leaves {
+            self.look_ahead(now);
             return Ok(());
         }
         // One errand at a time: the commits, then what waited behind them.
@@ -3229,6 +3285,31 @@ mod tests {
         let before = claims("");
         assert!(claims("studio") < before);
         assert_eq!(claims(""), before);
+    }
+
+    #[test]
+    fn the_shapes_of_a_mesh_are_made_ready_once_it_is_selected() {
+        for (workspace, ready) in [("animate", false), ("rig.rig", true)] {
+            let (mut app, body) = app_over_the_body(workspace);
+            app.frame(0.1, 0.016).unwrap();
+            assert!(app.readying.is_none());
+            let select = ovrig_core::SelectMode::Replace;
+            app.session.selection.apply(select, &[body]);
+            app.frame(0.2, 0.016).unwrap();
+            assert_eq!(app.readying.is_some(), ready, "{workspace}");
+            if let Some(thread) = app.readying.take() {
+                thread.join().unwrap();
+                assert!(app.scene.shapes_ahead(body).is_none());
+                app.frame(0.3, 0.016).unwrap();
+                // Let go of, but not at once.
+                app.session.selection = Default::default();
+                app.frame(20.0, 0.016).unwrap();
+                assert!(app.readying.is_none());
+                app.frame(0.4 + KEEP_SHAPES, 0.016).unwrap();
+                app.readying.take().unwrap().join().unwrap();
+                assert!(app.scene.shapes_ahead(body).is_some());
+            }
+        }
     }
 
     #[test]

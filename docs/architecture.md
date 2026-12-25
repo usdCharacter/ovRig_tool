@@ -1035,11 +1035,11 @@ A blend shape's sample is in hand by where it has the mesh in the pose shown:
 the brush works on the posed points and the values are those. usdRig finds how
 each point of the pose follows an offset of the sample
 (`rigExec/api/posedShape.h`), on a private stage over the same layers and
-with a rig of its own. That can take seconds the first time, so it is found on
-a thread of its own (`Sculpt::standing`) and no stroke waits for it: a brush
-needs only the points shown. What it finds is what the landing solves the
-offsets with. A pose costs the drawing thread nothing but one evaluation without the shape, which the brushes
-that erase and even out offsets go by. The pose is the scene time and the
+with a rig of its own that all the rig's shapes share. It is found on a thread
+of its own (`Sculpt::standing`) and no stroke waits for it: a brush needs only
+the points shown. What it finds is what the landing solves the offsets with. A
+pose costs the drawing thread nothing but one evaluation without the shape,
+which the brushes that erase and even out offsets go by. The pose is the scene time and the
 overrides the rig then has. In another one `sculpt_sync` has the sample opened
 anew; `MeshInHand::standing` says that the finding goes on, and
 `Sculpt::unposed` why a shape turned out not to reach the mesh. A stroke carries the pose it was made in, and its landing there
@@ -1047,6 +1047,14 @@ has usdRig correct the offsets until the rig shows what the brush made, then
 add them (`rigExecAuthoring/shapeAuthoring.h`). `SculptResult` says which points
 stay short of it. The undo step is the fields the edit changed, which moves
 values and rebuilds nothing.
+
+Compiling that rig takes seconds, on the first shape and after an edit that
+adds, removes or renames one. So the app has it done ahead of time
+(`Scene::shapes_ahead`), away from the drawing thread, when a mesh with shapes
+is selected in a rigging workspace, which opening its wheel does too, and after
+every edit while it is. The rig takes as much memory as the scene's. There is
+one, of the rig last sculpted, and it is let go of (`Scene::shapes_done`) half a
+minute after its mesh was last selected, unless a mesh in hand still needs it.
 
 The private stage reads the layers an edit writes, which must not be at the
 same time. Layers belong to the process, and so does the lock that keeps the

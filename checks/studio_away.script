@@ -45,7 +45,7 @@ release 0.52 0.40
 wait 2
 command studio.joint Root
 drag 0.50 0.43 0.52 0.41 8
-expect tool studio joint=Root
+until tool studio joint=Root
 live off
 lag 0
 until tool studio landing=no

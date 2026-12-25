@@ -101,7 +101,16 @@ struct Standing {
 
 struct ovrig_standing {
     std::shared_ptr<ovrig::Standing> found;
+    // Or a rig to be made ready ahead of its shapes. Neither: what was let go
+    // of is closed.
+    std::shared_ptr<ovrig::RigSession> rig;
 };
+
+ovrig_standing_t *
+ovrig::StandingAhead(std::shared_ptr<RigSession> rig)
+{
+    return new ovrig_standing{nullptr, std::move(rig)};
+}
 
 struct ovrig_sculpt {
     ovrig_sculpt_desc_t desc{};
@@ -704,7 +713,7 @@ ovrig_sculpt_standing(const ovrig_sculpt_t *sculpt,
         return SceneFail(OVRIG_UNAVAILABLE,
                          "ovrig_sculpt_standing: it is of no shape");
     }
-    *out_standing = new ovrig_standing{sculpt->standing};
+    *out_standing = new ovrig_standing{sculpt->standing, nullptr};
     return OVRIG_OK;
 }
 
@@ -719,6 +728,17 @@ ovrig_standing_find(ovrig_standing_t *standing)
 {
     if (!standing) {
         return SceneFail(OVRIG_INVALID_ARGUMENT, "ovrig_standing_find: null");
+    }
+    if (standing->rig) {
+        const ovrig::LayerLock lock;
+        if (standing->rig.use_count() > 1) { // the scene is open still
+            standing->rig->Warm();
+        }
+        return OVRIG_OK;
+    }
+    if (!standing->found) {
+        ovrig::CloseShapes();
+        return OVRIG_OK;
     }
     ovrig::Standing &found = *standing->found;
     if (found.state.load(std::memory_order_acquire) != OVRIG_SCULPT_PREPARING) {
