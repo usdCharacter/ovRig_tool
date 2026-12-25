@@ -1565,6 +1565,55 @@ MeasureShape(ovrig_scene_t *scene, int n)
 
 } // namespace
 
+// An edit of the shapes has the rig that is kept for them take it in as the
+// scene's own does, and nothing of that is still under way when it is undone.
+void
+CheckBeside(const std::string &file)
+{
+    ovrig_scene_t *scene = Open(file);
+    const ovrig_path_id_t mesh = Id(scene, "/Asset/Strip");
+    const ovrig_brush_t inflate = Brush(OVRIG_BRUSH_INFLATE, 0.8f);
+    Check(ReadyAhead(scene, mesh), "the rig is kept");
+    for (int round = 0; round < 25; ++round) {
+        const ovrig_shape_result_t made =
+            EditShape(scene, ShapeEdit(OVRIG_SHAPE_CREATE, mesh, "Made"));
+        Check(made.reason.size == 0 && !ReadyAhead(scene, mesh),
+              "it has the new shape once the edit has landed");
+        if (round % 5 == 0) {
+            // On a pose of its own the shape is on, and takes a stroke.
+            ovrig_scene_undo(scene);
+            Check(ReadyAhead(scene, mesh), "an undo is taken in after");
+            const double bend = 40;
+            Bend(scene, &bend);
+            EditShape(scene,
+                      ShapeEdit(OVRIG_SHAPE_CREATE_AT_POSE, mesh, "Posed"));
+            const std::vector<ovrig_shape_t> shapes = Shapes(scene);
+            Check(shapes.size() == 3 && !ReadyAhead(scene, mesh),
+                  "nor for a shape at a pose");
+            std::vector<float> values[2];
+            for (std::vector<float> &out : values) {
+                ovrig_sculpt_t *sculpt = Ready(
+                    scene, Target(OVRIG_SCULPT_SHAPE, mesh,
+                                  shapes.back().samples[0].prim));
+                Stroke(sculpt, inflate, {At(4.5, 0.87, 1)});
+                out = Values(sculpt);
+                ovrig_sculpt_close(sculpt);
+                // The second time on a rig that was compiled for it alone.
+                DoneWithShapes(scene);
+            }
+            Check(!values[0].empty() && values[0].size() == values[1].size() &&
+                      Apart(values[0], values[1]) < 1e-6,
+                  "a stroke is what it is on a rig opened after");
+            Bend(scene, nullptr);
+            ReadyAhead(scene, mesh);
+        }
+        Check(ovrig_scene_undo(scene) == OVRIG_OK &&
+                  Shapes(scene).size() == 2 && ReadyAhead(scene, mesh),
+              "undone, and taken in");
+    }
+    ovrig_scene_close(scene);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -1614,6 +1663,7 @@ main(int argc, char **argv)
            "@./strip.usda@]\n    upAxis = \"Y\"\n)\n";
     CheckShapeUnderMute(under, "half.usda");
     CheckShapeEdits(strip);
+    CheckBeside(strip);
     if (gFailures) {
         std::fprintf(stderr, "%d failure(s)\n", gFailures);
         return 1;

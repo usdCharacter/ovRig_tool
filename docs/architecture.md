@@ -1066,7 +1066,11 @@ The private stage reads the layers an edit writes, which must not be at the
 same time. Layers belong to the process, and so does the lock that keeps the
 two apart (`ovrig::LayerLock` in `libs/ovrigScene/src/shapes.h`): everything here
 that writes a layer holds it, so a commit waits on its own thread while a shape
-is prepared, and what a live session sent waits for a later frame.
+is prepared, and what a live session sent waits for a later frame. An edit of
+the shapes themselves has both rigs compiled again. Once it is written, and
+still under the lock, the second takes it in on a thread of its own while the
+scene's is evaluated (`ovrig::WarmingBeside`); the commit waits for both, so
+nothing is written, an undo least of all, before either is through.
 
 `Scene::shapes` lists a mesh's shapes with their weights in the pose, and
 `Scene::firing` those that are on, for some points or all of them.

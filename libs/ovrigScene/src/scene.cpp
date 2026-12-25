@@ -3356,8 +3356,15 @@ ApplyShape(ovrig_scene &scene, const PendingOp &op,
     if (status != OVRIG_OK) {
         return status;
     }
-    if (const ovrig_status_t s = StillEvaluates(scene, rigPath, ran)) {
-        return s;
+    {
+        // The shape in hand is most often the one this made.
+        const ovrig::WarmingBeside beside(
+            scene.rigSession && scene.rigSession->Rig() == rigPath
+                ? scene.rigSession
+                : nullptr);
+        if (const ovrig_status_t s = StillEvaluates(scene, rigPath, ran)) {
+            return s;
+        }
     }
     out->primAfter = PrimSnapshot::Take(layer, out->primPath);
     return OVRIG_OK;

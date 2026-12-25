@@ -7,6 +7,7 @@
 #include "pxr/usd/usd/relationship.h"
 
 #include <exception>
+#include <system_error>
 #include <utility>
 
 namespace ovrig {
@@ -110,22 +111,49 @@ RigSession::Warm()
 {
     const LayerLock lock;
     CloseShapes();
+    if (!Due()) {
+        return;
+    }
+    if (_session) {
+        WarmHeld();
+        return;
+    }
+    const Private here;
+    std::string why;
+    Open(&why);
+}
+
+void
+RigSession::WarmHeld()
+{
     const Private here;
     const uint64_t now = Edits();
-    if (_seen == now) {
-        return;
-    }
     std::string why;
-    if (!_session) {
-        Open(&why);
-        return;
-    }
     try {
         // A rig that does not evaluate says so where a shape is measured.
         _session->Prepare(&why);
     } catch (const std::exception &) {
     }
     _seen = now;
+}
+
+WarmingBeside::WarmingBeside(std::shared_ptr<RigSession> rig)
+{
+    if (!rig || !rig->IsOpen()) {
+        return;
+    }
+    try {
+        _thread = std::thread([rig = std::move(rig)] { rig->WarmHeld(); });
+    } catch (const std::system_error &) {
+        // Without a thread it is done when a shape asks.
+    }
+}
+
+WarmingBeside::~WarmingBeside()
+{
+    if (_thread.joinable()) {
+        _thread.join();
+    }
 }
 
 PosedSample::PosedSample(std::shared_ptr<RigSession> rig, SdfPath sample)

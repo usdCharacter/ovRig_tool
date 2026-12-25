@@ -21,6 +21,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 PXR_NAMESPACE_USING_DIRECTIVE
@@ -68,6 +69,12 @@ public:
 
     // The rest is for whoever holds the LayerLock.
     //
+    // As Warm, for one that is open, on a thread that the holder waits for.
+    void WarmHeld();
+    bool IsOpen() const
+    {
+        return bool(_session);
+    }
     // The session, opened if it is not. Null with `why` when the rig does not
     // compile, which is not tried again before an edit.
     const std::shared_ptr<rigExec::RigExecSculptSession> &
@@ -96,6 +103,21 @@ private:
     std::string _why; // it did not open
     // The edits it was opened, tried or brought up to date at.
     std::atomic<uint64_t> _seen{0};
+};
+
+// Has an open session take in an edit on a thread of its own while the thread
+// that made the edit, and holds the LayerLock, evaluates the scene's rig with
+// it: where both are compiled again, neither waits for the other. It is over
+// when this goes, which has to be before anything is written.
+class WarmingBeside {
+public:
+    explicit WarmingBeside(std::shared_ptr<RigSession> rig);
+    ~WarmingBeside();
+    WarmingBeside(const WarmingBeside &) = delete;
+    WarmingBeside &operator=(const WarmingBeside &) = delete;
+
+private:
+    std::thread _thread;
 };
 
 // One sample on its rig's session.
