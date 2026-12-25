@@ -155,6 +155,8 @@
 //! expect live frames 5                 # ... and 5 frames or more were drawn
 //!                                      # anew with the scene away: put it
 //!                                      # before `expect commit away`
+//! expect scene away                    # a thread of its own has the scene
+//!                                      # now (or `here`)
 //! expect ahead /World/Lamp inputs:intensity 80 5 # a value under a hand is
 //!                                      # in the picture and not on the stage
 //! keep camera                          # remember where the camera is
