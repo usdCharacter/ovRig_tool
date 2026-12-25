@@ -1446,6 +1446,9 @@ impl App {
     }
 
     fn run_action(&mut self, action: &Action) -> Result<()> {
+        let view = self.viewport.view();
+        self.host
+            .settle(&mut self.session, self.scene.as_mut(), view)?;
         match action {
             // With the commits, away from here: an undo recomposes and
             // evaluates as much as the edit did.

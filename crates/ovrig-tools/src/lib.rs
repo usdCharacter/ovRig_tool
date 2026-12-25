@@ -132,6 +132,13 @@ pub trait Tool {
         false
     }
 
+    /// Something is about to happen that has to come after what a hand has
+    /// let go of: an undo, a command. A tool that is still at work on such a
+    /// thing over the frames finishes it now.
+    fn settle(&mut self, _ctx: &mut ToolContext<'_>) -> Result<()> {
+        Ok(())
+    }
+
     /// Whether the tool takes this tap or beginning of a drag, and what
     /// comes of it, with nothing asked of the scene. The app then gives it
     /// the gesture while a commit has the scene, and holds every other

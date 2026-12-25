@@ -544,6 +544,8 @@ struct Stroke {
     last: Vec2,
     /// Where the brush last met the mesh, until its rim is drawn there.
     met: Option<SculptHit>,
+    /// The pen is up, and the frames lay what they have left of it.
+    ended: bool,
 }
 
 /// A stroke that selects, under way.
@@ -1742,13 +1744,13 @@ impl Weights {
         self.mesh.sync(ctx.scene, ctx.session);
     }
 
-    /// Lays down what the stroke has gone over since the last frame, all of
-    /// it at once.
+    /// Lays down what the stroke has gone over since the last frame, or as
+    /// much of it as a frame can wait for.
     fn lay(&mut self, ctx: &mut ToolContext<'_>) -> Result<()> {
         let Some(stroke) = self.stroke.as_mut() else {
             return Ok(());
         };
-        if let Some(change) = self.mesh.lay()? {
+        if let Some(change) = self.mesh.lay_some()? {
             show_change(ctx, &mut self.field, &mut self.stamp, self.display, change);
         }
         let (Some(hit), Some(radius)) = (stroke.met.take(), self.brush.radius) else {
@@ -2196,6 +2198,7 @@ impl Weights {
             target,
             last: at,
             met: None,
+            ended: false,
         });
         self.meet(ctx, at, pressed(device, point.pressure), point.time);
         self.lay(ctx)?;
@@ -2232,7 +2235,7 @@ impl Weights {
             .cursor
             .map(|p| radius / ctx.view.units_per_pixel(p).max(1e-9))
             .unwrap_or(16.0) as f32;
-        let steps = ((to.distance(from) / (pixels * 0.5).max(2.0)).ceil() as usize).clamp(1, 4);
+        let steps = ((to.distance(from) / (pixels * 0.25).max(2.0)).ceil() as usize).clamp(1, 24);
         for step in 1..=steps {
             let t = step as f32 / steps as f32;
             let at = Vec2::new(from.x + (to.x - from.x) * t, from.y + (to.y - from.y) * t);
@@ -2243,8 +2246,25 @@ impl Weights {
         }
     }
 
+    /// The pen is up. The stroke lands once the frames have laid all of it.
     fn end_stroke(&mut self, ctx: &mut ToolContext<'_>) -> Result<()> {
         self.lay(ctx)?;
+        if let Some(stroke) = self.stroke.as_mut().filter(|_| self.mesh.laying()) {
+            stroke.ended = true;
+            return Ok(());
+        }
+        self.finish_stroke(ctx)
+    }
+
+    /// Lands a stroke the pen has let go of, laying what is left of it.
+    fn settle_stroke(&mut self, ctx: &mut ToolContext<'_>) -> Result<()> {
+        if self.stroke.is_some_and(|stroke| stroke.ended) {
+            return self.finish_stroke(ctx);
+        }
+        Ok(())
+    }
+
+    fn finish_stroke(&mut self, ctx: &mut ToolContext<'_>) -> Result<()> {
         let Some(stroke) = self.stroke.take() else {
             return Ok(());
         };
@@ -2662,7 +2682,14 @@ impl Tool for Weights {
             && self.mesh.under(ctx, at).is_some()
     }
 
+    fn settle(&mut self, ctx: &mut ToolContext<'_>) -> Result<()> {
+        self.settle_stroke(ctx)
+    }
+
     fn on_gesture(&mut self, ctx: &mut ToolContext<'_>, gesture: &Gesture) -> Result<bool> {
+        if !matches!(gesture, Gesture::Hover { .. }) {
+            self.settle_stroke(ctx)?;
+        }
         if self.subject.is_some() && ctx.session.mesh_panel != INFO.id {
             self.close(ctx);
         }
@@ -2674,7 +2701,9 @@ impl Tool for Weights {
         match gesture {
             Gesture::Hover { position, .. } => {
                 // Nothing is down that could be drawing.
-                self.drop_stroke(ctx);
+                if !self.stroke.is_some_and(|stroke| stroke.ended) {
+                    self.drop_stroke(ctx);
+                }
                 self.cursor = None;
                 self.rim.clear();
                 let lassoing = self.selects() && self.lasso.armed;
@@ -2948,6 +2977,9 @@ impl Tool for Weights {
         }
         self.take_in_hand(ctx);
         self.lay(ctx)?;
+        if !self.mesh.laying() {
+            self.settle_stroke(ctx)?;
+        }
         self.refresh_soft(ctx);
         let layout = self.layout(viewport.rect);
         let mut list = std::mem::take(&mut viewport.editor_overlay);
@@ -3307,6 +3339,65 @@ mod tests {
         let layer = r.scene.weight_field(mover, Some(node)).unwrap();
         assert!(layer.iter().all(|w| *w == 1.0));
         assert!(r.says("most=1.000") && r.says("least=1.000"));
+    }
+
+    #[test]
+    fn a_stroke_the_frames_are_still_laying_lands_when_they_are_through() {
+        crate::mesh_in_hand::HURRIED.set(true);
+        let pen = PointerDevice::Pen;
+        let stroke = |r: &mut Rig| {
+            r.aim(0.0);
+            assert!(r.gesture(Gesture::DragBegin {
+                device: pen,
+                point: Rig::point(ON_MESH, 1.0),
+                modifiers: Modifiers::default(),
+                buttons: Default::default(),
+            }));
+            for x in 1..=7 {
+                r.aim(f64::from(x));
+                let point = Rig::point(Vec2::new(ON_MESH.x + x as f32, ON_MESH.y), 1.0);
+                r.gesture(Gesture::Drag { device: pen, point });
+            }
+            let point = Rig::point(Vec2::new(ON_MESH.x + 7.0, ON_MESH.y), 1.0);
+            r.gesture(Gesture::DragEnd { device: pen, point });
+            assert!(r.says("stroke=on") && r.session.outbox.is_empty());
+        };
+        let mut r = Rig::open();
+        r.tap("add:painted");
+        r.tap("brush:subtract");
+        r.pull("field:radius", -200.0);
+        stroke(&mut r);
+        // The mouse goes on over the mesh, which is no reason to drop it.
+        let position = ON_MESH;
+        r.gesture(Gesture::Hover {
+            device: PointerDevice::Mouse,
+            position,
+        });
+        let mut frames = 0;
+        while r.says("stroke=on") {
+            r.frame();
+            frames += 1;
+            assert!(frames < 40, "{}", r.said());
+        }
+        assert!(frames > 3);
+        let landed = r.tool.field.clone();
+        assert!(landed.iter().all(|w| *w < 0.52), "{landed:?}");
+        // One that something has to come after is through at once.
+        let mut other = Rig::open();
+        other.tap("add:painted");
+        other.tap("brush:subtract");
+        other.pull("field:radius", -200.0);
+        stroke(&mut other);
+        let view = other.view.clone();
+        let mut ctx = ToolContext {
+            session: &mut other.session,
+            scene: &mut other.scene,
+            view: &view,
+        };
+        other.tool.settle(&mut ctx).unwrap();
+        assert!(other.says("stroke=off") && other.session.outbox.len() == 1);
+        assert_eq!(other.tool.field, landed);
+        crate::mesh_in_hand::HURRIED.set(false);
     }
 
     #[test]

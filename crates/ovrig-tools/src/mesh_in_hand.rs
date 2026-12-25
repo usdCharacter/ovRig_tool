@@ -2,8 +2,10 @@
 //!
 //! [`MeshInHand`] opens a mesh for the brushes ([`ovrig_scene::Sculpt`]),
 //! keeps it in line with the stage between strokes, and takes a stroke's
-//! samples. They are laid down once a frame, all that came since the last
-//! together, so a fast pen costs a frame one call and not one a sample. It
+//! samples. They are laid down once a frame, all of them together or for as
+//! long as a frame can wait ([`MeshInHand::lay_some`]): what a wide brush on a
+//! dense mesh leaves over goes on in the next, in order. What a stroke makes
+//! goes by where the pen was and not by which frame laid it. It
 //! needs the scene to open a mesh and to read it again, and for nothing in
 //! between: a stroke begins and goes on while a commit has the scene.
 
@@ -15,6 +17,16 @@ use ovrig_types::{
     SculptTarget, Status, Vec2,
 };
 use ovrig_viewport::ViewState;
+use std::time::{Duration, Instant};
+
+/// How long a frame lays samples for. A dab of 5,000 points along a surface
+/// is 2 to 3 ms, and a fast hand asks for four a frame: this holds those, so
+/// that only a hand faster still leaves some for later.
+const LAYING: Duration = Duration::from_millis(8);
+
+// For a test: no time at all, which is a sample a frame.
+#[cfg(test)]
+thread_local!(pub static HURRIED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
 
 /// A mesh in a tool's hand.
 #[derive(Debug, Default)]
@@ -27,6 +39,8 @@ pub struct MeshInHand {
     stroking: bool,
     /// What the stroke has yet to lay down.
     samples: Vec<BrushSample>,
+    /// What the frame's samples changed.
+    changed: (Vec<u32>, Vec<f32>),
     /// The newest sample's time: the brushes' clock does not go back.
     clock: f64,
 }
@@ -175,15 +189,61 @@ impl MeshInHand {
     /// Lays down what was put since it last did. `None` when that is
     /// nothing.
     pub fn lay(&mut self) -> Result<Option<SculptChange<'_>>> {
+        self.lay_for(Duration::MAX)
+    }
+
+    /// Lays down what was put for as long as a frame can wait, and leaves
+    /// the rest ([`MeshInHand::laying`]) to the next. A point that changed
+    /// twice is there twice, the newest last. The tool has the frames go on
+    /// once the pen is up, or its end lays all that is left at once.
+    pub fn lay_some(&mut self) -> Result<Option<SculptChange<'_>>> {
+        #[cfg(test)]
+        if HURRIED.get() {
+            return self.lay_for(Duration::ZERO);
+        }
+        self.lay_for(LAYING)
+    }
+
+    /// Whether the stroke has samples that are yet to be laid.
+    pub fn laying(&self) -> bool {
+        !self.samples.is_empty()
+    }
+
+    fn lay_for(&mut self, time: Duration) -> Result<Option<SculptChange<'_>>> {
         if !self.stroking || self.samples.is_empty() {
             return Ok(None);
         }
         let samples = std::mem::take(&mut self.samples);
-        self.wait()?.dab(&samples).map(Some)
+        let mut changed = std::mem::take(&mut self.changed);
+        changed.0.clear();
+        changed.1.clear();
+        let sculpt = self.wait()?;
+        let began = Instant::now();
+        // The first says what one costs, and then as many go together as fit.
+        let (mut laid, mut next) = (0, 1);
+        while laid < samples.len() && next > 0 {
+            let change = sculpt.dab(&samples[laid..laid + next])?;
+            changed.0.extend_from_slice(change.points);
+            changed.1.extend_from_slice(change.values);
+            laid += next;
+            let spent = began.elapsed();
+            let each = spent.as_secs_f64() / laid as f64;
+            let left = time.saturating_sub(spent).as_secs_f64();
+            next = ((left / each.max(1e-9)) as usize).min(samples.len() - laid);
+        }
+        self.samples = samples;
+        self.samples.drain(..laid);
+        self.changed = changed;
+        Ok(Some(SculptChange {
+            points: &self.changed.0,
+            values: &self.changed.1,
+        }))
     }
 
-    /// Ends the stroke, everything put having been laid.
+    /// Ends the stroke, once everything put has been laid. The change is all
+    /// the stroke made.
     pub fn end(&mut self) -> Result<(SculptStroke, SculptChange<'_>)> {
+        self.lay_for(Duration::MAX)?;
         self.stroking = false;
         // What becomes of it is the stage's to say, once it is there.
         self.behind = true;
@@ -210,5 +270,69 @@ pub fn sample(view: &ViewState, hit: &SculptHit, pressure: f32, time: f64) -> Br
         pressure,
         time,
         ..BrushSample::default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ovrig_core::{Command, Transaction};
+    use ovrig_scene::NullScene;
+    use ovrig_types::BrushKind;
+
+    #[test]
+    fn what_a_frame_has_no_time_for_goes_on_in_the_next_and_changes_nothing() {
+        let mut scene = NullScene::new();
+        let mesh = scene.path_id("/Model/Body").unwrap();
+        scene
+            .apply(&Transaction {
+                label: "Add skin".into(),
+                commands: vec![Command::AddOperator {
+                    path: "/Rig/Deform/joints".into(),
+                    type_name: "RigExecSkinMover".into(),
+                    mesh,
+                    after: None,
+                }],
+            })
+            .unwrap();
+        let mover = scene.path_id("/Rig/Deform/joints").unwrap();
+        let session = Session::new(scene.time_range());
+        let mut take = || {
+            let mut hand = MeshInHand::default();
+            let influence = 0;
+            let target = SculptTarget::Influence { mover, influence };
+            hand.aim(&mut scene, &session, Some(target));
+            let brush = Brush::new(BrushKind::Average, 2.0);
+            hand.begin(&brush).unwrap();
+            for n in 0..9 {
+                hand.put(BrushSample {
+                    position: [f64::from(n) * 0.75, 0.0, 0.0],
+                    pressure: 1.0,
+                    time: f64::from(n) * 0.01,
+                    ..BrushSample::default()
+                });
+            }
+            hand
+        };
+        let mut whole = take();
+        whole.lay_for(Duration::MAX).unwrap().unwrap();
+        assert!(whole.samples.is_empty());
+        let mut slow = take();
+        for left in [8, 7, 6] {
+            slow.lay_for(Duration::ZERO).unwrap().unwrap();
+            assert!(slow.laying());
+            assert_eq!(slow.samples.len(), left, "one at least, in order");
+        }
+        // The end lays the rest, and it is the same stroke.
+        let (whole, slow) = (whole.end().unwrap().0, slow.end().unwrap().0);
+        assert_eq!(whole.points, slow.points);
+        assert_eq!((whole.after, whole.rows), (slow.after, slow.rows));
+        // One dropped with samples left leaves nothing.
+        let mut dropped = take();
+        let before = dropped.wait().unwrap().values().to_vec();
+        dropped.lay_for(Duration::ZERO).unwrap();
+        dropped.cancel().unwrap();
+        assert!(dropped.samples.is_empty());
+        assert_eq!(dropped.wait().unwrap().values(), before);
     }
 }
