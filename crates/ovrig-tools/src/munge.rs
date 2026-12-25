@@ -164,6 +164,8 @@ struct Munge {
     parts: Parts,
     typing: Option<Typing>,
     sculpt: Option<Sculpt>,
+    /// The mesh put away last, which may still be shown ahead of the stage.
+    left: Option<PathId>,
     clock: Option<f64>,
     /// The hand on it: where, what it is and how it presses.
     hand: Option<(Vec2, PointerDevice, f32)>,
@@ -203,6 +205,7 @@ impl Default for Munge {
             parts: Vec::new(),
             typing: None,
             sculpt: None,
+            left: None,
             clock: None,
             hand: None,
             firm: None,
@@ -273,10 +276,10 @@ impl Munge {
     }
 
     fn close_pad(&mut self, session: &mut Session) {
-        if let Some(sculpt) = &mut self.sculpt {
+        if let Some(mut sculpt) = self.sculpt.take() {
             sculpt.cancel(session);
+            self.left = Some(sculpt.mesh);
         }
-        self.sculpt = None;
         self.pad = None;
         self.focus = None;
         self.typing = None;
@@ -1675,7 +1678,9 @@ impl Munge {
         let Some(sculpt) = &mut self.sculpt else {
             // One put away with its last stroke still on the way there.
             if !ctx.session.unsettled() {
-                ctx.session.live.points = None;
+                if let Some(mesh) = self.left.take() {
+                    ctx.session.live.points.take_if(|live| live.mesh == mesh);
+                }
             }
             return;
         };
