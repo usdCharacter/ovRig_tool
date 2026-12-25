@@ -169,10 +169,17 @@ impl Sculpt {
             }
             if seen != Some(now) {
                 if let Some(of) = &mut self.of {
-                    match find(ctx, of.mover, of.shape.prim) {
-                        Some(shape) => of.shape = shape,
-                        None => return Ok(false),
+                    // Every shape there is takes far longer to read than the
+                    // ones that are on.
+                    if seen.is_some_and(|seen| seen.0[1] != now.0[1]) {
+                        match find(ctx, of.mover, of.shape.prim) {
+                            Some(shape) => of.shape = shape,
+                            None => return Ok(false),
+                        }
                     }
+                    let on = ctx.scene.firing(self.mesh, &[]);
+                    let mine = on.iter().find(|on| on.shape == of.shape.prim);
+                    of.shape.weight = mine.map_or(0.0, |on| on.weight);
                 }
                 self.world = ctx.scene.prim_world(self.mesh, &[]).unwrap_or(IDENTITY);
             }
