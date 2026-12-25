@@ -2707,20 +2707,28 @@ FindPoseWay(ovrig_scene &scene, const SdfPath &pose, float amount,
         if (scene.dirty) {
             scene.Evaluate();
         }
-        const rigExec::RigExecPoseGoal goal =
-            rigExec::RigExecReadPoseGoal(scene.stage, pose);
-        rigExec::RigExecSculptPose at{UsdTimeCode(scene.time), {}};
-        for (const auto &held : rig->standing) {
-            const auto same = [&](const rigExec::RigExecControlValue &one) {
-                return one.property == held.first;
-            };
-            if (std::none_of(goal.values.begin(), goal.values.end(), same)) {
-                at.overrides.push_back(held);
+        // What is held but for the pose's own controls, which `list` has.
+        const auto around = [&](const auto &list, const auto &property) {
+            rigExec::RigExecSculptPose at{UsdTimeCode(scene.time), {}};
+            for (const auto &held : rig->standing) {
+                if (std::none_of(list.begin(), list.end(),
+                                 [&](const auto &one) {
+                                     return property(one) == held.first;
+                                 })) {
+                    at.overrides.push_back(held);
+                }
             }
-        }
+            return at;
+        };
         if (way.pose != pose || way.edits != *scene.stageEdits ||
-            !ovrig::SamePose(way.at, at)) {
+            !ovrig::SamePose(way.at, around(way.to, [](const auto &one) {
+                return one.first;
+            }))) {
             way = {};
+            const rigExec::RigExecPoseGoal goal =
+                rigExec::RigExecReadPoseGoal(scene.stage, pose);
+            rigExec::RigExecSculptPose at = around(
+                goal.values, [](const auto &one) { return one.property; });
             std::vector<std::pair<SdfPath, double>> given;
             std::vector<double> from;
             for (const rigExec::RigExecControlValue &one : goal.values) {

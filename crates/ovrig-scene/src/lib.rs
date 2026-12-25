@@ -857,8 +857,10 @@ pub trait Scene {
     /// The controls `amount` of the way, 0 to 1, from where they are with
     /// nothing held to a `RigExecPose`, for [`Scene::set_overrides`] to show
     /// (`ovrig_scene_pose_goal`). The first question about a pose evaluates
-    /// the rig a few times, to find where the pose is really reached; the
-    /// next ones do not.
+    /// the rig a few times, to find where the pose is really reached, so
+    /// have [`Switch::FindPose`] ask it away from the thread that draws. The
+    /// next ones do not, until the stage, the time or an override of
+    /// anything but the pose's controls changes.
     fn pose_goal(&mut self, pose: PathId, amount: f64) -> Result<PoseGoal> {
         let _ = (pose, amount);
         Err(Error::new(Status::Unavailable, "this scene has no poses"))
@@ -1153,6 +1155,11 @@ pub fn land(scene: &mut dyn Scene, commits: Vec<Commit>, stop: &dyn Fn() -> bool
                     Switch::ResetDeformers => scene.reset_deformers(),
                     Switch::Mute(layer, muted) => scene.set_layer_muted(*layer, *muted),
                     Switch::Controls(scope, shown) => scene.set_controls_visible(*scope, *shown),
+                    Switch::FindPose(pose) => {
+                        // Refused again, with the reason, when it is asked for.
+                        let _ = scene.pose_goal(*pose, 1.0);
+                        Ok(())
+                    }
                 },
             });
             Landed {
@@ -7490,6 +7497,13 @@ mod tests {
         assert_eq!(scene.shapes(mover), std::slice::from_ref(&bulge));
         // To a pose, as a preview and authored.
         let pose = bulge.driver.unwrap();
+        let mut session = Session::new(TimeRange::default());
+        session.switch("Find pose", Switch::FindPose(pose));
+        land_here(&mut scene, &mut session).unwrap();
+        assert_eq!(
+            (session.switches(), session.history.undo_depth()),
+            (&[][..], 0)
+        );
         let goal = scene.pose_goal(pose, 0.5).unwrap();
         assert_eq!((goal.values[0].1, goal.weight), (1.0, 1.0));
         edit(&mut scene, ShapeEdit::GoToPose { pose, amount: 1.0 });
