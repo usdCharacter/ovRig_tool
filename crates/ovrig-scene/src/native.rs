@@ -1608,7 +1608,7 @@ impl Drop for NativeSculpt {
     }
 }
 
-/// What a shape's standing is found through.
+/// What a shape's standing is found through, or its rig is made ready.
 struct NativeStanding(*mut sys::ovrig_standing_t);
 
 // SAFETY: it may be found on any thread, and shares with the mesh only what
@@ -1620,6 +1620,11 @@ impl NativeStanding {
         // SAFETY: the pointer is live until it is dropped. What comes of it
         // the mesh says.
         unsafe { sys::ovrig_standing_find(self.0) };
+    }
+
+    /// For a thread of its own to do.
+    fn finds(self) -> Box<dyn FnOnce() + Send> {
+        Box::new(move || self.find())
     }
 }
 
@@ -1682,11 +1687,7 @@ impl Sculpt for NativeSculpt {
         let mut raw = std::ptr::null_mut();
         // SAFETY: the mesh is live; raw outlives the call.
         let given = unsafe { sys::ovrig_sculpt_standing(self.raw, &mut raw) };
-        (given == 0).then(|| {
-            let standing = NativeStanding(raw);
-            let find: Box<dyn FnOnce() + Send> = Box::new(move || standing.find());
-            find
-        })
+        (given == 0).then(|| NativeStanding(raw).finds())
     }
 
     fn info(&self) -> SculptInfo {
@@ -3371,6 +3372,20 @@ impl Scene for NativeScene {
         .into_iter()
         .map(PathId)
         .collect()
+    }
+
+    fn shapes_ahead(&mut self, mesh: PathId) -> Option<Box<dyn FnOnce() + Send>> {
+        let mut raw = std::ptr::null_mut();
+        // SAFETY: a live scene; raw outlives the call.
+        let given = unsafe { sys::ovrig_scene_shapes_ahead(self.raw, mesh.0, &mut raw) };
+        (given == 0 && !raw.is_null()).then(|| NativeStanding(raw).finds())
+    }
+
+    fn shapes_done(&mut self) -> Option<Box<dyn FnOnce() + Send>> {
+        let mut raw = std::ptr::null_mut();
+        // SAFETY: a live scene; raw outlives the call.
+        let given = unsafe { sys::ovrig_scene_shapes_done(self.raw, &mut raw) };
+        (given == 0 && !raw.is_null()).then(|| NativeStanding(raw).finds())
     }
 
     fn shapes(&mut self, mover: PathId) -> Vec<Shape> {

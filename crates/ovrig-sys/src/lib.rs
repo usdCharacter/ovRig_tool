@@ -2639,6 +2639,15 @@ extern "C" {
         scene: *mut ovrig_scene_t,
         out_result: *mut ovrig_sculpt_result_t,
     ) -> ovrig_status_t;
+    pub fn ovrig_scene_shapes_ahead(
+        scene: *mut ovrig_scene_t,
+        mesh: ovrig_path_id_t,
+        out_standing: *mut *mut ovrig_standing_t,
+    ) -> ovrig_status_t;
+    pub fn ovrig_scene_shapes_done(
+        scene: *mut ovrig_scene_t,
+        out_standing: *mut *mut ovrig_standing_t,
+    ) -> ovrig_status_t;
     pub fn ovrig_scene_shape_movers(
         scene: *mut ovrig_scene_t,
         mesh: ovrig_path_id_t,

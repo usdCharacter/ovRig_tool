@@ -36,6 +36,7 @@ struct Private {
 struct Closing {
     std::mutex mutex;
     std::vector<std::unique_ptr<rigExec::RigExecPosedShape>> shapes;
+    std::vector<std::shared_ptr<rigExec::RigExecSculptSession>> sessions;
 };
 
 Closing &
@@ -62,17 +63,73 @@ CloseShapes()
 {
     const LayerLock lock;
     const Private here;
+    std::vector<std::shared_ptr<rigExec::RigExecSculptSession>> sessions;
     std::vector<std::unique_ptr<rigExec::RigExecPosedShape>> shapes;
     {
         const std::lock_guard<std::mutex> held(ToClose().mutex);
         shapes.swap(ToClose().shapes);
+        sessions.swap(ToClose().sessions);
     }
 }
 
-PosedSample::PosedSample(UsdStageRefPtr stage, SdfPath rig, SdfPath sample,
-                         std::shared_ptr<const std::atomic<uint64_t>> edits)
-    : _stage(std::move(stage)), _rig(std::move(rig)),
-      _sample(std::move(sample)), _edits(std::move(edits))
+RigSession::RigSession(UsdStageRefPtr stage, SdfPath rig,
+                       std::shared_ptr<const std::atomic<uint64_t>> edits)
+    : _stage(std::move(stage)), _rig(std::move(rig)), _edits(std::move(edits))
+{
+}
+
+RigSession::~RigSession()
+{
+    if (_session) {
+        const std::lock_guard<std::mutex> held(ToClose().mutex);
+        ToClose().sessions.push_back(std::move(_session));
+    }
+}
+
+const std::shared_ptr<rigExec::RigExecSculptSession> &
+RigSession::Open(std::string *why)
+{
+    const uint64_t now = Edits();
+    if (!_session && _seen != now) {
+        try {
+            _session =
+                rigExec::RigExecSculptSession::Open(_stage, _rig, &_why);
+        } catch (const std::exception &error) {
+            _why = error.what();
+        }
+        _seen = now;
+    }
+    if (!_session) {
+        *why = _why;
+    }
+    return _session;
+}
+
+void
+RigSession::Warm()
+{
+    const LayerLock lock;
+    CloseShapes();
+    const Private here;
+    const uint64_t now = Edits();
+    if (_seen == now) {
+        return;
+    }
+    std::string why;
+    if (!_session) {
+        Open(&why);
+        return;
+    }
+    try {
+        // A rig that does not evaluate says so where a shape is measured.
+        _session->Prepare(&why);
+    } catch (const std::exception &) {
+    }
+    _seen = now;
+}
+
+PosedSample::PosedSample(std::shared_ptr<RigSession> rig, SdfPath sample)
+    : _rig(std::move(rig)), _sample(std::move(sample))
 {
 }
 
@@ -89,8 +146,11 @@ PosedSample::_Measure(const rigExec::RigExecSculptPose &pose, std::string *why)
 {
     try {
         if (!_shape) {
-            _shape =
-                rigExec::RigExecPosedShape::Open(_stage, _rig, _sample, why);
+            const auto &session = _rig->Open(why);
+            if (session) {
+                _shape =
+                    rigExec::RigExecPosedShape::Open(session, _sample, why);
+            }
             if (!_shape) {
                 return false;
             }
@@ -111,22 +171,20 @@ PosedSample::Stand(const rigExec::RigExecSculptPose &pose, std::string *why)
     const LayerLock lock;
     CloseShapes();
     const Private here;
-    const uint64_t now = _edits->load();
+    const uint64_t now = _rig->Edits();
     if (_measured.ok && SamePose(pose, _pose)) {
         if (now == _at || _shape->Update()) {
             _at = now;
+            _rig->Saw(now);
             return true;
         }
     }
     _measured = {};
-    const bool kept = bool(_shape);
-    bool stands = _Measure(pose, why);
-    if (!stands && kept && now != _at) {
-        // It was opened on another rig than there is by now.
-        _shape.reset();
-        stands = _Measure(pose, why);
-    }
+    const bool stands = _Measure(pose, why);
     _at = now;
+    if (stands) {
+        _rig->Saw(now);
+    }
     return stands;
 }
 

@@ -486,6 +486,12 @@ questions! {
     fn sculpt_sync(&mut self, sculpt: &mut dyn Sculpt) -> Result<SculptNews> {
         self.scene.sculpt_sync(sculpt)
     }
+    fn shapes_ahead(&mut self, mesh: PathId) -> Option<Box<dyn FnOnce() + Send>> {
+        self.scene.shapes_ahead(mesh)
+    }
+    fn shapes_done(&mut self) -> Option<Box<dyn FnOnce() + Send>> {
+        self.scene.shapes_done()
+    }
     fn sculpt_result(&mut self) -> Option<SculptResult> {
         self.scene.sculpt_result()
     }

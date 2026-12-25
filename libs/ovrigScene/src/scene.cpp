@@ -858,6 +858,8 @@ struct ovrig_scene : public TfWeakBase {
         SdfPath rig, sample;
         rigExec::RigExecSculptPose pose;
     };
+    // Of the rig last sculpted: one is as large as the rig itself.
+    std::shared_ptr<ovrig::RigSession> rigSession;
     std::shared_ptr<ovrig::PosedSample> posedSample;
     std::shared_ptr<const ovrig::SculptPose> sculptPose;
     // Its mesh in that pose without the shape, and the stageEdits it was
@@ -2814,6 +2816,17 @@ FindPoseWay(ovrig_scene &scene, const SdfPath &pose, float amount,
     return OVRIG_OK;
 }
 
+// What a rig's shapes are sculpted on, in place of any other rig's.
+const std::shared_ptr<ovrig::RigSession> &
+SessionOf(ovrig_scene &scene, const SdfPath &rig)
+{
+    if (!scene.rigSession || scene.rigSession->Rig() != rig) {
+        scene.rigSession = std::make_shared<ovrig::RigSession>(
+            scene.stage, rig, scene.stageEdits);
+    }
+    return scene.rigSession;
+}
+
 // Every blend shape mover, a mesh's in the order they run.
 std::vector<ovrig_scene::ShapeMover> &
 ShapeMovers(ovrig_scene &scene)
@@ -3210,7 +3223,7 @@ ApplyShapeStroke(ovrig_scene &scene, const PendingOp &op,
     std::shared_ptr<ovrig::PosedSample> sample = scene.posedSample;
     if (!sample || sample->Sample() != op.arcTarget) {
         sample = std::make_shared<ovrig::PosedSample>(
-            scene.stage, stood.rig, stood.sample, scene.stageEdits);
+            SessionOf(scene, stood.rig), stood.sample);
     }
     std::string why;
     if (!sample->Stand(stood.pose, &why)) {
@@ -4892,6 +4905,8 @@ ovrig_scene_close(ovrig_scene_t *scene)
         TfNotice::Revoke(owned->layersKey);
         const ovrig::LayerLock lock;
         ovrig::LeaveLive(owned->stage, owned->live);
+        owned.reset();
+        ovrig::CloseShapes(); // its private stage among them
     }
 }
 
@@ -8282,7 +8297,7 @@ PoseOf(ovrig_scene &scene, const Rig &rig, const SdfPath &sample)
 {
     if (!scene.posedSample || scene.posedSample->Sample() != sample) {
         scene.posedSample = std::make_shared<ovrig::PosedSample>(
-            scene.stage, rig.path, sample, scene.stageEdits);
+            SessionOf(scene, rig.path), sample);
     }
     const rigExec::RigExecSculptPose pose{UsdTimeCode(scene.time),
                                           rig.standing};
@@ -8560,10 +8575,10 @@ ovrig_scene_set_layer_muted(ovrig_scene_t *scene, uint32_t layer_index,
     if (muted == entry->info.muted) {
         return OVRIG_OK;
     }
-    // Closing a layer is an edit of it, and a private stage goes on with
-    // the layers it was opened over.
+    // Closing a layer is an edit of it, and the shape in hand is to be found
+    // in the pose anew.
     const ovrig::LayerLock lock;
-    scene->posedSample.reset();
+    scene->sculptPose.reset();
     if (muted) {
         std::vector<SdfLayerRefPtr> held;
         const auto &tree = scene->layerTree;
@@ -9456,6 +9471,54 @@ ovrig_scene_shape_movers(ovrig_scene_t *scene, ovrig_path_id_t mesh,
             ++*out_count;
         }
     }
+    return OVRIG_OK;
+}
+
+ovrig_status_t
+ovrig_scene_shapes_ahead(ovrig_scene_t *scene, ovrig_path_id_t mesh,
+                         ovrig_standing_t **out_standing)
+{
+    const char *const call = "ovrig_scene_shapes_ahead";
+    SdfPath path;
+    if (const ovrig_status_t s = NeedPath(scene, mesh, &path, call)) {
+        return s;
+    }
+    if (!out_standing) {
+        return Fail(OVRIG_INVALID_ARGUMENT, std::string(call) + ": null");
+    }
+    *out_standing = nullptr;
+    for (const ovrig_scene::ShapeMover &one : ShapeMovers(*scene)) {
+        if (one.mesh == path) {
+            const std::shared_ptr<ovrig::RigSession> &session =
+                SessionOf(*scene, one.rig);
+            if (session->Due()) {
+                *out_standing = ovrig::StandingAhead(session);
+            }
+            break;
+        }
+    }
+    return OVRIG_OK;
+}
+
+ovrig_status_t
+ovrig_scene_shapes_done(ovrig_scene_t *scene, ovrig_standing_t **out_standing)
+{
+    if (!scene || !out_standing) {
+        return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_scene_shapes_done: null");
+    }
+    *out_standing = nullptr;
+    const auto &sample = scene->posedSample;
+    const auto &pose = scene->sculptPose;
+    // Whoever else has one of them is a mesh in hand or at work on it.
+    if (!scene->rigSession || pose.use_count() > 1 ||
+        sample.use_count() > 1 + long(pose && pose->sample == sample) ||
+        scene->rigSession.use_count() > 1 + long(sample != nullptr)) {
+        return OVRIG_OK;
+    }
+    scene->sculptPose.reset();
+    scene->posedSample.reset();
+    scene->rigSession.reset();
+    *out_standing = ovrig::StandingAhead(nullptr);
     return OVRIG_OK;
 }
 

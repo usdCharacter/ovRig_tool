@@ -276,7 +276,6 @@ At(double x, double y, double z)
     return sample;
 }
 
-// An object that is ready, prepared on a thread of its own.
 // How a shape stands in the pose, as a worker finds it.
 void
 FindStanding(ovrig_sculpt_t *sculpt)
@@ -288,6 +287,36 @@ FindStanding(ovrig_sculpt_t *sculpt)
     }
 }
 
+// Has a mesh's shapes ready on a thread of its own. False with nothing to do.
+bool
+ReadyAhead(ovrig_scene_t *scene, ovrig_path_id_t mesh)
+{
+    ovrig_standing_t *standing = nullptr;
+    if (ovrig_scene_shapes_ahead(scene, mesh, &standing) != OVRIG_OK ||
+        !standing) {
+        return false;
+    }
+    std::thread([standing] {
+        ovrig_standing_find(standing);
+        ovrig_standing_close(standing);
+    }).join();
+    return true;
+}
+
+// Lets go of what that made. False with nothing to let go of.
+bool
+DoneWithShapes(ovrig_scene_t *scene)
+{
+    ovrig_standing_t *standing = nullptr;
+    if (ovrig_scene_shapes_done(scene, &standing) != OVRIG_OK || !standing) {
+        return false;
+    }
+    ovrig_standing_find(standing);
+    ovrig_standing_close(standing);
+    return true;
+}
+
+// An object that is ready, prepared on a thread of its own.
 ovrig_sculpt_t *
 Ready(ovrig_scene_t *scene, const ovrig_sculpt_desc_t &desc)
 {
@@ -963,6 +992,12 @@ CheckShapes(const std::string &file)
               n == 1 && firing[0].shape == bump,
           "and one of them moves the first point");
 
+    Check(!ReadyAhead(scene, bend) && ReadyAhead(scene, mesh) &&
+              !ReadyAhead(scene, mesh),
+          "its rig is made ready for them ahead of time, once");
+    Check(DoneWithShapes(scene) && !DoneWithShapes(scene) &&
+              ReadyAhead(scene, mesh),
+          "and again once it was let go of");
     const ovrig_sculpt_desc_t desc = Target(OVRIG_SCULPT_SHAPE, mesh, full);
     ovrig_sculpt_t *sculpt = Ready(scene, desc);
     ovrig_sculpt_state_t state = OVRIG_SCULPT_PREPARING;
@@ -986,6 +1021,8 @@ CheckShapes(const std::string &file)
     Check(result.touched == stroke.count && result.max_error < 1e-3 &&
               result.unreached_count == 0 && result.reason.size == 0,
           "every point of it");
+    Check(ReadyAhead(scene, mesh) && !ReadyAhead(scene, mesh),
+          "and is taken in for the next");
     uint32_t changed = 0;
     Check(ovrig_scene_sculpt_sync(scene, sculpt, &changed) == OVRIG_OK &&
               Apart(Values(sculpt), made) < 1e-3,
@@ -1105,8 +1142,53 @@ CheckShapes(const std::string &file)
     ovrig_scene_undo(scene);
     Check(Land(scene, stroke) == OVRIG_OK,
           "and lands once the shape is there again");
+    Check(!DoneWithShapes(scene), "a mesh in hand keeps its rig");
     ovrig_scene_close(scene);
     ovrig_sculpt_close(sculpt);
+}
+
+// A shape in hand goes by the layers that are composed: `file` has `half` over
+// the strip, with a weight of its own for a shape.
+void
+CheckShapeUnderMute(const std::string &file, const std::string &half)
+{
+    ovrig_scene_t *scene = Open(file);
+    if (!scene) {
+        Check(false, "the strip opens under a layer");
+        return;
+    }
+    const ovrig_sculpt_desc_t desc =
+        Target(OVRIG_SCULPT_SHAPE, Id(scene, "/Asset/Strip"),
+               Id(scene, "/Asset/Rig/Shapes/Bump/Full"));
+    ovrig_sculpt_t *sculpt = Ready(scene, desc);
+    const auto effect = [&] {
+        uint32_t changed = 0;
+        if (ovrig_scene_sculpt_sync(scene, sculpt, &changed) ==
+            OVRIG_NOT_FOUND) { // to be opened anew
+            ovrig_sculpt_close(sculpt);
+            sculpt = Ready(scene, desc);
+        }
+        ovrig_sculpt_pose_t pose;
+        return ovrig_sculpt_pose(sculpt, &pose) == OVRIG_OK ? pose.effect
+                                                            : 0.0f;
+    };
+    Check(Near(effect(), 0.25), "a shape has the weight of the layer over it");
+    ovrig_layer_info_t layers[8];
+    uint32_t n = 0, over = 0;
+    ovrig_scene_layers(scene, layers, 8, &n);
+    while (over < n && std::string(layers[over].identifier.data,
+                                   layers[over].identifier.size)
+                               .find(half) == std::string::npos) {
+        ++over;
+    }
+    Check(ovrig_scene_set_layer_muted(scene, over, true) == OVRIG_OK &&
+              Near(effect(), 0.5),
+          "the one below with that muted");
+    Check(ovrig_scene_set_layer_muted(scene, over, false) == OVRIG_OK &&
+              Near(effect(), 0.25),
+          "and the first with it back");
+    ovrig_sculpt_close(sculpt);
+    ovrig_scene_close(scene);
 }
 
 // One edit of the shapes, and what came of it.
@@ -1522,6 +1604,15 @@ main(int argc, char **argv)
     const std::string strip = (folder / "strip.usda").u8string();
     std::ofstream(strip, std::ios::binary) << ShapeRig(41, 11);
     CheckShapes(strip);
+    std::ofstream(folder / "half.usda", std::ios::binary)
+        << "#usda 1.0\nover \"Asset\"\n{\nover \"Rig\"\n{\nover "
+           "\"Shapes\"\n{\nover \"Bump\"\n{\n    float inputs:weight = "
+           "0.25\n}\n}\n}\n}\n";
+    const std::string under = (folder / "under.usda").u8string();
+    std::ofstream(under, std::ios::binary)
+        << "#usda 1.0\n(\n    subLayers = [@./half.usda@, "
+           "@./strip.usda@]\n    upAxis = \"Y\"\n)\n";
+    CheckShapeUnderMute(under, "half.usda");
     CheckShapeEdits(strip);
     if (gFailures) {
         std::fprintf(stderr, "%d failure(s)\n", gFailures);

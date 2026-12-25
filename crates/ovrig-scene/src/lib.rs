@@ -24,6 +24,8 @@ use ovrig_types::{
     IDENTITY,
 };
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 #[cfg(feature = "native")]
 mod native;
@@ -848,6 +850,22 @@ pub trait Scene {
         self.shape_movers(mesh).first().copied()
     }
 
+    /// What there is to do for a mesh's shapes to be sculpted at once, seconds
+    /// of it the first time, on a thread of its own
+    /// (`ovrig_scene_shapes_ahead`). Edits wait for as long. `None` for
+    /// nothing, which is cheap to be told.
+    fn shapes_ahead(&mut self, mesh: PathId) -> Option<Box<dyn FnOnce() + Send>> {
+        let _ = mesh;
+        None
+    }
+
+    /// Lets go of what that keeps, and gives the freeing of it, for a thread
+    /// of its own (`ovrig_scene_shapes_done`). `None` while a mesh in hand
+    /// needs it and when there is nothing.
+    fn shapes_done(&mut self) -> Option<Box<dyn FnOnce() + Send>> {
+        None
+    }
+
     /// A blend shape mover's shapes, in its order (`ovrig_scene_shapes`),
     /// with their weights in the pose shown. Cheap to ask for each pose.
     fn shapes(&mut self, mover: PathId) -> Vec<Shape> {
@@ -1480,6 +1498,8 @@ pub struct NullScene {
     /// Shared with the meshes in hand, which see the same under a ray.
     mesh_under: null_sculpt::Under,
     sculpted: Option<SculptResult>,
+    /// What [`Scene::shapes_ahead`] gives has been done.
+    shapes_ready: Arc<AtomicBool>,
     shaped: Option<ShapeResult>,
     demo_shapes: HashMap<PathId, DemoShape>,
     /// What strokes have given a blend shape's sample, by point.
@@ -1841,6 +1861,7 @@ impl NullScene {
             drawn: None,
             mesh_under: Default::default(),
             sculpted: None,
+            shapes_ready: Arc::default(),
             shaped: None,
             demo_shapes: HashMap::new(),
             shape_moves: HashMap::new(),
@@ -4567,6 +4588,22 @@ impl Scene for NullScene {
             .filter(|d| d.mesh == mesh && d.type_name == "RigExecBlendShapeMover")
             .map(|d| d.mover)
             .collect()
+    }
+
+    /// It has nothing to compile, and says whether it was asked to.
+    fn shapes_ahead(&mut self, mesh: PathId) -> Option<Box<dyn FnOnce() + Send>> {
+        let ready = self.shapes_ready.clone();
+        if self.shape_mover(mesh).is_none() || ready.load(Ordering::Relaxed) {
+            return None;
+        }
+        Some(Box::new(move || ready.store(true, Ordering::Relaxed)))
+    }
+
+    fn shapes_done(&mut self) -> Option<Box<dyn FnOnce() + Send>> {
+        let ready = self.shapes_ready.clone();
+        (ready.load(Ordering::Relaxed)).then(|| -> Box<dyn FnOnce() + Send> {
+            Box::new(move || ready.store(false, Ordering::Relaxed))
+        })
     }
 
     /// The demo's: each has one sample, and is all on where nothing says

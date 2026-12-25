@@ -2,9 +2,10 @@
 // stage over the same layers answers how each point of the pose follows an
 // offset of the shape (rigExec/api/posedShape.h).
 //
-// Opening that stage compiles the rig and measuring a pose evaluates it four
-// times, so neither is for the thread that draws. The private stage reads the
-// layers a commit writes, which no two threads may do at once: whatever
+// Opening that stage compiles the rig, once for all its shapes, and measuring
+// a pose evaluates it four times, so neither is for the thread that draws. The
+// private stage reads the layers a commit writes, and hears of each write on
+// the thread that makes it, which no two threads may do at once: whatever
 // writes a layer holds a LayerLock for as long, and so does all of this.
 #ifndef OVRIG_SCENE_SHAPES_H
 #define OVRIG_SCENE_SHAPES_H
@@ -46,14 +47,61 @@ private:
 // nobody else.
 bool OnPrivateStage();
 
-// One sample, opened on a private stage once something asks. Its last owner
-// may be the thread that draws, which leaves the closing to the next that
-// works on one (CloseShapes).
-class PosedSample {
+// A rig's private stage, opened once something asks. The last owner of this
+// and of a PosedSample may be the thread that draws, which leaves the closing
+// to the next that works on one (CloseShapes).
+class RigSession {
 public:
     // `edits` counts what is written to the stage.
-    PosedSample(UsdStageRefPtr stage, SdfPath rig, SdfPath sample,
-                std::shared_ptr<const std::atomic<uint64_t>> edits);
+    RigSession(UsdStageRefPtr stage, SdfPath rig,
+               std::shared_ptr<const std::atomic<uint64_t>> edits);
+    ~RigSession();
+
+    // Whether Warm has something to do: the rig is not open, or the stage has
+    // been written to since. On any thread, without waiting.
+    bool Due() const
+    {
+        return _seen.load() != _edits->load();
+    }
+    // Opens it, or takes in what was written since, ahead of time.
+    void Warm();
+
+    // The rest is for whoever holds the LayerLock.
+    //
+    // The session, opened if it is not. Null with `why` when the rig does not
+    // compile, which is not tried again before an edit.
+    const std::shared_ptr<rigExec::RigExecSculptSession> &
+    Open(std::string *why);
+    // Takes note of the session having taken in the stage as it was at
+    // `edits`.
+    void Saw(uint64_t edits)
+    {
+        _seen = edits;
+    }
+    uint64_t Edits() const
+    {
+        return _edits->load();
+    }
+
+    const SdfPath &Rig() const
+    {
+        return _rig;
+    }
+
+private:
+    UsdStageRefPtr _stage;
+    SdfPath _rig;
+    std::shared_ptr<const std::atomic<uint64_t>> _edits;
+    std::shared_ptr<rigExec::RigExecSculptSession> _session;
+    std::string _why; // it did not open
+    // The edits it was opened, tried or brought up to date at.
+    std::atomic<uint64_t> _seen{0};
+};
+
+// One sample on its rig's session.
+class PosedSample {
+public:
+    PosedSample(std::shared_ptr<RigSession> rig, SdfPath sample);
     ~PosedSample();
 
     // Has the sample measured in `pose` as the stage now is. False with
@@ -81,9 +129,8 @@ public:
 private:
     bool _Measure(const rigExec::RigExecSculptPose &pose, std::string *why);
 
-    UsdStageRefPtr _stage;
-    SdfPath _rig, _sample;
-    std::shared_ptr<const std::atomic<uint64_t>> _edits;
+    std::shared_ptr<RigSession> _rig;
+    SdfPath _sample;
     std::unique_ptr<rigExec::RigExecPosedShape> _shape;
     rigExec::RigExecSculptPose _pose;
     rigExec::RigExecPosedMeasure _measured;
