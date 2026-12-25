@@ -102,6 +102,15 @@ pub trait Tool {
     /// it lets go of everything that was that stage's.
     fn stage_opened(&mut self) {}
 
+    /// The workspace has been left for one without this tool, so nothing the
+    /// tool holds ahead of the stage may stay: no drag, stroke or preview.
+    /// Asked once a frame until it returns that nothing is left; an edit on
+    /// its way to the stage can keep something up until it is there.
+    fn put_away(&mut self, ctx: &mut ToolContext<'_>) -> Result<bool> {
+        self.on_gesture(ctx, &Gesture::Cancel)?;
+        Ok(true)
+    }
+
     /// The tool's own wheel for a menu asked for here, in place of the
     /// workspace's: that of the brush it has in hand, on what the brush
     /// works on.

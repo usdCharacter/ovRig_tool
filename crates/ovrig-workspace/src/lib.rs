@@ -216,6 +216,9 @@ pub struct Host {
     workspaces: Vec<Workspace>,
     tools: Vec<Box<dyn Tool>>,
     index: MoverSpaceIndex,
+    /// The workspace last drawn, and the tools it left something of.
+    drawn: &'static str,
+    leaving: Vec<&'static str>,
 }
 
 impl Host {
@@ -238,6 +241,8 @@ impl Host {
             workspaces,
             tools,
             index: MoverSpaceIndex::build(scene),
+            drawn: "",
+            leaving: Vec::new(),
         })
     }
 
@@ -1063,6 +1068,21 @@ impl Host {
             scene,
             view: &view,
         };
+        // What the workspace before leaves is gone before this one is drawn.
+        if self.drawn != active.id {
+            let before = self.workspaces.iter().find(|w| w.id == self.drawn);
+            self.leaving
+                .extend(before.iter().flat_map(|w| w.tools.iter().copied()));
+            self.drawn = active.id;
+        }
+        self.leaving.retain(|id| !active.tools.contains(id));
+        for id in std::mem::take(&mut self.leaving) {
+            if let Some(tool) = self.tools.iter_mut().find(|t| t.info().id == id) {
+                if !tool.put_away(&mut ctx)? {
+                    self.leaving.push(id);
+                }
+            }
+        }
         for tool in self
             .tools
             .iter_mut()

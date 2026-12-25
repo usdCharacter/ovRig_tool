@@ -330,6 +330,8 @@ struct Studio {
     copied: Option<(String, Arc<ShapeDeltas>)>,
     /// An edit of shapes that is landing.
     making: Option<Making>,
+    /// Whose drags were left to another tool, until they end.
+    declined: Vec<PointerDevice>,
     /// A mesh put away whose last stroke may still be on its way.
     left: Option<PathId>,
     clock: Option<f64>,
@@ -642,9 +644,8 @@ impl Studio {
                 }
             }
             _ => {
-                self.work = Some(Work::Weights(Box::new(Paint::open(
-                    ctx, mover, mesh, want, view,
-                ))));
+                let paint = Paint::open(ctx, mover, mesh, want, view);
+                self.turn_to(Some(Work::Weights(Box::new(paint))));
                 self.mirror = false;
             }
         }
@@ -657,7 +658,8 @@ impl Studio {
         self.settle_down(ctx);
         let same = |s: &Sculpt| s.mesh == mesh && s.of.as_ref().map(|of| of.shape.prim) == shape;
         if !self.sculpt().is_some_and(same) {
-            self.work = Some(Work::Sculpt(Box::new(Sculpt::open(ctx, mesh, shape))));
+            let sculpt = Sculpt::open(ctx, mesh, shape);
+            self.turn_to(Some(Work::Sculpt(Box::new(sculpt))));
             self.mirror = false;
         }
         // The skin is seen as it is.
@@ -694,6 +696,30 @@ impl Studio {
         self.hold.held = [false; 3];
     }
 
+    /// Has something else in hand, or nothing. The mesh that was sculpted is
+    /// shown as it is held until its strokes have landed ([`Studio::let_go`]).
+    fn turn_to(&mut self, work: Option<Work>) -> Option<Work> {
+        if let Some(Work::Sculpt(sculpt)) = &self.work {
+            self.left = Some(sculpt.mesh);
+        }
+        std::mem::replace(&mut self.work, work)
+    }
+
+    /// Has the stage's own points shown again on a mesh that is no longer in
+    /// hand, once every stroke on it is there.
+    fn let_go(&mut self, ctx: &mut ToolContext<'_>) {
+        if ctx.session.unsettled() {
+            return;
+        }
+        let Some(mesh) = self.left.take() else {
+            return;
+        };
+        let stroking = self.work.as_ref().is_some_and(|w| w.pen().stroking());
+        if !(stroking && self.sculpt().is_some_and(|s| s.mesh == mesh)) {
+            sculpt::release(ctx.session, mesh);
+        }
+    }
+
     /// Puts the brush away.
     fn close(&mut self, ctx: &mut ToolContext<'_>) {
         self.settle_down(ctx);
@@ -703,10 +729,9 @@ impl Studio {
         self.dots.clear();
         self.contours = Contours::default();
         self.notice.clear();
-        self.last = match self.work.take() {
+        self.last = match self.turn_to(None) {
             Some(Work::Weights(paint)) => Some(Last::Skin(paint.mover, paint.mesh, paint.joint)),
             Some(Work::Sculpt(sculpt)) => {
-                self.left = Some(sculpt.mesh);
                 Some(Last::Mesh(sculpt.mesh, sculpt.of.map(|of| of.shape.prim)))
             }
             None => self.last,
@@ -1761,6 +1786,187 @@ enum Phase {
     Up { cancelled: bool },
 }
 
+impl Studio {
+    /// What the brush, its widgets and the camera's turn make of a gesture.
+    fn gesture(&mut self, ctx: &mut ToolContext<'_>, gesture: &Gesture) -> Result<bool> {
+        if !self.open() {
+            return Ok(false);
+        }
+        // The widgets', whatever else goes on.
+        let now = self.clock.unwrap_or(0.0);
+        match *gesture {
+            Gesture::Press {
+                contact,
+                position,
+                device,
+            } => {
+                let touch = Touch {
+                    contact: (device, contact),
+                    at: position,
+                    time: now,
+                };
+                self.pointer = None;
+                self.touched.retain(|t| t.contact != touch.contact);
+                self.touched.push(touch);
+                self.touch(ctx, touch, Phase::Down);
+                return Ok(true);
+            }
+            Gesture::Carry {
+                contact,
+                device,
+                ref point,
+            } => {
+                let touch = Touch {
+                    contact: (device, contact),
+                    at: point.position,
+                    time: now,
+                };
+                if let Some(last) = self.touched.iter_mut().find(|t| t.contact == touch.contact) {
+                    *last = touch;
+                }
+                self.touch(ctx, touch, Phase::Moved);
+                return Ok(true);
+            }
+            Gesture::Release {
+                contact,
+                device,
+                cancelled,
+            } => {
+                let of = (device, contact);
+                let last = self.touched.iter().position(|t| t.contact == of);
+                if let Some(last) = last.map(|n| self.touched.swap_remove(n)) {
+                    let touch = Touch { time: now, ..last };
+                    self.touch(ctx, touch, Phase::Up { cancelled });
+                }
+                return Ok(true);
+            }
+            _ => {}
+        }
+        if ctx.session.mesh_panel != INFO.id {
+            self.close(ctx);
+        }
+        if !self.open() || ctx.session.workspace != WORKSPACE {
+            return Ok(false);
+        }
+        match gesture {
+            Gesture::Hover { device, position } => {
+                self.pen_seen |= *device == PointerDevice::Pen;
+                // Nothing of this device is down that could be drawing.
+                if self.drag.is_some_and(|drag| drag.device() == *device) {
+                    self.drop_drag(ctx);
+                }
+                if self.drag.is_none() {
+                    self.hover(ctx, *position);
+                }
+                Ok(false)
+            }
+            Gesture::Tap {
+                device, position, ..
+            } => {
+                self.pen_seen |= *device == PointerDevice::Pen;
+                if !self.free(ctx, *position) {
+                    // Between the widgets: nothing, and nothing behind them.
+                    return Ok(self.mine(ctx.view.rect, *position));
+                }
+                if self.picking() {
+                    return Ok(self.pick(ctx, *position));
+                }
+                if !self.draws(*device) {
+                    return Ok(true);
+                }
+                self.drop_drag(ctx);
+                let point = Studio::tapped(*position);
+                if !self.begin_stroke(ctx, *device, &point)? {
+                    return Ok(false);
+                }
+                if let Some(Drag::Stroke(_, meaning)) = self.drag.take() {
+                    self.end_stroke(ctx, meaning)?;
+                }
+                Ok(true)
+            }
+            Gesture::DragBegin {
+                device,
+                point,
+                buttons,
+                ..
+            } => {
+                self.pen_seen |= *device == PointerDevice::Pen;
+                let at = point.position;
+                if !self.free(ctx, at) {
+                    return Ok(self.mine(ctx.view.rect, at));
+                }
+                if buttons.tertiary || ctx.session.over_handle {
+                    return Ok(false);
+                }
+                if self.drag.is_some_and(|drag| drag.device() != *device) {
+                    // Another hand is drawing.
+                    return Ok(true);
+                }
+                self.drop_drag(ctx);
+                if self.draws(*device) {
+                    if self.picking() {
+                        if self.joint_under(ctx, at).is_some() {
+                            self.drag = Some(Drag::Pick(*device));
+                            // A button held through this was held.
+                            self.bead.stroke_began();
+                            self.pointer = Some(at);
+                            self.light(ctx, at);
+                            return Ok(true);
+                        }
+                    } else if self.begin_stroke(ctx, *device, point)? {
+                        return Ok(true);
+                    }
+                }
+                self.drag = Some(Drag::Orbit(*device, at));
+                self.pointer = None;
+                Ok(true)
+            }
+            Gesture::Drag { device, point } | Gesture::DragEnd { device, point } => {
+                let ends = matches!(gesture, Gesture::DragEnd { .. });
+                let at = point.position;
+                match self.drag {
+                    Some(drag) if drag.device() != *device => return Ok(true),
+                    Some(Drag::Stroke(..)) => {
+                        self.pointer = Some(at);
+                        if let Some(work) = self.work.as_mut().filter(|_| !ends) {
+                            // A pen that has lifted presses with nothing.
+                            let press = pressed(*device, point.pressure);
+                            work.pen_mut().carry(ctx, at, press, point.time);
+                        }
+                    }
+                    Some(Drag::Pick(_)) => {
+                        self.pointer = Some(at);
+                        self.light(ctx, at);
+                    }
+                    Some(Drag::Orbit(device, last)) => {
+                        ctx.session.turn = ctx.session.turn + (at - last);
+                        self.drag = Some(Drag::Orbit(device, at));
+                    }
+                    // A stroke that was refused or taken back: the hand is
+                    // still down, and does nothing more.
+                    None => return Ok(true),
+                }
+                if !ends {
+                    return Ok(true);
+                }
+                match self.drag.take() {
+                    Some(Drag::Stroke(_, meaning)) => self.end_stroke(ctx, meaning)?,
+                    Some(Drag::Pick(_)) => {
+                        self.pick(ctx, at);
+                    }
+                    _ => {}
+                }
+                if *device == PointerDevice::Touch {
+                    self.pointer = None;
+                }
+                Ok(true)
+            }
+            Gesture::Cancel => Ok(self.drop_drag(ctx)),
+            _ => Ok(false),
+        }
+    }
+}
+
 impl Tool for Studio {
     fn info(&self) -> &ToolInfo {
         &INFO
@@ -1957,181 +2163,36 @@ impl Tool for Studio {
     }
 
     fn on_gesture(&mut self, ctx: &mut ToolContext<'_>, gesture: &Gesture) -> Result<bool> {
-        if !self.open() {
-            return Ok(false);
-        }
-        // The widgets', whatever else goes on.
-        let now = self.clock.unwrap_or(0.0);
-        match *gesture {
-            Gesture::Press {
-                contact,
-                position,
-                device,
-            } => {
-                let touch = Touch {
-                    contact: (device, contact),
-                    at: position,
-                    time: now,
-                };
-                self.pointer = None;
-                self.touched.retain(|t| t.contact != touch.contact);
-                self.touched.push(touch);
-                self.touch(ctx, touch, Phase::Down);
-                return Ok(true);
-            }
-            Gesture::Carry {
-                contact,
-                device,
-                ref point,
-            } => {
-                let touch = Touch {
-                    contact: (device, contact),
-                    at: point.position,
-                    time: now,
-                };
-                if let Some(last) = self.touched.iter_mut().find(|t| t.contact == touch.contact) {
-                    *last = touch;
+        // A drag this left to another is that one's until it ends.
+        if let Gesture::Drag { device, .. } | Gesture::DragEnd { device, .. } = gesture {
+            if let Some(n) = self.declined.iter().position(|d| d == device) {
+                if matches!(gesture, Gesture::DragEnd { .. }) {
+                    self.declined.swap_remove(n);
                 }
-                self.touch(ctx, touch, Phase::Moved);
-                return Ok(true);
+                return Ok(false);
             }
-            Gesture::Release {
-                contact,
-                device,
-                cancelled,
-            } => {
-                let of = (device, contact);
-                let last = self.touched.iter().position(|t| t.contact == of);
-                if let Some(last) = last.map(|n| self.touched.swap_remove(n)) {
-                    let touch = Touch { time: now, ..last };
-                    self.touch(ctx, touch, Phase::Up { cancelled });
-                }
-                return Ok(true);
-            }
-            _ => {}
         }
-        if ctx.session.mesh_panel != INFO.id {
+        let taken = self.gesture(ctx, gesture)?;
+        if let Gesture::DragBegin { device, .. } = gesture {
+            self.declined.retain(|d| d != device);
+            if !taken {
+                self.declined.push(*device);
+            }
+        }
+        Ok(taken)
+    }
+
+    /// The tool is put away with its workspace: nothing it held ahead of the
+    /// stage stays.
+    fn put_away(&mut self, ctx: &mut ToolContext<'_>) -> Result<bool> {
+        if self.open() {
             self.close(ctx);
         }
-        if !self.open() || ctx.session.workspace != WORKSPACE {
-            return Ok(false);
-        }
-        match gesture {
-            Gesture::Hover { device, position } => {
-                self.pen_seen |= *device == PointerDevice::Pen;
-                // Nothing of this device is down that could be drawing.
-                if self.drag.is_some_and(|drag| drag.device() == *device) {
-                    self.drop_drag(ctx);
-                }
-                if self.drag.is_none() {
-                    self.hover(ctx, *position);
-                }
-                Ok(false)
-            }
-            Gesture::Tap {
-                device, position, ..
-            } => {
-                self.pen_seen |= *device == PointerDevice::Pen;
-                if !self.free(ctx, *position) {
-                    // Between the widgets: nothing, and nothing behind them.
-                    return Ok(self.mine(ctx.view.rect, *position));
-                }
-                if self.picking() {
-                    return Ok(self.pick(ctx, *position));
-                }
-                if !self.draws(*device) {
-                    return Ok(true);
-                }
-                self.drop_drag(ctx);
-                let point = Studio::tapped(*position);
-                if !self.begin_stroke(ctx, *device, &point)? {
-                    return Ok(false);
-                }
-                if let Some(Drag::Stroke(_, meaning)) = self.drag.take() {
-                    self.end_stroke(ctx, meaning)?;
-                }
-                Ok(true)
-            }
-            Gesture::DragBegin {
-                device,
-                point,
-                buttons,
-                ..
-            } => {
-                self.pen_seen |= *device == PointerDevice::Pen;
-                let at = point.position;
-                if !self.free(ctx, at) {
-                    return Ok(self.mine(ctx.view.rect, at));
-                }
-                if buttons.tertiary || ctx.session.over_handle {
-                    return Ok(false);
-                }
-                if self.drag.is_some_and(|drag| drag.device() != *device) {
-                    // Another hand is drawing.
-                    return Ok(true);
-                }
-                self.drop_drag(ctx);
-                if self.draws(*device) {
-                    if self.picking() {
-                        if self.joint_under(ctx, at).is_some() {
-                            self.drag = Some(Drag::Pick(*device));
-                            // A button held through this was held.
-                            self.bead.stroke_began();
-                            self.pointer = Some(at);
-                            self.light(ctx, at);
-                            return Ok(true);
-                        }
-                    } else if self.begin_stroke(ctx, *device, point)? {
-                        return Ok(true);
-                    }
-                }
-                self.drag = Some(Drag::Orbit(*device, at));
-                self.pointer = None;
-                Ok(true)
-            }
-            Gesture::Drag { device, point } | Gesture::DragEnd { device, point } => {
-                let ends = matches!(gesture, Gesture::DragEnd { .. });
-                let at = point.position;
-                match self.drag {
-                    Some(drag) if drag.device() != *device => return Ok(true),
-                    Some(Drag::Stroke(..)) => {
-                        self.pointer = Some(at);
-                        if let Some(work) = self.work.as_mut().filter(|_| !ends) {
-                            // A pen that has lifted presses with nothing.
-                            let press = pressed(*device, point.pressure);
-                            work.pen_mut().carry(ctx, at, press, point.time);
-                        }
-                    }
-                    Some(Drag::Pick(_)) => {
-                        self.pointer = Some(at);
-                        self.light(ctx, at);
-                    }
-                    Some(Drag::Orbit(device, last)) => {
-                        ctx.session.turn = ctx.session.turn + (at - last);
-                        self.drag = Some(Drag::Orbit(device, at));
-                    }
-                    // A stroke that was refused or taken back: the hand is
-                    // still down, and does nothing more.
-                    None => return Ok(true),
-                }
-                if !ends {
-                    return Ok(true);
-                }
-                match self.drag.take() {
-                    Some(Drag::Stroke(_, meaning)) => self.end_stroke(ctx, meaning)?,
-                    Some(Drag::Pick(_)) => {
-                        self.pick(ctx, at);
-                    }
-                    _ => {}
-                }
-                if *device == PointerDevice::Touch {
-                    self.pointer = None;
-                }
-                Ok(true)
-            }
-            Gesture::Cancel => Ok(self.drop_drag(ctx)),
-            _ => Ok(false),
-        }
+        self.road = Road::default();
+        self.let_go(ctx);
+        self.wiggle.show(ctx, None)?;
+        self.pin.show(ctx, Vec::new())?;
+        Ok(!ctx.session.unsettled())
     }
 
     fn draw(&mut self, ctx: &mut ToolContext<'_>, viewport: &mut Viewport) -> Result<()> {
@@ -2196,12 +2257,7 @@ impl Tool for Studio {
             self.close(ctx);
             ctx.session.said = Some(format!("The {what} was removed: the brush is away"));
         }
-        if let Some(mesh) = self.left.filter(|_| !ctx.session.unsettled()) {
-            self.left = None;
-            if !matches!(&self.work, Some(Work::Sculpt(_))) {
-                sculpt::release(ctx.session, mesh);
-            }
-        }
+        self.let_go(ctx);
         if self.hold.on(Slot::Look) && self.sculpt().is_some_and(|s| s.of.is_none()) {
             // The weight it would hold at nought is a shape's.
             self.notice.say(NO_SHAPE, false);

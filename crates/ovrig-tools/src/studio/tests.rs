@@ -1068,3 +1068,73 @@ fn offsets_are_copied_from_one_shape_and_pasted_in_another() {
         assert_eq!(did(&r).as_deref(), Some(label));
     }
 }
+
+/// Studio turned the beginning of the drag down, and then took the rest of
+/// it: the gizmo's drag never ended.
+#[test]
+fn a_drag_left_to_another_tool_is_left_to_it_until_it_ends() {
+    let mut r = sculpting(3.0, "grab");
+    let point = Studio::tapped(Vec2::new(720.0, 400.0));
+    let on = |device| Gesture::Drag { device, point };
+    let end = |device| Gesture::DragEnd { device, point };
+    r.session.over_handle = true;
+    assert!(!r.begin(PEN));
+    r.session.over_handle = false;
+    assert!(!r.gesture(on(PEN)) && !r.gesture(end(PEN)));
+    // The middle button's, too, and one from before the brush was in hand.
+    let middle = Gesture::DragBegin {
+        device: PointerDevice::Mouse,
+        point,
+        modifiers: Modifiers::default(),
+        buttons: ovrig_types::Buttons {
+            tertiary: true,
+            ..Default::default()
+        },
+    };
+    assert!(!r.gesture(middle));
+    assert!(!r.gesture(on(PointerDevice::Mouse)) && !r.gesture(end(PointerDevice::Mouse)));
+    // The next of either is the brush's again.
+    assert!(r.begin(PEN) && r.gesture(on(PEN)) && r.gesture(end(PEN)));
+}
+
+#[test]
+fn a_mesh_put_down_while_its_stroke_lands_is_let_go_of() {
+    for word in [
+        "studio.weight.add",
+        "studio.shape.select ElbowBulge_L",
+        "studio.close",
+    ] {
+        let mut r = sculpting(3.0, "grab");
+        assert!(r.begin(PEN));
+        r.drag(PEN, Vec2::new(740.0, 400.0));
+        r.end(PEN);
+        assert!(shown(&r).is_some(), "it is held until it lands");
+        r.open_menu();
+        r.command(word);
+        for _ in 0..20 {
+            r.frame();
+        }
+        assert!(shown(&r).is_none(), "{word}: {}", r.said());
+    }
+}
+
+#[test]
+fn a_preview_goes_with_the_workspace() {
+    let mut wiggled = Rig::at(0.0);
+    wiggled.command("studio.wiggle 0.5");
+    let mut held = shaped();
+    held.command("studio.shape.hold on");
+    for mut r in [wiggled, held] {
+        r.settle();
+        frames(&mut r, 6);
+        assert!(r.scene.overriding(), "{}", r.said());
+        // An edit on its way holds the scene as it is until it is there.
+        r.session.landing = true;
+        let (mut ctx, tool) = r.ctx();
+        assert!(!tool.put_away(&mut ctx).unwrap(), "it is asked again");
+        r.session.landing = false;
+        let (mut ctx, tool) = r.ctx();
+        assert!(tool.put_away(&mut ctx).unwrap());
+        assert!(!r.scene.overriding() && r.says("task=none"));
+    }
+}

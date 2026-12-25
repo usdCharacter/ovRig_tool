@@ -2920,6 +2920,34 @@ mod tests {
         assert_eq!(weight(&mut app), 0.5, "one stroke is left of two");
     }
 
+    /// A stroke and its points belong to the workspace whose tool made them,
+    /// whether it is still being drawn or on its way to the stage.
+    #[test]
+    fn nothing_of_a_brush_stays_when_its_workspace_is_left() {
+        for lands in [false, true] {
+            let (mut app, _) = app_over_the_body("rig.rig");
+            open_menu(&mut app, ovrig_types::Vec2::new(900.0, 200.0));
+            app.command("studio.sculpt.itself").unwrap();
+            app.command("studio.sculpt.grab").unwrap();
+            app.viewport.close_menu();
+            for _ in 0..40 {
+                app.frame(app.clock + 0.016, 0.016).unwrap();
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            app.lag = std::time::Duration::from_millis(60);
+            stroke(&mut app, lands);
+            assert!(app.session.live.points.is_some(), "a stroke is seen");
+            app.command("workspace.animate").unwrap();
+            for _ in 0..4 {
+                app.wait_for_commits().unwrap();
+                app.frame(app.clock + 0.016, 0.016).unwrap();
+            }
+            assert!(app.session.live.points.is_none(), "landing: {lands}");
+            let said = app.host.describe("studio").unwrap_or_default();
+            assert!(said.contains("task=none"), "{said}");
+        }
+    }
+
     /// What the brush is on begins from what an undo leaves, whether the undo
     /// still waits for its frame, is being carried out, or came just before.
     #[test]
