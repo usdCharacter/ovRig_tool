@@ -40,33 +40,63 @@ lap hover
 
 keep heat
 press 0.55 0.33
-move 0.55 0.335
+move 0.549 0.336
 wait 2
 lap
-move 0.55 0.34
-move 0.551 0.345
-move 0.552 0.35
-move 0.553 0.355
-move 0.554 0.36
-move 0.555 0.365
-move 0.556 0.37
-move 0.557 0.375
-move 0.558 0.38
-move 0.559 0.385
-move 0.56 0.39
-move 0.561 0.395
+move 0.548 0.342
+move 0.544 0.346
+move 0.540 0.350
+move 0.536 0.354
+move 0.532 0.358
+move 0.528 0.362
+move 0.524 0.366
+move 0.520 0.370
+move 0.516 0.374
+move 0.512 0.378
+move 0.508 0.382
+move 0.504 0.386
+move 0.500 0.390
+move 0.496 0.394
+move 0.492 0.398
+move 0.488 0.402
 lap stroke
 expect tool studio stroke=yes
 expect heat changed 0.02
 save $D/stroke.ppm
 lap
-release 0.561 0.395
+release 0.488 0.402
 until tool studio stroke=no landing=no
 lap commit
 wait 10
 expect commit away
 expect tool studio undo=1
 save $D/painted.ppm
+live on
+key ctrl+z
+until tool studio undo=0
+until scene here
+expect heat same
+
+# Once the hand has been still for half a second the scene goes off to get
+# frames ready ahead of time, for most of a second here. A stroke begun then
+# waits for nothing: it draws before the scene is back.
+until scene away
+lap
+press 0.55 0.33
+move 0.548 0.336
+move 0.545 0.342
+move 0.542 0.348
+lap begun
+expect tool studio stroke=yes
+expect heat changed 0.02
+expect scene away
+save $D/begun.ppm
+move 0.539 0.354
+release 0.536 0.36
+live off
+until tool studio stroke=no landing=no
+wait 10
+expect tool studio undo=1 sum_error=0.000000
 key ctrl+z
 wait 20
 expect heat same

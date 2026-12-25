@@ -247,6 +247,9 @@ pub enum Check {
     /// and all of them were applied away from the thread that draws, whose
     /// frames meanwhile asked the scene nothing it had not said.
     CommitAway,
+    /// The scene is on another thread now, with a commit or the warming of
+    /// frames, or it is here.
+    SceneAway(bool),
     /// An attribute's value held ahead of the stage, which the renderer has
     /// been handed.
     Ahead {
@@ -680,6 +683,12 @@ impl Ledger {
                     ))
                 }
             }
+            Check::SceneAway(away) => match (app.busy(), *away) {
+                (true, true) => Ok("the scene is away".into()),
+                (false, false) => Ok("the scene is here".into()),
+                (true, false) => Err("the scene is away".into()),
+                (false, true) => Err("the scene is here".into()),
+            },
             Check::CommitAway => {
                 let (was, wrote) = self.commits;
                 let (now, writes) = (app.commit_log(), app.authored_here());
@@ -1261,6 +1270,8 @@ fn expectation(words: &[&str]) -> Result<Check, String> {
         ["heat", "off"] => Ok(Check::HeatOn(false)),
         ["worst", below] => Ok(Check::Worst(number(below)?)),
         ["commit", "away"] => Ok(Check::CommitAway),
+        ["scene", "away"] => Ok(Check::SceneAway(true)),
+        ["scene", "here"] => Ok(Check::SceneAway(false)),
         ["live", "frames", least] => Ok(Check::LiveFrames(number(least)? as u64)),
         ["camera", "moved"] => Ok(Check::Camera(true)),
         ["camera", "same"] => Ok(Check::Camera(false)),
