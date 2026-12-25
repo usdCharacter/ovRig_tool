@@ -2923,11 +2923,13 @@ impl Tool for Weights {
                     }
                     return Ok(true);
                 }
-                if let Some(stroke) = self.stroke {
-                    if stroke.device != *device {
-                        // Another hand's.
-                        return Ok(true);
-                    }
+                let stroke = self.stroke;
+                let other = stroke.is_some_and(|stroke| stroke.device != *device);
+                if other && self.drag.is_none() {
+                    return Ok(true);
+                }
+                // The other hand's pull on the panel goes on beside a stroke.
+                if stroke.is_some() && !other {
                     self.carry_stroke(ctx, point, device);
                     if ended {
                         self.end_stroke(ctx)?;
@@ -2972,12 +2974,15 @@ impl Tool for Weights {
                             self.soft_stale = true;
                         }
                         if !ended {
-                            self.preview_number(ctx, field, value);
+                            // What is previewed under a stroke is the stroke.
+                            if !other {
+                                self.preview_number(ctx, field, value);
+                            }
                         } else {
                             self.drag = None;
                             if (value - start).abs() > 1e-9 {
                                 self.set_number(ctx, field, value);
-                            } else {
+                            } else if !other {
                                 let _ = ctx.scene.set_overrides(&[]);
                             }
                         }
@@ -3517,6 +3522,48 @@ mod tests {
         // it as near as its dabs are to each other.
         assert!(r.tool.field.iter().all(|w| *w < 0.52), "{:?}", r.tool.field);
         assert!(heat.touched.since(stamp, stamp + 1).is_some());
+    }
+
+    /// A finger on a slider and the pen on the skin are two hands: neither
+    /// ends or loses what the other does.
+    #[test]
+    fn a_pull_on_a_number_goes_on_and_ends_while_the_pen_draws() {
+        for (what, field) in [("field:flow", Field::Flow), ("field:radius", Field::Radius)] {
+            let mut r = Rig::open();
+            r.tap("add:painted");
+            r.tap("brush:subtract");
+            r.aim(3.0);
+            let start = r.tool.value(field);
+            let from = r.at(what);
+            let to = Rig::point(Vec2::new(from.x - 60.0, from.y), 1.0);
+            let begins = |device, at| Gesture::DragBegin {
+                device,
+                point: Rig::point(at, 1.0),
+                modifiers: Modifiers::default(),
+                buttons: Default::default(),
+            };
+            let (finger, pen) = (PointerDevice::Touch, PointerDevice::Pen);
+            assert!(r.gesture(begins(finger, from)));
+            assert!(r.gesture(begins(pen, ON_MESH)));
+            let point = to;
+            r.gesture(Gesture::Drag {
+                device: finger,
+                point,
+            });
+            r.gesture(Gesture::DragEnd {
+                device: finger,
+                point,
+            });
+            assert!(r.tool.stroke.is_some(), "the pen still draws");
+            let point = Rig::point(ON_MESH, 1.0);
+            r.gesture(Gesture::DragEnd { device: pen, point });
+            for _ in 0..4 {
+                r.frame();
+            }
+            assert!(r.tool.drag.is_none(), "{what}: let go");
+            assert!(r.tool.value(field) < start - 0.1, "{what}: {}", r.said());
+            assert!(r.tool.field[3] < 0.99, "{what}: the stroke is there");
+        }
     }
 
     #[test]

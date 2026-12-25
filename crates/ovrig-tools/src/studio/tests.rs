@@ -1487,3 +1487,68 @@ fn a_stroke_for_a_shape_that_is_refused_is_not_drawn_on_the_one_in_hand() {
     }
     assert_eq!(r.session.history.undo_depth(), depth);
 }
+
+/// Whether a tap of the pen on the skin waits, and whether it goes on.
+fn pen_waits(r: &mut Rig) -> [bool; 2] {
+    let begins = Gesture::Tap {
+        device: PEN,
+        position: SKIN,
+        modifiers: Modifiers::default(),
+    };
+    let (mut ctx, tool) = r.ctx();
+    [
+        tool.not_yet(&mut ctx, &begins),
+        tool.goes_on(&mut ctx, &begins),
+    ]
+}
+
+#[test]
+fn what_is_chosen_while_a_shape_is_made_stays_in_hand() {
+    for edit in ["new Other", "duplicate", "combine", "rename Other"] {
+        let mut r = on_its_way();
+        r.command("studio.shape.new Third");
+        frames(&mut r, 10);
+        assert!(r.says("shape=Third"), "{}", r.said());
+        r.command(&format!("studio.shape.{edit}"));
+        assert_eq!(pen_waits(&mut r), [true, false], "{edit}");
+        r.command("studio.shape.select ElbowBulge_L");
+        for _ in 0..2000 {
+            r.draw();
+            if r.says("state=ready") {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert_eq!(pen_waits(&mut r), [false, true], "{edit}: drawn there");
+        frames(&mut r, 10);
+        assert!(r.says("shape=ElbowBulge_L"), "{edit}: {}", r.said());
+    }
+}
+
+#[test]
+fn a_brush_put_away_while_a_shape_is_made_stays_away() {
+    for edit in ["new Other", "duplicate", "rename Other"] {
+        let mut r = shaped();
+        r.command(&format!("studio.shape.{edit}"));
+        r.command("studio.close");
+        frames(&mut r, 10);
+        assert!(!r.tool.open(), "{edit}: {}", r.said());
+    }
+    // With none out, the first shape made brings it.
+    let mut r = Rig::new();
+    r.aim(3.0);
+    r.open_menu();
+    r.command("studio.shape.new Other");
+    frames(&mut r, 10);
+    assert!(r.says("shape=Other"), "{}", r.said());
+}
+
+#[test]
+fn a_shape_chosen_while_it_is_changed_still_holds_the_pen() {
+    let mut r = shaped();
+    r.command("studio.shape.rename Other");
+    r.command("studio.shape.select ElbowBulge_L");
+    assert_eq!(pen_waits(&mut r), [true, false]);
+    frames(&mut r, 10);
+    assert!(r.says("shape=Other"), "{}", r.said());
+}

@@ -293,6 +293,13 @@ struct Making {
     onto: String,
     /// The shape it gives another name, which is another prim.
     renames: Option<PathId>,
+    /// The shape in hand that it changes, where it makes none.
+    alters: Option<PathId>,
+    /// The tool that had the mesh when it was asked for.
+    panel: &'static str,
+    /// Whether the user has since gone to something else, or put the brush
+    /// away: it is then not taken in hand.
+    left: bool,
 }
 
 /// What was put away, to be taken up again.
@@ -702,6 +709,7 @@ impl Studio {
     }
 
     fn taken(&mut self, ctx: &mut ToolContext<'_>) {
+        self.leave();
         ctx.session.mesh_panel = INFO.id;
         ctx.session.mesh_panel_rect = None;
         self.notice.clear();
@@ -757,6 +765,9 @@ impl Studio {
 
     /// Puts the brush away.
     fn close(&mut self, ctx: &mut ToolContext<'_>) {
+        if self.open() {
+            self.leave();
+        }
         self.settle_down(ctx);
         self.hold.kept = [false; 3];
         self.pointer = None;
@@ -794,6 +805,7 @@ impl Studio {
 
     /// Paints another joint. A hand on the strip was on the one before.
     fn choose(&mut self, ctx: &mut ToolContext<'_>, joint: usize) {
+        self.leave();
         self.drop_drag(ctx);
         let stage = self.stage(ctx.view.rect);
         if let Some(work) = &mut self.work {
@@ -872,6 +884,9 @@ impl Studio {
             label: label.clone(),
             onto: String::new(),
             renames: None,
+            alters: (self.shape().map(|of| of.shape.prim)).filter(|_| take.is_none()),
+            panel: ctx.session.mesh_panel,
+            left: false,
         });
         ctx.session.refused = None;
         // Seconds, for some: what is drawn meanwhile is held for the shape.
@@ -885,10 +900,38 @@ impl Studio {
         ctx.session.commit(Transaction { label, commands }, false);
     }
 
+    /// The user takes something else in hand, or nothing: what is being made
+    /// does not come between, and what is drawn from here on is not for it.
+    fn leave(&mut self) {
+        if let Some(making) = &mut self.making {
+            making.left = true;
+        }
+        self.unmade = 0.0;
+    }
+
+    /// Whether what is drawn waits for an edit of shapes on its way: it is
+    /// for what that makes, or on a shape that it changes.
+    fn waits(&self) -> bool {
+        let of = self.shape().map(|of| &of.shape);
+        self.making.as_ref().is_some_and(|making| {
+            let changes = |of: &Shape| {
+                let prim = Some(of.prim);
+                prim == making.alters || prim == making.renames || of.name == making.onto
+            };
+            !making.left || of.is_some_and(changes)
+        })
+    }
+
     /// The edit is on the stage, or was refused.
     fn made(&mut self, ctx: &mut ToolContext<'_>, making: &Making) {
         let result = ctx.scene.shape_result().unwrap_or_default();
-        self.notice.clear();
+        let other = ctx.session.mesh_panel;
+        let left = making.left
+            || ctx.session.workspace != WORKSPACE
+            || !["", INFO.id, making.panel].contains(&other);
+        if !left {
+            self.notice.clear();
+        }
         let refused = ctx.session.refused.take();
         if let Some((_, why)) = refused.filter(|(label, _)| *label == making.label) {
             // The scene says it for people where it can.
@@ -897,6 +940,11 @@ impl Studio {
             } else {
                 &result.reason
             };
+            if left {
+                // Not the business of what is in hand now.
+                ctx.session.said = Some(why.clone());
+                return;
+            }
             self.unmade = self.clock.unwrap_or_default();
             return self.refuse(why);
         }
@@ -906,7 +954,10 @@ impl Studio {
         };
         self.renamed
             .extend(making.renames.zip(result.prim).map(|(a, b)| [a, b]));
-        if let Some((mesh, shape)) = making.take.zip(result.prim).filter(there) {
+        if let Some((mesh, shape)) = (making.take.filter(|_| !left))
+            .zip(result.prim)
+            .filter(there)
+        {
             self.hold_mesh(ctx, mesh, Some(shape));
             if self.hold.kind.task() != Task::Sculpt {
                 self.hold.take(Kind::Grab);
@@ -2306,7 +2357,7 @@ impl Tool for Studio {
             Gesture::DragBegin { device, point, .. } => (*device, point.position, true),
             _ => return false,
         };
-        let ready = self.making.is_none()
+        let ready = !self.waits()
             && ctx.session.workspace == WORKSPACE
             && ctx.session.mesh_panel == INFO.id
             && self.work.as_ref().is_some_and(Work::ready)
@@ -2340,7 +2391,7 @@ impl Tool for Studio {
             && self.free(ctx, at)
             && !self.before()
             && !self.road.moving();
-        begins && (self.making.is_some() || self.work.as_mut().is_some_and(|w| w.not_yet(ctx, at)))
+        begins && (self.waits() || self.work.as_mut().is_some_and(|w| w.not_yet(ctx, at)))
     }
 
     fn on_gesture(&mut self, ctx: &mut ToolContext<'_>, gesture: &Gesture) -> Result<bool> {
@@ -2461,7 +2512,10 @@ impl Tool for Studio {
             let joint = self.paint().and_then(|p| p.joint()).map(|j| j.prim);
             self.wiggle.show(ctx, joint)?;
         }
-        let making = self.making.is_some();
+        let making = match &self.work {
+            Some(_) => self.waits(),
+            None => self.making.as_ref().is_some_and(|m| !m.left),
+        };
         let Some(work) = &self.work else {
             // The first shape made with no brush out yet is said too.
             if making {
@@ -2599,7 +2653,7 @@ impl Tool for Studio {
         } else {
             "none"
         };
-        let state = if self.making.is_some() {
+        let state = if self.waits() {
             "making"
         } else if work.refused().is_some() {
             "refused"
