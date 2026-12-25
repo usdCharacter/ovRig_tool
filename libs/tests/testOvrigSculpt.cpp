@@ -1158,8 +1158,13 @@ CheckShapeEdits(const std::string &file)
           "what is no pose is refused");
     Bend(scene, nullptr);
     ovrig_shape_result_t result = EditShape(scene, edit);
-    Check(result.prim == bent && Near(Elbow(scene), 90, 0.1),
-          "half the way from where it stands already is there");
+    Check(result.prim == bent && Near(Elbow(scene), 45, 0.1),
+          "half the way from neutral is authored");
+    float weights[17] = {};
+    Check(ovrig_scene_pose_weights(scene, bent, weights, 17) == OVRIG_OK &&
+              weights[0] < 0.01f && weights[8] > 0.1f && weights[8] < 0.9f &&
+              weights[16] > 0.998f && Near(Elbow(scene), 45, 0.1),
+          "its weight is known along the way");
     ovrig_scene_undo(scene);
     Check(Elbow(scene) == 90, "undone");
 
@@ -1235,6 +1240,37 @@ CheckShapeEdits(const std::string &file)
     Check(EditShape(scene, mirror).reason.size > 0,
           "and not across an axis the mesh is flat in");
 
+    // Offsets copied, pasted and pruned.
+    ovrig_shape_deltas_t deltas;
+    std::vector<ovrig_shape_t> now = Shapes(scene);
+    const ovrig_path_id_t from = now[1].samples[0].prim;
+    const ovrig_path_id_t to = now[2].samples[0].prim;
+    Check(ovrig_scene_shape_deltas(scene, from, &deltas) == OVRIG_OK &&
+              deltas.count == 1,
+          "a sample's offsets are read");
+    const uint32_t points[] = {deltas.points[0], deltas.points[0] + 1};
+    const float offsets[] = {deltas.offsets[0], deltas.offsets[1],
+                             deltas.offsets[2], 0, 0.001f, 0};
+    edit = ShapeEdit(OVRIG_SHAPE_PASTE, to);
+    edit.points = points;
+    edit.offsets = offsets;
+    edit.point_count = 2;
+    Check(EditShape(scene, edit).touched == 2, "pasted in place");
+    edit.flag = true;
+    EditShape(scene, edit);
+    Check(ovrig_scene_shape_deltas(scene, to, &deltas) == OVRIG_OK &&
+              deltas.count == 2 && Near(deltas.offsets[1], 2 * offsets[1]),
+          "pasted on top");
+    edit = ShapeEdit(OVRIG_SHAPE_PRUNE, to);
+    edit.amount = 0.01f;
+    Check(EditShape(scene, edit).touched == 1, "and the smallest dropped");
+    for (int i = 0; i < 3; ++i) {
+        ovrig_scene_undo(scene);
+    }
+    Check(ovrig_scene_shape_deltas(scene, to, &deltas) == OVRIG_OK &&
+              deltas.count == 0,
+          "undone");
+
     // A combination, a copy and a name.
     const ovrig_path_id_t parts[] = {bend, bump};
     edit = ShapeEdit(OVRIG_SHAPE_COMBINE, smile);
@@ -1245,6 +1281,16 @@ CheckShapeEdits(const std::string &file)
     Check(shapes[2].combined_count == 2 && shapes[2].combined[0] == bend &&
               Near(shapes[2].weight, 0.5, 1e-3),
           "a combination is on as far as both are");
+    edit.op = OVRIG_SHAPE_CREATE;
+    edit.prim = mesh;
+    edit.name = ovrig_str_t{"Both", 4};
+    edit.flag = true;
+    EditShape(scene, edit);
+    Check(Shapes(scene)[3].combined_count == 2 &&
+              Near(Shapes(scene)[3].weight, 0.5, 1e-3),
+          "one is made of others at once");
+    ovrig_scene_undo(scene);
+    Check(Shapes(scene).size() == 3, "undone");
     Check(EditShape(scene, ShapeEdit(OVRIG_SHAPE_REMOVE, bump)).reason.size > 0,
           "a shape others read is not removed");
     result = EditShape(scene, ShapeEdit(OVRIG_SHAPE_DUPLICATE, bump, "Copy"));

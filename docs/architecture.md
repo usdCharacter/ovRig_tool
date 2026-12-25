@@ -1044,13 +1044,14 @@ pose shown, an in-between, a name, a copy, a combination, a mirror. What came
 of it, the new prim's path or the reason it was refused, is
 `Scene::shape_result`. An edit that adds or takes prims away is kept if the
 rig still evaluates, and undone by the rig's spec; one of values is undone by
-its fields. `Scene::pose_goal` answers the control values on the way from where
-the rig stands to a pose, for an override to show and
+its fields. `Scene::pose_goal` answers the control values on the way from
+neutral to a pose, for an override to show and
 `ShapeEdit::GoToPose` to author. A rig changed since a pose recorded its values
 falls short with them, so usdRig turns the controls until the pose is
 reached (`RigExecReachPose`) and the answer has the weight it got to. That is
 worked out once for a pose, away from the thread that draws when
-`Switch::FindPose` asks for it.
+`Switch::FindPose` asks for it, together with the weight along the way
+(`Scene::pose_weights`).
 
 A stroke is laid once a frame. The weights tool lays for about 8 ms of it
 (`MeshInHand::lay_some`) and leaves the samples a wide brush on a dense mesh

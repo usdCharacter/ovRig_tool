@@ -389,6 +389,7 @@ struct PendingOp {
     size_t pointCount = 0;
     ovrig::SkinRows skinRows;
     uint64_t pose = 0;
+    rigExec::RigExecShapeDeltas deltas; // Shape: what is pasted
 };
 
 struct Rig {
@@ -874,8 +875,8 @@ struct ovrig_scene : public TfWeakBase {
     ovrig_shape_result_t shapeResult{};
     std::string shapeReason;
     std::vector<uint32_t> shapeUnmatched;
-    // The controls' way to the pose last asked about: from where they are
-    // with nothing held to where it is reached, and what that was found in.
+    // The controls' way to the pose last asked about: from their neutral to
+    // where it is reached, and what that was found in.
     struct PoseWay {
         SdfPath pose;
         uint64_t edits = 0;
@@ -884,11 +885,14 @@ struct ovrig_scene : public TfWeakBase {
         std::vector<std::pair<SdfPath, double>> to;
         std::vector<std::pair<SdfPath, std::string>> refused;
         float weight = 0.0f, givenWeight = 0.0f;
+        std::vector<float> weights; // at even steps of it, once asked for
     };
     PoseWay poseWay;
     // ovrig_scene_pose_goal's answer: what it points into.
     std::vector<ovrig_control_value_t> goalValues;
     std::vector<ovrig_refused_control_t> goalRefused;
+    // ovrig_scene_shape_deltas' answer.
+    rigExec::RigExecShapeDeltas shapeDeltas;
     // ovrig_scene_shapes' answer: what its rows point into.
     std::vector<std::vector<ovrig_path_id_t>> shapeParts;
     std::vector<std::vector<ovrig_shape_sample_t>> shapeSamples;
@@ -2686,17 +2690,15 @@ KeepFields(std::vector<Change::Field> fields, Change *out)
     }
 }
 
-// What a control's channel has in the pose shown, or with nothing held.
+// What a control's channel has in the pose shown.
 bool
 ChannelValue(const ovrig_scene &scene, const Rig &rig, const SdfPath &path,
-             bool shown, double *out)
+             double *out)
 {
     VtValue value;
-    if (shown) {
-        for (const auto &[held, number] : rig.standing) {
-            if (held == path) {
-                value = number;
-            }
+    for (const auto &[held, number] : rig.standing) {
+        if (held == path) {
+            value = number;
         }
     }
     const UsdAttribute attr = scene.stage->GetAttributeAtPath(path);
@@ -2710,6 +2712,35 @@ ChannelValue(const ovrig_scene &scene, const Rig &rig, const SdfPath &path,
     }
     *out = value.UncheckedGet<double>();
     return true;
+}
+
+// The rig as it is with `held` over the stage instead of what it stands
+// with, which it is left with again.
+rigExec::RigExecSharedFrame
+FrameWith(const ovrig_scene &scene, const Rig &rig,
+          const std::vector<std::pair<SdfPath, VtValue>> &held)
+{
+    const auto put =
+        [&](const std::vector<std::pair<SdfPath, VtValue>> &values) {
+            std::vector<rigExec::RigExecValueOverride> list;
+            for (const auto &[path, value] : values) {
+                rigExec::RigExecValueOverride item;
+                item.prim = path.GetPrimPath();
+                item.attribute = path.GetNameToken();
+                item.value = value;
+                list.push_back(std::move(item));
+            }
+            if (list.empty()) {
+                rig.evaluator->ClearInteractiveOverrides();
+            } else {
+                rig.evaluator->SetInteractiveOverrides(std::move(list));
+            }
+        };
+    put(held);
+    rigExec::RigExecSharedFrame frame = rigExec::RigExecShareFrame(
+        rig.evaluator->Evaluate(UsdTimeCode(scene.time)));
+    put(rig.standing);
+    return frame;
 }
 
 // The controls that take the rig `amount` of the way to a pose, in
@@ -2751,10 +2782,12 @@ FindPoseWay(ovrig_scene &scene, const SdfPath &pose, float amount,
                 goal.values, [](const auto &one) { return one.property; });
             std::vector<std::pair<SdfPath, double>> given;
             std::vector<double> from;
+            for (const rigExec::RigExecControlValue &one :
+                 rigExec::RigExecReadPoseGoal(scene.stage, pose, 0.0f)
+                     .values) {
+                from.push_back(one.value);
+            }
             for (const rigExec::RigExecControlValue &one : goal.values) {
-                double rest = 0.0;
-                ChannelValue(scene, *rig, one.property, false, &rest);
-                from.push_back(rest);
                 given.emplace_back(one.property, one.value);
             }
             rigExec::RigExecPoseReach reach = rigExec::RigExecReachPose(
@@ -2934,7 +2967,7 @@ PoseShown(ovrig_scene &scene, Rig &rig, SdfPath driver,
             for (const TfToken &turn : kTurns) {
                 const SdfPath path = control.GetPath().AppendProperty(turn);
                 double value = 0.0;
-                if (ChannelValue(scene, rig, path, true, &value) &&
+                if (ChannelValue(scene, rig, path, &value) &&
                     value != 0.0) {
                     turned.push_back(path);
                 }
@@ -2967,7 +3000,7 @@ PoseShown(ovrig_scene &scene, Rig &rig, SdfPath driver,
          rigExec::RigExecFindJointControls(scene.stage, rig.path, driver)
              .properties) {
         double value = 0.0;
-        if (ChannelValue(scene, rig, path, true, &value)) {
+        if (ChannelValue(scene, rig, path, &value)) {
             out->controls.push_back({path, value});
         }
     }
@@ -2977,6 +3010,8 @@ PoseShown(ovrig_scene &scene, Rig &rig, SdfPath driver,
 // Declared ahead: these edit offsets as a stroke's landing does.
 ovrig_status_t ApplyShapeMirror(ovrig_scene &scene, const PendingOp &op,
                                 const SdfLayerHandle &layer, Change *out);
+ovrig_status_t ApplyShapeOffsets(ovrig_scene &scene, const PendingOp &op,
+                                 const SdfLayerHandle &layer, Change *out);
 
 // An edit of shapes and the poses that drive them, by usdRig. The rig's spec
 // is the change but where only values are written.
@@ -2988,6 +3023,9 @@ ApplyShape(ovrig_scene &scene, const PendingOp &op,
     const ovrig_shape_op_t what = ovrig_shape_op_t(op.index);
     if (what == OVRIG_SHAPE_MIRROR) {
         return ApplyShapeMirror(scene, op, layer, out);
+    }
+    if (what == OVRIG_SHAPE_PASTE || what == OVRIG_SHAPE_PRUNE) {
+        return ApplyShapeOffsets(scene, op, layer, out);
     }
     if (what == OVRIG_SHAPE_GO_TO_POSE) {
         std::vector<rigExec::RigExecControlValue> values;
@@ -3048,14 +3086,21 @@ ApplyShape(ovrig_scene &scene, const PendingOp &op,
     const auto told = [&](const SdfPath &path) {
         result.prim = scene.InternPath(path);
     };
+    const auto how = op.append ? rigExec::RigExecShapeCombine::Minimum
+                               : rigExec::RigExecShapeCombine::Product;
     const ovrig_status_t status = Author(layer, [&]() {
         switch (what) {
-        case OVRIG_SHAPE_CREATE:
-            told(rigExec::RigExecCreateShape(
+        case OVRIG_SHAPE_CREATE: {
+            const SdfPath made = rigExec::RigExecCreateShape(
                 stage,
                 rigExec::RigExecEnsureBlendShapeMover(stage, rigPath, op.path),
-                op.text));
+                op.text);
+            if (!op.targets.empty()) {
+                rigExec::RigExecCombineShapes(stage, made, op.targets, how);
+            }
+            told(made);
             break;
+        }
         case OVRIG_SHAPE_CREATE_AT_POSE: {
             const rigExec::RigExecAddedPose added = rigExec::RigExecAddPose(
                 stage, rigPath, pose,
@@ -3085,10 +3130,7 @@ ApplyShape(ovrig_scene &scene, const PendingOp &op,
             }
             break;
         case OVRIG_SHAPE_COMBINE:
-            rigExec::RigExecCombineShapes(
-                stage, op.path, op.targets,
-                op.append ? rigExec::RigExecShapeCombine::Minimum
-                          : rigExec::RigExecShapeCombine::Product);
+            rigExec::RigExecCombineShapes(stage, op.path, op.targets, how);
             told(op.path);
             break;
         default:
@@ -3220,6 +3262,32 @@ ApplyShapeStroke(ovrig_scene &scene, const PendingOp &op,
             scene.stage, op.arcTarget,
             {std::move(found.offsets.indices), std::move(found.offsets.offsets)});
     });
+}
+
+// Offsets given to a sample, or its smallest dropped.
+ovrig_status_t
+ApplyShapeOffsets(ovrig_scene &scene, const PendingOp &op,
+                  const SdfLayerHandle &layer, Change *out)
+{
+    if (const ovrig_status_t s =
+            EditOffsets(scene, layer, op.path, out, [&]() {
+                size_t left = 0;
+                if (op.index == uint32_t(OVRIG_SHAPE_PRUNE)) {
+                    left = rigExec::RigExecPruneShapeDeltas(
+                        scene.stage, op.path, float(op.values[0]));
+                } else if (op.append) {
+                    left = rigExec::RigExecAddShapeDeltas(
+                        scene.stage, op.path, op.deltas);
+                } else {
+                    left = rigExec::RigExecReplaceShapeDeltas(
+                        scene.stage, op.path, op.deltas, true);
+                }
+                scene.shapeResult.touched = uint32_t(left);
+            })) {
+        return s;
+    }
+    scene.shapeResult.prim = scene.InternPath(op.path);
+    return OVRIG_OK;
 }
 
 ovrig_status_t
@@ -8267,34 +8335,17 @@ ShapeBase(ovrig_scene &scene, const Rig &rig, const SdfPath &mesh)
         }
     } catch (const std::exception &) {
     }
-    std::vector<rigExec::RigExecValueOverride> stood, without;
-    const auto put = [](std::vector<rigExec::RigExecValueOverride> *list,
-                        const SdfPath &prim, const TfToken &name,
-                        const VtValue &value) {
-        rigExec::RigExecValueOverride item;
-        item.prim = prim;
-        item.attribute = name;
-        item.value = value;
-        list->push_back(std::move(item));
-    };
-    for (const auto &[path, value] : rig.standing) {
-        put(&stood, path.GetPrimPath(), path.GetNameToken(), value);
-        if (path.GetNameToken() != kWeight ||
-            !weights.count(path.GetPrimPath())) {
-            without.push_back(stood.back());
+    std::vector<std::pair<SdfPath, VtValue>> without;
+    for (const auto &held : rig.standing) {
+        if (held.first.GetNameToken() != kWeight ||
+            !weights.count(held.first.GetPrimPath())) {
+            without.push_back(held);
         }
     }
     for (const auto &[path, weight] : weights) {
-        put(&without, path, kWeight, VtValue(weight));
+        without.emplace_back(path.AppendProperty(kWeight), VtValue(weight));
     }
-    rig.evaluator->SetInteractiveOverrides(std::move(without));
-    const rigExec::RigExecSharedFrame frame = rigExec::RigExecShareFrame(
-        rig.evaluator->Evaluate(UsdTimeCode(scene.time)));
-    if (stood.empty()) {
-        rig.evaluator->ClearInteractiveOverrides();
-    } else {
-        rig.evaluator->SetInteractiveOverrides(std::move(stood));
-    }
+    const rigExec::RigExecSharedFrame frame = FrameWith(scene, rig, without);
     size_t index = 0;
     if (frame && frame->IsValid() &&
         frame->FindIndex(rigExec::RigExecFrameDomain::MovedProperty,
@@ -9218,11 +9269,12 @@ ovrig_edit_shape(ovrig_edit_t *edit, const ovrig_shape_edit_t *shape)
     const std::string call = "ovrig_edit_shape: ";
     PendingOp op;
     if (!edit || !shape || shape->op < OVRIG_SHAPE_CREATE ||
-        shape->op > OVRIG_SHAPE_GO_TO_POSE ||
+        shape->op > OVRIG_SHAPE_PRUNE ||
         !edit->scene->Path(shape->prim, &op.path) || !op.path.IsPrimPath() ||
         (shape->other != OVRIG_INVALID_PATH_ID &&
          !edit->scene->Path(shape->other, &op.arcTarget)) ||
-        (shape->shape_count && !shape->shapes)) {
+        (shape->shape_count && !shape->shapes) ||
+        (shape->point_count && (!shape->points || !shape->offsets))) {
         return Fail(OVRIG_INVALID_ARGUMENT, call + "no such edit");
     }
     if (shape->axis > 2 || !std::isfinite(shape->amount)) {
@@ -9241,6 +9293,11 @@ ovrig_edit_shape(ovrig_edit_t *edit, const ovrig_shape_edit_t *shape)
     op.values = {double(shape->amount)};
     op.indices = {int(shape->axis)};
     op.append = shape->flag;
+    for (uint32_t i = 0; i < shape->point_count; ++i) {
+        const float *const at = shape->offsets + 3 * size_t(i);
+        op.deltas.indices.push_back(int(shape->points[i]));
+        op.deltas.offsets.emplace_back(at[0], at[1], at[2]);
+    }
     op.active = shape->from_positive;
     edit->ops.push_back(std::move(op));
     return OVRIG_OK;
@@ -9296,6 +9353,84 @@ ovrig_scene_pose_goal(ovrig_scene_t *scene, ovrig_path_id_t pose, float amount,
     out_goal->refused_count = uint32_t(scene->goalRefused.size());
     out_goal->weight = way.weight;
     out_goal->recorded_weight = way.givenWeight;
+    return OVRIG_OK;
+}
+
+ovrig_status_t
+ovrig_scene_pose_weights(ovrig_scene_t *scene, ovrig_path_id_t pose,
+                         float *out_weights, uint32_t count)
+{
+    static const TfToken kWeight("outputs:weight");
+    const char *const call = "ovrig_scene_pose_weights";
+    SdfPath path;
+    if (const ovrig_status_t s = NeedPath(scene, pose, &path, call)) {
+        return s;
+    }
+    if (!out_weights || count < 2 || count > 1024) {
+        return Fail(OVRIG_INVALID_ARGUMENT, std::string(call) + ": no steps");
+    }
+    std::vector<rigExec::RigExecControlValue> values;
+    if (const ovrig_status_t s = FindPoseWay(*scene, path, 0.0f, &values)) {
+        return s;
+    }
+    ovrig_scene::PoseWay &way = scene->poseWay;
+    const Rig &rig = *scene->RigOf(path);
+    if (way.weights.size() != count) {
+        std::vector<float> weights;
+        for (uint32_t i = 0; i < count; ++i) {
+            std::vector<std::pair<SdfPath, VtValue>> held = way.at.overrides;
+            const double amount = double(i) / double(count - 1);
+            for (size_t k = 0; k < way.to.size(); ++k) {
+                held.emplace_back(way.to[k].first,
+                                  VtValue(way.from[k] +
+                                          (way.to[k].second - way.from[k]) *
+                                              amount));
+            }
+            float weight = 0.0f;
+            try {
+                const auto frame = FrameWith(*scene, rig, held);
+                size_t index = 0;
+                if (frame && frame->IsValid() &&
+                    frame->FindIndex(rigExec::RigExecFrameDomain::MovedProperty,
+                                     path.AppendProperty(kWeight), &index)) {
+                    weight = VtValue::Cast<float>(frame->GetMovedValue(index))
+                                 .GetWithDefault<float>();
+                }
+            } catch (const std::exception &error) {
+                return Fail(OVRIG_UNAVAILABLE, error.what());
+            }
+            weights.push_back(weight);
+        }
+        way.weights = std::move(weights);
+    }
+    std::copy(way.weights.begin(), way.weights.end(), out_weights);
+    return OVRIG_OK;
+}
+
+ovrig_status_t
+ovrig_scene_shape_deltas(ovrig_scene_t *scene, ovrig_path_id_t sample,
+                         ovrig_shape_deltas_t *out_deltas)
+{
+    const char *const call = "ovrig_scene_shape_deltas";
+    SdfPath path;
+    if (const ovrig_status_t s = NeedPath(scene, sample, &path, call)) {
+        return s;
+    }
+    if (!out_deltas) {
+        return Fail(OVRIG_INVALID_ARGUMENT, std::string(call) + ": null");
+    }
+    *out_deltas = {};
+    rigExec::RigExecShapeDeltas &deltas = scene->shapeDeltas;
+    try {
+        deltas = rigExec::RigExecReadShapeDeltas(scene->stage, path);
+    } catch (const std::exception &error) {
+        return Fail(OVRIG_NOT_FOUND, std::string(call) + ": " + error.what());
+    }
+    out_deltas->points =
+        reinterpret_cast<const uint32_t *>(deltas.indices.data());
+    out_deltas->offsets =
+        reinterpret_cast<const float *>(deltas.offsets.data());
+    out_deltas->count = uint32_t(deltas.indices.size());
     return OVRIG_OK;
 }
 

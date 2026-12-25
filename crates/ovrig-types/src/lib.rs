@@ -2569,7 +2569,7 @@ mod value;
 pub use sculpt::{
     Brush, BrushDistance, BrushKind, BrushSample, FiringShape, PoseGoal, SculptChange, SculptHit,
     SculptInfo, SculptMirror, SculptNews, SculptPose, SculptResult, SculptStroke, SculptTarget,
-    Shape, ShapeEdit, ShapeResult, ShapeSample, SkinRows, StrokeRows,
+    Shape, ShapeDeltas, ShapeEdit, ShapeResult, ShapeSample, SkinRows, StrokeRows,
 };
 pub use value::{ValueForm, ValueInfo, ValueType};
 
