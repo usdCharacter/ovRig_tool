@@ -183,7 +183,8 @@ pub enum Gesture {
         cancelled: bool,
     },
     /// The platform cancelled input; drop any stroke in progress. Not made
-    /// for a contact that goes while another is drawing or has the menu.
+    /// for a contact that goes while another is drawing or has the menu: what
+    /// that one was drawing ends in a [`Gesture::DragEnd`] of its own.
     Cancel,
 }
 
@@ -200,6 +201,16 @@ struct Contact {
     menu: bool,
     /// A tool has it: it is no finger of a pinch and holds no menu open.
     claimed: bool,
+}
+
+impl Contact {
+    /// The end of the drag it was making, if it was.
+    fn ends(&self) -> Option<Gesture> {
+        self.dragging.then_some(Gesture::DragEnd {
+            device: self.device,
+            point: self.last,
+        })
+    }
 }
 
 /// Turns pointer samples into gestures. Feed every sample in order and call
@@ -266,6 +277,7 @@ impl GestureRecognizer {
     /// another finger draws, and does not open the menu by being held.
     pub fn claim(&mut self, sample: &PointerSample) -> Vec<Gesture> {
         let point = StrokePoint::from_sample(sample);
+        let mut out = self.lost(sample);
         self.contacts.insert(
             key(sample),
             Contact {
@@ -280,11 +292,28 @@ impl GestureRecognizer {
                 claimed: true,
             },
         );
-        vec![Gesture::Press {
+        out.push(Gesture::Press {
             contact: sample.contact,
             position: sample.position,
             device: sample.device,
-        }]
+        });
+        out
+    }
+
+    /// Ends what a contact was at that comes down again without having gone
+    /// up: the system kept its release.
+    fn lost(&mut self, sample: &PointerSample) -> Vec<Gesture> {
+        let Some(contact) = self.contacts.remove(&key(sample)) else {
+            return Vec::new();
+        };
+        if contact.claimed {
+            return vec![Gesture::Release {
+                contact: sample.contact,
+                device: sample.device,
+                cancelled: true,
+            }];
+        }
+        contact.ends().into_iter().collect()
     }
 
     /// Feeds one sample.
@@ -299,6 +328,7 @@ impl GestureRecognizer {
                 });
             }
             PointerPhase::Down => {
+                out.extend(self.lost(sample));
                 // A second finger makes a pinch of it: the stroke the first
                 // was drawing ends where it is, and is not left hanging.
                 if sample.device == PointerDevice::Touch {
@@ -382,6 +412,9 @@ impl GestureRecognizer {
                 }
                 if !self.contacts.values().any(|c| c.dragging || c.menu) {
                     out.push(Gesture::Cancel);
+                } else {
+                    // A cancel would drop what the others are at too.
+                    out.extend(gone.and_then(|c| c.ends()));
                 }
             }
         }
@@ -462,7 +495,7 @@ impl GestureRecognizer {
 
     fn on_up(&mut self, sample: &PointerSample, point: StrokePoint) -> Vec<Gesture> {
         let mut out = Vec::new();
-        let Some(contact) = self.contacts.remove(&key(sample)) else {
+        let Some(mut contact) = self.contacts.remove(&key(sample)) else {
             return out;
         };
         if contact.claimed {
@@ -490,6 +523,9 @@ impl GestureRecognizer {
                 }
                 self.max_touch_fingers = 0;
             }
+            // The finger left of a pinch may have drawn since.
+            contact.last = point;
+            out.extend(contact.ends());
             return out;
         }
         if contact.menu {
@@ -1235,6 +1271,104 @@ mod tests {
         );
         assert!(rec.feed(&of(Touch, PointerPhase::Up, 3, 100.0)).is_empty());
         assert!(!rec.pressed());
+    }
+
+    #[test]
+    fn a_finger_taken_away_while_the_pen_draws_ends_its_own_drag() {
+        use PointerDevice::{Pen, Touch};
+        let of = |device, phase, contact, x: f32| {
+            PointerSample::new(device, phase, contact, 0.0, x, 0.0)
+        };
+        let mut rec = GestureRecognizer::default();
+        rec.feed(&of(Touch, PointerPhase::Down, 1, 300.0));
+        rec.feed(&of(Touch, PointerPhase::Move, 1, 360.0));
+        rec.feed(&of(Pen, PointerPhase::Down, 1, 0.0));
+        rec.feed(&of(Pen, PointerPhase::Move, 1, 60.0));
+        let gone = rec.feed(&of(Touch, PointerPhase::Cancel, 1, 360.0));
+        assert!(
+            matches!(gone[..], [Gesture::DragEnd { device: Touch, point }]
+                if point.position.x == 360.0),
+            "{gone:?}"
+        );
+        let up = rec.feed(&of(Pen, PointerPhase::Up, 1, 60.0));
+        assert!(matches!(up[..], [Gesture::DragEnd { device: Pen, .. }]));
+    }
+
+    /// Every drag that begins has one end, whatever order the contacts come,
+    /// go, are lost or are cancelled in, and nothing is of a drag that is not
+    /// under way.
+    #[test]
+    fn every_drag_that_begins_ends_once() {
+        const CONTACTS: [(PointerDevice, u32); 5] = [
+            (PointerDevice::Touch, 1),
+            (PointerDevice::Touch, 2),
+            (PointerDevice::Touch, 3),
+            (PointerDevice::Pen, 1),
+            (PointerDevice::Mouse, 0),
+        ];
+        let mut seed = 0x2545_F491u32;
+        let mut roll = |n: u32| {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            (seed >> 8) % n
+        };
+        let mut begun = 0;
+        for run in 0..4000 {
+            let mut rec = GestureRecognizer::default();
+            rec.takes_back(run % 2 == 0);
+            let mut open: Vec<PointerDevice> = Vec::new();
+            let mut told = Vec::new();
+            for step in 0..40 {
+                let time = f64::from(step) * 0.05;
+                let (device, contact) = CONTACTS[roll(5) as usize];
+                let phase = match roll(8) {
+                    0 | 1 => PointerPhase::Down,
+                    2 => PointerPhase::Up,
+                    3 => PointerPhase::Cancel,
+                    _ => PointerPhase::Move,
+                };
+                let x = roll(400) as f32;
+                let mut sample = PointerSample::new(device, phase, contact, time, x, 0.0);
+                sample.buttons.secondary = roll(9) == 0;
+                let mut out = if phase == PointerPhase::Down && roll(7) == 0 {
+                    rec.claim(&sample)
+                } else {
+                    rec.feed(&sample)
+                };
+                out.extend(rec.tick(time, |_| true));
+                if step == 39 {
+                    // Every contact goes, one way or another.
+                    for (device, contact) in CONTACTS {
+                        let phase = [PointerPhase::Up, PointerPhase::Cancel][roll(2) as usize];
+                        let sample = PointerSample::new(device, phase, contact, 2.0, x, 0.0);
+                        out.extend(rec.feed(&sample));
+                    }
+                }
+                told.extend(out.iter().map(|g| format!("{step}: {g:?}")));
+                for gesture in out {
+                    match gesture {
+                        Gesture::DragBegin { device, .. } => {
+                            assert!(!open.contains(&device), "two at once: {told:#?}");
+                            open.push(device);
+                            begun += 1;
+                        }
+                        Gesture::Drag { device, .. } => {
+                            assert!(open.contains(&device), "of none: {told:#?}");
+                        }
+                        Gesture::DragEnd { device, .. } => {
+                            let at = open.iter().position(|d| *d == device);
+                            open.remove(at.unwrap_or_else(|| panic!("of none: {told:#?}")));
+                        }
+                        Gesture::Cancel => open.clear(),
+                        _ => {}
+                    }
+                }
+                assert_eq!(rec.dragging(), !open.is_empty(), "{told:#?}");
+            }
+            assert!(open.is_empty() && !rec.pressed(), "{told:#?}");
+        }
+        assert!(begun > 4000, "{begun} is no test");
     }
 
     #[test]
