@@ -755,7 +755,8 @@ impl Munge {
             if !sculpt.ready() {
                 return Ok(false);
             }
-            if !sculpt.begin(ctx.session, ctx.view, at, pressed(device, point), eraser)? {
+            let press = pressed(device, point);
+            if !sculpt.begin(ctx.session, ctx.view, at, press, point.time, eraser)? {
                 // A stroke that misses is no marquee: that would drop the
                 // mesh out of the hand.
                 self.drag = Some(Drag::Orbit(at));
@@ -1667,7 +1668,7 @@ impl Munge {
 
     /// Keeps the mesh in hand in line with the stage, and moves its points by
     /// what a stroke has gone over since the last frame.
-    fn sculpts(&mut self, ctx: &mut ToolContext<'_>) {
+    fn sculpts(&mut self, ctx: &mut ToolContext<'_>, now: f64) {
         let time = match self.pad.as_ref().map(|p| &p.property) {
             Some(property) if keys(ctx.session, property) => ctx.session.time(),
             _ => f64::NAN,
@@ -1680,6 +1681,7 @@ impl Munge {
             return;
         };
         sculpt.take_in_hand(ctx.scene, ctx.session, time);
+        sculpt.hold(ctx.view, now);
         if let Err(error) = sculpt.lay_down(ctx.session) {
             sculpt.cancel(ctx.session);
             self.drag = None;
@@ -1835,7 +1837,7 @@ impl Tool for Munge {
             self.ahead.release(ctx.session);
         }
         self.refresh(ctx);
-        self.sculpts(ctx);
+        self.sculpts(ctx, viewport.clock);
         self.step(viewport.clock);
         if !self.show(ctx.session) {
             if self.shown.at < 0.02 || !INFO.workspaces.contains(&ctx.session.workspace) {

@@ -651,7 +651,7 @@ fn a_second_pull_begins_and_moves_points_while_the_first_is_being_written() {
         point: point(up(80.0)),
     };
     assert!(b.munge.on_gesture(&mut ctx, &carry).unwrap());
-    b.munge.sculpts(&mut ctx);
+    b.munge.sculpts(&mut ctx, 0.0);
     let live = ctx.session.live.points.as_ref().unwrap();
     let moved = live.touched.since(stamp, live.stamp).unwrap().len();
     assert!(moved > 0 && moved < points.len() / 3, "{moved} are told");

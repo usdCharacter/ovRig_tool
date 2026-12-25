@@ -110,6 +110,7 @@ struct Stroke {
     last: Option<Vec3>,
     /// Along the path since the last dab.
     way: f64,
+    time: f64,
     first: Vec3,
     /// A grab's points and what each feels of it.
     held: Vec<(u32, f32)>,
@@ -277,13 +278,18 @@ impl NullSculpt {
             .collect();
         if self.of_points() {
             let sign = if brush.invert { -1.0 } else { 1.0 };
+            // Of a pass, which by time is a quarter second.
+            let share = match brush.dabs_per_second {
+                a_second if a_second > 0.0 => (4.0 / a_second).min(1.0),
+                _ => brush.spacing,
+            };
             let to: Vec<(u32, [f32; 3])> = near
                 .iter()
                 .map(|(i, w)| {
                     let p = self.place(*i);
                     let (beside, normal) = self.about(*i);
                     let to = if brush.kind == BrushKind::Inflate {
-                        let by = 0.25 * brush.radius * brush.strength * brush.spacing * w * sign;
+                        let by = 0.25 * brush.radius * brush.strength * share * w * sign;
                         [0, 1, 2].map(|k| p[k] + normal[k] as f32 * by)
                     } else if brush.kind == BrushKind::EraseDelta {
                         let base = &self.base[*i as usize * 3..][..3];
@@ -602,6 +608,7 @@ impl Sculpt for NullSculpt {
             let to = sample.position;
             let Some(from) = stroke.last.replace(to) else {
                 stroke.first = to;
+                stroke.time = sample.time;
                 if brush.kind == BrushKind::Grab {
                     stroke.held = self
                         .near(to, f64::from(brush.radius))
@@ -625,12 +632,16 @@ impl Sculpt for NullSculpt {
                 }
                 continue;
             }
-            let (length, step) = (
-                math::length(by),
-                f64::from(brush.spacing) * f64::from(brush.radius),
-            );
+            let passed = sample.time - std::mem::replace(&mut stroke.time, sample.time);
+            let (length, step) = match f64::from(brush.dabs_per_second) {
+                a_second if a_second > 0.0 => (passed, 1.0 / a_second),
+                _ => (
+                    math::length(by),
+                    f64::from(brush.spacing) * f64::from(brush.radius),
+                ),
+            };
             let mut along = step - stroke.way;
-            while along <= length + 1e-9 {
+            while length > 0.0 && along <= length + 1e-9 {
                 let at = math::add(from, math::scaled(by, along / length));
                 self.land(&mut stroke, &brush, at, sample.pressure);
                 along += step;
