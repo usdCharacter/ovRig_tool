@@ -349,6 +349,13 @@ pub enum Step {
     Switch(Switch),
 }
 
+impl Step {
+    /// Whether it takes a step back or puts one back.
+    pub fn turns_back(&self) -> bool {
+        matches!(self, Step::Undo | Step::Redo)
+    }
+}
+
 /// Something the session turns on or off over the stage: an opinion in the
 /// session layer or a muted layer. Nothing on disk changes, so it is no undo
 /// step, but the stage may have to be composed or its rigs posed again.
@@ -870,6 +877,9 @@ pub struct Session {
     /// Whether the scene is away taking what was on the outbox; the app
     /// says ([`Session::unsettled`]).
     pub landing: bool,
+    /// What is away takes a step back or puts one back
+    /// ([`Session::reverting`]).
+    pub turning_back: bool,
     /// What the File menu wants done with the stage's files.
     pub stage_request: Option<StageRequest>,
     /// How the last [`StageRequest`] went: done, or why not.
@@ -964,6 +974,7 @@ impl Session {
             outbox: Vec::new(),
             switches: Vec::new(),
             landing: false,
+            turning_back: false,
             stage_request: None,
             stage_reply: None,
             text_request: None,
@@ -1049,6 +1060,13 @@ impl Session {
     /// ahead of the stage, and what the scene says is from before it.
     pub fn unsettled(&self) -> bool {
         self.landing || !self.outbox.is_empty()
+    }
+
+    /// Whether an undo or a redo is on its way: what the stage has is then
+    /// neither what it had nor what a hand is about to work on, and work
+    /// begun from it would be from the wrong values.
+    pub fn reverting(&self) -> bool {
+        self.turning_back || self.outbox.iter().any(|commit| commit.step.turns_back())
     }
 
     /// The scene took a step or refused it: a switch is no longer on its way.

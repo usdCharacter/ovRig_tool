@@ -221,6 +221,14 @@ enum Held {
     Panel(Panel, PanelInput),
 }
 
+impl Held {
+    /// Whether what comes after it waits behind it: where a pointer rested
+    /// on the way is of no use later.
+    fn first(&self) -> bool {
+        !matches!(self, Held::Gesture(Gesture::Hover { .. }))
+    }
+}
+
 /// What has become of the commits tools left on the session's outbox.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct CommitLog {
@@ -479,9 +487,12 @@ impl App {
     }
 
     /// Whether a drag the tools have is under way. The scene stays while
-    /// one is: it previews what the hand does.
+    /// one is: it previews what the hand does. One that waits for the scene
+    /// has it do nothing yet, and what it waits for has to get there.
     fn in_hand(&self) -> bool {
-        self.recognizer.dragging() && !self.viewport.steering() || self.panels_in_hand()
+        let waits = |held: &Held| matches!(held, Held::Gesture(Gesture::DragBegin { .. }));
+        self.recognizer.dragging() && !self.viewport.steering() && !self.held.iter().any(waits)
+            || self.panels_in_hand()
     }
 
     /// Whether something waits for the scene to be sent away with it.
@@ -561,6 +572,7 @@ impl App {
             return Ok(());
         }
         let commits = std::mem::take(&mut self.session.outbox);
+        self.session.turning_back = commits.iter().any(|commit| commit.step.turns_back());
         self.send("ovrig-commit", memo, move |scene, stop| Errand {
             landed: ovrig_scene::land(scene, commits, stop),
             ..Errand::default()
@@ -624,12 +636,30 @@ impl App {
         self.busy() || self.opening.is_some()
     }
 
-    /// Plays the input held while the scene was away.
+    /// Whether input waits behind other input that does, or for the scene.
+    fn queues(&self) -> bool {
+        self.away() || self.held.iter().any(Held::first)
+    }
+
+    /// Whether a gesture begins work on the scene that an undo or a redo
+    /// still on its way has to come before.
+    fn too_soon(&self, gesture: &Gesture) -> bool {
+        self.session.reverting()
+            && self.viewport.leaves(gesture)
+            && self.input_map.action_for_gesture(gesture).is_none()
+    }
+
+    /// Plays the input held while the scene was away. What has to wait again
+    /// has all after it wait behind it.
     fn replay(&mut self) {
         if self.away() {
             return;
         }
         for held in std::mem::take(&mut self.held) {
+            if self.queues() {
+                self.held.push(held);
+                continue;
+            }
             let played = match held {
                 Held::Pointer(sample) => self.pointer(&sample),
                 Held::Gesture(gesture) => self.route(vec![gesture]),
@@ -790,6 +820,7 @@ impl App {
             .join()
             .map_err(|_| Error::new(Status::Error, "the commit thread died with the scene"))?;
         self.session.landing = false;
+        self.session.turning_back = false;
         self.scene = flight.scene;
         self.authored_away += flight.authored;
         self.viewport.scene_back();
@@ -1109,7 +1140,7 @@ impl App {
             if types {
                 return Ok(false);
             }
-            if self.away() {
+            if self.queues() {
                 self.wait_with(Held::Key(chord.clone()));
                 return Ok(true);
             }
@@ -1127,7 +1158,7 @@ impl App {
             self.hold(hold, true);
             return Ok(true);
         }
-        if self.away() {
+        if self.queues() {
             self.wait_with(Held::Key(chord.clone()));
             return Ok(true);
         }
@@ -1201,7 +1232,7 @@ impl App {
     /// Feeds one text edit from the shell. Returns whether a field took it.
     pub fn text(&mut self, input: &TextInput) -> Result<bool> {
         self.touched_at = self.clock;
-        if self.away() {
+        if self.queues() {
             self.wait_with(Held::Text(input.clone()));
             return Ok(true);
         }
@@ -1227,7 +1258,7 @@ impl App {
             self.viewport.camera.dolly(1.1f32.powf(lines));
             return Ok(());
         }
-        if self.away() {
+        if self.queues() {
             self.wait_with(Held::Scroll(lines));
             return Ok(());
         }
@@ -1368,7 +1399,7 @@ impl App {
     /// Runs a tool or menu command by id, as its hotkey or marking-menu item
     /// would (`gizmo.rotate`, `workspace.rig.rig`, `playback.play`).
     pub fn command(&mut self, id: &str) -> Result<()> {
-        if self.away() {
+        if self.queues() {
             self.wait_with(Held::Command(id.to_string()));
             return Ok(());
         }
@@ -1651,9 +1682,9 @@ impl App {
     /// The tool that takes a tap or a drag begun now without the scene, if
     /// nothing done before it still waits.
     fn going_on(&mut self, gesture: &Gesture) -> Option<&'static str> {
-        let waits = |held: &Held| !matches!(held, Held::Gesture(Gesture::Hover { .. }));
         if self.opening.is_some()
-            || self.held.iter().any(waits)
+            || self.held.iter().any(Held::first)
+            || self.session.reverting()
             || !self.viewport.leaves(gesture)
             || self.input_map.action_for_gesture(gesture).is_some()
         {
@@ -1732,9 +1763,14 @@ impl App {
             self.viewport.handle(&gesture, &self.session, &nothing)?;
             return Ok(());
         }
-        if self.go_on(&gesture)? {
-            return Ok(());
+        if !self.go_on(&gesture)? {
+            self.wait_gesture(gesture);
         }
+        Ok(())
+    }
+
+    /// Holds a gesture until the scene is back.
+    fn wait_gesture(&mut self, gesture: Gesture) {
         if matches!(gesture, Gesture::Hover { .. }) {
             // Only where the pointer ended up is of use later.
             self.held
@@ -1743,7 +1779,6 @@ impl App {
         } else {
             self.wait_with(Held::Gesture(gesture));
         }
-        Ok(())
     }
 
     /// Authors the key move a middle drag on the timeline finished with. A
@@ -1806,6 +1841,10 @@ impl App {
             }
             if self.away() {
                 self.route_away(gesture)?;
+                continue;
+            }
+            if self.queues() || self.too_soon(&gesture) {
+                self.wait_gesture(gesture);
                 continue;
             }
             if matches!(gesture, Gesture::DragEnd { .. } | Gesture::Cancel) {
@@ -2879,6 +2918,75 @@ mod tests {
         app.frame(app.clock + 0.016, 0.016).unwrap();
         app.wait_for_commits().unwrap();
         assert_eq!(weight(&mut app), 0.5, "one stroke is left of two");
+    }
+
+    /// What the brush is on begins from what an undo leaves, whether the undo
+    /// still waits for its frame, is being carried out, or came just before.
+    #[test]
+    fn a_stroke_after_an_undo_begins_from_what_the_undo_leaves() {
+        for away in [false, true] {
+            let mut app = app_painting();
+            // One that sets the weight: over what is set already it does
+            // nothing, which is what a stroke begun too soon came to.
+            let at = app.target("weights", "brush:replace").unwrap();
+            tap(&mut app, at).unwrap();
+            app.frame(app.clock + 0.02, 0.02).unwrap();
+            let before = weight(&mut app);
+            stroke(&mut app, true);
+            app.wait_for_commits().unwrap();
+            let once = weight(&mut app);
+            assert_ne!(once, before);
+            app.lag = std::time::Duration::from_millis(100);
+            assert!(app.key(&KeyChord::ctrl("z")).unwrap());
+            if away {
+                app.frame(app.clock + 0.016, 0.016).unwrap();
+                assert!(app.busy(), "the undo is being carried out");
+            }
+            stroke(&mut app, true);
+            // A second undo comes after the stroke it was pressed after.
+            for _ in 0..4 {
+                app.wait_for_commits().unwrap();
+                app.frame(app.clock + 0.016, 0.016).unwrap();
+            }
+            app.wait_for_commits().unwrap();
+            assert!(app.held.is_empty(), "nothing is left waiting");
+            assert_eq!(weight(&mut app), once, "away: {away}");
+            assert!(app.key(&KeyChord::ctrl("z")).unwrap());
+            app.wait_for_commits().unwrap();
+            assert_ne!(weight(&mut app), once);
+        }
+    }
+
+    #[test]
+    fn what_comes_after_a_stroke_that_waits_for_an_undo_waits_behind_it() {
+        let mut app = app_painting();
+        stroke(&mut app, true);
+        app.wait_for_commits().unwrap();
+        let once = weight(&mut app);
+        // All before the frame that sends the undo away.
+        assert!(app.key(&KeyChord::ctrl("z")).unwrap());
+        mouse(&mut app, PointerPhase::Down, (900.0, 200.0), false);
+        for n in 1..=4 {
+            mouse(
+                &mut app,
+                PointerPhase::Move,
+                (900.0, 200.0 + 10.0 * n as f32),
+                false,
+            );
+        }
+        assert!(!app.held.is_empty(), "the stroke waits");
+        app.frame(app.clock + 0.016, 0.016).unwrap();
+        assert!(app.busy(), "and the undo not for the hand to let go");
+        mouse(&mut app, PointerPhase::Up, (900.0, 240.0), false);
+        assert!(app.key(&KeyChord::ctrl("z")).unwrap());
+        for _ in 0..6 {
+            app.wait_for_commits().unwrap();
+            app.frame(app.clock + 0.016, 0.016).unwrap();
+        }
+        assert_ne!(weight(&mut app), once, "both strokes are taken back");
+        assert!(app.key(&KeyChord::ctrl("y")).unwrap());
+        app.wait_for_commits().unwrap();
+        assert_eq!(weight(&mut app), once, "and the last comes back");
     }
 
     #[test]
