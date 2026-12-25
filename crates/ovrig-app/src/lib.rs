@@ -2891,7 +2891,27 @@ mod tests {
         }
         app.frame(app.clock + 0.02, 0.02).unwrap();
         assert!(says(&app, "paint=on") && says(&app, "brush=subtract"));
+        until_ready(&mut app);
         app
+    }
+
+    /// Frames until a brush would take a stroke: a worker has the mesh
+    /// before that, for as long as it likes.
+    fn until_ready(app: &mut App) {
+        let begins = Gesture::Tap {
+            device: PointerDevice::Mouse,
+            position: ovrig_types::Vec2::new(900.0, 200.0),
+            modifiers: Default::default(),
+        };
+        let began = std::time::Instant::now();
+        // The first frame sends for it.
+        for _ in 0..2 {
+            app.frame(app.clock + 0.016, 0.016).unwrap();
+        }
+        while app.too_soon(&begins) {
+            assert!(began.elapsed().as_secs() < 10, "it is never ready");
+            app.frame(app.clock + 0.016, 0.016).unwrap();
+        }
     }
 
     fn says(app: &App, word: &str) -> bool {
@@ -3053,6 +3073,60 @@ mod tests {
         assert_eq!(made[0], made[1], "nothing of the stroke is lost");
     }
 
+    /// The offsets of a shape of the stand-in's body, by its name.
+    fn offsets(app: &mut App, name: &str) -> Option<ovrig_types::ShapeDeltas> {
+        app.wait_for_commits().unwrap();
+        let body = app.scene.path_id("/Model/Body").unwrap();
+        let mover = app.scene.shape_mover(body).unwrap();
+        let shapes = app.scene.shapes(mover);
+        let shape = shapes.iter().find(|shape| shape.name == name).unwrap();
+        app.scene.shape_deltas(shape.samples[0].prim)
+    }
+
+    /// A shape takes seconds to make on a character: a stroke drawn in them
+    /// is the new shape's, not the one's that was in hand.
+    #[test]
+    fn a_stroke_drawn_while_a_shape_is_made_goes_to_that_shape() {
+        for (edit, takes) in [
+            ("duplicate", "ElbowBulge_L_copy"),
+            ("new Other", "Other"),
+            ("rename Other", "Other"),
+        ] {
+            let (mut app, _) = app_over_the_body("rig.rig");
+            open_menu(&mut app, ovrig_types::Vec2::new(900.0, 200.0));
+            app.command("studio.shape.select ElbowBulge_L").unwrap();
+            app.viewport.close_menu();
+            until_ready(&mut app);
+            app.frame(app.clock + 0.016, 0.016).unwrap();
+            let before = offsets(&mut app, "ElbowBulge_L");
+            app.lag = std::time::Duration::from_millis(200);
+            app.command(&format!("studio.shape.{edit}")).unwrap();
+            app.frame(app.clock + 0.016, 0.016).unwrap();
+            assert!(app.busy());
+            stroke(&mut app, true);
+            assert!(!app.held.is_empty(), "{edit}: it waits");
+            app.lag = Default::default();
+            let began = std::time::Instant::now();
+            // The stand-in's copy is off, which the stroke is told.
+            let refused = |app: &App| {
+                let said = app.host.describe("studio").unwrap();
+                app.held.is_empty() && said.contains("state=refused") && takes.ends_with("_copy")
+            };
+            while app.session.history.undo_depth() < 2 && !refused(&app) {
+                let said = app.host.describe("studio");
+                assert!(began.elapsed().as_secs() < 10, "{edit}: lost, {said:?}");
+                app.frame(app.clock + 0.016, 0.016).unwrap();
+            }
+            app.wait_for_commits().unwrap();
+            if !takes.ends_with("_copy") {
+                assert_ne!(offsets(&mut app, takes), before, "{edit}: drawn there");
+            }
+            if !edit.starts_with("rename") {
+                assert_eq!(offsets(&mut app, "ElbowBulge_L"), before, "{edit}");
+            }
+        }
+    }
+
     /// A stroke and its points belong to the workspace whose tool made them,
     /// whether it is still being drawn or on its way to the stage.
     #[test]
@@ -3063,9 +3137,9 @@ mod tests {
             app.command("studio.sculpt.itself").unwrap();
             app.command("studio.sculpt.grab").unwrap();
             app.viewport.close_menu();
-            for _ in 0..40 {
+            until_ready(&mut app);
+            for _ in 0..4 {
                 app.frame(app.clock + 0.016, 0.016).unwrap();
-                std::thread::sleep(std::time::Duration::from_millis(1));
             }
             app.lag = std::time::Duration::from_millis(60);
             stroke(&mut app, lands);

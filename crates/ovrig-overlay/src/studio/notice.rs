@@ -49,6 +49,12 @@ impl Notice {
         self.hold = None;
     }
 
+    /// Says what is being done, until it is and the notice is taken down.
+    pub fn wait(&mut self, what: &str) {
+        self.say(what, false);
+        self.left = f32::INFINITY;
+    }
+
     /// Takes the notice down.
     pub fn clear(&mut self) {
         self.left = 0.0;
@@ -200,7 +206,12 @@ impl Notice {
         let plate = self.plate(stage);
         let x = plate.min.x;
         pen.dark_glass(plate, 18.0);
-        pen.disc(Vec2::new(x + 18.0, plate.min.y + 18.0), 4.0, GOING);
+        let dot = if self.left.is_finite() {
+            GOING
+        } else {
+            theme::ACTIVE
+        };
+        pen.disc(Vec2::new(x + 18.0, plate.min.y + 18.0), 4.0, dot);
         let lines = [Some(first.as_str()), second.as_deref()];
         for (n, line) in lines.into_iter().flatten().enumerate() {
             let at = Vec2::new(x + 30.0, plate.min.y + 18.0 + n as f32 * LINE);

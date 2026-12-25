@@ -148,6 +148,8 @@ pub struct StripState<'a> {
     pub mirror: bool,
     /// Why it cannot be drawn on, in a few words.
     pub refused: Option<&'a str>,
+    /// The shape is about to be another: what is drawn waits for it.
+    pub waits: bool,
 }
 
 /// What a hand did with the strip.
@@ -662,7 +664,7 @@ impl Strip {
                 if shape.exists {
                     self.lit(&mut pen, StripPart::Name, name);
                 }
-                self.draw_shape_name(&mut pen, name, shape, stage, state.refused);
+                self.draw_shape_name(&mut pen, name, shape, stage, (state.refused, state.waits));
                 match (&shape.scrub, shape.exists) {
                     (Some(scrub), true) => self.draw_scrubber(&mut pen, well, scrub),
                     (None, true) => {
@@ -752,7 +754,7 @@ impl Strip {
         at: Rect,
         shape: &ShapeStrip<'_>,
         stage: &Stage,
-        refused: Option<&str>,
+        (refused, waits): (Option<&str>, bool),
     ) {
         let ring = Vec2::new(at.min.x + 22.0, middle(at).y);
         pen.ring(ring, 14.0, 4.0, Rgba::new(1.0, 1.0, 1.0, 0.13));
@@ -776,6 +778,7 @@ impl Strip {
             .filter(|s| s.samples.len() > 1)
             .and_then(|s| s.samples.get(s.into));
         let said = match (refused, shape.exists) {
+            _ if waits => "a moment...".to_string(),
             (Some(why), _) => why.to_string(),
             (_, false) => "no shape yet".to_string(),
             _ if shape.before => "before".to_string(),
@@ -785,7 +788,11 @@ impl Strip {
                 None => format!("{:.2} on", shape.weight),
             },
         };
-        let colour = if refused.is_some() { GOING } else { SOFT };
+        let colour = if refused.is_some() && !waits {
+            GOING
+        } else {
+            SOFT
+        };
         Self::draw_words(pen, at, 42.0, shape.name, (&said, colour));
     }
 
@@ -1026,6 +1033,7 @@ mod tests {
             }),
             mirror: false,
             refused: None,
+            waits: false,
         }
     }
 
@@ -1042,6 +1050,7 @@ mod tests {
             }),
             mirror: false,
             refused: None,
+            waits: false,
         }
     }
 

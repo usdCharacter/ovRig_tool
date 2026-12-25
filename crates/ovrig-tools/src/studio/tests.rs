@@ -1359,3 +1359,55 @@ fn the_shape_under_the_pen_is_fixed_from_animate() {
     r.settle();
     assert!(r.says("shape=ElbowBulge_L") && r.says("brush=grab"));
 }
+
+#[test]
+fn a_shape_being_made_is_said_at_once_and_holds_the_pen() {
+    let mut r = shaped();
+    for edit in ["new Other", "duplicate"] {
+        assert!(r.command(&format!("studio.shape.{edit}")));
+        r.session.landing = true;
+        for _ in 0..600 {
+            r.draw();
+        }
+        assert_eq!(r.tool.notice.why(), Some("Making the shape..."), "{edit}");
+        assert!(r.says("state=making"), "{}", r.said());
+        let begins = Gesture::Tap {
+            device: PEN,
+            position: SKIN,
+            modifiers: Modifiers::default(),
+        };
+        let (mut ctx, tool) = r.ctx();
+        assert!(!tool.goes_on(&mut ctx, &begins), "it is for the new one");
+        r.session.landing = false;
+        let (mut ctx, tool) = r.ctx();
+        assert!(tool.not_yet(&mut ctx, &begins));
+        frames(&mut r, 4);
+        assert_eq!(r.tool.notice.why(), None);
+        for _ in 0..2000 {
+            if !r.says("state=opening") {
+                break;
+            }
+            r.frame();
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        let (mut ctx, tool) = r.ctx();
+        assert!(!tool.not_yet(&mut ctx, &begins));
+    }
+}
+
+#[test]
+fn an_undo_of_a_name_keeps_the_shape_in_hand() {
+    let mut r = shaped();
+    r.command("studio.shape.rename Bulge");
+    frames(&mut r, 6);
+    assert!(r.says("shape=Bulge"), "{}", r.said());
+    for name in ["ElbowBulge_L", "Bulge", "ElbowBulge_L"] {
+        match name {
+            "Bulge" => r.session.redo(),
+            _ => r.session.undo(),
+        }
+        frames(&mut r, 6);
+        assert!(r.says(&format!("shape={name}")), "{}", r.said());
+        assert_eq!(r.session.said, None);
+    }
+}

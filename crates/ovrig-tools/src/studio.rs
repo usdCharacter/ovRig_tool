@@ -262,6 +262,7 @@ impl Work {
             subject,
             mirror,
             refused: self.refused(),
+            waits: false,
         }
     }
 
@@ -289,6 +290,8 @@ struct Making {
     label: String,
     /// What it is mirrored to.
     onto: String,
+    /// The shape it gives another name, which is another prim.
+    renames: Option<PathId>,
 }
 
 /// What was put away, to be taken up again.
@@ -352,6 +355,12 @@ struct Studio {
     copied: Option<(String, Arc<ShapeDeltas>)>,
     /// An edit of shapes that is landing.
     making: Option<Making>,
+    /// When one was last refused: what was drawn meanwhile was for a shape
+    /// there is not.
+    unmade: f64,
+    /// Shapes that were given another name and what they were then, for an
+    /// undo or a redo that goes from one to the other.
+    renamed: Vec<[PathId; 2]>,
     /// The new name of the shape in hand, while it is typed.
     naming: Option<TextField>,
     /// Whose drags were left to another tool, until they end.
@@ -861,8 +870,16 @@ impl Studio {
             take,
             label: label.clone(),
             onto: String::new(),
+            renames: None,
         });
         ctx.session.refused = None;
+        // Seconds, for some: what is drawn meanwhile is held for the shape.
+        self.notice.wait(&match edits.first() {
+            Some(ShapeEdit::InBetween { .. }) => "Making the in-between...".to_string(),
+            _ if take.is_some() => "Making the shape...".to_string(),
+            _ => format!("{label}..."),
+        });
+        self.refused = false;
         let commands = edits.into_iter().map(Command::Shape).collect();
         ctx.session.commit(Transaction { label, commands }, false);
     }
@@ -870,6 +887,7 @@ impl Studio {
     /// The edit is on the stage, or was refused.
     fn made(&mut self, ctx: &mut ToolContext<'_>, making: &Making) {
         let result = ctx.scene.shape_result().unwrap_or_default();
+        self.notice.clear();
         let refused = ctx.session.refused.take();
         if let Some((_, why)) = refused.filter(|(label, _)| *label == making.label) {
             // The scene says it for people where it can.
@@ -878,12 +896,15 @@ impl Studio {
             } else {
                 &result.reason
             };
+            self.unmade = self.clock.unwrap_or_default();
             return self.refuse(why);
         }
         let there = |(mesh, shape): &(PathId, PathId)| {
             // It may have been taken back already.
             shapes_of(ctx, *mesh).iter().any(|s| s.prim == *shape)
         };
+        self.renamed
+            .extend(making.renames.zip(result.prim).map(|(a, b)| [a, b]));
         if let Some((mesh, shape)) = making.take.zip(result.prim).filter(there) {
             self.hold_mesh(ctx, mesh, Some(shape));
             if self.hold.kind.task() != Task::Sculpt {
@@ -906,6 +927,29 @@ impl Studio {
             }
             self.notice.say(&say, false);
         }
+    }
+
+    /// Takes in hand what the shape that is gone is called now, after an
+    /// undo or a redo of a new name. Returns whether there is one.
+    fn follow(&mut self, ctx: &mut ToolContext<'_>) -> bool {
+        let Some((mesh, gone)) = self
+            .sculpt()
+            .and_then(|s| Some((s.mesh, s.of.as_ref()?.shape.prim)))
+        else {
+            return false;
+        };
+        let shapes = shapes_of(ctx, mesh);
+        let other = |[a, b]: &[PathId; 2]| match gone {
+            gone if gone == *a => Some(*b),
+            gone if gone == *b => Some(*a),
+            _ => None,
+        };
+        let there = |shape: &PathId| shapes.iter().any(|s| s.prim == *shape);
+        let Some(now) = self.renamed.iter().rev().filter_map(other).find(there) else {
+            return false;
+        };
+        self.hold_mesh(ctx, mesh, Some(now));
+        true
     }
 
     /// A shape that a new pose where the rig is drives.
@@ -1031,6 +1075,9 @@ impl Studio {
                     (label, ShapeEdit::Rename { shape: prim, name })
                 };
                 self.make(ctx, label, vec![edit], Some(mesh));
+                if let Some(making) = self.making.as_mut().filter(|_| !copies) {
+                    making.renames = Some(prim);
+                }
             }
             "copy" => {
                 let sample = sculpt.of.as_ref().and_then(OfShape::into);
@@ -1307,7 +1354,14 @@ impl Studio {
         let before = self.before();
         let press = (pressed(device, point.pressure), point.time);
         let at = point.position;
+        // Drawn for a shape that then was not made: not for the one in hand.
+        let unmade = point.time < self.unmade;
         let began = match &mut self.work {
+            Some(_) if unmade => Began::Refused(
+                (self.notice.why())
+                    .unwrap_or("The shape it was for was not made")
+                    .into(),
+            ),
             Some(Work::Weights(paint)) => paint.begin(ctx, at, hold.size, press, |radius| {
                 hold.engine(meaning, radius)
             })?,
@@ -2240,7 +2294,8 @@ impl Tool for Studio {
             Gesture::DragBegin { device, point, .. } => (*device, point.position, true),
             _ => return false,
         };
-        let ready = ctx.session.workspace == WORKSPACE
+        let ready = self.making.is_none()
+            && ctx.session.workspace == WORKSPACE
             && ctx.session.mesh_panel == INFO.id
             && self.work.as_ref().is_some_and(Work::ready)
             && self.free(ctx, at);
@@ -2273,7 +2328,7 @@ impl Tool for Studio {
             && self.free(ctx, at)
             && !self.before()
             && !self.road.moving();
-        begins && self.work.as_mut().is_some_and(|w| w.not_yet(ctx, at))
+        begins && (self.making.is_some() || self.work.as_mut().is_some_and(|w| w.not_yet(ctx, at)))
     }
 
     fn on_gesture(&mut self, ctx: &mut ToolContext<'_>, gesture: &Gesture) -> Result<bool> {
@@ -2364,7 +2419,7 @@ impl Tool for Studio {
             self.weigh(ctx);
         }
         self.paired();
-        if !there {
+        if !there && !self.follow(ctx) {
             let what = match (self.paint(), self.shape()) {
                 (Some(_), _) => "skin",
                 (_, Some(_)) => "shape",
@@ -2394,13 +2449,25 @@ impl Tool for Studio {
             let joint = self.paint().and_then(|p| p.joint()).map(|j| j.prim);
             self.wiggle.show(ctx, joint)?;
         }
+        let making = self.making.is_some();
         let Some(work) = &self.work else {
+            // The first shape made with no brush out yet is said too.
+            if making {
+                self.notice.step(dt);
+                self.notice.draw(&mut viewport.editor_overlay, &stage);
+                let covers = self.notice.covers(&stage);
+                ctx.session.notice = covers.zip(self.notice.why().map(String::from));
+            }
             return Ok(());
         };
-        let bead = self
-            .hold
-            .bead(work.wait(self.landing), work.refused().is_some());
-        let state = work.strip(self.looking(), self.mirror, self.view, &self.road);
+        let wait = if making {
+            Wait::Opening
+        } else {
+            work.wait(self.landing)
+        };
+        let bead = self.hold.bead(wait, work.refused().is_some());
+        let mut state = work.strip(self.looking(), self.mirror, self.view, &self.road);
+        state.waits = making;
         self.bead.step(dt, &stage, &bead);
         if let Some(StripEvent::Wiggle(at)) = self.strip.step(dt, &stage, &state) {
             self.wiggle.set(at, false);
@@ -2520,7 +2587,9 @@ impl Tool for Studio {
         } else {
             "none"
         };
-        let state = if work.refused().is_some() {
+        let state = if self.making.is_some() {
+            "making"
+        } else if work.refused().is_some() {
             "refused"
         } else if work.pen().stroking() {
             "drawing"

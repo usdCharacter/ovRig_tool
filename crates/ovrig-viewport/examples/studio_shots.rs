@@ -91,6 +91,7 @@ fn shape(at: f32, weight: f32, samples: &'static [Sample], plus: bool) -> StripS
         }),
         mirror: false,
         refused: None,
+        waits: false,
     }
 }
 
@@ -111,6 +112,7 @@ fn weights(joint: JointStrip<'static>) -> StripState<'static> {
         subject: Subject::Joint(joint),
         mirror: false,
         refused: None,
+        waits: false,
     }
 }
 
