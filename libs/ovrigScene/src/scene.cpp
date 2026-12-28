@@ -1345,7 +1345,8 @@ struct ovrig_scene : public TfWeakBase {
     // edit to a region, and posed once per packet.
     ovrig::TouchIndex touch;
     bool touchStale = true;
-    ovrig_generation_t touchPosed = 0;
+    static constexpr ovrig_generation_t kUnposed = ~ovrig_generation_t{0};
+    ovrig_generation_t touchPosed = kUnposed;
     std::vector<ovrig_touch_region_t> touchRegions;
 
     ovrig_path_id_t Intern(const std::string &text)
@@ -1781,7 +1782,7 @@ struct ovrig_scene : public TfWeakBase {
                 if (attr && attr.Get(&points) &&
                     touch.PointsChanged(path.GetPrimPath(), points.size(),
                                         attr.ValueMightBeTimeVarying())) {
-                    touchPosed = 0;
+                    touchPosed = kUnposed;
                     return;
                 }
             }
@@ -1798,7 +1799,7 @@ struct ovrig_scene : public TfWeakBase {
         if (touchStale) {
             touch.Build(stage);
             touchStale = false;
-            touchPosed = 0;
+            touchPosed = kUnposed;
         }
         if (touchPosed != generation) {
             std::map<SdfPath, size_t> moved;
@@ -1808,7 +1809,8 @@ struct ovrig_scene : public TfWeakBase {
                     moved.emplace(path, i);
                 }
             }
-            touch.Pose(stage, UsdTimeCode(packetTime),
+            // Before the first packet the meshes are where they rest.
+            touch.Pose(stage, UsdTimeCode(generation ? packetTime : time),
                        [&](const SdfPath &mesh) -> const VtVec3fArray * {
                            const auto it = moved.find(mesh);
                            return it == moved.end() ? nullptr

@@ -479,6 +479,11 @@ impl App {
         Ok(app)
     }
 
+    /// Whether a stage is on its way and not in the window yet.
+    pub fn opens(&self) -> bool {
+        self.opening.is_some()
+    }
+
     /// Whether the stage the app was started with is not yet posed.
     pub fn starting(&self) -> bool {
         self.starting
@@ -909,6 +914,8 @@ impl App {
                 let mut scene = opener(&path)?;
                 scene.settle(&|| false);
                 let bounds = scene.bounds();
+                // The meshes stand at rest until the rig is compiled.
+                scene.drawn_meshes();
                 Ok((scene, bounds))
             })
             .map_err(|e| Error::new(Status::Error, format!("no thread for the stage: {e}")))?;

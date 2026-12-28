@@ -6066,6 +6066,46 @@ CheckReadAgain(const std::string &folder, const std::string &biped)
     ovrig_scene_close(whole);
 }
 
+// A stage just opened draws its meshes at rest until its rigs are compiled.
+void
+CheckAtRest(const std::string &layer)
+{
+    ovrig_scene_desc_t desc;
+    std::memset(&desc, 0, sizeof(desc));
+    desc.abi_version = OVRIG_ABI_VERSION;
+    desc.root_layer = Str(layer.c_str());
+    ovrig_scene_t *scene = nullptr;
+    bool started = false;
+    if (ovrig_scene_open(&desc, &scene) != OVRIG_OK ||
+        ovrig_scene_evaluate_later(scene) != OVRIG_OK ||
+        ovrig_scene_compile(scene, &started) != OVRIG_OK) {
+        Check(false, "a stage opens with its compile behind");
+        return;
+    }
+    const auto drawn = [&] {
+        uint32_t n = 0, points = 0;
+        ovrig_scene_drawn_meshes(scene, nullptr, 0, &n);
+        std::vector<ovrig_path_id_t> meshes(n);
+        ovrig_scene_drawn_meshes(scene, meshes.data(), n, &n);
+        if (n) {
+            ovrig_scene_mesh_points(scene, meshes[0], nullptr, 0, &points);
+        }
+        return std::make_pair(n, points);
+    };
+    const std::pair<uint32_t, uint32_t> rest = drawn();
+    ovrig_compile_state_t state = OVRIG_COMPILE_NONE;
+    ovrig_scene_compile_state(scene, &state);
+    Check(started && state != OVRIG_COMPILE_NONE && rest.first > 0 &&
+              rest.second > 0,
+          "the meshes are there while the rigs compile");
+    uint32_t back = 0;
+    ovrig_str_t reason{};
+    Check(ovrig_scene_compiled(scene, &back, &reason) == OVRIG_OK &&
+              drawn() == rest,
+          "and the pose moves the same ones");
+    ovrig_scene_close(scene);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -6487,6 +6527,7 @@ main(int argc, char **argv)
         const std::string examples =
             slash == std::string::npos ? "." : arm.substr(0, slash);
         const char *biped = argc >= 4 ? argv[3] : nullptr;
+        CheckAtRest(examples + "/01_FkChainTail.usda");
         CheckWeights(examples, biped);
         CheckSurface(argc >= 11 ? argv[10] : nullptr, biped);
         CheckSkinWeights(examples, biped);
