@@ -346,6 +346,9 @@ pub struct App {
     authored_before: u64,
     /// The stage the File menu asked for, while it loads.
     opening: Option<Opening>,
+    /// Whether the stage the app was started with is still to come or its
+    /// rigs to be compiled.
+    starting: bool,
     /// How a stage is opened.
     pub opener: Opener,
     backend: Backend,
@@ -445,23 +448,50 @@ fn open_scene(layer: Option<&str>) -> Result<Box<dyn Scene + Send>> {
 }
 
 impl App {
-    /// Builds the app.
+    /// Builds the app with its stage open.
     pub fn new(options: &Options) -> Result<App> {
-        let scene = open_scene(options.layer.as_deref())?;
+        let layer = options.layer.as_deref();
+        App::with(options, open_scene(layer)?, layer.unwrap_or(""))
+    }
+
+    /// Builds the app with nothing on show yet and its stage on the way, on a
+    /// thread of its own: a window can draw at once. The rigs are compiled
+    /// after that, behind what the stage lists.
+    pub fn start(options: &Options) -> Result<App> {
+        App::start_by(options, |layer| open_scene(Some(layer)))
+    }
+
+    fn start_by(options: &Options, opener: Opener) -> Result<App> {
+        let Some(layer) = options.layer.clone() else {
+            return App::new(options);
+        };
+        let nothing = Box::new(ovrig_scene::Nothing);
+        let mut app = App::with(options, nothing, "")?;
+        let name = layer.rsplit(['/', '\\']).next().unwrap_or(&layer);
+        app.notice = Some((format!("Opening {name}\u{2026}"), f64::INFINITY));
+        app.notice_calm = true;
+        app.starting = true;
+        app.opener = opener;
+        app.open_beside(layer)?;
+        Ok(app)
+    }
+
+    /// Whether the stage the app was started with is not yet posed.
+    pub fn starting(&self) -> bool {
+        self.starting
+    }
+
+    fn with(options: &Options, scene: Box<dyn Scene + Send>, layer: &str) -> Result<App> {
         let (width, height) = options.size;
         let view_height = view_height(height);
-        let (renderer, renderer_note) = ovrig_render::open(
-            options.backend,
-            width,
-            view_height,
-            options.layer.as_deref().unwrap_or(""),
-        );
+        let (renderer, renderer_note) =
+            ovrig_render::open(options.backend, width, view_height, layer);
         let mut session = Session::new(scene.time_range().working());
         let mut host = Host::new(scene.as_ref())?;
         host.switch(&mut session, &options.workspace)?;
         let timeline = Timeline::new(timeline_rect(width, height));
         let mut viewport = Viewport::new(renderer, width, view_height);
-        viewport.frame_first_pose = options.layer.is_some();
+        viewport.frame_first_pose = !layer.is_empty();
         viewport.stage_comes = true;
         Ok(App {
             scene,
@@ -474,6 +504,7 @@ impl App {
             authored_away: 0,
             authored_before: 0,
             opening: None,
+            starting: false,
             opener: |layer| open_scene(Some(layer)),
             backend: options.backend,
             window: None,
@@ -834,21 +865,8 @@ impl App {
         let Some(request) = self.session.stage_request.take() else {
             return Ok(());
         };
-        let no_thread = |e| Error::new(Status::Error, format!("no thread for the stage: {e}"));
         if let StageRequest::Open { layer } = request {
-            let (opener, path) = (self.opener, layer.clone());
-            let handle = std::thread::Builder::new()
-                .name("ovrig-open".into())
-                .spawn(move || {
-                    // Compiles the rigs and reads the lists here. The first
-                    // question about them would do it on the thread that draws.
-                    let mut scene = opener(&path)?;
-                    scene.settle(&|| false);
-                    Ok(scene)
-                })
-                .map_err(no_thread)?;
-            self.opening = Some((handle, layer, std::time::Instant::now()));
-            return Ok(());
+            return self.open_beside(layer);
         }
         self.send("ovrig-save", memo, move |scene, _| {
             let done = match &request {
@@ -875,6 +893,25 @@ impl App {
         })
     }
 
+    /// Opens the stage in `layer` on a thread of its own, for
+    /// [`App::reopen`].
+    fn open_beside(&mut self, layer: String) -> Result<()> {
+        let (opener, path) = (self.opener, layer.clone());
+        let handle = std::thread::Builder::new()
+            .name("ovrig-open".into())
+            .spawn(move || {
+                // Begins the rigs' compile and reads the lists here. The
+                // first question about them would do it on the thread that
+                // draws.
+                let mut scene = opener(&path)?;
+                scene.settle(&|| false);
+                Ok(scene)
+            })
+            .map_err(|e| Error::new(Status::Error, format!("no thread for the stage: {e}")))?;
+        self.opening = Some((handle, layer, std::time::Instant::now()));
+        Ok(())
+    }
+
     /// Puts the stage that finished loading in place of the one on show:
     /// a renderer for it, a new session and tools. The File tool comes
     /// along, with its storage. Never waits for the load; making the
@@ -890,6 +927,7 @@ impl App {
             Ok(Ok(scene)) => scene,
             // The stage on show stays, and what was done to it meanwhile
             // is done now.
+            Ok(Err(error)) if self.starting => return Err(error),
             Ok(Err(error)) => {
                 self.session.stage_reply = Some(Err(error.message));
                 self.replay();
@@ -952,6 +990,7 @@ impl App {
         // The new session has every panel docked.
         self.panels.clear();
         self.warmed = 0;
+        self.notice = None;
         // The time the renderer took is no time a note about the new
         // stage was on show.
         self.clock += swap.elapsed().as_secs_f64();
@@ -2420,6 +2459,7 @@ impl App {
         self.clock = now;
         self.land()?;
         self.reopen()?;
+        self.starting &= self.opening.is_some() || !self.settled();
         if self.busy() {
             return self.still(now);
         }
@@ -4640,6 +4680,53 @@ mod tests {
         };
         assert!(App::new(&options).is_err());
     }
+
+    #[test]
+    fn a_window_draws_before_its_stage_is_open() {
+        let options = Options {
+            layer: Some("shows/shot.usda".into()),
+            backend: Backend::Null,
+            workspace: "rig.rig".into(),
+            ..Options::default()
+        };
+        let mut app = App::start_by(&options, |_| {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            Ok(Box::new(NullScene::new()))
+        })
+        .unwrap();
+        let mut window = Image::default();
+        app.frame(0.0, 0.0).unwrap();
+        app.present(&mut window).unwrap();
+        assert!(app.starting() && app.opening.is_some());
+        assert_eq!(app.notice(), Some("Opening shot.usda\u{2026}"));
+        assert!(app.scene.rigs().is_empty());
+        // What is pressed meanwhile is for the stage.
+        app.key(&KeyChord::plain("right")).unwrap();
+        for frame in frames_for(SETTLE) {
+            app.frame(1.0 + frame as f64 / 60.0, 1.0 / 60.0).unwrap();
+            app.present(&mut window).unwrap();
+            if !app.starting() {
+                break;
+            }
+            std::thread::yield_now();
+        }
+        assert!(!app.starting());
+        assert_eq!(app.scene.rigs().len(), 1);
+        assert_eq!(app.session.workspace, "rig.rig");
+        assert_eq!(app.notice(), None);
+
+        // One that will not open ends the app, as it always has.
+        let mut app = App::start_by(&options, |layer| {
+            Err(Error::new(Status::Error, format!("{layer} is broken")))
+        })
+        .unwrap();
+        let ended = frames_for(SETTLE).any(|_| {
+            std::thread::yield_now();
+            app.frame(0.0, 0.0).is_err()
+        });
+        assert!(ended);
+    }
+
     #[test]
     fn a_focused_text_editor_takes_the_keys_and_a_tap_on_the_viewport_gives_them_back() {
         let mut app = null_app("rig.rig");

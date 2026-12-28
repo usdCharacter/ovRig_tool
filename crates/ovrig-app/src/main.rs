@@ -11,6 +11,7 @@ use std::process::ExitCode;
 const USAGE: &str = "usage: ovrig [--layer FILE] [--backend null|ovrtx|metal] [--size WxH] [--workspace ID] [--present gpu|d3d12|vulkan|cpu] [--no-vsync] [--window-frames N] [--check-present] [--script FILE] [--ui-scale N] [--headless] [--frames N] [--save FILE.ppm]";
 
 fn main() -> ExitCode {
+    let began = std::time::Instant::now();
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     let mut headless = !cfg!(feature = "window");
     if let Some(at) = args.iter().position(|a| a == "--headless") {
@@ -52,7 +53,12 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let app = match App::new(&options) {
+    let app = if headless {
+        App::new(&options)
+    } else {
+        App::start(&options)
+    };
+    let app = match app {
         Ok(app) => app,
         Err(error) => {
             eprintln!("ovrig: {error}");
@@ -65,7 +71,7 @@ fn main() -> ExitCode {
     if headless {
         run_headless(app, frames, save.as_deref())
     } else {
-        run_window(app, &options)
+        run_window(app, &options, began)
     }
 }
 
@@ -97,8 +103,8 @@ fn run_headless(mut app: App, frames: u32, save: Option<&str>) -> ExitCode {
 }
 
 #[cfg(feature = "window")]
-fn run_window(app: App, options: &Options) -> ExitCode {
-    match ovrig_app::shell::run(app, options) {
+fn run_window(app: App, options: &Options, began: std::time::Instant) -> ExitCode {
+    match ovrig_app::shell::run(app, options, began) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("ovrig: {error}");
@@ -108,6 +114,6 @@ fn run_window(app: App, options: &Options) -> ExitCode {
 }
 
 #[cfg(not(feature = "window"))]
-fn run_window(_app: App, _options: &Options) -> ExitCode {
+fn run_window(_app: App, _options: &Options, _began: std::time::Instant) -> ExitCode {
     unreachable!("without the window feature the binary always runs headless")
 }

@@ -7139,7 +7139,9 @@ ovrig_scene_compile(ovrig_scene_t *scene, bool *out_started)
     }
     *out_started = false;
     scene->evaluatesLater = false;
-    if (scene->compile || !scene->compileDue || scene->generation == 0) {
+    // A stage just opened has all its rigs to compile.
+    const bool first = scene->generation == 0 && !scene->rigs.empty();
+    if (scene->compile || !(scene->compileDue || first)) {
         *out_started = bool(scene->compile);
         if (!scene->compile) {
             Prove(*scene);
