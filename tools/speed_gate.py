@@ -95,7 +95,10 @@ def play(script, log, layer, limit):
 def read(logs):
     frames, presses, took, failed = {}, {}, {}, []
     for log in logs:
+        row = "?"  # A budget is held against the lap or the act before it.
         for line in open(log, encoding="utf8", errors="replace"):
+            if m := re.search(r"(?:lap|took) (\S+): ", line):
+                row = m[1]
             if m := FRAMES.search(line):
                 frames.setdefault(m[1], []).append(m.groups()[1:])
             elif m := PRESSES.search(line):
@@ -103,7 +106,7 @@ def read(logs):
             elif m := TOOK.search(line):
                 took.setdefault(m[1], []).append(m.groups()[1:])
             elif "FAILED" in line or "ovrig: script: " in line:
-                failed.append((pathlib.Path(log).stem, line.strip()[:220]))
+                failed.append((f"{pathlib.Path(log).stem} {row}", line.strip()[:220]))
     return frames, presses, took, failed
 
 

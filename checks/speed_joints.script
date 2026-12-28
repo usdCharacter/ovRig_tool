@@ -71,20 +71,27 @@ key ctrl+z
 until tool studio undo=0 landing=no
 wait 20
 
-command studio.joints.mirror
+# The sides are alike to begin with, so one is smoothed first.
+command studio.joints.smooth
 until tool studio undo=1 landing=no
+wait 20
+command studio.joints.mirror
+until tool studio undo=2 landing=no
 took joints_mirror_1
 expect took 100
 wait 20
 key ctrl+z
-until tool studio undo=0 landing=no
+until tool studio undo=1 landing=no
 took joints_mirror_1.undo
 expect took 100
 wait 20
 key ctrl+shift+z
-until tool studio undo=1 landing=no
+until tool studio undo=2 landing=no
 took joints_mirror_1.redo
 expect took 100
+wait 20
+key ctrl+z
+until tool studio undo=1 landing=no
 wait 20
 key ctrl+z
 until tool studio undo=0 landing=no
