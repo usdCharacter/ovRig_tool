@@ -474,9 +474,8 @@ rig that is being compiled, say so by `Tool::not_yet`.
 
 Still made on the thread that draws, because what follows needs the result at
 once: picking a control of the half of a limb that is not in charge (the drag
-that begins there has to find the limb switched, `ikfk::present`), naming a new
-node in the graph, the form that adds a composition arc, and the graph
-editor's menu commands and typed values. Its drags are not.
+that begins there has to find the limb switched, `ikfk::present`), and choosing
+the edit target, which writes nothing.
 
 On the biped, on two cores of a cloud machine and leaving out the time to put
 the picture on screen, a frame of a gizmo drag takes 21 ms, some 12 of them
