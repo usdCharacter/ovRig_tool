@@ -15,11 +15,11 @@ keep elbow_l_def
 
 select L_LoArm
 wait 4
-click 0.726 0.3657
+click 0.726 0.3901
 wait 2
 type -55
 wait 4
-click 0.726 0.338
+click 0.726 0.3624
 wait 2
 type 30
 wait 4
@@ -27,11 +27,11 @@ expect value L_LoArm avars:rz -55
 expect value L_LoArm avars:ry 30
 select L_UpArm
 wait 4
-click 0.699 0.2973
+click 0.699 0.3217
 wait 2
 type 40
 wait 4
-click 0.699 0.270
+click 0.699 0.2820
 wait 2
 type -25
 wait 4
