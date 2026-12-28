@@ -12,6 +12,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <functional>
+#include <map>
 
 namespace ovrig {
 namespace {
@@ -155,6 +157,24 @@ Connected(const UsdAttribute &attr, UsdTimeCode time, V *out)
     return false;
 }
 
+// Whether an attribute, or what it is connected to, has values over time.
+bool
+Varying(const UsdAttribute &attr)
+{
+    if (!attr) {
+        return false;
+    }
+    if (attr.ValueMightBeTimeVarying()) {
+        return true;
+    }
+    SdfPathVector sources;
+    attr.GetConnections(&sources);
+    const UsdAttribute source =
+        sources.empty() ? UsdAttribute()
+                        : attr.GetStage()->GetAttributeAtPath(sources.front());
+    return source && source.ValueMightBeTimeVarying();
+}
+
 } // namespace
 
 void
@@ -237,10 +257,38 @@ GuideIndex::Build(const std::vector<UsdPrim> &controls)
 }
 
 void
-GuideIndex::Lines(UsdTimeCode time, std::vector<GuideLine> *lines) const
+GuideIndex::Lines(UsdTimeCode time, std::vector<GuideLine> *lines)
 {
     const Tokens &t = T();
     lines->clear();
+    _varies = false;
+    // Whether each prim's visibility, or that of one it is under, does.
+    std::map<SdfPath, bool> hides;
+    const std::function<bool(const UsdPrim &)> hiding =
+        [&](const UsdPrim &prim) -> bool {
+        if (!prim || prim.IsPseudoRoot()) {
+            return false;
+        }
+        const auto found = hides.find(prim.GetPath());
+        if (found != hides.end()) {
+            return found->second;
+        }
+        const UsdAttribute seen =
+            prim.GetAttribute(UsdGeomTokens->visibility);
+        const bool varies = (seen && seen.ValueMightBeTimeVarying()) ||
+                            hiding(prim.GetParent());
+        hides.emplace(prim.GetPath(), varies);
+        return varies;
+    };
+    for (const Control &control : _controls) {
+        if (_varies || !control.prim) {
+            continue;
+        }
+        _varies = hiding(control.prim);
+        for (const TfToken &name : {t.color, t.opacity, t.invert, t.floor}) {
+            _varies = _varies || Varying(control.prim.GetAttribute(name));
+        }
+    }
     for (const Control &control : _controls) {
         const UsdPrim &prim = control.prim;
         if (!prim || UsdGeomImageable(prim).ComputeVisibility(time) ==

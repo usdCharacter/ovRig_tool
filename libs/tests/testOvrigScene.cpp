@@ -3084,8 +3084,12 @@ CheckWeights(const std::string &examples, const char *biped)
               "a volume inside a combine has no field of its own");
         const ShownFrame rest = Shown(volumes.scene, 1001.0);
         const auto same = [&]() {
-            return Near(volumes.Field(mid), field) &&
-                   Shown(volumes.scene, 1001.0).points == rest.points;
+            // Evaluated anew: an edit that is refused changes nothing, and
+            // then there is no other pose to take.
+            Shown(volumes.scene, 1002.0);
+            const ShownFrame now = Shown(volumes.scene, 1001.0);
+            return Near(volumes.Field(mid), field) && !now.points.empty() &&
+                   now.points == rest.points;
         };
         const auto undone = [&](size_t nodes) {
             return ovrig_scene_undo(volumes.scene) == OVRIG_OK &&
