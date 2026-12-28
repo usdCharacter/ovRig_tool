@@ -1783,15 +1783,20 @@ stroke.
 ## Deformer toggles
 
 In Rig: Rig, selecting a mesh or one of its deformers makes
-`ovrig-tools::deformer_toggles` draw the mesh's deformers at the left of
-the viewport. The dot on a row turns a deformer on or off, the rest of the
-row solos it, and the buttons turn the mesh's deformers all on, all off,
-invert them or reset every toggle on the stage. A list longer than the pane
-scrolls: the wheel over the panel moves it three rows a notch, and a drag on
-it with the mouse, a finger or the pen pulls it along. Toggles live in the session
-layer, so the asset never changes and closing the stage throws them away.
-While any toggle is held, Rig: Rig and Animate show a badge counting them
-and the marking menu offers the reset.
+`ovrig-tools::deformer_toggles` list the mesh's deformers in the order they
+run, in the card the studio lists joints and shapes in
+(`ovrig_overlay::studio::List`), at the left of the viewport. An eye turns a
+deformer on or off, a circle takes it in hand, and a slide down either column
+does so to every row it passes. A right press or a hold on a row opens the
+wheel on what is in hand: off or on, only these, the others on, select,
+weights, and the acts on the whole mesh. The filters show those that are off,
+in hand, or changed from the asset. The rows are made again only when
+something they show is another, and a toggle shows at once, before the stage
+has it (`asked`). The card leaves its place to a brush of the studio's.
+Toggles live in the session layer, so the asset never changes and closing the
+stage throws them away. While any toggle is held and the card is not up,
+Rig: Rig and Animate show a badge counting them, and the marking menu offers
+the reset.
 
 ## Space match and switch
 

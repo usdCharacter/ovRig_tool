@@ -4206,7 +4206,8 @@ mod tests {
         };
         let before = app.viewport.camera.distance;
         // On the panel, at the left of the viewport: the camera stays put.
-        hover(&mut app, 60.0, 80.0);
+        let row = app.target("deformer_toggles", "row:smooth").unwrap();
+        hover(&mut app, row.x, row.y);
         app.scroll(-2.0).unwrap();
         assert_eq!(app.viewport.camera.distance, before);
         // Off it, the wheel dollies as it always did.
