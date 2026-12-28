@@ -75,6 +75,7 @@
 #include "pxr/base/ts/spline.h"
 #include "pxr/base/vt/array.h"
 #include "pxr/base/vt/dictionary.h"
+#include "pxr/base/work/utils.h"
 #include "pxr/base/vt/types.h"
 #include "pxr/base/vt/value.h"
 #include "pxr/usd/sdf/attributeSpec.h"
@@ -345,7 +346,7 @@ struct PrimSnapshot {
             if (wanted.count(name)) {
                 held.insert(name);
             } else if (key == SdfChildrenKeys->PrimChildren) {
-                Remove(to, to->GetPrimAtPath(pathOf(name)));
+                Clear(to, to->GetPrimAtPath(pathOf(name)));
             } else {
                 to->GetPrimAtPath(path)->RemoveProperty(
                     to->GetPropertyAtPath(pathOf(name)));
@@ -1049,6 +1050,9 @@ struct ovrig_scene : public TfWeakBase {
     // Path table: id - 1 indexes texts; 0 stays invalid.
     std::vector<std::string> texts;
     std::unordered_map<std::string, ovrig_path_id_t> ids;
+    // The same by path: writing a path out takes longer than all else about
+    // a list of them.
+    std::unordered_map<SdfPath, ovrig_path_id_t, SdfPath::Hash> pathIds;
 
     std::vector<Rig> rigs;
     ovrig::Warmer warmer;
@@ -1094,6 +1098,11 @@ struct ovrig_scene : public TfWeakBase {
         // What the evaluators said last.
         size_t programs = 0;
         std::map<SdfPath, int> ordinals;
+        // The rigs in the pose it began in, with what was held then: the pose
+        // shown when it is done, if both are still so.
+        std::vector<rigExec::RigExecSharedFrame> frames;
+        std::map<SdfPath, std::vector<double>> overrides;
+        double time = 0.0;
         ~Compile()
         {
             if (thread.joinable()) {
@@ -1102,6 +1111,8 @@ struct ovrig_scene : public TfWeakBase {
         }
     };
     std::unique_ptr<Compile> compile;
+    // The one that is done, for the next evaluation.
+    std::unique_ptr<Compile> compiled;
     // Whether edits leave it to ovrig_scene_compile to evaluate the rigs
     // with them, whether one of them has to be compiled for that, and how
     // often one was.
@@ -1349,8 +1360,14 @@ struct ovrig_scene : public TfWeakBase {
 
     ovrig_path_id_t InternPath(const SdfPath &path)
     {
-        return path.IsEmpty() ? OVRIG_INVALID_PATH_ID
-                              : Intern(path.GetString());
+        if (path.IsEmpty()) {
+            return OVRIG_INVALID_PATH_ID;
+        }
+        const auto [it, fresh] = pathIds.try_emplace(path);
+        if (fresh) {
+            it->second = Intern(path.GetString());
+        }
+        return it->second;
     }
 
     bool Path(ovrig_path_id_t id, SdfPath *out) const
@@ -1612,6 +1629,10 @@ struct ovrig_scene : public TfWeakBase {
             return;
         }
         compileDue = false;
+        const std::unique_ptr<Compile> made = std::move(compiled);
+        const bool as = made && made->time == time &&
+                        made->overrides == overrides &&
+                        curvePreviews.empty() && std::isnan(overrideKey);
         xformPrims.clear();
         xformMatrices.clear();
         pointArrays.clear();
@@ -1630,8 +1651,11 @@ struct ovrig_scene : public TfWeakBase {
             const size_t index = size_t(&rig - rigs.data());
             rig.frame = keepable ? warmer.Find(whole, index) : nullptr;
             if (!rig.frame) {
-                rig.frame = rigExec::RigExecShareFrame(
-                    rig.evaluator->Evaluate(UsdTimeCode(time)));
+                rig.frame = as ? made->frames[index] : nullptr;
+                if (!rig.frame) {
+                    rig.frame = rigExec::RigExecShareFrame(
+                        rig.evaluator->Evaluate(UsdTimeCode(time)));
+                }
                 if (keepable && rig.frame && rig.frame->IsValid()) {
                     warmer.Store(whole, index, rigs.size(), rig.frame);
                 }
@@ -3127,6 +3151,18 @@ Prove(ovrig_scene &scene)
     }
 }
 
+// Has the rigs hold what is previewed, but for what edits took away.
+void
+HoldWhatIsThere(ovrig_scene &scene)
+{
+    for (auto it = scene.overrides.begin(); it != scene.overrides.end();) {
+        it = scene.stage->GetAttributeAtPath(it->first)
+                 ? std::next(it)
+                 : scene.overrides.erase(it);
+    }
+    ApplySceneOverrides(scene);
+}
+
 // Takes the rigs back from the thread that compiled them, waiting for it if
 // need be.
 void
@@ -3135,19 +3171,16 @@ FinishCompile(ovrig_scene &scene)
     if (!scene.compile) {
         return;
     }
-    scene.compile.reset();
+    scene.compile->thread.join();
+    scene.compiled = std::move(scene.compile);
     ++scene.compiles;
     for (Rig &rig : scene.rigs) {
         rig.moversBuilt = false;
+        // The pose before the compile: what it holds takes long to free.
+        WorkMoveDestroyAsync(rig.frame);
     }
     scene.dirty = true;
-    for (auto it = scene.overrides.begin(); it != scene.overrides.end();) {
-        // Not what the edits took away.
-        it = scene.stage->GetAttributeAtPath(it->first)
-                 ? std::next(it)
-                 : scene.overrides.erase(it);
-    }
-    ApplySceneOverrides(scene);
+    HoldWhatIsThere(scene);
     scene.Evaluate();
     Prove(scene);
 }
@@ -3751,16 +3784,23 @@ ApplyShape(ovrig_scene &scene, const PendingOp &op,
     };
     const auto how = op.append ? rigExec::RigExecShapeCombine::Minimum
                                : rigExec::RigExecShapeCombine::Product;
+    // The mesh's mover that runs first, which most meshes with shapes have.
+    const auto mover = [&](const UsdStagePtr &stage) {
+        for (const ovrig_scene::ShapeMover &one : ShapeMovers(scene)) {
+            if (one.rig == rigPath && one.mesh == op.path) {
+                return one.mover;
+            }
+        }
+        return rigExec::RigExecEnsureBlendShapeMover(stage, rigPath, op.path);
+    };
     const ovrig_status_t status = Author(layer, [&]() {
         // Several calls, one change of the stage and one private stage.
         rigExec::RigExecOneEdit once(scene.stage);
         const UsdStagePtr stage = once.GetStage();
         switch (what) {
         case OVRIG_SHAPE_CREATE: {
-            const SdfPath made = rigExec::RigExecCreateShape(
-                stage,
-                rigExec::RigExecEnsureBlendShapeMover(stage, rigPath, op.path),
-                op.text);
+            const SdfPath made =
+                rigExec::RigExecCreateShape(stage, mover(stage), op.text);
             if (!op.targets.empty()) {
                 rigExec::RigExecCombineShapes(stage, made, op.targets, how);
             }
@@ -3769,8 +3809,7 @@ ApplyShape(ovrig_scene &scene, const PendingOp &op,
         }
         case OVRIG_SHAPE_CREATE_AT_POSE: {
             const rigExec::RigExecAddedPose added = rigExec::RigExecAddPose(
-                stage, rigPath, pose,
-                rigExec::RigExecEnsureBlendShapeMover(stage, rigPath, op.path));
+                stage, rigPath, pose, mover(stage));
             told(added.shape);
             result.pose = scene.InternPath(added.pose);
             result.largest_change = added.largestChange;
@@ -7086,19 +7125,29 @@ ovrig_scene_compile(ovrig_scene_t *scene, bool *out_started)
     auto compile = std::make_unique<ovrig_scene::Compile>();
     compile->programs = scene->CompiledRigs();
     compile->ordinals = scene->CompiledOrdinals();
+    HoldWhatIsThere(*scene);
+    // Curves shown as they would be are of a drag, which is over by then.
+    compile->time = scene->curvePreviews.empty() &&
+                            std::isnan(scene->overrideKey)
+                        ? scene->time
+                        : std::numeric_limits<double>::quiet_NaN();
+    compile->overrides = scene->overrides;
+    compile->frames.resize(scene->rigs.size());
     std::vector<rigExec::RigExecRigEvaluator *> rigs = Evaluators(scene);
     try {
         compile->thread = std::thread([rigs = std::move(rigs),
                                        time = scene->time,
                                        session = scene->rigSession,
+                                       frames = compile->frames.data(),
                                        done = &compile->done]() mutable {
             {
                 const ovrig::LayerLock lock;
                 // The shape in hand is most often one the edit made.
                 const ovrig::WarmingBeside beside(std::move(session));
-                for (rigExec::RigExecRigEvaluator *const rig : rigs) {
+                for (size_t i = 0; i < rigs.size(); ++i) {
                     try {
-                        rig->Evaluate(UsdTimeCode(time));
+                        frames[i] = rigExec::RigExecShareFrame(
+                            rigs[i]->Evaluate(UsdTimeCode(time)));
                     } catch (const std::exception &) {
                         // Told when the scene evaluates it.
                     }
