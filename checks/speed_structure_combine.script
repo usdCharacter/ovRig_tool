@@ -1,0 +1,100 @@
+# The speed of the edits that make the rig compile, on a whole character: a
+# combined shape, and one taken away.
+#
+#   ovrig --layer extern/usdRig/examples/biped/Biped_stack.usda --size 1600x900 \
+#         --no-vsync --script checks/speed_structure_combine.script
+#
+# Timed alone, on a machine that does nothing else: tools/speed_gate.py runs
+# the speed_* scripts one after another and prints their table. Nothing is
+# saved.
+
+wait 60
+workspace rig.rig
+wait 30
+select L_UpArm
+wait 10
+command gizmo.rotate
+wait 4
+press 0.5997 0.3855
+move 0.6036 0.3302
+move 0.5988 0.2892
+move 0.5880 0.2532
+release 0.5880 0.2532
+wait 30
+scroll 0.535 0.27 9
+wait 60
+menu 0.55 0.24
+wait 10
+tap menu wedge:studio.sculpt
+wait 10
+tap menu wedge:studio.sculpt.grab
+until tool studio task=sculpt state=ready
+until tool studio pose=known
+wait 120
+live on
+command studio.shape.select shoulder_l_up_0 shoulder_l_back_135
+wait 60
+lap
+command studio.shape.combine
+until tool studio undo=2 landing=no !state=making !state=opening
+took combine_2
+expect took 1000
+wait 20
+lap combine_2
+expect answer 33
+expect ours 16 33
+key ctrl+z
+wait 1
+until scene here
+took combine_2.undo
+expect took 100
+wait 20
+key ctrl+shift+z
+wait 1
+until scene here
+took combine_2.redo
+expect took 100
+wait 20
+key ctrl+z
+wait 1
+until scene here
+wait 60
+command studio.resume
+until tool studio task=sculpt !state=opening
+wait 60
+command studio.shape.select shoulder_l_up_0
+wait 60
+expect tool studio undo=1 many=1 shape=shoulder_l_up_0
+
+lap
+command studio.shape.delete
+until tool studio undo=2 landing=no !state=making !state=opening
+took delete_1
+expect took 1000
+wait 20
+lap delete_1
+expect answer 33
+expect ours 16 33
+key ctrl+z
+wait 1
+until scene here
+took delete_1.undo
+expect took 100
+wait 20
+key ctrl+shift+z
+wait 1
+until scene here
+took delete_1.redo
+expect took 100
+wait 20
+key ctrl+z
+wait 1
+until scene here
+wait 60
+command studio.resume
+until tool studio task=sculpt !state=opening
+wait 60
+command studio.shape.select shoulder_l_up_0
+wait 60
+expect tool studio undo=1 many=1 shape=shoulder_l_up_0
+

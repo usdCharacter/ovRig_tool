@@ -773,7 +773,10 @@ impl Shell {
     fn play_one(&mut self, now: f64, step: Step) -> Result<Option<Shot>, String> {
         let at = self.clock.elapsed().as_secs_f64();
         match step.act() {
-            Some(Act::Press) => self.pace.press(at),
+            Some(Act::Press) => {
+                self.pace.press(at);
+                self.ledger.took_ms = None;
+            }
             Some(Act::Lift) => self.pace.lift(at),
             None => {}
         }
@@ -976,7 +979,10 @@ impl Shell {
                 }
             }
             Step::Took(name) => {
-                let right = self.ledger.took_ms.unwrap_or(0.0);
+                let right = match self.ledger.took_ms {
+                    Some(took) => format!("right in {took:.2} ms"),
+                    None => "never right".into(),
+                };
                 let first = match self.pace.last_answer() {
                     Some(a) => format!(
                         "answered in {:.2} ms, ours {:.2}",
@@ -985,7 +991,7 @@ impl Shell {
                     ),
                     None => "not answered".into(),
                 };
-                println!("ovrig: took {name}: right in {right:.2} ms, {first}");
+                println!("ovrig: took {name}: {right}, {first}");
             }
             Step::Sample(name, x, y) => return Ok(Some(Shot::Sample(name, x, y))),
             Step::Expect(check) => match self.ledger.check(&mut self.app, &check) {

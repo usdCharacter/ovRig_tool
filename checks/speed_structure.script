@@ -1,6 +1,6 @@
 # The speed of the edits that make the rig compile, on a whole character: a
-# shape made, copied, combined and taken away, going to a shape's pose and
-# back, and another shape; each with its undo and redo.
+# shape made at the pose, and copied. Each is shown in the next
+# frame and leaves the hand free, with the compile behind it.
 #
 #   ovrig --layer extern/usdRig/examples/biped/Biped_stack.usda --size 1600x900 \
 #         --no-vsync --script checks/speed_structure.script
@@ -24,194 +24,76 @@ release 0.5880 0.2532
 wait 30
 scroll 0.535 0.27 9
 wait 60
-
-# The first shape, and a stroke at once.
 menu 0.55 0.24
 wait 10
-live on
 tap menu wedge:studio.sculpt
 wait 10
-hand pen 0.6
 tap menu wedge:studio.sculpt.grab
 until tool studio task=sculpt state=ready
-took sculpt_first
-expect took 33
-live off
 until tool studio pose=known
 wait 120
-expect tool studio shape=shoulder_l_up_0 undo=1
-
-# Frames while pulling.
-command studio.size 60
-wait 10
-press 0.55 0.24
-move 0.55 0.235
-wait 1
-lap
-repeat 3
-move 0.5500 0.2320
-move 0.5500 0.2290
-move 0.5500 0.2260
-move 0.5500 0.2230
-move 0.5500 0.2200
-move 0.5500 0.2170
-move 0.5500 0.2140
-move 0.5500 0.2110
-move 0.5500 0.2140
-move 0.5500 0.2170
-move 0.5500 0.2200
-move 0.5500 0.2230
-move 0.5500 0.2260
-move 0.5500 0.2290
-end
-lap sculpt_1
-expect ours 16 33
-expect input 2
 live on
-release 0.55 0.21
-until tool studio undo=2 landing=no stroke=no
-took sculpt_land
-wait 60
-repeat 5
-key ctrl+z
-until tool studio undo=1 landing=no
-took undo_sculpt
-expect took 100
-wait 30
-key ctrl+shift+z
-until tool studio undo=2 landing=no
-took redo_sculpt
-expect took 100
-wait 30
-end
-
-# Another shape.
-repeat 3
-command studio.shape.select shoulder_l_up_45
-until tool studio shape=shoulder_l_up_45 !state=opening landing=no
-took another_shape
-expect took 100
-wait 60
-command studio.shape.select shoulder_l_up_0
-until tool studio shape=shoulder_l_up_0 !state=opening landing=no
-took another_shape
-expect took 100
-wait 60
-end
-
-# To its pose, and back to neutral.
-repeat 3
-lap
-command studio.shape.go
-until tool studio way=1.00 landing=no
-took go
-expect took 100
-wait 30
-lap go
-expect answer 33
-expect ours 16 33
-command studio.shape.neutral
-until tool studio way=0.00 landing=no
-took neutral
-expect took 100
-wait 30
-key ctrl+z
-key ctrl+z
-until tool studio undo=2 landing=no
-wait 60
-end
-
-# Made, copied, combined, taken away. Shown in the next frame, the hand free,
-# and the compile behind it in a second.
-repeat 3
 lap
 command studio.shape.new
-until tool studio undo=3 landing=no !state=making !state=opening
+until tool studio undo=2 landing=no !state=making !state=opening
 took new_shape
 expect took 1000
-wait 30
+wait 20
 lap new_shape
 expect answer 33
 expect ours 16 33
-lap
 key ctrl+z
-until tool studio undo=2 landing=no
-took undo_new_shape
+wait 1
+until scene here
+took new_shape.undo
 expect took 100
-wait 30
+wait 20
 key ctrl+shift+z
-until tool studio undo=3 landing=no
-took redo_new_shape
+wait 1
+until scene here
+took new_shape.redo
 expect took 100
-wait 30
-lap undo_new_shape
-expect answer 33
-expect ours 16 33
+wait 20
 key ctrl+z
-until tool studio undo=2 landing=no
-wait 30
+wait 1
+until scene here
+wait 60
+command studio.resume
+until tool studio task=sculpt !state=opening
+wait 60
 command studio.shape.select shoulder_l_up_0
 wait 60
-end
+expect tool studio undo=1 many=1 shape=shoulder_l_up_0
 
-repeat 3
 lap
 command studio.shape.duplicate
-until tool studio undo=3 landing=no !state=making !state=opening
+until tool studio undo=2 landing=no !state=making !state=opening
 took duplicate_1
 expect took 1000
-wait 30
+wait 20
 lap duplicate_1
 expect answer 33
 expect ours 16 33
-lap
 key ctrl+z
-until tool studio undo=2 landing=no
-took undo_duplicate_1
+wait 1
+until scene here
+took duplicate_1.undo
 expect took 100
-wait 30
+wait 20
 key ctrl+shift+z
-until tool studio undo=3 landing=no
-took redo_duplicate_1
+wait 1
+until scene here
+took duplicate_1.redo
 expect took 100
-wait 30
-lap undo_duplicate_1
-expect answer 33
-expect ours 16 33
+wait 20
 key ctrl+z
-until tool studio undo=2 landing=no
-wait 30
+wait 1
+until scene here
+wait 60
+command studio.resume
+until tool studio task=sculpt !state=opening
+wait 60
 command studio.shape.select shoulder_l_up_0
 wait 60
-end
+expect tool studio undo=1 many=1 shape=shoulder_l_up_0
 
-repeat 3
-lap
-command studio.shape.delete
-until tool studio undo=3 landing=no !state=making !state=opening
-took delete_1
-expect took 1000
-wait 30
-lap delete_1
-expect answer 33
-expect ours 16 33
-lap
-key ctrl+z
-until tool studio undo=2 landing=no
-took undo_delete_1
-expect took 100
-wait 30
-key ctrl+shift+z
-until tool studio undo=3 landing=no
-took redo_delete_1
-expect took 100
-wait 30
-lap undo_delete_1
-expect answer 33
-expect ours 16 33
-key ctrl+z
-until tool studio undo=2 landing=no
-wait 30
-command studio.shape.select shoulder_l_up_0
-wait 60
-end

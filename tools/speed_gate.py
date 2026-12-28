@@ -9,7 +9,7 @@
 The numbers are p50 / p95 / worst, in milliseconds. "Ours" is the app's own
 part, without the renderer's step and the present. Exits with 1 when a budget
 in a script did not hold. A machine that does something else makes them
-worse: the load before each run is printed with it.
+worse: how busy others kept it during a run is printed with it.
 """
 import argparse
 import math
@@ -26,26 +26,41 @@ PRESSES = re.compile(
     rf"lap (\S+): ms .*: (\d+) presses answered in {THREE}, ours of that {THREE}; "
     r"(\d+) in the next frame, (\d+) only on lifting, (\d+) never"
 )
-TOOK = re.compile(r"took (\S+): right in ([\d.]+) ms, (?:answered in ([\d.]+) ms, ours ([\d.]+)|not)")
+TOOK = re.compile(r"took (\S+): (?:right in ([\d.]+) ms|never right), (?:answered in ([\d.]+) ms, ours ([\d.]+)|not)")
 
 
-def load():
-    """How busy the processors are, in percent, or None where unknown."""
-    if os.name != "nt":
-        return round(100 * os.getloadavg()[0] / (os.cpu_count() or 1))
-    import ctypes
-    import time
+class Load:
+    """How busy other programs keep the processors while a run plays, in
+    percent, where the system says."""
 
-    def times():
+    def __init__(self):
+        self.began = self.busy()
+
+    @staticmethod
+    def busy():
+        """Seconds of work done and the seconds there were, of all cores."""
+        if os.name != "nt":
+            return None
+        import ctypes
+
         t = [ctypes.c_ulonglong() for _ in range(3)]
         ctypes.windll.kernel32.GetSystemTimes(*map(ctypes.byref, t))
-        return [x.value for x in t]
+        idle, kernel, user = (x.value / 1e7 for x in t)
+        return kernel + user - idle, kernel + user
 
-    a = times()
-    time.sleep(1)
-    b = times()
-    idle, kernel, user = (y - x for x, y in zip(a, b))
-    return round(100 * (1 - idle / max(kernel + user, 1)))
+    def of_others(self, child):
+        """Since the beginning, without what the finished `child` did."""
+        if not self.began:
+            return f"{100 * os.getloadavg()[0] / (os.cpu_count() or 1):.0f}% load"
+        import ctypes
+
+        t = [ctypes.c_ulonglong() for _ in range(4)]
+        ctypes.windll.kernel32.GetProcessTimes(
+            ctypes.c_void_p(int(child._handle)), *map(ctypes.byref, t)
+        )
+        own = (t[2].value + t[3].value) / 1e7
+        done, there = (y - x for x, y in zip(self.began, self.busy()))
+        return f"{100 * (done - own) / max(there, 1e-9):.0f}% of the processors busy with other programs"
 
 
 def spread(values):
@@ -64,14 +79,17 @@ def play(script, log, layer, limit):
     size = re.search(r"--size\s+(\S+)", header)
     command = [str(app), "--layer", layer or found[1], "--size", size[1], "--no-vsync"]
     with open(log, "w", encoding="utf8", errors="replace") as out:
+        others = Load()
+        child = subprocess.Popen(
+            command + ["--script", str(script)], cwd=ROOT, stdout=out, stderr=subprocess.STDOUT
+        )
         try:
-            done = subprocess.run(
-                command + ["--script", str(script)],
-                cwd=ROOT, stdout=out, stderr=subprocess.STDOUT, timeout=limit,
-            )
-            return f"exit {done.returncode}"
+            ended = f"exit {child.wait(limit)}"
         except subprocess.TimeoutExpired:
-            return f"stopped after {limit} s"
+            child.kill()
+            child.wait()
+            ended = f"stopped after {limit} s"
+        return f"{ended}, {others.of_others(child)}"
 
 
 def read(logs):
@@ -103,11 +121,12 @@ def table(logs):
         print(f"| {name} | {three(rows, 1)} | {three(rows, 4)} | {kinds} |")
     print("\n| Act | times | first answer | right picture |\n|---|---|---|---|")
     for name, rows in took.items():
-        first = [float(r[1]) for r in rows if r[1]]
-        said = spread(first) if first else "none"
-        if first and len(first) < len(rows):
-            said += f" ({len(rows) - len(first)} not answered)"
-        print(f"| {name} | {len(rows)} | {said} | {spread([float(r[0]) for r in rows])} |")
+        said = []
+        for i in (1, 0):
+            had = [float(r[i]) for r in rows if r[i]]
+            never = len(rows) - len(had)
+            said.append((spread(had) if had else "") + (f" ({never} never)" if never else ""))
+        print(f"| {name} | {len(rows)} | {said[0]} | {said[1]} |")
     if failed:
         print("\nOver budget, or not as expected:")
         for script, line in failed:
@@ -133,9 +152,8 @@ def main():
     for script in scripts:
         for run in range(args.runs):
             log = out / f"{script.stem}.{run + 1}.log"
-            before = load()
             how = play(script, log, args.layer, args.limit)
-            print(f"{script.stem} {run + 1}: {how}, load {before}% before, {load()}% after", flush=True)
+            print(f"{script.stem} {run + 1}: {how}", flush=True)
             ended &= not how.startswith("stopped") and "script done" in log.read_text(
                 encoding="utf8", errors="replace"
             )
