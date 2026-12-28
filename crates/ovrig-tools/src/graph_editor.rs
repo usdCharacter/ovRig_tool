@@ -431,6 +431,13 @@ struct Preview {
 /// Where keys sit on their curves: per curve, their places in its keys.
 type Places = Vec<(PathId, Vec<usize>)>;
 
+/// The keys to select once an edit left for the scene has landed.
+enum Reselect {
+    Places(Places),
+    /// The keys at these times, where the edit makes them.
+    Times(Vec<(PathId, f64)>),
+}
+
 /// The graph editor.
 #[derive(Default)]
 pub struct GraphEditor {
@@ -439,10 +446,9 @@ pub struct GraphEditor {
     framed_for: Vec<PathId>,
     frame: Option<Frame>,
     selected: Vec<(PathId, f64)>,
-    // Where the keys a drag moved sat on their curves, and the history's
-    // count when the move was left for the scene: once it has landed the
-    // keys are selected again at their new times.
-    reselect: Option<(Places, u64)>,
+    // The keys an edit moves or makes, and the history's count when it was
+    // left for the scene: once it has landed they are selected.
+    reselect: Option<(Reselect, u64)>,
     drag: Option<Drag>,
     note: Option<String>,
     // A handle drag turns the handle only, and leaves its length alone.
@@ -819,14 +825,27 @@ impl GraphEditor {
             .is_some_and(|(_, left)| *left != session.history.changes())
         {
             self.selected.clear();
-            for (attribute, places) in self.reselect.take().map(|r| r.0).unwrap_or_default() {
-                if let Some(curve) = self.curves.iter().find(|c| c.attribute == attribute) {
-                    for place in places {
-                        if let Some(key) = curve.keys.get(place) {
-                            self.selected.push((attribute, key.time));
-                        }
+            let keys = |attribute| {
+                let curve = self.curves.iter().find(|c| c.attribute == attribute);
+                curve.map_or(&[][..], |c| &c.keys)
+            };
+            match self.reselect.take().map(|r| r.0) {
+                Some(Reselect::Places(places)) => {
+                    for (attribute, places) in places {
+                        let keys = keys(attribute);
+                        let moved = places.into_iter().filter_map(|place| keys.get(place));
+                        self.selected.extend(moved.map(|k| (attribute, k.time)));
                     }
                 }
+                Some(Reselect::Times(times)) => {
+                    for (attribute, time) in times {
+                        let made = keys(attribute)
+                            .iter()
+                            .find(|k| (k.time - time).abs() < 1e-6);
+                        self.selected.extend(made.map(|k| (attribute, k.time)));
+                    }
+                }
+                None => {}
             }
         }
         let curves = &self.curves;
@@ -1053,44 +1072,8 @@ impl GraphEditor {
         self.note = None;
     }
 
-    /// Applies curve edits as one undo step. Returns whether they applied.
-    /// A curve edited for the first time is kept as its buffer curve.
-    fn apply_edits(
-        &mut self,
-        ctx: &mut ToolContext<'_>,
-        label: &str,
-        edits: Vec<(PathId, CurveEdit)>,
-    ) -> bool {
-        if edits.is_empty() {
-            return false;
-        }
-        let edited: Vec<PathId> = edits.iter().map(|(attribute, _)| *attribute).collect();
-        let commands = edits
-            .into_iter()
-            .map(|(attribute, edit)| Command::EditCurve { attribute, edit })
-            .collect();
-        let result = ctx.scene.apply(&Transaction {
-            label: label.to_string(),
-            commands,
-        });
-        match result {
-            Ok(()) => {
-                for attribute in edited {
-                    self.keep_buffer(attribute, false);
-                }
-                ctx.session.history.record(label);
-                self.note = None;
-                true
-            }
-            Err(error) => {
-                self.note = Some(error.to_string());
-                false
-            }
-        }
-    }
-
-    /// Applies one curve edit per curve `make` gives one for, as one undo
-    /// step. Returns whether anything was applied.
+    /// Leaves one curve edit per curve `make` gives one for, as one undo
+    /// step. Returns whether there was any.
     fn edit(
         &mut self,
         ctx: &mut ToolContext<'_>,
@@ -1105,7 +1088,9 @@ impl GraphEditor {
                     .map(|edit| (curve.attribute, edit))
             })
             .collect();
-        self.apply_edits(ctx, label, edits)
+        let any = !edits.is_empty();
+        self.leave_edits(ctx, label, edits);
+        any
     }
 
     /// Where the selected keys sit on their curves. Keys keep their order,
@@ -1146,41 +1131,7 @@ impl GraphEditor {
         }
     }
 
-    fn move_selected(
-        &mut self,
-        ctx: &mut ToolContext<'_>,
-        dt: f64,
-        dv: f64,
-        snap: bool,
-        pre_only: bool,
-    ) -> bool {
-        let places = self.selected_places();
-        let label = if pre_only {
-            "Move pre-values"
-        } else {
-            "Move keys"
-        };
-        let moved = self.edit(ctx, label, |_, times| {
-            (!times.is_empty()).then(|| Self::move_edit(times, dt, dv, snap, pre_only))
-        });
-        if !moved {
-            return false;
-        }
-        self.refresh(ctx.session, ctx.scene);
-        self.selected.clear();
-        for (attribute, places) in places {
-            if let Some(curve) = self.curves.iter().find(|c| c.attribute == attribute) {
-                for place in places {
-                    if let Some(key) = curve.keys.get(place) {
-                        self.selected.push((attribute, key.time));
-                    }
-                }
-            }
-        }
-        true
-    }
-
-    /// Leaves a drag's move of the selected keys for the scene to take.
+    /// Leaves a move of the selected keys for the scene to take.
     fn leave_move(
         &mut self,
         ctx: &mut ToolContext<'_>,
@@ -1212,7 +1163,7 @@ impl GraphEditor {
             return;
         }
         self.leave_edits(ctx, label, edits);
-        self.reselect = Some((places, ctx.session.history.changes()));
+        self.reselect = Some((Reselect::Places(places), ctx.session.history.changes()));
     }
 
     fn insert(&mut self, ctx: &mut ToolContext<'_>) {
@@ -1232,19 +1183,8 @@ impl GraphEditor {
         if !inserted {
             return;
         }
-        self.refresh(ctx.session, ctx.scene);
-        let keys: Vec<(PathId, f64)> = self
-            .curves
-            .iter()
-            .filter(|c| targets.contains(&c.attribute))
-            .filter_map(|c| {
-                c.keys
-                    .iter()
-                    .find(|k| (k.time - time).abs() < 1e-6)
-                    .map(|k| (c.attribute, k.time))
-            })
-            .collect();
-        self.select(SelectMode::Replace, &keys);
+        let keys = targets.into_iter().map(|t| (t, time)).collect();
+        self.reselect = Some((Reselect::Times(keys), ctx.session.history.changes()));
     }
 
     /// Spline curves with a selected key, or every shown spline curve when
@@ -1357,21 +1297,20 @@ impl GraphEditor {
         // What the curves are now becomes their buffers.
         let swapped: Vec<PathId> = edits.iter().map(|(attribute, _)| *attribute).collect();
         let before = self.curves.clone();
-        if self.apply_edits(ctx, "Swap buffer curves", edits) {
-            for curve in before.iter().filter(|c| swapped.contains(&c.attribute)) {
-                if let Some(buffer) = self
-                    .buffers
-                    .iter_mut()
-                    .find(|b| b.attribute == curve.attribute)
-                {
-                    buffer.keys = curve.keys.clone();
-                    buffer.pre = curve.info.pre_extrapolation;
-                    buffer.post = curve.info.post_extrapolation;
-                }
+        self.leave_edits(ctx, "Swap buffer curves", edits);
+        for curve in before.iter().filter(|c| swapped.contains(&c.attribute)) {
+            if let Some(buffer) = self
+                .buffers
+                .iter_mut()
+                .find(|b| b.attribute == curve.attribute)
+            {
+                buffer.keys = curve.keys.clone();
+                buffer.pre = curve.info.pre_extrapolation;
+                buffer.post = curve.info.post_extrapolation;
             }
-            self.buffer_samples.clear();
-            self.selected.clear();
         }
+        self.buffer_samples.clear();
+        self.selected.clear();
     }
 
     /// What a typed field shows: the selected keys' frame, value or
@@ -1507,10 +1446,9 @@ impl GraphEditor {
             return;
         };
         let edits = vec![(attribute, CurveEdit::InsertKey { time })];
-        if self.apply_edits(ctx, "Insert key", edits) {
-            self.refresh(ctx.session, ctx.scene);
-            self.select(SelectMode::Replace, &[(attribute, time)]);
-        }
+        self.leave_edits(ctx, "Insert key", edits);
+        let made = Reselect::Times(vec![(attribute, time)]);
+        self.reselect = Some((made, ctx.session.history.changes()));
     }
 
     fn press_bar(&mut self, ctx: &mut ToolContext<'_>, button: BarButton) {
@@ -1655,7 +1593,7 @@ impl GraphEditor {
                     ));
                     return;
                 }
-                self.move_selected(ctx, dt, 0.0, false, false);
+                self.leave_move(ctx, dt, 0.0, false, false);
             }
             Field::Value => {
                 self.edit(ctx, "Set key value", |_, times| {
@@ -2825,7 +2763,17 @@ mod tests {
     }
 
     fn command(tool: &mut GraphEditor, r: &mut Rig, id: &str) -> bool {
-        tool.on_command(&mut ctx(r), id).unwrap()
+        let done = tool.on_command(&mut ctx(r), id).unwrap();
+        landed(tool, r);
+        done
+    }
+
+    /// Lands what the tool left for the scene, and has it read again.
+    fn landed(tool: &mut GraphEditor, r: &mut Rig) {
+        if !r.session.outbox.is_empty() {
+            ovrig_scene::land_here(&mut r.scene, &mut r.session).unwrap();
+            drawn(tool, r);
+        }
     }
 
     /// Opens the editor with keys at frames 1 and 10 on the first curve.
@@ -2913,6 +2861,7 @@ mod tests {
         assert!(tool.on_gesture(&mut ctx(&mut r), &tap).unwrap());
         assert_eq!(r.scene.curve_keys(attribute).len(), 2);
         assert!(tool.on_gesture(&mut ctx(&mut r), &tap).unwrap());
+        landed(&mut tool, &mut r);
         let keys = r.scene.curve_keys(attribute);
         assert_eq!(keys.len(), 3);
         assert_eq!(keys[1].time, 6.0);
@@ -3226,6 +3175,7 @@ mod tests {
         assert!(tool.on_text(&mut ctx(r), &insert).unwrap());
         assert!(tool.on_text(&mut ctx(r), &TextInput::Submit).unwrap());
         assert!(!tool.wants_text());
+        landed(tool, r);
     }
 
     #[test]
