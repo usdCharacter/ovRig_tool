@@ -2,6 +2,11 @@
 //! page, so the C and C++ libraries in it open paths outside the system's
 //! ANSI code page: ovrtx is installed under the user's folder, and its loader
 //! fails on an accented user name without this.
+//!
+//! It also asks for the segment heap (Windows 10 2004 on; an older one goes
+//! on without). The default heap has one lock, and while a rig compiles the
+//! thread that draws waited 12 to 40 ms for it, some fifteen times in half a
+//! minute of compiling.
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
