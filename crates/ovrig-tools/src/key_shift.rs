@@ -11,7 +11,7 @@
 use crate::graph_editor::GraphEditor;
 use ovrig_core::{Command, Session, Transaction};
 use ovrig_scene::Scene;
-use ovrig_types::{ChannelType, CurveEdit, Error, Key, PathId, Result, Status};
+use ovrig_types::{AnimLayer, ChannelType, CurveEdit, Error, Key, PathId, Result, Status};
 
 /// The undo label of a move.
 pub const MOVE_LABEL: &str = "Move Keys";
@@ -56,24 +56,102 @@ pub struct LaneKeys {
     pub curves: Vec<PathId>,
     seen: Option<(Vec<PathId>, u64)>,
     age: u32,
+    reading: Option<Reading>,
+}
+
+/// A selection being read a few controls a frame.
+#[derive(Clone, Debug, PartialEq)]
+struct Reading {
+    of: (Vec<PathId>, u64),
+    next: usize,
+    layers: Vec<AnimLayer>,
+    timed: Vec<PathId>,
+    curves: Vec<PathId>,
 }
 
 /// Frames before the lane's curves are looked up again with nothing in
 /// the undo history to say they moved.
 const STALE_FRAMES: u32 = 30;
 
+/// The controls whose curves one frame looks up: with a whole character
+/// selected they take longer together than a frame has.
+const READ_AT_ONCE: usize = 10;
+
 impl LaneKeys {
     /// The lane's curves for a selection, read now.
     pub fn read(scene: &mut dyn Scene, selection: &[PathId]) -> Self {
-        let layers = scene.anim_layers();
         let mut out = Self::default();
-        for &prim in selection {
+        let mut reading = Reading::begin(scene, (selection.to_vec(), 0));
+        reading.some(scene, usize::MAX);
+        (out.timed, out.curves) = (reading.timed, reading.curves);
+        out
+    }
+
+    /// Reads the curves again when the selection or the undo history has
+    /// moved, or it has been a while. Finding them is too dear for every
+    /// frame (each channel of each selected control), and those of many
+    /// controls for one: they come over the next frames then, and the lane
+    /// keeps what it has until it has them all.
+    pub fn refresh(&mut self, scene: &mut dyn Scene, session: &Session) {
+        self.renew(scene, session, READ_AT_ONCE);
+    }
+
+    /// [`LaneKeys::refresh`] that reads all there is to read.
+    pub fn refresh_all(&mut self, scene: &mut dyn Scene, session: &Session) {
+        self.renew(scene, session, usize::MAX);
+    }
+
+    fn renew(&mut self, scene: &mut dyn Scene, session: &Session, most: usize) {
+        self.age += 1;
+        let stands = |of: &(Vec<PathId>, u64)| {
+            of.0 == session.selection.items() && of.1 == session.history.changes()
+        };
+        let mut reading = match self.reading.take().filter(|r| stands(&r.of)) {
+            Some(reading) => reading,
+            None if self.age < STALE_FRAMES && self.seen.as_ref().is_some_and(stands) => return,
+            None => {
+                let of = (
+                    session.selection.items().to_vec(),
+                    session.history.changes(),
+                );
+                Reading::begin(scene, of)
+            }
+        };
+        if !reading.some(scene, most) {
+            self.reading = Some(reading);
+            return;
+        }
+        *self = Self {
+            timed: reading.timed,
+            curves: reading.curves,
+            seen: Some(reading.of),
+            ..Self::default()
+        };
+    }
+}
+
+impl Reading {
+    fn begin(scene: &mut dyn Scene, of: (Vec<PathId>, u64)) -> Reading {
+        Reading {
+            of,
+            next: 0,
+            layers: scene.anim_layers(),
+            timed: Vec::new(),
+            curves: Vec::new(),
+        }
+    }
+
+    /// Reads the next `most` controls, and says whether those were the last.
+    fn some(&mut self, scene: &mut dyn Scene, most: usize) -> bool {
+        let selection = &self.of.0;
+        let end = self.next.saturating_add(most).min(selection.len());
+        for &prim in &selection[self.next..end] {
             let (mut own, mut layer, mut layered) = (Vec::new(), Vec::new(), false);
             for channel in scene.channels(prim) {
                 if channel.config || channel.value_type != ChannelType::Float {
                     continue;
                 }
-                match GraphEditor::layer_curve(scene, &layers, channel.attribute) {
+                match GraphEditor::layer_curve(scene, &self.layers, channel.attribute) {
                     None if channel.driven => {}
                     None => own.push(channel.attribute),
                     Some(found) => {
@@ -83,33 +161,15 @@ impl LaneKeys {
                 }
             }
             if layered {
-                out.timed.extend(&layer);
-                out.curves.extend(layer);
+                self.timed.extend(&layer);
+                self.curves.extend(layer);
             } else {
-                out.timed.push(prim);
-                out.curves.extend(own);
+                self.timed.push(prim);
+                self.curves.extend(own);
             }
         }
-        out
-    }
-
-    /// Reads the curves again when the selection or the undo history has
-    /// moved, or it has been a while. Finding them is too dear for every
-    /// frame (each channel of each selected control).
-    pub fn refresh(&mut self, scene: &mut dyn Scene, session: &Session) {
-        self.age += 1;
-        let fresh = self.age < STALE_FRAMES
-            && self.seen.as_ref().is_some_and(|(items, changes)| {
-                items == session.selection.items() && *changes == session.history.changes()
-            });
-        if !fresh {
-            let seen = Some((
-                session.selection.items().to_vec(),
-                session.history.changes(),
-            ));
-            *self = Self::read(scene, session.selection.items());
-            self.seen = seen;
-        }
+        self.next = end;
+        end == selection.len()
     }
 }
 
@@ -205,6 +265,35 @@ mod tests {
         let past = shifted(&curve, &[1.0], 5.0, false).unwrap().unwrap();
         assert_eq!(times(&past), vec![2.0, 5.0, 6.0]);
         assert!(shifted(&curve, &[3.0], 1.0, false).is_none());
+    }
+
+    #[test]
+    fn the_curves_of_many_controls_come_over_the_next_frames() {
+        let mut scene = ovrig_scene::NullScene::new();
+        let mut session = Session::new(scene.time_range());
+        let rig = scene.rigs()[0];
+        let all: Vec<PathId> = scene.movers(rig).iter().map(|m| m.prim).collect();
+        assert!(all.len() > 4);
+        let mode = ovrig_core::SelectMode::Replace;
+        session.selection.apply(mode, &all[..1]);
+        let mut lane = LaneKeys::default();
+        lane.renew(&mut scene, &session, 2);
+        let one = lane.timed.clone();
+        assert_eq!(one, LaneKeys::read(&mut scene, &all[..1]).timed);
+        session.selection.apply(mode, &all);
+        let whole = LaneKeys::read(&mut scene, &all);
+        for _ in 0..all.len().div_ceil(2) - 1 {
+            lane.renew(&mut scene, &session, 2);
+            assert_eq!(lane.timed, one, "what it had, until it has them all");
+        }
+        lane.renew(&mut scene, &session, 2);
+        assert_eq!((&lane.timed, &lane.curves), (&whole.timed, &whole.curves));
+        // Another selection meanwhile is begun with.
+        session.selection.apply(mode, &all[1..]);
+        lane.renew(&mut scene, &session, 2);
+        session.selection.apply(mode, &all[..1]);
+        lane.renew(&mut scene, &session, 2);
+        assert_eq!(lane.timed, one);
     }
 
     #[test]

@@ -307,6 +307,8 @@ pub struct Gizmo {
     // Where the handles were last drawn: their centre and the rings'
     // radius, in pixels of the viewport.
     drawn: Option<(Vec2, f32)>,
+    // The rings among them, for a script to take one by.
+    rings: [Vec<Vec2>; 3],
 }
 
 fn handle_word(handle: Option<Handle>) -> String {
@@ -764,7 +766,36 @@ impl Gizmo {
         session: &Session,
         view: &ViewState,
     ) -> Option<GizmoFrame> {
+        const MANY: usize = 12;
+        let items = session.selection.items();
+        if items.len() > MANY && knot_frame(session).is_none() {
+            return self.placement_of_many(scene, items, view);
+        }
         let frames = frames_only(self.frames(scene, session));
+        gizmo_frame(&frames, &self.settings, view)
+    }
+
+    /// Of many controls only the lead's own frame counts, and where the
+    /// others are, which the pose on show has. A frame asked of the scene
+    /// reads the control's channels too.
+    fn placement_of_many(
+        &self,
+        scene: &dyn Scene,
+        items: &[PathId],
+        view: &ViewState,
+    ) -> Option<GizmoFrame> {
+        let framed = |id: &PathId| Some((*id, scene.control_frame(*id).ok()?));
+        let (first, lead) = items.iter().rev().find_map(framed)?;
+        let centre = self.settings.pivot == GroupPivot::Center;
+        let mut frames: Vec<ControlFrame> = (items.iter())
+            .filter(|id| centre && **id != first)
+            .filter_map(|id| view.world.get(id))
+            .map(|world| ControlFrame {
+                world: *world,
+                ..lead
+            })
+            .collect();
+        frames.push(lead);
         gizmo_frame(&frames, &self.settings, view)
     }
 
@@ -1161,11 +1192,14 @@ impl Gizmo {
                 if mover.role != RigRole::Control || ctx.session.hidden.contains(&mover.prim) {
                     continue;
                 }
-                let origin = match ctx.scene.control_frame(mover.prim) {
-                    Ok(frame) => math::translation(&frame.world),
-                    Err(_) => match ctx.view.world.get(&mover.prim) {
-                        Some(world) => math::translation(world),
-                        None => continue,
+                // The pose on show has them all; a frame asked of the scene
+                // reads the control's channels too, and a character has
+                // hundreds.
+                let origin = match ctx.view.world.get(&mover.prim) {
+                    Some(world) => math::translation(world),
+                    None => match ctx.scene.control_frame(mover.prim) {
+                        Ok(frame) => math::translation(&frame.world),
+                        Err(_) => continue,
                     },
                 };
                 // And of those only the ones with a shape: a rig's helper
@@ -1415,8 +1449,25 @@ impl Tool for Gizmo {
             self.draw_handles(list, &g, ctx.view);
             let radius = (g.length / ctx.view.units_per_pixel(g.pivot)) as f32;
             self.drawn = ctx.view.project(g.pivot).map(|centre| (centre, radius));
+            self.rings = match self.mode {
+                Mode::Rotate => std::array::from_fn(|i| ring_points(ctx.view, &g, i)),
+                _ => Default::default(),
+            };
         }
         Ok(())
+    }
+
+    /// `ring:0` to `ring:2`, while the rings to rotate by are up: where that
+    /// one is clearest of the others.
+    fn target(&mut self, _pane: Rect, what: &str) -> Option<Vec2> {
+        let ring: usize = what.strip_prefix("ring:")?.parse().ok()?;
+        self.drawn?;
+        let clear = |p: &Vec2| {
+            let others = (0..3).filter(|o| *o != ring).flat_map(|o| &self.rings[o]);
+            others.map(|q| p.distance(*q)).fold(f32::INFINITY, f32::min)
+        };
+        let points = self.rings.get(ring)?.iter();
+        points.max_by(|a, b| clear(a).total_cmp(&clear(b))).copied()
     }
 
     fn describe(&self) -> Option<String> {
@@ -1777,6 +1828,28 @@ mod tests {
         release(&mut gizmo, &mut r, to);
         assert!(!r.session.selection.items().contains(&r.hand));
         assert!(r.session.selection.items().contains(&root));
+    }
+
+    #[test]
+    fn the_handles_of_many_are_where_those_of_a_few_would_be() {
+        let mut r = rig();
+        let pose = r.scene.take_pose().unwrap();
+        r.view.world.extend(pose.xforms);
+        let paths = ["/Rig/Root_ctl", "/Rig/Arm_L/pole_ctl", "/Rig/Spine_ctl"];
+        let mut items: Vec<PathId> = paths.map(|p| r.scene.path_id(p).unwrap()).into();
+        items.push(r.hand);
+        r.session.selection.apply(SelectMode::Replace, &items);
+        for pivot in [GroupPivot::Center, GroupPivot::Lead] {
+            for orientation in [Orientation::Object, Orientation::Parent] {
+                let mut gizmo = Gizmo::default();
+                gizmo.settings.pivot = pivot;
+                gizmo.settings.orientation = orientation;
+                let few = gizmo.placement(&mut r.scene, &r.session, &r.view).unwrap();
+                let many = gizmo.placement_of_many(&r.scene, &items, &r.view).unwrap();
+                assert!(math::length(math::sub(few.pivot, many.pivot)) < 1e-9);
+                assert_eq!(few.axes, many.axes);
+            }
+        }
     }
 
     #[test]

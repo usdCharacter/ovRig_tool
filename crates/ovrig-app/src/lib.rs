@@ -1769,7 +1769,8 @@ impl App {
             Action::NextKey | Action::PrevKey => {
                 // A scene away on a commit has no layers to tell of.
                 if !self.busy() {
-                    self.key_lane.refresh(self.scene.as_mut(), &self.session);
+                    self.key_lane
+                        .refresh_all(self.scene.as_mut(), &self.session);
                 }
                 let keys = self.scene.key_times(&self.key_lane.timed);
                 let now = self.session.time();
@@ -2512,8 +2513,8 @@ impl App {
         )?;
         self.key_lane.refresh(self.scene.as_mut(), &self.session);
         // The inputs of one frame can take many times the budget, so none are
-        // sampled under a hand.
-        if self.session.playing || !self.recognizer.pressed() {
+        // sampled under a hand, or while one turns the wheel or types.
+        if self.session.playing || !self.recognizer.pressed() && self.is_still() {
             self.warmed = self.scene.warm(self.session.range, WARM_BUDGET_MS);
         }
         self.host.configure_timeline(

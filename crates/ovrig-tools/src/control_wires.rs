@@ -14,9 +14,10 @@
 //!
 //! The character occludes the wires: a segment whose middle is behind a
 //! touch mesh ([`Scene::touch_occluded`]) is neither drawn nor picked. A
-//! rig with no touch meshes shows every wire. While a drag previews, a share
-//! of the segments is asked about in each frame ([`SHARES`]): thousands of
-//! rays would take a third of the frame the hand is waiting for.
+//! rig with no touch meshes shows every wire. While a drag or the time moves
+//! the character this is asked now and then ([`EVERY`]) and as soon as it
+//! holds still: the meshes have to be made ready for rays in each new pose,
+//! which takes most of the frame the hand is waiting for.
 //!
 //! Replaces: controlPicking (wire controls).
 
@@ -74,10 +75,12 @@ pub struct ControlWires {
     drawn: Vec<Drawn>,
     picked: Option<PathId>,
     occlusion: Occlusion,
+    /// The time of the last frame, bit for bit.
+    time: u64,
 }
 
-/// In how many frames of a drag every segment's cover is asked for once.
-const SHARES: usize = 8;
+/// How many frames of a moving character go by one answer.
+const EVERY: u32 = 24;
 
 /// Which segment middles the character hides.
 #[derive(Default)]
@@ -85,48 +88,35 @@ struct Occlusion {
     hidden: Vec<bool>,
     /// What they were all worked out for, when they were.
     key: Option<u64>,
-    /// The share a drag asks for next.
-    share: usize,
+    /// What it would be for as of the last frame.
+    last: u64,
+    /// The frames that went by without asking.
+    old: u32,
 }
 
 impl Occlusion {
-    /// Brings the answers up to `middles`, which `key` stands for. A drag's
-    /// frames (`rolling`) each ask for one share of them and go by the older
-    /// answers for the rest; any other asks for all, once.
+    /// Brings the answers up to `middles`, which `key` stands for. While they
+    /// move (`rolling`) the older answers do for a while; those that hold
+    /// still are asked for, once.
     fn renew(
         &mut self,
         key: u64,
         middles: &[math::Vec3],
         rolling: bool,
-        mut ask: impl FnMut(&[math::Vec3]) -> Vec<bool>,
+        ask: impl FnOnce(&[math::Vec3]) -> Vec<bool>,
     ) {
+        let still = std::mem::replace(&mut self.last, key) == key;
         if self.key == Some(key) {
             return;
         }
-        if !rolling || self.hidden.len() != middles.len() {
-            self.hidden = ask(middles);
-            self.key = Some(key);
+        self.old += 1;
+        if rolling && !still && self.old < EVERY && self.hidden.len() == middles.len() {
+            self.key = None;
             return;
         }
-        let first = self.share;
-        self.share = (self.share + 1) % SHARES;
-        let some: Vec<math::Vec3> = middles
-            .iter()
-            .skip(first)
-            .step_by(SHARES)
-            .copied()
-            .collect();
-        let answers = ask(&some);
-        for (hidden, answer) in self
-            .hidden
-            .iter_mut()
-            .skip(first)
-            .step_by(SHARES)
-            .zip(answers)
-        {
-            *hidden = answer;
-        }
-        self.key = None;
+        self.hidden = ask(middles);
+        self.key = Some(key);
+        self.old = 0;
     }
 }
 
@@ -236,7 +226,9 @@ impl ControlWires {
         let key = occlusion_key(eye, &middles, pose_stamp(view));
         // The frame that ends a drag asks for all: what it is told stands
         // until the edit has landed.
-        let rolling = scene.overriding() && !session.unsettled();
+        let time = session.time().to_bits();
+        let runs = std::mem::replace(&mut self.time, time) != time;
+        let rolling = scene.overriding() && !session.unsettled() || runs || session.playing;
         self.occlusion.renew(key, &middles, rolling, |points| {
             scene.touch_occluded(eye, points)
         });
@@ -483,35 +475,33 @@ mod tests {
     }
 
     #[test]
-    fn a_drag_asks_a_share_of_the_segments_a_frame_and_its_end_asks_for_all() {
+    fn a_drag_goes_by_older_answers_until_it_holds_still_or_ends() {
         let middles: Vec<math::Vec3> = (0..20).map(|i| [f64::from(i), 0.0, 0.0]).collect();
         let mut occlusion = Occlusion::default();
-        let mut asked = Vec::new();
-        // What is hidden: everything past `edge`.
-        let mut renew = |o: &mut Occlusion, key, rolling, edge: f64| {
-            let mut count = 0;
+        // Whether it asks, and how many are hidden then: all past `edge`.
+        let renew = |o: &mut Occlusion, key, rolling, edge: f64| {
+            let mut asked = false;
             o.renew(key, &middles, rolling, |points| {
-                count += points.len();
+                asked = true;
                 points.iter().map(|p| p[0] >= edge).collect()
             });
-            asked.push(count);
-            o.hidden.iter().filter(|h| **h).count()
+            (asked, o.hidden.iter().filter(|h| **h).count())
         };
-        assert_eq!(renew(&mut occlusion, 1, false, 15.0), 5);
-        assert_eq!(renew(&mut occlusion, 1, false, 15.0), 5, "asked once");
-        for key in 2..2 + SHARES as u64 {
-            renew(&mut occlusion, key, true, 10.0);
+        assert_eq!(renew(&mut occlusion, 1, false, 15.0), (true, 5));
+        assert_eq!(renew(&mut occlusion, 1, false, 15.0), (false, 5));
+        for key in 2..1 + u64::from(EVERY) {
+            assert_eq!(renew(&mut occlusion, key, true, 10.0), (false, 5));
         }
+        assert_eq!(renew(&mut occlusion, 98, true, 10.0), (true, 10));
+        assert_eq!(renew(&mut occlusion, 99, true, 12.0), (false, 10));
+        assert_eq!(renew(&mut occlusion, 99, true, 12.0), (true, 8), "still");
+        assert_eq!(renew(&mut occlusion, 99, true, 12.0), (false, 8));
+        assert_eq!(renew(&mut occlusion, 100, true, 14.0), (false, 8));
         assert_eq!(
-            renew(&mut occlusion, 99, true, 10.0),
-            10,
-            "all have come by"
+            renew(&mut occlusion, 101, false, 14.0),
+            (true, 6),
+            "its end"
         );
-        assert_eq!(renew(&mut occlusion, 99, false, 12.0), 8);
-        assert_eq!(asked[..2], [20, 0]);
-        assert_eq!(asked[2..10].iter().sum::<usize>(), 20);
-        assert!(asked[2..11].iter().all(|n| *n <= 3));
-        assert_eq!(asked[11], 20, "the end of the drag asks for all");
     }
 
     #[test]
