@@ -2378,7 +2378,11 @@ impl App {
             self.viewport.view(),
         )?;
         self.key_lane.refresh(self.scene.as_mut(), &self.session);
-        self.warmed = self.scene.warm(self.session.range, WARM_BUDGET_MS);
+        // The inputs of one frame can take many times the budget, so none are
+        // sampled under a hand.
+        if self.session.playing || !self.recognizer.pressed() {
+            self.warmed = self.scene.warm(self.session.range, WARM_BUDGET_MS);
+        }
         self.host.configure_timeline(
             &self.session,
             self.scene.as_ref(),

@@ -1,0 +1,263 @@
+# The frames while 1, 3 and 5 shapes are sculpted at once, on a whole
+# character.
+#
+#   ovrig --layer extern/usdRig/examples/biped/Biped_stack.usda --size 1600x900 \
+#         --no-vsync --script checks/speed_many_shapes.script
+#
+# Timed alone, on a machine that does nothing else: tools/speed_gate.py runs
+# the speed_* scripts one after another and prints their table. Nothing is
+# saved.
+
+wait 60
+workspace rig.rig
+wait 30
+select L_UpArm
+wait 10
+command gizmo.rotate
+wait 4
+press 0.5997 0.3855
+move 0.6036 0.3302
+move 0.5988 0.2892
+move 0.5880 0.2532
+release 0.5880 0.2532
+wait 30
+scroll 0.535 0.27 9
+wait 60
+menu 0.55 0.24
+wait 10
+tap menu wedge:studio.sculpt
+wait 10
+tap menu wedge:studio.sculpt.grab
+until tool studio task=sculpt state=ready
+until tool studio pose=known
+wait 120
+command studio.size 60
+hand pen 0.6
+
+command studio.shape.select shoulder_l_up_0
+until tool studio many=1 state=ready pose=known
+wait 60
+command studio.sculpt.grab
+wait 4
+repeat 3
+press 0.55 0.24
+wait 1
+lap
+move 0.55 0.2383
+move 0.55 0.2367
+move 0.55 0.2350
+move 0.55 0.2333
+move 0.55 0.2317
+move 0.55 0.2300
+move 0.55 0.2283
+move 0.55 0.2267
+move 0.55 0.2250
+move 0.55 0.2233
+move 0.55 0.2217
+move 0.55 0.2200
+move 0.55 0.2183
+move 0.55 0.2167
+move 0.55 0.2150
+move 0.55 0.2133
+move 0.55 0.2117
+move 0.55 0.2100
+move 0.55 0.2083
+move 0.55 0.2067
+move 0.55 0.2050
+move 0.55 0.2033
+move 0.55 0.2017
+move 0.55 0.2000
+lap grab_1
+expect ours 16 33
+release 0.55 0.20
+until tool studio landing=no stroke=no
+wait 20
+end
+command studio.sculpt.erase_delta
+wait 4
+repeat 3
+press 0.55 0.24
+wait 1
+lap
+move 0.55 0.2383
+move 0.55 0.2367
+move 0.55 0.2350
+move 0.55 0.2333
+move 0.55 0.2317
+move 0.55 0.2300
+move 0.55 0.2283
+move 0.55 0.2267
+move 0.55 0.2250
+move 0.55 0.2233
+move 0.55 0.2217
+move 0.55 0.2200
+move 0.55 0.2183
+move 0.55 0.2167
+move 0.55 0.2150
+move 0.55 0.2133
+move 0.55 0.2117
+move 0.55 0.2100
+move 0.55 0.2083
+move 0.55 0.2067
+move 0.55 0.2050
+move 0.55 0.2033
+move 0.55 0.2017
+move 0.55 0.2000
+lap erase_1
+expect ours 16 33
+release 0.55 0.20
+until tool studio landing=no stroke=no
+wait 20
+end
+
+command studio.shape.select shoulder_l_up_0 shoulder_l_up_45 shoulder_l_back_135
+until tool studio many=3 state=ready pose=known
+wait 60
+command studio.sculpt.grab
+wait 4
+repeat 3
+press 0.55 0.24
+wait 1
+lap
+move 0.55 0.2383
+move 0.55 0.2367
+move 0.55 0.2350
+move 0.55 0.2333
+move 0.55 0.2317
+move 0.55 0.2300
+move 0.55 0.2283
+move 0.55 0.2267
+move 0.55 0.2250
+move 0.55 0.2233
+move 0.55 0.2217
+move 0.55 0.2200
+move 0.55 0.2183
+move 0.55 0.2167
+move 0.55 0.2150
+move 0.55 0.2133
+move 0.55 0.2117
+move 0.55 0.2100
+move 0.55 0.2083
+move 0.55 0.2067
+move 0.55 0.2050
+move 0.55 0.2033
+move 0.55 0.2017
+move 0.55 0.2000
+lap grab_3
+expect ours 16 33
+release 0.55 0.20
+until tool studio landing=no stroke=no
+wait 20
+end
+command studio.sculpt.erase_delta
+wait 4
+repeat 3
+press 0.55 0.24
+wait 1
+lap
+move 0.55 0.2383
+move 0.55 0.2367
+move 0.55 0.2350
+move 0.55 0.2333
+move 0.55 0.2317
+move 0.55 0.2300
+move 0.55 0.2283
+move 0.55 0.2267
+move 0.55 0.2250
+move 0.55 0.2233
+move 0.55 0.2217
+move 0.55 0.2200
+move 0.55 0.2183
+move 0.55 0.2167
+move 0.55 0.2150
+move 0.55 0.2133
+move 0.55 0.2117
+move 0.55 0.2100
+move 0.55 0.2083
+move 0.55 0.2067
+move 0.55 0.2050
+move 0.55 0.2033
+move 0.55 0.2017
+move 0.55 0.2000
+lap erase_3
+expect ours 16 33
+release 0.55 0.20
+until tool studio landing=no stroke=no
+wait 20
+end
+
+command studio.shape.select shoulder_l_up_0 shoulder_l_up_45 shoulder_l_back_135 shoulder_l_down_90 shoulder_l_forward_90
+until tool studio many=5 state=ready pose=known
+wait 60
+command studio.sculpt.grab
+wait 4
+repeat 3
+press 0.55 0.24
+wait 1
+lap
+move 0.55 0.2383
+move 0.55 0.2367
+move 0.55 0.2350
+move 0.55 0.2333
+move 0.55 0.2317
+move 0.55 0.2300
+move 0.55 0.2283
+move 0.55 0.2267
+move 0.55 0.2250
+move 0.55 0.2233
+move 0.55 0.2217
+move 0.55 0.2200
+move 0.55 0.2183
+move 0.55 0.2167
+move 0.55 0.2150
+move 0.55 0.2133
+move 0.55 0.2117
+move 0.55 0.2100
+move 0.55 0.2083
+move 0.55 0.2067
+move 0.55 0.2050
+move 0.55 0.2033
+move 0.55 0.2017
+move 0.55 0.2000
+lap grab_5
+expect ours 16 33
+release 0.55 0.20
+until tool studio landing=no stroke=no
+wait 20
+end
+command studio.sculpt.erase_delta
+wait 4
+repeat 3
+press 0.55 0.24
+wait 1
+lap
+move 0.55 0.2383
+move 0.55 0.2367
+move 0.55 0.2350
+move 0.55 0.2333
+move 0.55 0.2317
+move 0.55 0.2300
+move 0.55 0.2283
+move 0.55 0.2267
+move 0.55 0.2250
+move 0.55 0.2233
+move 0.55 0.2217
+move 0.55 0.2200
+move 0.55 0.2183
+move 0.55 0.2167
+move 0.55 0.2150
+move 0.55 0.2133
+move 0.55 0.2117
+move 0.55 0.2100
+move 0.55 0.2083
+move 0.55 0.2067
+move 0.55 0.2050
+move 0.55 0.2033
+move 0.55 0.2017
+move 0.55 0.2000
+lap erase_5
+expect ours 16 33
+release 0.55 0.20
+until tool studio landing=no stroke=no
+wait 20
+end
