@@ -13,14 +13,25 @@
 wait 60
 workspace rig.rig
 wait 30
-scroll 0.52 0.34 9
+select L_UpArm
+wait 10
+command gizmo.rotate
+wait 4
+press 0.5997 0.3855
+move 0.6036 0.3302
+move 0.5988 0.2892
+move 0.5880 0.2532
+release 0.5880 0.2532
+wait 30
+select
+scroll 0.535 0.27 9
 wait 60
 
 # One press after another, two frames apart: menu, ring, brush, a stroke,
 # list, filter, lock, view and closing the list.
 live on
 lap
-menu 0.55 0.36
+menu 0.55 0.24
 wait 2
 tap menu wedge:studio.weights
 wait 2
@@ -48,7 +59,7 @@ wait 20
 lap pressed_fast
 expect answer 33 lift
 expect ours 16 33
-until tool studio task=weights stroke=no landing=no undo=1
+until tool studio task=weights stroke=no landing=no
 wait 60
 
 # Undo with the pen down, right after a stroke, and four times over.
@@ -105,11 +116,12 @@ wait 10
 tap menu wedge:studio.sculpt
 wait 10
 tap menu wedge:studio.sculpt.grab
-until tool studio task=sculpt !state=opening
+until tool studio task=sculpt state=ready
+until tool studio pose=known
 wait 60
 lap
 command studio.shape.new
-wait 2
+wait 6
 hand pen 0.6
 drag 0.55 0.24 0.55 0.21 8
 command studio.size 40

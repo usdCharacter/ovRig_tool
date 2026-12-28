@@ -23,7 +23,7 @@ until tool studio task=weights state=ready
 wait 60
 live on
 # 1 joint in hand.
-command studio.gather spine_1_def
+command studio.gather shoulderNoTwist_l_def
 wait 30
 expect tool studio many=1
 lap
@@ -158,7 +158,7 @@ expect answer 33
 expect ours 16 33
 
 # 20 joints in hand.
-command studio.gather spine_1_def spine_0_def spine_2_def spine_3_def spine_4_def shoulderNoTwist_l_def shoulderNoTwist_r_def thighNoTwist_l_def thighNoTwist_r_def knee_l_def knee_r_def ankle_l_def ankle_r_def ball_l_def ball_r_def wrist_l_def wrist_r_def index_001_l_def index_001_r_def head_def
+command studio.gather shoulderNoTwist_l_def spine_1_def spine_0_def spine_2_def spine_3_def spine_4_def shoulderNoTwist_r_def thighNoTwist_l_def thighNoTwist_r_def knee_l_def knee_r_def ankle_l_def ankle_r_def ball_l_def ball_r_def wrist_l_def wrist_r_def index_001_l_def index_001_r_def elbowTwist_l_def
 wait 30
 expect tool studio many=20
 lap
