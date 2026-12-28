@@ -1205,6 +1205,8 @@ pub struct ovrig_shape_edit_t {
     pub to: *const ovrig_path_id_t,
     pub names: *const ovrig_str_t,
     pub deltas: *const ovrig_shape_deltas_t,
+    pub points: *const u32,
+    pub point_count: u32,
 }
 
 /// `ovrig_shape_deltas_t`.
@@ -2858,6 +2860,10 @@ extern "C" {
         sculpt: *const ovrig_sculpt_t,
         out_standing: *mut *mut ovrig_standing_t,
     ) -> ovrig_status_t;
+    pub fn ovrig_sculpt_stands(
+        sculpt: *const ovrig_sculpt_t,
+        out_stands: *mut bool,
+    ) -> ovrig_status_t;
     pub fn ovrig_standing_find(standing: *mut ovrig_standing_t) -> ovrig_status_t;
     pub fn ovrig_standing_close(standing: *mut ovrig_standing_t);
     pub fn ovrig_sculpt_pose(
@@ -2902,6 +2908,8 @@ extern "C" {
     pub fn ovrig_sculpt_scaled(
         sculpt: *mut ovrig_sculpt_t,
         factor: f32,
+        points: *const u32,
+        point_count: u32,
         out_change: *mut ovrig_sculpt_change_t,
     ) -> ovrig_status_t;
     pub fn ovrig_sculpt_cast(
@@ -3769,7 +3777,7 @@ mod tests {
         assert_eq!(std::mem::size_of::<ovrig_firing_shape_t>(), 24);
         assert_eq!(std::mem::size_of::<ovrig_refused_control_t>(), 24);
         assert_eq!(std::mem::size_of::<ovrig_pose_goal_t>(), 32);
-        assert_eq!(std::mem::size_of::<ovrig_shape_edit_t>(), 88);
+        assert_eq!(std::mem::size_of::<ovrig_shape_edit_t>(), 104);
         assert_eq!(std::mem::size_of::<ovrig_shape_result_t>(), 64);
         assert_eq!(std::mem::size_of::<ovrig_shape_item_t>(), 56);
         assert_eq!(std::mem::size_of::<ovrig_refused_shape_t>(), 24);
