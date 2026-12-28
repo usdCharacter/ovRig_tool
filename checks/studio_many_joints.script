@@ -90,6 +90,6 @@ save $D/locked.ppm
 tap studio lock
 wait 30
 expect tool studio locked=no
-tap studio list:close
+tap studio list
 wait 40
 expect tool studio list=closed

@@ -1146,7 +1146,8 @@ impl Studio {
         let bead = self
             .hold
             .bead(work.wait(self.landing), work.refused().is_some());
-        let state = work.strip(self.looking(), self.mirror, self.view, &self.road);
+        let mut state = work.strip(self.looking(), self.mirror, self.view, &self.road);
+        state.list = self.card.is_open();
         let value = self.ruled().map_or(0.0, |(value, _)| value);
         let (strip, bead) = match phase {
             Phase::Down => {

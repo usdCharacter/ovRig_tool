@@ -46,6 +46,15 @@ fn the_list_is_there_in_the_frame_it_is_asked_for_and_goes_the_same_way() {
 }
 
 #[test]
+fn the_strips_button_opens_the_list_and_closes_it() {
+    let mut r = Rig::at(0.0);
+    r.tap("list");
+    assert!(!r.says("list=closed"), "{}", r.said());
+    r.tap("list");
+    assert!(r.says("list=closed"), "{}", r.said());
+}
+
+#[test]
 fn rows_are_taken_alone_and_circles_are_added_or_let_go() {
     let mut r = Rig::at(0.0);
     r.tap("list");
