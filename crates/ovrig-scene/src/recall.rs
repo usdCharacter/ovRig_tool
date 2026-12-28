@@ -267,6 +267,9 @@ pub struct Left {
     /// The questions there was no answer to. What asked them has drawn
     /// without, and is to ask again.
     pub missed: BTreeSet<&'static str>,
+    /// The other way round: the pose the scene has already made of the
+    /// commits, while it reads the rest of what they changed.
+    pub pose: Option<PosePacket>,
 }
 
 /// A scene that keeps what it says, for an [`Away`] to say again.
@@ -530,6 +533,10 @@ questions! {
     }
     fn evaluate_later(&mut self) {
         self.scene.evaluate_later();
+    }
+    fn compile(&mut self) {
+        self.memo.spoil();
+        self.scene.compile();
     }
     fn compiling(&self) -> bool {
         self.scene.compiling()

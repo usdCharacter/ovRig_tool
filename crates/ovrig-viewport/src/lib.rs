@@ -21,7 +21,8 @@ use ovrig_render::{PickTicket, Renderer};
 use ovrig_scene::Scene;
 use ovrig_types::math::{self, Vec3};
 use ovrig_types::{
-    Buttons, Camera, Matrix4, Modifiers, PathId, PointerDevice, Rect, Result, Rgba, Status, Vec2,
+    Buttons, Camera, Matrix4, Modifiers, PathId, PointerDevice, PosePacket, Rect, Result, Rgba,
+    Status, Vec2,
 };
 use std::collections::{HashMap, HashSet};
 use view_cube::ViewCube;
@@ -317,6 +318,9 @@ pub struct Viewport {
     wants_stage: bool,
     /// The camera moved while the scene was away.
     looked_away: bool,
+    /// The pose the scene made while it was away, for what else follows it,
+    /// and whether the renderer has it.
+    early: Option<(PosePacket, bool)>,
     /// Whether the app flattens the stage when asked
     /// ([`Viewport::wants_stage`]) and this thread never does.
     pub stage_comes: bool,
@@ -369,6 +373,7 @@ impl Viewport {
             restaged: None,
             wants_stage: false,
             looked_away: false,
+            early: None,
             stage_comes: false,
             picks: Vec::new(),
             navigating: None,
@@ -1175,6 +1180,20 @@ impl Viewport {
         Ok(())
     }
 
+    /// Shows a pose the scene made while it is still away. One with something
+    /// new in it, which only the scene can name, waits until it is back.
+    pub fn posed(&mut self, pose: PosePacket) -> Result<()> {
+        let mut ids =
+            (pose.xforms.iter().map(|(id, _)| id)).chain(pose.points.iter().map(|(id, _)| id));
+        let shown = ids.all(|id| self.bound.contains(id));
+        if shown {
+            self.renderer.publish_pose(&pose)?;
+            self.view.world.extend(pose.xforms.iter().copied());
+        }
+        self.early = Some((pose, shown));
+        Ok(())
+    }
+
     /// The scene is back: what the tools asked of it about a view it never
     /// saw is asked again ([`ViewState::looks`]).
     pub fn scene_back(&mut self) {
@@ -1280,7 +1299,11 @@ impl Viewport {
     ) -> Result<Vec<ViewportEvent>> {
         self.turn(session);
         scene.set_time(session.time())?;
-        let pose = scene.take_pose();
+        let early = self.early.take();
+        let (pose, shown) = match scene.take_pose() {
+            Some(pose) => (Some(pose), false),
+            None => early.map_or((None, false), |(pose, shown)| (Some(pose), shown)),
+        };
         if let Some(pose) = &pose {
             let ids: Vec<PathId> = pose
                 .xforms
@@ -1289,7 +1312,9 @@ impl Viewport {
                 .chain(pose.points.iter().map(|(id, _)| *id))
                 .collect();
             self.bind_new_paths(scene, ids.into_iter())?;
-            self.renderer.publish_pose(pose)?;
+            if !shown {
+                self.renderer.publish_pose(pose)?;
+            }
             self.view.world.extend(pose.xforms.iter().copied());
             if self.frame_first_pose && self.frame_all(scene) {
                 self.frame_first_pose = false;

@@ -724,10 +724,9 @@ pub struct NativeScene {
     /// [`NativeScene::layout`] as of when they were read. No other edit
     /// changes them.
     foreseen_at: u64,
-    /// The control wires, and their stamp (`ovrig_scene_wires_stamp`) and
-    /// the time they were read at: most edits that change the others leave
-    /// them.
-    wires: Option<(u64, f64, Vec<GuideLine>)>,
+    /// The control wires, and their stamp (`ovrig_scene_wires_stamp`): most
+    /// edits that change the others leave them, and so do most times.
+    wires: Option<(u64, Vec<GuideLine>)>,
     /// The questions worth it: those asked so far that take long.
     long: BTreeSet<&'static str>,
     /// Changes read while settling, for the next poll.
@@ -798,13 +797,18 @@ impl NativeScene {
     }
 
     fn wires(&mut self) -> &[GuideLine] {
-        let mut stamp = 0;
-        // SAFETY: a live scene; stamp outlives the call.
-        unsafe { sys::ovrig_scene_wires_stamp(self.raw, &mut stamp) };
-        if !matches!(&self.wires, Some((s, t, _)) if *s == stamp && *t == self.time) {
-            self.wires = Some((stamp, self.time, self.read_guide_lines()));
+        let stamp = |scene: &NativeScene| {
+            let mut stamp = 0;
+            // SAFETY: a live scene; stamp outlives the call.
+            unsafe { sys::ovrig_scene_wires_stamp(scene.raw, &mut stamp) };
+            stamp
+        };
+        if !matches!(&self.wires, Some((s, _)) if *s == stamp(self)) {
+            let lines = self.read_guide_lines();
+            // Asked again: only now is it known whether they vary over time.
+            self.wires = Some((stamp(self), lines));
         }
-        self.wires.as_ref().map_or(&[], |(_, _, lines)| lines)
+        self.wires.as_ref().map_or(&[], |(_, lines)| lines)
     }
 
     fn read_guide_lines(&mut self) -> Vec<GuideLine> {
@@ -2525,10 +2529,14 @@ impl Scene for NativeScene {
         })
     }
 
-    fn settle(&mut self, stop: &dyn Fn() -> bool) {
+    fn compile(&mut self) {
         let mut started = false;
         // SAFETY: started outlives the call.
         unsafe { sys::ovrig_scene_compile(self.raw, &mut started) };
+    }
+
+    fn settle(&mut self, stop: &dyn Fn() -> bool) {
+        self.compile();
         // Each of these rebuilds what a change notice marked stale; the
         // touch meshes evaluate the rigs on the way.
         let rest: [fn(&mut NativeScene); 9] = [
