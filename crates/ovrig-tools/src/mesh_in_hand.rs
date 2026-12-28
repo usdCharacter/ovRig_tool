@@ -104,11 +104,11 @@ impl MeshInHand {
         let Some(hand) = &mut self.hand else {
             return false;
         };
-        match (hand.target(), *target) {
+        match (hand.target(), target) {
             (
                 SculptTarget::Influence { mover: on, .. },
-                SculptTarget::Influence { mover, influence },
-            ) if on == mover => hand.aim(influence).is_ok(),
+                SculptTarget::Influence { mover, influences },
+            ) if on == mover => hand.aim(influences).is_ok(),
             _ => false,
         }
     }
@@ -126,7 +126,7 @@ impl MeshInHand {
     pub fn holds(&self, target: &SculptTarget) -> bool {
         self.hand
             .as_ref()
-            .is_some_and(|hand| same(&hand.target(), target))
+            .is_some_and(|hand| same(hand.target(), target))
     }
 
     /// Something wrote to the stage, or the time is another.
@@ -397,10 +397,13 @@ mod tests {
         let mover = scene.shape_mover(mesh).unwrap();
         let shape = scene.shapes(mover).remove(0);
         let sample = shape.samples[0].prim;
-        let target = Some(SculptTarget::Shape { mesh, sample });
+        let target = Some(SculptTarget::Shape {
+            mesh,
+            samples: vec![sample],
+        });
         let mut hand = MeshInHand::default();
         assert_eq!(hand.state(), HandState::Empty);
-        hand.aim(&mut scene, &session, target);
+        hand.aim(&mut scene, &session, target.clone());
         hand.wait().unwrap();
         assert_eq!(hand.state(), HandState::Ready);
         assert!(!hand.standing(), "the stand-in knows at once");
@@ -411,7 +414,7 @@ mod tests {
             hand.stage_moved();
             assert_eq!(hand.sync(&mut scene, &session), None);
             assert_eq!(hand.state(), HandState::Empty);
-            hand.aim(&mut scene, &session, target);
+            hand.aim(&mut scene, &session, target.clone());
             let _ = hand.wait();
         };
         turn(&mut hand, 0.0);
@@ -467,8 +470,8 @@ mod tests {
         let session = Session::new(scene.time_range());
         let mut take = || {
             let mut hand = MeshInHand::default();
-            let influence = 0;
-            let target = SculptTarget::Influence { mover, influence };
+            let influences = vec![0];
+            let target = SculptTarget::Influence { mover, influences };
             hand.aim(&mut scene, &session, Some(target));
             hand.wait().unwrap();
             let brush = Brush::new(BrushKind::Average, 2.0);

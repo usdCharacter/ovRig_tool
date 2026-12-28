@@ -1741,7 +1741,10 @@ impl Weights {
         let mover = self.subject.as_ref()?.mover;
         Some(match target {
             Target::Layer(node) => SculptTarget::Weights { mover, node },
-            Target::Influence(influence) => SculptTarget::Influence { mover, influence },
+            Target::Influence(influence) => SculptTarget::Influence {
+                mover,
+                influences: vec![influence],
+            },
         })
     }
 

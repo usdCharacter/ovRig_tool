@@ -8,7 +8,7 @@
 
 use ovrig_types::{
     AnimLayerEdit, ArcArm, ArcKind, Change, CurveEdit, Matrix4, NewArc, OpinionKind, PathId,
-    SculptStroke, ShapeEdit, SubsetEdit, TimeRange, Vec2, WeightEdit,
+    SculptStroke, ShapeEdit, SkinEdit, SubsetEdit, TimeRange, Vec2, WeightEdit,
 };
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
@@ -273,6 +273,18 @@ pub enum Command {
     /// Edits a mesh's blend shapes and the poses that drive them
     /// (`ovrig_edit_shape`).
     Shape(ShapeEdit),
+    /// Edits what some influences of a skin mover have, over the whole skin
+    /// (`ovrig_edit_skin`).
+    Skin {
+        /// The skin mover.
+        mover: PathId,
+        /// The influences, by their places in the mover's list.
+        influences: Vec<u32>,
+        /// Those of the skin whose weights are to stay.
+        locked: Vec<u32>,
+        /// What to do.
+        edit: SkinEdit,
+    },
     /// Edits a mesh's `UsdGeomSubset`s (`ovrig_edit_subset`).
     Subset {
         /// The mesh.

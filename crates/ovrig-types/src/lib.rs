@@ -2567,9 +2567,10 @@ pub mod math;
 mod sculpt;
 mod value;
 pub use sculpt::{
-    Brush, BrushDistance, BrushKind, BrushSample, FiringShape, PoseGoal, SculptChange, SculptHit,
-    SculptInfo, SculptMirror, SculptNews, SculptPose, SculptResult, SculptStroke, SculptTarget,
-    Shape, ShapeDeltas, ShapeEdit, ShapeResult, ShapeSample, SkinRows, StrokeRows,
+    other_side, Brush, BrushDistance, BrushKind, BrushSample, FiringShape, PoseGoal, SculptChange,
+    SculptHit, SculptInfo, SculptMirror, SculptNews, SculptPose, SculptResult, SculptStroke,
+    SculptTarget, Shape, ShapeDeltas, ShapeEdit, ShapeItem, ShapeResult, ShapeSample, SkinClip,
+    SkinEdit, SkinItem, SkinResult, SkinRows, SkinShare, StrokeRows,
 };
 pub use value::{ValueForm, ValueInfo, ValueType};
 

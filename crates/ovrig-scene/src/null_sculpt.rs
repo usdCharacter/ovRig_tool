@@ -8,10 +8,14 @@ use ovrig_types::math::{self, Vec3};
 use ovrig_types::{
     Brush, BrushDistance, BrushKind, BrushSample, Error, MeshHit, MeshTopology, PathId, Result,
     SculptChange, SculptHit, SculptInfo, SculptMirror, SculptPose, SculptStroke, SculptTarget,
-    SkinRows, Status, StrokeRows, SurfaceReach,
+    ShapeDeltas, SkinRows, SkinShare, Status, StrokeRows, SurfaceReach,
 };
 use std::any::Any;
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
+
+/// Shapes that are on less than this together cannot be sculpted.
+pub(crate) const LEAST: f32 = 0.05;
 
 /// The hit a test has put under every ray, shared with the scene.
 pub(crate) type Under = Arc<Mutex<Option<MeshHit>>>;
@@ -38,13 +42,20 @@ impl Table {
             .sum()
     }
 
-    /// A slot more a point, if one has no room for an influence.
-    fn make_room(&mut self, influence: u32) {
-        let full = |mut row: std::ops::Range<usize>| {
-            !row.any(|k| self.influences[k] == influence as i32 || self.weights[k] <= 0.0)
+    /// What some influences have at a point together.
+    fn together(&self, point: usize, influences: &[u32]) -> f32 {
+        influences.iter().map(|i| self.weight(point, *i)).sum()
+    }
+
+    /// Slots enough for every point to have some influences too.
+    fn make_room(&mut self, influences: &[u32]) {
+        let full = |point: usize| {
+            let has = |i: &&u32| self.weight(point, **i) > 0.0;
+            let free = self.row(point).filter(|k| self.weights[*k] <= 0.0).count();
+            influences.len() - influences.iter().filter(has).count() > free
         };
         let points = self.weights.len() / self.slots.max(1);
-        if !(0..points).any(|p| full(self.row(p))) {
+        if !(0..points).any(full) {
             return;
         }
         self.weights = (self.weights.chunks(self.slots))
@@ -54,42 +65,54 @@ impl Table {
             .flat_map(|row| row.iter().copied().chain([0]))
             .collect();
         self.slots += 1;
+        self.make_room(influences);
     }
 
-    /// Gives a point's influence a weight, over the row as it was when the
-    /// stroke began.
-    fn give(&mut self, was: &Table, point: usize, influence: u32, to: f32, brush: &Brush) {
+    /// Gives some influences of a point a weight together, over the row as it
+    /// was when the stroke began. They share it as they stood there.
+    fn give(&mut self, was: &Table, point: usize, influences: &[u32], to: f32, brush: &Brush) {
         let row = self.row(point);
         self.influences[row.clone()].copy_from_slice(&was.influences[row.clone()]);
         self.weights[row.clone()].copy_from_slice(&was.weights[row.clone()]);
-        let kept = |influence: i32| brush.locked.contains(&(influence as u32));
-        if kept(influence as i32) {
+        let mine = |i: i32| influences.contains(&(i as u32));
+        let kept = |i: i32| brush.locked.contains(&(i as u32));
+        let free: Vec<u32> = (influences.iter().copied())
+            .filter(|i| !kept(*i as i32))
+            .collect();
+        if free.is_empty() {
             return;
         }
-        let mine = |k: &usize| self.influences[*k] == influence as i32;
-        let of_others = |locked: bool| -> f32 {
-            (row.clone())
-                .filter(|k| !mine(k) && kept(self.influences[*k]) == locked)
-                .map(|k| self.weights[k])
-                .sum()
+        let sum = |of: &dyn Fn(i32) -> bool| -> f32 {
+            let cells = row.clone().filter(|k| of(self.influences[*k]));
+            cells.map(|k| self.weights[k]).sum()
         };
-        let (left, others) = (1.0 - of_others(true), of_others(false));
+        let left = 1.0 - sum(&kept);
+        let others = sum(&|i| !mine(i) && !kept(i));
+        let had = sum(&|i| mine(i) && !kept(i));
+        let to = to - sum(&|i| mine(i) && kept(i));
         let to = match brush.normalise {
-            // With no other to take what it gives up it keeps it.
+            // With no other to take what they give up they keep it.
             true if others <= 1e-6 => left,
-            true => to.min(left),
-            false => to,
+            true => to.clamp(0.0, left),
+            false => to.max(0.0),
         };
-        let slot = row
-            .clone()
-            .find(mine)
-            .or_else(|| row.clone().find(|k| self.weights[*k] <= 0.0));
-        for k in row {
-            if Some(k) == slot {
-                self.influences[k] = influence as i32;
-                self.weights[k] = to;
-            } else if brush.normalise && others > 1e-6 && !kept(self.influences[k]) {
+        for k in row.clone() {
+            let i = self.influences[k];
+            if kept(i) || self.weights[k] <= 0.0 {
+                continue;
+            }
+            if mine(i) {
+                self.weights[k] *= if had > 1e-6 { to / had } else { 0.0 };
+            } else if brush.normalise && others > 1e-6 {
                 self.weights[k] *= (left - to) / others;
+            }
+        }
+        if had <= 1e-6 && to > 0.0 {
+            for i in &free {
+                if let Some(k) = row.clone().find(|k| self.weights[*k] <= 0.0) {
+                    self.influences[k] = *i as i32;
+                    self.weights[k] = to / free.len() as f32;
+                }
             }
         }
     }
@@ -135,9 +158,11 @@ pub(crate) struct NullSculpt {
     pub(crate) skin: Option<Table>,
     /// A demo mesh: a ribbon along x, under every ray or none.
     pub(crate) under: Option<Under>,
-    /// A shape: its weight, the mesh without it, and the time and the
-    /// overrides it was opened in.
-    pub(crate) weight: Option<f32>,
+    /// Shapes: how much of each is on, the mesh without them, and the time
+    /// and the overrides they were opened in.
+    pub(crate) parts: Option<Vec<f32>>,
+    /// And the offsets each has.
+    pub(crate) own: Vec<HashMap<u32, [f32; 3]>>,
     pub(crate) base: Vec<f32>,
     pub(crate) pose: (f64, Vec<(PathId, Vec<f64>)>),
     pub(crate) ready: bool,
@@ -145,6 +170,8 @@ pub(crate) struct NullSculpt {
     pub(crate) slow: std::time::Duration,
     stroke: Option<Stroke>,
     held: Vec<(u32, [f32; 3])>,
+    /// The points, while shapes are shown scaled.
+    unscaled: Option<Vec<f32>>,
     out: (Vec<u32>, Vec<f32>),
 }
 
@@ -169,13 +196,15 @@ impl NullSculpt {
             field: Vec::new(),
             skin: None,
             under: None,
-            weight: None,
+            parts: None,
+            own: Vec::new(),
             base: Vec::new(),
             pose: Default::default(),
             ready: false,
             slow: Default::default(),
             stroke: None,
             held: Vec::new(),
+            unscaled: None,
             out: Default::default(),
         }
     }
@@ -187,15 +216,35 @@ impl NullSculpt {
         self.ready = ready;
     }
 
-    /// Reads the influence's weights out of the skin.
-    pub(crate) fn take_influence(&mut self) {
-        if let (Some(skin), SculptTarget::Influence { influence, .. }) =
-            (&mut self.skin, self.target)
+    /// Reads the influences' weights out of the skin.
+    pub(crate) fn take_influences(&mut self) {
+        if let (Some(skin), SculptTarget::Influence { influences, .. }) =
+            (&mut self.skin, &self.target)
         {
-            skin.make_room(influence);
+            skin.make_room(influences);
             self.field = (0..self.places.len() / 3)
-                .map(|p| skin.weight(p, influence))
+                .map(|p| skin.together(p, influences))
                 .collect();
+        }
+    }
+
+    /// The influences in hand.
+    fn influences(&self) -> Vec<u32> {
+        match &self.target {
+            SculptTarget::Influence { influences, .. } => influences.clone(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// How much of the shapes is on together.
+    pub(crate) fn effect(&self) -> f32 {
+        self.parts.iter().flatten().sum()
+    }
+
+    /// Puts the points back that [`Sculpt::scaled`] moved.
+    fn unscale(&mut self) {
+        if let Some(places) = self.unscaled.take() {
+            self.places = places;
         }
     }
 
@@ -310,24 +359,23 @@ impl NullSculpt {
             }
             return;
         }
-        let mine = match self.target {
-            SculptTarget::Influence { influence, .. } => influence,
-            _ => 0,
-        };
-        self.weigh(stroke, brush, &near, mine);
+        let mine = self.influences();
+        self.weigh(stroke, brush, &near, &mine);
         if brush.mirror.is_some() {
             let last = (self.places.len() / 3) as u32 - 1;
             let across: Vec<(u32, f32)> = near.iter().map(|(i, w)| (last - i, *w)).collect();
-            let theirs = self.skin.as_ref().map_or(0, |skin| skin.many - 1 - mine);
-            self.weigh(stroke, brush, &across, theirs);
+            let many = self.skin.as_ref().map_or(0, |skin| skin.many);
+            let theirs: Vec<u32> = mine.iter().map(|i| many - 1 - i).collect();
+            self.weigh(stroke, brush, &across, &theirs);
         }
     }
 
-    /// One dab on the weights of some points, or on one influence's.
-    fn weigh(&mut self, stroke: &mut Stroke, brush: &Brush, near: &[(u32, f32)], influence: u32) {
-        let now = |of: &NullSculpt, i: usize| match &of.skin {
-            Some(skin) => skin.weight(i, influence),
-            None => of.field[i],
+    /// One dab on the weights of some points, or on what some influences have
+    /// together.
+    fn weigh(&mut self, stroke: &mut Stroke, brush: &Brush, near: &[(u32, f32)], of: &[u32]) {
+        let now = |sculpt: &NullSculpt, i: usize| match &sculpt.skin {
+            Some(skin) => skin.together(i, of),
+            None => sculpt.field[i],
         };
         let (sum, total) = near.iter().fold((0.0, 0.0), |(sum, total), (i, w)| {
             (sum + now(self, *i as usize) * w, total + w)
@@ -344,7 +392,7 @@ impl NullSculpt {
                 }
                 stroke.coat[at] = w;
                 let was = match self.skin {
-                    Some(_) => stroke.skin.weight(at, influence),
+                    Some(_) => stroke.skin.together(at, of),
                     None => stroke.before[at],
                 };
                 match brush.kind {
@@ -354,15 +402,10 @@ impl NullSculpt {
                 }
             };
             let value = value.clamp(0.0, 1.0);
-            self.field[at] = match (&mut self.skin, self.target) {
-                (
-                    Some(skin),
-                    SculptTarget::Influence {
-                        influence: mine, ..
-                    },
-                ) => {
-                    skin.give(&stroke.skin, at, influence, value, brush);
-                    skin.weight(at, mine)
+            self.field[at] = match (&mut self.skin, &self.target) {
+                (Some(skin), SculptTarget::Influence { influences, .. }) => {
+                    skin.give(&stroke.skin, at, of, value, brush);
+                    skin.together(at, influences)
                 }
                 _ => value,
             };
@@ -403,8 +446,8 @@ fn feels(brush: &Brush, far: f32) -> f32 {
 }
 
 impl Sculpt for NullSculpt {
-    fn target(&self) -> SculptTarget {
-        self.target
+    fn target(&self) -> &SculptTarget {
+        &self.target
     }
 
     fn prepare(&mut self) -> Result<()> {
@@ -432,15 +475,16 @@ impl Sculpt for NullSculpt {
     }
 
     fn pose(&self) -> Option<SculptPose> {
-        let on = self.weight.filter(|weight| *weight > 0.0);
-        on.map(|effect| SculptPose {
-            effect,
+        let parts = self.parts.clone().filter(|_| self.effect() >= LEAST);
+        parts.map(|parts| SculptPose {
+            effect: self.effect(),
+            parts,
             ..SculptPose::default()
         })
     }
 
     fn unposed(&self) -> Option<&str> {
-        let off = self.weight.is_some_and(|weight| weight <= 0.0);
+        let off = self.parts.is_some() && self.effect() < LEAST;
         off.then_some("the shape is off in this pose")
     }
 
@@ -460,19 +504,74 @@ impl Sculpt for NullSculpt {
         })
     }
 
-    fn aim(&mut self, influence: u32) -> Result<()> {
+    fn aim(&mut self, influences: &[u32]) -> Result<()> {
         if !self.ready || self.stroking() {
             return Err(refused("not between strokes"));
         }
-        let SculptTarget::Influence { influence: on, .. } = &mut self.target else {
+        let SculptTarget::Influence { influences: on, .. } = &mut self.target else {
             return Err(refused("it is of no skin"));
         };
-        if !(self.skin.as_ref()).is_some_and(|skin| influence < skin.many) {
+        let many = self.skin.as_ref().map_or(0, |skin| skin.many);
+        if influences.is_empty() || influences.iter().any(|i| *i >= many) {
             return Err(Error::new(Status::NotFound, "no such influence"));
         }
-        *on = influence;
-        self.take_influence();
+        on.clear();
+        on.extend(influences);
+        self.take_influences();
         Ok(())
+    }
+
+    fn shares(&self, points: &[u32]) -> Vec<SkinShare> {
+        let Some(skin) = &self.skin else {
+            return Vec::new();
+        };
+        let every: Vec<u32> = (0..(self.places.len() / 3) as u32).collect();
+        let points = if points.is_empty() { &every } else { points };
+        let mut shares: Vec<SkinShare> = (0..skin.many)
+            .map(|influence| {
+                let weights = points.iter().map(|p| skin.weight(*p as usize, influence));
+                SkinShare {
+                    influence,
+                    points: weights.clone().filter(|w| *w > 0.0).count() as u32,
+                    mean: weights.clone().sum::<f32>() / points.len() as f32,
+                    most: weights.fold(0.0, f32::max),
+                }
+            })
+            .filter(|share| share.points > 0)
+            .collect();
+        shares.sort_by(|a, b| b.mean.total_cmp(&a.mean));
+        shares
+    }
+
+    fn neighbours(&self, influences: &[u32], least: f32) -> Vec<SkinShare> {
+        let Some(skin) = &self.skin else {
+            return Vec::new();
+        };
+        let there: Vec<u32> = (0..(self.places.len() / 3) as u32)
+            .filter(|p| skin.together(*p as usize, influences) > least)
+            .collect();
+        if there.is_empty() {
+            return Vec::new();
+        }
+        let mut shares = self.shares(&there);
+        shares.retain(|s| s.most > least && !influences.contains(&s.influence));
+        shares
+    }
+
+    fn scaled(&mut self, factor: f32) -> Result<SculptChange<'_>> {
+        if !self.ready || self.stroking() || self.pose().is_none() {
+            return Err(refused("no shapes free to scale"));
+        }
+        self.unscale();
+        self.out.0 = (0..(self.places.len() / 3) as u32).collect();
+        if factor != 1.0 {
+            let was = self.places.clone();
+            for (at, base) in self.places.iter_mut().zip(&self.base) {
+                *at = base + (*at - base) * factor;
+            }
+            self.unscaled = Some(was);
+        }
+        Ok(self.answer())
     }
 
     /// The demo's weighted points stand in a row along x, its influences in
@@ -492,11 +591,11 @@ impl Sculpt for NullSculpt {
         }
         Ok(SculptMirror {
             paired: (self.places.len() / 3) as u32,
-            influence: match (&self.skin, self.target) {
-                (Some(skin), SculptTarget::Influence { influence, .. }) => {
-                    Some(skin.many - 1 - influence)
-                }
-                _ => None,
+            influences: match &self.skin {
+                Some(skin) => (self.influences().iter())
+                    .map(|i| skin.many - 1 - i)
+                    .collect(),
+                None => Vec::new(),
             },
             ..SculptMirror::default()
         })
@@ -579,19 +678,21 @@ impl Sculpt for NullSculpt {
                 BrushKind::Add | BrushKind::Subtract | BrushKind::Replace | BrushKind::Average
             )
         };
-        let locked = |i: u32| !brush.normalise && brush.locked.contains(&i);
-        if matches!(self.target, SculptTarget::Influence { influence, .. } if locked(influence)) {
+        let in_hand = self.influences();
+        let locked = |i: &u32| !brush.normalise && brush.locked.contains(i);
+        if !in_hand.is_empty() && in_hand.iter().all(locked) {
             return Err(refused("the influence is locked"));
         }
         if !self.ready || self.stroking() || !mine || brush.radius <= 0.0 {
             return Err(refused("the null scene has no such stroke"));
         }
         if let Some(axis) = brush.mirror {
-            let theirs = self.mirrored(axis)?.influence;
-            if let (Some(skin), Some(theirs)) = (&mut self.skin, theirs) {
-                skin.make_room(theirs);
+            let theirs = self.mirrored(axis)?.influences;
+            if let Some(skin) = &mut self.skin {
+                skin.make_room(&theirs);
             }
         }
+        self.unscale();
         self.stroke = Some(Stroke {
             brush: Some(brush.clone()),
             coat: vec![0.0; self.places.len() / 3],
@@ -664,7 +765,7 @@ impl Sculpt for NullSculpt {
             .unwrap_or_else(|| Brush::new(BrushKind::Add, 0.0));
         let normalise = brush.normalise && self.skin.is_some();
         let mut done = SculptStroke {
-            target: self.target,
+            target: self.target.clone(),
             point_count: (self.places.len() / 3) as u32,
             points: Vec::new(),
             before: Vec::new(),
@@ -674,6 +775,7 @@ impl Sculpt for NullSculpt {
             dabs: stroke.dabs,
             seconds: 0.0,
             pose: 0,
+            own: Vec::new(),
         };
         let now = self.values();
         for (i, (was, is)) in stroke
@@ -694,6 +796,25 @@ impl Sculpt for NullSculpt {
             after: skin.rows(&done.points),
             locked: brush.locked,
         });
+        if self.own.len() > 1 && brush.kind == BrushKind::EraseDelta {
+            // How much of the way each point is left.
+            let left = |i: u32| {
+                let off = |of: &[f32]| {
+                    let far =
+                        (0..3).map(|k| of[i as usize * 3 + k] - self.base[i as usize * 3 + k]);
+                    far.map(|v| v * v).sum::<f32>().sqrt()
+                };
+                off(&self.places) / off(&stroke.before).max(1e-6)
+            };
+            for moves in &self.own {
+                let mut own = ShapeDeltas::default();
+                for i in done.points.iter().filter(|i| moves.contains_key(i)) {
+                    own.points.push(*i);
+                    own.offsets.push(moves[i].map(|v| v * (left(*i) - 1.0)));
+                }
+                done.own.push(own);
+            }
+        }
         self.out.0.clone_from(&done.points);
         Ok((done, self.answer()))
     }
@@ -721,6 +842,7 @@ impl Sculpt for NullSculpt {
         {
             return Err(refused("no points free to hold"));
         }
+        self.unscale();
         self.out.0.clear();
         for (i, before) in std::mem::take(&mut self.held) {
             self.put(i, before);

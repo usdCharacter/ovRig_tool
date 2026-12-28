@@ -10,18 +10,18 @@ use null_sculpt::NullSculpt;
 use ovrig_core::{Command, Commit, Session, Step, Switch, TextReply, TextRequest, Transaction};
 use ovrig_types::math::{self, Avars, RotationOrder};
 use ovrig_types::{
-    AnimBlend, AnimLayer, AnimLayerEdit, ArcArm, ArcKind, Change, ChangeKind, Channel, ChannelKind,
-    ChannelType, CompositionArc, ControlFrame, CurveEdit, CurveInfo, CurveSource, Deformer, Error,
-    ExecKind, ExecOp, FileLayer, FiringShape, FrameState, Generation, GuideLine, Interp, Key,
-    LayerInfo, LayerText, Limb, Matrix4, MeshHit, MeshTopology, MoverInfo, NewArc, OperatorCaps,
-    OperatorType, Opinion, OpinionKind, PathId, Picker, PickerButton, PickerButtonKind,
-    PickerPanel, Pose, PoseGoal, PoseInterpolator, PoseReader, PoseType, PrimInfo, ProfileOp,
-    ProfileReport, ProfileScope, PropertyInfo, Result, Rgba, RigRole, RootAssets, SculptNews,
-    SculptResult, SculptStroke, SculptTarget, Shape, ShapeDeltas, ShapeEdit, ShapeResult,
-    ShapeSample, SkinLayout, SpaceSwitch, StackArc, StackOpinion, Status, Subset, SubsetEdit,
-    SubsetElement, SurfaceReach, TextError, TextLayer, TimeRange, TouchFace, TouchHit, TouchMesh,
-    TouchRegion, ValueInfo, ValueSource, ValueType, Vec2, WeightEdit, WeightKind, WeightNode,
-    IDENTITY,
+    other_side, AnimBlend, AnimLayer, AnimLayerEdit, ArcArm, ArcKind, Change, ChangeKind, Channel,
+    ChannelKind, ChannelType, CompositionArc, ControlFrame, CurveEdit, CurveInfo, CurveSource,
+    Deformer, Error, ExecKind, ExecOp, FileLayer, FiringShape, FrameState, Generation, GuideLine,
+    Interp, Key, LayerInfo, LayerText, Limb, Matrix4, MeshHit, MeshTopology, MoverInfo, NewArc,
+    OperatorCaps, OperatorType, Opinion, OpinionKind, PathId, Picker, PickerButton,
+    PickerButtonKind, PickerPanel, Pose, PoseGoal, PoseInterpolator, PoseReader, PoseType,
+    PrimInfo, ProfileOp, ProfileReport, ProfileScope, PropertyInfo, Result, Rgba, RigRole,
+    RootAssets, SculptNews, SculptResult, SculptStroke, SculptTarget, Shape, ShapeDeltas,
+    ShapeEdit, ShapeItem, ShapeResult, ShapeSample, SkinClip, SkinEdit, SkinItem, SkinLayout,
+    SkinResult, SpaceSwitch, StackArc, StackOpinion, Status, Subset, SubsetEdit, SubsetElement,
+    SurfaceReach, TextError, TextLayer, TimeRange, TouchFace, TouchHit, TouchMesh, TouchRegion,
+    ValueInfo, ValueSource, ValueType, Vec2, WeightEdit, WeightKind, WeightNode, IDENTITY,
 };
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -1032,6 +1032,19 @@ pub trait Scene {
         None
     }
 
+    /// The weights some influences have on a skin mover's mesh
+    /// (`ovrig_scene_skin_clip`), to keep and paste.
+    fn skin_clip(&mut self, mover: PathId, influences: &[u32]) -> Option<SkinClip> {
+        let _ = (mover, influences);
+        None
+    }
+
+    /// What the last [`Command::Skin`] did, or why it did not
+    /// (`ovrig_scene_skin_result`).
+    fn skin_result(&mut self) -> Option<SkinResult> {
+        None
+    }
+
     /// What all of a skin mover's influences have on each point together.
     /// A point whose total is under one keeps that much of where it rests.
     fn skin_totals(&mut self, mover: PathId) -> Option<Vec<f32>> {
@@ -1502,6 +1515,7 @@ pub struct NullScene {
     /// What [`Scene::shapes_ahead`] gives has been done.
     shapes_ready: Arc<AtomicBool>,
     shaped: Option<ShapeResult>,
+    skinned: Option<SkinResult>,
     demo_shapes: HashMap<PathId, DemoShape>,
     /// What strokes have given a blend shape's sample, by point.
     shape_moves: HashMap<PathId, HashMap<u32, [f32; 3]>>,
@@ -1513,6 +1527,95 @@ pub struct NullScene {
     family_types: Vec<(PathId, String, String)>,
 }
 
+impl DemoSkin {
+    /// A slot for each influence a point, which any row fits in.
+    fn whole(&self, many: usize) -> Vec<f32> {
+        let mut whole = vec![0.0; DEMO_POINTS * many];
+        for (slot, (i, w)) in self.indices.iter().zip(&self.weights).enumerate() {
+            whole[slot / self.size * many + *i as usize] += w;
+        }
+        whole
+    }
+
+    /// That in as few slots as hold every row, and no fewer than there were.
+    fn packed(&self, whole: &[f32], many: usize) -> DemoSkin {
+        let fullest = (whole.chunks(many))
+            .map(|row| row.iter().filter(|w| **w > 0.0).count())
+            .max();
+        let size = self.size.max(fullest.unwrap_or(0));
+        let mut packed = DemoSkin {
+            size,
+            indices: vec![0; DEMO_POINTS * size],
+            weights: vec![0.0; DEMO_POINTS * size],
+        };
+        for (point, row) in whole.chunks(many).enumerate() {
+            let held = row.iter().enumerate().filter(|(_, w)| **w > 0.0);
+            for (k, (influence, weight)) in held.enumerate() {
+                packed.indices[point * size + k] = influence as u32;
+                packed.weights[point * size + k] = *weight;
+            }
+        }
+        packed
+    }
+}
+
+fn gone() -> Error {
+    Error::new(Status::NotFound, "no such shape")
+}
+
+/// How an edit of one shape or sample went.
+fn one(of: PathId, prim: PathId, touched: u32) -> ShapeItem {
+    ShapeItem {
+        of,
+        prim: Some(prim),
+        touched,
+        ..ShapeItem::default()
+    }
+}
+
+/// Finds each shape the one for the other side, by its name.
+pub(crate) fn pair_up(shapes: &mut [Shape]) {
+    let named: HashMap<String, PathId> = (shapes.iter())
+        .map(|shape| (shape.name.clone(), shape.prim))
+        .collect();
+    for shape in shapes {
+        shape.partner = other_side(&shape.name).and_then(|name| named.get(&name).copied());
+    }
+}
+
+/// What influences are to have at a point of the table as it is.
+type GiveRow<'a> = &'a dyn Fn(&[f32], usize) -> Vec<(usize, f32)>;
+
+/// Gives a row's influences the weights in `to`. The ones in `kept` stay, and
+/// the others take up the difference; where there are none, what is given is
+/// all there is. Returns whether that could be done.
+fn settle(row: &mut [f32], to: &[(usize, f32)], kept: &dyn Fn(usize) -> bool) -> bool {
+    let given = |i: usize| to.iter().any(|(j, _)| *j == i);
+    let part = |row: &[f32], of: &dyn Fn(usize) -> bool| -> f32 {
+        (0..row.len()).filter(|i| of(*i)).map(|i| row[i]).sum()
+    };
+    let left = (1.0 - part(row, kept)).max(0.0);
+    let others = part(row, &|i| !kept(i) && !given(i));
+    let sum: f32 = to.iter().map(|(_, w)| w).sum();
+    if others <= 1e-6 && sum <= 1e-6 {
+        return false;
+    }
+    let share = if others <= 1e-6 || sum > left {
+        left / sum.max(1e-6)
+    } else {
+        1.0
+    };
+    for (i, w) in row.iter_mut().enumerate() {
+        if !kept(i) && !given(i) && others > 1e-6 {
+            *w *= (left - sum * share) / others;
+        }
+    }
+    for (i, w) in to {
+        row[*i] = w * share;
+    }
+    true
+}
+
 /// What a demo blend shape is, where an edit has made it other than one that
 /// has a sample at 1 and is driven by the demo pose that names it.
 #[derive(Clone, Debug, Default)]
@@ -1521,6 +1624,7 @@ struct DemoShape {
     driver: Option<PathId>,
     combined: Vec<PathId>,
     minimum: bool,
+    off: bool,
 }
 
 /// How many points every demo mesh has, in a row along x a unit apart.
@@ -1865,6 +1969,7 @@ impl NullScene {
             sculpted: None,
             shapes_ready: Arc::default(),
             shaped: None,
+            skinned: None,
             demo_shapes: HashMap::new(),
             shape_moves: HashMap::new(),
             unmirrored: Vec::new(),
@@ -3636,15 +3741,38 @@ impl Scene for NullScene {
                         self.restore_silently(before);
                         return Err(error);
                     }
-                    let (kind, prim) = match stroke.target {
+                    let (kind, prim) = match &stroke.target {
                         SculptTarget::Points { mesh, .. } | SculptTarget::Shape { mesh, .. } => {
                             (ChangeKind::Values, mesh)
                         }
                         SculptTarget::Weights { mover, .. }
                         | SculptTarget::Influence { mover, .. } => (ChangeKind::Structure, mover),
                     };
+                    let prim = *prim;
                     changes.push(Change { kind, prim });
                 }
+                Command::Skin {
+                    mover,
+                    influences,
+                    locked,
+                    edit,
+                } => match self.edit_influences(*mover, influences, locked, edit) {
+                    Ok(result) => {
+                        changes.push(Change {
+                            kind: ChangeKind::Structure,
+                            prim: *mover,
+                        });
+                        self.skinned = Some(result);
+                    }
+                    Err(error) => {
+                        self.skinned = Some(SkinResult {
+                            reason: error.message.clone(),
+                            ..SkinResult::default()
+                        });
+                        self.restore_silently(before);
+                        return Err(error);
+                    }
+                },
                 Command::Shape(edit) => match self.edit_shape(edit) {
                     Ok(result) => {
                         changes.push(Change {
@@ -4624,7 +4752,11 @@ impl Scene for NullScene {
         for prim in shapes {
             let path = self.path_text(prim).unwrap_or_default();
             let demo = self.demo_shape(prim);
+            let holds = |d: &&DemoInterpolator| d.poses.iter().any(|p| Some(p.pose) == demo.driver);
             found.push(Shape {
+                interpolator: (self.interpolators.iter().find(holds)).map(|d| d.interpolator),
+                partner: None,
+                on: !demo.off,
                 prim,
                 name: path.rsplit('/').next().unwrap_or_default().into(),
                 weight: self.shape_weight(prim),
@@ -4636,11 +4768,32 @@ impl Scene for NullScene {
                     .collect(),
             });
         }
+        pair_up(&mut found);
         found
     }
 
     fn shape_result(&mut self) -> Option<ShapeResult> {
         self.shaped.clone()
+    }
+
+    fn skin_result(&mut self) -> Option<SkinResult> {
+        self.skinned.clone()
+    }
+
+    fn skin_clip(&mut self, mover: PathId, influences: &[u32]) -> Option<SkinClip> {
+        let of: Option<Vec<Vec<f32>>> = (influences.iter())
+            .map(|i| self.skin_weights(mover, *i))
+            .collect();
+        let of = of.filter(|of| !of.is_empty())?;
+        let held = |p: &u32| of.iter().any(|of| of[*p as usize] > 0.0);
+        let points: Vec<u32> = (0..DEMO_POINTS as u32).filter(held).collect();
+        let row = |p: &u32| of.iter().map(|of| of[*p as usize]).collect::<Vec<f32>>();
+        Some(SkinClip {
+            influences: influences.to_vec(),
+            point_count: DEMO_POINTS as u32,
+            weights: points.iter().flat_map(row).collect(),
+            points,
+        })
     }
 
     fn shape_deltas(&mut self, sample: PathId) -> Option<ShapeDeltas> {
@@ -5565,12 +5718,12 @@ impl NullScene {
     /// A target as the brushes' stand-in has it.
     fn take_in_hand(&mut self, target: &SculptTarget) -> Result<NullSculpt> {
         let none = |what: &str| Error::new(Status::NotFound, what);
-        let mesh = match *target {
-            SculptTarget::Points { mesh, .. } | SculptTarget::Shape { mesh, .. } => mesh,
+        let mesh = match target {
+            SculptTarget::Points { mesh, .. } | SculptTarget::Shape { mesh, .. } => *mesh,
             SculptTarget::Weights { mover, .. } | SculptTarget::Influence { mover, .. } => self
                 .deformers
                 .iter()
-                .find(|d| d.mover == mover)
+                .find(|d| d.mover == *mover)
                 .map(|d| d.mesh)
                 .ok_or_else(|| none("not a mover of points"))?,
         };
@@ -5589,47 +5742,59 @@ impl NullScene {
         } else {
             self.mesh_points(mesh).into_iter().flatten().collect()
         };
-        let mut sculpt =
-            NullSculpt::new(*target, mesh, topology, places, math::translation(&world));
+        let mut sculpt = NullSculpt::new(
+            target.clone(),
+            mesh,
+            topology,
+            places,
+            math::translation(&world),
+        );
         sculpt.slow = self.slow_sculpt;
         if !solid {
             sculpt.under = Some(self.mesh_under.clone());
         }
-        match *target {
+        match target {
             SculptTarget::Weights { mover, node } => {
                 sculpt.field = self
-                    .weight_field(mover, Some(node))
+                    .weight_field(*mover, Some(*node))
                     .ok_or_else(|| none("no values to paint"))?;
             }
-            SculptTarget::Influence { mover, influence } => {
-                let many = self.skin_influences(mover).len() as u32;
-                if influence >= many {
+            SculptTarget::Influence { mover, influences } => {
+                let many = self.skin_influences(*mover).len() as u32;
+                if influences.is_empty() || influences.iter().any(|i| *i >= many) {
                     return Err(none("no such influence"));
                 }
-                let skin = self.skin(mover);
+                let skin = self.skin(*mover);
                 sculpt.skin = Some(null_sculpt::Table {
                     slots: skin.size,
                     many,
                     influences: skin.indices.iter().map(|i| *i as i32).collect(),
                     weights: skin.weights,
                 });
-                sculpt.take_influence();
+                sculpt.take_influences();
             }
-            SculptTarget::Shape { sample, .. } => {
+            SculptTarget::Shape { samples, .. } => {
                 let mover = self.shape_mover(mesh);
                 let shapes = mover.map_or_else(Vec::new, |mover| self.shapes(mover));
-                let holds = |shape: &&Shape| shape.samples.iter().any(|s| s.prim == sample);
-                let shape = shapes
-                    .iter()
-                    .find(holds)
-                    .ok_or_else(|| none("no blend shape's sample"))?;
-                sculpt.weight = Some(shape.weight);
                 sculpt.base = sculpt.places.clone();
-                for (i, by) in self.shape_moves.get(&sample).into_iter().flatten() {
-                    for (k, by) in by.iter().enumerate() {
-                        sculpt.places[*i as usize * 3 + k] += by;
+                let mut parts = Vec::new();
+                for sample in samples {
+                    let holds = |shape: &&Shape| shape.samples.iter().any(|s| s.prim == *sample);
+                    let shape = (shapes.iter().find(holds))
+                        .ok_or_else(|| none("no blend shape's sample"))?;
+                    for (i, by) in self.shape_moves.get(sample).into_iter().flatten() {
+                        for (k, by) in by.iter().enumerate() {
+                            sculpt.places[*i as usize * 3 + k] += by * shape.weight;
+                        }
                     }
+                    parts.push(shape.weight);
+                    let own = self.shape_moves.get(sample).cloned();
+                    sculpt.own.push(own.unwrap_or_default());
                 }
+                if parts.is_empty() {
+                    return Err(none("no blend shape's sample"));
+                }
+                sculpt.parts = Some(parts);
                 let mut held: Vec<_> = self.overrides.clone().into_iter().collect();
                 held.sort_by_key(|(attribute, _)| attribute.0);
                 sculpt.pose = (self.time, held);
@@ -5659,6 +5824,9 @@ impl NullScene {
         let path = self.path_text(shape).unwrap_or_default();
         let attribute = self.intern(&format!("{path}.inputs:weight"));
         let demo = self.demo_shape(shape);
+        if demo.off && !self.overrides.contains_key(&attribute) {
+            return 0.0;
+        }
         if !demo.combined.is_empty() && !self.overrides.contains_key(&attribute) {
             let parts = demo.combined.iter().map(|part| self.shape_weight(*part));
             return match demo.minimum {
@@ -5678,15 +5846,9 @@ impl NullScene {
             let path = scene.path_text(mover).unwrap_or_default();
             scene.intern(&format!("{path}.rigExec:blendInputs"))
         };
-        let of = |scene: &mut NullScene, prim: PathId| {
-            let lists = scene.targets.iter();
-            let mut lists = lists.filter(|(_, list)| list.contains(&prim));
-            lists.next().map(|(input, _)| *input)
-        };
-        let none = Error::new(Status::NotFound, "no such shape");
         match edit {
             ShapeEdit::Create { mesh, name, .. } | ShapeEdit::CreateAtPose { mesh, name, .. } => {
-                let mover = self.shape_mover(*mesh).ok_or(none)?;
+                let mover = self.shape_mover(*mesh).ok_or_else(gone)?;
                 let at = self.path_text(mover)?;
                 let shape = self.intern(&format!("{at}/{name}"));
                 let input = inputs(self, mover);
@@ -5732,59 +5894,57 @@ impl NullScene {
                 self.demo_shapes.insert(*shape, demo);
                 result.prim = Some(sample);
             }
-            ShapeEdit::Rename { shape, name } | ShapeEdit::Duplicate { shape, name } => {
-                let input = of(self, *shape).ok_or(none)?;
-                let path = self.path_text(*shape)?;
-                let parent = path.rsplit_once('/').map_or("", |(parent, _)| parent);
-                let next = self.intern(&format!("{parent}/{name}"));
-                let list = self.targets.entry(input).or_default();
-                if name.is_empty() || list.contains(&next) {
-                    return refused("a shape needs a name of its own");
-                }
-                let mut demo = self.demo_shape(*shape);
-                let list = self.targets.entry(input).or_default();
-                if matches!(edit, ShapeEdit::Rename { .. }) {
-                    list.iter_mut()
-                        .filter(|p| **p == *shape)
-                        .for_each(|p| *p = next);
-                    let parts = self.demo_shapes.values_mut();
-                    for part in parts.flat_map(|demo| &mut demo.combined) {
-                        if part == shape {
-                            *part = next;
-                        }
-                    }
-                } else {
-                    list.push(next);
-                    demo.driver = None;
-                    demo.combined.clear();
-                    let weight = self.intern(&format!("{parent}/{name}.inputs:weight"));
-                    self.values.insert((weight, time_key(f64::NAN)), vec![0.0]);
-                }
-                for (sample, at) in &mut demo.samples {
-                    let copy = self.intern(&format!("{parent}/{name}/At{}", (*at * 100.0) as i32));
-                    let moves = self.shape_moves.get(sample).cloned();
-                    self.shape_moves.insert(copy, moves.unwrap_or_default());
-                    *sample = copy;
-                }
-                self.demo_shapes.insert(next, demo);
-                result.prim = Some(next);
+            ShapeEdit::Rename { shape, name } => {
+                result.prim = Some(self.name_shape(*shape, name, false)?);
             }
-            ShapeEdit::Remove { prim } => {
-                let used = |demo: &DemoShape| demo.combined.contains(prim);
-                if self.demo_shapes.values().any(used) {
-                    return refused("another shape reads it");
-                }
-                if let Some(input) = of(self, *prim) {
-                    let list = self.targets.entry(input).or_default();
-                    list.retain(|p| p != prim);
-                    self.demo_shapes.remove(prim);
-                } else {
-                    let holds = |demo: &&mut DemoShape| {
-                        demo.samples.len() > 1 && demo.samples.iter().any(|(s, _)| s == prim)
+            ShapeEdit::Duplicate { shapes } => {
+                let made = |scene: &mut NullScene, (shape, name): &(PathId, String)| {
+                    let copy = scene.name_shape(*shape, name, true)?;
+                    Ok(one(*shape, copy, 0))
+                };
+                result.items = self.each(shapes, |(shape, _)| *shape, made)?;
+            }
+            ShapeEdit::Turn { shapes, on } => {
+                let turned = |scene: &mut NullScene, shape: &PathId| {
+                    if scene.list_of(*shape).is_none() {
+                        return Err(gone());
+                    }
+                    let mut demo = scene.demo_shape(*shape);
+                    demo.off = !on;
+                    scene.demo_shapes.insert(*shape, demo);
+                    Ok(one(*shape, *shape, 0))
+                };
+                result.items = self.each(shapes, |shape| *shape, turned)?;
+            }
+            ShapeEdit::Remove { prims } => {
+                let removed = |scene: &mut NullScene, prim: &PathId| {
+                    let used = |(shape, demo): (&PathId, &DemoShape)| {
+                        demo.combined.contains(prim) && !prims.contains(shape)
                     };
-                    let demo = self.demo_shapes.values_mut().find(holds).ok_or(none)?;
-                    demo.samples.retain(|(sample, _)| sample != prim);
-                }
+                    if scene.demo_shapes.iter().any(used) {
+                        return Err(Error::new(
+                            Status::InvalidArgument,
+                            "another shape reads it",
+                        ));
+                    }
+                    if let Some(input) = scene.list_of(*prim) {
+                        let list = scene.targets.entry(input).or_default();
+                        list.retain(|p| p != prim);
+                        scene.demo_shapes.remove(prim);
+                    } else {
+                        let holds = |demo: &&mut DemoShape| {
+                            demo.samples.len() > 1 && demo.samples.iter().any(|(s, _)| s == prim)
+                        };
+                        let mut demos = scene.demo_shapes.values_mut();
+                        let demo = demos.find(holds).ok_or_else(gone)?;
+                        demo.samples.retain(|(sample, _)| sample != prim);
+                    }
+                    Ok(ShapeItem {
+                        of: *prim,
+                        ..ShapeItem::default()
+                    })
+                };
+                result.items = self.each(prims, |prim| *prim, removed)?;
             }
             ShapeEdit::Combine {
                 shape,
@@ -5802,52 +5962,60 @@ impl NullScene {
                 result.prim = Some(*shape);
             }
             ShapeEdit::Mirror {
-                sample,
+                samples,
                 axis,
                 flip,
                 from_positive,
-                to,
             } => {
                 if *axis != 0 {
                     return refused("the mesh is not symmetric across it");
                 }
-                let from = self.shape_moves.get(sample).cloned().unwrap_or_default();
-                let to = to.unwrap_or(*sample);
-                let mut moves = self.shape_moves.get(&to).cloned().unwrap_or_default();
-                let last = DEMO_POINTS as u32 - 1;
-                for i in 0..=last {
-                    if *flip || (i > last / 2) == *from_positive {
-                        match from.get(&i) {
-                            Some([x, y, z]) => moves.insert(last - i, [-x, *y, *z]),
-                            None => moves.remove(&(last - i)),
-                        };
-                    }
-                }
-                result.touched = moves.len() as u32;
-                self.shape_moves.insert(to, moves);
-                result.prim = Some(to);
+                let mirrored = |scene: &mut NullScene, (sample, to): &(PathId, Option<PathId>)| {
+                    let from = scene.shape_moves.get(sample).cloned().unwrap_or_default();
+                    let to = to.unwrap_or(*sample);
+                    let last = DEMO_POINTS as u32 - 1;
+                    let touched = scene.edit_moves(to, |moves| {
+                        for i in 0..=last {
+                            if *flip || (i > last / 2) == *from_positive {
+                                match from.get(&i) {
+                                    Some([x, y, z]) => moves.insert(last - i, [-x, *y, *z]),
+                                    None => moves.remove(&(last - i)),
+                                };
+                            }
+                        }
+                    });
+                    Ok(one(*sample, to, touched))
+                };
+                result.items = self.each(samples, |(sample, _)| *sample, mirrored)?;
             }
-            ShapeEdit::Paste {
-                sample,
-                deltas,
-                add,
-            } => {
-                let moves = self.shape_moves.entry(*sample).or_default();
-                if !add {
-                    moves.clear();
-                }
-                for (point, offset) in deltas.points.iter().zip(&deltas.offsets) {
-                    let at = moves.entry(*point).or_default();
-                    (0..3).for_each(|i| at[i] += offset[i]);
-                }
-                result.touched = moves.len() as u32;
-                result.prim = Some(*sample);
+            ShapeEdit::Paste { samples, add } => {
+                let pasted =
+                    |scene: &mut NullScene, (sample, deltas): &(PathId, Arc<ShapeDeltas>)| {
+                        let touched = scene.edit_moves(*sample, |moves| {
+                            if !add {
+                                moves.clear();
+                            }
+                            for (point, offset) in deltas.points.iter().zip(&deltas.offsets) {
+                                let at = moves.entry(*point).or_default();
+                                (0..3).for_each(|i| at[i] += offset[i]);
+                            }
+                        });
+                        Ok(one(*sample, *sample, touched))
+                    };
+                result.items = self.each(samples, |(sample, _)| *sample, pasted)?;
             }
-            ShapeEdit::Prune { sample, tolerance } => {
-                let moves = self.shape_moves.entry(*sample).or_default();
-                moves.retain(|_, d| d.iter().map(|v| v * v).sum::<f32>().sqrt() > *tolerance);
-                result.touched = moves.len() as u32;
-                result.prim = Some(*sample);
+            ShapeEdit::Clear { samples } => {
+                result.items = self.each_moves(samples, |moves| moves.clear())?;
+            }
+            ShapeEdit::Scale { samples, factor } => {
+                result.items = self.each_moves(samples, |moves| {
+                    moves.values_mut().flatten().for_each(|v| *v *= factor);
+                })?;
+            }
+            ShapeEdit::Prune { samples, tolerance } => {
+                result.items = self.each_moves(samples, |moves| {
+                    moves.retain(|_, d| d.iter().map(|v| v * v).sum::<f32>().sqrt() > *tolerance);
+                })?;
             }
             ShapeEdit::GoToPose { pose, amount } => {
                 let goal = self.pose_goal(*pose, *amount)?;
@@ -5859,6 +6027,262 @@ impl NullScene {
                 result.weight = goal.weight;
             }
         }
+        result.prim = (result.prim).or_else(|| result.items.iter().find_map(|item| item.prim));
+        Ok(result)
+    }
+
+    /// Does an edit to each of several, the rest where one refuses. An error
+    /// is that all did.
+    fn each<T>(
+        &mut self,
+        of: &[T],
+        name: impl Fn(&T) -> PathId,
+        mut edit: impl FnMut(&mut NullScene, &T) -> Result<ShapeItem>,
+    ) -> Result<Vec<ShapeItem>> {
+        let mut last = Error::new(Status::InvalidArgument, "nothing to edit");
+        let mut done = false;
+        let mut items = Vec::new();
+        for one in of {
+            items.push(match edit(self, one) {
+                Ok(item) => {
+                    done = true;
+                    item
+                }
+                Err(error) => {
+                    last = error;
+                    ShapeItem {
+                        of: name(one),
+                        reason: last.message.clone(),
+                        ..ShapeItem::default()
+                    }
+                }
+            });
+        }
+        if done {
+            Ok(items)
+        } else {
+            Err(last)
+        }
+    }
+
+    /// Edits a sample's offsets, and says how many points it then moves.
+    fn edit_moves(
+        &mut self,
+        sample: PathId,
+        edit: impl FnOnce(&mut HashMap<u32, [f32; 3]>),
+    ) -> u32 {
+        let moves = self.shape_moves.entry(sample).or_default();
+        edit(moves);
+        moves.len() as u32
+    }
+
+    fn each_moves(
+        &mut self,
+        samples: &[PathId],
+        edit: impl Fn(&mut HashMap<u32, [f32; 3]>),
+    ) -> Result<Vec<ShapeItem>> {
+        let edited = |scene: &mut NullScene, sample: &PathId| {
+            Ok(one(*sample, *sample, scene.edit_moves(*sample, &edit)))
+        };
+        self.each(samples, |sample| *sample, edited)
+    }
+
+    /// The mover's list a shape is in.
+    fn list_of(&self, shape: PathId) -> Option<PathId> {
+        let mut lists = self.targets.iter();
+        let found = lists.find(|(_, list)| list.contains(&shape));
+        found.map(|(input, _)| *input)
+    }
+
+    /// Gives a shape another name, or a copy of it one.
+    fn name_shape(&mut self, shape: PathId, name: &str, copy: bool) -> Result<PathId> {
+        let input = self.list_of(shape).ok_or_else(gone)?;
+        let path = self.path_text(shape)?;
+        let parent = path.rsplit_once('/').map_or("", |(parent, _)| parent);
+        let next = self.intern(&format!("{parent}/{name}"));
+        let mut demo = self.demo_shape(shape);
+        let list = self.targets.entry(input).or_default();
+        if name.is_empty() || list.contains(&next) {
+            return Err(Error::new(
+                Status::InvalidArgument,
+                "a shape needs a name of its own",
+            ));
+        }
+        if copy {
+            list.push(next);
+            demo.driver = None;
+            demo.combined.clear();
+            let weight = self.intern(&format!("{parent}/{name}.inputs:weight"));
+            self.values.insert((weight, time_key(f64::NAN)), vec![0.0]);
+        } else {
+            let of = |p: &&mut PathId| **p == shape;
+            list.iter_mut().filter(of).for_each(|p| *p = next);
+            let demos = self.demo_shapes.values_mut();
+            let parts = demos.flat_map(|demo| &mut demo.combined);
+            parts.filter(of).for_each(|p| *p = next);
+        }
+        for (sample, at) in &mut demo.samples {
+            let to = self.intern(&format!("{parent}/{name}/At{}", (*at * 100.0) as i32));
+            let moves = self.shape_moves.get(sample).cloned();
+            self.shape_moves.insert(to, moves.unwrap_or_default());
+            *sample = to;
+        }
+        self.demo_shapes.insert(next, demo);
+        Ok(next)
+    }
+
+    /// Edits what some influences of a demo skin have, by the plainest means:
+    /// a point's neighbours are those beside it in the row.
+    fn edit_influences(
+        &mut self,
+        mover: PathId,
+        influences: &[u32],
+        locked: &[u32],
+        edit: &SkinEdit,
+    ) -> Result<SkinResult> {
+        let refused = |why: &str| Err(Error::new(Status::InvalidArgument, why));
+        let many = self.skin_influences(mover).len();
+        if influences.is_empty() || influences.iter().any(|i| *i as usize >= many) {
+            return refused("the skin has no such influence");
+        }
+        let kept = |i: usize| locked.contains(&(i as u32));
+        // What an influence's edit is written to.
+        let onto = |i: u32| match edit {
+            SkinEdit::Mirror { .. } => many - 1 - i as usize,
+            _ => i as usize,
+        };
+        let free: Vec<(usize, usize)> = (influences.iter().enumerate())
+            .map(|(k, i)| (k, onto(*i)))
+            .filter(|(_, to)| !kept(*to))
+            .collect();
+        if free.is_empty() {
+            return refused("it is locked");
+        }
+        let skin = self.skin(mover);
+        let was = skin.whole(many);
+        let mut now = was.clone();
+        let last = DEMO_POINTS - 1;
+        let mut unreached = Vec::new();
+        // Has each point's row given what the edit says of it.
+        let mut pass = |now: &mut Vec<f32>, to: GiveRow<'_>| {
+            let from = now.clone();
+            for (point, row) in now.chunks_mut(many).enumerate() {
+                let to = to(&from, point);
+                if !to.is_empty() && !settle(row, &to, &kept) {
+                    unreached.push(point as u32);
+                }
+            }
+        };
+        match edit {
+            SkinEdit::Remove => pass(&mut now, &|from, point| {
+                let had = |(_, i): &&(usize, usize)| from[point * many + i] > 0.0;
+                free.iter().filter(had).map(|(_, i)| (*i, 0.0)).collect()
+            }),
+            SkinEdit::Prune { tolerance } => pass(&mut now, &|from, point| {
+                let small = |i: usize| {
+                    let w = from[point * many + i];
+                    w > 0.0 && w <= *tolerance
+                };
+                let small = free.iter().filter(|(_, i)| small(*i));
+                small.map(|(_, i)| (*i, 0.0)).collect()
+            }),
+            SkinEdit::Smooth {
+                strength,
+                iterations,
+            } => {
+                for _ in 0..*iterations {
+                    pass(&mut now, &|from, point| {
+                        let beside = [point.saturating_sub(1), (point + 1).min(last)];
+                        (free.iter())
+                            .map(|(_, i)| {
+                                let at = |p: usize| from[p * many + i];
+                                let about = (at(beside[0]) + at(beside[1])) / 2.0;
+                                (*i, at(point) + (about - at(point)) * strength)
+                            })
+                            .collect()
+                    });
+                }
+            }
+            SkinEdit::Mirror { axis, .. } if *axis != 0 => {
+                return refused("the mesh is not symmetric across it");
+            }
+            SkinEdit::Mirror { from_positive, .. } => pass(&mut now, &|from, point| {
+                let across = last - point;
+                (free.iter())
+                    .map(|(k, to)| (influences[*k] as usize, *to))
+                    .filter(|(of, to)| of != to || (across > last / 2) == *from_positive)
+                    .map(|(of, to)| (to, from[across * many + of]))
+                    .collect()
+            }),
+            SkinEdit::Paste { clip } => {
+                if clip.point_count as usize != DEMO_POINTS || clip.influences.is_empty() {
+                    return refused("the weights copied are of other points");
+                }
+                pass(&mut now, &|from, point| {
+                    let at = clip.points.iter().position(|p| *p as usize == point);
+                    let row = at.map(|at| clip.weights.chunks(clip.influences.len()).nth(at));
+                    let row = row.flatten().unwrap_or_default();
+                    if clip.influences.len() == influences.len() {
+                        let of = |k: usize| row.get(k).copied().unwrap_or_default();
+                        return free.iter().map(|(k, i)| (*i, of(*k))).collect();
+                    }
+                    let had = |i: &usize| from[point * many + i];
+                    let sum: f32 = free.iter().map(|(_, i)| had(i)).sum();
+                    let share = |i: &usize| match sum > 1e-6 {
+                        true => had(i) / sum,
+                        false => 1.0 / free.len() as f32,
+                    };
+                    let total: f32 = row.iter().sum();
+                    free.iter().map(|(_, i)| (*i, total * share(i))).collect()
+                });
+            }
+        }
+        unreached.dedup();
+        if matches!(edit, SkinEdit::Remove) {
+            // Where nothing else is, what the nearest point has steps in.
+            let stands = now.clone();
+            unreached.retain(|point| {
+                let point = *point as usize;
+                let others = |p: usize| -> Vec<(usize, f32)> {
+                    (0..many)
+                        .filter(|i| !kept(*i) && !free.iter().any(|(_, mine)| mine == i))
+                        .map(|i| (i, stands[p * many + i]))
+                        .filter(|(_, w)| *w > 0.0)
+                        .collect()
+                };
+                let mut near: Vec<usize> = (0..DEMO_POINTS).collect();
+                near.sort_by_key(|p| p.abs_diff(point));
+                let Some(from) = near.into_iter().map(others).find(|of| !of.is_empty()) else {
+                    return true;
+                };
+                let gone = free.iter().map(|(_, i)| (*i, 0.0));
+                let to: Vec<(usize, f32)> = from.into_iter().chain(gone).collect();
+                !settle(&mut now[point * many..][..many], &to, &kept)
+            });
+        }
+        let differs = |of: &dyn Fn(usize) -> std::ops::Range<usize>| {
+            let changed = |p: &usize| now[of(*p)] != was[of(*p)];
+            (0..DEMO_POINTS).filter(changed).count() as u32
+        };
+        let items = influences.iter().map(|i| {
+            let to = onto(*i);
+            SkinItem {
+                influence: *i,
+                reason: if kept(to) {
+                    "it is locked".into()
+                } else {
+                    String::new()
+                },
+                touched: differs(&|p| p * many + to..p * many + to + 1),
+            }
+        });
+        let result = SkinResult {
+            reason: String::new(),
+            items: items.collect(),
+            touched: differs(&|p| p * many..(p + 1) * many),
+            unreached,
+        };
+        self.skins.insert(mover, skin.packed(&now, many));
         Ok(result)
     }
 
@@ -5866,6 +6290,7 @@ impl NullScene {
     /// or by what it added.
     fn land_stroke(&mut self, stroke: &SculptStroke) -> Result<SculptResult> {
         let now = self.take_in_hand(&stroke.target)?;
+        let effect = now.effect();
         let parts = if now.field.is_empty() { 3 } else { 1 };
         let mut whole = match now.field.is_empty() {
             true => now.places,
@@ -5901,35 +6326,50 @@ impl NullScene {
             }
             result.rebased += u32::from(rebased);
         }
-        match stroke.target {
+        match &stroke.target {
             SculptTarget::Weights { mover, node } => {
-                self.edit_weight(mover, Some(node), &WeightEdit::Values(whole))?;
+                self.edit_weight(*mover, Some(*node), &WeightEdit::Values(whole))?;
             }
             SculptTarget::Influence { mover, .. } if stroke.rows.is_some() => {
-                result.rebased = self.land_rows(mover, stroke);
+                result.rebased = self.land_rows(*mover, stroke);
             }
-            SculptTarget::Influence { mover, influence } => {
+            SculptTarget::Influence { mover, influences } => {
                 let points: Vec<(u32, f32)> = stroke
                     .points
                     .iter()
                     .map(|i| (*i, whole[*i as usize]))
                     .collect();
-                self.edit_skin(mover, influence, &points, stroke.normalise)?;
+                self.edit_skin(*mover, influences[0], &points, stroke.normalise)?;
             }
             SculptTarget::Points { mesh, time } => {
-                let path = format!("{}.points", self.path_text(mesh)?);
+                let path = format!("{}.points", self.path_text(*mesh)?);
                 let attribute = self.intern(&path);
                 let whole = whole.into_iter().map(f64::from).collect();
-                self.values.insert((attribute, time_key(time)), whole);
+                self.values.insert((attribute, time_key(*time)), whole);
                 self.value_layers.insert(attribute, self.edit_target);
             }
-            SculptTarget::Shape { sample, .. } => {
-                let moves = self.shape_moves.entry(sample).or_default();
-                let by = stroke.before.chunks(3).zip(stroke.after.chunks(3));
-                for (i, (before, after)) in stroke.points.iter().zip(by) {
-                    let at = moves.entry(*i).or_default();
-                    for k in 0..3 {
-                        at[k] += after[k] - before[k];
+            SculptTarget::Shape { samples, .. } => {
+                if effect < null_sculpt::LEAST {
+                    return Err(Error::new(
+                        Status::Unavailable,
+                        "the shape is off in this pose",
+                    ));
+                }
+                for (sample, own) in samples.iter().zip(&stroke.own) {
+                    let moves = self.shape_moves.entry(*sample).or_default();
+                    for (i, by) in own.points.iter().zip(&own.offsets) {
+                        let at = moves.entry(*i).or_default();
+                        (0..3).for_each(|k| at[k] += by[k]);
+                    }
+                }
+                for sample in samples.iter().filter(|_| stroke.own.is_empty()) {
+                    let moves = self.shape_moves.entry(*sample).or_default();
+                    let by = stroke.before.chunks(3).zip(stroke.after.chunks(3));
+                    for (i, (before, after)) in stroke.points.iter().zip(by) {
+                        let at = moves.entry(*i).or_default();
+                        for k in 0..3 {
+                            at[k] += (after[k] - before[k]) / effect;
+                        }
                     }
                 }
                 result.rebased = 0;
@@ -5947,11 +6387,7 @@ impl NullScene {
         };
         let many = self.skin_influences(mover).len();
         let skin = self.skin(mover);
-        // A slot for each influence, which any row fits in.
-        let mut whole = vec![0.0; DEMO_POINTS * many];
-        for (slot, (i, w)) in skin.indices.iter().zip(&skin.weights).enumerate() {
-            whole[slot / skin.size * many + *i as usize] += w;
-        }
+        let mut whole = skin.whole(many);
         let mut rebased = 0;
         let slots = rows.slots as usize;
         for (n, point) in stroke.points.iter().enumerate() {
@@ -5973,24 +6409,7 @@ impl NullScene {
                 *weight = (*weight + (after[k] - before[k])).clamp(0.0, 1.0);
             }
         }
-        // As few slots as hold every row, and no fewer than there were.
-        let fullest = (whole.chunks(many))
-            .map(|row| row.iter().filter(|w| **w > 0.0).count())
-            .max();
-        let size = skin.size.max(fullest.unwrap_or(0));
-        let mut packed = DemoSkin {
-            size,
-            indices: vec![0; DEMO_POINTS * size],
-            weights: vec![0.0; DEMO_POINTS * size],
-        };
-        for (point, row) in whole.chunks(many).enumerate() {
-            let held = row.iter().enumerate().filter(|(_, w)| **w > 0.0);
-            for (k, (influence, weight)) in held.enumerate() {
-                packed.indices[point * size + k] = influence as u32;
-                packed.weights[point * size + k] = *weight;
-            }
-        }
-        self.skins.insert(mover, packed);
+        self.skins.insert(mover, skin.packed(&whole, many));
         rebased
     }
 
@@ -7442,7 +7861,10 @@ mod tests {
             })
             .unwrap();
         let mover = scene.path_id("/Rig/Deform/joints").unwrap();
-        let target = |influence| SculptTarget::Influence { mover, influence };
+        let target = |influence| SculptTarget::Influence {
+            mover,
+            influences: vec![influence],
+        };
         let mut hand = InHand::new(scene.sculpt_open(&target(1)).unwrap());
         // The demo skins blend from the one to the other along x.
         let sculpt = hand.wait().unwrap();
@@ -7455,12 +7877,12 @@ mod tests {
         sculpt.dab(&[sample(3.0, 0.0, 0.0)]).unwrap();
         let rows = sculpt.skin().unwrap();
         assert_eq!((of(rows, 1), of(rows, 0)), (1.0, 0.0));
-        assert!(sculpt.aim(0).is_err(), "not during a stroke");
+        assert!(sculpt.aim(&[0]).is_err(), "not during a stroke");
         sculpt.cancel().unwrap();
         assert_eq!(of(sculpt.skin().unwrap(), 1), 3.0 / 7.0);
-        assert!(hand.aim(9).is_err());
-        hand.aim(0).unwrap();
-        assert_eq!(hand.target(), target(0));
+        assert!(hand.aim(&[9]).is_err());
+        hand.aim(&[0]).unwrap();
+        assert_eq!(*hand.target(), target(0));
         let sculpt = hand.ready().unwrap();
         assert_eq!(sculpt.values()[3], 1.0 - 3.0 / 7.0);
         // With the other locked this one can have what that leaves, which
@@ -7485,7 +7907,7 @@ mod tests {
         // opposite. The other axes have nothing to mirror.
         let mut hand = InHand::new(scene.sculpt_open(&target(0)).unwrap());
         let sculpt = hand.wait().unwrap();
-        assert_eq!(sculpt.mirrored(0).unwrap().influence, Some(2));
+        assert_eq!(sculpt.mirrored(0).unwrap().influences, [2]);
         assert!(sculpt.mirrored(1).is_err());
         let both = Brush {
             mirror: Some(0),
@@ -7511,7 +7933,7 @@ mod tests {
         let sample_of = shape.samples[0].prim;
         let target = SculptTarget::Shape {
             mesh,
-            sample: sample_of,
+            samples: vec![sample_of],
         };
         let mut hand = InHand::new(scene.sculpt_open(&target).unwrap());
         let sculpt = hand.wait().unwrap();
@@ -7614,13 +8036,13 @@ mod tests {
         let sample = listed[2].samples[0].prim;
         for (add, tolerance, left) in [(false, 0.0, 2), (true, 0.1, 1)] {
             let paste = ShapeEdit::Paste {
-                sample,
-                deltas: deltas.clone(),
+                samples: vec![(sample, deltas.clone())],
                 add,
             };
             edit(&mut scene, paste);
-            let prune = ShapeEdit::Prune { sample, tolerance };
-            assert_eq!(edit(&mut scene, prune).touched, left);
+            let samples = vec![sample];
+            let prune = ShapeEdit::Prune { samples, tolerance };
+            assert_eq!(edit(&mut scene, prune).items[0].touched, left);
         }
         let left = scene.shape_deltas(sample).unwrap();
         assert_eq!(left.offsets, [[0.0, 2.0, 0.0]]);
@@ -7651,12 +8073,239 @@ mod tests {
     }
 
     #[test]
+    fn several_shapes_are_sculpted_as_one_and_edited_in_one_step() {
+        let mut scene = NullScene::new();
+        let mesh = scene.path_id("/Model/Body").unwrap();
+        let mover = scene.shape_mover(mesh).unwrap();
+        let edit = |scene: &mut NullScene, edit: ShapeEdit| {
+            let landed = scene.apply(&Transaction {
+                label: "Shapes".into(),
+                commands: vec![Command::Shape(edit)],
+            });
+            let result = scene.shape_result().unwrap();
+            assert_eq!(landed.is_ok(), result.reason.is_empty());
+            result
+        };
+        let bulge = scene.shapes(mover)[0].prim;
+        let copies = ["ElbowBulge_R", "Other", "Other"].map(|name| (bulge, name.to_string()));
+        let shapes = copies.to_vec();
+        let made = edit(&mut scene, ShapeEdit::Duplicate { shapes });
+        let said: Vec<bool> = made.items.iter().map(|i| i.reason.is_empty()).collect();
+        assert_eq!(said, [true, true, false], "the rest are done");
+        let listed = scene.shapes(mover);
+        assert_eq!(listed.len(), 3);
+        assert_eq!(listed[0].partner, Some(listed[1].prim));
+        assert_eq!(listed[1].partner, Some(listed[0].prim));
+        assert_eq!(listed[2].partner, None);
+        assert!(listed[0].interpolator.is_some() && listed[1].interpolator.is_none());
+        // One all on, one half and one off: a stroke goes into each alike, and
+        // shows as it was drawn.
+        let on = [(listed[1].weight_attr, vec![0.5])];
+        scene.set_overrides(&on).unwrap();
+        let samples: Vec<PathId> = listed.iter().map(|s| s.samples[0].prim).collect();
+        let target = SculptTarget::Shape {
+            mesh,
+            samples: samples.clone(),
+        };
+        let mut hand = InHand::new(scene.sculpt_open(&target).unwrap());
+        let sculpt = hand.wait().unwrap();
+        assert_eq!(sculpt.pose().unwrap().parts, [1.0, 0.5, 0.0]);
+        sculpt.begin(&Brush::new(BrushKind::Grab, 2.5)).unwrap();
+        let path = [sample(3.0, 0.0, 0.0), sample(3.0, 3.0, 0.0)];
+        sculpt.dab(&path).unwrap();
+        let (stroke, _) = sculpt.end().unwrap();
+        land_one(&mut scene, stroke).unwrap();
+        assert_eq!(scene.sculpt_sync(sculpt).unwrap(), SculptNews::default());
+        let at = |scene: &mut NullScene, sample: PathId| {
+            let deltas = scene.shape_deltas(sample).unwrap();
+            let found = deltas.points.iter().position(|p| *p == 3);
+            found.map(|k| deltas.offsets[k][1])
+        };
+        for sample in &samples {
+            assert_eq!(at(&mut scene, *sample), Some(2.0));
+        }
+        // Scaled, it is only shown.
+        let shown = sculpt.scaled(2.0).unwrap();
+        assert_eq!(shown.values[3 * 3 + 1], 6.0);
+        sculpt.scaled(0.5).unwrap();
+        assert_eq!(sculpt.values()[3 * 3 + 1], 1.5, "of what it is, each time");
+        sculpt.scaled(1.0).unwrap();
+        assert_eq!(sculpt.values()[3 * 3 + 1], 3.0);
+        assert_eq!(at(&mut scene, samples[0]), Some(2.0));
+        // The eraser takes off each what it has.
+        let double = ShapeEdit::Scale {
+            samples: vec![samples[2]],
+            factor: 2.0,
+        };
+        edit(&mut scene, double);
+        scene.sculpt_sync(sculpt).unwrap();
+        let erase = Brush {
+            strength: 0.5,
+            hardness: 0.9,
+            ..Brush::new(BrushKind::EraseDelta, 20.0)
+        };
+        sculpt.begin(&erase).unwrap();
+        sculpt.dab(&path[..1]).unwrap();
+        let (stroke, _) = sculpt.end().unwrap();
+        assert_eq!(stroke.own.len(), 3);
+        land_one(&mut scene, stroke).unwrap();
+        for (sample, left) in samples.iter().zip([1.0, 1.0, 2.0]) {
+            assert_eq!(at(&mut scene, *sample), Some(left));
+        }
+        scene.undo().unwrap();
+        // Each act is one step.
+        let clear = ShapeEdit::Clear {
+            samples: samples.clone(),
+        };
+        let cleared = edit(&mut scene, clear);
+        assert!(cleared.items.iter().all(|i| i.touched == 0));
+        assert_eq!(at(&mut scene, samples[1]), None);
+        scene.undo().unwrap();
+        assert_eq!(at(&mut scene, samples[1]), Some(2.0));
+        let shapes: Vec<PathId> = listed.iter().map(|s| s.prim).collect();
+        let off = ShapeEdit::Turn {
+            shapes: shapes.clone(),
+            on: false,
+        };
+        edit(&mut scene, off);
+        assert!(scene.shapes(mover).iter().all(|s| !s.on));
+        assert_eq!(scene.shapes(mover)[0].weight, 0.0);
+        scene.undo().unwrap();
+        assert_eq!(scene.shapes(mover)[0].driver, listed[0].driver);
+        // A combination and its parts go together, and a part alone stays.
+        let both = ShapeEdit::Combine {
+            shape: shapes[2],
+            shapes: shapes[..2].to_vec(),
+            minimum: false,
+        };
+        edit(&mut scene, both);
+        let prims = vec![shapes[0]];
+        assert!(!edit(&mut scene, ShapeEdit::Remove { prims })
+            .reason
+            .is_empty());
+        let gone = edit(&mut scene, ShapeEdit::Remove { prims: shapes });
+        assert!(gone.items.iter().all(|i| i.reason.is_empty()));
+        assert_eq!(scene.shapes(mover), []);
+    }
+
+    #[test]
+    fn several_influences_are_painted_as_one_and_edited_in_one_step() {
+        let mut scene = NullScene::new();
+        let mesh = scene.path_id("/Model/Body").unwrap();
+        let path = "/Rig/Deform/joints";
+        scene
+            .apply(&Transaction {
+                label: "Add skin".into(),
+                commands: vec![Command::AddOperator {
+                    path: path.into(),
+                    type_name: "RigExecSkinMover".into(),
+                    mesh,
+                    after: None,
+                }],
+            })
+            .unwrap();
+        let mover = scene.path_id(path).unwrap();
+        let near = |a: &[f32], b: &[f32]| {
+            assert_eq!(a.len(), b.len());
+            let same = |(a, b): (&f32, &f32)| (a - b).abs() < 1e-5;
+            assert!(a.iter().zip(b).all(same), "{a:?} is not {b:?}");
+        };
+        let row = |scene: &mut NullScene, point: usize| -> Vec<f32> {
+            (0..3)
+                .map(|i| scene.skin_weights(mover, i).unwrap()[point])
+                .collect()
+        };
+        let edit = |scene: &mut NullScene, influences: &[u32], locked: &[u32], edit: SkinEdit| {
+            let landed = scene.apply(&Transaction {
+                label: "Joints".into(),
+                commands: vec![Command::Skin {
+                    mover,
+                    influences: influences.to_vec(),
+                    locked: locked.to_vec(),
+                    edit,
+                }],
+            });
+            let result = scene.skin_result().unwrap();
+            assert_eq!(landed.is_ok(), result.reason.is_empty());
+            result
+        };
+        // The third has nothing yet: at point 3 the first two have 4 and 3
+        // parts of 7.
+        let target = SculptTarget::Influence {
+            mover,
+            influences: vec![0, 2],
+        };
+        let mut hand = InHand::new(scene.sculpt_open(&target).unwrap());
+        let sculpt = hand.wait().unwrap();
+        near(&[sculpt.values()[3]], &[4.0 / 7.0]);
+        let shares = sculpt.shares(&[3]);
+        assert_eq!((shares.len(), shares[0].influence), (2, 0));
+        near(&[shares[0].mean, shares[1].most], &[4.0 / 7.0, 3.0 / 7.0]);
+        assert_eq!(sculpt.neighbours(&[0], 0.0)[0].influence, 1);
+        assert_eq!(sculpt.neighbours(&[2], 0.0), []);
+        let half = |value: f32| Brush {
+            value,
+            ..Brush::new(BrushKind::Replace, 0.5)
+        };
+        // None of them has any at the last point: they share it evenly.
+        sculpt.begin(&half(0.5)).unwrap();
+        sculpt.dab(&[sample(7.0, 0.0, 0.0)]).unwrap();
+        near(&[sculpt.values()[7]], &[0.5]);
+        let (stroke, _) = sculpt.end().unwrap();
+        land_one(&mut scene, stroke).unwrap();
+        near(&row(&mut scene, 7), &[0.25, 0.5, 0.25]);
+        // As they stand from then on, and one that is locked keeps its own.
+        let locked = Brush {
+            locked: vec![2],
+            ..half(0.75)
+        };
+        sculpt.begin(&locked).unwrap();
+        sculpt.dab(&[sample(7.0, 0.0, 0.0)]).unwrap();
+        let (stroke, _) = sculpt.end().unwrap();
+        land_one(&mut scene, stroke).unwrap();
+        near(&row(&mut scene, 7), &[0.5, 0.25, 0.25]);
+        // Acts on them, each one step.
+        let clip = Arc::new(scene.skin_clip(mover, &[0, 2]).unwrap());
+        let removed = edit(&mut scene, &[0, 2], &[], SkinEdit::Remove);
+        assert_eq!(removed.unreached, []);
+        assert_eq!((removed.items[0].touched, removed.items[1].touched), (8, 1));
+        near(&row(&mut scene, 7), &[0.0, 1.0, 0.0]);
+        near(&row(&mut scene, 0), &[0.0, 1.0, 0.0]);
+        edit(&mut scene, &[0, 2], &[], SkinEdit::Paste { clip });
+        near(&row(&mut scene, 7), &[0.5, 0.25, 0.25]);
+        near(&row(&mut scene, 3), &[4.0 / 7.0, 3.0 / 7.0, 0.0]);
+        scene.undo().unwrap();
+        scene.undo().unwrap();
+        let mirror = || SkinEdit::Mirror {
+            axis: 0,
+            from_positive: false,
+        };
+        edit(&mut scene, &[0], &[], mirror());
+        near(&row(&mut scene, 7)[2..], &[1.0]);
+        let some = edit(
+            &mut scene,
+            &[0, 1],
+            &[1],
+            SkinEdit::Prune { tolerance: 0.3 },
+        );
+        assert!(some.items[0].reason.is_empty() && !some.items[1].reason.is_empty());
+        let none = edit(&mut scene, &[1], &[1], SkinEdit::Remove);
+        assert_eq!(none.reason, "it is locked");
+        // With everything else locked there is nobody to take it.
+        let held = edit(&mut scene, &[0], &[1, 2], SkinEdit::Remove);
+        assert!(!held.unreached.is_empty() && held.touched == 0);
+    }
+
+    #[test]
     fn a_mesh_in_hand_is_refused_where_there_is_none() {
         let (mut scene, mesh, _) = sheet(3);
         let status = |scene: &mut NullScene, target| {
             scene.sculpt_open(&target).err().map(|error| error.status)
         };
-        let shape = SculptTarget::Shape { mesh, sample: mesh };
+        let shape = SculptTarget::Shape {
+            mesh,
+            samples: vec![mesh],
+        };
         assert_eq!(status(&mut scene, shape), Some(Status::NotFound));
         let rig = SculptTarget::Points {
             mesh: scene.rigs()[0],
