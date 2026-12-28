@@ -1,0 +1,294 @@
+# The speed of what is done to all the joints in hand, one and twenty of them,
+# on a whole character: from the press to the first answer and to the right
+# picture, with the undo and the redo of each.
+#
+#   ovrig --layer extern/usdRig/examples/biped/Biped_stack.usda --size 1600x900 \
+#         --no-vsync --script checks/speed_joints.script
+#
+# Timed alone, on a machine that does nothing else: tools/speed_gate.py runs
+# the speed_* scripts one after another and prints their table. Nothing is
+# saved.
+
+wait 60
+workspace rig.rig
+wait 30
+scroll 0.52 0.34 9
+wait 60
+menu 0.55 0.36
+wait 10
+tap menu wedge:studio.weights
+wait 6
+tap menu wedge:studio.weight.add
+until tool studio task=weights state=ready
+wait 60
+live on
+# 1 joint in hand.
+command studio.gather spine_1_def
+wait 30
+expect tool studio many=1
+lap
+command studio.joints.lock
+until tool studio locked=yes
+took joints_lock_1
+expect took 33
+wait 10
+command studio.joints.unlock
+until tool studio locked=no
+took joints_unlock_1
+expect took 33
+wait 10
+command studio.joints.lock_others
+until tool studio locked=no
+took joints_lock_others_1
+expect took 33
+wait 10
+command studio.joints.unlock_others
+until tool studio locked=no
+took joints_unlock_others_1
+expect took 33
+wait 10
+command studio.joints.copy
+until scene here
+took joints_copy_1
+expect took 33
+wait 10
+command studio.joints.smooth
+until tool studio undo=1 landing=no
+took joints_smooth_1
+expect took 100
+wait 20
+key ctrl+z
+until tool studio undo=0 landing=no
+took joints_smooth_1.undo
+expect took 100
+wait 20
+key ctrl+shift+z
+until tool studio undo=1 landing=no
+took joints_smooth_1.redo
+expect took 100
+wait 20
+key ctrl+z
+until tool studio undo=0 landing=no
+wait 20
+
+command studio.joints.mirror
+until tool studio undo=1 landing=no
+took joints_mirror_1
+expect took 100
+wait 20
+key ctrl+z
+until tool studio undo=0 landing=no
+took joints_mirror_1.undo
+expect took 100
+wait 20
+key ctrl+shift+z
+until tool studio undo=1 landing=no
+took joints_mirror_1.redo
+expect took 100
+wait 20
+key ctrl+z
+until tool studio undo=0 landing=no
+wait 20
+
+command studio.joints.remove
+until tool studio undo=1 landing=no
+took joints_remove_1
+expect took 100
+wait 20
+key ctrl+z
+until tool studio undo=0 landing=no
+took joints_remove_1.undo
+expect took 100
+wait 20
+key ctrl+shift+z
+until tool studio undo=1 landing=no
+took joints_remove_1.redo
+expect took 100
+wait 20
+key ctrl+z
+until tool studio undo=0 landing=no
+wait 20
+
+command studio.joints.smooth
+until tool studio undo=1 landing=no
+wait 20
+command studio.joints.prune
+until tool studio undo=2 landing=no
+took joints_prune_1
+expect took 100
+wait 20
+key ctrl+z
+until tool studio undo=1 landing=no
+took joints_prune_1.undo
+expect took 100
+wait 20
+key ctrl+shift+z
+until tool studio undo=2 landing=no
+took joints_prune_1.redo
+expect took 100
+wait 20
+key ctrl+z
+until tool studio undo=1 landing=no
+wait 20
+
+command studio.joints.paste
+until tool studio undo=2 landing=no
+took joints_paste_1
+expect took 100
+wait 20
+key ctrl+z
+until tool studio undo=1 landing=no
+took joints_paste_1.undo
+expect took 100
+wait 20
+key ctrl+shift+z
+until tool studio undo=2 landing=no
+took joints_paste_1.redo
+expect took 100
+wait 20
+key ctrl+z
+until tool studio undo=1 landing=no
+wait 20
+
+key ctrl+z
+until tool studio undo=0 landing=no
+wait 20
+lap joints_1
+expect answer 33
+expect ours 16 33
+
+# 20 joints in hand.
+command studio.gather spine_1_def spine_0_def spine_2_def spine_3_def spine_4_def shoulderNoTwist_l_def shoulderNoTwist_r_def thighNoTwist_l_def thighNoTwist_r_def knee_l_def knee_r_def ankle_l_def ankle_r_def ball_l_def ball_r_def wrist_l_def wrist_r_def index_001_l_def index_001_r_def head_def
+wait 30
+expect tool studio many=20
+lap
+command studio.joints.lock
+until tool studio locked=yes
+took joints_lock_20
+expect took 33
+wait 10
+command studio.joints.unlock
+until tool studio locked=no
+took joints_unlock_20
+expect took 33
+wait 10
+command studio.joints.lock_others
+until tool studio locked=no
+took joints_lock_others_20
+expect took 33
+wait 10
+command studio.joints.unlock_others
+until tool studio locked=no
+took joints_unlock_others_20
+expect took 33
+wait 10
+command studio.joints.copy
+until scene here
+took joints_copy_20
+expect took 33
+wait 10
+command studio.joints.smooth
+until tool studio undo=1 landing=no
+took joints_smooth_20
+expect took 100
+wait 20
+key ctrl+z
+until tool studio undo=0 landing=no
+took joints_smooth_20.undo
+expect took 100
+wait 20
+key ctrl+shift+z
+until tool studio undo=1 landing=no
+took joints_smooth_20.redo
+expect took 100
+wait 20
+key ctrl+z
+until tool studio undo=0 landing=no
+wait 20
+
+command studio.joints.mirror
+until tool studio undo=1 landing=no
+took joints_mirror_20
+expect took 100
+wait 20
+key ctrl+z
+until tool studio undo=0 landing=no
+took joints_mirror_20.undo
+expect took 100
+wait 20
+key ctrl+shift+z
+until tool studio undo=1 landing=no
+took joints_mirror_20.redo
+expect took 100
+wait 20
+key ctrl+z
+until tool studio undo=0 landing=no
+wait 20
+
+command studio.joints.remove
+until tool studio undo=1 landing=no
+took joints_remove_20
+expect took 100
+wait 20
+key ctrl+z
+until tool studio undo=0 landing=no
+took joints_remove_20.undo
+expect took 100
+wait 20
+key ctrl+shift+z
+until tool studio undo=1 landing=no
+took joints_remove_20.redo
+expect took 100
+wait 20
+key ctrl+z
+until tool studio undo=0 landing=no
+wait 20
+
+command studio.joints.smooth
+until tool studio undo=1 landing=no
+wait 20
+command studio.joints.prune
+until tool studio undo=2 landing=no
+took joints_prune_20
+expect took 100
+wait 20
+key ctrl+z
+until tool studio undo=1 landing=no
+took joints_prune_20.undo
+expect took 100
+wait 20
+key ctrl+shift+z
+until tool studio undo=2 landing=no
+took joints_prune_20.redo
+expect took 100
+wait 20
+key ctrl+z
+until tool studio undo=1 landing=no
+wait 20
+
+command studio.joints.paste
+until tool studio undo=2 landing=no
+took joints_paste_20
+expect took 100
+wait 20
+key ctrl+z
+until tool studio undo=1 landing=no
+took joints_paste_20.undo
+expect took 100
+wait 20
+key ctrl+shift+z
+until tool studio undo=2 landing=no
+took joints_paste_20.redo
+expect took 100
+wait 20
+key ctrl+z
+until tool studio undo=1 landing=no
+wait 20
+
+key ctrl+z
+until tool studio undo=0 landing=no
+wait 20
+lap joints_20
+expect answer 33
+expect ours 16 33
+

@@ -1403,7 +1403,8 @@ impl App {
     /// swapchain covers it.
     pub fn present(&mut self, window: &mut Image) -> Result<()> {
         let (width, height) = self.window_size();
-        if window.width != width || window.height != height {
+        let anew = window.width != width || window.height != height;
+        if anew {
             window.resize(width, height);
         }
         match self.viewport.read_color(&mut self.view_image) {
@@ -1413,8 +1414,29 @@ impl App {
             }
             Err(error) => return Err(error),
         }
+        let before = self.chrome_changes;
         self.draw_chrome();
-        raster::draw(window, &self.chrome_list);
+        // The strip and the timeline stay in the image until they change,
+        // unless something of theirs reaches over the viewport.
+        // Rows are counted generously, so those at the seams do not say so.
+        const SEAM: u32 = 4;
+        let top = self.strip_height + SEAM;
+        let view = top..(top + self.view_image.height).saturating_sub(2 * SEAM);
+        if anew
+            || self.chrome_changes != before
+            || raster::touches_rows(&self.chrome_list, height, view)
+        {
+            // They let what is under them through, which is nothing, as
+            // the GPU presenter has it, and not themselves a frame ago.
+            let across = window.width as usize;
+            let above = (self.strip_height as usize * across).min(window.pixels.len());
+            let below = above + self.view_image.pixels.len();
+            window.pixels[..above].fill(0);
+            if let Some(rows) = window.pixels.get_mut(below..) {
+                rows.fill(0);
+            }
+            raster::draw(window, &self.chrome_list);
+        }
         Ok(())
     }
 
@@ -2442,6 +2464,34 @@ impl App {
 mod tests {
     use super::*;
     use ovrig_types::{PointerDevice, PointerPhase};
+
+    #[test]
+    fn the_strip_and_the_timeline_are_kept_until_they_change() {
+        use ovrig_types::{Rgba, Vec2};
+        let mut app = null_app("animate");
+        let mut kept = Image::default();
+        for i in 0..4 {
+            app.frame(f64::from(i) / 60.0, 1.0 / 60.0).unwrap();
+            app.present(&mut kept).unwrap();
+        }
+        let changes = app.chrome_changes;
+        let mut fresh = Image::default();
+        app.present(&mut fresh).unwrap();
+        assert_eq!(app.chrome_changes, changes, "nothing on them moved");
+        assert!(kept == fresh);
+        for i in 4..8 {
+            let mut strip = DrawList::default();
+            let ink = Rgba::new(0.9, 0.3, 0.2, 0.5);
+            strip.disc(Vec2::new(30.0 * i as f32, 14.0), 9.0, ink, 0);
+            app.set_strip(28, &strip).unwrap();
+            app.frame(f64::from(i) / 60.0, 1.0 / 60.0).unwrap();
+            app.present(&mut kept).unwrap();
+        }
+        assert_ne!(app.chrome_changes, changes);
+        let mut fresh = Image::default();
+        app.present(&mut fresh).unwrap();
+        assert!(kept == fresh);
+    }
 
     #[test]
     fn a_notice_is_the_reason_without_the_plumbing() {
