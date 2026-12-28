@@ -614,7 +614,11 @@ typedef struct ovrig_guide_line {
  * joint weights, painted weights and the offsets of shapes. While it is the
  * same, so are the answers of ovrig_scene_guide_lines, _exec_stack,
  * _pose_interpolators, _interpolator_poses, _pose_readers, _deformers,
- * _pickers, _limbs and _space_switches at one time. */
+ * _pickers, _limbs and _space_switches at one time.
+ * ovrig_scene_wires_stamp is the same for ovrig_scene_guide_lines alone, and
+ * stays what it is after edits and compiles that are nothing to a wire. */
+OVRIG_API ovrig_status_t ovrig_scene_wires_stamp(ovrig_scene_t *scene,
+                                                 uint64_t *out_stamp);
 OVRIG_API ovrig_status_t ovrig_scene_layout_stamp(ovrig_scene_t *scene,
                                                   uint64_t *out_stamp);
 

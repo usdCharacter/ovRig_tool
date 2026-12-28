@@ -267,6 +267,9 @@ struct DeformerToggles {
     acting: bool,
     /// The panel is put away; the toggles still run from the menu.
     hidden: bool,
+    /// The time and the rest that the last frame was drawn at.
+    time: Option<u64>,
+    stamp: Option<Stamp>,
 }
 
 impl Default for DeformerToggles {
@@ -292,6 +295,34 @@ impl Default for DeformerToggles {
             tools: Vec::new(),
             acting: false,
             hidden: false,
+            time: None,
+            stamp: None,
+        }
+    }
+}
+
+/// What the deformers go by, but for the time.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Stamp {
+    counts: [u64; 4],
+    landing: bool,
+    lead: Option<PathId>,
+    listed: bool,
+}
+
+impl Stamp {
+    fn of(ctx: &ToolContext<'_>) -> Stamp {
+        let session = &ctx.session;
+        Stamp {
+            counts: [
+                ctx.scene.authored(),
+                session.structure_epoch,
+                session.history.changes(),
+                session.switches().len() as u64,
+            ],
+            landing: session.landing,
+            lead: session.selection.lead(),
+            listed: session.workspace == PANEL_WORKSPACE,
         }
     }
 }
@@ -936,7 +967,15 @@ impl Tool for DeformerToggles {
     }
 
     fn draw(&mut self, ctx: &mut ToolContext<'_>, viewport: &mut Viewport) -> Result<()> {
-        self.refresh(ctx.scene, ctx.session);
+        // Which are on at another time is asked of the rig, which nobody
+        // sees while the time runs on and the list is not up.
+        let time = ctx.session.time().to_bits();
+        let runs = self.time.replace(time) != Some(time);
+        let now = Stamp::of(ctx);
+        if self.shows(ctx.session) || !runs || self.stamp != Some(now) {
+            self.refresh(ctx.scene, ctx.session);
+            self.stamp = Some(now);
+        }
         let now = viewport.clock;
         let dt = self.clock.map_or(0.0, |last| (now - last).clamp(0.0, 0.1)) as f32;
         self.clock = Some(now);

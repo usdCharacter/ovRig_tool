@@ -11,6 +11,7 @@ use super::*;
 use crate::control_wires::pose_stamp;
 use ovrig_overlay::studio::{Held, ListEvent, ListRow, ListState, Switch};
 use ovrig_overlay::theme;
+use ovrig_types::FiringShape;
 use ovrig_viewport::ViewState;
 
 /// The filters, in the order they are shown.
@@ -58,6 +59,9 @@ pub(super) struct Listing {
     settled: bool,
     /// The shapes there are, and the group each is in.
     shapes: Vec<(PathId, u64)>,
+    /// Which shapes are on where the hand last was, and what that was read
+    /// at.
+    fired: Option<([u64; 5], Vec<FiringShape>)>,
     /// What the bars were last read at.
     weighed: Option<(u64, u64)>,
     /// The points under the brush where the hand last was.
@@ -187,6 +191,26 @@ impl Listing {
         }));
     }
 
+    /// The shapes that are on where the hand last was, read once for each
+    /// place and pose: it takes the offsets of all of them.
+    fn firing(&mut self, ctx: &mut ToolContext<'_>, mesh: PathId) -> Vec<FiringShape> {
+        let now = [
+            mesh.0,
+            self.near_stamp,
+            ctx.session.structure_epoch,
+            ctx.scene.authored(),
+            pose_stamp(ctx.view),
+        ];
+        match &self.fired {
+            Some((at, on)) if *at == now => on.clone(),
+            _ => {
+                let on = ctx.scene.firing(mesh, &self.near);
+                self.fired = Some((now, on.clone()));
+                on
+            }
+        }
+    }
+
     fn shape_rows(&mut self, ctx: &mut ToolContext<'_>, sculpt: &Sculpt, still: bool) {
         self.count.0 = sculpt.names.len();
         let lead = sculpt.of.as_ref().map(|of| of.shape.prim);
@@ -208,6 +232,11 @@ impl Listing {
         let shapes = shapes_of(ctx, sculpt.mesh);
         self.count.1 = shapes.len();
         self.shapes = shapes.iter().map(|s| (s.prim, group_of(s))).collect();
+        let filter = self.shown();
+        let fired = match filter {
+            HERE => self.firing(ctx, sculpt.mesh),
+            _ => Vec::new(),
+        };
         let row = |shape: &Shape, inside: bool| {
             let mut row = plain(shape.prim.0, &shape.name, theme::ACTIVE, shape.weight);
             row.held = held(usize::from(sculpt.holds(shape.prim)), 1);
@@ -217,11 +246,10 @@ impl Listing {
             row
         };
         let named = |prim: PathId| shapes.iter().find(|s| s.prim == prim);
-        let filter = self.shown();
         let flat: Option<Vec<&Shape>> = match filter {
             // Those that move the skin here, the one that does most first.
             HERE => {
-                let mut on = ctx.scene.firing(sculpt.mesh, &self.near);
+                let mut on = fired;
                 on.retain(|on| on.weight > 0.004 || self.hides(on.shape));
                 on.sort_by(|a, b| b.offset.total_cmp(&a.offset));
                 Some(on.iter().filter_map(|on| named(on.shape)).collect())
@@ -432,6 +460,10 @@ impl Studio {
         let Some(mesh) = self.sculpt().map(|s| s.mesh) else {
             return;
         };
+        if self.listing.shown() == HERE && self.road.moving() {
+            // Which are on is read once the rig stands.
+            return;
+        }
         let now = (ctx.scene.authored(), pose_stamp(ctx.view));
         if self.listing.weighed.replace(now) == Some(now) {
             return;

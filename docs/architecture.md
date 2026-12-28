@@ -1701,9 +1701,15 @@ scene for anything.
   strip's name, a row's right press or a hold. An edit of many is one
   command and one step. What it did is said in the frame it is asked for,
   with an Undo; what could not be done to some is said once it has landed.
-  Clearing, deleting, scaling and turning off show the mesh without the
+  Clearing and scaling show the mesh without the
   offsets (`Sculpt::scaled`) before they are written. Locks are the hand's
   own, so their Undo puts them back and no step is taken.
+- Every press is answered in the next frame. What takes the rig a while comes
+  after the answer: turning off and deleting are said in one frame and shown on
+  the mesh in the one after (`Scene::shapes_off`), and an undo or a redo is
+  named as it is asked for (`Session::turning`). While a rig compiles, strokes
+  that have landed stay in front of the pose from before them, and a shape just
+  made or turned on is getting ready rather than too little on to sculpt.
 - A stroke on several shapes gives each the same change, shared so that the
   mesh ends as it was drawn, one that is off here included; those that a
   stroke cannot go into are named. Erase, Smooth shape and Amplify work on
