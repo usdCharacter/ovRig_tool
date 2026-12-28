@@ -14,6 +14,7 @@ pub use raster::solid::Solid;
 pub use raster::Image;
 use std::collections::{BTreeMap, HashMap};
 
+mod crew;
 mod font_data;
 pub mod raster;
 

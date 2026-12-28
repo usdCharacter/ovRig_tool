@@ -12,6 +12,7 @@ use ovrig_types::draw::{DrawList, Prim, PrimKind};
 
 pub mod glass;
 pub mod solid;
+use crate::crew;
 use glass::{Backdrop, Pane, Under};
 use ovrig_types::{font, Camera, Projection, Rgba};
 
@@ -999,11 +1000,10 @@ fn draw_under(image: &mut Image, list: &DrawList, under: Under<'_>, layers: std:
     let work: f32 = (order.iter())
         .map(|&(i, rows)| pixels_of(&list.prims[i], rows, width))
         .sum();
-    let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
     let threads = if image.pixels.len() < BAND_PIXELS {
         1
     } else {
-        threads
+        crew::hands()
             .min(MAX_BANDS)
             .min(1 + (work / THREAD_PIXELS) as usize)
     };
@@ -1016,15 +1016,41 @@ fn draw_under(image: &mut Image, list: &DrawList, under: Under<'_>, layers: std:
     }
     let touched = merge_bands(order.iter().map(|&(_, rows)| rows).collect());
     let rows: u32 = touched.iter().map(|(first, end)| end - first).sum();
-    let part = rows.div_ceil((threads * PARTS) as u32).max(1) as usize * width as usize;
+    let across = width as usize;
+    let part = rows.div_ceil((threads * PARTS) as u32).max(1) as usize;
+    let parts = touched.iter().flat_map(|&(first, end)| {
+        (first as usize..end as usize)
+            .step_by(part)
+            .map(move |at| at * across..(at + part).min(end as usize) * across)
+    });
+    let Under::Lensed(_) = under else {
+        // The standing threads draw copies of the list's and the image's:
+        // they outlive this call and can borrow neither.
+        let list = std::sync::Arc::new(list.clone());
+        return crew::bands(&mut image.pixels, parts.collect(), move |at, pixels| {
+            let mut canvas = Canvas {
+                width,
+                height,
+                first: (at / across) as u32,
+                pixels,
+            };
+            let (first, end) = (canvas.first, canvas.end() as u32);
+            for &(i, rows) in &order {
+                if rows.0 < end && rows.1 > first {
+                    draw_prim(&mut canvas, &list, &list.prims[i], Under::Nothing);
+                }
+            }
+        });
+    };
+    // Glass reads the backdrops made for this call, which only threads that
+    // end with it can be lent.
     let mut bands = Vec::new();
     let (mut left, mut at) = (image.pixels.as_mut_slice(), 0);
-    for (first, end) in touched {
-        let (_, below) = left.split_at_mut((first - at) as usize * width as usize);
-        let (band, rest) = below.split_at_mut((end - first) as usize * width as usize);
-        let starts = (first..end).step_by(part / width as usize);
-        bands.extend(starts.zip(band.chunks_mut(part)));
-        (left, at) = (rest, end);
+    for part in parts {
+        let (_, below) = left.split_at_mut(part.start - at);
+        let (band, rest) = below.split_at_mut(part.len());
+        bands.push(((part.start / across) as u32, band));
+        (left, at) = (rest, part.end);
     }
     let bands = std::sync::Mutex::new(bands.into_iter());
     let draw = || loop {
