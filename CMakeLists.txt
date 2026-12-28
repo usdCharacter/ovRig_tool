@@ -366,6 +366,7 @@ if (OVRIG_WITH_USD)
         libs/ovrigScene/src/curves.cpp
         libs/ovrigScene/src/files.cpp
         libs/ovrigScene/src/guides.cpp
+        libs/ovrigScene/src/stageIndex.cpp
         libs/ovrigScene/src/layerText.cpp
         libs/ovrigScene/src/live.cpp
         libs/ovrigScene/src/opinionStack.cpp
