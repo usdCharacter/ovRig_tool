@@ -30,6 +30,11 @@ PRESSES = re.compile(
 )
 TOOK = re.compile(r"took (\S+): (?:right in ([\d.]+) ms|never right), (?:answered in ([\d.]+) ms, ours ([\d.]+)|not)")
 
+# From the start of the app; the window must be drawing within START ms.
+WINDOW = re.compile(r"a window with a picture (\d+) ms after the start")
+POSED = re.compile(r"the stage posed in it (\d+) ms after the start")
+START = 300
+
 ACT = re.compile(rf"^act (\S+): do {THREE}, undo {THREE}, redo {THREE}")
 NOT = re.compile(r"^act (\S+): (?:refused|not undone)")
 
@@ -162,6 +167,20 @@ def read(logs):
     return frames, presses, took, failed
 
 
+def starts(logs):
+    """Prints how the runs started and says whether each was in time."""
+    said = [open(log, encoding="utf8", errors="replace").read() for log in logs]
+    windows, posed = ([float(m[1]) for m in map(p.search, said) if m] for p in (WINDOW, POSED))
+    if not windows:
+        return True
+    late = sum(ms > START for ms in windows)
+    print("\n| Start | times | ms |\n|---|---|---|")
+    print(f"| a window that draws, {START} or less | {len(windows)}, {late} late | {spread(windows)} |")
+    if posed:
+        print(f"| the stage posed in it | {len(posed)} | {spread(posed)} |")
+    return not late
+
+
 def table(logs):
     frames, presses, took, failed = read(logs)
     # Of several runs of a lap, the middle one of each number.
@@ -186,7 +205,7 @@ def table(logs):
         print("\nOver budget, or not as expected:")
         for script, line in failed:
             print(f"  {script}: {line}")
-    return not failed
+    return starts(logs) and not failed
 
 
 def points(layer, mesh, body, log, limit):
