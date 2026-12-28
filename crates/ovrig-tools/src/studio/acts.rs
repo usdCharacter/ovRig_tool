@@ -444,6 +444,30 @@ impl Studio {
         }
     }
 
+    /// Shows what an undo or a redo comes to in the frame that it is asked
+    /// for, where the mesh was seen at that step.
+    pub(super) fn foresee(&mut self, ctx: &mut ToolContext<'_>) {
+        let before = self.before();
+        let Some(Work::Sculpt(sculpt)) = self.work.as_mut().filter(|_| !before) else {
+            self.recall = Recall::default();
+            return;
+        };
+        let asked = ctx.session.asked();
+        if ctx.session.unsettled() {
+            if let Some(points) = self.recall.ahead(asked) {
+                sculpt.foresee(ctx.session, points);
+            }
+            return;
+        }
+        let pinned = self.pin.held();
+        // A hand on a control has the mesh elsewhere, and leaves a step.
+        let held = ctx.scene.overriding() && pinned.is_empty();
+        let at = (sculpt.mesh, ctx.session.time().to_bits(), pinned);
+        let points = sculpt.as_staged().filter(|_| !held);
+        let depth = ctx.session.history.undo_depth();
+        self.recall.settled(at, depth, asked, points);
+    }
+
     /// Takes back what the notice says was done.
     pub(super) fn undo_act(&mut self, ctx: &mut ToolContext<'_>) {
         self.do_off(ctx);

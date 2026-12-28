@@ -542,6 +542,24 @@ impl Sculpt {
         self.let_go(session);
     }
 
+    /// The mesh as the stage has it, while that is what is in the hand.
+    pub fn as_staged(&self) -> Option<&[f32]> {
+        let there = !self.compiling && self.stretched == 1.0;
+        self.pen.hand.as_staged().filter(|_| there)
+    }
+
+    /// Shows the mesh with its points here until what is on its way to the
+    /// stage is there.
+    pub fn foresee(&mut self, session: &mut Session, points: &[f32]) {
+        self.stamp += 1;
+        session.live.points = Some(LivePoints {
+            mesh: self.mesh,
+            points: points.to_vec(),
+            stamp: self.stamp,
+            touched: Default::default(),
+        });
+    }
+
     /// Has the mesh as it is in the hand where the viewport sees it.
     fn show(&mut self, session: &mut Session) {
         let live = session.live.points.as_ref();

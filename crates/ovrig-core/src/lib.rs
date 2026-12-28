@@ -368,6 +368,18 @@ impl Step {
     }
 }
 
+/// How many steps have been asked for since the session began, each counted
+/// as it is, whether it has landed or not ([`Session::asked`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Asked {
+    /// Steps to take back.
+    pub undos: u64,
+    /// Steps to put back.
+    pub redos: u64,
+    /// Everything else.
+    pub edits: u64,
+}
+
 /// Something the session turns on or off over the stage: an opinion in the
 /// session layer or a muted layer. Nothing on disk changes, so it is no undo
 /// step, but the stage may have to be composed or its rigs posed again.
@@ -890,6 +902,7 @@ pub struct Session {
     pub poses: PoseCache,
     /// Commits waiting for the scene to take them.
     pub outbox: Vec<Commit>,
+    asked: Asked,
     /// The switches asked for that the stage does not have yet.
     switches: Vec<Switch>,
     /// Whether the scene is away taking what was on the outbox; the app
@@ -1002,6 +1015,7 @@ impl Session {
             switches: Vec::new(),
             landing: false,
             turning_back: false,
+            asked: Asked::default(),
             stage_request: None,
             stage_reply: None,
             text_request: None,
@@ -1034,6 +1048,7 @@ impl Session {
     /// over; `release` drops the preview overrides as it does. Its undo
     /// step is recorded once it has landed.
     pub fn commit(&mut self, transaction: Transaction, release: bool) {
+        self.asked.edits += 1;
         self.outbox.push(Commit {
             step: Step::Edit,
             transaction,
@@ -1074,7 +1089,18 @@ impl Session {
         })
     }
 
+    /// The steps asked for so far: what tells one asked for since from one
+    /// that the scene has taken in the same frame.
+    pub fn asked(&self) -> Asked {
+        self.asked
+    }
+
     fn ask(&mut self, step: Step, label: &str) {
+        match step {
+            Step::Undo => self.asked.undos += 1,
+            Step::Redo => self.asked.redos += 1,
+            _ => self.asked.edits += 1,
+        }
         self.outbox.push(Commit {
             step,
             transaction: Transaction {

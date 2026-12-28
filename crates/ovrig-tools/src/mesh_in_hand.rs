@@ -137,6 +137,13 @@ impl MeshInHand {
         self.behind = true;
     }
 
+    /// The mesh as the stage has it, while it is known to be: nothing has
+    /// written there since it was read, and no stroke is on it.
+    pub fn as_staged(&self) -> Option<&[f32]> {
+        let there = !self.behind && !self.stroking;
+        self.get().filter(|_| there).map(|mesh| mesh.values())
+    }
+
     /// Reads the mesh again if the stage has moved, once everything on its
     /// way there has landed. Says what is new.
     pub fn sync(&mut self, scene: &mut dyn Scene, session: &Session) -> Option<SculptNews> {

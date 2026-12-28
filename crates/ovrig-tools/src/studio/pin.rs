@@ -31,6 +31,12 @@ impl Pin {
         Ok(true)
     }
 
+    /// What it holds, for another to tell one pose from another by.
+    pub fn held(&self) -> Vec<(PathId, u64)> {
+        let bits = |(id, value): &(PathId, f64)| (*id, value.to_bits());
+        self.shown.iter().map(bits).collect()
+    }
+
     /// Shows the pose with these shapes off, in the frame they are asked to
     /// be and before a rig is compiled for it. What it holds goes with the
     /// edit that turns them off, which is to release it.
