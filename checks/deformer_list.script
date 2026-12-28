@@ -1,0 +1,92 @@
+# The deformers of a mesh in their list, by a finger, a pen and a mouse: one
+# turned off by its eye, several taken by a slide and turned off together, the
+# others turned off to see what one does, and all put back.
+#
+#   ovrig --layer extern/usdRig/examples/biped/Biped_stack.usda --size 1600x900 \
+#         --script checks/deformer_list.script
+#
+# Nothing is saved.
+
+D = $TMP/ovrig_deformer_list_shots
+scratch $D
+wait 20
+workspace rig.rig
+wait 10
+lap
+select /Biped/Geom/body_geo
+wait 1
+lap open_list
+wait 10
+expect tool deformer_toggles panel=shown off=0 changed=0 hand=none filter=all
+save $D/list.ppm
+
+# An eye turns one off, and says so in the next frame.
+hand finger
+tap deformer_toggles switch:body_geo_shapes
+wait 1
+expect tool deformer_toggles off=1 changed=1
+tap deformer_toggles switch:body_geo_shapes
+wait 1
+expect tool deformer_toggles off=0
+
+# A slide down the circles takes four, and one act is on them all.
+stroke deformer_toggles circle:body_geo_shapes 6 0 0.147 held
+wait 1
+lift deformer_toggles circle:body_geo_shapes 0 0.147
+wait 4
+expect tool deformer_toggles !hand=none !hand=body_geo_shapes
+save $D/taken.ppm
+hand mouse
+command deformer_toggles.take body_geo_shapes blinkLower_l_cluster
+wait 2
+expect tool deformer_toggles hand=2_deformers
+command deformer_toggles.hand.off
+wait 1
+expect tool deformer_toggles off=2 changed=2
+save $D/two_off.ppm
+tap deformer_toggles switch:blinkLower_l_cluster
+wait 1
+expect tool deformer_toggles off=0
+
+# Only one on, to see what it does alone, then the others again.
+tap deformer_toggles row:blinkLower_l_cluster
+wait 2
+expect tool deformer_toggles hand=blinkLower_l_cluster
+hand finger
+press 0.09 0.5
+wait 60
+release 0.09 0.5
+wait 20
+save $D/wheel.ppm
+tap menu wedge:deformer_toggles.hand.alone
+wait 1
+expect tool deformer_toggles !off=0 !off=1
+wait 30
+save $D/alone.ppm
+
+# By name, those that are changed, and as the asset has them.
+hand pen 0.5
+tap deformer_toggles find
+wait 2
+type blinkLower_l
+wait 2
+expect tool deformer_toggles rows=2
+save $D/find.ppm
+tap deformer_toggles find
+wait 2
+tap deformer_toggles filter:Changed
+wait 2
+expect tool deformer_toggles filter=changed !rows=0
+command deformer_toggles.reset
+wait 2
+expect tool deformer_toggles off=0 changed=0 rows=0
+tap deformer_toggles filter:All
+wait 60
+save $D/reset.ppm
+tap deformer_toggles close
+wait 4
+expect tool deformer_toggles panel=hidden
+command panel.show deformer_toggles
+wait 4
+expect tool deformer_toggles panel=shown
+report

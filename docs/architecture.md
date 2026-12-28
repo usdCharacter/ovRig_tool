@@ -1656,6 +1656,26 @@ scene for anything.
   of it, `pen.rs` the mesh in hand and the way of a stroke over it,
   `paint.rs` the skin, `sculpt.rs` the points, `wiggle.rs` the ball, `contours.rs` the lines,
   `ruler.rs` the value for Set and Scale, `look.rs` the rings, dots and pill.
+- Several joints or shapes can be in hand, and what works on one works on
+  all. `many.rs` gathers joints: Pick and a slide over the skin, taps, or a
+  line round the dots from off the skin. `listing.rs` is the list card
+  (`ovrig_overlay::studio::List`) for both: a slide down the circles takes
+  rows, one down the switches locks joints or holds shapes off to look,
+  which writes nothing. Its rows are made again only when what they show is
+  another.
+- `acts.rs` is what the wheel and its rows do to all in hand, opened by the
+  strip's name, a row's right press or a hold. An edit of many is one
+  command and one step. What it did is said in the frame it is asked for,
+  with an Undo; what could not be done to some is said once it has landed.
+  Clearing, deleting, scaling and turning off show the mesh without the
+  offsets (`Sculpt::scaled`) before they are written. Locks are the hand's
+  own, so their Undo puts them back and no step is taken.
+- A stroke on several shapes gives each the same change, shared so that the
+  mesh ends as it was drawn, one that is off here included; those that a
+  stroke cannot go into are named. Erase, Smooth shape and Amplify work on
+  each one's own offsets, so one begun before the last stroke has landed is
+  held until it has. Several joints are painted as their sum, and those of
+  them that are locked keep what they have.
 - A stroke is one `Command::Sculpt`. Its weights, its locks, its other side
   and the rows summing to one are the engine's; the tool shows what comes
   back. Locked joints are the session's own and are not written. A stroke

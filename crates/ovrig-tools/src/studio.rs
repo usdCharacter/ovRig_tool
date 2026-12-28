@@ -2681,6 +2681,9 @@ impl Tool for Studio {
         };
         line += " ";
         line += &self.describe_list();
+        if let (Some(factor), Work::Sculpt(sculpt)) = (self.scaling, work) {
+            line += &format!(" scaling={factor:.2} stretched={:.2}", sculpt.stretched);
+        }
         let why = self.notice.why().or(work.refused());
         if let Some(why) = why {
             line += &format!(" refused=\"{}\"", why.replace(' ', "_"));
