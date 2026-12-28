@@ -239,6 +239,26 @@ PosedSample::Refine(const rigExec::RigExecPointOffsets &moves)
 }
 
 bool
+PosedSample::Prepared() const
+{
+    return !_measured.ok || _shape->IsScaledPrepared();
+}
+
+void
+PosedSample::Prepare()
+{
+    const LayerLock lock;
+    const Private here;
+    try {
+        if (_measured.ok) {
+            _shape->PrepareScaled();
+        }
+    } catch (const std::exception &) {
+        // Scaled says why.
+    }
+}
+
+bool
 PosedSample::Scaled(float factor, std::vector<GfVec3f> *points,
                     std::string *why)
 {

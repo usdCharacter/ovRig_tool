@@ -917,7 +917,7 @@ ovrig_sculpt_stands(const ovrig_sculpt_t *sculpt, bool *out_stands)
                          std::string(call) + ": the layers are in use");
     }
     const ovrig::SculptPose &in = *sculpt->standing->pose;
-    *out_stands = in.sample->IsAt(in.pose);
+    *out_stands = in.sample->IsAt(in.pose) && in.sample->Prepared();
     return OVRIG_OK;
 }
 
@@ -964,6 +964,7 @@ ovrig_standing_find(ovrig_standing_t *standing)
     if (state == OVRIG_SCULPT_READY) {
         // Whether it stands still, ovrig_sculpt_scaled says.
         sample.Stand(found.pose->pose, &why);
+        sample.Prepare();
         return OVRIG_OK;
     }
     if (!sample.Stand(found.pose->pose, &why)) {

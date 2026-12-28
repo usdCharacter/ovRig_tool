@@ -157,6 +157,10 @@ public:
     // of the last Stand.
     rigExec::RigExecPosedResidual
     Refine(const rigExec::RigExecPointOffsets &moves);
+    // Finds what Scaled takes, so that it need not evaluate the rig each time.
+    void Prepare();
+    // Whether Prepare has nothing to do.
+    bool Prepared() const;
     // The points in that pose with the samples' offsets `factor` times as
     // long. False with `why` when the rig does not evaluate.
     bool Scaled(float factor, std::vector<GfVec3f> *points, std::string *why);

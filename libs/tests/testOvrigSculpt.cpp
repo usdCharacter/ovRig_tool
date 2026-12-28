@@ -1740,6 +1740,21 @@ CheckMany(const std::string &file)
                   OVRIG_OK &&
               change.count > 10 && offsets() == drawn,
           "the offsets are seen twice as long with nothing authored");
+    {
+        // Each point moves in a line with the factor, whatever was seen last.
+        const std::vector<float> two = Values(sculpt);
+        ovrig_sculpt_scaled(sculpt, 0.5f, nullptr, 0, &change);
+        const std::vector<float> half = Values(sculpt);
+        float off = 0.0f;
+        for (size_t i = 0; i < plain.size(); ++i) {
+            // 0.5 is a third of the way from 2 past 1.
+            off = std::max(off, std::fabs(1.5f * plain[i] - 0.5f * two[i] -
+                                          half[i]));
+        }
+        Check(off < 1e-4f && half != plain, "and half as long between");
+        ovrig_sculpt_scaled(sculpt, 2.0f, nullptr, 0, &change);
+        Check(Values(sculpt) == two, "and twice again");
+    }
     const std::vector<uint32_t> moving(change.indices,
                                        change.indices + change.count);
     const uint32_t only[] = {moving[3], moving[5]};
@@ -2150,18 +2165,16 @@ CheckLater(const std::string &file)
     Check(packet(&seen) == OVRIG_OK && Apart(seen, lit) < 1e-5,
           "and is the next to undo");
 
-    // A deformer turned off is a rig compiled without it. That one takes it
-    // back as it is.
+    // A deformer turned off and on again compiles nothing.
     const ovrig_path_id_t blend = Id(scene, "/Asset/Rig/Shapes");
     for (const bool on : {false, true}) {
         ovrig_scene_evaluate_later(scene);
         Check(ovrig_scene_set_deformers_enabled(scene, &blend, &on, 1) ==
                       OVRIG_OK &&
                   ovrig_scene_compile(scene, &started) == OVRIG_OK &&
-                  started == !on && taken() == 0 &&
-                  packet(&seen) == OVRIG_OK &&
+                  !started && taken() == 0 && packet(&seen) == OVRIG_OK &&
                   (Apart(seen, lit) < 1e-5) == on,
-              "a deformer is switched behind");
+              "a deformer is switched where the edit lands");
     }
 
     // A stroke on a shape just made, held at full weight, while its rig is
