@@ -68,7 +68,8 @@ expect tool studio undo=1 many=1 shape=shoulder_l_up_0
 
 lap
 command studio.shape.delete
-until tool studio undo=2 landing=no !state=making !state=opening
+wait 1
+until scene here
 took delete_1
 expect took 1000
 wait 20
