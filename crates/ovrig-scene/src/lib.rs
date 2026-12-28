@@ -1283,17 +1283,29 @@ pub fn land(
             }
         })
         .collect();
-    if let Some(shown) = shown {
+    let show = |scene: &mut dyn Scene| {
+        if let Some(shown) = shown {
+            scene.take_pose().into_iter().for_each(shown);
+        }
+    };
+    if shown.is_some() {
         scene.compile();
         if !scene.compiling() {
-            scene.take_pose().into_iter().for_each(shown);
+            show(scene);
         }
     }
     scene.settle(stop);
-    if !scene.compiling() {
+    // Most edits of shapes a rig takes up without a compile, and is done
+    // with by the time the lists are read.
+    let soon = scene.compile_done();
+    if soon || !scene.compiling() {
         if let Some(back) = scene.compiled() {
             refuse(&mut landed, &back);
         }
+    }
+    if soon {
+        show(scene);
+        scene.settle(stop);
     }
     landed
 }
@@ -1656,6 +1668,11 @@ impl DemoSkin {
         }
         packed
     }
+}
+
+/// Whether an edit is of a point: of all where it names none.
+fn among(points: &[u32], point: u32) -> bool {
+    points.is_empty() || points.contains(&point)
 }
 
 fn gone() -> Error {
@@ -6137,14 +6154,19 @@ impl NullScene {
                 };
                 result.items = self.each(samples, |(sample, _)| *sample, mirrored)?;
             }
-            ShapeEdit::Paste { samples, add } => {
+            ShapeEdit::Paste {
+                samples,
+                add,
+                points,
+            } => {
                 let pasted =
                     |scene: &mut NullScene, (sample, deltas): &(PathId, Arc<ShapeDeltas>)| {
                         let touched = scene.edit_moves(*sample, |moves| {
                             if !add {
-                                moves.clear();
+                                moves.retain(|point, _| !among(points, *point));
                             }
-                            for (point, offset) in deltas.points.iter().zip(&deltas.offsets) {
+                            let given = deltas.points.iter().zip(&deltas.offsets);
+                            for (point, offset) in given.filter(|(p, _)| among(points, **p)) {
                                 let at = moves.entry(*point).or_default();
                                 (0..3).for_each(|i| at[i] += offset[i]);
                             }
@@ -6153,12 +6175,19 @@ impl NullScene {
                     };
                 result.items = self.each(samples, |(sample, _)| *sample, pasted)?;
             }
-            ShapeEdit::Clear { samples } => {
-                result.items = self.each_moves(samples, |moves| moves.clear())?;
-            }
-            ShapeEdit::Scale { samples, factor } => {
+            ShapeEdit::Clear { samples, points } => {
                 result.items = self.each_moves(samples, |moves| {
-                    moves.values_mut().flatten().for_each(|v| *v *= factor);
+                    moves.retain(|point, _| !among(points, *point));
+                })?;
+            }
+            ShapeEdit::Scale {
+                samples,
+                factor,
+                points,
+            } => {
+                result.items = self.each_moves(samples, |moves| {
+                    let of = moves.iter_mut().filter(|(point, _)| among(points, **point));
+                    of.flat_map(|(_, d)| d).for_each(|v| *v *= factor);
                 })?;
             }
             ShapeEdit::Prune { samples, tolerance } => {
@@ -7472,6 +7501,14 @@ mod tests {
         land(&mut scene, edit(3.0), &|| false, Some(&show));
         assert!(scene.compiling());
         assert_eq!(shown.borrow().len(), 1);
+        scene.compiles = Some(Arc::new(AtomicBool::new(true)));
+        scene.compiled();
+        scene.take_pose();
+
+        // But if it is done with it by the time the lists are read.
+        land(&mut scene, edit(4.0), &|| false, Some(&show));
+        assert!(!scene.compiling());
+        assert_eq!(shown.borrow().len(), 2);
     }
 
     #[test]
@@ -8223,6 +8260,7 @@ mod tests {
             let paste = ShapeEdit::Paste {
                 samples: vec![(sample, deltas.clone())],
                 add,
+                points: Arc::default(),
             };
             edit(&mut scene, paste);
             let samples = vec![sample];
@@ -8310,17 +8348,20 @@ mod tests {
             assert_eq!(at(&mut scene, *sample), Some(2.0));
         }
         // Scaled, it is only shown.
-        let shown = sculpt.scaled(2.0).unwrap();
+        let shown = sculpt.scaled(2.0, &[]).unwrap();
         assert_eq!(shown.values[3 * 3 + 1], 6.0);
-        sculpt.scaled(0.5).unwrap();
+        sculpt.scaled(0.5, &[3]).unwrap();
         assert_eq!(sculpt.values()[3 * 3 + 1], 1.5, "of what it is, each time");
-        sculpt.scaled(1.0).unwrap();
+        sculpt.scaled(0.5, &[4]).unwrap();
+        assert_eq!(sculpt.values()[3 * 3 + 1], 3.0, "it is not one of them");
+        sculpt.scaled(1.0, &[]).unwrap();
         assert_eq!(sculpt.values()[3 * 3 + 1], 3.0);
         assert_eq!(at(&mut scene, samples[0]), Some(2.0));
         // The eraser takes off each what it has.
         let double = ShapeEdit::Scale {
             samples: vec![samples[2]],
             factor: 2.0,
+            points: Arc::default(),
         };
         edit(&mut scene, double);
         scene.sculpt_sync(sculpt).unwrap();
@@ -8339,9 +8380,14 @@ mod tests {
         }
         scene.undo().unwrap();
         // Each act is one step.
-        let clear = ShapeEdit::Clear {
+        let some = |points: &[u32]| ShapeEdit::Clear {
             samples: samples.clone(),
+            points: points.into(),
         };
+        edit(&mut scene, some(&[4]));
+        assert_eq!(at(&mut scene, samples[1]), Some(2.0), "of another point");
+        scene.undo().unwrap();
+        let clear = some(&[]);
         let cleared = edit(&mut scene, clear);
         assert!(cleared.items.iter().all(|i| i.touched == 0));
         assert_eq!(at(&mut scene, samples[1]), None);

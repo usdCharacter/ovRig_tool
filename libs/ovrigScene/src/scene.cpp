@@ -4042,11 +4042,12 @@ ApplyShapeOffsets(ovrig_scene &scene, const PendingOp &op,
             op.index == uint32_t(OVRIG_SHAPE_PRUNE)
                 ? rigExec::RigExecPruneShapeDeltas(stage, op.targets, amount)
             : op.index == uint32_t(OVRIG_SHAPE_SCALE)
-                ? rigExec::RigExecScaleShapeDeltas(stage, op.targets, amount)
+                ? rigExec::RigExecScaleShapeDeltas(stage, op.targets, amount,
+                                                   op.indices)
             : op.append
                 ? rigExec::RigExecAddShapeDeltas(stage, op.targets, op.many)
-                : rigExec::RigExecReplaceShapeDeltas(stage, op.targets,
-                                                     op.many, true));
+                : rigExec::RigExecReplaceShapeDeltas(
+                      stage, op.targets, op.many, op.indices.empty()));
     });
 }
 
@@ -7149,6 +7150,19 @@ ovrig_scene_compile(ovrig_scene_t *scene, bool *out_started)
         }
         return OVRIG_OK;
     }
+    bool taken = true;
+    {
+        const ovrig::LayerLock lock;
+        for (const Rig &rig : scene->rigs) {
+            taken = rig.evaluator->TakeUpEdits() && taken;
+        }
+    }
+    if (taken) {
+        HoldWhatIsThere(*scene);
+        scene->Evaluate();
+        Prove(*scene);
+        return OVRIG_OK;
+    }
     auto compile = std::make_unique<ovrig_scene::Compile>();
     compile->programs = scene->CompiledRigs();
     compile->ordinals = scene->CompiledOrdinals();
@@ -9573,6 +9587,31 @@ TakeDeltas(const ovrig_shape_deltas_t *from, uint32_t count, uint32_t points,
     return true;
 }
 
+// The offsets of some points, in order, and with `all` none for those it has
+// nothing for.
+rigExec::RigExecShapeDeltas
+OfPoints(const rigExec::RigExecShapeDeltas &from, const std::vector<int> &points,
+         bool all)
+{
+    std::map<int, GfVec3f> found;
+    for (size_t k = 0; k < from.indices.size(); ++k) {
+        if (std::binary_search(points.begin(), points.end(), from.indices[k])) {
+            found[from.indices[k]] = from.offsets[k];
+        }
+    }
+    if (all) {
+        for (const int point : points) {
+            found.emplace(point, GfVec3f(0.0f));
+        }
+    }
+    rigExec::RigExecShapeDeltas some;
+    for (const auto &[point, offset] : found) {
+        some.indices.push_back(point);
+        some.offsets.push_back(offset);
+    }
+    return some;
+}
+
 // Reads a sculpt target as the stage has it and its mesh as the newest pose
 // has that.
 ovrig_status_t
@@ -10559,6 +10598,9 @@ ovrig_edit_shape(ovrig_edit_t *edit, const ovrig_shape_edit_t *shape)
     if (shape->axis > 2 || !std::isfinite(shape->amount)) {
         return Fail(OVRIG_INVALID_ARGUMENT, call + "no such axis or amount");
     }
+    if (shape->point_count && !shape->points) {
+        return Fail(OVRIG_INVALID_ARGUMENT, call + "no points");
+    }
     if (!edit->scene->Paths(shape->shapes, shape->shape_count, &op.targets)) {
         return Fail(OVRIG_NOT_FOUND, call + "unknown path id");
     }
@@ -10585,6 +10627,14 @@ ovrig_edit_shape(ovrig_edit_t *edit, const ovrig_shape_edit_t *shape)
                !TakeDeltas(shape->deltas, shape->shape_count, INT32_MAX,
                            &op.many)) {
         return Fail(OVRIG_INVALID_ARGUMENT, call + "no offsets");
+    }
+    if (shape->op == OVRIG_SHAPE_PASTE || shape->op == OVRIG_SHAPE_SCALE) {
+        const std::set<int> some(shape->points,
+                                 shape->points + shape->point_count);
+        op.indices.assign(some.begin(), some.end());
+        for (size_t i = 0; !some.empty() && i < op.many.size(); ++i) {
+            op.many[i] = OfPoints(op.many[i], op.indices, !op.append);
+        }
     }
     edit->ops.push_back(std::move(op));
     return OVRIG_OK;

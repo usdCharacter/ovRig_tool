@@ -121,6 +121,9 @@ private:
     std::thread _thread;
 };
 
+bool SamePose(const rigExec::RigExecSculptPose &a,
+              const rigExec::RigExecSculptPose &b);
+
 // Samples of one mesh on their rig's session, sculpted as one.
 class PosedSample {
 public:
@@ -130,6 +133,17 @@ public:
     // Has the samples measured in `pose` as the stage now is. False with
     // `why` when they cannot be sculpted there.
     bool Stand(const rigExec::RigExecSculptPose &pose, std::string *why);
+    // Whether the last Stand was in this pose and of the stage as it is. What
+    // came of it Stood says.
+    bool IsAt(const rigExec::RigExecSculptPose &pose) const
+    {
+        return _at == _rig->Edits() && SamePose(pose, _pose);
+    }
+    bool Stood(std::string *why) const
+    {
+        *why = _why;
+        return _measured.ok;
+    }
     // Of the last Stand.
     const rigExec::RigExecPosedMeasure &Measured() const
     {
@@ -171,14 +185,12 @@ private:
     std::unique_ptr<rigExec::RigExecPosedShape> _shape;
     rigExec::RigExecSculptPose _pose;
     rigExec::RigExecPosedMeasure _measured;
+    std::string _why; // it does not stand
     uint64_t _at = 0; // the edits it has seen
 };
 
 // Closes what the drawing thread has let go of.
 void CloseShapes();
-
-bool SamePose(const rigExec::RigExecSculptPose &a,
-              const rigExec::RigExecSculptPose &b);
 
 // Samples in one pose, for a mesh in hand and its strokes.
 struct SculptPose {

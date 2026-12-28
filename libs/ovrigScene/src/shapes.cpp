@@ -214,6 +214,8 @@ PosedSample::Stand(const rigExec::RigExecSculptPose &pose, std::string *why)
     }
     _measured = {};
     const bool stands = _Measure(pose, why);
+    _pose = pose;
+    _why = stands ? std::string() : *why;
     _at = now;
     if (stands) {
         _rig->Saw(now);

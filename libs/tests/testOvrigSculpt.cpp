@@ -1726,9 +1726,23 @@ CheckMany(const std::string &file)
     // Twice as long: seen first, and then so.
     ovrig_sculpt_change_t change;
     const std::vector<float> plain = Values(sculpt);
-    Check(ovrig_sculpt_scaled(sculpt, 2.0f, &change) == OVRIG_OK &&
+    bool stands = true;
+    Check(ovrig_sculpt_stands(sculpt, &stands) == OVRIG_OK && !stands &&
+              ovrig_sculpt_scaled(sculpt, 2.0f, nullptr, 0, &change) ==
+                  OVRIG_PENDING,
+          "after an edit it is measured anew, and not by who asks");
+    ovrig_standing_t *again = nullptr;
+    ovrig_sculpt_standing(sculpt, &again);
+    std::thread([&] { ovrig_standing_find(again); }).join();
+    ovrig_standing_close(again);
+    Check(ovrig_sculpt_stands(sculpt, &stands) == OVRIG_OK && stands &&
+              ovrig_sculpt_scaled(sculpt, 2.0f, nullptr, 0, &change) ==
+                  OVRIG_OK &&
               change.count > 10 && offsets() == drawn,
           "the offsets are seen twice as long with nothing authored");
+    const std::vector<uint32_t> moving(change.indices,
+                                       change.indices + change.count);
+    const uint32_t only[] = {moving[3], moving[5]};
     const std::vector<float> twice = Values(sculpt);
     ovrig_brush_sample_t sample = At(3, 1.5, 1);
     ovrig_brush_t small = inflate;
@@ -1739,10 +1753,18 @@ CheckMany(const std::string &file)
               ovrig_sculpt_cancel(sculpt, &change) == OVRIG_OK &&
               Values(sculpt) == plain,
           "a stroke puts them back and says so");
-    ovrig_sculpt_scaled(sculpt, 2.0f, &change);
-    Check(ovrig_sculpt_scaled(sculpt, 1.0f, &change) == OVRIG_OK &&
+    ovrig_sculpt_scaled(sculpt, 2.0f, nullptr, 0, &change);
+    Check(ovrig_sculpt_scaled(sculpt, 1.0f, nullptr, 0, &change) == OVRIG_OK &&
               Values(sculpt) == plain,
           "and so does once as long");
+    std::vector<float> seen = plain;
+    for (const uint32_t p : only) {
+        std::copy_n(&twice[3 * p], 3, &seen[3 * p]);
+    }
+    Check(ovrig_sculpt_scaled(sculpt, 2.0f, only, 2, &change) == OVRIG_OK &&
+              Values(sculpt) == seen && seen != plain,
+          "of two points, only those are seen so");
+    ovrig_sculpt_scaled(sculpt, 1.0f, nullptr, 0, &change);
     ovrig_shape_edit_t edit = ShapeEdit(OVRIG_SHAPE_SCALE, 0);
     edit.shapes = three.data();
     edit.shape_count = 3;
@@ -1755,6 +1777,57 @@ CheckMany(const std::string &file)
           "scaled, the mesh is as it was seen");
     ovrig_scene_undo(scene);
     Check(offsets() == drawn, "in one step");
+
+    {
+        // Acts on some of the points leave the rest as they are.
+        const auto some = [&](ovrig_shape_op_t op, float amount, bool add,
+                              const ovrig_shape_deltas_t *given) {
+            ovrig_shape_edit_t act = ShapeEdit(op, three[0]);
+            act.amount = amount;
+            act.flag = add;
+            act.deltas = given;
+            act.points = only;
+            act.point_count = 2;
+            EditShape(scene, act);
+            const std::vector<float> all = Offsets(scene, three[0], count);
+            ovrig_scene_undo(scene);
+            bool rest = true;
+            for (uint32_t p = 0; p < count; ++p) {
+                rest = rest && (p == only[0] || p == only[1] ||
+                                std::equal(&all[3 * p], &all[3 * p] + 3,
+                                           &drawn[0][3 * p]));
+            }
+            Check(rest, "the other points keep their offsets");
+            std::vector<float> two(&all[3 * only[0]], &all[3 * only[0]] + 3);
+            two.insert(two.end(), &all[3 * only[1]], &all[3 * only[1]] + 3);
+            return two;
+        };
+        std::vector<float> had(&drawn[0][3 * only[0]], &drawn[0][3 * only[0]] + 3);
+        had.insert(had.end(), &drawn[0][3 * only[1]], &drawn[0][3 * only[1]] + 3);
+        const std::vector<float> none(6, 0.0f);
+        std::vector<float> twofold = had, given = none, added = had;
+        for (float &v : twofold) {
+            v *= 2.0f;
+        }
+        // One of the two, and one that is not of them.
+        const uint32_t copied[] = {only[0], moving[7]};
+        const float copy[] = {1, 2, 3, 4, 5, 6};
+        const ovrig_shape_deltas_t clip = {copied, copy, 2};
+        std::copy_n(copy, 3, given.begin());
+        for (int i = 0; i < 3; ++i) {
+            added[i] += copy[i];
+        }
+        Check(had != none && Apart(some(OVRIG_SHAPE_SCALE, 2.0f, false, nullptr),
+                                   twofold) < 1e-6,
+              "two points' offsets are scaled");
+        Check(some(OVRIG_SHAPE_SCALE, 0.0f, false, nullptr) == none,
+              "and taken away");
+        Check(some(OVRIG_SHAPE_PASTE, 0.0f, false, &clip) == given,
+              "a paste gives them what is copied, and none for what is not");
+        Check(Apart(some(OVRIG_SHAPE_PASTE, 0.0f, true, &clip), added) < 1e-6,
+              "and adds to them alone");
+        Check(offsets() == drawn, "each in one step");
+    }
     ovrig_sculpt_close(sculpt);
 
     // An in-between that is not in hand stays, on the mesh and in the shape.
@@ -2077,14 +2150,16 @@ CheckLater(const std::string &file)
     Check(packet(&seen) == OVRIG_OK && Apart(seen, lit) < 1e-5,
           "and is the next to undo");
 
-    // A deformer turned off is a rig compiled without it.
+    // A deformer turned off is a rig compiled without it. That one takes it
+    // back as it is.
     const ovrig_path_id_t blend = Id(scene, "/Asset/Rig/Shapes");
     for (const bool on : {false, true}) {
         ovrig_scene_evaluate_later(scene);
         Check(ovrig_scene_set_deformers_enabled(scene, &blend, &on, 1) ==
                       OVRIG_OK &&
                   ovrig_scene_compile(scene, &started) == OVRIG_OK &&
-                  started && taken() == 0 && packet(&seen) == OVRIG_OK &&
+                  started == !on && taken() == 0 &&
+                  packet(&seen) == OVRIG_OK &&
                   (Apart(seen, lit) < 1e-5) == on,
               "a deformer is switched behind");
     }

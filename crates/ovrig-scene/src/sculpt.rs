@@ -72,10 +72,21 @@ pub trait Sculpt: Send {
     /// Shapes: shows them with their offsets this many times as long as they
     /// are, between strokes and with nothing authored, for a
     /// [`ShapeEdit::Scale`] to look at first. 1 puts the points back, and so
-    /// does a stroke. Refused until it is known how they reach the mesh.
+    /// does a stroke. Of these points only, or with none of all.
+    ///
+    /// Refused until it is known how they reach the mesh, and as pending
+    /// while [`Sculpt::scaled_ahead`] has something to do.
     ///
     /// [`ShapeEdit::Scale`]: ovrig_types::ShapeEdit::Scale
-    fn scaled(&mut self, factor: f32) -> Result<SculptChange<'_>>;
+    fn scaled(&mut self, factor: f32, points: &[u32]) -> Result<SculptChange<'_>>;
+
+    /// What [`Sculpt::scaled`] waits for since the last edit, for a thread
+    /// of its own: it can take as long as an evaluation of the rig, and much
+    /// longer after one that the rig is compiled again for. `None` with
+    /// nothing to do, or for now, with the layers in use.
+    fn scaled_ahead(&self) -> Option<Box<dyn FnOnce() + Send>> {
+        None
+    }
 
     /// Whether a stroke can be mirrored across an axis of the mesh, 0, 1 or
     /// 2 as in [`Brush::mirror`], and how much of the mesh that is. An error

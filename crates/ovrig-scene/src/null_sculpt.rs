@@ -558,7 +558,7 @@ impl Sculpt for NullSculpt {
         shares
     }
 
-    fn scaled(&mut self, factor: f32) -> Result<SculptChange<'_>> {
+    fn scaled(&mut self, factor: f32, points: &[u32]) -> Result<SculptChange<'_>> {
         if !self.ready || self.stroking() || self.pose().is_none() {
             return Err(refused("no shapes free to scale"));
         }
@@ -566,8 +566,10 @@ impl Sculpt for NullSculpt {
         self.out.0 = (0..(self.places.len() / 3) as u32).collect();
         if factor != 1.0 {
             let was = self.places.clone();
-            for (at, base) in self.places.iter_mut().zip(&self.base) {
-                *at = base + (*at - base) * factor;
+            for (i, (at, base)) in self.places.iter_mut().zip(&self.base).enumerate() {
+                if points.is_empty() || points.contains(&((i / 3) as u32)) {
+                    *at = base + (*at - base) * factor;
+                }
             }
             self.unscaled = Some(was);
         }

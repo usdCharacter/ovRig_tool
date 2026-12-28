@@ -514,11 +514,17 @@ pub enum ShapeEdit {
         samples: Vec<(PathId, Arc<ShapeDeltas>)>,
         /// On top of what it has, and not in place of it.
         add: bool,
+        /// Only those of these points, and none leaves the rest as they are:
+        /// one that what is given has nothing for loses its offset, but not
+        /// with `add`. Empty for the whole of it.
+        points: Arc<[u32]>,
     },
-    /// Takes every offset of samples away.
+    /// Takes offsets of samples away.
     Clear {
         /// The samples.
         samples: Vec<PathId>,
+        /// Of these points, or empty for all.
+        points: Arc<[u32]>,
     },
     /// Makes the offsets of samples so many times as long. What it will look
     /// like `Sculpt::scaled` shows.
@@ -527,6 +533,8 @@ pub enum ShapeEdit {
         samples: Vec<PathId>,
         /// How many times.
         factor: f32,
+        /// Of these points, or empty for all.
+        points: Arc<[u32]>,
     },
     /// Drops the smallest offsets of samples.
     Prune {
