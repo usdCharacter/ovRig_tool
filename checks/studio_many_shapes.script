@@ -83,7 +83,10 @@ wait 30
 # One pull of the brush goes into all of them.
 command studio.size 80
 save $D/before.ppm
+# By the mouse, whose press is no hold where the machine is slow.
+hand mouse
 drag 0.553 0.25 0.572 0.235 40
+hand finger
 until tool studio landing=no undo=2 state=ready
 wait 40
 save $D/sculpted.ppm
