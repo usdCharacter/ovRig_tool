@@ -1441,6 +1441,7 @@ fn an_in_between_a_combo_and_a_mirror_hold_the_pen_too() {
         r.command("studio.shape.select ElbowBulge_L");
         weigh(&mut r, if edit == "inbetween" { 0.5 } else { 1.0 });
         frames(&mut r, 10);
+        r.settle();
         let begins = Gesture::Tap {
             device: PEN,
             position: SKIN,
