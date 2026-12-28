@@ -519,3 +519,60 @@ fn several_joints_are_painted_as_one_and_a_locked_one_keeps_its_own() {
         assert!(now.iter().sum::<f32>() <= 1.0 + 1e-5 && r.sums_to_one());
     }
 }
+
+/// Lands what is asked for, with a compile behind it that goes on.
+fn compiling(r: &mut Rig) -> Arc<std::sync::atomic::AtomicBool> {
+    let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    r.scene.compiles = Some(done.clone());
+    done
+}
+
+/// Lands what waits, and draws. The compile behind it goes on.
+fn land_behind(r: &mut Rig) {
+    let commits = std::mem::take(&mut r.session.outbox);
+    for landed in ovrig_scene::land(&mut r.scene, commits, &|| false) {
+        landed.result.unwrap();
+        r.session.stepped(landed.step, landed.label);
+    }
+    r.draw();
+}
+
+#[test]
+fn shapes_turned_off_are_off_in_the_frame_of_the_press_until_the_rig_is_compiled() {
+    let mut r = three();
+    let done = compiling(&mut r);
+    r.command("studio.shape.off");
+    assert!(
+        r.scene.overriding(),
+        "seen without them before it is written"
+    );
+    assert!(r.session.outbox[0].release);
+    assert!(r.said().contains("Turned_off_3_shapes"), "{}", r.said());
+    land_behind(&mut r);
+    assert!(r.scene.compiling());
+    let mesh = r.scene.path_id("/Model/Body").unwrap();
+    let mover = r.scene.shape_mover(mesh).unwrap();
+    assert!(r.scene.shapes(mover).iter().filter(|s| !s.on).count() >= 3);
+    done.store(true, std::sync::atomic::Ordering::Relaxed);
+    r.scene.compiled();
+    r.frame();
+    assert!(!r.scene.overriding());
+}
+
+#[test]
+fn a_stroke_stays_in_front_of_a_pose_from_before_it() {
+    let mut r = sculpting(3.0, "grab");
+    let done = compiling(&mut r);
+    assert!(r.begin(PEN));
+    r.drag(PEN, Vec2::new(740.0, 400.0));
+    r.end(PEN);
+    land_behind(&mut r);
+    assert!(r.scene.compiling() && shown(&r).is_some());
+    r.draw();
+    assert!(shown(&r).is_some());
+    done.store(true, std::sync::atomic::Ordering::Relaxed);
+    r.scene.compiled();
+    r.frame();
+    r.frame();
+    assert!(shown(&r).is_none());
+}

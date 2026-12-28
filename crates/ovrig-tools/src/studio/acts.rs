@@ -213,17 +213,40 @@ impl Studio {
 
     /// The same, with something to say and undo once it is there.
     fn make_said(&mut self, ctx: &mut ToolContext<'_>, label: String, edit: ShapeEdit, said: Said) {
-        let gone = match &edit {
-            ShapeEdit::Clear { .. } | ShapeEdit::Remove { .. } => true,
-            ShapeEdit::Turn { on, .. } => !on,
+        // The mesh is seen without them before that is written.
+        let off = match &edit {
+            ShapeEdit::Remove { .. } | ShapeEdit::Turn { on: false, .. } => self.show_off(ctx),
             _ => false,
         };
-        if let Some(sculpt) = self.sculpt_mut().filter(|_| gone) {
-            // The mesh is seen without them before that is written.
+        let clear = matches!(edit, ShapeEdit::Clear { .. });
+        if let Some(sculpt) = self.sculpt_mut().filter(|_| clear) {
             sculpt.stretch(ctx.session, 0.0);
         }
         self.make(ctx, label, vec![edit], None);
+        if let Some(commit) = ctx.session.outbox.last_mut().filter(|_| off) {
+            commit.release = true;
+        }
         self.promise(said, "shapes");
+    }
+
+    /// Shows the pose without the shapes in hand. Returns whether the scene
+    /// holds something for it that is to go with the edit.
+    fn show_off(&mut self, ctx: &mut ToolContext<'_>) -> bool {
+        self.drop_drag(ctx);
+        let Some(Work::Sculpt(sculpt)) = &mut self.work else {
+            return false;
+        };
+        let shapes: Vec<_> = sculpt
+            .shapes()
+            .map(|of| (of.shape.prim, of.shape.weight_attr))
+            .collect();
+        let held = !ctx.session.unsettled() && self.pin.off(ctx, &shapes).is_ok();
+        let live = ctx.session.live.points.as_ref();
+        if !held || live.is_some_and(|live| live.mesh == sculpt.mesh) {
+            // Strokes not there yet are in front of what the scene has.
+            sculpt.stretch(ctx.session, 0.0);
+        }
+        held
     }
 
     /// Says at once what an edit does, and lets it be undone. Once it is on

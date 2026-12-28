@@ -839,7 +839,7 @@ impl Studio {
     /// Has the stage's own points shown again on a mesh that is no longer in
     /// hand, once every stroke on it is there.
     fn let_go(&mut self, ctx: &mut ToolContext<'_>) {
-        if ctx.session.unsettled() {
+        if ctx.session.unsettled() || ctx.scene.compiling() {
             return;
         }
         let Some(mesh) = self.left.take() else {

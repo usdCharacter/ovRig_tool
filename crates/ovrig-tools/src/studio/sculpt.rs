@@ -88,6 +88,8 @@ pub struct Sculpt {
     keyed: bool,
     /// Its offsets are shown this many times as long as they are.
     pub stretched: f32,
+    /// A rig is being compiled: the pose is from before what has landed.
+    compiling: bool,
     stamp: u64,
     /// What the mesh was last read at: edits, structure and time, and the
     /// pose.
@@ -133,6 +135,7 @@ impl Sculpt {
             keyed: keyed(ctx, mesh),
             stamp: ctx.session.live.points.as_ref().map_or(0, |p| p.stamp),
             stretched: 1.0,
+            compiling: false,
             seen: None,
             looked: None,
             stood: STANDS,
@@ -296,6 +299,7 @@ impl Sculpt {
     /// `now` has a shape prepared in the pose without waiting for the pose
     /// to stand.
     fn keep(&mut self, ctx: &mut ToolContext<'_>, at_once: bool) -> Result<bool> {
+        self.compiling = ctx.scene.compiling();
         if !ctx.session.landing {
             let now = (
                 [
@@ -330,7 +334,7 @@ impl Sculpt {
         let stands = self.stood >= STANDS && !ctx.session.playing;
         // What is hardly on is not worth preparing.
         let weight = self.on();
-        let little = self.of.is_some() && weight < LEAST;
+        let little = self.of.is_some() && weight < LEAST && self.weighed();
         if little && !ctx.session.landing {
             self.refused = Some(format!("{} on: too little to sculpt", weight_said(weight)));
         } else if self.of.is_none() || stands || at_once {
@@ -377,9 +381,18 @@ impl Sculpt {
         met.is_some_and(|hit| hit.mesh == self.mesh)
     }
 
+    /// Whether how much of the shape is on is known: of one just made or
+    /// turned on it is not before the rig is compiled.
+    fn weighed(&self) -> bool {
+        !self.compiling || self.of.as_ref().is_some_and(|of| !of.shape.on)
+    }
+
     /// Why a shape is not to be sculpted now, if it is not.
     fn hindered(&mut self) -> Option<Began> {
         let of = self.of.as_ref()?;
+        if !self.weighed() {
+            return None;
+        }
         let (name, weight) = (&of.shape.name, self.on());
         if weight < LEAST && !self.others.is_empty() {
             return Some(Began::TooLittle(format!(
@@ -547,9 +560,11 @@ impl Sculpt {
         });
     }
 
-    /// Has the stage's own points shown again, once every stroke is there.
+    /// Has the stage's own points shown again, once every stroke is there and
+    /// in the pose, which stays as it was while a rig is compiled.
     fn let_go(&mut self, session: &mut Session) {
-        if !self.pen.stroking() && !session.unsettled() && self.stretched == 1.0 {
+        let there = !session.unsettled() && !self.compiling;
+        if !self.pen.stroking() && there && self.stretched == 1.0 {
             release(session, self.mesh);
         }
     }
