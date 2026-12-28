@@ -874,6 +874,17 @@ pub fn over_scene(image: &mut Image, overlay: &DrawList) {
     draw(image, overlay);
 }
 
+/// Makes `image` the rendered `scene` with the overlay laid over it, as
+/// [`over_scene`] on a copy of the scene does. The scene is left as it was;
+/// it is lent for the while to the threads that draw.
+pub fn scene_under(image: &mut Image, scene: &mut Image, overlay: &DrawList) {
+    if overlay.dim_scene > 0.0 || glass_floor(overlay).is_some() {
+        image.clone_from(scene);
+        return over_scene(image, overlay);
+    }
+    draw_from(image, Some(scene), overlay, Under::Nothing, ALL_LAYERS);
+}
+
 /// Lays black over the image, `by` of the way, as blending a span over all of
 /// it would. That takes a while for each pixel; a channel has 256 values.
 fn dim(image: &mut Image, by: f32) {
@@ -991,6 +1002,28 @@ const PARTS: usize = 3;
 /// of what lies under them. Only the rows they are on are gone through, by
 /// as many threads as the pixels in them are worth.
 fn draw_under(image: &mut Image, list: &DrawList, under: Under<'_>, layers: std::ops::Range<u64>) {
+    draw_from(image, None, list, under, layers);
+}
+
+/// [`draw_under`], over the picture in `scene` when there is one: the image
+/// becomes that with the prims drawn over it, and `scene` is left as it was.
+fn draw_from(
+    image: &mut Image,
+    mut scene: Option<&mut Image>,
+    list: &DrawList,
+    under: Under<'_>,
+    layers: std::ops::Range<u64>,
+) {
+    if let Some(scene) = &scene {
+        (image.width, image.height) = (scene.width, scene.height);
+    }
+    // Bands drawn on the standing threads take the scene's pixels as they
+    // are copied for them; any other way they are copied first.
+    let mut copy = |image: &mut Image| {
+        if let Some(scene) = scene.take() {
+            image.pixels.clone_from(&scene.pixels);
+        }
+    };
     let (width, height) = (image.width, image.height);
     let mut order: Vec<(usize, (u32, u32))> = (list.prims.iter().enumerate())
         .filter(|(_, prim)| layers.contains(&u64::from(prim.layer)))
@@ -1000,7 +1033,7 @@ fn draw_under(image: &mut Image, list: &DrawList, under: Under<'_>, layers: std:
     let work: f32 = (order.iter())
         .map(|&(i, rows)| pixels_of(&list.prims[i], rows, width))
         .sum();
-    let threads = if image.pixels.len() < BAND_PIXELS {
+    let threads = if (width as usize) * (height as usize) < BAND_PIXELS {
         1
     } else {
         crew::hands()
@@ -1008,6 +1041,7 @@ fn draw_under(image: &mut Image, list: &DrawList, under: Under<'_>, layers: std:
             .min(1 + (work / THREAD_PIXELS) as usize)
     };
     if threads <= 1 {
+        copy(image);
         let mut canvas = image.canvas();
         for (i, _) in order {
             draw_prim(&mut canvas, list, &list.prims[i], under);
@@ -1027,7 +1061,7 @@ fn draw_under(image: &mut Image, list: &DrawList, under: Under<'_>, layers: std:
         // The standing threads draw copies of the list's and the image's:
         // they outlive this call and can borrow neither.
         let list = std::sync::Arc::new(list.clone());
-        return crew::bands(&mut image.pixels, parts.collect(), move |at, pixels| {
+        let draw = move |at: usize, pixels: &mut [u32]| {
             let mut canvas = Canvas {
                 width,
                 height,
@@ -1040,8 +1074,15 @@ fn draw_under(image: &mut Image, list: &DrawList, under: Under<'_>, layers: std:
                     draw_prim(&mut canvas, &list, &list.prims[i], Under::Nothing);
                 }
             }
-        });
+        };
+        return match scene {
+            Some(scene) => {
+                crew::bands_over(&mut image.pixels, &mut scene.pixels, parts.collect(), draw);
+            }
+            None => crew::bands(&mut image.pixels, parts.collect(), draw),
+        };
     };
+    copy(image);
     // Glass reads the backdrops made for this call, which only threads that
     // end with it can be lent.
     let mut bands = Vec::new();
@@ -1893,6 +1934,52 @@ mod band_tests {
         }
         assert!(single.pixels.iter().any(|p| *p != 0));
         assert_eq!(banded, single);
+    }
+
+    /// Over a scene the bands take from it what they draw over, and the
+    /// picture is the one a copy of the scene drawn over is: with bands,
+    /// with rows left out, dimmed, under glass, and too small for bands.
+    #[test]
+    fn a_scene_under_the_overlay_is_a_copy_of_it_drawn_over() {
+        let red = Rgba::new(1.0, 0.2, 0.1, 0.7);
+        let wave: Vec<ovrig_types::Vec2> = (0..200)
+            .map(|i| ovrig_types::Vec2::new(i as f32 * 3.2, 240.0 + 230.0 * (i as f32 * 0.2).sin()))
+            .collect();
+        let mut wide = DrawList::default();
+        wide.polyline(&wave, 1.5, red, 3);
+        wide.disc(ovrig_types::Vec2::new(320.0, 240.0), 200.0, red, 2);
+        let mut apart = DrawList::default();
+        let band = |y: f32| ovrig_types::Rect::from_xywh(0.0, y, 640.0, 60.0);
+        apart.rect(band(20.0), 0.0, red, red, 0);
+        apart.rect(band(400.0), 0.0, red, red, 0);
+        let dimmed = DrawList {
+            dim_scene: 0.4,
+            ..wide.clone()
+        };
+        let mut glass = wide.clone();
+        let pane = ovrig_types::draw::Glass {
+            tint: Rgba::new(0.1, 0.1, 0.1, 0.3),
+            rim: Rgba::new(1.0, 1.0, 1.0, 0.5),
+            bevel: 12.0,
+            depth: 10.0,
+            frost: 1.0,
+            corner: 0.0,
+        };
+        glass.glass_rect(band(200.0), 12.0, &pane, 1);
+        let lists = [wide, apart, dimmed, glass, DrawList::default()];
+        for (n, list) in lists.iter().enumerate() {
+            for (width, height) in [(640, 480), (64, 48)] {
+                let mut scene = Image::new(width, height);
+                backdrop(&mut scene);
+                let kept = scene.clone();
+                let mut copied = scene.clone();
+                over_scene(&mut copied, list);
+                let mut image = Image::new(3, 3);
+                scene_under(&mut image, &mut scene, list);
+                assert!(image == copied, "list {n} at {width}x{height}");
+                assert!(scene == kept, "list {n} at {width}x{height}");
+            }
+        }
     }
 
     /// Rows nothing is on are left out, and rows far apart are drawn all the

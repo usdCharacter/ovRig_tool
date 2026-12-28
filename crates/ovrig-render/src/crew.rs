@@ -142,16 +142,60 @@ pub fn bands(
         return;
     }
     let base = Arc::new(std::mem::take(pixels));
+    let drawn = copies(&base, &bands, draw);
+    *pixels = Arc::try_unwrap(base).unwrap_or_else(|shared| (*shared).clone());
+    for (band, copy) in bands.into_iter().zip(drawn) {
+        pixels[band].copy_from_slice(&copy);
+        spare(copy);
+    }
+}
+
+/// [`bands`] drawn over another picture: `pixels` become `under`'s, with the
+/// bands drawn over them. The jobs copy what they draw over from `under`,
+/// side by side, and every pixel is written here once, where copying
+/// `under` and then drawing would write those of the bands twice. `under`
+/// is left as it was. The bands must be in order.
+pub fn bands_over(
+    pixels: &mut Vec<u32>,
+    under: &mut Vec<u32>,
+    bands: Vec<std::ops::Range<usize>>,
+    draw: impl Fn(usize, &mut [u32]) + Send + Sync + 'static,
+) {
+    if bands.len() <= 1 || hands() <= 1 {
+        pixels.clone_from(under);
+        for band in bands {
+            draw(band.start, &mut pixels[band]);
+        }
+        return;
+    }
+    let base = Arc::new(std::mem::take(under));
+    let drawn = copies(&base, &bands, draw);
+    pixels.clear();
+    for (band, copy) in bands.into_iter().zip(drawn) {
+        pixels.extend_from_slice(&base[pixels.len()..band.start]);
+        pixels.extend_from_slice(&copy);
+        spare(copy);
+    }
+    pixels.extend_from_slice(&base[pixels.len()..]);
+    *under = Arc::try_unwrap(base).unwrap_or_else(|shared| (*shared).clone());
+}
+
+/// The bands of `base`, each copied and drawn on by a job.
+fn copies(
+    base: &Arc<Vec<u32>>,
+    bands: &[std::ops::Range<usize>],
+    draw: impl Fn(usize, &mut [u32]) + Send + Sync + 'static,
+) -> Vec<Vec<u32>> {
     let draw = Arc::new(draw);
     let jobs = (bands.iter().cloned())
         .map(|band| {
             let (base, draw) = (base.clone(), draw.clone());
             Box::new(move || {
-                let spare = SPARE.lock().ok().and_then(|mut kept| kept.pop());
-                let mut copy = spare.unwrap_or_default();
+                let kept = SPARE.lock().ok().and_then(|mut kept| kept.pop());
+                let mut copy = kept.unwrap_or_default();
                 copy.clear();
                 copy.extend_from_slice(&base[band.clone()]);
-                // The image is the caller's alone again once every job has
+                // The picture is the caller's alone again once every job has
                 // let go of it, which is before its band is handed back.
                 drop(base);
                 draw(band.start, &mut copy);
@@ -160,14 +204,14 @@ pub fn bands(
             }) as Job<Vec<u32>>
         })
         .collect();
-    let drawn = run(jobs);
-    *pixels = Arc::try_unwrap(base).unwrap_or_else(|shared| (*shared).clone());
-    for (band, copy) in bands.into_iter().zip(drawn) {
-        pixels[band].copy_from_slice(&copy);
-        if let Ok(mut kept) = SPARE.lock() {
-            if kept.len() < SPARES {
-                kept.push(copy);
-            }
+    run(jobs)
+}
+
+/// Keeps a band's buffer for a next one.
+fn spare(copy: Vec<u32>) {
+    if let Ok(mut kept) = SPARE.lock() {
+        if kept.len() < SPARES {
+            kept.push(copy);
         }
     }
 }
@@ -225,6 +269,25 @@ mod tests {
         for (i, p) in pixels.iter().enumerate() {
             let inside = i < 250 || i == 400 || i >= 700;
             assert_eq!(*p, i as u32 + if inside { 5000 } else { 0 }, "{i}");
+        }
+    }
+
+    #[test]
+    fn bands_over_another_picture_are_what_copying_it_and_drawing_gives() {
+        let under: Vec<u32> = (0..1000).collect();
+        let some = vec![0..100, 100..250, 400..401, 700..1000];
+        for all in [vec![], some[2..3].to_vec(), some] {
+            let mut copied = under.clone();
+            bands_of(&mut copied, all.clone());
+            let (mut pixels, mut kept) = (vec![7; 12], under.clone());
+            bands_over(&mut pixels, &mut kept, all, |first, band| {
+                for (i, p) in band.iter_mut().enumerate() {
+                    assert_eq!(*p, (first + i) as u32);
+                    *p += 5000;
+                }
+            });
+            assert_eq!(pixels, copied);
+            assert_eq!(kept, under);
         }
     }
 

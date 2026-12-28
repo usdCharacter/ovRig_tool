@@ -645,9 +645,7 @@ impl Renderer for NullRenderer {
             self.shown.changes += 1;
             self.shown.waited += since.elapsed();
         }
-        (image.width, image.height) = self.size;
-        image.pixels.clone_from(&self.stood.pixels);
-        raster::over_scene(image, &self.last_overlay);
+        raster::scene_under(image, &mut self.stood, &self.last_overlay);
         Ok(())
     }
 
