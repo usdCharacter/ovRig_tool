@@ -120,6 +120,16 @@ pub fn draw_dots(list: &mut DrawList, dots: &[Dot], paint: &Paint, swell: f32) {
     }
 }
 
+/// Draws a point of the mesh that is taken, or only hints at it where the
+/// skin is what is looked at.
+pub fn draw_point(list: &mut DrawList, at: Vec2, hint: bool) {
+    if hint {
+        return list.disc(at, 1.25, faded(theme::ACTIVE, 0.7), layers::HANDLES);
+    }
+    list.disc(at, 3.5, faded(BODY, 0.85), layers::HANDLES);
+    list.disc(at, 2.25, theme::ACTIVE, layers::HANDLES);
+}
+
 /// Draws a joint's name over the hand, inside the pane, and how many are in
 /// hand when they are being gathered.
 pub fn draw_name(

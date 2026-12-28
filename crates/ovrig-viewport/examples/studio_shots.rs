@@ -89,6 +89,8 @@ fn shape(at: f32, weight: f32, samples: &'static [Sample], plus: bool) -> StripS
                 in_between: plus.then_some(weight),
             }),
             group: None,
+            pointing: false,
+            points: 0,
         }),
         mirror: false,
         refused: None,
@@ -151,6 +153,11 @@ fn scenes(stage: Stage) -> Vec<(&'static str, Scene)> {
     };
     add("sculpt-rest", &sculpt, &|_| {});
     add("sculpt-names", &sculpt, &|s| s.names = true);
+    add("sculpt-points", &sculpt, &|s| {
+        if let Subject::Shape(shape) = &mut s.strip.subject {
+            (shape.pointing, shape.points) = (true, 214);
+        }
+    });
     add("sculpt-drawing", &sculpt, &|s| {
         s.stage.stroke = Some(pen_at(&stage));
     });
@@ -554,8 +561,8 @@ fn main() {
             for hand in [Hand::Right, Hand::Left] {
                 let stage = stage(size, hand);
                 for (name, scene) in scenes(stage) {
-                    // The other hand is a mirror of this one: three will do.
-                    let few = ["sculpt-names", "weights-wiggle", "refused"];
+                    // The other hand is a mirror of this one: four will do.
+                    let few = ["sculpt-names", "sculpt-points", "weights-wiggle", "refused"];
                     if hand == Hand::Left && !few.contains(&name) {
                         continue;
                     }

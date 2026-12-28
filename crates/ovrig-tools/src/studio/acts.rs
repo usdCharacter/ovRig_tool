@@ -61,6 +61,8 @@ pub(super) struct Said {
     did: String,
     /// Said after it and the name of one: "to brow_r".
     with: String,
+    /// " on 214 points", where it was not for all of them.
+    on: String,
     /// Those it was for: a prim or a joint's place, and the name.
     of: Vec<(u64, String)>,
     /// Those it was not, and why, in words.
@@ -101,6 +103,7 @@ impl Said {
             [one] => format!("{} {one}{}", self.did, self.with),
             some => format!("{} {} {noun}", self.did, some.len()),
         };
+        said += &self.on;
         if let Some(first) = not.first() {
             said += &format!("; {first}");
         }
@@ -284,7 +287,7 @@ impl Studio {
         let live = ctx.session.live.points.as_ref();
         if !held || live.is_some_and(|live| live.mesh == sculpt.mesh) {
             // Strokes not there yet are in front of what the scene has.
-            sculpt.stretch(ctx.session, 0.0);
+            sculpt.stretch(ctx.session, 0.0, &Arc::default());
         }
         held
     }
@@ -539,6 +542,9 @@ impl Studio {
         let several = hand.len() > 1;
         let all = called(&sculpt.names, "shapes");
         let prims = sculpt.prims();
+        // What clears, scales and pastes is for the points taken.
+        let points = sculpt.points.taken.clone();
+        let on = sculpt.points.said();
         // The sample a stroke goes into, of each.
         let into: Vec<(PathId, String)> = (hand.iter())
             .filter_map(|of| Some((OfShape::into(of)?.prim, of.shape.name.clone())))
@@ -691,10 +697,16 @@ impl Studio {
                 let from = called(&names, "shapes");
                 let add = edit == "paste_add";
                 let how = if add { "Add" } else { "Paste" };
-                let label = format!("{how} {from} to {all}");
+                let label = format!("{how} {from} to {all}{on}");
                 let did = if add { "Added to" } else { "Pasted over" };
-                let said = Said::new(did, keys(&into));
-                self.make_said(ctx, label, ShapeEdit::Paste { samples, add }, said);
+                let mut said = Said::new(did, keys(&into));
+                said.on = on;
+                let edit = ShapeEdit::Paste {
+                    samples,
+                    add,
+                    points,
+                };
+                self.make_said(ctx, label, edit, said);
             }
             "prune" => {
                 let label = format!("Drop tiny offsets of {all}");
@@ -706,10 +718,11 @@ impl Studio {
                 self.make_said(ctx, label, edit, said);
             }
             "clear" => {
-                let said = Said::new("Cleared", keys(&every));
+                let mut said = Said::new("Cleared", keys(&every));
                 let samples = ids(&every);
-                let label = format!("Clear {all}");
-                self.make_said(ctx, label, ShapeEdit::Clear { samples }, said);
+                let label = format!("Clear {all}{on}");
+                said.on = on;
+                self.make_said(ctx, label, ShapeEdit::Clear { samples, points }, said);
             }
             "scale" => match word {
                 "" | "on" => {
@@ -720,11 +733,16 @@ impl Studio {
                 "off" => self.unstretch(ctx),
                 word => {
                     let factor = number(word)?.clamp(0.0, 10.0);
-                    let label = format!("Scale {all} by {factor:.2}");
+                    let label = format!("Scale {all} by {factor:.2}{on}");
                     let mut said = Said::new("Scaled", keys(&into));
                     said.with = format!(" by {factor:.2}");
+                    said.on = on;
                     let samples = ids(&into);
-                    let edit = ShapeEdit::Scale { samples, factor };
+                    let edit = ShapeEdit::Scale {
+                        samples,
+                        factor,
+                        points,
+                    };
                     self.make_said(ctx, label, edit, said);
                 }
             },
@@ -757,8 +775,9 @@ impl Studio {
             self.scaling = None;
             return;
         };
-        if !ctx.session.unsettled() && sculpt.stretched != factor {
-            sculpt.stretch(ctx.session, factor);
+        let points = sculpt.points.taken.clone();
+        if !ctx.session.unsettled() && !sculpt.shows(factor, &points) {
+            sculpt.stretch(ctx.session, factor, &points);
         }
     }
 
@@ -766,7 +785,7 @@ impl Studio {
     pub(super) fn unstretch(&mut self, ctx: &mut ToolContext<'_>) {
         self.scaling = None;
         if let Some(sculpt) = self.sculpt_mut().filter(|s| s.stretched != 1.0) {
-            sculpt.stretch(ctx.session, 1.0);
+            sculpt.stretch(ctx.session, 1.0, &Arc::default());
         }
     }
 
@@ -1058,6 +1077,8 @@ impl Studio {
             (_, None) => Some("The shape has a sample here, or is not on".into()),
             _ => None,
         };
+        let on = self.on_points();
+        let paste = format!("Paste add{on}");
         let no_copy = || {
             let none = self.copied.shapes.is_empty();
             none.then(|| "Nothing is copied yet".into())
@@ -1066,7 +1087,7 @@ impl Studio {
         let items = vec![
             can("go", "Go to pose", Icon::GoToPose, no_way()),
             can("inbetween", "In-between here", Icon::InBetween, no_sample),
-            can("paste_add", "Paste add", Icon::PasteAdd, no_copy()),
+            can("paste_add", &paste, Icon::PasteAdd, no_copy()),
             can("mirror", &mirror, Icon::Mirror, no_side),
             can("neutral", "Neutral", Icon::Neutral, no_way()),
             MenuItem::new("studio.shape.hold", hold)
@@ -1083,9 +1104,13 @@ impl Studio {
             false => row("off", "Turn off", Icon::Eye),
         }];
         rows.extend([
-            row("scale", "Scale offsets", Icon::Scale),
+            row("scale", &format!("Scale offsets{on}"), Icon::Scale),
             row("prune", "Drop tiny offsets", Icon::EraseShape),
-            row("paste_over", "Paste in place", Icon::PasteOver),
+            row(
+                "paste_over",
+                &format!("Paste in place{on}"),
+                Icon::PasteOver,
+            ),
             row("duplicate", "Duplicate", Icon::Copy),
         ]);
         if !several {
@@ -1093,7 +1118,7 @@ impl Studio {
             rows.push(row("new", "New shape at this pose", Icon::NewShape));
         }
         rows.extend([
-            row("clear", "Clear offsets", Icon::EraseShape).red(),
+            row("clear", &format!("Clear offsets{on}"), Icon::EraseShape).red(),
             row("delete", "Delete", Icon::Cross).red(),
         ]);
         MenuContent { items, rows }

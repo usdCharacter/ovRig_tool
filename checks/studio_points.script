@@ -1,0 +1,151 @@
+# Points of a shape taken for what acts on offsets: by a slide of a pen over
+# the skin, a second one that lets go again, a lasso from off the skin and a
+# tap of the mouse; then the offsets of those points alone scaled and cleared
+# from the wheel, and all let go of by the X on the strip.
+#
+#   ovrig --layer extern/usdRig/examples/biped/Biped_stack.usda --size 1600x900 \
+#         --script checks/studio_points.script
+#
+# Nothing is saved.
+
+D = $TMP/ovrig_studio_points_shots
+scratch $D
+wait 20
+workspace rig.rig
+wait 20
+select L_UpArm
+wait 10
+command gizmo.rotate
+wait 10
+press 0.5997 0.3855
+move 0.6017 0.3720
+wait 2
+move 0.6031 0.3582
+wait 2
+move 0.6037 0.3442
+wait 2
+move 0.6036 0.3302
+wait 2
+move 0.6027 0.3162
+wait 2
+move 0.6011 0.3025
+wait 2
+move 0.5988 0.2892
+wait 2
+move 0.5958 0.2765
+wait 2
+move 0.5922 0.2644
+wait 2
+move 0.5880 0.2532
+release 0.5880 0.2532
+wait 30
+scroll 0.535 0.38 8
+wait 30
+menu 0.548 0.26
+wait 30
+tap menu wedge:studio.sculpt
+wait 20
+tap menu wedge:studio.sculpt.grab
+until tool studio task=sculpt state=ready
+until tool studio pose=known
+wait 30
+
+# A slide takes what the brush goes over, and the strip counts them.
+hand finger
+tap studio points
+wait 4
+expect tool studio mode=points points=0
+command studio.size 40
+hand pen 0.5
+press 0.545 0.22
+wait 2
+lap
+move 0.548 0.23
+move 0.551 0.24
+move 0.554 0.25
+move 0.557 0.26
+move 0.560 0.27
+move 0.563 0.28
+lap points_slide
+wait 2
+expect tool studio !points=0
+save $D/slide.ppm
+release 0.563 0.28
+wait 6
+expect tool studio mode=points stroke=no undo=1 !points=0
+
+# One begun on a point that is taken lets go of what it goes over.
+press 0.557 0.26
+wait 2
+lap
+move 0.555 0.255
+move 0.554 0.25
+move 0.551 0.24
+move 0.548 0.23
+move 0.545 0.22
+move 0.542 0.21
+move 0.539 0.20
+lap points_back
+release 0.539 0.20
+wait 6
+expect tool studio mode=points
+save $D/let_go.ppm
+
+# From off the skin it is a lasso.
+press 0.40 0.05
+move 0.62 0.05
+move 0.62 0.34
+move 0.40 0.34
+wait 4
+save $D/lasso.ppm
+release 0.40 0.06
+wait 6
+save $D/lassoed.ppm
+expect tool studio !points=0
+
+# With the brush back the count and its X stay, and the wheel says what it
+# will hit.
+hand finger
+tap studio points
+wait 6
+expect tool studio !mode=points !points=0
+tap studio name
+wait 40
+save $D/wheel.ppm
+key escape
+wait 10
+command studio.shape.scale on
+wait 10
+stroke studio value 10 0.04 0
+wait 10
+until tool studio landing=no undo=2
+wait 20
+save $D/scaled.ppm
+key ctrl+z
+until tool studio landing=no undo=1
+wait 20
+command studio.shape.clear
+wait 2
+save $D/cleared.ppm
+until tool studio landing=no undo=2
+wait 30
+save $D/cleared_there.ppm
+tap studio fix:undo
+until tool studio landing=no undo=1
+wait 20
+tap studio unpick
+wait 6
+expect tool studio points=0
+save $D/none.ppm
+
+# The mouse takes them too.
+hand mouse
+tap studio points
+wait 4
+click 0.553 0.25
+wait 4
+expect tool studio mode=points !points=0
+key escape
+wait 4
+expect tool studio !mode=points !points=0 task=sculpt
+save $D/mouse.ppm
