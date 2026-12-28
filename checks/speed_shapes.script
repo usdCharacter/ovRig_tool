@@ -34,7 +34,7 @@ until tool studio pose=known
 wait 120
 live on
 # 1 shape in hand.
-command studio.shape.select shoulder_l_up_0
+command studio.shape.select shoulder_l_up_45
 until tool studio many=1 landing=no !state=opening
 took shapes_open_1
 expect took 100
@@ -146,7 +146,7 @@ expect answer 33
 expect ours 16 33
 
 # 5 shapes in hand.
-command studio.shape.select shoulder_l_up_0 shoulder_l_up_45 shoulder_l_back_135 shoulder_l_down_90 shoulder_l_forward_90
+command studio.shape.select shoulder_l_up_45 elbow_l_forward_90 thigh_l_forward_90 wrist_l_up_90 knee_l_back_90
 until tool studio many=5 landing=no !state=opening
 took shapes_open_5
 expect took 100
@@ -258,7 +258,7 @@ expect answer 33
 expect ours 16 33
 
 # 20 shapes in hand.
-command studio.shape.select shoulder_l_up_0 shoulder_l_up_45 shoulder_l_back_135 shoulder_l_down_90 shoulder_l_forward_90 elbow_l_forward_150 elbow_l_forward_90 wrist_l_back_70 wrist_l_down_70 wrist_l_up_90 clavicle_l_up_50 clavicle_l_down_25 clavicle_l_back_50 clavicle_l_forward_50 knee_l_back_90 knee_l_back_130 thigh_l_forward_90 thigh_l_back_60 ankle_l_up_55 ankle_l_down_90
+command studio.shape.select shoulder_l_up_45 elbow_l_forward_90 thigh_l_forward_90 wrist_l_up_90 knee_l_back_90 ankle_l_down_90 ankle_l_in_55 ankle_l_out_55 ankle_l_up_55 clavicle_l_back_50 clavicle_l_down_25 clavicle_l_forward_50 clavicle_l_up_50 elbow_l_forward_150 knee_l_back_130 knee_l_forward_40 shoulder_l_back_135 shoulder_l_down_135 shoulder_l_down_90 shoulder_l_forward_135
 until tool studio many=20 landing=no !state=opening
 took shapes_open_20
 expect took 100

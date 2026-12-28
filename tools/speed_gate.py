@@ -5,6 +5,8 @@
     py tools/speed_gate.py                    all of checks/speed_*.script
     py tools/speed_gate.py speed_brush --runs 3
     py tools/speed_gate.py --read LOG...      only the table, of earlier runs
+    py tools/speed_gate.py --points           and the acts without the app, from
+                                              the edit to the deformed points
 
 The numbers are p50 / p95 / worst, in milliseconds. "Ours" is the app's own
 part, without the renderer's step and the present. Exits with 1 when a budget
@@ -27,6 +29,56 @@ PRESSES = re.compile(
     r"(\d+) in the next frame, (\d+) only on lifting, (\d+) never"
 )
 TOOK = re.compile(r"took (\S+): (?:right in ([\d.]+) ms|never right), (?:answered in ([\d.]+) ms, ours ([\d.]+)|not)")
+
+ACT = re.compile(rf"^act (\S+): do {THREE}, undo {THREE}, redo {THREE}")
+NOT = re.compile(r"^act (\S+): (?:refused|not undone)")
+
+# What Maya with mix takes for the same act on the same mesh, in ms: from the
+# edit to the deformed points, and in its window until it is drawn (None where
+# that was not timed). Then what it must take here: until the first answer
+# shows, and until it is right. Mix's own number is the bar where nothing
+# lower was set, and 100 ms where mix is slower than that.
+FRAME = 33
+MIX = {
+    "shapes_clear_1": (12.4, 20.1, FRAME, 12),
+    "shapes_clear_5": (25.5, None, FRAME, 20),
+    "shapes_clear_20": (77.2, None, FRAME, 50),
+    "shapes_scale_1": (25.8, 36.6, FRAME, 12),
+    "shapes_scale_5": (67.9, None, FRAME, 20),
+    "shapes_scale_20": (264, None, FRAME, 50),
+    "shapes_prune_1": (33.0, 49.9, FRAME, 33),
+    "shapes_prune_5": (162, None, FRAME, 50),
+    "shapes_prune_20": (553, None, FRAME, 50),
+    "shapes_mirror_1": (141, None, FRAME, 80),
+    "shapes_mirror_5": (247, None, FRAME, 80),
+    "shapes_mirror_20": (831, None, FRAME, 80),
+    "shapes_copy_1": (7.9, None, FRAME, FRAME),
+    "shapes_copy_5": (28.0, None, FRAME, FRAME),
+    "shapes_copy_20": (103, None, FRAME, 100),
+    "shapes_paste_1": (22.6, 31.2, FRAME, 22),
+    "shapes_paste_5": (54.8, None, FRAME, 54),
+    "shapes_paste_20": (186, None, FRAME, 100),
+    "joints_lock_1": (44.2, 60.9, FRAME, FRAME),
+    "joints_unlock_1": (44.6, None, FRAME, FRAME),
+    "joints_lock_20": (61.4, None, FRAME, FRAME),
+    "joints_unlock_20": (55.7, None, FRAME, FRAME),
+    "joints_lock_others_1": (50.6, 67.8, FRAME, FRAME),
+    "joints_mirror_20": (377, None, FRAME, 100),
+    "joints_prune_20": (315, None, FRAME, 100),
+    "go": (38.0, 89.0, FRAME, FRAME),
+    "neutral": (62.4, 87.0, FRAME, FRAME),
+    "new_shape": (63.4, None, 60, 100),
+    "duplicate_1": (28.7, None, 30, 100),
+    "combine_2": (60.4, None, 60, 100),
+    "delete_1": (52.9, None, 60, 100),
+    "off_1": (40.1, 76.8, FRAME, 100),
+    "deformer_shapes": (6.8, 34.2, FRAME, FRAME),
+    "deformer_skin": (3.3, 11.8, FRAME, FRAME),
+}
+# Undo and redo of an edit of offsets, there and here.
+MIX_BACK = (9.0, 18.0, 16)
+# From a press to the picture there is a frame to draw on top.
+DRAWN = 16
 
 
 class Load:
@@ -137,6 +189,73 @@ def table(logs):
     return not failed
 
 
+def points(layer, mesh, body, log, limit):
+    """Times the acts without the app; whole rig, or the mesh's skin and
+    shapes alone."""
+    exe = pathlib.Path(os.environ["OVRIG_BUILD"]) / "cargo/release/examples"
+    exe = exe / ("act_times.exe" if os.name == "nt" else "act_times")
+    others = Load()
+    with open(log, "w", encoding="utf8", errors="replace") as out:
+        child = subprocess.Popen(
+            [exe, layer, mesh] + ["body"] * body, cwd=ROOT, stdout=out, stderr=out
+        )
+        try:
+            child.wait(limit)
+        except subprocess.TimeoutExpired:
+            child.kill()
+            child.wait()
+    acts = {}
+    for line in open(log, encoding="utf8", errors="replace"):
+        if m := ACT.search(line):
+            n = [float(x) for x in m.groups()[1:]]
+            name = m[1]
+            if name.split("_")[0] in ("clear", "scale", "prune", "mirror", "paste"):
+                name = f"shapes_{name}"
+            acts[name], acts[f"{name}.undo"], acts[f"{name}.redo"] = n[:3], n[3:6], n[6:]
+        elif m := NOT.search(line):
+            acts[m[1]] = line.split(": ", 1)[1].strip()
+    return acts, others.of_others(child)
+
+
+def against_mix(took, whole, body):
+    """Prints ours beside mix's and says whether every one is within its bar."""
+    held = True
+    shapes = [n for n in MIX if n.startswith("shapes_") and "copy" not in n]
+    rows = dict(MIX)
+    for name in shapes:
+        for back in ("undo", "redo"):
+            there, drawn, must = MIX_BACK
+            rows[f"{name}.{back}"] = (there, drawn, FRAME, must)
+    median = lambda ns: sorted(ns)[len(ns) // 2]
+    print("\nBeside Maya with mix, medians in ms. Over its bar: *")
+    print("| Act | mix, points | mix, drawn | must be: shown / right | points, whole rig"
+          " | points, mesh alone | first answer | right picture |\n" + "|---" * 8 + "|")
+
+    def cell(value, bar):
+        nonlocal held
+        if value is None:
+            return "-"
+        if isinstance(value, str):
+            held = False
+            return value
+        held &= value <= bar
+        return f"{value:.1f}{'*' if value > bar else ''}"
+
+    for name, (there, drawn, shown, right) in rows.items():
+        ran = took.get(name, [])
+        answered = [float(r[1]) for r in ran if r[1]]
+        landed = [float(r[0]) for r in ran if r[0]]
+        of = lambda acts: v[0] if isinstance(v := acts.get(name), list) else v
+        cells = [
+            cell(of(whole), right),
+            cell(of(body), right),
+            cell(median(answered) if answered else None, shown),
+            cell(median(landed) if landed else None, right + DRAWN),
+        ]
+        print(f"| {name} | {there} | {drawn or '-'} | {shown} / {right} | {' | '.join(cells)} |")
+    return held
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("names", nargs="*")
@@ -144,9 +263,12 @@ def main():
     p.add_argument("--layer", help="instead of the one in the script's header")
     p.add_argument("--limit", type=int, default=150, help="seconds a run may take")
     p.add_argument("--read", action="store_true", help="the names are logs of earlier runs")
+    p.add_argument("--points", action="store_true", help="also time the acts without the app")
+    p.add_argument("--mesh", default="/Biped/Geom/body_geo", help="the mesh of --points")
     args = p.parse_args()
     if args.read:
-        return 0 if table(args.names) else 1
+        held = table(args.names)
+        return 0 if against_mix(read(args.names)[2], {}, {}) and held else 1
     scripts = [ROOT / "checks" / f"{n}.script" for n in args.names]
     scripts = scripts or sorted((ROOT / "checks").glob("speed_*.script"))
     out = pathlib.Path(os.environ["OVRIG_BUILD"]) / "speed"
@@ -161,7 +283,16 @@ def main():
                 encoding="utf8", errors="replace"
             )
             logs.append(log)
+    whole = body = {}
+    if args.points:
+        layer = args.layer or "extern/usdRig/examples/biped/Biped_stack.usda"
+        whole, how = points(layer, args.mesh, False, out / "points.log", 600)
+        print(f"points, whole rig: {how}", flush=True)
+        body, how = points(layer, args.mesh, True, out / "points_body.log", 600)
+        print(f"points, mesh alone: {how}", flush=True)
+        ended &= bool(whole and body)
     held = table(logs)
+    held &= against_mix(read(logs)[2], whole, body)
     return 0 if held and ended else 1
 
 
