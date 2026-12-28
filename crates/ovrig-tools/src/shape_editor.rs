@@ -323,6 +323,11 @@ impl ShapeEditor {
     /// Reads the interpolators again when the stage or the undo history
     /// moved, and the weights every time.
     fn refresh(&mut self, scene: &mut dyn Scene, session: &Session) {
+        self.list(scene, session);
+        self.weigh(scene, None);
+    }
+
+    fn list(&mut self, scene: &mut dyn Scene, session: &Session) {
         let key = (
             session.structure_epoch,
             session.history.undo_depth(),
@@ -355,7 +360,14 @@ impl ShapeEditor {
                 })
                 .collect();
         }
-        for entry in &mut self.entries {
+    }
+
+    /// Reads the weights of some entries' poses, or of all.
+    fn weigh(&mut self, scene: &mut dyn Scene, some: Option<&[usize]>) {
+        for (i, entry) in self.entries.iter_mut().enumerate() {
+            if some.is_some_and(|some| !some.contains(&i)) {
+                continue;
+            }
             for row in &mut entry.poses {
                 row.weight = scene
                     .published_values(row.pose.weight)
@@ -930,7 +942,12 @@ impl Tool for ShapeEditor {
             self.scroll = None;
             return Ok(());
         }
-        self.refresh(ctx.scene, ctx.session);
+        self.list(ctx.scene, ctx.session);
+        // A character has over a hundred poses: only those that show are read.
+        // Which fire is known by their weights alone.
+        let all = !self.hidden || self.readers == Readers::Firing;
+        let drawn = (!all).then(|| self.reader_entries(ctx.session));
+        self.weigh(ctx.scene, drawn.as_deref());
         self.draw_readers(&mut viewport.editor_overlay, ctx.session, ctx.view);
         if self.hidden {
             self.field = None;
