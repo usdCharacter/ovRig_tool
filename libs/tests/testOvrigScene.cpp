@@ -5893,18 +5893,21 @@ CheckReadAgain(const std::string &folder, const std::string &biped)
             held = said;
         }
     };
-    const auto shaped = [&](ovrig_shape_op_t op, ovrig_path_id_t prim,
+    const auto shaped = [&](ovrig_shape_op_t op, const ovrig_path_id_t &prim,
                             const char *name = "") {
         ovrig_shape_edit_t edit;
         std::memset(&edit, 0, sizeof(edit));
         edit.op = op;
         edit.prim = prim;
+        edit.shapes = op >= OVRIG_SHAPE_MIRROR ? &prim : nullptr;
+        edit.shape_count = op >= OVRIG_SHAPE_MIRROR ? 1 : 0;
         edit.name = Str(name);
         return edit;
     };
     const uint32_t of[] = {10, 11, 12};
     const float some[] = {0.25f, 0.5f, 0.75f};
     const float offsets[] = {0, 0.1f, 0, 0, 0.2f, 0, 0.1f, 0, 0};
+    const ovrig_shape_deltas_t deltas = {of, offsets, 3};
 
     // Which points a sparse weight has is part of what is compiled.
     check("a painted weight on other points", false, [&](auto *edit) {
@@ -5927,9 +5930,7 @@ CheckReadAgain(const std::string &folder, const std::string &biped)
         check(std::string("offsets") + time, true, [&](auto *edit) {
             ovrig_shape_edit_t paste = shaped(OVRIG_SHAPE_PASTE, sample);
             paste.flag = true;
-            paste.points = of;
-            paste.offsets = offsets;
-            paste.point_count = 3;
+            paste.deltas = &deltas;
             ovrig_edit_shape(edit, &paste);
         });
     }
@@ -5942,6 +5943,23 @@ CheckReadAgain(const std::string &folder, const std::string &biped)
         ovrig_shape_edit_t mirror = shaped(OVRIG_SHAPE_MIRROR, sample);
         mirror.from_positive = true;
         ovrig_edit_shape(edit, &mirror);
+    });
+    check("offsets scaled", true, [&](auto *edit) {
+        ovrig_shape_edit_t scale = shaped(OVRIG_SHAPE_SCALE, sample);
+        scale.amount = 1.5f;
+        ovrig_edit_shape(edit, &scale);
+    });
+    check("joints evened out", true, [&](auto *edit) {
+        const uint32_t influences[] = {1, 2};
+        ovrig_skin_edit_t even;
+        std::memset(&even, 0, sizeof(even));
+        even.op = OVRIG_SKIN_SMOOTH;
+        even.mover = skin;
+        even.amount = 0.5f;
+        even.iterations = 1;
+        even.influences = influences;
+        even.influence_count = 2;
+        ovrig_edit_skin(edit, &even);
     });
     check("a weight layer", false, [&](auto *edit) {
         ovrig_edit_weight(edit, moved, Id(scene, painted.c_str()),

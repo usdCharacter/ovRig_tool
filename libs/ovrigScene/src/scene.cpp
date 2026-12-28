@@ -43,6 +43,9 @@
 #include "rigExecAuthoring/shapeAuthoring.h"
 #include "rigExecMath/avarScale.h"
 #include "rigExecMath/sculptMirrorMap.h"
+#include "rigExecMath/sculptTopology.h"
+#include "rigExecMath/skinTable.h"
+#include "rigExecMath/weightOps.h"
 #include "rigExecSchema/schemaTokens.h"
 #include "rigExecScene/poseDriver.h"
 #include "rigExecScene/poseProgram.h"
@@ -331,6 +334,8 @@ struct Change {
         VtValue before, after;
     };
     std::vector<Field> fields;
+    // And specs of several prims that go with them.
+    std::vector<Change> specs;
     // A prim change: the prim spec before and after.
     bool prim = false;
     SdfLayerHandle layer;
@@ -351,7 +356,8 @@ struct Change {
     // Whether the operation got as far as naming what it changes.
     bool Began() const
     {
-        return order || prim || bool(field.layer);
+        return order || prim || bool(field.layer) || !fields.empty() ||
+               !specs.empty();
     }
 
     void PutElements(const std::vector<double> &numbers) const
@@ -364,10 +370,13 @@ struct Change {
 
     void Undo() const
     {
-        if (!fields.empty()) {
+        if (!fields.empty() || !specs.empty()) {
             const SdfChangeBlock block;
             for (const Field &f : fields) {
                 f.at.Write(f.before);
+            }
+            for (const Change &spec : specs) {
+                spec.Undo();
             }
         } else if (order) {
             ovrig::SetChildOrder(layer, primPath, orderBefore);
@@ -382,10 +391,13 @@ struct Change {
 
     void Redo() const
     {
-        if (!fields.empty()) {
+        if (!fields.empty() || !specs.empty()) {
             const SdfChangeBlock block;
             for (const Field &f : fields) {
                 f.at.Write(f.after);
+            }
+            for (const Change &spec : specs) {
+                spec.Redo();
             }
         } else if (order) {
             ovrig::SetChildOrder(layer, primPath, orderAfter);
@@ -436,8 +448,15 @@ struct PendingOp {
         // index: the influence; active: whether rows are normalised;
         // points: which; strokeBefore and values: each as it was and is
         // to be
-        Shape, // path and arcTarget: what it is of; index: which edit
+        // several influences or, in targets, samples; many: what a brush of
+        // offsets did to each
         Sculpt,
+        // path, arcTarget and targets: what it is of; index: which edit;
+        // others: mirrored to; variants: duplicates' names; many: pasted
+        Shape,
+        // path: the mover; index: the ovrig_skin_op_t; influences, locked
+        // and clip: its arguments
+        Skin,
         // path: the mesh; text: the subset or family named; index: the
         // ovrig::SubsetOp; asset: its text; indices: its indices
         Subset,
@@ -481,7 +500,12 @@ struct PendingOp {
     size_t pointCount = 0;
     ovrig::SkinRows skinRows;
     uint64_t pose = 0;
-    rigExec::RigExecShapeDeltas deltas; // Shape: what is pasted
+    std::vector<rigExec::RigExecShapeDeltas> many;
+    SdfPathVector others;
+    std::vector<int> influences;
+    std::vector<uint32_t> locked;
+    uint32_t iterations = 0;
+    rigExec::RigExecInfluenceClip clip;
 };
 
 struct Rig {
@@ -944,17 +968,18 @@ struct ovrig_scene : public TfWeakBase {
     ovrig_sculpt_result_t sculptResult{};
     std::string sculptReason;
     std::vector<uint32_t> sculptUnreached;
-    // The blend shape sample last sculpted and the pose it was in, and the
-    // poses of the strokes that may yet land.
+    // The blend shape samples last sculpted and the pose they were in, and
+    // the poses of the strokes that may yet land.
     struct StrokePose {
-        SdfPath rig, sample;
+        SdfPath rig;
+        SdfPathVector samples;
         rigExec::RigExecSculptPose pose;
     };
     // Of the rig last sculpted: one is as large as the rig itself.
     std::shared_ptr<ovrig::RigSession> rigSession;
     std::shared_ptr<ovrig::PosedSample> posedSample;
     std::shared_ptr<const ovrig::SculptPose> sculptPose;
-    // Its mesh in that pose without the shape, and the stageEdits it was
+    // Their mesh in that pose without the shapes, and the stageEdits it was
     // found at. A stroke on the shape changes none of it.
     VtVec3fArray shapeBase;
     uint64_t shapeBaseId = 0, shapeBaseEdits = 0;
@@ -968,7 +993,15 @@ struct ovrig_scene : public TfWeakBase {
     bool shaped = false;
     ovrig_shape_result_t shapeResult{};
     std::string shapeReason;
-    std::vector<uint32_t> shapeUnmatched;
+    std::vector<rigExec::RigExecShapeEdit> shapeEdited;
+    std::vector<ovrig_shape_item_t> shapeItems;
+    // The same of its edit of a skin.
+    bool skinned = false;
+    std::string skinReason;
+    rigExec::RigExecGroupReport skinReport;
+    std::vector<ovrig_skin_item_t> skinItems;
+    // ovrig_scene_skin_clip's answer.
+    rigExec::RigExecInfluenceClip skinClip;
     // The controls' way to the pose last asked about: from their neutral to
     // where it is reached, and what that was found in.
     struct PoseWay {
@@ -1174,6 +1207,18 @@ struct ovrig_scene : public TfWeakBase {
         *out = SdfPath(texts[id - 1]);
         return !out->IsEmpty();
     }
+    bool Paths(const ovrig_path_id_t *ids, uint32_t count,
+               SdfPathVector *out) const
+    {
+        for (uint32_t i = 0; i < count; ++i) {
+            SdfPath path;
+            if (!Path(ids[i], &path)) {
+                return false;
+            }
+            out->push_back(path);
+        }
+        return true;
+    }
 
     Rig *RigOf(const SdfPath &path)
     {
@@ -1209,6 +1254,7 @@ struct ovrig_scene : public TfWeakBase {
         SdfPathVector shapes;
         bool listed = false;
         std::vector<rigExec::RigExecShapeInfo> infos;
+        SdfPathVector partners; // of each, or empty
     };
     std::vector<ShapeMover> shapeMovers;
     uint64_t shapeMoversEdits = 0;
@@ -2684,14 +2730,14 @@ KeepFields(std::vector<Change::Field> fields, Change *out)
     }
 }
 
-// Runs an edit of a prim's values, which its fields undo. One that gives the
-// layer its first word on them is undone with its specs.
+// Runs an edit of some prims' values, which their fields undo. Those it gives
+// the layer its first word on are undone with their specs.
 template <class Edit>
 ovrig_status_t
-AuthorValues(const SdfLayerHandle &layer, const SdfPath &spec, Change *out,
-             const Edit &edit)
+AuthorValues(const SdfLayerHandle &layer, const SdfPathVector &specs,
+             Change *out, const Edit &edit)
 {
-    const auto properties = [&]() {
+    const auto properties = [&](const SdfPath &spec) {
         SdfPathVector paths;
         if (const SdfPrimSpecHandle prim = layer->GetPrimAtPath(spec)) {
             for (const SdfPropertySpecHandle &property :
@@ -2701,21 +2747,42 @@ AuthorValues(const SdfLayerHandle &layer, const SdfPath &spec, Change *out,
         }
         return paths;
     };
-    const SdfPathVector had = properties();
-    std::vector<Change::Field> fields = ReadFields(layer, had);
-    const PrimSnapshot whole = PrimSnapshot::Take(layer, spec);
+    struct Held {
+        SdfPathVector had;
+        std::vector<Change::Field> fields;
+        PrimSnapshot whole;
+    };
+    std::vector<Held> held;
+    for (const SdfPath &spec : specs) {
+        Held one;
+        one.had = properties(spec);
+        one.fields = ReadFields(layer, one.had);
+        one.whole = PrimSnapshot::Take(layer, spec);
+        held.push_back(std::move(one));
+    }
     if (const ovrig_status_t s = Author(layer, edit)) {
         return s;
     }
-    if (!had.empty() && had == properties()) {
-        KeepFields(std::move(fields), out);
-        return OVRIG_OK;
+    std::vector<Change> made;
+    for (size_t i = 0; i < specs.size(); ++i) {
+        Held &one = held[i];
+        if (!one.had.empty() && one.had == properties(specs[i])) {
+            KeepFields(std::move(one.fields), out);
+            continue;
+        }
+        Change whole;
+        whole.prim = true;
+        whole.layer = layer;
+        whole.primPath = specs[i];
+        whole.primBefore = one.whole;
+        whole.primAfter = PrimSnapshot::Take(layer, specs[i]);
+        made.push_back(std::move(whole));
     }
-    out->prim = true;
-    out->layer = layer;
-    out->primPath = spec;
-    out->primBefore = whole;
-    out->primAfter = PrimSnapshot::Take(layer, spec);
+    if (made.size() == 1 && specs.size() == 1) {
+        *out = std::move(made.front());
+    } else {
+        out->specs = std::move(made);
+    }
     return OVRIG_OK;
 }
 
@@ -2834,7 +2901,7 @@ ApplySkinWeights(ovrig_scene &scene, const PendingOp &op,
     const bool ran = bool(rig->frame);
     const SdfPath rigPath = rig->path;
     if (const ovrig_status_t s = AuthorValues(
-            layer, scene.stage->GetEditTarget().MapToSpecPath(op.path), out,
+            layer, {scene.stage->GetEditTarget().MapToSpecPath(op.path)}, out,
             [&]() {
                 if (op.skinRows.size) {
                     ovrig::SkinEdit edit;
@@ -3102,17 +3169,26 @@ MoverOfSample(ovrig_scene &scene, const SdfPath &sample, SdfPath *shape)
     return nullptr;
 }
 
-// A mover's shapes. Throws what usdRig does.
-const std::vector<rigExec::RigExecShapeInfo> &
+// A mover with its shapes listed. Throws what usdRig does.
+const ovrig_scene::ShapeMover &
 ShapesOf(ovrig_scene &scene, const SdfPath &mover)
 {
     for (ovrig_scene::ShapeMover &one : ShapeMovers(scene)) {
         if (one.mover == mover) {
             if (!one.listed) {
                 one.infos = rigExec::RigExecListShapes(scene.stage, mover);
+                one.partners.clear();
+                for (const rigExec::RigExecShapeInfo &shape : one.infos) {
+                    const SdfPath other =
+                        rigExec::RigExecFindOtherSide(scene.stage, shape.path);
+                    one.partners.push_back(
+                        other.GetParentPath() == shape.path.GetParentPath()
+                            ? other
+                            : SdfPath());
+                }
                 one.listed = true;
             }
-            return one.infos;
+            return one;
         }
     }
     throw std::invalid_argument(mover.GetString() +
@@ -3229,6 +3305,20 @@ ovrig_status_t ApplyShapeMirror(ovrig_scene &scene, const PendingOp &op,
 ovrig_status_t ApplyShapeOffsets(ovrig_scene &scene, const PendingOp &op,
                                  const SdfLayerHandle &layer, Change *out);
 
+// Keeps how each of several fared. Throws when none of them was done, for
+// which nothing was authored.
+void
+TakeEdited(ovrig_scene &scene, std::vector<rigExec::RigExecShapeEdit> edited)
+{
+    scene.shapeEdited = std::move(edited);
+    const auto &all = scene.shapeEdited;
+    if (std::none_of(all.begin(), all.end(),
+                     [](const auto &one) { return one.IsDone(); })) {
+        throw std::invalid_argument(all.empty() ? "no shape was given"
+                                                : all.front().reason);
+    }
+}
+
 // An edit of shapes and the poses that drive them, by usdRig. The rig's spec
 // is the change but where only values are written.
 ovrig_status_t
@@ -3240,7 +3330,8 @@ ApplyShape(ovrig_scene &scene, const PendingOp &op,
     if (what == OVRIG_SHAPE_MIRROR) {
         return ApplyShapeMirror(scene, op, layer, out);
     }
-    if (what == OVRIG_SHAPE_PASTE || what == OVRIG_SHAPE_PRUNE) {
+    if (what == OVRIG_SHAPE_PASTE || what == OVRIG_SHAPE_PRUNE ||
+        what == OVRIG_SHAPE_SCALE) {
         return ApplyShapeOffsets(scene, op, layer, out);
     }
     if (what == OVRIG_SHAPE_GO_TO_POSE) {
@@ -3268,11 +3359,14 @@ ApplyShape(ovrig_scene &scene, const PendingOp &op,
     }
     const bool ofMesh =
         what == OVRIG_SHAPE_CREATE || what == OVRIG_SHAPE_CREATE_AT_POSE;
-    Rig *const rig =
-        ofMesh ? RigOfMesh(scene, op.path) : scene.RigOf(op.path);
-    if (!rig || !scene.stage->GetPrimAtPath(op.path)) {
+    const bool ofSeveral = what == OVRIG_SHAPE_DUPLICATE ||
+                           what == OVRIG_SHAPE_REMOVE ||
+                           what == OVRIG_SHAPE_TURN;
+    const SdfPath &of = ofSeveral ? op.targets.front() : op.path;
+    Rig *const rig = ofMesh ? RigOfMesh(scene, of) : scene.RigOf(of);
+    if (!rig || !scene.stage->GetPrimAtPath(of)) {
         return Fail(OVRIG_NOT_FOUND,
-                    "edit: " + op.path.GetString() +
+                    "edit: " + of.GetString() +
                         (ofMesh ? " is no mesh a rig moves"
                                 : " is not in a rig"));
     }
@@ -3334,16 +3428,20 @@ ApplyShape(ovrig_scene &scene, const PendingOp &op,
         case OVRIG_SHAPE_RENAME:
             told(rigExec::RigExecRenameShape(stage, op.path, op.text));
             break;
-        case OVRIG_SHAPE_DUPLICATE:
-            told(rigExec::RigExecDuplicateShape(stage, op.path, op.text));
-            break;
-        case OVRIG_SHAPE_REMOVE:
-            if (stage->GetPrimAtPath(op.path).GetTypeName() ==
-                rigExec::SchemaType::RigExecBlendSample) {
-                rigExec::RigExecRemoveInBetween(stage, op.path);
-            } else {
-                rigExec::RigExecRemoveShape(stage, op.path);
+        case OVRIG_SHAPE_DUPLICATE: {
+            std::vector<std::pair<SdfPath, std::string>> named;
+            for (size_t i = 0; i < op.targets.size(); ++i) {
+                named.emplace_back(op.targets[i], op.variants[i]);
             }
+            TakeEdited(scene, rigExec::RigExecDuplicateShapes(stage, named));
+            break;
+        }
+        case OVRIG_SHAPE_REMOVE:
+            TakeEdited(scene, rigExec::RigExecRemoveShapes(stage, op.targets));
+            break;
+        case OVRIG_SHAPE_TURN:
+            TakeEdited(scene, rigExec::RigExecSetShapesOn(stage, op.targets,
+                                                          op.append));
             break;
         case OVRIG_SHAPE_COMBINE:
             rigExec::RigExecCombineShapes(stage, op.path, op.targets, how);
@@ -3375,41 +3473,53 @@ ovrig_status_t ApplyElements(ovrig_scene &scene, const PendingOp &op,
                              const SdfLayerHandle &layer, const SdfPath &spec,
                              Change *out);
 
-// An edit of a sample's offsets.
+// An edit of samples' offsets.
 template <class Edit>
 ovrig_status_t
 EditOffsets(ovrig_scene &scene, const SdfLayerHandle &layer,
-            const SdfPath &sample, Change *out, const Edit &edit)
+            const SdfPathVector &samples, Change *out, const Edit &edit)
 {
-    const bool based = scene.shapeBaseEdits == *scene.stageEdits;
-    const ovrig_status_t status = AuthorValues(
-        layer,
-        scene.stage->GetEditTarget().MapToSpecPath(
-            ovrig::ShapeOwner(scene.stage, sample)),
-        out, edit);
+    // The pose without the shapes in hand is as it was if they alone change.
+    bool based = scene.sculptPose && scene.shapeBaseEdits == *scene.stageEdits;
+    SdfPathVector owners;
+    for (const SdfPath &sample : samples) {
+        const SdfPath owner = ovrig::ShapeOwner(scene.stage, sample);
+        const SdfPath spec =
+            scene.stage->GetEditTarget().MapToSpecPath(owner);
+        if (!owner.IsEmpty() &&
+            std::find(owners.begin(), owners.end(), spec) == owners.end()) {
+            owners.push_back(spec);
+        }
+        if (based) {
+            const SdfPathVector &hand = scene.sculptPose->sample->Samples();
+            based = std::find(hand.begin(), hand.end(), sample) != hand.end();
+        }
+    }
+    const ovrig_status_t status = AuthorValues(layer, owners, out, edit);
     if (status == OVRIG_OK && based) {
         scene.shapeBaseEdits = *scene.stageEdits;
     }
     return status;
 }
 
-// Lands a stroke on a blend shape: what the sample needs for the points to
-// move by what the stroke moved them, in the pose it was made in.
+// Lands a stroke on blend shapes: what the samples need for the points to
+// move by what the stroke moved them, in the pose it was made in, or what it
+// did to the offsets of each.
 ovrig_status_t
 ApplyShapeStroke(ovrig_scene &scene, const PendingOp &op,
                  const SdfLayerHandle &layer, Change *out)
 {
     const auto known = scene.strokePoses.find(op.pose);
     if (known == scene.strokePoses.end() ||
-        known->second.sample != op.arcTarget) {
+        known->second.samples != op.targets) {
         return Fail(OVRIG_NOT_FOUND,
                     "edit: the pose the stroke was made in is gone");
     }
     const ovrig_scene::StrokePose &stood = known->second;
     std::shared_ptr<ovrig::PosedSample> sample = scene.posedSample;
-    if (!sample || sample->Sample() != op.arcTarget) {
+    if (!sample || sample->Samples() != op.targets) {
         sample = std::make_shared<ovrig::PosedSample>(
-            SessionOf(scene, stood.rig), stood.sample);
+            SessionOf(scene, stood.rig), stood.samples);
     }
     std::string why;
     if (!sample->Stand(stood.pose, &why)) {
@@ -3422,6 +3532,47 @@ ApplyShapeStroke(ovrig_scene &scene, const PendingOp &op,
                         " has other points than the stroke was made on");
     }
     ovrig_sculpt_result_t &result = scene.sculptResult;
+    const SdfPathVector taken = sample->Taken();
+    // The mesh is to be where it was drawn, for which all of them are needed.
+    const auto add = [&](const SdfPathVector &to,
+                         const std::vector<rigExec::RigExecShapeDeltas> &by) {
+        std::string refused;
+        const ovrig_status_t status =
+            EditOffsets(scene, layer, to, out, [&]() {
+                for (const rigExec::RigExecShapeEdit &one :
+                     rigExec::RigExecAddShapeDeltas(scene.stage, to, by)) {
+                    if (!one.IsDone() && refused.empty()) {
+                        refused = one.reason;
+                    }
+                }
+            });
+        if (status != OVRIG_OK || refused.empty()) {
+            return status;
+        }
+        out->Undo();
+        return Fail(OVRIG_INVALID_ARGUMENT, "edit: " + refused);
+    };
+    if (!op.many.empty()) {
+        SdfPathVector to;
+        std::vector<rigExec::RigExecShapeDeltas> by;
+        std::set<int> touched;
+        for (size_t i = 0; i < op.targets.size(); ++i) {
+            const rigExec::RigExecShapeDeltas &own = op.many[i];
+            if (!own.indices.empty() &&
+                std::find(taken.begin(), taken.end(), op.targets[i]) !=
+                    taken.end()) {
+                to.push_back(op.targets[i]);
+                by.push_back(own);
+                touched.insert(own.indices.begin(), own.indices.end());
+            }
+        }
+        if (to.empty()) {
+            return Fail(OVRIG_INVALID_ARGUMENT,
+                        "edit: the stroke changed nothing");
+        }
+        result.touched = uint32_t(touched.size());
+        return add(to, by);
+    }
     rigExec::RigExecPointOffsets moves;
     for (size_t i = 0; i < op.points.size(); ++i) {
         GfVec3f by;
@@ -3456,54 +3607,56 @@ ApplyShapeStroke(ovrig_scene &scene, const PendingOp &op,
     result.spill = found.spill;
     scene.sculptUnreached.assign(found.unreached.begin(),
                                  found.unreached.end());
-    return EditOffsets(scene, layer, op.arcTarget, out, [&]() {
-        rigExec::RigExecAddShapeDeltas(
-            scene.stage, op.arcTarget,
-            {std::move(found.offsets.indices), std::move(found.offsets.offsets)});
-    });
+    return add(taken, std::vector<rigExec::RigExecShapeDeltas>(
+                          taken.size(), {std::move(found.offsets.indices),
+                                         std::move(found.offsets.offsets)}));
 }
 
-// Offsets given to a sample, or its smallest dropped.
+// Offsets given to samples, scaled, or the smallest dropped.
 ovrig_status_t
 ApplyShapeOffsets(ovrig_scene &scene, const PendingOp &op,
                   const SdfLayerHandle &layer, Change *out)
 {
-    if (const ovrig_status_t s =
-            EditOffsets(scene, layer, op.path, out, [&]() {
-                size_t left = 0;
-                if (op.index == uint32_t(OVRIG_SHAPE_PRUNE)) {
-                    left = rigExec::RigExecPruneShapeDeltas(
-                        scene.stage, op.path, float(op.values[0]));
-                } else if (op.append) {
-                    left = rigExec::RigExecAddShapeDeltas(
-                        scene.stage, op.path, op.deltas);
-                } else {
-                    left = rigExec::RigExecReplaceShapeDeltas(
-                        scene.stage, op.path, op.deltas, true);
-                }
-                scene.shapeResult.touched = uint32_t(left);
-            })) {
-        return s;
-    }
-    scene.shapeResult.prim = scene.InternPath(op.path);
-    return OVRIG_OK;
+    return EditOffsets(scene, layer, op.targets, out, [&]() {
+        const UsdStageRefPtr &stage = scene.stage;
+        const float amount = float(op.values[0]);
+        TakeEdited(
+            scene,
+            op.index == uint32_t(OVRIG_SHAPE_PRUNE)
+                ? rigExec::RigExecPruneShapeDeltas(stage, op.targets, amount)
+            : op.index == uint32_t(OVRIG_SHAPE_SCALE)
+                ? rigExec::RigExecScaleShapeDeltas(stage, op.targets, amount)
+            : op.append
+                ? rigExec::RigExecAddShapeDeltas(stage, op.targets, op.many)
+                : rigExec::RigExecReplaceShapeDeltas(stage, op.targets,
+                                                     op.many, true));
+    });
 }
 
 ovrig_status_t
 ApplyShapeMirror(ovrig_scene &scene, const PendingOp &op,
                  const SdfLayerHandle &layer, Change *out)
 {
-    const SdfPath to = op.arcTarget.IsEmpty() ? op.path : op.arcTarget;
     SdfPath shape;
-    const ovrig_scene::ShapeMover *const mover =
-        MoverOfSample(scene, op.path, &shape);
+    const ovrig_scene::ShapeMover *mover = nullptr;
+    std::vector<rigExec::RigExecShapeMirrorPair> pairs;
+    SdfPathVector written;
+    for (size_t i = 0; i < op.targets.size(); ++i) {
+        const SdfPath &to = op.others[i];
+        pairs.push_back({op.targets[i], to});
+        written.push_back(to.IsEmpty() ? op.targets[i] : to);
+        if (!mover) {
+            mover = MoverOfSample(scene, op.targets[i], &shape);
+        }
+    }
     const UsdGeomPointBased mesh(
         mover ? scene.stage->GetPrimAtPath(mover->mesh) : UsdPrim());
     VtVec3fArray rest;
     if (!mesh || (!mesh.GetPointsAttr().Get(&rest) &&
                   !mesh.GetPointsAttr().Get(&rest,
                                             UsdTimeCode::EarliestTime()))) {
-        return Fail(OVRIG_NOT_FOUND, "edit: " + op.path.GetString() +
+        return Fail(OVRIG_NOT_FOUND, "edit: " +
+                                         op.targets.front().GetString() +
                                          " is no blend shape sample of a mesh");
     }
     const int axis = op.indices[0];
@@ -3523,21 +3676,232 @@ ApplyShapeMirror(ovrig_scene &scene, const PendingOp &op,
             from.push_back(int(i));
         }
     }
-    std::vector<int> unmatched;
-    if (const ovrig_status_t s =
-            EditOffsets(scene, layer, to, out, [&]() {
-                scene.shapeResult.touched =
-                    uint32_t(rigExec::RigExecMirrorShapeDeltas(
-                        scene.stage, op.path, map->partner, axis,
-                        flip ? rigExec::RigExecShapeMirror::Flip
-                             : rigExec::RigExecShapeMirror::Mirror,
-                        from, op.arcTarget, &unmatched));
-            })) {
+    return EditOffsets(scene, layer, written, out, [&]() {
+        TakeEdited(scene, rigExec::RigExecMirrorShapeDeltas(
+                              scene.stage, pairs, map->partner, axis,
+                              flip ? rigExec::RigExecShapeMirror::Flip
+                                   : rigExec::RigExecShapeMirror::Mirror,
+                              from));
+    });
+}
+
+// Why an influence was left as it was, or nothing.
+const std::string &
+SkinOutcome(ovrig_skin_op_t what, rigExec::RigExecInfluenceOutcome outcome)
+{
+    static const std::string kNone, kLocked("it is locked"),
+        kEither("it or its other side is locked"),
+        kAlone("no joint is across from it");
+    switch (outcome) {
+    case rigExec::RigExecInfluenceOutcome::Locked:
+        return what == OVRIG_SKIN_MIRROR ? kEither : kLocked;
+    case rigExec::RigExecInfluenceOutcome::NoOtherSide:
+        return kAlone;
+    default:
+        return kNone;
+    }
+}
+
+// An edit of what some influences have over a whole skin, by usdRig.
+ovrig_status_t
+ApplySkin(ovrig_scene &scene, const PendingOp &op, const SdfLayerHandle &layer,
+          Change *out)
+{
+    const UsdPrim mover = scene.stage->GetPrimAtPath(op.path);
+    const Rig *const rig = scene.RigOf(op.path);
+    if (!mover || !rig) {
+        return Fail(OVRIG_NOT_FOUND,
+                    "edit: " + op.path.GetString() + " is not in a rig");
+    }
+    const ovrig_skin_op_t what = ovrig_skin_op_t(op.index);
+    const UsdGeomMesh mesh(scene.stage->GetPrimAtPath(
+        ovrig::MoverWeightTarget(mover).GetPrimPath()));
+    VtVec3fArray rest;
+    if (!mesh || (!mesh.GetPointsAttr().Get(&rest) &&
+                  !mesh.GetPointsAttr().Get(&rest,
+                                            UsdTimeCode::EarliestTime()))) {
+        return Fail(OVRIG_NOT_FOUND,
+                    "edit: " + op.path.GetString() + " moves no mesh");
+    }
+    std::string why;
+    std::shared_ptr<const rigExec::RigExecSculptTopology> topology;
+    if (what == OVRIG_SKIN_REMOVE || what == OVRIG_SKIN_SMOOTH) {
+        VtIntArray counts, indices;
+        mesh.GetFaceVertexCountsAttr().Get(&counts);
+        mesh.GetFaceVertexIndicesAttr().Get(&indices);
+        topology = rigExec::RigExecSculptTopology::Create(
+            rest.size(), counts.cdata(), counts.size(), indices.cdata(),
+            indices.size(), &why);
+        if (!topology) {
+            return Fail(OVRIG_INVALID_ARGUMENT,
+                        "edit: the mesh cannot be worked on: " + why);
+        }
+    }
+    const auto *const points =
+        reinterpret_cast<const rigExec::RrVec3f *>(rest.cdata());
+    const int axis = op.indices[0];
+    rigExec::RigExecSculptMirrorMap::Ptr map;
+    rigExec::RigExecInfluencePairs across;
+    if (what == OVRIG_SKIN_MIRROR) {
+        map = rigExec::RigExecSculptMirrorMap::BuildCentred(points, rest.size(),
+                                                            axis);
+        if (!map || map->seamCount + map->unmatchedCount >= rest.size()) {
+            return Fail(OVRIG_UNAVAILABLE,
+                        std::string("edit: the mesh is not symmetric across ") +
+                            "xyz"[axis]);
+        }
+        std::vector<GfVec3f> rests;
+        std::vector<std::string> names;
+        ovrig::ReadInfluenceRests(mover, mesh.GetPrim(), &rests, &names, &why);
+        if (!why.empty() ||
+            !rigExec::RigExecPairInfluences(
+                reinterpret_cast<const rigExec::RrVec3f *>(rests.data()),
+                names.data(), rests.size(), &across, axis, map->plane)) {
+            return Fail(OVRIG_UNAVAILABLE,
+                        "edit: " + (why.empty()
+                                        ? "the joints cannot be paired"
+                                        : why));
+        }
+    }
+    if (scene.dirty) {
+        scene.Evaluate();
+    }
+    const bool ran = bool(rig->frame);
+    const SdfPath rigPath = rig->path;
+    rigExec::RigExecGroupReport &report = scene.skinReport;
+    const ovrig_status_t status = AuthorValues(
+        layer, {scene.stage->GetEditTarget().MapToSpecPath(op.path)}, out,
+        [&]() {
+            rigExec::RigExecSkinTable table =
+                rigExec::RigExecReadSkinTable(scene.stage, op.path);
+            if (table.PointCount() != rest.size()) {
+                throw std::invalid_argument(
+                    "the joint weights do not fit the mesh");
+            }
+            for (const int influence : op.influences) {
+                if (influence >= table.influenceCount) {
+                    throw std::invalid_argument("the skin has no influence " +
+                                                std::to_string(influence));
+                }
+            }
+            table.locked.assign(size_t(table.influenceCount), 0);
+            for (const uint32_t influence : op.locked) {
+                if (influence < table.locked.size()) {
+                    table.locked[influence] = 1;
+                }
+            }
+            const float amount = float(op.values[0]);
+            bool fits = false;
+            switch (what) {
+            case OVRIG_SKIN_REMOVE:
+                fits = rigExec::RigExecRemoveInfluences(*topology, &table,
+                                                        op.influences, &report);
+                break;
+            case OVRIG_SKIN_PRUNE:
+                fits = rigExec::RigExecPruneInfluences(&table, op.influences,
+                                                       amount, &report);
+                break;
+            case OVRIG_SKIN_SMOOTH:
+                fits = rigExec::RigExecSmoothInfluences(
+                    *topology, &table, op.influences, amount,
+                    int(op.iterations), nullptr, &report);
+                break;
+            case OVRIG_SKIN_MIRROR:
+                fits = rigExec::RigExecMirrorInfluences(
+                    *map, points,
+                    op.active ? rigExec::RigExecMirrorSide::PositiveToNegative
+                              : rigExec::RigExecMirrorSide::NegativeToPositive,
+                    across.partner, op.influences, &table, &report);
+                break;
+            case OVRIG_SKIN_PASTE:
+                if (op.clip.pointCount != table.PointCount()) {
+                    throw std::invalid_argument(
+                        "the weights copied are of other points");
+                }
+                fits = rigExec::RigExecPasteInfluences(op.clip, &table,
+                                                       op.influences, &report);
+                break;
+            }
+            if (!fits) {
+                throw std::invalid_argument(
+                    "the joint weights cannot be edited so");
+            }
+            if (report.points.empty()) {
+                const auto &all = report.influences;
+                const bool refused = std::all_of(
+                    all.begin(), all.end(), [&](const auto &one) {
+                        return !SkinOutcome(what, one.outcome).empty();
+                    });
+                throw std::invalid_argument(
+                    refused && !all.empty()
+                        ? SkinOutcome(what, all.front().outcome)
+                        : "it changes no weight");
+            }
+            rigExec::RigExecWriteSkinTable(scene.stage, op.path, table);
+        });
+    if (status != OVRIG_OK) {
+        return status;
+    }
+    if (const ovrig_status_t s = StillEvaluates(scene, rigPath, ran)) {
+        out->Undo();
         return s;
     }
-    scene.shapeResult.prim = scene.InternPath(to);
-    scene.shapeUnmatched.assign(unmatched.begin(), unmatched.end());
     return OVRIG_OK;
+}
+
+// What the last edit of several shapes says of each, once it is known whether
+// it is kept.
+void
+TellShapeItems(ovrig_scene &scene, const PendingOp &op)
+{
+    std::vector<rigExec::RigExecShapeEdit> &edited = scene.shapeEdited;
+    if (!scene.shapeReason.empty() &&
+        std::any_of(edited.begin(), edited.end(),
+                    [](const auto &one) { return one.IsDone(); })) {
+        edited.clear();
+    }
+    scene.shapeItems.clear();
+    for (size_t i = 0; i < edited.size(); ++i) {
+        const rigExec::RigExecShapeEdit &one = edited[i];
+        ovrig_shape_item_t item{};
+        item.of = scene.InternPath(one.path);
+        item.reason = View(one.reason);
+        item.shared = scene.InternPath(one.shared);
+        item.touched = uint32_t(one.points);
+        item.unmatched = reinterpret_cast<const uint32_t *>(one.unmatched.data());
+        item.unmatched_count = uint32_t(one.unmatched.size());
+        if (one.IsDone() && op.index != uint32_t(OVRIG_SHAPE_REMOVE)) {
+            item.prim = op.index == uint32_t(OVRIG_SHAPE_DUPLICATE)
+                            ? scene.InternPath(one.made)
+                        : i < op.others.size() && !op.others[i].IsEmpty()
+                            ? scene.InternPath(op.others[i])
+                            : item.of;
+        }
+        if (scene.shapeResult.prim == OVRIG_INVALID_PATH_ID) {
+            scene.shapeResult.prim = item.prim;
+        }
+        scene.shapeItems.push_back(item);
+    }
+}
+
+// The same of an edit of a skin.
+void
+TellSkinItems(ovrig_scene &scene, const PendingOp &op)
+{
+    rigExec::RigExecGroupReport &report = scene.skinReport;
+    if (!scene.skinReason.empty()) {
+        report.points.clear();
+        report.stuck.clear();
+    }
+    scene.skinItems.clear();
+    for (const rigExec::RigExecInfluenceResult &one : report.influences) {
+        ovrig_skin_item_t item{};
+        item.influence = uint32_t(one.influence);
+        item.touched =
+            scene.skinReason.empty() ? uint32_t(one.touched) : 0;
+        item.reason = View(SkinOutcome(ovrig_skin_op_t(op.index), one.outcome));
+        scene.skinItems.push_back(item);
+    }
 }
 
 // Lands a stroke through the edit that writes such values. Where the stage
@@ -4725,6 +5089,8 @@ Apply(ovrig_scene &scene, const PendingOp &op, Change *out)
         return ApplySkinWeights(scene, op, layer, out);
     case PendingOp::Shape:
         return ApplyShape(scene, op, layer, out);
+    case PendingOp::Skin:
+        return ApplySkin(scene, op, layer, out);
     case PendingOp::Sculpt:
         return ApplySculpt(scene, op, layer, spec, out);
     case PendingOp::Subset:
@@ -8487,21 +8853,21 @@ FiringOn(ovrig_scene &scene, const SdfPath &mesh, std::vector<int> points,
     return Fail(OVRIG_NOT_FOUND, mesh.GetString() + " has no blend shapes");
 }
 
-// The pose shown, for sculpting a sample: the same object for as long as it
+// The pose shown, for sculpting samples: the same object for as long as it
 // is the same pose.
 std::shared_ptr<const ovrig::SculptPose>
-PoseOf(ovrig_scene &scene, const Rig &rig, const SdfPath &sample)
+PoseOf(ovrig_scene &scene, const Rig &rig, const SdfPathVector &samples)
 {
-    if (!scene.posedSample || scene.posedSample->Sample() != sample) {
+    if (!scene.posedSample || scene.posedSample->Samples() != samples) {
         scene.posedSample = std::make_shared<ovrig::PosedSample>(
-            SessionOf(scene, rig.path), sample);
+            SessionOf(scene, rig.path), samples);
     }
     const rigExec::RigExecSculptPose pose{UsdTimeCode(scene.time),
                                           rig.standing};
     if (!scene.sculptPose || scene.sculptPose->sample != scene.posedSample ||
         !ovrig::SamePose(scene.sculptPose->pose, pose)) {
         const uint64_t id = ++scene.strokePoseCount;
-        scene.strokePoses[id] = {rig.path, sample, pose};
+        scene.strokePoses[id] = {rig.path, samples, pose};
         // More than are ever on their way at once.
         if (scene.strokePoses.size() > 64) {
             scene.strokePoses.erase(scene.strokePoses.begin());
@@ -8512,8 +8878,9 @@ PoseOf(ovrig_scene &scene, const Rig &rig, const SdfPath &sample)
     return scene.sculptPose;
 }
 
-// Where the shape in hand's mesh would be without it. A combination made of
-// the shape stays as it is, or erasing the one would take the other along.
+// Where the mesh of the shapes in hand would be without them. A combination
+// made of one that is not in hand itself stays as it is, or erasing the one
+// would take the other along.
 const VtVec3fArray &
 ShapeBase(ovrig_scene &scene, const Rig &rig, const SdfPath &mesh)
 {
@@ -8525,27 +8892,39 @@ ShapeBase(ovrig_scene &scene, const Rig &rig, const SdfPath &mesh)
     scene.shapeBaseId = id;
     scene.shapeBaseEdits = *scene.stageEdits;
     static const TfToken kWeight("inputs:weight");
-    const SdfPath &sample = scene.sculptPose->sample->Sample();
     std::map<SdfPath, float> weights;
     if (scene.dirty) {
         scene.Evaluate();
     }
-    SdfPath shape;
-    const ovrig_scene::ShapeMover *const mover =
-        MoverOfSample(scene, sample, &shape);
-    if (!mover) {
+    std::set<SdfPath> hand, movers;
+    for (const SdfPath &sample : scene.sculptPose->sample->Samples()) {
+        SdfPath shape;
+        if (const ovrig_scene::ShapeMover *const mover =
+                MoverOfSample(scene, sample, &shape)) {
+            hand.insert(shape);
+            movers.insert(mover->mover);
+        }
+    }
+    if (hand.empty()) {
         return scene.shapeBase;
     }
-    weights[shape] = 0.0f;
     try {
-        for (const rigExec::RigExecShapeInfo &one :
-             ShapesOf(scene, mover->mover)) {
-            const SdfPathVector &of = one.combinedShapes;
-            if (std::find(of.begin(), of.end(), shape) != of.end()) {
-                weights[one.path] = ShapeWeight(scene, rig, one);
+        for (const SdfPath &mover : movers) {
+            for (const rigExec::RigExecShapeInfo &one :
+                 ShapesOf(scene, mover).infos) {
+                const SdfPathVector &of = one.combinedShapes;
+                if (one.on && std::any_of(of.begin(), of.end(),
+                                          [&](const SdfPath &path) {
+                                              return hand.count(path) > 0;
+                                          })) {
+                    weights[one.path] = ShapeWeight(scene, rig, one);
+                }
             }
         }
     } catch (const std::exception &) {
+    }
+    for (const SdfPath &shape : hand) {
+        weights[shape] = 0.0f;
     }
     std::vector<std::pair<SdfPath, VtValue>> without;
     for (const auto &held : rig.standing) {
@@ -8565,6 +8944,40 @@ ShapeBase(ovrig_scene &scene, const Rig &rig, const SdfPath &mesh)
         frame->GetMovedValue(index, &scene.shapeBase);
     }
     return scene.shapeBase;
+}
+
+// Whether a target names the samples or influences it is of.
+bool
+HasParts(const ovrig_sculpt_desc_t &desc)
+{
+    return desc.target == OVRIG_SCULPT_SHAPE
+               ? desc.count && desc.samples
+               : desc.target != OVRIG_SCULPT_INFLUENCE ||
+                     (desc.count && desc.influences);
+}
+
+// Copies offsets of points, all of them below `points`.
+bool
+TakeDeltas(const ovrig_shape_deltas_t *from, uint32_t count, uint32_t points,
+           std::vector<rigExec::RigExecShapeDeltas> *out)
+{
+    for (uint32_t i = 0; i < count; ++i) {
+        const ovrig_shape_deltas_t &one = from[i];
+        if (one.count && (!one.points || !one.offsets)) {
+            return false;
+        }
+        rigExec::RigExecShapeDeltas deltas;
+        for (uint32_t k = 0; k < one.count; ++k) {
+            if (one.points[k] >= points) {
+                return false;
+            }
+            const float *const at = one.offsets + 3 * size_t(k);
+            deltas.indices.push_back(int(one.points[k]));
+            deltas.offsets.emplace_back(at[0], at[1], at[2]);
+        }
+        out->push_back(std::move(deltas));
+    }
+    return true;
 }
 
 // Reads a sculpt target as the stage has it and its mesh as the newest pose
@@ -8609,24 +9022,40 @@ ReadSculpt(ovrig_scene_t *scene, const ovrig_sculpt_desc_t &desc,
     }
     const size_t count = out->shown.size();
     if (shape) {
-        SdfPath sample;
-        if (const ovrig_status_t s =
-                NeedPath(scene, desc.node, &sample, call)) {
-            return s;
-        }
-        const Rig *const rig = scene->RigOf(sample);
-        const UsdPrim node = scene->stage->GetPrimAtPath(sample);
-        if (!rig || !node ||
-            node.GetTypeName() != rigExec::SchemaType::RigExecBlendSample) {
-            return Fail(OVRIG_NOT_FOUND, prefix + sample.GetString() +
-                                             " is no blend shape sample of a "
-                                             "rig");
+        SdfPathVector samples;
+        const Rig *rig = nullptr;
+        for (uint32_t i = 0; i < desc.count; ++i) {
+            SdfPath sample;
+            if (const ovrig_status_t s =
+                    NeedPath(scene, desc.samples[i], &sample, call)) {
+                return s;
+            }
+            const Rig *const of = scene->RigOf(sample);
+            const UsdPrim node = scene->stage->GetPrimAtPath(sample);
+            if (!of || (rig && of != rig) || !node ||
+                node.GetTypeName() !=
+                    rigExec::SchemaType::RigExecBlendSample) {
+                return Fail(OVRIG_NOT_FOUND,
+                            prefix + sample.GetString() +
+                                " is no blend shape sample of a rig");
+            }
+            rig = of;
+            samples.push_back(sample);
         }
         if (mesh && !mesh.GetPointsAttr().Get(&out->rest)) {
             mesh.GetPointsAttr().Get(&out->rest, UsdTimeCode::EarliestTime());
         }
         out->authored = out->shown;
-        out->pose = PoseOf(*scene, *rig, sample);
+        for (size_t i = 0; samples.size() > 1 && i < samples.size(); ++i) {
+            // One that cannot be read is refused where it stands in the pose.
+            out->own.emplace_back();
+            try {
+                out->own.back() =
+                    rigExec::RigExecReadShapeDeltas(scene->stage, samples[i]);
+            } catch (const std::exception &) {
+            }
+        }
+        out->pose = PoseOf(*scene, *rig, samples);
         out->base = ShapeBase(*scene, *rig, meshPath);
         return OVRIG_OK;
     }
@@ -8660,10 +9089,12 @@ ReadSculpt(ovrig_scene_t *scene, const ovrig_sculpt_desc_t &desc,
         return OVRIG_OK;
     }
     out->influenceCount = int(ovrig::SkinInfluenceCount(prim));
-    if (desc.index >= uint32_t(out->influenceCount)) {
-        return Fail(OVRIG_NOT_FOUND, prefix + path.GetString() +
-                                         " has no influence " +
-                                         std::to_string(desc.index));
+    for (uint32_t i = 0; i < desc.count; ++i) {
+        if (desc.influences[i] >= uint32_t(out->influenceCount)) {
+            return Fail(OVRIG_NOT_FOUND,
+                        prefix + path.GetString() + " has no influence " +
+                            std::to_string(desc.influences[i]));
+        }
     }
     const std::optional<ovrig::SkinTable> table = ovrig::ReadSkinTable(prim);
     if (!table || (!table->indices.empty() &&
@@ -9353,18 +9784,22 @@ ovrig_status_t
 ovrig_edit_sculpt(ovrig_edit_t *edit, const ovrig_stroke_t *stroke)
 {
     const char *const call = "ovrig_edit_sculpt";
-    if (!edit || !stroke || !stroke->count || !stroke->indices ||
-        !stroke->before || !stroke->after) {
+    if (!edit || !stroke || !(stroke->count || stroke->own_count) ||
+        (stroke->count &&
+         (!stroke->indices || !stroke->before || !stroke->after)) ||
+        (stroke->own_count &&
+         (!stroke->own || stroke->own_count != stroke->target.count))) {
         return Fail(OVRIG_INVALID_ARGUMENT, std::string(call) + ": no stroke");
     }
     const ovrig_sculpt_desc_t &target = stroke->target;
     PendingOp op;
     if (target.target < OVRIG_SCULPT_POINTS ||
-        target.target > OVRIG_SCULPT_SHAPE ||
+        target.target > OVRIG_SCULPT_SHAPE || !HasParts(target) ||
         !edit->scene->Path(target.prim, &op.path) || !op.path.IsPrimPath() ||
-        ((target.target == OVRIG_SCULPT_WEIGHTS ||
-          target.target == OVRIG_SCULPT_SHAPE) &&
-         !edit->scene->Path(target.node, &op.arcTarget))) {
+        (target.target == OVRIG_SCULPT_WEIGHTS &&
+         !edit->scene->Path(target.node, &op.arcTarget)) ||
+        (target.target == OVRIG_SCULPT_SHAPE &&
+         !edit->scene->Paths(target.samples, target.count, &op.targets))) {
         return Fail(OVRIG_INVALID_ARGUMENT, std::string(call) + ": no target");
     }
     const size_t components = target.target == OVRIG_SCULPT_POINTS ||
@@ -9378,7 +9813,14 @@ ovrig_edit_sculpt(ovrig_edit_t *edit, const ovrig_stroke_t *stroke)
         op.path = op.path.AppendProperty(UsdGeomTokens->points);
         op.time = target.time;
     }
-    op.index = target.index;
+    if (target.target == OVRIG_SCULPT_INFLUENCE) {
+        op.index = target.influences[0];
+        if (target.count > 1 && !stroke->slots) {
+            return Fail(OVRIG_INVALID_ARGUMENT, std::string(call) +
+                                                    ": several influences "
+                                                    "without their rows");
+        }
+    }
     op.active = stroke->normalise;
     op.pointCount = stroke->point_count;
     for (uint32_t i = 0; i < stroke->count; ++i) {
@@ -9411,6 +9853,11 @@ ovrig_edit_sculpt(ovrig_edit_t *edit, const ovrig_stroke_t *stroke)
                                  stroke->row_weights_after + slots);
         rows.locked.assign(stroke->locks, stroke->locks + stroke->lock_count);
     }
+    if (target.target == OVRIG_SCULPT_SHAPE &&
+        !TakeDeltas(stroke->own, stroke->own_count, stroke->point_count,
+                    &op.many)) {
+        return Fail(OVRIG_INVALID_ARGUMENT, std::string(call) + ": no offsets");
+    }
     edit->ops.push_back(std::move(op));
     return OVRIG_OK;
 }
@@ -9429,7 +9876,7 @@ ovrig_scene_sculpt_open(ovrig_scene_t *scene, const ovrig_sculpt_desc_t *desc,
                     std::string(call) + ": ABI version mismatch");
     }
     if (desc->target < OVRIG_SCULPT_POINTS ||
-        desc->target > OVRIG_SCULPT_SHAPE) {
+        desc->target > OVRIG_SCULPT_SHAPE || !HasParts(*desc)) {
         return Fail(OVRIG_INVALID_ARGUMENT,
                     std::string(call) + ": no such target");
     }
@@ -9481,23 +9928,27 @@ ovrig_edit_shape(ovrig_edit_t *edit, const ovrig_shape_edit_t *shape)
     const std::string call = "ovrig_edit_shape: ";
     PendingOp op;
     if (!edit || !shape || shape->op < OVRIG_SHAPE_CREATE ||
-        shape->op > OVRIG_SHAPE_PRUNE ||
-        !edit->scene->Path(shape->prim, &op.path) || !op.path.IsPrimPath() ||
-        (shape->other != OVRIG_INVALID_PATH_ID &&
-         !edit->scene->Path(shape->other, &op.arcTarget)) ||
-        (shape->shape_count && !shape->shapes) ||
-        (shape->point_count && (!shape->points || !shape->offsets))) {
+        shape->op > OVRIG_SHAPE_TURN ||
+        (shape->shape_count && !shape->shapes)) {
+        return Fail(OVRIG_INVALID_ARGUMENT, call + "no such edit");
+    }
+    const bool several =
+        shape->op == OVRIG_SHAPE_DUPLICATE || shape->op == OVRIG_SHAPE_REMOVE ||
+        (shape->op >= OVRIG_SHAPE_MIRROR && shape->op != OVRIG_SHAPE_GO_TO_POSE);
+    if (several ? !shape->shape_count ||
+                      (shape->op == OVRIG_SHAPE_DUPLICATE && !shape->names) ||
+                      (shape->op == OVRIG_SHAPE_PASTE && !shape->deltas)
+                : !edit->scene->Path(shape->prim, &op.path) ||
+                      !op.path.IsPrimPath() ||
+                      (shape->other != OVRIG_INVALID_PATH_ID &&
+                       !edit->scene->Path(shape->other, &op.arcTarget))) {
         return Fail(OVRIG_INVALID_ARGUMENT, call + "no such edit");
     }
     if (shape->axis > 2 || !std::isfinite(shape->amount)) {
         return Fail(OVRIG_INVALID_ARGUMENT, call + "no such axis or amount");
     }
-    for (uint32_t i = 0; i < shape->shape_count; ++i) {
-        SdfPath path;
-        if (!edit->scene->Path(shape->shapes[i], &path)) {
-            return Fail(OVRIG_NOT_FOUND, call + "unknown path id");
-        }
-        op.targets.push_back(path);
+    if (!edit->scene->Paths(shape->shapes, shape->shape_count, &op.targets)) {
+        return Fail(OVRIG_NOT_FOUND, call + "unknown path id");
     }
     op.kind = PendingOp::Shape;
     op.index = uint32_t(shape->op);
@@ -9505,13 +9956,120 @@ ovrig_edit_shape(ovrig_edit_t *edit, const ovrig_shape_edit_t *shape)
     op.values = {double(shape->amount)};
     op.indices = {int(shape->axis)};
     op.append = shape->flag;
-    for (uint32_t i = 0; i < shape->point_count; ++i) {
-        const float *const at = shape->offsets + 3 * size_t(i);
-        op.deltas.indices.push_back(int(shape->points[i]));
-        op.deltas.offsets.emplace_back(at[0], at[1], at[2]);
-    }
     op.active = shape->from_positive;
+    if (shape->op == OVRIG_SHAPE_MIRROR) {
+        op.others.resize(op.targets.size());
+        for (size_t i = 0; shape->to && i < op.others.size(); ++i) {
+            if (shape->to[i] != OVRIG_INVALID_PATH_ID &&
+                !edit->scene->Path(shape->to[i], &op.others[i])) {
+                return Fail(OVRIG_NOT_FOUND, call + "unknown path id");
+            }
+        }
+    } else if (shape->op == OVRIG_SHAPE_DUPLICATE) {
+        for (uint32_t i = 0; i < shape->shape_count; ++i) {
+            op.variants.push_back(Text(shape->names[i]));
+        }
+    } else if (shape->op == OVRIG_SHAPE_PASTE &&
+               !TakeDeltas(shape->deltas, shape->shape_count, INT32_MAX,
+                           &op.many)) {
+        return Fail(OVRIG_INVALID_ARGUMENT, call + "no offsets");
+    }
     edit->ops.push_back(std::move(op));
+    return OVRIG_OK;
+}
+
+ovrig_status_t
+ovrig_edit_skin(ovrig_edit_t *edit, const ovrig_skin_edit_t *skin)
+{
+    const std::string call = "ovrig_edit_skin: ";
+    PendingOp op;
+    const ovrig_skin_clip_t *const clip = skin ? skin->clip : nullptr;
+    if (!edit || !skin || skin->op < OVRIG_SKIN_REMOVE ||
+        skin->op > OVRIG_SKIN_PASTE || !skin->influence_count ||
+        !skin->influences || (skin->locked_count && !skin->locked) ||
+        skin->axis > 2 || !std::isfinite(skin->amount) ||
+        !edit->scene->Path(skin->mover, &op.path) || !op.path.IsPrimPath() ||
+        (skin->op == OVRIG_SKIN_PASTE &&
+         (!clip || !clip->influence_count || !clip->influences ||
+          (clip->point_count && (!clip->points || !clip->weights))))) {
+        return Fail(OVRIG_INVALID_ARGUMENT, call + "no such edit");
+    }
+    op.kind = PendingOp::Skin;
+    op.index = uint32_t(skin->op);
+    op.influences.assign(skin->influences,
+                         skin->influences + skin->influence_count);
+    op.locked.assign(skin->locked, skin->locked + skin->locked_count);
+    op.values = {double(skin->amount)};
+    op.iterations = std::min(skin->iterations, 64u);
+    op.indices = {int(skin->axis)};
+    op.active = skin->from_positive;
+    if (skin->op == OVRIG_SKIN_PASTE) {
+        op.clip.influences.assign(clip->influences,
+                                  clip->influences + clip->influence_count);
+        op.clip.pointCount = clip->mesh_points;
+        op.clip.points.assign(clip->points, clip->points + clip->point_count);
+        op.clip.weights.assign(clip->weights,
+                               clip->weights + size_t(clip->point_count) *
+                                                   clip->influence_count);
+    }
+    edit->ops.push_back(std::move(op));
+    return OVRIG_OK;
+}
+
+ovrig_status_t
+ovrig_scene_skin_result(ovrig_scene_t *scene, ovrig_skin_result_t *out_result)
+{
+    if (!scene || !out_result) {
+        return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_scene_skin_result: null");
+    }
+    if (!scene->skinned) {
+        return Fail(OVRIG_NOT_FOUND,
+                    "ovrig_scene_skin_result: no skin was edited");
+    }
+    const rigExec::RigExecGroupReport &report = scene->skinReport;
+    *out_result = {};
+    out_result->reason = View(scene->skinReason);
+    out_result->items = scene->skinItems.data();
+    out_result->item_count = uint32_t(scene->skinItems.size());
+    out_result->touched = uint32_t(report.points.size());
+    out_result->unreached =
+        reinterpret_cast<const uint32_t *>(report.stuck.data());
+    out_result->unreached_count = uint32_t(report.stuck.size());
+    return OVRIG_OK;
+}
+
+ovrig_status_t
+ovrig_scene_skin_clip(ovrig_scene_t *scene, ovrig_path_id_t mover,
+                      const uint32_t *influences, uint32_t count,
+                      ovrig_skin_clip_t *out_clip)
+{
+    const char *const call = "ovrig_scene_skin_clip";
+    SdfPath path;
+    if (const ovrig_status_t s = NeedPath(scene, mover, &path, call)) {
+        return s;
+    }
+    if (!out_clip || !count || !influences) {
+        return Fail(OVRIG_INVALID_ARGUMENT, std::string(call) + ": null");
+    }
+    rigExec::RigExecInfluenceClip &clip = scene->skinClip;
+    try {
+        if (!rigExec::RigExecCopyInfluences(
+                rigExec::RigExecReadSkinTable(scene->stage, path),
+                {influences, influences + count}, &clip)) {
+            return Fail(OVRIG_NOT_FOUND,
+                        std::string(call) + ": no such influences");
+        }
+    } catch (const std::exception &error) {
+        return Fail(OVRIG_NOT_FOUND, std::string(call) + ": " + error.what());
+    }
+    *out_clip = {};
+    out_clip->influences =
+        reinterpret_cast<const uint32_t *>(clip.influences.data());
+    out_clip->influence_count = uint32_t(clip.influences.size());
+    out_clip->mesh_points = uint32_t(clip.pointCount);
+    out_clip->points = reinterpret_cast<const uint32_t *>(clip.points.data());
+    out_clip->weights = clip.weights.data();
+    out_clip->point_count = uint32_t(clip.points.size());
     return OVRIG_OK;
 }
 
@@ -9527,8 +10085,8 @@ ovrig_scene_shape_result(ovrig_scene_t *scene, ovrig_shape_result_t *out_result)
     }
     *out_result = scene->shapeResult;
     out_result->reason = View(scene->shapeReason);
-    out_result->unmatched = scene->shapeUnmatched.data();
-    out_result->unmatched_count = uint32_t(scene->shapeUnmatched.size());
+    out_result->items = scene->shapeItems.data();
+    out_result->item_count = uint32_t(scene->shapeItems.size());
     return OVRIG_OK;
 }
 
@@ -9733,7 +10291,7 @@ ovrig_scene_shapes(ovrig_scene_t *scene, ovrig_path_id_t mover,
         return Fail(OVRIG_INVALID_ARGUMENT, std::string(call) + ": null");
     }
     *out_count = 0;
-    const std::vector<rigExec::RigExecShapeInfo> *list = nullptr;
+    const ovrig_scene::ShapeMover *list = nullptr;
     try {
         list = &ShapesOf(*scene, path);
     } catch (const std::exception &error) {
@@ -9743,7 +10301,7 @@ ovrig_scene_shapes(ovrig_scene_t *scene, ovrig_path_id_t mover,
     if (scene->dirty) {
         scene->Evaluate();
     }
-    const std::vector<rigExec::RigExecShapeInfo> &shapes = *list;
+    const std::vector<rigExec::RigExecShapeInfo> &shapes = list->infos;
     const Rig *const rig = scene->RigOf(path);
     static const TfToken kWeight("inputs:weight");
     scene->shapeParts.assign(shapes.size(), {});
@@ -9774,6 +10332,9 @@ ovrig_scene_shapes(ovrig_scene_t *scene, ovrig_path_id_t mover,
         row.samples = samples.data();
         row.sample_count = uint32_t(samples.size());
         row.weight = rig ? ShapeWeight(*scene, *rig, shape) : shape.weight;
+        row.on = shape.on;
+        row.interpolator = scene->InternPath(shape.interpolator);
+        row.partner = scene->InternPath(list->partners[i]);
     }
     return OVRIG_OK;
 }
@@ -10558,14 +11119,16 @@ ovrig_edit_commit(ovrig_edit_t *edit)
             scene.sculptReason.clear();
             scene.sculptUnreached.clear();
         }
-        const auto noShape = [&](std::string why) {
+        if (op.kind == PendingOp::Shape) {
             scene.shaped = true;
             scene.shapeResult = ovrig_shape_result_t{};
-            scene.shapeUnmatched.clear();
-            scene.shapeReason = std::move(why);
-        };
-        if (op.kind == PendingOp::Shape) {
-            noShape({});
+            scene.shapeEdited.clear();
+            scene.shapeReason.clear();
+        }
+        if (op.kind == PendingOp::Skin) {
+            scene.skinned = true;
+            scene.skinReport = {};
+            scene.skinReason.clear();
         }
         bool thrown = false;
         TfErrorMark mark;
@@ -10586,7 +11149,13 @@ ovrig_edit_commit(ovrig_edit_t *edit)
                 scene.sculptReason = message;
             }
             if (op.kind == PendingOp::Shape) {
-                noShape(message);
+                scene.shapeResult = ovrig_shape_result_t{};
+                scene.shapeReason = message;
+                TellShapeItems(scene, op);
+            }
+            if (op.kind == PendingOp::Skin) {
+                scene.skinReason = message;
+                TellSkinItems(scene, op);
             }
             try {
                 if (change.prim || (thrown && change.Began())) {
@@ -10599,6 +11168,12 @@ ovrig_edit_commit(ovrig_edit_t *edit)
             } catch (const std::exception &) {
             }
             return Fail(status, message);
+        }
+        if (op.kind == PendingOp::Shape) {
+            TellShapeItems(scene, op);
+        }
+        if (op.kind == PendingOp::Skin) {
+            TellSkinItems(scene, op);
         }
         step.changes.push_back(std::move(change));
     }

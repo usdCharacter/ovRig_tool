@@ -9,6 +9,8 @@
 
 #include "shapes.h"
 
+#include "rigExecAuthoring/shapeAuthoring.h"
+
 #include "pxr/base/gf/matrix4d.h"
 #include "pxr/base/vt/array.h"
 
@@ -37,8 +39,10 @@ struct SculptSource {
     // OVRIG_SCULPT_SHAPE: as shown, and the sample in the pose.
     VtVec3fArray authored;
     std::shared_ptr<const SculptPose> pose;
-    // And the pose without the shape, or empty.
+    // And the pose without the shapes, or empty. With several, the offsets
+    // each sample has.
     VtVec3fArray base;
+    std::vector<rigExec::RigExecShapeDeltas> own;
     // OVRIG_SCULPT_WEIGHTS: a weight a point.
     std::vector<float> field;
     // OVRIG_SCULPT_INFLUENCE: the mover's table.

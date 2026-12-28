@@ -17,6 +17,7 @@
 #include <cmath>
 #include <limits>
 #include <memory>
+#include <numeric>
 #include <type_traits>
 #include <utility>
 
@@ -91,10 +92,14 @@ namespace ovrig {
 // What it has is written before `state` says so and not after.
 struct Standing {
     std::shared_ptr<const SculptPose> pose;
+    std::vector<ovrig_path_id_t> ids; // of the pose's samples
     size_t count = 0; // of the points it is for
     std::atomic<int> state{OVRIG_SCULPT_PREPARING};
     std::string reason;
     rigExec::RigExecPosedMeasure measured;
+    std::vector<float> parts; // of each sample
+    std::vector<std::pair<SdfPath, std::string>> refused;
+    std::vector<ovrig_refused_shape_t> refusals; // those, by id
 };
 
 } // namespace ovrig
@@ -113,7 +118,10 @@ ovrig::StandingAhead(std::shared_ptr<RigSession> rig)
 }
 
 struct ovrig_sculpt {
+    // What it points to is here.
     ovrig_sculpt_desc_t desc{};
+    std::vector<ovrig_path_id_t> shapes;
+    std::vector<int> hand; // the influences
     // As last read. Its arrays are shared with the stage's until either is
     // written.
     ovrig::SculptSource source;
@@ -140,8 +148,18 @@ struct ovrig_sculpt {
     std::vector<RrVec3f> heldFrom;
     std::vector<float> heldTo; // as authored
 
-    // OVRIG_SCULPT_SHAPE: how the sample answers in the pose.
+    // OVRIG_SCULPT_SHAPE: how the samples answer in the pose.
     std::shared_ptr<ovrig::Standing> standing;
+    // Points that show the offsets longer or shorter than they are, and those
+    // a stroke put back and has yet to tell of.
+    std::vector<int> scaled, owed;
+    // Several samples: the offsets of each, a point, once a brush of offsets
+    // asked. Any other stroke changes them by what is found when it lands.
+    std::vector<std::vector<RrVec3f>> own;
+    bool ownStale = false, overOwn = false;
+    std::vector<std::vector<uint32_t>> ownPoints;
+    std::vector<std::vector<float>> ownOffsets;
+    std::vector<ovrig_shape_deltas_t> ownDeltas;
 
     rigExec::RigExecPointStroke points;
     rigExec::RigExecWeightStroke weights;
@@ -158,6 +176,9 @@ struct ovrig_sculpt {
     };
     std::unique_ptr<Mirror> mirrors[3];
 
+    std::vector<uint32_t> partners;
+    std::vector<ovrig_skin_share_t> shares;
+
     // What the last call answered with.
     std::vector<rigExec::RigExecSculptSample> samples;
     std::vector<uint32_t> outIndices;
@@ -172,6 +193,26 @@ struct ovrig_sculpt {
     {
         return desc.target == OVRIG_SCULPT_POINTS ||
                desc.target == OVRIG_SCULPT_SHAPE;
+    }
+    // Whether a brush of offsets works on each sample's own.
+    bool Several() const
+    {
+        return desc.target == OVRIG_SCULPT_SHAPE && shapes.size() > 1;
+    }
+    void Aim(const uint32_t *influences, uint32_t count)
+    {
+        hand.assign(influences, influences + count);
+        desc.influences = AsIndices(hand.data());
+        desc.count = count;
+    }
+    // What the influences in hand have of a point together.
+    float Together(size_t p) const
+    {
+        float sum = 0.0f;
+        for (const int influence : hand) {
+            sum += table.Weight(p, influence);
+        }
+        return sum;
     }
     bool Ready() const
     {
@@ -234,32 +275,107 @@ struct ovrig_sculpt {
             table.indices.assign(count, 0);
             table.weights.assign(count, 0.0f);
         }
-        TakeInfluence();
+        TakeInfluences();
     }
 
-    // Reads the influence's weights out of the table.
-    void TakeInfluence()
+    // Reads the weights of those in hand out of the table.
+    void TakeInfluences()
     {
         const size_t count = table.PointCount();
-        const int influence = int(desc.index);
         // The stroke is to find room on every point, as the edit makes it.
         const size_t size = size_t(table.elementSize);
-        bool full = false;
-        for (size_t p = 0; p < count && !full; ++p) {
-            bool room = false;
-            for (size_t k = p * size; k < (p + 1) * size; ++k) {
-                room = room || table.indices[k] == influence ||
-                       !(table.weights[k] > 0.0f);
-            }
-            full = !room;
+        std::vector<uint8_t> held(size_t(table.influenceCount));
+        for (const int influence : hand) {
+            held[size_t(influence)] = 1;
         }
-        if (full) {
-            table.SetElementSize(table.elementSize + 1);
+        size_t most = 0; // of the others
+        for (size_t p = 0; p < count; ++p) {
+            size_t others = 0;
+            for (size_t k = p * size; k < (p + 1) * size; ++k) {
+                others += table.weights[k] > 0.0f &&
+                          !held[size_t(table.indices[k])];
+            }
+            most = std::max(most, others);
+        }
+        if (most + hand.size() > size) {
+            table.SetElementSize(int(most + hand.size()));
         }
         field.resize(count);
         for (size_t p = 0; p < count; ++p) {
-            field[p] = table.Weight(p, influence);
+            field[p] = Together(p);
         }
+    }
+
+    // Each sample's offsets as a brush of offsets reads them.
+    void TakeOwn()
+    {
+        if (own.size() == source.own.size()) {
+            return;
+        }
+        own.assign(source.own.size(), {});
+        for (size_t s = 0; s < own.size(); ++s) {
+            const rigExec::RigExecShapeDeltas &from = source.own[s];
+            own[s].assign(source.shown.size(), RrVec3f(0.0f));
+            for (size_t i = 0; i < from.indices.size(); ++i) {
+                const size_t p = size_t(from.indices[i]);
+                if (p < own[s].size()) {
+                    const GfVec3f &by = from.offsets[i];
+                    own[s][p] = RrVec3f(by[0], by[1], by[2]);
+                }
+            }
+        }
+    }
+    // What the stroke that ended did to them.
+    void TellOwn(ovrig_stroke_t *stroke)
+    {
+        ownPoints.resize(own.size());
+        ownOffsets.resize(own.size());
+        ownDeltas.clear();
+        for (size_t s = 0; s < own.size(); ++s) {
+            const rigExec::RigExecSculptDeltas done = points.OwnDeltas(s);
+            ownPoints[s].assign(done.indices.begin(), done.indices.end());
+            ownOffsets[s].clear();
+            for (size_t i = 0; i < done.deltas.size(); ++i) {
+                const RrVec3f &by = done.deltas[i];
+                ownOffsets[s].insert(ownOffsets[s].end(),
+                                     {by[0], by[1], by[2]});
+                own[s][ownPoints[s][i]] += by;
+            }
+            ownDeltas.push_back({ownPoints[s].data(), ownOffsets[s].data(),
+                                 uint32_t(ownPoints[s].size())});
+        }
+        stroke->own = ownDeltas.data();
+        stroke->own_count = uint32_t(ownDeltas.size());
+    }
+
+    // Ends a look at the offsets scaled.
+    void PutBack()
+    {
+        std::vector<RrVec3f> to;
+        for (const int p : scaled) {
+            to.push_back(rested[size_t(p)]);
+        }
+        surface->MovePoints(scaled.data(), to.data(), scaled.size());
+        owed.insert(owed.end(), scaled.begin(), scaled.end());
+        scaled.clear();
+    }
+    // Adds the points that put back to the answer.
+    void TellOwed()
+    {
+        if (owed.empty()) {
+            return;
+        }
+        std::vector<uint32_t> told = outIndices;
+        std::sort(told.begin(), told.end());
+        const RrVec3f *const now = surface->Points();
+        for (const int p : owed) {
+            if (!std::binary_search(told.begin(), told.end(), uint32_t(p))) {
+                outIndices.push_back(uint32_t(p));
+                outValues.insert(outValues.end(),
+                                 {now[p][0], now[p][1], now[p][2]});
+            }
+        }
+        owed.clear();
     }
 
     const Mirror &Across(uint32_t axis)
@@ -301,11 +417,14 @@ struct ovrig_sculpt {
     std::string NoMirror(const Mirror &mirror) const
     {
         if (!mirror.why.empty() || desc.target != OVRIG_SCULPT_INFLUENCE ||
-            mirror.influences.partner[desc.index] >= 0) {
+            std::any_of(hand.begin(), hand.end(), [&](int influence) {
+                return mirror.influences.partner[size_t(influence)] >= 0;
+            })) {
             return mirror.why;
         }
-        return source.influenceNames[desc.index] +
-               " has no joint across from it";
+        return hand.size() == 1 ? source.influenceNames[size_t(hand[0])] +
+                                      " has no joint across from it"
+                                : "none of the joints has one across from it";
     }
 
     // Whether a rig has the points elsewhere than the stage. A float's trip
@@ -396,6 +515,7 @@ struct ovrig_sculpt {
         const float *const xyz =
             reinterpret_cast<const float *>(change.points.data());
         outValues.assign(xyz, xyz + 3 * change.points.size());
+        TellOwed();
         return Answer();
     }
     ovrig_sculpt_change_t Tell(const rigExec::RigExecWeightChange &change)
@@ -405,13 +525,13 @@ struct ovrig_sculpt {
         for (size_t i = 0; i < outIndices.size(); ++i) {
             const size_t p = outIndices[i];
             if (overTable) {
-                field[p] = table.Weight(p, int(desc.index));
+                field[p] = Together(p);
             }
             outValues[i] = field[p];
         }
         if (desc.target == OVRIG_SCULPT_INFLUENCE && !overTable) {
             // The table goes along, its other weights as they are.
-            rigExec::RigExecSetSkinWeights(&table, int(desc.index),
+            rigExec::RigExecSetSkinWeights(&table, hand.front(),
                                            change.indices.data(),
                                            outValues.data(), outValues.size(),
                                            true, false, nullptr);
@@ -466,10 +586,19 @@ OpenSculpt(const ovrig_sculpt_desc_t &desc, SculptSource source)
 {
     auto sculpt = std::make_unique<ovrig_sculpt>();
     sculpt->desc = desc;
+    sculpt->desc.samples = nullptr;
+    sculpt->desc.influences = nullptr;
+    if (desc.target == OVRIG_SCULPT_SHAPE) {
+        sculpt->shapes.assign(desc.samples, desc.samples + desc.count);
+        sculpt->desc.samples = sculpt->shapes.data();
+    } else if (desc.target == OVRIG_SCULPT_INFLUENCE) {
+        sculpt->Aim(desc.influences, desc.count);
+    }
     sculpt->source = std::move(source);
     if (sculpt->source.pose) {
         sculpt->standing = std::make_shared<Standing>();
         sculpt->standing->pose = sculpt->source.pose;
+        sculpt->standing->ids = sculpt->shapes;
         sculpt->standing->count = sculpt->source.shown.size();
     }
     // Ownership passes to the caller until ovrig_sculpt_close.
@@ -548,6 +677,9 @@ SyncSculpt(ovrig_sculpt_t *sculpt, SculptSource source, uint32_t *out_changed)
     if (!influence && values) {
         sculpt->TakeValues();
     }
+    sculpt->own.clear();
+    sculpt->ownStale = false;
+    sculpt->scaled.clear();
     sculpt->Place();
     if (sculpt->OfPoints()) {
         sculpt->deformed = sculpt->Deforms();
@@ -594,6 +726,48 @@ NeedStroke(const ovrig_sculpt_t *sculpt, bool given, const char *call)
         return SceneFail(OVRIG_NOT_FOUND, std::string(call) + ": no stroke");
     }
     return OVRIG_OK;
+}
+
+ovrig_status_t
+NeedSkin(const ovrig_sculpt_t *sculpt, bool given, const char *call)
+{
+    if (const ovrig_status_t s = NeedReady(sculpt, given, call)) {
+        return s;
+    }
+    if (sculpt->desc.target != OVRIG_SCULPT_INFLUENCE) {
+        return SceneFail(OVRIG_UNAVAILABLE,
+                         std::string(call) + ": it is of no skin");
+    }
+    return OVRIG_OK;
+}
+
+ovrig_status_t
+NeedInfluences(const ovrig_sculpt_t &sculpt, const uint32_t *influences,
+               uint32_t count, const char *call)
+{
+    for (uint32_t i = 0; i < count; ++i) {
+        if (influences[i] >= uint32_t(sculpt.table.influenceCount)) {
+            return SceneFail(OVRIG_NOT_FOUND, std::string(call) +
+                                                  ": no influence " +
+                                                  std::to_string(influences[i]));
+        }
+    }
+    return OVRIG_OK;
+}
+
+void
+TellShares(ovrig_sculpt_t *sculpt,
+           const std::vector<rigExec::RigExecInfluenceShare> &shares,
+           const ovrig_skin_share_t **out_shares, uint32_t *out_count)
+{
+    sculpt->shares.clear();
+    for (const rigExec::RigExecInfluenceShare &share : shares) {
+        sculpt->shares.push_back({uint32_t(share.influence),
+                                  uint32_t(share.points), share.mean,
+                                  share.most});
+    }
+    *out_shares = sculpt->shares.data();
+    *out_count = uint32_t(sculpt->shares.size());
 }
 
 } // namespace
@@ -763,6 +937,23 @@ ovrig_standing_find(ovrig_standing_t *standing)
         return refuse("the rig gives the mesh other points");
     }
     found.measured = sample.Measured();
+    const SdfPathVector &all = sample.Samples(), &taken = sample.Taken();
+    found.refused = sample.Refused();
+    found.parts.assign(all.size(), 0.0f);
+    for (size_t i = 0; i < all.size() && i < found.ids.size(); ++i) {
+        const size_t at = size_t(
+            std::find(taken.begin(), taken.end(), all[i]) - taken.begin());
+        if (at < found.measured.shares.size()) {
+            found.parts[i] = found.measured.shares[at];
+        }
+        for (const auto &[path, reason] : found.refused) {
+            if (path == all[i]) {
+                found.refusals.push_back(
+                    {found.ids[i], {reason.data(), reason.size()}});
+                break;
+            }
+        }
+    }
     found.state.store(OVRIG_SCULPT_READY, std::memory_order_release);
     return OVRIG_OK;
 }
@@ -787,13 +978,18 @@ ovrig_sculpt_pose(const ovrig_sculpt_t *sculpt, ovrig_sculpt_pose_t *out_pose)
     default:
         break;
     }
-    const rigExec::RigExecPosedMeasure &measured = sculpt->standing->measured;
+    const ovrig::Standing &found = *sculpt->standing;
+    const rigExec::RigExecPosedMeasure &measured = found.measured;
     *out_pose = {};
     out_pose->effect = measured.effect;
     out_pose->singular_count = uint32_t(measured.singular.size());
     out_pose->singular = AsIndices(measured.singular.data());
     out_pose->limited = AsIndices(measured.limited.data());
     out_pose->limited_count = uint32_t(measured.limited.size());
+    out_pose->part_count = uint32_t(found.parts.size());
+    out_pose->parts = found.parts.data();
+    out_pose->refused = found.refusals.data();
+    out_pose->refused_count = uint32_t(found.refusals.size());
     out_pose->seconds = measured.seconds;
     return OVRIG_OK;
 }
@@ -820,13 +1016,9 @@ ovrig_sculpt_values(ovrig_sculpt_t *sculpt, const float **out_values,
 ovrig_status_t
 ovrig_sculpt_skin(const ovrig_sculpt_t *sculpt, ovrig_skin_rows_t *out_rows)
 {
-    const char *const call = "ovrig_sculpt_skin";
-    if (const ovrig_status_t s = NeedReady(sculpt, out_rows, call)) {
+    if (const ovrig_status_t s =
+            NeedSkin(sculpt, out_rows, "ovrig_sculpt_skin")) {
         return s;
-    }
-    if (sculpt->desc.target != OVRIG_SCULPT_INFLUENCE) {
-        return SceneFail(OVRIG_UNAVAILABLE,
-                         std::string(call) + ": it is of no skin");
     }
     const rigExec::RigExecSkinTable &table = sculpt->table;
     *out_rows = {uint32_t(table.PointCount()), uint32_t(table.elementSize),
@@ -835,29 +1027,73 @@ ovrig_sculpt_skin(const ovrig_sculpt_t *sculpt, ovrig_skin_rows_t *out_rows)
 }
 
 ovrig_status_t
-ovrig_sculpt_aim(ovrig_sculpt_t *sculpt, uint32_t influence)
+ovrig_sculpt_aim(ovrig_sculpt_t *sculpt, const uint32_t *influences,
+                 uint32_t count)
 {
     const char *const call = "ovrig_sculpt_aim";
-    if (const ovrig_status_t s = NeedReady(sculpt, true, call)) {
+    if (const ovrig_status_t s = NeedSkin(sculpt, influences && count, call)) {
         return s;
     }
     if (sculpt->Stroking()) {
         return SceneFail(OVRIG_PENDING,
                          std::string(call) + ": a stroke is under way");
     }
-    if (sculpt->desc.target != OVRIG_SCULPT_INFLUENCE) {
-        return SceneFail(OVRIG_UNAVAILABLE,
-                         std::string(call) + ": it is of no skin");
+    if (const ovrig_status_t s =
+            NeedInfluences(*sculpt, influences, count, call)) {
+        return s;
     }
-    if (influence >= uint32_t(sculpt->table.influenceCount)) {
-        return SceneFail(OVRIG_NOT_FOUND, std::string(call) +
-                                              ": no influence " +
-                                              std::to_string(influence));
+    if (count != sculpt->hand.size() ||
+        !std::equal(influences, influences + count,
+                    AsIndices(sculpt->hand.data()))) {
+        sculpt->Aim(influences, count);
+        sculpt->TakeInfluences();
     }
-    if (influence != sculpt->desc.index) {
-        sculpt->desc.index = influence;
-        sculpt->TakeInfluence();
+    return OVRIG_OK;
+}
+
+ovrig_status_t
+ovrig_sculpt_shares(ovrig_sculpt_t *sculpt, const uint32_t *points,
+                    uint32_t count, const ovrig_skin_share_t **out_shares,
+                    uint32_t *out_count)
+{
+    if (const ovrig_status_t s =
+            NeedSkin(sculpt, out_shares && out_count && (!count || points),
+                     "ovrig_sculpt_shares")) {
+        return s;
     }
+    std::vector<int> all;
+    if (!count) {
+        all.resize(sculpt->table.PointCount());
+        std::iota(all.begin(), all.end(), 0);
+    }
+    TellShares(sculpt,
+               rigExec::RigExecInfluencesAt(
+                   sculpt->table,
+                   count ? reinterpret_cast<const int *>(points) : all.data(),
+                   count ? count : all.size()),
+               out_shares, out_count);
+    return OVRIG_OK;
+}
+
+ovrig_status_t
+ovrig_sculpt_neighbours(ovrig_sculpt_t *sculpt, const uint32_t *influences,
+                        uint32_t count, float least,
+                        const ovrig_skin_share_t **out_shares,
+                        uint32_t *out_count)
+{
+    const char *const call = "ovrig_sculpt_neighbours";
+    if (const ovrig_status_t s = NeedSkin(
+            sculpt, out_shares && out_count && influences && count, call)) {
+        return s;
+    }
+    if (const ovrig_status_t s =
+            NeedInfluences(*sculpt, influences, count, call)) {
+        return s;
+    }
+    TellShares(sculpt,
+               rigExec::RigExecInfluencesBeside(
+                   sculpt->table, {influences, influences + count}, least),
+               out_shares, out_count);
     return OVRIG_OK;
 }
 
@@ -1018,8 +1254,15 @@ ovrig_sculpt_mirror(ovrig_sculpt_t *sculpt, uint32_t mirror,
     out_mirror->paired = uint32_t(across.map->partner.size()) -
                          out_mirror->seam - out_mirror->unmatched;
     if (sculpt->desc.target == OVRIG_SCULPT_INFLUENCE) {
-        out_mirror->influence =
-            uint32_t(across.influences.partner[sculpt->desc.index]);
+        sculpt->partners.clear();
+        for (const int influence : sculpt->hand) {
+            const int partner = across.influences.partner[size_t(influence)];
+            if (partner >= 0) {
+                sculpt->partners.push_back(uint32_t(partner));
+            }
+        }
+        out_mirror->influences = sculpt->partners.data();
+        out_mirror->influence_count = uint32_t(sculpt->partners.size());
     }
     return OVRIG_OK;
 }
@@ -1089,9 +1332,25 @@ ovrig_sculpt_begin(ovrig_sculpt_t *sculpt, const ovrig_brush_t *brush)
         if (!sculpt->source.base.empty()) {
             reads.base = AsKernel(sculpt->source.base);
         }
-        return sculpt->points.Begin(sculpt->surface.get(), with, reads, &why)
-                   ? OVRIG_OK
-                   : refuse(why);
+        const bool overOwn =
+            sculpt->Several() && brush->kind >= OVRIG_BRUSH_ERASE_DELTA;
+        if (overOwn) {
+            if (sculpt->ownStale) {
+                return SceneFail(OVRIG_PENDING,
+                                 std::string(call) +
+                                     ": the last stroke has yet to land");
+            }
+            sculpt->TakeOwn();
+            for (const std::vector<RrVec3f> &own : sculpt->own) {
+                reads.own.push_back(own.data());
+            }
+        }
+        sculpt->PutBack();
+        if (!sculpt->points.Begin(sculpt->surface.get(), with, reads, &why)) {
+            return refuse(why);
+        }
+        sculpt->overOwn = overOwn;
+        return OVRIG_OK;
     }
     if (brush->kind < OVRIG_BRUSH_ADD || brush->kind > OVRIG_BRUSH_GRADIENT) {
         return refuse("not a brush of weights");
@@ -1119,9 +1378,13 @@ ovrig_sculpt_begin(ovrig_sculpt_t *sculpt, const ovrig_brush_t *brush)
             }
             locked[brush->locked[i]] = 1;
         }
-        if (!overTable && locked[sculpt->desc.index]) {
+        if (!overTable && locked[size_t(sculpt->hand.front())]) {
             return refuse("the influence is locked");
         }
+    }
+    if (influence && !overTable && sculpt->hand.size() > 1) {
+        return refuse("several joints share what a stroke gives them, which "
+                      "needs whole rows");
     }
     if (influence) {
         sculpt->table.locked = std::move(locked);
@@ -1132,7 +1395,7 @@ ovrig_sculpt_begin(ovrig_sculpt_t *sculpt, const ovrig_brush_t *brush)
     if (across) {
         reads.mirror = across->map;
         if (influence) {
-            const int index = int(sculpt->desc.index);
+            const int index = sculpt->hand.front();
             if (!overTable && across->influences.partner[size_t(index)] != index) {
                 return refuse("another joint's weights go with the mirror, "
                               "which needs whole rows");
@@ -1143,7 +1406,7 @@ ovrig_sculpt_begin(ovrig_sculpt_t *sculpt, const ovrig_brush_t *brush)
     const bool began =
         overTable
             ? sculpt->weights.Begin(sculpt->surface.get(), &sculpt->table,
-                                    int(sculpt->desc.index), with, reads, &why)
+                                    sculpt->hand, with, reads, &why)
             : sculpt->weights.Begin(sculpt->surface.get(),
                                     sculpt->field.data(), with, reads, &why);
     if (!began) {
@@ -1199,6 +1462,7 @@ ovrig_sculpt_end(ovrig_sculpt_t *sculpt, ovrig_stroke_t *out_stroke,
     sculpt->outAfter.clear();
     ovrig_stroke_t rows{};
     rigExec::RigExecStrokeReport report;
+    size_t count = 0; // of the stroke's points, at the front of the change's
     if (sculpt->OfPoints()) {
         const rigExec::RigExecSculptDeltas moved = sculpt->points.End();
         report = sculpt->points.Report();
@@ -1228,6 +1492,14 @@ ovrig_sculpt_end(ovrig_sculpt_t *sculpt, ovrig_stroke_t *out_stroke,
             sculpt->authored[p] = to[i];
             sculpt->rested[p] = now[p];
         }
+        if (sculpt->overOwn) {
+            sculpt->TellOwn(&rows);
+        } else {
+            sculpt->ownStale =
+                sculpt->ownStale || (sculpt->Several() && !to.empty());
+        }
+        count = sculpt->outIndices.size();
+        sculpt->TellOwed();
         change = sculpt->Answer();
     } else {
         const rigExec::RigExecWeightChange done = sculpt->weights.End();
@@ -1239,8 +1511,10 @@ ovrig_sculpt_end(ovrig_sculpt_t *sculpt, ovrig_stroke_t *out_stroke,
             if (sculpt->overTable) {
                 was = 0.0f;
                 for (size_t k = i * size; k < (i + 1) * size; ++k) {
-                    if (done.oldSkinIndices[k] == int(sculpt->desc.index) &&
-                        done.oldWeights[k] > 0.0f) {
+                    if (done.oldWeights[k] > 0.0f &&
+                        std::find(sculpt->hand.begin(), sculpt->hand.end(),
+                                  done.oldSkinIndices[k]) !=
+                            sculpt->hand.end()) {
                         was += done.oldWeights[k];
                     }
                 }
@@ -1248,6 +1522,7 @@ ovrig_sculpt_end(ovrig_sculpt_t *sculpt, ovrig_stroke_t *out_stroke,
             sculpt->outBefore.push_back(was);
         }
         change = sculpt->Tell(done);
+        count = sculpt->outIndices.size();
         sculpt->outAfter = sculpt->outValues;
         sculpt->strayed = sculpt->strayed || !done.indices.empty();
         if (sculpt->overTable) {
@@ -1267,7 +1542,7 @@ ovrig_sculpt_end(ovrig_sculpt_t *sculpt, ovrig_stroke_t *out_stroke,
     out_stroke->indices = sculpt->outIndices.data();
     out_stroke->before = sculpt->outBefore.data();
     out_stroke->after = sculpt->outAfter.data();
-    out_stroke->count = uint32_t(sculpt->outIndices.size());
+    out_stroke->count = uint32_t(count);
     out_stroke->normalise = sculpt->normalise;
     out_stroke->dabs = uint32_t(report.dabs);
     out_stroke->reached = uint32_t(report.reached);
@@ -1303,7 +1578,8 @@ ovrig_sculpt_hold(ovrig_sculpt_t *sculpt, const uint32_t *points,
             sculpt, out_change && (!count || (points && values)), call)) {
         return s;
     }
-    if (!sculpt->OfPoints() || sculpt->Stroking()) {
+    if (!sculpt->OfPoints() || sculpt->Stroking() ||
+        !sculpt->scaled.empty()) {
         return SceneFail(OVRIG_INVALID_ARGUMENT,
                          std::string(call) + ": no points free to hold");
     }
@@ -1372,6 +1648,70 @@ ovrig_sculpt_keep(ovrig_sculpt_t *sculpt)
     sculpt->held.clear();
     sculpt->heldFrom.clear();
     sculpt->heldTo.clear();
+    return OVRIG_OK;
+}
+
+ovrig_status_t
+ovrig_sculpt_scaled(ovrig_sculpt_t *sculpt, float factor,
+                    ovrig_sculpt_change_t *out_change)
+{
+    const char *const call = "ovrig_sculpt_scaled";
+    if (const ovrig_status_t s = NeedReady(sculpt, out_change, call)) {
+        return s;
+    }
+    if (!sculpt->standing) {
+        return SceneFail(OVRIG_UNAVAILABLE,
+                         std::string(call) + ": it is of no shape");
+    }
+    if (sculpt->Stroking() || !sculpt->held.empty() ||
+        !std::isfinite(factor)) {
+        return SceneFail(OVRIG_INVALID_ARGUMENT,
+                         std::string(call) + ": no such factor, or a stroke "
+                                             "is under way");
+    }
+    ovrig_sculpt_pose_t pose;
+    if (const ovrig_status_t s = ovrig_sculpt_pose(sculpt, &pose)) {
+        return s;
+    }
+    std::vector<GfVec3f> to;
+    if (factor != 1.0f) {
+        const ovrig::LayerLock lock(std::try_to_lock);
+        if (!lock) {
+            return SceneFail(OVRIG_PENDING,
+                             std::string(call) + ": the layers are in use");
+        }
+        std::string why;
+        const ovrig::SculptPose &in = *sculpt->source.pose;
+        if (!in.sample->Stand(in.pose, &why) ||
+            !in.sample->Scaled(factor, &to, &why)) {
+            return SceneFail(OVRIG_UNAVAILABLE, std::string(call) + ": " + why);
+        }
+        if (to.size() != sculpt->rested.size()) {
+            return SceneFail(OVRIG_UNAVAILABLE,
+                             std::string(call) +
+                                 ": the rig gives the mesh other points");
+        }
+    }
+    const RrVec3f *const now = sculpt->surface->Points();
+    std::vector<int> which;
+    std::vector<RrVec3f> where;
+    sculpt->scaled.clear();
+    for (size_t p = 0; p < sculpt->rested.size(); ++p) {
+        const RrVec3f at =
+            to.empty() ? sculpt->rested[p]
+                       : RrVec3f(to[p][0], to[p][1], to[p][2]);
+        if (at != sculpt->rested[p]) {
+            sculpt->scaled.push_back(int(p));
+        }
+        if (at != now[p]) {
+            which.push_back(int(p));
+            where.push_back(at);
+        }
+    }
+    sculpt->outIndices.clear();
+    sculpt->outValues.clear();
+    sculpt->Move(which, where);
+    *out_change = sculpt->Answer();
     return OVRIG_OK;
 }
 
