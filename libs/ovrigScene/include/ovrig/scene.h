@@ -616,7 +616,9 @@ typedef struct ovrig_guide_line {
  * _pose_interpolators, _interpolator_poses, _pose_readers, _deformers,
  * _pickers, _limbs and _space_switches at one time.
  * ovrig_scene_wires_stamp is the same for ovrig_scene_guide_lines alone, and
- * stays what it is after edits and compiles that are nothing to a wire. */
+ * stays what it is after edits and compiles that are nothing to a wire. Where
+ * the lines last asked for vary over time it is another at every time, and
+ * otherwise the same at all of them. */
 OVRIG_API ovrig_status_t ovrig_scene_wires_stamp(ovrig_scene_t *scene,
                                                  uint64_t *out_stamp);
 OVRIG_API ovrig_status_t ovrig_scene_layout_stamp(ovrig_scene_t *scene,
