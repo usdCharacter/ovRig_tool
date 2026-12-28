@@ -542,12 +542,15 @@ fn shapes_turned_off_are_off_in_the_frame_of_the_press_until_the_rig_is_compiled
     let mut r = three();
     let done = compiling(&mut r);
     r.command("studio.shape.off");
+    r.draw();
+    assert!(r.said().contains("Turned_off_3_shapes"), "{}", r.said());
+    assert!(r.session.outbox.is_empty(), "said first");
+    r.draw();
     assert!(
         r.scene.overriding(),
         "seen without them before it is written"
     );
     assert!(r.session.outbox[0].release);
-    assert!(r.said().contains("Turned_off_3_shapes"), "{}", r.said());
     land_behind(&mut r);
     assert!(r.scene.compiling());
     let mesh = r.scene.path_id("/Model/Body").unwrap();
@@ -575,4 +578,26 @@ fn a_stroke_stays_in_front_of_a_pose_from_before_it() {
     r.frame();
     r.frame();
     assert!(shown(&r).is_none());
+}
+
+#[test]
+fn an_undo_is_named_in_the_frame_it_is_asked_for_and_comes_after_a_turning_off() {
+    let mut r = three();
+    r.command("studio.shape.off");
+    let (mut ctx, tool) = r.ctx();
+    tool.settle(&mut ctx).unwrap();
+    assert_eq!(
+        r.session.outbox.len(),
+        1,
+        "it does not wait for a frame now"
+    );
+    r.session.undo();
+    r.draw();
+    let said = r.said();
+    assert!(said.contains("Undo:_Turn_off_3_shapes"), "{said}");
+    r.frame();
+    r.session.redo();
+    r.draw();
+    let said = r.said();
+    assert!(said.contains("Redo:_Turn_off_3_shapes"), "{said}");
 }

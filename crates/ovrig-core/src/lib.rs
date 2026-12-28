@@ -1099,6 +1099,34 @@ impl Session {
         self.turning_back || self.outbox.iter().any(|commit| commit.step.turns_back())
     }
 
+    /// The undo or redo asked for last, while it waits, and the label of what
+    /// it takes back or puts back where that is known: it is not while other
+    /// steps are with the thread that writes them.
+    pub fn turning(&self) -> Option<(&Step, Option<&str>)> {
+        let last = self.outbox.iter().rposition(|c| c.step.turns_back())?;
+        let mut done: Vec<&str> = self.history.done.iter().map(String::as_str).collect();
+        let mut undone: Vec<&str> = self.history.undone.iter().map(String::as_str).collect();
+        let mut label = None;
+        for commit in &self.outbox[..=last] {
+            match commit.step {
+                Step::Undo => {
+                    label = done.pop();
+                    undone.extend(label);
+                }
+                Step::Redo => {
+                    label = undone.pop();
+                    done.extend(label);
+                }
+                Step::Edit => {
+                    done.push(&commit.transaction.label);
+                    undone.clear();
+                }
+                Step::Switch(_) => {}
+            }
+        }
+        Some((&self.outbox[last].step, label.filter(|_| !self.landing)))
+    }
+
     /// The scene took a step or refused it: a switch is no longer on its way.
     pub fn over(&mut self, step: &Step) {
         if let Step::Switch(switch) = step {
