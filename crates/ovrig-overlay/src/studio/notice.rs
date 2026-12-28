@@ -1,4 +1,5 @@
-//! The notice: why a stroke cannot be drawn, and what would let it.
+//! The notice: why a stroke cannot be drawn, and what would let it, or what
+//! was done, and the way back.
 
 use super::{middle, Answer, Hold, Stage, Touch};
 use crate::ink::{Ink, GOING};
@@ -9,6 +10,8 @@ use ovrig_types::{font, Rect, Vec2};
 /// How long a notice stands, and how much of that it fades for.
 const STANDS: f32 = 4.0;
 const FADES: f32 = 0.33;
+/// How long one that offers to undo stands.
+const UNDOES: f32 = 7.0;
 /// A button: where a finger lands, 2 pixels more than is drawn above and
 /// under it.
 const BUTTON: (f32, f32) = (150.0, 44.0);
@@ -23,17 +26,18 @@ pub enum Fix {
     GoToPose,
     /// Hold the shape on where the rig is.
     HoldOn,
+    /// Take back what was just done.
+    Undo,
 }
 
-impl Fix {
-    const ALL: [Fix; 2] = [Fix::HoldOn, Fix::GoToPose];
-}
+/// The ways to a shape that is not on.
+const POSE: &[Fix] = &[Fix::HoldOn, Fix::GoToPose];
 
 /// Why something cannot be done, said at the top of the pane.
 #[derive(Clone, Debug, Default)]
 pub struct Notice {
     why: String,
-    fixes: bool,
+    fixes: &'static [Fix],
     left: f32,
     hold: Option<Hold<Fix>>,
 }
@@ -44,9 +48,21 @@ impl Notice {
     pub fn say(&mut self, why: &str, fixes: bool) {
         self.why.clear();
         self.why.push_str(why);
-        self.fixes = fixes;
+        self.fixes = if fixes { POSE } else { &[] };
         self.left = STANDS;
         self.hold = None;
+    }
+
+    /// Says what was done, with a button that takes it back.
+    pub fn did(&mut self, what: &str) {
+        self.say(what, false);
+        self.fixes = &[Fix::Undo];
+        self.left = UNDOES;
+    }
+
+    /// Whether what it says can be taken back with its button.
+    pub fn undoes(&self) -> bool {
+        self.left > 0.0 && self.fixes == [Fix::Undo]
     }
 
     /// Says what is being done, until it is and the notice is taken down.
@@ -97,6 +113,7 @@ impl Notice {
         let x = match fix {
             Fix::HoldOn => x - 4.0 - BUTTON.0,
             Fix::GoToPose => x + 4.0,
+            Fix::Undo => x - BUTTON.0 * 0.5,
         };
         let more = if self.lines(stage).1.is_some() {
             LINE
@@ -108,19 +125,18 @@ impl Notice {
 
     /// Where its buttons are, while it has any.
     pub fn places(&self, stage: &Stage) -> Vec<Rect> {
-        let there = self.fixes && self.left > 0.0;
-        let fixes = Fix::ALL.iter().filter(|_| there);
+        let there = self.left > 0.0;
+        let fixes = self.fixes.iter().filter(|_| there);
         fixes.map(|fix| self.place(*fix, stage)).collect()
     }
 
     /// The button at a place.
     pub fn hit(&self, at: Vec2, stage: &Stage) -> Option<Fix> {
-        if !self.fixes || self.left <= 0.0 || !stage.reachable() {
+        if self.left <= 0.0 || !stage.reachable() {
             return None;
         }
-        Fix::ALL
-            .into_iter()
-            .find(|fix| self.place(*fix, stage).contains(at))
+        let mut fixes = self.fixes.iter().copied();
+        fixes.find(|fix| self.place(*fix, stage).contains(at))
     }
 
     /// A contact landed.
@@ -206,7 +222,7 @@ impl Notice {
         let plate = self.plate(stage);
         let x = plate.min.x;
         pen.dark_glass(plate, 18.0);
-        let dot = if self.left.is_finite() {
+        let dot = if self.left.is_finite() && !self.undoes() {
             GOING
         } else {
             theme::ACTIVE
@@ -217,17 +233,15 @@ impl Notice {
             let at = Vec2::new(x + 30.0, plate.min.y + 18.0 + n as f32 * LINE);
             pen.text_at(at, 14.0, theme::TEXT, line);
         }
-        if !self.fixes {
-            return;
-        }
-        for fix in Fix::ALL {
+        for fix in self.fixes.iter().copied() {
             let at = self.place(fix, stage);
             let at = Rect::from_xywh(at.min.x, at.min.y + 2.0, at.width(), 40.0);
             let (icon, word) = match fix {
                 Fix::HoldOn => (Icon::HoldOn, "Hold it on"),
                 Fix::GoToPose => (Icon::GoToPose, "Go to pose"),
+                Fix::Undo => (Icon::Undo, "Undo"),
             };
-            if fix == Fix::GoToPose {
+            if fix != Fix::HoldOn {
                 pen.lit_glass(at, 20.0);
             } else {
                 pen.dark_glass(at, 20.0);
@@ -266,7 +280,7 @@ mod tests {
     #[test]
     fn a_button_does_what_it_says_once_and_a_cancelled_or_slipped_touch_nothing() {
         for stage in stages() {
-            for fix in Fix::ALL {
+            for &fix in POSE {
                 let mut notice = said(WHY, true);
                 let place = notice.place(fix, &stage);
                 assert!(place.width() >= 44.0 && place.height() >= 44.0);

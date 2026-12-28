@@ -8,7 +8,9 @@
 //! What a drag means goes by where it begins and what it is made with. On
 //! the skin the pen, the left button and, until a pen has been seen, one
 //! finger draw; anywhere else, and with a finger after that, a drag turns
-//! the camera. With Pick on, a drag or a tap on the skin chooses the joint.
+//! the camera. With Pick on, a drag or a tap on the skin chooses joints
+//! ([`many`]). What is in hand can be several, and whatever works on one works
+//! on them all.
 //! What a stroke does is fixed as it begins, so a button let go of or a palm
 //! the platform takes away changes nothing about it.
 //!
@@ -23,6 +25,7 @@
 mod brush;
 mod contours;
 mod look;
+mod many;
 pub mod paint;
 mod pen;
 mod pin;
@@ -31,16 +34,18 @@ mod ruler;
 pub mod sculpt;
 mod wiggle;
 
+use crate::lasso;
 use crate::mesh_in_hand::takes_over;
 use crate::{Tool, ToolContext, ToolInfo};
 use brush::{pressed, Hold, Kind, Meaning, Task};
 use contours::Contours;
 use look::Dot;
+use many::Gather;
 use ovrig_core::{Command, SelectMode, Session, Transaction};
 use ovrig_input::{Gesture, StrokePoint, TextInput};
 use ovrig_overlay::icons::Icon;
 use ovrig_overlay::studio::{
-    bead, card, strip, Answer, Bead, BeadEvent, BrushRing, CardRow, Change, Dock, Fix, Hand,
+    bead, card, strip, Answer, Bead, BeadEvent, BrushRing, CardRow, Change, Dock, Fix, Group, Hand,
     JointStrip, Notice, RingState, ShapeStrip, Slot, Stage, Strip, StripEvent, StripState, Subject,
     Tone, Touch, View, Wait,
 };
@@ -115,6 +120,9 @@ const CHANGED: f32 = 0.1;
 /// Offsets shorter than this, in the mesh's units, are tiny.
 const TINY: f32 = 1e-4;
 
+/// What has no colour of its own.
+const GREY: Rgba = Rgba::new(0.5, 0.5, 0.5, 1.0);
+
 /// The most points marked as ones a shape cannot take along.
 const STUCK: usize = 200;
 
@@ -151,13 +159,17 @@ struct Aimed {
 enum Drag {
     Stroke(PointerDevice, Meaning),
     Pick(PointerDevice),
+    Lasso(PointerDevice),
     Orbit(PointerDevice, Vec2),
 }
 
 impl Drag {
     fn device(self) -> PointerDevice {
         match self {
-            Drag::Stroke(device, _) | Drag::Pick(device) | Drag::Orbit(device, _) => device,
+            Drag::Stroke(device, _)
+            | Drag::Pick(device)
+            | Drag::Lasso(device)
+            | Drag::Orbit(device, _) => device,
         }
     }
 }
@@ -257,6 +269,7 @@ impl Work {
                 before,
                 held: sculpt.held,
                 scrub: road.scrubber().filter(|_| !sculpt.held),
+                group: shape_group(sculpt),
             }),
         };
         StripState {
@@ -264,6 +277,7 @@ impl Work {
             mirror,
             refused: self.refused(),
             waits: false,
+            list: false,
         }
     }
 
@@ -303,12 +317,12 @@ struct Making {
 }
 
 /// What was put away, to be taken up again.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum Last {
-    /// A skin on a mesh, and the joint.
-    Skin(PathId, PathId, usize),
-    /// A mesh, or a shape of it.
-    Mesh(PathId, Option<PathId>),
+    /// A skin on a mesh, and the joints.
+    Skin(PathId, PathId, Vec<usize>),
+    /// A mesh, or shapes of it.
+    Mesh(PathId, Vec<PathId>),
 }
 
 /// The tool.
@@ -354,6 +368,10 @@ struct Studio {
     dots: Vec<Dot>,
     /// The dot just reached, swelling.
     swell: f32,
+    /// Joints being gathered.
+    gather: Gather,
+    /// The joints whose weights are kept as they are, whatever brush is out.
+    locks: Vec<PathId>,
     last: Option<Last>,
     /// The way to the shape's pose.
     road: Road,
@@ -499,21 +517,62 @@ fn view_word(view: View) -> &'static str {
     }
 }
 
+/// The shapes in hand, when there are several.
+fn shape_group(sculpt: &Sculpt) -> Option<Group<'_>> {
+    if sculpt.names.len() < 2 {
+        return None;
+    }
+    let mut weights = [0.0; 3];
+    for (to, of) in weights.iter_mut().zip(sculpt.shapes()) {
+        *to = of.shape.weight;
+    }
+    Some(Group {
+        names: &sculpt.names,
+        hues: [GREY; 3],
+        weights,
+    })
+}
+
+/// The joints in hand, when there are several.
+fn joint_group(paint: &Paint) -> Option<Group<'_>> {
+    if paint.names.len() < 2 {
+        return None;
+    }
+    let mut hues = [GREY; 3];
+    for (to, joint) in hues.iter_mut().zip(paint.hand()) {
+        *to = paint.joints.get(joint).map_or(GREY, |j| j.hue);
+    }
+    Some(Group {
+        names: &paint.names,
+        hues,
+        weights: [0.0; 3],
+    })
+}
+
 /// What the strip says of a skin in hand.
 fn joint_strip(paint: &Paint, picking: bool, view: View) -> Subject<'_> {
-    let shown = paint.lit.filter(|_| picking).unwrap_or(paint.joint);
+    let group = joint_group(paint);
+    let locks = paint.locks();
+    // One under a hand that is choosing is what it would be about.
+    let hover = paint.lit.filter(|_| picking && group.is_none());
+    let shown = hover.unwrap_or(paint.joint);
     let joint = paint.joints.get(shown);
     Subject::Joint(JointStrip {
         name: joint.map_or("", |j| j.name()),
-        hue: joint.map_or(Rgba::new(0.5, 0.5, 0.5, 1.0), |j| j.hue),
+        hue: joint.map_or(GREY, |j| j.hue),
         points: paint.count,
         partner: paint
             .partner
             .and_then(|j| paint.joints.get(j))
             .map(|j| j.name()),
-        locked: joint.is_some_and(|j| j.locked),
+        locked: match group {
+            Some(group) => locks == group.names.len(),
+            None => joint.is_some_and(|j| j.locked),
+        },
         picking,
         view,
+        group,
+        locks,
     })
 }
 
@@ -626,12 +685,14 @@ impl Studio {
                     Ok(mover) => mover,
                     Err(why) => return refuse(&why),
                 };
-                let want = match (asked.point, self.last) {
-                    (Some(point), _) => Want::Owner(point),
-                    (None, Some(Last::Skin(last, _, joint))) if last == mover => Want::Joint(joint),
-                    _ => Want::Joint(0),
+                let last = match &self.last {
+                    Some(Last::Skin(last, _, joints)) if *last == mover => joints.clone(),
+                    _ => Vec::new(),
                 };
-                self.hold_skin(ctx, mover, mesh, want);
+                match asked.point {
+                    Some(point) => self.hold_skin(ctx, mover, mesh, Want::Owner(point)),
+                    None => self.hold_again(ctx, mover, mesh, &last),
+                }
             }
             Task::Sculpt => {
                 let shaped = !itself && ctx.scene.shape_mover(mesh).is_some();
@@ -647,7 +708,7 @@ impl Studio {
                 if kind.of_shape() && !shaped {
                     return refuse(NO_SHAPE);
                 }
-                self.hold_mesh(ctx, mesh, shape);
+                self.hold_shapes(ctx, mesh, shape.as_slice());
             }
         }
         self.hold.take(kind);
@@ -670,7 +731,7 @@ impl Studio {
                 }
             }
             _ => {
-                let paint = Paint::open(ctx, mover, mesh, want, view);
+                let paint = Paint::open(ctx, mover, mesh, want, view, &self.locks);
                 self.turn_to(Some(Work::Weights(Box::new(paint))));
                 self.mirror = false;
             }
@@ -678,13 +739,34 @@ impl Studio {
         self.taken(ctx);
     }
 
-    /// Has a mesh's own points in hand, or a shape of it, with the bead and
-    /// the strip.
-    fn hold_mesh(&mut self, ctx: &mut ToolContext<'_>, mesh: PathId, shape: Option<PathId>) {
+    /// Has the joints in hand that were, the first leading.
+    fn hold_again(
+        &mut self,
+        ctx: &mut ToolContext<'_>,
+        mover: PathId,
+        mesh: PathId,
+        joints: &[usize],
+    ) {
+        let lead = joints.first().copied().unwrap_or(0);
+        self.hold_skin(ctx, mover, mesh, Want::Joint(lead));
+        if let Some(paint) = self.paint_mut().filter(|_| joints.len() > 1) {
+            paint.gather(joints);
+        }
+    }
+
+    /// Has a mesh's own points in hand, or shapes of it, with the bead and
+    /// the strip. The first of several leads.
+    fn hold_shapes(&mut self, ctx: &mut ToolContext<'_>, mesh: PathId, shapes: &[PathId]) {
         self.settle_down(ctx);
-        let same = |s: &Sculpt| s.mesh == mesh && s.of.as_ref().map(|of| of.shape.prim) == shape;
-        if !self.sculpt().is_some_and(same) {
-            let sculpt = Sculpt::open(ctx, mesh, shape);
+        let same = |s: &Sculpt| s.mesh == mesh && s.prims() == shapes;
+        let more = |s: &&mut Sculpt| s.mesh == mesh && s.of.is_some() && !shapes.is_empty();
+        if self.sculpt().is_some_and(same) {
+        } else if let Some(sculpt) = self.sculpt_mut().filter(more) {
+            // The same mesh: what is held on stays so, and the mirror.
+            sculpt.gather(ctx, shapes);
+            self.naming = None;
+        } else {
+            let sculpt = Sculpt::open(ctx, mesh, shapes);
             self.turn_to(Some(Work::Sculpt(Box::new(sculpt))));
             self.mirror = false;
         }
@@ -729,8 +811,22 @@ impl Studio {
         if let Some(Work::Sculpt(sculpt)) = &self.work {
             self.left = Some(sculpt.mesh);
         }
+        self.note_locks();
         self.naming = None;
         std::mem::replace(&mut self.work, work)
+    }
+
+    /// Keeps the locks of the skin in hand for when it is again.
+    fn note_locks(&mut self) {
+        let Some(Work::Weights(paint)) = &self.work else {
+            return;
+        };
+        for joint in &paint.joints {
+            self.locks.retain(|prim| *prim != joint.prim);
+            if joint.locked {
+                self.locks.push(joint.prim);
+            }
+        }
     }
 
     /// Has the stage's own points shown again on a mesh that is no longer in
@@ -761,11 +857,11 @@ impl Studio {
         self.contours = Contours::default();
         self.notice.clear();
         self.last = match self.turn_to(None) {
-            Some(Work::Weights(paint)) => Some(Last::Skin(paint.mover, paint.mesh, paint.joint)),
-            Some(Work::Sculpt(sculpt)) => {
-                Some(Last::Mesh(sculpt.mesh, sculpt.of.map(|of| of.shape.prim)))
+            Some(Work::Weights(paint)) => {
+                Some(Last::Skin(paint.mover, paint.mesh, paint.hand().collect()))
             }
-            None => self.last,
+            Some(Work::Sculpt(sculpt)) => Some(Last::Mesh(sculpt.mesh, sculpt.prims())),
+            None => self.last.take(),
         };
         // Another tool that has taken the mesh keeps its colours on it.
         if ctx.session.mesh_panel == INFO.id {
@@ -785,26 +881,20 @@ impl Studio {
         if let Some(paint) = self.paint_mut() {
             paint.light(None);
         }
-        matches!(drag, Some(Drag::Stroke(..) | Drag::Pick(_)))
+        if matches!(drag, Some(Drag::Pick(_) | Drag::Lasso(_))) {
+            self.drop_gather();
+        }
+        matches!(
+            drag,
+            Some(Drag::Stroke(..) | Drag::Pick(_) | Drag::Lasso(_))
+        )
     }
 
     /// Paints another joint. A hand on the strip was on the one before.
     fn choose(&mut self, ctx: &mut ToolContext<'_>, joint: usize) {
         self.leave();
         self.drop_drag(ctx);
-        let stage = self.stage(ctx.view.rect);
-        if let Some(work) = &mut self.work {
-            if !matches!(work, Work::Weights(paint) if paint.joint == joint) {
-                self.wiggle.drop();
-                let state = work.strip((false, false), self.mirror, self.view, &self.road);
-                self.strip.drop_all(&stage, &state);
-            }
-        }
-        if let Some(paint) = self.paint_mut() {
-            paint.choose(joint);
-        }
-        self.notice.clear();
-        self.refused = false;
+        self.hold_joints(ctx, &[joint]);
     }
 
     /// Finds a joint by its path or its name.
@@ -943,7 +1033,7 @@ impl Studio {
             .zip(result.prim)
             .filter(there)
         {
-            self.hold_mesh(ctx, mesh, Some(shape));
+            self.hold_shapes(ctx, mesh, &[shape]);
             if self.hold.kind.task() != Task::Sculpt {
                 self.hold.take(Kind::Grab);
             }
@@ -985,7 +1075,7 @@ impl Studio {
         let Some(now) = self.renamed.iter().rev().filter_map(other).find(there) else {
             return false;
         };
-        self.hold_mesh(ctx, mesh, Some(now));
+        self.hold_shapes(ctx, mesh, &[now]);
         true
     }
 
@@ -1236,6 +1326,7 @@ impl Studio {
             Answer::Missed => {}
             Answer::Did(Fix::HoldOn) => return self.hold_on(true),
             Answer::Did(Fix::GoToPose) => return self.go(To::Pose),
+            Answer::Did(Fix::Undo) => return ctx.session.undo(),
             Answer::Took => return,
         }
         let Some(work) = &self.work else { return };
@@ -1300,18 +1391,13 @@ impl Studio {
 
     fn strip_did(&mut self, ctx: &mut ToolContext<'_>, event: StripEvent) {
         match event {
-            StripEvent::Name(at) if self.shape().is_some() => self.shape_wheel = Some(at),
+            StripEvent::Name(at) => self.shape_wheel = Some(at),
             StripEvent::HoldOn(on) => self.hold_on(on),
-            StripEvent::Name(_) => {
-                let kept = &mut self.hold.kept[Slot::Look as usize];
-                *kept = !*kept;
-            }
+            StripEvent::List(_) => {}
             StripEvent::Wiggle(at) => self.wiggle.set(at, true),
             StripEvent::View(view) => self.view = view,
             StripEvent::Lock(on) => {
-                if let Some(joint) = self.paint().map(|p| p.joint) {
-                    self.lock(joint, on);
-                }
+                self.lock_hand(on);
             }
             StripEvent::Mirror(on) => self.set_mirror(ctx, on),
             StripEvent::NewShape => {
@@ -1372,17 +1458,6 @@ impl Studio {
         if other {
             self.swell = 1.0;
         }
-    }
-
-    /// Chooses the joint under a hand that lets go here.
-    fn pick(&mut self, ctx: &mut ToolContext<'_>, at: Vec2) -> bool {
-        let Some(joint) = self.joint_under(ctx, at) else {
-            return false;
-        };
-        // Held by a button the choice goes on; tapped on, it was for one.
-        self.choose(ctx, joint);
-        self.hold.kept[Slot::Look as usize] = false;
-        true
     }
 
     /// Begins a stroke here. Returns whether the brush was on the skin.
@@ -1696,10 +1771,7 @@ impl Studio {
         if !self.picking() {
             let [reach, firm] = look::rings(ctx.view, hit.position, normal, size);
             let centre = ctx.view.project(hit.position).unwrap_or(at);
-            let locked = self
-                .paint()
-                .and_then(Paint::joint)
-                .is_some_and(|j| j.locked);
+            let locked = self.paint().is_some_and(|p| p.locks() == p.names.len());
             // As long as it says why.
             let refused = self.refused && self.notice.why().is_some();
             let tone = if refused || locked || work.refused().is_some() {
@@ -1733,7 +1805,7 @@ impl Studio {
                     name: it.name(),
                     hue: it.hue,
                     weight: *weight,
-                    painted: *joint == paint.joint,
+                    painted: paint.holds(*joint),
                 })
             })
             .take(3)
@@ -1785,16 +1857,20 @@ impl Studio {
             "shape.select" => {
                 let mesh = self.aimed.mesh.or(self.sculpt().map(|s| s.mesh));
                 let from = std::mem::take(&mut self.aimed).at;
-                let shape = mesh.and_then(|mesh| {
-                    let shapes = shapes_of(ctx, mesh);
-                    let path = ctx.scene.path_id(word).ok();
-                    let named = |s: &&Shape| Some(s.prim) == path || s.name == word;
-                    shapes.iter().find(named).map(|s| (mesh, s.prim))
-                });
-                let Some((mesh, shape)) = shape else {
-                    return Err(Error::new(Status::NotFound, format!("no shape {word}")));
-                };
-                self.hold_mesh(ctx, mesh, Some(shape));
+                let none = |name: &str| Error::new(Status::NotFound, format!("no shape {name}"));
+                let mesh = mesh.ok_or_else(|| none(word))?;
+                let shapes = shapes_of(ctx, mesh);
+                // One, or several of which the first leads.
+                let mut these = Vec::new();
+                for name in word.split_whitespace() {
+                    let path = ctx.scene.path_id(name).ok();
+                    let named = |s: &&Shape| Some(s.prim) == path || s.name == name;
+                    these.push(shapes.iter().find(named).ok_or_else(|| none(name))?.prim);
+                }
+                if these.is_empty() {
+                    return Err(none(word));
+                }
+                self.hold_shapes(ctx, mesh, &these);
                 if self.hold.kind.task() != Task::Sculpt {
                     self.hold.take(Kind::Grab);
                 }
@@ -1835,11 +1911,11 @@ impl Studio {
                 return Ok(true);
             }
             "resume" => {
-                match self.last.filter(|_| !self.open()) {
-                    Some(Last::Skin(mover, mesh, joint)) => {
-                        self.hold_skin(ctx, mover, mesh, Want::Joint(joint));
+                match self.last.clone().filter(|_| !self.open()) {
+                    Some(Last::Skin(mover, mesh, joints)) => {
+                        self.hold_again(ctx, mover, mesh, &joints);
                     }
-                    Some(Last::Mesh(mesh, shape)) => self.hold_mesh(ctx, mesh, shape),
+                    Some(Last::Mesh(mesh, shapes)) => self.hold_shapes(ctx, mesh, &shapes),
                     None => {}
                 }
                 return Ok(true);
@@ -1875,11 +1951,8 @@ impl Studio {
                 self.choose(ctx, joint);
             }
             "lock" if word.is_empty() => {
-                if let Some(joint) = self.paint().map(|p| p.joint) {
-                    let locked = self.paint().and_then(Paint::joint);
-                    let locked = locked.is_some_and(|j| j.locked);
-                    self.lock(joint, !locked);
-                }
+                let all = self.paint().is_some_and(|p| p.locks() == p.names.len());
+                self.lock_hand(!all);
             }
             "lock" => {
                 let joint = self.joint_named(word)?;
@@ -1918,6 +1991,9 @@ impl Studio {
                 self.scrub(ctx, Change::Done(at));
             }
             "close" => self.close(ctx),
+            _ if name.starts_with("gather") => {
+                return self.gathers(ctx, &name["gather".len()..], word);
+            }
             _ => match name.strip_prefix("shape.") {
                 Some(edit) => return self.edit_shape(ctx, edit, word),
                 None => return Ok(false),
@@ -2054,14 +2130,8 @@ impl Studio {
                 self.drop_drag(ctx);
                 if self.draws(*device) {
                     if self.picking() {
-                        if self.joint_under(ctx, at).is_some() {
-                            self.drag = Some(Drag::Pick(*device));
-                            // A button held through this was held.
-                            self.bead.stroke_began();
-                            self.pointer = Some(at);
-                            self.light(ctx, at);
-                            return Ok(true);
-                        }
+                        self.begin_gather(ctx, *device, at);
+                        return Ok(true);
                     } else if self.begin_stroke(ctx, *device, point)? {
                         return Ok(true);
                     }
@@ -2083,10 +2153,7 @@ impl Studio {
                             work.pen_mut().carry(ctx, at, press, point.time);
                         }
                     }
-                    Some(Drag::Pick(_)) => {
-                        self.pointer = Some(at);
-                        self.light(ctx, at);
-                    }
+                    Some(Drag::Pick(_) | Drag::Lasso(_)) => self.carry_gather(ctx, at),
                     Some(Drag::Orbit(device, last)) => {
                         ctx.session.turn = ctx.session.turn + (at - last);
                         self.drag = Some(Drag::Orbit(device, at));
@@ -2100,9 +2167,7 @@ impl Studio {
                 }
                 match self.drag.take() {
                     Some(Drag::Stroke(_, meaning)) => self.end_stroke(ctx, meaning)?,
-                    Some(Drag::Pick(_)) => {
-                        self.pick(ctx, at);
-                    }
+                    Some(Drag::Pick(_) | Drag::Lasso(_)) => self.end_gather(ctx, at),
                     _ => {}
                 }
                 if *device == PointerDevice::Touch {
@@ -2203,6 +2268,12 @@ impl Tool for Studio {
                         .weight(on.weight)
                         .detail(&format!("{:.2}", on.weight)),
                 );
+            }
+            if self.aimed.on.len() > 1 {
+                let paths: Vec<&str> = self.aimed.on.iter().map(|on| on.path.as_str()).collect();
+                let id = format!("studio.shape.select {}", paths.join(" "));
+                let label = format!("Take all {}", paths.len());
+                rows.push(MenuRow::new(&id, &label).with_icon(Icon::List));
             }
             if self.aimed.rigged {
                 let new = MenuRow::new("studio.shape.new", "New shape at this pose");
@@ -2491,8 +2562,14 @@ impl Tool for Studio {
         let view = self.shown_as();
         self.place_dots(ctx);
         let picking = self.picking();
+        if !picking && !matches!(self.drag, Some(Drag::Pick(_) | Drag::Lasso(_))) {
+            // The next touch with Pick on chooses anew.
+            self.gather.under_way = false;
+        }
+        let glow = self.gather.under_way;
         if let Some(paint) = self.paint_mut() {
             paint.show_as(view);
+            paint.light_all(glow);
             if view != View::All || !picking {
                 paint.light(None);
             }
@@ -2549,12 +2626,15 @@ impl Tool for Studio {
             self.contours.draw(ctx, &mut list);
         }
         if let Some(paint) = paint.filter(|_| picking) {
-            look::draw_dots(&mut list, &self.dots, paint.lit, self.swell);
+            look::draw_dots(&mut list, &self.dots, paint, self.swell);
+            self.gather.lasso.draw(&mut list, lasso::Lasso::LAYER);
         }
         self.draw_brush(ctx, &stage, &mut list);
         let lit = paint.and_then(|paint| paint.joints.get(paint.lit?));
         if let (true, Some(at), Some(joint)) = (picking && !self.menu, self.pointer, lit) {
-            look::draw_name(&mut list, stage.pane, at, joint.name(), joint.hue);
+            let count = self.names().len();
+            let many = (self.gather.under_way && count > 1).then_some(count);
+            look::draw_name(&mut list, stage.pane, at, (joint.name(), many), joint.hue);
         }
         self.strip.draw(&mut list, &stage, &state);
         let x = self
@@ -2614,6 +2694,8 @@ impl Tool for Studio {
             "scrub" => middle(parts.middle),
             "inbetween" => middle(strip::in_between_place(&stage, &state)?),
             "mirror" => middle(parts.mirror),
+            "list" => middle(parts.list),
+            "fix:undo" => middle(*self.notice.places(&stage).first()?),
             "value" => middle(self.ruler_place(&stage)?),
             _ => {
                 let name = what.strip_prefix("joint:")?;
@@ -2661,7 +2743,7 @@ impl Tool for Studio {
         let kind = self.hold.kind;
         let head = format!(
             "brush={} mode={mode} state={state} mirror={} size={:.0} strength={:.2} stroke={} \
-             undo={} hand={} landing={} pen={}",
+             undo={} hand={} landing={} pen={} many={} lead={}",
             kind.word(),
             on(self.mirror),
             self.hold.size,
@@ -2674,6 +2756,8 @@ impl Tool for Studio {
             },
             yes(self.landing),
             yes(self.pen_seen),
+            self.names().len(),
+            self.names().first().map_or("none", String::as_str),
         );
         let mut line = match work {
             Work::Weights(paint) => {
@@ -2782,10 +2866,10 @@ impl Studio {
             named(Some(paint.joint)),
             self.hold.value(self.hold.kind),
             view_word(self.shown_as()),
-            if paint.joint().is_some_and(|j| j.locked) {
-                "yes"
-            } else {
-                "no"
+            match paint.locks() {
+                0 => "no",
+                n if n == paint.names.len() => "yes",
+                _ => "some",
             },
             paint.count,
             paint.sum_error,

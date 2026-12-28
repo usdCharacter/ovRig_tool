@@ -191,6 +191,10 @@ pub enum Icon {
     OtherHand,
     /// Name it.
     Rename,
+    /// Take it back.
+    Undo,
+    /// An open lock.
+    Unlock,
 }
 
 impl Icon {
@@ -475,6 +479,43 @@ impl Icon {
                     layer,
                 );
                 line(list, &ring(p(0.0, -0.1), s * 0.42, PI, TAU));
+            }
+            Icon::Unlock => {
+                line(
+                    list,
+                    &[
+                        p(-0.65, -0.05),
+                        p(0.65, -0.05),
+                        p(0.65, 0.85),
+                        p(-0.65, 0.85),
+                        p(-0.65, -0.05),
+                    ],
+                );
+                line(
+                    list,
+                    &[
+                        p(-0.42, -0.05),
+                        p(-0.42, -0.55),
+                        p(-0.2, -0.85),
+                        p(0.2, -0.85),
+                        p(0.42, -0.55),
+                    ],
+                );
+            }
+            Icon::Undo => {
+                line(list, &[p(-0.35, -0.8), p(-0.8, -0.35), p(-0.35, 0.1)]);
+                line(
+                    list,
+                    &[
+                        p(-0.8, -0.35),
+                        p(0.25, -0.35),
+                        p(0.65, -0.15),
+                        p(0.8, 0.2),
+                        p(0.65, 0.55),
+                        p(0.25, 0.75),
+                        p(-0.25, 0.75),
+                    ],
+                );
             }
             Icon::Nodes => {
                 line(
@@ -1587,6 +1628,8 @@ mod tests {
             Icon::Contours,
             Icon::OtherHand,
             Icon::Rename,
+            Icon::Undo,
+            Icon::Unlock,
         ];
         for icon in all {
             let mut list = DrawList::default();

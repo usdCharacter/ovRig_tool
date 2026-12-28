@@ -31,7 +31,7 @@ pub use card::CardRow;
 pub use notice::{Fix, Notice};
 pub use ring::{BrushRing, RingState};
 pub use strip::{
-    JointStrip, Sample, Scrubber, ShapeStrip, Strip, StripEvent, StripState, Subject, View,
+    Group, JointStrip, Sample, Scrubber, ShapeStrip, Strip, StripEvent, StripState, Subject, View,
 };
 
 /// What an accent is written on in dark.

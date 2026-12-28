@@ -3,7 +3,9 @@
 //!
 //! A shape is sculpted in the pose shown, by where it has the points there;
 //! what that makes of its offsets is the engine's to work out. A stroke goes
-//! into the sample at the shape's weight or the next above it.
+//! into the sample at the shape's weight or the next above it. Several shapes
+//! are sculpted as one: each gets the change that, together, is what was
+//! drawn.
 //!
 //! The brushes are the engine's ([`ovrig_scene::Sculpt`]). What a stroke
 //! moves is held ahead of the stage in [`ovrig_core::LivePoints`], of which
@@ -56,8 +58,13 @@ pub struct Sculpt {
     pub mesh: PathId,
     /// Its name.
     pub name: String,
-    /// The shape sculpted; the mesh's own points without one.
+    /// The shape sculpted, or that leads those that are; the mesh's own
+    /// points without one.
     pub of: Option<OfShape>,
+    /// The shapes sculpted together with it, the last taken first.
+    pub others: Vec<OfShape>,
+    /// The names of all of them, that one's first.
+    pub names: Vec<String>,
     /// The shape is held on, whatever the rig does.
     pub held: bool,
     /// How the last stroke landed.
@@ -98,19 +105,16 @@ fn keyed(ctx: &mut ToolContext<'_>, mesh: PathId) -> bool {
 
 impl Sculpt {
     /// Takes a mesh's own points in hand, or one of its shapes.
-    pub fn open(ctx: &mut ToolContext<'_>, mesh: PathId, shape: Option<PathId>) -> Sculpt {
+    pub fn open(ctx: &mut ToolContext<'_>, mesh: PathId, shapes: &[PathId]) -> Sculpt {
         let path = ctx.scene.path_text(mesh).unwrap_or_default();
-        let of = shape.and_then(|prim| {
-            let mut movers = ctx.scene.shape_movers(mesh).into_iter();
-            movers.find_map(|mover| {
-                let shape = find(ctx, mover, prim)?;
-                Some(OfShape { mover, shape })
-            })
-        });
-        Sculpt {
+        let mut others = found(ctx, mesh, shapes);
+        let of = (!others.is_empty()).then(|| others.remove(0));
+        let mut sculpt = Sculpt {
             mesh,
             name: path.rsplit('/').next().unwrap_or(&path).to_string(),
             of,
+            others,
+            names: Vec::new(),
             held: false,
             landed: SculptResult::default(),
             pen: Pen::default(),
@@ -125,6 +129,53 @@ impl Sculpt {
             looked: None,
             stood: STANDS,
             world: IDENTITY,
+        };
+        sculpt.name_all();
+        sculpt
+    }
+
+    /// The shapes sculpted, the one that leads first.
+    pub fn shapes(&self) -> impl Iterator<Item = &OfShape> {
+        self.of.iter().chain(&self.others)
+    }
+
+    /// Their prims.
+    pub fn prims(&self) -> Vec<PathId> {
+        self.shapes().map(|of| of.shape.prim).collect()
+    }
+
+    /// Whether a shape is one of those sculpted.
+    pub fn holds(&self, prim: PathId) -> bool {
+        self.shapes().any(|of| of.shape.prim == prim)
+    }
+
+    /// Sculpts these shapes of the mesh together, the first leading.
+    pub fn gather(&mut self, ctx: &mut ToolContext<'_>, shapes: &[PathId]) {
+        let mut there = found(ctx, self.mesh, shapes);
+        if there.is_empty() || self.pen.stroking() {
+            return;
+        }
+        self.of = Some(there.remove(0));
+        self.others = there;
+        self.paired = false;
+        self.name_all();
+    }
+
+    fn name_all(&mut self) {
+        self.names = self.shapes().map(|of| of.shape.name.clone()).collect();
+    }
+
+    /// How much of what is in hand is on, together.
+    pub fn on(&self) -> f32 {
+        self.shapes().map(|of| of.shape.weight.max(0.0)).sum()
+    }
+
+    /// What is in hand, in words.
+    pub fn called(&self) -> String {
+        match self.names.as_slice() {
+            [] => self.name.clone(),
+            [one] => one.clone(),
+            some => format!("{} shapes", some.len()),
         }
     }
 
@@ -179,9 +230,28 @@ impl Sculpt {
             return true;
         }
         self.looked = epoch;
-        self.of
-            .as_ref()
-            .is_none_or(|of| find(ctx, of.mover, of.shape.prim).is_some())
+        self.look(ctx)
+    }
+
+    /// Reads the shapes in hand again and lets go of those that are gone.
+    /// Returns whether any is left, or there was none to begin with.
+    fn look(&mut self, ctx: &mut ToolContext<'_>) -> bool {
+        if self.of.is_none() {
+            return true;
+        }
+        let had = self.prims();
+        let mut now = found(ctx, self.mesh, &had);
+        if now.is_empty() {
+            return false;
+        }
+        self.of = Some(now.remove(0));
+        self.others = now;
+        let same = self.names.len() == 1 + self.others.len()
+            && (self.shapes().zip(&self.names)).all(|(of, name)| of.shape.name == *name);
+        if !same {
+            self.name_all();
+        }
+        true
     }
 
     /// Keeps up with the stage, before anything is drawn. Returns whether
@@ -210,11 +280,8 @@ impl Sculpt {
                 self.keyed = keyed(ctx, self.mesh);
             }
             if seen != Some(now) {
-                if let Some(of) = &mut self.of {
-                    match find(ctx, of.mover, of.shape.prim) {
-                        Some(shape) => of.shape = shape,
-                        None => return Ok(false),
-                    }
+                if !self.look(ctx) {
+                    return Ok(false);
                 }
                 self.world = ctx.scene.prim_world(self.mesh, &[]).unwrap_or(IDENTITY);
             }
@@ -227,10 +294,10 @@ impl Sculpt {
         }
         // A shape follows a rig that moves once it stands still.
         let stands = self.stood >= STANDS && !ctx.session.playing;
-        // One that is hardly on is not worth preparing.
-        let little = self.of.as_ref().filter(|of| of.shape.weight < LEAST);
-        if let Some(of) = little.filter(|_| !ctx.session.landing) {
-            let weight = of.shape.weight;
+        // What is hardly on is not worth preparing.
+        let weight = self.on();
+        let little = self.of.is_some() && weight < LEAST;
+        if little && !ctx.session.landing {
             self.refused = Some(format!("{} on: too little to sculpt", weight_said(weight)));
         } else if self.of.is_none() || stands || at_once {
             let target = self.target(ctx.session);
@@ -252,7 +319,10 @@ impl Sculpt {
         Some(match &self.of {
             Some(of) => SculptTarget::Shape {
                 mesh,
-                samples: vec![of.into()?.prim],
+                samples: std::iter::once(of)
+                    .chain(&self.others)
+                    .filter_map(|of| Some(of.into()?.prim))
+                    .collect(),
             },
             None => SculptTarget::Points {
                 mesh,
@@ -275,7 +345,13 @@ impl Sculpt {
     /// Why a shape is not to be sculpted now, if it is not.
     fn hindered(&mut self) -> Option<Began> {
         let of = self.of.as_ref()?;
-        let (name, weight) = (&of.shape.name, of.shape.weight);
+        let (name, weight) = (&of.shape.name, self.on());
+        if weight < LEAST && !self.others.is_empty() {
+            return Some(Began::TooLittle(format!(
+                "These are at {} here together, {name} leading: too little to sculpt",
+                weight_said(weight)
+            )));
+        }
         if weight < LEAST {
             return Some(Began::TooLittle(format!(
                 "{name} is at {} here: too little to sculpt",
@@ -384,7 +460,7 @@ impl Sculpt {
         }
         session.commit(
             Transaction {
-                label: format!("{did} {}", self.title()),
+                label: format!("{did} {}", self.called()),
                 commands: vec![Command::Sculpt(stroke)],
             },
             false,
@@ -429,10 +505,23 @@ impl Sculpt {
     }
 }
 
-/// A shape of a mover, as it is in the pose shown.
-fn find(ctx: &mut ToolContext<'_>, mover: PathId, prim: PathId) -> Option<Shape> {
-    let shapes = ctx.scene.shapes(mover);
-    shapes.into_iter().find(|shape| shape.prim == prim)
+/// These shapes of a mesh that are there, in the order asked for, as they are
+/// in the pose shown.
+fn found(ctx: &mut ToolContext<'_>, mesh: PathId, prims: &[PathId]) -> Vec<OfShape> {
+    if prims.is_empty() {
+        return Vec::new();
+    }
+    let mut there: Vec<(usize, OfShape)> = Vec::with_capacity(prims.len());
+    for mover in ctx.scene.shape_movers(mesh) {
+        for shape in ctx.scene.shapes(mover) {
+            if let Some(n) = prims.iter().position(|prim| *prim == shape.prim) {
+                there.push((n, OfShape { mover, shape }));
+            }
+        }
+    }
+    there.sort_by_key(|(n, _)| *n);
+    there.dedup_by_key(|(n, _)| *n);
+    there.into_iter().map(|(_, of)| of).collect()
 }
 
 /// Has a mesh shown as the stage has it.

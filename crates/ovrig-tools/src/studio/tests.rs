@@ -160,6 +160,15 @@ impl Rig {
         assert!(self.gesture(Gesture::DragEnd { device, point }));
     }
 
+    fn tap_skin(&mut self, device: PointerDevice) {
+        self.gesture(Gesture::Tap {
+            device,
+            position: SKIN,
+            modifiers: Modifiers::default(),
+        });
+        self.frame();
+    }
+
     fn press(&mut self, what: &str) {
         let at = self.tool.target(PANE, what).unwrap();
         let (mut ctx, tool) = self.ctx();
@@ -423,7 +432,7 @@ fn a_tap_on_a_button_keeps_it_on_until_the_next() {
 }
 
 #[test]
-fn a_joint_is_picked_by_touching_its_skin_once_or_for_as_long_as_the_button_is_held() {
+fn a_joint_is_picked_for_as_long_as_the_button_is_on_or_held() {
     let mut r = Rig::at(0.0);
     r.tap("pick");
     assert!(r.says("mode=pick") && r.says("view=all"));
@@ -431,7 +440,9 @@ fn a_joint_is_picked_by_touching_its_skin_once_or_for_as_long_as_the_button_is_h
     assert!(r.begin(PEN) && r.says("lit=Chest"));
     r.end(PEN);
     r.frame();
-    assert!(r.says("joint=Chest") && r.says("mode=none") && r.says("view=one"));
+    assert!(r.says("joint=Chest") && r.says("mode=pick"), "{}", r.said());
+    r.tap("pick");
+    assert!(r.says("mode=none") && r.says("view=one"));
     assert!(r.session.outbox.is_empty(), "nothing was painted");
     r.press("pick");
     r.aim(0.0);
@@ -439,7 +450,148 @@ fn a_joint_is_picked_by_touching_its_skin_once_or_for_as_long_as_the_button_is_h
     r.end(PEN);
     assert!(r.says("joint=Hip") && r.says("mode=pick"), "{}", r.said());
     r.release(false);
+    r.frame();
     assert!(r.says("mode=none") && r.says("lit=none"), "{}", r.said());
+}
+
+/// The body under the ray at every place: its point goes by where across the
+/// pane the hand is.
+fn slide(r: &mut Rig, device: PointerDevice, points: &[f64]) {
+    r.aim(points[0]);
+    assert!(r.begin(device));
+    for (n, point) in points.iter().enumerate().skip(1) {
+        r.aim(*point);
+        r.drag(device, Vec2::new(SKIN.x + 40.0 * n as f32, SKIN.y));
+    }
+    r.end(device);
+    r.frame();
+}
+
+#[test]
+fn a_slide_with_pick_on_takes_every_joint_it_passes_over() {
+    for device in [PEN, FINGER, PointerDevice::Mouse] {
+        let mut r = Rig::at(0.0);
+        r.tap("pick");
+        slide(&mut r, device, &[0.0, 7.0]);
+        assert!(r.says("many=2") && r.says("joint=Chest"), "{}", r.said());
+        assert!(r.says("mode=pick"), "it stays on until it is tapped again");
+        // One that is in comes off, and the last one stays.
+        r.aim(7.0);
+        r.tap_skin(device);
+        assert!(r.says("many=1") && r.says("lead=Hip"), "{}", r.said());
+        r.aim(0.0);
+        r.tap_skin(device);
+        assert!(r.says("many=1") && r.says("lead=Hip"), "{}", r.said());
+        // With Pick on again the next touch chooses anew.
+        r.command("studio.gather Hip Chest");
+        r.frame();
+        r.tap("pick");
+        r.tap("pick");
+        r.aim(7.0);
+        r.tap_skin(device);
+        assert!(r.says("many=1") && r.says("lead=Chest"), "{}", r.said());
+    }
+}
+
+#[test]
+fn a_slide_taken_back_leaves_what_was_in_hand() {
+    let mut r = Rig::at(0.0);
+    r.tap("pick");
+    r.aim(0.0);
+    assert!(r.begin(PEN));
+    r.aim(7.0);
+    r.drag(PEN, Vec2::new(740.0, 400.0));
+    assert!(r.says("many=2"));
+    r.gesture(Gesture::Cancel);
+    assert!(r.says("many=1") && r.says("lead=Hip"), "{}", r.said());
+}
+
+#[test]
+fn a_lasso_off_the_skin_takes_the_joints_whose_dots_it_goes_round() {
+    let mut r = Rig::at(0.0);
+    for (n, joint) in ["Hip", "Chest"].into_iter().enumerate() {
+        let joint = r.scene.path_id(&format!("/Rig/Joints/{joint}")).unwrap();
+        let mut at = ovrig_types::IDENTITY;
+        (at[13], at[14]) = (n as f64 * 0.5, -10.0);
+        r.view.world.insert(joint, at);
+    }
+    r.press("pick");
+    r.frame();
+    let dots: Vec<Vec2> = r.tool.dots.iter().map(|dot| dot.at).collect();
+    assert!(dots.len() > 1);
+    let (mut min, mut max) = (dots[0], dots[0]);
+    for at in &dots {
+        (min.x, min.y) = (min.x.min(at.x), min.y.min(at.y));
+        (max.x, max.y) = (max.x.max(at.x), max.y.max(at.y));
+    }
+    r.scene.set_mesh_under(None);
+    let corners = [
+        Vec2::new(min.x - 60.0, min.y - 60.0),
+        Vec2::new(max.x + 60.0, min.y - 60.0),
+        Vec2::new(max.x + 60.0, max.y + 60.0),
+        Vec2::new(min.x - 60.0, max.y + 60.0),
+    ];
+    let turn = r.session.turn;
+    assert!(r.gesture(Gesture::DragBegin {
+        device: PEN,
+        point: Studio::tapped(corners[0]),
+        modifiers: Modifiers::default(),
+        buttons: Default::default(),
+    }));
+    for at in &corners[1..] {
+        r.drag(PEN, *at);
+    }
+    let point = Studio::tapped(corners[3]);
+    r.gesture(Gesture::DragEnd { device: PEN, point });
+    r.frame();
+    let many = format!("many={}", dots.len());
+    assert!(r.says(&many), "{many}: {}", r.said());
+    assert_eq!(r.session.turn, turn, "it does not turn the camera");
+}
+
+#[test]
+fn several_joints_are_locked_together_and_stay_so_when_the_brush_is_away() {
+    let mut r = Rig::at(0.0);
+    r.command("studio.lock Hip");
+    r.command("studio.gather Chest Hip");
+    r.settle();
+    assert!(
+        r.says("lead=Chest") && r.says("locked=some"),
+        "{}",
+        r.said()
+    );
+    r.aim(3.0);
+    assert!(r.begin(PEN) && r.says("state=drawing"), "{}", r.said());
+    r.gesture(Gesture::Cancel);
+    r.tap("lock");
+    assert!(r.says("locked=yes"));
+    assert!(r.begin(PEN));
+    assert!(r.said().contains("All_of_these_are_locked"), "{}", r.said());
+    r.end(PEN);
+    r.command("studio.close");
+    r.frame();
+    r.command("studio.resume");
+    r.settle();
+    assert!(r.says("many=2") && r.says("locked=yes"), "{}", r.said());
+    r.tap("lock");
+    assert!(r.says("locked=no"));
+}
+
+#[test]
+fn all_none_and_the_rest_are_gathered_by_command() {
+    let mut r = Rig::at(0.0);
+    let count = r.tool.paint().unwrap().joints.len();
+    r.command("studio.gather_all");
+    assert!(r.says(&format!("many={count}")), "{}", r.said());
+    r.command("studio.gather_none");
+    assert!(r.says("many=1"));
+    r.command("studio.gather_invert");
+    assert!(r.says(&format!("many={}", count - 1)));
+    r.command("studio.gather_add Hip Chest");
+    r.command("studio.gather_drop Chest");
+    assert!(r.says("lead=Hip"), "{}", r.said());
+    let (mut ctx, tool) = r.ctx();
+    assert!(tool.on_command(&mut ctx, "studio.gather Nobody").is_err());
 }
 
 #[test]

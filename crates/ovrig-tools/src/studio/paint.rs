@@ -1,5 +1,6 @@
-//! A skin in hand: its joints, the one whose weights are painted, what the
-//! mesh shows of them, and the stroke.
+//! A skin in hand: its joints, those whose weights are painted, what the mesh
+//! shows of them, and the stroke. Several joints are painted as one, by the
+//! weight they have together.
 //!
 //! The weights are the engine's ([`ovrig_scene::Sculpt`]): a stroke is its
 //! samples handed on, and what comes back is only coloured here. A finished
@@ -81,8 +82,12 @@ pub struct Paint {
     pub mesh: PathId,
     /// The joints, in the skin's order.
     pub joints: Vec<Joint>,
-    /// The one painted.
+    /// The one painted, or that leads those that are.
     pub joint: usize,
+    /// The ones painted together with it, the last taken first.
+    pub others: Vec<usize>,
+    /// The names of all of them, that one's first.
+    pub names: Vec<String>,
     /// The one painted on the other side with it, when strokes go on both.
     pub partner: Option<usize>,
     /// How many points it has weight on.
@@ -93,6 +98,8 @@ pub struct Paint {
     pub view: View,
     /// The joint under a hand that is choosing, which the rest dims round.
     pub lit: Option<usize>,
+    /// The ones in hand are lit as well: a hand is gathering.
+    pub glow: bool,
     /// Why the skin cannot be painted.
     pub refused: Option<String>,
     /// The mesh in the hand and the pen on it.
@@ -141,7 +148,7 @@ fn one(weight: f32) -> [f32; 3] {
 }
 
 /// Every joint's colour, mixed by its weight.
-fn all(rows: &SkinRows<'_>, hues: &[[f32; 3]], point: u32, lit: Option<usize>) -> [f32; 3] {
+fn all(rows: &SkinRows<'_>, hues: &[[f32; 3]], point: u32, lit: &[bool]) -> [f32; 3] {
     let mut rgb = [0.0; 3];
     let mut on = 0.0;
     for (joint, weight) in rows.of(point) {
@@ -151,11 +158,11 @@ fn all(rows: &SkinRows<'_>, hues: &[[f32; 3]], point: u32, lit: Option<usize>) -
                 rgb[k] += hue[k] * weight;
             }
         }
-        if Some(joint) == lit {
+        if lit.get(joint) == Some(&true) {
             on += weight;
         }
     }
-    if lit.is_some() {
+    if !lit.is_empty() {
         let keep = 0.32 + 0.68 * on;
         rgb = [
             rgb[0] * keep + 0.12 * on,
@@ -190,6 +197,7 @@ impl Paint {
         mesh: PathId,
         want: Want,
         view: View,
+        locked: &[PathId],
     ) -> Paint {
         let mut paint = Paint {
             mover,
@@ -199,10 +207,13 @@ impl Paint {
                 Want::Joint(joint) => joint,
                 Want::Owner(_) => 0,
             },
+            others: Vec::new(),
+            names: Vec::new(),
             count: 0,
             sum_error: 0.0,
             view,
             lit: None,
+            glow: false,
             refused: None,
             pen: Pen::default(),
             stamp: ctx.session.heat.as_ref().map_or(0, |heat| heat.stamp),
@@ -216,12 +227,19 @@ impl Paint {
             across: None,
         };
         paint.read_joints(ctx);
+        for joint in &mut paint.joints {
+            joint.locked = locked.contains(&joint.prim);
+        }
         paint
     }
 
-    /// Reads the skin's joints. What was locked stays so.
+    /// Reads the skin's joints. What was locked stays so, and what is in
+    /// hand.
     fn read_joints(&mut self, ctx: &mut ToolContext<'_>) {
         let had = std::mem::take(&mut self.joints);
+        let held: Vec<PathId> = (self.hand())
+            .filter_map(|j| had.get(j).map(|j| j.prim))
+            .collect();
         self.joints = ctx
             .scene
             .skin_influences(self.mover)
@@ -234,7 +252,41 @@ impl Paint {
                 locked: had.iter().any(|j| j.prim == prim && j.locked),
             })
             .collect();
-        self.joint = self.joint.min(self.joints.len().saturating_sub(1));
+        let place = |prim| self.joints.iter().position(|j| j.prim == prim);
+        let mut now = held.into_iter().filter_map(place);
+        let lead = now.next().unwrap_or(self.joint);
+        self.others = now.collect();
+        self.joint = lead.min(self.joints.len().saturating_sub(1));
+        self.name();
+    }
+
+    /// Those painted, the one that leads first.
+    pub fn hand(&self) -> impl Iterator<Item = usize> + '_ {
+        std::iter::once(self.joint).chain(self.others.iter().copied())
+    }
+
+    /// Whether a joint is one of those painted.
+    pub fn holds(&self, joint: usize) -> bool {
+        self.joint == joint || self.others.contains(&joint)
+    }
+
+    /// How many of those painted are locked.
+    pub fn locks(&self) -> usize {
+        let locked = |j: &usize| self.joints.get(*j).is_some_and(|j| j.locked);
+        self.hand().filter(locked).count()
+    }
+
+    fn name(&mut self) {
+        let name = |j: usize| self.joints.get(j).map(|j| j.name().to_string());
+        self.names = self.hand().filter_map(name).collect();
+    }
+
+    /// What is painted, in words.
+    pub fn called(&self) -> String {
+        match self.names.as_slice() {
+            [one] => one.clone(),
+            some => format!("{} joints", some.len()),
+        }
     }
 
     /// The joint painted.
@@ -269,16 +321,35 @@ impl Paint {
     fn target(&self) -> SculptTarget {
         SculptTarget::Influence {
             mover: self.mover,
-            influences: vec![self.joint as u32],
+            influences: self.hand().map(|j| j as u32).collect(),
         }
     }
 
     /// Paints another joint. It waits for nothing.
     pub fn choose(&mut self, joint: usize) {
-        if joint < self.joints.len() && !self.pen.stroking() {
-            self.want = None;
-            self.joint = joint;
-            self.stale = true;
+        self.gather(&[joint]);
+    }
+
+    /// Paints these joints together, the first leading. It waits for
+    /// nothing.
+    pub fn gather(&mut self, joints: &[usize]) {
+        let there = |j: &&usize| **j < self.joints.len();
+        let mut hand: Vec<usize> = Vec::with_capacity(joints.len());
+        for joint in joints.iter().filter(there) {
+            if !hand.contains(joint) {
+                hand.push(*joint);
+            }
+        }
+        if hand.is_empty() || self.pen.stroking() {
+            return;
+        }
+        self.want = None;
+        self.joint = hand.remove(0);
+        self.others = hand;
+        self.stale = true;
+        self.name();
+        if self.mirror {
+            self.across = None;
         }
     }
 
@@ -292,6 +363,8 @@ impl Paint {
                 Want::Joint(joint) => joint,
             };
             self.joint = joint.min(self.joints.len().saturating_sub(1));
+            self.others.clear();
+            self.name();
             self.stale = true;
         }
         self.pen
@@ -344,7 +417,8 @@ impl Paint {
         let mirrored = sculpt.mirrored(ACROSS).ok();
         let partner = mirrored.and_then(|m| m.influences.first().copied());
         self.across = Some(self.joint);
-        self.partner = partner.map(|j| j as usize).filter(|j| *j != self.joint);
+        self.partner =
+            (partner.map(|j| j as usize)).filter(|j| *j != self.joint && self.others.is_empty());
     }
 
     /// Shows the weights another way.
@@ -357,6 +431,22 @@ impl Paint {
     pub fn light(&mut self, joint: Option<usize>) {
         self.stale |= self.lit != joint;
         self.lit = joint;
+    }
+
+    /// Lights those in hand with it, while more are taken.
+    pub fn light_all(&mut self, on: bool) {
+        self.stale |= self.glow != on;
+        self.glow = on;
+    }
+
+    /// Which joints are lit, by their places; none at all when no hand is
+    /// choosing.
+    fn lights(&self) -> Vec<bool> {
+        if self.view != View::All || (self.lit.is_none() && !self.glow) {
+            return Vec::new();
+        }
+        let on = |j| self.lit == Some(j) || (self.glow && self.holds(j));
+        (0..self.joints.len()).map(on).collect()
     }
 
     /// Keeps up with the stage, before anything is drawn. Returns whether
@@ -406,7 +496,7 @@ impl Paint {
     /// The colour of one point as the weights are shown.
     fn colour_of(
         view: View,
-        lit: Option<usize>,
+        lit: &[bool],
         values: &[f32],
         rows: Option<&SkinRows<'_>>,
         hues: &[[f32; 3]],
@@ -424,13 +514,13 @@ impl Paint {
 
     /// Colours the whole mesh.
     fn colour(&mut self, ctx: &mut ToolContext<'_>) {
-        let hues = self.hues();
+        let (hues, lit) = (self.hues(), self.lights());
         let Some(sculpt) = self.pen.hand.get() else {
             return;
         };
         let (values, rows) = (sculpt.values(), sculpt.skin());
         let colors = (0..values.len())
-            .flat_map(|p| Paint::colour_of(self.view, self.lit, values, rows.as_ref(), &hues, p))
+            .flat_map(|p| Paint::colour_of(self.view, &lit, values, rows.as_ref(), &hues, p))
             .collect();
         self.count = values.iter().filter(|w| **w > 0.0).count();
         self.sum_error = rows.as_ref().map_or(0.0, |rows| {
@@ -457,6 +547,7 @@ impl Paint {
         } else {
             Vec::new()
         };
+        let lit = self.lights();
         let (Some(sculpt), Some(heat)) = (self.pen.hand.get(), ctx.session.heat.as_mut()) else {
             return;
         };
@@ -467,7 +558,7 @@ impl Paint {
         for point in points {
             let i = *point as usize;
             if let Some(rgb) = heat.colors.get_mut(i * 3..i * 3 + 3) {
-                let new = Paint::colour_of(self.view, self.lit, values, rows.as_ref(), &hues, i);
+                let new = Paint::colour_of(self.view, &lit, values, rows.as_ref(), &hues, i);
                 rgb.copy_from_slice(&new);
             }
         }
@@ -503,11 +594,13 @@ impl Paint {
         let Some(hit) = self.pen.under(ctx, at) else {
             return Ok(Began::Missed);
         };
-        if let Some(joint) = self.joint().filter(|joint| joint.locked) {
-            let name = joint.name();
-            return Ok(Began::Refused(format!(
-                "{name} is locked: unlock it on the strip to paint it"
-            )));
+        // Those of several that are locked keep theirs.
+        if self.locks() == self.names.len() {
+            let said = match self.names.as_slice() {
+                [name] => format!("{name} is locked: unlock it on the strip to paint it"),
+                _ => "All of these are locked: unlock one to paint it".to_string(),
+            };
+            return Ok(Began::Refused(said));
         }
         if self.stale || ctx.session.heat.is_none() {
             self.colour(ctx);
@@ -567,7 +660,7 @@ impl Paint {
         if stroke.points.is_empty() {
             return Ok(Ended::Same);
         }
-        let name = self.joint().map(Joint::name).unwrap_or_default();
+        let name = self.called();
         ctx.session.commit(
             Transaction {
                 label: format!("{did} {name}"),
@@ -623,9 +716,9 @@ mod tests {
             weights: &[0.25, 0.75, 1.0, 0.0],
         };
         let hues = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
-        assert_eq!(all(&rows, &hues, 0, None), [0.25, 0.75, 0.0]);
-        assert_eq!(all(&rows, &hues, 1, None), [0.0, 1.0, 0.0]);
-        assert!(all(&rows, &hues, 1, Some(0))[1] < 0.4);
+        assert_eq!(all(&rows, &hues, 0, &[]), [0.25, 0.75, 0.0]);
+        assert_eq!(all(&rows, &hues, 1, &[]), [0.0, 1.0, 0.0]);
+        assert!(all(&rows, &hues, 1, &[true, false])[1] < 0.4);
         assert_eq!(off_one(&rows, 0), 0.0);
         assert_eq!(rows.of(7).count(), 0);
     }

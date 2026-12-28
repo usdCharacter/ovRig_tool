@@ -88,10 +88,12 @@ fn shape(at: f32, weight: f32, samples: &'static [Sample], plus: bool) -> StripS
                 at,
                 in_between: plus.then_some(weight),
             }),
+            group: None,
         }),
         mirror: false,
         refused: None,
         waits: false,
+        list: false,
     }
 }
 
@@ -104,6 +106,8 @@ fn joint() -> JointStrip<'static> {
         locked: false,
         picking: false,
         view: View::One,
+        group: None,
+        locks: 0,
     }
 }
 
@@ -113,6 +117,7 @@ fn weights(joint: JointStrip<'static>) -> StripState<'static> {
         mirror: false,
         refused: None,
         waits: false,
+        list: false,
     }
 }
 
