@@ -252,7 +252,7 @@ impl Sculpt {
         Some(match &self.of {
             Some(of) => SculptTarget::Shape {
                 mesh,
-                sample: of.into()?.prim,
+                samples: vec![of.into()?.prim],
             },
             None => SculptTarget::Points {
                 mesh,

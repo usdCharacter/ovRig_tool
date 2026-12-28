@@ -8,7 +8,8 @@
 use ovrig_types::math::Vec3;
 use ovrig_types::{
     Brush, BrushDistance, BrushSample, Error, Result, SculptChange, SculptHit, SculptInfo,
-    SculptMirror, SculptPose, SculptStroke, SculptTarget, SkinRows, Status, SurfaceReach,
+    SculptMirror, SculptPose, SculptStroke, SculptTarget, SkinRows, SkinShare, Status,
+    SurfaceReach,
 };
 use std::any::Any;
 use std::thread::JoinHandle;
@@ -16,7 +17,7 @@ use std::thread::JoinHandle;
 /// A mesh in hand: one stroke at a time, on one thread at a time.
 pub trait Sculpt: Send {
     /// What it was opened on.
-    fn target(&self) -> SculptTarget;
+    fn target(&self) -> &SculptTarget;
 
     /// Does what grows with the mesh, once, on whatever thread has it. An
     /// error is why a brush cannot work on the mesh.
@@ -50,9 +51,31 @@ pub trait Sculpt: Send {
     /// way included.
     fn skin(&self) -> Option<SkinRows<'_>>;
 
-    /// An influence: goes on with another of the same skin, between strokes.
-    /// The target and the values are that one's from then on.
-    fn aim(&mut self, influence: u32) -> Result<()>;
+    /// Influences: goes on with others of the same skin, between strokes.
+    /// The target and the values are theirs from then on.
+    fn aim(&mut self, influences: &[u32]) -> Result<()>;
+
+    /// Influences: what those of the skin have on some points, the most
+    /// first, or over the whole mesh with no points. As the table now is.
+    fn shares(&self, points: &[u32]) -> Vec<SkinShare> {
+        let _ = points;
+        Vec::new()
+    }
+
+    /// Influences: the others of the skin that have more than `least` on a
+    /// point where these have, the most first, and what they have there.
+    fn neighbours(&self, influences: &[u32], least: f32) -> Vec<SkinShare> {
+        let _ = (influences, least);
+        Vec::new()
+    }
+
+    /// Shapes: shows them with their offsets this many times as long as they
+    /// are, between strokes and with nothing authored, for a
+    /// [`ShapeEdit::Scale`] to look at first. 1 puts the points back, and so
+    /// does a stroke. Refused until it is known how they reach the mesh.
+    ///
+    /// [`ShapeEdit::Scale`]: ovrig_types::ShapeEdit::Scale
+    fn scaled(&mut self, factor: f32) -> Result<SculptChange<'_>>;
 
     /// Whether a stroke can be mirrored across an axis of the mesh, 0, 1 or
     /// 2 as in [`Brush::mirror`], and how much of the mesh that is. An error
@@ -121,7 +144,7 @@ impl std::fmt::Debug for InHand {
 impl InHand {
     /// Has it prepared on a thread of its own.
     pub fn new(mut sculpt: Box<dyn Sculpt>) -> InHand {
-        let target = sculpt.target();
+        let target = sculpt.target().clone();
         let worker = std::thread::Builder::new()
             .name("ovrig-sculpt".into())
             .spawn(move || {
@@ -146,18 +169,18 @@ impl InHand {
     }
 
     /// What it was opened on.
-    pub fn target(&self) -> SculptTarget {
-        self.target
+    pub fn target(&self) -> &SculptTarget {
+        &self.target
     }
 
-    /// Goes on with another influence of the skin it is of, once it is
+    /// Goes on with other influences of the skin it is of, once it is
     /// ready ([`Sculpt::aim`]).
-    pub fn aim(&mut self, influence: u32) -> Result<()> {
+    pub fn aim(&mut self, influences: &[u32]) -> Result<()> {
         let sculpt = self
             .ready()
             .ok_or_else(|| Error::new(Status::Pending, "the mesh is not ready for a brush yet"))?;
-        sculpt.aim(influence)?;
-        self.target = sculpt.target();
+        sculpt.aim(influences)?;
+        self.target = sculpt.target().clone();
         Ok(())
     }
 

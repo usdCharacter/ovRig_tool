@@ -5,8 +5,9 @@ use crate::math::Vec3;
 use crate::PathId;
 use std::sync::Arc;
 
-/// What a brush changes (`ovrig_sculpt_target_t`).
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// What a brush changes (`ovrig_sculpt_target_t`). Several influences or
+/// samples are worked on as one, the first of them leading.
+#[derive(Clone, Debug, PartialEq)]
 pub enum SculptTarget {
     /// The points a mesh has on the stage.
     Points {
@@ -22,21 +23,25 @@ pub enum SculptTarget {
         /// The static weight.
         node: PathId,
     },
-    /// The weight one influence of a skin has.
+    /// The weight some influences of a skin have together. What a brush
+    /// adds or takes they share as they already stand at the point, and
+    /// evenly where none of them has any. Those that even out do so to each.
     Influence {
         /// The skin mover.
         mover: PathId,
-        /// The influence, by its place in the mover's list.
-        influence: u32,
+        /// The influences, by their places in the mover's list, each once.
+        influences: Vec<u32>,
     },
-    /// A sample of a blend shape, by where it has the mesh's points in the
-    /// pose shown. The pose is the scene time and the overrides then in
-    /// force: in another it is to be opened anew.
+    /// Samples of blend shapes, by where they have the mesh's points in the
+    /// pose shown. A stroke gives each the same offsets, those that together
+    /// show as it was drawn. The pose is the scene time and the overrides
+    /// then in force: in another it is to be opened anew.
     Shape {
         /// The mesh.
         mesh: PathId,
-        /// The sample ([`ShapeSample`]), a whole shape or an in-between.
-        sample: PathId,
+        /// The samples ([`ShapeSample`]), whole shapes or in-betweens, each
+        /// once and all of the one mesh.
+        samples: Vec<PathId>,
     },
 }
 
@@ -178,7 +183,7 @@ pub struct Brush {
 }
 
 /// How a mesh answers itself across a mirror (`ovrig_sculpt_mirror_t`).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SculptMirror {
     /// Points with one on the other side.
     pub paired: u32,
@@ -186,9 +191,9 @@ pub struct SculptMirror {
     pub seam: u32,
     /// Points with none, which a mirrored stroke does not carry over.
     pub unmatched: u32,
-    /// An influence target: the one painted on the other side, itself for
-    /// one in the middle.
-    pub influence: Option<u32>,
+    /// Influences: the ones painted on the other side, in the target's
+    /// order. One in the middle is its own.
+    pub influences: Vec<u32>,
 }
 
 impl Brush {
@@ -319,6 +324,9 @@ pub struct SculptStroke {
     pub seconds: f64,
     /// A shape: which pose it was made in, for the scene to land it there.
     pub pose: u64,
+    /// Several shapes, and a brush that works on the offsets each has: what
+    /// it did to them, in the target's order. That is what lands.
+    pub own: Vec<ShapeDeltas>,
 }
 
 /// How the last stroke landed (`ovrig_sculpt_result_t`).
@@ -348,6 +356,11 @@ pub struct SculptResult {
 pub struct SculptPose {
     /// The part of an offset the mesh shows, at the median.
     pub effect: f32,
+    /// How much of each sample is on, in the target's order. One that is off
+    /// takes a stroke's offsets too.
+    pub parts: Vec<f32>,
+    /// The samples that strokes leave out, and why.
+    pub refused: Vec<(PathId, String)>,
     /// Points no offset takes where a brush does, ascending.
     pub singular: Vec<u32>,
     /// Points that may stay short of the brush: all the way would take an
@@ -380,6 +393,12 @@ pub struct Shape {
     pub weight_attr: PathId,
     /// The prim the weight is connected to, a pose for one.
     pub driver: Option<PathId>,
+    /// The interpolator that pose is of.
+    pub interpolator: Option<PathId>,
+    /// The shape of the same mover for the other side of the body.
+    pub partner: Option<PathId>,
+    /// Whether it is turned on ([`ShapeEdit::Turn`]).
+    pub on: bool,
     /// The shapes a combination takes its weight from.
     pub combined: Vec<PathId>,
     /// By activation.
@@ -410,7 +429,9 @@ pub struct SculptNews {
 }
 
 /// An edit of a mesh's shapes (`ovrig_shape_op_t`). What it made, or why it
-/// was refused, `Scene::shape_result` says once it has landed.
+/// was refused, `Scene::shape_result` says once it has landed. One of several
+/// does what it can: it is refused when none of them can take it, and else
+/// the result says which could not.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ShapeEdit {
     /// A shape, off and with nothing in it.
@@ -449,17 +470,23 @@ pub enum ShapeEdit {
         /// The name.
         name: String,
     },
-    /// A copy that nothing drives.
+    /// Copies that nothing drives.
     Duplicate {
-        /// The shape.
-        shape: PathId,
-        /// The copy's name.
-        name: String,
+        /// Each shape and its copy's name.
+        shapes: Vec<(PathId, String)>,
     },
-    /// Takes a shape or an in-between away.
+    /// Takes shapes and in-betweens away.
     Remove {
         /// Which.
-        prim: PathId,
+        prims: Vec<PathId>,
+    },
+    /// Turns shapes off for good, and on again as they were driven. The rig
+    /// compiles again: only to look, override [`Shape::weight_attr`].
+    Turn {
+        /// The shapes.
+        shapes: Vec<PathId>,
+        /// Which way.
+        on: bool,
     },
     /// Has a shape be on as far as others are together.
     Combine {
@@ -470,32 +497,41 @@ pub enum ShapeEdit {
         /// By the least of their weights, and not their product.
         minimum: bool,
     },
-    /// Reflects a sample across the mesh at rest.
+    /// Reflects samples across the mesh at rest.
     Mirror {
-        /// The sample.
-        sample: PathId,
+        /// Each sample, and the one the outcome goes to, or itself.
+        samples: Vec<(PathId, Option<PathId>)>,
         /// Across x, y or z: 0, 1 or 2.
         axis: u32,
         /// Each side goes to the other, and not one onto the other.
         flip: bool,
         /// The side copied is that of the greater coordinates.
         from_positive: bool,
-        /// The sample the outcome goes to, or itself.
-        to: Option<PathId>,
     },
-    /// Gives a sample offsets that `Scene::shape_deltas` answered.
+    /// Gives samples offsets that `Scene::shape_deltas` answered.
     Paste {
-        /// The sample.
-        sample: PathId,
-        /// The offsets.
-        deltas: Arc<ShapeDeltas>,
+        /// Each sample and its offsets.
+        samples: Vec<(PathId, Arc<ShapeDeltas>)>,
         /// On top of what it has, and not in place of it.
         add: bool,
     },
-    /// Drops a sample's smallest offsets.
+    /// Takes every offset of samples away.
+    Clear {
+        /// The samples.
+        samples: Vec<PathId>,
+    },
+    /// Makes the offsets of samples so many times as long. What it will look
+    /// like `Sculpt::scaled` shows.
+    Scale {
+        /// The samples.
+        samples: Vec<PathId>,
+        /// How many times.
+        factor: f32,
+    },
+    /// Drops the smallest offsets of samples.
     Prune {
-        /// The sample.
-        sample: PathId,
+        /// The samples.
+        samples: Vec<PathId>,
         /// Those no longer than this.
         tolerance: f32,
     },
@@ -513,8 +549,10 @@ pub enum ShapeEdit {
 pub struct ShapeResult {
     /// Why it was refused; empty when it landed.
     pub reason: String,
-    /// What it made or changed, by its name now.
+    /// What it made or changed, by its name now, or the first of it.
     pub prim: Option<PathId>,
+    /// How each thing it was given fared, in that order.
+    pub items: Vec<ShapeItem>,
     /// [`ShapeEdit::CreateAtPose`]: the new pose.
     pub pose: Option<PathId>,
     /// And the pose it takes most weight from somewhere on the way to it,
@@ -524,11 +562,129 @@ pub struct ShapeResult {
     pub largest_change: f32,
     /// [`ShapeEdit::GoToPose`]: the weight the pose has at its end.
     pub weight: f32,
-    /// [`ShapeEdit::Mirror`], `Paste` and `Prune`: the points the sample then
-    /// moves.
+}
+
+/// How one of the things a [`ShapeEdit`] was given fared
+/// (`ovrig_shape_item_t`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ShapeItem {
+    /// The shape or the sample.
+    pub of: PathId,
+    /// What was made of it or changed, by its name now.
+    pub prim: Option<PathId>,
+    /// Why it could not be done, or empty.
+    pub reason: String,
+    /// An edit of offsets: the points the sample then moves.
     pub touched: u32,
+    /// The one before it that has the same offsets, whose edit was its too.
+    pub shared: Option<PathId>,
     /// And of a mirror those whose offset has no other side to go to.
     pub unmatched: Vec<u32>,
+}
+
+/// A shape's name on the other side of the body.
+pub fn other_side(name: &str) -> Option<String> {
+    const SIDES: [(&str, &str); 4] = [("l", "r"), ("L", "R"), ("left", "right"), ("Left", "Right")];
+    let mut words: Vec<&str> = name.split('_').collect();
+    let (at, other) = words.iter().enumerate().find_map(|(at, word)| {
+        SIDES.iter().find_map(|(a, b)| match word {
+            word if word == a => Some((at, *b)),
+            word if word == b => Some((at, *a)),
+            _ => None,
+        })
+    })?;
+    words[at] = other;
+    Some(words.join("_"))
+}
+
+/// An edit of what some influences of a skin have on its points
+/// (`ovrig_skin_op_t`). Influences that are locked keep what they have, and
+/// the others of a point take up what those gain or lose. How it went
+/// `Scene::skin_result` says once it has landed.
+#[derive(Clone, Debug, PartialEq)]
+pub enum SkinEdit {
+    /// Takes them off the skin. What they had goes to the others at the
+    /// point, or where there is none to those nearby.
+    Remove,
+    /// Drops their smallest weights.
+    Prune {
+        /// Those no greater than this.
+        tolerance: f32,
+    },
+    /// Evens each out over the mesh.
+    Smooth {
+        /// How much of the way to what is round a point, 0 to 1.
+        strength: f32,
+        /// How many times over.
+        iterations: u32,
+    },
+    /// Gives each one's partner across the mesh at rest what it has, from the
+    /// side where it has most.
+    Mirror {
+        /// Across x, y or z: 0, 1 or 2.
+        axis: u32,
+        /// For one in the middle, and a pair that are both given: the side of
+        /// the greater coordinates is copied.
+        from_positive: bool,
+    },
+    /// Gives them weights that `Scene::skin_clip` answered.
+    Paste {
+        /// The weights: the first for the first of as many influences, and
+        /// their total for any other number, shared as a stroke's is.
+        clip: Arc<SkinClip>,
+    },
+}
+
+/// The weights some influences have, to keep and paste
+/// (`ovrig_skin_clip_t`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SkinClip {
+    /// The influences they were copied from.
+    pub influences: Vec<u32>,
+    /// How many points the mesh has.
+    pub point_count: u32,
+    /// Those that any of them has weight on, ascending.
+    pub points: Vec<u32>,
+    /// A weight for each influence on the first of them, then on the next.
+    pub weights: Vec<f32>,
+}
+
+/// What the last [`SkinEdit`] did (`ovrig_skin_result_t`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SkinResult {
+    /// Why it was refused; empty when it landed.
+    pub reason: String,
+    /// How each influence it was given fared, in that order.
+    pub items: Vec<SkinItem>,
+    /// The points whose weights it changed.
+    pub touched: u32,
+    /// The points where it could not be done, or not all of it, as nothing
+    /// unlocked was there or near to take the weight, ascending.
+    pub unreached: Vec<u32>,
+}
+
+/// How one of the influences a [`SkinEdit`] was given fared.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SkinItem {
+    /// The influence.
+    pub influence: u32,
+    /// Why it could not be done, or empty.
+    pub reason: String,
+    /// The points where its weight, or its partner's, is another.
+    pub touched: u32,
+}
+
+/// What an influence has on some points (`ovrig_skin_share_t`).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SkinShare {
+    /// The influence.
+    pub influence: u32,
+    /// How many of the points it has weight on.
+    pub points: u32,
+    /// Its weight on all of them, at the mean.
+    pub mean: f32,
+    /// Its greatest.
+    pub most: f32,
 }
 
 /// The way to a pose (`ovrig_pose_goal_t`).

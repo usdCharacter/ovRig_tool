@@ -269,7 +269,7 @@ impl Paint {
     fn target(&self) -> SculptTarget {
         SculptTarget::Influence {
             mover: self.mover,
-            influence: self.joint as u32,
+            influences: vec![self.joint as u32],
         }
     }
 
@@ -341,7 +341,8 @@ impl Paint {
         let Some(sculpt) = self.pen.hand.ready() else {
             return;
         };
-        let partner = sculpt.mirrored(ACROSS).ok().and_then(|m| m.influence);
+        let mirrored = sculpt.mirrored(ACROSS).ok();
+        let partner = mirrored.and_then(|m| m.influences.first().copied());
         self.across = Some(self.joint);
         self.partner = partner.map(|j| j as usize).filter(|j| *j != self.joint);
     }

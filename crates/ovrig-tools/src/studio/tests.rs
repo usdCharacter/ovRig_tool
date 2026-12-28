@@ -1275,7 +1275,7 @@ fn a_mesh_or_shape_that_is_gone_takes_all_that_was_held_with_it() {
             Some(prim) => r.session.commit(
                 Transaction {
                     label: "Delete".into(),
-                    commands: vec![Command::Shape(ShapeEdit::Remove { prim })],
+                    commands: vec![Command::Shape(ShapeEdit::Remove { prims: vec![prim] })],
                 },
                 false,
             ),

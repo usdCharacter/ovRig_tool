@@ -20,9 +20,9 @@ use ovrig_types::{
     Matrix4, MeshHit, MeshTopology, MoverInfo, OperatorType, Opinion, PathId, Picker, Pose,
     PoseGoal, PoseInterpolator, PosePacket, PoseReader, PrimInfo, ProfileReport, PropertyInfo,
     Result, Rgba, RootAssets, SculptNews, SculptResult, SculptTarget, Shape, ShapeDeltas,
-    ShapeResult, SkinLayout, SpaceSwitch, StackOpinion, Status, Subset, SubsetElement,
-    SurfaceReach, TextError, TextLayer, TimeRange, TouchFace, TouchHit, TouchMesh, TouchRegion,
-    ValueInfo, WeightNode,
+    ShapeResult, SkinClip, SkinLayout, SkinResult, SpaceSwitch, StackOpinion, Status, Subset,
+    SubsetElement, SurfaceReach, TextError, TextLayer, TimeRange, TouchFace, TouchHit, TouchMesh,
+    TouchRegion, ValueInfo, WeightNode,
 };
 use std::any::Any;
 use std::cell::{Cell, RefCell};
@@ -451,6 +451,7 @@ questions! {
         fn firing(self, mesh: PathId, points: &[u32]) -> Vec<FiringShape>;
         fn skin_influences(self, mover: PathId) -> Vec<PathId>;
         fn skin_weights(self, mover: PathId, influence: u32) -> Option<Vec<f32>>;
+        fn skin_clip(self, mover: PathId, influences: &[u32]) -> Option<SkinClip>;
         fn skin_totals(self, mover: PathId) -> Option<Vec<f32>>;
         fn skin_layout(self, mover: PathId) -> Option<SkinLayout>;
         fn touch_polygons(self, region: PathId) -> Vec<Vec<math::Vec3>>;
@@ -497,6 +498,9 @@ questions! {
     }
     fn shape_result(&mut self) -> Option<ShapeResult> {
         self.scene.shape_result()
+    }
+    fn skin_result(&mut self) -> Option<SkinResult> {
+        self.scene.skin_result()
     }
 
     fn avar_source(&mut self, attribute: PathId) -> PathId {

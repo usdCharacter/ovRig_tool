@@ -48,8 +48,8 @@ use ovrig_overlay::{
     layers, MarkingMenu, MenuContent, MenuItem, MenuRow, TextField, TextFieldLayout, TextOutcome,
 };
 use ovrig_types::{
-    Error, Modifiers, PathId, PointerDevice, Rect, Result, Rgba, Shape, ShapeDeltas, ShapeEdit,
-    Status, Vec2,
+    other_side, Error, Modifiers, PathId, PointerDevice, Rect, Result, Rgba, Shape, ShapeDeltas,
+    ShapeEdit, Status, Vec2,
 };
 use ovrig_viewport::Viewport;
 use paint::{Began, Ended, Paint, Want};
@@ -434,21 +434,6 @@ fn driver_of(ctx: &mut ToolContext<'_>, mesh: PathId, shape: PathId) -> Option<P
     let readers = ctx.scene.pose_interpolators();
     let reader = readers.iter().find(|reader| reader.interpolator == at)?;
     Some(reader.driver).filter(|driver| driver.is_valid())
-}
-
-/// A shape's name on the other side of the body.
-fn other_side(name: &str) -> Option<String> {
-    const SIDES: [(&str, &str); 4] = [("l", "r"), ("L", "R"), ("left", "right"), ("Left", "Right")];
-    let mut words: Vec<&str> = name.split('_').collect();
-    let (at, other) = words.iter().enumerate().find_map(|(at, word)| {
-        SIDES.iter().find_map(|(a, b)| match word {
-            word if word == a => Some((at, *b)),
-            word if word == b => Some((at, *a)),
-            _ => None,
-        })
-    })?;
-    words[at] = other;
-    Some(words.join("_"))
 }
 
 /// A name none of the shapes has.
@@ -973,7 +958,7 @@ impl Studio {
             self.notice.say(&say, false);
         } else if !making.onto.is_empty() {
             let mut say = format!("Mirrored to {}", making.onto);
-            let alone = result.unmatched.len();
+            let alone: usize = result.items.iter().map(|i| i.unmatched.len()).sum();
             if alone > 0 {
                 say += &format!(": {alone} points have no other side");
             }
@@ -1086,7 +1071,7 @@ impl Studio {
                 let Some(other) = shapes.iter().find(|s| s.name == onto) else {
                     return refused(format!("There is no {onto} to mirror to"));
                 };
-                let mut edits = Vec::new();
+                let mut samples = Vec::new();
                 for sample in &shape.samples {
                     let near = |s: &&ovrig_types::ShapeSample| {
                         (s.activation - sample.activation).abs() < 1e-3
@@ -1095,15 +1080,16 @@ impl Studio {
                         let at = sample.activation;
                         return refused(format!("{onto} has no in-between at {at:.2}"));
                     };
-                    edits.push(ShapeEdit::Mirror {
-                        sample: sample.prim,
-                        axis: 0,
-                        flip: true,
-                        from_positive: false,
-                        to: Some(to.prim),
-                    });
+                    samples.push((sample.prim, Some(to.prim)));
                 }
-                self.make(ctx, format!("Mirror {} to {onto}", shape.name), edits, None);
+                let edit = ShapeEdit::Mirror {
+                    samples,
+                    axis: 0,
+                    flip: true,
+                    from_positive: false,
+                };
+                let label = format!("Mirror {} to {onto}", shape.name);
+                self.make(ctx, label, vec![edit], None);
                 if let Some(making) = &mut self.making {
                     making.onto = onto;
                 }
@@ -1121,7 +1107,8 @@ impl Studio {
                 };
                 let (label, edit) = if copies {
                     let label = format!("Duplicate {}", shape.name);
-                    (label, ShapeEdit::Duplicate { shape: prim, name })
+                    let shapes = vec![(prim, name)];
+                    (label, ShapeEdit::Duplicate { shapes })
                 } else {
                     let label = format!("Rename {} to {name}", shape.name);
                     (label, ShapeEdit::Rename { shape: prim, name })
@@ -1148,7 +1135,8 @@ impl Studio {
                 let (label, edit) = if edit == "prune" {
                     let label = format!("Drop tiny offsets of {}", shape.name);
                     let tolerance = TINY;
-                    (label, ShapeEdit::Prune { sample, tolerance })
+                    let samples = vec![sample];
+                    (label, ShapeEdit::Prune { samples, tolerance })
                 } else {
                     let Some((from, deltas)) = self.copied.clone() else {
                         return refused("Nothing is copied yet".into());
@@ -1157,8 +1145,7 @@ impl Studio {
                     let how = if add { "Add" } else { "Paste" };
                     let label = format!("{how} {from} to {}", shape.name);
                     let edit = ShapeEdit::Paste {
-                        sample,
-                        deltas,
+                        samples: vec![(sample, deltas)],
                         add,
                     };
                     (label, edit)
@@ -1167,7 +1154,12 @@ impl Studio {
             }
             "delete" => {
                 let label = format!("Delete {}", shape.name);
-                self.make(ctx, label, vec![ShapeEdit::Remove { prim }], None);
+                self.make(
+                    ctx,
+                    label,
+                    vec![ShapeEdit::Remove { prims: vec![prim] }],
+                    None,
+                );
             }
             _ => return Ok(false),
         }
