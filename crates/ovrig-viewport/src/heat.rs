@@ -13,12 +13,13 @@
 //! only when the stamp changes and points only with a new pose, so a
 //! field that is not being painted costs a frame nothing.
 
+use crate::Posed;
 use ovrig_core::{Heat, Session};
 use ovrig_render::{Renderer, HEAT_ROOT};
 use ovrig_scene::Scene;
 use ovrig_types::math::Vec3;
 use ovrig_types::{Matrix4, PathId, Result};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 /// How far the copy is brought forward, as a fraction of its distance from
 /// the eye.
@@ -56,7 +57,7 @@ fn forward(eye: Vec3) -> Matrix4 {
 /// What a frame shows, for the copy to follow.
 pub(crate) struct Shown<'a> {
     /// Each mesh's points as last posed.
-    pub(crate) points: &'a HashMap<PathId, Vec<f32>>,
+    pub(crate) points: &'a Posed,
     /// A new pose was published this frame.
     pub(crate) fresh: bool,
     /// Where the camera is.
@@ -201,7 +202,7 @@ mod tests {
         let mut bound = HashSet::new();
         let mut heat = HeatMesh::default();
         let mesh = scene.path_id("/Model/Body").unwrap();
-        let points = HashMap::from([(mesh, vec![0.0; DEMO_POINTS * 3])]);
+        let points = Posed::from([(mesh, std::sync::Arc::new(vec![0.0; DEMO_POINTS * 3]))]);
         let eye = [0.0, 0.0, 10.0];
         let mut step = |session: &mut Session, renderer: &mut NullRenderer, fresh: bool| {
             let shown = Shown {

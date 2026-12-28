@@ -25,6 +25,7 @@ use ovrig_types::{
     Status, Vec2,
 };
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 use view_cube::ViewCube;
 
 /// An orbit camera around a target point.
@@ -225,6 +226,9 @@ pub const UNDO: &str = "edit.undo";
 /// The command a tap on the redo puck sends.
 pub const REDO: &str = "edit.redo";
 
+/// Meshes and their points as a pose has them.
+pub type Posed = HashMap<PathId, Arc<Vec<f32>>>;
+
 /// What tools see of the view: the camera, the pane and the newest pose,
 /// as of the last frame drawn (what is on screen).
 #[derive(Clone, Debug, Default)]
@@ -235,6 +239,8 @@ pub struct ViewState {
     pub rect: Rect,
     /// World matrices from the newest published pose.
     pub world: HashMap<PathId, Matrix4>,
+    /// Each posed mesh's points in that pose, xyz triples in its own space.
+    pub points: Posed,
     /// Another once the scene is back from being away while the camera
     /// moved: what was asked of it about this view meanwhile, what a mesh
     /// hides from the eye say, it answered for the view before.
@@ -287,8 +293,6 @@ pub type MenuSource<'a> = &'a dyn Fn(&Session) -> MenuContent;
 /// The viewport pane.
 pub struct Viewport {
     renderer: Box<dyn Renderer>,
-    /// Each mesh's points as last published to the renderer.
-    shown_points: HashMap<PathId, Vec<f32>>,
     /// The camera.
     pub camera: OrbitCamera,
     /// Pane rectangle in window pixels.
@@ -368,7 +372,6 @@ impl Viewport {
     pub fn new(renderer: Box<dyn Renderer>, width: u32, height: u32) -> Viewport {
         Viewport {
             renderer,
-            shown_points: HashMap::new(),
             camera: OrbitCamera::default(),
             rect: Rect::from_xywh(0.0, 0.0, width as f32, height as f32),
             menu: None,
@@ -516,7 +519,7 @@ impl Viewport {
             self.renderer.as_mut(),
             &mut self.bound,
             changes,
-            &self.shown_points,
+            &self.view.points,
         );
         if left {
             self.ask_for_stage(scene);
@@ -575,12 +578,14 @@ impl Viewport {
         self.view
             .world
             .retain(|id, _| scene.prim_info(*id).is_some());
-        self.shown_points
+        self.view
+            .points
             .retain(|id, _| scene.prim_info(*id).is_some());
         let xforms: Vec<(PathId, Matrix4)> =
             self.view.world.iter().map(|(id, m)| (*id, *m)).collect();
         let points: Vec<(PathId, &[f32])> = self
-            .shown_points
+            .view
+            .points
             .iter()
             .map(|(id, p)| (*id, p.as_slice()))
             .collect();
@@ -747,8 +752,8 @@ impl Viewport {
     }
 
     /// Each mesh's points as last published to the renderer, xyz triples.
-    pub fn shown_points(&self) -> &HashMap<PathId, Vec<f32>> {
-        &self.shown_points
+    pub fn shown_points(&self) -> &Posed {
+        &self.view.points
     }
 
     /// The renderer, for the status HUD.
@@ -1358,7 +1363,9 @@ impl Viewport {
         );
         let fresh = pose.is_some();
         if let Some(pose) = pose {
-            self.shown_points.extend(pose.points);
+            let points = pose.points.into_iter();
+            let points = points.map(|(id, points)| (id, Arc::new(points)));
+            self.view.points.extend(points);
         }
         self.heat.update(
             scene,
@@ -1366,7 +1373,7 @@ impl Viewport {
             self.renderer.as_mut(),
             &mut self.bound,
             heat::Shown {
-                points: &self.shown_points,
+                points: &self.view.points,
                 fresh,
                 eye: math::translation(&self.camera.world_from_camera()),
             },
@@ -1386,7 +1393,7 @@ impl Viewport {
             session,
             self.renderer.as_mut(),
             &mut self.bound,
-            &self.shown_points,
+            &self.view.points,
             fresh,
         );
 

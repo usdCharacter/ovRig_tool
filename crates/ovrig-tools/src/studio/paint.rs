@@ -8,10 +8,11 @@
 //! draws; what is shown stands until the stage can be read again.
 
 use super::pen::Pen;
+use super::recall::FREE;
 use crate::control_wires::pose_stamp;
 use crate::weights::{colour as heat_colour, Display};
 use crate::ToolContext;
-use ovrig_core::{Command, Heat, Transaction};
+use ovrig_core::{Command, Heat, LivePoints, Session, Transaction};
 use ovrig_overlay::studio::View;
 use ovrig_types::{Brush, PathId, Result, Rgba, SculptTarget, SkinRows, SkinShare, Vec2};
 
@@ -73,6 +74,44 @@ pub enum Ended {
     Sent,
 }
 
+/// The weights of a skin as an undo or a redo will leave them: what is shown
+/// in place of those in the hand until the stage has done it.
+#[derive(Debug)]
+struct Foreseen {
+    slots: u32,
+    influences: Vec<i32>,
+    weights: Vec<f32>,
+    /// What those in hand have together on each point.
+    values: Vec<f32>,
+}
+
+impl Foreseen {
+    fn rows(&self) -> SkinRows<'_> {
+        SkinRows {
+            slots: self.slots,
+            influences: &self.influences,
+            weights: &self.weights,
+        }
+    }
+
+    /// Has the values be those of these joints.
+    fn aim(&mut self, hand: &[usize]) {
+        let slots = (self.slots as usize).max(1);
+        let rows = (self.influences.chunks_exact(slots)).zip(self.weights.chunks_exact(slots));
+        // Joint by joint, as the hand adds them: another order rounds
+        // otherwise.
+        let sum = |(js, ws): (&[i32], &[f32])| {
+            let of = |joint: &usize| -> f32 {
+                let theirs = js.iter().zip(ws);
+                let theirs = theirs.filter(|(j, w)| **w > 0.0 && **j as usize == *joint);
+                theirs.map(|(_, w)| w).sum()
+            };
+            hand.iter().map(of).sum()
+        };
+        self.values = rows.map(sum).collect();
+    }
+}
+
 /// The skin in hand.
 #[derive(Debug)]
 pub struct Paint {
@@ -125,6 +164,10 @@ pub struct Paint {
     /// Why the skin has no other side, once a mirror was asked for.
     pub alone: Option<String>,
     across: Option<usize>,
+    /// The weights an undo on its way will come to.
+    foreseen: Option<Foreseen>,
+    /// The stamp of the points shown of the skin ahead of the stage.
+    posed: Option<u64>,
 }
 
 /// The axis of the mesh the sides are across: its left and right.
@@ -234,6 +277,8 @@ impl Paint {
             paired: false,
             alone: None,
             across: None,
+            foreseen: None,
+            posed: None,
         };
         paint.read_joints(ctx);
         for joint in &mut paint.joints {
@@ -310,11 +355,17 @@ impl Paint {
 
     /// The weights as they now are, a stroke under way included.
     pub fn rows(&self) -> Option<SkinRows<'_>> {
+        if let Some(foreseen) = &self.foreseen {
+            return Some(foreseen.rows());
+        }
         self.pen.hand.get()?.skin()
     }
 
     /// The painted joint's weight on every point.
     pub fn values(&self) -> &[f32] {
+        if let Some(foreseen) = &self.foreseen {
+            return &foreseen.values;
+        }
         self.pen.hand.get().map_or(&[], |sculpt| sculpt.values())
     }
 
@@ -367,6 +418,10 @@ impl Paint {
         self.want = None;
         self.joint = hand.remove(0);
         self.others = hand;
+        let now: Vec<usize> = self.hand().collect();
+        if let Some(foreseen) = &mut self.foreseen {
+            foreseen.aim(&now);
+        }
         // All of them are shown the same whichever is in hand, but for the
         // light on it.
         self.stale |= self.view != View::All;
@@ -506,6 +561,9 @@ impl Paint {
             self.stale |= news.values;
             self.turns += u64::from(news.values);
         }
+        if !ctx.session.unsettled() && self.pen.hand.as_staged().is_some() {
+            self.see_the_stage(ctx);
+        }
         self.lay(ctx)?;
         let mine = ctx
             .session
@@ -542,20 +600,15 @@ impl Paint {
     /// Colours the whole mesh.
     fn colour(&mut self, ctx: &mut ToolContext<'_>) {
         let (hues, lit) = (self.hues(), self.lights());
-        let Some(sculpt) = self.pen.hand.get() else {
+        if self.pen.hand.get().is_none() {
             return;
-        };
-        let (values, rows) = (sculpt.values(), sculpt.skin());
+        }
+        let (values, rows) = (self.values(), self.rows());
         let colors = (0..values.len())
             .flat_map(|p| Paint::colour_of(self.view, &lit, values, rows.as_ref(), &hues, p))
             .collect();
-        self.count = values.iter().filter(|w| **w > 0.0).count();
+        self.sum_up();
         (self.relit, self.shone) = (false, lit);
-        self.sum_error = rows.as_ref().map_or(0.0, |rows| {
-            (0..values.len() as u32)
-                .map(|p| off_one(rows, p))
-                .fold(0.0, f32::max)
-        });
         self.stale = false;
         self.stamp += 1;
         ctx.session.heat = Some(Heat {
@@ -566,6 +619,118 @@ impl Paint {
             touched: Default::default(),
             workspace: super::WORKSPACE,
         });
+    }
+
+    /// Counts what the joints in hand have, and how far off one the weights
+    /// are.
+    fn sum_up(&mut self) {
+        let (values, rows) = (self.values(), self.rows());
+        let count = values.iter().filter(|w| **w > 0.0).count();
+        let most = rows.map_or(0.0, |rows| {
+            (0..values.len() as u32)
+                .map(|p| off_one(&rows, p))
+                .fold(0.0, f32::max)
+        });
+        (self.count, self.sum_error) = (count, most);
+    }
+
+    /// The weights as the stage has them, each slot's influence and what it
+    /// has, once they are known to be. The first is how many numbers that is
+    /// a point, `least` or more.
+    pub fn as_staged(&self, least: usize) -> Option<(usize, Vec<f32>)> {
+        self.pen.hand.as_staged()?;
+        let rows = self.pen.hand.get()?.skin()?;
+        let slots = (rows.slots as usize).max(1);
+        let wide = least.max(slots * 2);
+        let each = (rows.influences.chunks_exact(slots)).zip(rows.weights.chunks_exact(slots));
+        let mut table = Vec::with_capacity(rows.weights.len() / slots * wide);
+        for (influences, weights) in each {
+            for (influence, weight) in influences.iter().zip(weights) {
+                // In a slot of no weight it means nothing.
+                let there = *weight > 0.0;
+                table.extend(if there {
+                    [*influence as f32, *weight]
+                } else {
+                    FREE
+                });
+            }
+            table.extend((slots..wide / 2).flat_map(|_| FREE));
+        }
+        Some((wide, table))
+    }
+
+    /// Shows the weights an undo or a redo will come to, a table as
+    /// [`Paint::as_staged`] gives it, which is another at `moved`.
+    pub fn foresee(
+        &mut self,
+        ctx: &mut ToolContext<'_>,
+        (wide, table): (usize, &[f32]),
+        moved: &[u32],
+    ) {
+        if moved.is_empty() {
+            return;
+        }
+        let each = table.as_chunks::<2>().0.iter();
+        let mut foreseen = Foreseen {
+            slots: (wide / 2) as u32,
+            influences: each.clone().map(|slot| slot[0] as i32).collect(),
+            weights: each.map(|slot| slot[1]).collect(),
+            values: Vec::new(),
+        };
+        foreseen.aim(&self.hand().collect::<Vec<_>>());
+        self.foreseen = Some(foreseen);
+        self.turns += 1;
+        self.sum_up();
+        self.touch_up(ctx, moved);
+    }
+
+    /// Shows the skin with these points until the stage is there, which are
+    /// others at `moved` than those last shown.
+    pub fn pose(&mut self, session: &mut Session, points: &[f32], moved: &[u32]) {
+        if moved.is_empty() {
+            return;
+        }
+        let live = session.live.points.as_mut();
+        let live = live.filter(|live| live.mesh == self.mesh && live.points.len() == points.len());
+        if let Some(live) = live {
+            let stamp = live.stamp + 1;
+            live.points.copy_from_slice(points);
+            live.touched.note(live.stamp, stamp, moved);
+            live.stamp = stamp;
+            self.posed = Some(stamp);
+            return;
+        }
+        // The heat's stamp goes up with every undo shown: no two alike.
+        self.posed = Some(self.stamp);
+        session.live.points = Some(LivePoints {
+            mesh: self.mesh,
+            points: points.to_vec(),
+            stamp: self.stamp,
+            touched: Default::default(),
+        });
+    }
+
+    /// Whether the skin is shown ahead of the stage.
+    pub fn posed(&self) -> bool {
+        self.posed.is_some()
+    }
+
+    /// What is shown ahead of the stage, in a word.
+    pub fn ahead(&self) -> &'static str {
+        match (self.foreseen.is_some(), self.posed()) {
+            (false, false) => "no",
+            (true, false) => "weights",
+            (_, true) => "skin",
+        }
+    }
+
+    /// Goes back to what the stage has, which is there now.
+    fn see_the_stage(&mut self, ctx: &mut ToolContext<'_>) {
+        self.stale |= self.foreseen.take().is_some();
+        if self.posed.is_some() && !ctx.scene.compiling() {
+            self.posed = None;
+            super::sculpt::release(ctx.session, self.mesh);
+        }
     }
 
     /// Colours the points of the joints whose light went on or off.
@@ -599,13 +764,13 @@ impl Paint {
             Vec::new()
         };
         let lit = self.lights();
-        let (Some(sculpt), Some(heat)) = (self.pen.hand.get(), ctx.session.heat.as_mut()) else {
+        let Some(heat) = ctx.session.heat.as_mut() else {
             return;
         };
         if points.is_empty() || heat.mesh != self.mesh {
             return;
         }
-        let (values, rows) = (sculpt.values(), sculpt.skin());
+        let (values, rows) = (self.values(), self.rows());
         for point in points {
             let i = *point as usize;
             if let Some(rgb) = heat.colors.get_mut(i * 3..i * 3 + 3) {
@@ -642,6 +807,7 @@ impl Paint {
             });
         }
         self.settle(ctx);
+        self.stale |= self.foreseen.take().is_some();
         let Some(hit) = self.pen.under(ctx, at) else {
             return Ok(Began::Missed);
         };

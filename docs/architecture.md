@@ -1729,8 +1729,11 @@ scene for anything.
   after the answer: turning off and deleting are said in one frame and shown on
   the mesh in the one after (`Scene::shapes_off`), and an undo or a redo is
   named as it is asked for (`Session::turning`), with the mesh as it stood
-  there if it was seen there (`recall.rs`). While a rig compiles, strokes
-  that have landed stay in front of the pose from before them, and a shape just
+  there if it was seen there (`recall.rs`): a shape's points, or a skin's
+  weights and the points they pose (`ViewState::points`). Of a step only the
+  points it changed are kept, 32 steps and 16 MB each of weights and of points
+  at most; what is not kept is shown when the stage has it. While a rig
+  compiles, strokes that have landed stay in front of the pose from before them, and a shape just
   made or turned on is getting ready rather than too little on to sculpt.
 - A stroke on several shapes gives each the same change, shared so that the
   mesh ends as it was drawn, one that is off here included; those that a

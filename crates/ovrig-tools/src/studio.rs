@@ -67,7 +67,7 @@ use ovrig_viewport::Viewport;
 use paint::{Began, Ended, Paint, Want};
 use pen::Pen;
 use pin::Pin;
-use recall::Recall;
+use recall::{Recall, SkinRecall};
 use road::{Road, To};
 use ruler::Ruler;
 use sculpt::{OfShape, Sculpt};
@@ -392,6 +392,8 @@ struct Studio {
     off: Option<TurnsOff>,
     /// The mesh sculpted as it was at each step.
     recall: Recall,
+    /// The same of a skin in hand.
+    skin_recall: SkinRecall,
     /// How many undos and redos were waiting in the last frame.
     turns: usize,
     /// When one was last refused: what was drawn meanwhile was for a shape
@@ -833,8 +835,10 @@ impl Studio {
         if work.as_ref().map(of) != self.work.as_ref().map(of) {
             self.listing.elsewhere();
         }
-        if let Some(Work::Sculpt(sculpt)) = &self.work {
-            self.left = Some(sculpt.mesh);
+        match &self.work {
+            Some(Work::Sculpt(sculpt)) => self.left = Some(sculpt.mesh),
+            Some(Work::Weights(paint)) if paint.posed() => self.left = Some(paint.mesh),
+            _ => {}
         }
         self.note_locks();
         self.naming = None;
@@ -2841,7 +2845,7 @@ impl Studio {
         };
         format!(
             "partner={} joint={} value={:.2} view={} locked={} points={} sum_error={:.6} lines={} \
-             wiggle={} control={} over={} lit={}",
+             wiggle={} control={} over={} lit={} ahead={}",
             named(paint.partner),
             named(Some(paint.joint)),
             self.hold.value(self.hold.kind),
@@ -2858,6 +2862,7 @@ impl Studio {
             self.wiggle.control().unwrap_or("none"),
             weight(paint.joint).map_or("none".into(), |w| format!("{w:.3}")),
             named(paint.lit),
+            paint.ahead(),
         )
     }
 

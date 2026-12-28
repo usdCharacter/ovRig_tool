@@ -1,0 +1,251 @@
+# Weights undone and put back: the colours and the skin are right in the next
+# frame, before the stage has done it, and stay as they are when it has. A
+# stroke, tiny weights dropped and a mirror, with one joint in hand and with
+# three.
+#
+#   ovrig --layer extern/usdRig/examples/biped/Biped_stack.usda --size 1600x900 \
+#         --script checks/studio_weights_undo.script
+#
+# The arm is turned first, so that the skin moves with its weights. Nothing is
+# saved.
+
+D = $TMP/ovrig_studio_weights_undo_shots
+scratch $D
+wait 20
+workspace rig.rig
+wait 30
+select L_UpArm
+wait 10
+command gizmo.rotate
+wait 4
+press 0.5997 0.3855
+move 0.6036 0.3302
+move 0.5988 0.2892
+move 0.5880 0.2532
+release 0.5880 0.2532
+wait 30
+scroll 0.535 0.27 9
+wait 60
+menu 0.55 0.24
+wait 30
+tap menu wedge:studio.weights
+wait 30
+tap menu wedge:studio.weight.add
+until tool studio task=weights state=ready
+wait 40
+expect tool studio many=1 undo=1 ahead=no
+command studio.gather shoulderNoTwist_l_def
+live on
+command studio.size 70
+until tool studio lead=shoulderNoTwist_l_def state=ready
+wait 20
+
+# One joint: a stroke.
+drag 0.575 0.14 0.60 0.17 20
+until tool studio undo=2 landing=no state=ready
+wait 6
+expect tool studio ahead=no
+keep heat
+key ctrl+z
+together 3
+expect tool studio undo=2 ahead=skin
+expect heat changed 0.001
+save $D/1_undone_at_once.ppm
+until tool studio undo=1 landing=no ahead=no
+wait 6
+save $D/1_undone.ppm
+key ctrl+shift+z
+together 3
+expect tool studio undo=1 ahead=skin
+expect heat same
+save $D/1_redone_at_once.ppm
+until tool studio undo=2 landing=no ahead=no
+wait 6
+expect heat same
+save $D/1_redone.ppm
+
+# One joint: evened out.
+command studio.joints.smooth
+until tool studio undo=3 landing=no state=ready
+wait 6
+expect tool studio ahead=no
+keep heat
+key ctrl+z
+together 3
+expect tool studio undo=3 ahead=skin
+expect heat changed 0.001
+save $D/2_undone_at_once.ppm
+until tool studio undo=2 landing=no ahead=no
+wait 6
+save $D/2_undone.ppm
+key ctrl+shift+z
+together 3
+expect tool studio undo=2 ahead=skin
+expect heat same
+save $D/2_redone_at_once.ppm
+until tool studio undo=3 landing=no ahead=no
+wait 6
+expect heat same
+save $D/2_redone.ppm
+
+# One joint: mirrored.
+command studio.joints.mirror
+until tool studio undo=4 landing=no state=ready
+wait 6
+expect tool studio ahead=no
+keep heat
+key ctrl+z
+together 3
+expect tool studio undo=4 ahead=skin
+# Its weights went to the joint across, which is not the one shown.
+save $D/3_undone_at_once.ppm
+until tool studio undo=3 landing=no ahead=no
+wait 6
+save $D/3_undone.ppm
+key ctrl+shift+z
+together 3
+expect tool studio undo=3 ahead=skin
+expect heat same
+save $D/3_redone_at_once.ppm
+until tool studio undo=4 landing=no ahead=no
+wait 6
+expect heat same
+save $D/3_redone.ppm
+
+# One joint: tiny weights dropped.
+command studio.joints.prune
+until tool studio undo=5 landing=no state=ready
+wait 6
+expect tool studio ahead=no
+keep heat
+key ctrl+z
+together 3
+expect tool studio undo=5 ahead=skin
+expect heat changed 0.001
+save $D/4_undone_at_once.ppm
+until tool studio undo=4 landing=no ahead=no
+wait 6
+save $D/4_undone.ppm
+key ctrl+shift+z
+together 3
+expect tool studio undo=4 ahead=skin
+expect heat same
+save $D/4_redone_at_once.ppm
+until tool studio undo=5 landing=no ahead=no
+wait 6
+expect heat same
+save $D/4_redone.ppm
+
+command studio.gather_add clavicle_trans_l_def spine_5_def
+until tool studio many=3 state=ready landing=no
+wait 6
+
+# Three joints: a stroke.
+drag 0.575 0.14 0.60 0.17 20
+until tool studio undo=6 landing=no state=ready
+wait 6
+expect tool studio ahead=no
+keep heat
+key ctrl+z
+together 3
+expect tool studio undo=6 ahead=skin
+expect heat changed 0.001
+save $D/5_undone_at_once.ppm
+until tool studio undo=5 landing=no ahead=no
+wait 6
+save $D/5_undone.ppm
+key ctrl+shift+z
+together 3
+expect tool studio undo=5 ahead=skin
+expect heat same
+save $D/5_redone_at_once.ppm
+until tool studio undo=6 landing=no ahead=no
+wait 6
+expect heat same
+save $D/5_redone.ppm
+
+# Three joints: evened out.
+command studio.joints.smooth
+until tool studio undo=7 landing=no state=ready
+wait 6
+expect tool studio ahead=no
+keep heat
+key ctrl+z
+together 3
+expect tool studio undo=7 ahead=skin
+expect heat changed 0.001
+save $D/6_undone_at_once.ppm
+until tool studio undo=6 landing=no ahead=no
+wait 6
+save $D/6_undone.ppm
+key ctrl+shift+z
+together 3
+expect tool studio undo=6 ahead=skin
+expect heat same
+save $D/6_redone_at_once.ppm
+until tool studio undo=7 landing=no ahead=no
+wait 6
+expect heat same
+save $D/6_redone.ppm
+
+# Three joints: mirrored.
+command studio.joints.mirror
+until tool studio undo=8 landing=no state=ready
+wait 6
+expect tool studio ahead=no
+keep heat
+key ctrl+z
+together 3
+expect tool studio undo=8 ahead=skin
+expect heat changed 0.001
+save $D/7_undone_at_once.ppm
+until tool studio undo=7 landing=no ahead=no
+wait 6
+save $D/7_undone.ppm
+key ctrl+shift+z
+together 3
+expect tool studio undo=7 ahead=skin
+expect heat same
+save $D/7_redone_at_once.ppm
+until tool studio undo=8 landing=no ahead=no
+wait 6
+expect heat same
+save $D/7_redone.ppm
+
+# Three joints: tiny weights dropped.
+command studio.joints.prune
+until tool studio undo=9 landing=no state=ready
+wait 6
+expect tool studio ahead=no
+keep heat
+key ctrl+z
+together 3
+expect tool studio undo=9 ahead=skin
+expect heat changed 0.001
+save $D/8_undone_at_once.ppm
+until tool studio undo=8 landing=no ahead=no
+wait 6
+save $D/8_undone.ppm
+key ctrl+shift+z
+together 3
+expect tool studio undo=8 ahead=skin
+expect heat same
+save $D/8_redone_at_once.ppm
+until tool studio undo=9 landing=no ahead=no
+wait 6
+expect heat same
+save $D/8_redone.ppm
+
+# Two undone and put back in a row, faster than the stage.
+keep heat
+key ctrl+z
+key ctrl+z
+key ctrl+shift+z
+key ctrl+shift+z
+together 2
+expect tool studio ahead=skin
+expect heat same
+until tool studio undo=9 landing=no ahead=no
+wait 6
+expect heat same
+live off

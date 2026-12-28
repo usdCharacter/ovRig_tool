@@ -678,3 +678,80 @@ fn an_undo_and_a_redo_show_what_they_come_to_in_the_next_frame() {
     assert!(near(&at_once(&mut r, true).unwrap(), &cleared));
     assert!(near(&staged(&mut r), &cleared));
 }
+
+/// Frames until the skin in hand is the stage's own, the view having it as
+/// its weights pose it: the joint `j` moves a point by `j + 1`. Returns the
+/// colours of its weights and where its points are.
+fn posed(r: &mut Rig) -> (Vec<f32>, Vec<f32>) {
+    let mesh = r.scene.path_id("/Model/Body").unwrap();
+    for _ in 0..2000 {
+        r.frame();
+        let mover = r.scene.path_id("/Rig/Deform/joints").unwrap();
+        let count = r.scene.skin_influences(mover).len() as u32;
+        let mut points = vec![0.0; r.weights(0).len() * 3];
+        for joint in 0..count {
+            for (p, w) in r.weights(joint).iter().enumerate() {
+                points[p * 3] += w * (joint + 1) as f32;
+            }
+        }
+        r.view.points.insert(mesh, points.clone().into());
+        if r.says("state=ready") && r.tool.paint().unwrap().as_staged(0).is_some() {
+            frames(r, 3);
+            assert!(shown(r).is_none(), "the view has it: {}", r.said());
+            return (r.session.heat.as_ref().unwrap().colors.clone(), points);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    panic!("never the stage's own: {}", r.said());
+}
+
+#[test]
+fn weights_undone_and_put_back_show_their_colours_and_the_skin_in_the_next_frame() {
+    let acts = ["stroke", "prune", "smooth", "mirror", "remove"];
+    for (many, act) in [false, true]
+        .into_iter()
+        .flat_map(|m| acts.map(|act| (m, act)))
+    {
+        let mut r = Rig::at(0.0);
+        r.aim(6.0);
+        if many {
+            r.command("studio.gather_add Head");
+        }
+        let mut kept = vec![posed(&mut r)];
+        for step in ["stroke", act] {
+            let depth = r.session.history.undo_depth();
+            if step == "stroke" {
+                assert!(r.begin(PEN), "{}", r.said());
+                r.drag(PEN, Vec2::new(740.0, 400.0));
+                r.end(PEN);
+            } else {
+                r.command(&format!("studio.joints.{step}"));
+            }
+            kept.push(posed(&mut r));
+            let steps = r.session.history.undo_depth() - depth;
+            assert_eq!(steps, 1, "{act} with several: {many}: {}", r.said());
+        }
+        let what = format!("{act} with several: {many}");
+        let undone = |r: &mut Rig, redo: bool, to: usize| {
+            let (colours, points) = &kept[to];
+            let before = r.session.heat.as_ref().unwrap().colors.clone();
+            let skin = at_once(r, redo);
+            let heat = r.session.heat.as_ref().unwrap();
+            assert_eq!(&heat.colors, colours, "{what}");
+            // Where nothing is another nothing has to be shown.
+            let same = before == *colours;
+            assert!(
+                skin.as_ref() == Some(points) || skin.is_none() && same,
+                "{what}"
+            );
+        };
+        undone(&mut r, false, 1);
+        undone(&mut r, false, 0);
+        undone(&mut r, true, 1);
+        assert_eq!(
+            posed(&mut r),
+            kept[1],
+            "{what}: and that is what it came to"
+        );
+    }
+}

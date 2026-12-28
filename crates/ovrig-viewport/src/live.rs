@@ -19,12 +19,13 @@
 //! every drawn mesh the same way, the one a weight field is over
 //! ([`Session::heat`]) in the field's colours.
 
+use crate::Posed;
 use ovrig_core::{Heat, Live, LivePoints, LiveValue, Session};
 use ovrig_render::{Renderer, Solid, ValueWrite};
 use ovrig_scene::Scene;
 use ovrig_types::math::{self, Vec3};
 use ovrig_types::{Change, ChangeKind, Matrix4, PathId, Result, IDENTITY};
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Arc;
 
 /// A drawn mesh as a renderer without a stage has it.
@@ -132,7 +133,7 @@ impl LiveScene {
         session: &Session,
         renderer: &mut dyn Renderer,
         bound: &mut HashSet<PathId>,
-        posed: &HashMap<PathId, Vec<f32>>,
+        posed: &Posed,
         fresh: bool,
     ) {
         let live = &session.live;
@@ -237,7 +238,7 @@ impl LiveScene {
         live: &Live,
         renderer: &mut dyn Renderer,
         bound: &mut HashSet<PathId>,
-        posed: &HashMap<PathId, Vec<f32>>,
+        posed: &Posed,
     ) -> Result<()> {
         let now = live.points.as_ref().map(|p| (p.mesh, p.stamp));
         if now != self.points {
@@ -377,7 +378,7 @@ impl LiveScene {
         renderer: &mut dyn Renderer,
         bound: &mut HashSet<PathId>,
         prim: PathId,
-        posed: &HashMap<PathId, Vec<f32>>,
+        posed: &Posed,
     ) -> Result<()> {
         Self::bind(scene, renderer, bound, prim)?;
         if let Some(points) = posed.get(&prim) {
@@ -416,7 +417,7 @@ impl LiveScene {
         renderer: &mut dyn Renderer,
         bound: &mut HashSet<PathId>,
         changes: &[Change],
-        posed: &HashMap<PathId, Vec<f32>>,
+        posed: &Posed,
     ) -> bool {
         let mut shaped: BTreeSet<String> = BTreeSet::new();
         let mut placed: BTreeSet<String> = BTreeSet::new();
@@ -785,7 +786,7 @@ mod tests {
                 session,
                 renderer,
                 &mut bound,
-                &HashMap::new(),
+                &Posed::new(),
                 false,
             );
         };
@@ -813,7 +814,7 @@ mod tests {
         let mut renderer = OwnStage::default();
         let mut bound = HashSet::new();
         let mut live = LiveScene::default();
-        let none = HashMap::new();
+        let none = Posed::new();
         let apply = |scene: &mut NullScene, attribute, values| {
             let _ = scene.poll_changes();
             scene
@@ -839,7 +840,7 @@ mod tests {
             vec![(mesh, math::translate([0.0, 3.0, 0.0]))]
         );
         // A rig's mesh comes with its poses.
-        let posed = HashMap::from([(mesh, vec![0.0; 9])]);
+        let posed = Posed::from([(mesh, Arc::new(vec![0.0; 9]))]);
         let changes = apply(&mut scene, points, vec![1.0; 9]);
         live.follow(&mut scene, &mut renderer, &mut bound, &changes, &posed);
         assert_eq!(renderer.points.len(), 1);
@@ -876,7 +877,7 @@ mod tests {
             };
             let mut bound = HashSet::new();
             let mut live = LiveScene::default();
-            let none = HashMap::new();
+            let none = Posed::new();
             let mut step = |scene: &mut NullScene, session: &Session, to: &mut OwnStage| {
                 live.update(scene, session, to, &mut bound, &none, false);
             };
@@ -914,7 +915,7 @@ mod tests {
         let mut renderer = OwnStage::default();
         let mut bound = HashSet::new();
         let mut live = LiveScene::default();
-        let none = HashMap::new();
+        let none = Posed::new();
         let mut change = |scene: &mut NullScene, renderer: &mut OwnStage, path: &str| {
             let change = Change {
                 // As a first opinion in the edit target comes.
@@ -974,7 +975,7 @@ mod tests {
         let mut renderer = OwnStage::default();
         let mut bound = HashSet::new();
         let mut live = LiveScene::default();
-        let posed = HashMap::from([(mesh, vec![5.0; 9])]);
+        let posed = Posed::from([(mesh, Arc::new(vec![5.0; 9]))]);
         session.live.points = Some(LivePoints {
             mesh,
             points: vec![6.0; 9],
@@ -1010,7 +1011,7 @@ mod tests {
         let mut live = LiveScene::default();
         let mut bound = HashSet::new();
         let mut takes = Takes::default();
-        let none = HashMap::new();
+        let none = Posed::new();
         live.update(&mut scene, &session, &mut takes.0, &mut bound, &none, true);
         takes.1 = live.kept.iter().map(|k| k.solid.clone()).collect();
         takes.2 += 1;
@@ -1030,7 +1031,7 @@ mod tests {
         let mut live = LiveScene::default();
         let mut bound = HashSet::new();
         let mut null = NullRenderer::new(8, 8);
-        let none = HashMap::new();
+        let none = Posed::new();
         let shown = |null: &NullRenderer| null.solids.meshes().next().unwrap().colours.to_vec();
         live.update(&mut scene, &session, &mut null, &mut bound, &none, true);
         let own = shown(&null);
@@ -1085,7 +1086,7 @@ mod tests {
         let mut live = LiveScene::default();
         let mut bound = HashSet::new();
         let mut null = NullRenderer::new(8, 8);
-        let none = HashMap::new();
+        let none = Posed::new();
         let mut held = LivePoints {
             mesh,
             points: TRIANGLE.to_vec(),

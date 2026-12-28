@@ -1718,7 +1718,7 @@ impl App {
             .viewport
             .shown_points()
             .iter()
-            .map(|(id, points)| (*id, points.clone()))
+            .map(|(id, points)| (*id, points.to_vec()))
             .collect();
         meshes.sort_by_key(|(id, _)| id.0);
         meshes
