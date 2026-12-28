@@ -22,6 +22,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 PXR_NAMESPACE_USING_DIRECTIVE
@@ -120,14 +121,14 @@ private:
     std::thread _thread;
 };
 
-// One sample on its rig's session.
+// Samples of one mesh on their rig's session, sculpted as one.
 class PosedSample {
 public:
-    PosedSample(std::shared_ptr<RigSession> rig, SdfPath sample);
+    PosedSample(std::shared_ptr<RigSession> rig, SdfPathVector samples);
     ~PosedSample();
 
-    // Has the sample measured in `pose` as the stage now is. False with
-    // `why` when it cannot be sculpted there.
+    // Has the samples measured in `pose` as the stage now is. False with
+    // `why` when they cannot be sculpted there.
     bool Stand(const rigExec::RigExecSculptPose &pose, std::string *why);
     // Of the last Stand.
     const rigExec::RigExecPosedMeasure &Measured() const
@@ -138,21 +139,35 @@ public:
     {
         return _shape->GetPosedPoints();
     }
-    // What the sample needs for these points to move by `moves` in the pose
+    // What each sample needs for these points to move by `moves` in the pose
     // of the last Stand.
     rigExec::RigExecPosedResidual
     Refine(const rigExec::RigExecPointOffsets &moves);
+    // The points in that pose with the samples' offsets `factor` times as
+    // long. False with `why` when the rig does not evaluate.
+    bool Scaled(float factor, std::vector<GfVec3f> *points, std::string *why);
 
-    const SdfPath &Sample() const
+    // What it was made for, and since the first Stand what of that is
+    // sculpted and what is not.
+    const SdfPathVector &Samples() const
     {
-        return _sample;
+        return _samples;
+    }
+    const SdfPathVector &Taken() const
+    {
+        return _shape->GetSamples();
+    }
+    const std::vector<std::pair<SdfPath, std::string>> &Refused() const
+    {
+        return _refused;
     }
 
 private:
     bool _Measure(const rigExec::RigExecSculptPose &pose, std::string *why);
 
     std::shared_ptr<RigSession> _rig;
-    SdfPath _sample;
+    SdfPathVector _samples;
+    std::vector<std::pair<SdfPath, std::string>> _refused;
     std::unique_ptr<rigExec::RigExecPosedShape> _shape;
     rigExec::RigExecSculptPose _pose;
     rigExec::RigExecPosedMeasure _measured;
@@ -165,7 +180,7 @@ void CloseShapes();
 bool SamePose(const rigExec::RigExecSculptPose &a,
               const rigExec::RigExecSculptPose &b);
 
-// A sample in one pose, for a mesh in hand and its strokes.
+// Samples in one pose, for a mesh in hand and its strokes.
 struct SculptPose {
     std::shared_ptr<PosedSample> sample;
     rigExec::RigExecSculptPose pose;

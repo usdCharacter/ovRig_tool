@@ -2218,13 +2218,15 @@ typedef enum ovrig_sculpt_target_t {
     OVRIG_SCULPT_POINTS = 0,
     /* The values of a static weight `node` of the mover `prim`. */
     OVRIG_SCULPT_WEIGHTS = 1,
-    /* The weight influence `index` of the skin mover `prim` has. */
+    /* The weight `influences` of the skin mover `prim` have together. What a
+     * brush adds or takes they share as they stood at the point, evenly where
+     * none had any; the brushes that even out act on each. */
     OVRIG_SCULPT_INFLUENCE = 2,
-    /* The blend shape sample `node`, by where it has the points of the mesh
-     * `prim` in the pose shown. The values are those points; what they need
-     * of the sample is worked out when a stroke lands. The pose is the scene
-     * time and the overrides then set, and an object is of one: in another
-     * it is to be opened anew. */
+    /* Blend shape `samples`, by where they have the points of the mesh `prim`
+     * in the pose shown. The values are those points; what they need of the
+     * samples, the same offsets for each, is worked out when a stroke lands.
+     * The pose is the scene time and the overrides then set, and an object is
+     * of one: in another it is to be opened anew. */
     OVRIG_SCULPT_SHAPE = 3
 } ovrig_sculpt_target_t;
 
@@ -2232,10 +2234,12 @@ typedef struct ovrig_sculpt_desc {
     uint32_t abi_version; /* OVRIG_ABI_VERSION */
     ovrig_sculpt_target_t target;
     ovrig_path_id_t prim;
-    ovrig_path_id_t node; /* OVRIG_SCULPT_WEIGHTS, OVRIG_SCULPT_SHAPE */
-    uint32_t index;       /* OVRIG_SCULPT_INFLUENCE */
-    double time;          /* OVRIG_SCULPT_POINTS: the sample worked on; NaN
-                             for the default value */
+    ovrig_path_id_t node; /* OVRIG_SCULPT_WEIGHTS */
+    const ovrig_path_id_t *samples; /* OVRIG_SCULPT_SHAPE */
+    const uint32_t *influences;     /* OVRIG_SCULPT_INFLUENCE */
+    uint32_t count; /* of either, each once and the first leading */
+    double time;    /* OVRIG_SCULPT_POINTS: the sample worked on; NaN for the
+                       default value */
 } ovrig_sculpt_desc_t;
 
 /* Reads the target, and the mesh as the newest pose has it. What it cannot
@@ -2286,8 +2290,15 @@ OVRIG_API ovrig_status_t ovrig_sculpt_standing(const ovrig_sculpt_t *sculpt,
 OVRIG_API ovrig_status_t ovrig_standing_find(ovrig_standing_t *standing);
 OVRIG_API void ovrig_standing_close(ovrig_standing_t *standing);
 
-/* What was found. The points are ascending and
- * borrowed for as long as the object is open. */
+/* A sample that strokes leave out: it has other points, or an opinion over
+ * the edit target's hides what would be written. */
+typedef struct ovrig_refused_shape_t {
+    ovrig_path_id_t sample;
+    ovrig_str_t reason;
+} ovrig_refused_shape_t;
+
+/* What was found. The points are ascending and everything is borrowed for as
+ * long as the object is open. */
 typedef struct ovrig_sculpt_pose_t {
     float effect; /* the part of an offset the mesh shows, at the median */
     uint32_t singular_count;
@@ -2296,6 +2307,12 @@ typedef struct ovrig_sculpt_pose_t {
                                  the way would take an offset out of all
                                  proportion */
     uint32_t limited_count;
+    uint32_t part_count;
+    const float *parts; /* how much of each of the target's samples is on: 0
+                           for one that is off, which takes offsets too, and
+                           for one refused */
+    const ovrig_refused_shape_t *refused;
+    uint32_t refused_count;
     double seconds; /* it took to find out */
 } ovrig_sculpt_pose_t;
 
@@ -2325,11 +2342,33 @@ typedef struct ovrig_skin_rows_t {
  * the object. */
 OVRIG_API ovrig_status_t ovrig_sculpt_skin(const ovrig_sculpt_t *sculpt,
                                            ovrig_skin_rows_t *out_rows);
-/* Goes on with another influence of the same skin, between strokes and
- * without the scene. What the object is of and its values are that one's
- * from then on. */
+/* Goes on with other influences of the same skin, between strokes and
+ * without the scene. What the object is of and its values are theirs from
+ * then on. */
 OVRIG_API ovrig_status_t ovrig_sculpt_aim(ovrig_sculpt_t *sculpt,
-                                          uint32_t influence);
+                                          const uint32_t *influences,
+                                          uint32_t count);
+
+/* What an influence has on some points. */
+typedef struct ovrig_skin_share_t {
+    uint32_t influence;
+    uint32_t points; /* those it has weight on */
+    float mean;      /* over all of them */
+    float most;
+} ovrig_skin_share_t;
+
+/* OVRIG_SCULPT_INFLUENCE alone, as the table now is: the influences that have
+ * weight on `points`, or on the mesh with none given, the heaviest first.
+ * Borrowed until the next call of this or of ovrig_sculpt_neighbours. */
+OVRIG_API ovrig_status_t ovrig_sculpt_shares(
+    ovrig_sculpt_t *sculpt, const uint32_t *points, uint32_t count,
+    const ovrig_skin_share_t **out_shares, uint32_t *out_count);
+/* The same for the influences beside some: the others that have more than
+ * `least` on a point where these together do, over the points where these
+ * do. */
+OVRIG_API ovrig_status_t ovrig_sculpt_neighbours(
+    ovrig_sculpt_t *sculpt, const uint32_t *influences, uint32_t count,
+    float least, const ovrig_skin_share_t **out_shares, uint32_t *out_count);
 
 typedef struct ovrig_sculpt_hit_t {
     uint32_t face;
@@ -2474,10 +2513,19 @@ typedef struct ovrig_sculpt_mirror_t {
     uint32_t paired;    /* points with one on the other side */
     uint32_t seam;      /* points on the plane */
     uint32_t unmatched; /* points with none, which a stroke leaves alone */
-    /* OVRIG_SCULPT_INFLUENCE: the influence painted on the other side,
-     * itself for one in the middle. Otherwise 0. */
-    uint32_t influence;
+    /* OVRIG_SCULPT_INFLUENCE: the influences painted on the other side, by
+     * the target's, itself for one in the middle and left out where there is
+     * none. Borrowed until the next call. */
+    uint32_t influence_count;
+    const uint32_t *influences;
 } ovrig_sculpt_mirror_t;
+
+/* Offsets of a blend shape, x y z a point. */
+typedef struct ovrig_shape_deltas_t {
+    const uint32_t *points;
+    const float *offsets;
+    uint32_t count;
+} ovrig_shape_deltas_t;
 
 /* A finished stroke as plain data, for ovrig_edit_sculpt: each point it
  * changed, ascending, and its value as authored before and after. A stroke
@@ -2503,6 +2551,12 @@ typedef struct ovrig_stroke_t {
     uint32_t lock_count;
     uint64_t pose; /* OVRIG_SCULPT_SHAPE: which it was made in, for the scene
                       it is of; otherwise 0 */
+    /* Several samples under OVRIG_BRUSH_ERASE_DELTA, SMOOTH_DELTA or
+     * AMPLIFY_DELTA, which work on the offsets each has: what they did to
+     * each of the target's. That is what lands, and `count` may be 0 where
+     * all that changed is off. */
+    const ovrig_shape_deltas_t *own;
+    uint32_t own_count;
 } ovrig_stroke_t;
 
 /* Whether a stroke can be mirrored, as ovrig_brush_t.mirror counts axes
@@ -2545,6 +2599,15 @@ OVRIG_API ovrig_status_t ovrig_sculpt_hold(ovrig_sculpt_t *sculpt,
                                            ovrig_sculpt_change_t *out_change);
 /* Takes what is held as what is authored: it is about to be. */
 OVRIG_API ovrig_status_t ovrig_sculpt_keep(ovrig_sculpt_t *sculpt);
+
+/* OVRIG_SCULPT_SHAPE, between strokes: shows the mesh with the samples'
+ * offsets `factor` times as long, to look at before OVRIG_SHAPE_SCALE. Evaluates
+ * the rig once; nothing is authored. 1 puts the points back, and so does
+ * the next stroke or sync. OVRIG_PENDING until ovrig_sculpt_pose has an
+ * answer, and while an edit or a mesh being made ready has the layers. */
+OVRIG_API ovrig_status_t ovrig_sculpt_scaled(ovrig_sculpt_t *sculpt,
+                                             float factor,
+                                             ovrig_sculpt_change_t *out_change);
 
 /* Queues a stroke's landing: one op of an ordinary edit, undone with it.
  * Where the stage still has what the stroke began from it is given what the
@@ -2627,10 +2690,14 @@ typedef struct ovrig_shape_t {
     uint32_t combined_count;
     uint32_t sample_count;
     float weight; /* in the pose shown */
+    bool on;      /* false for one OVRIG_SHAPE_TURN has off */
+    ovrig_path_id_t interpolator; /* of the pose that drives it; or invalid */
+    ovrig_path_id_t partner; /* the shape of the mover for the other side of
+                                the body, by its name; or invalid */
 } ovrig_shape_t;
 
-/* The shapes of a blend shape mover, in its order, borrowed until the next
- * call. */
+/* The shapes of a blend shape mover, in its order and then those that are
+ * off, borrowed until the next call. */
 OVRIG_API ovrig_status_t ovrig_scene_shapes(ovrig_scene_t *scene,
                                             ovrig_path_id_t mover,
                                             ovrig_shape_t *out_shapes,
@@ -2693,14 +2760,7 @@ OVRIG_API ovrig_status_t ovrig_scene_pose_weights(ovrig_scene_t *scene,
                                                   float *out_weights,
                                                   uint32_t count);
 
-/* The offsets a sample has, x y z a point. */
-typedef struct ovrig_shape_deltas_t {
-    const uint32_t *points;
-    const float *offsets;
-    uint32_t count;
-} ovrig_shape_deltas_t;
-
-/* Borrowed until the next call. */
+/* The offsets a sample has. Borrowed until the next call. */
 OVRIG_API ovrig_status_t
 ovrig_scene_shape_deltas(ovrig_scene_t *scene, ovrig_path_id_t sample,
                          ovrig_shape_deltas_t *out_deltas);
@@ -2717,26 +2777,35 @@ typedef enum ovrig_shape_op_t {
      * shape already is there. `name` may be empty. */
     OVRIG_SHAPE_IN_BETWEEN = 2,
     OVRIG_SHAPE_RENAME = 3,
-    /* A copy of the shape `prim`, which nothing drives. */
+    /* Copies of `shapes`, each by the name beside it, which nothing
+     * drives. */
     OVRIG_SHAPE_DUPLICATE = 4,
-    /* The shape or the in-between `prim`. */
+    /* Shapes and in-betweens, `shapes`. */
     OVRIG_SHAPE_REMOVE = 5,
     /* The shape `prim` is on as far as `shapes` are together: their weights
      * multiplied, or with `flag` the least of them. */
     OVRIG_SHAPE_COMBINE = 6,
-    /* Reflects the sample `prim` across `axis` of the mesh at rest: one side
-     * of it, that of the greater coordinates with from_positive, onto the
-     * other, or with `flag` each onto the other. The sample `other` gets
-     * the outcome, or itself where that is invalid. */
+    /* Reflects the samples `shapes` across `axis` of the mesh at rest: one
+     * side of it, that of the greater coordinates with from_positive, onto
+     * the other, or with `flag` each onto the other. The sample beside it in
+     * `to` gets the outcome, or itself where that is invalid; two may be each
+     * other's. */
     OVRIG_SHAPE_MIRROR = 7,
     /* Authors ovrig_scene_pose_goal's values for the pose `prim`. A control
      * with time samples gets one at the scene time. */
     OVRIG_SHAPE_GO_TO_POSE = 8,
-    /* Gives the sample `prim` the `offsets` of `points` in place of all it
-     * has, or with `flag` on top of it. */
+    /* Gives the samples `shapes` the offsets beside each in `deltas`, in place
+     * of all it has, or with `flag` on top of it. */
     OVRIG_SHAPE_PASTE = 9,
-    /* Drops the sample's offsets no longer than `amount`. */
-    OVRIG_SHAPE_PRUNE = 10
+    /* Drops the offsets of the samples `shapes` no longer than `amount`. */
+    OVRIG_SHAPE_PRUNE = 10,
+    /* Makes the offsets of the samples `shapes` `amount` times as long; 0
+     * leaves them without any. */
+    OVRIG_SHAPE_SCALE = 11,
+    /* Turns `shapes` on with `flag`, else off: they keep their offsets and
+     * what drives them, and the rig, which is compiled again, is without
+     * them. */
+    OVRIG_SHAPE_TURN = 12
 } ovrig_shape_op_t;
 
 typedef struct ovrig_shape_edit_t {
@@ -2750,36 +2819,137 @@ typedef struct ovrig_shape_edit_t {
     float amount;
     bool flag;
     bool from_positive;
-    const uint32_t *points; /* OVRIG_SHAPE_PASTE */
-    const float *offsets;
-    uint32_t point_count;
+    /* One for each of `shapes`. */
+    const ovrig_path_id_t *to;          /* OVRIG_SHAPE_MIRROR */
+    const ovrig_str_t *names;           /* OVRIG_SHAPE_DUPLICATE */
+    const ovrig_shape_deltas_t *deltas; /* OVRIG_SHAPE_PASTE */
 } ovrig_shape_edit_t;
 
 /* Queues an edit of a mesh's shapes: one op of an ordinary edit, undone with
- * it. */
+ * it. One of several does what it can: it is refused when none of them can
+ * take it, and otherwise ovrig_scene_shape_result says which could not. The
+ * stage changes once, however many they are. The arrays are copied. */
 OVRIG_API ovrig_status_t ovrig_edit_shape(ovrig_edit_t *edit,
                                           const ovrig_shape_edit_t *shape);
+
+/* How one of the shapes an edit was given fared. */
+typedef struct ovrig_shape_item_t {
+    ovrig_path_id_t of;
+    ovrig_path_id_t prim;   /* what was made of it or changed, by its name
+                               now; invalid with neither */
+    ovrig_path_id_t shared; /* the one before it that has the same offsets,
+                               whose edit was its too; or invalid */
+    ovrig_str_t reason;     /* why it could not be done; or empty */
+    /* An edit of offsets: the points the sample then moves, and of a mirror
+     * those whose offset has no other side to go to. */
+    uint32_t touched;
+    uint32_t unmatched_count;
+    const uint32_t *unmatched;
+} ovrig_shape_item_t;
 
 /* What the last shape edit of the last commit that had one did. */
 typedef struct ovrig_shape_result_t {
     ovrig_str_t reason;   /* why it was refused; empty when it landed */
-    ovrig_path_id_t prim; /* what it made or changed, by its name now */
+    ovrig_path_id_t prim; /* what it made or changed, by its name now, or the
+                             first of it */
     ovrig_path_id_t pose; /* OVRIG_SHAPE_CREATE_AT_POSE: the new pose */
     /* And the pose it takes most weight from somewhere on the way to it,
      * with how much; negative where that is not known. */
     ovrig_path_id_t most_changed;
     float largest_change;
     float weight; /* OVRIG_SHAPE_GO_TO_POSE: what the pose has there */
-    /* OVRIG_SHAPE_MIRROR, PASTE and PRUNE: the points it then has offsets
-     * for, and of a mirror those whose offset has no other side to go to. */
-    uint32_t touched;
-    uint32_t unmatched_count;
-    const uint32_t *unmatched;
+    /* One for each of an edit's `shapes`, but for those that make or combine
+     * a shape. */
+    uint32_t item_count;
+    const ovrig_shape_item_t *items;
 } ovrig_shape_result_t;
 
 /* OVRIG_NOT_FOUND before any. Borrowed until the next commit. */
 OVRIG_API ovrig_status_t ovrig_scene_shape_result(
     ovrig_scene_t *scene, ovrig_shape_result_t *out_result);
+
+/* The weights some influences have, to keep and paste. */
+typedef struct ovrig_skin_clip_t {
+    const uint32_t *influences;
+    uint32_t influence_count;
+    uint32_t mesh_points;   /* how many points the mesh has */
+    const uint32_t *points; /* that any of them has weight on, ascending */
+    const float *weights;   /* influence_count for each of those */
+    uint32_t point_count;
+} ovrig_skin_clip_t;
+
+/* Borrowed until the next call. */
+OVRIG_API ovrig_status_t ovrig_scene_skin_clip(ovrig_scene_t *scene,
+                                               ovrig_path_id_t mover,
+                                               const uint32_t *influences,
+                                               uint32_t count,
+                                               ovrig_skin_clip_t *out_clip);
+
+typedef enum ovrig_skin_op_t {
+    /* Takes all their weight away. What they had goes to the others at the
+     * point, or where there is none to those nearby. They stay influences of
+     * the mover. */
+    OVRIG_SKIN_REMOVE = 0,
+    /* Drops their weights below `amount`. */
+    OVRIG_SKIN_PRUNE = 1,
+    /* Evens each out over the mesh, `amount` of the way, `iterations`
+     * times. */
+    OVRIG_SKIN_SMOOTH = 2,
+    /* Gives each one's partner across `axis` of the mesh at rest what it has,
+     * from the side where it has most. For one in the middle, and for a pair
+     * that are both given, from that of the greater coordinates with
+     * from_positive. */
+    OVRIG_SKIN_MIRROR = 3,
+    /* Gives them the weights in `clip`: the first for the first of as many
+     * influences, and their total for any other number, shared as a stroke
+     * shares it. */
+    OVRIG_SKIN_PASTE = 4
+} ovrig_skin_op_t;
+
+typedef struct ovrig_skin_edit_t {
+    ovrig_skin_op_t op;
+    float amount;
+    ovrig_path_id_t mover;
+    const uint32_t *influences;
+    const uint32_t *locked; /* those of the skin whose weights are to stay */
+    uint32_t influence_count;
+    uint32_t locked_count;
+    uint32_t iterations;
+    uint32_t axis; /* 0, 1 or 2 */
+    bool from_positive;
+    const ovrig_skin_clip_t *clip;
+} ovrig_skin_edit_t;
+
+/* Queues an edit of what some influences have over a whole skin, one op of an
+ * ordinary edit, undone with it: the others that are not locked take up what
+ * these gain or lose. As with ovrig_edit_shape, one of several does what it
+ * can. The arrays are copied. */
+OVRIG_API ovrig_status_t ovrig_edit_skin(ovrig_edit_t *edit,
+                                         const ovrig_skin_edit_t *skin);
+
+/* How one of the influences an edit was given fared. */
+typedef struct ovrig_skin_item_t {
+    uint32_t influence;
+    uint32_t touched; /* points where its weight, or its partner's, is
+                         another */
+    ovrig_str_t reason; /* why it could not be done; or empty */
+} ovrig_skin_item_t;
+
+/* What the last such edit did. */
+typedef struct ovrig_skin_result_t {
+    ovrig_str_t reason; /* why it was refused; empty when it landed */
+    const ovrig_skin_item_t *items;
+    uint32_t item_count;
+    uint32_t touched; /* points whose weights it changed */
+    /* Those where not all of it could be done, as nothing unlocked was there
+     * or near to take the weight, ascending. */
+    const uint32_t *unreached;
+    uint32_t unreached_count;
+} ovrig_skin_result_t;
+
+/* OVRIG_NOT_FOUND before any. Borrowed until the next commit. */
+OVRIG_API ovrig_status_t ovrig_scene_skin_result(
+    ovrig_scene_t *scene, ovrig_skin_result_t *out_result);
 
 /* ---- Change notices ---------------------------------------------------- */
 

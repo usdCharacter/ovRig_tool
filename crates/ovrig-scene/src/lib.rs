@@ -6181,7 +6181,7 @@ impl NullScene {
             SkinEdit::Prune { tolerance } => pass(&mut now, &|from, point| {
                 let small = |i: usize| {
                     let w = from[point * many + i];
-                    w > 0.0 && w <= *tolerance
+                    w > 0.0 && w < *tolerance
                 };
                 let small = free.iter().filter(|(_, i)| small(*i));
                 small.map(|(_, i)| (*i, 0.0)).collect()

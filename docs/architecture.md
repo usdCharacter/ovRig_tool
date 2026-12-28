@@ -1044,6 +1044,19 @@ any other gets what the stroke added to each influence and is normalised again
 by usdRig. `Brush::locked` names the influences that keep their weights, in the
 preview and in the landing both.
 
+Several influences or samples can be in hand, and are then worked on as one:
+the first leads, and nothing here says how they share. Influences have the
+weight they have together as their value, and usdRig shares what a stroke adds
+among them as they stood (`RigExecWeightStroke`). Samples each get the same
+offsets, those that together show what was drawn, whether they are on in the
+pose or not; `SculptPose` has how much of each is on and which are left out and
+why. The brushes that work on offsets change each sample's own, which the
+stroke then carries (`SculptStroke::own`) and the landing adds as they are; one
+begun before the last stroke has landed is told to wait, as nobody knows yet
+what the samples have. `Sculpt::shares` and `Sculpt::neighbours` say which
+influences are at some points and beside others, and `Sculpt::scaled` shows the
+samples with longer or shorter offsets by one evaluation of the private rig.
+
 `Brush::mirror` paints the other side of the mesh too. usdRig pairs the points
 by the mesh at rest as it was opened, and the influences by where they rest and
 what they are called; ovRig gives it the rests, composed by usdRig's
@@ -1096,7 +1109,12 @@ pose shown, an in-between, a name, a copy, a combination, a mirror. What came
 of it, the new prim's path or the reason it was refused, is
 `Scene::shape_result`. An edit that adds or takes prims away is kept if the
 rig still evaluates, and undone by the rig's spec; one of values is undone by
-its fields. `Scene::pose_goal` answers the control values on the way from
+its fields. An edit of several shapes, and `Command::Skin`, which takes away,
+prunes, evens out, mirrors and pastes the weights of some influences over a
+whole skin (`rigExecMath/weightOps.h`), is one call of usdRig's, so the stage
+changes once and one undo takes it back. It does what it can: the result has an
+item for each thing given, with the reason where it could not be done, and the
+edit is refused only when nothing could. `Scene::pose_goal` answers the control values on the way from
 neutral to a pose, for an override to show and
 `ShapeEdit::GoToPose` to author. A rig changed since a pose recorded its values
 falls short with them, so usdRig turns the controls until the pose is

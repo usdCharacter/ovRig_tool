@@ -17,10 +17,11 @@ use ovrig_types::{
     PoseReader, PoseType, PrimInfo, Primvar, ProfileOp, ProfileReport, ProfileScope, PropertyInfo,
     Result, Rgba, RigRole, RootAssets, SculptChange, SculptHit, SculptInfo, SculptMirror,
     SculptNews, SculptPose, SculptResult, SculptStroke, SculptTarget, Shape, ShapeDeltas,
-    ShapeEdit, ShapeItem, ShapeResult, ShapeSample, SkinLayout, SkinRows, SpaceSwitch, StackArc,
-    StackOpinion, Status, StrokeRows, Subset, SubsetEdit, SubsetElement, SurfaceReach, Tangent,
-    TextError, TextLayer, TimeRange, TouchFace, TouchHit, TouchMesh, TouchRegion, ValueInfo,
-    ValueSource, Vec2, WeightEdit, WeightKind, WeightNode, ABI_VERSION,
+    ShapeEdit, ShapeItem, ShapeResult, ShapeSample, SkinClip, SkinEdit, SkinItem, SkinLayout,
+    SkinResult, SkinRows, SkinShare, SpaceSwitch, StackArc, StackOpinion, Status, StrokeRows,
+    Subset, SubsetEdit, SubsetElement, SurfaceReach, Tangent, TextError, TextLayer, TimeRange,
+    TouchFace, TouchHit, TouchMesh, TouchRegion, ValueInfo, ValueSource, Vec2, WeightEdit,
+    WeightKind, WeightNode, ABI_VERSION,
 };
 use std::collections::BTreeSet;
 
@@ -1247,7 +1248,6 @@ impl NativeScene {
                     SculptTarget::Points { .. } | SculptTarget::Shape { .. } => 3,
                     _ => 1,
                 };
-                one_target(&stroke.target)?;
                 let numbers = stroke.points.len() * parts;
                 if stroke.before.len() != numbers || stroke.after.len() != numbers {
                     return Err(Error::new(
@@ -1265,8 +1265,11 @@ impl NativeScene {
                         "a stroke needs a whole row before and after for each point",
                     ));
                 }
+                let own = (stroke.own.iter())
+                    .map(shape_deltas)
+                    .collect::<Result<Vec<_>>>()?;
                 let raw = sys::ovrig_stroke_t {
-                    target: sculpt_desc(&stroke.target),
+                    target: sculpt_desc(&stroke.target)?,
                     point_count: stroke.point_count,
                     indices: stroke.points.as_ptr(),
                     before: stroke.before.as_ptr(),
@@ -1287,15 +1290,81 @@ impl NativeScene {
                     locks: rows.locked.as_ptr(),
                     lock_count: count(rows.locked.len(), "locks")?,
                     pose: stroke.pose,
+                    own: own.as_ptr(),
+                    own_count: count(own.len(), "samples")?,
                 };
                 // SAFETY: as above; the arrays hold count entries of the
                 // target's numbers and are borrowed for the call, which
                 // copies them.
                 unsafe { sys::ovrig_edit_sculpt(edit, &raw) }
             }
-            Command::Skin { .. } => return Err(not_yet()),
+            Command::Skin {
+                mover,
+                influences,
+                locked,
+                edit: what,
+            } => {
+                let mut raw = sys::ovrig_skin_edit_t {
+                    op: sys::OVRIG_SKIN_REMOVE,
+                    amount: 0.0,
+                    mover: mover.0,
+                    influences: influences.as_ptr(),
+                    locked: locked.as_ptr(),
+                    influence_count: count(influences.len(), "influences")?,
+                    locked_count: count(locked.len(), "locks")?,
+                    iterations: 1,
+                    axis: 0,
+                    from_positive: false,
+                    clip: std::ptr::null(),
+                };
+                let given;
+                match what {
+                    SkinEdit::Remove => {}
+                    SkinEdit::Prune { tolerance } => {
+                        raw.op = sys::OVRIG_SKIN_PRUNE;
+                        raw.amount = *tolerance;
+                    }
+                    SkinEdit::Smooth {
+                        strength,
+                        iterations,
+                    } => {
+                        raw.op = sys::OVRIG_SKIN_SMOOTH;
+                        raw.amount = *strength;
+                        raw.iterations = *iterations;
+                    }
+                    SkinEdit::Mirror {
+                        axis,
+                        from_positive,
+                    } => {
+                        raw.op = sys::OVRIG_SKIN_MIRROR;
+                        raw.axis = *axis;
+                        raw.from_positive = *from_positive;
+                    }
+                    SkinEdit::Paste { clip } => {
+                        if clip.weights.len() != clip.points.len() * clip.influences.len() {
+                            return Err(Error::new(
+                                Status::InvalidArgument,
+                                "a weight for each influence is needed at each point",
+                            ));
+                        }
+                        given = sys::ovrig_skin_clip_t {
+                            influences: clip.influences.as_ptr(),
+                            influence_count: count(clip.influences.len(), "influences")?,
+                            mesh_points: clip.point_count,
+                            points: clip.points.as_ptr(),
+                            weights: clip.weights.as_ptr(),
+                            point_count: count(clip.points.len(), "points")?,
+                        };
+                        raw.op = sys::OVRIG_SKIN_PASTE;
+                        raw.clip = &given;
+                    }
+                }
+                // SAFETY: as above; the lists and the clip are borrowed for
+                // the call, which copies them.
+                unsafe { sys::ovrig_edit_skin(edit, &raw) }
+            }
             Command::Shape(shape) => {
-                let plain = sys::ovrig_shape_edit_t {
+                let mut raw = sys::ovrig_shape_edit_t {
                     op: sys::OVRIG_SHAPE_CREATE,
                     prim: 0,
                     other: 0,
@@ -1306,23 +1375,19 @@ impl NativeScene {
                     amount: 0.0,
                     flag: false,
                     from_positive: false,
-                    points: std::ptr::null(),
-                    offsets: std::ptr::null(),
-                    point_count: 0,
+                    to: std::ptr::null(),
+                    names: std::ptr::null(),
+                    deltas: std::ptr::null(),
                 };
                 let name = |name: &str| sys::ovrig_str_t {
                     data: name.as_ptr().cast(),
                     size: name.len(),
                 };
-                let mut raw = plain;
-                let mut raws = Vec::new();
-                let mut each = |op: i32, prims: &[PathId], amount: f32| {
-                    raws.extend(prims.iter().map(|prim| sys::ovrig_shape_edit_t {
-                        op,
-                        prim: prim.0,
-                        amount,
-                        ..plain
-                    }));
+                // What stands beside each of the shapes.
+                let (mut of, mut to, mut names, mut deltas) = (vec![], vec![], vec![], vec![]);
+                let mut shapes_of = |shapes: &[PathId]| {
+                    raw.shapes = shapes.as_ptr().cast();
+                    count(shapes.len(), "shapes").map(|n| raw.shape_count = n)
                 };
                 (raw.op, raw.prim) = match shape {
                     ShapeEdit::Create {
@@ -1331,9 +1396,8 @@ impl NativeScene {
                         shapes,
                         minimum,
                     } => {
+                        shapes_of(shapes)?;
                         raw.name = name(called);
-                        raw.shapes = shapes.as_ptr().cast();
-                        raw.shape_count = count(shapes.len(), "shapes")?;
                         raw.flag = *minimum;
                         (sys::OVRIG_SHAPE_CREATE, mesh.0)
                     }
@@ -1359,33 +1423,37 @@ impl NativeScene {
                     }
                     ShapeEdit::Duplicate { shapes } => {
                         for (shape, called) in shapes {
-                            raws.push(sys::ovrig_shape_edit_t {
-                                op: sys::OVRIG_SHAPE_DUPLICATE,
-                                prim: shape.0,
-                                name: name(called),
-                                ..plain
-                            });
+                            of.push(*shape);
+                            names.push(name(called));
                         }
-                        (0, 0)
+                        shapes_of(&of)?;
+                        raw.names = names.as_ptr();
+                        (sys::OVRIG_SHAPE_DUPLICATE, 0)
                     }
                     ShapeEdit::Remove { prims } => {
-                        each(sys::OVRIG_SHAPE_REMOVE, prims, 0.0);
-                        (0, 0)
+                        shapes_of(prims)?;
+                        (sys::OVRIG_SHAPE_REMOVE, 0)
+                    }
+                    ShapeEdit::Turn { shapes, on } => {
+                        shapes_of(shapes)?;
+                        raw.flag = *on;
+                        (sys::OVRIG_SHAPE_TURN, 0)
                     }
                     ShapeEdit::Clear { samples } => {
-                        each(sys::OVRIG_SHAPE_PASTE, samples, 0.0);
-                        (0, 0)
+                        shapes_of(samples)?;
+                        (sys::OVRIG_SHAPE_SCALE, 0)
                     }
-                    ShapeEdit::Turn { .. } | ShapeEdit::Scale { .. } => {
-                        return Err(not_yet());
+                    ShapeEdit::Scale { samples, factor } => {
+                        shapes_of(samples)?;
+                        raw.amount = *factor;
+                        (sys::OVRIG_SHAPE_SCALE, 0)
                     }
                     ShapeEdit::Combine {
                         shape,
                         shapes,
                         minimum,
                     } => {
-                        raw.shapes = shapes.as_ptr().cast();
-                        raw.shape_count = count(shapes.len(), "shapes")?;
+                        shapes_of(shapes)?;
                         raw.flag = *minimum;
                         (sys::OVRIG_SHAPE_COMBINE, shape.0)
                     }
@@ -1395,57 +1463,40 @@ impl NativeScene {
                         flip,
                         from_positive,
                     } => {
-                        for (sample, to) in samples {
-                            raws.push(sys::ovrig_shape_edit_t {
-                                op: sys::OVRIG_SHAPE_MIRROR,
-                                prim: sample.0,
-                                other: to.map_or(0, |to| to.0),
-                                axis: *axis,
-                                flag: *flip,
-                                from_positive: *from_positive,
-                                ..plain
-                            });
+                        for (sample, other) in samples {
+                            of.push(*sample);
+                            to.push(other.map_or(0, |other| other.0));
                         }
-                        (0, 0)
+                        shapes_of(&of)?;
+                        raw.to = to.as_ptr();
+                        raw.axis = *axis;
+                        raw.flag = *flip;
+                        raw.from_positive = *from_positive;
+                        (sys::OVRIG_SHAPE_MIRROR, 0)
                     }
                     ShapeEdit::Paste { samples, add } => {
-                        for (sample, deltas) in samples {
-                            if deltas.points.len() != deltas.offsets.len() {
-                                return Err(Error::new(
-                                    Status::InvalidArgument,
-                                    "an offset a point is needed",
-                                ));
-                            }
-                            raws.push(sys::ovrig_shape_edit_t {
-                                op: sys::OVRIG_SHAPE_PASTE,
-                                prim: sample.0,
-                                points: deltas.points.as_ptr(),
-                                offsets: deltas.offsets.as_ptr().cast(),
-                                point_count: count(deltas.points.len(), "offsets")?,
-                                flag: *add,
-                                ..plain
-                            });
+                        for (sample, offsets) in samples {
+                            of.push(*sample);
+                            deltas.push(shape_deltas(offsets)?);
                         }
-                        (0, 0)
+                        shapes_of(&of)?;
+                        raw.deltas = deltas.as_ptr();
+                        raw.flag = *add;
+                        (sys::OVRIG_SHAPE_PASTE, 0)
                     }
                     ShapeEdit::Prune { samples, tolerance } => {
-                        each(sys::OVRIG_SHAPE_PRUNE, samples, *tolerance);
-                        (0, 0)
+                        shapes_of(samples)?;
+                        raw.amount = *tolerance;
+                        (sys::OVRIG_SHAPE_PRUNE, 0)
                     }
                     ShapeEdit::GoToPose { pose, amount } => {
                         raw.amount = *amount as f32;
                         (sys::OVRIG_SHAPE_GO_TO_POSE, pose.0)
                     }
                 };
-                if raw.prim != 0 {
-                    raws.push(raw);
-                }
-                // SAFETY: as above; the name, the shapes and the
-                // offsets are borrowed for the call, which copies them.
-                let mut said = raws
-                    .iter()
-                    .map(|raw| unsafe { sys::ovrig_edit_shape(edit, raw) });
-                said.find(|said| *said != 0).unwrap_or(0)
+                // SAFETY: as above; the names, the shapes and what is beside
+                // them are borrowed for the call, which copies them.
+                unsafe { sys::ovrig_edit_shape(edit, &raw) }
             }
             Command::Subset {
                 mesh,
@@ -1621,47 +1672,81 @@ impl Drop for NativeScene {
     }
 }
 
-/// The engine this is built on has one shape or influence in hand at a time.
-fn not_yet() -> Error {
-    Error::new(
-        Status::Unavailable,
-        "not with this version of the engine yet",
-    )
-}
-
-fn one_target(target: &SculptTarget) -> Result<()> {
-    let one = match target {
-        SculptTarget::Influence { influences, .. } => influences.len() == 1,
-        SculptTarget::Shape { samples, .. } => samples.len() == 1,
-        _ => true,
+/// A target as the call it is for borrows it.
+fn sculpt_desc(target: &SculptTarget) -> Result<sys::ovrig_sculpt_desc_t> {
+    let mut desc = sys::ovrig_sculpt_desc_t {
+        abi_version: ABI_VERSION,
+        target: sys::OVRIG_SCULPT_POINTS,
+        prim: 0,
+        node: 0,
+        samples: std::ptr::null(),
+        influences: std::ptr::null(),
+        count: 0,
+        time: f64::NAN,
     };
-    one.then_some(()).ok_or_else(not_yet)
-}
-
-fn sculpt_desc(target: &SculptTarget) -> sys::ovrig_sculpt_desc_t {
-    let (kind, prim, node, index, time) = match target {
-        SculptTarget::Points { mesh, time } => (sys::OVRIG_SCULPT_POINTS, mesh.0, 0, 0, *time),
+    match target {
+        SculptTarget::Points { mesh, time } => {
+            desc.prim = mesh.0;
+            desc.time = *time;
+        }
         SculptTarget::Weights { mover, node } => {
-            (sys::OVRIG_SCULPT_WEIGHTS, mover.0, node.0, 0, f64::NAN)
+            desc.target = sys::OVRIG_SCULPT_WEIGHTS;
+            desc.prim = mover.0;
+            desc.node = node.0;
         }
         SculptTarget::Influence { mover, influences } => {
-            let first = influences.first().copied().unwrap_or(u32::MAX);
-            (sys::OVRIG_SCULPT_INFLUENCE, mover.0, 0, first, f64::NAN)
+            desc.target = sys::OVRIG_SCULPT_INFLUENCE;
+            desc.prim = mover.0;
+            desc.influences = influences.as_ptr();
+            desc.count = count(influences.len(), "influences")?;
         }
         SculptTarget::Shape { mesh, samples } => {
-            let first = samples.first().map_or(0, |sample| sample.0);
-            (sys::OVRIG_SCULPT_SHAPE, mesh.0, first, 0, f64::NAN)
+            desc.target = sys::OVRIG_SCULPT_SHAPE;
+            desc.prim = mesh.0;
+            desc.samples = samples.as_ptr().cast();
+            desc.count = count(samples.len(), "samples")?;
         }
-    };
-    sys::ovrig_sculpt_desc_t {
-        abi_version: ABI_VERSION,
-        target: kind,
-        prim,
-        node,
-        index,
-        time,
+    }
+    Ok(desc)
+}
+
+/// Offsets as the call they are for borrows them.
+fn shape_deltas(deltas: &ShapeDeltas) -> Result<sys::ovrig_shape_deltas_t> {
+    if deltas.points.len() != deltas.offsets.len() {
+        return Err(Error::new(
+            Status::InvalidArgument,
+            "an offset a point is needed",
+        ));
+    }
+    Ok(sys::ovrig_shape_deltas_t {
+        points: deltas.points.as_ptr(),
+        offsets: deltas.offsets.as_ptr().cast(),
+        count: count(deltas.points.len(), "offsets")?,
+    })
+}
+
+/// Offsets a call lent.
+///
+/// # Safety
+/// What `raw` points to is live.
+unsafe fn lent_deltas(raw: &sys::ovrig_shape_deltas_t) -> ShapeDeltas {
+    // SAFETY: the caller's word.
+    unsafe {
+        ShapeDeltas {
+            points: lent(raw.points, raw.count as usize).to_vec(),
+            offsets: lent(raw.offsets.cast::<[f32; 3]>(), raw.count as usize).to_vec(),
+        }
     }
 }
+
+const NO_CLIP: sys::ovrig_skin_clip_t = sys::ovrig_skin_clip_t {
+    influences: std::ptr::null(),
+    influence_count: 0,
+    mesh_points: 0,
+    points: std::ptr::null(),
+    weights: std::ptr::null(),
+    point_count: 0,
+};
 
 /// `count` items a call lent, or none for none.
 ///
@@ -1733,6 +1818,10 @@ const NO_POSE: sys::ovrig_sculpt_pose_t = sys::ovrig_sculpt_pose_t {
     singular: std::ptr::null(),
     limited: std::ptr::null(),
     limited_count: 0,
+    part_count: 0,
+    parts: std::ptr::null(),
+    refused: std::ptr::null(),
+    refused_count: 0,
     seconds: 0.0,
 };
 
@@ -1749,6 +1838,28 @@ impl NativeSculpt {
             SculptTarget::Points { .. } | SculptTarget::Shape { .. } => 3,
             _ => 1,
         }
+    }
+
+    /// The influences a call says what they have of.
+    fn told(
+        &self,
+        call: impl FnOnce(*mut *const sys::ovrig_skin_share_t, *mut u32) -> i32,
+    ) -> Vec<SkinShare> {
+        let (mut shares, mut total) = (std::ptr::null(), 0);
+        if call(&mut shares, &mut total) != 0 {
+            return Vec::new();
+        }
+        // SAFETY: the call lent them until the next, and this thread, which
+        // alone has the object, copies them before it.
+        let shares = unsafe { lent(shares, total as usize) };
+        (shares.iter())
+            .map(|raw| SkinShare {
+                influence: raw.influence,
+                points: raw.points,
+                mean: raw.mean,
+                most: raw.most,
+            })
+            .collect()
     }
 
     /// What a call lent, for as long as the object is not called again.
@@ -1801,8 +1912,11 @@ impl Sculpt for NativeSculpt {
         unsafe {
             (sys::ovrig_sculpt_pose(self.raw, &mut raw) == 0).then(|| SculptPose {
                 effect: raw.effect,
-                parts: vec![raw.effect],
-                refused: Vec::new(),
+                parts: lent(raw.parts, raw.part_count as usize).to_vec(),
+                refused: lent(raw.refused, raw.refused_count as usize)
+                    .iter()
+                    .map(|one| (PathId(one.sample), one.reason.to_string_lossy()))
+                    .collect(),
                 singular: lent(raw.singular, raw.singular_count as usize).to_vec(),
                 limited: lent(raw.limited, raw.limited_count as usize).to_vec(),
                 seconds: raw.seconds,
@@ -1855,17 +1969,40 @@ impl Sculpt for NativeSculpt {
         }
     }
 
-    fn scaled(&mut self, _factor: f32) -> Result<SculptChange<'_>> {
-        Err(not_yet())
+    fn scaled(&mut self, factor: f32) -> Result<SculptChange<'_>> {
+        let mut change = NO_CHANGE;
+        // SAFETY: the change outlives the call.
+        check(
+            unsafe { sys::ovrig_sculpt_scaled(self.raw, factor, &mut change) },
+            "sculpt",
+        )?;
+        Ok(self.change(change))
+    }
+
+    fn shares(&self, points: &[u32]) -> Vec<SkinShare> {
+        let many = points.len() as u32;
+        self.told(|out, total| {
+            // SAFETY: points holds many entries; both outputs outlive the
+            // call.
+            unsafe { sys::ovrig_sculpt_shares(self.raw, points.as_ptr(), many, out, total) }
+        })
+    }
+
+    fn neighbours(&self, influences: &[u32], least: f32) -> Vec<SkinShare> {
+        let many = influences.len() as u32;
+        self.told(|out, total| {
+            // SAFETY: as in `shares`.
+            unsafe {
+                sys::ovrig_sculpt_neighbours(self.raw, influences.as_ptr(), many, least, out, total)
+            }
+        })
     }
 
     fn aim(&mut self, influences: &[u32]) -> Result<()> {
-        let &[influence] = influences else {
-            return Err(not_yet());
-        };
-        // SAFETY: raw is live and this thread has it.
+        let many = count(influences.len(), "influences")?;
+        // SAFETY: raw is live and this thread has it; influences holds many.
         check(
-            unsafe { sys::ovrig_sculpt_aim(self.raw, influence) },
+            unsafe { sys::ovrig_sculpt_aim(self.raw, influences.as_ptr(), many) },
             "sculpt",
         )?;
         if let SculptTarget::Influence { influences: on, .. } = &mut self.target {
@@ -1875,18 +2012,24 @@ impl Sculpt for NativeSculpt {
     }
 
     fn mirrored(&mut self, axis: u32) -> Result<SculptMirror> {
-        let mut raw = sys::ovrig_sculpt_mirror_t::default();
+        let mut raw = sys::ovrig_sculpt_mirror_t {
+            paired: 0,
+            seam: 0,
+            unmatched: 0,
+            influence_count: 0,
+            influences: std::ptr::null(),
+        };
         // SAFETY: raw outlives the call and this thread has the object.
         check(
             unsafe { sys::ovrig_sculpt_mirror(self.raw, axis.saturating_add(1), &mut raw) },
             "sculpt",
         )?;
-        let influence = matches!(self.target, SculptTarget::Influence { .. });
         Ok(SculptMirror {
             paired: raw.paired,
             seam: raw.seam,
             unmatched: raw.unmatched,
-            influences: influence.then_some(raw.influence).into_iter().collect(),
+            // SAFETY: lent until the next call; copied at once.
+            influences: unsafe { lent(raw.influences, raw.influence_count as usize) }.to_vec(),
         })
     }
 
@@ -2015,7 +2158,7 @@ impl Sculpt for NativeSculpt {
 
     fn end(&mut self) -> Result<(SculptStroke, SculptChange<'_>)> {
         let mut raw = sys::ovrig_stroke_t {
-            target: sculpt_desc(&self.target),
+            target: sculpt_desc(&self.target)?,
             point_count: 0,
             indices: std::ptr::null(),
             before: std::ptr::null(),
@@ -2036,6 +2179,8 @@ impl Sculpt for NativeSculpt {
             locks: std::ptr::null(),
             lock_count: 0,
             pose: 0,
+            own: std::ptr::null(),
+            own_count: 0,
         };
         let mut change = NO_CHANGE;
         // SAFETY: both outlive the call.
@@ -2051,7 +2196,10 @@ impl Sculpt for NativeSculpt {
         let stroke = unsafe {
             SculptStroke {
                 target: self.target.clone(),
-                own: Vec::new(),
+                own: lent(raw.own, raw.own_count as usize)
+                    .iter()
+                    .map(|own| lent_deltas(own))
+                    .collect(),
                 point_count: raw.point_count,
                 points: lent(raw.indices, n).to_vec(),
                 before: lent(raw.before, numbers).to_vec(),
@@ -3402,8 +3550,7 @@ impl Scene for NativeScene {
     }
 
     fn sculpt_open(&mut self, target: &SculptTarget) -> Result<Box<dyn Sculpt>> {
-        one_target(target)?;
-        let desc = sculpt_desc(target);
+        let desc = sculpt_desc(target)?;
         let mut raw = std::ptr::null_mut();
         // SAFETY: desc is borrowed for the call and raw outlives it.
         check(
@@ -3497,8 +3644,12 @@ impl Scene for NativeScene {
             combined_count: 0,
             sample_count: 0,
             weight: 0.0,
+            on: false,
+            interpolator: 0,
+            partner: 0,
         };
-        let mut shapes: Vec<Shape> = filled(empty, |out, capacity, total| {
+        let some = |id: u64| (id != 0).then_some(PathId(id));
+        filled(empty, |out, capacity, total| {
             // SAFETY: out holds capacity shapes; total outlives the call.
             unsafe { sys::ovrig_scene_shapes(self.raw, mover.0, out, capacity, total) }
         })
@@ -3514,17 +3665,15 @@ impl Scene for NativeScene {
                 )
             };
             let path = self.path_text(PathId(raw.prim)).unwrap_or_default();
-            let pose = self.path_text(PathId(raw.driver)).unwrap_or_default();
-            let of = pose.rsplit_once('/').filter(|_| raw.driver != 0);
             Shape {
-                interpolator: of.and_then(|(reader, _)| self.path_id(reader).ok()),
-                partner: None,
-                on: true,
+                interpolator: some(raw.interpolator),
+                partner: some(raw.partner),
+                on: raw.on,
                 prim: PathId(raw.prim),
                 name: path.rsplit('/').next().unwrap_or_default().into(),
                 weight: raw.weight,
                 weight_attr: PathId(raw.weight_attr),
-                driver: (raw.driver != 0).then_some(PathId(raw.driver)),
+                driver: some(raw.driver),
                 combined: combined.iter().map(|shape| PathId(*shape)).collect(),
                 samples: samples
                     .iter()
@@ -3535,9 +3684,7 @@ impl Scene for NativeScene {
                     .collect(),
             }
         })
-        .collect();
-        crate::pair_up(&mut shapes);
-        shapes
+        .collect()
     }
 
     fn shape_result(&mut self) -> Option<ShapeResult> {
@@ -3548,9 +3695,8 @@ impl Scene for NativeScene {
             most_changed: 0,
             largest_change: 0.0,
             weight: 0.0,
-            touched: 0,
-            unmatched_count: 0,
-            unmatched: std::ptr::null(),
+            item_count: 0,
+            items: std::ptr::null(),
         };
         // SAFETY: raw outlives the call.
         let said = unsafe { sys::ovrig_scene_shape_result(self.raw, &mut raw) };
@@ -3563,15 +3709,72 @@ impl Scene for NativeScene {
             most_changed: some(raw.most_changed),
             largest_change: raw.largest_change,
             weight: raw.weight,
-            items: vec![ShapeItem {
-                of: PathId(raw.prim),
-                prim: some(raw.prim),
-                touched: raw.touched,
-                // SAFETY: as above.
-                unmatched: unsafe { lent(raw.unmatched, raw.unmatched_count as usize) }.to_vec(),
-                ..ShapeItem::default()
-            }],
+            // SAFETY: as above.
+            items: unsafe { lent(raw.items, raw.item_count as usize) }
+                .iter()
+                .map(|one| ShapeItem {
+                    of: PathId(one.of),
+                    prim: some(one.prim),
+                    // SAFETY: as above.
+                    reason: unsafe { one.reason.to_string_lossy() },
+                    touched: one.touched,
+                    shared: some(one.shared),
+                    // SAFETY: as above.
+                    unmatched: unsafe { lent(one.unmatched, one.unmatched_count as usize) }
+                        .to_vec(),
+                })
+                .collect(),
         })
+    }
+
+    fn skin_result(&mut self) -> Option<SkinResult> {
+        let mut raw = sys::ovrig_skin_result_t {
+            reason: empty_str(),
+            items: std::ptr::null(),
+            item_count: 0,
+            touched: 0,
+            unreached: std::ptr::null(),
+            unreached_count: 0,
+        };
+        // SAFETY: raw outlives the call; what it lends lives until the next
+        // commit, and is copied at once.
+        unsafe {
+            let said = sys::ovrig_scene_skin_result(self.raw, &mut raw);
+            (said == 0).then(|| SkinResult {
+                reason: raw.reason.to_string_lossy(),
+                items: lent(raw.items, raw.item_count as usize)
+                    .iter()
+                    .map(|one| SkinItem {
+                        influence: one.influence,
+                        reason: one.reason.to_string_lossy(),
+                        touched: one.touched,
+                    })
+                    .collect(),
+                touched: raw.touched,
+                unreached: lent(raw.unreached, raw.unreached_count as usize).to_vec(),
+            })
+        }
+    }
+
+    fn skin_clip(&mut self, mover: PathId, influences: &[u32]) -> Option<SkinClip> {
+        let many = count(influences.len(), "influences").ok()?;
+        let mut raw = NO_CLIP;
+        // SAFETY: influences holds many entries and raw outlives the call;
+        // what it lends lives until the next, and is copied at once.
+        unsafe {
+            let of = influences.as_ptr();
+            let said = sys::ovrig_scene_skin_clip(self.raw, mover.0, of, many, &mut raw);
+            (said == 0).then(|| SkinClip {
+                influences: lent(raw.influences, raw.influence_count as usize).to_vec(),
+                point_count: raw.mesh_points,
+                points: lent(raw.points, raw.point_count as usize).to_vec(),
+                weights: lent(
+                    raw.weights,
+                    raw.point_count as usize * raw.influence_count as usize,
+                )
+                .to_vec(),
+            })
+        }
     }
 
     fn pose_weights(&mut self, pose: PathId) -> Result<Vec<f32>> {
@@ -3601,10 +3804,7 @@ impl Scene for NativeScene {
         // and is copied at once.
         unsafe {
             let said = sys::ovrig_scene_shape_deltas(self.raw, sample.0, &mut raw);
-            (said == 0).then(|| ShapeDeltas {
-                points: lent(raw.points, raw.count as usize).to_vec(),
-                offsets: lent(raw.offsets.cast::<[f32; 3]>(), raw.count as usize).to_vec(),
-            })
+            (said == 0).then(|| lent_deltas(&raw))
         }
     }
 

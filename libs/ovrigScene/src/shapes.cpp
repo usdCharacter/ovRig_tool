@@ -156,8 +156,9 @@ WarmingBeside::~WarmingBeside()
     }
 }
 
-PosedSample::PosedSample(std::shared_ptr<RigSession> rig, SdfPath sample)
-    : _rig(std::move(rig)), _sample(std::move(sample))
+PosedSample::PosedSample(std::shared_ptr<RigSession> rig,
+                         SdfPathVector samples)
+    : _rig(std::move(rig)), _samples(std::move(samples))
 {
 }
 
@@ -176,8 +177,12 @@ PosedSample::_Measure(const rigExec::RigExecSculptPose &pose, std::string *why)
         if (!_shape) {
             const auto &session = _rig->Open(why);
             if (session) {
-                _shape =
-                    rigExec::RigExecPosedShape::Open(session, _sample, why);
+                _refused.clear();
+                _shape = _samples.size() == 1
+                             ? rigExec::RigExecPosedShape::Open(
+                                   session, _samples.front(), why)
+                             : rigExec::RigExecPosedShape::Open(
+                                   session, _samples, why, &_refused);
             }
             if (!_shape) {
                 return false;
@@ -229,6 +234,20 @@ PosedSample::Refine(const rigExec::RigExecPointOffsets &moves)
     rigExec::RigExecPosedRefineOptions options;
     options.tolerance = float(1e-5 * box.GetSize().GetLength());
     return _shape->Refine(moves, options);
+}
+
+bool
+PosedSample::Scaled(float factor, std::vector<GfVec3f> *points,
+                    std::string *why)
+{
+    const LayerLock lock;
+    const Private here;
+    try {
+        return _shape->EvaluateScaled(factor, points, why);
+    } catch (const std::exception &error) {
+        *why = error.what();
+        return false;
+    }
 }
 
 bool

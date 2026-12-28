@@ -608,7 +608,7 @@ pub enum SkinEdit {
     Remove,
     /// Drops their smallest weights.
     Prune {
-        /// Those no greater than this.
+        /// Those below this.
         tolerance: f32,
     },
     /// Evens each out over the mesh.
