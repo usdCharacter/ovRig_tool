@@ -2073,14 +2073,12 @@ struct ovrig_scene : public TfWeakBase {
     }
 
     // Hands the rigs `set` as their interactive overrides, and with it what
-    // the previewed curves read at `at`.
+    // the previewed curves read at `at`. Rigs that are being compiled get it
+    // when they are done; what stands is said at once, for the strokes that
+    // begin meanwhile.
     ovrig_status_t
     ApplyOverrides(const std::map<SdfPath, std::vector<double>> &set, double at)
     {
-        if (compile) {
-            dirty = true;
-            return OVRIG_OK;
-        }
         // Check every value before handing any rig a new set.
         std::vector<std::vector<rigExec::RigExecValueOverride>> lists(
             rigs.size());
@@ -2168,12 +2166,19 @@ struct ovrig_scene : public TfWeakBase {
                 rigs[r].standing.emplace_back(
                     item.prim.AppendProperty(item.attribute), item.value);
             }
+            if (compile) {
+                continue;
+            }
             if (lists[r].empty()) {
                 rigs[r].evaluator->ClearInteractiveOverrides();
             } else {
                 held = true;
                 rigs[r].evaluator->SetInteractiveOverrides(std::move(lists[r]));
             }
+        }
+        if (compile) {
+            dirty = true;
+            return OVRIG_OK;
         }
         applied = set;
         // A value no rig reads, a light's say, moves no pose: the rigs are
