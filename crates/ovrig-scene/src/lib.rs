@@ -1281,17 +1281,29 @@ pub fn land(
             }
         })
         .collect();
-    if let Some(shown) = shown {
+    let show = |scene: &mut dyn Scene| {
+        if let Some(shown) = shown {
+            scene.take_pose().into_iter().for_each(shown);
+        }
+    };
+    if shown.is_some() {
         scene.compile();
         if !scene.compiling() {
-            scene.take_pose().into_iter().for_each(shown);
+            show(scene);
         }
     }
     scene.settle(stop);
-    if !scene.compiling() {
+    // Most edits of shapes a rig takes up without a compile, and is done
+    // with by the time the lists are read.
+    let soon = scene.compile_done();
+    if soon || !scene.compiling() {
         if let Some(back) = scene.compiled() {
             refuse(&mut landed, &back);
         }
+    }
+    if soon {
+        show(scene);
+        scene.settle(stop);
     }
     landed
 }
@@ -7487,6 +7499,14 @@ mod tests {
         land(&mut scene, edit(3.0), &|| false, Some(&show));
         assert!(scene.compiling());
         assert_eq!(shown.borrow().len(), 1);
+        scene.compiles = Some(Arc::new(AtomicBool::new(true)));
+        scene.compiled();
+        scene.take_pose();
+
+        // But if it is done with it by the time the lists are read.
+        land(&mut scene, edit(4.0), &|| false, Some(&show));
+        assert!(!scene.compiling());
+        assert_eq!(shown.borrow().len(), 2);
     }
 
     #[test]

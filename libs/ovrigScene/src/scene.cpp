@@ -7147,6 +7147,19 @@ ovrig_scene_compile(ovrig_scene_t *scene, bool *out_started)
         }
         return OVRIG_OK;
     }
+    bool taken = true;
+    {
+        const ovrig::LayerLock lock;
+        for (const Rig &rig : scene->rigs) {
+            taken = rig.evaluator->TakeUpEdits() && taken;
+        }
+    }
+    if (taken) {
+        HoldWhatIsThere(*scene);
+        scene->Evaluate();
+        Prove(*scene);
+        return OVRIG_OK;
+    }
     auto compile = std::make_unique<ovrig_scene::Compile>();
     compile->programs = scene->CompiledRigs();
     compile->ordinals = scene->CompiledOrdinals();
