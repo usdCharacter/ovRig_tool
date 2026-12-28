@@ -80,9 +80,14 @@ pub struct Sculpt {
     paired: bool,
     /// Why the mesh has no other side, once a mirror was asked for.
     pub alone: Option<String>,
+    /// Which of several strokes leave out, once that is known.
+    pub leaves: Option<String>,
+    asked: bool,
     /// Its points are written at the scene's time and not as they are at
     /// every time.
     keyed: bool,
+    /// Its offsets are shown this many times as long as they are.
+    pub stretched: f32,
     stamp: u64,
     /// What the mesh was last read at: edits, structure and time, and the
     /// pose.
@@ -123,8 +128,11 @@ impl Sculpt {
             mirror: false,
             paired: false,
             alone: None,
+            leaves: None,
+            asked: false,
             keyed: keyed(ctx, mesh),
             stamp: ctx.session.live.points.as_ref().map_or(0, |p| p.stamp),
+            stretched: 1.0,
             seen: None,
             looked: None,
             stood: STANDS,
@@ -158,6 +166,7 @@ impl Sculpt {
         self.of = Some(there.remove(0));
         self.others = there;
         self.paired = false;
+        (self.leaves, self.asked) = (None, false);
         self.name_all();
     }
 
@@ -219,6 +228,30 @@ impl Sculpt {
                 self.mirror = false;
                 self.alone = Some(error.message);
             }
+        }
+    }
+
+    /// Finds which of several strokes do not go into, once how they reach
+    /// the mesh is known.
+    fn ask_left_out(&mut self) {
+        if self.asked || self.others.is_empty() {
+            return;
+        }
+        let Some(pose) = self.pen.hand.get().and_then(|mesh| mesh.pose()) else {
+            return;
+        };
+        self.asked = true;
+        let named = |sample: PathId| {
+            let of = |of: &&OfShape| of.shape.samples.iter().any(|s| s.prim == sample);
+            self.shapes().find(of).map(|of| of.shape.name.as_str())
+        };
+        if let Some((sample, why)) = pose.refused.first() {
+            let name = named(*sample).unwrap_or("one of these");
+            let mut said = format!("Strokes leave out {name}: {why}");
+            if pose.refused.len() > 1 {
+                said += &format!(", and {} more", pose.refused.len() - 1);
+            }
+            self.leaves = Some(said);
         }
     }
 
@@ -286,6 +319,7 @@ impl Sculpt {
                 self.world = ctx.scene.prim_world(self.mesh, &[]).unwrap_or(IDENTITY);
             }
             if seen.is_some_and(|seen| seen != now) {
+                self.stretched = 1.0;
                 self.pen.hand.stage_moved();
                 self.stood = 0;
             } else {
@@ -309,6 +343,7 @@ impl Sculpt {
             };
         }
         self.pair();
+        self.ask_left_out();
         self.lay(ctx.session)?;
         self.let_go(ctx.session);
         Ok(true)
@@ -453,8 +488,11 @@ impl Sculpt {
         }
         let (stroke, change) = self.pen.hand.end()?;
         put(session, &mut self.stamp, change.points, change.values);
-        self.touched = stroke.points.len();
-        if stroke.points.is_empty() {
+        // What a brush did to the offsets of several may cancel out where
+        // they are seen.
+        let own = stroke.own.iter().map(|own| own.points.len()).max();
+        self.touched = stroke.points.len().max(own.unwrap_or(0));
+        if self.touched == 0 {
             self.let_go(session);
             return Ok(Ended::Same);
         }
@@ -479,6 +517,18 @@ impl Sculpt {
         was
     }
 
+    /// Shows the shapes with offsets this many times as long, and writes
+    /// nothing. It is not done while how they reach the mesh is not known.
+    pub fn stretch(&mut self, session: &mut Session, factor: f32) {
+        self.show(session);
+        let Some(Ok(change)) = self.pen.hand.ready().map(|mesh| mesh.scaled(factor)) else {
+            return;
+        };
+        put(session, &mut self.stamp, change.points, change.values);
+        self.stretched = factor;
+        self.let_go(session);
+    }
+
     /// Has the mesh as it is in the hand where the viewport sees it.
     fn show(&mut self, session: &mut Session) {
         let live = session.live.points.as_ref();
@@ -499,7 +549,7 @@ impl Sculpt {
 
     /// Has the stage's own points shown again, once every stroke is there.
     fn let_go(&mut self, session: &mut Session) {
-        if !self.pen.stroking() && !session.unsettled() {
+        if !self.pen.stroking() && !session.unsettled() && self.stretched == 1.0 {
             release(session, self.mesh);
         }
     }

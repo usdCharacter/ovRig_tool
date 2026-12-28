@@ -199,6 +199,8 @@ pub struct MenuRow {
     /// 0..1, how much of what the row names is on, drawn as an arc at the
     /// row's left in place of its icon.
     pub weight: Option<f32>,
+    /// It takes something away.
+    pub red: bool,
 }
 
 impl MenuRow {
@@ -217,6 +219,7 @@ impl MenuRow {
             sub: false,
             open: None,
             weight: None,
+            red: false,
         }
     }
 
@@ -243,6 +246,12 @@ impl MenuRow {
     /// The row with an arc for how much of it is on, 0..1.
     pub fn weight(mut self, on: f32) -> MenuRow {
         self.weight = Some(on);
+        self
+    }
+
+    /// The row in red, for what takes something away.
+    pub fn red(mut self) -> MenuRow {
+        self.red = true;
         self
     }
 
@@ -1077,6 +1086,7 @@ impl MarkingMenu {
             let room = right - detail_width - 10.0 - left;
             let label = font::fit(&row.label, room, 13.0);
             let colour = match row.state {
+                _ if row.red => ink::GOING,
                 Some(false) => DIM,
                 _ => theme::TEXT,
             };
