@@ -42,6 +42,14 @@ together through the shared plain types in `ovrig/abi.h`.
 the Rust crate graph below and where `unsafe` may appear, all from
 `layers.json`.
 
+An exception that leaves an export or a thread ends the application, with the
+work that was not saved. So every export is a `try` block that ends in
+`OVRIG_GUARD` (`libs/ovrigAbi/guard/ovrig/guard.h`, private to the C++ side):
+the call returns `OVRIG_ERROR` and the library's `last_error` says what was
+thrown. Threads begin with `ovrig::Thread`, and callbacks from an SDK run in
+`ovrig::Contained`. `check_layers.py` lists every export without a guard and
+every bare `std::thread`; SDK callbacks it cannot tell apart.
+
 ### C++ libraries (`libs/`)
 
 | Library | Public header | Owns | Links |

@@ -5,6 +5,7 @@
 // stack, and the dispatcher publishes a whole snapshot with one atomic
 // exchange each time something changed.
 #include "engine.h"
+#include "ovrig/guard.h"
 
 #if defined(OVRIG_HAVE_OVLIVE)
 
@@ -15,6 +16,7 @@
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
+#include <new>
 #include <thread>
 #include <unordered_map>
 
@@ -271,46 +273,56 @@ Str(const char *text)
 
 // ---- ovlive's callbacks, on its worker threads --------------------------
 
+// Posts what a callback was told, as far as there was memory to note it.
+template <class Fn>
+void
+Told(void *user, Fn &&note)
+{
+    Node *node = new (std::nothrow) Node;
+    if (node) {
+        ovrig::Contained("a live answer", [&] { note(node); });
+        Post(static_cast<Ctx *>(user), node);
+    }
+}
+
 void OMNI_USD_LIVE_CALL
 OnSessions(void *user, OmniUsdLiveResult result, uint64_t count,
            const OmniUsdLiveSessionInfo *const *infos)
 {
-    Node *node = new Node;
-    node->result = result;
-    for (uint64_t i = 0; infos && i < count; ++i) {
-        if (!infos[i]) {
-            continue;
+    Told(user, [&](Node *node) {
+        node->result = result;
+        for (uint64_t i = 0; infos && i < count; ++i) {
+            if (!infos[i]) {
+                continue;
+            }
+            SessionRow row;
+            row.id = Str(infos[i]->session_id);
+            row.uri = Str(infos[i]->uri);
+            row.name = Str(infos[i]->name);
+            row.createdBy = Str(infos[i]->created_by);
+            row.created = infos[i]->created_time_ms;
+            node->rows.push_back(std::move(row));
         }
-        SessionRow row;
-        row.id = Str(infos[i]->session_id);
-        row.uri = Str(infos[i]->uri);
-        row.name = Str(infos[i]->name);
-        row.createdBy = Str(infos[i]->created_by);
-        row.created = infos[i]->created_time_ms;
-        node->rows.push_back(std::move(row));
-    }
-    Post(static_cast<Ctx *>(user), node);
+    });
 }
 
 void OMNI_USD_LIVE_CALL
 OnCreated(void *user, OmniUsdLiveResult result,
           const OmniUsdLiveCreatedSession *created)
 {
-    Node *node = new Node;
-    node->result = result;
-    if (created) {
-        node->a = Str(created->session_id);
-        node->b = Str(created->uri);
-    }
-    Post(static_cast<Ctx *>(user), node);
+    Told(user, [&](Node *node) {
+        node->result = result;
+        if (created) {
+            node->a = Str(created->session_id);
+            node->b = Str(created->uri);
+        }
+    });
 }
 
 void OMNI_USD_LIVE_CALL
 OnStat(void *user, OmniUsdLiveResult result, const OmniUsdLiveLayerInfo *)
 {
-    Node *node = new Node;
-    node->result = result;
-    Post(static_cast<Ctx *>(user), node);
+    Told(user, [&](Node *node) { node->result = result; });
 }
 
 void OMNI_USD_LIVE_CALL
@@ -320,13 +332,13 @@ OnSessionEvent(void *user, const OmniUsdLiveSessionEvent *event)
         event->kind == OMNI_USD_LIVE_EVENT_MERGE_OWNER) {
         return;
     }
-    Node *node = new Node;
-    node->eventKind = event->kind;
-    node->result = event->result;
-    node->a = Str(event->connection_id);
-    node->b = Str(event->user_name);
-    node->c = Str(event->app_name);
-    Post(static_cast<Ctx *>(user), node);
+    Told(user, [&](Node *node) {
+        node->eventKind = event->kind;
+        node->result = event->result;
+        node->a = Str(event->connection_id);
+        node->b = Str(event->user_name);
+        node->c = Str(event->app_name);
+    });
 }
 
 // ---- The dispatcher ------------------------------------------------------
@@ -1274,7 +1286,7 @@ CreateCore(const std::string &appName, Core **out, std::string *error)
     }
     Core *core = new Core;
     core->appName = appName;
-    core->thread = std::thread(Run, core);
+    core->thread = ovrig::Thread("the live thread", [core] { Run(core); });
     *out = core;
     return OVRIG_OK;
 }

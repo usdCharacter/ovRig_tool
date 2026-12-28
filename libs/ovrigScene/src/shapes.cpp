@@ -1,5 +1,6 @@
 // Sculpting blend shapes in a pose -- see shapes.h.
 #include "shapes.h"
+#include "ovrig/guard.h"
 
 #include "pxr/base/gf/range3d.h"
 #include "pxr/base/tf/token.h"
@@ -143,7 +144,8 @@ WarmingBeside::WarmingBeside(std::shared_ptr<RigSession> rig)
         return;
     }
     try {
-        _thread = std::thread([rig = std::move(rig)] { rig->WarmHeld(); });
+        _thread = Thread("the shape in hand",
+                         [rig = std::move(rig)] { rig->WarmHeld(); });
     } catch (const std::system_error &) {
         // Without a thread it is done when a shape asks.
     }

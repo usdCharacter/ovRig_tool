@@ -15,6 +15,7 @@
 // worker or by being displayed, is kept and shown again without evaluating
 // until the stage changes.
 #include "ovrig/scene.h"
+#include "ovrig/guard.h"
 #include "animLayers.h"
 #include "curves.h"
 #include "files.h"
@@ -143,6 +144,8 @@
 #include <unordered_map>
 #include <utility>
 #include <vector>
+
+#define OVRIG_TELL(message) Fail(OVRIG_ERROR, message)
 
 PXR_NAMESPACE_USING_DIRECTIVE
 
@@ -5840,13 +5843,14 @@ extern "C" {
 
 ovrig_str_t
 ovrig_scene_last_error(void)
-{
+try {
     return View(tLastError);
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_scene_open(const ovrig_scene_desc_t *desc, ovrig_scene_t **out_scene)
-{
+try {
     if (!desc || !out_scene || !desc->root_layer.data ||
         desc->root_layer.size == 0) {
         return Fail(OVRIG_INVALID_ARGUMENT,
@@ -5888,10 +5892,11 @@ ovrig_scene_open(const ovrig_scene_desc_t *desc, ovrig_scene_t **out_scene)
     *out_scene = scene.release();
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 void
 ovrig_scene_close(ovrig_scene_t *scene)
-{
+try {
     std::unique_ptr<ovrig_scene> owned(scene);
     if (owned) {
         owned->compile.reset();
@@ -5903,11 +5908,12 @@ ovrig_scene_close(ovrig_scene_t *scene)
         ovrig::CloseShapes(); // its private stage among them
     }
 }
+OVRIG_GUARD_VOID
 
 ovrig_status_t
 ovrig_scene_path_id(ovrig_scene_t *scene, ovrig_str_t path_text,
                     ovrig_path_id_t *out_id)
-{
+try {
     if (!scene || !out_id || !path_text.data || path_text.size == 0 ||
         path_text.data[0] != '/') {
         return Fail(OVRIG_INVALID_ARGUMENT,
@@ -5916,11 +5922,12 @@ ovrig_scene_path_id(ovrig_scene_t *scene, ovrig_str_t path_text,
     *out_id = scene->Intern(Text(path_text));
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_scene_path_text(ovrig_scene_t *scene, ovrig_path_id_t id,
                       ovrig_str_t *out_text)
-{
+try {
     if (!scene || !out_text) {
         return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_scene_path_text: null");
     }
@@ -5930,10 +5937,11 @@ ovrig_scene_path_text(ovrig_scene_t *scene, ovrig_path_id_t id,
     *out_text = View(scene->texts[id - 1]);
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_scene_time_range(ovrig_scene_t *scene, ovrig_time_range_t *out_range)
-{
+try {
     if (!scene || !out_range) {
         return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_scene_time_range: null");
     }
@@ -5944,6 +5952,7 @@ ovrig_scene_time_range(ovrig_scene_t *scene, ovrig_time_range_t *out_range)
     out_range->frames_per_second = stage->GetTimeCodesPerSecond();
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 extern "C++" {
 namespace {
@@ -6063,7 +6072,7 @@ ApplySceneOverrides(ovrig_scene &scene)
 
 ovrig_status_t
 ovrig_scene_set_time(ovrig_scene_t *scene, double time)
-{
+try {
     if (!scene || !std::isfinite(time)) {
         return Fail(OVRIG_INVALID_ARGUMENT,
                     "ovrig_scene_set_time: no scene or not a finite time");
@@ -6079,10 +6088,11 @@ ovrig_scene_set_time(ovrig_scene_t *scene, double time)
     }
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_scene_acquire_pose(ovrig_scene_t *scene, ovrig_pose_packet_t *out_packet)
-{
+try {
     if (!scene || !out_packet) {
         return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_scene_acquire_pose: null");
     }
@@ -6105,12 +6115,14 @@ ovrig_scene_acquire_pose(ovrig_scene_t *scene, ovrig_pose_packet_t *out_packet)
     out_packet->primvars = scene->primvarSpans.data();
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 void
 ovrig_scene_release_pose(ovrig_scene_t *, const ovrig_pose_packet_t *)
-{
+try {
     // The scene keeps the storage until it evaluates again.
 }
+OVRIG_GUARD_VOID
 
 namespace {
 
@@ -6166,7 +6178,7 @@ EvaluateAside(ovrig_scene_t *scene, double time,
 ovrig_status_t
 ovrig_scene_pose_keyed(ovrig_scene_t *scene, double time, double key_time,
                        ovrig_pose_packet_t *out_packet)
-{
+try {
     if (!scene || !out_packet) {
         return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_scene_pose_keyed: null");
     }
@@ -6196,20 +6208,22 @@ ovrig_scene_pose_keyed(ovrig_scene_t *scene, double time, double key_time,
     scene->dirty = restored != OVRIG_OK;
     return status != OVRIG_OK ? status : restored;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_scene_pose_at(ovrig_scene_t *scene, double time,
                     ovrig_pose_packet_t *out_packet)
-{
+try {
     return ovrig_scene_pose_keyed(
         scene, time, std::numeric_limits<double>::quiet_NaN(), out_packet);
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_scene_ghost_layer(ovrig_scene_t *scene, const float *rgba, uint32_t count,
                         ovrig_str_t *out_text, ovrig_path_id_t *out_meshes,
                         uint32_t capacity, uint32_t *out_count)
-{
+try {
     if (!scene || !out_text || !out_count || (count && !rgba) ||
         (capacity && !out_meshes)) {
         return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_scene_ghost_layer: null");
@@ -6298,6 +6312,7 @@ ovrig_scene_ghost_layer(ovrig_scene_t *scene, const float *rgba, uint32_t count,
     *out_count = meshes;
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 namespace {
 
@@ -6347,7 +6362,7 @@ ovrig_status_t
 ovrig_scene_weight_tree(ovrig_scene_t *scene, ovrig_path_id_t mover,
                         ovrig_weight_node_t *out_nodes, uint32_t capacity,
                         uint32_t *out_count)
-{
+try {
     const char *const call = "ovrig_scene_weight_tree";
     SdfPath path;
     if (!scene || !out_count || (capacity && !out_nodes)) {
@@ -6391,12 +6406,13 @@ ovrig_scene_weight_tree(ovrig_scene_t *scene, ovrig_path_id_t mover,
     }
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_scene_weight_field(ovrig_scene_t *scene, ovrig_path_id_t mover,
                          ovrig_path_id_t node, float *out_weights,
                          uint32_t capacity, uint32_t *out_count)
-{
+try {
     const char *const call = "ovrig_scene_weight_field";
     if (!scene || !out_count || (capacity && !out_weights)) {
         return Fail(OVRIG_INVALID_ARGUMENT, std::string(call) + ": null");
@@ -6448,6 +6464,7 @@ ovrig_scene_weight_field(ovrig_scene_t *scene, ovrig_path_id_t mover,
     weights.assign(field.begin(), field.end());
     return GiveWeights(weights, out_weights, capacity, out_count);
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_scene_points_along(ovrig_scene_t *scene, ovrig_path_id_t mesh,
@@ -6455,7 +6472,7 @@ ovrig_scene_points_along(ovrig_scene_t *scene, ovrig_path_id_t mesh,
                          uint32_t *out_indices, float *out_distances,
                          uint32_t capacity, uint32_t *out_count, float *out_rim,
                          uint32_t rim_capacity, uint32_t *out_rim_count)
-{
+try {
     const char *const call = "ovrig_scene_points_along";
     SdfPath path;
     if (!scene || !center || !out_count || !out_rim_count ||
@@ -6487,6 +6504,7 @@ ovrig_scene_points_along(ovrig_scene_t *scene, ovrig_path_id_t mesh,
     }
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_scene_points_from(ovrig_scene_t *scene, ovrig_path_id_t mesh,
@@ -6494,7 +6512,7 @@ ovrig_scene_points_from(ovrig_scene_t *scene, ovrig_path_id_t mesh,
                         bool along_surface, uint32_t *out_indices,
                         float *out_distances, uint32_t capacity,
                         uint32_t *out_count)
-{
+try {
     const char *const call = "ovrig_scene_points_from";
     SdfPath path;
     if (!scene || !out_count || (count && !sources) ||
@@ -6518,11 +6536,12 @@ ovrig_scene_points_from(ovrig_scene_t *scene, ovrig_path_id_t mesh,
     std::copy_n(reach.distances.begin(), n, out_distances);
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_scene_mesh_points(ovrig_scene_t *scene, ovrig_path_id_t mesh,
                         float *out_xyz, uint32_t capacity, uint32_t *out_count)
-{
+try {
     const char *const call = "ovrig_scene_mesh_points";
     SdfPath path;
     if (!scene || !out_count || (capacity && !out_xyz)) {
@@ -6548,13 +6567,14 @@ ovrig_scene_mesh_points(ovrig_scene_t *scene, ovrig_path_id_t mesh,
     }
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_scene_mesh_topology(ovrig_scene_t *scene, ovrig_path_id_t mesh,
                           uint32_t *out_counts, uint32_t face_capacity,
                           uint32_t *out_faces, uint32_t *out_indices,
                           uint32_t index_capacity, uint32_t *out_index_count)
-{
+try {
     const char *const call = "ovrig_scene_mesh_topology";
     SdfPath path;
     if (!scene || !out_faces || !out_index_count ||
@@ -6584,6 +6604,7 @@ ovrig_scene_mesh_topology(ovrig_scene_t *scene, ovrig_path_id_t mesh,
     }
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 namespace {
 
@@ -6612,7 +6633,7 @@ ovrig_scene_mesh_ring(ovrig_scene_t *scene, ovrig_path_id_t mesh,
                       uint32_t element, bool shrink, const int32_t *indices,
                       uint32_t count, int32_t *out_indices, uint32_t capacity,
                       uint32_t *out_count)
-{
+try {
     const char *const call = "ovrig_scene_mesh_ring";
     SdfPath path;
     if (!scene || !out_count || (count && !indices) ||
@@ -6636,13 +6657,14 @@ ovrig_scene_mesh_ring(ovrig_scene_t *scene, ovrig_path_id_t mesh,
                 out_indices);
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_scene_mesh_mirror(ovrig_scene_t *scene, ovrig_path_id_t mesh,
                         uint32_t element, uint32_t axis, const int32_t *indices,
                         uint32_t count, int32_t *out_images,
                         uint32_t *out_unmatched)
-{
+try {
     const char *const call = "ovrig_scene_mesh_mirror";
     SdfPath path;
     if (!scene || !out_unmatched || (count && (!indices || !out_images)) ||
@@ -6672,12 +6694,13 @@ ovrig_scene_mesh_mirror(ovrig_scene_t *scene, ovrig_path_id_t mesh,
                 out_images);
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_scene_subsets(ovrig_scene_t *scene, ovrig_path_id_t mesh,
                     ovrig_subset_t *out_subsets, uint32_t capacity,
                     uint32_t *out_count)
-{
+try {
     const char *const call = "ovrig_scene_subsets";
     SdfPath path;
     if (!scene || !out_count || (capacity && !out_subsets)) {
@@ -6708,12 +6731,13 @@ ovrig_scene_subsets(ovrig_scene_t *scene, ovrig_path_id_t mesh,
     }
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_scene_subset_indices(ovrig_scene_t *scene, ovrig_path_id_t subset,
                            int32_t *out_indices, uint32_t capacity,
                            uint32_t *out_count)
-{
+try {
     const char *const call = "ovrig_scene_subset_indices";
     static const TfToken kIndices("indices");
     SdfPath path;
@@ -6735,12 +6759,13 @@ ovrig_scene_subset_indices(ovrig_scene_t *scene, ovrig_path_id_t subset,
                 out_indices);
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_scene_heat_layer(ovrig_scene_t *scene, ovrig_path_id_t mesh,
                        bool per_face, ovrig_str_t *out_text,
                        uint32_t *out_points, uint32_t *out_colors)
-{
+try {
     const char *const call = "ovrig_scene_heat_layer";
     SdfPath path;
     if (!scene || !out_text || !out_points || !out_colors) {
@@ -6808,12 +6833,13 @@ ovrig_scene_heat_layer(ovrig_scene_t *scene, ovrig_path_id_t mesh,
     *out_colors = uint32_t(colors);
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_scene_skin_influences(ovrig_scene_t *scene, ovrig_path_id_t mover,
                             ovrig_path_id_t *out_prims, uint32_t capacity,
                             uint32_t *out_count)
-{
+try {
     const char *const call = "ovrig_scene_skin_influences";
     static const TfToken kInfluences("rigExec:influences");
     SdfPath path;
@@ -6836,12 +6862,13 @@ ovrig_scene_skin_influences(ovrig_scene_t *scene, ovrig_path_id_t mover,
     }
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_scene_skin_weights(ovrig_scene_t *scene, ovrig_path_id_t mover,
                          uint32_t influence, float *out_weights,
                          uint32_t capacity, uint32_t *out_count)
-{
+try {
     const char *const call = "ovrig_scene_skin_weights";
     SdfPath path;
     if (!scene || !out_count || (capacity && !out_weights)) {
@@ -6869,11 +6896,12 @@ ovrig_scene_skin_weights(ovrig_scene_t *scene, ovrig_path_id_t mover,
     }
     return GiveWeights(weights, out_weights, capacity, out_count);
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_scene_skin_layout(ovrig_scene_t *scene, ovrig_path_id_t mover,
                         ovrig_skin_layout_t *out_layout)
-{
+try {
     const char *const call = "ovrig_scene_skin_layout";
     SdfPath path;
     if (!scene || !out_layout) {
@@ -6898,10 +6926,11 @@ ovrig_scene_skin_layout(ovrig_scene_t *scene, ovrig_path_id_t mover,
         !prim.IsInstanceProxy() && out_layout->influence_count > 0 && table;
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_scene_bounds(ovrig_scene_t *scene, ovrig_bounds_t *out_bounds)
-{
+try {
     if (!scene || !out_bounds) {
         return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_scene_bounds: null");
     }
@@ -6990,21 +7019,23 @@ ovrig_scene_bounds(ovrig_scene_t *scene, ovrig_bounds_t *out_bounds)
     }
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_scene_set_overrides(ovrig_scene_t *scene,
                           const ovrig_value_override_t *overrides,
                           uint32_t count)
-{
+try {
     return ovrig_scene_set_overrides_keyed(
         scene, overrides, count, std::numeric_limits<double>::quiet_NaN());
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_scene_set_overrides_keyed(ovrig_scene_t *scene,
                                 const ovrig_value_override_t *overrides,
                                 uint32_t count, double key_time)
-{
+try {
     if (!scene || (count && !overrides)) {
         return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_scene_set_overrides: null");
     }
@@ -7043,11 +7074,12 @@ ovrig_scene_set_overrides_keyed(ovrig_scene_t *scene,
     }
     return status;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_scene_frame_states(ovrig_scene_t *scene, double start, double step,
                          ovrig_frame_state_t *out_states, uint32_t count)
-{
+try {
     if (!scene || (count && !out_states)) {
         return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_scene_frame_states: null");
     }
@@ -7064,6 +7096,7 @@ ovrig_scene_frame_states(ovrig_scene_t *scene, double start, double step,
     }
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 } // extern "C"
 
@@ -7097,7 +7130,7 @@ extern "C" {
 ovrig_status_t
 ovrig_scene_warm(ovrig_scene_t *scene, double start, double end,
                  double budget_ms, uint64_t *out_warmed)
-{
+try {
     if (!scene || !std::isfinite(start) || !std::isfinite(end)) {
         return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_scene_warm: no range");
     }
@@ -7120,10 +7153,11 @@ ovrig_scene_warm(ovrig_scene_t *scene, double start, double end,
     }
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_scene_wires_stamp(ovrig_scene_t *scene, uint64_t *out_stamp)
-{
+try {
     if (!scene || !out_stamp) {
         return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_scene_wires_stamp: null");
     }
@@ -7136,30 +7170,33 @@ ovrig_scene_wires_stamp(ovrig_scene_t *scene, uint64_t *out_stamp)
     }
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_scene_layout_stamp(ovrig_scene_t *scene, uint64_t *out_stamp)
-{
+try {
     if (!scene || !out_stamp) {
         return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_scene_layout_stamp: null");
     }
     *out_stamp = scene->layoutEdits * 1099511628211u + scene->CompiledRigs();
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_scene_warm_due(ovrig_scene_t *scene, uint8_t *out_due)
-{
+try {
     if (!scene || !out_due) {
         return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_scene_warm_due: null");
     }
     *out_due = scene->warmer.Due() && !HoldsWarming(scene) ? 1 : 0;
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_scene_evaluate_later(ovrig_scene_t *scene)
-{
+try {
     if (!scene) {
         return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_scene_evaluate_later: null");
     }
@@ -7167,10 +7204,11 @@ ovrig_scene_evaluate_later(ovrig_scene_t *scene)
     scene->evaluatesLater = true;
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_scene_compile(ovrig_scene_t *scene, bool *out_started)
-{
+try {
     if (!scene || !out_started) {
         return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_scene_compile: null");
     }
@@ -7211,26 +7249,26 @@ ovrig_scene_compile(ovrig_scene_t *scene, bool *out_started)
     compile->frames.resize(scene->rigs.size());
     std::vector<rigExec::RigExecRigEvaluator *> rigs = Evaluators(scene);
     try {
-        compile->thread = std::thread([rigs = std::move(rigs),
-                                       time = scene->time,
-                                       session = scene->rigSession,
-                                       frames = compile->frames.data(),
-                                       done = &compile->done]() mutable {
-            {
-                const ovrig::LayerLock lock;
-                // The shape in hand is most often one the edit made.
-                const ovrig::WarmingBeside beside(std::move(session));
-                for (size_t i = 0; i < rigs.size(); ++i) {
-                    try {
-                        frames[i] = rigExec::RigExecShareFrame(
-                            rigs[i]->Evaluate(UsdTimeCode(time)));
-                    } catch (const std::exception &) {
-                        // Told when the scene evaluates it.
+        compile->thread = ovrig::Thread(
+            "the compile",
+            [rigs = std::move(rigs), time = scene->time,
+             session = scene->rigSession, frames = compile->frames.data(),
+             done = &compile->done]() mutable {
+                {
+                    const ovrig::LayerLock lock;
+                    // The shape in hand is most often one the edit made.
+                    const ovrig::WarmingBeside beside(std::move(session));
+                    for (size_t i = 0; i < rigs.size(); ++i) {
+                        try {
+                            frames[i] = rigExec::RigExecShareFrame(
+                                rigs[i]->Evaluate(UsdTimeCode(time)));
+                        } catch (...) {
+                            // Told when the scene evaluates it.
+                        }
                     }
                 }
-            }
-            *done = true;
-        });
+                *done = true;
+            });
     } catch (const std::system_error &) {
         Prove(*scene);
         return OVRIG_OK;
@@ -7241,11 +7279,12 @@ ovrig_scene_compile(ovrig_scene_t *scene, bool *out_started)
     *out_started = true;
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_scene_compile_state(const ovrig_scene_t *scene,
                           ovrig_compile_state_t *out_state)
-{
+try {
     if (!scene || !out_state) {
         return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_scene_compile_state: null");
     }
@@ -7254,11 +7293,12 @@ ovrig_scene_compile_state(const ovrig_scene_t *scene,
                                         : OVRIG_COMPILE_RUNNING;
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_scene_compiled(ovrig_scene_t *scene, uint32_t *out_taken_back,
                      ovrig_str_t *out_reason)
-{
+try {
     if (!scene || !out_taken_back || !out_reason) {
         return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_scene_compiled: null");
     }
@@ -7268,10 +7308,11 @@ ovrig_scene_compiled(ovrig_scene_t *scene, uint32_t *out_taken_back,
     scene->takenBack = 0;
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_scene_prepare_warm(ovrig_scene_t *scene)
-{
+try {
     if (!scene) {
         return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_scene_prepare_warm: null");
     }
@@ -7280,11 +7321,12 @@ ovrig_scene_prepare_warm(ovrig_scene_t *scene)
     }
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_scene_control_frame(ovrig_scene_t *scene, ovrig_path_id_t control,
                           ovrig_control_frame_t *out_frame)
-{
+try {
     SdfPath path;
     if (const ovrig_status_t s =
             NeedPath(scene, control, &path, "ovrig_scene_control_frame")) {
@@ -7371,12 +7413,13 @@ ovrig_scene_control_frame(ovrig_scene_t *scene, ovrig_path_id_t control,
     *out_frame = f;
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_scene_key_times(ovrig_scene_t *scene, const ovrig_path_id_t *prims,
                       uint32_t prim_count, double *out_times, uint32_t capacity,
                       uint32_t *out_count)
-{
+try {
     if (!scene || (prim_count && !prims) || (capacity && !out_times) ||
         !out_count) {
         return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_scene_key_times: null");
@@ -7431,12 +7474,13 @@ ovrig_scene_key_times(ovrig_scene_t *scene, const ovrig_path_id_t *prims,
                 out_times);
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_scene_attribute_value(ovrig_scene_t *scene, ovrig_path_id_t attribute,
                             double *out_values, uint32_t capacity,
                             uint32_t *out_count)
-{
+try {
     SdfPath path;
     if (const ovrig_status_t s =
             NeedPath(scene, attribute, &path, "ovrig_scene_attribute_value")) {
@@ -7472,6 +7516,7 @@ ovrig_scene_attribute_value(ovrig_scene_t *scene, ovrig_path_id_t attribute,
                 out_values);
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 namespace {
 
@@ -7499,7 +7544,7 @@ NeedAttribute(ovrig_scene_t *scene, ovrig_path_id_t attribute,
 ovrig_status_t
 ovrig_scene_avar_source(ovrig_scene_t *scene, ovrig_path_id_t attribute,
                         ovrig_path_id_t *out_source)
-{
+try {
     SdfPath path;
     if (const ovrig_status_t s =
             NeedPath(scene, attribute, &path, "ovrig_scene_avar_source")) {
@@ -7512,11 +7557,12 @@ ovrig_scene_avar_source(ovrig_scene_t *scene, ovrig_path_id_t attribute,
     *out_source = source.IsEmpty() ? attribute : scene->InternPath(source);
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_scene_curve(ovrig_scene_t *scene, ovrig_path_id_t attribute,
                   ovrig_curve_info_t *out_info)
-{
+try {
     UsdAttribute attr;
     if (const ovrig_status_t s =
             NeedAttribute(scene, attribute, &attr, "ovrig_scene_curve")) {
@@ -7531,12 +7577,13 @@ ovrig_scene_curve(ovrig_scene_t *scene, ovrig_path_id_t attribute,
     ovrig::CurveInfo(attr, out_info);
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_scene_curve_keys(ovrig_scene_t *scene, ovrig_path_id_t attribute,
                        ovrig_key_t *out_keys, uint32_t capacity,
                        uint32_t *out_count)
-{
+try {
     UsdAttribute attr;
     if (const ovrig_status_t s =
             NeedAttribute(scene, attribute, &attr, "ovrig_scene_curve_keys")) {
@@ -7570,12 +7617,13 @@ ovrig_scene_curve_keys(ovrig_scene_t *scene, ovrig_path_id_t attribute,
                 out_keys);
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_scene_curve_values(ovrig_scene_t *scene, ovrig_path_id_t attribute,
                          double start, double end, uint32_t count,
                          double *out_values)
-{
+try {
     UsdAttribute attr;
     if (const ovrig_status_t s = NeedAttribute(scene, attribute, &attr,
                                                "ovrig_scene_curve_values")) {
@@ -7593,6 +7641,7 @@ ovrig_scene_curve_values(ovrig_scene_t *scene, ovrig_path_id_t attribute,
     }
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_scene_curve_preview(ovrig_scene_t *scene, ovrig_path_id_t attribute,
@@ -7600,7 +7649,7 @@ ovrig_scene_curve_preview(ovrig_scene_t *scene, ovrig_path_id_t attribute,
                           uint32_t count, double *out_values,
                           ovrig_key_t *out_keys, uint32_t capacity,
                           uint32_t *out_count)
-{
+try {
     UsdAttribute attr;
     if (const ovrig_status_t s = NeedAttribute(scene, attribute, &attr,
                                                "ovrig_scene_curve_preview")) {
@@ -7638,12 +7687,13 @@ ovrig_scene_curve_preview(ovrig_scene_t *scene, ovrig_path_id_t attribute,
                 out_keys);
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_scene_preview_curves(ovrig_scene_t *scene,
                            const ovrig_path_id_t *attributes,
                            const ovrig_curve_op_t *ops, uint32_t count)
-{
+try {
     if (!scene || (count && (!attributes || !ops))) {
         return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_scene_preview_curves: null");
     }
@@ -7685,10 +7735,11 @@ ovrig_scene_preview_curves(ovrig_scene_t *scene,
     }
     return status;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_scene_picker_count(ovrig_scene_t *scene, uint32_t *out_count)
-{
+try {
     if (!scene || !out_count) {
         return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_scene_picker_count: null");
     }
@@ -7698,11 +7749,12 @@ ovrig_scene_picker_count(ovrig_scene_t *scene, uint32_t *out_count)
     *out_count = uint32_t(scene->pickers.size());
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_scene_picker_info(ovrig_scene_t *scene, uint32_t picker,
                         ovrig_picker_info_t *out_info)
-{
+try {
     if (!scene || !out_info) {
         return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_scene_picker_info: null");
     }
@@ -7714,11 +7766,12 @@ ovrig_scene_picker_info(ovrig_scene_t *scene, uint32_t picker,
     out_info->label = View(p.label);
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_scene_picker_panel(ovrig_scene_t *scene, uint32_t picker, uint32_t panel,
                          ovrig_picker_panel_t *out_panel)
-{
+try {
     if (!scene || !out_panel) {
         return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_scene_picker_panel: null");
     }
@@ -7731,11 +7784,12 @@ ovrig_scene_picker_panel(ovrig_scene_t *scene, uint32_t picker, uint32_t panel,
     out_panel->label = View(p.label);
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_scene_picker_button(ovrig_scene_t *scene, uint32_t picker,
                           uint32_t button, ovrig_picker_button_t *out_button)
-{
+try {
     if (!scene || !out_button) {
         return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_scene_picker_button: null");
     }
@@ -7763,12 +7817,13 @@ ovrig_scene_picker_button(ovrig_scene_t *scene, uint32_t picker,
     r.attribute_label_count = uint32_t(b.labelViews.size());
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_scene_controls(ovrig_scene_t *scene, ovrig_path_id_t scope,
                      ovrig_path_id_t *out_controls, uint32_t capacity,
                      uint32_t *out_count)
-{
+try {
     if (!scene || !out_count || (capacity && !out_controls)) {
         return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_scene_controls: null");
     }
@@ -7782,12 +7837,13 @@ ovrig_scene_controls(ovrig_scene_t *scene, ovrig_path_id_t scope,
     }
     return CopyIds(ids, out_controls, capacity, out_count);
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_scene_pose_channels(ovrig_scene_t *scene, ovrig_path_id_t prim,
                           bool authored_only, ovrig_path_id_t *out_attributes,
                           uint32_t capacity, uint32_t *out_count)
-{
+try {
     SdfPath path;
     if (const ovrig_status_t s =
             NeedPath(scene, prim, &path, "ovrig_scene_pose_channels")) {
@@ -7813,12 +7869,13 @@ ovrig_scene_pose_channels(ovrig_scene_t *scene, ovrig_path_id_t prim,
     }
     return CopyIds(ids, out_attributes, capacity, out_count);
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_scene_channels(ovrig_scene_t *scene, ovrig_path_id_t prim,
                      ovrig_channel_t *out_channels, uint32_t capacity,
                      uint32_t *out_count)
-{
+try {
     SdfPath path;
     if (const ovrig_status_t s =
             NeedPath(scene, prim, &path, "ovrig_scene_channels")) {
@@ -7925,11 +7982,12 @@ ovrig_scene_channels(ovrig_scene_t *scene, ovrig_path_id_t prim,
     }
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_scene_controls_visible(ovrig_scene_t *scene, ovrig_path_id_t scope,
                              bool *out_visible)
-{
+try {
     if (!scene || !out_visible) {
         return Fail(OVRIG_INVALID_ARGUMENT,
                     "ovrig_scene_controls_visible: null");
@@ -7953,11 +8011,12 @@ ovrig_scene_controls_visible(ovrig_scene_t *scene, ovrig_path_id_t scope,
     *out_visible = governed && visible;
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_scene_set_controls_visible(ovrig_scene_t *scene, ovrig_path_id_t scope,
                                  bool visible)
-{
+try {
     if (!scene) {
         return Fail(OVRIG_INVALID_ARGUMENT,
                     "ovrig_scene_set_controls_visible: null");
@@ -7987,11 +8046,12 @@ ovrig_scene_set_controls_visible(ovrig_scene_t *scene, ovrig_path_id_t scope,
     }
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_scene_limbs(ovrig_scene_t *scene, ovrig_limb_t *out_limbs,
                   uint32_t capacity, uint32_t *out_count)
-{
+try {
     if (!scene || !out_count || (capacity && !out_limbs)) {
         return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_scene_limbs: null");
     }
@@ -8001,12 +8061,13 @@ ovrig_scene_limbs(ovrig_scene_t *scene, ovrig_limb_t *out_limbs,
                 out_limbs);
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_scene_space_switches(ovrig_scene_t *scene,
                            ovrig_space_switch_t *out_switches,
                            uint32_t capacity, uint32_t *out_count)
-{
+try {
     if (!scene || !out_count || (capacity && !out_switches)) {
         return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_scene_space_switches: null");
     }
@@ -8017,6 +8078,7 @@ ovrig_scene_space_switches(ovrig_scene_t *scene,
     }
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 namespace {
 
@@ -8063,7 +8125,7 @@ RemoveInertSpecs(const SdfLayerHandle &layer, SdfPath path)
 ovrig_status_t
 ovrig_scene_deformers(ovrig_scene_t *scene, ovrig_deformer_t *out_deformers,
                       uint32_t capacity, uint32_t *out_count)
-{
+try {
     if (!scene || !out_count || (capacity && !out_deformers)) {
         return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_scene_deformers: null");
     }
@@ -8128,12 +8190,13 @@ ovrig_scene_deformers(ovrig_scene_t *scene, ovrig_deformer_t *out_deformers,
     scene->deformersRigs = scene->CompiledRigs();
     return answer();
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_scene_set_deformers_enabled(ovrig_scene_t *scene,
                                   const ovrig_path_id_t *movers,
                                   const bool *enabled, uint32_t count)
-{
+try {
     if (!scene || (count && (!movers || !enabled))) {
         return Fail(OVRIG_INVALID_ARGUMENT,
                     "ovrig_scene_set_deformers_enabled: null");
@@ -8175,10 +8238,11 @@ ovrig_scene_set_deformers_enabled(ovrig_scene_t *scene,
     scene->compileDue = scene->compileDue || (scene->evaluatesLater && count);
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_scene_reset_deformers(ovrig_scene_t *scene)
-{
+try {
     if (!scene) {
         return Fail(OVRIG_INVALID_ARGUMENT,
                     "ovrig_scene_reset_deformers: null");
@@ -8203,12 +8267,13 @@ ovrig_scene_reset_deformers(ovrig_scene_t *scene)
     }
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_scene_touch_regions(ovrig_scene_t *scene,
                           ovrig_touch_region_t *out_regions, uint32_t capacity,
                           uint32_t *out_count)
-{
+try {
     if (!scene || !out_count || (capacity && !out_regions)) {
         return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_scene_touch_regions: null");
     }
@@ -8235,11 +8300,12 @@ ovrig_scene_touch_regions(ovrig_scene_t *scene,
                 out_regions);
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_scene_guide_lines(ovrig_scene_t *scene, ovrig_guide_line_t *out_lines,
                         uint32_t capacity, uint32_t *out_count)
-{
+try {
     if (!scene || !out_count || (capacity && !out_lines)) {
         return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_scene_guide_lines: null");
     }
@@ -8268,11 +8334,12 @@ ovrig_scene_guide_lines(ovrig_scene_t *scene, ovrig_guide_line_t *out_lines,
     *out_count = uint32_t(lines.size());
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_scene_guide_points(ovrig_scene_t *scene, float *out_xyz,
                          uint32_t capacity, uint32_t *out_count)
-{
+try {
     if (!scene || !out_count || (capacity && !out_xyz)) {
         return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_scene_guide_points: null");
     }
@@ -8285,11 +8352,12 @@ ovrig_scene_guide_points(ovrig_scene_t *scene, float *out_xyz,
     *out_count = uint32_t(points.size());
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_scene_touch_meshes(ovrig_scene_t *scene, ovrig_touch_mesh_t *out_meshes,
                          uint32_t capacity, uint32_t *out_count)
-{
+try {
     if (!scene || !out_count || (capacity && !out_meshes)) {
         return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_scene_touch_meshes: null");
     }
@@ -8314,11 +8382,12 @@ ovrig_scene_touch_meshes(ovrig_scene_t *scene, ovrig_touch_mesh_t *out_meshes,
     *out_count = n;
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_scene_touch_cast(ovrig_scene_t *scene, const double origin[3],
                        const double direction[3], ovrig_touch_hit_t *out_hit)
-{
+try {
     if (!scene || !origin || !direction || !out_hit) {
         return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_scene_touch_cast: null");
     }
@@ -8347,11 +8416,12 @@ ovrig_scene_touch_cast(ovrig_scene_t *scene, const double origin[3],
     out_hit->distance = distance;
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_scene_mesh_cast(ovrig_scene_t *scene, const double origin[3],
                       const double direction[3], ovrig_mesh_hit_t *out_hit)
-{
+try {
     if (!scene || !origin || !direction || !out_hit) {
         return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_scene_mesh_cast: null");
     }
@@ -8384,13 +8454,14 @@ ovrig_scene_mesh_cast(ovrig_scene_t *scene, const double origin[3],
     out_hit->distance = distance;
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_scene_touch_polygons(ovrig_scene_t *scene, ovrig_path_id_t region,
                            uint32_t *out_counts, uint32_t face_capacity,
                            uint32_t *out_faces, float *out_xyz,
                            uint32_t point_capacity, uint32_t *out_points)
-{
+try {
     SdfPath path;
     if (!scene || !out_faces || !out_points || (face_capacity && !out_counts) ||
         (point_capacity && !out_xyz) || !scene->Path(region, &path)) {
@@ -8417,12 +8488,13 @@ ovrig_scene_touch_polygons(ovrig_scene_t *scene, ovrig_path_id_t region,
     }
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_scene_touch_occluded(ovrig_scene_t *scene, const double eye[3],
                            const double *xyz, uint32_t count,
                            uint8_t *out_hidden)
-{
+try {
     if (!scene || !eye || (count && (!xyz || !out_hidden))) {
         return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_scene_touch_occluded: null");
     }
@@ -8446,12 +8518,13 @@ ovrig_scene_touch_occluded(ovrig_scene_t *scene, const double eye[3],
     WorkParallelForN(count, cast, 64);
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_scene_touch_faces(ovrig_scene_t *scene, ovrig_path_id_t region,
                         ovrig_touch_face_t *out_faces, uint32_t capacity,
                         uint32_t *out_count)
-{
+try {
     SdfPath path;
     if (!scene || !out_count || (capacity && !out_faces) ||
         !scene->Path(region, &path)) {
@@ -8474,12 +8547,13 @@ ovrig_scene_touch_faces(ovrig_scene_t *scene, ovrig_path_id_t region,
     }
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_scene_touch_outline(ovrig_scene_t *scene, ovrig_path_id_t region,
                           float *out_points, uint32_t capacity,
                           uint32_t *out_count)
-{
+try {
     SdfPath path;
     if (!scene || !out_count || (capacity && !out_points) ||
         !scene->Path(region, &path)) {
@@ -8501,11 +8575,12 @@ ovrig_scene_touch_outline(ovrig_scene_t *scene, ovrig_path_id_t region,
     }
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_scene_anim_layers(ovrig_scene_t *scene, ovrig_anim_layer_t *out_layers,
                         uint32_t capacity, uint32_t *out_count)
-{
+try {
     if (!scene || !out_count || (capacity && !out_layers)) {
         return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_scene_anim_layers: null");
     }
@@ -8586,11 +8661,12 @@ ovrig_scene_anim_layers(ovrig_scene_t *scene, ovrig_anim_layer_t *out_layers,
                 out_layers);
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_scene_display_name(ovrig_scene_t *scene, ovrig_path_id_t prim,
                          ovrig_str_t *out_name)
-{
+try {
     SdfPath path;
     if (const ovrig_status_t s =
             NeedPath(scene, prim, &path, "ovrig_scene_display_name");
@@ -8607,12 +8683,13 @@ ovrig_scene_display_name(ovrig_scene_t *scene, ovrig_path_id_t prim,
     *out_name = View(scene->displayName);
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_scene_anim_layer_movers(ovrig_scene_t *scene, ovrig_path_id_t layer,
                               ovrig_path_id_t *out_movers, uint32_t capacity,
                               uint32_t *out_count)
-{
+try {
     if (!out_count || (capacity && !out_movers)) {
         return Fail(OVRIG_INVALID_ARGUMENT,
                     "ovrig_scene_anim_layer_movers: null");
@@ -8643,12 +8720,13 @@ ovrig_scene_anim_layer_movers(ovrig_scene_t *scene, ovrig_path_id_t layer,
     *out_count = n;
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_scene_pose_interpolators(ovrig_scene_t *scene,
                                ovrig_pose_interpolator_t *out_interpolators,
                                uint32_t capacity, uint32_t *out_count)
-{
+try {
     if (!scene || !out_count || (capacity && !out_interpolators)) {
         return Fail(OVRIG_INVALID_ARGUMENT,
                     "ovrig_scene_pose_interpolators: null");
@@ -8699,13 +8777,14 @@ ovrig_scene_pose_interpolators(ovrig_scene_t *scene,
                 out_interpolators);
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_scene_interpolator_poses(ovrig_scene_t *scene,
                                ovrig_path_id_t interpolator,
                                ovrig_pose_t *out_poses, uint32_t capacity,
                                uint32_t *out_count)
-{
+try {
     if (!out_count || (capacity && !out_poses)) {
         return Fail(OVRIG_INVALID_ARGUMENT,
                     "ovrig_scene_interpolator_poses: null");
@@ -8770,12 +8849,13 @@ ovrig_scene_interpolator_poses(ovrig_scene_t *scene,
     *out_count = n;
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_scene_pose_readers(ovrig_scene_t *scene, ovrig_path_id_t interpolator,
                          ovrig_pose_reader_t *out_readers, uint32_t capacity,
                          uint32_t *out_count)
-{
+try {
     if (!out_count || (capacity && !out_readers)) {
         return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_scene_pose_readers: null");
     }
@@ -8877,12 +8957,13 @@ ovrig_scene_pose_readers(ovrig_scene_t *scene, ovrig_path_id_t interpolator,
     *out_count = n;
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_scene_published_values(ovrig_scene_t *scene, ovrig_path_id_t property,
                              double *out_values, uint32_t capacity,
                              uint32_t *out_count)
-{
+try {
     SdfPath path;
     if (const ovrig_status_t s =
             NeedPath(scene, property, &path, "ovrig_scene_published_values")) {
@@ -8926,21 +9007,23 @@ ovrig_scene_published_values(ovrig_scene_t *scene, ovrig_path_id_t property,
                                  "published " +
                                      path.GetString());
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_scene_rig_count(ovrig_scene_t *scene, uint32_t *out_count)
-{
+try {
     if (!scene || !out_count) {
         return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_scene_rig_count: null");
     }
     *out_count = uint32_t(scene->rigs.size());
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_scene_rig_root(ovrig_scene_t *scene, uint32_t index,
                      ovrig_path_id_t *out_root)
-{
+try {
     if (!scene || !out_root) {
         return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_scene_rig_root: null");
     }
@@ -8950,11 +9033,12 @@ ovrig_scene_rig_root(ovrig_scene_t *scene, uint32_t index,
     *out_root = scene->InternPath(scene->rigs[index].path);
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_scene_mover_count(ovrig_scene_t *scene, ovrig_path_id_t rig_root,
                         uint32_t *out_count)
-{
+try {
     if (!out_count) {
         return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_scene_mover_count: null");
     }
@@ -8965,11 +9049,12 @@ ovrig_scene_mover_count(ovrig_scene_t *scene, ovrig_path_id_t rig_root,
     *out_count = uint32_t(rig->movers.size());
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_scene_mover_info(ovrig_scene_t *scene, ovrig_path_id_t rig_root,
                        uint32_t index, ovrig_mover_info_t *out_info)
-{
+try {
     if (!out_info) {
         return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_scene_mover_info: null");
     }
@@ -8983,12 +9068,13 @@ ovrig_scene_mover_info(ovrig_scene_t *scene, ovrig_path_id_t rig_root,
     *out_info = rig->movers[index];
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_scene_exec_stack(ovrig_scene_t *scene, ovrig_path_id_t rig_root,
                        ovrig_exec_op_t *out_ops, uint32_t capacity,
                        uint32_t *out_count)
-{
+try {
     if (!out_count || (capacity && !out_ops)) {
         return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_scene_exec_stack: null");
     }
@@ -9086,12 +9172,13 @@ ovrig_scene_exec_stack(ovrig_scene_t *scene, ovrig_path_id_t rig_root,
     }
     return answer();
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_scene_exec_targets(ovrig_scene_t *scene, ovrig_path_id_t rig_root,
                          uint32_t index, ovrig_path_id_t *out_targets,
                          uint32_t capacity, uint32_t *out_count)
-{
+try {
     if (!out_count || (capacity && !out_targets)) {
         return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_scene_exec_targets: null");
     }
@@ -9112,6 +9199,7 @@ ovrig_scene_exec_targets(ovrig_scene_t *scene, ovrig_path_id_t rig_root,
     }
     return CopyIds(rig->exec[index].targets, out_targets, capacity, out_count);
 }
+OVRIG_GUARD
 
 } // extern "C"
 
@@ -9195,7 +9283,7 @@ extern "C" {
 ovrig_status_t
 ovrig_scene_profile(ovrig_scene_t *scene, ovrig_path_id_t rig_root,
                     uint32_t samples, ovrig_profile_summary_t *out_summary)
-{
+try {
     if (!out_summary) {
         return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_scene_profile: null");
     }
@@ -9299,12 +9387,13 @@ ovrig_scene_profile(ovrig_scene_t *scene, ovrig_path_id_t rig_root,
     *out_summary = summary;
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_scene_profile_scopes(ovrig_scene_t *scene, ovrig_path_id_t rig_root,
                            ovrig_profile_scope_t *out_scopes, uint32_t capacity,
                            uint32_t *out_count)
-{
+try {
     if (!out_count || (capacity && !out_scopes)) {
         return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_scene_profile_scopes: null");
     }
@@ -9321,12 +9410,13 @@ ovrig_scene_profile_scopes(ovrig_scene_t *scene, ovrig_path_id_t rig_root,
     }
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_scene_profile_ops(ovrig_scene_t *scene, ovrig_path_id_t rig_root,
                         ovrig_profile_op_t *out_ops, uint32_t capacity,
                         uint32_t *out_count)
-{
+try {
     if (!out_count || (capacity && !out_ops)) {
         return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_scene_profile_ops: null");
     }
@@ -9343,11 +9433,12 @@ ovrig_scene_profile_ops(ovrig_scene_t *scene, ovrig_path_id_t rig_root,
     }
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_scene_profile_write_trace(ovrig_scene_t *scene, ovrig_path_id_t rig_root,
                                 ovrig_str_t path)
-{
+try {
     if (!path.data || !path.size) {
         return Fail(OVRIG_INVALID_ARGUMENT,
                     "ovrig_scene_profile_write_trace: no path");
@@ -9366,10 +9457,11 @@ ovrig_scene_profile_write_trace(ovrig_scene_t *scene, ovrig_path_id_t rig_root,
     }
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_scene_layer_count(ovrig_scene_t *scene, uint32_t *out_count)
-{
+try {
     if (!scene || !out_count) {
         return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_scene_layer_count: null");
     }
@@ -9377,11 +9469,12 @@ ovrig_scene_layer_count(ovrig_scene_t *scene, uint32_t *out_count)
     *out_count = uint32_t(scene->layerTree.size());
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_scene_layer_identifier(ovrig_scene_t *scene, uint32_t index,
                              ovrig_str_t *out_identifier)
-{
+try {
     if (!scene || !out_identifier) {
         return Fail(OVRIG_INVALID_ARGUMENT,
                     "ovrig_scene_layer_identifier: null");
@@ -9393,11 +9486,12 @@ ovrig_scene_layer_identifier(ovrig_scene_t *scene, uint32_t index,
     *out_identifier = entry->info.identifier;
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_scene_layers(ovrig_scene_t *scene, ovrig_layer_info_t *out_layers,
                    uint32_t capacity, uint32_t *out_count)
-{
+try {
     if (!scene || !out_count || (capacity && !out_layers)) {
         return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_scene_layers: null");
     }
@@ -9409,12 +9503,13 @@ ovrig_scene_layers(ovrig_scene_t *scene, ovrig_layer_info_t *out_layers,
     }
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_scene_opinions(ovrig_scene_t *scene, ovrig_path_id_t prim,
                      ovrig_opinion_t *out_opinions, uint32_t capacity,
                      uint32_t *out_count)
-{
+try {
     if (!scene || !out_count || (capacity && !out_opinions)) {
         return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_scene_opinions: null");
     }
@@ -9438,6 +9533,7 @@ ovrig_scene_opinions(ovrig_scene_t *scene, ovrig_path_id_t prim,
     }
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 } // extern "C"
 
@@ -9834,7 +9930,7 @@ extern "C" {
 
 ovrig_status_t
 ovrig_scene_set_edit_target(ovrig_scene_t *scene, uint32_t layer_index)
-{
+try {
     if (!scene) {
         return Fail(OVRIG_INVALID_ARGUMENT,
                     "ovrig_scene_set_edit_target: null");
@@ -9863,11 +9959,12 @@ ovrig_scene_set_edit_target(ovrig_scene_t *scene, uint32_t layer_index)
     return Fail(OVRIG_NOT_FOUND, "ovrig_scene_set_edit_target: " + entry->name +
                                      " is not in the stack");
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_scene_set_layer_muted(ovrig_scene_t *scene, uint32_t layer_index,
                             bool muted)
-{
+try {
     if (!scene) {
         return Fail(OVRIG_INVALID_ARGUMENT,
                     "ovrig_scene_set_layer_muted: null");
@@ -9918,11 +10015,12 @@ ovrig_scene_set_layer_muted(ovrig_scene_t *scene, uint32_t layer_index,
     scene->Push(OVRIG_CHANGE_LAYERS, SdfPath::AbsoluteRootPath());
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_scene_file_layers(ovrig_scene_t *scene, ovrig_file_layer_t *out_layers,
                         uint32_t capacity, uint32_t *out_count)
-{
+try {
     if (!scene || !out_count || (capacity && !out_layers)) {
         return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_scene_file_layers: null");
     }
@@ -9938,11 +10036,12 @@ ovrig_scene_file_layers(ovrig_scene_t *scene, ovrig_file_layer_t *out_layers,
     }
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_scene_save_layers(ovrig_scene_t *scene, const ovrig_str_t *paths,
                         uint32_t count)
-{
+try {
     if (!scene || (count && !paths)) {
         return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_scene_save_layers: null");
     }
@@ -9963,10 +10062,11 @@ ovrig_scene_save_layers(ovrig_scene_t *scene, const ovrig_str_t *paths,
     ovrig::FlushLive(scene->live);
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_scene_root_assets(ovrig_scene_t *scene, ovrig_root_assets_t *out_assets)
-{
+try {
     if (!scene || !out_assets) {
         return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_scene_root_assets: null");
     }
@@ -9976,11 +10076,12 @@ ovrig_scene_root_assets(ovrig_scene_t *scene, ovrig_root_assets_t *out_assets)
     out_assets->unresolved = found.unresolved;
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_scene_export_root(ovrig_scene_t *scene, ovrig_str_t to,
                         ovrig_str_t anchor)
-{
+try {
     if (!scene || !to.data || !to.size) {
         return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_scene_export_root: null");
     }
@@ -9996,10 +10097,11 @@ ovrig_scene_export_root(ovrig_scene_t *scene, ovrig_str_t to,
     }
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_scene_adopt_root(ovrig_scene_t *scene, ovrig_str_t path)
-{
+try {
     if (!scene || !path.data || !path.size) {
         return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_scene_adopt_root: null");
     }
@@ -10019,11 +10121,12 @@ ovrig_scene_adopt_root(ovrig_scene_t *scene, ovrig_str_t path)
     }
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_scene_begin_edit(ovrig_scene_t *scene, ovrig_str_t label,
                        ovrig_edit_t **out_edit)
-{
+try {
     if (!scene || !out_edit) {
         return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_scene_begin_edit: null");
     }
@@ -10034,11 +10137,12 @@ ovrig_scene_begin_edit(ovrig_scene_t *scene, ovrig_str_t label,
     *out_edit = edit.release();
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_edit_set_doubles(ovrig_edit_t *edit, ovrig_path_id_t attribute,
                        double time, const double *values, uint32_t count)
-{
+try {
     PendingOp op;
     if (!edit || (count && !values) ||
         !edit->scene->Path(attribute, &op.path) || !op.path.IsPropertyPath()) {
@@ -10053,11 +10157,12 @@ ovrig_edit_set_doubles(ovrig_edit_t *edit, ovrig_path_id_t attribute,
     edit->ops.push_back(std::move(op));
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_edit_curve(ovrig_edit_t *edit, ovrig_path_id_t attribute,
                  const ovrig_curve_op_t *curve)
-{
+try {
     PendingOp op;
     if (!edit || !curve || !edit->scene->Path(attribute, &op.path) ||
         !op.path.IsPropertyPath()) {
@@ -10111,11 +10216,12 @@ ovrig_edit_curve(ovrig_edit_t *edit, ovrig_path_id_t attribute,
     edit->ops.push_back(std::move(op));
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_edit_set_string(ovrig_edit_t *edit, ovrig_path_id_t attribute,
                       ovrig_str_t value)
-{
+try {
     PendingOp op;
     if (!edit || !edit->scene->Path(attribute, &op.path) ||
         !op.path.IsPropertyPath()) {
@@ -10127,11 +10233,12 @@ ovrig_edit_set_string(ovrig_edit_t *edit, ovrig_path_id_t attribute,
     edit->ops.push_back(std::move(op));
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_edit_set_texts(ovrig_edit_t *edit, ovrig_path_id_t attribute, double time,
                      const ovrig_str_t *values, uint32_t count)
-{
+try {
     PendingOp op;
     if (!edit || (count && !values) ||
         !edit->scene->Path(attribute, &op.path) || !op.path.IsPropertyPath()) {
@@ -10146,12 +10253,13 @@ ovrig_edit_set_texts(ovrig_edit_t *edit, ovrig_path_id_t attribute, double time,
     edit->ops.push_back(std::move(op));
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_edit_set_elements(ovrig_edit_t *edit, ovrig_path_id_t attribute,
                         double time, const uint32_t *elements, uint32_t count,
                         const double *values, uint32_t value_count)
-{
+try {
     PendingOp op;
     if (!edit || !count || !elements || !values || !value_count ||
         value_count % count != 0 || !edit->scene->Path(attribute, &op.path) ||
@@ -10166,12 +10274,13 @@ ovrig_edit_set_elements(ovrig_edit_t *edit, ovrig_path_id_t attribute,
     edit->ops.push_back(std::move(op));
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_edit_set_targets(ovrig_edit_t *edit,
                        ovrig_path_id_t relationship_or_connection,
                        const ovrig_path_id_t *targets, uint32_t count)
-{
+try {
     PendingOp op;
     if (!edit || (count && !targets) ||
         !edit->scene->Path(relationship_or_connection, &op.path) ||
@@ -10191,10 +10300,11 @@ ovrig_edit_set_targets(ovrig_edit_t *edit,
     edit->ops.push_back(std::move(op));
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_edit_clear(ovrig_edit_t *edit, ovrig_path_id_t attribute)
-{
+try {
     PendingOp op;
     if (!edit || !edit->scene->Path(attribute, &op.path) ||
         !op.path.IsPropertyPath()) {
@@ -10219,12 +10329,13 @@ ovrig_edit_clear(ovrig_edit_t *edit, ovrig_path_id_t attribute)
     }
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_edit_clear_opinion(ovrig_edit_t *edit, uint32_t layer_index,
                          ovrig_path_id_t prim, ovrig_opinion_kind_t kind,
                          ovrig_str_t key)
-{
+try {
     PendingOp op;
     if (!edit || !edit->scene->Path(prim, &op.path) || !op.path.IsPrimPath()) {
         return Fail(OVRIG_INVALID_ARGUMENT,
@@ -10277,11 +10388,12 @@ ovrig_edit_clear_opinion(ovrig_edit_t *edit, uint32_t layer_index,
     edit->ops.push_back(std::move(op));
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_edit_define_prim(ovrig_edit_t *edit, ovrig_str_t path,
                        ovrig_str_t type_name)
-{
+try {
     if (!edit) {
         return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_edit_define_prim: null");
     }
@@ -10297,12 +10409,13 @@ ovrig_edit_define_prim(ovrig_edit_t *edit, ovrig_str_t path,
     edit->ops.push_back(std::move(op));
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_edit_add_operator(ovrig_edit_t *edit, ovrig_str_t path,
                         ovrig_str_t type_name, ovrig_path_id_t mesh,
                         ovrig_path_id_t after)
-{
+try {
     PendingOp op;
     SdfPath target;
     const std::string text = Text(path);
@@ -10335,10 +10448,11 @@ ovrig_edit_add_operator(ovrig_edit_t *edit, ovrig_str_t path,
     }
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_edit_remove_prim(ovrig_edit_t *edit, ovrig_path_id_t prim)
-{
+try {
     PendingOp op;
     if (!edit || !edit->scene->Path(prim, &op.path) || !op.path.IsPrimPath()) {
         return Fail(OVRIG_INVALID_ARGUMENT,
@@ -10348,11 +10462,12 @@ ovrig_edit_remove_prim(ovrig_edit_t *edit, ovrig_path_id_t prim)
     edit->ops.push_back(std::move(op));
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_edit_remove_prim_spec(ovrig_edit_t *edit, uint32_t layer_index,
                             ovrig_path_id_t prim)
-{
+try {
     PendingOp op;
     if (!edit || !edit->scene->Path(prim, &op.path) || !op.path.IsPrimPath()) {
         return Fail(OVRIG_INVALID_ARGUMENT,
@@ -10374,11 +10489,12 @@ ovrig_edit_remove_prim_spec(ovrig_edit_t *edit, uint32_t layer_index,
     edit->ops.push_back(std::move(op));
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_edit_create_attribute(ovrig_edit_t *edit, ovrig_path_id_t prim,
                             ovrig_str_t name, ovrig_str_t type_name)
-{
+try {
     PendingOp op;
     SdfPath path;
     const std::string property = Text(name);
@@ -10393,11 +10509,12 @@ ovrig_edit_create_attribute(ovrig_edit_t *edit, ovrig_path_id_t prim,
     edit->ops.push_back(std::move(op));
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_edit_anim_layer(ovrig_edit_t *edit, ovrig_path_id_t target,
                       ovrig_anim_layer_op_t op, ovrig_str_t text)
-{
+try {
     PendingOp pending;
     if (!edit || !edit->scene->Path(target, &pending.path) ||
         !pending.path.IsPrimPath() || op < OVRIG_ANIM_LAYER_ADD ||
@@ -10416,12 +10533,13 @@ ovrig_edit_anim_layer(ovrig_edit_t *edit, ovrig_path_id_t target,
     edit->ops.push_back(std::move(pending));
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_edit_weight(ovrig_edit_t *edit, ovrig_path_id_t mover,
                   ovrig_path_id_t node, ovrig_weight_op_t op, ovrig_str_t text,
                   const double *values, uint32_t count)
-{
+try {
     PendingOp pending;
     if (!edit || !edit->scene->Path(mover, &pending.path) ||
         !pending.path.IsPrimPath() || op < OVRIG_WEIGHT_ADD ||
@@ -10445,12 +10563,13 @@ ovrig_edit_weight(ovrig_edit_t *edit, ovrig_path_id_t mover,
     edit->ops.push_back(std::move(pending));
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_edit_skin_weights(ovrig_edit_t *edit, ovrig_path_id_t mover,
                         uint32_t influence, const uint32_t *points,
                         const float *weights, uint32_t count, bool normalise)
-{
+try {
     PendingOp pending;
     if (!edit || !edit->scene->Path(mover, &pending.path) ||
         !pending.path.IsPrimPath() || !count || !points || !weights) {
@@ -10465,10 +10584,11 @@ ovrig_edit_skin_weights(ovrig_edit_t *edit, ovrig_path_id_t mover,
     edit->ops.push_back(std::move(pending));
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_edit_sculpt(ovrig_edit_t *edit, const ovrig_stroke_t *stroke)
-{
+try {
     const char *const call = "ovrig_edit_sculpt";
     if (!edit || !stroke || !(stroke->count || stroke->own_count) ||
         (stroke->count &&
@@ -10547,11 +10667,12 @@ ovrig_edit_sculpt(ovrig_edit_t *edit, const ovrig_stroke_t *stroke)
     edit->ops.push_back(std::move(op));
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_scene_sculpt_open(ovrig_scene_t *scene, const ovrig_sculpt_desc_t *desc,
                         ovrig_sculpt_t **out_sculpt)
-{
+try {
     const char *const call = "ovrig_scene_sculpt_open";
     if (!scene || !desc || !out_sculpt) {
         return Fail(OVRIG_INVALID_ARGUMENT, std::string(call) + ": null");
@@ -10573,11 +10694,12 @@ ovrig_scene_sculpt_open(ovrig_scene_t *scene, const ovrig_sculpt_desc_t *desc,
     *out_sculpt = ovrig::OpenSculpt(*desc, std::move(source));
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_scene_sculpt_sync(ovrig_scene_t *scene, ovrig_sculpt_t *sculpt,
                         uint32_t *out_changed)
-{
+try {
     const char *const call = "ovrig_scene_sculpt_sync";
     if (!scene || !sculpt || !out_changed) {
         return Fail(OVRIG_INVALID_ARGUMENT, std::string(call) + ": null");
@@ -10589,11 +10711,12 @@ ovrig_scene_sculpt_sync(ovrig_scene_t *scene, ovrig_sculpt_t *sculpt,
     }
     return ovrig::SyncSculpt(sculpt, std::move(source), out_changed);
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_scene_sculpt_result(ovrig_scene_t *scene,
                           ovrig_sculpt_result_t *out_result)
-{
+try {
     if (!scene || !out_result) {
         return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_scene_sculpt_result: null");
     }
@@ -10607,10 +10730,11 @@ ovrig_scene_sculpt_result(ovrig_scene_t *scene,
     out_result->unreached_count = uint32_t(scene->sculptUnreached.size());
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_edit_shape(ovrig_edit_t *edit, const ovrig_shape_edit_t *shape)
-{
+try {
     const std::string call = "ovrig_edit_shape: ";
     PendingOp op;
     if (!edit || !shape || shape->op < OVRIG_SHAPE_CREATE ||
@@ -10674,10 +10798,11 @@ ovrig_edit_shape(ovrig_edit_t *edit, const ovrig_shape_edit_t *shape)
     edit->ops.push_back(std::move(op));
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_edit_skin(ovrig_edit_t *edit, const ovrig_skin_edit_t *skin)
-{
+try {
     const std::string call = "ovrig_edit_skin: ";
     PendingOp op;
     const ovrig_skin_clip_t *const clip = skin ? skin->clip : nullptr;
@@ -10712,10 +10837,11 @@ ovrig_edit_skin(ovrig_edit_t *edit, const ovrig_skin_edit_t *skin)
     edit->ops.push_back(std::move(op));
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_scene_skin_result(ovrig_scene_t *scene, ovrig_skin_result_t *out_result)
-{
+try {
     if (!scene || !out_result) {
         return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_scene_skin_result: null");
     }
@@ -10734,12 +10860,13 @@ ovrig_scene_skin_result(ovrig_scene_t *scene, ovrig_skin_result_t *out_result)
     out_result->unreached_count = uint32_t(report.stuck.size());
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_scene_skin_clip(ovrig_scene_t *scene, ovrig_path_id_t mover,
                       const uint32_t *influences, uint32_t count,
                       ovrig_skin_clip_t *out_clip)
-{
+try {
     const char *const call = "ovrig_scene_skin_clip";
     SdfPath path;
     if (const ovrig_status_t s = NeedPath(scene, mover, &path, call)) {
@@ -10769,10 +10896,11 @@ ovrig_scene_skin_clip(ovrig_scene_t *scene, ovrig_path_id_t mover,
     out_clip->point_count = uint32_t(clip.points.size());
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_scene_shape_result(ovrig_scene_t *scene, ovrig_shape_result_t *out_result)
-{
+try {
     if (!scene || !out_result) {
         return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_scene_shape_result: null");
     }
@@ -10786,11 +10914,12 @@ ovrig_scene_shape_result(ovrig_scene_t *scene, ovrig_shape_result_t *out_result)
     out_result->item_count = uint32_t(scene->shapeItems.size());
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_scene_pose_goal(ovrig_scene_t *scene, ovrig_path_id_t pose, float amount,
                       ovrig_pose_goal_t *out_goal)
-{
+try {
     const char *const call = "ovrig_scene_pose_goal";
     SdfPath path;
     if (const ovrig_status_t s = NeedPath(scene, pose, &path, call)) {
@@ -10822,11 +10951,12 @@ ovrig_scene_pose_goal(ovrig_scene_t *scene, ovrig_path_id_t pose, float amount,
     out_goal->recorded_weight = way.givenWeight;
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_scene_pose_weights(ovrig_scene_t *scene, ovrig_path_id_t pose,
                          float *out_weights, uint32_t count)
-{
+try {
     static const TfToken kWeight("outputs:weight");
     const char *const call = "ovrig_scene_pose_weights";
     SdfPath path;
@@ -10861,11 +10991,12 @@ ovrig_scene_pose_weights(ovrig_scene_t *scene, ovrig_path_id_t pose,
     std::copy(way.weights.begin(), way.weights.end(), out_weights);
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_scene_shape_deltas(ovrig_scene_t *scene, ovrig_path_id_t sample,
                          ovrig_shape_deltas_t *out_deltas)
-{
+try {
     const char *const call = "ovrig_scene_shape_deltas";
     SdfPath path;
     if (const ovrig_status_t s = NeedPath(scene, sample, &path, call)) {
@@ -10888,12 +11019,13 @@ ovrig_scene_shape_deltas(ovrig_scene_t *scene, ovrig_path_id_t sample,
     out_deltas->count = uint32_t(deltas.indices.size());
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_scene_shapes_off(ovrig_scene_t *scene, const ovrig_path_id_t *shapes,
                        uint32_t count, ovrig_value_override_t *out_overrides,
                        uint32_t capacity, uint32_t *out_count)
-{
+try {
     const char *const call = "ovrig_scene_shapes_off";
     if (!scene || !out_count || !count || !shapes ||
         (capacity && !out_overrides)) {
@@ -10939,12 +11071,13 @@ ovrig_scene_shapes_off(ovrig_scene_t *scene, const ovrig_path_id_t *shapes,
     }
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_scene_shape_movers(ovrig_scene_t *scene, ovrig_path_id_t mesh,
                          ovrig_path_id_t *out_movers, uint32_t capacity,
                          uint32_t *out_count)
-{
+try {
     const char *const call = "ovrig_scene_shape_movers";
     SdfPath path;
     if (const ovrig_status_t s = NeedPath(scene, mesh, &path, call)) {
@@ -10964,11 +11097,12 @@ ovrig_scene_shape_movers(ovrig_scene_t *scene, ovrig_path_id_t mesh,
     }
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_scene_shapes_ahead(ovrig_scene_t *scene, ovrig_path_id_t mesh,
                          ovrig_standing_t **out_standing)
-{
+try {
     const char *const call = "ovrig_scene_shapes_ahead";
     SdfPath path;
     if (const ovrig_status_t s = NeedPath(scene, mesh, &path, call)) {
@@ -10990,10 +11124,11 @@ ovrig_scene_shapes_ahead(ovrig_scene_t *scene, ovrig_path_id_t mesh,
     }
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_scene_shapes_done(ovrig_scene_t *scene, ovrig_standing_t **out_standing)
-{
+try {
     if (!scene || !out_standing) {
         return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_scene_shapes_done: null");
     }
@@ -11012,12 +11147,13 @@ ovrig_scene_shapes_done(ovrig_scene_t *scene, ovrig_standing_t **out_standing)
     *out_standing = ovrig::StandingAhead(nullptr);
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_scene_shapes(ovrig_scene_t *scene, ovrig_path_id_t mover,
                    ovrig_shape_t *out_shapes, uint32_t capacity,
                    uint32_t *out_count)
-{
+try {
     const char *const call = "ovrig_scene_shapes";
     SdfPath path;
     if (const ovrig_status_t s = NeedPath(scene, mover, &path, call)) {
@@ -11076,13 +11212,14 @@ ovrig_scene_shapes(ovrig_scene_t *scene, ovrig_path_id_t mover,
     }
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_scene_firing(ovrig_scene_t *scene, ovrig_path_id_t mesh,
                    const uint32_t *points, uint32_t point_count,
                    ovrig_firing_shape_t *out_shapes, uint32_t capacity,
                    uint32_t *out_count)
-{
+try {
     const char *const call = "ovrig_scene_firing";
     SdfPath path;
     if (const ovrig_status_t s = NeedPath(scene, mesh, &path, call)) {
@@ -11105,12 +11242,13 @@ ovrig_scene_firing(ovrig_scene_t *scene, ovrig_path_id_t mesh,
     }
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_edit_subset(ovrig_edit_t *edit, ovrig_path_id_t mesh, ovrig_str_t name,
                   ovrig_subset_op_t op, ovrig_str_t text,
                   const int32_t *indices, uint32_t count)
-{
+try {
     PendingOp pending;
     if (!edit || !edit->scene->Path(mesh, &pending.path) ||
         !pending.path.IsPrimPath() || op < OVRIG_SUBSET_CREATE ||
@@ -11133,10 +11271,11 @@ ovrig_edit_subset(ovrig_edit_t *edit, ovrig_path_id_t mesh, ovrig_str_t name,
     edit->ops.push_back(std::move(pending));
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_edit_set_time_range(ovrig_edit_t *edit, double start, double end)
-{
+try {
     if (!edit || !std::isfinite(start) || !std::isfinite(end) || start > end) {
         return Fail(OVRIG_INVALID_ARGUMENT,
                     "ovrig_edit_set_time_range: the start must be a frame "
@@ -11154,10 +11293,11 @@ ovrig_edit_set_time_range(ovrig_edit_t *edit, double start, double end)
     }
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_edit_set_active(ovrig_edit_t *edit, ovrig_path_id_t prim, bool active)
-{
+try {
     PendingOp op;
     if (!edit || !edit->scene->Path(prim, &op.path) || !op.path.IsPrimPath()) {
         return Fail(OVRIG_INVALID_ARGUMENT,
@@ -11168,11 +11308,12 @@ ovrig_edit_set_active(ovrig_edit_t *edit, ovrig_path_id_t prim, bool active)
     edit->ops.push_back(std::move(op));
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_edit_move_child(ovrig_edit_t *edit, ovrig_path_id_t prim,
                       ovrig_path_id_t beside, bool after)
-{
+try {
     SdfPath child;
     if (!edit || !edit->scene->Path(prim, &child) || !child.IsPrimPath()) {
         return Fail(OVRIG_INVALID_ARGUMENT,
@@ -11195,6 +11336,7 @@ ovrig_edit_move_child(ovrig_edit_t *edit, ovrig_path_id_t prim,
     edit->ops.push_back(std::move(op));
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 } // extern "C"
 
@@ -11249,7 +11391,7 @@ ovrig_status_t
 ovrig_scene_prim_children(ovrig_scene_t *scene, ovrig_path_id_t parent,
                           ovrig_prim_info_t *out_prims, uint32_t capacity,
                           uint32_t *out_count)
-{
+try {
     if (!scene || !out_count || (capacity && !out_prims)) {
         return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_scene_prim_children: null");
     }
@@ -11279,11 +11421,12 @@ ovrig_scene_prim_children(ovrig_scene_t *scene, ovrig_path_id_t parent,
     }
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_scene_prim_info(ovrig_scene_t *scene, ovrig_path_id_t prim,
                       ovrig_prim_info_t *out_prim)
-{
+try {
     if (!scene || !out_prim) {
         return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_scene_prim_info: null");
     }
@@ -11304,12 +11447,13 @@ ovrig_scene_prim_info(ovrig_scene_t *scene, ovrig_path_id_t prim,
     *out_prim = Raw(scene->primRows.front());
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_scene_properties(ovrig_scene_t *scene, ovrig_path_id_t prim,
                        ovrig_property_info_t *out_properties, uint32_t capacity,
                        uint32_t *out_count)
-{
+try {
     if (!scene || !out_count || (capacity && !out_properties)) {
         return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_scene_properties: null");
     }
@@ -11394,12 +11538,13 @@ ovrig_scene_properties(ovrig_scene_t *scene, ovrig_path_id_t prim,
     }
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_scene_property_links(ovrig_scene_t *scene, ovrig_path_id_t property,
                            ovrig_path_id_t *out_paths, uint32_t capacity,
                            uint32_t *out_count)
-{
+try {
     if (!scene || !out_count || (capacity && !out_paths)) {
         return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_scene_property_links: null");
     }
@@ -11429,11 +11574,12 @@ ovrig_scene_property_links(ovrig_scene_t *scene, ovrig_path_id_t property,
     }
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_scene_value_info(ovrig_scene_t *scene, ovrig_path_id_t attribute,
                        ovrig_value_info_t *out_info)
-{
+try {
     const char *const call = "ovrig_scene_value_info";
     if (!scene || !out_info) {
         return Fail(OVRIG_INVALID_ARGUMENT, std::string(call) + ": null");
@@ -11456,12 +11602,13 @@ ovrig_scene_value_info(ovrig_scene_t *scene, ovrig_path_id_t attribute,
     *out_info = info;
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_scene_value_texts(ovrig_scene_t *scene, ovrig_path_id_t attribute,
                         ovrig_str_t *out_texts, uint32_t capacity,
                         uint32_t *out_count)
-{
+try {
     const char *const call = "ovrig_scene_value_texts";
     if (!scene || !out_count || (capacity && !out_texts)) {
         return Fail(OVRIG_INVALID_ARGUMENT, std::string(call) + ": null");
@@ -11479,12 +11626,13 @@ ovrig_scene_value_texts(ovrig_scene_t *scene, ovrig_path_id_t attribute,
     }
     return Views(scene->valueTexts, out_texts, capacity, out_count);
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_scene_value_choices(ovrig_scene_t *scene, ovrig_path_id_t attribute,
                           ovrig_str_t *out_choices, uint32_t capacity,
                           uint32_t *out_count)
-{
+try {
     const char *const call = "ovrig_scene_value_choices";
     if (!scene || !out_count || (capacity && !out_choices)) {
         return Fail(OVRIG_INVALID_ARGUMENT, std::string(call) + ": null");
@@ -11496,12 +11644,13 @@ ovrig_scene_value_choices(ovrig_scene_t *scene, ovrig_path_id_t attribute,
     scene->valueTexts = ovrig::ChoicesOf(attr, UsdTimeCode(scene->time));
     return Views(scene->valueTexts, out_choices, capacity, out_count);
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_scene_value_triples(ovrig_scene_t *scene, ovrig_path_id_t attribute,
                           float *out_xyz, uint32_t capacity,
                           uint32_t *out_count)
-{
+try {
     const char *const call = "ovrig_scene_value_triples";
     if (!scene || !out_count || (capacity && !out_xyz)) {
         return Fail(OVRIG_INVALID_ARGUMENT, std::string(call) + ": null");
@@ -11523,12 +11672,13 @@ ovrig_scene_value_triples(ovrig_scene_t *scene, ovrig_path_id_t attribute,
     std::copy_n(xyz, 3 * std::min<size_t>(length, capacity), out_xyz);
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_scene_prim_world(ovrig_scene_t *scene, ovrig_path_id_t prim,
                        const ovrig_value_override_t *held, uint32_t count,
                        double *out_matrix)
-{
+try {
     const char *const call = "ovrig_scene_prim_world";
     if (!scene || !out_matrix || (count && !held)) {
         return Fail(OVRIG_INVALID_ARGUMENT, std::string(call) + ": null");
@@ -11559,11 +11709,12 @@ ovrig_scene_prim_world(ovrig_scene_t *scene, ovrig_path_id_t prim,
                 out_matrix);
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_scene_drawn_meshes(ovrig_scene_t *scene, ovrig_path_id_t *out_meshes,
                          uint32_t capacity, uint32_t *out_count)
-{
+try {
     if (!scene || !out_count || (capacity && !out_meshes)) {
         return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_scene_drawn_meshes: null");
     }
@@ -11583,12 +11734,13 @@ ovrig_scene_drawn_meshes(ovrig_scene_t *scene, ovrig_path_id_t *out_meshes,
     *out_count = total;
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_scene_placed_prims(ovrig_scene_t *scene, ovrig_path_id_t prim,
                          ovrig_path_id_t *out_prims, uint32_t capacity,
                          uint32_t *out_count)
-{
+try {
     if (!scene || !out_count || (capacity && !out_prims)) {
         return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_scene_placed_prims: null");
     }
@@ -11630,12 +11782,13 @@ ovrig_scene_placed_prims(ovrig_scene_t *scene, ovrig_path_id_t prim,
     *out_count = total;
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_scene_schema_properties(ovrig_scene_t *scene, ovrig_path_id_t prim,
                               ovrig_path_id_t *out_paths, uint32_t capacity,
                               uint32_t *out_count)
-{
+try {
     if (!scene || !out_count || (capacity && !out_paths)) {
         return Fail(OVRIG_INVALID_ARGUMENT,
                     "ovrig_scene_schema_properties: null");
@@ -11668,11 +11821,12 @@ ovrig_scene_schema_properties(ovrig_scene_t *scene, ovrig_path_id_t prim,
     *out_count = count;
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_scene_prim_types(ovrig_scene_t *scene, ovrig_str_t *out_types,
                        uint32_t capacity, uint32_t *out_count)
-{
+try {
     if (!scene || !out_count || (capacity && !out_types)) {
         return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_scene_prim_types: null");
     }
@@ -11695,6 +11849,7 @@ ovrig_scene_prim_types(ovrig_scene_t *scene, ovrig_str_t *out_types,
     }
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 } // extern "C"
 
@@ -11788,7 +11943,7 @@ ovrig_status_t
 ovrig_scene_operator_types(ovrig_scene_t *scene,
                            ovrig_operator_type_t *out_types, uint32_t capacity,
                            uint32_t *out_count)
-{
+try {
     if (!scene || !out_count || (capacity && !out_types)) {
         return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_scene_operator_types: null");
     }
@@ -11833,10 +11988,11 @@ ovrig_scene_operator_types(ovrig_scene_t *scene,
     }
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_edit_commit(ovrig_edit_t *edit)
-{
+try {
     std::unique_ptr<ovrig_edit> owned(edit);
     if (!owned) {
         return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_edit_commit: null");
@@ -11926,17 +12082,19 @@ ovrig_edit_commit(ovrig_edit_t *edit)
     }
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 void
 ovrig_edit_cancel(ovrig_edit_t *edit)
-{
+try {
     std::unique_ptr<ovrig_edit> owned(edit);
 }
+OVRIG_GUARD_VOID
 
 ovrig_status_t
 ovrig_scene_arcs(ovrig_scene_t *scene, ovrig_path_id_t prim,
                  ovrig_arc_t *out_arcs, uint32_t capacity, uint32_t *out_count)
-{
+try {
     if (!scene || !out_count || (capacity && !out_arcs)) {
         return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_scene_arcs: null");
     }
@@ -11960,12 +12118,13 @@ ovrig_scene_arcs(ovrig_scene_t *scene, ovrig_path_id_t prim,
     }
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_scene_arc_targets(ovrig_scene_t *scene, ovrig_str_t asset,
                         bool class_only, ovrig_str_t *out_paths,
                         uint32_t capacity, uint32_t *out_count)
-{
+try {
     if (!scene || !out_count || (capacity && !out_paths)) {
         return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_scene_arc_targets: null");
     }
@@ -11982,11 +12141,12 @@ ovrig_scene_arc_targets(ovrig_scene_t *scene, ovrig_str_t asset,
     }
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_edit_add_arc(ovrig_edit_t *edit, ovrig_path_id_t prim,
                    const ovrig_new_arc_t *arc)
-{
+try {
     const std::string call = "ovrig_edit_add_arc: ";
     PendingOp op;
     if (!edit || !arc || !edit->scene->Path(prim, &op.path) ||
@@ -12105,6 +12265,7 @@ ovrig_edit_add_arc(ovrig_edit_t *edit, ovrig_path_id_t prim,
     edit->ops.push_back(std::move(op));
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 namespace {
 
@@ -12151,23 +12312,25 @@ ovrig_status_t
 ovrig_edit_remove_arc(ovrig_edit_t *edit, uint32_t layer_index,
                       ovrig_path_id_t prim, ovrig_arc_kind_t kind,
                       ovrig_arc_arm_t arm, uint32_t index)
-{
+try {
     return RecordArcItem(edit, layer_index, prim, kind, arm, index, true,
                          false);
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_edit_move_arc(ovrig_edit_t *edit, uint32_t layer_index,
                     ovrig_path_id_t prim, ovrig_arc_kind_t kind,
                     ovrig_arc_arm_t arm, uint32_t index, bool stronger)
-{
+try {
     return RecordArcItem(edit, layer_index, prim, kind, arm, index, false,
                          stronger);
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_scene_undo(ovrig_scene_t *scene)
-{
+try {
     if (!scene) {
         return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_scene_undo: null");
     }
@@ -12192,10 +12355,11 @@ ovrig_scene_undo(ovrig_scene_t *scene)
     scene->redo.push_back(std::move(step));
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_scene_redo(ovrig_scene_t *scene)
-{
+try {
     if (!scene) {
         return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_scene_redo: null");
     }
@@ -12220,16 +12384,18 @@ ovrig_scene_redo(ovrig_scene_t *scene)
     scene->undo.push_back(std::move(step));
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 bool
 ovrig_scene_live_supported(void)
-{
+try {
     return ovrig::LiveSupported();
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_scene_join_live(ovrig_scene_t *scene, const ovrig_live_join_t *join)
-{
+try {
     if (!scene || !join) {
         return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_scene_join_live: null");
     }
@@ -12254,10 +12420,11 @@ ovrig_scene_join_live(ovrig_scene_t *scene, const ovrig_live_join_t *join)
     }
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_scene_leave_live(ovrig_scene_t *scene)
-{
+try {
     if (!scene) {
         return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_scene_leave_live: null");
     }
@@ -12277,10 +12444,11 @@ ovrig_scene_leave_live(ovrig_scene_t *scene)
     scene->Push(OVRIG_CHANGE_LAYERS, SdfPath::AbsoluteRootPath());
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_scene_pump_live(ovrig_scene_t *scene, uint32_t *out_jobs_run)
-{
+try {
     if (!scene) {
         return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_scene_pump_live: null");
     }
@@ -12292,10 +12460,11 @@ ovrig_scene_pump_live(ovrig_scene_t *scene, uint32_t *out_jobs_run)
     }
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_scene_live_info(ovrig_scene_t *scene, ovrig_live_info_t *out_info)
-{
+try {
     if (!scene || !out_info) {
         return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_scene_live_info: null");
     }
@@ -12309,10 +12478,11 @@ ovrig_scene_live_info(ovrig_scene_t *scene, ovrig_live_info_t *out_info)
     out_info->pending_jobs = ovrig::PendingLive(scene->live);
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_scene_live_inject(ovrig_scene_t *scene, ovrig_str_t usda)
-{
+try {
     if (!scene) {
         return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_scene_live_inject: null");
     }
@@ -12326,11 +12496,12 @@ ovrig_scene_live_inject(ovrig_scene_t *scene, ovrig_str_t usda)
     }
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_scene_poll_changes(ovrig_scene_t *scene, ovrig_change_t *out_changes,
                          uint32_t capacity, uint32_t *out_count)
-{
+try {
     if (!scene || !out_count || (capacity && !out_changes)) {
         return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_scene_poll_changes: null");
     }
@@ -12342,6 +12513,7 @@ ovrig_scene_poll_changes(ovrig_scene_t *scene, ovrig_change_t *out_changes,
     *out_count = n;
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 } // extern "C"
 
@@ -12412,7 +12584,7 @@ ovrig_status_t
 ovrig_scene_opinion_stacks(ovrig_scene_t *scene, ovrig_path_id_t prim,
                            ovrig_stack_opinion_t *out_opinions,
                            uint32_t capacity, uint32_t *out_count)
-{
+try {
     if (!scene || !out_count || (capacity && !out_opinions)) {
         return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_scene_opinion_stacks: null");
     }
@@ -12485,11 +12657,12 @@ ovrig_scene_opinion_stacks(ovrig_scene_t *scene, ovrig_path_id_t prim,
     }
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_scene_text_layers(ovrig_scene_t *scene, ovrig_text_layer_t *out_layers,
                         uint32_t capacity, uint32_t *out_count)
-{
+try {
     if (!scene || !out_count || (capacity && !out_layers)) {
         return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_scene_text_layers: null");
     }
@@ -12514,11 +12687,12 @@ ovrig_scene_text_layers(ovrig_scene_t *scene, ovrig_text_layer_t *out_layers,
     }
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_scene_layer_text(ovrig_scene_t *scene, ovrig_str_t identifier,
                        ovrig_str_t *out_text, uint64_t *out_revision)
-{
+try {
     if (!scene || !out_text) {
         return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_scene_layer_text: null");
     }
@@ -12543,10 +12717,11 @@ ovrig_scene_layer_text(ovrig_scene_t *scene, ovrig_str_t identifier,
     }
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_scene_flattened_text(ovrig_scene_t *scene, ovrig_str_t *out_text)
-{
+try {
     if (!scene || !out_text) {
         return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_scene_flattened_text: null");
     }
@@ -12560,12 +12735,13 @@ ovrig_scene_flattened_text(ovrig_scene_t *scene, ovrig_str_t *out_text)
     *out_text = View(scene->flattenedText);
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_scene_locate_spec(ovrig_scene_t *scene, ovrig_str_t identifier,
                         ovrig_str_t spec_path, uint32_t *out_line,
                         uint32_t *out_column)
-{
+try {
     if (!scene || !out_line || !out_column) {
         return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_scene_locate_spec: null");
     }
@@ -12590,12 +12766,13 @@ ovrig_scene_locate_spec(ovrig_scene_t *scene, ovrig_str_t identifier,
     *out_column = found->second.column;
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_scene_apply_layer_text(ovrig_scene_t *scene, ovrig_str_t identifier,
                              ovrig_str_t text, ovrig_str_t label,
                              ovrig_text_result_t *out_result)
-{
+try {
     if (!scene || !out_result) {
         return Fail(OVRIG_INVALID_ARGUMENT,
                     "ovrig_scene_apply_layer_text: null");
@@ -12689,5 +12866,6 @@ ovrig_scene_apply_layer_text(ovrig_scene_t *scene, ovrig_str_t identifier,
     }
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 } // extern "C"

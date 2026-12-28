@@ -2,12 +2,15 @@
 // arguments, push commands at the dispatcher (engine.cpp) and read the
 // snapshot the last poll took.
 #include "ovrig/live.h"
+#include "ovrig/guard.h"
 
 #include "engine.h"
 
 #include <memory>
 #include <string>
 #include <utility>
+
+#define OVRIG_TELL(message) Fail(OVRIG_ERROR, message)
 
 using namespace ovrigLive;
 
@@ -81,19 +84,21 @@ extern "C" {
 
 bool
 ovrig_live_available(void)
-{
+try {
     return Available(std::string(), nullptr);
 }
+OVRIG_GUARD
 
 ovrig_str_t
 ovrig_live_last_error(void)
-{
+try {
     return View(tLastError);
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_live_create(const ovrig_live_desc_t *desc, ovrig_live_t **out_live)
-{
+try {
     if (!desc || !out_live) {
         return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_live_create: null argument");
     }
@@ -119,21 +124,23 @@ ovrig_live_create(const ovrig_live_desc_t *desc, ovrig_live_t **out_live)
     *out_live = live.release();
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 void
 ovrig_live_destroy(ovrig_live_t *live)
-{
+try {
     if (!live) {
         return;
     }
     DestroyCore(live->core);
     delete live;
 }
+OVRIG_GUARD_VOID
 
 ovrig_status_t
 ovrig_live_connect(ovrig_live_t *live, const ovrig_live_endpoint_t *endpoint,
                    ovrig_str_t base_key, ovrig_live_ticket_t *out_ticket)
-{
+try {
     if (!live || !endpoint || !out_ticket) {
         return Fail(OVRIG_INVALID_ARGUMENT,
                     "ovrig_live_connect: null argument");
@@ -158,10 +165,11 @@ ovrig_live_connect(ovrig_live_t *live, const ovrig_live_endpoint_t *endpoint,
     }
     return Send(live, out_ticket, std::move(command));
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_live_disconnect(ovrig_live_t *live, ovrig_live_ticket_t *out_ticket)
-{
+try {
     if (!live || !out_ticket) {
         return Fail(OVRIG_INVALID_ARGUMENT,
                     "ovrig_live_disconnect: null argument");
@@ -170,11 +178,12 @@ ovrig_live_disconnect(ovrig_live_t *live, ovrig_live_ticket_t *out_ticket)
     command->kind = Command::Kind::Disconnect;
     return Send(live, out_ticket, std::move(command));
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_live_list_sessions(ovrig_live_t *live, ovrig_str_t base_key,
                          ovrig_live_ticket_t *out_ticket)
-{
+try {
     if (!live || !out_ticket) {
         return Fail(OVRIG_INVALID_ARGUMENT,
                     "ovrig_live_list_sessions: null argument");
@@ -189,11 +198,12 @@ ovrig_live_list_sessions(ovrig_live_t *live, ovrig_str_t base_key,
     }
     return Send(live, out_ticket, std::move(command));
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_live_create_session(ovrig_live_t *live, ovrig_str_t base_key,
                           ovrig_str_t name, ovrig_live_ticket_t *out_ticket)
-{
+try {
     if (!live || !out_ticket) {
         return Fail(OVRIG_INVALID_ARGUMENT,
                     "ovrig_live_create_session: null argument");
@@ -210,11 +220,12 @@ ovrig_live_create_session(ovrig_live_t *live, ovrig_str_t base_key,
     }
     return Send(live, out_ticket, std::move(command));
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_live_join(ovrig_live_t *live, ovrig_str_t session_uri,
                 ovrig_live_ticket_t *out_ticket)
-{
+try {
     if (!live || !out_ticket) {
         return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_live_join: null argument");
     }
@@ -227,10 +238,11 @@ ovrig_live_join(ovrig_live_t *live, ovrig_str_t session_uri,
     }
     return Send(live, out_ticket, std::move(command));
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_live_leave(ovrig_live_t *live, ovrig_live_ticket_t *out_ticket)
-{
+try {
     if (!live || !out_ticket) {
         return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_live_leave: null argument");
     }
@@ -238,10 +250,11 @@ ovrig_live_leave(ovrig_live_t *live, ovrig_live_ticket_t *out_ticket)
     command->kind = Command::Kind::Leave;
     return Send(live, out_ticket, std::move(command));
 }
+OVRIG_GUARD
 
 bool
 ovrig_live_poll(ovrig_live_t *live)
-{
+try {
     if (!live) {
         return false;
     }
@@ -252,10 +265,11 @@ ovrig_live_poll(ovrig_live_t *live)
     live->seen.reset(newest);
     return true;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_live_state(const ovrig_live_t *live, ovrig_live_state_t *out_state)
-{
+try {
     if (!live || !out_state) {
         return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_live_state: null argument");
     }
@@ -280,11 +294,12 @@ ovrig_live_state(const ovrig_live_t *live, ovrig_live_state_t *out_state)
     *out_state = state;
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_live_session(const ovrig_live_t *live, uint32_t index,
                    ovrig_live_session_info_t *out)
-{
+try {
     if (!live || !out) {
         return Fail(OVRIG_INVALID_ARGUMENT,
                     "ovrig_live_session: null argument");
@@ -300,11 +315,12 @@ ovrig_live_session(const ovrig_live_t *live, uint32_t index,
     out->created_unix_ms = row.created;
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_live_participant(const ovrig_live_t *live, uint32_t index,
                        ovrig_live_participant_t *out)
-{
+try {
     if (!live || !out) {
         return Fail(OVRIG_INVALID_ARGUMENT,
                     "ovrig_live_participant: null argument");
@@ -320,10 +336,11 @@ ovrig_live_participant(const ovrig_live_t *live, uint32_t index,
     out->self = peer.self;
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_live_ticket_status(const ovrig_live_t *live, ovrig_live_ticket_t ticket)
-{
+try {
     if (!live || !ticket || ticket >= live->nextTicket) {
         return OVRIG_INVALID_ARGUMENT;
     }
@@ -334,19 +351,22 @@ ovrig_live_ticket_status(const ovrig_live_t *live, ovrig_live_ticket_t ticket)
     return !kept.empty() && ticket < kept.front().ticket ? OVRIG_NOT_FOUND
                                                          : OVRIG_PENDING;
 }
+OVRIG_GUARD
 
 ovrig_live_detail_t
 ovrig_live_ticket_detail(const ovrig_live_t *live, ovrig_live_ticket_t ticket)
-{
+try {
     const Outcome *outcome = Find(live, ticket);
     return outcome ? outcome->detail : OVRIG_LIVE_DETAIL_NONE;
 }
+OVRIG_GUARD
 
 ovrig_str_t
 ovrig_live_ticket_message(const ovrig_live_t *live, ovrig_live_ticket_t ticket)
-{
+try {
     const Outcome *outcome = Find(live, ticket);
     return outcome ? View(outcome->message) : ovrig_str_t{nullptr, 0};
 }
+OVRIG_GUARD
 
 } // extern "C"
