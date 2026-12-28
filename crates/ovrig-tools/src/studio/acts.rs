@@ -243,10 +243,6 @@ impl Studio {
             });
             return;
         }
-        let clear = matches!(edit, ShapeEdit::Clear { .. });
-        if let Some(sculpt) = self.sculpt_mut().filter(|_| clear) {
-            sculpt.stretch(ctx.session, 0.0);
-        }
         self.make(ctx, label, vec![edit], None);
         self.promise(said, "shapes");
     }
