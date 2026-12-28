@@ -23,7 +23,8 @@ use ovrig_types::{
     TouchFace, TouchHit, TouchMesh, TouchRegion, ValueInfo, ValueSource, Vec2, WeightEdit,
     WeightKind, WeightNode, ABI_VERSION,
 };
-use std::collections::BTreeSet;
+use std::cell::RefCell;
+use std::collections::{BTreeSet, HashMap};
 
 fn last_error(context: &str) -> String {
     // SAFETY: the library returns a view of a thread-local string that stays
@@ -735,6 +736,10 @@ pub struct NativeScene {
     time: f64,
     /// The mover whose shapes were listed last.
     listed: Option<PathId>,
+    /// The movers of each rig, and the layout they were read of.
+    movers: RefCell<HashMap<PathId, (u64, Vec<MoverInfo>)>>,
+    /// Whether what a workspace asks first is still to be read ahead.
+    unread: bool,
 }
 
 impl NativeScene {
@@ -794,6 +799,28 @@ impl NativeScene {
     ) -> T {
         self.long.insert(name);
         self.ahead(name, asked, read)
+    }
+
+    fn read_movers(&self, rig: PathId) -> Vec<MoverInfo> {
+        let mut n = 0;
+        // SAFETY: n outlives the call.
+        if unsafe { sys::ovrig_scene_mover_count(self.raw, rig.0, &mut n) } != 0 {
+            return Vec::new();
+        }
+        (0..n)
+            .filter_map(|i| {
+                let mut info = sys::ovrig_mover_info_t::default();
+                // SAFETY: info outlives the call.
+                let status = unsafe { sys::ovrig_scene_mover_info(self.raw, rig.0, i, &mut info) };
+                (status == 0).then(|| MoverInfo {
+                    prim: PathId(info.prim),
+                    rig_root: PathId(info.rig_root),
+                    role: RigRole::from_raw(info.role),
+                    space: PathId(info.space),
+                    order: info.order,
+                })
+            })
+            .collect()
     }
 
     fn wires(&mut self) -> &[GuideLine] {
@@ -1005,7 +1032,10 @@ impl NativeScene {
         if self.long.contains("guide_lines") && !stop() {
             self.wires();
         }
-        if self.long.contains("exec_stack") {
+        // On a stage just opened, what a workspace not yet come to will ask.
+        // None of it is there before the rigs are compiled.
+        let first = self.unread && !self.compiling();
+        if first || self.long.contains("exec_stack") {
             for rig in self.rigs() {
                 if stop() {
                     return;
@@ -1013,7 +1043,7 @@ impl NativeScene {
                 self.ahead("exec_stack", asked(&[&rig]), |s| s.read_exec_stack(rig));
             }
         }
-        if self.long.contains("pose_interpolators") && !stop() {
+        if (first || self.long.contains("pose_interpolators")) && !stop() {
             let said = self.ahead("pose_interpolators", asked(&[]), |s| {
                 s.read_pose_interpolators()
             });
@@ -1027,7 +1057,22 @@ impl NativeScene {
                 self.ahead("pose_readers", asked(&[&of]), |s| s.read_pose_readers(of));
             }
         }
+        if first {
+            // And what the menu over a mesh says of it: a press waits for it.
+            let meshes: BTreeSet<PathId> = self.deformers().iter().map(|d| d.mesh).collect();
+            for mesh in meshes {
+                if stop() {
+                    return;
+                }
+                if !self.shape_movers(mesh).is_empty() {
+                    self.firing(mesh, &[]);
+                }
+                self.subsets(mesh);
+            }
+        }
+        self.unread &= !first;
     }
+
     /// Opens a root layer.
     pub fn open(root_layer: &str) -> Result<NativeScene> {
         let desc = sys::ovrig_scene_desc_t {
@@ -1056,6 +1101,8 @@ impl NativeScene {
             polled: Vec::new(),
             time: f64::NAN,
             listed: None,
+            movers: Default::default(),
+            unread: true,
         };
         scene.range = scene.read_range()?;
         Ok(scene)
@@ -2451,27 +2498,17 @@ impl Scene for NativeScene {
     }
 
     fn movers(&self, rig: PathId) -> Vec<MoverInfo> {
-        let mut n = 0;
-        // SAFETY: n outlives the call.
-        if unsafe { sys::ovrig_scene_mover_count(self.raw, rig.0, &mut n) } != 0 {
-            return Vec::new();
+        // Several tools ask in every frame, and a character has thousands.
+        let now = self.layout();
+        if let Some((_, said)) = (self.movers.borrow().get(&rig)).filter(|(at, _)| *at == now) {
+            return said.clone();
         }
-        (0..n)
-            .filter_map(|i| {
-                let mut info = sys::ovrig_mover_info_t::default();
-                // SAFETY: info outlives the call.
-                let status = unsafe { sys::ovrig_scene_mover_info(self.raw, rig.0, i, &mut info) };
-                (status == 0).then(|| MoverInfo {
-                    prim: PathId(info.prim),
-                    rig_root: PathId(info.rig_root),
-                    role: RigRole::from_raw(info.role),
-                    space: PathId(info.space),
-                    order: info.order,
-                })
-            })
-            .collect()
+        let said = self.read_movers(rig);
+        // Asking may have had the rig compiled.
+        let kept = (self.layout(), said.clone());
+        self.movers.borrow_mut().insert(rig, kept);
+        said
     }
-
     fn layers(&self) -> Vec<String> {
         let mut n = 0;
         // SAFETY: n outlives the call.

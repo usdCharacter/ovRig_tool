@@ -2294,6 +2294,22 @@ impl Tool for Studio {
         }
     }
 
+    fn draws_at(&mut self, ctx: &mut ToolContext<'_>, begins: &Gesture) -> bool {
+        let Gesture::DragBegin { device, point, .. } = begins else {
+            return false;
+        };
+        let (device, at) = (*device, point.position);
+        ctx.session.workspace == WORKSPACE
+            && ctx.session.mesh_panel == INFO.id
+            && self.drag.is_none()
+            && !self.picking()
+            && !self.pointing()
+            && !self.before()
+            && self.draws(device)
+            && self.free(ctx, at)
+            && (self.work.as_ref()).is_some_and(|w| w.pen().under(ctx, at).is_some())
+    }
+
     fn takes_back(&self) -> bool {
         matches!(self.drag, Some(Drag::Stroke(..)))
     }

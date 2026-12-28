@@ -904,6 +904,36 @@ impl Host {
             .any(|t| active.tools.contains(&t.info().id) && t.takes_back())
     }
 
+    /// Whether a hand that comes down here draws from the first
+    /// ([`Tool::draws_at`]).
+    pub fn draws_at(
+        &mut self,
+        begins: &Gesture,
+        session: &mut Session,
+        scene: &mut dyn Scene,
+        view: &ViewState,
+    ) -> bool {
+        let Gesture::DragBegin { point, .. } = begins else {
+            return false;
+        };
+        if self.modal(session) {
+            return false;
+        }
+        let at = point.position;
+        let active = self.active(session).clone();
+        let mut ctx = ToolContext {
+            session,
+            scene,
+            view,
+        };
+        let mut tools: Vec<_> = (self.tools.iter_mut())
+            .filter(|t| active.tools.contains(&t.info().id))
+            .collect();
+        // What is on the skin only matters with a brush to it.
+        tools.iter_mut().any(|t| t.draws_at(&mut ctx, begins))
+            && !tools.iter_mut().any(|t| t.grabs(&mut ctx, at))
+    }
+
     /// What an active tool has a mesh in hand for ([`Tool::brushes`]).
     pub fn brushes(&self, session: &Session) -> Option<Brushed> {
         let active = self.active(session);

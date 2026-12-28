@@ -154,6 +154,16 @@ impl OrbitCamera {
     }
 }
 
+/// The corners of a box.
+fn corners((lo, hi): (Vec3, Vec3)) -> Vec<Vec3> {
+    (0..8)
+        .map(|corner| {
+            let pick = |k: usize| if corner >> k & 1 == 0 { lo[k] } else { hi[k] };
+            [pick(0), pick(1), pick(2)]
+        })
+        .collect()
+}
+
 /// What the viewport hands back to the workspace.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ViewportEvent {
@@ -335,6 +345,8 @@ pub struct Viewport {
     /// Frame every posed transform once the first pose is in, before that
     /// frame renders; cleared once done.
     pub frame_first_pose: bool,
+    /// The camera [`Viewport::frame_ahead`] set.
+    framed_ahead: Option<OrbitCamera>,
     /// The view cube in the pane's top right corner.
     pub cube: ViewCube,
     /// The host's clock in seconds, which times the cube's orbits.
@@ -387,6 +399,7 @@ impl Viewport {
             },
             show_pucks: true,
             frame_first_pose: false,
+            framed_ahead: None,
             cube: ViewCube::default(),
             clock: 0.0,
         }
@@ -665,14 +678,16 @@ impl Viewport {
     /// their origins stand in only for a scene that draws nothing.
     fn extent(&self, scene: &mut dyn Scene) -> Vec<Vec3> {
         match scene.bounds() {
-            Some((lo, hi)) => (0..8)
-                .map(|corner| {
-                    let pick = |k: usize| if corner >> k & 1 == 0 { lo[k] } else { hi[k] };
-                    [pick(0), pick(1), pick(2)]
-                })
-                .collect(),
+            Some(bounds) => corners(bounds),
             None => self.view.world.values().map(math::translation).collect(),
         }
+    }
+
+    /// Frames the box a stage at rest is in, before there is a pose of it.
+    /// The first pose is framed too, unless a hand has moved the camera.
+    pub fn frame_ahead(&mut self, bounds: (Vec3, Vec3)) {
+        self.camera.frame_points(&corners(bounds));
+        self.framed_ahead = Some(self.camera);
     }
 
     /// Frames everything drawn. Returns whether there was anything.
@@ -1327,7 +1342,9 @@ impl Viewport {
                 self.renderer.publish_pose(pose)?;
             }
             self.view.world.extend(pose.xforms.iter().copied());
-            if self.frame_first_pose && self.frame_all(scene) {
+            let steered = (self.framed_ahead.as_ref()).is_some_and(|ahead| *ahead != self.camera);
+            if self.frame_first_pose && (steered || self.frame_all(scene)) {
+                self.framed_ahead = None;
                 self.frame_first_pose = false;
             }
         }
@@ -2110,6 +2127,20 @@ mod tests {
         scene.draw_box(lo, hi);
         fresh.frame(&mut scene, &mut session).unwrap();
         assert_eq!(fresh.camera.target, [200.0, 440.0, -200.0]);
+        // Where it is at rest is framed before that, and a hand on the
+        // camera meanwhile keeps what it did.
+        for steered in [false, true] {
+            let mut fresh = Viewport::new(Box::new(NullRenderer::new(640, 360)), 640, 360);
+            fresh.frame_first_pose = true;
+            fresh.frame_ahead(([0.0; 3], [2.0; 3]));
+            assert_eq!(fresh.camera.target, [1.0; 3]);
+            fresh.camera.yaw += if steered { 30.0 } else { 0.0 };
+            let mut scene = NullScene::new();
+            scene.draw_box(lo, hi);
+            fresh.frame(&mut scene, &mut session).unwrap();
+            let kept = fresh.camera.target == [1.0; 3];
+            assert_eq!(kept, steered);
+        }
     }
 
     #[test]

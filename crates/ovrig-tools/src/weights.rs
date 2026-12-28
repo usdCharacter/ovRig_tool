@@ -2672,6 +2672,10 @@ impl Tool for Weights {
         Ok(false)
     }
 
+    fn draws_at(&mut self, ctx: &mut ToolContext<'_>, begins: &Gesture) -> bool {
+        self.strokes().is_none() && self.goes_on(ctx, begins)
+    }
+
     fn goes_on(&mut self, ctx: &mut ToolContext<'_>, gesture: &Gesture) -> bool {
         let at = match gesture {
             Gesture::Tap { position, .. } => *position,

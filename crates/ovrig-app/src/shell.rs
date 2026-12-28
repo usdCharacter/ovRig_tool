@@ -450,6 +450,10 @@ struct Shell {
     surface: Option<softbuffer::Surface<Rc<Window>, Rc<Window>>>,
     gpu: bool,
     timings: Timings,
+    /// When the process began, and whether it was said when the window had a
+    /// picture and when the stage was in it.
+    began: Instant,
+    told: (bool, bool, bool),
     image: Image,
     clock: Instant,
     last: f64,
@@ -705,6 +709,11 @@ impl Shell {
                 return event_loop.exit();
             }
         }
+        self.tell_start();
+        // The warm-up is of frames with the stage on show.
+        if self.app.starting() {
+            return;
+        }
         self.timings.drawn += 1;
         if self.timings.drawn <= WARM_UP_FRAMES {
             return;
@@ -724,6 +733,22 @@ impl Shell {
                 t.present / n * 1e3,
             );
             event_loop.exit();
+        }
+    }
+
+    /// Says how long the start took: until the window had a picture, until
+    /// the stage was in it at rest, and until its rigs posed it.
+    fn tell_start(&mut self) {
+        let (window, stage, posed) = &mut self.told;
+        let ms = self.began.elapsed().as_secs_f64() * 1e3;
+        if !std::mem::replace(window, true) {
+            eprintln!("ovrig: a window with a picture {ms:.0} ms after the start");
+        }
+        if !self.app.opens() && !std::mem::replace(stage, true) {
+            eprintln!("ovrig: the stage at rest in it {ms:.0} ms after the start");
+        }
+        if !self.app.starting() && !std::mem::replace(posed, true) {
+            eprintln!("ovrig: the stage posed in it {ms:.0} ms after the start");
         }
     }
 
@@ -2785,7 +2810,7 @@ impl ApplicationHandler for Shell {
 }
 
 /// Opens the window and runs until it closes.
-pub fn run(app: App, options: &Options) -> Result<(), String> {
+pub fn run(app: App, options: &Options, began: Instant) -> Result<(), String> {
     let script = match &options.script {
         Some(path) => {
             let text = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
@@ -2802,6 +2827,8 @@ pub fn run(app: App, options: &Options) -> Result<(), String> {
         surface: None,
         gpu: false,
         timings: Timings::default(),
+        began,
+        told: (false, false, false),
         image: Image::default(),
         clock: Instant::now(),
         last: 0.0,

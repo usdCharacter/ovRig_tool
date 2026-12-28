@@ -37,35 +37,17 @@ select L_UpArm
 wait 30
 command gizmo.rotate
 wait 30
-press 0.5997 0.3855
-wait 2
 lap
-move 0.6017 0.3720
-move 0.6031 0.3582
-move 0.6037 0.3442
-move 0.6036 0.3302
-move 0.6027 0.3162
-move 0.6011 0.3025
-move 0.5988 0.2892
-move 0.5958 0.2765
-move 0.5922 0.2644
-move 0.5880 0.2532
-move 0.5922 0.2644
-move 0.5958 0.2765
-move 0.5988 0.2892
-move 0.6011 0.3025
-move 0.6027 0.3162
-move 0.6036 0.3302
-move 0.6037 0.3442
-move 0.6031 0.3582
-move 0.6017 0.3720
+stroke gizmo ring:0 20 0.02 -0.1 -0.02 0.05 held
+expect tool gizmo drag=axis0
 lap gizmo
 expect ours 16 33
 lap
-release 0.5880 0.2532
+lift gizmo ring:0 -0.02 0.05
 wait 20
 lap gizmo_release
 expect ours 16 33
+expect tool gizmo drag=none
 live on
 key ctrl+z
 until scene here
@@ -73,6 +55,21 @@ took undo_pose
 expect took 100
 live off
 wait 30
+
+# A box drawn around the character.
+select
+wait 10
+lap
+press 0.3 0.02
+move 0.4 0.3
+move 0.5 0.6
+move 0.7 0.95
+lap marquee
+lap
+release 0.7 0.95
+wait 10
+lap marquee_release
+expect ours 16 33
 select
 wait 10
 

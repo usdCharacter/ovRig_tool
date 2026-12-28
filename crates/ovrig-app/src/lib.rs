@@ -227,10 +227,13 @@ impl Home {
 /// Opens the stage in a file. A test puts a stand-in here.
 type Opener = fn(&str) -> Result<Box<dyn Scene + Send>>;
 
+/// A stage that is open, and the box around what it draws.
+type Opened = (Box<dyn Scene + Send>, Option<([f64; 3], [f64; 3])>);
+
 /// A stage being opened on a thread of its own, the file it is in, and
 /// when that began.
 type Opening = (
-    std::thread::JoinHandle<Result<Box<dyn Scene + Send>>>,
+    std::thread::JoinHandle<Result<Opened>>,
     String,
     std::time::Instant,
 );
@@ -346,6 +349,9 @@ pub struct App {
     authored_before: u64,
     /// The stage the File menu asked for, while it loads.
     opening: Option<Opening>,
+    /// Whether the stage the app was started with is still to come or its
+    /// rigs to be compiled.
+    starting: bool,
     /// How a stage is opened.
     pub opener: Opener,
     backend: Backend,
@@ -398,6 +404,9 @@ pub struct App {
     /// under it.
     chrome_list: DrawList,
     chrome_changes: u64,
+    /// Whether drawing the timeline again would leave the window's pixels as
+    /// they are.
+    timeline_rests: bool,
     /// The last input the app declined and when the note about it goes.
     notice: Option<(String, f64)>,
     /// The note is a tool's word on what it did, not a refusal.
@@ -442,23 +451,55 @@ fn open_scene(layer: Option<&str>) -> Result<Box<dyn Scene + Send>> {
 }
 
 impl App {
-    /// Builds the app.
+    /// Builds the app with its stage open.
     pub fn new(options: &Options) -> Result<App> {
-        let scene = open_scene(options.layer.as_deref())?;
+        let layer = options.layer.as_deref();
+        App::with(options, open_scene(layer)?, layer.unwrap_or(""))
+    }
+
+    /// Builds the app with nothing on show yet and its stage on the way, on a
+    /// thread of its own: a window can draw at once. The rigs are compiled
+    /// after that, behind what the stage lists.
+    pub fn start(options: &Options) -> Result<App> {
+        App::start_by(options, |layer| open_scene(Some(layer)))
+    }
+
+    fn start_by(options: &Options, opener: Opener) -> Result<App> {
+        let Some(layer) = options.layer.clone() else {
+            return App::new(options);
+        };
+        let nothing = Box::new(ovrig_scene::Nothing);
+        let mut app = App::with(options, nothing, "")?;
+        let name = layer.rsplit(['/', '\\']).next().unwrap_or(&layer);
+        app.notice = Some((format!("Opening {name}\u{2026}"), f64::INFINITY));
+        app.notice_calm = true;
+        app.starting = true;
+        app.opener = opener;
+        app.open_beside(layer)?;
+        Ok(app)
+    }
+
+    /// Whether a stage is on its way and not in the window yet.
+    pub fn opens(&self) -> bool {
+        self.opening.is_some()
+    }
+
+    /// Whether the stage the app was started with is not yet posed.
+    pub fn starting(&self) -> bool {
+        self.starting
+    }
+
+    fn with(options: &Options, scene: Box<dyn Scene + Send>, layer: &str) -> Result<App> {
         let (width, height) = options.size;
         let view_height = view_height(height);
-        let (renderer, renderer_note) = ovrig_render::open(
-            options.backend,
-            width,
-            view_height,
-            options.layer.as_deref().unwrap_or(""),
-        );
+        let (renderer, renderer_note) =
+            ovrig_render::open(options.backend, width, view_height, layer);
         let mut session = Session::new(scene.time_range().working());
         let mut host = Host::new(scene.as_ref())?;
         host.switch(&mut session, &options.workspace)?;
         let timeline = Timeline::new(timeline_rect(width, height));
         let mut viewport = Viewport::new(renderer, width, view_height);
-        viewport.frame_first_pose = options.layer.is_some();
+        viewport.frame_first_pose = !layer.is_empty();
         viewport.stage_comes = true;
         Ok(App {
             scene,
@@ -471,6 +512,7 @@ impl App {
             authored_away: 0,
             authored_before: 0,
             opening: None,
+            starting: false,
             opener: |layer| open_scene(Some(layer)),
             backend: options.backend,
             window: None,
@@ -500,6 +542,7 @@ impl App {
             strip_height: 0,
             chrome_list: DrawList::default(),
             chrome_changes: 0,
+            timeline_rests: false,
             notice: None,
             notice_calm: false,
             clock: 0.0,
@@ -830,15 +873,8 @@ impl App {
         let Some(request) = self.session.stage_request.take() else {
             return Ok(());
         };
-        let no_thread = |e| Error::new(Status::Error, format!("no thread for the stage: {e}"));
         if let StageRequest::Open { layer } = request {
-            let (opener, path) = (self.opener, layer.clone());
-            let handle = std::thread::Builder::new()
-                .name("ovrig-open".into())
-                .spawn(move || opener(&path))
-                .map_err(no_thread)?;
-            self.opening = Some((handle, layer, std::time::Instant::now()));
-            return Ok(());
+            return self.open_beside(layer);
         }
         self.send("ovrig-save", memo, move |scene, _| {
             let done = match &request {
@@ -865,6 +901,28 @@ impl App {
         })
     }
 
+    /// Opens the stage in `layer` on a thread of its own, for
+    /// [`App::reopen`].
+    fn open_beside(&mut self, layer: String) -> Result<()> {
+        let (opener, path) = (self.opener, layer.clone());
+        let handle = std::thread::Builder::new()
+            .name("ovrig-open".into())
+            .spawn(move || {
+                // Begins the rigs' compile and reads the lists here. The
+                // first question about them would do it on the thread that
+                // draws.
+                let mut scene = opener(&path)?;
+                scene.settle(&|| false);
+                let bounds = scene.bounds();
+                // The meshes stand at rest until the rig is compiled.
+                scene.drawn_meshes();
+                Ok((scene, bounds))
+            })
+            .map_err(|e| Error::new(Status::Error, format!("no thread for the stage: {e}")))?;
+        self.opening = Some((handle, layer, std::time::Instant::now()));
+        Ok(())
+    }
+
     /// Puts the stage that finished loading in place of the one on show:
     /// a renderer for it, a new session and tools. The File tool comes
     /// along, with its storage. Never waits for the load; making the
@@ -876,10 +934,11 @@ impl App {
         let Some((handle, layer, since)) = self.opening.take() else {
             return Ok(());
         };
-        let scene = match handle.join() {
-            Ok(Ok(scene)) => scene,
+        let (scene, bounds) = match handle.join() {
+            Ok(Ok(opened)) => opened,
             // The stage on show stays, and what was done to it meanwhile
             // is done now.
+            Ok(Err(error)) if self.starting => return Err(error),
             Ok(Err(error)) => {
                 self.session.stage_reply = Some(Err(error.message));
                 self.replay();
@@ -904,6 +963,9 @@ impl App {
         self.viewport = Viewport::new(renderer, width, view_height);
         self.viewport.frame_first_pose = true;
         self.viewport.stage_comes = true;
+        if let Some(bounds) = bounds {
+            self.viewport.frame_ahead(bounds);
+        }
         if let Some((window, options)) = self.window {
             let (width, height) = self.window_size();
             let attached = self
@@ -942,11 +1004,12 @@ impl App {
         // The new session has every panel docked.
         self.panels.clear();
         self.warmed = 0;
+        self.notice = None;
         // The time the renderer took is no time a note about the new
         // stage was on show.
         self.clock += swap.elapsed().as_secs_f64();
         eprintln!(
-            "ovrig: opened {layer}: the stage in {:.0} ms on a thread of its own, the renderer in {:.0} ms on the window's",
+            "ovrig: opened {layer}: the stage in {:.0} ms on a thread of its own, the swap in {:.0} ms on the window's",
             loaded * 1e3,
             swap.elapsed().as_secs_f64() * 1e3
         );
@@ -1499,26 +1562,19 @@ impl App {
         }
         let before = self.chrome_changes;
         self.draw_chrome();
-        // The strip and the timeline stay in the image until they change,
-        // unless something of theirs reaches over the viewport.
-        // Rows are counted generously, so those at the seams do not say so.
-        const SEAM: u32 = 4;
-        let top = self.strip_height + SEAM;
-        let view = top..(top + self.view_image.height).saturating_sub(2 * SEAM);
-        if anew
-            || self.chrome_changes != before
-            || raster::touches_rows(&self.chrome_list, height, view)
-        {
-            // They let what is under them through, which is nothing, as
-            // the GPU presenter has it, and not themselves a frame ago.
-            let across = window.width as usize;
-            let above = (self.strip_height as usize * across).min(window.pixels.len());
-            let below = above + self.view_image.pixels.len();
-            window.pixels[..above].fill(0);
-            if let Some(rows) = window.pixels.get_mut(below..) {
-                rows.fill(0);
-            }
+        // The strip and the timeline are drawn over what they left in the
+        // image, which they let through, so they settle over a few frames.
+        // Once the timeline has, it stays until something changes: only the
+        // rows down to it are drawn, for the strip hangs over the viewport
+        // and the timeline's edge reaches a row into it.
+        let edge = self.strip_height + self.view_image.height;
+        if !anew && self.chrome_changes == before && self.timeline_rests {
+            raster::draw_rows(window, &self.chrome_list, 0..edge);
+        } else {
+            let first = (edge as usize * window.width as usize).min(window.pixels.len());
+            let under = window.pixels[first..].to_vec();
             raster::draw(window, &self.chrome_list);
+            self.timeline_rests = window.pixels[first..] == under;
         }
         Ok(())
     }
@@ -1614,6 +1670,7 @@ impl App {
     /// Runs a tool or menu command by id, as its hotkey or marking-menu item
     /// would (`gizmo.rotate`, `workspace.rig.rig`, `playback.play`).
     pub fn command(&mut self, id: &str) -> Result<()> {
+        self.touched_at = self.clock;
         if self.queues() {
             self.wait_with(Held::Command(id.to_string()));
             return Ok(());
@@ -1720,7 +1777,8 @@ impl App {
             Action::NextKey | Action::PrevKey => {
                 // A scene away on a commit has no layers to tell of.
                 if !self.busy() {
-                    self.key_lane.refresh(self.scene.as_mut(), &self.session);
+                    self.key_lane
+                        .refresh_all(self.scene.as_mut(), &self.session);
                 }
                 let keys = self.scene.key_times(&self.key_lane.timed);
                 let now = self.session.time();
@@ -1830,6 +1888,8 @@ impl App {
         }
         let gestures = if claims {
             self.recognizer.claim(sample)
+        } else if self.draws(sample) {
+            self.recognizer.draw(sample)
         } else {
             self.recognizer.feed(sample)
         };
@@ -1868,6 +1928,35 @@ impl App {
             && !self.viewport.menu_open()
             && !self.viewport.steering();
         Ok(begins && self.host.press_closer(&self.session, at, contact))
+    }
+
+    /// Whether a contact comes down with a brush in hand where that draws.
+    fn draws(&mut self, sample: &PointerSample) -> bool {
+        let begins = Gesture::DragBegin {
+            device: sample.device,
+            point: ovrig_input::StrokePoint::from_sample(sample),
+            modifiers: sample.modifiers,
+            buttons: sample.buttons,
+        };
+        // What a tap would pick here is not painted over.
+        let taps = Gesture::Tap {
+            device: sample.device,
+            position: sample.position,
+            modifiers: sample.modifiers,
+        };
+        sample.phase == PointerPhase::Down
+            && !sample.buttons.secondary
+            && !sample.buttons.tertiary
+            && !sample.modifiers.alt
+            && !self.session.holds.pick
+            && self.viewport.leaves(&begins)
+            && self.viewport.leaves(&taps)
+            && self.host.draws_at(
+                &begins,
+                &mut self.session,
+                self.scene.as_mut(),
+                self.viewport.view(),
+            )
     }
 
     /// Notes the tool a contact that comes down is claimed by, if one does.
@@ -2417,6 +2506,7 @@ impl App {
         self.clock = now;
         self.land()?;
         self.reopen()?;
+        self.starting &= self.opening.is_some() || !self.settled();
         if self.busy() {
             return self.still(now);
         }
@@ -2462,8 +2552,8 @@ impl App {
         )?;
         self.key_lane.refresh(self.scene.as_mut(), &self.session);
         // The inputs of one frame can take many times the budget, so none are
-        // sampled under a hand.
-        if self.session.playing || !self.recognizer.pressed() {
+        // sampled under a hand, or while one turns the wheel or types.
+        if self.session.playing || !self.recognizer.pressed() && self.is_still() {
             self.warmed = self.scene.warm(self.session.range, WARM_BUDGET_MS);
         }
         self.host.configure_timeline(
@@ -2554,31 +2644,30 @@ mod tests {
     use ovrig_types::{PointerDevice, PointerPhase};
 
     #[test]
-    fn the_strip_and_the_timeline_are_kept_until_they_change() {
+    fn the_strip_and_the_timeline_look_as_if_drawn_every_frame() {
         use ovrig_types::{Rgba, Vec2};
         let mut app = null_app("animate");
         let mut kept = Image::default();
-        for i in 0..4 {
-            app.frame(f64::from(i) / 60.0, 1.0 / 60.0).unwrap();
-            app.present(&mut kept).unwrap();
-        }
-        let changes = app.chrome_changes;
-        let mut fresh = Image::default();
-        app.present(&mut fresh).unwrap();
-        assert_eq!(app.chrome_changes, changes, "nothing on them moved");
-        assert!(kept == fresh);
-        for i in 4..8 {
+        let mut each = Image::default();
+        let mut rested = 0;
+        for i in 0..60 {
             let mut strip = DrawList::default();
             let ink = Rgba::new(0.9, 0.3, 0.2, 0.5);
-            strip.disc(Vec2::new(30.0 * i as f32, 14.0), 9.0, ink, 0);
+            let x = 30.0 * (i / 20) as f32;
+            strip.disc(Vec2::new(x, 14.0), 9.0, ink, 0);
             app.set_strip(28, &strip).unwrap();
             app.frame(f64::from(i) / 60.0, 1.0 / 60.0).unwrap();
+            rested += u32::from(app.timeline_rests);
             app.present(&mut kept).unwrap();
+            let (width, height) = app.window_size();
+            if each.width != width || each.height != height {
+                each.resize(width, height);
+            }
+            raster::blit(&mut each, &app.view_image, 0, app.strip_height);
+            raster::draw(&mut each, &app.chrome_list);
+            assert!(kept == each, "frame {i}");
         }
-        assert_ne!(app.chrome_changes, changes);
-        let mut fresh = Image::default();
-        app.present(&mut fresh).unwrap();
-        assert!(kept == fresh);
+        assert!(rested > 20, "drawn anew in all but {rested} of 60 frames");
     }
 
     #[test]
@@ -3732,6 +3821,54 @@ mod tests {
         assert_eq!(weight(&mut app), 0.5);
     }
 
+    #[test]
+    fn a_brush_dabs_as_it_comes_down_and_a_finger_that_rests_has_the_menu() {
+        use PointerDevice::{Mouse, Pen, Touch};
+        for device in [Pen, Mouse, Touch] {
+            let mut app = app_painting();
+            contact(&mut app, device, PointerPhase::Down, 900.0, 220.0);
+            assert!(
+                says(&app, "stroke=on") && says(&app, "least=0.500"),
+                "{device:?}: {:?}",
+                app.host.describe("weights")
+            );
+            let landed = app.commit_log().landed;
+            for _ in 0..40 {
+                app.frame(app.clock + 0.016, 0.016).unwrap();
+            }
+            let rests = device == Touch;
+            assert_eq!(app.viewport.menu_open(), rests, "{device:?}");
+            assert_eq!(says(&app, "stroke=off"), rests, "{device:?}");
+            contact(&mut app, device, PointerPhase::Up, 900.0, 220.0);
+            app.wait_for_commits().unwrap();
+            let (left, more) = if rests { (1.0, 0) } else { (0.5, 1) };
+            assert_eq!(weight(&mut app), left, "{device:?}");
+            assert_eq!(app.commit_log().landed - landed, more, "{device:?}");
+        }
+    }
+
+    #[test]
+    fn two_fingers_that_land_on_the_skin_leave_no_dab() {
+        let mut app = app_painting();
+        let landed = app.commit_log().landed;
+        contact(
+            &mut app,
+            PointerDevice::Touch,
+            PointerPhase::Down,
+            900.0,
+            220.0,
+        );
+        app.frame(app.clock + 0.3, 0.3).unwrap();
+        assert!(says(&app, "stroke=on"));
+        let (finger, clock) = (PointerDevice::Touch, app.clock);
+        let second = PointerSample::new(finger, PointerPhase::Down, 2, clock, 950.0, 220.0);
+        app.pointer(&second).unwrap();
+        app.frame(app.clock + 0.016, 0.016).unwrap();
+        assert!(says(&app, "stroke=off") && says(&app, "least=1.000"));
+        app.wait_for_commits().unwrap();
+        assert_eq!(app.commit_log().landed, landed);
+    }
+
     /// A finger's stroke down the pane from `x`, not lifted, a frame a sample.
     fn touches(app: &mut App, device: PointerDevice, x: f32) {
         contact(app, device, PointerPhase::Down, x, 200.0);
@@ -4638,6 +4775,53 @@ mod tests {
         };
         assert!(App::new(&options).is_err());
     }
+
+    #[test]
+    fn a_window_draws_before_its_stage_is_open() {
+        let options = Options {
+            layer: Some("shows/shot.usda".into()),
+            backend: Backend::Null,
+            workspace: "rig.rig".into(),
+            ..Options::default()
+        };
+        let mut app = App::start_by(&options, |_| {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            Ok(Box::new(NullScene::new()))
+        })
+        .unwrap();
+        let mut window = Image::default();
+        app.frame(0.0, 0.0).unwrap();
+        app.present(&mut window).unwrap();
+        assert!(app.starting() && app.opening.is_some());
+        assert_eq!(app.notice(), Some("Opening shot.usda\u{2026}"));
+        assert!(app.scene.rigs().is_empty());
+        // What is pressed meanwhile is for the stage.
+        app.key(&KeyChord::plain("right")).unwrap();
+        for frame in frames_for(SETTLE) {
+            app.frame(1.0 + frame as f64 / 60.0, 1.0 / 60.0).unwrap();
+            app.present(&mut window).unwrap();
+            if !app.starting() {
+                break;
+            }
+            std::thread::yield_now();
+        }
+        assert!(!app.starting());
+        assert_eq!(app.scene.rigs().len(), 1);
+        assert_eq!(app.session.workspace, "rig.rig");
+        assert_eq!(app.notice(), None);
+
+        // One that will not open ends the app, as it always has.
+        let mut app = App::start_by(&options, |layer| {
+            Err(Error::new(Status::Error, format!("{layer} is broken")))
+        })
+        .unwrap();
+        let ended = frames_for(SETTLE).any(|_| {
+            std::thread::yield_now();
+            app.frame(0.0, 0.0).is_err()
+        });
+        assert!(ended);
+    }
+
     #[test]
     fn a_focused_text_editor_takes_the_keys_and_a_tap_on_the_viewport_gives_them_back() {
         let mut app = null_app("rig.rig");

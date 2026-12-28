@@ -59,7 +59,7 @@ lap hover
 expect ours 16 33
 lap
 press 0.55 0.33
-wait 1
+wait 3
 lap stroke_press
 expect answer 33
 expect ours 16 33

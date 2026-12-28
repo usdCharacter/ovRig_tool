@@ -97,6 +97,7 @@
 #include "pxr/usd/usd/attribute.h"
 #include "pxr/usd/usd/attributeQuery.h"
 #include "pxr/base/plug/registry.h"
+#include "pxr/base/work/loops.h"
 #include "pxr/usd/usd/editContext.h"
 #include "pxr/usd/usd/editTarget.h"
 #include "pxr/usd/usd/notice.h"
@@ -137,6 +138,7 @@
 #include <system_error>
 #include <thread>
 #include <cctype>
+#include <charconv>
 #include <tuple>
 #include <unordered_map>
 #include <utility>
@@ -1343,7 +1345,8 @@ struct ovrig_scene : public TfWeakBase {
     // edit to a region, and posed once per packet.
     ovrig::TouchIndex touch;
     bool touchStale = true;
-    ovrig_generation_t touchPosed = 0;
+    static constexpr ovrig_generation_t kUnposed = ~ovrig_generation_t{0};
+    ovrig_generation_t touchPosed = kUnposed;
     std::vector<ovrig_touch_region_t> touchRegions;
 
     ovrig_path_id_t Intern(const std::string &text)
@@ -1779,7 +1782,7 @@ struct ovrig_scene : public TfWeakBase {
                 if (attr && attr.Get(&points) &&
                     touch.PointsChanged(path.GetPrimPath(), points.size(),
                                         attr.ValueMightBeTimeVarying())) {
-                    touchPosed = 0;
+                    touchPosed = kUnposed;
                     return;
                 }
             }
@@ -1796,7 +1799,7 @@ struct ovrig_scene : public TfWeakBase {
         if (touchStale) {
             touch.Build(stage);
             touchStale = false;
-            touchPosed = 0;
+            touchPosed = kUnposed;
         }
         if (touchPosed != generation) {
             std::map<SdfPath, size_t> moved;
@@ -1806,7 +1809,8 @@ struct ovrig_scene : public TfWeakBase {
                     moved.emplace(path, i);
                 }
             }
-            touch.Pose(stage, UsdTimeCode(packetTime),
+            // Before the first packet the meshes are where they rest.
+            touch.Pose(stage, UsdTimeCode(generation ? packetTime : time),
                        [&](const SdfPath &mesh) -> const VtVec3fArray * {
                            const auto it = moved.find(mesh);
                            return it == moved.end() ? nullptr
@@ -6758,27 +6762,37 @@ ovrig_scene_heat_layer(ovrig_scene_t *scene, ovrig_path_id_t mesh,
     TfToken scheme = UsdGeomTokens->none;
     geom.GetSubdivisionSchemeAttr().Get(&scheme);
     UsdGeomXformCache xforms{time};
+    // The arrays are long, and a stream takes its time over each number.
+    std::string &layer = scene->heatText;
+    const auto numbers = [&](const VtIntArray &values) {
+        char digits[16];
+        for (size_t i = 0; i < values.size(); ++i) {
+            if (i) {
+                layer += ',';
+            }
+            const auto end =
+                std::to_chars(digits, digits + sizeof(digits), values.cdata()[i]);
+            layer.append(digits, end.ptr);
+        }
+    };
+    const auto zeros = [&](size_t count) {
+        for (size_t i = 0; i < count; ++i) {
+            layer += i ? ",(0,0,0)" : "(0,0,0)";
+        }
+    };
+    layer = "#usda 1.0\n(\n    defaultPrim = \"Heat\"\n)\n\n"
+            "def Xform \"Heat\"\n{\n    def Mesh \"mesh\"\n    {\n"
+            "        int[] faceVertexCounts = [";
+    numbers(counts);
+    layer += "]\n        int[] faceVertexIndices = [";
+    numbers(indices);
+    layer += "]\n        point3f[] points = [";
+    zeros(points.size());
+    layer += "]\n        color3f[] primvars:displayColor = [";
+    const size_t colors = per_face ? counts.size() : points.size();
+    zeros(colors);
     std::ostringstream text;
     text.precision(17);
-    text << "#usda 1.0\n(\n    defaultPrim = \"Heat\"\n)\n\n"
-         << "def Xform \"Heat\"\n{\n    def Mesh \"mesh\"\n    {\n"
-         << "        int[] faceVertexCounts = [";
-    for (size_t i = 0; i < counts.size(); ++i) {
-        text << (i ? "," : "") << counts[i];
-    }
-    text << "]\n        int[] faceVertexIndices = [";
-    for (size_t i = 0; i < indices.size(); ++i) {
-        text << (i ? "," : "") << indices[i];
-    }
-    text << "]\n        point3f[] points = [";
-    for (size_t i = 0; i < points.size(); ++i) {
-        text << (i ? "," : "") << "(0,0,0)";
-    }
-    text << "]\n        color3f[] primvars:displayColor = [";
-    const size_t colors = per_face ? counts.size() : points.size();
-    for (size_t i = 0; i < colors; ++i) {
-        text << (i ? "," : "") << "(0,0,0)";
-    }
     text << "] (\n            interpolation = \""
          << (per_face ? "uniform" : "vertex") << "\"\n        )\n"
          << "        uniform token subdivisionScheme = \"" << scheme.GetString()
@@ -6788,7 +6802,7 @@ ovrig_scene_heat_layer(ovrig_scene_t *scene, ovrig_path_id_t mesh,
          << xforms.GetLocalToWorldTransform(geom.GetPrim()) << "\n"
          << "        uniform token[] xformOpOrder = "
             "[\"xformOp:transform\"]\n    }\n}\n";
-    scene->heatText = text.str();
+    layer += text.str();
     *out_text = ovrig_str_t{scene->heatText.data(), scene->heatText.size()};
     *out_points = uint32_t(points.size());
     *out_colors = uint32_t(colors);
@@ -7162,7 +7176,9 @@ ovrig_scene_compile(ovrig_scene_t *scene, bool *out_started)
     }
     *out_started = false;
     scene->evaluatesLater = false;
-    if (scene->compile || !scene->compileDue || scene->generation == 0) {
+    // A stage just opened has all its rigs to compile.
+    const bool first = scene->generation == 0 && !scene->rigs.empty();
+    if (scene->compile || !(scene->compileDue || first)) {
         *out_started = bool(scene->compile);
         if (!scene->compile) {
             Prove(*scene);
@@ -8412,18 +8428,22 @@ ovrig_scene_touch_occluded(ovrig_scene_t *scene, const double eye[3],
     }
     const ovrig::TouchIndex &touch = scene->Touch();
     const GfVec3d origin(eye[0], eye[1], eye[2]);
-    for (uint32_t i = 0; i < count; ++i) {
-        const GfVec3d to =
-            GfVec3d(xyz[3 * i], xyz[3 * i + 1], xyz[3 * i + 2]) - origin;
-        const double away = to.GetLength();
-        size_t mesh = 0;
-        int region = -1;
-        double distance = 0.0;
-        out_hidden[i] =
-            away > 0.0 &&
-            touch.Cast(origin, to, &mesh, &region, &distance, true) &&
-            distance < away * (1.0 - 1e-3);
-    }
+    // The wires of a character ask for thousands of these in a frame.
+    const auto cast = [&](size_t first, size_t end) {
+        for (size_t i = first; i < end; ++i) {
+            const GfVec3d to =
+                GfVec3d(xyz[3 * i], xyz[3 * i + 1], xyz[3 * i + 2]) - origin;
+            const double away = to.GetLength();
+            size_t mesh = 0;
+            int region = -1;
+            double distance = 0.0;
+            out_hidden[i] =
+                away > 0.0 &&
+                touch.Cast(origin, to, &mesh, &region, &distance, true) &&
+                distance < away * (1.0 - 1e-3);
+        }
+    };
+    WorkParallelForN(count, cast, 64);
     return OVRIG_OK;
 }
 

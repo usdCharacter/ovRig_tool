@@ -69,10 +69,6 @@ impl Image {
     fn blend(&mut self, x: i64, y: i64, color: Rgba, coverage: f32) {
         self.canvas().blend(x, y, color, coverage);
     }
-
-    fn fill_span(&mut self, bounds: [f32; 4], coverage: impl Fn(f32, f32) -> f32, color: Rgba) {
-        self.canvas().fill_span(bounds, coverage, color);
-    }
 }
 
 /// Some whole rows of an image, to draw into. Drawing addresses pixels as
@@ -615,6 +611,10 @@ fn draw_prim(image: &mut Canvas<'_>, list: &DrawList, prim: &Prim, under: Under<
                 let (dx, dy) = (x - cx, y - cy);
                 let d = (dx * dx + dy * dy).sqrt();
                 let radial = (d - inner + 0.5).min(outer + 0.5 - d).clamp(0.0, 1.0);
+                if radial <= 0.0 {
+                    // Most of the box of a thin ring; its angle takes long.
+                    return 0.0;
+                }
                 let angle = (dy.atan2(dx) - start).rem_euclid(tau);
                 if angle <= span {
                     radial
@@ -868,11 +868,22 @@ pub fn composite(image: &mut Image, camera: &Camera, overlay: &DrawList) {
 /// layer order. A backend that renders the scene itself composites with this.
 pub fn over_scene(image: &mut Image, overlay: &DrawList) {
     if overlay.dim_scene > 0.0 {
-        let dim = Rgba::new(0.0, 0.0, 0.0, overlay.dim_scene.clamp(0.0, 1.0));
-        let (w, h) = (image.width as f32, image.height as f32);
-        image.fill_span([0.0, 0.0, w, h], |_, _| 1.0, dim);
+        dim(image, overlay.dim_scene.clamp(0.0, 1.0));
     }
     draw(image, overlay);
+}
+
+/// Lays black over the image, `by` of the way, as blending a span over all of
+/// it would. That takes a while for each pixel; a channel has 256 values.
+fn dim(image: &mut Image, by: f32) {
+    let to: [u32; 256] = std::array::from_fn(|i| {
+        let d = i as f32 / 255.0;
+        ((d + (0.0 - d) * by) * 255.0).round() as u32
+    });
+    let at = |p: u32, shift: u32| to[(p >> shift) as usize & 0xff] << shift;
+    for p in &mut image.pixels {
+        *p = at(*p, 16) | at(*p, 8) | at(*p, 0);
+    }
 }
 
 /// Fills `image` from 8-bit RGBA rows, top row first, dropping alpha.
@@ -906,6 +917,33 @@ pub fn draw(image: &mut Image, list: &DrawList) {
     draw_glass(image, list, |image, map, all| {
         Backdrop::among(image, map, all)
     });
+}
+
+/// [`draw`] on some rows of the image, on this thread. A list with a pane of
+/// glass, which shows what lies around it, is drawn whole.
+pub fn draw_rows(image: &mut Image, list: &DrawList, rows: std::ops::Range<u32>) {
+    if glass_floor(list).is_some() {
+        return draw(image, list);
+    }
+    let (width, height) = (image.width, image.height);
+    let rows = rows.start.min(height)..rows.end.min(height);
+    if rows.is_empty() {
+        return;
+    }
+    let mut order: Vec<&Prim> = (list.prims.iter())
+        .filter(|p| rows_of(list, p, height).is_some_and(|r| r.0 < rows.end && r.1 > rows.start))
+        .collect();
+    order.sort_by_key(|prim| prim.layer);
+    let span = rows.start as usize * width as usize..rows.end as usize * width as usize;
+    let mut canvas = Canvas {
+        width,
+        height,
+        first: rows.start,
+        pixels: &mut image.pixels[span],
+    };
+    for prim in order {
+        draw_prim(&mut canvas, list, prim, Under::Nothing);
+    }
 }
 
 /// Every layer.
@@ -1057,12 +1095,6 @@ pub struct LayerScratch {
 fn rows_touched(list: &DrawList, height: u32) -> Vec<(u32, u32)> {
     let rows = list.prims.iter().filter_map(|p| rows_of(list, p, height));
     merge_bands(rows.collect())
-}
-
-/// Whether `list` can draw in some rows of a `height`-row image.
-pub fn touches_rows(list: &DrawList, height: u32, rows: std::ops::Range<u32>) -> bool {
-    let mut touched = list.prims.iter().filter_map(|p| rows_of(list, p, height));
-    touched.any(|t| t.0 < rows.end && t.1 > rows.start)
 }
 
 /// The rows of a `height`-row image that a prim can draw in, end exclusive:
@@ -1727,7 +1759,7 @@ mod tests {
                 a[0].max(b[0]) + half + 1.0,
                 a[1].max(b[1]) + half + 1.0,
             ];
-            slow.fill_span(
+            slow.canvas().fill_span(
                 bounds,
                 |x, y| (half + 0.5 - segment_distance([x, y], a, b)).clamp(0.0, 1.0),
                 colour,
@@ -1871,6 +1903,34 @@ mod band_tests {
             draw_prim(&mut canvas, &list, &list.prims[i], Under::Nothing);
         }
         assert_eq!(banded, single);
+        // Some of the rows are those rows of the whole.
+        let mut some = Image::new(800, 640);
+        for (i, p) in some.pixels.iter_mut().enumerate() {
+            *p = (i as u32).wrapping_mul(2_654_435_761) >> 8;
+        }
+        let before = some.clone();
+        draw_rows(&mut some, &list, 30..303);
+        assert_eq!(
+            some.pixels[30 * 800..303 * 800],
+            banded.pixels[30 * 800..303 * 800]
+        );
+        assert_eq!(some.pixels[..30 * 800], before.pixels[..30 * 800]);
+        assert_eq!(some.pixels[303 * 800..], before.pixels[303 * 800..]);
+    }
+
+    #[test]
+    fn a_dimmed_image_is_what_black_blended_over_it_gives() {
+        let mut image = Image::new(256, 9);
+        for (i, p) in image.pixels.iter_mut().enumerate() {
+            *p = (i as u32).wrapping_mul(2_654_435_761) >> 8 | (i as u32 & 0xff);
+        }
+        for by in [0.45, 0.6, 0.8, 1.0] {
+            let (mut quick, mut each) = (image.clone(), image.clone());
+            dim(&mut quick, by);
+            let black = Rgba::new(0.0, 0.0, 0.0, by);
+            (each.canvas()).fill_span([0.0, 0.0, 256.0, 9.0], |_, _| 1.0, black);
+            assert_eq!(quick, each);
+        }
     }
 
     /// A big rectangle works out coverage on its rim only and fills its
