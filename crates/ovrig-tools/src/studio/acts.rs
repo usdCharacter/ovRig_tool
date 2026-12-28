@@ -179,7 +179,7 @@ fn partners(hand: &[OfShape], shapes: &[Shape]) -> Mirrored {
 
 impl Studio {
     /// Whether the brush is on several.
-    fn several(&self) -> bool {
+    pub(super) fn several(&self) -> bool {
         self.names().len() > 1
     }
 
@@ -230,7 +230,7 @@ impl Studio {
     /// the stage it says what of it could not be.
     fn promise(&mut self, said: Said, noun: &str) {
         self.notice.did(&said.words(noun, &[]));
-        self.undo_from = None;
+        (self.undo_from, self.relock) = (None, None);
         if let Some(making) = &mut self.making {
             making.said = Some(said);
         }
@@ -356,10 +356,18 @@ impl Studio {
         };
         self.notice.did(&words);
         self.undo_from = Some(ctx.session.history.undo_depth());
+        self.relock = None;
     }
 
     /// Takes back what the notice says was done.
     pub(super) fn undo_act(&mut self, ctx: &mut ToolContext<'_>) {
+        if let Some(before) = self.relock.take() {
+            // Locks are the hand's own and no step of the stage's.
+            for (joint, locked) in before.into_iter().enumerate() {
+                self.lock(joint, locked);
+            }
+            return;
+        }
         if let Some(making) = &mut self.making {
             making.taken_back = true;
         }
@@ -547,7 +555,7 @@ impl Studio {
                 if copied.is_empty() {
                     return Err(no(format!("{all} has nothing to copy")));
                 }
-                self.notice.say(&format!("Copied {all}"), false);
+                self.notice.tell(&format!("Copied {all}"));
                 self.copied.shapes = copied;
             }
             "paste_add" | "paste_over" => {
@@ -597,7 +605,7 @@ impl Studio {
                 "" | "on" => {
                     self.scaling = Some(1.0);
                     let how = "Slide the ruler: 0 is without them, 2 is twice as long";
-                    self.notice.say(how, false);
+                    self.notice.tell(how);
                 }
                 "off" => self.unstretch(ctx),
                 word => {
@@ -705,6 +713,12 @@ impl Studio {
         }
     }
 
+    /// Says what became of the locks, and lets them be as they were.
+    fn locked(&mut self, before: Vec<bool>, say: &str) {
+        self.notice.did(say);
+        (self.undo_from, self.relock) = (None, Some(before));
+    }
+
     /// Runs one of the acts on the joints in hand.
     pub(super) fn act_joints(&mut self, ctx: &mut ToolContext<'_>, act: &str) -> Result<bool> {
         let Some(paint) = self.paint() else {
@@ -713,6 +727,7 @@ impl Studio {
         let hand: Vec<usize> = paint.hand().collect();
         let all = paint.joints.len();
         let called = paint.called();
+        let before: Vec<bool> = paint.joints.iter().map(|j| j.locked).collect();
         let others = |n: usize| match n {
             1 => "the other one".to_string(),
             n => format!("the other {n}"),
@@ -721,7 +736,7 @@ impl Studio {
             "lock" | "unlock" => {
                 self.lock_hand(act == "lock");
                 let did = if act == "lock" { "Locked" } else { "Unlocked" };
-                self.notice.say(&format!("{did} {called}"), false);
+                self.locked(before, &format!("{did} {called}"));
             }
             "lock_others" => {
                 self.lock_all_but(&hand, true);
@@ -731,18 +746,18 @@ impl Studio {
                 } else {
                     say
                 };
-                self.notice.say(&say, false);
+                self.locked(before, &say);
             }
             "unlock_others" => {
                 for joint in (0..all).filter(|j| !hand.contains(j)) {
                     self.lock(joint, false);
                 }
                 let say = format!("Unlocked {}", others(all - hand.len()));
-                self.notice.say(&say, false);
+                self.locked(before, &say);
             }
             "unlock_all" => {
                 self.lock_all_but(&[], false);
-                self.notice.say("Every joint is unlocked", false);
+                self.locked(before, "Every joint is unlocked");
             }
             "unlock_here" | "unlock_near" => {
                 let mut free: Vec<usize> = if act == "unlock_here" {
@@ -770,12 +785,12 @@ impl Studio {
                         free.len() - hand.len()
                     ),
                 };
-                self.notice.say(&say, false);
+                self.locked(before, &say);
             }
             "select" => {
                 let prims: Vec<PathId> = hand.iter().map(|j| paint.joints[*j].prim).collect();
                 ctx.session.selection.apply(SelectMode::Replace, &prims);
-                self.notice.say(&format!("Selected {called}"), false);
+                self.notice.tell(&format!("Selected {called}"));
             }
             "show" => {
                 self.view = if self.view == View::One {
@@ -792,8 +807,7 @@ impl Studio {
                     return Err(no(format!("{called} has no weights to copy")));
                 };
                 self.copied.skin = Some((called.clone(), Arc::new(clip)));
-                self.notice
-                    .say(&format!("Copied the weights of {called}"), false);
+                self.notice.tell(&format!("Copied the weights of {called}"));
             }
             "paste" => {
                 let Some((from, clip)) = self.copied.skin.clone() else {
