@@ -97,6 +97,7 @@
 #include "pxr/usd/usd/attribute.h"
 #include "pxr/usd/usd/attributeQuery.h"
 #include "pxr/base/plug/registry.h"
+#include "pxr/base/work/loops.h"
 #include "pxr/usd/usd/editContext.h"
 #include "pxr/usd/usd/editTarget.h"
 #include "pxr/usd/usd/notice.h"
@@ -8378,18 +8379,22 @@ ovrig_scene_touch_occluded(ovrig_scene_t *scene, const double eye[3],
     }
     const ovrig::TouchIndex &touch = scene->Touch();
     const GfVec3d origin(eye[0], eye[1], eye[2]);
-    for (uint32_t i = 0; i < count; ++i) {
-        const GfVec3d to =
-            GfVec3d(xyz[3 * i], xyz[3 * i + 1], xyz[3 * i + 2]) - origin;
-        const double away = to.GetLength();
-        size_t mesh = 0;
-        int region = -1;
-        double distance = 0.0;
-        out_hidden[i] =
-            away > 0.0 &&
-            touch.Cast(origin, to, &mesh, &region, &distance, true) &&
-            distance < away * (1.0 - 1e-3);
-    }
+    // The wires of a character ask for thousands of these in a frame.
+    const auto cast = [&](size_t first, size_t end) {
+        for (size_t i = first; i < end; ++i) {
+            const GfVec3d to =
+                GfVec3d(xyz[3 * i], xyz[3 * i + 1], xyz[3 * i + 2]) - origin;
+            const double away = to.GetLength();
+            size_t mesh = 0;
+            int region = -1;
+            double distance = 0.0;
+            out_hidden[i] =
+                away > 0.0 &&
+                touch.Cast(origin, to, &mesh, &region, &distance, true) &&
+                distance < away * (1.0 - 1e-3);
+        }
+    };
+    WorkParallelForN(count, cast, 64);
     return OVRIG_OK;
 }
 
