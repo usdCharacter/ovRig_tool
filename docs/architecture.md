@@ -440,9 +440,13 @@ brush has a mesh in hand (`Tool::brushes`) for playback only.
 
 ### Compiles
 
-A rig is compiled again when a shape is made, copied, removed, turned on or off
-or combined, when a weight's nodes change, when that is undone, and the first
-time a deformer is turned off. That takes seconds on a character, so the scene does not stay away for it.
+A shape made, copied, removed, turned on or off, any of that undone, and a
+deformer switched do not compile a rig: the engine patches the program it has
+(`TakeUpEdits`), and the commit comes back with its pose. A rig is compiled
+again when shapes are combined, when a pose is made with its drive, when a
+weight's nodes change, when such an edit is undone, and for any edit on a mesh
+of under some 2,000 points, where a compile is as quick. That takes seconds on
+a character, so the scene does not stay away for it.
 `ovrig_scene::land` only writes (`Scene::evaluate_later`), and `Scene::settle`
 then begins one compile of all it wrote on a thread of the scene's own. The
 scene is back when the lists are read, and usable while the rig compiles

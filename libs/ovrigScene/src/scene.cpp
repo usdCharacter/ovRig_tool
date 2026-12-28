@@ -8133,7 +8133,7 @@ ovrig_scene_set_deformers_enabled(ovrig_scene_t *scene,
         }
         attr->SetDefaultValue(VtValue(enabled[i]));
     }
-    // The first time a rig is without a deformer, it is compiled for that.
+    // Whether a rig takes it up as it is, ovrig_scene_compile finds out.
     scene->compileDue = scene->compileDue || (scene->evaluatesLater && count);
     return OVRIG_OK;
 }
