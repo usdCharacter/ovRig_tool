@@ -408,7 +408,7 @@ back when it is, records the undo steps that landed and logs the ones refused.
 Nothing waits: there is no lock, no channel and no join on a thread that is
 still running. The scene has one owner at a time, and that owner is the only
 thread that touches the stage or an evaluator; ownership moves, it is never
-shared.
+shared, but for the evaluators [while they compile](#compiles).
 
 Until the scene is back a stand-in has its place (`ovrig_scene::Away`). The
 frame before the scene left was drawn through a `Recording`, which passes each
@@ -437,6 +437,40 @@ goes when the hand lets go. The scene is also sent away to ready the rigs for
 [background warming](#background-warming), which nobody asked for and so waits
 until the pointer and the keys have been still for half a second, and while a
 brush has a mesh in hand (`Tool::brushes`) for playback only.
+
+### Compiles
+
+A rig is compiled again when a shape is made, copied, removed, turned on or off
+or combined, when a weight's nodes change, and when that is undone. That takes
+seconds on a character, so the scene does not stay away for it.
+`ovrig_scene::land` only writes (`Scene::evaluate_later`), and `Scene::settle`
+then begins one compile of all it wrote on a thread of the scene's own. The
+scene is back when the lists are read, and usable while the rig compiles
+(`Scene::compiling`): the lists say how the stage is now, the pose stays the one
+before, overrides are kept for afterwards, a mesh in hand stays in hand and
+another can be taken up, and what needs the rig evaluated is `Status::Pending`.
+What is asked of the stage meanwhile waits on the outbox and lands together, so
+that however many edits come during a compile, one more follows it.
+
+Whether the rig evaluates with an edit is known once it is compiled. The next
+errand asks (`Scene::compiled`): steps it does not evaluate with are taken back,
+from the last on, and the reason is told as for a refused commit. An undo that
+was asked for since is done with that.
+
+The result of an edit shows before the compile where the compiled rig can show
+it. `Scene::shapes_off` says what to hold for the mesh to be as if shapes were
+off; a tool holds that in the frame of the press and commits with `release`, and
+as nothing is evaluated in between, the picture stays right until the compile is
+through. A shape that is off is not in the compiled rig, so turning one on, or
+undoing a removal, is in the lists at once and on the mesh after the compile. A
+weight held for a shape that is off is not handed to the rig, which refuses to
+evaluate with a value it does not read.
+
+Anything else that writes to the stage has to wait for the compile, which the
+thread that draws must not. So input is held during one as it is while the scene
+is away, but in the workspace where shapes and weights are worked on: the tools
+there write by the outbox, and its gizmo and control wires, which do not move a
+rig that is being compiled, say so by `Tool::not_yet`.
 
 Still made on the thread that draws, because what follows needs the result at
 once: picking a control of the half of a limb that is not in charge (the drag
@@ -1096,10 +1130,10 @@ same time. Layers belong to the process, and so does the lock that keeps the
 two apart (`ovrig::LayerLock` in `libs/ovrigScene/src/shapes.h`): everything here
 that writes a layer holds it, so a commit waits on its own thread while a shape
 is prepared, and what a live session sent waits for a later frame. An edit of
-the shapes themselves has both rigs compiled again. Once it is written, and
-still under the lock, the second takes it in on a thread of its own while the
-scene's is evaluated (`ovrig::WarmingBeside`); the commit waits for both, so
-nothing is written, an undo least of all, before either is through.
+the shapes themselves has both rigs compiled again. The thread that compiles the
+scene's holds the lock and has the second take the edit in beside it
+(`ovrig::WarmingBeside`); the next commit waits for both, so nothing is written,
+an undo least of all, before either is through ([Compiles](#compiles)).
 
 `Scene::shapes` lists a mesh's shapes with their weights in the pose, and
 `Scene::firing` those that are on, for some points or all of them.
@@ -1656,6 +1690,26 @@ scene for anything.
   of it, `pen.rs` the mesh in hand and the way of a stroke over it,
   `paint.rs` the skin, `sculpt.rs` the points, `wiggle.rs` the ball, `contours.rs` the lines,
   `ruler.rs` the value for Set and Scale, `look.rs` the rings, dots and pill.
+- Several joints or shapes can be in hand, and what works on one works on
+  all. `many.rs` gathers joints: Pick and a slide over the skin, taps, or a
+  line round the dots from off the skin. `listing.rs` is the list card
+  (`ovrig_overlay::studio::List`) for both: a slide down the circles takes
+  rows, one down the switches locks joints or holds shapes off to look,
+  which writes nothing. Its rows are made again only when what they show is
+  another.
+- `acts.rs` is what the wheel and its rows do to all in hand, opened by the
+  strip's name, a row's right press or a hold. An edit of many is one
+  command and one step. What it did is said in the frame it is asked for,
+  with an Undo; what could not be done to some is said once it has landed.
+  Clearing, deleting, scaling and turning off show the mesh without the
+  offsets (`Sculpt::scaled`) before they are written. Locks are the hand's
+  own, so their Undo puts them back and no step is taken.
+- A stroke on several shapes gives each the same change, shared so that the
+  mesh ends as it was drawn, one that is off here included; those that a
+  stroke cannot go into are named. Erase, Smooth shape and Amplify work on
+  each one's own offsets, so one begun before the last stroke has landed is
+  held until it has. Several joints are painted as their sum, and those of
+  them that are locked keep what they have.
 - A stroke is one `Command::Sculpt`. Its weights, its locks, its other side
   and the rows summing to one are the engine's; the tool shows what comes
   back. Locked joints are the session's own and are not written. A stroke
@@ -1783,15 +1837,20 @@ stroke.
 ## Deformer toggles
 
 In Rig: Rig, selecting a mesh or one of its deformers makes
-`ovrig-tools::deformer_toggles` draw the mesh's deformers at the left of
-the viewport. The dot on a row turns a deformer on or off, the rest of the
-row solos it, and the buttons turn the mesh's deformers all on, all off,
-invert them or reset every toggle on the stage. A list longer than the pane
-scrolls: the wheel over the panel moves it three rows a notch, and a drag on
-it with the mouse, a finger or the pen pulls it along. Toggles live in the session
-layer, so the asset never changes and closing the stage throws them away.
-While any toggle is held, Rig: Rig and Animate show a badge counting them
-and the marking menu offers the reset.
+`ovrig-tools::deformer_toggles` list the mesh's deformers in the order they
+run, in the card the studio lists joints and shapes in
+(`ovrig_overlay::studio::List`), at the left of the viewport. An eye turns a
+deformer on or off, a circle takes it in hand, and a slide down either column
+does so to every row it passes. A right press or a hold on a row opens the
+wheel on what is in hand: off or on, only these, the others on, select,
+weights, and the acts on the whole mesh. The filters show those that are off,
+in hand, or changed from the asset. The rows are made again only when
+something they show is another, and a toggle shows at once, before the stage
+has it (`asked`). The card leaves its place to a brush of the studio's.
+Toggles live in the session layer, so the asset never changes and closing the
+stage throws them away. While any toggle is held and the card is not up,
+Rig: Rig and Animate show a badge counting them, and the marking menu offers
+the reset.
 
 ## Space match and switch
 

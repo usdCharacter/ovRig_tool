@@ -16,7 +16,7 @@ const LOOKS: usize = 24;
 
 /// What becomes of what is in hand.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Take {
+pub(crate) enum Take {
     /// These alone.
     Only,
     /// These too.
@@ -28,7 +28,7 @@ pub(super) enum Take {
 }
 
 /// `hand` with `these` taken so. What was taken last leads.
-pub(super) fn taken<T: Copy + PartialEq>(hand: &[T], these: &[T], take: Take) -> Vec<T> {
+pub(crate) fn taken<T: Copy + PartialEq>(hand: &[T], these: &[T], take: Take) -> Vec<T> {
     let mut now: Vec<T> = match take {
         Take::Only => Vec::new(),
         _ => hand.to_vec(),

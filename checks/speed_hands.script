@@ -108,6 +108,9 @@ expect ours 16 33
 until tool studio stroke=no landing=no
 command studio.close
 wait 20
+until scene here
+select
+wait 60
 
 # A shape is made, and the hand goes on while the rig compiles: a stroke,
 # the size, the list, the camera, undo.

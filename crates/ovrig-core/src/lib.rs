@@ -437,6 +437,12 @@ impl UndoHistory {
         self.changes
     }
 
+    /// The scene took its last step back for good; returns its label.
+    pub fn forget(&mut self) -> Option<String> {
+        self.changes += 1;
+        self.done.pop()
+    }
+
     /// The scene changed by no step of this history: another participant
     /// of a live session edited it. The steps stay; views go stale.
     pub fn touch(&mut self) {

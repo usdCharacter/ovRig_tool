@@ -285,6 +285,8 @@ fn plain(key: u64, name: &str, hue: Rgba, share: f32) -> ListRow {
         held: Held::No,
         leads: false,
         share,
+        kind: String::new(),
+        marked: false,
         switch: None,
         group: None,
         inside: false,

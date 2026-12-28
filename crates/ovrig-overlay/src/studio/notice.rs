@@ -38,6 +38,8 @@ const POSE: &[Fix] = &[Fix::HoldOn, Fix::GoToPose];
 pub struct Notice {
     why: String,
     fixes: &'static [Fix],
+    /// It is news, and not a reason why something was not done.
+    news: bool,
     left: f32,
     hold: Option<Hold<Fix>>,
 }
@@ -49,13 +51,20 @@ impl Notice {
         self.why.clear();
         self.why.push_str(why);
         self.fixes = if fixes { POSE } else { &[] };
+        self.news = false;
         self.left = STANDS;
         self.hold = None;
     }
 
+    /// Says what was done.
+    pub fn tell(&mut self, what: &str) {
+        self.say(what, false);
+        self.news = true;
+    }
+
     /// Says what was done, with a button that takes it back.
     pub fn did(&mut self, what: &str) {
-        self.say(what, false);
+        self.tell(what);
         self.fixes = &[Fix::Undo];
         self.left = UNDOES;
     }
@@ -222,7 +231,7 @@ impl Notice {
         let plate = self.plate(stage);
         let x = plate.min.x;
         pen.dark_glass(plate, 18.0);
-        let dot = if self.left.is_finite() && !self.undoes() {
+        let dot = if self.left.is_finite() && !self.news {
             GOING
         } else {
             theme::ACTIVE

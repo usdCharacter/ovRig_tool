@@ -13,7 +13,7 @@ use ovrig_core::{Session, StageRequest, Step, TextReply, TextRequest};
 use ovrig_input::{Action, Gesture, GestureRecognizer, InputMap, KeyChord, TextInput};
 use ovrig_overlay::DrawList;
 use ovrig_render::{raster, Backend, Image, NativeWindow, PresentApi, PresentOptions};
-use ovrig_scene::{Away, Landed, Left, Memo, NullScene, Recording, Scene};
+use ovrig_scene::{Away, Landed, Left, Memo, NullScene, Recording, Scene, TakenBack};
 use ovrig_timeline::Timeline;
 use ovrig_tools::Brushed;
 use ovrig_types::{Change, Error, PointerPhase, PointerSample, Rect, Result, Status};
@@ -186,6 +186,9 @@ struct Errand {
     text: Option<(TextRequest, TextReply)>,
     /// The errand was leaving a live session.
     left_live: bool,
+    /// The compile of the edits before is over, and what came of it.
+    compiled: bool,
+    taken_back: Option<TakenBack>,
 }
 
 /// The scene while it is away.
@@ -511,10 +514,12 @@ impl App {
     }
 
     /// Whether nothing is on its way to the stage: no commit waits for the
-    /// frame that sends it, and none is away. One that waits for a hand to
+    /// frame that sends it, and none is away or being compiled. One that waits for a hand to
     /// let go is not on its way yet.
     pub fn settled(&self) -> bool {
-        !self.busy() && (self.session.outbox.is_empty() || self.in_hand())
+        !self.busy()
+            && !self.scene.compiling()
+            && (self.session.outbox.is_empty() || self.in_hand())
     }
 
     /// Whether a drag the tools have is under way. The scene stays while
@@ -573,6 +578,10 @@ impl App {
 
     /// Whether something waits for the scene to be sent away with it.
     fn errands(&self) -> bool {
+        if self.scene.compiling() {
+            // What is asked for meanwhile goes together, once it is done.
+            return self.scene.compile_done();
+        }
         !self.session.outbox.is_empty()
             || self.session.text_request.is_some()
             || self.session.stage_request.is_some()
@@ -649,16 +658,29 @@ impl App {
         Ok(())
     }
 
-    /// Hands the scene and the waiting commits to a thread of their own.
+    /// Hands the scene and the waiting commits to a thread of their own, or
+    /// has it end there the compile of the ones before.
     fn launch(&mut self, memo: Option<Memo>) -> Result<()> {
-        if self.busy() || self.session.outbox.is_empty() {
+        let compiled = self.scene.compiling();
+        if self.busy() || self.session.outbox.is_empty() && !compiled {
             return Ok(());
         }
-        let commits = std::mem::take(&mut self.session.outbox);
+        let mut commits = std::mem::take(&mut self.session.outbox);
         self.session.turning_back = commits.iter().any(|commit| commit.step.turns_back());
-        self.send("ovrig-commit", memo, move |scene, stop| Errand {
-            landed: ovrig_scene::land(scene, commits, stop),
-            ..Errand::default()
+        self.send("ovrig-commit", memo, move |scene, stop| {
+            let taken_back = compiled.then(|| scene.compiled()).flatten();
+            for _ in 0..taken_back.as_ref().map_or(0, |back| back.steps) {
+                // An undo asked for since was of what is gone already.
+                if let Some(n) = commits.iter().position(|c| c.step == Step::Undo) {
+                    commits.remove(n);
+                }
+            }
+            Errand {
+                landed: ovrig_scene::land(scene, commits, stop),
+                compiled,
+                taken_back,
+                ..Errand::default()
+            }
         })
     }
 
@@ -721,7 +743,14 @@ impl App {
 
     /// Whether input waits behind other input that does, or for the scene.
     fn queues(&self) -> bool {
-        self.away() || self.held.iter().any(Held::first)
+        self.waits() || self.held.iter().any(Held::first)
+    }
+
+    /// Whether input waits for the scene. While a rig is compiled it does
+    /// but for where shapes and weights are worked on: no tool there writes
+    /// to the stage from this thread, which would wait for the compile.
+    fn waits(&self) -> bool {
+        self.away() || self.scene.compiling() && self.session.workspace != "rig.rig"
     }
 
     /// Whether a gesture begins work on the scene that an undo or a redo
@@ -741,7 +770,7 @@ impl App {
     /// Plays the input held while the scene was away. What has to wait again
     /// has all after it wait behind it.
     fn replay(&mut self) {
-        if self.away() {
+        if self.waits() {
             return;
         }
         for held in std::mem::take(&mut self.held) {
@@ -931,6 +960,16 @@ impl App {
         if let Some((request, reply)) = errand.text {
             ovrig_scene::text_answered(&mut self.session, &request, reply);
         }
+        if errand.compiled {
+            self.session.history.touch();
+        }
+        if let Some(back) = errand.taken_back {
+            // In the order they were made, so the first is told of last.
+            for _ in 0..back.steps {
+                let label = self.session.history.forget().unwrap_or_default();
+                self.turn_down(&Step::Edit, &label, &back.why);
+            }
+        }
         self.commits.longest = self
             .commits
             .longest
@@ -951,17 +990,19 @@ impl App {
                 Err(error)
                     if matches!(step, Step::Undo | Step::Redo)
                         && error.status == Status::NotFound => {}
-                Err(error) => {
-                    let why = notice_text(&error.message);
-                    self.session.turned_down(&step, &label, &why);
-                    self.note(&format!("{label}: {error}"));
-                    self.commits.refused += 1;
-                }
+                Err(error) => self.turn_down(&step, &label, &error.to_string()),
             }
         }
         self.catch_up(&flying.left);
         self.replay();
         Ok(())
+    }
+
+    /// Says that the scene would not have a step, and why.
+    fn turn_down(&mut self, step: &Step, label: &str, why: &str) {
+        self.session.turned_down(step, label, &notice_text(why));
+        self.note(&format!("{label}: {why}"));
+        self.commits.refused += 1;
     }
 
     /// Does on the scene what was asked of its stand-in, and has what was
@@ -2378,7 +2419,11 @@ impl App {
             self.viewport.view(),
         )?;
         self.key_lane.refresh(self.scene.as_mut(), &self.session);
-        self.warmed = self.scene.warm(self.session.range, WARM_BUDGET_MS);
+        // The inputs of one frame can take many times the budget, so none are
+        // sampled under a hand.
+        if self.session.playing || !self.recognizer.pressed() {
+            self.warmed = self.scene.warm(self.session.range, WARM_BUDGET_MS);
+        }
         self.host.configure_timeline(
             &self.session,
             self.scene.as_ref(),
@@ -2390,7 +2435,7 @@ impl App {
             return Ok(());
         }
         // One errand at a time: the commits, then what waited behind them.
-        if !self.session.outbox.is_empty() {
+        if !self.session.outbox.is_empty() || self.scene.compiling() {
             self.launch(memo)
         } else if self.session.text_request.is_some() && !self.away() {
             self.launch_text(memo)
@@ -2556,6 +2601,83 @@ mod tests {
         assert_eq!(app.session.history.undo_depth(), 0);
         assert_eq!(app.session.history.redo_depth(), 1);
         assert_eq!(app.scene.attribute_value(tx), before);
+    }
+
+    /// The app over a demo rig whose edits compile until the flag is up, and
+    /// refuse the first if told why.
+    fn compiling_app(breaks: Option<&str>) -> (App, ovrig_types::PathId, Arc<AtomicBool>) {
+        let mut app = null_app("rig.rig");
+        let done = Arc::new(AtomicBool::new(false));
+        let mut scene = NullScene::new();
+        scene.compiles = Some(done.clone());
+        scene.breaks = breaks.map(str::to_string);
+        let tx = scene.path_id("/Rig/Arm_L/hand_ctl.avars:tx").unwrap();
+        app.scene = Box::new(scene);
+        (app, tx, done)
+    }
+
+    /// Draws frames until the scene is back.
+    fn until_home(app: &mut App) {
+        app.frame(1.0, 1.0 / 60.0).unwrap();
+        while app.busy() {
+            app.frame(1.0, 1.0 / 60.0).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_compile_leaves_the_scene_here_and_what_is_edited_meanwhile_goes_together() {
+        let (mut app, tx, done) = compiling_app(None);
+        leave(&mut app, tx, 1.0);
+        until_home(&mut app);
+        assert!(app.scene.compiling() && !app.settled());
+        assert_eq!(app.commit_log().landed, 1);
+        assert_eq!(app.scene.attribute_value(tx), Some(vec![1.0]));
+        for value in [2.0, 3.0] {
+            leave(&mut app, tx, value);
+            app.frame(2.0, 1.0 / 60.0).unwrap();
+            assert!(!app.busy(), "the scene stays, and the edit waits");
+        }
+        assert_eq!(app.commit_log().landed, 1);
+        done.store(true, Ordering::Relaxed);
+        until_home(&mut app);
+        assert_eq!(app.commit_log().landed, 3);
+        assert_eq!(app.scene.attribute_value(tx), Some(vec![3.0]));
+        app.wait_for_commits().unwrap();
+        assert!(app.settled() && !app.scene.compiling());
+        assert_eq!(app.session.history.undo_depth(), 3);
+    }
+
+    #[test]
+    fn an_edit_a_rig_does_not_evaluate_with_is_taken_back_and_an_undo_of_it_is_done() {
+        let (mut app, tx, done) = compiling_app(Some("edit: a loop"));
+        let before = app.scene.attribute_value(tx);
+        leave(&mut app, tx, 1.0);
+        until_home(&mut app);
+        assert_eq!(app.session.history.undo_depth(), 1);
+        app.session.undo();
+        done.store(true, Ordering::Relaxed);
+        app.wait_for_commits().unwrap();
+        assert_eq!(app.scene.attribute_value(tx), before);
+        assert_eq!(app.session.history.undo_depth(), 0);
+        assert_eq!(app.session.history.redo_depth(), 0);
+        assert_eq!(app.notice(), Some("Set tx: a loop"));
+    }
+
+    #[test]
+    fn input_waits_for_a_compile_where_a_tool_would_write_at_once() {
+        for workspace in ["rig.rig", "rig.graph", "animate"] {
+            let (mut app, tx, done) = compiling_app(None);
+            app.session.workspace = "rig.rig";
+            leave(&mut app, tx, 1.0);
+            until_home(&mut app);
+            app.session.workspace = workspace;
+            app.command("playback.play").ok();
+            assert_eq!(app.held.is_empty(), workspace == "rig.rig", "{workspace}");
+            done.store(true, Ordering::Relaxed);
+            app.wait_for_commits().unwrap();
+            app.frame(1.0, 1.0 / 60.0).unwrap();
+            assert!(app.held.is_empty(), "{workspace}");
+        }
     }
 
     /// An app over the demo rig with its hand selected and every errand of
@@ -4267,7 +4389,8 @@ mod tests {
         };
         let before = app.viewport.camera.distance;
         // On the panel, at the left of the viewport: the camera stays put.
-        hover(&mut app, 60.0, 80.0);
+        let row = app.target("deformer_toggles", "row:smooth").unwrap();
+        hover(&mut app, row.x, row.y);
         app.scroll(-2.0).unwrap();
         assert_eq!(app.viewport.camera.distance, before);
         // Off it, the wheel dollies as it always did.

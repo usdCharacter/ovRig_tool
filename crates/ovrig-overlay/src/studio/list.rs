@@ -19,6 +19,8 @@ use ovrig_types::{font, PointerDevice, Rect, Rgba, Vec2};
 pub const WIDTH: f32 = 320.0;
 /// The most of the pane's height it takes.
 const TALLEST: f32 = 0.6;
+/// The same for a card with nothing under it.
+const ALONE: f32 = 0.8;
 /// The title's line, and the one under it with the filters.
 const HEAD: f32 = 44.0;
 const BAR: f32 = 44.0;
@@ -89,6 +91,10 @@ pub struct ListRow {
     pub leads: bool,
     /// The bar: its share, or its weight, 0 to 1.
     pub share: f32,
+    /// What kind it is, said in place of the bar where the name leaves room.
+    pub kind: String,
+    /// Something of it is not as it was: a dot after its name.
+    pub marked: bool,
     /// The switch.
     pub switch: Option<Switch>,
     /// The head of a group, folded or not, and how many are in it.
@@ -176,6 +182,8 @@ pub struct List {
     seek: Option<u64>,
     /// Where a hand has put it, from where it opens.
     offset: Vec2,
+    /// No bead is at the pane's edge, and it stands on the pane's floor.
+    alone: bool,
     /// The rows are as tall as a finger needs.
     tall: bool,
     doing: Option<Doing>,
@@ -193,6 +201,7 @@ impl Default for List {
             speed: 0.0,
             seek: None,
             offset: Vec2::new(0.0, 0.0),
+            alone: false,
             tall: true,
             doing: None,
             over: None,
@@ -202,6 +211,26 @@ impl Default for List {
 }
 
 impl List {
+    /// A card with the pane's side to itself, with no bead or strip by it. It
+    /// is placed over [`List::floor`].
+    pub fn alone() -> List {
+        List {
+            alone: true,
+            ..List::default()
+        }
+    }
+
+    /// What a card that is alone stands over.
+    pub fn floor(pane: Rect) -> Rect {
+        let y = pane.max.y - 2.0 * SIDE + OVER_STRIP;
+        Rect::from_xywh(pane.min.x + 2.0 * SIDE, y, WIDTH, 0.0)
+    }
+
+    /// Has rows as tall as a mouse needs.
+    pub fn fine(&mut self) {
+        self.tall &= self.doing.is_some();
+    }
+
     /// Opens it for the device that asked, where it last was.
     pub fn open(&mut self, device: PointerDevice) {
         self.open = true;
@@ -256,7 +285,7 @@ impl List {
         let wide = WIDTH.min(pane.width() - 2.0 * SIDE);
         let rows = (state.rows.len().max(2) as f32) * self.row_height();
         let tall = (HEAD + BAR + rows + FOOT)
-            .min(pane.height() * TALLEST)
+            .min(pane.height() * if self.alone { ALONE } else { TALLEST })
             .max(HEAD + BAR + 2.0 * self.row_height());
         let left = stage.dock.hand == Hand::Left;
         let x = if left {
@@ -266,10 +295,11 @@ impl List {
         };
         // Its foot stays put as the rows come and go.
         let foot = strip.min.y - OVER_STRIP + self.offset.y;
+        let bead = if self.alone { SIDE } else { BEAD };
         let (least, most) = if left {
-            (pane.min.x + SIDE, pane.max.x - BEAD - wide)
+            (pane.min.x + SIDE, pane.max.x - bead - wide)
         } else {
-            (pane.min.x + BEAD, pane.max.x - SIDE - wide)
+            (pane.min.x + bead, pane.max.x - SIDE - wide)
         };
         let x = (x + self.offset.x).min(most.max(least)).max(least);
         let y = (foot - tall)
@@ -593,7 +623,10 @@ impl List {
             ..*stage
         };
         self.presence.step(&shown, dt);
-        if !self.open {
+        if shown.open {
+            // On the first it is there on whichever side it is.
+            self.presence.shown.put(1.0);
+        } else if !self.open {
             // Gone at once: what is behind it is what was asked for.
             go(&mut self.presence.shown, 0.0, dt, true);
         }
@@ -826,12 +859,28 @@ impl List {
         let switches = if row.switch.is_some() { SWITCHES } else { 14.0 };
         let meter = Rect::from_xywh(at.max.x - switches - METER, c.y - 2.0, METER, 4.0);
         let size = if self.tall { 14.0 } else { 13.0 };
-        let name = font::fit_name(&row.name, meter.min.x - 8.0 - x, size);
+        // A kind gives way to the name, and is not cut itself.
+        let room = if row.kind.is_empty() {
+            meter.min.x
+        } else {
+            meter.max.x
+        };
+        let mark = if row.marked { 12.0 } else { 0.0 };
+        let name = font::fit_name(&row.name, room - 8.0 - mark - x, size);
         pen.text_at(Vec2::new(x, c.y), size, ink, &name);
+        let end = x + font::width(&name, size);
+        if row.marked {
+            pen.disc(Vec2::new(end + 8.0, c.y), 3.0, theme::ACTIVE);
+        }
         if let Some((_, count)) = row.group {
             let said = count.to_string();
             let right = Vec2::new(meter.max.x - font::width(&said, 12.0), c.y);
             pen.text_at(right, 12.0, SOFT, &said);
+        } else if !row.kind.is_empty() {
+            let right = Vec2::new(meter.max.x - font::width(&row.kind, 12.0), c.y);
+            if right.x > end + mark + 10.0 {
+                pen.text_at(right, 12.0, DIM, &row.kind);
+            }
         } else {
             pen.rect(meter, 2.0, Rgba::new(1.0, 1.0, 1.0, 0.1), theme::NONE);
             let share = row.share.clamp(0.0, 1.0);
@@ -898,6 +947,8 @@ mod tests {
                 held: Held::No,
                 leads: false,
                 share: 0.5,
+                kind: String::new(),
+                marked: false,
                 switch: Some(Switch::Lock(n == 2)),
                 group: None,
                 inside: false,

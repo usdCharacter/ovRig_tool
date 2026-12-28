@@ -27,7 +27,7 @@ mod brush;
 mod contours;
 mod listing;
 mod look;
-mod many;
+pub(crate) mod many;
 pub mod paint;
 mod pen;
 mod pin;
@@ -374,6 +374,8 @@ struct Studio {
     scaling: Option<f32>,
     /// The steps there were when the notice offered to undo the last.
     undo_from: Option<usize>,
+    /// The locks as they were before the act the notice tells of.
+    relock: Option<Vec<bool>>,
     /// What the undo asked for brings back is taken in hand.
     back: bool,
     /// An edit of shapes that is landing.
@@ -2420,6 +2422,7 @@ impl Tool for Studio {
             self.notice.say(NO_SHAPE, false);
             self.hold.kept[Slot::Look as usize] = false;
         }
+        self.road.no_between = self.scaling.is_some() || self.several();
         self.stretch(ctx);
         let view = self.shown_as();
         self.place_dots(ctx);
@@ -2678,6 +2681,9 @@ impl Tool for Studio {
         };
         line += " ";
         line += &self.describe_list();
+        if let (Some(factor), Work::Sculpt(sculpt)) = (self.scaling, work) {
+            line += &format!(" scaling={factor:.2} stretched={:.2}", sculpt.stretched);
+        }
         let why = self.notice.why().or(work.refused());
         if let Some(why) = why {
             line += &format!(" refused=\"{}\"", why.replace(' ', "_"));

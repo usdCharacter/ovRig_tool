@@ -76,6 +76,8 @@ pub struct Road {
     /// Which of them a stroke goes into.
     into: usize,
     between: Option<f32>,
+    /// A new sample is not to be offered now.
+    pub no_between: bool,
 }
 
 impl Road {
@@ -304,7 +306,7 @@ impl Road {
             samples: &self.marks,
             into: self.into,
             at: self.at,
-            in_between: self.between,
+            in_between: self.between.filter(|_| !self.no_between),
         })
     }
 }
