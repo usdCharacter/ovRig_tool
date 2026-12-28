@@ -1,0 +1,84 @@
+# The speed of what a hand does without a pause on a whole character: the
+# camera, a gizmo, the timeline, panels, painting and sliding. The app's own
+# part of each frame, apart from the renderer's.
+#
+#   ovrig --layer extern/usdRig/examples/biped/Biped_stack.usda --size 1600x900 \
+#         --no-vsync --script checks/speed_frames.script
+#
+# Timed alone, on a machine that does nothing else: tools/speed_gate.py runs
+# the speed_* scripts one after another and prints their table. Nothing is
+# saved.
+
+wait 60
+workspace rig.rig
+wait 60
+
+# The camera: orbited, moved and wheeled.
+lap
+drag 0.3 0.5 0.4 0.55 40 alt
+wait 2
+lap orbit
+expect ours 16 33
+lap
+repeat 10
+scroll 0.52 0.34 1
+end
+lap wheel
+expect ours 16 33
+expect answer 33
+wait 30
+repeat 10
+scroll 0.52 0.34 -1
+end
+wait 30
+
+# A control turned by its ring.
+select L_UpArm
+wait 30
+command gizmo.rotate
+wait 30
+press 0.5997 0.3855
+wait 2
+lap
+move 0.6017 0.3720
+move 0.6031 0.3582
+move 0.6037 0.3442
+move 0.6036 0.3302
+move 0.6027 0.3162
+move 0.6011 0.3025
+move 0.5988 0.2892
+move 0.5958 0.2765
+move 0.5922 0.2644
+move 0.5880 0.2532
+move 0.5922 0.2644
+move 0.5958 0.2765
+move 0.5988 0.2892
+move 0.6011 0.3025
+move 0.6027 0.3162
+move 0.6036 0.3302
+move 0.6037 0.3442
+move 0.6031 0.3582
+move 0.6017 0.3720
+lap gizmo
+expect ours 16 33
+lap
+release 0.5880 0.2532
+wait 20
+lap gizmo_release
+expect ours 16 33
+live on
+key ctrl+z
+until scene here
+took undo_pose
+expect took 100
+live off
+wait 30
+select
+wait 10
+
+# The timeline under a finger.
+lap
+drag 0.1 1.012 0.8 1.012 60
+lap scrub
+expect ours 16 33
+wait 60

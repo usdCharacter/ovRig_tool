@@ -175,6 +175,23 @@
 //! expect latency 16                    # in the last lap, input to a
 //!                                      # panel's window was on screen in
 //!                                      # under 16 ms, on average
+//! expect ours 16 33                    # in the last lap the app's own part
+//!                                      # of a frame, without the renderer's
+//!                                      # step and the present, was 16 ms at
+//!                                      # most in 95 of 100 and 33 in all
+//! expect input 2                       # ... and playing a step's input took
+//!                                      # 2 ms at most in 95 of 100
+//! expect answer 33                     # ... and each press, tap, key and
+//!                                      # command changed what the window
+//!                                      # shows in 33 ms at most
+//! expect answer 33 lift                # ... or from when it was let go
+//! took lock_20                         # print, under a name, when the last
+//!                                      # press was first answered and when
+//!                                      # what the last `until` waited for
+//!                                      # was on screen
+//! expect took 100                      # what the last `until` waited for
+//!                                      # was on screen 100 ms at most after
+//!                                      # the last press or release
 //! ```
 //!
 //! A line `NAME = text` names some text, and `$NAME` on a later line stands
@@ -184,6 +201,9 @@
 //! L = /Shot/HeroArm/Rig/AnimLayers
 //! expect value $L/Wave rigExec:mute 1
 //! ```
+//!
+//! The lines between `repeat 5` and `end` are played five times over, for a
+//! time that is one of several.
 //!
 //! `$TMP` is the system's temporary directory, with `/` between its parts.
 //!
@@ -289,6 +309,18 @@ pub enum Check {
     /// Since the last lap, input to a panel's window was presented in it
     /// in less than this many milliseconds on average.
     Latency(f64),
+    /// In the last lap, the app's own part of a frame took at most the
+    /// first many milliseconds in 95 of 100 and the second in all.
+    Ours(f64, f64),
+    /// In the last lap, playing the input of a step took at most this many
+    /// milliseconds in 95 of 100.
+    Input(f64),
+    /// In the last lap, each press changed what is shown in at most this
+    /// many milliseconds: from its release, when that is allowed.
+    Answer(f64, bool),
+    /// What the last `until` waited for was shown at most this many
+    /// milliseconds after the last press or release.
+    Took(f64),
     /// The window's colour at a viewport fraction, against a `sample`.
     Colour {
         /// The sample's name.
@@ -328,6 +360,11 @@ pub struct Ledger {
     pub lap_ms: Option<f64>,
     /// The slowest frame of the last `lap`, in milliseconds.
     pub worst_ms: Option<f64>,
+    /// What the last `lap` timed of the frames and the presses.
+    pub pace: crate::pace::Pace,
+    /// From the last press or release to what the last `until` waited for,
+    /// in milliseconds.
+    pub took_ms: Option<f64>,
     /// The commit log and this thread's stage writes, as of the last
     /// `expect commit away`.
     commits: (crate::CommitLog, u64),
@@ -760,6 +797,14 @@ impl Ledger {
                 }
             }
             Check::Colour { .. } => Err("a colour check needs the presented window".into()),
+            Check::Ours(p95, worst) => self.pace.check_ours(*p95, *worst),
+            Check::Input(p95) => self.pace.check_input(*p95),
+            Check::Answer(below, lift) => self.pace.check_answer(*below, *lift),
+            Check::Took(below) => match self.took_ms {
+                Some(took) if took <= *below => Ok(format!("that took {took:.2} ms")),
+                Some(took) => Err(format!("that took {took:.2} ms, over {below}")),
+                None => Err("no `until` has followed a press".into()),
+            },
             Check::Window(..) | Check::Latency(_) => {
                 Err("that check needs the window shell".into())
             }
@@ -838,6 +883,8 @@ pub enum Step {
     /// Print the frame times since the last lap under this label, or just
     /// start timing afresh when there is none.
     Lap(Option<String>),
+    /// Print how long the last press waited, under this name.
+    Took(String),
     /// Remember the window's colour at a viewport fraction, under a name.
     Sample(String, f32, f32),
     /// Print the selection and the time.
@@ -881,6 +928,35 @@ pub enum Step {
     Drop,
 }
 
+/// What a step is to a hand that waits for an answer.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Act {
+    /// A button, a finger or a key goes down, or a command is given.
+    Press,
+    /// It comes up.
+    Lift,
+}
+
+impl Step {
+    /// Whether the step asks the app for an answer.
+    pub fn act(&self) -> Option<Act> {
+        let phase = match self {
+            Step::Pointer { phase, .. }
+            | Step::TapOn(_, _, phase)
+            | Step::PullOn { phase, .. }
+            | Step::Pinch(Pinch { phase, .. }) => *phase,
+            Step::Key(_) | Step::KeyDown(_) | Step::Text(_) => return Some(Act::Press),
+            Step::Command(_) | Step::Scroll(_) => return Some(Act::Press),
+            _ => return None,
+        };
+        match phase {
+            PointerPhase::Down => Some(Act::Press),
+            PointerPhase::Up => Some(Act::Lift),
+            _ => None,
+        }
+    }
+}
+
 /// How long `until` waits, in seconds.
 pub const UNTIL_SECONDS: f64 = 30.0;
 
@@ -907,13 +983,46 @@ pub fn under_temp(path: &str) -> Result<std::path::PathBuf, String> {
 /// Steps per `drag` when the line gives none.
 const DRAG_STEPS: u32 = 12;
 
+/// The script's lines with their places, those between `repeat N` and `end`
+/// as many times over.
+fn repeated(text: &str) -> Result<Vec<(usize, &str)>, String> {
+    let mut lines = Vec::new();
+    let mut open: Option<(u32, usize)> = None;
+    for (index, raw) in text.lines().enumerate() {
+        let words: Vec<&str> = (raw.split('#').next().unwrap_or(""))
+            .split_whitespace()
+            .collect();
+        let wrong = |why: &str| format!("line {}: {why}: {raw}", index + 1);
+        match (words.as_slice(), open) {
+            (["repeat", count], None) => {
+                let count = count.parse().map_err(|_| wrong("not a count"))?;
+                open = Some((count, lines.len()));
+            }
+            (["repeat", ..], _) => return Err(wrong("repeat needs a count, and not in another")),
+            (["end"], Some((count, from))) => {
+                let round = lines.split_off(from);
+                for _ in 0..count {
+                    lines.extend_from_slice(&round);
+                }
+                open = None;
+            }
+            (["end"], None) => return Err(wrong("end without a repeat")),
+            _ => lines.push((index, raw)),
+        }
+    }
+    match open {
+        Some(_) => Err("a repeat has no end".into()),
+        None => Ok(lines),
+    }
+}
+
 /// Parses a script into one step per frame.
 pub fn parse(text: &str) -> Result<Vec<Step>, String> {
     let mut steps = Vec::new();
     // Names and the text they stand for, longest name first so that `$AB`
     // is never read as `$A` followed by a B.
     let mut names: Vec<(String, String)> = vec![("TMP".to_string(), temp_dir())];
-    for (index, raw) in text.lines().enumerate() {
+    for (index, raw) in repeated(text)? {
         let mut line = raw.split('#').next().unwrap_or("").trim().to_string();
         if line.is_empty() {
             continue;
@@ -1139,6 +1248,9 @@ fn parse_line(line: &str, steps: &mut Vec<Step>) -> Result<(), String> {
         )),
         "expect" => steps.push(Step::Expect(expectation(&words[1..])?)),
         "lap" => steps.push(Step::Lap(words.get(1).map(|w| w.to_string()))),
+        "took" => steps.push(Step::Took(
+            words.get(1).ok_or("took needs a name")?.to_string(),
+        )),
         "sample" => {
             let name = words.get(1).ok_or("sample needs a name")?;
             let p = numbers(2, 2)?;
@@ -1315,6 +1427,11 @@ fn expectation(words: &[&str]) -> Result<Check, String> {
             },
         )),
         ["latency", below] => Ok(Check::Latency(number(below)?)),
+        ["ours", p95, worst] => Ok(Check::Ours(number(p95)?, number(worst)?)),
+        ["input", p95] => Ok(Check::Input(number(p95)?)),
+        ["answer", below] => Ok(Check::Answer(number(below)?, false)),
+        ["answer", below, "lift"] => Ok(Check::Answer(number(below)?, true)),
+        ["took", below] => Ok(Check::Took(number(below)?)),
         ["warmed", least] => Ok(Check::Warmed(number(least)? as u64)),
         ["notice", words @ ..] => Ok(Check::Notice(words.iter().map(|w| w.to_string()).collect())),
         ["tool", id, words @ ..] if !words.is_empty() => Ok(Check::Tool(
@@ -1370,6 +1487,46 @@ fn says(has: &[&str], word: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_script_checks_how_long_a_hand_waited() {
+        let steps = parse(
+            "expect ours 16 33\nexpect input 2\nexpect answer 33\nexpect answer 33 lift\n\
+             expect took 100\ntap studio list\nkey ctrl+z",
+        )
+        .unwrap();
+        let checks = [
+            Check::Ours(16.0, 33.0),
+            Check::Input(2.0),
+            Check::Answer(33.0, false),
+            Check::Answer(33.0, true),
+            Check::Took(100.0),
+        ];
+        assert_eq!(steps[..5], checks.map(Step::Expect));
+        let acts: Vec<_> = steps[5..].iter().map(Step::act).collect();
+        assert_eq!(
+            acts,
+            [Some(Act::Press), Some(Act::Lift), None, Some(Act::Press)]
+        );
+        assert!(parse("expect ours 16").is_err());
+        assert!(parse("expect answer 33 up").is_err());
+    }
+
+    #[test]
+    fn lines_are_played_over_and_over() {
+        let steps = parse("report\nrepeat 3 # times\nkey z\nlap a\nend\nreport").unwrap();
+        assert_eq!(steps.len(), 8);
+        assert_eq!(steps[1..3], steps[5..7]);
+        assert_eq!(steps[7], Step::Report);
+        for wrong in [
+            "repeat 2\nreport",
+            "end",
+            "repeat x\nend",
+            "repeat 2\nrepeat 2\nend",
+        ] {
+            assert!(parse(wrong).is_err(), "{wrong}");
+        }
+    }
 
     #[test]
     fn commands_expand_to_one_step_a_frame() {
