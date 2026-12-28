@@ -227,10 +227,13 @@ impl Home {
 /// Opens the stage in a file. A test puts a stand-in here.
 type Opener = fn(&str) -> Result<Box<dyn Scene + Send>>;
 
+/// A stage that is open, and the box around what it draws.
+type Opened = (Box<dyn Scene + Send>, Option<([f64; 3], [f64; 3])>);
+
 /// A stage being opened on a thread of its own, the file it is in, and
 /// when that began.
 type Opening = (
-    std::thread::JoinHandle<Result<Box<dyn Scene + Send>>>,
+    std::thread::JoinHandle<Result<Opened>>,
     String,
     std::time::Instant,
 );
@@ -905,7 +908,8 @@ impl App {
                 // draws.
                 let mut scene = opener(&path)?;
                 scene.settle(&|| false);
-                Ok(scene)
+                let bounds = scene.bounds();
+                Ok((scene, bounds))
             })
             .map_err(|e| Error::new(Status::Error, format!("no thread for the stage: {e}")))?;
         self.opening = Some((handle, layer, std::time::Instant::now()));
@@ -923,8 +927,8 @@ impl App {
         let Some((handle, layer, since)) = self.opening.take() else {
             return Ok(());
         };
-        let scene = match handle.join() {
-            Ok(Ok(scene)) => scene,
+        let (scene, bounds) = match handle.join() {
+            Ok(Ok(opened)) => opened,
             // The stage on show stays, and what was done to it meanwhile
             // is done now.
             Ok(Err(error)) if self.starting => return Err(error),
@@ -952,6 +956,9 @@ impl App {
         self.viewport = Viewport::new(renderer, width, view_height);
         self.viewport.frame_first_pose = true;
         self.viewport.stage_comes = true;
+        if let Some(bounds) = bounds {
+            self.viewport.frame_ahead(bounds);
+        }
         if let Some((window, options)) = self.window {
             let (width, height) = self.window_size();
             let attached = self
