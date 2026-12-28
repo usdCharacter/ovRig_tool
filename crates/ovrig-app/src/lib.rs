@@ -967,6 +967,8 @@ impl App {
             ovrig_scene::text_answered(&mut self.session, &request, reply);
         }
         if errand.compiled {
+            // What the tools read while it compiled was of the rig before.
+            self.session.structure_epoch += 1;
             self.session.history.touch();
         }
         if let Some(back) = errand.taken_back {
@@ -2644,9 +2646,11 @@ mod tests {
             assert!(!app.busy(), "the scene stays, and the edit waits");
         }
         assert_eq!(app.commit_log().landed, 1);
+        let read = app.session.structure_epoch;
         done.store(true, Ordering::Relaxed);
         until_home(&mut app);
         assert_eq!(app.commit_log().landed, 3);
+        assert!(app.session.structure_epoch > read, "tools read it again");
         assert_eq!(app.scene.attribute_value(tx), Some(vec![3.0]));
         app.wait_for_commits().unwrap();
         assert!(app.settled() && !app.scene.compiling());

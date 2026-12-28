@@ -2077,6 +2077,18 @@ CheckLater(const std::string &file)
     Check(packet(&seen) == OVRIG_OK && Apart(seen, lit) < 1e-5,
           "and is the next to undo");
 
+    // A deformer turned off is a rig compiled without it.
+    const ovrig_path_id_t blend = Id(scene, "/Asset/Rig/Shapes");
+    for (const bool on : {false, true}) {
+        ovrig_scene_evaluate_later(scene);
+        Check(ovrig_scene_set_deformers_enabled(scene, &blend, &on, 1) ==
+                      OVRIG_OK &&
+                  ovrig_scene_compile(scene, &started) == OVRIG_OK &&
+                  started && taken() == 0 && packet(&seen) == OVRIG_OK &&
+                  (Apart(seen, lit) < 1e-5) == on,
+              "a deformer is switched behind");
+    }
+
     // Closed in the middle.
     ovrig_scene_evaluate_later(scene);
     turn(bump, false);

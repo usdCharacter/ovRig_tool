@@ -6,6 +6,7 @@
 //! nothing, and the notice that says what it did has a button to undo it.
 
 use super::*;
+use ovrig_core::Step;
 use ovrig_types::{ShapeSample, SkinClip, SkinEdit};
 
 /// Weights below this are tiny.
@@ -41,6 +42,16 @@ pub(super) struct Making {
     /// Whether the user has since gone to something else, or put the brush
     /// away: it is then not taken in hand.
     pub(super) left: bool,
+}
+
+/// Shapes that are to be turned off or removed in the next frame.
+#[derive(Clone, Debug)]
+pub(super) struct TurnsOff {
+    label: String,
+    edit: ShapeEdit,
+    said: Said,
+    /// A frame has said so.
+    told: bool,
 }
 
 /// What an edit says once it has landed.
@@ -213,17 +224,73 @@ impl Studio {
 
     /// The same, with something to say and undo once it is there.
     fn make_said(&mut self, ctx: &mut ToolContext<'_>, label: String, edit: ShapeEdit, said: Said) {
-        let gone = match &edit {
-            ShapeEdit::Clear { .. } | ShapeEdit::Remove { .. } => true,
-            ShapeEdit::Turn { on, .. } => !on,
-            _ => false,
-        };
-        if let Some(sculpt) = self.sculpt_mut().filter(|_| gone) {
-            // The mesh is seen without them before that is written.
+        self.do_off(ctx);
+        // The mesh is seen without them before that is written.
+        let off = matches!(
+            edit,
+            ShapeEdit::Remove { .. } | ShapeEdit::Turn { on: false, .. }
+        );
+        if off {
+            // That takes the rig a frame or two, which the answer to the
+            // press does not wait for.
+            self.drop_drag(ctx);
+            self.promise(said.clone(), "shapes");
+            self.off = Some(TurnsOff {
+                label,
+                edit,
+                said,
+                told: false,
+            });
+            return;
+        }
+        let clear = matches!(edit, ShapeEdit::Clear { .. });
+        if let Some(sculpt) = self.sculpt_mut().filter(|_| clear) {
             sculpt.stretch(ctx.session, 0.0);
         }
         self.make(ctx, label, vec![edit], None);
         self.promise(said, "shapes");
+    }
+
+    /// Shows the pose without the shapes that are to go, once a frame has
+    /// said that they are, and sends the edit.
+    pub(super) fn step_off(&mut self, ctx: &mut ToolContext<'_>) {
+        match &mut self.off {
+            Some(off) if !off.told => off.told = true,
+            Some(_) => self.do_off(ctx),
+            None => {}
+        }
+    }
+
+    /// The same at once: what is asked for next comes after it.
+    pub(super) fn do_off(&mut self, ctx: &mut ToolContext<'_>) {
+        let Some(off) = self.off.take() else {
+            return;
+        };
+        let held = self.show_off(ctx);
+        self.make(ctx, off.label, vec![off.edit], None);
+        if let Some(commit) = ctx.session.outbox.last_mut().filter(|_| held) {
+            commit.release = true;
+        }
+        self.promise(off.said, "shapes");
+    }
+
+    /// Shows the pose without the shapes in hand. Returns whether the scene
+    /// holds something for it that is to go with the edit.
+    fn show_off(&mut self, ctx: &mut ToolContext<'_>) -> bool {
+        let Some(Work::Sculpt(sculpt)) = &mut self.work else {
+            return false;
+        };
+        let shapes: Vec<_> = sculpt
+            .shapes()
+            .map(|of| (of.shape.prim, of.shape.weight_attr))
+            .collect();
+        let held = !ctx.session.unsettled() && self.pin.off(ctx, &shapes).is_ok();
+        let live = ctx.session.live.points.as_ref();
+        if !held || live.is_some_and(|live| live.mesh == sculpt.mesh) {
+            // Strokes not there yet are in front of what the scene has.
+            sculpt.stretch(ctx.session, 0.0);
+        }
+        held
     }
 
     /// Says at once what an edit does, and lets it be undone. Once it is on
@@ -261,17 +328,19 @@ impl Studio {
     /// Whether what is drawn waits for an edit on its way: it is for what
     /// that makes, or on something that it changes.
     pub(super) fn waits(&self) -> bool {
-        self.making.as_ref().is_some_and(|making| {
-            let changes = match &self.work {
-                Some(Work::Sculpt(sculpt)) => sculpt.shapes().any(|of| {
-                    let prim = of.shape.prim;
-                    making.alters.contains(&prim) || making.renames == Some(prim)
-                }),
-                Some(Work::Weights(paint)) => making.alters.contains(&paint.mover),
-                None => false,
-            };
-            !making.left || changes
-        })
+        let making = self.making.as_ref();
+        self.off.is_some()
+            || making.is_some_and(|making| {
+                let changes = match &self.work {
+                    Some(Work::Sculpt(sculpt)) => sculpt.shapes().any(|of| {
+                        let prim = of.shape.prim;
+                        making.alters.contains(&prim) || making.renames == Some(prim)
+                    }),
+                    Some(Work::Weights(paint)) => making.alters.contains(&paint.mover),
+                    None => false,
+                };
+                !making.left || changes
+            })
     }
 
     /// The edit is on the stage, or was refused.
@@ -359,8 +428,29 @@ impl Studio {
         self.relock = None;
     }
 
+    /// Says that an undo or a redo was asked for in the frame that it is,
+    /// however long it takes.
+    pub(super) fn say_turning(&mut self, ctx: &ToolContext<'_>) {
+        let turns = ctx.session.outbox.iter();
+        let turns = turns.filter(|c| c.step.turns_back()).count();
+        let more = turns > std::mem::replace(&mut self.turns, turns);
+        if !more || ctx.session.workspace != WORKSPACE {
+            return;
+        }
+        if let Some((step, label)) = ctx.session.turning() {
+            let what = if *step == Step::Redo { "Redo" } else { "Undo" };
+            if let Some(making) = self.making.as_mut().filter(|_| *step == Step::Undo) {
+                // It has nothing left to say once it is there.
+                making.taken_back = true;
+            }
+            let named = label.map_or(what.to_string(), |label| format!("{what}: {label}"));
+            self.notice.tell(&named);
+        }
+    }
+
     /// Takes back what the notice says was done.
     pub(super) fn undo_act(&mut self, ctx: &mut ToolContext<'_>) {
+        self.do_off(ctx);
         if let Some(before) = self.relock.take() {
             // Locks are the hand's own and no step of the stage's.
             for (joint, locked) in before.into_iter().enumerate() {

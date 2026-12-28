@@ -39,7 +39,7 @@ mod wiggle;
 use crate::lasso;
 use crate::mesh_in_hand::takes_over;
 use crate::{Tool, ToolContext, ToolInfo};
-use acts::{Copied, Making};
+use acts::{Copied, Making, TurnsOff};
 use brush::{pressed, Hold, Kind, Meaning, Task};
 use contours::Contours;
 use listing::Listing;
@@ -380,6 +380,10 @@ struct Studio {
     back: bool,
     /// An edit of shapes that is landing.
     making: Option<Making>,
+    /// One that turns shapes off, for the next frame.
+    off: Option<TurnsOff>,
+    /// How many undos and redos were waiting in the last frame.
+    turns: usize,
     /// When one was last refused: what was drawn meanwhile was for a shape
     /// there is not.
     unmade: f64,
@@ -839,7 +843,7 @@ impl Studio {
     /// Has the stage's own points shown again on a mesh that is no longer in
     /// hand, once every stroke on it is there.
     fn let_go(&mut self, ctx: &mut ToolContext<'_>) {
-        if ctx.session.unsettled() {
+        if ctx.session.unsettled() || ctx.scene.compiling() {
             return;
         }
         let Some(mesh) = self.left.take() else {
@@ -866,6 +870,7 @@ impl Studio {
 
     /// Puts the brush away.
     fn close(&mut self, ctx: &mut ToolContext<'_>) {
+        self.do_off(ctx);
         if self.open() {
             self.leave();
         }
@@ -1141,7 +1146,8 @@ impl Studio {
         let bead = self
             .hold
             .bead(work.wait(self.landing), work.refused().is_some());
-        let state = work.strip(self.looking(), self.mirror, self.view, &self.road);
+        let mut state = work.strip(self.looking(), self.mirror, self.view, &self.road);
+        state.list = self.card.is_open();
         let value = self.ruled().map_or(0.0, |(value, _)| value);
         let (strip, bead) = match phase {
             Phase::Down => {
@@ -2161,6 +2167,11 @@ impl Tool for Studio {
         }
     }
 
+    fn settle(&mut self, ctx: &mut ToolContext<'_>) -> Result<()> {
+        self.do_off(ctx);
+        Ok(())
+    }
+
     fn claims_press(
         &mut self,
         ctx: &mut ToolContext<'_>,
@@ -2339,6 +2350,8 @@ impl Tool for Studio {
         self.clock = Some(now);
         self.menu = viewport.menu_open();
         self.undo = ctx.session.history.undo_depth();
+        self.say_turning(ctx);
+        self.step_off(ctx);
         if self.landing && !ctx.session.unsettled() {
             self.landing = false;
             self.landed(ctx);
@@ -2452,7 +2465,7 @@ impl Tool for Studio {
         };
         let Some(work) = &self.work else {
             // The first shape made with no brush out yet is said too.
-            if making || self.notice.undoes() {
+            if making || self.notice.why().is_some() {
                 self.notice.step(dt);
                 self.notice.draw(&mut viewport.editor_overlay, &stage);
                 let covers = self.notice.covers(&stage);

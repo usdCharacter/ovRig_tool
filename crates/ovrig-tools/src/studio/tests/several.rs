@@ -46,6 +46,15 @@ fn the_list_is_there_in_the_frame_it_is_asked_for_and_goes_the_same_way() {
 }
 
 #[test]
+fn the_strips_button_opens_the_list_and_closes_it() {
+    let mut r = Rig::at(0.0);
+    r.tap("list");
+    assert!(!r.says("list=closed"), "{}", r.said());
+    r.tap("list");
+    assert!(r.says("list=closed"), "{}", r.said());
+}
+
+#[test]
 fn rows_are_taken_alone_and_circles_are_added_or_let_go() {
     let mut r = Rig::at(0.0);
     r.tap("list");
@@ -518,4 +527,102 @@ fn several_joints_are_painted_as_one_and_a_locked_one_keeps_its_own() {
         assert!((now[1] - was[1]).abs() < 1e-6, "{was:?} {now:?}");
         assert!(now.iter().sum::<f32>() <= 1.0 + 1e-5 && r.sums_to_one());
     }
+}
+
+/// Lands what is asked for, with a compile behind it that goes on.
+fn compiling(r: &mut Rig) -> Arc<std::sync::atomic::AtomicBool> {
+    let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    r.scene.compiles = Some(done.clone());
+    done
+}
+
+/// Lands what waits, and draws. The compile behind it goes on.
+fn land_behind(r: &mut Rig) {
+    let commits = std::mem::take(&mut r.session.outbox);
+    for landed in ovrig_scene::land(&mut r.scene, commits, &|| false) {
+        landed.result.unwrap();
+        r.session.stepped(landed.step, landed.label);
+    }
+    r.draw();
+}
+
+#[test]
+fn shapes_turned_off_are_off_in_the_frame_of_the_press_until_the_rig_is_compiled() {
+    let mut r = three();
+    let done = compiling(&mut r);
+    r.command("studio.shape.off");
+    r.draw();
+    assert!(r.said().contains("Turned_off_3_shapes"), "{}", r.said());
+    assert!(r.session.outbox.is_empty(), "said first");
+    r.draw();
+    assert!(
+        r.scene.overriding(),
+        "seen without them before it is written"
+    );
+    assert!(r.session.outbox[0].release);
+    land_behind(&mut r);
+    assert!(r.scene.compiling());
+    let mesh = r.scene.path_id("/Model/Body").unwrap();
+    let mover = r.scene.shape_mover(mesh).unwrap();
+    assert!(r.scene.shapes(mover).iter().filter(|s| !s.on).count() >= 3);
+    done.store(true, std::sync::atomic::Ordering::Relaxed);
+    r.scene.compiled();
+    r.frame();
+    assert!(!r.scene.overriding());
+}
+
+#[test]
+fn a_stroke_stays_in_front_of_a_pose_from_before_it() {
+    let mut r = sculpting(3.0, "grab");
+    let done = compiling(&mut r);
+    assert!(r.begin(PEN));
+    r.drag(PEN, Vec2::new(740.0, 400.0));
+    r.end(PEN);
+    land_behind(&mut r);
+    assert!(r.scene.compiling() && shown(&r).is_some());
+    r.draw();
+    assert!(shown(&r).is_some());
+    done.store(true, std::sync::atomic::Ordering::Relaxed);
+    r.scene.compiled();
+    r.frame();
+    r.frame();
+    assert!(shown(&r).is_none());
+}
+
+#[test]
+fn an_undo_is_named_in_the_frame_it_is_asked_for_and_comes_after_a_turning_off() {
+    let mut r = three();
+    r.command("studio.shape.off");
+    let (mut ctx, tool) = r.ctx();
+    tool.settle(&mut ctx).unwrap();
+    assert_eq!(
+        r.session.outbox.len(),
+        1,
+        "it does not wait for a frame now"
+    );
+    r.session.undo();
+    r.draw();
+    let said = r.said();
+    assert!(said.contains("Undo:_Turn_off_3_shapes"), "{said}");
+    r.frame();
+    r.session.redo();
+    r.draw();
+    let said = r.said();
+    assert!(said.contains("Redo:_Turn_off_3_shapes"), "{said}");
+}
+
+#[test]
+fn an_edit_undone_on_its_way_says_nothing_once_it_is_there() {
+    let mut r = three();
+    r.command("studio.shape.off");
+    r.draw();
+    r.draw();
+    r.session.landing = true;
+    r.draw();
+    r.session.undo();
+    r.draw();
+    assert!(r.said().contains("refused=\"Undo\""), "{}", r.said());
+    r.session.landing = false;
+    r.frame();
+    assert!(!r.said().contains("Turned_off"), "{}", r.said());
 }
