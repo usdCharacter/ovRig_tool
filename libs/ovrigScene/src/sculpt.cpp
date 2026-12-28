@@ -100,6 +100,10 @@ struct Standing {
     std::vector<float> parts; // of each sample
     std::vector<std::pair<SdfPath, std::string>> refused;
     std::vector<ovrig_refused_shape_t> refusals; // those, by id
+    // The mesh without the samples but with the others of their shapes, where
+    // `partial` asks for it.
+    bool partial = false;
+    std::vector<GfVec3f> base;
 };
 
 } // namespace ovrig
@@ -157,6 +161,8 @@ struct ovrig_sculpt {
     // asked. Any other stroke changes them by what is found when it lands.
     std::vector<std::vector<RrVec3f>> own;
     bool ownStale = false, overOwn = false;
+    // Another edit has moved what `Standing::base` is of.
+    bool baseStale = false;
     std::vector<std::vector<uint32_t>> ownPoints;
     std::vector<std::vector<float>> ownOffsets;
     std::vector<ovrig_shape_deltas_t> ownDeltas;
@@ -600,6 +606,7 @@ OpenSculpt(const ovrig_sculpt_desc_t &desc, SculptSource source)
         sculpt->standing->pose = sculpt->source.pose;
         sculpt->standing->ids = sculpt->shapes;
         sculpt->standing->count = sculpt->source.shown.size();
+        sculpt->standing->partial = sculpt->source.partial;
     }
     // Ownership passes to the caller until ovrig_sculpt_close.
     return sculpt.release();
@@ -673,6 +680,8 @@ SyncSculpt(ovrig_sculpt_t *sculpt, SculptSource source, uint32_t *out_changed)
         }
     }
     const bool turned = source.toWorld != have.toWorld;
+    sculpt->baseStale =
+        sculpt->baseStale || (have.partial && source.base != have.base);
     have = std::move(source);
     if (!influence && values) {
         sculpt->TakeValues();
@@ -953,6 +962,11 @@ ovrig_standing_find(ovrig_standing_t *standing)
                 break;
             }
         }
+    }
+    if (found.partial &&
+        (!sample.Scaled(0.0f, &found.base, &why) ||
+         found.base.size() != found.count)) {
+        found.base.clear();
     }
     found.state.store(OVRIG_SCULPT_READY, std::memory_order_release);
     return OVRIG_OK;
@@ -1339,6 +1353,20 @@ ovrig_sculpt_begin(ovrig_sculpt_t *sculpt, const ovrig_brush_t *brush)
                 return SceneFail(OVRIG_PENDING,
                                  std::string(call) +
                                      ": the last stroke has yet to land");
+            }
+            if (sculpt->source.partial) {
+                const int state =
+                    sculpt->standing->state.load(std::memory_order_acquire);
+                if (state == OVRIG_SCULPT_PREPARING) {
+                    return SceneFail(OVRIG_PENDING,
+                                     std::string(call) +
+                                         ": the pose is yet to be found");
+                }
+                if (state == OVRIG_SCULPT_READY && !sculpt->baseStale &&
+                    !sculpt->standing->base.empty()) {
+                    reads.base = reinterpret_cast<const RrVec3f *>(
+                        sculpt->standing->base.data());
+                }
             }
             sculpt->TakeOwn();
             for (const std::vector<RrVec3f> &own : sculpt->own) {

@@ -1757,6 +1757,34 @@ CheckMany(const std::string &file)
     Check(offsets() == drawn, "in one step");
     ovrig_sculpt_close(sculpt);
 
+    // An in-between that is not in hand stays, on the mesh and in the shape.
+    ovrig_shape_edit_t between = ShapeEdit(OVRIG_SHAPE_IN_BETWEEN, prims[1]);
+    between.amount = 0.25f;
+    const ovrig_path_id_t early = EditShape(scene, between).prim;
+    Check(early != OVRIG_INVALID_PATH_ID, "an in-between is made");
+    // Unlike what the whole shape is there.
+    between = ShapeEdit(OVRIG_SHAPE_SCALE, early);
+    between.amount = 3.0f;
+    EditShape(scene, between);
+    const std::vector<float> kept = Offsets(scene, early, count);
+    const std::vector<ovrig_path_id_t> pair = {samples[0], samples[1]};
+    ovrig_sculpt_t *part = Ready(scene, Several(mesh, pair));
+    const std::vector<float> full = Values(part);
+    ovrig_brush_t whole = erase;
+    whole.strength = 1.0f;
+    stroke = Stroke(part, whole, {At(3, 1.5, 1)});
+    const std::vector<float> bare = Values(part);
+    Check(Land(scene, stroke) == OVRIG_OK &&
+              ovrig_scene_sculpt_sync(scene, part, &changed) == OVRIG_OK &&
+              Apart(Values(part), bare) < 1e-3 && Apart(full, bare) > 0.02 &&
+              Offsets(scene, early, count) == kept,
+          "what is erased is what those in hand have");
+    ovrig_sculpt_close(part);
+    ovrig_scene_undo(scene);
+    ovrig_scene_undo(scene);
+    ovrig_scene_undo(scene);
+    Check(offsets() == drawn, "undone");
+
     // Of those given, one that is none: the rest are done.
     const std::vector<ovrig_path_id_t> some = {samples[0], mesh, samples[2]};
     edit.shapes = some.data();
@@ -1791,10 +1819,32 @@ CheckMany(const std::string &file)
     ovrig_scene_undo(scene);
 
     // Off for good, a copy of each, and away.
+    const auto posed = [&]() {
+        ovrig_sculpt_t *seen =
+            Ready(scene, Target(OVRIG_SCULPT_SHAPE, mesh, samples[0]));
+        const std::vector<float> values = Values(seen);
+        ovrig_sculpt_close(seen);
+        return values;
+    };
+    const std::vector<float> lit = posed();
+    const double none = 0.0;
+    ovrig_value_override_t held[2];
+    std::memset(held, 0, sizeof(held));
+    for (int i = 0; i < 2; ++i) {
+        held[i].attribute = shapes[size_t(i) + 1].weight_attr;
+        held[i].values = &none;
+        held[i].value_count = 1;
+    }
+    ovrig_scene_set_overrides(scene, held, 2);
+    const std::vector<float> muted = posed();
+    ovrig_scene_set_overrides(scene, nullptr, 0);
     edit = ShapeEdit(OVRIG_SHAPE_TURN, 0);
     edit.shapes = &prims[1];
     edit.shape_count = 2;
     result = EditShape(scene, edit);
+    const std::vector<float> without = posed();
+    Check(Apart(without, muted) < 1e-5 && Apart(without, lit) > 0.02,
+          "the mesh is as with a weight of none held");
     shapes = Shapes(scene);
     Check(result.item_count == 2 && shapes.size() == 4 && shapes[0].on &&
               shapes[1].on && !shapes[2].on && !shapes[3].on &&
@@ -1851,13 +1901,13 @@ Measure(ovrig_scene_t *scene, int n)
 {
     using Clock = std::chrono::steady_clock;
     const double middle = (n - 1) / 2.0;
-    const std::vector<uint32_t> one = {1}, five = {1, 2, 3, 4, 0};
+    const std::vector<uint32_t> one = {1}, four = {1, 2, 3, 4};
     for (int which = 0; which < 4; ++which) {
         const bool points = which < 2;
         const ovrig_sculpt_desc_t desc =
             points ? Target(OVRIG_SCULPT_POINTS, Id(scene, "/Plain"))
                    : Several(Id(scene, "/Asset/Rig/Skin"),
-                             which == 2 ? one : five);
+                             which == 2 ? one : four);
         ovrig_sculpt_t *sculpt = nullptr;
         auto t = Clock::now();
         ovrig_scene_sculpt_open(scene, &desc, &sculpt);
@@ -1909,7 +1959,7 @@ Measure(ovrig_scene_t *scene, int n)
                     "%.1f of %u points (%s), pose %.1f, sync %.2f\n",
                     points       ? which ? "points, along" : "points, straight"
                     : which == 2 ? "influence"
-                                 : "five influences",
+                                 : "four influences",
                     n * n, open, prepare,
                     begin, most, dabs[dabs.size() / 2], dabs.back(), end, land,
                     stroke.count, landed == OVRIG_OK ? "landed" : "refused",
