@@ -37,7 +37,7 @@ expect tool anim_layers layers=4 [*WaveHero_copy:C:1 WaveHero:C:1 Lift:C:1 Base:
 expect value ElbowFK avars:rz 100
 
 # A key on the copy shows on the control's key lane.
-drag 0.80 0.689 0.825 0.689
+drag 0.80 0.7027 0.825 0.7027
 wait 4
 expect value ElbowFK avars:rz 148
 expect keys 1
@@ -53,7 +53,7 @@ expect at Wrist -0.5335 12.1396 0 0.02
 # viewport says why.
 click 0.03 0.9652
 wait 4
-drag 0.80 0.689 0.825 0.689
+drag 0.80 0.7027 0.825 0.7027
 wait 4
 expect notice replace layer above
 expect value ElbowFK avars:rz 148

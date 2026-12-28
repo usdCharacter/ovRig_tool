@@ -666,6 +666,22 @@ drags that start in a claim go to the tools instead of the viewport's pick and
 navigation, so a middle-drag on a picker tab fades it rather than panning;
 everywhere else the viewport keeps them.
 
+## The X on every panel
+
+Every panel closes with an X at its top right corner. A tool does not draw
+it: while drawing it adds an `ovrig_overlay::Closer` to `Viewport::closers`,
+with its panel's rectangle and the command that closes it, and the host draws
+the X over the panel and answers it before any tool or grip. The mark is
+small and what a finger can hit is 44 points wide. A surface with no frame,
+such as a picker, the node graph or the brush's strip, has the X on a bead.
+Where the window's own buttons hang into the pane's corner the X is below
+them. An X works while the scene is away, unless closing needs the scene.
+
+`Closer::shown_by` names what brings the panel back, for one that no menu row
+opens. Once closed, that is a "Show ..." row at the end of the marking menu
+until the panel shows again. `panel.close <tool>` and `panel.show <tool>` do
+both by command.
+
 ## The brush widgets
 
 `ovrig_overlay::studio` holds what a brush tool shows: the bead by the free

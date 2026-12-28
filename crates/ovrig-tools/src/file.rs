@@ -38,7 +38,7 @@ use crate::{Tool, ToolContext, ToolInfo};
 use browser::{Act, Browser, Focus, Kind, Listing, Purpose, Question, Row, Typed};
 use ovrig_core::{Panel, Session, StageRequest};
 use ovrig_input::{Gesture, KeyChord, TextInput};
-use ovrig_overlay::MenuItem;
+use ovrig_overlay::{grip, layers, Closer, MenuItem};
 use ovrig_storage::{address, Detail, Dirs, Poll, Reply, Storage, Ticket};
 use ovrig_types::{FileLayer, Rect, Result, Vec2};
 use ovrig_viewport::Viewport;
@@ -1085,7 +1085,6 @@ impl File {
     fn act(&mut self, ctx: &mut ToolContext<'_>, act: Act) {
         match act {
             Act::Nothing => {}
-            Act::Close => self.close(),
             Act::Up => {
                 let above = self
                     .browser
@@ -1220,6 +1219,10 @@ impl Tool for File {
                 self.live.show();
                 Ok(true)
             }
+            "file.text.close" if self.text.is_open() => {
+                self.text.dismiss(false);
+                Ok(true)
+            }
             "dismiss" if self.browser.is_some() => {
                 self.close();
                 Ok(true)
@@ -1275,7 +1278,15 @@ impl Tool for File {
             &mut ctx.session.undocked,
         );
         viewport.editor_overlay = list;
+        let behind = self.browser.is_some() || self.live.is_open();
+        if let Some(place) = self.text.place(viewport.rect).filter(|_| !behind) {
+            let x = Closer::new(place, grip::HEIGHT, "file.text.close", layers::EDITOR + 8);
+            viewport.closers.push(x.called("text:close"));
+        }
         if let Some(panel) = &self.browser {
+            let place = panel.layout(viewport.rect).panel;
+            let x = Closer::new(place, browser::TITLE, "dismiss", browser::LAYER + 4);
+            viewport.closers.push(x);
             let mut list = std::mem::take(&mut viewport.editor_overlay);
             panel.draw(&mut list, viewport.rect);
             viewport.editor_overlay = list;
@@ -1284,6 +1295,9 @@ impl Tool for File {
             // closes it and reaches nothing behind.
             viewport.claims.push(viewport.rect);
         } else if self.live.is_open() {
+            let place = self.live.panel(viewport.rect);
+            let x = Closer::new(place, browser::TITLE, "dismiss", browser::LAYER + 4);
+            viewport.closers.push(x.called("live:close"));
             let mut list = std::mem::take(&mut viewport.editor_overlay);
             self.live.draw(&mut list, viewport.rect);
             viewport.editor_overlay = list;
@@ -2136,7 +2150,7 @@ mod tests {
         bench.tap("live:connect");
         assert!(bench.has("wait=none conn=off"));
         assert!(bench.requests.is_empty());
-        bench.tap("live:close");
+        assert!(bench.command("dismiss").unwrap());
         assert!(bench.has("live=closed"));
     }
 

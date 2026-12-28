@@ -499,7 +499,8 @@ fn putting_the_brush_away_lets_go_of_everything_and_it_comes_back() {
     r.command("studio.wiggle 0.5");
     r.frame();
     assert!(r.scene.overriding());
-    r.tap("done");
+    r.command("studio.close");
+    r.frame();
     assert!(r.says("task=none") && !r.scene.overriding());
     assert!(r.session.heat.is_none() && r.session.mesh_panel.is_empty());
     // A key with no brush in hand is not the tool's.

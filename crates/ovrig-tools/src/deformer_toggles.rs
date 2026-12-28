@@ -33,7 +33,7 @@
 use crate::{Tool, ToolContext, ToolInfo};
 use ovrig_core::{Session, Switch};
 use ovrig_input::Gesture;
-use ovrig_overlay::{layers, theme, Anchor, Hud, MenuItem};
+use ovrig_overlay::{close, layers, theme, Anchor, Closer, Hud, MenuItem};
 use ovrig_scene::Scene;
 use ovrig_types::draw::DrawList;
 use ovrig_types::{font, Deformer, PathId, Rect, Result, Rgba, Vec2};
@@ -412,11 +412,12 @@ impl DeformerToggles {
         let header = line_rect(panel, 0);
         let on = rows.iter().filter(|&&i| self.deformers[i].enabled).count();
         let title = format!("{}: {on} of {} deformers on", self.mesh_name, rows.len());
+        let room = header.width() - 8.0 - close::ROOM;
         list.text(
             Vec2::new(header.min.x + 8.0, header.min.y + 5.0),
             13.0,
             HEADER,
-            &title,
+            &font::fit(&title, room, 13.0),
             LAYER + 1,
         );
         if shown < rows.len() {
@@ -649,7 +650,10 @@ impl Tool for DeformerToggles {
             let (_, shown) = self.fit(viewport.rect, mesh);
             self.draw_panel(&mut list, viewport.rect, mesh);
             viewport.editor_overlay = list;
-            viewport.claims.push(panel_rect(viewport.rect, shown));
+            let panel = panel_rect(viewport.rect, shown);
+            viewport.claims.push(panel);
+            let x = Closer::new(panel, ROW + 12.0, PANEL_COMMAND, LAYER + 3);
+            viewport.closers.push(x.shown_by("deformers"));
             return Ok(());
         }
         self.scroll = None;

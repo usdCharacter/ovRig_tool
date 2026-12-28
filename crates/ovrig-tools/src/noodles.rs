@@ -21,7 +21,7 @@ use ovrig_core::{Command, SelectMode, Session, Transaction};
 use ovrig_graph::{Link, NodeGraph, NodeSpec};
 use ovrig_input::{Gesture, TextInput};
 use ovrig_overlay::text::{FieldHit, TextField, TextOutcome};
-use ovrig_overlay::{layers, theme, MenuItem};
+use ovrig_overlay::{layers, theme, Closer, MenuItem};
 use ovrig_scene::Scene;
 use ovrig_types::draw::DrawList;
 use ovrig_types::{font, PathId, PointerDevice, PrimInfo, PropertyInfo, Rect, Result, Rgba, Vec2};
@@ -474,6 +474,8 @@ enum Hit {
 
 /// The graph overlay.
 pub struct Noodles {
+    /// The panel was closed.
+    closed: bool,
     graph: Box<dyn NodeGraph>,
     container: Option<PathId>,
     crumbs: Vec<(String, Option<PathId>)>,
@@ -659,6 +661,7 @@ impl Noodles {
     /// The overlay over a graph model.
     pub fn new(graph: Box<dyn NodeGraph>) -> Noodles {
         Noodles {
+            closed: false,
             graph,
             container: None,
             crumbs: Vec::new(),
@@ -2335,6 +2338,15 @@ impl Tool for Noodles {
             return Ok(false);
         }
         match command {
+            "noodles.toggle" => {
+                self.closed = !self.closed;
+                return Ok(true);
+            }
+            // Its keys are the scene's while it is closed.
+            _ if self.closed => return Ok(false),
+            _ => {}
+        }
+        match command {
             "noodles.layout" => {
                 for node in &mut self.nodes {
                     node.placed = false;
@@ -2513,9 +2525,15 @@ impl Tool for Noodles {
             self.creating = None;
             return Ok(());
         }
-        self.shown = true;
-        // The outliner in a window of its own leaves the whole pane.
-        self.area = if ctx.session.undocked.contains(ovrig_core::Panel::Outliner) {
+        self.shown = !self.closed;
+        if self.closed {
+            self.drag = None;
+            self.creating = None;
+            return Ok(());
+        }
+        // The outliner closed, or in a window of its own, leaves the whole
+        // pane.
+        self.area = if ctx.session.outliner_away {
             viewport.rect
         } else {
             outliner::beside(viewport.rect)
@@ -2550,6 +2568,13 @@ impl Tool for Noodles {
         }
         viewport.editor_overlay = list;
         viewport.claims.push(self.area);
+        let mut x = Closer::new(self.area, 44.0, "noodles.toggle", LAYER + 9);
+        x.bead = true;
+        if self.area.max.x > viewport.rect.max.x - 1.0 {
+            // Under the window's own buttons and the notch below them.
+            x.at.y = self.area.min.y + 68.0;
+        }
+        viewport.closers.push(x.shown_by("node graph"));
         Ok(())
     }
 

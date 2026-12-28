@@ -44,7 +44,7 @@
 use crate::{Tool, ToolContext, ToolInfo};
 use ovrig_core::{Command, Session, Transaction};
 use ovrig_input::{Gesture, TextInput};
-use ovrig_overlay::{layers, theme, MenuItem, TextField, TextOutcome};
+use ovrig_overlay::{close, layers, theme, Closer, MenuItem, TextField, TextOutcome};
 use ovrig_scene::Scene;
 use ovrig_types::draw::DrawList;
 use ovrig_types::{AnimBlend, AnimLayer, AnimLayerEdit, PathId, Rect, Result, Rgba, Vec2};
@@ -500,7 +500,7 @@ impl AnimLayers {
             .iter()
             .position(|b| *b == button)
             .unwrap_or(0);
-        let left = panel.max.x - 8.0 - (4 - k) as f32 * (SWITCH + 4.0) + 4.0;
+        let left = panel.max.x - close::ROOM - (4 - k) as f32 * (SWITCH + 4.0) + 4.0;
         Rect::from_xywh(left, panel.min.y + 3.0, SWITCH, ROW - 6.0)
     }
 
@@ -696,12 +696,12 @@ impl Tool for AnimLayers {
         let Some(rest) = command.strip_prefix("anim_layers.") else {
             return Ok(false);
         };
-        self.refresh(ctx.scene, ctx.session);
         if rest == "toggle" {
             self.hidden = !self.hidden;
             self.cancel(ctx.scene);
             return Ok(true);
         }
+        self.refresh(ctx.scene, ctx.session);
         if let Some(index) = rest.strip_prefix("active.") {
             if let Some(layer) = index.parse::<usize>().ok().and_then(|i| self.stack.get(i)) {
                 set_active(ctx.scene, ctx.session, layer)?;
@@ -852,6 +852,8 @@ impl Tool for AnimLayers {
             field.draw(&mut viewport.editor_overlay, &layout, LAYER + 6);
         }
         viewport.claims.push(panel);
+        let x = Closer::new(panel, ROW, "anim_layers.toggle", LAYER + 4);
+        viewport.closers.push(x.shown_by("anim layers"));
         Ok(())
     }
 

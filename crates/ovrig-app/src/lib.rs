@@ -1690,8 +1690,9 @@ impl App {
         self.session.modifiers = sample.modifiers;
         self.touched_at = self.clock;
         self.touches.feed(sample);
-        // A docked panel's grip takes the pointer before anything else.
-        if self.grip_pointer(sample) {
+        // The X on a panel takes the pointer before anything else, then a
+        // docked panel's grip.
+        if self.closer_pointer(sample)? || self.grip_pointer(sample) {
             return Ok(());
         }
         if sample.phase == PointerPhase::Down && self.busy() {
@@ -1717,6 +1718,40 @@ impl App {
             self.recognizer.feed(sample)
         };
         self.route(gestures)
+    }
+
+    /// A pointer sample for the X on a panel: a press on one takes it, and
+    /// let go on it the panel closes, also while the scene is away unless
+    /// it takes the scene to close it. Returns whether the X took the
+    /// sample, which then goes nowhere else.
+    fn closer_pointer(&mut self, sample: &PointerSample) -> Result<bool> {
+        let contact = (sample.device, sample.contact);
+        let at = sample.position;
+        if self.host.holds_closer(contact) {
+            let cancelled = sample.phase == PointerPhase::Cancel;
+            if !cancelled && sample.phase != PointerPhase::Up {
+                self.host.carry_closer(at);
+                return Ok(true);
+            }
+            let Some(closer) = self.host.release_closer(at, cancelled) else {
+                return Ok(true);
+            };
+            if closer.needs_scene {
+                self.command(&closer.command)?;
+            } else {
+                let view = self.viewport.view();
+                let (session, scene) = (&mut self.session, self.scene.as_mut());
+                self.host.command(&closer.command, session, scene, view)?;
+            }
+            return Ok(true);
+        }
+        self.host.point(at, sample.device);
+        let begins = sample.phase == PointerPhase::Down
+            && !sample.buttons.secondary
+            && !sample.buttons.tertiary
+            && !self.viewport.menu_open()
+            && !self.viewport.steering();
+        Ok(begins && self.host.press_closer(&self.session, at, contact))
     }
 
     /// Notes the tool a contact that comes down is claimed by, if one does.

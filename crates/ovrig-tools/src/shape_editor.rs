@@ -46,7 +46,7 @@ pub use pose_readers::Readers;
 use crate::{picker, Tool, ToolContext, ToolInfo};
 use ovrig_core::{Command, Session, Transaction};
 use ovrig_input::{Gesture, TextInput};
-use ovrig_overlay::{layers, theme, FieldHit, MenuItem, TextField, TextOutcome};
+use ovrig_overlay::{close, layers, theme, Closer, FieldHit, MenuItem, TextField, TextOutcome};
 use ovrig_scene::Scene;
 use ovrig_types::draw::DrawList;
 use ovrig_types::{
@@ -536,7 +536,7 @@ impl ShapeEditor {
         let panel = self.panel(pane);
         Rect {
             min: Vec2::new(firing.max.x + 6.0, firing.min.y),
-            max: Vec2::new(panel.max.x - 8.0, firing.max.y),
+            max: Vec2::new(panel.max.x - close::ROOM, firing.max.y),
         }
     }
 
@@ -676,7 +676,7 @@ impl ShapeEditor {
         let panel = self.panel(pane);
         list.rect(panel, 6.0, theme::PANEL, theme::LINE, LAYER);
         let at = Vec2::new(panel.min.x + 8.0, panel.min.y + 4.0);
-        let summary = font::fit(&self.summary(), WIDTH - 16.0, 12.0);
+        let summary = font::fit(&self.summary(), WIDTH - 8.0 - close::ROOM, 12.0);
         list.text(at, 12.0, DIM, &summary, LAYER + 2);
         self.draw_bar(list, pane);
         let top = self.list_top(pane);
@@ -828,6 +828,13 @@ impl Tool for ShapeEditor {
         let Some(rest) = command.strip_prefix("shape_editor.") else {
             return Ok(false);
         };
+        // Closing it needs nothing of the scene.
+        if rest == "toggle" && !self.hidden {
+            self.hidden = true;
+            self.field = None;
+            self.scroll = None;
+            return Ok(true);
+        }
         self.refresh(ctx.scene, ctx.session);
         if let Some(word) = rest.strip_prefix("readers.") {
             return match Readers::from_word(word) {
@@ -848,11 +855,7 @@ impl Tool for ShapeEditor {
             }
         }
         match rest {
-            "toggle" => {
-                self.hidden = !self.hidden;
-                self.field = None;
-                self.scroll = None;
-            }
+            "toggle" => self.hidden = false,
             "all" => self.operator = None,
             "find" => {
                 self.hidden = false;
@@ -943,7 +946,10 @@ impl Tool for ShapeEditor {
         self.clamp_top();
         let pane = ctx.view.rect;
         self.draw_panel(&mut viewport.editor_overlay, pane);
-        viewport.claims.push(self.panel(pane));
+        let panel = self.panel(pane);
+        viewport.claims.push(panel);
+        let x = Closer::new(panel, ROW, "shape_editor.toggle", LAYER + 4);
+        viewport.closers.push(x.shown_by("shape editor"));
         Ok(())
     }
 

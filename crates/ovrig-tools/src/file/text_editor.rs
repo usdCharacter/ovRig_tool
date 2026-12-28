@@ -124,7 +124,6 @@ enum Hit {
     Find,
     Save,
     Live,
-    Close,
     Picker,
     Pick(usize),
     FindField,
@@ -227,7 +226,6 @@ struct Layout {
     /// The grip across the top of the docked panel's place.
     grip: Option<Rect>,
     picker: Rect,
-    close: Rect,
     apply: Rect,
     revert: Rect,
     find: Rect,
@@ -339,8 +337,7 @@ impl TextPanel {
             panel.min.y + PAD,
             panel.width() - 2.0 * PAD,
         );
-        let close = Rect::from_xywh(x + w - 72.0, y, 72.0, BUTTON);
-        let picker = Rect::from_xywh(x, y, w - 72.0 - PAD, BUTTON);
+        let picker = Rect::from_xywh(x, y, w, BUTTON);
         let row = y + BUTTON + PAD;
         let mut at = x;
         let mut next = |width: f32| {
@@ -367,7 +364,6 @@ impl TextPanel {
             panel,
             grip,
             picker,
-            close,
             apply,
             revert,
             find,
@@ -454,7 +450,6 @@ impl TextPanel {
         }
         let buttons = [
             (layout.picker, Hit::Picker),
-            (layout.close, Hit::Close),
             (layout.apply, Hit::Apply),
             (layout.revert, Hit::Revert),
             (layout.find, Hit::Find),
@@ -609,9 +604,9 @@ impl TextPanel {
         }
     }
 
-    /// Escape, or Close: the find bar goes first, then a question is
+    /// Escape, or the panel's X: the find bar goes first, then a question is
     /// asked when there are unapplied changes.
-    fn dismiss(&mut self, escape: bool) {
+    pub fn dismiss(&mut self, escape: bool) {
         if escape && self.picker {
             self.picker = false;
         } else if escape && self.find.is_some() {
@@ -677,7 +672,6 @@ impl TextPanel {
                 self.live = !self.live;
                 self.typed = (self.editor.version(), self.now());
             }
-            Hit::Close => self.dismiss(false),
             Hit::Picker => {
                 self.layers = ctx.scene.text_layers();
                 self.picker = !self.picker;
@@ -724,6 +718,11 @@ impl TextPanel {
             // Nothing to apply: the answer is made here.
             session.text_reply = Some(TextReply::Applied(Ok(0)));
         }
+    }
+
+    /// The panel's place in the viewport, while it is there.
+    pub fn place(&self, pane: Rect) -> Option<Rect> {
+        (self.open && !self.undocked).then(|| self.rect(pane))
     }
 
     /// A tap or a drag began at `position`: off the panel, the keyboard
@@ -1234,7 +1233,6 @@ impl TextPanel {
             arrow,
             LAYER + 6,
         );
-        button(list, layout.close, "Close", false, true);
         let can = self.writable && self.pending.is_none();
         button(list, layout.apply, "Apply", self.unapplied() && can, can);
         button(list, layout.revert, "Revert", false, self.unapplied());
@@ -1411,7 +1409,6 @@ impl TextPanel {
             "find" => layout.find,
             "save" => layout.save,
             "live" => layout.live,
-            "close" => layout.close,
             "grip" => layout.grip?,
             "layer" => layout.picker,
             "query" => find?.0,

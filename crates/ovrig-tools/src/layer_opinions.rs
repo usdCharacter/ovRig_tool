@@ -28,7 +28,7 @@
 use crate::{Tool, ToolContext, ToolInfo};
 use ovrig_core::{Command, Panel, Session, TextOpen, Transaction, WorkspaceId};
 use ovrig_input::Gesture;
-use ovrig_overlay::{grip, layers, theme, MenuItem};
+use ovrig_overlay::{grip, layers, theme, Closer, MenuItem};
 use ovrig_types::draw::DrawList;
 use ovrig_types::{font, OpinionKind, PathId, Rect, Result, Rgba, StackArc, StackOpinion, Vec2};
 use ovrig_viewport::Viewport;
@@ -415,15 +415,6 @@ impl LayerOpinions {
             .collect()
     }
 
-    fn close_rect(panel: Rect) -> Rect {
-        Rect::from_xywh(
-            panel.max.x - 2.0 - BUTTON,
-            panel.min.y + 2.0,
-            BUTTON,
-            BUTTON,
-        )
-    }
-
     /// The x in front of the prim's name in the header: it removes the
     /// prim's spec from the edit target.
     fn prim_x_rect(panel: Rect) -> Rect {
@@ -526,10 +517,6 @@ impl LayerOpinions {
     }
 
     fn tap(&mut self, ctx: &mut ToolContext<'_>, panel: Rect, at: Vec2) -> Result<()> {
-        if Self::close_rect(panel).contains(at) {
-            self.shown = Some(false);
-            return Ok(());
-        }
         if Self::prim_x_rect(panel).contains(at) {
             match self.target_spec() {
                 Ok(index) => self.act(ctx, Action::RemoveSpec, index)?,
@@ -675,9 +662,8 @@ impl LayerOpinions {
             draw_x(list, prim_x, self.target_spec().is_ok(), LAYER + 3);
         }
         let name_x = prim_x.max.x + 8.0;
-        let close = Self::close_rect(panel);
         let short = self.name.rsplit('/').next().unwrap_or("");
-        let room = close.min.x - 8.0 - name_x;
+        let room = panel.max.x - 14.0 - name_x;
         let name = if self.prim.is_none() {
             "Nothing selected".to_string()
         } else if font::width(&self.name, 13.0) <= room {
@@ -690,13 +676,6 @@ impl LayerOpinions {
             13.0,
             theme::TEXT,
             &name,
-            LAYER + 3,
-        );
-        list.text(
-            Vec2::new(close.min.x + 15.0, close.min.y + 12.0),
-            14.0,
-            DIM,
-            "x",
             LAYER + 3,
         );
         let (top, bottom) = (panel.min.y + HEADER, panel.max.y - PAD);
@@ -921,7 +900,7 @@ impl Tool for LayerOpinions {
         }
         self.undocked = undocked;
         self.grip_hot = ctx.session.undocked.hot == Some(Panel::Opinions);
-        self.outliner_out = ctx.session.undocked.contains(Panel::Outliner);
+        self.outliner_out = ctx.session.outliner_away;
         if !self.showing(ctx.session) {
             self.prim = None;
             self.opinions.clear();
@@ -953,6 +932,8 @@ impl Tool for LayerOpinions {
         self.draw_panel(&mut list, panel, Some(place));
         viewport.editor_overlay = list;
         viewport.claims.push(place);
+        let x = Closer::new(place, grip::HEIGHT, "file.opinions", LAYER + 4);
+        viewport.closers.push(x);
         // Its window opens where it is, tall enough for a key's opinions
         // whatever the rows the dock had room for.
         let opens = Rect::from_xywh(
@@ -981,16 +962,13 @@ impl Tool for LayerOpinions {
 }
 
 impl LayerOpinions {
-    /// Where something on the panel is, laid out in `pane`: `close`,
+    /// Where something on the panel is, laid out in `pane`:
     /// `grip`, `x:prim` for the prim's x, `key:NAME`, `opinion:LAYER` and
     /// `x:LAYER` (or `x:N`, its place) for an opinion of the key last
     /// opened and its x, and `show` and `edit` under the picked opinion.
     fn find(&mut self, pane: Rect, what: &str) -> Option<Vec2> {
         let panel = self.panel(pane, self.workspace);
         let middle = |r: Rect| Vec2::new((r.min.x + r.max.x) / 2.0, (r.min.y + r.max.y) / 2.0);
-        if what == "close" {
-            return Some(middle(Self::close_rect(panel)));
-        }
         if what == "grip" {
             let place = self.docked(pane, self.workspace);
             return (!self.undocked).then(|| grip::pill(place));
@@ -1477,7 +1455,8 @@ mod tests {
         let viewport = bench.draw();
         assert_eq!(viewport.claims.len(), 1);
         assert!(bench.has("panel=open prim=hand_ctl"));
-        bench.tap_on("close");
+        let (tool, mut ctx) = bench.ctx();
+        assert!(tool.on_command(&mut ctx, "file.opinions").unwrap());
         assert!(bench.draw().claims.is_empty());
 
         bench.session.workspace = "animate";

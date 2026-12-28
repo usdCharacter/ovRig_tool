@@ -78,7 +78,7 @@ use crate::mesh_marks::{self, MeshMarks};
 use crate::{Tool, ToolContext, ToolInfo};
 use ovrig_core::{Command, Heat, SelectMode, Transaction};
 use ovrig_input::{Gesture, StrokePoint};
-use ovrig_overlay::{layers, theme};
+use ovrig_overlay::{close, layers, theme, Closer};
 use ovrig_types::draw::DrawList;
 use ovrig_types::math::{self, Vec3};
 use ovrig_types::{
@@ -413,7 +413,6 @@ impl Field {
 #[derive(Clone, Debug, PartialEq)]
 enum What {
     Header,
-    Close,
     Label,
     Display(Display),
     /// The whole composite (`false`) or the selected layer alone.
@@ -1221,17 +1220,6 @@ impl Weights {
             &format!("Weights: {}", subject.name),
             false,
         )]);
-        if let Some(header) = b.items.last() {
-            let close = Rect::from_xywh(header.rect.max.x - ROW, header.rect.min.y, ROW, ROW - 2.0);
-            b.items.push(Item {
-                rect: close,
-                what: What::Close,
-                text: "x".into(),
-                detail: String::new(),
-                on: false,
-                indent: 0.0,
-            });
-        }
         b.label(self.showing_text());
         let mut chips: Vec<_> = Display::ALL
             .into_iter()
@@ -1484,7 +1472,6 @@ impl Weights {
     fn name_of(&self, what: &What) -> String {
         match what {
             What::Header => "header".into(),
-            What::Close => "close".into(),
             What::Label => "label".into(),
             What::Display(d) => format!("display:{}", d.word()),
             What::Show(false) => "show:all".into(),
@@ -1526,7 +1513,6 @@ impl Weights {
             self.said.clear();
         }
         match what {
-            What::Close => self.close(ctx),
             What::Display(display) => {
                 self.display = display;
                 self.display_set = true;
@@ -2338,7 +2324,7 @@ impl Weights {
             let text_at = Vec2::new(r.min.x + 8.0 + item.indent, r.min.y + 4.0);
             match &item.what {
                 What::Header => {
-                    let text = font::fit(&item.text, r.width() - ROW - 12.0, 13.0);
+                    let text = font::fit(&item.text, r.width() - close::ROOM - 8.0, 13.0);
                     list.text(text_at, 13.0, HEADER, &text, LAYER + 2);
                 }
                 What::Label | What::Said => {
@@ -3063,6 +3049,8 @@ impl Tool for Weights {
         self.draw_nudge(&mut list);
         viewport.editor_overlay = list;
         viewport.claims.push(layout.panel);
+        let x = Closer::new(layout.panel, ROW + 2.0 * PAD, "weights.close", LAYER + 4);
+        viewport.closers.push(x.with_scene());
         ctx.session.mesh_panel_rect = Some(layout.panel);
         if self.brushing() {
             // A tap on the mesh is a dab; one off it still picks.
@@ -3336,7 +3324,7 @@ mod tests {
         assert_eq!(heat.colors[..3], colour(Display::Heatmap, 1.0));
         // The panel claims its place, so the view cube steps aside.
         assert_eq!(viewport.claims.len(), 1);
-        assert!(viewport.claims[0].contains(r.at("close")));
+        assert!(viewport.claims[0].contains(viewport.closers[0].at));
         assert!(r.command("weights.open.99").is_err());
     }
 
@@ -3870,7 +3858,7 @@ mod tests {
         assert!(r.session.heat.is_some());
         let viewport = r.frame();
         assert_eq!(viewport.tap_claims.len(), 1);
-        r.tap("close");
+        r.command("weights.close").unwrap();
         assert!(r.session.heat.is_none());
         assert!(r.says("open=none"));
         let viewport = r.frame();
@@ -3883,14 +3871,14 @@ mod tests {
     fn the_panel_moves_by_its_header_and_stays_in_the_pane() {
         let mut r = Rig::open();
         let from = r.at("header");
-        let close = r.at("close");
+        let close = r.frame().closers[0].at;
         assert!(r.drag(
             PointerDevice::Mouse,
             from,
             Vec2::new(from.x + 100.0, from.y + 50.0),
             1.0
         ));
-        let moved = r.at("close");
+        let moved = r.frame().closers[0].at;
         assert!((moved.x - close.x - 100.0).abs() < 0.01);
         assert!((moved.y - close.y - 50.0).abs() < 0.01);
         let from = r.at("header");

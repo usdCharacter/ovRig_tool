@@ -928,6 +928,9 @@ pub struct Session {
     /// Where the panel that has the mesh ([`Session::mesh_panel`]) was
     /// last drawn, which the next one to take the mesh may open over.
     pub mesh_panel_rect: Option<ovrig_types::Rect>,
+    /// The outliner is not down the right of the viewport: it was closed,
+    /// or has a window of its own.
+    pub outliner_away: bool,
     /// World points a tool wants the camera to frame when the viewport
     /// next draws, and the least they are taken to be across from their
     /// centre: what F frames while a tool has something of its own
@@ -998,6 +1001,7 @@ impl Session {
             picked_points: None,
             panels: Vec::new(),
             mesh_panel_rect: None,
+            outliner_away: false,
             frame_points: None,
             live_session: None,
             live: Live::default(),

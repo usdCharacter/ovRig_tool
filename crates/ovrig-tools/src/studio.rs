@@ -1322,7 +1322,6 @@ impl Studio {
                 }
             }
             StripEvent::Mirror(on) => self.set_mirror(ctx, on),
-            StripEvent::Done => self.close(ctx),
             StripEvent::NewShape => {
                 if let Some(mesh) = self.sculpt().map(|s| s.mesh) {
                     self.new_shape(ctx, mesh, &[], "");
@@ -2566,6 +2565,10 @@ impl Tool for Studio {
             look::draw_name(&mut list, stage.pane, at, joint.name(), joint.hue);
         }
         self.strip.draw(&mut list, &stage, &state);
+        let x = self
+            .strip
+            .closer(&stage, &state, "studio.close", layers::EDITOR + 8);
+        viewport.closers.push(x);
         let ruler = self.ruler_place(&stage).filter(|_| stage.stroke.is_none());
         if let (Some(place), Some(most), false) = (ruler, self.hold.kind.most(), self.menu) {
             let value = self.hold.value(self.hold.kind);
@@ -2619,7 +2622,6 @@ impl Tool for Studio {
             "scrub" => middle(parts.middle),
             "inbetween" => middle(strip::in_between_place(&stage, &state)?),
             "mirror" => middle(parts.mirror),
-            "done" => middle(parts.done),
             "value" => middle(self.ruler_place(&stage)?),
             _ => {
                 let name = what.strip_prefix("joint:")?;

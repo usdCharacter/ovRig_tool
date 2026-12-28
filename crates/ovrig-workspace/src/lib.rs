@@ -10,11 +10,11 @@
 
 use ovrig_core::{Command, Panel, PlaybackRate, SelectMode, Session, Transaction, WorkspaceId};
 use ovrig_input::{Gesture, TextInput};
-use ovrig_overlay::{MarkingMenu, MenuContent, MenuItem, MenuRow};
+use ovrig_overlay::{close::Back, Closer, MarkingMenu, MenuContent, MenuItem, MenuRow};
 use ovrig_scene::{AvarIds, Scene};
 use ovrig_timeline::{Lane, Timeline};
 use ovrig_tools::{catalogue, Brushed, Tool, ToolContext};
-use ovrig_types::{Error, PathId, PointerDevice, Result, Status, Vec2};
+use ovrig_types::{Error, PathId, PointerDevice, Rect, Result, Status, Vec2};
 use ovrig_viewport::{ViewState, Viewport, ViewportEvent};
 use std::collections::BTreeMap;
 
@@ -222,6 +222,26 @@ pub struct Host {
     leaving: Vec<&'static str>,
     /// The drags under way that a tool took, by what makes them.
     drags: Vec<(PointerDevice, &'static str)>,
+    /// The X of each panel on show, as last drawn.
+    closers: Vec<Closer>,
+    /// The parts of the pane the tools' panels had, as last drawn.
+    panels: Vec<(&'static str, Rect)>,
+    /// The panels that were closed and that only their rows in the menu
+    /// bring back: the workspace, the tool, and its row.
+    closed: Vec<(&'static str, &'static str, Back)>,
+    /// The X that is held, by what holds it, and whether that is still on
+    /// it.
+    held_x: Option<HeldX>,
+    /// Where a mouse or a pen last was, to light the X under it.
+    pointer: Option<Vec2>,
+}
+
+/// An X with a pointer down on it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct HeldX {
+    contact: (PointerDevice, u32),
+    at: Vec2,
+    on: bool,
 }
 
 impl Host {
@@ -247,6 +267,11 @@ impl Host {
             drawn: "",
             leaving: Vec::new(),
             drags: Vec::new(),
+            closers: Vec::new(),
+            panels: Vec::new(),
+            closed: Vec::new(),
+            held_x: None,
+            pointer: None,
         })
     }
 
@@ -321,10 +346,17 @@ impl Host {
     /// menu is about, each with the tools its type supports under it.
     pub fn menu_rows(&self, session: &Session) -> Vec<MenuRow> {
         let active = self.active(session);
+        // A panel that was closed is a row away.
+        let closed = self
+            .closed
+            .iter()
+            .filter(|(workspace, ..)| *workspace == active.id)
+            .map(|(_, _, back)| MenuRow::new(&back.command, &format!("Show {}", back.name)));
         self.tools
             .iter()
             .filter(|t| active.tools.contains(&t.info().id))
             .flat_map(|t| t.menu_rows(session))
+            .chain(closed)
             .collect()
     }
 
@@ -507,6 +539,20 @@ impl Host {
         view: &ViewState,
     ) -> Result<bool> {
         let active = self.active(session).clone();
+        if let Some(what) = id.strip_prefix("panel.close ") {
+            let Some(command) = self.close_command(what) else {
+                return Ok(false);
+            };
+            return self.command(&command, session, scene, view);
+        }
+        if let Some(tool) = id.strip_prefix("panel.show ") {
+            let mut closed = self.closed.iter().rev();
+            let Some((.., back)) = closed.find(|(of, t, _)| *of == active.id && *t == tool) else {
+                return Ok(false);
+            };
+            let command = back.command.to_string();
+            return self.command(&command, session, scene, view);
+        }
         let mut ctx = ToolContext {
             session,
             scene,
@@ -518,10 +564,131 @@ impl Host {
             .filter(|t| active.tools.contains(&t.info().id))
         {
             if tool.on_command(&mut ctx, id)? {
+                self.remember_closed(active.id, id);
                 return Ok(true);
             }
         }
         Ok(false)
+    }
+
+    /// The command of the X on a tool's panel: the last one drawn, or the
+    /// one named after the tool (`file text:close`).
+    fn close_command(&self, what: &str) -> Option<String> {
+        let (tool, name) = what.split_once(' ').unwrap_or((what, ""));
+        self.closers
+            .iter()
+            .rev()
+            .find(|x| x.tool == tool && (name.is_empty() || x.what == name))
+            .map(|x| x.command.to_string())
+    }
+
+    /// Notes a panel that the command `id` closed, for its row in the menu,
+    /// and forgets one it brought back.
+    fn remember_closed(&mut self, workspace: &'static str, id: &str) {
+        let before = self.closed.len();
+        self.closed
+            .retain(|(of, _, back)| *of != workspace || back.command != id);
+        if self.closed.len() < before {
+            return;
+        }
+        if let Some(n) = self.closers.iter().position(|x| x.command == id) {
+            // It is gone at once, not when it is next drawn.
+            let closer = self.closers.remove(n);
+            if let Some(back) = closer.back {
+                self.closed.push((workspace, closer.tool, back));
+            }
+        }
+    }
+
+    /// The X of each panel on show, as last drawn.
+    pub fn closers(&self) -> &[Closer] {
+        &self.closers
+    }
+
+    /// The parts of the pane each tool's panels had, as last drawn.
+    pub fn panels(&self) -> &[(&'static str, Rect)] {
+        &self.panels
+    }
+
+    /// The X under a pointer that a press there would be for: none under
+    /// a panel in front of it, or behind a modal one.
+    pub fn closer_at(&self, session: &Session, at: Vec2, device: PointerDevice) -> Option<&Closer> {
+        let active = self.active(session);
+        let rank = |id: &str| {
+            let tool = self.tools.iter().find(|t| t.info().id == id);
+            tool.map_or(0, |t| match (t.modal(), t.front()) {
+                (true, _) => 2,
+                (false, true) => 1,
+                (false, false) => 0,
+            })
+        };
+        let least = if self.modal(session) { 2 } else { 0 };
+        self.closers
+            .iter()
+            .filter(|x| active.tools.contains(&x.tool) && x.hit(at, device))
+            .filter(|x| {
+                let own = rank(x.tool);
+                let over = |(tool, part): &(&'static str, Rect)| {
+                    *tool != x.tool && rank(tool) > own && part.contains(at)
+                };
+                let above = |y: &Closer| {
+                    y.tool != x.tool
+                        && (rank(y.tool), y.layer) > (own, x.layer)
+                        && y.panel.contains(at)
+                };
+                own >= least && !self.panels.iter().any(over) && !self.closers.iter().any(above)
+            })
+            // Drawn last is drawn on top.
+            .max_by_key(|x| rank(x.tool))
+    }
+
+    /// A pointer is at `at`, not down: the X under it is brighter. A finger
+    /// is nowhere until it is down.
+    pub fn point(&mut self, at: Vec2, device: PointerDevice) {
+        self.pointer = (device != PointerDevice::Touch).then_some(at);
+    }
+
+    /// Takes a press on an X. Returns whether it was on one.
+    pub fn press_closer(
+        &mut self,
+        session: &Session,
+        at: Vec2,
+        contact: (PointerDevice, u32),
+    ) -> bool {
+        let Some(x) = self.closer_at(session, at, contact.0).map(|x| x.at) else {
+            return false;
+        };
+        self.held_x = Some(HeldX {
+            contact,
+            at: x,
+            on: true,
+        });
+        true
+    }
+
+    /// Whether this contact holds an X.
+    pub fn holds_closer(&self, contact: (PointerDevice, u32)) -> bool {
+        self.held_x.is_some_and(|held| held.contact == contact)
+    }
+
+    /// The contact that holds an X has moved.
+    pub fn carry_closer(&mut self, at: Vec2) {
+        let Some(held) = &mut self.held_x else {
+            return;
+        };
+        let x = self.closers.iter().find(|x| x.at == held.at);
+        held.on = x.is_some_and(|x| x.hit(at, held.contact.0));
+    }
+
+    /// The contact that holds an X is up, or was taken away. Returns what
+    /// closes the panel, when it was let go on the X.
+    pub fn release_closer(&mut self, at: Vec2, cancelled: bool) -> Option<Closer> {
+        self.carry_closer(at);
+        let held = self.held_x.take()?;
+        self.closers
+            .iter()
+            .find(|x| x.at == held.at && held.on && !cancelled)
+            .cloned()
     }
 
     /// Takes back a stroke in progress, if a tool has one, and otherwise the
@@ -952,8 +1119,16 @@ impl Host {
         Ok(())
     }
 
-    /// A tool's line on its own state ([`Tool::describe`]), by its id.
+    /// A tool's line on its own state ([`Tool::describe`]), by its id. Of
+    /// `panels` it is the X of each panel on show: `weights/close`.
     pub fn describe(&self, id: &str) -> Option<String> {
+        if id == "panels" {
+            let each = self
+                .closers
+                .iter()
+                .map(|x| format!("{}/{}", x.tool, x.what));
+            return Some(each.collect::<Vec<_>>().join(" "));
+        }
         self.tools
             .iter()
             .find(|t| t.info().id == id)
@@ -968,6 +1143,14 @@ impl Host {
         pane: ovrig_types::Rect,
         what: &str,
     ) -> Option<ovrig_types::Vec2> {
+        if let Some(x) = self
+            .closers
+            .iter()
+            .rev()
+            .find(|x| x.tool == id && x.what == what)
+        {
+            return Some(x.at);
+        }
         self.tools
             .iter_mut()
             .find(|t| t.info().id == id)
@@ -1152,9 +1335,11 @@ impl Host {
         let active = self.active(session).clone();
         viewport.dim_scene = 0.0;
         viewport.claims.clear();
+        viewport.closers.clear();
         viewport.tap_claims.clear();
         viewport.middle_claim = false;
         session.notice = None;
+        self.panels.clear();
         let view = viewport.view().clone();
         let mut ctx = ToolContext {
             session,
@@ -1181,10 +1366,29 @@ impl Host {
             .iter_mut()
             .filter(|t| active.tools.contains(&t.info().id))
         {
-            if !aside(tool.as_ref(), ctx.session) {
-                tool.draw(&mut ctx, viewport)?;
+            if aside(tool.as_ref(), ctx.session) {
+                continue;
             }
+            let (claims, closers) = (viewport.claims.len(), viewport.closers.len());
+            tool.draw(&mut ctx, viewport)?;
+            let id = tool.info().id;
+            for closer in &mut viewport.closers[closers..] {
+                closer.tool = id;
+                let held = self.held_x.filter(|held| held.at == closer.at);
+                let hot = self
+                    .pointer
+                    .is_some_and(|at| closer.hit(at, PointerDevice::Mouse));
+                let pressed = held.is_some_and(|held| held.on);
+                closer.draw(&mut viewport.editor_overlay, hot, pressed);
+            }
+            let panels = viewport.claims.get(claims..).unwrap_or_default();
+            self.panels.extend(panels.iter().map(|part| (id, *part)));
         }
+        self.closers.clone_from(&viewport.closers);
+        // One that came back another way needs no row.
+        let closers = &self.closers;
+        self.closed
+            .retain(|(_, _, back)| !closers.iter().any(|x| x.command == back.command));
         ctx.session.panels.clone_from(&viewport.claims);
         Ok(())
     }

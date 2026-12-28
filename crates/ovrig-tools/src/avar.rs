@@ -26,7 +26,7 @@
 use crate::{munge, Tool, ToolContext, ToolInfo};
 use ovrig_core::{Command, Session, Transaction};
 use ovrig_input::{Gesture, TextInput};
-use ovrig_overlay::{layers, theme, MenuItem, TextField, TextOutcome};
+use ovrig_overlay::{close, layers, theme, Closer, MenuItem, TextField, TextOutcome};
 use ovrig_scene::Scene;
 use ovrig_types::draw::DrawList;
 use ovrig_types::math;
@@ -46,6 +46,8 @@ pub const INFO: ToolInfo = ToolInfo {
 };
 
 const ROW: f32 = 22.0;
+/// The line with the control's name, over the rows.
+const HEAD: f32 = 26.0;
 const WIDTH: f32 = 300.0;
 const NAME_WIDTH: f32 = 102.0;
 const VALUE_WIDTH: f32 = 70.0;
@@ -86,7 +88,9 @@ pub fn takes_edits(channel: &Channel) -> bool {
 
 /// The rows that fit in the pane.
 fn room(pane: Rect) -> usize {
-    ((pane.height() - 2.0 * MARGIN) / ROW).floor().max(1.0) as usize
+    ((pane.height() - 2.0 * MARGIN - HEAD) / ROW)
+        .floor()
+        .max(1.0) as usize
 }
 
 /// Where the HUD sits: beside `anchor`, the lead control on screen, and
@@ -99,7 +103,7 @@ pub fn panel_rect(pane: Rect, anchor: Option<Vec2>, rows: usize) -> Rect {
 
 /// [`panel_rect`] moved by `offset`, still inside the pane.
 pub fn placed(pane: Rect, anchor: Option<Vec2>, rows: usize, offset: Vec2) -> Rect {
-    let height = rows as f32 * ROW + 8.0;
+    let height = HEAD + rows as f32 * ROW + 4.0;
     let (x, y) = match anchor {
         Some(p) if pane.contains(p) => {
             let right = p.x + GAP;
@@ -130,7 +134,7 @@ pub fn placed(pane: Rect, anchor: Option<Vec2>, rows: usize, offset: Vec2) -> Re
 /// The HUD with its corner at `at`, a place on screen, still inside the
 /// pane.
 pub fn pinned_rect(pane: Rect, at: Vec2, rows: usize) -> Rect {
-    let height = rows as f32 * ROW + 8.0;
+    let height = HEAD + rows as f32 * ROW + 4.0;
     let x =
         at.x.min(pane.max.x - MARGIN - WIDTH)
             .max(pane.min.x + MARGIN);
@@ -153,7 +157,7 @@ pub fn pin_rect(panel: Rect) -> Rect {
 fn row_rect(panel: Rect, n: usize) -> Rect {
     Rect::from_xywh(
         panel.min.x,
-        panel.min.y + 4.0 + n as f32 * ROW,
+        panel.min.y + HEAD + n as f32 * ROW,
         panel.width(),
         ROW,
     )
@@ -334,6 +338,8 @@ struct Typing {
 #[derive(Default)]
 pub struct AvarHud {
     prim: Option<PathId>,
+    /// The control's name.
+    name: String,
     channels: Vec<Channel>,
     hidden: bool,
     scrub: Option<Scrub>,
@@ -359,6 +365,10 @@ impl AvarHud {
             self.scrub = None;
             self.typing = None;
             self.prim = lead;
+            let path = lead.and_then(|prim| scene.path_text(prim).ok());
+            self.name = path
+                .and_then(|path| path.rsplit('/').next().map(String::from))
+                .unwrap_or_default();
         }
         self.channels = match lead {
             Some(prim) => scene.channels(prim),
@@ -583,6 +593,9 @@ impl AvarHud {
 
     fn draw_rows(&self, list: &mut DrawList, scene: &dyn Scene, panel: Rect, rows: usize) {
         list.rect(panel, 8.0, theme::PANEL, theme::NONE, LAYER);
+        let name = font::fit(&self.name, panel.width() - 8.0 - close::ROOM, 13.0);
+        let at = Vec2::new(panel.min.x + 8.0, panel.min.y + 6.0);
+        list.text(at, 13.0, DIM, &name, LAYER + 1);
         for (n, channel) in self.channels.iter().take(rows).enumerate() {
             let row = row_rect(panel, n);
             let y = row.min.y + 4.0;
@@ -827,6 +840,8 @@ impl Tool for AvarHud {
         self.draw_pin(&mut list, pin_rect(panel));
         viewport.claims.push(panel);
         viewport.claims.push(pin_rect(panel));
+        let x = Closer::new(panel, HEAD, "avar.toggle", LAYER + 2);
+        viewport.closers.push(x.shown_by("avars"));
         if let Some(typing) = &self.typing {
             let layout = typing
                 .field

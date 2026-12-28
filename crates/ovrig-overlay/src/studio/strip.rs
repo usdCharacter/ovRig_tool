@@ -3,7 +3,8 @@
 //! Sculpting, it names the shape, shows how much of it is on, and has the
 //! way from rest to its pose to scrub along, with a diamond for each of its
 //! samples. Painting weights, it names the joint and has a ball that moves
-//! it. Mirror and Done end both.
+//! it. Mirror ends both; the X on its corner puts the brush away
+//! ([`Strip::closer`]).
 //!
 //! A touch belongs to what the strip was about when it landed: a tool that
 //! moves on to another shape or joint meanwhile drops them first
@@ -12,15 +13,15 @@
 use super::{go, middle, moved, pen, Answer, Change, Hand, Hold, Presence, Stage};
 use super::{Contact, Touch, BODY, DARK};
 use crate::ink::{faded, Ink, DIM, GOING, SOFT, WELL};
-use crate::{theme, Icon, Spring};
+use crate::{theme, Closer, Icon, Spring};
 use ovrig_types::draw::DrawList;
 use ovrig_types::{font, Rect, Rgba, Vec2};
 use std::f32::consts::PI;
 
 /// How wide the strip is for a shape, where the pane has room.
-pub const SHAPE_WIDTH: f32 = 572.0;
+pub const SHAPE_WIDTH: f32 = 510.0;
 /// How wide it is for a joint.
-pub const JOINT_WIDTH: f32 = 584.0;
+pub const JOINT_WIDTH: f32 = 522.0;
 /// How tall it is.
 pub const HEIGHT: f32 = 64.0;
 /// From the pane's edge by the free hand, clear of the bead.
@@ -174,8 +175,6 @@ pub enum StripEvent {
     Lock(bool),
     /// Draw on both sides, or on one.
     Mirror(bool),
-    /// Put the brush away.
-    Done,
 }
 
 /// What of the strip is touched.
@@ -199,8 +198,6 @@ pub enum StripPart {
     Lock,
     /// Both sides.
     Mirror,
-    /// Put away.
-    Done,
     /// Nothing in particular: the strip keeps the touch from the scene.
     Body,
 }
@@ -218,8 +215,6 @@ pub struct StripPlaces {
     pub view: Option<(Rect, Rect)>,
     /// Both sides.
     pub mirror: Rect,
-    /// Put away.
-    pub done: Rect,
 }
 
 /// Where a strip `width` wide is on a stage, at rest: no wider than the
@@ -256,11 +251,11 @@ pub fn places(stage: &Stage, subject: &Subject<'_>) -> StripPlaces {
                 SHAPE_WIDTH,
                 200.0,
                 232.0,
-                2.0,
+                1.0,
                 42.0 + words(s.name).max(least),
             )
         }
-        Subject::Joint(j) => (JOINT_WIDTH, 194.0, 116.0, 4.0, 36.0 + words(j.name)),
+        Subject::Joint(j) => (JOINT_WIDTH, 194.0, 116.0, 3.0, 36.0 + words(j.name)),
     };
     // The strip is as long as the name asks for, within reason.
     let more = (said.min(NAME_MOST) - name).max(0.0);
@@ -291,7 +286,6 @@ pub fn places(stage: &Stage, subject: &Subject<'_>) -> StripPlaces {
         middle,
         view,
         mirror: next(cell),
-        done: next(cell),
     }
 }
 
@@ -379,9 +373,6 @@ impl Strip {
         let column = |r: Rect| at.x >= r.min.x - GAP * 0.5 && at.x <= r.max.x + GAP * 0.5;
         if column(places.mirror) {
             return Some(StripPart::Mirror);
-        }
-        if column(places.done) {
-            return Some(StripPart::Done);
         }
         Some(match &state.subject {
             Subject::Shape(shape) => match (column(places.name), column(places.middle)) {
@@ -538,7 +529,6 @@ impl Strip {
             }),
             (StripPart::Lock, Subject::Joint(joint)) => StripEvent::Lock(!joint.locked),
             (StripPart::Mirror, _) => StripEvent::Mirror(!state.mirror),
-            (StripPart::Done, _) => StripEvent::Done,
             _ => return Answer::Took,
         };
         Answer::Did(event)
@@ -556,7 +546,6 @@ impl Strip {
             StripPart::View => places.view.map(|(view, _)| view),
             StripPart::Lock => places.view.map(|(_, lock)| lock),
             StripPart::Mirror => Some(places.mirror),
-            StripPart::Done => Some(places.done),
             StripPart::Body => Some(places.strip),
         }
     }
@@ -638,15 +627,37 @@ impl Strip {
         }
     }
 
-    /// Draws the strip and what floats over it.
-    pub fn draw(&self, list: &mut DrawList, stage: &Stage, state: &StripState<'_>) {
+    /// How solid the strip is now, and how far under its place.
+    fn stands(&self) -> (f32, f32) {
         let alpha = self.presence.alpha() * (1.0 - self.dip.at).clamp(0.0, 1.0);
-        if alpha < 0.01 {
-            return;
-        }
         let down = (1.0 - self.presence.shown.at) * 90.0
             + self.presence.aside.at.max(0.0) * 8.0
             + self.dip.at * 40.0;
+        (alpha, down)
+    }
+
+    /// The X on the strip's corner, which runs `command`.
+    pub fn closer(
+        &self,
+        stage: &Stage,
+        state: &StripState<'_>,
+        command: &'static str,
+        layer: u32,
+    ) -> Closer {
+        let (alpha, down) = self.stands();
+        let r = places(stage, &state.subject).strip;
+        let r = Rect::from_xywh(r.min.x, r.min.y + down, r.width(), r.height());
+        let mut closer = Closer::bead(r, command, layer);
+        closer.alpha = alpha;
+        closer
+    }
+
+    /// Draws the strip and what floats over it.
+    pub fn draw(&self, list: &mut DrawList, stage: &Stage, state: &StripState<'_>) {
+        let (alpha, down) = self.stands();
+        if alpha < 0.01 {
+            return;
+        }
         let lower = |r: Rect| Rect::from_xywh(r.min.x, r.min.y + down, r.width(), r.height());
         let at = places(stage, &state.subject);
         let mut pen = pen(list, alpha);
@@ -699,8 +710,6 @@ impl Strip {
         let word = if state.mirror { "Both sides" } else { "Mirror" };
         let look = (Icon::Mirror, word, state.mirror);
         self.draw_cell(&mut pen, lower(at.mirror), StripPart::Mirror, look);
-        let look = (Icon::Cross, "Done", false);
-        self.draw_cell(&mut pen, lower(at.done), StripPart::Done, look);
         if stage.stroke.is_none() {
             if let Some(plus) = in_between_place(stage, state) {
                 self.draw_in_between(&mut pen, lower(plus), lower(at.middle), state);
@@ -1112,7 +1121,7 @@ mod tests {
                 let at = places(&stage, &state.subject);
                 let pane = stage.pane;
                 assert!(at.strip.min.x >= pane.min.x && at.strip.max.x <= pane.max.x);
-                assert!(at.done.max.x <= at.strip.max.x, "{at:?}");
+                assert!(at.mirror.max.x <= at.strip.max.x, "{at:?}");
                 let pucks = pane.max.x - PUCKS;
                 assert!(at.strip.max.x <= pucks || at.strip.max.y <= pane.max.y - 48.0);
                 let mut found: Vec<(StripPart, [f32; 4])> = Vec::new();
@@ -1133,7 +1142,7 @@ mod tests {
                         }
                     }
                 }
-                let parts = if at.view.is_some() { 6 } else { 5 };
+                let parts = if at.view.is_some() { 5 } else { 4 };
                 found.retain(|(part, _)| *part != StripPart::Body);
                 assert_eq!(found.len(), parts, "{found:?}");
                 for (part, b) in found {
@@ -1152,7 +1161,6 @@ mod tests {
                 (view, StripEvent::View(View::All)),
                 (lock, StripEvent::Lock(true)),
                 (at.mirror, StripEvent::Mirror(true)),
-                (at.done, StripEvent::Done),
             ] {
                 assert_eq!(tap(&stage, &joint(), middle(place)), Some(event));
                 let mut strip = arrived(&stage, &joint());
@@ -1423,7 +1431,7 @@ mod tests {
                         }
                     };
                     let place = places(&stage, &state.subject);
-                    assert!(place.done.max.x <= place.strip.max.x + 0.1);
+                    assert!(place.mirror.max.x <= place.strip.max.x + 0.1);
                     if stage.pane.width() >= 900.0 {
                         let room = place.name.width() - from - 2.0;
                         assert_eq!(font::fit_name(name, room, 15.0), name);

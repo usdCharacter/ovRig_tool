@@ -13,6 +13,7 @@ use std::f32::consts::{PI, TAU};
 
 pub use ovrig_types::draw::{DrawList, Prim, PrimKind};
 
+pub mod close;
 pub mod code;
 pub mod feel;
 pub mod grip;
@@ -22,6 +23,7 @@ pub mod spring;
 pub mod studio;
 pub mod text;
 pub mod usda;
+pub use close::Closer;
 pub use icons::Icon;
 pub use spring::Spring;
 pub use text::{FieldHit, TextField, TextFieldLayout, TextOutcome};

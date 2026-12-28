@@ -29,7 +29,7 @@ use crate::profiler::ms_text;
 use crate::{picker, Tool, ToolContext, ToolInfo};
 use ovrig_core::Session;
 use ovrig_input::{Gesture, TextInput};
-use ovrig_overlay::{layers, theme, FieldHit, MenuItem, TextField, TextOutcome};
+use ovrig_overlay::{close, layers, theme, Closer, FieldHit, MenuItem, TextField, TextOutcome};
 use ovrig_scene::Scene;
 use ovrig_types::draw::DrawList;
 use ovrig_types::{font, ExecKind, ExecOp, PathId, Rect, Result, Rgba, Vec2};
@@ -571,7 +571,7 @@ impl ExecStack {
         let panel = self.panel(pane);
         list.rect(panel, 6.0, theme::PANEL, theme::LINE, LAYER);
         let at = Vec2::new(panel.min.x + 8.0, panel.min.y + 4.0);
-        let summary = font::fit(&self.summary(), WIDTH - 16.0, 12.0);
+        let summary = font::fit(&self.summary(), WIDTH - 8.0 - close::ROOM, 12.0);
         list.text(at, 12.0, DIM, &summary, LAYER + 2);
         self.draw_bar(list, pane);
         let top = self.list_top(pane);
@@ -699,6 +699,13 @@ impl Tool for ExecStack {
         let Some(rest) = command.strip_prefix("exec_stack.") else {
             return Ok(false);
         };
+        // Closing it needs nothing of the scene.
+        if rest == "toggle" && self.shown {
+            self.shown = false;
+            self.field = None;
+            self.drag = None;
+            return Ok(true);
+        }
         self.refresh(ctx.scene, ctx.session);
         if let Some(word) = rest.strip_prefix("show.") {
             let Some(group) = Group::from_word(word) else {
@@ -709,11 +716,7 @@ impl Tool for ExecStack {
             return Ok(true);
         }
         match rest {
-            "toggle" => {
-                self.shown = !self.shown;
-                self.field = None;
-                self.drag = None;
-            }
+            "toggle" => self.shown = true,
             "find" => {
                 self.shown = true;
                 self.open_find();
@@ -820,7 +823,10 @@ impl Tool for ExecStack {
         self.clamp_top();
         let pane = ctx.view.rect;
         self.draw_panel(&mut viewport.editor_overlay, pane);
-        viewport.claims.push(self.panel(pane));
+        let panel = self.panel(pane);
+        viewport.claims.push(panel);
+        let x = Closer::new(panel, ROW, "exec_stack.toggle", LAYER + 4);
+        viewport.closers.push(x.shown_by("exec stack"));
         Ok(())
     }
 
