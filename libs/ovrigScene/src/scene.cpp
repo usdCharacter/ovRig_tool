@@ -1445,6 +1445,9 @@ struct ovrig_scene : public TfWeakBase {
 
     // Edits of anything but a mesh's numbers (IsMeshNumbers).
     uint64_t layoutEdits = 1;
+    // Of the mesh last asked about, and layoutEdits as of when it was read.
+    rigExec::RigExecShapeWiring shapeWiring;
+    uint64_t shapeWiringEdits = 0;
 
     // Whether a change is of the numbers a mover has for each of a mesh's
     // points and no more: its joint weights, a painted weight, a shape's
@@ -2494,6 +2497,16 @@ struct ovrig_scene : public TfWeakBase {
             }
         }
         return all;
+    }
+
+    const rigExec::RigExecShapeWiring &ShapeWiring(const SdfPath &rig,
+                                                   const SdfPath &mesh)
+    {
+        if (shapeWiringEdits != layoutEdits || shapeWiring.mesh != mesh) {
+            shapeWiring = rigExec::RigExecReadShapeWiring(stage, rig, mesh);
+            shapeWiringEdits = layoutEdits;
+        }
+        return shapeWiring;
     }
 
     // Every active mover whose rigExec:moves targets a points property,
@@ -7073,6 +7086,12 @@ ovrig_scene_wires_stamp(ovrig_scene_t *scene, uint64_t *out_stamp)
         return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_scene_wires_stamp: null");
     }
     *out_stamp = scene->wireEdits;
+    if (scene->guideLinesEdits == scene->wireEdits &&
+        scene->guides.Varies()) {
+        // Another at every time.
+        *out_stamp = *out_stamp * 1099511628211u +
+                     std::hash<double>{}(scene->time);
+    }
     return OVRIG_OK;
 }
 
@@ -7998,7 +8017,17 @@ ovrig_scene_deformers(ovrig_scene_t *scene, ovrig_deformer_t *out_deformers,
                     out_deformers);
         return OVRIG_OK;
     };
-    if (!scene->deformersStale && scene->deformersTime == scene->time) {
+    if (!scene->deformersStale) {
+        if (scene->deformersTime != scene->time) {
+            // Of another time, and only what is on can be another.
+            for (ovrig_deformer_t &one : scene->deformers) {
+                SdfPath mover;
+                scene->Path(one.mover, &mover);
+                one.enabled = DeformerEnabled(
+                    scene->stage->GetPrimAtPath(mover), scene->time);
+            }
+            scene->deformersTime = scene->time;
+        }
         if (scene->deformersRigs != scene->CompiledRigs()) {
             // Compiled again, and only their order can be another.
             const std::map<SdfPath, int> ordinals = scene->MoverOrdinals();
@@ -8164,7 +8193,7 @@ ovrig_scene_guide_lines(ovrig_scene_t *scene, ovrig_guide_line_t *out_lines,
         scene->guidesStale = false;
     }
     if (scene->guideLinesEdits != scene->wireEdits ||
-        scene->guideLinesTime != scene->time) {
+        (scene->guides.Varies() && scene->guideLinesTime != scene->time)) {
         scene->guides.Lines(UsdTimeCode(scene->time), &scene->guideLines);
         scene->guideLinesEdits = scene->wireEdits;
         scene->guideLinesTime = scene->time;
@@ -9388,7 +9417,8 @@ FiringOn(ovrig_scene &scene, const SdfPath &mesh, std::vector<int> points,
         }
         try {
             *out = rigExec::RigExecListFiringShapes(
-                scene.stage, rig.path, mesh, reader->GetPose(),
+                scene.stage, scene.ShapeWiring(rig.path, mesh),
+                reader->GetPose(),
                 {UsdTimeCode(scene.time), rig.standing}, points);
         } catch (const std::exception &error) {
             return Fail(OVRIG_UNAVAILABLE, error.what());
@@ -10915,6 +10945,8 @@ ovrig_scene_shapes(ovrig_scene_t *scene, ovrig_path_id_t mover,
     const ovrig_scene::ShapeMover *list = nullptr;
     try {
         list = &ShapesOf(*scene, path);
+        // Who looks at a mesh's shapes asks next which are on.
+        scene->ShapeWiring(list->rig, list->mesh);
     } catch (const std::exception &error) {
         return Fail(OVRIG_INVALID_ARGUMENT,
                     std::string(call) + ": " + error.what());

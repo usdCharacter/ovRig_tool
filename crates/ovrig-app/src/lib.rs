@@ -16,7 +16,7 @@ use ovrig_render::{raster, Backend, Image, NativeWindow, PresentApi, PresentOpti
 use ovrig_scene::{Away, Landed, Left, Memo, NullScene, Recording, Scene, TakenBack};
 use ovrig_timeline::Timeline;
 use ovrig_tools::Brushed;
-use ovrig_types::{Change, Error, PointerPhase, PointerSample, Rect, Result, Status};
+use ovrig_types::{Change, Error, PointerPhase, PointerSample, PosePacket, Rect, Result, Status};
 use ovrig_viewport::Viewport;
 use ovrig_workspace::Host;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -202,6 +202,26 @@ struct Flying {
     left: Arc<Mutex<Left>>,
     /// Whether the stand-in has answers, so frames go on being drawn.
     recalls: bool,
+}
+
+/// What a scene that is away has of where it came from.
+struct Home {
+    wanted: Arc<AtomicBool>,
+    left: Arc<Mutex<Left>>,
+}
+
+impl Home {
+    /// Whether it is wanted back.
+    fn calls(&self) -> bool {
+        self.wanted.load(Ordering::Relaxed)
+    }
+
+    /// Has a pose shown before it is back.
+    fn show(&self, pose: PosePacket) {
+        if let Ok(mut left) = self.left.lock() {
+            left.pose = Some(pose);
+        }
+    }
 }
 
 /// Opens the stage in a file. A test puts a stand-in here.
@@ -613,14 +633,17 @@ impl App {
         &mut self,
         name: &str,
         memo: Option<Memo>,
-        work: impl FnOnce(&mut dyn Scene, &dyn Fn() -> bool) -> Errand + Send + 'static,
+        work: impl FnOnce(&mut dyn Scene, &Home) -> Errand + Send + 'static,
     ) -> Result<()> {
         self.authored = self.authored_here();
         let recalls = memo.is_some();
         let away = Away::recalling(self.scene.time_range(), memo.unwrap_or_default());
         let left = away.left();
         let wanted = Arc::new(AtomicBool::new(false));
-        let stop = wanted.clone();
+        let home = Home {
+            wanted: wanted.clone(),
+            left: left.clone(),
+        };
         let restages = self.viewport.restages();
         let stage_due = self.viewport.wants_stage();
         let lag = self.lag;
@@ -632,7 +655,7 @@ impl App {
                 scene.pump_live();
                 std::thread::sleep(lag);
                 let before = scene.authored();
-                let errand = work(scene.as_mut(), &|| stop.load(Ordering::Relaxed));
+                let errand = work(scene.as_mut(), &home);
                 let authored = scene.authored() - before;
                 let changes = scene.poll_changes();
                 let usda = restages
@@ -667,7 +690,7 @@ impl App {
         }
         let mut commits = std::mem::take(&mut self.session.outbox);
         self.session.turning_back = commits.iter().any(|commit| commit.step.turns_back());
-        self.send("ovrig-commit", memo, move |scene, stop| {
+        self.send("ovrig-commit", memo, move |scene, home| {
             let taken_back = compiled.then(|| scene.compiled()).flatten();
             for _ in 0..taken_back.as_ref().map_or(0, |back| back.steps) {
                 // An undo asked for since was of what is gone already.
@@ -676,7 +699,12 @@ impl App {
                 }
             }
             Errand {
-                landed: ovrig_scene::land(scene, commits, stop),
+                landed: ovrig_scene::land(
+                    scene,
+                    commits,
+                    &|| home.calls(),
+                    Some(&|pose| home.show(pose)),
+                ),
                 compiled,
                 taken_back,
                 ..Errand::default()
@@ -718,8 +746,8 @@ impl App {
         if self.away() || !self.warms() {
             return Ok(());
         }
-        self.send("ovrig-warm", memo, |scene, stop| {
-            while scene.warm_due() && !stop() {
+        self.send("ovrig-warm", memo, |scene, home| {
+            while scene.warm_due() && !home.calls() {
                 scene.prepare_warm();
             }
             Errand::default()
@@ -1013,12 +1041,24 @@ impl App {
         self.commits.refused += 1;
     }
 
+    /// Shows the pose the scene has made of its commits while it is away
+    /// with them.
+    fn show_early(&mut self) -> Result<()> {
+        let left = self.flight.as_ref().map(|f| f.left.clone());
+        let pose = left.and_then(|left| left.lock().ok()?.pose.take());
+        pose.map_or(Ok(()), |pose| self.viewport.posed(pose))
+    }
+
     /// Does on the scene what was asked of its stand-in, and has what was
     /// drawn without an answer ask again.
     fn catch_up(&mut self, left: &Mutex<Left>) {
         let Ok(mut left) = left.lock() else {
             return;
         };
+        if let Some(pose) = left.pose.take() {
+            let shown = self.viewport.posed(pose);
+            self.declined(shown);
+        }
         if let Some((values, key_time)) = left.overrides.take() {
             let shown = self.scene.set_overrides_keyed(&values, key_time);
             self.declined(shown.or_else(|e| match e.status {
@@ -2461,6 +2501,7 @@ impl App {
     /// the scene last said.
     fn still(&mut self, now: f64) -> Result<()> {
         self.commits.held_frames += 1;
+        self.show_early()?;
         let viewport = &self.viewport;
         let gestures = self.recognizer.tick(now, |at| !viewport.claimed_at(at));
         self.route(gestures)?;

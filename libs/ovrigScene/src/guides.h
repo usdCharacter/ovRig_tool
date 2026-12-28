@@ -34,7 +34,12 @@ public:
 
     // The lines of the controls visible at a time, coloured for it, and
     // the points they index (control-local).
-    void Lines(UsdTimeCode time, std::vector<GuideLine> *lines) const;
+    void Lines(UsdTimeCode time, std::vector<GuideLine> *lines);
+    // Whether the lines last asked for may be others at another time.
+    bool Varies() const
+    {
+        return _varies;
+    }
     const std::vector<GfVec3f> &Points() const
     {
         return _points;
@@ -49,6 +54,7 @@ private:
     std::vector<Control> _controls;
     std::vector<GuideLine> _lines;
     std::vector<GfVec3f> _points;
+    bool _varies = false;
 };
 
 } // namespace ovrig

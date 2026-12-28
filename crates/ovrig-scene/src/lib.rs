@@ -204,6 +204,10 @@ pub trait Scene {
     /// [`Scene::settle`] only write to the stage: that evaluates the rigs
     /// with all of them at once.
     fn evaluate_later(&mut self) {}
+    /// Begins the compile the edits since [`Scene::evaluate_later`] need, if
+    /// they do. [`Scene::settle`] does so itself: this is for who wants the
+    /// pose before what that reads.
+    fn compile(&mut self) {}
     /// Whether a rig is being compiled again after an edit, on a thread of
     /// its own that the last [`Scene::settle`] began. The scene can be used
     /// meanwhile and waits for nothing: it lists the stage as it is now, has
@@ -1228,7 +1232,16 @@ pub struct TakenBack {
 /// Applies commits in order and settles the scene after them, for as long as
 /// nothing wants it back (`stop`). One that fails does not stop the rest. The
 /// scene may still be compiling after it ([`Scene::compiling`]).
-pub fn land(scene: &mut dyn Scene, commits: Vec<Commit>, stop: &dyn Fn() -> bool) -> Vec<Landed> {
+///
+/// The pose they make goes to `shown` as soon as it is there, before the
+/// scene reads all else that they changed. Without it the scene keeps it for
+/// who asks next.
+pub fn land(
+    scene: &mut dyn Scene,
+    commits: Vec<Commit>,
+    stop: &dyn Fn() -> bool,
+    shown: Option<&dyn Fn(PosePacket)>,
+) -> Vec<Landed> {
     scene.evaluate_later();
     let mut landed: Vec<Landed> = commits
         .into_iter()
@@ -1268,6 +1281,12 @@ pub fn land(scene: &mut dyn Scene, commits: Vec<Commit>, stop: &dyn Fn() -> bool
             }
         })
         .collect();
+    if let Some(shown) = shown {
+        scene.compile();
+        if !scene.compiling() {
+            scene.take_pose().into_iter().for_each(shown);
+        }
+    }
     scene.settle(stop);
     if !scene.compiling() {
         if let Some(back) = scene.compiled() {
@@ -1331,7 +1350,7 @@ pub fn answer_text_here(scene: &mut dyn Scene, session: &mut Session) {
 /// tools run without the app, which lands them on a thread of their own.
 pub fn land_here(scene: &mut dyn Scene, session: &mut Session) -> Result<()> {
     let mut first = Ok(());
-    let mut all = land(scene, std::mem::take(&mut session.outbox), &|| false);
+    let mut all = land(scene, std::mem::take(&mut session.outbox), &|| false, None);
     if scene.compiling() {
         if let Some(back) = scene.compiled() {
             refuse(&mut all, &back);
@@ -3570,6 +3589,10 @@ impl Scene for NullScene {
     }
 
     fn settle(&mut self, _stop: &dyn Fn() -> bool) {
+        self.compile();
+    }
+
+    fn compile(&mut self) {
         let wrote = |since| since < self.writes;
         self.compiling |= self.evaluates_later.take().is_some_and(wrote) && self.compiles.is_some();
     }
@@ -7411,6 +7434,42 @@ mod tests {
             .touch_cast(math::add(moved, [0.0, 5.0, 0.0]), [0.0, -1.0, 0.0])
             .unwrap();
         assert_eq!(hit.region, region);
+    }
+
+    #[test]
+    fn the_pose_of_a_commit_is_shown_first_unless_the_rig_compiles() {
+        let mut scene = NullScene::new();
+        let tx = scene.path_id("/Rig/Arm_L/hand_ctl.avars:tx").unwrap();
+        let edit = |to: f64| {
+            vec![Commit {
+                step: Step::Edit,
+                transaction: Transaction {
+                    label: "Move".into(),
+                    commands: vec![Command::SetValues {
+                        attribute: tx,
+                        time: f64::NAN,
+                        values: vec![to],
+                    }],
+                },
+                release: false,
+            }]
+        };
+        scene.take_pose();
+        let shown = std::cell::RefCell::new(Vec::new());
+        let show = |pose: PosePacket| shown.borrow_mut().push(pose);
+
+        // Kept for who asks next, or shown and not said again.
+        land(&mut scene, edit(1.0), &|| false, None);
+        assert!(scene.take_pose().is_some());
+        land(&mut scene, edit(2.0), &|| false, Some(&show));
+        assert_eq!(shown.borrow().len(), 1);
+        assert!(scene.take_pose().is_none());
+
+        // A rig that compiles has no pose of the edit yet.
+        scene.compiles = Some(Arc::new(AtomicBool::new(false)));
+        land(&mut scene, edit(3.0), &|| false, Some(&show));
+        assert!(scene.compiling());
+        assert_eq!(shown.borrow().len(), 1);
     }
 
     #[test]
