@@ -57,9 +57,10 @@ wait 4
 expect tool studio mode=points points=0
 command studio.size 40
 hand pen 0.5
-press 0.545 0.22
 wait 2
 lap
+press 0.545 0.22
+wait 1
 move 0.548 0.23
 move 0.551 0.24
 move 0.554 0.25
