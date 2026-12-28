@@ -124,8 +124,18 @@ impl Studio {
         };
         self.take_joints(ctx, &[joint], take);
         self.gather.under_way = true;
+        self.stand_at(ctx, at);
         self.light(ctx, at);
         true
+    }
+
+    /// What is under a hand is what the list has as here.
+    fn stand_at(&mut self, ctx: &mut ToolContext<'_>, at: Vec2) {
+        if let Some(work) = &mut self.work {
+            if work.pen_mut().hover(ctx, at) {
+                self.been(ctx.view);
+            }
+        }
     }
 
     /// Begins a drag that gathers, on the skin or, as a lasso, off it.
@@ -200,6 +210,7 @@ impl Studio {
     pub(super) fn end_gather(&mut self, ctx: &mut ToolContext<'_>, at: Vec2) {
         self.gather.before = None;
         if !self.gather.lasso.drawing() {
+            self.stand_at(ctx, at);
             return;
         }
         let Some(outline) = self.gather.lasso.end(at) else {

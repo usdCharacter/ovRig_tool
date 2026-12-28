@@ -252,6 +252,11 @@ impl Bead {
         self.names = NAMES;
     }
 
+    /// Takes the names away: something else is where they stand.
+    pub fn hush(&mut self) {
+        self.names = 0.0;
+    }
+
     /// A stroke began: a button held through it was held, not tapped,
     /// however soon it is let go of.
     pub fn stroke_began(&mut self) {

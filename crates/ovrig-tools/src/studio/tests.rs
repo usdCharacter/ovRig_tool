@@ -5,6 +5,8 @@ use ovrig_scene::{land_here, NullScene, Scene};
 use ovrig_types::MeshHit;
 use ovrig_viewport::ViewState;
 
+mod several;
+
 const PANE: Rect = Rect {
     min: Vec2::new(0.0, 0.0),
     max: Vec2::new(1280.0, 800.0),

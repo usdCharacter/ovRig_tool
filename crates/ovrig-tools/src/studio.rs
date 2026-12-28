@@ -24,6 +24,7 @@
 
 mod brush;
 mod contours;
+mod listing;
 mod look;
 mod many;
 pub mod paint;
@@ -39,6 +40,7 @@ use crate::mesh_in_hand::takes_over;
 use crate::{Tool, ToolContext, ToolInfo};
 use brush::{pressed, Hold, Kind, Meaning, Task};
 use contours::Contours;
+use listing::Listing;
 use look::Dot;
 use many::Gather;
 use ovrig_core::{Command, SelectMode, Session, Transaction};
@@ -46,8 +48,8 @@ use ovrig_input::{Gesture, StrokePoint, TextInput};
 use ovrig_overlay::icons::Icon;
 use ovrig_overlay::studio::{
     bead, card, strip, Answer, Bead, BeadEvent, BrushRing, CardRow, Change, Dock, Fix, Group, Hand,
-    JointStrip, Notice, RingState, ShapeStrip, Slot, Stage, Strip, StripEvent, StripState, Subject,
-    Tone, Touch, View, Wait,
+    JointStrip, List, Notice, RingState, ShapeStrip, Slot, Stage, Strip, StripEvent, StripState,
+    Subject, Tone, Touch, View, Wait,
 };
 use ovrig_overlay::{
     layers, MarkingMenu, MenuContent, MenuItem, MenuRow, TextField, TextFieldLayout, TextOutcome,
@@ -278,6 +280,7 @@ impl Work {
             refused: self.refused(),
             waits: false,
             list: false,
+            hidden: 0,
         }
     }
 
@@ -370,6 +373,11 @@ struct Studio {
     swell: f32,
     /// Joints being gathered.
     gather: Gather,
+    /// The list of what there is to have in hand, and its rows.
+    card: List,
+    /// What last touched a widget.
+    by: Option<PointerDevice>,
+    listing: Listing,
     /// The joints whose weights are kept as they are, whatever brush is out.
     locks: Vec<PathId>,
     last: Option<Last>,
@@ -711,6 +719,7 @@ impl Studio {
                 self.hold_shapes(ctx, mesh, shape.as_slice());
             }
         }
+        self.listing.touched(asked.point.into_iter().collect());
         self.hold.take(kind);
         if let Some(from) = asked.at {
             self.bead.arrive(from);
@@ -808,6 +817,13 @@ impl Studio {
     /// Has something else in hand, or nothing. The mesh that was sculpted is
     /// shown as it is held until its strokes have landed ([`Studio::let_go`]).
     fn turn_to(&mut self, work: Option<Work>) -> Option<Work> {
+        let of = |work: &Work| match work {
+            Work::Weights(paint) => paint.mover,
+            Work::Sculpt(sculpt) => sculpt.mesh,
+        };
+        if work.as_ref().map(of) != self.work.as_ref().map(of) {
+            self.listing.elsewhere();
+        }
         if let Some(Work::Sculpt(sculpt)) = &self.work {
             self.left = Some(sculpt.mesh);
         }
@@ -855,6 +871,7 @@ impl Studio {
         self.wheel = None;
         self.dots.clear();
         self.contours = Contours::default();
+        self.card.close();
         self.notice.clear();
         self.last = match self.turn_to(None) {
             Some(Work::Weights(paint)) => {
@@ -1298,8 +1315,14 @@ impl Studio {
         };
         let stage = self.stage(pane);
         let state = work.strip(self.looking(), self.mirror, self.view, &self.road);
+        let listed = || {
+            let strip = strip::places(&stage, &state.subject).strip;
+            let list = self.listing.state(self.paint().is_some());
+            self.card.hit(at, &stage, strip, &list)
+        };
         !self.menu
             && (self.notice.hit(at, &stage).is_some()
+                || listed()
                 || self.bead.hit(at, &stage).is_some()
                 || self.strip.hit(at, &stage, &state).is_some()
                 || self.ruler_place(&stage).is_some_and(|r| r.contains(at)))
@@ -1328,6 +1351,9 @@ impl Studio {
             Answer::Did(Fix::GoToPose) => return self.go(To::Pose),
             Answer::Did(Fix::Undo) => return ctx.session.undo(),
             Answer::Took => return,
+        }
+        if self.touch_list(ctx, touch, phase, &stage) {
+            return;
         }
         let Some(work) = &self.work else { return };
         let bead = self
@@ -1375,6 +1401,33 @@ impl Studio {
         }
     }
 
+    /// The list's part of a contact. Returns whether it is the list's.
+    fn touch_list(
+        &mut self,
+        ctx: &mut ToolContext<'_>,
+        touch: Touch,
+        phase: Phase,
+        stage: &Stage,
+    ) -> bool {
+        let Some(strip) = self.strip_place(stage).filter(|_| self.card.is_open()) else {
+            return false;
+        };
+        let list = self.listing.state(self.paint().is_some());
+        let mut did = Vec::new();
+        let answer = match phase {
+            Phase::Down => self.card.press(touch, stage, strip, &list),
+            Phase::Moved if self.card.moved(touch, stage, strip, &list, &mut did) => Answer::Took,
+            Phase::Moved => Answer::Missed,
+            Phase::Up { cancelled } => self.card.release(touch, cancelled, &list),
+        };
+        let mine = answer != Answer::Missed;
+        did.extend(answer.event());
+        for event in did {
+            self.list_did(ctx, event);
+        }
+        mine
+    }
+
     fn bead_did(&mut self, event: BeadEvent) {
         match event {
             BeadEvent::Size(change) => self.hold.resize(change.value()),
@@ -1393,7 +1446,7 @@ impl Studio {
         match event {
             StripEvent::Name(at) => self.shape_wheel = Some(at),
             StripEvent::HoldOn(on) => self.hold_on(on),
-            StripEvent::List(_) => {}
+            StripEvent::List(on) => self.show_list(ctx, on),
             StripEvent::Wiggle(at) => self.wiggle.set(at, true),
             StripEvent::View(view) => self.view = view,
             StripEvent::Lock(on) => {
@@ -1513,6 +1566,7 @@ impl Studio {
     }
 
     fn end_stroke(&mut self, ctx: &mut ToolContext<'_>, meaning: Meaning) -> Result<()> {
+        self.been(ctx.view);
         let Some(work) = &mut self.work else {
             return Ok(());
         };
@@ -1991,6 +2045,7 @@ impl Studio {
                 self.scrub(ctx, Change::Done(at));
             }
             "close" => self.close(ctx),
+            _ if name.starts_with("list") => return self.lists(ctx, name, word),
             _ if name.starts_with("gather") => {
                 return self.gathers(ctx, &name["gather".len()..], word);
             }
@@ -2031,6 +2086,7 @@ impl Studio {
                     time: now,
                 };
                 self.pointer = None;
+                self.by = Some(device);
                 self.touched.retain(|t| t.contact != touch.contact);
                 self.touched.push(touch);
                 self.touch(ctx, touch, Phase::Down);
@@ -2066,6 +2122,18 @@ impl Studio {
                 return Ok(true);
             }
             _ => {}
+        }
+        if let Gesture::Scroll { position, lines } = *gesture {
+            let stage = self.stage(ctx.view.rect);
+            let Some(strip) = self.strip_place(&stage) else {
+                return Ok(false);
+            };
+            let list = self.listing.state(self.paint().is_some());
+            let mine = self.card.hit(position, &stage, strip, &list);
+            if mine {
+                self.card.wheel(lines, &stage, strip, &list);
+            }
+            return Ok(mine);
         }
         if ctx.session.mesh_panel != INFO.id {
             self.close(ctx);
@@ -2309,6 +2377,18 @@ impl Tool for Studio {
         if ctx.session.workspace != WORKSPACE || ctx.session.mesh_panel != INFO.id {
             return None;
         }
+        let stage = self.stage(ctx.view.rect);
+        let strip = self.strip_place(&stage)?;
+        let list = self.listing.state(self.paint().is_some());
+        if let Some(row) = self.card.row(at, &stage, strip, &list) {
+            self.act_on(ctx, row);
+            self.aimed = Aimed::default();
+            (self.on_skin, self.on_shape) = (false, true);
+            return Some(self.own_wheel(at, device, ctx.view.rect));
+        }
+        if self.mine(ctx.view.rect, at) || !self.free(ctx, at) {
+            return None;
+        }
         self.work.as_ref()?.pen().under(ctx, at)?;
         self.aimed = Aimed::default();
         self.on_skin = true;
@@ -2368,10 +2448,24 @@ impl Tool for Studio {
     }
 
     fn wants_text(&self) -> bool {
-        self.naming.is_some()
+        self.naming.is_some() || self.listing.typing
     }
 
     fn on_text(&mut self, ctx: &mut ToolContext<'_>, input: &TextInput) -> Result<bool> {
+        if self.naming.is_none() && self.listing.typing {
+            let Some(field) = &mut self.listing.find else {
+                return Ok(false);
+            };
+            let outcome = field.apply(input);
+            if outcome != TextOutcome::Editing {
+                self.listing.typing = false;
+            }
+            if outcome == TextOutcome::Cancelled {
+                self.listing.find = None;
+            }
+            self.card.to_top();
+            return Ok(true);
+        }
         let Some(field) = &mut self.naming else {
             return Ok(false);
         };
@@ -2393,6 +2487,14 @@ impl Tool for Studio {
         let place = self.naming_place(&self.stage(pane));
         if !place.is_some_and(|place| place.panel.contains(position)) {
             self.naming = None;
+        }
+        let stage = self.stage(pane);
+        let list = self.listing.state(self.paint().is_some());
+        let strip = self.strip_place(&stage);
+        if !strip.is_some_and(|strip| self.card.hit(position, &stage, strip, &list)) {
+            // What was found stays; the keyboard goes.
+            self.listing.typing = false;
+            self.listing.find.take_if(|find| find.text().is_empty());
         }
     }
 
@@ -2515,18 +2617,23 @@ impl Tool for Studio {
         }
         // A stroke stays on the pose it began on.
         if !self.work.as_ref().is_some_and(|w| w.pen().stroking()) {
-            let attribute = self.shape().map(|of| of.shape.weight_attr);
-            let held = self.sculpt().is_some_and(|s| s.held);
-            let to = match (self.before(), held) {
+            let on = self.sculpt().is_some_and(|s| s.held);
+            let to = match (self.before(), on) {
                 (true, _) => Some(0.0),
                 (false, true) => Some(1.0),
                 _ => None,
+            };
+            let hand: Vec<PathId> = match (self.sculpt(), to) {
+                (Some(sculpt), Some(_)) => sculpt.shapes().map(|of| of.shape.weight_attr).collect(),
+                _ => Vec::new(),
             };
             let pose = self.shape().and_then(|of| of.shape.driver);
             let free = !ctx.session.unsettled() && !ctx.session.playing;
             let step = if self.calm { 1.0 } else { dt };
             let mut held = self.road.frame(ctx, step, pose, free);
-            held.extend(attribute.zip(to));
+            held.extend(hand.iter().map(|weight| (*weight, to.unwrap_or(0.0))));
+            let hidden = self.listing.hidden.iter().map(|(_, weight)| *weight);
+            held.extend(hidden.filter(|w| !hand.contains(w)).map(|w| (w, 0.0)));
             if self.pin.show(ctx, held)? {
                 if let Some(sculpt) = self.sculpt_mut() {
                     sculpt.stage_moved();
@@ -2575,6 +2682,7 @@ impl Tool for Studio {
             }
         }
         let stage = self.stage(viewport.rect);
+        self.step_list(ctx, dt, now, &stage);
         // A stroke stays on the pose it began on: the ball waits for it.
         if stage.stroke.is_none() {
             let joint = self.paint().and_then(|p| p.joint()).map(|j| j.prim);
@@ -2602,6 +2710,8 @@ impl Tool for Studio {
         let bead = self.hold.bead(wait, work.refused().is_some());
         let mut state = work.strip(self.looking(), self.mirror, self.view, &self.road);
         state.waits = making;
+        state.list = self.card.is_open();
+        state.hidden = self.listing.hidden.len();
         self.bead.step(dt, &stage, &bead);
         if let Some(StripEvent::Wiggle(at)) = self.strip.step(dt, &stage, &state) {
             self.wiggle.set(at, false);
@@ -2641,6 +2751,16 @@ impl Tool for Studio {
             .strip
             .closer(&stage, &state, "studio.close", layers::EDITOR + 8);
         viewport.closers.push(x);
+        if self.card.is_open() {
+            let place = strip::places(&stage, &state.subject).strip;
+            let rows = self.listing.state(paint.is_some());
+            self.card.draw(&mut list, &stage, place, &rows);
+            let off = "studio.list off";
+            let x = self
+                .card
+                .closer(&stage, place, &rows, off, layers::EDITOR + 8);
+            viewport.closers.push(x);
+        }
         let ruler = self.ruler_place(&stage).filter(|_| stage.stroke.is_none());
         if let (Some(place), Some(most), false) = (ruler, self.hold.kind.most(), self.menu) {
             let value = self.hold.value(self.hold.kind);
@@ -2678,6 +2798,11 @@ impl Tool for Studio {
         let state = work.strip((false, false), false, View::One, &self.road);
         let parts = strip::places(&stage, &state.subject);
         let middle = ovrig_overlay::ink::middle;
+        if let Some(part) = what.strip_prefix("list:") {
+            let rows = self.listing.state(self.paint().is_some());
+            let part = self.card.is_open().then_some(part)?;
+            return self.card.target(part, &stage, parts.strip, &rows);
+        }
         Some(match what {
             "bead" => beads.bead,
             "skin" => self.pointer?,
@@ -2791,6 +2916,8 @@ impl Tool for Studio {
                 )
             }
         };
+        line += " ";
+        line += &self.describe_list();
         let why = self.notice.why().or(work.refused());
         if let Some(why) = why {
             line += &format!(" refused=\"{}\"", why.replace(' ', "_"));
@@ -2881,8 +3008,25 @@ impl Studio {
         )
     }
 
+    /// What the list does by itself, before it is drawn.
+    fn step_list(&mut self, ctx: &mut ToolContext<'_>, dt: f32, now: f64, stage: &Stage) {
+        if !self.card.is_open() {
+            return;
+        }
+        self.refresh_list(ctx);
+        let Some(strip) = self.strip_place(stage) else {
+            return;
+        };
+        let list = self.listing.state(self.paint().is_some());
+        let did = self.card.step(dt, now, stage, strip, &list);
+        for event in did {
+            self.list_did(ctx, event);
+        }
+    }
+
     /// The brush follows a pointer with nothing down.
     fn hover(&mut self, ctx: &mut ToolContext<'_>, at: Vec2) {
+        self.card.hover(Some(at));
         self.pointer = None;
         self.refused = self.notice.why().is_some() && self.refused;
         let free = self.free(ctx, at);
@@ -2913,6 +3057,10 @@ impl Studio {
         let state = work.strip((false, false), false, View::One, &self.road);
         let mut rects = vec![column, strip::places(stage, &state.subject).strip];
         rects.extend(self.ruler_place(stage));
+        if self.card.is_open() {
+            let list = self.listing.state(self.paint().is_some());
+            rects.push(self.card.place(stage, rects[1], &list));
+        }
         rects.extend(self.notice.places(stage));
         rects.extend(self.naming_place(stage).map(|place| place.panel));
         rects

@@ -121,6 +121,7 @@ fn words_read_over_white() {
         refused,
         waits: false,
         list: false,
+        hidden: 0,
     };
     let joint = StripState {
         subject: Subject::Joint(JointStrip {
@@ -138,6 +139,7 @@ fn words_read_over_white() {
         refused: None,
         waits: false,
         list: false,
+        hidden: 0,
     };
     for state in [
         shape(true, None),

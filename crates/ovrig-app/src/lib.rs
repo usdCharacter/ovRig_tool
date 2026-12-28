@@ -2118,7 +2118,7 @@ impl App {
         let Gesture::MenuOpen { device, position } = gesture else {
             return false;
         };
-        if !self.viewport.offers_menu(*position) {
+        if !self.viewport.offers_menu(*position) && !self.viewport.on_panel(*position) {
             return false;
         }
         let menu = self.host.menu_instead(

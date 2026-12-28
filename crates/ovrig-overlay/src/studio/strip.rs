@@ -199,6 +199,8 @@ pub struct StripState<'a> {
     pub waits: bool,
     /// The list is open.
     pub list: bool,
+    /// How many shapes the list has hidden.
+    pub hidden: usize,
 }
 
 /// What a hand did with the strip.
@@ -767,6 +769,7 @@ impl Strip {
                 self.draw_ball(&mut pen, well);
                 if let Some((view, lock)) = at.view {
                     let (icon, word) = match joint.view {
+                        View::One if joint.group.is_some() => (Icon::OneJoint, "Together"),
                         View::One => (Icon::OneJoint, "This joint"),
                         View::All => (Icon::AllJoints, "All joints"),
                         View::Lines => (Icon::Contours, "Lines"),
@@ -789,7 +792,14 @@ impl Strip {
                 }
             }
         }
-        let look = (Icon::List, "List", state.list);
+        // What is off for as long as somebody looks is said here too.
+        let hidden = format!("{} hidden", state.hidden);
+        let word = if state.hidden > 0 {
+            hidden.as_str()
+        } else {
+            "List"
+        };
+        let look = (Icon::List, word, state.list);
         self.draw_cell(&mut pen, lower(at.list), StripPart::List, look);
         let word = if state.mirror { "Both sides" } else { "Mirror" };
         let look = (Icon::Mirror, word, state.mirror);
@@ -1181,6 +1191,7 @@ mod tests {
             refused: None,
             waits: false,
             list: false,
+            hidden: 0,
         }
     }
 
@@ -1201,6 +1212,7 @@ mod tests {
             refused: None,
             waits: false,
             list: false,
+            hidden: 0,
         }
     }
 

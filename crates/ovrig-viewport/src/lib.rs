@@ -761,6 +761,13 @@ impl Viewport {
             && !self.claims.iter().any(|claim| claim.contains(position))
     }
 
+    /// Whether a panel has a position, for a menu of its own there.
+    pub fn on_panel(&self, position: Vec2) -> bool {
+        !self.menu.as_ref().is_some_and(|menu| !menu.pinned())
+            && self.navigating.is_none()
+            && self.claims.iter().any(|claim| claim.contains(position))
+    }
+
     /// Draws the open menu, if there is one.
     pub fn draw_menu(&self, overlay: &mut DrawList) {
         if let Some(menu) = &self.menu {

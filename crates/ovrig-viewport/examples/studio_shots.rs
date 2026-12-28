@@ -94,6 +94,7 @@ fn shape(at: f32, weight: f32, samples: &'static [Sample], plus: bool) -> StripS
         refused: None,
         waits: false,
         list: false,
+        hidden: 0,
     }
 }
 
@@ -118,6 +119,7 @@ fn weights(joint: JointStrip<'static>) -> StripState<'static> {
         refused: None,
         waits: false,
         list: false,
+        hidden: 0,
     }
 }
 

@@ -13,7 +13,7 @@ use crate::weights::{colour as heat_colour, Display};
 use crate::ToolContext;
 use ovrig_core::{Command, Heat, Transaction};
 use ovrig_overlay::studio::View;
-use ovrig_types::{Brush, PathId, Result, Rgba, SculptTarget, SkinRows, Vec2};
+use ovrig_types::{Brush, PathId, Result, Rgba, SculptTarget, SkinRows, SkinShare, Vec2};
 
 /// What has no weight is shown as: clay, not a colour of the ramp.
 const CLAY: [f32; 3] = [0.4, 0.4, 0.41];
@@ -106,12 +106,18 @@ pub struct Paint {
     pub pen: Pen,
     /// Goes up with every change of the colours.
     pub stamp: u64,
+    /// Goes up when the weights are others: a stroke, or the stage's.
+    pub turns: u64,
     want: Option<Want>,
     /// What the mesh was last read at: edits, structure and time, and the
     /// pose.
     seen: Option<([u64; 3], u64)>,
     /// The colours are not of what is in hand.
     stale: bool,
+    /// The joints that are lit are others than these, which the colours
+    /// are of.
+    relit: bool,
+    shone: Vec<bool>,
     /// Strokes go on both sides, and the joint the partner was found for.
     mirror: bool,
     /// The engine has found the other side, or why it did not.
@@ -220,6 +226,9 @@ impl Paint {
             want: Some(want),
             seen: None,
             stale: true,
+            relit: false,
+            shone: Vec::new(),
+            turns: 0,
             partner: None,
             mirror: false,
             paired: false,
@@ -309,6 +318,12 @@ impl Paint {
         self.pen.hand.get().map_or(&[], |sculpt| sculpt.values())
     }
 
+    /// What the joints have on some points, or on the whole mesh with none.
+    pub fn shares(&self, points: &[u32]) -> Vec<SkinShare> {
+        let hand = self.pen.hand.get();
+        hand.map_or_else(Vec::new, |sculpt| sculpt.shares(points))
+    }
+
     /// The joint that has most of a point.
     pub fn owner(&self, point: u32) -> Option<usize> {
         self.rows()?
@@ -346,7 +361,10 @@ impl Paint {
         self.want = None;
         self.joint = hand.remove(0);
         self.others = hand;
-        self.stale = true;
+        // All of them are shown the same whichever is in hand, but for the
+        // light on it.
+        self.stale |= self.view != View::All;
+        self.relit = true;
         self.name();
         if self.mirror {
             self.across = None;
@@ -429,13 +447,13 @@ impl Paint {
 
     /// Lights a joint under a hand that is choosing.
     pub fn light(&mut self, joint: Option<usize>) {
-        self.stale |= self.lit != joint;
+        self.relit |= self.lit != joint;
         self.lit = joint;
     }
 
     /// Lights those in hand with it, while more are taken.
     pub fn light_all(&mut self, on: bool) {
-        self.stale |= self.glow != on;
+        self.relit |= self.glow != on;
         self.glow = on;
     }
 
@@ -480,6 +498,7 @@ impl Paint {
         }
         if let Some(news) = self.pen.hand.sync(ctx.scene, ctx.session) {
             self.stale |= news.values;
+            self.turns += u64::from(news.values);
         }
         self.lay(ctx)?;
         let mine = ctx
@@ -489,6 +508,8 @@ impl Paint {
             .is_some_and(|heat| heat.mesh == self.mesh && heat.stamp == self.stamp);
         if fresh && (self.stale || !mine) {
             self.colour(ctx);
+        } else if fresh && self.relit {
+            self.relight(ctx);
         }
         Ok(true)
     }
@@ -523,6 +544,7 @@ impl Paint {
             .flat_map(|p| Paint::colour_of(self.view, &lit, values, rows.as_ref(), &hues, p))
             .collect();
         self.count = values.iter().filter(|w| **w > 0.0).count();
+        (self.relit, self.shone) = (false, lit);
         self.sum_error = rows.as_ref().map_or(0.0, |rows| {
             (0..values.len() as u32)
                 .map(|p| off_one(rows, p))
@@ -538,6 +560,29 @@ impl Paint {
             touched: Default::default(),
             workspace: super::WORKSPACE,
         });
+    }
+
+    /// Colours the points of the joints whose light went on or off.
+    fn relight(&mut self, ctx: &mut ToolContext<'_>) {
+        let lit = self.lights();
+        if lit.is_empty() != self.shone.is_empty() {
+            // It went on or off everywhere.
+            return self.colour(ctx);
+        }
+        self.relit = false;
+        let shone = std::mem::replace(&mut self.shone, lit);
+        let values = self.values();
+        let count = values.iter().filter(|w| **w > 0.0).count();
+        let other = |(joint, _): (u32, f32)| {
+            let joint = joint as usize;
+            shone.get(joint) != self.shone.get(joint)
+        };
+        let points: Vec<u32> = self.rows().map_or_else(Vec::new, |rows| {
+            let all = 0..values.len() as u32;
+            all.filter(|p| rows.of(*p).any(other)).collect()
+        });
+        self.count = count;
+        self.touch_up(ctx, &points);
     }
 
     /// Colours the points a stroke changed.
@@ -646,6 +691,7 @@ impl Paint {
             (stroke, change.points.to_vec())
         };
         self.touch_up(ctx, &points);
+        self.turns += 1;
         let values = self.values();
         self.count = values.iter().filter(|w| **w > 0.0).count();
         if let Some(rows) = self.rows() {
