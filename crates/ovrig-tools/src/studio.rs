@@ -31,6 +31,7 @@ pub(crate) mod many;
 pub mod paint;
 mod pen;
 mod pin;
+mod recall;
 mod road;
 mod ruler;
 pub mod sculpt;
@@ -65,6 +66,7 @@ use ovrig_viewport::Viewport;
 use paint::{Began, Ended, Paint, Want};
 use pen::Pen;
 use pin::Pin;
+use recall::Recall;
 use road::{Road, To};
 use ruler::Ruler;
 use sculpt::{OfShape, Sculpt};
@@ -382,6 +384,8 @@ struct Studio {
     making: Option<Making>,
     /// One that turns shapes off, for the next frame.
     off: Option<TurnsOff>,
+    /// The mesh sculpted as it was at each step.
+    recall: Recall,
     /// How many undos and redos were waiting in the last frame.
     turns: usize,
     /// When one was last refused: what was drawn meanwhile was for a shape
@@ -2410,6 +2414,7 @@ impl Tool for Studio {
             Some(Work::Sculpt(sculpt)) => sculpt.there(ctx),
             _ => true,
         };
+        self.foresee(ctx);
         if there && !before && !ctx.session.unsettled() {
             self.weigh(ctx);
         }

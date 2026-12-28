@@ -1701,7 +1701,7 @@ scene for anything.
   strip's name, a row's right press or a hold. An edit of many is one
   command and one step. What it did is said in the frame it is asked for,
   with an Undo; what could not be done to some is said once it has landed.
-  Clearing and scaling show the mesh without the
+  The scale ruler shows the mesh with the scaled
   offsets (`Sculpt::scaled`) before they are written. Locks are the hand's
   own, so their Undo puts them back and no step is taken.
 - Every press is answered in the next frame. What takes the rig a while comes

@@ -626,3 +626,47 @@ fn an_edit_undone_on_its_way_says_nothing_once_it_is_there() {
     r.frame();
     assert!(!r.said().contains("Turned_off"), "{}", r.said());
 }
+
+/// Asks for a step back or on, draws one frame, and gives the points shown
+/// in it, before the stage has done anything.
+fn at_once(r: &mut Rig, redo: bool) -> Option<Vec<f32>> {
+    if redo {
+        r.session.redo();
+    } else {
+        r.session.undo();
+    }
+    r.draw();
+    assert!(r.session.unsettled(), "the stage has yet to do it");
+    shown(r).map(|points| points.to_vec())
+}
+
+fn near(a: &[f32], b: &[f32]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-4)
+}
+
+#[test]
+fn an_undo_and_a_redo_show_what_they_come_to_in_the_next_frame() {
+    let mut r = three();
+    let staged = |r: &mut Rig| {
+        frames(r, 8);
+        assert!(shown(r).is_none(), "the stage's own: {}", r.said());
+        r.tool.sculpt().unwrap().as_staged().unwrap().to_vec()
+    };
+    let first = staged(&mut r);
+    assert!(r.begin(PEN));
+    r.drag(PEN, Vec2::new(740.0, 400.0));
+    r.end(PEN);
+    let drawn = staged(&mut r);
+    assert!(!near(&first, &drawn));
+    r.command("studio.shape.clear");
+    let cleared = staged(&mut r);
+    assert!(!near(&drawn, &cleared));
+
+    // One after the other, faster than the stage.
+    assert!(near(&at_once(&mut r, false).unwrap(), &drawn));
+    assert!(near(&at_once(&mut r, false).unwrap(), &first));
+    assert!(near(&at_once(&mut r, true).unwrap(), &drawn));
+    assert!(near(&staged(&mut r), &drawn), "and that is what it came to");
+    assert!(near(&at_once(&mut r, true).unwrap(), &cleared));
+    assert!(near(&staged(&mut r), &cleared));
+}
