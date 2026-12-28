@@ -439,6 +439,10 @@ impl Studio {
         }
         if let Some((step, label)) = ctx.session.turning() {
             let what = if *step == Step::Redo { "Redo" } else { "Undo" };
+            if let Some(making) = self.making.as_mut().filter(|_| *step == Step::Undo) {
+                // It has nothing left to say once it is there.
+                making.taken_back = true;
+            }
             let named = label.map_or(what.to_string(), |label| format!("{what}: {label}"));
             self.notice.tell(&named);
         }

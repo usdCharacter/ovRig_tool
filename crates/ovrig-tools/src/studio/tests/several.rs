@@ -601,3 +601,19 @@ fn an_undo_is_named_in_the_frame_it_is_asked_for_and_comes_after_a_turning_off()
     let said = r.said();
     assert!(said.contains("Redo:_Turn_off_3_shapes"), "{said}");
 }
+
+#[test]
+fn an_edit_undone_on_its_way_says_nothing_once_it_is_there() {
+    let mut r = three();
+    r.command("studio.shape.off");
+    r.draw();
+    r.draw();
+    r.session.landing = true;
+    r.draw();
+    r.session.undo();
+    r.draw();
+    assert!(r.said().contains("refused=\"Undo\""), "{}", r.said());
+    r.session.landing = false;
+    r.frame();
+    assert!(!r.said().contains("Turned_off"), "{}", r.said());
+}
