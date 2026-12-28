@@ -900,6 +900,27 @@ ovrig_sculpt_standing(const ovrig_sculpt_t *sculpt,
     return OVRIG_OK;
 }
 
+ovrig_status_t
+ovrig_sculpt_stands(const ovrig_sculpt_t *sculpt, bool *out_stands)
+{
+    const char *const call = "ovrig_sculpt_stands";
+    ovrig_sculpt_pose_t pose;
+    if (!out_stands) {
+        return SceneFail(OVRIG_INVALID_ARGUMENT, std::string(call) + ": null");
+    }
+    if (const ovrig_status_t s = ovrig_sculpt_pose(sculpt, &pose)) {
+        return s;
+    }
+    const ovrig::LayerLock lock(std::try_to_lock);
+    if (!lock) {
+        return SceneFail(OVRIG_PENDING,
+                         std::string(call) + ": the layers are in use");
+    }
+    const ovrig::SculptPose &in = *sculpt->standing->pose;
+    *out_stands = in.sample->IsAt(in.pose);
+    return OVRIG_OK;
+}
+
 void
 ovrig_standing_close(ovrig_standing_t *standing)
 {
@@ -924,7 +945,8 @@ ovrig_standing_find(ovrig_standing_t *standing)
         return OVRIG_OK;
     }
     ovrig::Standing &found = *standing->found;
-    if (found.state.load(std::memory_order_acquire) != OVRIG_SCULPT_PREPARING) {
+    const int state = found.state.load(std::memory_order_acquire);
+    if (state == OVRIG_SCULPT_REFUSED) {
         return OVRIG_OK;
     }
     const auto refuse = [&](std::string why) {
@@ -939,6 +961,11 @@ ovrig_standing_find(ovrig_standing_t *standing)
     }
     std::string why;
     ovrig::PosedSample &sample = *found.pose->sample;
+    if (state == OVRIG_SCULPT_READY) {
+        // Whether it stands still, ovrig_sculpt_scaled says.
+        sample.Stand(found.pose->pose, &why);
+        return OVRIG_OK;
+    }
     if (!sample.Stand(found.pose->pose, &why)) {
         return refuse("the shape cannot be sculpted in this pose: " + why);
     }
@@ -1681,10 +1708,12 @@ ovrig_sculpt_keep(ovrig_sculpt_t *sculpt)
 
 ovrig_status_t
 ovrig_sculpt_scaled(ovrig_sculpt_t *sculpt, float factor,
+                    const uint32_t *points, uint32_t point_count,
                     ovrig_sculpt_change_t *out_change)
 {
     const char *const call = "ovrig_sculpt_scaled";
-    if (const ovrig_status_t s = NeedReady(sculpt, out_change, call)) {
+    if (const ovrig_status_t s = NeedReady(
+            sculpt, out_change && (points || !point_count), call)) {
         return s;
     }
     if (!sculpt->standing) {
@@ -1710,7 +1739,11 @@ ovrig_sculpt_scaled(ovrig_sculpt_t *sculpt, float factor,
         }
         std::string why;
         const ovrig::SculptPose &in = *sculpt->source.pose;
-        if (!in.sample->Stand(in.pose, &why) ||
+        if (!in.sample->IsAt(in.pose)) {
+            return SceneFail(OVRIG_PENDING,
+                             std::string(call) + ": it is to be measured anew");
+        }
+        if (!in.sample->Stood(&why) ||
             !in.sample->Scaled(factor, &to, &why)) {
             return SceneFail(OVRIG_UNAVAILABLE, std::string(call) + ": " + why);
         }
@@ -1720,14 +1753,21 @@ ovrig_sculpt_scaled(ovrig_sculpt_t *sculpt, float factor,
                                  ": the rig gives the mesh other points");
         }
     }
+    std::vector<bool> among(sculpt->rested.size(), !point_count);
+    for (uint32_t i = 0; i < point_count; ++i) {
+        if (points[i] < among.size()) {
+            among[points[i]] = true;
+        }
+    }
     const RrVec3f *const now = sculpt->surface->Points();
     std::vector<int> which;
     std::vector<RrVec3f> where;
     sculpt->scaled.clear();
     for (size_t p = 0; p < sculpt->rested.size(); ++p) {
         const RrVec3f at =
-            to.empty() ? sculpt->rested[p]
-                       : RrVec3f(to[p][0], to[p][1], to[p][2]);
+            to.empty() || !among[p]
+                ? sculpt->rested[p]
+                : RrVec3f(to[p][0], to[p][1], to[p][2]);
         if (at != sculpt->rested[p]) {
             sculpt->scaled.push_back(int(p));
         }

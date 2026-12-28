@@ -1407,6 +1407,8 @@ impl NativeScene {
                     to: std::ptr::null(),
                     names: std::ptr::null(),
                     deltas: std::ptr::null(),
+                    points: std::ptr::null(),
+                    point_count: 0,
                 };
                 let name = |name: &str| sys::ovrig_str_t {
                     data: name.as_ptr().cast(),
@@ -1418,6 +1420,15 @@ impl NativeScene {
                     raw.shapes = shapes.as_ptr().cast();
                     count(shapes.len(), "shapes").map(|n| raw.shape_count = n)
                 };
+                // Those it is of, of the points of the shapes.
+                let of_points = match shape {
+                    ShapeEdit::Clear { points, .. }
+                    | ShapeEdit::Scale { points, .. }
+                    | ShapeEdit::Paste { points, .. } => &**points,
+                    _ => &[],
+                };
+                raw.points = of_points.as_ptr();
+                raw.point_count = count(of_points.len(), "points")?;
                 (raw.op, raw.prim) = match shape {
                     ShapeEdit::Create {
                         mesh,
@@ -1468,11 +1479,13 @@ impl NativeScene {
                         raw.flag = *on;
                         (sys::OVRIG_SHAPE_TURN, 0)
                     }
-                    ShapeEdit::Clear { samples } => {
+                    ShapeEdit::Clear { samples, .. } => {
                         shapes_of(samples)?;
                         (sys::OVRIG_SHAPE_SCALE, 0)
                     }
-                    ShapeEdit::Scale { samples, factor } => {
+                    ShapeEdit::Scale {
+                        samples, factor, ..
+                    } => {
                         shapes_of(samples)?;
                         raw.amount = *factor;
                         (sys::OVRIG_SHAPE_SCALE, 0)
@@ -1503,7 +1516,7 @@ impl NativeScene {
                         raw.from_positive = *from_positive;
                         (sys::OVRIG_SHAPE_MIRROR, 0)
                     }
-                    ShapeEdit::Paste { samples, add } => {
+                    ShapeEdit::Paste { samples, add, .. } => {
                         for (sample, offsets) in samples {
                             of.push(*sample);
                             deltas.push(shape_deltas(offsets)?);
@@ -1998,14 +2011,24 @@ impl Sculpt for NativeSculpt {
         }
     }
 
-    fn scaled(&mut self, factor: f32) -> Result<SculptChange<'_>> {
+    fn scaled(&mut self, factor: f32, points: &[u32]) -> Result<SculptChange<'_>> {
+        let many = count(points.len(), "points")?;
         let mut change = NO_CHANGE;
-        // SAFETY: the change outlives the call.
+        // SAFETY: points holds many; the change outlives the call.
         check(
-            unsafe { sys::ovrig_sculpt_scaled(self.raw, factor, &mut change) },
+            unsafe {
+                sys::ovrig_sculpt_scaled(self.raw, factor, points.as_ptr(), many, &mut change)
+            },
             "sculpt",
         )?;
         Ok(self.change(change))
+    }
+
+    fn scaled_ahead(&self) -> Option<Box<dyn FnOnce() + Send>> {
+        let mut stands = true;
+        // SAFETY: the mesh is live; stands outlives the call.
+        let told = unsafe { sys::ovrig_sculpt_stands(self.raw, &mut stands) };
+        (told == 0 && !stands).then(|| self.standing()).flatten()
     }
 
     fn shares(&self, points: &[u32]) -> Vec<SkinShare> {

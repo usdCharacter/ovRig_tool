@@ -2329,6 +2329,11 @@ typedef struct ovrig_standing ovrig_standing_t;
 OVRIG_API ovrig_status_t ovrig_sculpt_standing(const ovrig_sculpt_t *sculpt,
                                                ovrig_standing_t **out_standing);
 OVRIG_API ovrig_status_t ovrig_standing_find(ovrig_standing_t *standing);
+/* Whether what was found is of the stage as it is, for ovrig_sculpt_scaled.
+ * Where it is not, ovrig_standing_find measures it anew, for that alone.
+ * OVRIG_PENDING until it is found, and while the layers are in use. */
+OVRIG_API ovrig_status_t ovrig_sculpt_stands(const ovrig_sculpt_t *sculpt,
+                                             bool *out_stands);
 OVRIG_API void ovrig_standing_close(ovrig_standing_t *standing);
 
 /* A sample that strokes leave out: it has other points, or an opinion over
@@ -2644,10 +2649,14 @@ OVRIG_API ovrig_status_t ovrig_sculpt_keep(ovrig_sculpt_t *sculpt);
 /* OVRIG_SCULPT_SHAPE, between strokes: shows the mesh with the samples'
  * offsets `factor` times as long, to look at before OVRIG_SHAPE_SCALE. Evaluates
  * the rig once; nothing is authored. 1 puts the points back, and so does
- * the next stroke or sync. OVRIG_PENDING until ovrig_sculpt_pose has an
- * answer, and while an edit or a mesh being made ready has the layers. */
+ * the next stroke or sync. Only `points` are shown so, or all with none.
+ * OVRIG_PENDING until ovrig_sculpt_pose has an answer, after an edit until
+ * ovrig_sculpt_stands, and while an edit or a mesh being made ready has the
+ * layers. */
 OVRIG_API ovrig_status_t ovrig_sculpt_scaled(ovrig_sculpt_t *sculpt,
                                              float factor,
+                                             const uint32_t *points,
+                                             uint32_t point_count,
                                              ovrig_sculpt_change_t *out_change);
 
 /* Queues a stroke's landing: one op of an ordinary edit, undone with it.
@@ -2877,6 +2886,11 @@ typedef struct ovrig_shape_edit_t {
     const ovrig_path_id_t *to;          /* OVRIG_SHAPE_MIRROR */
     const ovrig_str_t *names;           /* OVRIG_SHAPE_DUPLICATE */
     const ovrig_shape_deltas_t *deltas; /* OVRIG_SHAPE_PASTE */
+    /* OVRIG_SHAPE_PASTE, OVRIG_SHAPE_SCALE: only these points, or with none
+     * all. The offsets of the others stay. One of them that `deltas` has
+     * nothing for loses its own, but not with `flag`. */
+    const uint32_t *points;
+    uint32_t point_count;
 } ovrig_shape_edit_t;
 
 /* Queues an edit of a mesh's shapes: one op of an ordinary edit, undone with

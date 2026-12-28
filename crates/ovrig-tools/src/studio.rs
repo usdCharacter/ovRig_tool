@@ -1147,6 +1147,7 @@ impl Studio {
                     let edit = ShapeEdit::Paste {
                         samples: vec![(sample, deltas)],
                         add,
+                        points: Arc::default(),
                     };
                     (label, edit)
                 };
