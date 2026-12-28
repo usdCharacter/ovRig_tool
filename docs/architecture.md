@@ -2118,7 +2118,9 @@ samples the inputs of the nearest frames not yet kept
 (`RigExecSampleFrameInputsWithBurstCache`, ahead before behind, until the
 call's budget is spent; the app gives it 2 ms a frame, and a sample that runs
 over, as a frame of the biped does at about 6 ms, is paid off by the next
-calls sampling nothing), and hands the values to background workers, which
+calls sampling nothing; none is taken under a hand, nor in a frame of
+playback that had its own pose to evaluate and is past 6 ms when it would
+sample), and hands the values to background workers, which
 evaluate them
 (`RigExecEvaluateFrozen`) on workspaces of their own, at below-normal
 priority, and hand the frames back. A worker never sees the stage or an

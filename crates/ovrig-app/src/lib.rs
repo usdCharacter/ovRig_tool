@@ -292,6 +292,11 @@ const KEEP_SHAPES: f64 = 30.0;
 /// warm the frames around the playhead, in milliseconds.
 const WARM_BUDGET_MS: f64 = 2.0;
 
+/// While playing, a frame that has taken longer than this by the time it
+/// would sample, in milliseconds, samples nothing: it had its own pose to
+/// work out, and one sample is several milliseconds that cannot be cut short.
+const WARM_ROOM_MS: f64 = 6.0;
+
 /// How long the pointer and the keys have to be still before the scene is
 /// taken away for work nobody asked for, in seconds.
 const STILL_SECONDS: f64 = 0.5;
@@ -2496,6 +2501,7 @@ impl App {
 
     /// Advances time and renders one frame.
     pub fn frame(&mut self, now: f64, dt: f64) -> Result<()> {
+        let began = std::time::Instant::now();
         self.clock = now;
         self.land()?;
         self.reopen()?;
@@ -2545,8 +2551,12 @@ impl App {
         )?;
         self.key_lane.refresh(self.scene.as_mut(), &self.session);
         // The inputs of one frame can take many times the budget, so none are
-        // sampled under a hand, or while one turns the wheel or types.
-        if self.session.playing || !self.recognizer.pressed() && self.is_still() {
+        // sampled under a hand, or while one turns the wheel or types, or in
+        // a frame of playback that was not kept and is late as it is: those
+        // it plays are kept as they are shown.
+        let room = began.elapsed().as_secs_f64() * 1e3 < WARM_ROOM_MS;
+        let idle = !self.recognizer.pressed() && self.is_still();
+        if self.session.playing && room || !self.session.playing && idle {
             self.warmed = self.scene.warm(self.session.range, WARM_BUDGET_MS);
         }
         self.host.configure_timeline(
