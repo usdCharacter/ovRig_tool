@@ -172,6 +172,13 @@ pub trait Tool {
         false
     }
 
+    /// Whether a hand that comes down here draws from the first, with no way
+    /// to go before it is a drag: a brush is in hand, on what it works on,
+    /// and a tap would leave a dab too. Asked while a commit has the scene too, so it may not need it.
+    fn draws_at(&mut self, _ctx: &mut ToolContext<'_>, _begins: &Gesture) -> bool {
+        false
+    }
+
     /// Whether the tool has a stroke under way that a second finger takes
     /// back when it comes within a quarter second of the drag's beginning:
     /// the tool is sent [`Gesture::Cancel`] in place of

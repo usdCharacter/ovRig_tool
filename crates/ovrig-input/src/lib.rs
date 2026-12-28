@@ -24,6 +24,9 @@ pub struct GestureConfig {
     /// A second finger this soon after a finger's drag began can take the
     /// drag back ([`GestureRecognizer::takes_back`]).
     pub take_back_time: f64,
+    /// How far a finger that draws may go, pixels, and still rest: one that
+    /// goes on is drawing slowly, and opens no menu.
+    pub rest_slop: f32,
 }
 
 impl Default for GestureConfig {
@@ -34,6 +37,7 @@ impl Default for GestureConfig {
             long_press_time: 0.45,
             touch_slop_scale: 2.0,
             take_back_time: 0.25,
+            rest_slop: 3.0,
         }
     }
 }
@@ -210,6 +214,9 @@ struct Contact {
     menu: bool,
     /// A tool has it: it is no finger of a pinch and holds no menu open.
     claimed: bool,
+    /// Draws since it came down ([`GestureRecognizer::draw`]) and has not
+    /// gone far yet: where it last rested, and since when.
+    resting: Option<(Vec2, f64)>,
 }
 
 impl Contact {
@@ -299,12 +306,39 @@ impl GestureRecognizer {
                 begun: 0.0,
                 menu: false,
                 claimed: true,
+                resting: None,
             },
         );
         out.push(Gesture::Press {
             contact: sample.contact,
             position: sample.position,
             device: sample.device,
+        });
+        out
+    }
+
+    /// Feeds the sample a contact comes down with where a brush draws: its
+    /// drag begins with it, not when it has gone the way that tells it from
+    /// a tap. A finger that then rests opens the menu all the same, and a
+    /// second one makes a pinch of it: what it drew until then ends in a
+    /// [`Gesture::Cancel`].
+    pub fn draw(&mut self, sample: &PointerSample) -> Vec<Gesture> {
+        let pinches = sample.device == PointerDevice::Touch && !self.touches().is_empty();
+        let mut out = self.feed(sample);
+        let Some(contact) = self.contacts.get_mut(&key(sample)) else {
+            return out;
+        };
+        if pinches || contact.menu {
+            return out;
+        }
+        contact.dragging = true;
+        contact.begun = sample.time;
+        contact.resting = Some((sample.position, sample.time));
+        out.push(Gesture::DragBegin {
+            device: contact.device,
+            point: contact.down,
+            modifiers: contact.modifiers,
+            buttons: contact.buttons,
         });
         out
     }
@@ -345,21 +379,22 @@ impl GestureRecognizer {
                     // pen or a button is at something.
                     let alone = !(self.contacts.values())
                         .any(|c| c.device != PointerDevice::Touch && (c.dragging || c.menu));
-                    let takes_back = self.takes_back && alone;
                     for contact in self.contacts.values_mut() {
                         if contact.device == PointerDevice::Touch
                             && contact.dragging
                             && !contact.claimed
                         {
                             contact.dragging = false;
-                            let held = sample.time - contact.begun;
-                            out.push(if takes_back && held <= self.config.take_back_time {
-                                Gesture::Cancel
-                            } else {
-                                Gesture::DragEnd {
-                                    device: contact.device,
-                                    point: contact.last,
-                                }
+                            let (device, point) = (contact.device, contact.last);
+                            // One that only came down has drawn nothing yet
+                            // that was meant.
+                            let rested = contact.resting.take().is_some();
+                            let early = self.takes_back
+                                && sample.time - contact.begun <= self.config.take_back_time;
+                            out.push(match alone {
+                                true if rested || early => Gesture::Cancel,
+                                false if rested => Gesture::DragLost { device, point },
+                                _ => Gesture::DragEnd { device, point },
                             });
                         }
                     }
@@ -381,6 +416,7 @@ impl GestureRecognizer {
                         begun: 0.0,
                         menu,
                         claimed: false,
+                        resting: None,
                     },
                 );
                 if sample.device == PointerDevice::Touch {
@@ -483,7 +519,16 @@ impl GestureRecognizer {
             });
             return out;
         }
-        if !contact.dragging && point.position.distance(contact.down.position) > slop {
+        let far = point.position.distance(contact.down.position) > slop;
+        if let Some((at, _)) = contact.resting {
+            if far {
+                contact.resting = None;
+                self.touch_moved |= contact.device == PointerDevice::Touch;
+            } else if point.position.distance(at) > self.config.rest_slop {
+                contact.resting = Some((point.position, sample.time));
+            }
+        }
+        if !contact.dragging && far {
             contact.dragging = true;
             contact.begun = sample.time;
             if contact.device == PointerDevice::Touch {
@@ -566,7 +611,30 @@ impl GestureRecognizer {
     pub fn tick(&mut self, now: f64, opens: impl Fn(Vec2) -> bool) -> Vec<Gesture> {
         let mut out = Vec::new();
         let single_touch = self.touches().len() <= 1;
+        let drags = self.contacts.values().filter(|c| c.dragging || c.menu);
+        let alone = drags.count() <= 1;
         for contact in self.contacts.values_mut() {
+            if let Some((_, since)) = contact.resting {
+                if contact.device == PointerDevice::Touch
+                    && single_touch
+                    && now - since >= self.config.long_press_time
+                    && opens(contact.last.position)
+                {
+                    contact.resting = None;
+                    contact.dragging = false;
+                    contact.menu = true;
+                    let (device, point) = (contact.device, contact.last);
+                    out.push(match alone {
+                        true => Gesture::Cancel,
+                        false => Gesture::DragLost { device, point },
+                    });
+                    out.push(Gesture::MenuOpen {
+                        device,
+                        position: point.position,
+                    });
+                }
+                continue;
+            }
             let eligible = contact.device != PointerDevice::Mouse || contact.modifiers.alt;
             if eligible
                 && single_touch
@@ -1345,6 +1413,8 @@ mod tests {
                 sample.buttons.secondary = roll(9) == 0;
                 let mut out = if phase == PointerPhase::Down && roll(7) == 0 {
                     rec.claim(&sample)
+                } else if phase == PointerPhase::Down && roll(3) == 0 {
+                    rec.draw(&sample)
                 } else {
                     rec.feed(&sample)
                 };
@@ -1381,6 +1451,91 @@ mod tests {
             assert!(open.is_empty() && !rec.pressed(), "{told:#?}");
         }
         assert!(begun > 4000, "{begun} is no test");
+    }
+
+    fn down(device: PointerDevice) -> (GestureRecognizer, Vec<Gesture>) {
+        let mut rec = GestureRecognizer::default();
+        let out = rec.draw(&PointerSample::new(
+            device,
+            PointerPhase::Down,
+            1,
+            0.0,
+            10.0,
+            0.0,
+        ));
+        (rec, out)
+    }
+
+    #[test]
+    fn a_hand_that_draws_begins_as_it_comes_down() {
+        use PointerDevice::{Mouse, Pen, Touch};
+        for device in [Pen, Touch, Mouse] {
+            let (mut rec, out) = down(device);
+            assert!(
+                matches!(out[..], [Gesture::DragBegin { point, .. }] if point.position.x == 10.0),
+                "{out:?}"
+            );
+            let to = |phase, time, x| PointerSample::new(device, phase, 1, time, x, 0.0);
+            let out = rec.feed(&to(PointerPhase::Move, 0.1, 11.0));
+            assert!(matches!(out[..], [Gesture::Drag { .. }]), "{out:?}");
+            let out = rec.feed(&to(PointerPhase::Up, 0.2, 11.0));
+            assert!(
+                matches!(out[..], [Gesture::DragEnd { .. }]),
+                "no tap: {out:?}"
+            );
+            // Held still, only a finger asks for the menu.
+            let (mut rec, _) = down(device);
+            assert!(rec.tick(0.4, |_| true).is_empty());
+            assert!(rec.tick(0.5, |_| false).is_empty());
+            let out = rec.tick(0.5, |_| true);
+            if device == Touch {
+                assert!(
+                    matches!(out[..], [Gesture::Cancel, Gesture::MenuOpen { .. }]),
+                    "{out:?}"
+                );
+                let out = rec.feed(&to(PointerPhase::Up, 0.6, 10.0));
+                assert!(matches!(out[..], [Gesture::MenuRelease { .. }]), "{out:?}");
+            } else {
+                assert!(out.is_empty() && rec.dragging());
+            }
+        }
+    }
+
+    #[test]
+    fn a_slow_finger_that_draws_opens_no_menu() {
+        // 0.8 pixels a frame, 16 frames a second.
+        let (mut rec, _) = down(PointerDevice::Touch);
+        for n in 1..60 {
+            let (time, x) = (f64::from(n) * 0.0625, 10.0 + 0.8 * n as f32);
+            let at = PointerSample::new(PointerDevice::Touch, PointerPhase::Move, 1, time, x, 0.0);
+            assert_eq!(rec.feed(&at).len(), 1);
+            assert!(rec.tick(time, |_| true).is_empty(), "{n}");
+        }
+        assert!(rec.tick(9.0, |_| true).is_empty(), "it has drawn");
+    }
+
+    #[test]
+    fn a_second_finger_takes_back_what_the_first_drew_as_it_landed() {
+        use PointerDevice::{Pen, Touch};
+        let of = |device, phase, contact, time| {
+            PointerSample::new(device, phase, contact, time, 90.0, 0.0)
+        };
+        // However late, and two that only tap are still a tap of two.
+        let (mut rec, _) = down(Touch);
+        let out = rec.draw(&of(Touch, PointerPhase::Down, 2, 0.4));
+        assert_eq!(out, [Gesture::Cancel], "and the second draws nothing");
+        rec.feed(&of(Touch, PointerPhase::Up, 2, 0.45));
+        let out = rec.feed(&of(Touch, PointerPhase::Up, 1, 0.45));
+        assert_eq!(out, [Gesture::MultiTap { fingers: 2 }]);
+        // What the pen draws beside it is not dropped with it.
+        let (mut rec, _) = down(Touch);
+        rec.draw(&of(Pen, PointerPhase::Down, 1, 0.1));
+        let out = rec.feed(&of(Touch, PointerPhase::Down, 2, 0.2));
+        assert!(
+            matches!(out[..], [Gesture::DragLost { device: Touch, .. }]),
+            "{out:?}"
+        );
+        assert!(rec.dragging());
     }
 
     #[test]

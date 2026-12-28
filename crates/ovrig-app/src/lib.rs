@@ -1881,6 +1881,8 @@ impl App {
         }
         let gestures = if claims {
             self.recognizer.claim(sample)
+        } else if self.draws(sample) {
+            self.recognizer.draw(sample)
         } else {
             self.recognizer.feed(sample)
         };
@@ -1919,6 +1921,35 @@ impl App {
             && !self.viewport.menu_open()
             && !self.viewport.steering();
         Ok(begins && self.host.press_closer(&self.session, at, contact))
+    }
+
+    /// Whether a contact comes down with a brush in hand where that draws.
+    fn draws(&mut self, sample: &PointerSample) -> bool {
+        let begins = Gesture::DragBegin {
+            device: sample.device,
+            point: ovrig_input::StrokePoint::from_sample(sample),
+            modifiers: sample.modifiers,
+            buttons: sample.buttons,
+        };
+        // What a tap would pick here is not painted over.
+        let taps = Gesture::Tap {
+            device: sample.device,
+            position: sample.position,
+            modifiers: sample.modifiers,
+        };
+        sample.phase == PointerPhase::Down
+            && !sample.buttons.secondary
+            && !sample.buttons.tertiary
+            && !sample.modifiers.alt
+            && !self.session.holds.pick
+            && self.viewport.leaves(&begins)
+            && self.viewport.leaves(&taps)
+            && self.host.draws_at(
+                &begins,
+                &mut self.session,
+                self.scene.as_mut(),
+                self.viewport.view(),
+            )
     }
 
     /// Notes the tool a contact that comes down is claimed by, if one does.
@@ -3781,6 +3812,54 @@ mod tests {
         stroke(&mut app, true);
         app.wait_for_commits().unwrap();
         assert_eq!(weight(&mut app), 0.5);
+    }
+
+    #[test]
+    fn a_brush_dabs_as_it_comes_down_and_a_finger_that_rests_has_the_menu() {
+        use PointerDevice::{Mouse, Pen, Touch};
+        for device in [Pen, Mouse, Touch] {
+            let mut app = app_painting();
+            contact(&mut app, device, PointerPhase::Down, 900.0, 220.0);
+            assert!(
+                says(&app, "stroke=on") && says(&app, "least=0.500"),
+                "{device:?}: {:?}",
+                app.host.describe("weights")
+            );
+            let landed = app.commit_log().landed;
+            for _ in 0..40 {
+                app.frame(app.clock + 0.016, 0.016).unwrap();
+            }
+            let rests = device == Touch;
+            assert_eq!(app.viewport.menu_open(), rests, "{device:?}");
+            assert_eq!(says(&app, "stroke=off"), rests, "{device:?}");
+            contact(&mut app, device, PointerPhase::Up, 900.0, 220.0);
+            app.wait_for_commits().unwrap();
+            let (left, more) = if rests { (1.0, 0) } else { (0.5, 1) };
+            assert_eq!(weight(&mut app), left, "{device:?}");
+            assert_eq!(app.commit_log().landed - landed, more, "{device:?}");
+        }
+    }
+
+    #[test]
+    fn two_fingers_that_land_on_the_skin_leave_no_dab() {
+        let mut app = app_painting();
+        let landed = app.commit_log().landed;
+        contact(
+            &mut app,
+            PointerDevice::Touch,
+            PointerPhase::Down,
+            900.0,
+            220.0,
+        );
+        app.frame(app.clock + 0.3, 0.3).unwrap();
+        assert!(says(&app, "stroke=on"));
+        let (finger, clock) = (PointerDevice::Touch, app.clock);
+        let second = PointerSample::new(finger, PointerPhase::Down, 2, clock, 950.0, 220.0);
+        app.pointer(&second).unwrap();
+        app.frame(app.clock + 0.016, 0.016).unwrap();
+        assert!(says(&app, "stroke=off") && says(&app, "least=1.000"));
+        app.wait_for_commits().unwrap();
+        assert_eq!(app.commit_log().landed, landed);
     }
 
     /// A finger's stroke down the pane from `x`, not lifted, a frame a sample.
