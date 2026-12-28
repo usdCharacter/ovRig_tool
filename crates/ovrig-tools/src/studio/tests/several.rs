@@ -539,7 +539,7 @@ fn compiling(r: &mut Rig) -> Arc<std::sync::atomic::AtomicBool> {
 /// Lands what waits, and draws. The compile behind it goes on.
 fn land_behind(r: &mut Rig) {
     let commits = std::mem::take(&mut r.session.outbox);
-    for landed in ovrig_scene::land(&mut r.scene, commits, &|| false) {
+    for landed in ovrig_scene::land(&mut r.scene, commits, &|| false, None) {
         landed.result.unwrap();
         r.session.stepped(landed.step, landed.label);
     }
