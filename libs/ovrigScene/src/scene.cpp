@@ -1162,11 +1162,9 @@ struct ovrig_scene : public TfWeakBase {
     std::vector<ovrig_skin_item_t> skinItems;
     // ovrig_scene_skin_clip's answer.
     rigExec::RigExecInfluenceClip skinClip;
-    // The controls' way to the pose last asked about: from their neutral to
-    // where it is reached, and what that was found in.
+    // The controls' way to a pose: from their neutral to where it is reached,
+    // and what that was found in.
     struct PoseWay {
-        SdfPath pose;
-        uint64_t edits = 0;
         rigExec::RigExecSculptPose at;
         std::vector<double> from;
         std::vector<std::pair<SdfPath, double>> to;
@@ -1174,7 +1172,9 @@ struct ovrig_scene : public TfWeakBase {
         float weight = 0.0f, givenWeight = 0.0f;
         std::vector<float> weights; // at even steps of it, once asked for
     };
-    PoseWay poseWay;
+    // Those asked about since the stage was edited last.
+    std::map<SdfPath, PoseWay> poseWays;
+    uint64_t poseWaysEdits = 0;
     // ovrig_scene_pose_goal's answer: what it points into.
     std::vector<ovrig_control_value_t> goalValues;
     std::vector<ovrig_refused_control_t> goalRefused;
@@ -3377,11 +3377,10 @@ FrameWith(const ovrig_scene &scene, const Rig &rig,
     return frame;
 }
 
-// The controls that take the rig `amount` of the way to a pose, in
-// scene.poseWay. The whole of it is found once for a pose of the rest.
+// The controls' way to a pose, which is found once for a pose of the rest.
 ovrig_status_t
-FindPoseWay(ovrig_scene &scene, const SdfPath &pose, float amount,
-            std::vector<rigExec::RigExecControlValue> *out)
+FindPoseWay(ovrig_scene &scene, const SdfPath &pose,
+            ovrig_scene::PoseWay **out)
 {
     const Rig *const rig = scene.RigOf(pose);
     if (!rig) {
@@ -3390,7 +3389,11 @@ FindPoseWay(ovrig_scene &scene, const SdfPath &pose, float amount,
     if (scene.compile) {
         return Fail(OVRIG_PENDING, "the rig is being compiled");
     }
-    ovrig_scene::PoseWay &way = scene.poseWay;
+    if (scene.poseWaysEdits != *scene.stageEdits) {
+        scene.poseWays.clear();
+        scene.poseWaysEdits = *scene.stageEdits;
+    }
+    const auto known = scene.poseWays.find(pose);
     try {
         if (scene.dirty) {
             scene.Evaluate();
@@ -3408,11 +3411,12 @@ FindPoseWay(ovrig_scene &scene, const SdfPath &pose, float amount,
             }
             return at;
         };
-        if (way.pose != pose || way.edits != *scene.stageEdits ||
-            !ovrig::SamePose(way.at, around(way.to, [](const auto &one) {
-                return one.first;
-            }))) {
-            way = {};
+        if (known == scene.poseWays.end() ||
+            !ovrig::SamePose(known->second.at,
+                             around(known->second.to, [](const auto &one) {
+                                 return one.first;
+                             }))) {
+            ovrig_scene::PoseWay way;
             const rigExec::RigExecPoseGoal goal =
                 rigExec::RigExecReadPoseGoal(scene.stage, pose);
             rigExec::RigExecSculptPose at = around(
@@ -3435,20 +3439,27 @@ FindPoseWay(ovrig_scene &scene, const SdfPath &pose, float amount,
             way.weight = reach.weight;
             way.givenWeight = reach.givenWeight;
             way.at = std::move(at);
-            way.edits = *scene.stageEdits;
-            way.pose = pose;
+            scene.poseWays[pose] = std::move(way);
         }
     } catch (const std::exception &error) {
-        way = {};
+        scene.poseWays.erase(pose);
         return Fail(OVRIG_UNAVAILABLE, error.what());
     }
-    out->clear();
-    for (size_t i = 0; i < way.to.size(); ++i) {
-        out->push_back({way.to[i].first,
-                        way.from[i] + (way.to[i].second - way.from[i]) *
-                                          double(amount)});
-    }
+    *out = &scene.poseWays[pose];
     return OVRIG_OK;
+}
+
+// The controls `amount` of the way.
+std::vector<rigExec::RigExecControlValue>
+Along(const ovrig_scene::PoseWay &way, double amount)
+{
+    std::vector<rigExec::RigExecControlValue> values;
+    for (size_t i = 0; i < way.to.size(); ++i) {
+        values.push_back(
+            {way.to[i].first,
+             way.from[i] + (way.to[i].second - way.from[i]) * amount});
+    }
+    return values;
 }
 
 // What a rig's shapes are sculpted on, in place of any other rig's.
@@ -3744,9 +3755,21 @@ ApplyShape(ovrig_scene &scene, const PendingOp &op,
     }
     if (what == OVRIG_SHAPE_GO_TO_POSE) {
         std::vector<rigExec::RigExecControlValue> values;
-        if (const ovrig_status_t s =
-                FindPoseWay(scene, op.path, float(op.values[0]), &values)) {
-            return s;
+        if (op.values[0] == 0.0) {
+            // Neutral is known without finding the way from it.
+            try {
+                values = rigExec::RigExecReadPoseGoal(scene.stage, op.path, 0.0f)
+                             .values;
+            } catch (const std::exception &error) {
+                return Fail(OVRIG_UNAVAILABLE, error.what());
+            }
+        } else {
+            ovrig_scene::PoseWay *way = nullptr;
+            if (const ovrig_status_t s = FindPoseWay(scene, op.path, &way)) {
+                return s;
+            }
+            values = Along(*way, op.values[0]);
+            result.weight = way->weight;
         }
         SdfPathVector specs;
         for (const rigExec::RigExecControlValue &value : values) {
@@ -3761,7 +3784,6 @@ ApplyShape(ovrig_scene &scene, const PendingOp &op,
             return s;
         }
         result.prim = scene.InternPath(op.path);
-        result.weight = scene.poseWay.weight;
         KeepFields(std::move(fields), out);
         return OVRIG_OK;
     }
@@ -10758,13 +10780,13 @@ ovrig_scene_pose_goal(ovrig_scene_t *scene, ovrig_path_id_t pose, float amount,
         return Fail(OVRIG_INVALID_ARGUMENT, std::string(call) + ": null");
     }
     *out_goal = {};
-    std::vector<rigExec::RigExecControlValue> values;
-    if (const ovrig_status_t s = FindPoseWay(*scene, path, amount, &values)) {
+    ovrig_scene::PoseWay *found = nullptr;
+    if (const ovrig_status_t s = FindPoseWay(*scene, path, &found)) {
         return s;
     }
-    const ovrig_scene::PoseWay &way = scene->poseWay;
+    const ovrig_scene::PoseWay &way = *found;
     scene->goalValues.clear();
-    for (const rigExec::RigExecControlValue &one : values) {
+    for (const rigExec::RigExecControlValue &one : Along(way, amount)) {
         scene->goalValues.push_back(
             {scene->InternPath(one.property), one.value});
     }
@@ -10794,39 +10816,27 @@ ovrig_scene_pose_weights(ovrig_scene_t *scene, ovrig_path_id_t pose,
     if (!out_weights || count < 2 || count > 1024) {
         return Fail(OVRIG_INVALID_ARGUMENT, std::string(call) + ": no steps");
     }
-    std::vector<rigExec::RigExecControlValue> values;
-    if (const ovrig_status_t s = FindPoseWay(*scene, path, 0.0f, &values)) {
+    ovrig_scene::PoseWay *found = nullptr;
+    if (const ovrig_status_t s = FindPoseWay(*scene, path, &found)) {
         return s;
     }
-    ovrig_scene::PoseWay &way = scene->poseWay;
-    const Rig &rig = *scene->RigOf(path);
+    ovrig_scene::PoseWay &way = *found;
     if (way.weights.size() != count) {
-        std::vector<float> weights;
+        std::vector<rigExec::RigExecSculptPose> steps(count, way.at);
         for (uint32_t i = 0; i < count; ++i) {
-            std::vector<std::pair<SdfPath, VtValue>> held = way.at.overrides;
-            const double amount = double(i) / double(count - 1);
-            for (size_t k = 0; k < way.to.size(); ++k) {
-                held.emplace_back(way.to[k].first,
-                                  VtValue(way.from[k] +
-                                          (way.to[k].second - way.from[k]) *
-                                              amount));
+            for (const rigExec::RigExecControlValue &one :
+                 Along(way, double(i) / double(count - 1))) {
+                steps[i].overrides.emplace_back(one.property,
+                                                VtValue(one.value));
             }
-            float weight = 0.0f;
-            try {
-                const auto frame = FrameWith(*scene, rig, held);
-                size_t index = 0;
-                if (frame && frame->IsValid() &&
-                    frame->FindIndex(rigExec::RigExecFrameDomain::MovedProperty,
-                                     path.AppendProperty(kWeight), &index)) {
-                    weight = VtValue::Cast<float>(frame->GetMovedValue(index))
-                                 .GetWithDefault<float>();
-                }
-            } catch (const std::exception &error) {
-                return Fail(OVRIG_UNAVAILABLE, error.what());
-            }
-            weights.push_back(weight);
         }
-        way.weights = std::move(weights);
+        try {
+            way.weights = rigExec::RigExecEvaluateAlong(
+                *scene->RigOf(path)->evaluator, scene->stage, steps,
+                path.AppendProperty(kWeight));
+        } catch (const std::exception &error) {
+            return Fail(OVRIG_UNAVAILABLE, error.what());
+        }
     }
     std::copy(way.weights.begin(), way.weights.end(), out_weights);
     return OVRIG_OK;

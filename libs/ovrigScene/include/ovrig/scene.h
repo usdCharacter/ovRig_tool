@@ -2927,7 +2927,8 @@ typedef struct ovrig_shape_result_t {
      * with how much; negative where that is not known. */
     ovrig_path_id_t most_changed;
     float largest_change;
-    float weight; /* OVRIG_SHAPE_GO_TO_POSE: what the pose has there */
+    float weight; /* OVRIG_SHAPE_GO_TO_POSE: what the pose has all the way
+                     there; 0 for neutral, which is not asked of the rig */
     /* One for each of an edit's `shapes`, but for those that make or combine
      * a shape. */
     uint32_t item_count;
