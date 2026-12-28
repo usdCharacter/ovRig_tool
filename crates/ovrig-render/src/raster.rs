@@ -69,10 +69,6 @@ impl Image {
     fn blend(&mut self, x: i64, y: i64, color: Rgba, coverage: f32) {
         self.canvas().blend(x, y, color, coverage);
     }
-
-    fn fill_span(&mut self, bounds: [f32; 4], coverage: impl Fn(f32, f32) -> f32, color: Rgba) {
-        self.canvas().fill_span(bounds, coverage, color);
-    }
 }
 
 /// Some whole rows of an image, to draw into. Drawing addresses pixels as
@@ -868,11 +864,22 @@ pub fn composite(image: &mut Image, camera: &Camera, overlay: &DrawList) {
 /// layer order. A backend that renders the scene itself composites with this.
 pub fn over_scene(image: &mut Image, overlay: &DrawList) {
     if overlay.dim_scene > 0.0 {
-        let dim = Rgba::new(0.0, 0.0, 0.0, overlay.dim_scene.clamp(0.0, 1.0));
-        let (w, h) = (image.width as f32, image.height as f32);
-        image.fill_span([0.0, 0.0, w, h], |_, _| 1.0, dim);
+        dim(image, overlay.dim_scene.clamp(0.0, 1.0));
     }
     draw(image, overlay);
+}
+
+/// Lays black over the image, `by` of the way, as blending a span over all of
+/// it would. That takes a while for each pixel; a channel has 256 values.
+fn dim(image: &mut Image, by: f32) {
+    let to: [u32; 256] = std::array::from_fn(|i| {
+        let d = i as f32 / 255.0;
+        ((d + (0.0 - d) * by) * 255.0).round() as u32
+    });
+    let at = |p: u32, shift: u32| to[(p >> shift) as usize & 0xff] << shift;
+    for p in &mut image.pixels {
+        *p = at(*p, 16) | at(*p, 8) | at(*p, 0);
+    }
 }
 
 /// Fills `image` from 8-bit RGBA rows, top row first, dropping alpha.
@@ -1748,7 +1755,7 @@ mod tests {
                 a[0].max(b[0]) + half + 1.0,
                 a[1].max(b[1]) + half + 1.0,
             ];
-            slow.fill_span(
+            slow.canvas().fill_span(
                 bounds,
                 |x, y| (half + 0.5 - segment_distance([x, y], a, b)).clamp(0.0, 1.0),
                 colour,
@@ -1905,6 +1912,21 @@ mod band_tests {
         );
         assert_eq!(some.pixels[..30 * 800], before.pixels[..30 * 800]);
         assert_eq!(some.pixels[303 * 800..], before.pixels[303 * 800..]);
+    }
+
+    #[test]
+    fn a_dimmed_image_is_what_black_blended_over_it_gives() {
+        let mut image = Image::new(256, 9);
+        for (i, p) in image.pixels.iter_mut().enumerate() {
+            *p = (i as u32).wrapping_mul(2_654_435_761) >> 8 | (i as u32 & 0xff);
+        }
+        for by in [0.45, 0.6, 0.8, 1.0] {
+            let (mut quick, mut each) = (image.clone(), image.clone());
+            dim(&mut quick, by);
+            let black = Rgba::new(0.0, 0.0, 0.0, by);
+            (each.canvas()).fill_span([0.0, 0.0, 256.0, 9.0], |_, _| 1.0, black);
+            assert_eq!(quick, each);
+        }
     }
 
     /// A big rectangle works out coverage on its rim only and fills its

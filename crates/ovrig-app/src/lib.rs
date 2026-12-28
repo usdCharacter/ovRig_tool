@@ -1663,6 +1663,7 @@ impl App {
     /// Runs a tool or menu command by id, as its hotkey or marking-menu item
     /// would (`gizmo.rotate`, `workspace.rig.rig`, `playback.play`).
     pub fn command(&mut self, id: &str) -> Result<()> {
+        self.touched_at = self.clock;
         if self.queues() {
             self.wait_with(Held::Command(id.to_string()));
             return Ok(());

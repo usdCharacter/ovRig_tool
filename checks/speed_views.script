@@ -1,0 +1,73 @@
+# The speed of going from one view of a whole character to another: the
+# workspaces, the rig graph as it is moved and zoomed, the file browser.
+#
+#   ovrig --layer extern/usdRig/examples/biped/Biped_stack.usda --size 1600x900 \
+#         --no-vsync --script checks/speed_views.script
+#
+# Timed alone, on a machine that does nothing else: tools/speed_gate.py runs
+# the speed_* scripts one after another and prints their table. Nothing is
+# saved.
+
+wait 60
+select L_UpArm
+wait 60
+
+# Each workspace, the first time and again.
+lap
+workspace rig.rig
+wait 20
+lap to_rig
+expect ours 16 33
+workspace rig.prim_layer
+wait 40
+lap
+workspace rig.rig
+wait 20
+lap to_rig_again
+expect ours 16 33
+lap
+workspace animate
+wait 20
+lap to_animate
+expect ours 16 33
+
+# The rig's graph: come to, left alone, moved and zoomed.
+lap
+workspace rig.graph
+wait 20
+lap to_graph
+expect ours 16 33
+wait 60
+lap
+wait 30
+lap graph
+expect ours 16 33
+lap
+drag 0.5 0.3 0.4 0.35 30 middle
+lap graph_pan
+expect ours 16 33
+lap
+repeat 5
+scroll 0.5 0.3 1
+end
+repeat 5
+scroll 0.5 0.3 -1
+end
+lap graph_zoom
+expect ours 16 33
+workspace animate
+wait 30
+
+# The file browser: opened, looked at and scrolled.
+lap
+command file.open
+until tool file panel=open listing=ready
+wait 10
+lap file_browser_open
+expect ours 16 33
+lap
+wait 30
+lap file_browser
+expect ours 16 33
+key escape
+wait 20

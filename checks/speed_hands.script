@@ -17,11 +17,7 @@ select L_UpArm
 wait 10
 command gizmo.rotate
 wait 4
-press 0.5997 0.3855
-move 0.6036 0.3302
-move 0.5988 0.2892
-move 0.5880 0.2532
-release 0.5880 0.2532
+stroke gizmo ring:0 4 0.02 -0.05
 wait 30
 select
 scroll 0.535 0.27 9
