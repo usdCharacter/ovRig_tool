@@ -724,6 +724,10 @@ pub struct NativeScene {
     /// [`NativeScene::layout`] as of when they were read. No other edit
     /// changes them.
     foreseen_at: u64,
+    /// The control wires, and their stamp (`ovrig_scene_wires_stamp`) and
+    /// the time they were read at: most edits that change the others leave
+    /// them.
+    wires: Option<(u64, f64, Vec<GuideLine>)>,
     /// The questions worth it: those asked so far that take long.
     long: BTreeSet<&'static str>,
     /// Changes read while settling, for the next poll.
@@ -791,6 +795,16 @@ impl NativeScene {
     ) -> T {
         self.long.insert(name);
         self.ahead(name, asked, read)
+    }
+
+    fn wires(&mut self) -> &[GuideLine] {
+        let mut stamp = 0;
+        // SAFETY: a live scene; stamp outlives the call.
+        unsafe { sys::ovrig_scene_wires_stamp(self.raw, &mut stamp) };
+        if !matches!(&self.wires, Some((s, t, _)) if *s == stamp && *t == self.time) {
+            self.wires = Some((stamp, self.time, self.read_guide_lines()));
+        }
+        self.wires.as_ref().map_or(&[], |(_, _, lines)| lines)
     }
 
     fn read_guide_lines(&mut self) -> Vec<GuideLine> {
@@ -985,7 +999,7 @@ impl NativeScene {
         let changes = self.changes();
         self.polled.extend(changes);
         if self.long.contains("guide_lines") && !stop() {
-            self.ahead("guide_lines", asked(&[]), |s| s.read_guide_lines());
+            self.wires();
         }
         if self.long.contains("exec_stack") {
             for rig in self.rigs() {
@@ -1032,6 +1046,7 @@ impl NativeScene {
             live: false,
             live_curves: false,
             foreseen: Memo::default(),
+            wires: None,
             foreseen_at: 0,
             long: BTreeSet::new(),
             polled: Vec::new(),
@@ -3458,7 +3473,8 @@ impl Scene for NativeScene {
     }
 
     fn guide_lines(&mut self) -> Vec<GuideLine> {
-        self.long("guide_lines", asked(&[]), |s| s.read_guide_lines())
+        self.long.insert("guide_lines");
+        self.wires().to_vec()
     }
 
     fn touch_meshes(&mut self) -> Vec<TouchMesh> {

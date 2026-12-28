@@ -5614,6 +5614,15 @@ LayoutText(ovrig_scene_t *scene)
     for (uint32_t rig = 0; rig < rigs; ++rig) {
         ovrig_path_id_t root = OVRIG_INVALID_PATH_ID;
         ovrig_scene_rig_root(scene, rig, &root);
+        ovrig_scene_mover_count(scene, root, &n);
+        for (uint32_t i = 0; i < n; ++i) {
+            ovrig_mover_info_t info;
+            ovrig_scene_mover_info(scene, root, i, &info);
+            out << "\nmover ";
+            path(info.prim);
+            path(info.space);
+            out << info.role << ' ' << info.order;
+        }
         ovrig_scene_exec_stack(scene, root, nullptr, 0, &n);
         std::vector<ovrig_exec_op_t> ops(n);
         ovrig_scene_exec_stack(scene, root, ops.data(), n, &n);
@@ -5674,6 +5683,23 @@ LayoutText(ovrig_scene_t *scene)
         path(one.weight);
         text(one.type_name);
         out << one.ordinal << ' ' << one.enabled << ' ' << one.toggled;
+    }
+    for (const ovrig_deformer_t &one : deformers) {
+        n = 0;
+        ovrig_scene_shapes(scene, one.mover, nullptr, 0, &n);
+        std::vector<ovrig_shape_t> shapes(n);
+        ovrig_scene_shapes(scene, one.mover, shapes.data(), n, &n);
+        for (const ovrig_shape_t &shape : shapes) {
+            out << "\nshape ";
+            path(shape.prim);
+            path(shape.driver);
+            path(shape.partner);
+            out << shape.on << ' ' << shape.weight << ' ' << shape.sample_count
+                << ' ';
+            for (uint32_t i = 0; i < shape.combined_count; ++i) {
+                path(shape.combined[i]);
+            }
+        }
     }
     uint32_t pickers = 0;
     ovrig_scene_picker_count(scene, &pickers);
@@ -5884,6 +5910,15 @@ CheckReadAgain(const std::string &folder, const std::string &biped)
             const std::string said = LayoutText(scene);
             Check(said == readWhole(),
                   (what + step + ": the same as reading everything").c_str());
+            if (!numbers && *step && step[2] == 'u') {
+                // And as a scene says that has never seen a change.
+                ovrig_scene_t *fresh = nullptr;
+                desc.root_layer = Str(file.c_str());
+                ovrig_scene_open(&desc, &fresh);
+                Check(fresh && LayoutText(fresh) == said,
+                      (what + step + ": the same as opened anew").c_str());
+                ovrig_scene_close(fresh);
+            }
             const bool kept = stamp(scene) == before;
             Check(kept == numbers,
                   (what + step + (numbers ? ": keeps" : ": reads again"))
@@ -5975,6 +6010,25 @@ CheckReadAgain(const std::string &folder, const std::string &biped)
             OVRIG_SHAPE_RENAME, Id(scene, (Text(scene, mover) + "/Made").c_str()),
             "Else");
         ovrig_edit_shape(edit, &rename);
+    });
+    check("a combination", false, [&](auto *edit) {
+        const ovrig_path_id_t both[] = {shapes[0].prim, shapes[1].prim};
+        ovrig_shape_edit_t make = shaped(OVRIG_SHAPE_CREATE, mesh, "Both");
+        make.shapes = both;
+        make.shape_count = 2;
+        ovrig_edit_shape(edit, &make);
+    });
+    check("a shape off", false, [&](auto *edit) {
+        ovrig_shape_edit_t turn = shaped(OVRIG_SHAPE_TURN, 0);
+        turn.shapes = &shapes[2].prim;
+        turn.shape_count = 1;
+        ovrig_edit_shape(edit, &turn);
+    });
+    check("a shape removed", false, [&](auto *edit) {
+        ovrig_shape_edit_t remove = shaped(OVRIG_SHAPE_REMOVE, 0);
+        remove.shapes = &shapes[3].prim;
+        remove.shape_count = 1;
+        ovrig_edit_shape(edit, &remove);
     });
     check("a pose value", false, [&](auto *edit) {
         const double turn = 20;

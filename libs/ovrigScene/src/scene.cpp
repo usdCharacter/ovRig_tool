@@ -26,6 +26,7 @@
 #include "warm.h"
 #include "sculpt.h"
 #include "select.h"
+#include "stageIndex.h"
 #include "shapes.h"
 #include "subsets.h"
 #include "surface.h"
@@ -41,6 +42,7 @@
 #include "rigExec/api/rigEvaluator.h"
 #include "rigExecAuthoring/poseAuthoring.h"
 #include "rigExecAuthoring/shapeAuthoring.h"
+#include "rigExecAuthoring/stageEdit.h"
 #include "rigExecMath/avarScale.h"
 #include "rigExecMath/sculptMirrorMap.h"
 #include "rigExecMath/sculptTopology.h"
@@ -220,35 +222,146 @@ struct PrimSnapshot {
         return snapshot;
     }
 
-    // Whether an `over` holds opinions on attributes and nothing else.
-    static bool OnlyAttributes(const SdfPrimSpecHandle &spec)
+    // Takes a spec out of a layer and what is below it one by one, as far as
+    // they are overs that say nothing else: a prim's own spec that goes with
+    // all it holds has the rig compiled again, and one that says nothing any
+    // more is no loss to anyone.
+    static void Clear(const SdfLayerHandle &layer,
+                      const SdfPrimSpecHandle &spec)
     {
         const std::vector<TfToken> fields = spec->ListFields();
-        const auto relationships = spec->GetRelationships();
-        return spec->GetSpecifier() == SdfSpecifierOver &&
-               relationships.empty() &&
-               std::all_of(fields.begin(), fields.end(), [](const auto &f) {
-                   return f == SdfFieldKeys->Specifier ||
-                          f == SdfChildrenKeys->PropertyChildren;
-               });
+        if (spec->GetSpecifier() == SdfSpecifierOver &&
+            std::all_of(fields.begin(), fields.end(), [](const auto &f) {
+                return f == SdfFieldKeys->Specifier ||
+                       f == SdfChildrenKeys->PropertyChildren ||
+                       f == SdfChildrenKeys->PrimChildren;
+            })) {
+            const std::vector<SdfPrimSpecHandle> children =
+                spec->GetNameChildren().values();
+            for (const SdfPrimSpecHandle &child : children) {
+                Clear(layer, child);
+            }
+            const std::vector<SdfPropertySpecHandle> properties =
+                spec->GetProperties().values();
+            for (const SdfPropertySpecHandle &property : properties) {
+                spec->RemoveProperty(property);
+            }
+        }
+        Remove(layer, spec);
     }
 
-    // Whether two specs of a prim are the same but for their attributes.
-    static bool OnlyAttributesDiffer(const SdfPrimSpecHandle &a,
-                                     const SdfPrimSpecHandle &b)
+    // Makes a spec that two layers hold in `to` what it is in `from`, and what
+    // is below it, touching only what differs: a rig is compiled again for
+    // each prim that is made anew.
+    static void Merge(const SdfLayerHandle &from, const SdfLayerHandle &to,
+                      const SdfPath &path)
     {
-        std::vector<TfToken> all = a->ListFields();
-        const std::vector<TfToken> more = b->ListFields();
-        all.insert(all.end(), more.begin(), more.end());
-        // Children may differ inside, and nothing here says.
-        return a->GetRelationships().empty() &&
-               b->GetRelationships().empty() &&
-               std::all_of(all.begin(), all.end(), [&](const TfToken &f) {
-                   return f == SdfChildrenKeys->PropertyChildren ||
-                          (f != SdfChildrenKeys->PrimChildren &&
-                           f != SdfChildrenKeys->VariantSetChildren &&
-                           a->GetField(f) == b->GetField(f));
-               });
+        if (!MergeFields(from, to, path)) {
+            SdfCopySpec(from, path, to, path);
+            return;
+        }
+        if (path.IsPropertyPath()) {
+            return;
+        }
+        MergeChildren(from, to, path, SdfChildrenKeys->PropertyChildren,
+                      [&](const TfToken &name) {
+                          return path.AppendProperty(name);
+                      });
+        MergeChildren(from, to, path, SdfChildrenKeys->PrimChildren,
+                      [&](const TfToken &name) {
+                          return path.AppendChild(name);
+                      });
+        for (const TfToken &set :
+             Names(from, path, SdfChildrenKeys->VariantSetChildren)) {
+            const SdfPath sets = path.AppendVariantSelection(set, "");
+            const TfTokenVector variants =
+                Names(from, sets, SdfChildrenKeys->VariantChildren);
+            if (variants !=
+                Names(to, sets, SdfChildrenKeys->VariantChildren)) {
+                SdfCopySpec(from, path, to, path);
+                return;
+            }
+            for (const TfToken &variant : variants) {
+                Merge(from, to, path.AppendVariantSelection(set, variant));
+            }
+        }
+    }
+
+    static TfTokenVector Names(const SdfLayerHandle &layer,
+                               const SdfPath &path, const TfToken &children)
+    {
+        return layer->GetFieldAs<TfTokenVector>(path, children);
+    }
+
+    // False where the spec has to be copied whole: the paths a property names
+    // are specs below it too, and variants come and go with their set.
+    static bool MergeFields(const SdfLayerHandle &from,
+                            const SdfLayerHandle &to, const SdfPath &path)
+    {
+        std::vector<TfToken> fields = from->ListFields(path);
+        for (const TfToken &field : to->ListFields(path)) {
+            if (!from->HasField(path, field)) {
+                fields.push_back(field);
+            }
+        }
+        std::vector<std::pair<TfToken, VtValue>> other;
+        const auto &children = SdfChildrenKeys->allTokens;
+        for (const TfToken &field : fields) {
+            if (field == SdfChildrenKeys->PrimChildren ||
+                field == SdfChildrenKeys->PropertyChildren) {
+                continue;
+            }
+            VtValue value = from->GetField(path, field);
+            if (value == to->GetField(path, field)) {
+                continue;
+            }
+            if (field == SdfFieldKeys->TargetPaths ||
+                field == SdfFieldKeys->ConnectionPaths ||
+                std::find(children.begin(), children.end(), field) !=
+                    children.end()) {
+                return false;
+            }
+            other.emplace_back(field, std::move(value));
+        }
+        for (const auto &[field, value] : other) {
+            if (value.IsEmpty()) {
+                to->EraseField(path, field);
+            } else {
+                to->SetField(path, field, value);
+            }
+        }
+        return true;
+    }
+
+    template <class PathOf>
+    static void MergeChildren(const SdfLayerHandle &from,
+                              const SdfLayerHandle &to, const SdfPath &path,
+                              const TfToken &key, const PathOf &pathOf)
+    {
+        const TfTokenVector want = Names(from, path, key);
+        const std::set<TfToken> wanted(want.begin(), want.end());
+        std::set<TfToken> held;
+        for (const TfToken &name : Names(to, path, key)) {
+            if (wanted.count(name)) {
+                held.insert(name);
+            } else if (key == SdfChildrenKeys->PrimChildren) {
+                Remove(to, to->GetPrimAtPath(pathOf(name)));
+            } else {
+                to->GetPrimAtPath(path)->RemoveProperty(
+                    to->GetPropertyAtPath(pathOf(name)));
+            }
+        }
+        for (const TfToken &name : want) {
+            const SdfPath child = pathOf(name);
+            if (held.count(name)) {
+                Merge(from, to, child);
+            } else {
+                SdfCopySpec(from, child, to, child);
+            }
+        }
+        if (key == SdfChildrenKeys->PrimChildren) {
+            ovrig::SetChildOrder(to, path, want);
+        }
     }
 
     static void Remove(const SdfLayerHandle &layer,
@@ -280,31 +393,16 @@ struct PrimSnapshot {
         if (!layer) {
             return;
         }
-        // Opinions on attributes alone are put back one by one: a prim's own
-        // spec coming or going has the rig compiled again.
         const SdfPrimSpecHandle now = layer->GetPrimAtPath(path);
-        const SdfPrimSpecHandle then = copy ? copy->GetPrimAtPath(path)
-                                            : SdfPrimSpecHandle();
-        if (now && (copy ? then && OnlyAttributesDiffer(now, then)
-                         : OnlyAttributes(now))) {
+        if (now && copy && copy->GetPrimAtPath(path)) {
             const SdfChangeBlock block;
-            const std::vector<SdfPropertySpecHandle> held =
-                now->GetProperties().values();
-            for (const SdfPropertySpecHandle &property : held) {
-                if (!copy || !copy->GetPropertyAtPath(property->GetPath())) {
-                    now->RemoveProperty(property);
-                }
-            }
-            if (!copy) {
-                Remove(layer, now);
-                RemoveMade(layer, path.GetParentPath());
-                return;
-            }
-            for (const SdfPropertySpecHandle &property :
-                 then->GetProperties()) {
-                SdfCopySpec(copy, property->GetPath(), layer,
-                            property->GetPath());
-            }
+            Merge(copy, layer, path);
+            return;
+        }
+        if (now && !copy) {
+            const SdfChangeBlock block;
+            Clear(layer, now);
+            RemoveMade(layer, path.GetParentPath());
             return;
         }
         if (SdfPropertySpecHandle property = layer->GetPropertyAtPath(path)) {
@@ -528,6 +626,14 @@ struct Rig {
     GfMatrix4d assetToWorld{1.0};
     std::vector<ovrig_mover_info_t> movers;
     bool moversBuilt = false;
+    // What the movers' list has of each prim, but for what the compile says.
+    // A change of the stage forgets the prims it is of.
+    struct MoverRow {
+        bool part = false; // of the list
+        ovrig_mover_info_t info{};
+        ovrig_path_id_t otherSpace = OVRIG_INVALID_PATH_ID;
+    };
+    std::unordered_map<SdfPath, MoverRow, SdfPath::Hash> moverRows;
     // ovrig_scene_exec_stack's entries, with the storage their views and
     // targets point into; rebuilt by every call.
     struct ExecEntry {
@@ -1079,6 +1185,9 @@ struct ovrig_scene : public TfWeakBase {
     ovrig::GuideIndex guides;
     bool guidesStale = true;
     std::vector<ovrig::GuideLine> guideLines;
+    // Edits that can change them, and those and the time they are read at.
+    uint64_t wireEdits = 1, guideLinesEdits = 0;
+    double guideLinesTime = 0.0;
 
     // Trades the displayed packet's arrays with a parked one's. The spans
     // point into heap storage, which moves with its vector.
@@ -1176,6 +1285,8 @@ struct ovrig_scene : public TfWeakBase {
     };
     std::vector<OperatorTypeRow> operatorTypes;
     TfNotice::Key noticeKey;
+    // What the lists below are made of, and so which a change is for.
+    ovrig::StageIndex index;
     std::vector<Picker> pickers;
     bool pickersStale = true;
     std::set<SdfPath> driven;
@@ -1300,6 +1411,7 @@ struct ovrig_scene : public TfWeakBase {
         SdfPathVector partners; // of each, or empty
     };
     std::vector<ShapeMover> shapeMovers;
+    bool shapeMoversStale = true;
     uint64_t shapeMoversEdits = 0;
     uint64_t shapeEdits = 1;
 
@@ -1374,11 +1486,16 @@ struct ovrig_scene : public TfWeakBase {
                              return numbers(path) || empty(path);
                          })) {
             ++layoutEdits;
-            pickersStale = true;
-            deformersStale = true;
-            guidesStale = true;
-            limbsStale = true;
-            spaceSwitchesStale = true;
+        }
+        for (const SdfPath &path : resynced) {
+            if (!numbers(path)) {
+                Changed(path);
+            }
+        }
+        for (const SdfPath &path : changed) {
+            if (!empty(path) && !numbers(path)) {
+                Changed(path);
+            }
         }
         static const TfToken kMoves("rigExec:moves");
         // What places a joint or its mesh at rest, or says which they are.
@@ -1397,24 +1514,22 @@ struct ovrig_scene : public TfWeakBase {
         for (const SdfPath &path : notice.GetResyncedPaths()) {
             shapeEdits += shapes(path) ? 1 : 0;
             restEdits += rests(path) ? 1 : 0;
-            drivenStale = true;
-            // An attribute's first opinion resyncs it. Where that only says
-            // where a mesh is or how it looks, its touch triangles are what
-            // they were, and a mesh of a million points is not worth
-            // indexing again for.
-            TouchChanged(path);
             Rig *rig = RigOf(path);
             if (rig) {
                 rig->moversBuilt = false;
+                for (auto it = rig->moverRows.begin();
+                     it != rig->moverRows.end();) {
+                    const bool of = path.IsPropertyPath()
+                                        ? it->first == path.GetPrimPath()
+                                        : it->first.HasPrefix(path);
+                    it = of ? rig->moverRows.erase(it) : std::next(it);
+                }
             }
             Push(rig ? OVRIG_CHANGE_RIG : OVRIG_CHANGE_STRUCTURE, path);
         }
         for (const SdfPath &path : notice.GetChangedInfoOnlyPaths()) {
             shapeEdits += path.IsPropertyPath() && shapes(path) ? 1 : 0;
             restEdits += path.IsPropertyPath() && rests(path) ? 1 : 0;
-            if (path.IsPropertyPath() && path.GetNameToken() == kMoves) {
-                drivenStale = true;
-            }
             if (path.IsPropertyPath() &&
                 (TfStringStartsWith(path.GetName(), "rigExec:touch:") ||
                  path.GetNameToken() == UsdGeomTokens->faceVertexCounts ||
@@ -1423,6 +1538,44 @@ struct ovrig_scene : public TfWeakBase {
                 TouchChanged(path);
             }
             Push(OVRIG_CHANGE_VALUE, path);
+        }
+    }
+
+    // Marks the lists a changed object is something to.
+    void Changed(const SdfPath &path)
+    {
+        // What a list reads of a prim that only moves others.
+        static const std::set<TfToken> kOfMovers{
+            TfToken("rigExec:moves"),
+            TfToken(rigExec::SchemaAttrText::rigExecWeightObject),
+            TfToken("inputs:enabled")};
+        using Index = ovrig::StageIndex;
+        bool wired = false;
+        const uint32_t parts = index.Changed(stage, path, &wired);
+        const bool other = parts & Index::Other;
+        // A wire's colour can follow any value a mover has, and a scope can
+        // hide it.
+        if ((parts && !(parts & Index::BlendShapes)) ||
+            path.GetNameToken() == UsdGeomTokens->visibility) {
+            ++wireEdits;
+        }
+        if (!parts || (!other && path.IsPropertyPath() &&
+                       !kOfMovers.count(path.GetNameToken()))) {
+            return;
+        }
+        deformersStale = true;
+        drivenStale = drivenStale || (parts & Index::Mover);
+        shapeMoversStale = shapeMoversStale || (parts & Index::BlendShapes);
+        limbsStale = limbsStale || other || wired;
+        spaceSwitchesStale = spaceSwitchesStale || other || wired;
+        pickersStale = pickersStale || other;
+        guidesStale = guidesStale || other;
+        if (other) {
+            // An attribute's first opinion resyncs it. Where that only says
+            // where a mesh is or how it looks, its touch triangles are what
+            // they were, and a mesh of a million points is not worth indexing
+            // again for.
+            TouchChanged(path);
         }
     }
 
@@ -1654,7 +1807,8 @@ struct ovrig_scene : public TfWeakBase {
         static const TfToken kTransformSpace("rigExec:transformSpace");
         static const TfToken kChannelSpaces("rigExec:channelSpaces");
         rig.movers.clear();
-        std::map<SdfPath, std::pair<int, bool>> compiled;
+        std::unordered_map<SdfPath, std::pair<int, bool>, SdfPath::Hash>
+            compiled;
         for (const rigExec::RigExecMoverRecord &record :
              rig.evaluator->GetMoverOrder()) {
             compiled[record.moverPath] = {
@@ -1662,43 +1816,55 @@ struct ovrig_scene : public TfWeakBase {
                 rigExec::RigExecRigEvaluator::IsConstraintOperatorType(
                     record.schemaType)};
         }
-        const ovrig_path_id_t root = InternPath(rig.path);
         const UsdPrim rootPrim = stage->GetPrimAtPath(rig.path);
-        uint32_t sequence = 0;
-        for (const UsdPrim &prim : UsdPrimRange(rootPrim)) {
+        const auto read = [&](const UsdPrim &prim, Rig::MoverRow *row) {
             const std::string type = prim.GetTypeName().GetString();
             if (prim == rootPrim || type.rfind("RigExec", 0) != 0) {
-                continue;
+                return;
             }
-            ovrig_mover_info_t info{};
+            row->part = true;
+            ovrig_mover_info_t &info = row->info;
             info.prim = InternPath(prim.GetPath());
-            info.rig_root = root;
-            info.order = sequence++;
-            SdfPath space;
-            const auto found = compiled.find(prim.GetPath());
+            info.rig_root = InternPath(rig.path);
             if (prim.GetTypeName() == rigExec::SchemaType::RigExecControl) {
                 info.role = OVRIG_ROLE_CONTROL;
-                space = FirstTarget(prim, kChannelSpaces);
-            } else if (prim.GetTypeName() ==
-                       rigExec::SchemaType::RigExecJoint) {
-                info.role = OVRIG_ROLE_JOINT;
-            } else if (found != compiled.end()) {
+                info.space = InternPath(FirstTarget(prim, kChannelSpaces));
+                return;
+            }
+            info.role =
+                prim.GetTypeName() == rigExec::SchemaType::RigExecJoint
+                    ? OVRIG_ROLE_JOINT
+                : EndsWith(type, "Weight")    ? OVRIG_ROLE_WEIGHTS
+                : prim.GetRelationship(kSpace) ? OVRIG_ROLE_SOLVER
+                                               : OVRIG_ROLE_OTHER;
+            info.space = InternPath(FirstTarget(prim, kSpace));
+            row->otherSpace = InternPath(FirstTarget(prim, kTransformSpace));
+        };
+        uint32_t sequence = 0;
+        for (const UsdPrim &prim : UsdPrimRange(rootPrim)) {
+            const SdfPath path = prim.GetPath();
+            const auto [it, fresh] = rig.moverRows.try_emplace(path);
+            if (fresh) {
+                read(prim, &it->second);
+            }
+            if (!it->second.part) {
+                continue;
+            }
+            ovrig_mover_info_t info = it->second.info;
+            info.order = sequence++;
+            const auto found = compiled.find(path);
+            if (info.role == OVRIG_ROLE_JOINT) {
+                info.space = OVRIG_INVALID_PATH_ID;
+            } else if (info.role != OVRIG_ROLE_CONTROL &&
+                       found != compiled.end()) {
                 info.role = found->second.second ? OVRIG_ROLE_CONSTRAINT
                                                  : OVRIG_ROLE_MOVER;
                 info.order = uint32_t(std::max(found->second.first, 0));
-                space = FirstTarget(prim, kSpace);
-                if (space.IsEmpty()) {
-                    space = FirstTarget(prim, kTransformSpace);
-                }
-            } else if (EndsWith(type, "Weight")) {
-                info.role = OVRIG_ROLE_WEIGHTS;
-            } else if (prim.GetRelationship(kSpace)) {
-                info.role = OVRIG_ROLE_SOLVER;
-                space = FirstTarget(prim, kSpace);
-            } else {
-                info.role = OVRIG_ROLE_OTHER;
+                info.space = info.space ? info.space : it->second.otherSpace;
+            } else if (info.role != OVRIG_ROLE_CONTROL &&
+                       info.role != OVRIG_ROLE_SOLVER) {
+                info.space = OVRIG_INVALID_PATH_ID;
             }
-            info.space = InternPath(space);
             rig.movers.push_back(info);
         }
         rig.moversBuilt = true;
@@ -1999,21 +2165,12 @@ struct ovrig_scene : public TfWeakBase {
     const std::set<SdfPath> &Driven()
     {
         if (drivenStale) {
-            static const TfToken kMoves("rigExec:moves");
-            static const TfToken kAnimLayer("RigExecAnimLayer");
             driven.clear();
             layered.clear();
-            for (const UsdPrim &prim : stage->TraverseAll()) {
-                const UsdRelationship moves = prim.GetRelationship(kMoves);
-                if (!moves) {
-                    continue;
-                }
-                const bool layer = prim.GetParent().GetTypeName() == kAnimLayer;
-                SdfPathVector targets;
-                moves.GetTargets(&targets);
-                for (const SdfPath &target : targets) {
+            for (const auto &[path, row] : index.Rows(stage)) {
+                for (const SdfPath &target : row.moves) {
                     if (target.IsPropertyPath()) {
-                        (layer ? layered : driven).insert(target);
+                        (row.layer ? layered : driven).insert(target);
                     }
                 }
             }
@@ -2317,21 +2474,18 @@ struct ovrig_scene : public TfWeakBase {
 
     // Every active mover whose rigExec:moves targets a points property,
     // grouped by the prim it writes, each group by mover name.
-    std::vector<Deformer> FindDeformers() const
+    std::vector<Deformer> FindDeformers()
     {
-        static const TfToken kMoves("rigExec:moves");
         std::vector<Deformer> found;
-        for (const UsdPrim &prim : stage->Traverse()) {
-            const UsdRelationship moves = prim.GetRelationship(kMoves);
-            if (!moves) {
+        for (const auto &[path, row] : index.Rows(stage)) {
+            if (!row.traversed) {
                 continue;
             }
-            SdfPathVector targets;
-            moves.GetTargets(&targets);
-            for (const SdfPath &target : targets) {
+            for (const SdfPath &target : row.moves) {
                 if (target.IsPropertyPath() &&
                     target.GetNameToken() == UsdGeomTokens->points) {
-                    found.push_back(Deformer{prim, target.GetPrimPath()});
+                    found.push_back(Deformer{stage->GetPrimAtPath(path),
+                                             target.GetPrimPath()});
                     break;
                 }
             }
@@ -3266,8 +3420,21 @@ ShapeMovers(ovrig_scene &scene)
     }
     static const TfToken kMoves("rigExec:moves");
     static const TfToken kInputs("rigExec:blendInputs");
-    scene.shapeMovers.clear();
     scene.shapeMoversEdits = scene.shapeEdits;
+    if (!scene.shapeMoversStale) {
+        // The same movers, of other shapes maybe.
+        for (ovrig_scene::ShapeMover &one : scene.shapeMovers) {
+            one.shapes.clear();
+            one.listed = false;
+            scene.stage->GetPrimAtPath(one.mover)
+                .GetRelationship(kInputs)
+                .GetTargets(&one.shapes);
+        }
+        return scene.shapeMovers;
+    }
+    scene.index.Rows(scene.stage); // to be told of the next change to them
+    scene.shapeMoversStale = false;
+    scene.shapeMovers.clear();
     for (const Rig &rig : scene.rigs) {
         for (const UsdPrim &prim :
              UsdPrimRange(scene.stage->GetPrimAtPath(rig.path))) {
@@ -3579,13 +3746,15 @@ ApplyShape(ovrig_scene &scene, const PendingOp &op,
     out->layer = layer;
     out->primPath = scene.stage->GetEditTarget().MapToSpecPath(rigPath);
     out->primBefore = PrimSnapshot::Take(layer, out->primPath);
-    const UsdStageRefPtr &stage = scene.stage;
     const auto told = [&](const SdfPath &path) {
         result.prim = scene.InternPath(path);
     };
     const auto how = op.append ? rigExec::RigExecShapeCombine::Minimum
                                : rigExec::RigExecShapeCombine::Product;
     const ovrig_status_t status = Author(layer, [&]() {
+        // Several calls, one change of the stage and one private stage.
+        rigExec::RigExecOneEdit once(scene.stage);
+        const UsdStagePtr stage = once.GetStage();
         switch (what) {
         case OVRIG_SHAPE_CREATE: {
             const SdfPath made = rigExec::RigExecCreateShape(
@@ -3637,6 +3806,7 @@ ApplyShape(ovrig_scene &scene, const PendingOp &op,
         default:
             break;
         }
+        once.Commit();
     });
     if (status != OVRIG_OK) {
         return status;
@@ -6858,6 +7028,16 @@ ovrig_scene_warm(ovrig_scene_t *scene, double start, double end,
 }
 
 ovrig_status_t
+ovrig_scene_wires_stamp(ovrig_scene_t *scene, uint64_t *out_stamp)
+{
+    if (!scene || !out_stamp) {
+        return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_scene_wires_stamp: null");
+    }
+    *out_stamp = scene->wireEdits;
+    return OVRIG_OK;
+}
+
+ovrig_status_t
 ovrig_scene_layout_stamp(ovrig_scene_t *scene, uint64_t *out_stamp)
 {
     if (!scene || !out_stamp) {
@@ -7769,8 +7949,18 @@ ovrig_scene_deformers(ovrig_scene_t *scene, ovrig_deformer_t *out_deformers,
                     out_deformers);
         return OVRIG_OK;
     };
-    if (!scene->deformersStale && scene->deformersTime == scene->time &&
-        scene->deformersRigs == scene->CompiledRigs()) {
+    if (!scene->deformersStale && scene->deformersTime == scene->time) {
+        if (scene->deformersRigs != scene->CompiledRigs()) {
+            // Compiled again, and only their order can be another.
+            const std::map<SdfPath, int> ordinals = scene->MoverOrdinals();
+            for (ovrig_deformer_t &one : scene->deformers) {
+                SdfPath mover;
+                scene->Path(one.mover, &mover);
+                const auto it = ordinals.find(mover);
+                one.ordinal = it == ordinals.end() ? -1 : it->second;
+            }
+            scene->deformersRigs = scene->CompiledRigs();
+        }
         return answer();
     }
     const SdfLayerHandle session = scene->stage->GetSessionLayer();
@@ -7924,7 +8114,12 @@ ovrig_scene_guide_lines(ovrig_scene_t *scene, ovrig_guide_line_t *out_lines,
         scene->guides.Build(controls);
         scene->guidesStale = false;
     }
-    scene->guides.Lines(UsdTimeCode(scene->time), &scene->guideLines);
+    if (scene->guideLinesEdits != scene->wireEdits ||
+        scene->guideLinesTime != scene->time) {
+        scene->guides.Lines(UsdTimeCode(scene->time), &scene->guideLines);
+        scene->guideLinesEdits = scene->wireEdits;
+        scene->guideLinesTime = scene->time;
+    }
     const std::vector<ovrig::GuideLine> &lines = scene->guideLines;
     for (size_t i = 0; i < std::min<size_t>(lines.size(), capacity); ++i) {
         ovrig_guide_line_t &raw = out_lines[i];
