@@ -697,7 +697,8 @@ impl Host {
         // Asked anew: what the session has is of the last drag that began.
         ctx.session.over_handle = tools.iter_mut().any(|t| t.grabs(&mut ctx, at));
         if ctx.session.over_handle {
-            return false;
+            // A rig that is being compiled does not move with the hand.
+            return ctx.scene.compiling();
         }
         for tool in tools {
             if tool.not_yet(&mut ctx, gesture) {

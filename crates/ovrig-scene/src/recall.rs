@@ -11,7 +11,7 @@
 //! The answers are from before the edit reached the stage, but with the
 //! hand's preview still up, so they are what the stage will say.
 
-use crate::{LiveJoin, Scene, Sculpt};
+use crate::{LiveJoin, Scene, Sculpt, TakenBack};
 use ovrig_core::Transaction;
 use ovrig_types::math;
 use ovrig_types::{
@@ -443,6 +443,7 @@ questions! {
         fn subsets(self, mesh: PathId) -> Vec<Subset>;
         fn subset_indices(self, subset: PathId) -> Vec<i32>;
         fn shape_mover(self, mesh: PathId) -> Option<PathId>;
+        fn shapes_off(self, shapes: &[PathId]) -> Result<Vec<(PathId, Vec<f64>)>>;
         fn shape_movers(self, mesh: PathId) -> Vec<PathId>;
         fn shapes(self, mover: PathId) -> Vec<Shape>;
         fn pose_goal(self, pose: PathId, amount: f64) -> Result<PoseGoal>;
@@ -526,6 +527,19 @@ questions! {
     }
     fn settle(&mut self, stop: &dyn Fn() -> bool) {
         self.scene.settle(stop)
+    }
+    fn evaluate_later(&mut self) {
+        self.scene.evaluate_later();
+    }
+    fn compiling(&self) -> bool {
+        self.scene.compiling()
+    }
+    fn compile_done(&self) -> bool {
+        self.scene.compile_done()
+    }
+    fn compiled(&mut self) -> Option<TakenBack> {
+        self.memo.spoil();
+        self.scene.compiled()
     }
     fn poll_changes(&mut self) -> Vec<Change> {
         self.scene.poll_changes()

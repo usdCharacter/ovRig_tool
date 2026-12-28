@@ -3,7 +3,7 @@
 #![allow(unsafe_code)]
 
 use crate::recall::{asked, Answer, Memo};
-use crate::{PosePacket, Scene, Sculpt};
+use crate::{PosePacket, Scene, Sculpt, TakenBack};
 use ovrig_core::{Command, Transaction};
 use ovrig_sys as sys;
 use ovrig_types::math::{self, Avars, RotationOrder};
@@ -730,9 +730,18 @@ pub struct NativeScene {
     polled: Vec<Change>,
     /// The time last asked for.
     time: f64,
+    /// The mover whose shapes were listed last.
+    listed: Option<PathId>,
 }
 
 impl NativeScene {
+    fn compile_state(&self) -> sys::ovrig_compile_state_t {
+        let mut state = sys::OVRIG_COMPILE_NONE;
+        // SAFETY: a live scene; state outlives the call.
+        unsafe { sys::ovrig_scene_compile_state(self.raw, &mut state) };
+        state
+    }
+
     /// Counts a write to the stage.
     fn wrote(&mut self) {
         self.authored += 1;
@@ -1027,6 +1036,7 @@ impl NativeScene {
             long: BTreeSet::new(),
             polled: Vec::new(),
             time: f64::NAN,
+            listed: None,
         };
         scene.range = scene.read_range()?;
         Ok(scene)
@@ -2475,10 +2485,43 @@ impl Scene for NativeScene {
         self.authored
     }
 
+    fn evaluate_later(&mut self) {
+        // SAFETY: plain call on a live scene.
+        unsafe { sys::ovrig_scene_evaluate_later(self.raw) };
+    }
+
+    fn compiling(&self) -> bool {
+        self.compile_state() != sys::OVRIG_COMPILE_NONE
+    }
+
+    fn compile_done(&self) -> bool {
+        self.compile_state() == sys::OVRIG_COMPILE_DONE
+    }
+
+    fn compiled(&mut self) -> Option<TakenBack> {
+        let mut steps = 0;
+        let mut why = sys::ovrig_str_t::borrowed("");
+        // SAFETY: both outlive the call; the view is copied at once.
+        let status = unsafe { sys::ovrig_scene_compiled(self.raw, &mut steps, &mut why) };
+        (status == 0 && steps > 0).then(|| TakenBack {
+            steps,
+            // SAFETY: as above.
+            why: unsafe { why.to_string_lossy() },
+        })
+    }
+
     fn settle(&mut self, stop: &dyn Fn() -> bool) {
+        let mut started = false;
+        // SAFETY: started outlives the call.
+        unsafe { sys::ovrig_scene_compile(self.raw, &mut started) };
         // Each of these rebuilds what a change notice marked stale; the
         // touch meshes evaluate the rigs on the way.
-        let rest: [fn(&mut NativeScene); 8] = [
+        let rest: [fn(&mut NativeScene); 9] = [
+            |scene| {
+                if let Some(mover) = scene.listed {
+                    scene.shapes(mover);
+                }
+            },
             |scene| {
                 for rig in scene.rigs() {
                     scene.movers(rig);
@@ -3609,6 +3652,43 @@ impl Scene for NativeScene {
         })
     }
 
+    fn shapes_off(&mut self, shapes: &[PathId]) -> Result<Vec<(PathId, Vec<f64>)>> {
+        let ids: Vec<u64> = shapes.iter().map(|s| s.0).collect();
+        let count = count(ids.len(), "shapes_off")?;
+        let empty = sys::ovrig_value_override_t {
+            attribute: 0,
+            values: std::ptr::null(),
+            value_count: 0,
+        };
+        let mut total = 0;
+        // SAFETY: ids holds count ids; total outlives the call.
+        check(
+            unsafe {
+                let none = std::ptr::null_mut();
+                sys::ovrig_scene_shapes_off(self.raw, ids.as_ptr(), count, none, 0, &mut total)
+            },
+            "shapes_off",
+        )?;
+        if total == 0 {
+            return Ok(Vec::new());
+        }
+        let mut off = vec![empty; total as usize];
+        // SAFETY: as above, and off holds total overrides.
+        check(
+            unsafe {
+                let out = off.as_mut_ptr();
+                sys::ovrig_scene_shapes_off(self.raw, ids.as_ptr(), count, out, total, &mut total)
+            },
+            "shapes_off",
+        )?;
+        // SAFETY: each value lives until the next call; it is copied here.
+        let value = |o: &sys::ovrig_value_override_t| unsafe { *o.values };
+        let held = off.iter().filter(|o| !o.values.is_null());
+        Ok(held
+            .map(|o| (PathId(o.attribute), vec![value(o)]))
+            .collect())
+    }
+
     fn shape_movers(&mut self, mesh: PathId) -> Vec<PathId> {
         filled(0, |out, capacity, total| {
             // SAFETY: out holds capacity ids; total outlives the call.
@@ -3635,6 +3715,7 @@ impl Scene for NativeScene {
     }
 
     fn shapes(&mut self, mover: PathId) -> Vec<Shape> {
+        self.listed = Some(mover);
         let empty = sys::ovrig_shape_t {
             prim: 0,
             weight_attr: 0,
