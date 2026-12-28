@@ -43,6 +43,9 @@ struct SculptSource {
     // each sample has.
     VtVec3fArray base;
     std::vector<rigExec::RigExecShapeDeltas> own;
+    // Some of their shapes have samples that are not in hand, which `base`
+    // is without too.
+    bool partial = false;
     // OVRIG_SCULPT_WEIGHTS: a weight a point.
     std::vector<float> field;
     // OVRIG_SCULPT_INFLUENCE: the mover's table.

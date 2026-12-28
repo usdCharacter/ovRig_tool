@@ -9055,6 +9055,21 @@ ReadSculpt(ovrig_scene_t *scene, const ovrig_sculpt_desc_t &desc,
             } catch (const std::exception &) {
             }
         }
+        for (size_t i = 0; samples.size() > 1 && i < samples.size(); ++i) {
+            SdfPath of;
+            SdfPathVector all;
+            if (MoverOfSample(*scene, samples[i], &of)) {
+                scene->stage->GetPrimAtPath(of)
+                    .GetRelationship(TfToken("rigExec:samples"))
+                    .GetTargets(&all);
+            }
+            out->partial =
+                out->partial ||
+                std::any_of(all.begin(), all.end(), [&](const SdfPath &one) {
+                    return std::find(samples.begin(), samples.end(), one) ==
+                           samples.end();
+                });
+        }
         out->pose = PoseOf(*scene, *rig, samples);
         out->base = ShapeBase(*scene, *rig, meshPath);
         return OVRIG_OK;
