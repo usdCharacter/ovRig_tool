@@ -200,6 +200,29 @@ pub trait Scene {
     fn authored(&self) -> u64 {
         0
     }
+    /// Has the edits, undos and redos from here to the next
+    /// [`Scene::settle`] only write to the stage: that evaluates the rigs
+    /// with all of them at once.
+    fn evaluate_later(&mut self) {}
+    /// Whether a rig is being compiled again after an edit, on a thread of
+    /// its own that the last [`Scene::settle`] began. The scene can be used
+    /// meanwhile and waits for nothing: it lists the stage as it is now, has
+    /// no new pose, keeps overrides for when it is done, and is
+    /// [`Status::Pending`] where it would have to evaluate. What writes to
+    /// the stage does wait, so an edit is for [`Scene::compiled`] first.
+    fn compiling(&self) -> bool {
+        false
+    }
+    /// Whether that is done, so that [`Scene::compiled`] will not wait.
+    fn compile_done(&self) -> bool {
+        false
+    }
+    /// Ends a compile and evaluates the pose, away from the thread that
+    /// draws. Says what was taken back since it was last asked because the
+    /// rigs did not evaluate with it.
+    fn compiled(&mut self) -> Option<TakenBack> {
+        None
+    }
     /// Does now the reading an edit has made stale (the pose, the touch
     /// meshes, what the panels list), so the next frame does not. Called
     /// where a commit lands, away from the thread that draws. It is asked
@@ -838,6 +861,17 @@ pub trait Scene {
         None
     }
 
+    /// What to hold ([`Scene::set_overrides`]) for the pose shown to be the
+    /// one turning `shapes` off will make, before the rig is compiled for it.
+    /// They are for this pose: ask again at another, for all of them at once
+    /// and with none of them held, and let go of them with the edit
+    /// (`Commit::release`). [`Status::Pending`] while a rig is compiled. That
+    /// evaluates the rig, so ask for it when the hand acts and not each frame.
+    fn shapes_off(&mut self, shapes: &[PathId]) -> Result<Vec<(PathId, Vec<f64>)>> {
+        let _ = shapes;
+        Err(Error::new(Status::Unavailable, "no shapes to turn off"))
+    }
+
     /// The blend shape movers of a mesh, the one that runs first at the front
     /// (`ovrig_scene_shape_movers`).
     fn shape_movers(&mut self, mesh: PathId) -> Vec<PathId> {
@@ -1181,10 +1215,22 @@ pub struct Landed {
     pub result: Result<()>,
 }
 
+/// The last steps the scene took, taken back because the rigs did not
+/// evaluate with them. They are in neither its undo nor its redo steps.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TakenBack {
+    /// How many steps, the last ones first.
+    pub steps: u32,
+    /// Why.
+    pub why: String,
+}
+
 /// Applies commits in order and settles the scene after them, for as long as
-/// nothing wants it back (`stop`). One that fails does not stop the rest.
+/// nothing wants it back (`stop`). One that fails does not stop the rest. The
+/// scene may still be compiling after it ([`Scene::compiling`]).
 pub fn land(scene: &mut dyn Scene, commits: Vec<Commit>, stop: &dyn Fn() -> bool) -> Vec<Landed> {
-    let landed = commits
+    scene.evaluate_later();
+    let mut landed: Vec<Landed> = commits
         .into_iter()
         .map(|commit| {
             let released = if commit.release {
@@ -1223,7 +1269,24 @@ pub fn land(scene: &mut dyn Scene, commits: Vec<Commit>, stop: &dyn Fn() -> bool
         })
         .collect();
     scene.settle(stop);
+    if !scene.compiling() {
+        if let Some(back) = scene.compiled() {
+            refuse(&mut landed, &back);
+        }
+    }
     landed
+}
+
+/// Has the last edits that landed be the ones that were taken back.
+fn refuse(landed: &mut [Landed], back: &TakenBack) {
+    let made =
+        |one: &&mut Landed| one.result.is_ok() && matches!(one.step, Step::Edit | Step::Redo);
+    for one in (landed.iter_mut().rev())
+        .filter(made)
+        .take(back.steps as usize)
+    {
+        one.result = Err(Error::new(Status::InvalidArgument, back.why.clone()));
+    }
 }
 
 /// Carries out what the text editor asked and settles the scene after an
@@ -1268,7 +1331,14 @@ pub fn answer_text_here(scene: &mut dyn Scene, session: &mut Session) {
 /// tools run without the app, which lands them on a thread of their own.
 pub fn land_here(scene: &mut dyn Scene, session: &mut Session) -> Result<()> {
     let mut first = Ok(());
-    for landed in land(scene, std::mem::take(&mut session.outbox), &|| false) {
+    let mut all = land(scene, std::mem::take(&mut session.outbox), &|| false);
+    if scene.compiling() {
+        if let Some(back) = scene.compiled() {
+            refuse(&mut all, &back);
+        }
+        scene.settle(&|| false);
+    }
+    for landed in all {
         match landed.result {
             Ok(()) => session.stepped(landed.step, landed.label),
             Err(error) => {
@@ -1489,6 +1559,14 @@ pub struct NullScene {
     /// Whether [`Scene::warm_due`]: a test says so, and
     /// [`Scene::prepare_warm`] is what ends it.
     pub unprepared: bool,
+    /// Has edits compile until a test says it is done, and what then keeps
+    /// the rig from evaluating with the last of them.
+    pub compiles: Option<Arc<AtomicBool>>,
+    /// See [`NullScene::compiles`].
+    pub breaks: Option<String>,
+    compiling: bool,
+    /// [`Scene::evaluate_later`] was called with this many writes made.
+    evaluates_later: Option<u64>,
     cache: HashMap<i64, FrameState>,
     pickers: Vec<Picker>,
     hidden: bool,
@@ -1945,6 +2023,10 @@ impl NullScene {
             overrides: HashMap::new(),
             curve_previews: Vec::new(),
             unprepared: false,
+            compiles: None,
+            breaks: None,
+            compiling: false,
+            evaluates_later: None,
             cache: HashMap::new(),
             pickers: Vec::new(),
             hidden: false,
@@ -3240,7 +3322,7 @@ impl Scene for NullScene {
     }
 
     fn take_pose(&mut self) -> Option<PosePacket> {
-        if !self.pending {
+        if !self.pending || self.compiling {
             return None;
         }
         self.pending = false;
@@ -3458,6 +3540,38 @@ impl Scene for NullScene {
 
     fn prepare_warm(&mut self) {
         self.unprepared = false;
+    }
+
+    fn evaluate_later(&mut self) {
+        self.evaluates_later = Some(self.writes);
+    }
+
+    fn compiling(&self) -> bool {
+        self.compiling
+    }
+
+    fn compile_done(&self) -> bool {
+        let done = |d: &Arc<AtomicBool>| d.load(Ordering::Relaxed);
+        self.compiling && self.compiles.as_ref().is_none_or(done)
+    }
+
+    fn compiled(&mut self) -> Option<TakenBack> {
+        while self.compiling && !self.compile_done() {
+            std::thread::yield_now();
+        }
+        if !std::mem::take(&mut self.compiling) {
+            return None;
+        }
+        self.pending = true;
+        let why = self.breaks.take()?;
+        let (_, before) = self.undo.pop()?;
+        self.restore(before);
+        Some(TakenBack { steps: 1, why })
+    }
+
+    fn settle(&mut self, _stop: &dyn Fn() -> bool) {
+        let wrote = |since| since < self.writes;
+        self.compiling |= self.evaluates_later.take().is_some_and(wrote) && self.compiles.is_some();
     }
 
     fn authored(&self) -> u64 {
@@ -4716,6 +4830,16 @@ impl Scene for NullScene {
 
     fn sculpt_result(&mut self) -> Option<SculptResult> {
         self.sculpted.clone()
+    }
+
+    fn shapes_off(&mut self, shapes: &[PathId]) -> Result<Vec<(PathId, Vec<f64>)>> {
+        if self.compiling {
+            return Err(Error::new(Status::Pending, "the rig is being compiled"));
+        }
+        let movers: Vec<PathId> = self.deformers.iter().map(|d| d.mover).collect();
+        let all: Vec<Shape> = movers.iter().flat_map(|m| self.shapes(*m)).collect();
+        let off = (all.iter()).filter(|s| s.on && shapes.contains(&s.prim));
+        Ok(off.map(|s| (s.weight_attr, vec![0.0])).collect())
     }
 
     fn shape_movers(&mut self, mesh: PathId) -> Vec<PathId> {

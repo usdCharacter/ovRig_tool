@@ -365,6 +365,18 @@ impl Tool for ControlWires {
         Ok(true)
     }
 
+    /// A pick can switch a limb, which a rig that is being compiled holds up.
+    fn not_yet(&mut self, ctx: &mut ToolContext<'_>, gesture: &Gesture) -> bool {
+        let Gesture::Tap { position, .. } = gesture else {
+            return false;
+        };
+        if !ctx.scene.compiling() || !active(ctx.session) || ctx.session.playing {
+            return false;
+        }
+        self.project(ctx.scene, ctx.session, ctx.view);
+        self.control_at(*position).is_some()
+    }
+
     fn draw(&mut self, ctx: &mut ToolContext<'_>, viewport: &mut Viewport) -> Result<()> {
         if !active(ctx.session) {
             self.drawn.clear();

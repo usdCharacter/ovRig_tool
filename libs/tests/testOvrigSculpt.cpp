@@ -1886,6 +1886,205 @@ CheckMany(const std::string &file)
     ovrig_scene_close(scene);
 }
 
+// Edits that have the rig compiled, with nobody waiting for that.
+void
+CheckLater(const std::string &file)
+{
+    ovrig_scene_t *scene = Open(file);
+    const ovrig_path_id_t mesh = Id(scene, "/Asset/Strip");
+    const std::string mover = "/Asset/Rig/Shapes/";
+    const ovrig_path_id_t bend = Id(scene, mover + "Bend");
+    const ovrig_path_id_t bump = Id(scene, mover + "Bump");
+    const auto packet = [&](std::vector<float> *points) {
+        ovrig_pose_packet_t pose;
+        const ovrig_status_t status = ovrig_scene_acquire_pose(scene, &pose);
+        for (uint32_t i = 0; status == OVRIG_OK && i < pose.points_count; ++i) {
+            const ovrig_points_span_t &span = pose.points[i];
+            if (points && span.prim == mesh) {
+                points->assign(span.points, span.points + 3 * span.point_count);
+            }
+        }
+        return status;
+    };
+    const auto state = [&]() {
+        ovrig_compile_state_t is = OVRIG_COMPILE_NONE;
+        ovrig_scene_compile_state(scene, &is);
+        return is;
+    };
+    const auto taken = [&](std::string *why = nullptr) {
+        uint32_t steps = 99;
+        ovrig_str_t reason{nullptr, 0};
+        ovrig_scene_compiled(scene, &steps, &reason);
+        if (why) {
+            *why = std::string(reason.data, reason.size);
+        }
+        return steps;
+    };
+    const auto turn = [&](ovrig_path_id_t shape, bool on) {
+        ovrig_shape_edit_t edit = ShapeEdit(OVRIG_SHAPE_TURN, 0);
+        edit.shapes = &shape;
+        edit.shape_count = 1;
+        edit.flag = on;
+        EditShape(scene, edit);
+    };
+    const auto weigh = [&](ovrig_path_id_t shape, double weight) {
+        ovrig_value_override_t held;
+        std::memset(&held, 0, sizeof(held));
+        for (const ovrig_shape_t &one : Shapes(scene)) {
+            held.attribute = one.prim == shape ? one.weight_attr
+                                               : held.attribute;
+        }
+        held.values = &weight;
+        held.value_count = 1;
+        return ovrig_scene_set_overrides(scene, &held, 1);
+    };
+    std::vector<float> lit, muted, seen;
+    packet(&lit);
+    ovrig_sculpt_t *hand = Ready(
+        scene,
+        Target(OVRIG_SCULPT_SHAPE, mesh, Id(scene, mover + "Bend/Full")));
+    weigh(bump, 0.0);
+    packet(&muted);
+    Check(Apart(lit, muted) > 0.1, "a weight of none held is shown");
+
+    // A combination goes on reading a shape that is off.
+    EditShape(scene, ShapeEdit(OVRIG_SHAPE_CREATE, mesh, "Left"));
+    const ovrig_path_id_t with[] = {bump, Id(scene, mover + "Left")};
+    ovrig_shape_edit_t both = ShapeEdit(OVRIG_SHAPE_CREATE, mesh, "Both");
+    both.shapes = with;
+    both.shape_count = 2;
+    EditShape(scene, both);
+    ovrig_scene_set_overrides(scene, nullptr, 0);
+    ovrig_value_override_t off[8];
+    uint32_t offs = 0;
+    Check(ovrig_scene_shapes_off(scene, &bump, 1, nullptr, 0, &offs) ==
+                  OVRIG_OK &&
+              offs > 1 && offs <= 8 &&
+              ovrig_scene_shapes_off(scene, &bump, 1, off, 8, &offs) ==
+                  OVRIG_OK,
+          "it is found what to hold");
+    Check(ovrig_scene_set_overrides(scene, off, offs) == OVRIG_OK &&
+              packet(&seen) == OVRIG_OK && Apart(seen, muted) < 1e-5,
+          "and that shows the shape gone");
+    std::vector<float> gone;
+    ovrig_scene_set_overrides(scene, nullptr, 0);
+    turn(bump, false);
+    Check(packet(&gone) == OVRIG_OK && Apart(gone, seen) < 1e-6,
+          "as the edit does");
+    for (int i = 0; i < 3; ++i) {
+        ovrig_scene_undo(scene);
+    }
+    weigh(bump, 0.0);
+    packet(&seen);
+
+    // Off, as it is let go of: what was held stays on show.
+    bool started = false;
+    ovrig_scene_evaluate_later(scene);
+    ovrig_scene_set_overrides(scene, nullptr, 0);
+    turn(bump, false);
+    Check(state() == OVRIG_COMPILE_NONE, "a commit begins no compile");
+    Check(ovrig_scene_compile(scene, &started) == OVRIG_OK && started &&
+              state() != OVRIG_COMPILE_NONE,
+          "it is compiled on a thread of its own");
+    Check(packet(nullptr) == OVRIG_PENDING, "with the picture as it was");
+    std::vector<ovrig_shape_t> shapes = Shapes(scene);
+    Check(shapes.size() == 2 && shapes[0].prim == bend && !shapes[1].on,
+          "and the list as it is now");
+    ovrig_pose_packet_t aside;
+    float weights[3];
+    Check(ovrig_scene_pose_at(scene, 5.0, &aside) == OVRIG_PENDING &&
+              ovrig_scene_pose_weights(scene,
+                                       Id(scene, "/Asset/Rig/Poses/Bent"),
+                                       weights, 3) == OVRIG_PENDING,
+          "another pose has to wait");
+    uint32_t changed = 0;
+    Check(ovrig_scene_sculpt_sync(scene, hand, &changed) == OVRIG_OK,
+          "the mesh in hand stays there");
+    ovrig_sculpt_t *next =
+        Ready(scene, Target(OVRIG_SCULPT_SHAPE, mesh,
+                            Id(scene, mover + "Bump/Full")));
+    Check(next != nullptr, "and another can be taken up");
+    ovrig_sculpt_close(next);
+    Check(ovrig_scene_set_overrides(scene, nullptr, 0) == OVRIG_OK &&
+              weigh(bump, 0.3) == OVRIG_OK,
+          "what is held meanwhile is kept");
+    Check(taken() == 0 && state() == OVRIG_COMPILE_NONE &&
+              packet(&seen) == OVRIG_OK && Apart(seen, muted) < 1e-5,
+          "then it is posed, and a weight of a shape that is off does "
+          "nothing");
+    ovrig_scene_set_overrides(scene, nullptr, 0);
+
+    // Several, undone in part, are compiled once.
+    uint64_t before = 0, after = 0;
+    ovrig_scene_layout_stamp(scene, &before);
+    ovrig_scene_evaluate_later(scene);
+    turn(bump, true);
+    EditShape(scene, ShapeEdit(OVRIG_SHAPE_CREATE, mesh, "New"));
+    EditShape(scene, ShapeEdit(OVRIG_SHAPE_CREATE, mesh, "Newer"));
+    ovrig_scene_undo(scene);
+    ovrig_scene_compile(scene, &started);
+    Check(started && Shapes(scene).size() == 3, "all are there at once");
+    while (state() != OVRIG_COMPILE_DONE) {
+        std::this_thread::yield();
+    }
+    Check(packet(nullptr) == OVRIG_PENDING, "done, it is not evaluated here");
+    Check(taken() == 0 && packet(&seen) == OVRIG_OK && Apart(seen, lit) < 1e-5,
+          "and the mesh is as before");
+    ovrig_scene_layout_stamp(scene, &after);
+    Check(before != after, "what was read of the rig is stale");
+
+    // Writing waits for the compile, and nothing is lost.
+    ovrig_scene_evaluate_later(scene);
+    ovrig_scene_undo(scene);
+    ovrig_scene_undo(scene);
+    ovrig_scene_compile(scene, &started);
+    Check(started && ovrig_scene_undo(scene) == OVRIG_OK &&
+              state() == OVRIG_COMPILE_NONE && Shapes(scene).size() == 2 &&
+              packet(&seen) == OVRIG_OK && Apart(seen, lit) < 1e-5,
+          "an undo ends it");
+    ovrig_scene_evaluate_later(scene);
+    ovrig_scene_redo(scene);
+    ovrig_scene_compile(scene, &started);
+    Check(started && taken() == 0 &&
+              ovrig_scene_compile(scene, &started) == OVRIG_OK && !started,
+          "and it is compiled once");
+    ovrig_scene_undo(scene);
+
+    // A step the rig does not evaluate with is taken back: here a shape, and
+    // all that the rig has put away.
+    ovrig_scene_evaluate_later(scene);
+    turn(bump, false);
+    ovrig_edit_t *edit = nullptr;
+    ovrig_scene_begin_edit(scene, Str("Break"), &edit);
+    ovrig_shape_edit_t made = ShapeEdit(OVRIG_SHAPE_CREATE, mesh, "Refused");
+    ovrig_edit_shape(edit, &made);
+    for (const char *const part :
+         {"Upper", "Elbow", "Arm", "Chain", "Skin", "Shapes", "Poses"}) {
+        ovrig_edit_set_active(
+            edit, Id(scene, std::string("/Asset/Rig/") + part), false);
+    }
+    Check(ovrig_edit_commit(edit) == OVRIG_OK, "it is not known yet");
+    ovrig_scene_compile(scene, &started);
+    std::string why;
+    const uint32_t back = taken(&why);
+    Check(back == 1 && why.find("does not evaluate") != std::string::npos &&
+              Shapes(scene).size() == 2 && !Shapes(scene)[1].on,
+          "the last is taken back, and why is told");
+    Check(taken() == 0 && packet(&seen) == OVRIG_OK &&
+              Apart(seen, muted) < 1e-5,
+          "once, and the one before it stays");
+    ovrig_scene_undo(scene);
+    Check(packet(&seen) == OVRIG_OK && Apart(seen, lit) < 1e-5,
+          "and is the next to undo");
+
+    // Closed in the middle.
+    ovrig_scene_evaluate_later(scene);
+    turn(bump, false);
+    ovrig_scene_compile(scene, &started);
+    ovrig_sculpt_close(hand);
+    ovrig_scene_close(scene);
+}
+
 double
 Ms(std::chrono::steady_clock::time_point since)
 {
@@ -2151,6 +2350,7 @@ main(int argc, char **argv)
     CheckShapeUnderMute(under, "half.usda");
     CheckShapeEdits(strip);
     CheckMany(strip);
+    CheckLater(strip);
     CheckBeside(strip);
     if (gFailures) {
         std::fprintf(stderr, "%d failure(s)\n", gFailures);

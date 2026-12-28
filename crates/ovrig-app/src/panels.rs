@@ -297,7 +297,7 @@ impl App {
                 return Ok(false);
             }
         }
-        if self.away() {
+        if self.waits() {
             self.wait_with(Held::Panel(panel, input));
             return Ok(true);
         }

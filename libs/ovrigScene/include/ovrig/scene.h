@@ -173,6 +173,41 @@ OVRIG_API ovrig_status_t ovrig_scene_warm_due(ovrig_scene_t *scene,
  * thread for it. */
 OVRIG_API ovrig_status_t ovrig_scene_prepare_warm(ovrig_scene_t *scene);
 
+/* Edits of what a rig is compiled from, without anybody waiting for the
+ * compile, which takes seconds on a character. From ovrig_scene_evaluate_later
+ * on, commits, undos and redos only write to the stage. ovrig_scene_compile
+ * then has the rigs evaluated with all of them at once: right there, or on a
+ * thread of its own (out_started) if one has to be compiled.
+ *
+ * While that thread runs the scene may be used, by one thread as ever, and no
+ * call but these waits for it: a commit, undo, redo or anything else that
+ * writes to the stage, a save, ovrig_scene_evaluate_later and
+ * ovrig_scene_compiled. The scene lists the stage as it is now and poses it as
+ * it was: ovrig_scene_acquire_pose has nothing new, overrides are kept for
+ * when it is done, and what has to be evaluated for the answer
+ * (ovrig_scene_pose_at, _pose_keyed, _pose_goal, _pose_weights, _profile) is
+ * OVRIG_PENDING.
+ *
+ * ovrig_scene_compiled ends it and evaluates the pose. The rigs have to
+ * evaluate with what was written: steps they do not are taken back, from the
+ * last on, and are in neither the undo nor the redo steps. out_taken_back is
+ * how many since it was last asked, and out_reason why, a view that holds
+ * until the next edit. */
+typedef enum ovrig_compile_state {
+    OVRIG_COMPILE_NONE = 0,
+    OVRIG_COMPILE_RUNNING = 1,
+    OVRIG_COMPILE_DONE = 2 /* ovrig_scene_compiled will not wait */
+} ovrig_compile_state_t;
+OVRIG_API ovrig_status_t ovrig_scene_evaluate_later(ovrig_scene_t *scene);
+OVRIG_API ovrig_status_t ovrig_scene_compile(ovrig_scene_t *scene,
+                                             bool *out_started);
+OVRIG_API ovrig_status_t
+ovrig_scene_compile_state(const ovrig_scene_t *scene,
+                          ovrig_compile_state_t *out_state);
+OVRIG_API ovrig_status_t ovrig_scene_compiled(ovrig_scene_t *scene,
+                                              uint32_t *out_taken_back,
+                                              ovrig_str_t *out_reason);
+
 /* A control's evaluated frame and its channel values at the displayed time,
  * overrides included, for the gizmo: world = avars * channel_space, with the
  * avars composed as S * R(order) * Rspin * T (row vectors). */
@@ -2651,6 +2686,19 @@ OVRIG_API ovrig_status_t ovrig_scene_sculpt_result(
 OVRIG_API ovrig_status_t ovrig_scene_sculpt_sync(ovrig_scene_t *scene,
                                                  ovrig_sculpt_t *sculpt,
                                                  uint32_t *out_changed);
+
+/* What to hold for the pose shown to be the one turning `shapes` off will make,
+ * before a rig is compiled for that: their weights at none, and what reads one
+ * of them, a combination, at what it has now. All of one rig, in one call and
+ * while none of them is held already. A shape that is off adds nothing. They
+ * are for this pose: ask again at another, and let go of them with the edit
+ * (ovrig_scene_set_overrides). *out_count as for ovrig_scene_controls; the
+ * values are views that hold until the next call. OVRIG_PENDING while a rig is
+ * being compiled. */
+OVRIG_API ovrig_status_t ovrig_scene_shapes_off(
+    ovrig_scene_t *scene, const ovrig_path_id_t *shapes, uint32_t count,
+    ovrig_value_override_t *out_overrides, uint32_t capacity,
+    uint32_t *out_count);
 
 /* A mesh's blend shape movers, the one that runs first at the front and new
  * shapes in it. *out_count as for ovrig_scene_controls. */

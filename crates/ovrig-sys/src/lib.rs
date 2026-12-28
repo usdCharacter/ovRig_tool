@@ -194,6 +194,7 @@ pub struct ovrig_time_range_t {
 }
 
 #[repr(C)]
+#[derive(Clone, Copy)]
 pub struct ovrig_value_override_t {
     pub attribute: ovrig_path_id_t,
     pub values: *const f64,
@@ -233,6 +234,10 @@ impl Default for ovrig_control_frame_t {
 pub type ovrig_rig_role_t = i32;
 pub type ovrig_change_kind_t = i32;
 pub type ovrig_frame_state_t = i32;
+pub type ovrig_compile_state_t = i32;
+pub const OVRIG_COMPILE_NONE: ovrig_compile_state_t = 0;
+pub const OVRIG_COMPILE_RUNNING: ovrig_compile_state_t = 1;
+pub const OVRIG_COMPILE_DONE: ovrig_compile_state_t = 2;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
@@ -2588,6 +2593,18 @@ extern "C" {
     ) -> ovrig_status_t;
     pub fn ovrig_scene_warm_due(scene: *mut ovrig_scene_t, out_due: *mut u8) -> ovrig_status_t;
     pub fn ovrig_scene_prepare_warm(scene: *mut ovrig_scene_t) -> ovrig_status_t;
+    pub fn ovrig_scene_evaluate_later(scene: *mut ovrig_scene_t) -> ovrig_status_t;
+    pub fn ovrig_scene_compile(scene: *mut ovrig_scene_t, out_started: *mut bool)
+        -> ovrig_status_t;
+    pub fn ovrig_scene_compile_state(
+        scene: *const ovrig_scene_t,
+        out_state: *mut ovrig_compile_state_t,
+    ) -> ovrig_status_t;
+    pub fn ovrig_scene_compiled(
+        scene: *mut ovrig_scene_t,
+        out_taken_back: *mut u32,
+        out_reason: *mut ovrig_str_t,
+    ) -> ovrig_status_t;
     pub fn ovrig_scene_control_frame(
         scene: *mut ovrig_scene_t,
         control: ovrig_path_id_t,
@@ -2761,6 +2778,14 @@ extern "C" {
     pub fn ovrig_scene_shapes_done(
         scene: *mut ovrig_scene_t,
         out_standing: *mut *mut ovrig_standing_t,
+    ) -> ovrig_status_t;
+    pub fn ovrig_scene_shapes_off(
+        scene: *mut ovrig_scene_t,
+        shapes: *const ovrig_path_id_t,
+        count: u32,
+        out_overrides: *mut ovrig_value_override_t,
+        capacity: u32,
+        out_count: *mut u32,
     ) -> ovrig_status_t;
     pub fn ovrig_scene_shape_movers(
         scene: *mut ovrig_scene_t,
