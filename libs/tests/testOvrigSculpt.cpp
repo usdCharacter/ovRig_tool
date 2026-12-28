@@ -2089,6 +2089,45 @@ CheckLater(const std::string &file)
               "a deformer is switched behind");
     }
 
+    // A stroke on a shape just made, held at full weight, while its rig is
+    // compiled: drawn at once, and landed when that is over.
+    ovrig_scene_set_overrides(scene, nullptr, 0);
+    packet(&seen);
+    ovrig_scene_evaluate_later(scene);
+    EditShape(scene, ShapeEdit(OVRIG_SHAPE_CREATE, mesh, "Fresh"));
+    ovrig_scene_compile(scene, &started);
+    const ovrig_path_id_t fresh = Id(scene, mover + "Fresh");
+    Check(started && weigh(fresh, 1.0) == OVRIG_OK, "a weight is held for it");
+    std::vector<ovrig_path_id_t> samples;
+    for (const ovrig_shape_t &one : Shapes(scene)) {
+        if (one.prim == fresh && one.sample_count) {
+            samples.push_back(one.samples[0].prim);
+        }
+    }
+    ovrig_sculpt_t *drawn =
+        Ready(scene, Target(OVRIG_SCULPT_SHAPE, mesh,
+                            samples.empty() ? OVRIG_INVALID_PATH_ID
+                                            : samples[0]));
+    Check(drawn != nullptr, "it is there to draw on");
+    if (drawn) {
+        const size_t middle = Values(drawn).size() / 6;
+        const std::vector<float> flat = Values(drawn);
+        const ovrig_stroke_t stroke = Stroke(
+            drawn, Brush(OVRIG_BRUSH_INFLATE, 1.5f),
+            {At(flat[3 * middle], flat[3 * middle + 1], flat[3 * middle + 2])});
+        const std::vector<float> pulled = Values(drawn);
+        Check(stroke.count > 0 && Apart(pulled, flat) > 1e-3,
+              "a stroke moves it");
+        Check(taken() == 0 && Land(scene, stroke) == OVRIG_OK,
+              "and lands on it");
+        Check(packet(&seen) == OVRIG_OK && Apart(seen, pulled) < 1e-3,
+              "where it was drawn");
+        ovrig_scene_undo(scene);
+        ovrig_sculpt_close(drawn);
+    }
+    ovrig_scene_set_overrides(scene, nullptr, 0);
+    ovrig_scene_undo(scene);
+
     // Closed in the middle.
     ovrig_scene_evaluate_later(scene);
     turn(bump, false);
