@@ -37,6 +37,7 @@ wait 60
 lap
 command studio.shape.combine
 until tool studio undo=2 landing=no !state=making !state=opening
+until scene settled
 took combine_2
 expect took 1000
 wait 20
@@ -45,19 +46,19 @@ expect answer 33
 expect ours 16 33
 key ctrl+z
 wait 1
-until scene here
+until scene settled
 took combine_2.undo
 expect took 100
 wait 20
 key ctrl+shift+z
 wait 1
-until scene here
+until scene settled
 took combine_2.redo
 expect took 100
 wait 20
 key ctrl+z
 wait 1
-until scene here
+until scene settled
 wait 60
 command studio.resume
 until tool studio task=sculpt !state=opening
@@ -69,7 +70,7 @@ expect tool studio undo=1 many=1 shape=shoulder_l_up_0
 lap
 command studio.shape.delete
 wait 1
-until scene here
+until scene settled
 took delete_1
 expect took 1000
 wait 20
@@ -78,19 +79,19 @@ expect answer 33
 expect ours 16 33
 key ctrl+z
 wait 1
-until scene here
+until scene settled
 took delete_1.undo
 expect took 100
 wait 20
 key ctrl+shift+z
 wait 1
-until scene here
+until scene settled
 took delete_1.redo
 expect took 100
 wait 20
 key ctrl+z
 wait 1
-until scene here
+until scene settled
 wait 60
 command studio.resume
 until tool studio task=sculpt !state=opening

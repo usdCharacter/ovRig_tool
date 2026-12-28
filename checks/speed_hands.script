@@ -108,6 +108,9 @@ expect ours 16 33
 until tool studio stroke=no landing=no
 command studio.close
 wait 20
+until scene settled
+select
+wait 60
 
 # A shape is made, and the hand goes on while the rig compiles: a stroke,
 # the size, the list, the camera, undo.
@@ -136,6 +139,6 @@ wait 30
 lap while_compiling
 expect answer 33 lift
 expect ours 16 33
-until scene here
+until scene settled
 took undo_while_compiling
 wait 60
