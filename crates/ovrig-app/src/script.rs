@@ -158,6 +158,8 @@
 //!                                      # before `expect commit away`
 //! expect scene away                    # a thread of its own has the scene
 //!                                      # now (or `here`)
+//! until scene settled                   # no edit is on its way and no rig is
+//!                                      # being compiled
 //! expect ahead /World/Lamp inputs:intensity 80 5 # a value under a hand is
 //!                                      # in the picture and not on the stage
 //! keep camera                          # remember where the camera is
@@ -273,6 +275,9 @@ pub enum Check {
     /// The scene is on another thread now, with a commit or the warming of
     /// frames, or it is here.
     SceneAway(bool),
+    /// Nothing is on its way to the stage and no rig is being compiled: the
+    /// picture is the stage's own.
+    SceneSettled,
     /// An attribute's value held ahead of the stage, which the renderer has
     /// been handed.
     Ahead {
@@ -728,6 +733,10 @@ impl Ledger {
                 (false, false) => Ok("the scene is here".into()),
                 (true, false) => Err("the scene is away".into()),
                 (false, true) => Err("the scene is here".into()),
+            },
+            Check::SceneSettled => match app.settled() {
+                true => Ok("the scene is settled".into()),
+                false => Err("an edit is on its way or a rig is being compiled".into()),
             },
             Check::CommitAway => {
                 let (was, wrote) = self.commits;
@@ -1387,6 +1396,7 @@ fn expectation(words: &[&str]) -> Result<Check, String> {
         ["commit", "away"] => Ok(Check::CommitAway),
         ["scene", "away"] => Ok(Check::SceneAway(true)),
         ["scene", "here"] => Ok(Check::SceneAway(false)),
+        ["scene", "settled"] => Ok(Check::SceneSettled),
         ["live", "frames", least] => Ok(Check::LiveFrames(number(least)? as u64)),
         ["camera", "moved"] => Ok(Check::Camera(true)),
         ["camera", "same"] => Ok(Check::Camera(false)),
