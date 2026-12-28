@@ -57,7 +57,8 @@ macro_rules! trace {
     };
 }
 
-use crate::script::{self, Step, WindowState};
+use crate::pace::{Frame, Pace};
+use crate::script::{self, Act, Step, WindowState};
 use crate::{write_ppm, App, Options, Panel, PanelInput, Present};
 use ovrig_input::{KeyChord, TextInput};
 use ovrig_render::{raster, Image, NativeWindow, PresentOptions};
@@ -461,6 +462,10 @@ struct Shell {
     // What the script has kept and how its checks went.
     ledger: script::Ledger,
     lap: Lap,
+    // The same frames one by one, and what the hand waited for.
+    pace: Pace,
+    // What handing the window its pixels has taken, without a GPU.
+    copied: std::time::Duration,
     lapped: bool,
     live: bool,
     // When the `until` step being played began to wait.
@@ -606,6 +611,7 @@ impl Shell {
         let dt = (now - self.last).clamp(0.0, 0.25);
         self.last = now;
         let began = Instant::now();
+        let (before, copied) = (self.app.shown(), self.copied);
         let save = match self.play_step(now) {
             Ok(save) => save,
             Err(error) => {
@@ -668,9 +674,19 @@ impl Shell {
         self.lap.frames += 1;
         self.lap.total += took;
         self.lap.worst = self.lap.worst.max(took);
+        let shown = self.app.shown();
+        self.pace.frame(Frame {
+            input: (started - began).as_secs_f64(),
+            total: took,
+            renderer: (shown.waited.saturating_sub(before.waited) + (self.copied - copied))
+                .as_secs_f64(),
+            changed: shown.changes != before.changes,
+            end: self.clock.elapsed().as_secs_f64(),
+        });
         // A lap starts after the frame its step was played in.
         if std::mem::take(&mut self.lapped) {
             self.lap = Lap::default();
+            self.pace.lap();
         }
         if let Err(error) = self.film_frame() {
             return self.fail(event_loop, error);
@@ -755,6 +771,12 @@ impl Shell {
     }
 
     fn play_one(&mut self, now: f64, step: Step) -> Result<Option<Shot>, String> {
+        let at = self.clock.elapsed().as_secs_f64();
+        match step.act() {
+            Some(Act::Press) => self.pace.press(at),
+            Some(Act::Lift) => self.pace.lift(at),
+            None => {}
+        }
         if let Some(panel) = self.target {
             if let Some(shot) = self.play_in_panel(now, panel, &step)? {
                 return Ok(shot);
@@ -909,6 +931,7 @@ impl Shell {
             Step::Lap(label) => {
                 self.lapped = true;
                 let lap = std::mem::take(&mut self.lap);
+                let pace = self.pace.lap();
                 if let Some(label) = label {
                     let mean = lap.total / f64::from(lap.frames.max(1)) * 1e3;
                     self.ledger.lap_ms = Some(mean);
@@ -924,6 +947,10 @@ impl Shell {
                         each(lap.panels),
                         each(lap.total - lap.input - lap.frame - lap.panels),
                     );
+                    for line in pace.lines() {
+                        println!("ovrig: lap {label}: {line}");
+                    }
+                    self.ledger.pace = pace;
                     if lap.panel_presents > 0 {
                         let latency = &lap.latencies;
                         let mean = latency.iter().sum::<f64>() / latency.len().max(1) as f64;
@@ -947,6 +974,18 @@ impl Shell {
                     // What `expect latency` reads.
                     self.latencies = lap.latencies;
                 }
+            }
+            Step::Took(name) => {
+                let right = self.ledger.took_ms.unwrap_or(0.0);
+                let first = match self.pace.last_answer() {
+                    Some(a) => format!(
+                        "answered in {:.2} ms, ours {:.2}",
+                        a.took * 1e3,
+                        (a.took - a.renderer) * 1e3
+                    ),
+                    None => "not answered".into(),
+                };
+                println!("ovrig: took {name}: right in {right:.2} ms, {first}");
             }
             Step::Sample(name, x, y) => return Ok(Some(Shot::Sample(name, x, y))),
             Step::Expect(check) => match self.ledger.check(&mut self.app, &check) {
@@ -1040,6 +1079,7 @@ impl Shell {
                 match self.ledger.holds(&mut self.app, &check) {
                     Ok(found) => {
                         self.until = None;
+                        self.ledger.took_ms = self.pace.since_act().map(|s| s * 1e3);
                         println!("ovrig: ok: {found} (after {:.2} s)", now - since);
                     }
                     Err(why) if now - since > seconds => {
@@ -1193,7 +1233,8 @@ impl Shell {
         ) else {
             return Ok(());
         };
-        surface
+        let since = Instant::now();
+        let shown = surface
             .resize(width, height)
             .and_then(|()| {
                 let mut buffer = surface.buffer_mut()?;
@@ -1202,7 +1243,9 @@ impl Shell {
                 window.pre_present_notify();
                 buffer.present()
             })
-            .map_err(|e| e.to_string())
+            .map_err(|e| e.to_string());
+        self.copied += since.elapsed();
+        shown
     }
 
     /// Presents one frame on the GPU with a read-back and compares it with
@@ -2763,6 +2806,8 @@ pub fn run(app: App, options: &Options) -> Result<(), String> {
         script,
         ledger: script::Ledger::default(),
         lap: Lap::default(),
+        pace: Pace::default(),
+        copied: std::time::Duration::ZERO,
         lapped: false,
         live: false,
         until: None,

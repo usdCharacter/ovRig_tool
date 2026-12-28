@@ -353,11 +353,26 @@ pub trait Renderer {
         let _ = (origin, chrome, read_back);
         Err(Error::new(Status::Unavailable, "no window is attached"))
     }
+    /// What it has shown so far, for a host that times its frames.
+    fn shown(&self) -> Shown {
+        Shown::default()
+    }
     /// What the last [`Renderer::present_window`] with `read_back` showed.
     fn read_presented(&mut self, image: &mut Image) -> Result<()> {
         let _ = image;
         Err(Error::new(Status::Unavailable, "no window is attached"))
     }
+}
+
+/// What a renderer has shown since it was made ([`Renderer::shown`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Shown {
+    /// The time the host waited for its frames and presents, which is the
+    /// renderer's own and none of the host's work.
+    pub waited: std::time::Duration,
+    /// How often what it was given to show was not what it showed: a pose,
+    /// colours, a view, or the lists drawn over them.
+    pub changes: u64,
 }
 
 /// A renderer with no GPU. It enforces the same contract as the native one
@@ -402,6 +417,7 @@ pub struct NullRenderer {
     /// The backdrop and the grid alone, for that camera: what a part of the
     /// picture is drawn over again when a mesh changes there.
     ground: Image,
+    shown: Shown,
 }
 
 impl NullRenderer {
@@ -558,7 +574,10 @@ impl Renderer for NullRenderer {
     }
 
     fn set_overlay(&mut self, overlay: &DrawList) -> Result<()> {
-        self.last_overlay = overlay.clone();
+        if self.last_overlay != *overlay {
+            self.last_overlay.clone_from(overlay);
+            self.shown.changes += 1;
+        }
         Ok(())
     }
 
@@ -610,6 +629,7 @@ impl Renderer for NullRenderer {
         // laid over them.
         let shows = Some((self.camera, self.solids.changes()));
         if self.stood_for != shows {
+            let since = std::time::Instant::now();
             let anew = self
                 .stood_for
                 .is_none_or(|(camera, _)| camera != self.camera);
@@ -621,11 +641,17 @@ impl Renderer for NullRenderer {
             self.solids
                 .renew(&mut self.stood, &self.ground, &self.camera, anew);
             self.stood_for = shows;
+            self.shown.changes += 1;
+            self.shown.waited += since.elapsed();
         }
         (image.width, image.height) = self.size;
         image.pixels.clone_from(&self.stood.pixels);
         raster::over_scene(image, &self.last_overlay);
         Ok(())
+    }
+
+    fn shown(&self) -> Shown {
+        self.shown
     }
 }
 

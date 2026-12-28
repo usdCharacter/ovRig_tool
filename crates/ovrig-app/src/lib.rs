@@ -32,6 +32,7 @@ pub mod icon;
 #[cfg(feature = "window")]
 #[allow(unsafe_code)]
 mod native;
+pub mod pace;
 mod panels;
 pub mod script;
 #[cfg(feature = "window")]
@@ -373,6 +374,7 @@ pub struct App {
     /// What is drawn over the window: the strip, and the timeline moved
     /// under it.
     chrome_list: DrawList,
+    chrome_changes: u64,
     /// The last input the app declined and when the note about it goes.
     notice: Option<(String, f64)>,
     /// The note is a tool's word on what it did, not a refusal.
@@ -474,6 +476,7 @@ impl App {
             strip: DrawList::default(),
             strip_height: 0,
             chrome_list: DrawList::default(),
+            chrome_changes: 0,
             notice: None,
             notice_calm: false,
             clock: 0.0,
@@ -1220,11 +1223,12 @@ impl App {
     fn draw_chrome(&mut self) {
         self.timeline_list.clear();
         self.timeline.draw(&self.session, &mut self.timeline_list);
-        self.chrome_list.clear();
+        let before = std::mem::take(&mut self.chrome_list);
         let top = ovrig_types::Vec2::new(0.0, self.strip_height as f32);
         self.chrome_list
             .append(&self.strip, ovrig_types::Vec2::new(0.0, 0.0));
         self.chrome_list.append(&self.timeline_list, top);
+        self.chrome_changes += u64::from(self.chrome_list != before);
     }
 
     /// Feeds one key press from the shell. Returns whether it was bound.
@@ -1488,6 +1492,13 @@ impl App {
                 _ => None,
             })
             .unwrap_or_default()
+    }
+
+    /// What the renderer has shown so far and how long it was waited for.
+    pub fn shown(&self) -> ovrig_render::Shown {
+        let mut shown = self.viewport.renderer().shown();
+        shown.changes += self.chrome_changes;
+        shown
     }
 
     /// What the last [`App::present_window`] with `read_back` showed.
