@@ -23,7 +23,9 @@
 use crate::{Tool, ToolContext, ToolInfo};
 use ovrig_core::{Command, Session, Transaction};
 use ovrig_input::{Gesture, TextInput};
-use ovrig_overlay::{layers, theme, FieldHit, MenuItem, TextField, TextFieldLayout, TextOutcome};
+use ovrig_overlay::{
+    layers, theme, Closer, FieldHit, MenuItem, TextField, TextFieldLayout, TextOutcome,
+};
 use ovrig_scene::Scene;
 use ovrig_types::draw::DrawList;
 use ovrig_types::{font, ArcKind, CompositionArc, NewArc, PathId, Rect, Result, Rgba, Vec2};
@@ -40,6 +42,8 @@ pub const INFO: ToolInfo = ToolInfo {
 };
 
 const ROW: f32 = 22.0;
+/// The title's line, over the rest.
+const HEAD: f32 = 28.0;
 const WIDTH: f32 = 360.0;
 const LABEL_WIDTH: f32 = 150.0;
 const CELL: f32 = 22.0;
@@ -92,19 +96,19 @@ pub fn lines(arcs: &[CompositionArc], room: usize) -> Vec<Line> {
 /// How many lines a pane has room for: the lower half, under the layer
 /// stack.
 fn room(pane: Rect) -> usize {
-    (((pane.max.y - pane.min.y) * 0.5 - 28.0) / ROW).max(2.0) as usize
+    (((pane.max.y - pane.min.y) * 0.5 - 28.0 - HEAD) / ROW).max(2.0) as usize
 }
 
 /// Where the panel sits in a pane.
 pub fn panel_rect(pane: Rect, lines: usize) -> Rect {
-    let height = ROW * lines as f32 + 12.0;
+    let height = HEAD + ROW * lines as f32 + 8.0;
     Rect::from_xywh(pane.min.x + 16.0, pane.max.y - 16.0 - height, WIDTH, height)
 }
 
 fn line_rect(panel: Rect, line: usize) -> Rect {
     Rect::from_xywh(
         panel.min.x + 4.0,
-        panel.min.y + 6.0 + ROW * line as f32,
+        panel.min.y + HEAD + ROW * line as f32,
         WIDTH - 8.0,
         ROW,
     )
@@ -597,6 +601,8 @@ struct CompositionArcs {
     prim: Option<PathId>,
     arcs: Vec<CompositionArc>,
     form: Option<Form>,
+    /// The panel was closed.
+    hidden: bool,
     /// The form of an arc on its way, with its undo label: it opens again if
     /// the scene will not add the arc.
     sent: Option<(Form, String)>,
@@ -699,6 +705,8 @@ impl CompositionArcs {
         let lines = lines(&self.arcs, room(pane));
         let panel = panel_rect(pane, lines.len());
         list.rect(panel, 8.0, theme::PANEL, theme::NONE, LAYER);
+        let title = Vec2::new(panel.min.x + 12.0, panel.min.y + 7.0);
+        list.text(title, 13.0, theme::TEXT, "Composition arcs", LAYER + 1);
         for (n, line) in lines.iter().enumerate() {
             let row = line_rect(panel, n);
             let origin = Vec2::new(row.min.x + 8.0, row.min.y + 4.0);
@@ -794,6 +802,14 @@ impl Tool for CompositionArcs {
         let Some(rest) = command.strip_prefix("composition_arcs.") else {
             return Ok(false);
         };
+        match rest {
+            "toggle" => {
+                self.hidden = !self.hidden;
+                return Ok(true);
+            }
+            "cancel" => return Ok(self.form.take().is_some()),
+            _ => {}
+        }
         let Some((verb, index)) = rest
             .split_once('.')
             .and_then(|(v, i)| Some((v, i.parse::<usize>().ok()?)))
@@ -825,7 +841,7 @@ impl Tool for CompositionArcs {
             return Ok(true);
         }
         self.refresh(ctx.scene, ctx.session);
-        if self.arcs.is_empty() {
+        if self.hidden || self.arcs.is_empty() {
             return Ok(false);
         }
         let edit = match hit(ctx.view.rect, &self.arcs, *position) {
@@ -850,15 +866,20 @@ impl Tool for CompositionArcs {
         self.refresh(ctx.scene, ctx.session);
         let pane = viewport.rect;
         let mut list = std::mem::take(&mut viewport.editor_overlay);
-        if !self.arcs.is_empty() {
+        if !self.hidden && !self.arcs.is_empty() {
             self.draw_panel(&mut list, pane, ctx.session.edit_target);
             let count = lines(&self.arcs, room(pane)).len();
-            viewport.claims.push(panel_rect(pane, count));
+            let panel = panel_rect(pane, count);
+            viewport.claims.push(panel);
+            let x = Closer::new(panel, HEAD, "composition_arcs.toggle", LAYER + 2);
+            viewport.closers.push(x.shown_by("composition arcs"));
         }
         if let Some(form) = &self.form {
             let layout = form.layout(pane);
             form.draw(&mut list, &layout);
             viewport.claims.push(layout.panel);
+            let x = Closer::new(layout.panel, 0.0, "composition_arcs.cancel", LAYER + 4);
+            viewport.closers.push(x.called("form:close"));
         }
         viewport.editor_overlay = list;
         Ok(())

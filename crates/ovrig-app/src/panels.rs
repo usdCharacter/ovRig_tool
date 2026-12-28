@@ -221,6 +221,10 @@ impl App {
         if self.viewport.menu_open() || self.host.modal(&self.session) {
             return None;
         }
+        let mouse = ovrig_types::PointerDevice::Mouse;
+        if self.host.closer_at(&self.session, at, mouse).is_some() {
+            return None;
+        }
         self.session.undocked.grip_at(at, grip::HEIGHT)
     }
 
@@ -641,5 +645,173 @@ mod tests {
         app.frame(0.4, 1.0 / 60.0).unwrap();
         assert!(app.panel_windows().is_empty());
         assert!(app.target("outliner", "grip").is_some());
+    }
+
+    /// Every panel there is: the workspace, what is selected, the commands
+    /// that open it, its tool and what the command `panel.close` is told.
+    const EVERY: [(&str, &str, &[&str], &str); 18] = [
+        ("animate", "/Rig/Arm_L/hand_ctl", &[], "avar"),
+        ("animate", "/Rig/Arm_L/hand_ctl", &[], "anim_layers"),
+        ("animate", "/Rig/Arm_L/hand_ctl", &["munge.open"], "munge"),
+        ("animate", "", &["picker.toggle"], "picker"),
+        ("animate", "", &["graph_editor.toggle"], "graph_editor"),
+        (
+            "animate",
+            "",
+            &["graph_editor.toggle", "graph_editor.dock"],
+            "graph_editor",
+        ),
+        ("animate", "", &["file.open"], "file"),
+        ("animate", "", &["file.live"], "file"),
+        ("rig.prim_layer", "", &[], "outliner"),
+        ("rig.prim_layer", "", &[], "layer_stack"),
+        (
+            "rig.prim_layer",
+            "/Rig/Arm_L/hand_ctl",
+            &[],
+            "layer_opinions",
+        ),
+        ("rig.prim_layer", "/Model/Body", &[], "composition_arcs"),
+        ("rig.prim_layer", "", &["file.edit_text"], "file"),
+        ("rig.rig", "/Model/Body", &[], "deformer_toggles"),
+        ("rig.rig", "/Model/Body", &[], "shape_editor"),
+        (
+            "rig.rig",
+            "/Model/Body",
+            &["exec_stack.toggle"],
+            "exec_stack",
+        ),
+        ("rig.rig", "/Model/Body", &["profiler.toggle"], "profiler"),
+        ("rig.graph", "", &[], "noodles"),
+    ];
+
+    fn touch(app: &mut App, device: PointerDevice, phase: PointerPhase, at: Vec2) {
+        let sample = PointerSample::new(device, phase, 7, 0.0, at.x, at.y);
+        app.pointer(&sample).unwrap();
+    }
+
+    fn frames(app: &mut App, count: usize) {
+        for _ in 0..count {
+            app.frame(app.clock + 0.02, 0.02).unwrap();
+            app.wait_for_commits().unwrap();
+        }
+    }
+
+    /// The null app with a panel of [`EVERY`] open.
+    fn opened((workspace, path, commands, tool): (&str, &str, &[&str], &str)) -> App {
+        let mut app = app();
+        app.command(&format!("workspace.{workspace}")).unwrap();
+        if !path.is_empty() {
+            let prim = app.scene.path_id(path).unwrap();
+            let selection = &mut app.session.selection;
+            selection.apply(ovrig_core::SelectMode::Replace, &[prim]);
+        }
+        frames(&mut app, 3);
+        for command in commands {
+            app.command(command).unwrap();
+            frames(&mut app, 12);
+        }
+        assert!(
+            app.host.closers().iter().any(|x| x.tool == tool),
+            "{tool} has no X in {workspace}"
+        );
+        app
+    }
+
+    #[test]
+    fn every_panel_has_an_x_at_its_top_right_and_it_closes_with_each_device() {
+        use PointerDevice::{Mouse, Pen, Touch};
+        for (panel, device) in EVERY.iter().zip([Mouse, Touch, Pen].into_iter().cycle()) {
+            let tool = panel.3;
+            let mut app = opened(*panel);
+            // What a tool claims of the pane is a panel with an X, but for
+            // the small notch that names the layer edited.
+            for (tool, part) in app.host.panels() {
+                let its = |x: &&ovrig_overlay::Closer| x.tool == *tool;
+                let notch = *tool == "layer_stack" && part.height() < 80.0;
+                assert!(
+                    notch || app.host.closers().iter().any(|x| its(&x)),
+                    "{tool} claims {part:?} and has no X"
+                );
+            }
+            let xs = app.host.closers().to_vec();
+            for x in &xs {
+                let r = x.panel;
+                assert!(r.contains(x.at), "{}: {r:?} {:?}", x.tool, x.at);
+                assert!(r.max.x - x.at.x <= 27.0 && x.at.y - r.min.y <= 70.0);
+            }
+            let x = xs.iter().find(|x| x.tool == tool).unwrap();
+            assert_eq!(app.target(tool, &x.what), Some(x.at));
+            let selected = app.selected_names();
+
+            // Slid off, it stays; let go on it, it closes and nothing under
+            // it is touched.
+            let there = |app: &App| app.host.closers().iter().any(|y| y.command == x.command);
+            touch(&mut app, device, PointerPhase::Down, x.at);
+            let off = Vec2::new(x.at.x - 60.0, x.at.y + 60.0);
+            touch(&mut app, device, PointerPhase::Move, off);
+            touch(&mut app, device, PointerPhase::Up, off);
+            frames(&mut app, 2);
+            assert!(there(&app), "{tool} closed though the pointer slid off");
+            touch(&mut app, device, PointerPhase::Down, x.at);
+            touch(&mut app, device, PointerPhase::Cancel, x.at);
+            frames(&mut app, 2);
+            assert!(there(&app), "{tool} closed though the touch was taken away");
+            touch(&mut app, device, PointerPhase::Down, x.at);
+            touch(&mut app, device, PointerPhase::Up, x.at);
+            frames(&mut app, 12);
+            assert!(!there(&app), "{tool} is still there");
+            assert_eq!(app.selected_names(), selected);
+
+            // What only the menu can bring back has a row there that does.
+            if let Some(back) = &x.back {
+                let row = |app: &App| {
+                    let rows = app.host.menu_rows(&app.session);
+                    rows.iter().any(|row| row.id == back.command)
+                };
+                assert!(row(&app), "{tool} has no way back");
+                app.command(&back.command).unwrap();
+                frames(&mut app, 3);
+                assert!(there(&app) && !row(&app), "{tool} did not come back");
+                app.command(&format!("panel.close {tool}")).unwrap();
+                frames(&mut app, 12);
+                assert!(!there(&app), "{tool}: panel.close");
+            }
+        }
+    }
+
+    #[test]
+    fn an_x_works_while_the_scene_is_away_and_not_with_the_other_buttons() {
+        let mut app = opened(EVERY[8]);
+        let x = app.host.closers()[0].clone();
+        let mut sample = PointerSample::new(
+            PointerDevice::Mouse,
+            PointerPhase::Down,
+            0,
+            0.0,
+            x.at.x,
+            x.at.y,
+        );
+        sample.buttons.secondary = true;
+        assert!(!app.closer_pointer(&sample).unwrap());
+        let tx = app.scene.path_id("/Rig/Arm_L/hand_ctl.avars:tx").unwrap();
+        let commit = ovrig_core::Transaction {
+            label: "Move".into(),
+            commands: vec![ovrig_core::Command::SetValues {
+                attribute: tx,
+                time: f64::NAN,
+                values: vec![1.0],
+            }],
+        };
+        app.session.commit(commit, false);
+        app.frame(app.clock + 0.02, 0.02).unwrap();
+        assert!(app.busy());
+        mouse(&mut app, PointerPhase::Down, x.at);
+        mouse(&mut app, PointerPhase::Up, x.at);
+        assert!(app.busy(), "nothing waited");
+        assert!(!app.host.closers().iter().any(|y| y.tool == x.tool));
+        app.wait_for_commits().unwrap();
+        frames(&mut app, 2);
+        assert!(!app.host.closers().iter().any(|y| y.tool == x.tool));
     }
 }

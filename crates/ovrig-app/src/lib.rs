@@ -32,6 +32,7 @@ pub mod icon;
 #[cfg(feature = "window")]
 #[allow(unsafe_code)]
 mod native;
+pub mod pace;
 mod panels;
 pub mod script;
 #[cfg(feature = "window")]
@@ -396,6 +397,7 @@ pub struct App {
     /// What is drawn over the window: the strip, and the timeline moved
     /// under it.
     chrome_list: DrawList,
+    chrome_changes: u64,
     /// The last input the app declined and when the note about it goes.
     notice: Option<(String, f64)>,
     /// The note is a tool's word on what it did, not a refusal.
@@ -497,6 +499,7 @@ impl App {
             strip: DrawList::default(),
             strip_height: 0,
             chrome_list: DrawList::default(),
+            chrome_changes: 0,
             notice: None,
             notice_calm: false,
             clock: 0.0,
@@ -1303,11 +1306,12 @@ impl App {
     fn draw_chrome(&mut self) {
         self.timeline_list.clear();
         self.timeline.draw(&self.session, &mut self.timeline_list);
-        self.chrome_list.clear();
+        let before = std::mem::take(&mut self.chrome_list);
         let top = ovrig_types::Vec2::new(0.0, self.strip_height as f32);
         self.chrome_list
             .append(&self.strip, ovrig_types::Vec2::new(0.0, 0.0));
         self.chrome_list.append(&self.timeline_list, top);
+        self.chrome_changes += u64::from(self.chrome_list != before);
     }
 
     /// Feeds one key press from the shell. Returns whether it was bound.
@@ -1482,7 +1486,8 @@ impl App {
     /// swapchain covers it.
     pub fn present(&mut self, window: &mut Image) -> Result<()> {
         let (width, height) = self.window_size();
-        if window.width != width || window.height != height {
+        let anew = window.width != width || window.height != height;
+        if anew {
             window.resize(width, height);
         }
         match self.viewport.read_color(&mut self.view_image) {
@@ -1492,8 +1497,29 @@ impl App {
             }
             Err(error) => return Err(error),
         }
+        let before = self.chrome_changes;
         self.draw_chrome();
-        raster::draw(window, &self.chrome_list);
+        // The strip and the timeline stay in the image until they change,
+        // unless something of theirs reaches over the viewport.
+        // Rows are counted generously, so those at the seams do not say so.
+        const SEAM: u32 = 4;
+        let top = self.strip_height + SEAM;
+        let view = top..(top + self.view_image.height).saturating_sub(2 * SEAM);
+        if anew
+            || self.chrome_changes != before
+            || raster::touches_rows(&self.chrome_list, height, view)
+        {
+            // They let what is under them through, which is nothing, as
+            // the GPU presenter has it, and not themselves a frame ago.
+            let across = window.width as usize;
+            let above = (self.strip_height as usize * across).min(window.pixels.len());
+            let below = above + self.view_image.pixels.len();
+            window.pixels[..above].fill(0);
+            if let Some(rows) = window.pixels.get_mut(below..) {
+                rows.fill(0);
+            }
+            raster::draw(window, &self.chrome_list);
+        }
         Ok(())
     }
 
@@ -1571,6 +1597,13 @@ impl App {
                 _ => None,
             })
             .unwrap_or_default()
+    }
+
+    /// What the renderer has shown so far and how long it was waited for.
+    pub fn shown(&self) -> ovrig_render::Shown {
+        let mut shown = self.viewport.renderer().shown();
+        shown.changes += self.chrome_changes;
+        shown
     }
 
     /// What the last [`App::present_window`] with `read_back` showed.
@@ -1773,8 +1806,9 @@ impl App {
         self.session.modifiers = sample.modifiers;
         self.touched_at = self.clock;
         self.touches.feed(sample);
-        // A docked panel's grip takes the pointer before anything else.
-        if self.grip_pointer(sample) {
+        // The X on a panel takes the pointer before anything else, then a
+        // docked panel's grip.
+        if self.closer_pointer(sample)? || self.grip_pointer(sample) {
             return Ok(());
         }
         if sample.phase == PointerPhase::Down && self.busy() {
@@ -1800,6 +1834,40 @@ impl App {
             self.recognizer.feed(sample)
         };
         self.route(gestures)
+    }
+
+    /// A pointer sample for the X on a panel: a press on one takes it, and
+    /// let go on it the panel closes, also while the scene is away unless
+    /// it takes the scene to close it. Returns whether the X took the
+    /// sample, which then goes nowhere else.
+    fn closer_pointer(&mut self, sample: &PointerSample) -> Result<bool> {
+        let contact = (sample.device, sample.contact);
+        let at = sample.position;
+        if self.host.holds_closer(contact) {
+            let cancelled = sample.phase == PointerPhase::Cancel;
+            if !cancelled && sample.phase != PointerPhase::Up {
+                self.host.carry_closer(at);
+                return Ok(true);
+            }
+            let Some(closer) = self.host.release_closer(at, cancelled) else {
+                return Ok(true);
+            };
+            if closer.needs_scene {
+                self.command(&closer.command)?;
+            } else {
+                let view = self.viewport.view();
+                let (session, scene) = (&mut self.session, self.scene.as_mut());
+                self.host.command(&closer.command, session, scene, view)?;
+            }
+            return Ok(true);
+        }
+        self.host.point(at, sample.device);
+        let begins = sample.phase == PointerPhase::Down
+            && !sample.buttons.secondary
+            && !sample.buttons.tertiary
+            && !self.viewport.menu_open()
+            && !self.viewport.steering();
+        Ok(begins && self.host.press_closer(&self.session, at, contact))
     }
 
     /// Notes the tool a contact that comes down is claimed by, if one does.
@@ -2166,7 +2234,7 @@ impl App {
         let Gesture::MenuOpen { device, position } = gesture else {
             return false;
         };
-        if !self.viewport.offers_menu(*position) {
+        if !self.viewport.offers_menu(*position) && !self.viewport.on_panel(*position) {
             return false;
         }
         let menu = self.host.menu_instead(
@@ -2393,7 +2461,11 @@ impl App {
             self.viewport.view(),
         )?;
         self.key_lane.refresh(self.scene.as_mut(), &self.session);
-        self.warmed = self.scene.warm(self.session.range, WARM_BUDGET_MS);
+        // The inputs of one frame can take many times the budget, so none are
+        // sampled under a hand.
+        if self.session.playing || !self.recognizer.pressed() {
+            self.warmed = self.scene.warm(self.session.range, WARM_BUDGET_MS);
+        }
         self.host.configure_timeline(
             &self.session,
             self.scene.as_ref(),
@@ -2480,6 +2552,34 @@ impl App {
 mod tests {
     use super::*;
     use ovrig_types::{PointerDevice, PointerPhase};
+
+    #[test]
+    fn the_strip_and_the_timeline_are_kept_until_they_change() {
+        use ovrig_types::{Rgba, Vec2};
+        let mut app = null_app("animate");
+        let mut kept = Image::default();
+        for i in 0..4 {
+            app.frame(f64::from(i) / 60.0, 1.0 / 60.0).unwrap();
+            app.present(&mut kept).unwrap();
+        }
+        let changes = app.chrome_changes;
+        let mut fresh = Image::default();
+        app.present(&mut fresh).unwrap();
+        assert_eq!(app.chrome_changes, changes, "nothing on them moved");
+        assert!(kept == fresh);
+        for i in 4..8 {
+            let mut strip = DrawList::default();
+            let ink = Rgba::new(0.9, 0.3, 0.2, 0.5);
+            strip.disc(Vec2::new(30.0 * i as f32, 14.0), 9.0, ink, 0);
+            app.set_strip(28, &strip).unwrap();
+            app.frame(f64::from(i) / 60.0, 1.0 / 60.0).unwrap();
+            app.present(&mut kept).unwrap();
+        }
+        assert_ne!(app.chrome_changes, changes);
+        let mut fresh = Image::default();
+        app.present(&mut fresh).unwrap();
+        assert!(kept == fresh);
+    }
 
     #[test]
     fn a_notice_is_the_reason_without_the_plumbing() {
@@ -4334,7 +4434,8 @@ mod tests {
         };
         let before = app.viewport.camera.distance;
         // On the panel, at the left of the viewport: the camera stays put.
-        hover(&mut app, 60.0, 80.0);
+        let row = app.target("deformer_toggles", "row:smooth").unwrap();
+        hover(&mut app, row.x, row.y);
         app.scroll(-2.0).unwrap();
         assert_eq!(app.viewport.camera.distance, before);
         // Off it, the wheel dollies as it always did.

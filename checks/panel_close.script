@@ -1,0 +1,617 @@
+# Every panel has an X at its top right corner: each is opened, closed with
+# its X, and brought back the way the menu does. First with a mouse in a
+# desktop window, then with a finger on an iPad's screen.
+#
+#   ovrig --layer extern/usdRig/examples/biped/Biped_stack.usda --size 1600x900 \
+#         --script checks/panel_close.script
+#
+# `tool panels` lists the X of each panel on show. Nothing is saved.
+
+D = $TMP/ovrig_panel_close_shots
+scratch $D
+wait 20
+
+resize 1600 900
+wait 6
+
+# avar
+workspace animate
+wait 6
+select L_LegIK
+wait 6
+until tool panels avar/close
+wait 6
+save $D/mouse_avar.ppm
+tap avar close
+wait 8
+expect tool panels !avar/close
+command panel.show avar
+until tool panels avar/close
+wait 2
+tap avar close
+wait 8
+expect tool panels !avar/close
+
+# anim_layers
+until tool panels anim_layers/close
+wait 6
+save $D/mouse_anim_layers.ppm
+tap anim_layers close
+wait 8
+expect tool panels !anim_layers/close
+command panel.show anim_layers
+until tool panels anim_layers/close
+wait 2
+tap anim_layers close
+wait 8
+expect tool panels !anim_layers/close
+
+# munge
+command munge.open
+wait 20
+until tool panels munge/close
+wait 6
+save $D/mouse_munge.ppm
+tap munge close
+wait 8
+expect tool panels !munge/close
+command munge.open
+until tool panels munge/close
+wait 2
+tap munge close
+wait 8
+expect tool panels !munge/close
+
+# picker
+command picker.toggle
+wait 6
+until tool panels picker/close
+wait 6
+save $D/mouse_picker.ppm
+tap picker close
+wait 8
+expect tool panels !picker/close
+command panel.show picker
+until tool panels picker/close
+wait 2
+tap picker close
+wait 8
+expect tool panels !picker/close
+
+# graph_editor
+command graph_editor.toggle
+wait 6
+until tool panels graph_editor/close
+wait 6
+save $D/mouse_graph_editor.ppm
+tap graph_editor close
+wait 8
+expect tool panels !graph_editor/close
+command graph_editor.toggle
+until tool panels graph_editor/close
+wait 2
+tap graph_editor close
+wait 8
+expect tool panels !graph_editor/close
+
+# file
+command file.open
+wait 20
+until tool panels file/close
+wait 6
+save $D/mouse_file.ppm
+tap file close
+wait 8
+expect tool panels !file/close
+
+# file, live
+command file.live
+wait 6
+until tool panels file/live:close
+wait 6
+save $D/mouse_file_live.ppm
+tap file live:close
+wait 8
+expect tool panels !file/live:close
+
+# outliner
+workspace rig.prim_layer
+wait 6
+wait 10
+until tool panels outliner/close
+wait 6
+save $D/mouse_outliner.ppm
+tap outliner close
+wait 8
+expect tool panels !outliner/close
+command panel.show outliner
+until tool panels outliner/close
+wait 2
+tap outliner close
+wait 8
+expect tool panels !outliner/close
+
+# layer_stack
+until tool panels layer_stack/close
+wait 6
+save $D/mouse_layer_stack.ppm
+tap layer_stack close
+wait 8
+expect tool panels !layer_stack/close
+command panel.show layer_stack
+until tool panels layer_stack/close
+wait 2
+tap layer_stack close
+wait 8
+expect tool panels !layer_stack/close
+
+# layer_opinions
+until tool panels layer_opinions/close
+wait 6
+save $D/mouse_layer_opinions.ppm
+tap layer_opinions close
+wait 8
+expect tool panels !layer_opinions/close
+command file.opinions
+until tool panels layer_opinions/close
+wait 2
+tap layer_opinions close
+wait 8
+expect tool panels !layer_opinions/close
+
+# composition_arcs, form
+command composition_arcs.add.0
+wait 6
+until tool panels composition_arcs/form:close
+wait 6
+save $D/mouse_composition_arcs_form.ppm
+tap composition_arcs form:close
+wait 8
+expect tool panels !composition_arcs/form:close
+command composition_arcs.add.0
+until tool panels composition_arcs/form:close
+wait 2
+tap composition_arcs form:close
+wait 8
+expect tool panels !composition_arcs/form:close
+
+# file, text
+command file.edit_text
+until tool file editor=open
+until tool panels file/text:close
+wait 6
+save $D/mouse_file_text.ppm
+tap file text:close
+wait 8
+expect tool panels !file/text:close
+
+# noodles
+workspace rig.graph
+wait 6
+wait 10
+until tool panels noodles/close
+wait 6
+save $D/mouse_noodles.ppm
+tap noodles close
+wait 8
+expect tool panels !noodles/close
+command panel.show noodles
+until tool panels noodles/close
+wait 2
+tap noodles close
+wait 8
+expect tool panels !noodles/close
+
+# deformer_toggles
+workspace rig.rig
+wait 6
+select /Biped/Geom/body_geo
+wait 20
+until tool panels deformer_toggles/close
+wait 6
+save $D/mouse_deformer_toggles.ppm
+tap deformer_toggles close
+wait 8
+expect tool panels !deformer_toggles/close
+command panel.show deformer_toggles
+until tool panels deformer_toggles/close
+wait 2
+tap deformer_toggles close
+wait 8
+expect tool panels !deformer_toggles/close
+
+# shape_editor
+until tool panels shape_editor/close
+wait 6
+save $D/mouse_shape_editor.ppm
+tap shape_editor close
+wait 8
+expect tool panels !shape_editor/close
+command panel.show shape_editor
+until tool panels shape_editor/close
+wait 2
+tap shape_editor close
+wait 8
+expect tool panels !shape_editor/close
+
+# exec_stack
+command exec_stack.toggle
+wait 6
+until tool panels exec_stack/close
+wait 6
+save $D/mouse_exec_stack.ppm
+tap exec_stack close
+wait 8
+expect tool panels !exec_stack/close
+command panel.show exec_stack
+until tool panels exec_stack/close
+wait 2
+tap exec_stack close
+wait 8
+expect tool panels !exec_stack/close
+
+# profiler
+command profiler.toggle
+wait 6
+until tool panels profiler/close
+wait 6
+save $D/mouse_profiler.ppm
+tap profiler close
+wait 8
+expect tool panels !profiler/close
+command panel.show profiler
+until tool panels profiler/close
+wait 2
+tap profiler close
+wait 8
+expect tool panels !profiler/close
+
+# weights
+command weights.open.0
+wait 20
+until tool panels weights/close
+wait 6
+save $D/mouse_weights.ppm
+tap weights close
+wait 8
+expect tool panels !weights/close
+command weights.open.0
+until tool panels weights/close
+wait 2
+tap weights close
+wait 8
+expect tool panels !weights/close
+
+# subsets
+command subsets.open
+wait 20
+until tool panels subsets/close
+wait 6
+save $D/mouse_subsets.ppm
+tap subsets close
+wait 8
+expect tool panels !subsets/close
+command subsets.open
+until tool panels subsets/close
+wait 2
+tap subsets close
+wait 8
+expect tool panels !subsets/close
+
+# studio
+command studio.sculpt.itself
+until tool studio state=ready
+wait 40
+until tool panels studio/close
+wait 6
+save $D/mouse_studio.ppm
+tap studio close
+wait 8
+expect tool panels !studio/close
+
+resize 1366 1024
+wait 6
+hand finger
+
+# avar
+workspace animate
+wait 6
+select L_LegIK
+wait 6
+command panel.show avar
+until tool panels avar/close
+wait 6
+save $D/finger_avar.ppm
+tap avar close
+wait 8
+expect tool panels !avar/close
+command panel.show avar
+until tool panels avar/close
+wait 2
+tap avar close
+wait 8
+expect tool panels !avar/close
+
+# anim_layers
+command panel.show anim_layers
+until tool panels anim_layers/close
+wait 6
+save $D/finger_anim_layers.ppm
+tap anim_layers close
+wait 8
+expect tool panels !anim_layers/close
+command panel.show anim_layers
+until tool panels anim_layers/close
+wait 2
+tap anim_layers close
+wait 8
+expect tool panels !anim_layers/close
+
+# munge
+command munge.open
+wait 20
+until tool panels munge/close
+wait 6
+save $D/finger_munge.ppm
+tap munge close
+wait 8
+expect tool panels !munge/close
+command munge.open
+until tool panels munge/close
+wait 2
+tap munge close
+wait 8
+expect tool panels !munge/close
+
+# picker
+command picker.toggle
+wait 6
+until tool panels picker/close
+wait 6
+save $D/finger_picker.ppm
+tap picker close
+wait 8
+expect tool panels !picker/close
+command panel.show picker
+until tool panels picker/close
+wait 2
+tap picker close
+wait 8
+expect tool panels !picker/close
+
+# graph_editor
+command graph_editor.toggle
+wait 6
+until tool panels graph_editor/close
+wait 6
+save $D/finger_graph_editor.ppm
+tap graph_editor close
+wait 8
+expect tool panels !graph_editor/close
+command graph_editor.toggle
+until tool panels graph_editor/close
+wait 2
+tap graph_editor close
+wait 8
+expect tool panels !graph_editor/close
+
+# file
+command file.open
+wait 20
+until tool panels file/close
+wait 6
+save $D/finger_file.ppm
+tap file close
+wait 8
+expect tool panels !file/close
+
+# file, live
+command file.live
+wait 6
+until tool panels file/live:close
+wait 6
+save $D/finger_file_live.ppm
+tap file live:close
+wait 8
+expect tool panels !file/live:close
+
+# outliner
+workspace rig.prim_layer
+wait 6
+wait 10
+command panel.show outliner
+until tool panels outliner/close
+wait 6
+save $D/finger_outliner.ppm
+tap outliner close
+wait 8
+expect tool panels !outliner/close
+command panel.show outliner
+until tool panels outliner/close
+wait 2
+tap outliner close
+wait 8
+expect tool panels !outliner/close
+
+# layer_stack
+command panel.show layer_stack
+until tool panels layer_stack/close
+wait 6
+save $D/finger_layer_stack.ppm
+tap layer_stack close
+wait 8
+expect tool panels !layer_stack/close
+command panel.show layer_stack
+until tool panels layer_stack/close
+wait 2
+tap layer_stack close
+wait 8
+expect tool panels !layer_stack/close
+
+# layer_opinions
+command file.opinions
+until tool panels layer_opinions/close
+wait 6
+save $D/finger_layer_opinions.ppm
+tap layer_opinions close
+wait 8
+expect tool panels !layer_opinions/close
+command file.opinions
+until tool panels layer_opinions/close
+wait 2
+tap layer_opinions close
+wait 8
+expect tool panels !layer_opinions/close
+
+# composition_arcs, form
+command composition_arcs.add.0
+wait 6
+until tool panels composition_arcs/form:close
+wait 6
+save $D/finger_composition_arcs_form.ppm
+tap composition_arcs form:close
+wait 8
+expect tool panels !composition_arcs/form:close
+command composition_arcs.add.0
+until tool panels composition_arcs/form:close
+wait 2
+tap composition_arcs form:close
+wait 8
+expect tool panels !composition_arcs/form:close
+
+# file, text
+command file.edit_text
+until tool file editor=open
+until tool panels file/text:close
+wait 6
+save $D/finger_file_text.ppm
+tap file text:close
+wait 8
+expect tool panels !file/text:close
+
+# noodles
+workspace rig.graph
+wait 6
+wait 10
+command panel.show noodles
+until tool panels noodles/close
+wait 6
+save $D/finger_noodles.ppm
+tap noodles close
+wait 8
+expect tool panels !noodles/close
+command panel.show noodles
+until tool panels noodles/close
+wait 2
+tap noodles close
+wait 8
+expect tool panels !noodles/close
+
+# deformer_toggles
+workspace rig.rig
+wait 6
+select /Biped/Geom/body_geo
+wait 20
+command panel.show deformer_toggles
+until tool panels deformer_toggles/close
+wait 6
+save $D/finger_deformer_toggles.ppm
+tap deformer_toggles close
+wait 8
+expect tool panels !deformer_toggles/close
+command panel.show deformer_toggles
+until tool panels deformer_toggles/close
+wait 2
+tap deformer_toggles close
+wait 8
+expect tool panels !deformer_toggles/close
+
+# shape_editor
+command panel.show shape_editor
+until tool panels shape_editor/close
+wait 6
+save $D/finger_shape_editor.ppm
+tap shape_editor close
+wait 8
+expect tool panels !shape_editor/close
+command panel.show shape_editor
+until tool panels shape_editor/close
+wait 2
+tap shape_editor close
+wait 8
+expect tool panels !shape_editor/close
+
+# exec_stack
+command exec_stack.toggle
+wait 6
+until tool panels exec_stack/close
+wait 6
+save $D/finger_exec_stack.ppm
+tap exec_stack close
+wait 8
+expect tool panels !exec_stack/close
+command panel.show exec_stack
+until tool panels exec_stack/close
+wait 2
+tap exec_stack close
+wait 8
+expect tool panels !exec_stack/close
+
+# profiler
+command profiler.toggle
+wait 6
+until tool panels profiler/close
+wait 6
+save $D/finger_profiler.ppm
+tap profiler close
+wait 8
+expect tool panels !profiler/close
+command panel.show profiler
+until tool panels profiler/close
+wait 2
+tap profiler close
+wait 8
+expect tool panels !profiler/close
+
+# weights
+command weights.open.0
+wait 20
+until tool panels weights/close
+wait 6
+save $D/finger_weights.ppm
+tap weights close
+wait 8
+expect tool panels !weights/close
+command weights.open.0
+until tool panels weights/close
+wait 2
+tap weights close
+wait 8
+expect tool panels !weights/close
+
+# subsets
+command subsets.open
+wait 20
+until tool panels subsets/close
+wait 6
+save $D/finger_subsets.ppm
+tap subsets close
+wait 8
+expect tool panels !subsets/close
+command subsets.open
+until tool panels subsets/close
+wait 2
+tap subsets close
+wait 8
+expect tool panels !subsets/close
+
+# studio
+command studio.sculpt.itself
+until tool studio state=ready
+wait 40
+until tool panels studio/close
+wait 6
+save $D/finger_studio.ppm
+tap studio close
+wait 8
+expect tool panels !studio/close

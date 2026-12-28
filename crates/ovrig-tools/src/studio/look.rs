@@ -2,6 +2,7 @@
 //! joints a hand can choose from.
 
 use super::brush::FIRM;
+use super::paint::Paint;
 use ovrig_overlay::ink::{faded, mixed, Ink, BODY, NONE, TEXT};
 use ovrig_overlay::{layers, theme};
 use ovrig_types::draw::DrawList;
@@ -90,8 +91,10 @@ pub fn dot_at(dots: &[Dot], at: Vec2) -> Option<usize> {
         .map(|(_, joint)| joint)
 }
 
-/// Draws the joints, the one `lit` larger by `swell`.
-pub fn draw_dots(list: &mut DrawList, dots: &[Dot], lit: Option<usize>, swell: f32) {
+/// Draws the joints of a skin: the one under the hand larger by `swell`, and
+/// a ring round each that is in it.
+pub fn draw_dots(list: &mut DrawList, dots: &[Dot], paint: &Paint, swell: f32) {
+    let lit = paint.lit;
     let mut pen = Ink {
         list,
         alpha: 1.0,
@@ -101,18 +104,45 @@ pub fn draw_dots(list: &mut DrawList, dots: &[Dot], lit: Option<usize>, swell: f
     let rest = dots.iter().filter(|dot| Some(dot.joint) != lit);
     for dot in rest.chain(last) {
         let on = Some(dot.joint) == lit;
-        let radius = if on { 9.0 * (1.0 + 0.35 * swell) } else { 5.0 };
+        let held = paint.glow && paint.holds(dot.joint);
+        let radius = match (on, held) {
+            (true, _) => 9.0 * (1.0 + 0.35 * swell),
+            (false, true) => 7.5,
+            _ => 5.0,
+        };
         pen.disc(dot.at, radius + 2.5, faded(BODY, 0.75));
         pen.disc(dot.at, radius, dot.hue);
         if on {
             pen.ring(dot.at, radius + 4.0, 2.0, theme::TEXT);
+        } else if held {
+            pen.ring(dot.at, radius + 2.5, 2.0, theme::TEXT);
         }
     }
 }
 
-/// Draws a joint's name over the hand, inside the pane.
-pub fn draw_name(list: &mut DrawList, pane: Rect, at: Vec2, name: &str, hue: Rgba) {
-    let wide = font::width(name, 15.0) + 44.0;
+/// Draws a point of the mesh that is taken, or only hints at it where the
+/// skin is what is looked at.
+pub fn draw_point(list: &mut DrawList, at: Vec2, hint: bool) {
+    if hint {
+        return list.disc(at, 1.25, faded(theme::ACTIVE, 0.7), layers::HANDLES);
+    }
+    list.disc(at, 3.5, faded(BODY, 0.85), layers::HANDLES);
+    list.disc(at, 2.25, theme::ACTIVE, layers::HANDLES);
+}
+
+/// Draws a joint's name over the hand, inside the pane, and how many are in
+/// hand when they are being gathered.
+pub fn draw_name(
+    list: &mut DrawList,
+    pane: Rect,
+    at: Vec2,
+    (name, many): (&str, Option<usize>),
+    hue: Rgba,
+) {
+    let count = many.map(|n| n.to_string());
+    let badge = (count.as_ref()).map_or(0.0, |n| font::width(n, 14.0).max(10.0) + 14.0);
+    let after = if count.is_some() { badge + 2.0 } else { 0.0 };
+    let wide = font::width(name, 15.0) + 44.0 + after;
     let x = (at.x - wide * 0.5)
         .min(pane.max.x - wide - 8.0)
         .max(pane.min.x + 8.0);
@@ -128,6 +158,12 @@ pub fn draw_name(list: &mut DrawList, pane: Rect, at: Vec2, name: &str, hue: Rgb
     pen.disc(Vec2::new(x + 17.0, y + 16.0), 6.0, hue);
     pen.rect(rect, 16.0, NONE, faded(mixed(hue, TEXT, 0.4), 0.5));
     pen.text_at(Vec2::new(x + 30.0, y + 16.0), 15.0, TEXT, name);
+    if let Some(count) = count {
+        let chip = Rect::from_xywh(rect.max.x - badge - 5.0, y + 5.0, badge, 22.0);
+        pen.rect(chip, 11.0, theme::ACTIVE, NONE);
+        let c = Vec2::new((chip.min.x + chip.max.x) * 0.5, y + 16.0);
+        pen.text_about(c, 14.0, BODY, &count);
+    }
 }
 
 #[cfg(test)]

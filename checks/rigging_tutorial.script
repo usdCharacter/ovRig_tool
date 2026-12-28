@@ -28,7 +28,7 @@ wait 10
 
 # 2. The workspace: the menu's More, its Workspace wedge, then Rig: Rig. Animate's
 # menu has no File; Rig: Rig's has.
-menu 0.15 0.5
+menu 0.27 0.75
 wait 3
 expect tool menu pinned=true title=Scene wedges=graph_editor.toggle,picker,avar,anim_layers,onion_skin,gizmo,file,more
 tap menu wedge:more
@@ -39,7 +39,7 @@ tap menu wedge:workspace.rig.rig
 wait 6
 expect tool menu closed
 until tool file storage=ovstorage doc=simple_rig_anim.usd dirty=0
-menu 0.15 0.5
+menu 0.27 0.75
 wait 3
 expect tool menu title=Scene wedges=inspect,gizmo,file,playback,workspace
 
@@ -158,7 +158,7 @@ expect tool deformer_toggles panel=shown
 
 # 5. The first rig to change: the copy of the skinned ribbons. The address
 # is typed once; later the browser opens in this folder.
-menu 0.15 0.5
+menu 0.27 0.75
 wait 3
 tap menu wedge:file
 wait 3
@@ -684,7 +684,7 @@ expect tool file editor=closed
 # Rig: Prim and Layer has the panel beside the outliner, where a drag
 # across a number authors an opinion in the shot's own layer. The menu
 # is opened off the mesh, which keeps the operator selected.
-menu 0.15 0.5
+menu 0.27 0.75
 wait 4
 expect tool menu title=Scene
 tap menu wedge:workspace

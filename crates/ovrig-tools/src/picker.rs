@@ -30,7 +30,7 @@ use crate::{ikfk, Tool, ToolContext, ToolInfo};
 use hover::{Layout, TabLayout, HANDLE_RADIUS, KNOB_RADIUS};
 use ovrig_core::{Command, SelectMode, Session, Switch, Transaction};
 use ovrig_input::Gesture;
-use ovrig_overlay::{layers, theme, MenuItem};
+use ovrig_overlay::{layers, theme, Closer, MenuItem};
 use ovrig_scene::Scene;
 use ovrig_types::draw::DrawList;
 use ovrig_types::{
@@ -38,7 +38,7 @@ use ovrig_types::{
     RigRole, Vec2,
 };
 use ovrig_viewport::Viewport;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 /// The tool's catalogue entry.
 pub const INFO: ToolInfo = ToolInfo {
@@ -438,6 +438,8 @@ pub struct PickerTool {
     pub layout: Layout,
     drag: Option<Drag>,
     hovered: Option<String>,
+    /// The tabs that were closed, by key.
+    closed: BTreeSet<String>,
     /// Whether each toggle-carrying picker's rig shows its controls, and
     /// the structure epoch and time that was read at.
     shown: HashMap<PathId, bool>,
@@ -448,6 +450,14 @@ impl PickerTool {
     /// The pickers as last read from the scene.
     pub fn pickers(&self) -> &[Picker] {
         &self.pickers
+    }
+
+    /// Whether the pickers show. With a tab closed and none of the others
+    /// open they do not: showing them again brings it back.
+    fn showing(&self) -> bool {
+        let open =
+            |(key, tab): (&String, &hover::TabLayout)| !tab.collapsed && !self.closed.contains(key);
+        self.layout.enabled && (self.closed.is_empty() || self.layout.tabs.iter().any(open))
     }
 
     fn refresh(&mut self, scene: &mut dyn Scene, session: &Session) {
@@ -539,6 +549,7 @@ impl PickerTool {
                 tab.place(view, sizes.get(key).copied());
             }
         }
+        tabs.retain(|tab| !self.closed.contains(&tab.key));
         tabs
     }
 
@@ -743,6 +754,23 @@ impl PickerTool {
             Drag::FadeAll { start, from } => self.layout.faded(*from, point.x - start.x),
             Drag::Marquee { end, .. } => *end = point,
         }
+    }
+
+    /// The X of an open tab, on the corner of its buttons.
+    fn closer(&self, rect: Rect, tab: &Tab) -> Option<Closer> {
+        let layout = self.layout.tabs.get(&tab.key).filter(|t| !t.collapsed)?;
+        let corner = |p: Vec2| {
+            let l = layout.to_screen(tab.content.min, p);
+            Vec2::new(l.x + rect.min.x, l.y + rect.min.y)
+        };
+        let place = Rect {
+            min: corner(tab.content.min),
+            max: corner(tab.content.max),
+        };
+        let mut x = Closer::bead(place, format!("picker.tab {}", tab.key), layers::HUD + 1);
+        x.alpha = self.layout.tab_opacity(&tab.key).max(0.6);
+        let name = &self.pickers[tab.picker].label;
+        Some(x.shown_by(format!("picker {name}")))
     }
 
     fn draw_tab(
@@ -1033,7 +1061,7 @@ impl Tool for PickerTool {
     }
 
     fn menu_items(&self, _session: &Session) -> Vec<MenuItem> {
-        let show = if self.layout.enabled {
+        let show = if self.showing() {
             "Hide picker"
         } else {
             "Show picker"
@@ -1053,9 +1081,17 @@ impl Tool for PickerTool {
         let Some(name) = command.strip_prefix("picker.") else {
             return Ok(false);
         };
+        if let Some(key) = name.strip_prefix("tab ") {
+            if !self.closed.remove(key) {
+                self.closed.insert(key.to_string());
+                self.drag = None;
+            }
+            return Ok(true);
+        }
         match name {
             "toggle" => {
-                self.layout.enabled = !self.layout.enabled;
+                self.layout.enabled = !self.showing();
+                self.closed.clear();
                 self.drag = None;
                 self.refresh(ctx.scene, ctx.session);
             }
@@ -1220,6 +1256,9 @@ impl Tool for PickerTool {
         }
         viewport.editor_overlay = list;
         viewport.claims = claims;
+        for tab in &tabs {
+            viewport.closers.extend(self.closer(rect, tab));
+        }
         Ok(())
     }
 }

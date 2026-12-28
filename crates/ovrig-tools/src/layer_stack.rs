@@ -15,7 +15,7 @@
 use crate::{Tool, ToolContext, ToolInfo};
 use ovrig_core::{Session, Switch, TextOpen};
 use ovrig_input::Gesture;
-use ovrig_overlay::{layers, theme, Anchor, Hud, MenuItem};
+use ovrig_overlay::{layers, theme, Anchor, Closer, Hud, MenuItem};
 use ovrig_scene::Scene;
 use ovrig_types::draw::DrawList;
 use ovrig_types::{font, LayerInfo, Rect, Result, Rgba, Vec2};
@@ -34,6 +34,8 @@ pub const INFO: ToolInfo = ToolInfo {
 /// The workspace that shows the tree.
 const TREE_WORKSPACE: &str = "rig.prim_layer";
 const ROW: f32 = 26.0;
+/// The title's line, over the tree.
+const HEAD: f32 = 30.0;
 const WIDTH: f32 = 300.0;
 const INDENT: f32 = 16.0;
 const DOT: f32 = 6.0;
@@ -65,14 +67,14 @@ pub fn panel_rect(pane: Rect, rows: usize) -> Rect {
         pane.min.x + 16.0,
         pane.min.y + 48.0,
         WIDTH,
-        ROW * rows as f32 + 12.0,
+        HEAD + ROW * rows as f32 + 6.0,
     )
 }
 
 fn row_rect(panel: Rect, row: usize) -> Rect {
     Rect::from_xywh(
         panel.min.x + 4.0,
-        panel.min.y + 6.0 + ROW * row as f32,
+        panel.min.y + HEAD + ROW * row as f32,
         WIDTH - 8.0,
         ROW,
     )
@@ -154,6 +156,8 @@ struct LayerStack {
     /// Where the Edits notch was last drawn, and the last tap on it, for a
     /// double tap.
     notch: Option<Rect>,
+    /// The tree was closed: its workspace has the notch as the others do.
+    hidden: bool,
     tapped: Option<std::time::Instant>,
     /// What the layers were read at: the structure, the edits and the
     /// saves, each of which moves a layer's unsaved mark.
@@ -213,6 +217,8 @@ impl LayerStack {
 
     fn draw_tree(&self, list: &mut DrawList, panel: Rect) {
         list.rect(panel, 8.0, theme::PANEL, theme::NONE, LAYER);
+        let title = Vec2::new(panel.min.x + 12.0, panel.min.y + 8.0);
+        list.text(title, 13.0, DIM, "Layers", LAYER + 1);
         for (i, layer) in self.layers.iter().enumerate() {
             let row = row_rect(panel, i);
             if layer.edit_target {
@@ -303,6 +309,10 @@ impl Tool for LayerStack {
         let Some(rest) = command.strip_prefix("layer_stack.") else {
             return Ok(false);
         };
+        if rest == "toggle" {
+            self.hidden = !self.hidden;
+            return Ok(true);
+        }
         let (act, index) = match rest.split_once('.') {
             Some((act, index)) => match index.parse::<usize>() {
                 Ok(index) => (act, index),
@@ -321,7 +331,7 @@ impl Tool for LayerStack {
     }
 
     fn on_gesture(&mut self, ctx: &mut ToolContext<'_>, gesture: &Gesture) -> Result<bool> {
-        if ctx.session.workspace != TREE_WORKSPACE {
+        if ctx.session.workspace != TREE_WORKSPACE || self.hidden {
             return self.notch_gesture(ctx, gesture);
         }
         let Gesture::Tap { position, .. } = gesture else {
@@ -343,7 +353,7 @@ impl Tool for LayerStack {
     }
 
     fn draw(&mut self, ctx: &mut ToolContext<'_>, viewport: &mut Viewport) -> Result<()> {
-        let tree = ctx.session.workspace == TREE_WORKSPACE;
+        let tree = ctx.session.workspace == TREE_WORKSPACE && !self.hidden;
         self.refresh(ctx.scene, ctx.session, tree);
         if tree && !self.layers.is_empty() {
             let panel = panel_rect(viewport.rect, self.layers.len());
@@ -351,6 +361,8 @@ impl Tool for LayerStack {
             self.draw_tree(&mut list, panel);
             viewport.editor_overlay = list;
             viewport.claims.push(panel);
+            let x = Closer::new(panel, HEAD, "layer_stack.toggle", LAYER + 3);
+            viewport.closers.push(x.shown_by("layers"));
             return Ok(());
         }
         // In a live session the edit target is the session's layer, which

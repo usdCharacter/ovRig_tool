@@ -71,7 +71,7 @@ use crate::mesh_marks::{self, MeshMarks};
 use crate::{Tool, ToolContext, ToolInfo};
 use ovrig_core::{Command, Heat, Session, Transaction, WorkspaceId};
 use ovrig_input::{Gesture, TextInput};
-use ovrig_overlay::{layers, theme, Icon, MenuRow, TextField, TextOutcome};
+use ovrig_overlay::{close, layers, theme, Closer, Icon, MenuRow, TextField, TextOutcome};
 use ovrig_types::draw::DrawList;
 use ovrig_types::math;
 use ovrig_types::{
@@ -288,7 +288,6 @@ enum Naming {
 #[derive(Clone, Debug, PartialEq)]
 enum What {
     Header,
-    Close,
     Label,
     /// Why something was refused, or what is wrong with a family.
     Wrong,
@@ -1268,7 +1267,6 @@ impl Subsets {
         let row_tapped = self.row_tapped.take();
         let active = self.active_entry().cloned();
         match what {
-            What::Close => self.close(ctx),
             What::Row(i) => {
                 if let Some(entry) = self.list.get(i) {
                     let name = entry.subset.name.clone();
@@ -1478,16 +1476,6 @@ impl Subsets {
             &format!("Subsets: {}", self.mesh_name),
             false,
         )]);
-        if let Some(header) = b.items.last() {
-            let close = Rect::from_xywh(header.rect.max.x - ROW, header.rect.min.y, ROW, ROW - 2.0);
-            b.items.push(Item {
-                rect: close,
-                what: What::Close,
-                text: "x".into(),
-                detail: String::new(),
-                on: false,
-            });
-        }
         b.line(vec![
             cell(What::Texture, "Texture", self.texture),
             cell(What::Wire, "Wire", self.wire),
@@ -1632,7 +1620,6 @@ impl Subsets {
         };
         match what {
             What::Header => "header".into(),
-            What::Close => "close".into(),
             What::Label => "label".into(),
             What::Wrong => "wrong".into(),
             What::Row(i) => format!("row:{}", named(i)),
@@ -1673,7 +1660,7 @@ impl Subsets {
             let text_at = Vec2::new(r.min.x + 8.0, r.min.y + 4.0);
             match &item.what {
                 What::Header => {
-                    let text = font::fit(&item.text, r.width() - ROW - 12.0, 13.0);
+                    let text = font::fit(&item.text, r.width() - close::ROOM - 8.0, 13.0);
                     list.text(text_at, 13.0, HEADER, &text, LAYER + 2);
                 }
                 What::Label | What::Wrong => {
@@ -2499,6 +2486,8 @@ impl Tool for Subsets {
         }
         viewport.editor_overlay = list;
         viewport.claims.push(layout.panel);
+        let x = Closer::new(layout.panel, ROW + 2.0 * PAD, "subsets.close", LAYER + 4);
+        viewport.closers.push(x.with_scene());
         ctx.session.mesh_panel_rect = Some(layout.panel);
         if self.tags() {
             // A tap on the mesh tags; one off it still picks.
@@ -3002,7 +2991,7 @@ mod tests {
         // Closing takes the colours and the panel away.
         r.tap("eye:cap");
         assert_eq!(r.face_colour(1), lit(PALETTE[0]));
-        r.tap("close");
+        r.command("subsets.close");
         assert!(r.says("open=none") && r.session.heat.is_none());
         assert_eq!(r.session.mesh_panel, "");
     }
@@ -3462,7 +3451,7 @@ mod tests {
         // Neither is an edit, and both are as they were when the panel
         // is opened again.
         assert!(r.session.outbox.is_empty());
-        r.tap("close");
+        r.command("subsets.close");
         assert!(r.command("subsets.open"));
         r.frame();
         assert!(r.says("wire=on") && r.says("texture=off"));
@@ -3564,7 +3553,7 @@ mod tests {
         assert!(r.command("subsets.shrink"));
         r.frame();
         assert_eq!(r.last(), "Untag 2 faces in cap by a ring");
-        r.tap("close");
+        r.command("subsets.close");
         assert!(!r.command("subsets.grow"));
     }
 

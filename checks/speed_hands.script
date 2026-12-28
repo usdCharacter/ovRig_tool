@@ -1,0 +1,144 @@
+# The speed of the usual hands on a whole character: things pressed fast one
+# after another, a stroke while a compile runs, an undo with the pen down and
+# one right after a stroke, and a menu opened during a stroke. Every press has
+# its answer in the next frame, and nothing stops the picture.
+#
+#   ovrig --layer extern/usdRig/examples/biped/Biped_stack.usda --size 1600x900 \
+#         --no-vsync --script checks/speed_hands.script
+#
+# Timed alone, on a machine that does nothing else: tools/speed_gate.py runs
+# the speed_* scripts one after another and prints their table. Nothing is
+# saved.
+
+wait 60
+workspace rig.rig
+wait 30
+select L_UpArm
+wait 10
+command gizmo.rotate
+wait 4
+press 0.5997 0.3855
+move 0.6036 0.3302
+move 0.5988 0.2892
+move 0.5880 0.2532
+release 0.5880 0.2532
+wait 30
+select
+scroll 0.535 0.27 9
+wait 60
+
+# One press after another, two frames apart: menu, ring, brush, a stroke,
+# list, filter, lock, view and closing the list.
+live on
+lap
+menu 0.55 0.24
+wait 2
+tap menu wedge:studio.weights
+wait 2
+tap menu wedge:studio.weight.add
+wait 2
+hand pen 0.5
+drag 0.55 0.33 0.52 0.38 6
+hand finger
+tap studio list
+wait 2
+tap studio list:filter:All
+wait 2
+tap studio lock
+wait 2
+tap studio lock
+wait 2
+tap studio view
+wait 2
+tap studio view
+wait 2
+tap studio view
+wait 2
+tap studio list:close
+wait 20
+lap pressed_fast
+expect answer 33 lift
+expect ours 16 33
+until tool studio task=weights stroke=no landing=no
+wait 60
+
+# Undo with the pen down, right after a stroke, and four times over.
+hand pen 0.5
+lap
+press 0.55 0.33
+move 0.545 0.34
+move 0.54 0.35
+key ctrl+z
+move 0.535 0.36
+release 0.53 0.37
+drag 0.55 0.33 0.52 0.38 6
+key ctrl+z
+drag 0.55 0.33 0.52 0.38 6
+drag 0.54 0.33 0.51 0.38 6
+key ctrl+z
+key ctrl+z
+key ctrl+shift+z
+key ctrl+shift+z
+wait 1
+until tool studio stroke=no landing=no
+took undo_burst
+expect took 100
+wait 30
+lap undo_middle
+expect answer 33
+expect ours 16 33
+wait 30
+
+# A menu during a stroke: the pen paints and the other hand opens it.
+lap
+press 0.55 0.33
+move 0.545 0.34
+move 0.54 0.35
+hand mouse
+menu 0.30 0.40
+wait 4
+key escape
+hand pen 0.5
+move 0.535 0.36
+release 0.53 0.37
+wait 20
+lap menu_in_stroke
+expect answer 33 lift
+expect ours 16 33
+until tool studio stroke=no landing=no
+command studio.close
+wait 20
+until scene settled
+select
+wait 60
+
+# A shape is made, and the hand goes on while the rig compiles: a stroke,
+# the size, the list, the camera, undo.
+menu 0.55 0.24
+wait 10
+tap menu wedge:studio.sculpt
+wait 10
+tap menu wedge:studio.sculpt.grab
+until tool studio task=sculpt state=ready
+until tool studio pose=known
+wait 60
+lap
+command studio.shape.new
+wait 6
+hand pen 0.6
+drag 0.55 0.24 0.55 0.21 8
+command studio.size 40
+wait 2
+command studio.list on
+wait 4
+command studio.list off
+wait 2
+drag 0.2 0.5 0.25 0.52 10 alt
+key ctrl+z
+wait 30
+lap while_compiling
+expect answer 33 lift
+expect ours 16 33
+until scene settled
+took undo_while_compiling
+wait 60

@@ -3,7 +3,8 @@
 //! Sculpting, it names the shape, shows how much of it is on, and has the
 //! way from rest to its pose to scrub along, with a diamond for each of its
 //! samples. Painting weights, it names the joint and has a ball that moves
-//! it. Mirror and Done end both.
+//! it. With several in hand it says how many and names them. List and Mirror
+//! end both; the X on its corner puts the brush away ([`Strip::closer`]).
 //!
 //! A touch belongs to what the strip was about when it landed: a tool that
 //! moves on to another shape or joint meanwhile drops them first
@@ -12,7 +13,7 @@
 use super::{go, middle, moved, pen, Answer, Change, Hand, Hold, Presence, Stage};
 use super::{Contact, Touch, BODY, DARK};
 use crate::ink::{faded, Ink, DIM, GOING, SOFT, WELL};
-use crate::{theme, Icon, Spring};
+use crate::{theme, Closer, Icon, Spring};
 use ovrig_types::draw::DrawList;
 use ovrig_types::{font, Rect, Rgba, Vec2};
 use std::f32::consts::PI;
@@ -44,6 +45,8 @@ const LEAST: f32 = 104.0;
 const NAME_MOST: f32 = 340.0;
 /// The longest thing said under a shape's name, which is never cut.
 const LONGEST_STATE: &str = "-0.05 on: too little to sculpt";
+/// Said while a touch takes points.
+const TAKING: &str = "tap or slide to take";
 /// Inside the scrubber's well, at each end.
 const SCRUB_PAD: f32 = 12.0;
 /// How far the ball goes from its rest.
@@ -80,6 +83,45 @@ pub struct Scrubber<'a> {
     pub in_between: Option<f32>,
 }
 
+/// Several in hand, which one act or stroke is for.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Group<'a> {
+    /// Their names, the leading one first.
+    pub names: &'a [String],
+    /// The colours of the first three.
+    pub hues: [Rgba; 3],
+    /// How much of the first three is on, 0 to 1.
+    pub weights: [f32; 3],
+}
+
+impl Group<'_> {
+    /// As many of the names as `width` has room for, and how many more.
+    fn said(&self, width: f32) -> String {
+        let mut said = String::new();
+        for (n, name) in self.names.iter().enumerate() {
+            let left = self.names.len() - n - 1;
+            let mut more = said.clone();
+            if n > 0 {
+                more.push_str(", ");
+            }
+            more.push_str(name);
+            let whole = match left {
+                0 => more.clone(),
+                _ => format!("{more} +{left}"),
+            };
+            if font::width(&whole, 13.0) > width {
+                let rest = self.names.len() - n;
+                return match n {
+                    0 => font::fit_name(name, width, 13.0),
+                    _ => format!("{said} +{rest}"),
+                };
+            }
+            said = more;
+        }
+        said
+    }
+}
+
 /// The strip's shape form.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ShapeStrip<'a> {
@@ -97,6 +139,12 @@ pub struct ShapeStrip<'a> {
     /// The way to its pose. A shape no pose drives has none, and offers to
     /// be held on instead.
     pub scrub: Option<Scrubber<'a>>,
+    /// The shapes in hand, when it leads several.
+    pub group: Option<Group<'a>>,
+    /// A touch on the skin takes points, and draws nothing.
+    pub pointing: bool,
+    /// How many points are taken: what acts on offsets goes by them.
+    pub points: usize,
 }
 
 /// What the weights are shown as.
@@ -122,12 +170,17 @@ pub struct JointStrip<'a> {
     pub points: usize,
     /// The joint painted on the other side with it, by its name.
     pub partner: Option<&'a str>,
-    /// Its weights are kept as they are.
+    /// Its weights are kept as they are; those of all in hand, when it
+    /// leads several.
     pub locked: bool,
     /// The hand is choosing: this is the joint it is over.
     pub picking: bool,
     /// How the weights are shown.
     pub view: View,
+    /// The joints in hand, when it leads several.
+    pub group: Option<Group<'a>>,
+    /// How many of those are locked.
+    pub locks: usize,
 }
 
 /// What the strip is about.
@@ -150,12 +203,16 @@ pub struct StripState<'a> {
     pub refused: Option<&'a str>,
     /// The shape is about to be another: what is drawn waits for it.
     pub waits: bool,
+    /// The list is open.
+    pub list: bool,
+    /// How many shapes the list has hidden.
+    pub hidden: usize,
 }
 
 /// What a hand did with the strip.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum StripEvent {
-    /// The name was tapped: open the shape's wheel here, or pick a joint.
+    /// The name was tapped: open the wheel of what is in hand here.
     Name(Vec2),
     /// The rig goes this far toward the pose, 0 to 1.
     Scrub(Change<f32>),
@@ -172,10 +229,14 @@ pub enum StripEvent {
     View(View),
     /// Lock the joint's weights, or unlock them.
     Lock(bool),
+    /// Open the list, or close it.
+    List(bool),
+    /// Take points of the mesh, or go back to the brush.
+    Points(bool),
+    /// Let go of the points taken.
+    Unpick,
     /// Draw on both sides, or on one.
     Mirror(bool),
-    /// Put the brush away.
-    Done,
 }
 
 /// What of the strip is touched.
@@ -197,10 +258,14 @@ pub enum StripPart {
     View,
     /// The lock.
     Lock,
+    /// The list of what there is to choose from.
+    List,
+    /// The points of the mesh.
+    Points,
+    /// The X that lets go of them.
+    Unpick,
     /// Both sides.
     Mirror,
-    /// Put away.
-    Done,
     /// Nothing in particular: the strip keeps the touch from the scene.
     Body,
 }
@@ -216,10 +281,14 @@ pub struct StripPlaces {
     pub middle: Rect,
     /// The joint form's view and lock.
     pub view: Option<(Rect, Rect)>,
+    /// A shape's points.
+    pub points: Option<Rect>,
+    /// With some taken, the X that lets go of them.
+    pub unpick: Option<Rect>,
+    /// The list.
+    pub list: Rect,
     /// Both sides.
     pub mirror: Rect,
-    /// Put away.
-    pub done: Rect,
 }
 
 /// Where a strip `width` wide is on a stage, at rest: no wider than the
@@ -242,9 +311,27 @@ pub fn rect(stage: &Stage, width: f32) -> Rect {
     Rect::from_xywh(x, pane.max.y - LIFT - HEIGHT - lift, width, HEIGHT)
 }
 
+/// How many points, as short as a cell needs.
+fn points_said(count: usize) -> String {
+    match count {
+        1 => "1 point".into(),
+        n if n < 1000 => format!("{n} points"),
+        n => format!("{n} pts"),
+    }
+}
+
 /// The room a name takes, with what is left free after it.
 fn words(name: &str) -> f32 {
     font::width(name, 15.0).ceil() + 4.0
+}
+
+/// The room for what the strip is about. With several in hand it stays the
+/// same whichever leads, so that nothing moves while they are gathered.
+fn title(name: &str, several: bool) -> f32 {
+    if several {
+        return 0.0;
+    }
+    words(name)
 }
 
 /// Where the strip's parts are on a stage, at rest.
@@ -253,14 +340,17 @@ pub fn places(stage: &Stage, subject: &Subject<'_>) -> StripPlaces {
         Subject::Shape(s) => {
             let least = font::width(LONGEST_STATE, 13.0).ceil() + 4.0;
             (
-                SHAPE_WIDTH,
+                SHAPE_WIDTH + if s.exists { CELL + GAP } else { 0.0 },
                 200.0,
                 232.0,
-                2.0,
-                42.0 + words(s.name).max(least),
+                if s.exists { 3.0 } else { 2.0 },
+                42.0 + title(s.name, s.group.is_some()).max(least),
             )
         }
-        Subject::Joint(j) => (JOINT_WIDTH, 194.0, 116.0, 4.0, 36.0 + words(j.name)),
+        Subject::Joint(j) => {
+            let name = title(j.name, j.group.is_some());
+            (JOINT_WIDTH, 194.0, 116.0, 4.0, 36.0 + name)
+        }
     };
     // The strip is as long as the name asks for, within reason.
     let more = (said.min(NAME_MOST) - name).max(0.0);
@@ -283,15 +373,29 @@ pub fn places(stage: &Stage, subject: &Subject<'_>) -> StripPlaces {
         x += wide + GAP;
         at
     };
-    let (name, middle) = (next(name), next(between));
+    let (name, mut middle) = (next(name), next(between));
+    let (points, unpick) = match subject {
+        Subject::Shape(shape) if shape.exists => {
+            // The X takes its room from the way to the pose, so that nothing
+            // else moves when it comes.
+            let unpick = (shape.points > 0).then(|| {
+                middle.max.x -= cell + GAP;
+                Rect::from_xywh(middle.max.x + GAP, middle.min.y, cell, middle.height())
+            });
+            (Some(next(cell)), unpick)
+        }
+        _ => (None, None),
+    };
     let view = matches!(subject, Subject::Joint(_)).then(|| (next(cell), next(cell)));
     StripPlaces {
         strip,
         name,
         middle,
         view,
+        points,
+        unpick,
+        list: next(cell),
         mirror: next(cell),
-        done: next(cell),
     }
 }
 
@@ -380,8 +484,14 @@ impl Strip {
         if column(places.mirror) {
             return Some(StripPart::Mirror);
         }
-        if column(places.done) {
-            return Some(StripPart::Done);
+        if column(places.list) {
+            return Some(StripPart::List);
+        }
+        if places.points.is_some_and(column) {
+            return Some(StripPart::Points);
+        }
+        if places.unpick.is_some_and(column) {
+            return Some(StripPart::Unpick);
         }
         Some(match &state.subject {
             Subject::Shape(shape) => match (column(places.name), column(places.middle)) {
@@ -538,7 +648,9 @@ impl Strip {
             }),
             (StripPart::Lock, Subject::Joint(joint)) => StripEvent::Lock(!joint.locked),
             (StripPart::Mirror, _) => StripEvent::Mirror(!state.mirror),
-            (StripPart::Done, _) => StripEvent::Done,
+            (StripPart::List, _) => StripEvent::List(!state.list),
+            (StripPart::Points, Subject::Shape(shape)) => StripEvent::Points(!shape.pointing),
+            (StripPart::Unpick, _) => StripEvent::Unpick,
             _ => return Answer::Took,
         };
         Answer::Did(event)
@@ -556,7 +668,9 @@ impl Strip {
             StripPart::View => places.view.map(|(view, _)| view),
             StripPart::Lock => places.view.map(|(_, lock)| lock),
             StripPart::Mirror => Some(places.mirror),
-            StripPart::Done => Some(places.done),
+            StripPart::List => Some(places.list),
+            StripPart::Points => places.points,
+            StripPart::Unpick => places.unpick,
             StripPart::Body => Some(places.strip),
         }
     }
@@ -638,15 +752,37 @@ impl Strip {
         }
     }
 
-    /// Draws the strip and what floats over it.
-    pub fn draw(&self, list: &mut DrawList, stage: &Stage, state: &StripState<'_>) {
+    /// How solid the strip is now, and how far under its place.
+    fn stands(&self) -> (f32, f32) {
         let alpha = self.presence.alpha() * (1.0 - self.dip.at).clamp(0.0, 1.0);
-        if alpha < 0.01 {
-            return;
-        }
         let down = (1.0 - self.presence.shown.at) * 90.0
             + self.presence.aside.at.max(0.0) * 8.0
             + self.dip.at * 40.0;
+        (alpha, down)
+    }
+
+    /// The X on the strip's corner, which runs `command`.
+    pub fn closer(
+        &self,
+        stage: &Stage,
+        state: &StripState<'_>,
+        command: &'static str,
+        layer: u32,
+    ) -> Closer {
+        let (alpha, down) = self.stands();
+        let r = places(stage, &state.subject).strip;
+        let r = Rect::from_xywh(r.min.x, r.min.y + down, r.width(), r.height());
+        let mut closer = Closer::bead(r, command, layer);
+        closer.alpha = alpha;
+        closer
+    }
+
+    /// Draws the strip and what floats over it.
+    pub fn draw(&self, list: &mut DrawList, stage: &Stage, state: &StripState<'_>) {
+        let (alpha, down) = self.stands();
+        if alpha < 0.01 {
+            return;
+        }
         let lower = |r: Rect| Rect::from_xywh(r.min.x, r.min.y + down, r.width(), r.height());
         let at = places(stage, &state.subject);
         let mut pen = pen(list, alpha);
@@ -677,6 +813,17 @@ impl Strip {
                         self.draw_instead(&mut pen, well, StripPart::NewShape, look);
                     }
                 }
+                if let Some(points) = at.points {
+                    let word = points_said(shape.points);
+                    let on = shape.pointing || shape.points > 0;
+                    let word = if shape.points > 0 { &word } else { "Points" };
+                    let look = (Icon::Points, word, on);
+                    self.draw_cell(&mut pen, lower(points), StripPart::Points, look);
+                }
+                if let Some(unpick) = at.unpick {
+                    let look = (Icon::Cross, "None", false);
+                    self.draw_cell(&mut pen, lower(unpick), StripPart::Unpick, look);
+                }
             }
             Subject::Joint(joint) => {
                 self.lit(&mut pen, StripPart::Name, name);
@@ -684,23 +831,41 @@ impl Strip {
                 self.draw_ball(&mut pen, well);
                 if let Some((view, lock)) = at.view {
                     let (icon, word) = match joint.view {
+                        View::One if joint.group.is_some() => (Icon::OneJoint, "Together"),
                         View::One => (Icon::OneJoint, "This joint"),
                         View::All => (Icon::AllJoints, "All joints"),
                         View::Lines => (Icon::Contours, "Lines"),
                     };
                     let on = joint.view != View::One;
                     self.draw_cell(&mut pen, lower(view), StripPart::View, (icon, word, on));
-                    let word = if joint.locked { "Locked" } else { "Lock" };
+                    // A lock on some of them says on how many.
+                    let of = joint.group.map_or(0, |group| group.names.len());
+                    let some;
+                    let word = if joint.locked {
+                        "Locked"
+                    } else if joint.locks > 0 && of > 0 {
+                        some = format!("{} of {of}", joint.locks);
+                        &some
+                    } else {
+                        "Lock"
+                    };
                     let look = (Icon::Lock, word, joint.locked);
                     self.draw_cell(&mut pen, lower(lock), StripPart::Lock, look);
                 }
             }
         }
+        // What is off for as long as somebody looks is said here too.
+        let hidden = format!("{} hidden", state.hidden);
+        let word = if state.hidden > 0 {
+            hidden.as_str()
+        } else {
+            "List"
+        };
+        let look = (Icon::List, word, state.list);
+        self.draw_cell(&mut pen, lower(at.list), StripPart::List, look);
         let word = if state.mirror { "Both sides" } else { "Mirror" };
         let look = (Icon::Mirror, word, state.mirror);
         self.draw_cell(&mut pen, lower(at.mirror), StripPart::Mirror, look);
-        let look = (Icon::Cross, "Done", false);
-        self.draw_cell(&mut pen, lower(at.done), StripPart::Done, look);
         if stage.stroke.is_none() {
             if let Some(plus) = in_between_place(stage, state) {
                 self.draw_in_between(&mut pen, lower(plus), lower(at.middle), state);
@@ -757,6 +922,29 @@ impl Strip {
         (refused, waits): (Option<&str>, bool),
     ) {
         let ring = Vec2::new(at.min.x + 22.0, middle(at).y);
+        if let Some(group) = &shape.group {
+            // An arc for each of the first three, the leading one outside.
+            let shown = group.names.len().min(3);
+            for (weight, r) in group.weights.iter().zip([14.0, 9.0, 4.5]).take(shown) {
+                pen.ring(ring, r, 3.0, Rgba::new(1.0, 1.0, 1.0, 0.13));
+                if *weight > 0.004 {
+                    let colour = if shape.before { DIM } else { theme::ACTIVE };
+                    pen.sweep(ring, r, 3.0, weight.min(1.0), colour);
+                }
+            }
+            let title = format!("{} shapes", group.names.len());
+            let names = group.said(at.width() - 44.0);
+            let said = match refused {
+                _ if waits => ("a moment...", SOFT),
+                Some(why) => (why, GOING),
+                None if shape.before => ("before", SOFT),
+                None if shape.pointing => (TAKING, SOFT),
+                None if shape.held => ("held on", SOFT),
+                None => (names.as_str(), SOFT),
+            };
+            Self::draw_words(pen, at, 42.0, &title, said);
+            return;
+        }
         pen.ring(ring, 14.0, 4.0, Rgba::new(1.0, 1.0, 1.0, 0.13));
         if shape.weight > 0.004 {
             let colour = if shape.before { DIM } else { theme::ACTIVE };
@@ -782,6 +970,7 @@ impl Strip {
             (Some(why), _) => why.to_string(),
             (_, false) => "no shape yet".to_string(),
             _ if shape.before => "before".to_string(),
+            _ if shape.pointing => TAKING.to_string(),
             _ if shape.held => format!("{}, held on", weight_said(shape.weight)),
             _ => match several {
                 Some(s) => format!("{} on, into {:.2}", weight_said(shape.weight), s.activation),
@@ -805,13 +994,32 @@ impl Strip {
     ) {
         let dot = Vec2::new(at.min.x + 17.0, middle(at).y);
         let swell = 1.0 + 0.35 * self.tick.at.max(0.0);
+        if let Some(group) = &joint.group {
+            // The leading one is over the rest.
+            let shown = group.names.len().min(3);
+            for n in (0..shown).rev() {
+                let r = if n == 0 { 7.0 * swell } else { 7.0 };
+                let c = moved(dot, (n as f32 - (shown - 1) as f32 * 0.5) * 7.0, 0.0);
+                pen.disc(c, r + 1.5, BODY);
+                pen.disc(c, r, group.hues[n]);
+            }
+            let title = format!("{} joints", group.names.len());
+            let names = group.said(at.width() - 38.0);
+            let said = match refused {
+                Some(why) => (why, GOING),
+                None if joint.locked => ("locked", GOING),
+                None => (names.as_str(), SOFT),
+            };
+            Self::draw_words(pen, at, 36.0, &title, said);
+            return;
+        }
         pen.disc(dot, 8.0 * swell, joint.hue);
         pen.ring(dot, 11.0 * swell, 1.5, Rgba::new(1.0, 1.0, 1.0, 0.35));
         let count;
         let (said, colour) = if let Some(why) = refused {
             (why, GOING)
         } else if joint.picking {
-            ("let go to choose", SOFT)
+            ("tap or slide to choose", SOFT)
         } else if joint.locked {
             ("locked", GOING)
         } else if let Some(partner) = joint.partner {
@@ -1041,10 +1249,15 @@ mod tests {
                     at,
                     in_between,
                 }),
+                group: None,
+                pointing: false,
+                points: 0,
             }),
             mirror: false,
             refused: None,
             waits: false,
+            list: false,
+            hidden: 0,
         }
     }
 
@@ -1058,10 +1271,14 @@ mod tests {
                 locked: false,
                 picking: false,
                 view: View::One,
+                group: None,
+                locks: 0,
             }),
             mirror: false,
             refused: None,
             waits: false,
+            list: false,
+            hidden: 0,
         }
     }
 
@@ -1112,7 +1329,7 @@ mod tests {
                 let at = places(&stage, &state.subject);
                 let pane = stage.pane;
                 assert!(at.strip.min.x >= pane.min.x && at.strip.max.x <= pane.max.x);
-                assert!(at.done.max.x <= at.strip.max.x, "{at:?}");
+                assert!(at.mirror.max.x <= at.strip.max.x, "{at:?}");
                 let pucks = pane.max.x - PUCKS;
                 assert!(at.strip.max.x <= pucks || at.strip.max.y <= pane.max.y - 48.0);
                 let mut found: Vec<(StripPart, [f32; 4])> = Vec::new();
@@ -1133,7 +1350,7 @@ mod tests {
                         }
                     }
                 }
-                let parts = if at.view.is_some() { 6 } else { 5 };
+                let parts = 6;
                 found.retain(|(part, _)| *part != StripPart::Body);
                 assert_eq!(found.len(), parts, "{found:?}");
                 for (part, b) in found {
@@ -1151,8 +1368,8 @@ mod tests {
             for (place, event) in [
                 (view, StripEvent::View(View::All)),
                 (lock, StripEvent::Lock(true)),
+                (at.list, StripEvent::List(true)),
                 (at.mirror, StripEvent::Mirror(true)),
-                (at.done, StripEvent::Done),
             ] {
                 assert_eq!(tap(&stage, &joint(), middle(place)), Some(event));
                 let mut strip = arrived(&stage, &joint());
@@ -1284,7 +1501,57 @@ mod tests {
             unreachable!()
         };
         j.picking = true;
-        says(&state, "let go to choose");
+        says(&state, "tap or slide to choose");
+    }
+
+    #[test]
+    fn several_are_counted_and_named_as_far_as_there_is_room() {
+        let names = [
+            "UpArm_l",
+            "Clavicle_l",
+            "Spine3",
+            "a_joint_with_a_long_name",
+        ];
+        let names = names.map(String::from);
+        let grey = Rgba::new(0.5, 0.5, 0.5, 1.0);
+        let group = |n: usize| Group {
+            names: Box::leak(names[..n].to_vec().into_boxed_slice()),
+            hues: [grey; 3],
+            weights: [1.0, 0.5, 0.0],
+        };
+        assert_eq!(group(3).said(400.0), "UpArm_l, Clavicle_l, Spine3");
+        let short = group(4).said(150.0);
+        assert!(
+            short.starts_with("UpArm_l") && short.contains(" +"),
+            "{short}"
+        );
+        assert!(font::width(&short, 13.0) <= 150.0);
+        for stage in stages() {
+            let mut state = joint();
+            let Subject::Joint(j) = &mut state.subject else {
+                unreachable!()
+            };
+            (j.group, j.locks) = (Some(group(3)), 2);
+            let strip = arrived(&stage, &state);
+            let text = drawn(&strip, &stage, &state).text;
+            assert!(
+                text.contains("3 joints") && text.contains("2 of 3"),
+                "{text}"
+            );
+            // One lock for them all.
+            let lock = middle(places(&stage, &state.subject).view.unwrap().1);
+            assert_eq!(tap(&stage, &state, lock), Some(StripEvent::Lock(true)));
+            let several = with(shape(0.5, None), |_| {});
+            let mut several = several;
+            if let Subject::Shape(s) = &mut several.subject {
+                s.group = Some(group(4));
+            }
+            let text = drawn(&strip, &stage, &several).text;
+            assert!(
+                text.contains("4 shapes") && text.contains("UpArm_l"),
+                "{text}"
+            );
+        }
     }
 
     #[test]
@@ -1423,7 +1690,7 @@ mod tests {
                         }
                     };
                     let place = places(&stage, &state.subject);
-                    assert!(place.done.max.x <= place.strip.max.x + 0.1);
+                    assert!(place.mirror.max.x <= place.strip.max.x + 0.1);
                     if stage.pane.width() >= 900.0 {
                         let room = place.name.width() - from - 2.0;
                         assert_eq!(font::fit_name(name, room, 15.0), name);

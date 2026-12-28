@@ -48,6 +48,8 @@ pub struct MeshInHand {
     hand: Option<InHand>,
     /// What the scene would not open, and why.
     refused: Option<(SculptTarget, Error)>,
+    /// The rig is being made anew, and the scene is asked again after.
+    asking: bool,
     /// The stage has been written to since the mesh was read from it.
     behind: bool,
     stroking: bool,
@@ -91,6 +93,7 @@ impl MeshInHand {
         *self = MeshInHand::default();
         match scene.sculpt_open(&target) {
             Ok(sculpt) => self.hand = Some(InHand::new(sculpt)),
+            Err(error) if error.status == Status::Pending => self.asking = true,
             Err(error) => self.refused = Some((target, error)),
         }
     }
@@ -134,6 +137,13 @@ impl MeshInHand {
         self.behind = true;
     }
 
+    /// The mesh as the stage has it, while it is known to be: nothing has
+    /// written there since it was read, and no stroke is on it.
+    pub fn as_staged(&self) -> Option<&[f32]> {
+        let there = !self.behind && !self.stroking;
+        self.get().filter(|_| there).map(|mesh| mesh.values())
+    }
+
     /// Reads the mesh again if the stage has moved, once everything on its
     /// way there has landed. Says what is new.
     pub fn sync(&mut self, scene: &mut dyn Scene, session: &Session) -> Option<SculptNews> {
@@ -146,8 +156,11 @@ impl MeshInHand {
             return None;
         }
         let sculpt = self.hand.as_mut()?.ready()?;
-        self.behind = false;
         let news = scene.sculpt_sync(sculpt);
+        if matches!(&news, Err(error) if error.status == Status::Pending) {
+            return None;
+        }
+        self.behind = false;
         if news.is_err() {
             // Gone, or another mesh or pose by now: it is opened anew.
             self.hand = None;
@@ -174,6 +187,7 @@ impl MeshInHand {
                 None => HandState::Preparing,
             },
             (None, Some((_, error))) => HandState::Refused(&error.message),
+            (None, None) if self.asking => HandState::Preparing,
             (None, None) => HandState::Empty,
         }
     }

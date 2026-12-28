@@ -44,7 +44,7 @@
 use crate::{picker, Tool, ToolContext, ToolInfo};
 use ovrig_core::{Command, SelectMode, Session, Transaction};
 use ovrig_input::{Gesture, TextInput};
-use ovrig_overlay::{layers, theme, MenuItem, TextField, TextOutcome};
+use ovrig_overlay::{close, layers, theme, Closer, MenuItem, TextField, TextOutcome};
 use ovrig_scene::Scene;
 use ovrig_types::draw::DrawList;
 use ovrig_types::{
@@ -1336,8 +1336,10 @@ impl GraphEditor {
     }
 
     /// Where the three typed fields sit along the pane's top.
-    fn field_rects(pane: Rect, plot: Rect) -> [(Field, Rect); 3] {
-        let mut x = plot.max.x - 3.0 * (FIELD_WIDTH + 6.0) + 6.0;
+    /// Docked, the editor's X is after them.
+    fn field_rects(&self, pane: Rect, plot: Rect) -> [(Field, Rect); 3] {
+        let room = if self.docked { close::ROOM } else { 0.0 };
+        let mut x = plot.max.x - room - 3.0 * (FIELD_WIDTH + 6.0) + 6.0;
         Field::ALL.map(|field| {
             let rect = Rect::from_xywh(x, pane.min.y + 5.0, FIELD_WIDTH, FIELD_HEIGHT);
             x += FIELD_WIDTH + 6.0;
@@ -1346,7 +1348,7 @@ impl GraphEditor {
     }
 
     /// Where the tangent bar's buttons sit: in the plot's top right corner,
-    /// under the fields.
+    /// under the fields, and before the floating editor's X.
     fn bar_rects(plot: Rect) -> Vec<(BarButton, Rect)> {
         // New buttons go in front, so the buttons after them stay put.
         let mut buttons = vec![
@@ -1361,7 +1363,7 @@ impl GraphEditor {
         buttons.push((BarButton::Side, BAR_BUTTON));
         buttons.push((BarButton::Break, BAR_BUTTON + 6.0));
         let total: f32 = buttons.iter().map(|(_, w)| w + 4.0).sum();
-        let mut x = (plot.max.x - total).max(plot.min.x);
+        let mut x = (plot.max.x - close::ROOM - total).max(plot.min.x);
         buttons
             .into_iter()
             .map(|(button, width)| {
@@ -1516,8 +1518,9 @@ impl GraphEditor {
         }
     }
 
-    fn typing_origin(pane: Rect, plot: Rect, field: Field) -> Vec2 {
-        let rect = Self::field_rects(pane, plot)
+    fn typing_origin(&self, pane: Rect, plot: Rect, field: Field) -> Vec2 {
+        let rect = self
+            .field_rects(pane, plot)
             .iter()
             .find(|(f, _)| *f == field)
             .map_or(pane, |(_, r)| *r);
@@ -1989,7 +1992,7 @@ impl GraphEditor {
             list.rect(span(start, now), 0.0, MARQUEE, theme::ACTIVE, LAYER + 6);
         }
         // The names, in their colours, across the top, up to the fields.
-        let fields = Self::field_rects(pane, plot);
+        let fields = self.field_rects(pane, plot);
         let limit = fields[0].1.min.x - 16.0;
         let mut x = plot.min.x.max(pane.min.x + 8.0);
         for (n, curve) in shown.iter().enumerate() {
@@ -2022,7 +2025,7 @@ impl GraphEditor {
             self.draw_bar(list, plot);
         }
         if let Some(typing) = &self.typing {
-            let origin = Self::typing_origin(pane, plot, typing.field);
+            let origin = self.typing_origin(pane, plot, typing.field);
             let layout = typing.text.layout(origin, TYPING_WIDTH);
             typing.text.draw(list, &layout, LAYER + 7);
         }
@@ -2478,7 +2481,7 @@ impl Tool for GraphEditor {
                 modifiers,
             } => {
                 if let Some(typing) = &self.typing {
-                    let origin = Self::typing_origin(pane, plot, typing.field);
+                    let origin = self.typing_origin(pane, plot, typing.field);
                     let layout = typing.text.layout(origin, TYPING_WIDTH);
                     if layout.panel.contains(*position) {
                         return Ok(true);
@@ -2488,7 +2491,8 @@ impl Tool for GraphEditor {
                 if !pane.contains(*position) {
                     return Ok(false);
                 }
-                if let Some((field, _)) = Self::field_rects(pane, plot)
+                if let Some((field, _)) = self
+                    .field_rects(pane, plot)
                     .into_iter()
                     .find(|(_, rect)| rect.contains(*position))
                 {
@@ -2656,6 +2660,12 @@ impl Tool for GraphEditor {
         self.resample(ctx.scene, &frame, plot);
         self.draw_graph(ctx.session, &mut viewport.editor_overlay, pane, plot);
         viewport.claims.push(pane);
+        let mut x = Closer::new(pane, 0.0, "graph_editor.toggle", LAYER + 7);
+        if !self.docked {
+            // Under the window's own buttons, which hang into the corner.
+            x.at.y = plot.min.y + 4.0 + FIELD_HEIGHT * 0.5;
+        }
+        viewport.closers.push(x);
         Ok(())
     }
 

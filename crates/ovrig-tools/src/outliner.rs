@@ -30,7 +30,7 @@ use crate::{munge, Tool, ToolContext, ToolInfo};
 use ovrig_core::{Command, Panel, SelectMode, Session, Transaction};
 use ovrig_input::{Gesture, TextInput};
 use ovrig_overlay::text::{TextField, TextOutcome};
-use ovrig_overlay::{grip, layers, theme};
+use ovrig_overlay::{grip, layers, theme, Closer};
 use ovrig_scene::Scene;
 use ovrig_types::draw::DrawList;
 use ovrig_types::{
@@ -777,6 +777,8 @@ type Stamp = (u64, u64, Option<PathId>, u64);
 /// The tool.
 #[derive(Default)]
 struct Outliner {
+    /// The panel was closed.
+    closed: bool,
     expanded: HashSet<PathId>,
     /// Counts changes to `expanded`.
     opened: u64,
@@ -1441,8 +1443,19 @@ impl Tool for Outliner {
         &INFO
     }
 
+    fn on_command(&mut self, _ctx: &mut ToolContext<'_>, command: &str) -> Result<bool> {
+        if command != "outliner.toggle" {
+            return Ok(false);
+        }
+        self.closed = !self.closed;
+        self.typing = None;
+        self.drag = None;
+        self.reorder = None;
+        Ok(true)
+    }
+
     fn on_gesture(&mut self, ctx: &mut ToolContext<'_>, gesture: &Gesture) -> Result<bool> {
-        if !shows(ctx.session.workspace) || self.undocked {
+        if !shows(ctx.session.workspace) || self.undocked || self.closed {
             return Ok(false);
         }
         self.gesture(ctx, gesture)
@@ -1462,6 +1475,7 @@ impl Tool for Outliner {
             }
         }
         self.undocked = undocked;
+        ctx.session.outliner_away = undocked || self.closed;
         self.grip_hot = ctx.session.undocked.hot == Some(Panel::Outliner);
         if !shows(ctx.session.workspace) {
             self.stamp = None;
@@ -1470,6 +1484,9 @@ impl Tool for Outliner {
             self.drag = None;
             self.reorder = None;
             self.revealed = None;
+            return Ok(());
+        }
+        if self.closed && !self.undocked {
             return Ok(());
         }
         // The rows follow the stage and the selection wherever the panel is.
@@ -1488,6 +1505,8 @@ impl Tool for Outliner {
         viewport.editor_overlay = list;
         let place = panel_rect(pane);
         viewport.claims.push(place);
+        let x = Closer::new(place, grip::HEIGHT, "outliner.toggle", LAYER + 4);
+        viewport.closers.push(x.shown_by("outliner"));
         ctx.session
             .undocked
             .show_docked(Panel::Outliner, place, place);
@@ -1503,7 +1522,7 @@ impl Tool for Outliner {
     }
 
     fn target(&mut self, pane: Rect, what: &str) -> Option<Vec2> {
-        if self.undocked {
+        if self.undocked || self.closed {
             return None;
         }
         self.find(pane, what)

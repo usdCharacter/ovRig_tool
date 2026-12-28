@@ -703,6 +703,22 @@ drags that start in a claim go to the tools instead of the viewport's pick and
 navigation, so a middle-drag on a picker tab fades it rather than panning;
 everywhere else the viewport keeps them.
 
+## The X on every panel
+
+Every panel closes with an X at its top right corner. A tool does not draw
+it: while drawing it adds an `ovrig_overlay::Closer` to `Viewport::closers`,
+with its panel's rectangle and the command that closes it, and the host draws
+the X over the panel and answers it before any tool or grip. The mark is
+small and what a finger can hit is 44 points wide. A surface with no frame,
+such as a picker, the node graph or the brush's strip, has the X on a bead.
+Where the window's own buttons hang into the pane's corner the X is below
+them. An X works while the scene is away, unless closing needs the scene.
+
+`Closer::shown_by` names what brings the panel back, for one that no menu row
+opens. Once closed, that is a "Show ..." row at the end of the marking menu
+until the panel shows again. `panel.close <tool>` and `panel.show <tool>` do
+both by command.
+
 ## The brush widgets
 
 `ovrig_overlay::studio` holds what a brush tool shows: the bead by the free
@@ -1677,6 +1693,41 @@ scene for anything.
   of it, `pen.rs` the mesh in hand and the way of a stroke over it,
   `paint.rs` the skin, `sculpt.rs` the points, `wiggle.rs` the ball, `contours.rs` the lines,
   `ruler.rs` the value for Set and Scale, `look.rs` the rings, dots and pill.
+- Several joints or shapes can be in hand, and what works on one works on
+  all. `many.rs` gathers joints: Pick and a slide over the skin, taps, or a
+  line round the dots from off the skin. `listing.rs` is the list card
+  (`ovrig_overlay::studio::List`) for both: a slide down the circles takes
+  rows, one down the switches locks joints or holds shapes off to look,
+  which writes nothing. Its rows are made again only when what they show is
+  another.
+- `acts.rs` is what the wheel and its rows do to all in hand, opened by the
+  strip's name, a row's right press or a hold. An edit of many is one
+  command and one step. What it did is said in the frame it is asked for,
+  with an Undo; what could not be done to some is said once it has landed.
+  The scale ruler shows the mesh with the scaled
+  offsets (`Sculpt::scaled`) before they are written; how they reach the mesh
+  is measured on a thread of its own (`Sculpt::scaled_ahead`), begun when the
+  wheel opens. Locks are the hand's
+  own, so their Undo puts them back and no step is taken.
+- `points.rs` takes points of the mesh with the gestures of Pick, while a
+  shape is in hand. Clear, Scale and Paste then act on those alone, as in
+  mix, and their rows and notices say on how many; the rest is of the whole
+  shape, and strokes go anywhere. They are `Session::picked_points`, which
+  the weights brush and the subsets use too. While there are any the strip
+  has their count and an X.
+- Every press is answered in the next frame. What takes the rig a while comes
+  after the answer: turning off and deleting are said in one frame and shown on
+  the mesh in the one after (`Scene::shapes_off`), and an undo or a redo is
+  named as it is asked for (`Session::turning`), with the mesh as it stood
+  there if it was seen there (`recall.rs`). While a rig compiles, strokes
+  that have landed stay in front of the pose from before them, and a shape just
+  made or turned on is getting ready rather than too little on to sculpt.
+- A stroke on several shapes gives each the same change, shared so that the
+  mesh ends as it was drawn, one that is off here included; those that a
+  stroke cannot go into are named. Erase, Smooth shape and Amplify work on
+  each one's own offsets, so one begun before the last stroke has landed is
+  held until it has. Several joints are painted as their sum, and those of
+  them that are locked keep what they have.
 - A stroke is one `Command::Sculpt`. Its weights, its locks, its other side
   and the rows summing to one are the engine's; the tool shows what comes
   back. Locked joints are the session's own and are not written. A stroke
@@ -1804,15 +1855,20 @@ stroke.
 ## Deformer toggles
 
 In Rig: Rig, selecting a mesh or one of its deformers makes
-`ovrig-tools::deformer_toggles` draw the mesh's deformers at the left of
-the viewport. The dot on a row turns a deformer on or off, the rest of the
-row solos it, and the buttons turn the mesh's deformers all on, all off,
-invert them or reset every toggle on the stage. A list longer than the pane
-scrolls: the wheel over the panel moves it three rows a notch, and a drag on
-it with the mouse, a finger or the pen pulls it along. Toggles live in the session
-layer, so the asset never changes and closing the stage throws them away.
-While any toggle is held, Rig: Rig and Animate show a badge counting them
-and the marking menu offers the reset.
+`ovrig-tools::deformer_toggles` list the mesh's deformers in the order they
+run, in the card the studio lists joints and shapes in
+(`ovrig_overlay::studio::List`), at the left of the viewport. An eye turns a
+deformer on or off, a circle takes it in hand, and a slide down either column
+does so to every row it passes. A right press or a hold on a row opens the
+wheel on what is in hand: off or on, only these, the others on, select,
+weights, and the acts on the whole mesh. The filters show those that are off,
+in hand, or changed from the asset. The rows are made again only when
+something they show is another, and a toggle shows at once, before the stage
+has it (`asked`). The card leaves its place to a brush of the studio's.
+Toggles live in the session layer, so the asset never changes and closing the
+stage throws them away. While any toggle is held and the card is not up,
+Rig: Rig and Animate show a badge counting them, and the marking menu offers
+the reset.
 
 ## Space match and switch
 

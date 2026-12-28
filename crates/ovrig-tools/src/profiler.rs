@@ -27,11 +27,11 @@
 use crate::{picker, Tool, ToolContext, ToolInfo};
 use ovrig_core::Session;
 use ovrig_input::{Gesture, TextInput};
-use ovrig_overlay::{layers, theme, FieldHit, MenuItem, TextField, TextOutcome};
+use ovrig_overlay::{close, layers, theme, Closer, FieldHit, MenuItem, TextField, TextOutcome};
 use ovrig_scene::Scene;
 use ovrig_types::draw::DrawList;
 use ovrig_types::{
-    Modifiers, PathId, PointerDevice, ProfileReport, Rect, Result, Rgba, Timing, Vec2,
+    font, Modifiers, PathId, PointerDevice, ProfileReport, Rect, Result, Rgba, Timing, Vec2,
 };
 use ovrig_viewport::Viewport;
 
@@ -428,7 +428,8 @@ impl Profiler {
         for (n, line) in header.iter().enumerate() {
             let colour = if n == 0 { theme::TEXT } else { DIM };
             let at = Vec2::new(x, panel.min.y + 4.0 + n as f32 * ROW);
-            list.text(at, 12.0, colour, line, LAYER + 2);
+            let line = font::fit(line, WIDTH - 8.0 - close::ROOM, 12.0);
+            list.text(at, 12.0, colour, &line, LAYER + 2);
         }
         let bar = self.bar_top(pane);
         if let Some(field) = &self.field {
@@ -538,6 +539,13 @@ impl Tool for Profiler {
         let Some(rest) = command.strip_prefix("profiler.") else {
             return Ok(false);
         };
+        // Closing it needs nothing of the scene.
+        if rest == "toggle" && self.shown {
+            self.shown = false;
+            self.field = None;
+            self.scroll = None;
+            return Ok(true);
+        }
         self.refresh(ctx.scene);
         if let Some(n) = rest.strip_prefix("samples.") {
             match n.parse::<u32>() {
@@ -549,12 +557,8 @@ impl Tool for Profiler {
             }
         }
         match rest {
+            "toggle" => self.shown = true,
             "measure" => self.measure(ctx.scene),
-            "toggle" => {
-                self.shown = !self.shown;
-                self.field = None;
-                self.scroll = None;
-            }
             "save" => {
                 if self.read.is_none() {
                     return Ok(false);
@@ -639,7 +643,10 @@ impl Tool for Profiler {
         let pane = ctx.view.rect;
         let header = self.header(ctx.scene);
         self.draw_panel(&mut viewport.editor_overlay, pane, &header);
-        viewport.claims.push(self.panel(pane));
+        let panel = self.panel(pane);
+        viewport.claims.push(panel);
+        let x = Closer::new(panel, ROW, "profiler.toggle", LAYER + 4);
+        viewport.closers.push(x.shown_by("profiler"));
         Ok(())
     }
 

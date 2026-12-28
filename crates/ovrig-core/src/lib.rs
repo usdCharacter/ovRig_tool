@@ -368,6 +368,18 @@ impl Step {
     }
 }
 
+/// How many steps have been asked for since the session began, each counted
+/// as it is, whether it has landed or not ([`Session::asked`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Asked {
+    /// Steps to take back.
+    pub undos: u64,
+    /// Steps to put back.
+    pub redos: u64,
+    /// Everything else.
+    pub edits: u64,
+}
+
 /// Something the session turns on or off over the stage: an opinion in the
 /// session layer or a muted layer. Nothing on disk changes, so it is no undo
 /// step, but the stage may have to be composed or its rigs posed again.
@@ -890,6 +902,7 @@ pub struct Session {
     pub poses: PoseCache,
     /// Commits waiting for the scene to take them.
     pub outbox: Vec<Commit>,
+    asked: Asked,
     /// The switches asked for that the stage does not have yet.
     switches: Vec<Switch>,
     /// Whether the scene is away taking what was on the outbox; the app
@@ -946,6 +959,9 @@ pub struct Session {
     /// Where the panel that has the mesh ([`Session::mesh_panel`]) was
     /// last drawn, which the next one to take the mesh may open over.
     pub mesh_panel_rect: Option<ovrig_types::Rect>,
+    /// The outliner is not down the right of the viewport: it was closed,
+    /// or has a window of its own.
+    pub outliner_away: bool,
     /// World points a tool wants the camera to frame when the viewport
     /// next draws, and the least they are taken to be across from their
     /// centre: what F frames while a tool has something of its own
@@ -999,6 +1015,7 @@ impl Session {
             switches: Vec::new(),
             landing: false,
             turning_back: false,
+            asked: Asked::default(),
             stage_request: None,
             stage_reply: None,
             text_request: None,
@@ -1016,6 +1033,7 @@ impl Session {
             picked_points: None,
             panels: Vec::new(),
             mesh_panel_rect: None,
+            outliner_away: false,
             frame_points: None,
             live_session: None,
             live: Live::default(),
@@ -1030,6 +1048,7 @@ impl Session {
     /// over; `release` drops the preview overrides as it does. Its undo
     /// step is recorded once it has landed.
     pub fn commit(&mut self, transaction: Transaction, release: bool) {
+        self.asked.edits += 1;
         self.outbox.push(Commit {
             step: Step::Edit,
             transaction,
@@ -1070,7 +1089,18 @@ impl Session {
         })
     }
 
+    /// The steps asked for so far: what tells one asked for since from one
+    /// that the scene has taken in the same frame.
+    pub fn asked(&self) -> Asked {
+        self.asked
+    }
+
     fn ask(&mut self, step: Step, label: &str) {
+        match step {
+            Step::Undo => self.asked.undos += 1,
+            Step::Redo => self.asked.redos += 1,
+            _ => self.asked.edits += 1,
+        }
         self.outbox.push(Commit {
             step,
             transaction: Transaction {
@@ -1093,6 +1123,34 @@ impl Session {
     /// begun from it would be from the wrong values.
     pub fn reverting(&self) -> bool {
         self.turning_back || self.outbox.iter().any(|commit| commit.step.turns_back())
+    }
+
+    /// The undo or redo asked for last, while it waits, and the label of what
+    /// it takes back or puts back where that is known: it is not while other
+    /// steps are with the thread that writes them.
+    pub fn turning(&self) -> Option<(&Step, Option<&str>)> {
+        let last = self.outbox.iter().rposition(|c| c.step.turns_back())?;
+        let mut done: Vec<&str> = self.history.done.iter().map(String::as_str).collect();
+        let mut undone: Vec<&str> = self.history.undone.iter().map(String::as_str).collect();
+        let mut label = None;
+        for commit in &self.outbox[..=last] {
+            match commit.step {
+                Step::Undo => {
+                    label = done.pop();
+                    undone.extend(label);
+                }
+                Step::Redo => {
+                    label = undone.pop();
+                    done.extend(label);
+                }
+                Step::Edit => {
+                    done.push(&commit.transaction.label);
+                    undone.clear();
+                }
+                Step::Switch(_) => {}
+            }
+        }
+        Some((&self.outbox[last].step, label.filter(|_| !self.landing)))
     }
 
     /// The scene took a step or refused it: a switch is no longer on its way.

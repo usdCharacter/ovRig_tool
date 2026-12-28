@@ -7,6 +7,9 @@
 use crate::ToolContext;
 use ovrig_types::{PathId, Result};
 
+/// A shape's prim and its weight.
+pub type OffShape = (PathId, PathId);
+
 /// The values held.
 #[derive(Clone, Debug, Default)]
 pub struct Pin {
@@ -23,9 +26,42 @@ impl Pin {
         if ctx.session.unsettled() || (self.shown == to && !lost) {
             return Ok(false);
         }
-        let held: Vec<_> = to.iter().map(|(id, value)| (*id, vec![*value])).collect();
         self.shown = to;
-        ctx.scene.set_overrides(&held)?;
+        hold(ctx, &self.shown, Vec::new())?;
         Ok(true)
     }
+
+    /// What it holds, for another to tell one pose from another by.
+    pub fn held(&self) -> Vec<(PathId, u64)> {
+        let bits = |(id, value): &(PathId, f64)| (*id, value.to_bits());
+        self.shown.iter().map(bits).collect()
+    }
+
+    /// Shows the pose with these shapes off, in the frame they are asked to
+    /// be and before a rig is compiled for it. What it holds goes with the
+    /// edit that turns them off, which is to release it.
+    pub fn off(&mut self, ctx: &mut ToolContext<'_>, shapes: &[OffShape]) -> Result<()> {
+        let theirs = |id: &PathId| shapes.iter().any(|(_, weight)| weight == id);
+        if self.shown.iter().any(|(id, _)| theirs(id)) {
+            // How much of them is on is asked with none of them held.
+            let rest = self.shown.iter().filter(|(id, _)| !theirs(id));
+            let rest: Vec<_> = rest.copied().collect();
+            self.shown.clone_from(&rest);
+            hold(ctx, &rest, Vec::new())?;
+        }
+        let prims: Vec<PathId> = shapes.iter().map(|(prim, _)| *prim).collect();
+        let off = ctx.scene.shapes_off(&prims)?;
+        hold(ctx, &self.shown, off)
+    }
+}
+
+/// Has the scene hold these, and `more`.
+fn hold(
+    ctx: &mut ToolContext<'_>,
+    these: &[(PathId, f64)],
+    more: Vec<(PathId, Vec<f64>)>,
+) -> Result<()> {
+    let these = these.iter().map(|(id, value)| (*id, vec![*value]));
+    let held: Vec<_> = these.chain(more).collect();
+    ctx.scene.set_overrides(&held)
 }

@@ -15,7 +15,7 @@ pub mod view_cube;
 
 use ovrig_core::{SelectMode, Session};
 use ovrig_input::Gesture;
-use ovrig_overlay::{layers, theme, DrawList, Hud, MarkingMenu, MenuContent, MenuOutcome};
+use ovrig_overlay::{layers, theme, Closer, DrawList, Hud, MarkingMenu, MenuContent, MenuOutcome};
 use ovrig_render::raster::Projector;
 use ovrig_render::{PickTicket, Renderer};
 use ovrig_scene::Scene;
@@ -298,6 +298,9 @@ pub struct Viewport {
     /// tap or drag that starts inside one goes to the tools instead of
     /// picking or navigating. The host clears them before tools draw.
     pub claims: Vec<Rect>,
+    /// The X of each panel a tool drew this frame. The host clears them
+    /// with `claims`, draws them and takes the presses on them.
+    pub closers: Vec<Closer>,
     /// Screen areas a tool offers to read taps in this frame (a touch
     /// mesh's bounds). A tap inside one goes to the tools first, and picks
     /// as usual when none takes it (see [`Viewport::decline`]); drags and
@@ -363,6 +366,7 @@ impl Viewport {
             dim_scene: 0.0,
             editor_overlay: DrawList::default(),
             claims: Vec::new(),
+            closers: Vec::new(),
             tap_claims: Vec::new(),
             middle_claim: false,
             bound: HashSet::new(),
@@ -760,6 +764,13 @@ impl Viewport {
             && self.navigating.is_none()
             && self.rect.contains(position)
             && !self.claims.iter().any(|claim| claim.contains(position))
+    }
+
+    /// Whether a panel has a position, for a menu of its own there.
+    pub fn on_panel(&self, position: Vec2) -> bool {
+        !self.menu.as_ref().is_some_and(|menu| !menu.pinned())
+            && self.navigating.is_none()
+            && self.claims.iter().any(|claim| claim.contains(position))
     }
 
     /// Draws the open menu, if there is one.

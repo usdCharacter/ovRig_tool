@@ -99,7 +99,7 @@ workspace animate
 wait 4
 select HandIK
 wait 4
-drag 0.9294 0.4005 0.9450 0.4005
+drag 0.9294 0.4142 0.9450 0.4142
 wait 4
 expect value HandIK avars:ty 16.6
 workspace rig.rig
@@ -200,7 +200,7 @@ workspace animate
 wait 4
 select HandIK
 wait 4
-drag 0.9294 0.4005 0.9450 0.4005
+drag 0.9294 0.4142 0.9450 0.4142
 wait 4
 workspace rig.rig
 until tool file dirty=1

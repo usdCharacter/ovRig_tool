@@ -16,12 +16,12 @@ select ElbowFK
 wait 4
 
 # + adds a layer above the active one, Wave, and makes it active.
-click 0.14125 0.8757
+click 0.1275 0.8757
 wait 4
 expect tool anim_layers layers=4 [*Layer4:C:0 Wave:C:1 Lift:C:1 Base:R:1]
 # Scrub rz to 108 in the avar HUD: the new layer takes the 48 that the
 # layers below do not give.
-drag 0.80 0.689 0.825 0.689
+drag 0.80 0.7027 0.825 0.7027
 wait 4
 expect value ElbowFK avars:rz 108
 expect value $L/Layer4/$M inputs:value 48
@@ -35,7 +35,7 @@ expect tool anim_layers layers=4 [*Layer4:C:0 Wave:C:1 Lift:C:1 Base:R:1]
 click 0.03 0.9652
 wait 4
 expect tool anim_layers layers=4 [Layer4:C:0 Wave:C:1 Lift:C:1 *Base:R:1]
-drag 0.80 0.689 0.825 0.689
+drag 0.80 0.7027 0.825 0.7027
 wait 4
 expect value ElbowFK avars:rz 108
 expect value $L/Base/$M inputs:value 68
@@ -50,7 +50,7 @@ click 0.0888 0.9055
 wait 4
 expect tool anim_layers layers=4 [Layer4:C:0 Wave:R:1 Lift:C:1 *Base:R:1]
 expect value ElbowFK avars:rz 40
-drag 0.80 0.689 0.825 0.689
+drag 0.80 0.7027 0.825 0.7027
 wait 4
 expect value ElbowFK avars:rz 40
 expect value $L/Base/$M inputs:value 20
@@ -59,17 +59,17 @@ wait 4
 expect tool anim_layers layers=4 [Layer4:C:0 Wave:C:1 Lift:C:1 *Base:R:1]
 
 # Base up twice, above Wave: it now replaces Wave's 40 with its 20.
-click 0.17125 0.8458
+click 0.1575 0.8458
 wait 4
-click 0.17125 0.8458
+click 0.1575 0.8458
 wait 4
 expect tool anim_layers layers=4 [Layer4:C:0 *Base:R:1 Wave:C:1 Lift:C:1]
 expect value ElbowFK avars:rz 20
 expect at Wrist 6.0353 15.0642 0 0.01
 # ... and down again.
-click 0.18625 0.8458
+click 0.1725 0.8458
 wait 4
-click 0.18625 0.8458
+click 0.1725 0.8458
 wait 4
 expect tool anim_layers layers=4 [Layer4:C:0 Wave:C:1 Lift:C:1 *Base:R:1]
 expect value ElbowFK avars:rz 60
@@ -77,7 +77,7 @@ expect value ElbowFK avars:rz 60
 # Removing the active layer makes the one below it active.
 click 0.03 0.8757
 wait 4
-click 0.15625 0.8458
+click 0.1425 0.8458
 wait 4
 expect tool anim_layers layers=3 [*Wave:C:1 Lift:C:1 Base:R:1]
 key ctrl+z

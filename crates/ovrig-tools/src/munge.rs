@@ -41,7 +41,7 @@ use look::{Parts, Scenery};
 use ovrig_core::{Command, SelectMode, Session, Transaction, Wire};
 use ovrig_input::{Gesture, StrokePoint, TextInput};
 use ovrig_overlay::text::{FieldHit, TextField, TextOutcome};
-use ovrig_overlay::{layers, theme, MenuRow, Spring};
+use ovrig_overlay::{layers, theme, Closer, MenuRow, Spring};
 use ovrig_scene::Scene;
 use ovrig_types::{
     font, math, PathId, PointerDevice, PropertyInfo, Rect, Result, Rgba, ValueSource, Vec2,
@@ -245,8 +245,7 @@ pub fn switch_keys(session: &mut Session, property: &PropertyInfo) {
 /// Where the panel is when nobody has carried it: beside the outliner where
 /// that is docked, and at the right of the viewport elsewhere.
 fn home(session: &Session, pane: Rect) -> Vec2 {
-    let docked = outliner::shows(session.workspace)
-        && !session.undocked.contains(ovrig_core::Panel::Outliner);
+    let docked = outliner::shows(session.workspace) && !session.outliner_away;
     let right = if docked {
         outliner::beside(pane).max.x
     } else {
@@ -789,7 +788,7 @@ impl Munge {
         self.typing = None;
         let (part, rect) = self.part_at(at).unwrap_or((Part::Deck, self.panel));
         self.drag = Some(match part {
-            Part::Title | Part::Close => Drag::Carry {
+            Part::Title => Drag::Carry {
                 from: at,
                 corner: self.panel.min,
             },
@@ -1055,7 +1054,6 @@ impl Munge {
             return Ok(true);
         };
         match part {
-            Part::Close => self.put_away(ctx.session),
             Part::More => {
                 self.more = !self.more;
                 self.read = None;
@@ -1410,16 +1408,6 @@ impl Munge {
         let after = left + 12.0 + font::width(&name, 17.0);
         let kind = font::fit(&self.title.1, (head.max.x - 54.0 - after).max(0.0), 12.5);
         over.text(Vec2::new(after, head.min.y + 21.0), 12.5, ink::DIM, &kind);
-        let close = Rect::from_xywh(head.max.x - 48.0, head.min.y + 4.0, 44.0, 44.0);
-        let c = middle(close);
-        for (a, b) in [(-5.0, -5.0), (-5.0, 5.0f32)] {
-            over.line(
-                &[Vec2::new(c.x + a, c.y + b), Vec2::new(c.x - a, c.y - b)],
-                2.0,
-                ink::DIM,
-            );
-        }
-        self.parts.push((Part::Close, close));
         // How far down the list it is.
         let most = self.list_height();
         if most > view.height() + 1.0 {
@@ -1874,6 +1862,9 @@ impl Tool for Munge {
         } else {
             self.place(ctx.session, viewport.rect);
             viewport.claims.push(self.panel);
+            let mut x = Closer::new(self.panel, HEAD, "munge.close", layers::MENU - 1);
+            x.alpha = 1.0 - 0.72 * self.aside.at.clamp(0.0, 1.0);
+            viewport.closers.push(x);
         }
         let mut list = std::mem::take(&mut viewport.editor_overlay);
         self.draw_brush(ctx, &mut list);

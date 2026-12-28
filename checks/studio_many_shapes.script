@@ -1,0 +1,115 @@
+# Several shapes from the list to a stroke, as a hand does it: the arm raised,
+# one shape that is off and all the poses of an interpolator taken, all
+# sculpted at once, the same fix seen at another of the poses, then all
+# cleared from the wheel and brought back by the notice.
+#
+#   ovrig --layer extern/usdRig/examples/biped/Biped_stack.usda --size 1600x900 \
+#         --script checks/studio_many_shapes.script
+#
+# Nothing is saved.
+
+D = $TMP/ovrig_studio_many_shapes_shots
+scratch $D
+wait 20
+workspace rig.rig
+wait 20
+select L_UpArm
+wait 10
+command gizmo.rotate
+wait 10
+press 0.5997 0.3855
+move 0.6017 0.3720
+wait 2
+move 0.6031 0.3582
+wait 2
+move 0.6037 0.3442
+wait 2
+move 0.6036 0.3302
+wait 2
+move 0.6027 0.3162
+wait 2
+move 0.6011 0.3025
+wait 2
+move 0.5988 0.2892
+wait 2
+move 0.5958 0.2765
+wait 2
+move 0.5922 0.2644
+wait 2
+move 0.5880 0.2532
+release 0.5880 0.2532
+wait 30
+scroll 0.535 0.38 8
+wait 30
+menu 0.548 0.26
+wait 2
+save $D/start.ppm
+wait 30
+tap menu wedge:studio.sculpt
+wait 20
+tap menu wedge:studio.sculpt.grab
+until tool studio task=sculpt state=ready
+until tool studio pose=known
+wait 30
+
+# From the list: one of the elbow's that is off here, found by its name, and
+# every pose of the shoulder by the circle of its group.
+hand finger
+tap studio list
+wait 40
+tap studio list:find
+wait 20
+type elbow_l_f
+wait 30
+save $D/found.ppm
+tap studio list:circle:elbow_l_forward_90
+wait 30
+tap studio list:find
+wait 30
+tap studio list:circle:shoulder_l_back_135
+wait 30
+tap studio list:filter:All
+wait 40
+stroke studio list:row:shoulder_l_down_90 12 0 0.12
+wait 40
+tap studio list:circle:shoulder_l_driver
+wait 40
+save $D/taken.ppm
+expect tool studio many=8
+tap studio list
+until tool studio state=ready pose=known
+wait 30
+
+# One pull of the brush goes into all of them.
+command studio.size 80
+save $D/before.ppm
+# By the mouse, whose press is no hold where the machine is slow.
+hand mouse
+drag 0.553 0.25 0.572 0.235 40
+hand finger
+until tool studio landing=no undo=2 state=ready
+wait 40
+save $D/sculpted.ppm
+
+# The same fix at another of the poses.
+tap studio name
+wait 40
+save $D/wheel.ppm
+tap menu wedge:studio.shape.go
+wait 90
+expect tool studio !way=0.00
+save $D/there.ppm
+
+# Cleared from all of them, seen at once, and back by the notice.
+tap studio name
+wait 40
+tap menu row:Clear_offsets
+wait 2
+save $D/cleared.ppm
+until tool studio landing=no undo=4 state=ready
+wait 60
+tap studio fix:undo
+until tool studio landing=no undo=3 state=ready
+wait 60
+save $D/back.ppm
+expect tool studio many=8

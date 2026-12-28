@@ -116,7 +116,6 @@ pub struct Stage {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Act {
     Nothing,
-    Close,
     Endpoint,
     Token,
     Name,
@@ -129,7 +128,6 @@ enum Act {
 
 struct Layout {
     panel: Rect,
-    close: Rect,
     endpoint: TextFieldLayout,
     connect: Rect,
     token: TextFieldLayout,
@@ -248,6 +246,11 @@ impl LivePanel {
         }
     }
 
+    /// The panel's place.
+    pub fn panel(&self, pane: Rect) -> Rect {
+        self.layout(pane).panel
+    }
+
     /// Puts the panel away. A session joined stays joined.
     pub fn close(&mut self) {
         self.open = false;
@@ -281,7 +284,6 @@ impl LivePanel {
         let joined = self.joined.is_some();
         match act {
             Act::Nothing => false,
-            Act::Close => true,
             Act::Endpoint | Act::Token => self.free() && !joined && !self.connected(),
             Act::Connect => self.free() && !joined && (self.stage.known || self.connected()),
             Act::Name | Act::Refresh | Act::Create | Act::Join(_) => {
@@ -344,7 +346,6 @@ impl LivePanel {
         let key = self.stage.address.clone();
         match act {
             Act::Nothing => {}
-            Act::Close => self.close(),
             Act::Endpoint => self.open_field(Focus::Endpoint),
             Act::Token => self.open_field(Focus::Token),
             Act::Name => self.open_field(Focus::Name),
@@ -591,7 +592,6 @@ impl LivePanel {
         );
         let inner = width - 2.0 * PAD;
         let left = panel.min.x + PAD;
-        let close = Rect::from_xywh(panel.max.x - PAD - 76.0, panel.min.y + 5.0, 76.0, BUTTON);
         let fields = inner - SIDE - PAD;
         let side = |y: f32| Rect::from_xywh(panel.max.x - PAD - SIDE, y + 19.0, SIDE, BUTTON);
         let mut y = panel.min.y + TITLE;
@@ -624,7 +624,6 @@ impl LivePanel {
         let status = Rect::from_xywh(left, y, inner, STATUS);
         Layout {
             panel,
-            close,
             endpoint,
             connect,
             token,
@@ -644,9 +643,7 @@ impl LivePanel {
             return None;
         }
         let joined = self.joined.is_some();
-        let act = if layout.close.contains(point) {
-            Act::Close
-        } else if layout.connect.contains(point) {
+        let act = if layout.connect.contains(point) {
             Act::Connect
         } else if layout.endpoint.field.contains(point) {
             Act::Endpoint
@@ -703,7 +700,6 @@ impl LivePanel {
         let layout = self.layout(pane);
         let joined = self.joined.is_some();
         Some(center(match what {
-            "close" => layout.close,
             "endpoint" => layout.endpoint.field,
             "token" => layout.token.field,
             "connect" => layout.connect,
@@ -841,7 +837,6 @@ impl LivePanel {
         list.rect(panel, 10.0, BACK, theme::LINE, LAYER);
         let at = Vec2::new(panel.min.x + PAD + 6.0, panel.min.y + 13.0);
         list.text(at, 16.0, theme::TEXT, "Live session", LAYER + 2);
-        Browser::draw_button(list, layout.close, "Close", false, true);
 
         let joined = self.joined.is_some();
         let connected = self.connected();
@@ -1047,7 +1042,7 @@ mod tests {
             let layout = panel.layout(pane);
             assert!(layout.panel.min.y >= pane.min.y && layout.panel.max.y <= pane.max.y);
             assert!(layout.panel.width() <= WIDTH);
-            for rect in [layout.close, layout.connect, layout.action] {
+            for rect in [layout.connect, layout.action] {
                 assert!(rect.height() >= 34.0 && rect.width() >= 76.0, "{rect:?}");
                 assert!(layout.panel.contains(center(rect)));
             }

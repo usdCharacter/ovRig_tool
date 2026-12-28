@@ -4,7 +4,8 @@
 use crate::mesh_in_hand::{sample, MeshInHand};
 use crate::ToolContext;
 use ovrig_types::math::{self, Vec3};
-use ovrig_types::{Brush, BrushSample, Result, SculptHit, Vec2};
+use ovrig_types::{Brush, BrushDistance, BrushSample, Result, SculptHit, Vec2};
+use ovrig_viewport::ViewState;
 
 /// How far a pen goes, in pixels, before it has moved.
 const MOVED: f32 = 3.0;
@@ -50,6 +51,21 @@ impl Pen {
     /// Whether the stroke under way has gone anywhere.
     pub fn moved(&self) -> bool {
         self.stroke.is_some_and(|stroke| stroke.moved)
+    }
+
+    /// The points a brush `size` pixels round has under it where it last met
+    /// the mesh.
+    pub fn reaches(&mut self, view: &ViewState, size: f32) -> Vec<u32> {
+        let Some((hit, _)) = self.over else {
+            return Vec::new();
+        };
+        let radius = f64::from(size) * view.units_per_pixel(hit.position);
+        let Some(sculpt) = self.hand.ready() else {
+            return Vec::new();
+        };
+        let along = BrushDistance::Surface;
+        let there = sculpt.reach(hit.position, hit.face, radius, along);
+        there.points.into_iter().map(|(point, _)| point).collect()
     }
 
     /// What of the mesh is under a pane position, asking nothing of a scene

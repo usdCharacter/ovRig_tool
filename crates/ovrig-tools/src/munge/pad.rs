@@ -89,8 +89,6 @@ pub enum Part {
     Deck,
     /// Its title, which carries it.
     Title,
-    /// Puts it away.
-    Close,
     /// Shows the properties nothing authors.
     More,
     /// A closed property, by its place in the list.
@@ -150,7 +148,6 @@ impl Part {
         };
         Some(match (word, n) {
             ("title", None) => Part::Title,
-            ("close", None) => Part::Close,
             ("more", None) => Part::More,
             ("lane", Some(n)) => Part::Lane(n),
             ("lever", None) => Part::Lever,

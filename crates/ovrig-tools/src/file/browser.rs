@@ -139,8 +139,6 @@ pub struct Question {
 pub enum Act {
     /// On the panel, on nothing.
     Nothing,
-    /// Put the panel away.
-    Close,
     /// Go to the directory above.
     Up,
     /// Go to the list of places.
@@ -177,8 +175,6 @@ pub enum Typed {
 pub struct Layout {
     /// The whole panel.
     pub panel: Rect,
-    /// The Close button.
-    pub close: Rect,
     /// The address field.
     pub address: TextFieldLayout,
     /// The Up button.
@@ -354,7 +350,6 @@ impl Browser {
         let (panel, rows) = panel_rect(pane, self.purpose);
         let inner = panel.width() - 2.0 * PAD;
         let left = panel.min.x + PAD;
-        let close = Rect::from_xywh(panel.max.x - PAD - 76.0, panel.min.y + 5.0, 76.0, BUTTON);
         let mut y = panel.min.y + TITLE;
         // A question on its own has no address and no way round: they
         // are laid out where no tap lands.
@@ -433,7 +428,6 @@ impl Browser {
         });
         Layout {
             panel,
-            close,
             address,
             up,
             places,
@@ -456,9 +450,6 @@ impl Browser {
         let layout = self.layout(pane);
         if !layout.panel.contains(point) {
             return None;
-        }
-        if layout.close.contains(point) {
-            return Some(Act::Close);
         }
         if let Some((_, buttons)) = &layout.question {
             let answer = buttons.iter().position(|b| b.contains(point));
@@ -504,7 +495,7 @@ impl Browser {
         Some(Act::Nothing)
     }
 
-    /// Where to tap for what a script names: `close`, `up`, `places`,
+    /// Where to tap for what a script names: `up`, `places`,
     /// `address`, `name`, `save`, `answer:<n>`, `crumb:<name>`, or
     /// `row:<name>`, which scrolls the row into view first.
     pub fn target(&mut self, pane: Rect, what: &str) -> Option<Vec2> {
@@ -533,7 +524,6 @@ impl Browser {
             return Some(center(crumb.0));
         }
         match what {
-            "close" => Some(center(layout.close)),
             "up" => Some(center(layout.up)),
             "places" => Some(center(layout.places)),
             "address" => Some(center(layout.address.field)),
@@ -842,7 +832,6 @@ impl Browser {
         };
         let at = Vec2::new(panel.min.x + PAD + 6.0, panel.min.y + 13.0);
         list.text(at, 16.0, theme::TEXT, title, LAYER + 2);
-        Self::draw_button(list, layout.close, "Close", false, true);
         let free = self.busy.is_none() && self.question.is_none();
         if self.purpose != Purpose::Ask {
             let typing = self.focus == Focus::Address;
@@ -971,7 +960,6 @@ mod tests {
         assert_eq!(browser.hit(pane(), row_at(&browser, 7)), Some(Act::Nothing));
         assert_eq!(browser.hit(pane(), Vec2::new(20.0, 20.0)), None);
         let layout = browser.layout(pane());
-        assert_eq!(browser.hit(pane(), center(layout.close)), Some(Act::Close));
         assert_eq!(browser.hit(pane(), center(layout.up)), Some(Act::Up));
         assert_eq!(
             browser.hit(pane(), center(layout.places)),
@@ -1007,7 +995,7 @@ mod tests {
         browser.drag_to(pane(), Vec2::new(from.x, from.y - 6.0 * ROW), true);
         assert_eq!(browser.top, 6);
         // A drag that starts off the list scrolls nothing.
-        let off = browser.layout(pane()).close.min.y + 4.0;
+        let off = browser.layout(pane()).panel.min.y + 9.0;
         browser.drag_begin(pane(), Vec2::new(from.x, off));
         browser.drag_to(pane(), Vec2::new(from.x, 0.0), true);
         assert_eq!(browser.top, 6);
@@ -1023,7 +1011,6 @@ mod tests {
         assert_eq!(browser.top, 0);
         assert!(matches!(browser.hit(pane(), point), Some(Act::Go(_))));
         for (what, act) in [
-            ("close", Act::Close),
             ("up", Act::Up),
             ("places", Act::Places),
             ("address", Act::FocusAddress),
@@ -1077,7 +1064,7 @@ mod tests {
     }
 
     #[test]
-    fn a_question_takes_every_tap_but_close_and_its_answers() {
+    fn a_question_takes_every_tap_but_its_answers() {
         let mut browser = listed(Purpose::SaveAs, 5);
         browser.question = Some(Question {
             kind: "overwrite",
@@ -1101,7 +1088,6 @@ mod tests {
         );
         assert_eq!(browser.hit(pane(), row_at(&browser, 0)), Some(Act::Nothing));
         assert_eq!(browser.hit(pane(), center(layout.up)), Some(Act::Nothing));
-        assert_eq!(browser.hit(pane(), center(layout.close)), Some(Act::Close));
         assert!(browser.describe().contains("question=overwrite"));
         let point = browser.target(pane(), "answer:1").unwrap();
         assert_eq!(browser.hit(pane(), point), Some(Act::Answer(1)));
@@ -1116,7 +1102,6 @@ mod tests {
         let drawn = texts(&list);
         for wanted in [
             "Save as",
-            "Close",
             "Up",
             "Places",
             "shots",

@@ -1,0 +1,95 @@
+# Several joints from the first touch to a stroke, as a hand does it: gathered
+# by a slide, the others locked, all painted at once and taken back, then more
+# taken from the list and locked together.
+#
+#   ovrig --layer extern/usdRig/examples/biped/Biped_stack.usda --size 1600x900 \
+#         --script checks/studio_many_joints.script
+#
+# Nothing is saved.
+
+D = $TMP/ovrig_studio_many_joints_shots
+scratch $D
+wait 20
+workspace rig.rig
+wait 10
+scroll 0.52 0.34 9
+wait 30
+menu 0.55 0.36
+wait 30
+tap menu wedge:studio.weights
+wait 20
+tap menu wedge:studio.weight.add
+until tool studio task=weights state=ready
+wait 40
+expect tool studio many=1
+
+# Pick, and one slide down the spine.
+hand finger
+tap studio pick
+wait 30
+press 0.504 0.18
+move 0.504 0.19
+wait 2
+move 0.504 0.21
+wait 2
+move 0.504 0.23
+wait 2
+move 0.504 0.25
+wait 2
+move 0.504 0.27
+wait 2
+move 0.504 0.29
+wait 2
+move 0.504 0.33
+wait 2
+move 0.504 0.37
+wait 10
+save $D/slide.ppm
+release 0.504 0.37
+wait 20
+tap studio pick
+wait 40
+expect tool studio mode=none !many=1 !many=2
+save $D/gathered.ppm
+
+# All but these are locked, from the wheel the name opens.
+tap studio name
+wait 40
+save $D/wheel.ppm
+tap menu wedge:studio.joints.lock_others
+wait 2
+expect tool studio locked=no !many=1 !many=2
+wait 50
+save $D/others_locked.ppm
+
+# The notice takes that back, and a stroke below them paints them as one.
+tap studio fix:undo
+wait 30
+command studio.size 70
+drag 0.46 0.43 0.55 0.43 40
+until tool studio landing=no undo=1 state=ready
+expect tool studio sum_error=0.000000
+wait 40
+save $D/painted.ppm
+key ctrl+z
+until tool studio landing=no undo=0 state=ready
+wait 40
+
+# The list has them; one more by its circle, and the strip locks all in hand.
+tap studio list
+wait 40
+tap studio list:filter:All
+wait 40
+tap studio list:circle:spine_0_def
+wait 30
+save $D/list.ppm
+tap studio lock
+wait 30
+expect tool studio locked=yes
+save $D/locked.ppm
+tap studio lock
+wait 30
+expect tool studio locked=no
+tap studio list
+wait 40
+expect tool studio list=closed

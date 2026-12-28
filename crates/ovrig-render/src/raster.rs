@@ -897,9 +897,9 @@ const MAX_BANDS: usize = 16;
 /// Draws a list's prims over what is in the image, in layer order
 /// (submission order within a layer). Ignores `dim_scene`.
 ///
-/// A large image is cut into bands of rows, each drawn on its own thread.
-/// Every band draws every prim in the same order and keeps only its own
-/// rows, so the picture is the one a single pass draws. A full-window
+/// A large image is cut into bands of rows, which threads take one after
+/// another. Every band draws its prims in the same order and keeps only its
+/// own rows, so the picture is the one a single pass draws. A full-window
 /// editor overlay that changes every frame of a drag is the case this is
 /// for: one thread took 60 ms a frame at 1600x900.
 pub fn draw(image: &mut Image, list: &DrawList) {
@@ -941,44 +941,101 @@ fn draw_glass(
     });
 }
 
+/// What a thread has to have to draw before another is worth starting, in
+/// pixels.
+const THREAD_PIXELS: f32 = 24_000.0;
+/// The parts each thread's share is cut into. What is drawn fills some rows
+/// and not others, and a thread that is through with its own takes the next.
+const PARTS: usize = 3;
+
 /// Draws the prims of `list` on `layers`, with what its panes of glass show
-/// of what lies under them.
+/// of what lies under them. Only the rows they are on are gone through, by
+/// as many threads as the pixels in them are worth.
 fn draw_under(image: &mut Image, list: &DrawList, under: Under<'_>, layers: std::ops::Range<u64>) {
-    let mut order: Vec<usize> = (0..list.prims.len())
-        .filter(|&i| layers.contains(&u64::from(list.prims[i].layer)))
-        .collect();
-    order.sort_by_key(|&i| list.prims[i].layer);
     let (width, height) = (image.width, image.height);
+    let mut order: Vec<(usize, (u32, u32))> = (list.prims.iter().enumerate())
+        .filter(|(_, prim)| layers.contains(&u64::from(prim.layer)))
+        .filter_map(|(i, prim)| Some((i, rows_of(list, prim, height)?)))
+        .collect();
+    order.sort_by_key(|&(i, _)| list.prims[i].layer);
+    let work: f32 = (order.iter())
+        .map(|&(i, rows)| pixels_of(&list.prims[i], rows, width))
+        .sum();
     let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
-    let bands = if order.is_empty() || image.pixels.len() < BAND_PIXELS {
+    let threads = if image.pixels.len() < BAND_PIXELS {
         1
     } else {
-        threads.min(MAX_BANDS).min(height as usize)
+        threads
+            .min(MAX_BANDS)
+            .min(1 + (work / THREAD_PIXELS) as usize)
     };
-    if bands <= 1 {
+    if threads <= 1 {
         let mut canvas = image.canvas();
-        for i in order {
+        for (i, _) in order {
             draw_prim(&mut canvas, list, &list.prims[i], under);
         }
         return;
     }
-    let rows = (height as usize).div_ceil(bands);
-    let order = &order;
-    std::thread::scope(|scope| {
-        for (band, pixels) in image.pixels.chunks_mut(rows * width as usize).enumerate() {
-            scope.spawn(move || {
-                let mut canvas = Canvas {
-                    width,
-                    height,
-                    first: (band * rows) as u32,
-                    pixels,
-                };
-                for &i in order {
-                    draw_prim(&mut canvas, list, &list.prims[i], under);
-                }
-            });
+    let touched = merge_bands(order.iter().map(|&(_, rows)| rows).collect());
+    let rows: u32 = touched.iter().map(|(first, end)| end - first).sum();
+    let part = rows.div_ceil((threads * PARTS) as u32).max(1) as usize * width as usize;
+    let mut bands = Vec::new();
+    let (mut left, mut at) = (image.pixels.as_mut_slice(), 0);
+    for (first, end) in touched {
+        let (_, below) = left.split_at_mut((first - at) as usize * width as usize);
+        let (band, rest) = below.split_at_mut((end - first) as usize * width as usize);
+        let starts = (first..end).step_by(part / width as usize);
+        bands.extend(starts.zip(band.chunks_mut(part)));
+        (left, at) = (rest, end);
+    }
+    let bands = std::sync::Mutex::new(bands.into_iter());
+    let draw = || loop {
+        let next = bands.lock().ok().and_then(|mut left| left.next());
+        let Some((first, pixels)) = next else {
+            return;
+        };
+        let mut canvas = Canvas {
+            width,
+            height,
+            first,
+            pixels,
+        };
+        let end = canvas.end() as u32;
+        for &(i, rows) in &order {
+            if rows.0 < end && rows.1 > first {
+                draw_prim(&mut canvas, list, &list.prims[i], under);
+            }
         }
+    };
+    std::thread::scope(|scope| {
+        for _ in 1..threads {
+            scope.spawn(draw);
+        }
+        draw();
     });
+}
+
+/// About how many pixels are worked out to draw a prim on these rows.
+fn pixels_of(prim: &Prim, rows: (u32, u32), width: u32) -> f32 {
+    let across = match prim.kind {
+        PrimKind::Arc | PrimKind::GlassArc => prim.bounds[3] * 2.0,
+        // A line's own width, on each of its rows and each of its points.
+        PrimKind::Polyline => 4.0 + prim.count as f32,
+        // Several glyphs' worth of the atlas looked up for each row.
+        PrimKind::Text => prim.count as f32 * prim.extra,
+        _ => prim.bounds[2],
+    };
+    // A pane bends and tints what is under each of its pixels.
+    let each = match prim.kind {
+        PrimKind::GlassRect | PrimKind::GlassArc => 4.0,
+        _ => 1.0,
+    };
+    let across = if across.is_finite() {
+        across.max(4.0)
+    } else {
+        f32::MAX
+    };
+    across.min(width as f32) * (rows.1 - rows.0) as f32 * each
 }
 
 /// Images reused between [`layer`] calls.
@@ -996,46 +1053,51 @@ pub struct LayerScratch {
 /// exclusive, top to bottom and apart: none when it draws nothing. Prims
 /// far apart, a strip across the window's top and the timeline across its
 /// bottom, make bands of their own, so redrawing them leaves the rows
-/// between alone. Generous by a few pixels: strokes, edge coverage and
-/// glyphs reach past a prim's nominal bounds.
+/// between alone.
 fn rows_touched(list: &DrawList, height: u32) -> Vec<(u32, u32)> {
-    let mut spans = Vec::new();
-    for prim in &list.prims {
-        let b = prim.bounds;
-        let (top, bottom, pad) = match prim.kind {
-            PrimKind::Arc => (b[1] - b[3], b[1] + b[3], 0.0),
-            // A pane's shadow falls below it.
-            PrimKind::GlassArc => (b[1] - b[3], b[1] + b[3], 16.0),
-            PrimKind::GlassRect => (b[1], b[1] + b[3], 16.0),
-            PrimKind::Polyline | PrimKind::Polygon => {
-                let first = prim.first as usize * 2;
-                let count = prim.count as usize;
-                let Some(points) = list.points.get(first..first + count * 2) else {
-                    continue;
-                };
-                let ys = points.iter().skip(1).step_by(2);
-                let top = ys.clone().fold(f32::INFINITY, |a, &y| a.min(y));
-                let bottom = ys.fold(f32::NEG_INFINITY, |a, &y| a.max(y));
-                (top, bottom, prim.radius_or_width.max(0.0))
-            }
-            // Ascenders and descenders reach past the line the origin names.
-            PrimKind::Text => (
-                b[1],
-                b[1] + prim.extra.max(b[3]),
-                prim.extra.max(b[3]) * 0.4,
-            ),
-            _ => (b[1], b[1] + b[3], 0.0),
-        };
-        if !(top.is_finite() && bottom.is_finite()) {
-            continue;
+    let rows = list.prims.iter().filter_map(|p| rows_of(list, p, height));
+    merge_bands(rows.collect())
+}
+
+/// Whether `list` can draw in some rows of a `height`-row image.
+pub fn touches_rows(list: &DrawList, height: u32, rows: std::ops::Range<u32>) -> bool {
+    let mut touched = list.prims.iter().filter_map(|p| rows_of(list, p, height));
+    touched.any(|t| t.0 < rows.end && t.1 > rows.start)
+}
+
+/// The rows of a `height`-row image that a prim can draw in, end exclusive:
+/// none when it draws nothing. Generous by a few pixels: strokes, edge
+/// coverage and glyphs reach past a prim's nominal bounds.
+fn rows_of(list: &DrawList, prim: &Prim, height: u32) -> Option<(u32, u32)> {
+    let b = prim.bounds;
+    let (top, bottom, pad) = match prim.kind {
+        PrimKind::Arc => (b[1] - b[3], b[1] + b[3], 0.0),
+        // A pane's shadow falls below it.
+        PrimKind::GlassArc => (b[1] - b[3], b[1] + b[3], 16.0),
+        PrimKind::GlassRect => (b[1], b[1] + b[3], 16.0),
+        PrimKind::Polyline | PrimKind::Polygon => {
+            let first = prim.first as usize * 2;
+            let count = prim.count as usize;
+            let points = list.points.get(first..first + count * 2)?;
+            let ys = points.iter().skip(1).step_by(2);
+            let top = ys.clone().fold(f32::INFINITY, |a, &y| a.min(y));
+            let bottom = ys.fold(f32::NEG_INFINITY, |a, &y| a.max(y));
+            (top, bottom, prim.radius_or_width.max(0.0))
         }
-        let first = (top - pad - 3.0).floor().max(0.0).min(height as f32) as u32;
-        let end = (bottom + pad + 4.0).ceil().max(0.0).min(height as f32) as u32;
-        if first < end {
-            spans.push((first, end));
-        }
+        // Ascenders and descenders reach past the line the origin names.
+        PrimKind::Text => (
+            b[1],
+            b[1] + prim.extra.max(b[3]),
+            prim.extra.max(b[3]) * 0.4,
+        ),
+        _ => (b[1], b[1] + b[3], 0.0),
+    };
+    if !(top.is_finite() && bottom.is_finite()) {
+        return None;
     }
-    merge_bands(spans)
+    let first = (top - pad - 3.0).floor().max(0.0).min(height as f32) as u32;
+    let end = (bottom + pad + 4.0).ceil().max(0.0).min(height as f32) as u32;
+    (first < end).then_some((first, end))
 }
 
 /// Bands of rows sorted and joined where they touch or overlap.
@@ -1772,6 +1834,42 @@ mod band_tests {
             draw_prim(&mut canvas, &list, &list.prims[i], Under::Nothing);
         }
         assert!(single.pixels.iter().any(|p| *p != 0));
+        assert_eq!(banded, single);
+    }
+
+    /// Rows nothing is on are left out, and rows far apart are drawn all the
+    /// same, panes and their shadows included.
+    #[test]
+    fn rows_far_apart_are_what_one_pass_draws() {
+        let ink = Rgba::new(0.9, 0.8, 0.3, 0.6);
+        let mut list = DrawList::default();
+        for (n, y) in [6.0, 250.0, 560.0].into_iter().enumerate() {
+            let at = ovrig_types::Rect::from_xywh(20.0 + 3.0 * n as f32, y, 700.0, 60.0);
+            list.rect(at, 12.0, ink, ink, 1 + n as u32);
+            list.text(ovrig_types::Vec2::new(40.0, y), 44.0, ink, "gjpqy|ÅÉ", 5);
+            list.disc(ovrig_types::Vec2::new(600.0, y + 30.0), 44.0, ink, 4);
+        }
+        list.polyline(
+            &[
+                ovrig_types::Vec2::new(5.0, 300.0),
+                ovrig_types::Vec2::new(790.0, 318.0),
+            ],
+            5.0,
+            ink,
+            6,
+        );
+        let mut banded = Image::new(800, 640);
+        for (i, p) in banded.pixels.iter_mut().enumerate() {
+            *p = (i as u32).wrapping_mul(2_654_435_761) >> 8;
+        }
+        let mut single = banded.clone();
+        draw(&mut banded, &list);
+        let mut order: Vec<usize> = (0..list.prims.len()).collect();
+        order.sort_by_key(|&i| list.prims[i].layer);
+        let mut canvas = single.canvas();
+        for i in order {
+            draw_prim(&mut canvas, &list, &list.prims[i], Under::Nothing);
+        }
         assert_eq!(banded, single);
     }
 
