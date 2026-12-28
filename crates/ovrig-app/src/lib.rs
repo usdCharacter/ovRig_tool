@@ -807,7 +807,13 @@ impl App {
             let (opener, path) = (self.opener, layer.clone());
             let handle = std::thread::Builder::new()
                 .name("ovrig-open".into())
-                .spawn(move || opener(&path))
+                .spawn(move || {
+                    // Compiles the rigs and reads the lists here. The first
+                    // question about them would do it on the thread that draws.
+                    let mut scene = opener(&path)?;
+                    scene.settle(&|| false);
+                    Ok(scene)
+                })
                 .map_err(no_thread)?;
             self.opening = Some((handle, layer, std::time::Instant::now()));
             return Ok(());
@@ -918,7 +924,7 @@ impl App {
         // stage was on show.
         self.clock += swap.elapsed().as_secs_f64();
         eprintln!(
-            "ovrig: opened {layer}: the stage in {:.0} ms on a thread of its own, the renderer in {:.0} ms on the window's",
+            "ovrig: opened {layer}: the stage in {:.0} ms on a thread of its own, the swap in {:.0} ms on the window's",
             loaded * 1e3,
             swap.elapsed().as_secs_f64() * 1e3
         );
