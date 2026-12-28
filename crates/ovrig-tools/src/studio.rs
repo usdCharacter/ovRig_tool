@@ -31,6 +31,7 @@ pub(crate) mod many;
 pub mod paint;
 mod pen;
 mod pin;
+pub mod points;
 mod recall;
 mod road;
 mod ruler;
@@ -277,6 +278,11 @@ impl Work {
                 held: sculpt.held,
                 scrub: road.scrubber().filter(|_| !sculpt.held),
                 group: shape_group(sculpt),
+                pointing: sculpt.of.is_some() && sculpt.points.on,
+                points: match sculpt.of {
+                    Some(_) => sculpt.points.taken.len(),
+                    None => 0,
+                },
             }),
         };
         StripState {
@@ -661,6 +667,10 @@ impl Studio {
     /// is selected. `itself` has a mesh with shapes sculpted all the same.
     fn take(&mut self, ctx: &mut ToolContext<'_>, kind: Kind, itself: bool) -> Result<()> {
         let asked = std::mem::take(&mut self.aimed);
+        if let Some(sculpt) = self.sculpt_mut() {
+            // A brush is to draw.
+            sculpt.points.on = false;
+        }
         let task = match self.work {
             Some(Work::Weights(_)) => Some(Task::Weights),
             Some(Work::Sculpt(_)) => Some(Task::Sculpt),
@@ -914,6 +924,7 @@ impl Studio {
         }
         if matches!(drag, Some(Drag::Pick(_) | Drag::Lasso(_))) {
             self.drop_gather();
+            self.drop_points();
         }
         matches!(
             drag,
@@ -1235,9 +1246,20 @@ impl Studio {
 
     fn strip_did(&mut self, ctx: &mut ToolContext<'_>, event: StripEvent) {
         match event {
-            StripEvent::Name(at) => self.shape_wheel = Some(at),
+            StripEvent::Name(at) => {
+                self.shape_wheel = Some(at);
+                if let Some(sculpt) = self.sculpt_mut().filter(|s| s.of.is_some()) {
+                    // For the ruler, should it be asked for.
+                    sculpt.measure();
+                }
+            }
             StripEvent::HoldOn(on) => self.hold_on(on),
             StripEvent::List(on) => self.show_list(ctx, on),
+            StripEvent::Points(on) => {
+                // Its cell is only there with a shape.
+                self.point(ctx, on).ok();
+            }
+            StripEvent::Unpick => self.unpick(ctx),
             StripEvent::Wiggle(at) => self.wiggle.set(at, true),
             StripEvent::View(view) => self.view = view,
             StripEvent::Lock(on) => {
@@ -1742,6 +1764,11 @@ impl Studio {
                 let kept = &mut self.hold.kept[slot as usize];
                 *kept = on_off(word, *kept)?;
             }
+            "points" if word == "none" => self.unpick(ctx),
+            "points" => {
+                let on = on_off(word, self.pointing())?;
+                self.point(ctx, on)?;
+            }
             "joint" => {
                 let joint = self.joint_named(word)?;
                 self.choose(ctx, joint);
@@ -1915,6 +1942,9 @@ impl Studio {
                 if !self.draws(*device) {
                     return Ok(true);
                 }
+                if self.pointing() {
+                    return Ok(self.tap_points(ctx, *position));
+                }
                 self.drop_drag(ctx);
                 let point = Studio::tapped(*position);
                 if !self.begin_stroke(ctx, *device, &point)? {
@@ -1948,6 +1978,9 @@ impl Studio {
                     if self.picking() {
                         self.begin_gather(ctx, *device, at);
                         return Ok(true);
+                    } else if self.pointing() {
+                        self.begin_points(ctx, *device, at);
+                        return Ok(true);
                     } else if self.begin_stroke(ctx, *device, point)? {
                         return Ok(true);
                     }
@@ -1969,6 +2002,9 @@ impl Studio {
                             work.pen_mut().carry(ctx, at, press, point.time);
                         }
                     }
+                    Some(Drag::Pick(_) | Drag::Lasso(_)) if self.pointing() => {
+                        self.carry_points(ctx, at);
+                    }
                     Some(Drag::Pick(_) | Drag::Lasso(_)) => self.carry_gather(ctx, at),
                     Some(Drag::Orbit(device, last)) => {
                         ctx.session.turn = ctx.session.turn + (at - last);
@@ -1983,6 +2019,9 @@ impl Studio {
                 }
                 match self.drag.take() {
                     Some(Drag::Stroke(_, meaning)) => self.end_stroke(ctx, meaning)?,
+                    Some(Drag::Pick(_) | Drag::Lasso(_)) if self.pointing() => {
+                        self.end_points(ctx, at);
+                    }
                     Some(Drag::Pick(_) | Drag::Lasso(_)) => self.end_gather(ctx, at),
                     _ => {}
                 }
@@ -2163,7 +2202,11 @@ impl Tool for Studio {
                 if self.hold.kept.contains(&true) && self.drag.is_none() {
                     self.hold.kept = [false; 3];
                 } else if !self.drop_drag(ctx) {
-                    self.close(ctx);
+                    if self.pointing() {
+                        self.point(ctx, false)?;
+                    } else {
+                        self.close(ctx);
+                    }
                 }
                 Ok(true)
             }
@@ -2260,6 +2303,7 @@ impl Tool for Studio {
             && ctx.session.mesh_panel == INFO.id
             && self.drag.is_none()
             && !self.picking()
+            && !self.pointing()
             && !self.before()
             && self.draws(device)
             && self.free(ctx, at)
@@ -2430,6 +2474,7 @@ impl Tool for Studio {
             _ => true,
         };
         self.foresee(ctx);
+        self.same_points(ctx);
         if there && !before && !ctx.session.unsettled() {
             self.weigh(ctx);
         }
@@ -2483,6 +2528,7 @@ impl Tool for Studio {
             Some(_) => self.waits(),
             None => self.making.as_ref().is_some_and(|m| !m.left),
         };
+        self.draw_points(ctx, &mut viewport.editor_overlay);
         let Some(work) = &self.work else {
             // The first shape made with no brush out yet is said too.
             if making || self.notice.why().is_some() {
@@ -2517,6 +2563,9 @@ impl Tool for Studio {
         };
 
         let mut list = std::mem::take(&mut viewport.editor_overlay);
+        if self.pointing() {
+            self.gather.lasso.draw(&mut list, lasso::Lasso::LAYER);
+        }
         let lines = view == View::Lines && stage.stroke.is_none() && !ctx.session.landing;
         let paint = match work {
             Work::Weights(paint) => Some(paint),
@@ -2616,6 +2665,8 @@ impl Tool for Studio {
             "inbetween" => middle(strip::in_between_place(&stage, &state)?),
             "mirror" => middle(parts.mirror),
             "list" => middle(parts.list),
+            "points" => middle(parts.points?),
+            "unpick" => middle(parts.unpick?),
             "fix:undo" => middle(*self.notice.places(&stage).first()?),
             "value" => middle(self.ruler_place(&stage)?),
             _ => {
@@ -2641,6 +2692,8 @@ impl Tool for Studio {
         };
         let mode = if self.picking() {
             "pick"
+        } else if self.pointing() {
+            "points"
         } else if self.before() {
             "before"
         } else if meaning.opposite {
@@ -2664,7 +2717,7 @@ impl Tool for Studio {
         let kind = self.hold.kind;
         let head = format!(
             "brush={} mode={mode} state={state} mirror={} size={:.0} strength={:.2} stroke={} \
-             undo={} hand={} landing={} pen={} many={} lead={}",
+             undo={} hand={} landing={} pen={} many={} points={} lead={}",
             kind.word(),
             on(self.mirror),
             self.hold.size,
@@ -2678,6 +2731,7 @@ impl Tool for Studio {
             yes(self.landing),
             yes(self.pen_seen),
             self.names().len(),
+            self.sculpt().map_or(0, |s| s.points.taken.len()),
             self.names().first().map_or("none", String::as_str),
         );
         let mut line = match work {

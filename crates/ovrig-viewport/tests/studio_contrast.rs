@@ -116,6 +116,8 @@ fn words_read_over_white() {
                 in_between: Some(0.5),
             }),
             group: None,
+            pointing: false,
+            points: 0,
         }),
         mirror: exists,
         refused,

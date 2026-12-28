@@ -289,7 +289,7 @@ fn weights_are_copied_and_pasted_and_the_notice_goes_with_the_next_step() {
 }
 
 /// Three shapes in hand, the first with a stroke in it and the last off.
-fn three() -> Rig {
+pub(super) fn three() -> Rig {
     let mut r = on_its_way();
     assert!(r.begin(PEN));
     r.drag(PEN, Vec2::new(740.0, 400.0));
@@ -310,7 +310,7 @@ fn three() -> Rig {
 }
 
 /// How many points the shapes of the body move, by their names.
-fn moves(r: &mut Rig) -> Vec<(String, usize)> {
+pub(super) fn moves(r: &mut Rig) -> Vec<(String, usize)> {
     let mesh = r.scene.path_id("/Model/Body").unwrap();
     let mover = r.scene.shape_mover(mesh).unwrap();
     let shapes = r.scene.shapes(mover);
@@ -648,9 +648,17 @@ fn near(a: &[f32], b: &[f32]) -> bool {
 fn an_undo_and_a_redo_show_what_they_come_to_in_the_next_frame() {
     let mut r = three();
     let staged = |r: &mut Rig| {
-        frames(r, 8);
-        assert!(shown(r).is_none(), "the stage's own: {}", r.said());
-        r.tool.sculpt().unwrap().as_staged().unwrap().to_vec()
+        // The mesh is prepared on a thread of its own.
+        frames(r, 2);
+        for _ in 0..2000 {
+            r.frame();
+            let sculpt = r.tool.sculpt().unwrap();
+            if let (None, Some(points)) = (shown(r), sculpt.as_staged()) {
+                return points.to_vec();
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        panic!("never the stage's own: {}", r.said());
     };
     let first = staged(&mut r);
     assert!(r.begin(PEN));

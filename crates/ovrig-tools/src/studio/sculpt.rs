@@ -15,6 +15,7 @@
 
 use super::paint::{Began, Ended};
 use super::pen::Pen;
+use super::points::Points;
 use crate::control_wires::pose_stamp;
 use crate::mesh_in_hand::HandState;
 use crate::ToolContext;
@@ -24,6 +25,8 @@ use ovrig_types::math::{self, Vec3};
 use ovrig_types::{
     Brush, Matrix4, PathId, Result, SculptResult, SculptTarget, Shape, ShapeSample, Vec2, IDENTITY,
 };
+use std::sync::Arc;
+use std::thread::JoinHandle;
 
 /// The axis of the mesh the sides are across: its left and right.
 const ACROSS: u32 = 0;
@@ -86,8 +89,14 @@ pub struct Sculpt {
     /// Its points are written at the scene's time and not as they are at
     /// every time.
     keyed: bool,
+    /// The points taken, for what acts on offsets.
+    pub points: Points,
     /// Its offsets are shown this many times as long as they are.
     pub stretched: f32,
+    /// Those of these points, or of all.
+    stretched_on: Arc<[u32]>,
+    /// What measures how the offsets reach the mesh, off this thread.
+    measuring: Option<JoinHandle<()>>,
     /// A rig is being compiled: the pose is from before what has landed.
     compiling: bool,
     stamp: u64,
@@ -134,7 +143,10 @@ impl Sculpt {
             asked: false,
             keyed: keyed(ctx, mesh),
             stamp: ctx.session.live.points.as_ref().map_or(0, |p| p.stamp),
+            points: Points::default(),
             stretched: 1.0,
+            stretched_on: Arc::default(),
+            measuring: None,
             compiling: false,
             seen: None,
             looked: None,
@@ -531,15 +543,43 @@ impl Sculpt {
     }
 
     /// Shows the shapes with offsets this many times as long, and writes
-    /// nothing. It is not done while how they reach the mesh is not known.
-    pub fn stretch(&mut self, session: &mut Session, factor: f32) {
+    /// nothing: those of some points, or with none of all. It is not done
+    /// while how they reach the mesh is not known, which this has measured:
+    /// ask again in the next frame.
+    pub fn stretch(&mut self, session: &mut Session, factor: f32, points: &Arc<[u32]>) {
+        self.measure();
+        if self.measuring.is_some() {
+            return;
+        }
         self.show(session);
-        let Some(Ok(change)) = self.pen.hand.ready().map(|mesh| mesh.scaled(factor)) else {
+        let Some(Ok(change)) = (self.pen.hand.ready()).map(|mesh| mesh.scaled(factor, points))
+        else {
             return;
         };
         put(session, &mut self.stamp, change.points, change.values);
         self.stretched = factor;
+        self.stretched_on = points.clone();
         self.let_go(session);
+    }
+
+    /// Whether that is what is shown.
+    pub fn shows(&self, factor: f32, points: &Arc<[u32]>) -> bool {
+        self.stretched == factor && (factor == 1.0 || self.stretched_on == *points)
+    }
+
+    /// Has what [`Sculpt::stretch`] needs measured ahead of it, which takes
+    /// as long as the rig does and is not waited for.
+    pub fn measure(&mut self) {
+        if self.measuring.as_ref().is_some_and(|m| !m.is_finished()) {
+            return;
+        }
+        self.measuring = None;
+        let work = self.pen.hand.ready().and_then(|mesh| mesh.scaled_ahead());
+        if let Some(work) = work {
+            let thread = std::thread::Builder::new().name("ovrig-measure".into());
+            // With no thread to be had it is tried again.
+            self.measuring = thread.spawn(work).ok();
+        }
     }
 
     /// The mesh as the stage has it, while that is what is in the hand.

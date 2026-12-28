@@ -5,6 +5,7 @@ use ovrig_scene::{land_here, NullScene, Scene};
 use ovrig_types::MeshHit;
 use ovrig_viewport::ViewState;
 
+mod points;
 mod several;
 
 const PANE: Rect = Rect {

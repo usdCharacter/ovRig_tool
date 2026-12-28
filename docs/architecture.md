@@ -1702,12 +1702,21 @@ scene for anything.
   command and one step. What it did is said in the frame it is asked for,
   with an Undo; what could not be done to some is said once it has landed.
   The scale ruler shows the mesh with the scaled
-  offsets (`Sculpt::scaled`) before they are written. Locks are the hand's
+  offsets (`Sculpt::scaled`) before they are written; how they reach the mesh
+  is measured on a thread of its own (`Sculpt::scaled_ahead`), begun when the
+  wheel opens. Locks are the hand's
   own, so their Undo puts them back and no step is taken.
+- `points.rs` takes points of the mesh with the gestures of Pick, while a
+  shape is in hand. Clear, Scale and Paste then act on those alone, as in
+  mix, and their rows and notices say on how many; the rest is of the whole
+  shape, and strokes go anywhere. They are `Session::picked_points`, which
+  the weights brush and the subsets use too. While there are any the strip
+  has their count and an X.
 - Every press is answered in the next frame. What takes the rig a while comes
   after the answer: turning off and deleting are said in one frame and shown on
   the mesh in the one after (`Scene::shapes_off`), and an undo or a redo is
-  named as it is asked for (`Session::turning`). While a rig compiles, strokes
+  named as it is asked for (`Session::turning`), with the mesh as it stood
+  there if it was seen there (`recall.rs`). While a rig compiles, strokes
   that have landed stay in front of the pose from before them, and a shape just
   made or turned on is getting ready rather than too little on to sculpt.
 - A stroke on several shapes gives each the same change, shared so that the
