@@ -1179,7 +1179,7 @@ fn a_shape_is_mirrored_to_the_one_named_for_the_other_side() {
         Some("Mirror ElbowBulge_L to ElbowBulge_R")
     );
     assert!(
-        r.said().contains("Mirrored_to_ElbowBulge_R"),
+        r.said().contains("Mirrored_ElbowBulge_L_to_ElbowBulge_R"),
         "{}",
         r.said()
     );
@@ -1188,7 +1188,7 @@ fn a_shape_is_mirrored_to_the_one_named_for_the_other_side() {
     frames(&mut r, 4);
     assert!(r.says("mirror=off") && r.says("shape=ElbowBulge_L"));
     assert_eq!(r.session.history.undo_depth(), depth + 2, "{}", r.said());
-    assert!(r.said().contains("Mirrored_to_ElbowBulge_R"));
+    assert!(r.said().contains("Mirrored_ElbowBulge_L_to_ElbowBulge_R"));
     for (name, other) in [
         ("shoulder_l_up_45", Some("shoulder_r_up_45")),
         ("R_Shldr", Some("L_Shldr")),
@@ -1596,6 +1596,7 @@ fn an_in_between_a_combo_and_a_mirror_hold_the_pen_too() {
         r.command("studio.shape.select ElbowBulge_L");
         weigh(&mut r, if edit == "inbetween" { 0.5 } else { 1.0 });
         frames(&mut r, 10);
+        r.settle();
         let begins = Gesture::Tap {
             device: PEN,
             position: SKIN,

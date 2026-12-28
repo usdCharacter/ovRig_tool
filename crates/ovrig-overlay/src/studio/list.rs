@@ -29,7 +29,7 @@ const FINE: f32 = 28.0;
 const CIRCLES: f32 = 46.0;
 const SWITCHES: f32 = 48.0;
 /// The thin bar.
-const METER: f32 = 44.0;
+const METER: f32 = 30.0;
 /// Under the last row.
 const FOOT: f32 = 6.0;
 /// The pane's edge by the free hand, which is the bead's.
@@ -804,7 +804,7 @@ impl List {
         }
         let shown = !matches!(row.switch, Some(Switch::Eye(false)));
         let ink = if shown { theme::TEXT } else { DIM };
-        let mut x = at.min.x + CIRCLES + if row.inside { 12.0 } else { 0.0 };
+        let mut x = at.min.x + CIRCLES + if row.inside { 8.0 } else { 0.0 };
         if let Some((folded, _)) = row.group {
             let tip = Vec2::new(x + 5.0, c.y);
             let mark = if folded {

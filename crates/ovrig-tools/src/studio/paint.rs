@@ -324,6 +324,12 @@ impl Paint {
         hand.map_or_else(Vec::new, |sculpt| sculpt.shares(points))
     }
 
+    /// The other joints with more than `least` where these have some.
+    pub fn beside(&self, joints: &[u32], least: f32) -> Vec<SkinShare> {
+        let hand = self.pen.hand.get();
+        hand.map_or_else(Vec::new, |sculpt| sculpt.neighbours(joints, least))
+    }
+
     /// The joint that has most of a point.
     pub fn owner(&self, point: u32) -> Option<usize> {
         self.rows()?

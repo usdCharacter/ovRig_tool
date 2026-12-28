@@ -100,6 +100,11 @@ impl Listing {
         }
     }
 
+    /// The points where the hand last was.
+    pub(super) fn here(&self) -> &[u32] {
+        &self.near
+    }
+
     /// The points a hand was on: that is here now.
     pub(super) fn touched(&mut self, points: Vec<u32>) {
         if !points.is_empty() {
@@ -111,6 +116,13 @@ impl Listing {
     /// Whether a shape is held off.
     pub(super) fn hides(&self, shape: PathId) -> bool {
         self.hidden.iter().any(|(prim, _)| *prim == shape)
+    }
+
+    /// Takes the rows of what is in hand away, ahead of the stage.
+    pub(super) fn drop_held(&mut self) {
+        self.rows.retain(|row| row.held != Held::Yes);
+        self.count = (0, self.count.1.saturating_sub(self.count.0));
+        self.made = None;
     }
 
     /// Another mesh, or none: nothing of the one before is here or hidden.
