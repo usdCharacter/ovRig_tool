@@ -398,6 +398,9 @@ pub struct App {
     /// under it.
     chrome_list: DrawList,
     chrome_changes: u64,
+    /// Whether drawing the timeline again would leave the window's pixels as
+    /// they are.
+    timeline_rests: bool,
     /// The last input the app declined and when the note about it goes.
     notice: Option<(String, f64)>,
     /// The note is a tool's word on what it did, not a refusal.
@@ -500,6 +503,7 @@ impl App {
             strip_height: 0,
             chrome_list: DrawList::default(),
             chrome_changes: 0,
+            timeline_rests: false,
             notice: None,
             notice_calm: false,
             clock: 0.0,
@@ -1505,26 +1509,19 @@ impl App {
         }
         let before = self.chrome_changes;
         self.draw_chrome();
-        // The strip and the timeline stay in the image until they change,
-        // unless something of theirs reaches over the viewport.
-        // Rows are counted generously, so those at the seams do not say so.
-        const SEAM: u32 = 4;
-        let top = self.strip_height + SEAM;
-        let view = top..(top + self.view_image.height).saturating_sub(2 * SEAM);
-        if anew
-            || self.chrome_changes != before
-            || raster::touches_rows(&self.chrome_list, height, view)
-        {
-            // They let what is under them through, which is nothing, as
-            // the GPU presenter has it, and not themselves a frame ago.
-            let across = window.width as usize;
-            let above = (self.strip_height as usize * across).min(window.pixels.len());
-            let below = above + self.view_image.pixels.len();
-            window.pixels[..above].fill(0);
-            if let Some(rows) = window.pixels.get_mut(below..) {
-                rows.fill(0);
-            }
+        // The strip and the timeline are drawn over what they left in the
+        // image, which they let through, so they settle over a few frames.
+        // Once the timeline has, it stays until something changes: only the
+        // rows down to it are drawn, for the strip hangs over the viewport
+        // and the timeline's edge reaches a row into it.
+        let edge = self.strip_height + self.view_image.height;
+        if !anew && self.chrome_changes == before && self.timeline_rests {
+            raster::draw_rows(window, &self.chrome_list, 0..edge);
+        } else {
+            let first = (edge as usize * window.width as usize).min(window.pixels.len());
+            let under = window.pixels[first..].to_vec();
             raster::draw(window, &self.chrome_list);
+            self.timeline_rests = window.pixels[first..] == under;
         }
         Ok(())
     }
@@ -2560,31 +2557,30 @@ mod tests {
     use ovrig_types::{PointerDevice, PointerPhase};
 
     #[test]
-    fn the_strip_and_the_timeline_are_kept_until_they_change() {
+    fn the_strip_and_the_timeline_look_as_if_drawn_every_frame() {
         use ovrig_types::{Rgba, Vec2};
         let mut app = null_app("animate");
         let mut kept = Image::default();
-        for i in 0..4 {
-            app.frame(f64::from(i) / 60.0, 1.0 / 60.0).unwrap();
-            app.present(&mut kept).unwrap();
-        }
-        let changes = app.chrome_changes;
-        let mut fresh = Image::default();
-        app.present(&mut fresh).unwrap();
-        assert_eq!(app.chrome_changes, changes, "nothing on them moved");
-        assert!(kept == fresh);
-        for i in 4..8 {
+        let mut each = Image::default();
+        let mut rested = 0;
+        for i in 0..60 {
             let mut strip = DrawList::default();
             let ink = Rgba::new(0.9, 0.3, 0.2, 0.5);
-            strip.disc(Vec2::new(30.0 * i as f32, 14.0), 9.0, ink, 0);
+            let x = 30.0 * (i / 20) as f32;
+            strip.disc(Vec2::new(x, 14.0), 9.0, ink, 0);
             app.set_strip(28, &strip).unwrap();
             app.frame(f64::from(i) / 60.0, 1.0 / 60.0).unwrap();
+            rested += u32::from(app.timeline_rests);
             app.present(&mut kept).unwrap();
+            let (width, height) = app.window_size();
+            if each.width != width || each.height != height {
+                each.resize(width, height);
+            }
+            raster::blit(&mut each, &app.view_image, 0, app.strip_height);
+            raster::draw(&mut each, &app.chrome_list);
+            assert!(kept == each, "frame {i}");
         }
-        assert_ne!(app.chrome_changes, changes);
-        let mut fresh = Image::default();
-        app.present(&mut fresh).unwrap();
-        assert!(kept == fresh);
+        assert!(rested > 20, "drawn anew in all but {rested} of 60 frames");
     }
 
     #[test]

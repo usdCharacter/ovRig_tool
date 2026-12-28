@@ -908,6 +908,33 @@ pub fn draw(image: &mut Image, list: &DrawList) {
     });
 }
 
+/// [`draw`] on some rows of the image, on this thread. A list with a pane of
+/// glass, which shows what lies around it, is drawn whole.
+pub fn draw_rows(image: &mut Image, list: &DrawList, rows: std::ops::Range<u32>) {
+    if glass_floor(list).is_some() {
+        return draw(image, list);
+    }
+    let (width, height) = (image.width, image.height);
+    let rows = rows.start.min(height)..rows.end.min(height);
+    if rows.is_empty() {
+        return;
+    }
+    let mut order: Vec<&Prim> = (list.prims.iter())
+        .filter(|p| rows_of(list, p, height).is_some_and(|r| r.0 < rows.end && r.1 > rows.start))
+        .collect();
+    order.sort_by_key(|prim| prim.layer);
+    let span = rows.start as usize * width as usize..rows.end as usize * width as usize;
+    let mut canvas = Canvas {
+        width,
+        height,
+        first: rows.start,
+        pixels: &mut image.pixels[span],
+    };
+    for prim in order {
+        draw_prim(&mut canvas, list, prim, Under::Nothing);
+    }
+}
+
 /// Every layer.
 const ALL_LAYERS: std::ops::Range<u64> = 0..u64::MAX;
 
@@ -1057,12 +1084,6 @@ pub struct LayerScratch {
 fn rows_touched(list: &DrawList, height: u32) -> Vec<(u32, u32)> {
     let rows = list.prims.iter().filter_map(|p| rows_of(list, p, height));
     merge_bands(rows.collect())
-}
-
-/// Whether `list` can draw in some rows of a `height`-row image.
-pub fn touches_rows(list: &DrawList, height: u32, rows: std::ops::Range<u32>) -> bool {
-    let mut touched = list.prims.iter().filter_map(|p| rows_of(list, p, height));
-    touched.any(|t| t.0 < rows.end && t.1 > rows.start)
 }
 
 /// The rows of a `height`-row image that a prim can draw in, end exclusive:
@@ -1871,6 +1892,19 @@ mod band_tests {
             draw_prim(&mut canvas, &list, &list.prims[i], Under::Nothing);
         }
         assert_eq!(banded, single);
+        // Some of the rows are those rows of the whole.
+        let mut some = Image::new(800, 640);
+        for (i, p) in some.pixels.iter_mut().enumerate() {
+            *p = (i as u32).wrapping_mul(2_654_435_761) >> 8;
+        }
+        let before = some.clone();
+        draw_rows(&mut some, &list, 30..303);
+        assert_eq!(
+            some.pixels[30 * 800..303 * 800],
+            banded.pixels[30 * 800..303 * 800]
+        );
+        assert_eq!(some.pixels[..30 * 800], before.pixels[..30 * 800]);
+        assert_eq!(some.pixels[303 * 800..], before.pixels[303 * 800..]);
     }
 
     /// A big rectangle works out coverage on its rim only and fills its
