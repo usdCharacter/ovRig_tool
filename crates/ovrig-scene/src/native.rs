@@ -1057,6 +1057,19 @@ impl NativeScene {
                 self.ahead("pose_readers", asked(&[&of]), |s| s.read_pose_readers(of));
             }
         }
+        if first {
+            // And what the menu over a mesh says of it: a press waits for it.
+            let meshes: BTreeSet<PathId> = self.deformers().iter().map(|d| d.mesh).collect();
+            for mesh in meshes {
+                if stop() {
+                    return;
+                }
+                if !self.shape_movers(mesh).is_empty() {
+                    self.firing(mesh, &[]);
+                }
+                self.subsets(mesh);
+            }
+        }
         self.unread &= !first;
     }
 

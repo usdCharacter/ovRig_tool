@@ -138,6 +138,7 @@
 #include <system_error>
 #include <thread>
 #include <cctype>
+#include <charconv>
 #include <tuple>
 #include <unordered_map>
 #include <utility>
@@ -6737,27 +6738,37 @@ ovrig_scene_heat_layer(ovrig_scene_t *scene, ovrig_path_id_t mesh,
     TfToken scheme = UsdGeomTokens->none;
     geom.GetSubdivisionSchemeAttr().Get(&scheme);
     UsdGeomXformCache xforms{time};
+    // The arrays are long, and a stream takes its time over each number.
+    std::string &layer = scene->heatText;
+    const auto numbers = [&](const VtIntArray &values) {
+        char digits[16];
+        for (size_t i = 0; i < values.size(); ++i) {
+            if (i) {
+                layer += ',';
+            }
+            const auto end =
+                std::to_chars(digits, digits + sizeof(digits), values.cdata()[i]);
+            layer.append(digits, end.ptr);
+        }
+    };
+    const auto zeros = [&](size_t count) {
+        for (size_t i = 0; i < count; ++i) {
+            layer += i ? ",(0,0,0)" : "(0,0,0)";
+        }
+    };
+    layer = "#usda 1.0\n(\n    defaultPrim = \"Heat\"\n)\n\n"
+            "def Xform \"Heat\"\n{\n    def Mesh \"mesh\"\n    {\n"
+            "        int[] faceVertexCounts = [";
+    numbers(counts);
+    layer += "]\n        int[] faceVertexIndices = [";
+    numbers(indices);
+    layer += "]\n        point3f[] points = [";
+    zeros(points.size());
+    layer += "]\n        color3f[] primvars:displayColor = [";
+    const size_t colors = per_face ? counts.size() : points.size();
+    zeros(colors);
     std::ostringstream text;
     text.precision(17);
-    text << "#usda 1.0\n(\n    defaultPrim = \"Heat\"\n)\n\n"
-         << "def Xform \"Heat\"\n{\n    def Mesh \"mesh\"\n    {\n"
-         << "        int[] faceVertexCounts = [";
-    for (size_t i = 0; i < counts.size(); ++i) {
-        text << (i ? "," : "") << counts[i];
-    }
-    text << "]\n        int[] faceVertexIndices = [";
-    for (size_t i = 0; i < indices.size(); ++i) {
-        text << (i ? "," : "") << indices[i];
-    }
-    text << "]\n        point3f[] points = [";
-    for (size_t i = 0; i < points.size(); ++i) {
-        text << (i ? "," : "") << "(0,0,0)";
-    }
-    text << "]\n        color3f[] primvars:displayColor = [";
-    const size_t colors = per_face ? counts.size() : points.size();
-    for (size_t i = 0; i < colors; ++i) {
-        text << (i ? "," : "") << "(0,0,0)";
-    }
     text << "] (\n            interpolation = \""
          << (per_face ? "uniform" : "vertex") << "\"\n        )\n"
          << "        uniform token subdivisionScheme = \"" << scheme.GetString()
@@ -6767,7 +6778,7 @@ ovrig_scene_heat_layer(ovrig_scene_t *scene, ovrig_path_id_t mesh,
          << xforms.GetLocalToWorldTransform(geom.GetPrim()) << "\n"
          << "        uniform token[] xformOpOrder = "
             "[\"xformOp:transform\"]\n    }\n}\n";
-    scene->heatText = text.str();
+    layer += text.str();
     *out_text = ovrig_str_t{scene->heatText.data(), scene->heatText.size()};
     *out_points = uint32_t(points.size());
     *out_colors = uint32_t(colors);

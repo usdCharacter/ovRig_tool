@@ -611,6 +611,10 @@ fn draw_prim(image: &mut Canvas<'_>, list: &DrawList, prim: &Prim, under: Under<
                 let (dx, dy) = (x - cx, y - cy);
                 let d = (dx * dx + dy * dy).sqrt();
                 let radial = (d - inner + 0.5).min(outer + 0.5 - d).clamp(0.0, 1.0);
+                if radial <= 0.0 {
+                    // Most of the box of a thin ring; its angle takes long.
+                    return 0.0;
+                }
                 let angle = (dy.atan2(dx) - start).rem_euclid(tau);
                 if angle <= span {
                     radial
