@@ -123,6 +123,21 @@ softbuffer. `raster::layer` and `raster::apply_layer` state the GPU blend on
 the CPU, and a unit test holds them to that composite. The translation lives
 in plain functions so it is tested without a display.
 
+What the CPU draws, it draws in bands of rows on threads that stand by
+(`ovrig-render`'s `crew`): they are started once, sleep between frames, and
+the thread that asks takes bands itself until none wait, so a frame never
+waits for a thread to be started (sixteen take about 2 ms to start and join
+on a quiet machine and far longer on a busy one, and a frame did that two or
+three times). A band is a job that owns a copy of its rows, which is what
+lets a thread that outlives the call draw it with no `unsafe`; the copy is
+made by the job and written back once. The overlay's bands take theirs from
+the kept picture of the meshes, and `App::present` has the null renderer
+draw into the window's own rows (`Renderer::read_color_at`), so of the
+frame's pixels there is one copy from the meshes' picture to the window and
+one to the surface. Glass reads the picture round it and is still drawn by
+threads of the call. The bands are cut the same way whatever draws them and
+the picture does not depend on it.
+
 ### Storage (`ovrigStorage`)
 
 `ovrigStorage` (`ovrig/storage.h`, `libs/ovrigStorage/`) is what the File menu

@@ -878,11 +878,35 @@ pub fn over_scene(image: &mut Image, overlay: &DrawList) {
 /// [`over_scene`] on a copy of the scene does. The scene is left as it was;
 /// it is lent for the while to the threads that draw.
 pub fn scene_under(image: &mut Image, scene: &mut Image, overlay: &DrawList) {
-    if overlay.dim_scene > 0.0 || glass_floor(overlay).is_some() {
-        image.clone_from(scene);
-        return over_scene(image, overlay);
+    (image.width, image.height) = (scene.width, scene.height);
+    image.pixels.resize(scene.pixels.len(), 0);
+    if !scene_under_at(image, 0, scene, overlay) {
+        image.pixels.copy_from_slice(&scene.pixels);
+        over_scene(image, overlay);
     }
-    draw_from(image, Some(scene), overlay, Under::Nothing, ALL_LAYERS);
+}
+
+/// [`scene_under`] straight into the rows of a window's image from `top`
+/// down, with no image between to copy from. Returns false, with nothing
+/// drawn, where that cannot be: the window is not as wide as the scene or
+/// lacks the rows, or the overlay dims the scene or has glass, which reads
+/// the picture round it.
+pub fn scene_under_at(window: &mut Image, top: u32, scene: &mut Image, overlay: &DrawList) -> bool {
+    let fits = window.width == scene.width
+        && u64::from(top) + u64::from(scene.height) <= u64::from(window.height)
+        && scene.pixels.len() == scene.width as usize * scene.height as usize;
+    if !fits || overlay.dim_scene > 0.0 || glass_floor(overlay).is_some() {
+        return false;
+    }
+    draw_from(
+        window,
+        Some(scene),
+        top,
+        overlay,
+        Under::Nothing,
+        ALL_LAYERS,
+    );
+    true
 }
 
 /// Lays black over the image, `by` of the way, as blending a span over all of
@@ -1002,29 +1026,33 @@ const PARTS: usize = 3;
 /// of what lies under them. Only the rows they are on are gone through, by
 /// as many threads as the pixels in them are worth.
 fn draw_under(image: &mut Image, list: &DrawList, under: Under<'_>, layers: std::ops::Range<u64>) {
-    draw_from(image, None, list, under, layers);
+    draw_from(image, None, 0, list, under, layers);
 }
 
-/// [`draw_under`], over the picture in `scene` when there is one: the image
-/// becomes that with the prims drawn over it, and `scene` is left as it was.
+/// [`draw_under`], over the picture in `scene` when there is one: the rows
+/// of the image from `top` down, which is as wide as the scene and has
+/// them, become the scene with the prims drawn over it, as on an image of
+/// their own. `scene` is left as it was. Nothing is lensed over a scene.
 fn draw_from(
     image: &mut Image,
     mut scene: Option<&mut Image>,
+    top: u32,
     list: &DrawList,
     under: Under<'_>,
     layers: std::ops::Range<u64>,
 ) {
-    if let Some(scene) = &scene {
-        (image.width, image.height) = (scene.width, scene.height);
-    }
+    let (width, height) = match &scene {
+        Some(scene) => (scene.width, scene.height),
+        None => (image.width, image.height),
+    };
+    let place = top as usize * width as usize..(top + height) as usize * width as usize;
     // Bands drawn on the standing threads take the scene's pixels as they
     // are copied for them; any other way they are copied first.
     let mut copy = |image: &mut Image| {
         if let Some(scene) = scene.take() {
-            image.pixels.clone_from(&scene.pixels);
+            image.pixels[place.clone()].copy_from_slice(&scene.pixels);
         }
     };
-    let (width, height) = (image.width, image.height);
     let mut order: Vec<(usize, (u32, u32))> = (list.prims.iter().enumerate())
         .filter(|(_, prim)| layers.contains(&u64::from(prim.layer)))
         .filter_map(|(i, prim)| Some((i, rows_of(list, prim, height)?)))
@@ -1042,7 +1070,12 @@ fn draw_from(
     };
     if threads <= 1 {
         copy(image);
-        let mut canvas = image.canvas();
+        let mut canvas = Canvas {
+            width,
+            height,
+            first: 0,
+            pixels: &mut image.pixels[place],
+        };
         for (i, _) in order {
             draw_prim(&mut canvas, list, &list.prims[i], under);
         }
@@ -1077,7 +1110,8 @@ fn draw_from(
         };
         return match scene {
             Some(scene) => {
-                crew::bands_over(&mut image.pixels, &mut scene.pixels, parts.collect(), draw);
+                let onto = &mut image.pixels[place];
+                crew::bands_over(onto, &mut scene.pixels, parts.collect(), draw);
             }
             None => crew::bands(&mut image.pixels, parts.collect(), draw),
         };
@@ -1977,6 +2011,23 @@ mod band_tests {
                 let mut image = Image::new(3, 3);
                 scene_under(&mut image, &mut scene, list);
                 assert!(image == copied, "list {n} at {width}x{height}");
+                assert!(scene == kept, "list {n} at {width}x{height}");
+                // And in the rows of a window, between a strip and a
+                // timeline that are left alone.
+                let mut window = Image::new(width, height + 50);
+                window.pixels.fill(0x123456);
+                let mut blitted = window.clone();
+                blit(&mut blitted, &copied, 0, 20);
+                let drawn = scene_under_at(&mut window, 20, &mut scene, list);
+                assert_eq!(drawn, n != 2 && n != 3, "list {n}");
+                assert!(!drawn || window == blitted, "list {n} at {width}x{height}");
+                assert!(!scene_under_at(&mut window, 51, &mut scene, list));
+                assert!(!scene_under_at(
+                    &mut Image::new(width + 1, 900),
+                    0,
+                    &mut scene,
+                    list
+                ));
                 assert!(scene == kept, "list {n} at {width}x{height}");
             }
         }

@@ -316,6 +316,15 @@ pub trait Renderer {
             "this backend presents to its own surface",
         ))
     }
+    /// [`Renderer::read_color`] into the rows of a window's image from `top`
+    /// down, the frame's left edge at the window's; returns how many rows
+    /// the frame has. `scratch` is an image to read into on the way, for a
+    /// renderer that cannot draw straight into the window's.
+    fn read_color_at(&mut self, window: &mut Image, top: u32, scratch: &mut Image) -> Result<u32> {
+        self.read_color(scratch)?;
+        raster::blit(window, scratch, 0, top);
+        Ok(scratch.height)
+    }
     /// Presents into `window` from now on, keeping each frame on the GPU.
     /// `Unavailable` when this renderer cannot; the host then presents
     /// [`Renderer::read_color`]'s pixels itself.
@@ -621,6 +630,29 @@ impl Renderer for NullRenderer {
     }
 
     fn read_color(&mut self, image: &mut Image) -> Result<()> {
+        self.stand();
+        raster::scene_under(image, &mut self.stood, &self.last_overlay);
+        Ok(())
+    }
+
+    fn read_color_at(&mut self, window: &mut Image, top: u32, scratch: &mut Image) -> Result<u32> {
+        self.stand();
+        if !raster::scene_under_at(window, top, &mut self.stood, &self.last_overlay) {
+            raster::scene_under(scratch, &mut self.stood, &self.last_overlay);
+            raster::blit(window, scratch, 0, top);
+        }
+        Ok(self.size.1)
+    }
+
+    fn shown(&self) -> Shown {
+        self.shown
+    }
+}
+
+impl NullRenderer {
+    /// Brings the kept picture of the meshes on their grid up to the camera
+    /// and the meshes.
+    fn stand(&mut self) {
         let (width, height) = self.size;
         if self.stood.width != width || self.stood.height != height {
             self.stood.resize(width, height);
@@ -645,12 +677,6 @@ impl Renderer for NullRenderer {
             self.shown.changes += 1;
             self.shown.waited += since.elapsed();
         }
-        raster::scene_under(image, &mut self.stood, &self.last_overlay);
-        Ok(())
-    }
-
-    fn shown(&self) -> Shown {
-        self.shown
     }
 }
 

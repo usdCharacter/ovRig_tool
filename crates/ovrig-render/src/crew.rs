@@ -154,15 +154,16 @@ pub fn bands(
 /// bands drawn over them. The jobs copy what they draw over from `under`,
 /// side by side, and every pixel is written here once, where copying
 /// `under` and then drawing would write those of the bands twice. `under`
-/// is left as it was. The bands must be in order.
+/// is left as it was, and is as long as `pixels`. The bands must be in
+/// order.
 pub fn bands_over(
-    pixels: &mut Vec<u32>,
+    pixels: &mut [u32],
     under: &mut Vec<u32>,
     bands: Vec<std::ops::Range<usize>>,
     draw: impl Fn(usize, &mut [u32]) + Send + Sync + 'static,
 ) {
     if bands.len() <= 1 || hands() <= 1 {
-        pixels.clone_from(under);
+        pixels.copy_from_slice(under);
         for band in bands {
             draw(band.start, &mut pixels[band]);
         }
@@ -170,13 +171,14 @@ pub fn bands_over(
     }
     let base = Arc::new(std::mem::take(under));
     let drawn = copies(&base, &bands, draw);
-    pixels.clear();
+    let mut at = 0;
     for (band, copy) in bands.into_iter().zip(drawn) {
-        pixels.extend_from_slice(&base[pixels.len()..band.start]);
-        pixels.extend_from_slice(&copy);
+        pixels[at..band.start].copy_from_slice(&base[at..band.start]);
+        pixels[band.clone()].copy_from_slice(&copy);
+        at = band.end;
         spare(copy);
     }
-    pixels.extend_from_slice(&base[pixels.len()..]);
+    pixels[at..].copy_from_slice(&base[at..]);
     *under = Arc::try_unwrap(base).unwrap_or_else(|shared| (*shared).clone());
 }
 
@@ -279,7 +281,7 @@ mod tests {
         for all in [vec![], some[2..3].to_vec(), some] {
             let mut copied = under.clone();
             bands_of(&mut copied, all.clone());
-            let (mut pixels, mut kept) = (vec![7; 12], under.clone());
+            let (mut pixels, mut kept) = (vec![7; 1000], under.clone());
             bands_over(&mut pixels, &mut kept, all, |first, band| {
                 for (i, p) in band.iter_mut().enumerate() {
                     assert_eq!(*p, (first + i) as u32);

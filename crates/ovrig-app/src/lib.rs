@@ -1551,13 +1551,17 @@ impl App {
         if anew {
             window.resize(width, height);
         }
-        match self.viewport.read_color(&mut self.view_image) {
-            Ok(()) => raster::blit(window, &self.view_image, 0, self.strip_height),
+        // Straight into its rows of the window where the renderer can.
+        let top = self.strip_height;
+        let read = (self.viewport).read_color_at(window, top, &mut self.view_image);
+        let rows = match read {
+            Ok(rows) => rows,
             Err(error) if error.status == ovrig_types::Status::Unavailable => {
-                raster::backdrop(window)
+                raster::backdrop(window);
+                self.view_image.height
             }
             Err(error) => return Err(error),
-        }
+        };
         let before = self.chrome_changes;
         self.draw_chrome();
         // The strip and the timeline are drawn over what they left in the
@@ -1565,7 +1569,7 @@ impl App {
         // Once the timeline has, it stays until something changes: only the
         // rows down to it are drawn, for the strip hangs over the viewport
         // and the timeline's edge reaches a row into it.
-        let edge = self.strip_height + self.view_image.height;
+        let edge = self.strip_height + rows;
         if !anew && self.chrome_changes == before && self.timeline_rests {
             raster::draw_rows(window, &self.chrome_list, 0..edge);
         } else {
@@ -2666,7 +2670,9 @@ mod tests {
             if each.width != width || each.height != height {
                 each.resize(width, height);
             }
-            raster::blit(&mut each, &app.view_image, 0, app.strip_height);
+            let mut view = Image::default();
+            app.viewport.read_color(&mut view).unwrap();
+            raster::blit(&mut each, &view, 0, app.strip_height);
             raster::draw(&mut each, &app.chrome_list);
             assert!(kept == each, "frame {i}");
         }
