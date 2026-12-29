@@ -9,9 +9,9 @@
 
 use super::{Image, Projector};
 use crate::crew;
-use ovrig_types::Camera;
+use ovrig_types::{Camera, Level, MapSource, Picture, Wrap};
 use std::ops::Range;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 /// Triangles past this many are drawn with one sample a pixel, not four.
 const FINE: usize = 400_000;
@@ -92,8 +92,9 @@ fn ramp(from: f32, to: f32, v: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
-/// What a renderer draws of a material.
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// What a renderer draws of a material. A picture that has been read takes the
+/// place of the number beside it.
+#[derive(Clone, Debug, PartialEq)]
 pub struct Paint {
     /// Its base colour, linear; `None` for the mesh's own colours.
     pub colour: Option<[f32; 3]>,
@@ -101,6 +102,200 @@ pub struct Paint {
     pub opacity: f32,
     /// It is an eye's: its triangles are painted as the mesh's [`Eye`].
     pub eye: bool,
+    /// An opacity of a picture under this is 0 and any other 1, when it is
+    /// over 0.
+    pub threshold: f32,
+    /// 0 for a mirror, 1 for chalk. The CPU picture has one gloss for all.
+    pub roughness: f32,
+    /// 1 for bare metal, which the CPU picture does not tell from the rest.
+    pub metallic: f32,
+    /// The base colour's picture.
+    pub colour_map: Option<Map>,
+    /// The opacity's.
+    pub opacity_map: Option<Map>,
+    /// The roughness's.
+    pub roughness_map: Option<Map>,
+    /// The metal's.
+    pub metallic_map: Option<Map>,
+}
+
+impl Default for Paint {
+    /// The mesh's own colours.
+    fn default() -> Paint {
+        Paint {
+            colour: None,
+            opacity: 1.0,
+            eye: false,
+            threshold: 0.0,
+            roughness: 0.5,
+            metallic: 0.0,
+            colour_map: None,
+            opacity_map: None,
+            roughness_map: None,
+            metallic_map: None,
+        }
+    }
+}
+
+/// A picture on a surface, and how it is read there.
+#[derive(Clone, Debug)]
+pub struct Map {
+    /// The picture, shared by all that show it.
+    pub picture: Arc<Picture>,
+    /// How it is read.
+    pub how: MapSource,
+}
+
+impl PartialEq for Map {
+    /// The same picture is the same allocation: its texels are not compared.
+    fn eq(&self, other: &Map) -> bool {
+        Arc::ptr_eq(&self.picture, &other.picture) && self.how == other.how
+    }
+}
+
+/// What a byte of sRGB is in light.
+fn linear() -> &'static [f32; 256] {
+    static LINEAR: OnceLock<[f32; 256]> = OnceLock::new();
+    LINEAR.get_or_init(|| {
+        std::array::from_fn(|i| {
+            let v = i as f32 / 255.0;
+            match v <= 0.04045 {
+                true => v / 12.92,
+                false => ((v + 0.055) / 1.055).powf(2.4),
+            }
+        })
+    })
+}
+
+/// A picture as one triangle has it: the size that is read, and the way from
+/// the triangle's coordinates to its texels.
+struct Reader<'a> {
+    level: &'a Level,
+    how: &'a MapSource,
+    srgb: bool,
+    place: [f32; 6],
+}
+
+impl Map {
+    /// For a triangle that covers `area` of the picture, in shares of the
+    /// whole, and `samples` of the screen.
+    fn reader(&self, area: f32, samples: f32) -> Reader<'_> {
+        let levels = &self.picture.levels;
+        let [a, b, c, d, e, f] = self.how.place;
+        let texels = area.abs() * (levels[0].width * levels[0].height) as f32;
+        let mut each = texels * (a * e - b * d).abs() / samples.abs().max(1e-6);
+        // Half the sides is a quarter of the texels; the nearer size is read.
+        let mut at = 0;
+        while each > 2.0 && at + 1 < levels.len() {
+            each *= 0.25;
+            at += 1;
+        }
+        let level = &levels[at];
+        let (w, h) = (level.width as f32, level.height as f32);
+        Reader {
+            level,
+            how: &self.how,
+            srgb: self.picture.srgb,
+            // The first row is the top one, and t goes up.
+            place: [
+                a * w,
+                b * w,
+                c * w - 0.5,
+                -d * h,
+                -e * h,
+                (1.0 - f) * h - 0.5,
+            ],
+        }
+    }
+
+    /// Whether it is 1 everywhere as an opacity.
+    fn is_whole(&self) -> bool {
+        let part = usize::from(self.how.channel.unwrap_or(3).min(3));
+        let outside = |k: usize| self.how.wrap[k] == Wrap::Nothing;
+        part == 3
+            && self.picture.opaque
+            && self.how.scale[3] == 1.0
+            && self.how.bias[3] == 0.0
+            && !outside(0)
+            && !outside(1)
+    }
+}
+
+impl Reader<'_> {
+    /// The four texels about some coordinates, each with its share.
+    fn around(&self, [s, t]: [f32; 2]) -> [([u8; 4], f32); 4] {
+        let [a, b, c, d, e, f] = self.place;
+        let (x, y) = (s * a + t * b + c, s * d + t * e + f);
+        if !(x.abs() < 1e9 && y.abs() < 1e9) {
+            return [([0; 4], 0.0); 4];
+        }
+        let place = |at: i64, size: usize, wrap: Wrap| -> Option<usize> {
+            // Nearly all are inside, where nothing is to be done.
+            if (0..size as i64).contains(&at) {
+                return Some(at as usize);
+            }
+            let size = size as i64;
+            let at = match wrap {
+                Wrap::Nothing => return None,
+                Wrap::Edge => at.clamp(0, size - 1),
+                Wrap::Again => at.rem_euclid(size),
+                Wrap::Mirrored => {
+                    let at = at.rem_euclid(size * 2);
+                    at.min(size * 2 - 1 - at)
+                }
+            };
+            Some(at as usize)
+        };
+        let (left, top) = (x.floor(), y.floor());
+        let (across, down) = (x - left, y - top);
+        let columns = [0, 1].map(|i| place(left as i64 + i, self.level.width, self.how.wrap[0]));
+        let rows = [0, 1].map(|i| place(top as i64 + i, self.level.height, self.how.wrap[1]));
+        let texel = |i: usize, j: usize, share: f32| match (columns[i], rows[j]) {
+            (Some(x), Some(y)) => (self.level.texels[y * self.level.width + x], share),
+            _ => ([0; 4], 0.0),
+        };
+        [
+            texel(0, 0, (1.0 - across) * (1.0 - down)),
+            texel(1, 0, across * (1.0 - down)),
+            texel(0, 1, (1.0 - across) * down),
+            texel(1, 1, across * down),
+        ]
+    }
+
+    /// One part of what is there, colours linear.
+    fn part(&self, around: &[([u8; 4], f32); 4], k: usize) -> f32 {
+        let sum: f32 = match self.srgb && k < 3 {
+            true => {
+                let light = linear();
+                around
+                    .iter()
+                    .map(|(texel, share)| light[usize::from(texel[k])] * share)
+                    .sum()
+            }
+            false => {
+                let parts = around
+                    .iter()
+                    .map(|(texel, share)| f32::from(texel[k]) * share);
+                parts.sum::<f32>() * (1.0 / 255.0)
+            }
+        };
+        sum * self.how.scale[k] + self.how.bias[k]
+    }
+
+    /// An opacity of it.
+    fn opacity(&self, st: [f32; 2]) -> f32 {
+        let part = usize::from(self.how.channel.unwrap_or(3).min(3));
+        self.part(&self.around(st), part)
+    }
+
+    /// A colour of it.
+    fn colour(&self, st: [f32; 2]) -> V3 {
+        let around = self.around(st);
+        match self.how.channel {
+            Some(channel) => [self.part(&around, usize::from(channel.min(3))); 3],
+            None => [0, 1, 2].map(|k| self.part(&around, k)),
+        }
+    }
 }
 
 /// The materials of a mesh's triangles. It is made when a material or what
@@ -112,9 +307,17 @@ pub struct Skin {
     /// Which of them each triangle has, past the last for none of them;
     /// empty when all have the first.
     pub of: Arc<Vec<u32>>,
+    /// Where the corners of each triangle are on the pictures; empty without
+    /// any.
+    pub st: Arc<Vec<[[f32; 2]; 3]>>,
 }
 
 impl Skin {
+    /// The corners of a triangle on a picture.
+    fn on(&self, triangle: u32) -> Option<&[[f32; 2]; 3]> {
+        self.st.get(triangle as usize)
+    }
+
     /// The material of a triangle.
     pub fn paint(&self, triangle: u32) -> Option<&Paint> {
         let at = match self.of.is_empty() {
@@ -395,8 +598,14 @@ impl Solids {
                             let kept = all.iter().zip(skin.of.iter());
                             let of = kept.filter(|(t, _)| whole(t)).map(|(_, of)| *of);
                             let of = Arc::new(of.collect());
-                            let materials = skin.materials.clone();
-                            *skin = Arc::new(Skin { materials, of });
+                            let skin = Arc::make_mut(skin);
+                            skin.of = of;
+                        }
+                        if let Some(skin) = solid.skin.as_mut().filter(|s| !s.st.is_empty()) {
+                            let kept = all.iter().zip(skin.st.iter());
+                            let st = kept.filter(|(t, _)| whole(t)).map(|(_, st)| *st);
+                            let st = Arc::new(st.collect());
+                            Arc::make_mut(skin).st = st;
                         }
                         solid.triangles =
                             Arc::new(all.iter().copied().filter(|t| whole(t)).collect());
@@ -802,8 +1011,10 @@ impl Seen {
     fn cover(&self, mesh: u32, triangles: impl Iterator<Item = u32>, out: &mut Samples) {
         let (top, bottom) = (out.first as f32, (out.first + out.tall) as f32);
         let (from, to) = (out.left as f32, (out.left + out.width) as f32);
-        let clear = (self.solid.skin.as_ref())
-            .filter(|skin| skin.materials.iter().any(|paint| paint.opacity < 1.0));
+        let clear = (self.solid.skin.as_ref()).filter(|skin| {
+            let clear = |paint: &Paint| paint.opacity < 1.0 || paint.opacity_map.is_some();
+            skin.materials.iter().any(clear)
+        });
         for n in triangles {
             let [a, b, c] = self.solid.triangles[n as usize].map(|i| self.at[i as usize]);
             if a[2] <= 0.0 || b[2] <= 0.0 || c[2] <= 0.0 {
@@ -818,9 +1029,14 @@ impl Seen {
             if area.abs() < 1e-6 {
                 continue;
             }
-            let opacity = clear
-                .and_then(|skin| skin.paint(n))
-                .map_or(1.0, |paint| paint.opacity);
+            let paint = clear.and_then(|skin| skin.paint(n));
+            let opacity = paint.map_or(1.0, |paint| paint.opacity);
+            // One of a picture is another at each sample.
+            let cut = paint.zip(clear).and_then(|(paint, skin)| {
+                let map = paint.opacity_map.as_ref().filter(|map| !map.is_whole())?;
+                let st = skin.on(n)?;
+                Some((st, map.reader(extent(st), area), paint.threshold))
+            });
             // From the first sample whose centre is not before the edge to
             // the one after the last.
             let start = |low: f32, least: f32| (low - 0.5).max(least).ceil() as usize;
@@ -847,7 +1063,16 @@ impl Seen {
                     let w = 1.0 - u - v;
                     if u >= 0.0 && v >= 0.0 && w >= 0.0 {
                         let here = u * a[2] + v * b[2] + w * c[2];
-                        if here > *near && (opacity >= 1.0 || holds(opacity, own + k, y)) {
+                        let there = |opacity: f32| opacity >= 1.0 || holds(opacity, own + k, y);
+                        let seen = |(st, map, least): &(&[[f32; 2]; 3], Reader<'_>, f32)| {
+                            let near = [u * a[2], v * b[2], w * c[2]].map(|v| v / here);
+                            let of = map.opacity(across(st, near));
+                            match *least > 0.0 {
+                                true => of >= *least,
+                                false => there(of),
+                            }
+                        };
+                        if here > *near && cut.as_ref().map_or_else(|| there(opacity), &seen) {
                             *near = here;
                             *face = [mesh, n];
                         }
@@ -870,15 +1095,24 @@ impl Seen {
         let skin = self.solid.skin.as_ref();
         let skin = skin.and_then(|skin| skin.paint(triangle));
         let eye = self.solid.eye.filter(|_| skin.is_some_and(|s| s.eye));
+        // Even steps on the screen are not even on the surface.
+        let shares = || {
+            let near = [u * a[2], v * b[2], w * c[2]];
+            let over = 1.0 / (near[0] + near[1] + near[2]);
+            near.map(|v| v * over)
+        };
+        let map = skin.and_then(|skin| skin.colour_map.as_ref());
+        let on = (self.solid.skin.as_ref()).and_then(|skin| skin.on(triangle));
         let paint = match skin.and_then(|skin| skin.colour) {
             _ if eye.is_some() => {
-                // Even steps on the screen are not even on the surface.
-                let near = [u * a[2], v * b[2], w * c[2]];
-                let over = 1.0 / (near[0] + near[1] + near[2]);
+                let near = shares();
                 let at = t.map(|i| point(&self.solid.points, i));
-                let place = |k: usize| (0..3).map(|n| near[n] * at[n][k]).sum::<f32>() * over;
+                let place = |k: usize| (0..3).map(|n| near[n] * at[n][k]).sum::<f32>();
                 eye.map_or(grey, |eye| eye.colour([0, 1, 2].map(place)))
             }
+            _ if map.is_some() && on.is_some() => map.zip(on).map_or(grey, |(map, st)| {
+                map.reader(extent(st), area).colour(across(st, shares()))
+            }),
             Some(colour) => colour,
             None if colours.is_empty() => grey,
             None if colours.len() == 1 => colours[0],
@@ -887,6 +1121,16 @@ impl Seen {
         let normal = unit(blend(&t.map(|i| self.facing[i as usize])));
         light.shade(normal, paint)
     }
+}
+
+/// How much of a picture a triangle covers.
+fn extent([a, b, c]: &[[f32; 2]; 3]) -> f32 {
+    ((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])).abs() * 0.5
+}
+
+/// Between the corners of a triangle on a picture.
+fn across(st: &[[f32; 2]; 3], shares: V3) -> [f32; 2] {
+    [0, 1].map(|k| (0..3).map(|n| st[n][k] * shares[n]).sum())
 }
 
 /// How much of a point is `a`'s and `b`'s; the rest is `c`'s. `over` is one
@@ -1053,6 +1297,19 @@ mod tests {
             colour,
             opacity,
             eye,
+            ..Paint::default()
+        };
+        // A picture on some, cut out where it is clear.
+        let map = checks(Wrap::Again);
+        let pictured = Paint {
+            colour_map: Some(map.clone()),
+            opacity_map: Some(map),
+            threshold: 0.5,
+            ..Paint::default()
+        };
+        let st = |i: u32| {
+            let at = |k: u32| (i * 7 % 13 + k) as f32 * 0.3;
+            [[at(0), at(1)], [at(2), at(1)], [at(2), at(3)]]
         };
         let skin = Skin {
             materials: vec![
@@ -1060,8 +1317,10 @@ mod tests {
                 paint(None, 1.0, false),
                 paint(Some([0.1, 0.3, 0.8]), 0.4, false),
                 paint(None, 1.0, true),
+                pictured,
             ],
-            of: Arc::new((0..triangles.len() as u32).map(|i| i / 2 % 4).collect()),
+            of: Arc::new((0..triangles.len() as u32).map(|i| i / 2 % 5).collect()),
+            st: Arc::new((0..triangles.len() as u32).map(st).collect()),
         };
         Solid {
             eye: Some(looking([0.0; 2])),
@@ -1144,18 +1403,106 @@ mod tests {
         }
     }
 
+    /// Two texels by two: red, green, blue, and a clear one at the lower right.
+    fn checks(wrap: Wrap) -> Map {
+        let texels = vec![
+            [255, 0, 0, 255],
+            [0, 255, 0, 255],
+            [0, 0, 255, 255],
+            [255, 255, 255, 0],
+        ];
+        Map {
+            picture: Arc::new(Picture::new(2, 2, texels, true, 64).unwrap()),
+            how: MapSource {
+                wrap: [wrap; 2],
+                ..MapSource::default()
+            },
+        }
+    }
+
+    #[test]
+    fn a_picture_is_read_where_the_corners_say() {
+        let mut map = checks(Wrap::Nothing);
+        let read = |map: &Map, st| {
+            let reader = map.reader(0.0, 1.0);
+            let around = reader.around(st);
+            [0, 1, 2, 3].map(|k| (reader.part(&around, k) * 100.0).round() as i32)
+        };
+        // t goes up: the first row is the top one.
+        assert_eq!(read(&map, [0.25, 0.75]), [100, 0, 0, 100]);
+        assert_eq!(read(&map, [0.25, 0.25]), [0, 0, 100, 100]);
+        assert_eq!(read(&map, [0.5, 0.75]), [50, 50, 0, 100], "in light");
+        assert_eq!(read(&map, [2.25, 0.75]), [0; 4]);
+        for (wrap, red) in [(Wrap::Edge, 0), (Wrap::Again, 100), (Wrap::Mirrored, 0)] {
+            map.how.wrap = [wrap; 2];
+            assert_eq!(read(&map, [1.25, 0.75])[0], red, "{wrap:?}");
+        }
+        assert_eq!(read(&map, [f32::NAN, 0.0]), [0; 4]);
+        map.how.scale = [0.5; 4];
+        map.how.bias = [0.0, 0.0, 0.25, 0.0];
+        assert_eq!(read(&map, [0.25, 0.75]), [50, 0, 25, 50]);
+        assert_eq!(map.reader(1.0, 4.0).level.width, 2);
+        assert_eq!(
+            map.reader(1.0, 0.5).level.width,
+            1,
+            "smaller than its texels"
+        );
+    }
+
+    #[test]
+    fn a_picture_is_on_the_surface_and_cut_out_of_it() {
+        let map = checks(Wrap::Edge);
+        let paint = Paint {
+            colour_map: Some(map.clone()),
+            opacity_map: Some(Map {
+                how: MapSource {
+                    channel: Some(3),
+                    ..map.how.clone()
+                },
+                ..map
+            }),
+            threshold: 0.5,
+            ..Paint::default()
+        };
+        let mut card = sheet(0.0, [1.0; 3]);
+        card.skin = Some(Arc::new(Skin {
+            materials: vec![paint],
+            of: Arc::default(),
+            st: Arc::new(vec![
+                [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0]],
+                [[0.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
+            ]),
+        }));
+        let mut solids = Solids::default();
+        solids.set(&[card]);
+        let mut image = Image::new(200, 200);
+        solids.draw(&mut image, &camera());
+        let projector = Projector::new(&camera(), 200, 200);
+        let at = |x: f64, y: f64| {
+            let [x, y] = projector.project([x, y, 0.0]).unwrap();
+            image.at(x as u32, y as u32)
+        };
+        let most = |pixel: u32| {
+            let parts = [pixel >> 16 & 255, pixel >> 8 & 255, pixel & 255];
+            (0..3).max_by_key(|k| parts[*k]).unwrap()
+        };
+        assert_eq!(most(at(-0.7, 0.7)), 0);
+        assert_eq!(most(at(0.7, 0.7)), 1);
+        assert_eq!(most(at(-0.7, -0.7)), 2);
+        assert_eq!(at(0.7, -0.7), 0, "nothing is there");
+    }
+
     #[test]
     fn an_iris_is_as_fine_as_the_picture_whatever_the_mesh_is_made_of() {
         // Two triangles: no point of them is near the iris.
         let mut solid = sheet(0.5, [0.0, 1.0, 0.0]);
         let paint = Paint {
-            colour: None,
-            opacity: 1.0,
             eye: true,
+            ..Paint::default()
         };
         solid.skin = Some(Arc::new(Skin {
             materials: vec![paint],
-            of: Arc::default(),
+            ..Skin::default()
         }));
         let mut solids = Solids::default();
         let mut look = |eye: Option<Eye>, camera: &Camera| {
@@ -1227,11 +1574,12 @@ mod tests {
         let materials = paints.map(|(colour, opacity)| Paint {
             colour,
             opacity,
-            eye: false,
+            ..Paint::default()
         });
         let skin = Skin {
             materials: materials.to_vec(),
             of: Arc::new(vec![0, 1]),
+            ..Skin::default()
         };
         Solid {
             skin: Some(Arc::new(skin)),

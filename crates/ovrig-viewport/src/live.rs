@@ -19,13 +19,15 @@
 //! every drawn mesh the same way, the one a weight field is over
 //! ([`Session::heat`]) in the field's colours.
 
+use crate::pictures::Pictures;
 use crate::Posed;
 use ovrig_core::{Heat, Live, LivePoints, LiveValue, Session};
-use ovrig_render::{Eye, Paint, Renderer, Skin, Solid, ValueWrite};
+use ovrig_render::{Eye, Map, Paint, Renderer, Skin, Solid, ValueWrite};
 use ovrig_scene::Scene;
 use ovrig_types::math::{self, Vec3};
 use ovrig_types::{
-    Change, ChangeKind, EyeShape, Material, Matrix4, PathId, PosePacket, Primvar, Result, IDENTITY,
+    Change, ChangeKind, EyeShape, MapSource, Material, Matrix4, PathId, PosePacket, Primvar,
+    Result, IDENTITY,
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
@@ -61,6 +63,8 @@ pub(crate) struct LiveScene {
     materials: bool,
     /// What the rigs last said of the eyes on their meshes.
     gazes: HashMap<PathId, Gaze>,
+    /// The materials' pictures, read as they are first asked for.
+    pictures: Pictures,
 }
 
 /// Where a rig has an eye, and what it does to it.
@@ -433,7 +437,8 @@ impl LiveScene {
     pub(crate) fn still(&mut self, session: &Session, renderer: &mut dyn Renderer) -> Result<()> {
         let live = &session.live;
         let handed = renderer.takes_solids() && self.read.is_some();
-        if handed && session.materials != self.materials {
+        let pictured = handed && self.repaint();
+        if handed && (pictured || session.materials != self.materials) {
             return self.hand_over(session, renderer);
         }
         if renderer.takes_solids() {
@@ -606,10 +611,12 @@ impl LiveScene {
             self.read = Some(now);
             self.read_meshes(scene, session.time());
         }
+        let pictured = self.repaint();
         let points = live.points.as_ref().map(|p| (p.mesh, p.stamp));
         let hot = heat.map(|h| (h.mesh, h.stamp));
         if !read
             && !valued
+            && !pictured
             && session.materials == self.materials
             && live.worlds == self.worlds
             && (points == self.points || self.bend(live, renderer)?)
@@ -730,6 +737,24 @@ impl LiveScene {
         self.rebound |= changes.iter().any(|change| rebinds(scene, change));
     }
 
+    /// Puts the pictures that have been read since the last frame on the kept
+    /// meshes. Returns whether any have.
+    fn repaint(&mut self) -> bool {
+        if !self.pictures.arrived() {
+            return false;
+        }
+        for kept in &mut self.kept {
+            let Some(skin) = &mut kept.solid.skin else {
+                continue;
+            };
+            let paints = paints(&kept.materials, &self.pictures);
+            if skin.materials != paints {
+                Arc::make_mut(skin).materials = paints;
+            }
+        }
+        true
+    }
+
     /// Reads the drawn meshes. Their materials are read once, and again when
     /// one has changed or the time has and theirs may go by it.
     fn read_meshes(&mut self, scene: &mut dyn Scene, time: f64) {
@@ -767,7 +792,7 @@ impl LiveScene {
             });
             let (materials, skin) = match same {
                 Some(kept) => (kept.materials.clone(), kept.solid.skin.clone()),
-                None => skin(scene, mesh, triangles.len(), old),
+                None => skin(scene, mesh, triangles.len(), old, &mut self.pictures),
             };
             // The same points stay the same allocation, so the renderer
             // keeps their normals.
@@ -799,35 +824,96 @@ fn skin(
     mesh: PathId,
     triangles: usize,
     old: Option<&Kept>,
+    pictures: &mut Pictures,
 ) -> (Vec<Material>, Option<Arc<Skin>>) {
     let bound = scene.mesh_materials(mesh);
     if bound.materials.is_empty() {
         return (Vec::new(), None);
     }
+    for map in bound.materials.iter().flat_map(maps).flatten() {
+        pictures.ask(scene, &map.picture);
+    }
+    // A mesh is given one set of coordinates: a material's inputs share it,
+    // and so do its parts' in all but rare cases.
+    let name = (bound.materials.iter().flat_map(maps).flatten().next()).map(|map| map.st.clone());
+    let corners = name.map_or(Vec::new(), |name| scene.mesh_st(mesh, &name));
     let mut of: Vec<u32> = Vec::new();
+    let mut counts = Vec::new();
+    if !bound.faces.is_empty() || !corners.is_empty() {
+        counts = scene.mesh_topology(mesh).map_or(Vec::new(), |t| t.counts);
+    }
+    let st = on_triangles(&counts, &corners);
     if !bound.faces.is_empty() {
-        let counts = scene.mesh_topology(mesh).map_or(Vec::new(), |t| t.counts);
         of.reserve(triangles);
         for (count, material) in counts.iter().zip(&bound.faces) {
             let fan = (*count as usize).saturating_sub(2);
             of.extend(std::iter::repeat_n(*material, fan));
         }
     }
-    let paints = bound.materials.iter().map(|material| Paint {
-        colour: material.colour,
-        opacity: material.opacity,
-        eye: material.eye.is_some(),
-    });
-    let materials: Vec<Paint> = paints.collect();
+    let materials = paints(&bound.materials, pictures);
     let old = old.and_then(|kept| kept.solid.skin.as_ref());
     let skin = match old.filter(|old| *old.of == of) {
-        Some(old) if old.materials == materials => old.clone(),
+        Some(old) if old.materials == materials && *old.st == st => old.clone(),
         same => Arc::new(Skin {
             materials,
             of: same.map_or_else(|| Arc::new(of), |old| old.of.clone()),
+            st: Arc::new(st),
         }),
     };
     (bound.materials, Some(skin))
+}
+
+/// The pictures a material's inputs come from.
+fn maps(material: &Material) -> [Option<&MapSource>; 4] {
+    [
+        material.colour_map.as_ref(),
+        material.opacity_map.as_ref(),
+        material.roughness_map.as_ref(),
+        material.metallic_map.as_ref(),
+    ]
+}
+
+/// What is drawn of some materials, with the pictures that have been read.
+fn paints(materials: &[Material], pictures: &Pictures) -> Vec<Paint> {
+    let first = materials.iter().flat_map(maps).flatten().next();
+    let paint = |material: &Material| {
+        let [colour_map, opacity_map, roughness_map, metallic_map] = maps(material).map(|how| {
+            let how = how.filter(|how| first.is_some_and(|first| first.st == how.st))?;
+            Some(Map {
+                picture: pictures.get(&how.picture)?,
+                how: how.clone(),
+            })
+        });
+        Paint {
+            colour: material.colour,
+            opacity: material.opacity,
+            eye: material.eye.is_some(),
+            threshold: material.threshold,
+            roughness: material.roughness,
+            metallic: material.metallic,
+            colour_map,
+            opacity_map,
+            roughness_map,
+            metallic_map,
+        }
+    };
+    materials.iter().map(paint).collect()
+}
+
+/// The coordinates at the corners of a mesh's triangles ([`triangles`]), from
+/// those at the corners of its faces. None when they are too few.
+fn on_triangles(counts: &[u32], corners: &[[f32; 2]]) -> Vec<[[f32; 2]; 3]> {
+    let mut out = Vec::with_capacity(corners.len());
+    let mut at = 0;
+    for count in counts {
+        let count = *count as usize;
+        let Some(face) = corners.get(at..at + count) else {
+            return Vec::new();
+        };
+        out.extend((2..count).map(|k| [face[0], face[k - 1], face[k]]));
+        at += count;
+    }
+    out
 }
 
 /// Puts the colours and opacities held over the stage in place of the
@@ -908,7 +994,7 @@ mod tests {
     use ovrig_core::{Command, Transaction};
     use ovrig_render::NullRenderer;
     use ovrig_scene::NullScene;
-    use ovrig_types::{MeshMaterials, MeshTopology};
+    use ovrig_types::{MeshMaterials, MeshTopology, Picture, PictureFile};
 
     /// The null renderer with a stage of its own, as ovrtx has.
     #[derive(Default)]
@@ -1353,13 +1439,10 @@ mod tests {
         let colour = "/Looks/Red/Surface.inputs:diffuseColor";
         let red = scene.declare_numbers(colour, "color3f", vec![1.0, 0.0, 0.0]);
         let material = |colour, colour_from, opacity| Material {
-            prim: PathId::INVALID,
             colour,
             colour_from,
             opacity,
-            opacity_from: PathId::INVALID,
-            varies: false,
-            eye: None,
+            ..Material::default()
         };
         scene.bind_materials(
             mesh,
@@ -1431,6 +1514,77 @@ mod tests {
     }
 
     #[test]
+    fn a_picture_is_read_away_from_the_frame_and_drawn_when_it_is_there() {
+        let mut scene = NullScene::new();
+        let topology = MeshTopology {
+            counts: vec![4, 3],
+            indices: vec![0, 1, 2, 3, 3, 4, 5],
+        };
+        let mesh = scene.add_solid("/Set/Card", &[0.0; 18], topology);
+        let st: Vec<[f32; 2]> = (0..7).map(|i| [i as f32, 0.0]).collect();
+        scene.place_texture(mesh, "st", st);
+        let file = |name: &str| PictureFile {
+            file: name.into(),
+            space: 0,
+        };
+        let one = Picture::new(1, 1, vec![[255, 0, 0, 255]], true, 8).unwrap();
+        scene.add_picture(file("card.png"), one.clone());
+        let map = |name: &str, st: &str| {
+            Some(MapSource {
+                picture: file(name),
+                st: st.into(),
+                ..MapSource::default()
+            })
+        };
+        let materials = MeshMaterials {
+            materials: vec![Material {
+                colour: Some([0.5; 3]),
+                colour_map: map("card.png", "st"),
+                opacity_map: map("gone.png", "st"),
+                roughness_map: map("card.png", "other"),
+                ..Material::default()
+            }],
+            faces: Vec::new(),
+        };
+        scene.bind_materials(mesh, materials);
+        let session = Session::new(scene.time_range());
+        let mut live = LiveScene::default();
+        let mut bound = HashSet::new();
+        let mut null = NullRenderer::new(8, 8);
+        let none = Posed::new();
+        live.update(&mut scene, &session, &mut null, &mut bound, &none, true);
+        let shown = |null: &NullRenderer| null.solids.meshes().next().unwrap().skin.clone();
+        let first = shown(&null).unwrap();
+        assert_eq!(first.st.len(), 3);
+        assert_eq!(first.st[1], [[0.0, 0.0], [2.0, 0.0], [3.0, 0.0]]);
+        assert_eq!(
+            first.materials[0].colour,
+            Some([0.5; 3]),
+            "until it is read"
+        );
+        // The scene may be away by the time it is.
+        let mut there = first.clone();
+        for _ in 0..500 {
+            live.still(&session, &mut null).unwrap();
+            there = shown(&null).unwrap();
+            if there.materials[0].colour_map.is_some() && !live.pictures.waits() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        let paint = &there.materials[0];
+        assert_eq!(*paint.colour_map.as_ref().unwrap().picture, one);
+        assert!(paint.opacity_map.is_none(), "one that is not there");
+        assert!(paint.roughness_map.is_none(), "one by other coordinates");
+        assert!(Arc::ptr_eq(&there.st, &first.st));
+        // It is not read again, by a pose or an edit of a material.
+        live.rebound = true;
+        live.update(&mut scene, &session, &mut null, &mut bound, &none, true);
+        assert!(Arc::ptr_eq(&there, &shown(&null).unwrap()));
+        assert!(!live.pictures.waits());
+    }
+
+    #[test]
     fn an_eye_looks_where_its_rig_says_and_nothing_is_read_again_for_it() {
         let (mut scene, mesh, _, _) = scene();
         let shape = EyeShape {
@@ -1438,13 +1592,8 @@ mod tests {
             pupil: [0.2, 0.2],
         };
         let material = Material {
-            prim: PathId::INVALID,
-            colour: None,
-            colour_from: PathId::INVALID,
-            opacity: 1.0,
-            opacity_from: PathId::INVALID,
-            varies: false,
             eye: Some(shape),
+            ..Material::default()
         };
         scene.bind_materials(
             mesh,
@@ -1510,13 +1659,9 @@ mod tests {
         let none = Posed::new();
         for varies in [false, true] {
             let material = Material {
-                prim: PathId::INVALID,
                 colour: Some([0.5; 3]),
-                colour_from: PathId::INVALID,
-                opacity: 1.0,
-                opacity_from: PathId::INVALID,
                 varies,
-                eye: None,
+                ..Material::default()
             };
             let bind = |scene: &mut NullScene, material| {
                 let materials = MeshMaterials {

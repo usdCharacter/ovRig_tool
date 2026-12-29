@@ -10,7 +10,7 @@
 
 use ovrig_types::draw::DrawList;
 use ovrig_types::{Camera, Error, Generation, Matrix4, PathId, PosePacket, Result, Status, Vec2};
-pub use raster::solid::{Eye, Paint, Skin, Solid};
+pub use raster::solid::{Eye, Map, Paint, Skin, Solid};
 pub use raster::Image;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;

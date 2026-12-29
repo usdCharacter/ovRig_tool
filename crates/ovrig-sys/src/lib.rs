@@ -1343,6 +1343,26 @@ pub struct ovrig_subset_t {
     pub reserved: u32,
 }
 
+/// An input of a material that a picture gives (`ovrig_map_t`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct ovrig_map_t {
+    pub file: ovrig_str_t,
+    pub st: ovrig_str_t,
+    pub space: u32,
+    pub channel: u32,
+    pub wrap: [u32; 2],
+    pub scale: [f32; 4],
+    pub bias: [f32; 4],
+    pub place: [f32; 6],
+}
+
+/// A picture that has been read (`ovrig_picture_t`).
+#[repr(C)]
+pub struct ovrig_picture_t {
+    _private: [u8; 0],
+}
+
 /// What a material bound to a mesh says of its look (`ovrig_material_t`).
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
@@ -1357,6 +1377,14 @@ pub struct ovrig_material_t {
     pub is_eye: bool,
     pub iris: [f32; 2],
     pub pupil: [f32; 2],
+    pub threshold: f32,
+    pub roughness: f32,
+    pub metallic: f32,
+    pub reserved: u32,
+    pub colour_map: ovrig_map_t,
+    pub opacity_map: ovrig_map_t,
+    pub roughness_map: ovrig_map_t,
+    pub metallic_map: ovrig_map_t,
 }
 
 /// `ovrig_subset_op_t`.
@@ -3073,6 +3101,28 @@ extern "C" {
         face_capacity: u32,
         out_faces: *mut u32,
     ) -> ovrig_status_t;
+    pub fn ovrig_scene_mesh_st(
+        scene: *mut ovrig_scene_t,
+        mesh: ovrig_path_id_t,
+        name: ovrig_str_t,
+        out_st: *mut f32,
+        capacity: u32,
+        out_count: *mut u32,
+    ) -> ovrig_status_t;
+    pub fn ovrig_picture_read(
+        file: ovrig_str_t,
+        space: u32,
+        most: u32,
+        out_picture: *mut *mut ovrig_picture_t,
+    ) -> ovrig_status_t;
+    pub fn ovrig_picture_texels(
+        picture: *const ovrig_picture_t,
+        out_texels: *mut *const u8,
+        out_width: *mut u32,
+        out_height: *mut u32,
+        out_srgb: *mut bool,
+    ) -> ovrig_status_t;
+    pub fn ovrig_picture_free(picture: *mut ovrig_picture_t);
     pub fn ovrig_scene_subset_indices(
         scene: *mut ovrig_scene_t,
         subset: ovrig_path_id_t,

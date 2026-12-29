@@ -3,7 +3,7 @@
 #![allow(unsafe_code)]
 
 use crate::recall::{asked, Answer, Memo};
-use crate::{PosePacket, Scene, Sculpt, TakenBack};
+use crate::{PictureJob, PosePacket, Scene, Sculpt, TakenBack};
 use ovrig_core::{Command, Transaction};
 use ovrig_sys as sys;
 use ovrig_types::math::{self, Avars, RotationOrder};
@@ -11,17 +11,18 @@ use ovrig_types::{
     AnimBlend, AnimLayer, AnimLayerEdit, ArcArm, ArcKind, Brush, BrushDistance, BrushSample,
     Change, ChangeKind, Channel, ChannelKind, ChannelType, CompositionArc, ControlFrame, CurveEdit,
     CurveInfo, CurveSource, Deformer, Error, ExecKind, ExecOp, Extrapolation, EyeShape, FileLayer,
-    FiringShape, FrameState, GuideLine, Interp, Key, KeySide, LayerInfo, LayerText, Limb, Material,
-    Matrix4, MeshHit, MeshMaterials, MeshTopology, MoverInfo, OperatorCaps, OperatorType, Opinion,
-    OpinionKind, PathId, Picker, PickerButton, PickerButtonKind, PickerPanel, Pose, PoseGoal,
-    PoseInterpolator, PoseReader, PoseType, PrimInfo, Primvar, ProfileOp, ProfileReport,
-    ProfileScope, PropertyInfo, Result, Rgba, RigRole, RootAssets, SculptChange, SculptHit,
-    SculptInfo, SculptMirror, SculptNews, SculptPose, SculptResult, SculptStroke, SculptTarget,
-    Shape, ShapeDeltas, ShapeEdit, ShapeItem, ShapeResult, ShapeSample, SkinClip, SkinEdit,
-    SkinItem, SkinLayout, SkinResult, SkinRows, SkinShare, SpaceSwitch, StackArc, StackOpinion,
-    Status, StrokeRows, Subset, SubsetEdit, SubsetElement, SurfaceReach, Tangent, TextError,
-    TextLayer, TimeRange, TouchFace, TouchHit, TouchMesh, TouchRegion, ValueInfo, ValueSource,
-    Vec2, WeightEdit, WeightKind, WeightNode, ABI_VERSION,
+    FiringShape, FrameState, GuideLine, Interp, Key, KeySide, LayerInfo, LayerText, Limb,
+    MapSource, Material, Matrix4, MeshHit, MeshMaterials, MeshTopology, MoverInfo, OperatorCaps,
+    OperatorType, Opinion, OpinionKind, PathId, Picker, PickerButton, PickerButtonKind,
+    PickerPanel, Picture, PictureFile, Pose, PoseGoal, PoseInterpolator, PoseReader, PoseType,
+    PrimInfo, Primvar, ProfileOp, ProfileReport, ProfileScope, PropertyInfo, Result, Rgba, RigRole,
+    RootAssets, SculptChange, SculptHit, SculptInfo, SculptMirror, SculptNews, SculptPose,
+    SculptResult, SculptStroke, SculptTarget, Shape, ShapeDeltas, ShapeEdit, ShapeItem,
+    ShapeResult, ShapeSample, SkinClip, SkinEdit, SkinItem, SkinLayout, SkinResult, SkinRows,
+    SkinShare, SpaceSwitch, StackArc, StackOpinion, Status, StrokeRows, Subset, SubsetEdit,
+    SubsetElement, SurfaceReach, Tangent, TextError, TextLayer, TimeRange, TouchFace, TouchHit,
+    TouchMesh, TouchRegion, ValueInfo, ValueSource, Vec2, WeightEdit, WeightKind, WeightNode, Wrap,
+    ABI_VERSION,
 };
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
@@ -91,6 +92,57 @@ fn filled<T: Clone>(
         }
         buffer.resize(total as usize, empty.clone());
     }
+}
+
+/// A material's picture as the scene lists it.
+fn map_source(raw: &sys::ovrig_map_t) -> Option<MapSource> {
+    // SAFETY: the scene's texts, which stay until it lists materials again.
+    let (file, st) = unsafe { (raw.file.to_string_lossy(), raw.st.to_string_lossy()) };
+    let wrap = |of: u32| match of {
+        1 => Wrap::Edge,
+        2 => Wrap::Again,
+        3 => Wrap::Mirrored,
+        _ => Wrap::Nothing,
+    };
+    (!file.is_empty()).then(|| MapSource {
+        picture: PictureFile {
+            file,
+            space: raw.space,
+        },
+        st,
+        channel: u8::try_from(raw.channel)
+            .ok()
+            .filter(|channel| *channel < 4),
+        wrap: raw.wrap.map(wrap),
+        scale: raw.scale,
+        bias: raw.bias,
+        place: raw.place,
+    })
+}
+
+/// Reads a picture, on any thread.
+fn read_picture(file: &PictureFile, most: usize) -> Option<Picture> {
+    let mut raw = std::ptr::null_mut();
+    let name = sys::ovrig_str_t::borrowed(&file.file);
+    let largest = u32::try_from(most).unwrap_or(u32::MAX);
+    // SAFETY: name and raw outlive the call.
+    let status = unsafe { sys::ovrig_picture_read(name, file.space, largest, &mut raw) };
+    if status != 0 || raw.is_null() {
+        return None;
+    }
+    let (mut texels, mut width, mut height, mut srgb) = (std::ptr::null(), 0, 0, false);
+    // SAFETY: a picture just read; what is written outlives the call.
+    let status =
+        unsafe { sys::ovrig_picture_texels(raw, &mut texels, &mut width, &mut height, &mut srgb) };
+    let (width, height) = (width as usize, height as usize);
+    let copied = (status == 0 && !texels.is_null()).then(|| {
+        // SAFETY: four bytes a texel until the picture is freed below.
+        let bytes = unsafe { std::slice::from_raw_parts(texels, width * height * 4) };
+        bytes.as_chunks::<4>().0.to_vec()
+    });
+    // SAFETY: read above, and nothing of it is used after.
+    unsafe { sys::ovrig_picture_free(raw) };
+    Picture::new(width, height, copied?, srgb, most)
 }
 
 /// Copies a borrowed packet out.
@@ -4272,7 +4324,44 @@ impl Scene for NativeScene {
         }
     }
 
+    fn mesh_st(&mut self, mesh: PathId, name: &str) -> Vec<[f32; 2]> {
+        let mut st = vec![[0.0f32; 2]; 4096];
+        loop {
+            let capacity = u32::try_from(st.len()).unwrap_or(u32::MAX);
+            let mut count = 0;
+            // SAFETY: st holds capacity pairs; name and count outlive the
+            // call.
+            let status = unsafe {
+                let out = st.as_mut_ptr().cast::<f32>();
+                let name = sys::ovrig_str_t::borrowed(name);
+                sys::ovrig_scene_mesh_st(self.raw, mesh.0, name, out, capacity, &mut count)
+            };
+            if status != 0 {
+                return Vec::new();
+            }
+            st.resize(count as usize, [0.0; 2]);
+            if count <= capacity {
+                return st;
+            }
+        }
+    }
+
+    fn picture(&self, file: &PictureFile, most: usize) -> Option<PictureJob> {
+        let file = file.clone();
+        Some(Box::new(move || read_picture(&file, most)))
+    }
+
     fn mesh_materials(&mut self, mesh: PathId) -> MeshMaterials {
+        let no_map = sys::ovrig_map_t {
+            file: sys::ovrig_str_t::EMPTY,
+            st: sys::ovrig_str_t::EMPTY,
+            space: 0,
+            channel: 4,
+            wrap: [0; 2],
+            scale: [1.0; 4],
+            bias: [0.0; 4],
+            place: [0.0; 6],
+        };
         let empty = sys::ovrig_material_t {
             prim: 0,
             colour_from: 0,
@@ -4284,6 +4373,14 @@ impl Scene for NativeScene {
             is_eye: false,
             iris: [0.0; 2],
             pupil: [0.0; 2],
+            threshold: 0.0,
+            roughness: 0.5,
+            metallic: 0.0,
+            reserved: 0,
+            colour_map: no_map,
+            opacity_map: no_map,
+            roughness_map: no_map,
+            metallic_map: no_map,
         };
         let mut materials = vec![empty; 16];
         let mut faces = vec![0u32; 4096];
@@ -4322,6 +4419,13 @@ impl Scene for NativeScene {
                         iris: raw.iris,
                         pupil: raw.pupil,
                     }),
+                    threshold: raw.threshold,
+                    roughness: raw.roughness,
+                    metallic: raw.metallic,
+                    colour_map: map_source(&raw.colour_map),
+                    opacity_map: map_source(&raw.opacity_map),
+                    roughness_map: map_source(&raw.roughness_map),
+                    metallic_map: map_source(&raw.metallic_map),
                 };
                 return MeshMaterials {
                     materials: materials.iter().map(material).collect(),

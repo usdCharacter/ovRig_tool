@@ -1852,6 +1852,24 @@ OVRIG_API ovrig_status_t ovrig_scene_subset_indices(ovrig_scene_t *scene,
                                                     uint32_t capacity,
                                                     uint32_t *out_count);
 
+/* An input of a material that a picture gives. `file` is empty for one that
+ * has none, and the strings stay valid until the next call that lists
+ * materials. */
+typedef struct ovrig_map_t {
+    ovrig_str_t file; /* resolved; see ovrig_picture_read */
+    ovrig_str_t st;   /* the mesh's coordinates; see ovrig_scene_mesh_st */
+    /* 0 as the file says, 1 its numbers as they are, 2 as sRGB. */
+    uint32_t space;
+    uint32_t channel; /* 0 to 3 for one of r, g, b, a; 4 for rgb */
+    /* Past the edges, across and up: 0 nothing (0 everywhere), 1 the edge, 2
+     * the picture again, 3 again and mirrored. */
+    uint32_t wrap[2];
+    float scale[4]; /* a value is the picture's times this ... */
+    float bias[4];  /* ... and this added */
+    /* It is read at s*[0] + t*[1] + [2], s*[3] + t*[4] + [5]; t goes up. */
+    float place[6];
+} ovrig_map_t;
+
 /* What a material bound to a mesh says of its look. */
 typedef struct ovrig_material_t {
     ovrig_path_id_t prim;
@@ -1873,6 +1891,17 @@ typedef struct ovrig_material_t {
     bool is_eye;
     float iris[2];
     float pupil[2];
+    /* An opacity under this is 0 and any other 1, when it is over 0; opacity
+     * is so already, opacity_map is not. */
+    float threshold;
+    float roughness;
+    float metallic;
+    uint32_t reserved;
+    /* Pictures over the values of the same name, which stand in for them. */
+    ovrig_map_t colour_map;
+    ovrig_map_t opacity_map;
+    ovrig_map_t roughness_map;
+    ovrig_map_t metallic_map;
 } ovrig_material_t;
 
 /* A face of a mesh that no material is bound to. */
@@ -1886,6 +1915,32 @@ OVRIG_API ovrig_status_t ovrig_scene_mesh_materials(
     ovrig_scene_t *scene, ovrig_path_id_t mesh, ovrig_material_t *out_materials,
     uint32_t capacity, uint32_t *out_count, uint32_t *out_face_materials,
     uint32_t face_capacity, uint32_t *out_faces);
+
+/* A mesh's texture coordinates by a primvar's name, two for each corner of
+ * each face in turn, whatever they are authored for. *out_count is the
+ * corners, 0 when it has none that fit. */
+OVRIG_API ovrig_status_t ovrig_scene_mesh_st(ovrig_scene_t *scene,
+                                             ovrig_path_id_t mesh,
+                                             ovrig_str_t name, float *out_st,
+                                             uint32_t capacity,
+                                             uint32_t *out_count);
+
+/* A picture, four bytes a texel (r, g, b, a) and row by row from the top. */
+typedef struct ovrig_picture_t ovrig_picture_t;
+
+/* Reads a picture by an ovrig_map_t's file and space. One of 8 bits a part is
+ * made smaller when a side is longer than `most`. It needs no scene and takes as long as the file
+ * does: call it on a thread that nothing waits for. */
+OVRIG_API ovrig_status_t ovrig_picture_read(ovrig_str_t file, uint32_t space,
+                                            uint32_t most,
+                                            ovrig_picture_t **out_picture);
+/* Its texels stay valid until it is freed. */
+OVRIG_API ovrig_status_t ovrig_picture_texels(const ovrig_picture_t *picture,
+                                              const uint8_t **out_texels,
+                                              uint32_t *out_width,
+                                              uint32_t *out_height,
+                                              bool *out_srgb);
+OVRIG_API void ovrig_picture_free(ovrig_picture_t *picture);
 
 typedef enum ovrig_subset_op_t {
     /* A new subset named `name`; text: its element type (face, point,

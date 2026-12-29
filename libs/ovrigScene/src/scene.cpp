@@ -1054,6 +1054,10 @@ bool IsIdleWeight(ovrig_scene &scene, const SdfPath &weight);
 
 } // namespace
 
+struct ovrig_picture_t {
+    ovrig::Picture read;
+};
+
 struct ovrig_scene : public TfWeakBase {
     UsdStageRefPtr stage;
     // The private stage that edits are made on first, from one to the next.
@@ -1064,6 +1068,8 @@ struct ovrig_scene : public TfWeakBase {
     // The same by path: writing a path out takes longer than all else about
     // a list of them.
     std::unordered_map<SdfPath, ovrig_path_id_t, SdfPath::Hash> pathIds;
+    // The materials last listed, which hold the texts the list is of.
+    ovrig::MeshMaterials materialsListed;
 
     std::vector<Rig> rigs;
     ovrig::Warmer warmer;
@@ -7182,8 +7188,20 @@ try {
         return Fail(OVRIG_NOT_FOUND,
                     std::string(call) + ": no prim at " + path.GetString());
     }
-    const ovrig::MeshMaterials read =
-        ovrig::ReadMaterials(prim, UsdTimeCode(scene->time));
+    ovrig::MeshMaterials &read = scene->materialsListed;
+    read = ovrig::ReadMaterials(prim, UsdTimeCode(scene->time));
+    const auto map = [](const ovrig::MaterialMap &from) {
+        ovrig_map_t to{};
+        to.file = View(from.file);
+        to.st = View(from.st);
+        to.space = from.space;
+        to.channel = from.channel;
+        std::copy(from.wrap.begin(), from.wrap.end(), to.wrap);
+        std::copy(from.scale.begin(), from.scale.end(), to.scale);
+        std::copy(from.bias.begin(), from.bias.end(), to.bias);
+        std::copy(from.place.begin(), from.place.end(), to.place);
+        return to;
+    };
     *out_count = uint32_t(read.materials.size());
     *out_faces = uint32_t(read.faces.size());
     for (size_t i = 0; i < std::min<size_t>(read.materials.size(), capacity);
@@ -7204,6 +7222,13 @@ try {
         raw.is_eye = look.isEye;
         std::copy_n(look.iris.data(), 2, raw.iris);
         std::copy_n(look.pupil.data(), 2, raw.pupil);
+        raw.threshold = look.threshold;
+        raw.roughness = look.roughness;
+        raw.metallic = look.metallic;
+        raw.colour_map = map(look.colourMap);
+        raw.opacity_map = map(look.opacityMap);
+        raw.roughness_map = map(look.roughnessMap);
+        raw.metallic_map = map(look.metallicMap);
         out_materials[i] = raw;
     }
     std::copy_n(read.faces.data(),
@@ -7212,6 +7237,76 @@ try {
     return OVRIG_OK;
 }
 OVRIG_GUARD
+
+ovrig_status_t
+ovrig_scene_mesh_st(ovrig_scene_t *scene, ovrig_path_id_t mesh,
+                    ovrig_str_t name, float *out_st, uint32_t capacity,
+                    uint32_t *out_count)
+try {
+    const char *const call = "ovrig_scene_mesh_st";
+    SdfPath path;
+    if (!scene || !out_count || (capacity && !out_st)) {
+        return Fail(OVRIG_INVALID_ARGUMENT, std::string(call) + ": null");
+    }
+    if (const ovrig_status_t s = NeedPath(scene, mesh, &path, call)) {
+        return s;
+    }
+    const UsdPrim prim = scene->stage->GetPrimAtPath(path);
+    if (!prim) {
+        return Fail(OVRIG_NOT_FOUND,
+                    std::string(call) + ": no prim at " + path.GetString());
+    }
+    const auto read = ovrig::ReadCoordinates(prim, Text(name),
+                                             UsdTimeCode(scene->time));
+    *out_count = uint32_t(read.size());
+    for (size_t i = 0; i < std::min<size_t>(read.size(), capacity); ++i) {
+        out_st[i * 2] = read[i][0];
+        out_st[i * 2 + 1] = read[i][1];
+    }
+    return OVRIG_OK;
+}
+OVRIG_GUARD
+
+ovrig_status_t
+ovrig_picture_read(ovrig_str_t file, uint32_t space, uint32_t most,
+                   ovrig_picture_t **out_picture)
+try {
+    if (!out_picture) {
+        return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_picture_read: null");
+    }
+    *out_picture = nullptr;
+    auto picture = std::make_unique<ovrig_picture_t>();
+    const std::string name = Text(file);
+    if (!ovrig::ReadPicture(name, space, most, &picture->read)) {
+        return Fail(OVRIG_NOT_FOUND,
+                    "ovrig_picture_read: no picture can be read from " + name);
+    }
+    *out_picture = picture.release();
+    return OVRIG_OK;
+}
+OVRIG_GUARD
+
+ovrig_status_t
+ovrig_picture_texels(const ovrig_picture_t *picture, const uint8_t **out_texels,
+                     uint32_t *out_width, uint32_t *out_height, bool *out_srgb)
+try {
+    if (!picture || !out_texels || !out_width || !out_height || !out_srgb) {
+        return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_picture_texels: null");
+    }
+    *out_texels = picture->read.texels.data();
+    *out_width = picture->read.width;
+    *out_height = picture->read.height;
+    *out_srgb = picture->read.srgb;
+    return OVRIG_OK;
+}
+OVRIG_GUARD
+
+void
+ovrig_picture_free(ovrig_picture_t *picture)
+try {
+    delete picture;
+}
+OVRIG_GUARD_VOID
 
 ovrig_status_t
 ovrig_scene_subset_indices(ovrig_scene_t *scene, ovrig_path_id_t subset,
