@@ -175,6 +175,35 @@ ReadPreviewSurface(const UsdShadeShader &surface, UsdTimeCode time,
     }
 }
 
+// A shader that draws an eye, by the inputs that give its iris and pupil
+// their sizes: the picture itself is the shader's own business, and its
+// colours are in its source. Returns whether it is one.
+bool
+ReadEye(const UsdShadeShader &shader, UsdTimeCode time, MaterialLook *look)
+{
+    const auto number = [&](const char *name, float *out) {
+        const UsdAttribute from = Producer(shader.GetInput(TfToken(name)));
+        if (!from || IsOutput(from) || !from.Get(out, time)) {
+            return false;
+        }
+        look->varies = look->varies || from.ValueMightBeTimeVarying();
+        return true;
+    };
+    float iris = 0.0f, pupil = 0.0f;
+    if (!number("irisRadius", &iris) || !number("pupilRadius", &pupil)) {
+        return false;
+    }
+    float across[4] = {1.0f, 1.0f, 1.0f, 1.0f};
+    number("irisWidth", &across[0]);
+    number("irisHeight", &across[1]);
+    number("pupilWidth", &across[2]);
+    number("pupilHeight", &across[3]);
+    look->isEye = true;
+    look->iris = GfVec2f(across[0], across[1]) * iris;
+    look->pupil = GfVec2f(across[2], across[3]) * pupil;
+    return true;
+}
+
 MaterialLook
 ReadMaterial(const UsdShadeMaterial &material, UsdTimeCode time)
 {
@@ -189,7 +218,8 @@ ReadMaterial(const UsdShadeMaterial &material, UsdTimeCode time)
         ReadPreviewSurface(surface, time, &look);
         return look;
     }
-    if (surface && ReadInput(BaseColour(surface), time, &look)) {
+    if (surface && (ReadInput(BaseColour(surface), time, &look) ||
+                    ReadEye(surface, time, &look))) {
         return look;
     }
     for (const UsdShadeOutput &output : material.GetSurfaceOutputs()) {
@@ -200,7 +230,8 @@ ReadMaterial(const UsdShadeMaterial &material, UsdTimeCode time)
         }
         const UsdShadeShader other = material.ComputeSurfaceSource(parts[0]);
         if (other && other.GetPath() != surface.GetPath() &&
-            ReadInput(BaseColour(other), time, &look)) {
+            (ReadInput(BaseColour(other), time, &look) ||
+             ReadEye(other, time, &look))) {
             break;
         }
     }

@@ -7201,6 +7201,9 @@ try {
         raw.opacity = look.opacity;
         raw.has_colour = look.hasColour;
         raw.varies = look.varies;
+        raw.is_eye = look.isEye;
+        std::copy_n(look.iris.data(), 2, raw.iris);
+        std::copy_n(look.pupil.data(), 2, raw.pupil);
         out_materials[i] = raw;
     }
     std::copy_n(read.faces.data(),

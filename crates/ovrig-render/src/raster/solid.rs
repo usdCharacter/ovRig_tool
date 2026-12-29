@@ -28,6 +28,68 @@ pub struct Solid {
     pub colours: Arc<Vec<[f32; 3]>>,
     /// The materials it is drawn with, over `colours`.
     pub skin: Option<Arc<Skin>>,
+    /// The eye that the triangles of an eye's material are painted as.
+    pub eye: Option<Eye>,
+}
+
+/// An iris and a pupil on an eyeball, worked out where a sample is and not at
+/// the points: their edges are as fine on a coarse ball as on a dense one, and
+/// turning the eye changes this and no colour. Sizes are in the eye's own
+/// space, where the ball is the unit sphere and looks along +Z.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Eye {
+    /// From the world into that space: the three columns of a row-vector
+    /// matrix, each with its translation last.
+    pub from_world: [[f32; 4]; 3],
+    /// Half the iris's width and height.
+    pub iris: [f32; 2],
+    /// Half the pupil's.
+    pub pupil: [f32; 2],
+    /// The pupil's middle, from the iris's.
+    pub pupil_at: [f32; 2],
+}
+
+/// The parts of an eye, linear: its material names no colours.
+const WHITE: V3 = [0.78, 0.75, 0.71];
+const IRIS: V3 = [0.10, 0.15, 0.11];
+const IRIS_INNER: V3 = [0.24, 0.15, 0.06];
+const PUPIL: V3 = [0.004; 3];
+
+impl Eye {
+    /// The colour of a place in the world.
+    fn colour(&self, p: V3) -> V3 {
+        let [x, y, z] = self
+            .from_world
+            .map(|c| p[0] * c[0] + p[1] * c[1] + p[2] * c[2] + c[3]);
+        if z <= 0.0 {
+            return WHITE;
+        }
+        let iris = self.iris.map(|v| v.max(1e-4));
+        let out = (x / iris[0]).hypot(y / iris[1]);
+        let on = 1.0 - ramp(0.95, 1.05, out);
+        if on <= 0.0 {
+            return WHITE;
+        }
+        // The pupil keeps inside the iris, wherever it is asked to be.
+        let pupil = [0, 1].map(|k| self.pupil[k].clamp(1e-4, 0.95 * iris[k]));
+        let room = 1.0 - (pupil[0] / iris[0]).max(pupil[1] / iris[1]);
+        let away = (self.pupil_at[0] / iris[0]).hypot(self.pupil_at[1] / iris[1]);
+        let keep = if away > room { room / away } else { 1.0 };
+        let [px, py] = self.pupil_at.map(|v| v * keep);
+        let from = ((x - px) / pupil[0]).hypot((y - py) / pupil[1]);
+        let edge = 1.0 / (pupil[0] / iris[0]).max(pupil[1] / iris[1]);
+        let blend = |a: V3, b: V3, t: f32| [0, 1, 2].map(|k| a[k] + (b[k] - a[k]) * t);
+        let ring = blend(IRIS_INNER, IRIS, ramp(1.0, 1.0 + 0.5 * (edge - 1.0), from));
+        let rim = 1.0 - 0.6 * ramp(0.75, 1.0, out);
+        let iris = blend(PUPIL, ring.map(|v| v * rim), ramp(0.9, 1.1, from));
+        blend(WHITE, iris, on)
+    }
+}
+
+/// 0 up to `from`, 1 past `to` and smooth between.
+fn ramp(from: f32, to: f32, v: f32) -> f32 {
+    let t = ((v - from) / (to - from).max(1e-6)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
 }
 
 /// What a renderer draws of a material.
@@ -37,6 +99,8 @@ pub struct Paint {
     pub colour: Option<[f32; 3]>,
     /// 1 for a surface nothing is seen through.
     pub opacity: f32,
+    /// It is an eye's: its triangles are painted as the mesh's [`Eye`].
+    pub eye: bool,
 }
 
 /// The materials of a mesh's triangles. It is made when a material or what
@@ -293,6 +357,7 @@ impl Solids {
                 Arc::ptr_eq(&old.points, &new.points)
                     && Arc::ptr_eq(&old.triangles, &new.triangles)
                     && Arc::ptr_eq(&old.colours, &new.colours)
+                    && old.eye == new.eye
                     && match (&old.skin, &new.skin) {
                         (Some(old), Some(new)) => Arc::ptr_eq(old, new),
                         (old, new) => old.is_none() && new.is_none(),
@@ -645,7 +710,12 @@ impl Samples {
                         hits += 1;
                         let face = face[sample];
                         let colour = match painted {
-                            Some((same, colour)) if same == face => colour,
+                            // An iris has an edge within a triangle.
+                            Some((same, colour))
+                                if same == face && seen[face[0] as usize].solid.eye.is_none() =>
+                            {
+                                colour
+                            }
                             _ => {
                                 let px = (self.left + x * fine + sx) as f32 + 0.5;
                                 let py = (self.first + y * fine + sy) as f32 + 0.5;
@@ -798,7 +868,17 @@ impl Seen {
         let colours = &self.solid.colours;
         let grey = [0.45f32; 3];
         let skin = self.solid.skin.as_ref();
-        let paint = match skin.and_then(|skin| skin.paint(triangle)?.colour) {
+        let skin = skin.and_then(|skin| skin.paint(triangle));
+        let eye = self.solid.eye.filter(|_| skin.is_some_and(|s| s.eye));
+        let paint = match skin.and_then(|skin| skin.colour) {
+            _ if eye.is_some() => {
+                // Even steps on the screen are not even on the surface.
+                let near = [u * a[2], v * b[2], w * c[2]];
+                let over = 1.0 / (near[0] + near[1] + near[2]);
+                let at = t.map(|i| point(&self.solid.points, i));
+                let place = |k: usize| (0..3).map(|n| near[n] * at[n][k]).sum::<f32>() * over;
+                eye.map_or(grey, |eye| eye.colour([0, 1, 2].map(place)))
+            }
             Some(colour) => colour,
             None if colours.is_empty() => grey,
             None if colours.len() == 1 => colours[0],
@@ -969,16 +1049,22 @@ mod tests {
         }
         let count = points.len() / 3;
         // Stripes of a colour, of the points' own and of glass.
-        let paint = |colour, opacity| Paint { colour, opacity };
+        let paint = |colour, opacity, eye| Paint {
+            colour,
+            opacity,
+            eye,
+        };
         let skin = Skin {
             materials: vec![
-                paint(Some([0.8, 0.3, 0.1]), 1.0),
-                paint(None, 1.0),
-                paint(Some([0.1, 0.3, 0.8]), 0.4),
+                paint(Some([0.8, 0.3, 0.1]), 1.0, false),
+                paint(None, 1.0, false),
+                paint(Some([0.1, 0.3, 0.8]), 0.4, false),
+                paint(None, 1.0, true),
             ],
-            of: Arc::new((0..triangles.len() as u32).map(|i| i / 2 % 3).collect()),
+            of: Arc::new((0..triangles.len() as u32).map(|i| i / 2 % 4).collect()),
         };
         Solid {
+            eye: Some(looking([0.0; 2])),
             skin: Some(Arc::new(skin)),
             points: Arc::new(points),
             triangles: Arc::new(triangles),
@@ -1040,7 +1126,78 @@ mod tests {
             triangles: Arc::new(vec![[0, 1, 2], [0, 2, 3]]),
             colours: Arc::new(vec![colour]),
             skin: None,
+            eye: None,
         }
+    }
+
+    /// An eye of the unit sphere, its pupil a third of its iris.
+    fn looking(pupil_at: [f32; 2]) -> Eye {
+        Eye {
+            from_world: [
+                [1.0, 0.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0, 0.0],
+                [0.0, 0.0, 1.0, 0.0],
+            ],
+            iris: [0.6, 0.6],
+            pupil: [0.2, 0.2],
+            pupil_at,
+        }
+    }
+
+    #[test]
+    fn an_iris_is_as_fine_as_the_picture_whatever_the_mesh_is_made_of() {
+        // Two triangles: no point of them is near the iris.
+        let mut solid = sheet(0.5, [0.0, 1.0, 0.0]);
+        let paint = Paint {
+            colour: None,
+            opacity: 1.0,
+            eye: true,
+        };
+        solid.skin = Some(Arc::new(Skin {
+            materials: vec![paint],
+            of: Arc::default(),
+        }));
+        let mut solids = Solids::default();
+        let mut look = |eye: Option<Eye>, camera: &Camera| {
+            solid.eye = eye;
+            solids.set(std::slice::from_ref(&solid));
+            let mut image = Image::new(200, 200);
+            solids.draw(&mut image, camera);
+            let projector = Projector::new(camera, 200, 200);
+            move |x: f64, y: f64| {
+                let [x, y] = projector.project([x, y, 0.5]).unwrap();
+                image.rgb(x as u32, y as u32).map(u32::from)
+            }
+        };
+        let sum = |c: [u32; 3]| c.iter().sum::<u32>();
+        // From the side, where the near of a triangle is not its middle.
+        let round = ovrig_types::math::axis_rotation([0.0, 1.0, 0.0], 45.0);
+        let turned = Camera {
+            world_from_camera: ovrig_types::math::mul(
+                &ovrig_types::math::translate([0.0, 0.0, 3.0]),
+                &round,
+            ),
+            ..Camera::default()
+        };
+        for camera in [camera(), turned] {
+            let at = look(Some(looking([0.0; 2])), &camera);
+            for (x, y) in [(1.0, 0.0), (0.0, 1.0), (-0.6, 0.6)] {
+                let (pupil, iris, white) = (
+                    at(x * 0.1, y * 0.1),
+                    at(x * 0.4, y * 0.4),
+                    at(x * 0.8, y * 0.8),
+                );
+                assert!(sum(pupil) + 60 < sum(iris), "{pupil:?} {iris:?}");
+                assert!(sum(iris) + 120 < sum(white), "{iris:?} {white:?}");
+            }
+            // The pupil moves alone, and stays in the iris when told not to.
+            let at = look(Some(looking([5.0, 0.0])), &camera);
+            assert!(sum(at(0.4, 0.0)) + 60 < sum(at(-0.4, 0.0)));
+            assert!(sum(at(0.8, 0.0)) > sum(at(0.0, 0.0)) + 120);
+        }
+        // Without an eye to be there is the mesh's own colour.
+        let own = look(None, &self::camera())(0.0, 0.0);
+        assert!(own[1] > 150 && own[0] < 110, "{own:?}");
     }
 
     fn camera() -> Camera {
@@ -1067,7 +1224,11 @@ mod tests {
 
     /// A sheet with a material for each of its two triangles.
     fn skinned(z: f32, paints: [(Option<V3>, f32); 2]) -> Solid {
-        let materials = paints.map(|(colour, opacity)| Paint { colour, opacity });
+        let materials = paints.map(|(colour, opacity)| Paint {
+            colour,
+            opacity,
+            eye: false,
+        });
         let skin = Skin {
             materials: materials.to_vec(),
             of: Arc::new(vec![0, 1]),
@@ -1172,6 +1333,7 @@ mod tests {
             triangles: Arc::new(vec![[0, 1, 2]]),
             colours: Arc::default(),
             skin: None,
+            eye: None,
         }]);
         solids.draw(&mut Image::new(16, 16), &camera());
     }

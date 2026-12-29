@@ -1866,6 +1866,13 @@ typedef struct ovrig_material_t {
      * its colour then. */
     bool has_colour;
     bool varies; /* may be another at another time */
+    /* An eye: a material that works an iris and a pupil out from their sizes
+     * and names no colour. Half of their widths and heights, on an eyeball of
+     * radius 1 that looks along +Z; a rig says where it is and what it does
+     * to the sizes in the mesh's eyeProjector and eyeDials primvars. */
+    bool is_eye;
+    float iris[2];
+    float pupil[2];
 } ovrig_material_t;
 
 /* A face of a mesh that no material is bound to. */

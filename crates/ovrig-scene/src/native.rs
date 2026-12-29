@@ -10,7 +10,7 @@ use ovrig_types::math::{self, Avars, RotationOrder};
 use ovrig_types::{
     AnimBlend, AnimLayer, AnimLayerEdit, ArcArm, ArcKind, Brush, BrushDistance, BrushSample,
     Change, ChangeKind, Channel, ChannelKind, ChannelType, CompositionArc, ControlFrame, CurveEdit,
-    CurveInfo, CurveSource, Deformer, Error, ExecKind, ExecOp, Extrapolation, FileLayer,
+    CurveInfo, CurveSource, Deformer, Error, ExecKind, ExecOp, Extrapolation, EyeShape, FileLayer,
     FiringShape, FrameState, GuideLine, Interp, Key, KeySide, LayerInfo, LayerText, Limb, Material,
     Matrix4, MeshHit, MeshMaterials, MeshTopology, MoverInfo, OperatorCaps, OperatorType, Opinion,
     OpinionKind, PathId, Picker, PickerButton, PickerButtonKind, PickerPanel, Pose, PoseGoal,
@@ -4281,6 +4281,9 @@ impl Scene for NativeScene {
             opacity: 1.0,
             has_colour: false,
             varies: false,
+            is_eye: false,
+            iris: [0.0; 2],
+            pupil: [0.0; 2],
         };
         let mut materials = vec![empty; 16];
         let mut faces = vec![0u32; 4096];
@@ -4315,6 +4318,10 @@ impl Scene for NativeScene {
                     opacity: raw.opacity,
                     opacity_from: PathId(raw.opacity_from),
                     varies: raw.varies,
+                    eye: raw.is_eye.then_some(EyeShape {
+                        iris: raw.iris,
+                        pupil: raw.pupil,
+                    }),
                 };
                 return MeshMaterials {
                     materials: materials.iter().map(material).collect(),

@@ -1380,6 +1380,7 @@ impl Viewport {
             if !shown {
                 self.renderer.publish_pose(pose)?;
             }
+            self.live.gaze(&pose.primvars);
             self.view.world.extend(pose.xforms.iter().copied());
             let steered = (self.framed_ahead.as_ref()).is_some_and(|ahead| *ahead != self.camera);
             if self.frame_first_pose && (steered || self.frame_all(scene)) {

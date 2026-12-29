@@ -757,6 +757,19 @@ pub struct Material {
     pub opacity_from: PathId,
     /// It may be another at another time.
     pub varies: bool,
+    /// The eye it paints, for a material that is one.
+    pub eye: Option<EyeShape>,
+}
+
+/// An iris and a pupil as an eye's material has them, before its rig says
+/// otherwise: half of their widths and heights on an eyeball of radius 1 that
+/// looks along +Z.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct EyeShape {
+    /// The iris's.
+    pub iris: [f32; 2],
+    /// The pupil's.
+    pub pupil: [f32; 2],
 }
 
 /// The materials of a mesh's faces (`ovrig_scene_mesh_materials`).

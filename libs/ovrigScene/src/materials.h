@@ -3,6 +3,7 @@
 #ifndef OVRIG_SCENE_MATERIALS_H
 #define OVRIG_SCENE_MATERIALS_H
 
+#include "pxr/base/gf/vec2f.h"
 #include "pxr/base/gf/vec3f.h"
 #include "pxr/usd/sdf/path.h"
 #include "pxr/usd/usd/prim.h"
@@ -27,6 +28,11 @@ struct MaterialLook {
     SdfPath opacityFrom;
     // Whether any of it may be another at another time.
     bool varies = false;
+    // An iris and a pupil in place of a colour: half their widths and
+    // heights on an eyeball of radius 1.
+    bool isEye = false;
+    GfVec2f iris{0.0f};
+    GfVec2f pupil{0.0f};
 };
 
 struct MeshMaterials {

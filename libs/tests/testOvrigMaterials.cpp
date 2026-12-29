@@ -178,10 +178,19 @@ Stage()
                      "", mdl, "outputs:mdl:surface");
     text += Material("mute", "float inputs:irisRadius = 0.5", "", mdl,
                      "outputs:mdl:surface");
+    text += Material("eye", "float inputs:irisRadius = 0.5\n"
+                            "float inputs:irisHeight = 0.8\n"
+                            "float inputs:pupilRadius = 0.2\n"
+                            "float inputs:pupilWidth = 0.5",
+                     "", mdl, "outputs:mdl:surface");
+    text += Material("wide", "float inputs:irisRadius = 0.5\n"
+                             "float inputs:pupilRadius.timeSamples = "
+                             "{1: 0.1, 11: 0.3}",
+                     "", mdl, "outputs:mdl:surface");
     text += "}\ndef Xform \"Set\"\n{\n";
     for (const char *const name :
          {"red", "plain", "clear", "cut", "coded", "moving", "read", "picture",
-          "public", "omni", "own", "mute"}) {
+          "public", "omni", "own", "mute", "eye", "wide"}) {
         text += Strip(name, Bind(name));
     }
     text += Strip("bare", "");
@@ -279,7 +288,15 @@ main(int argc, char **argv)
           "an MDL material's base colour goes by its name");
     Check(Near(colour("own"), {0.3f, 0.2f, 0.1f}),
           "or by what the name says");
-    Check(Near(colour("mute"), none), "one with no such input names none");
+    Check(Near(colour("mute"), none) && !scene.Of("/Set/mute").materials[0].is_eye,
+          "one with no such input names none");
+    const auto two = [](const float *v) { return std::vector<float>{v[0], v[1]}; };
+    got = scene.Of("/Set/eye");
+    Check(got.materials.size() == 1 && got.materials[0].is_eye &&
+              !got.materials[0].has_colour && !got.materials[0].varies &&
+              Near(two(got.materials[0].iris), {0.5f, 0.4f}) &&
+              Near(two(got.materials[0].pupil), {0.1f, 0.2f}),
+          "an eye's has the sizes of its iris and its pupil");
 
     got = scene.Of("/Set/parts");
     Check(got.materials.size() == 3 &&
@@ -309,6 +326,10 @@ main(int argc, char **argv)
     got = scene.Of("/Set/moving");
     Check(Near(got.Colour(), {0.5f, 0.5f, 0.5f}) && got.materials[0].varies,
           "one that is animated is read at the time and says it varies");
+    got = scene.Of("/Set/wide");
+    Check(Near(two(got.materials[0].pupil), {0.2f, 0.2f}) &&
+              got.materials[0].varies,
+          "a pupil that is animated too");
     uint32_t count = 0, faces = 0;
     Check(ovrig_scene_mesh_materials(scene.raw, scene.Id("/Set/nobody"),
                                      nullptr, 0, &count, nullptr, 0,

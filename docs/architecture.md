@@ -1351,9 +1351,19 @@ strength, collections, inheritance and the `preview` purpose. A
 input named as a base colour, made linear when it is authored in another colour
 space. A colour read from a texture is the texture's `fallback` for now. Where
 a material names no colour the mesh is in its `displayColor`, and without one in
-grey: the biped's eyes are, as `sbe_eye` works its colours out itself. An opacity
+grey. An opacity
 is drawn to the nearest quarter by leaving samples out, so nothing has to be
 sorted and a clear cornea hides nothing.
+
+An eye's shader works its picture out itself and names no colour, but an
+animator needs the gaze. A shader with an `irisRadius` and a `pupilRadius` is
+taken for one (`is_eye`), and the renderer paints a plain iris and pupil of those
+sizes in colours of its own (`raster::solid::Eye`). It works them out at each
+sample, from where that is in the eye's own space, so their edges are fine on a
+coarse mesh. Where that space is and what the rig does to the sizes come with
+each pose, in the `eyeProjector` and `eyeDials` primvars such a shader reads; an
+eye without a rig is on its mesh's own axes. The look is a stand-in and shares
+no code with `sbe_eye`, which has a licence of its own.
 
 The colours reach the renderer as a `Skin`: a few paints, and which of them each
 triangle has. It is read when a mesh is first drawn and again when an edit

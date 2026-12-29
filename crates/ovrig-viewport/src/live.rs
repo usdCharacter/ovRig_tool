@@ -21,11 +21,13 @@
 
 use crate::Posed;
 use ovrig_core::{Heat, Live, LivePoints, LiveValue, Session};
-use ovrig_render::{Paint, Renderer, Skin, Solid, ValueWrite};
+use ovrig_render::{Eye, Paint, Renderer, Skin, Solid, ValueWrite};
 use ovrig_scene::Scene;
 use ovrig_types::math::{self, Vec3};
-use ovrig_types::{Change, ChangeKind, Material, Matrix4, PathId, PosePacket, Result, IDENTITY};
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use ovrig_types::{
+    Change, ChangeKind, EyeShape, Material, Matrix4, PathId, PosePacket, Primvar, Result, IDENTITY,
+};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 /// A drawn mesh as a renderer without a stage has it.
@@ -57,6 +59,42 @@ pub(crate) struct LiveScene {
     looked: f64,
     /// Whether they were last handed over in their materials' colours.
     materials: bool,
+    /// What the rigs last said of the eyes on their meshes.
+    gazes: HashMap<PathId, Gaze>,
+}
+
+/// Where a rig has an eye, and what it does to it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Gaze {
+    /// The eye's own space in the world: `eyeProjector`, zero for a rig that
+    /// has none, which leaves the eye to the mesh's own place.
+    world: [f32; 16],
+    /// `eyeDials`, eight of them, 0 for as the material is: the pupil's width
+    /// and height, the iris's, where the pupil is in the iris, and the size
+    /// of the pupil and of the iris.
+    dials: [f32; 8],
+}
+
+impl Gaze {
+    /// The eye a mesh placed at `mesh` is drawn as.
+    fn eye(&self, shape: &EyeShape, mesh: &Matrix4) -> Option<Eye> {
+        let rigged = self.world[..3].iter().any(|v| *v != 0.0);
+        let world: Matrix4 = match rigged {
+            true => self.world.map(f64::from),
+            false => *mesh,
+        };
+        let back = math::inverse(&world)?;
+        let [pw, ph, iw, ih, px, py, pupil, iris] = self.dials;
+        let sized = |size: [f32; 2], by: [f32; 2], all: f32| {
+            [0, 1].map(|k| size[k] * (1.0 + by[k]) * (1.0 + all))
+        };
+        Some(Eye {
+            from_world: [0, 1, 2].map(|k| [0, 4, 8, 12].map(|row| back[row + k] as f32)),
+            iris: sized(shape.iris, [iw, ih], iris),
+            pupil: sized(shape.pupil, [pw, ph], pupil),
+            pupil_at: [px, py],
+        })
+    }
 }
 
 /// What an edit of a property does to what is drawn.
@@ -582,6 +620,29 @@ impl LiveScene {
         self.hand_over(session, renderer)
     }
 
+    /// Notes what a pose says of the eyes. Returns whether that is news.
+    pub(crate) fn gaze(&mut self, primvars: &[Primvar]) -> bool {
+        let mut other = false;
+        for primvar in primvars {
+            let gaze = match primvar.name.as_str() {
+                "eyeProjector" | "eyeDials" => self.gazes.entry(primvar.prim).or_default(),
+                _ => continue,
+            };
+            let before = *gaze;
+            match (primvar.name.as_str(), &primvar.values[..]) {
+                ("eyeProjector", values) if values.len() == 16 => {
+                    gaze.world.copy_from_slice(values);
+                }
+                ("eyeDials", [first @ .., _, _, _, _, _, _, _, _]) if first.len() == 8 => {
+                    gaze.dials.copy_from_slice(first);
+                }
+                _ => {}
+            }
+            other |= *gaze != before;
+        }
+        other
+    }
+
     /// Moves the kept meshes to a pose the scene made while it is still
     /// away, for a renderer that is handed them.
     pub(crate) fn posed(
@@ -593,7 +654,7 @@ impl LiveScene {
         if !renderer.takes_solids() {
             return Ok(());
         }
-        let mut other = false;
+        let mut other = self.gaze(&pose.primvars);
         for kept in &mut self.kept {
             let world = pose.xforms.iter().find(|(id, _)| *id == kept.mesh);
             let world = world.map_or(kept.world, |(_, world)| *world);
@@ -652,6 +713,11 @@ impl LiveScene {
                 }
                 if let Some(skin) = &mut solid.skin {
                     hold(skin, &kept.materials, &live.values);
+                    let shape = kept.materials.iter().find_map(|m| m.eye);
+                    let gaze = self.gazes.get(&kept.mesh).copied().unwrap_or_default();
+                    let world = live.worlds.iter().find(|(m, _)| *m == kept.mesh);
+                    let world = world.map_or(&kept.world, |(_, world)| world);
+                    solid.eye = shape.and_then(|shape| gaze.eye(&shape, world));
                 }
                 solid
             })
@@ -716,6 +782,7 @@ impl LiveScene {
                     triangles,
                     colours: Arc::new(colours),
                     skin,
+                    eye: None,
                 },
                 world: scene.prim_world(mesh, &[]).unwrap_or(IDENTITY),
                 materials,
@@ -749,6 +816,7 @@ fn skin(
     let paints = bound.materials.iter().map(|material| Paint {
         colour: material.colour,
         opacity: material.opacity,
+        eye: material.eye.is_some(),
     });
     let materials: Vec<Paint> = paints.collect();
     let old = old.and_then(|kept| kept.solid.skin.as_ref());
@@ -1291,6 +1359,7 @@ mod tests {
             opacity,
             opacity_from: PathId::INVALID,
             varies: false,
+            eye: None,
         };
         scene.bind_materials(
             mesh,
@@ -1362,6 +1431,76 @@ mod tests {
     }
 
     #[test]
+    fn an_eye_looks_where_its_rig_says_and_nothing_is_read_again_for_it() {
+        let (mut scene, mesh, _, _) = scene();
+        let shape = EyeShape {
+            iris: [0.5, 0.4],
+            pupil: [0.2, 0.2],
+        };
+        let material = Material {
+            prim: PathId::INVALID,
+            colour: None,
+            colour_from: PathId::INVALID,
+            opacity: 1.0,
+            opacity_from: PathId::INVALID,
+            varies: false,
+            eye: Some(shape),
+        };
+        scene.bind_materials(
+            mesh,
+            MeshMaterials {
+                materials: vec![material],
+                faces: Vec::new(),
+            },
+        );
+        let mut session = Session::new(scene.time_range());
+        let mut live = LiveScene::default();
+        let mut bound = HashSet::new();
+        let mut null = NullRenderer::new(8, 8);
+        let none = Posed::new();
+        let eye = |null: &NullRenderer| null.solids.meshes().find_map(|solid| solid.eye);
+        live.update(&mut scene, &session, &mut null, &mut bound, &none, true);
+        let own = eye(&null).expect("without a rig it is on the mesh as that is placed");
+        assert_eq!((own.iris, own.pupil), (shape.iris, shape.pupil));
+        scene.bind_materials(mesh, MeshMaterials::default());
+
+        // The scene is away and sends a pose: twice the size, 3 to the right.
+        let primvar = |name: &str, values: Vec<f32>| Primvar {
+            prim: mesh,
+            name: name.into(),
+            components: 4,
+            values,
+        };
+        let mut frame = vec![0.0f32; 16];
+        (frame[0], frame[5], frame[10], frame[15]) = (2.0, 2.0, 2.0, 1.0);
+        frame[12] = 3.0;
+        let mut dials = vec![0.0f32; 16];
+        (dials[3], dials[4], dials[6]) = (1.0, 0.1, 0.5);
+        let pose = PosePacket {
+            primvars: vec![
+                primvar("eyeProjector", frame),
+                primvar("eyeDials", dials),
+                primvar("other", vec![1.0; 16]),
+            ],
+            ..PosePacket::default()
+        };
+        live.posed(&pose, &session, &mut null).unwrap();
+        let turned = eye(&null).unwrap();
+        assert_eq!(turned.from_world[0], [0.5, 0.0, 0.0, -1.5]);
+        assert_eq!(turned.iris, [0.5, 0.8], "a dial is a share on top");
+        assert_eq!(turned.pupil, [0.2 * 1.5; 2]);
+        assert_eq!(turned.pupil_at, [0.1, 0.0]);
+        assert!(!live.gaze(&pose.primvars), "the same again is no news");
+        live.update(&mut scene, &session, &mut null, &mut bound, &none, true);
+        assert_eq!(eye(&null), Some(turned));
+
+        // The switch takes it away with the rest.
+        session.materials = false;
+        live.still(&session, &mut null).unwrap();
+        assert_eq!(eye(&null), None);
+    }
+
+    #[test]
     fn a_material_that_varies_is_read_again_at_another_time() {
         let (mut scene, mesh, _, _) = scene();
         let colour = "/Looks/Red/Surface.inputs:diffuseColor";
@@ -1377,6 +1516,7 @@ mod tests {
                 opacity: 1.0,
                 opacity_from: PathId::INVALID,
                 varies,
+                eye: None,
             };
             let bind = |scene: &mut NullScene, material| {
                 let materials = MeshMaterials {

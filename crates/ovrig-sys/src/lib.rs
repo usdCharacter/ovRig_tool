@@ -1354,6 +1354,9 @@ pub struct ovrig_material_t {
     pub opacity: f32,
     pub has_colour: bool,
     pub varies: bool,
+    pub is_eye: bool,
+    pub iris: [f32; 2],
+    pub pupil: [f32; 2],
 }
 
 /// `ovrig_subset_op_t`.
