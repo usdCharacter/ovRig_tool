@@ -40,6 +40,11 @@ OVRIG_API void ovrig_scene_close(ovrig_scene_t *scene);
 OVRIG_API ovrig_status_t ovrig_scene_ready_edits(ovrig_scene_t *scene);
 /* Message of the last failed call on this thread; valid until the next call. */
 OVRIG_API ovrig_str_t ovrig_scene_last_error(void);
+/* Ends the process with this exit code once the C streams are written out, and
+ * does not return. For a program that has put away all it had: nothing that a
+ * library would do at exit is done. OpenUSD's frees layers then, on threads
+ * that Windows has ended by that time, and now and then waits for ever. */
+OVRIG_API void ovrig_scene_end_process(int32_t code);
 
 /* ---- Path table -------------------------------------------------------- */
 

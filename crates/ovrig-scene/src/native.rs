@@ -33,6 +33,12 @@ fn last_error(context: &str) -> String {
     format!("{context}: {message}")
 }
 
+/// `ovrig_scene_end_process`.
+pub fn end_process(code: u8) {
+    // SAFETY: takes a number, and does not return to anything that is gone.
+    unsafe { sys::ovrig_scene_end_process(code.into()) }
+}
+
 fn check(raw: i32, context: &str) -> Result<()> {
     match Status::from_raw(raw) {
         Status::Ok => Ok(()),

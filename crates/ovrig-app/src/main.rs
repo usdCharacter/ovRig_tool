@@ -11,6 +11,19 @@ use std::process::ExitCode;
 const USAGE: &str = "usage: ovrig [--layer FILE] [--backend null|ovrtx|metal] [--size WxH] [--workspace ID] [--present gpu|d3d12|vulkan|cpu] [--no-vsync] [--window-frames N] [--check-present] [--script FILE] [--ui-scale N] [--headless] [--frames N] [--save FILE.ppm]";
 
 fn main() -> ExitCode {
+    let code = run();
+    // What is left is for the libraries to do at exit, and OpenUSD's can wait
+    // for ever then. All of the app's own is put away by now.
+    #[cfg(feature = "native-scene")]
+    {
+        let _ = std::io::Write::flush(&mut std::io::stdout());
+        ovrig_scene::end_process(code);
+    }
+    ExitCode::from(code)
+}
+
+/// Runs the app and puts it away. Returns the exit code.
+fn run() -> u8 {
     let began = std::time::Instant::now();
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     let mut headless = !cfg!(feature = "window");
@@ -28,7 +41,7 @@ fn main() -> ExitCode {
             }
             None => {
                 eprintln!("ovrig: --frames needs a count\n{USAGE}");
-                return ExitCode::from(2);
+                return 2;
             }
         }
     }
@@ -42,7 +55,7 @@ fn main() -> ExitCode {
             }
             None => {
                 eprintln!("ovrig: --save needs a file\n{USAGE}");
-                return ExitCode::from(2);
+                return 2;
             }
         }
     }
@@ -50,7 +63,7 @@ fn main() -> ExitCode {
         Ok(options) => options,
         Err(message) => {
             eprintln!("ovrig: {message}\n{USAGE}");
-            return ExitCode::from(2);
+            return 2;
         }
     };
     let app = if headless {
@@ -62,7 +75,7 @@ fn main() -> ExitCode {
         Ok(app) => app,
         Err(error) => {
             eprintln!("ovrig: {error}");
-            return ExitCode::FAILURE;
+            return 1;
         }
     };
     if let Some(note) = &app.renderer_note {
@@ -75,10 +88,10 @@ fn main() -> ExitCode {
     }
 }
 
-fn run_headless(mut app: App, frames: u32, save: Option<&str>) -> ExitCode {
+fn run_headless(mut app: App, frames: u32, save: Option<&str>) -> u8 {
     if let Err(error) = app.run_headless(frames) {
         eprintln!("ovrig: {error}");
-        return ExitCode::FAILURE;
+        return 1;
     }
     if let Some(path) = save {
         let mut window = Image::default();
@@ -88,7 +101,7 @@ fn run_headless(mut app: App, frames: u32, save: Option<&str>) -> ExitCode {
             .and_then(|()| write_ppm(&window, path).map_err(|error| error.to_string()));
         if let Err(error) = written {
             eprintln!("ovrig: saving {path}: {error}");
-            return ExitCode::FAILURE;
+            return 1;
         }
     }
     println!(
@@ -99,21 +112,21 @@ fn run_headless(mut app: App, frames: u32, save: Option<&str>) -> ExitCode {
         app.viewport.renderer().published_generation(),
         app.session.time()
     );
-    ExitCode::SUCCESS
+    0
 }
 
 #[cfg(feature = "window")]
-fn run_window(app: App, options: &Options, began: std::time::Instant) -> ExitCode {
+fn run_window(app: App, options: &Options, began: std::time::Instant) -> u8 {
     match ovrig_app::shell::run(app, options, began) {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(()) => 0,
         Err(error) => {
             eprintln!("ovrig: {error}");
-            ExitCode::FAILURE
+            1
         }
     }
 }
 
 #[cfg(not(feature = "window"))]
-fn run_window(_app: App, _options: &Options, _began: std::time::Instant) -> ExitCode {
+fn run_window(_app: App, _options: &Options, _began: std::time::Instant) -> u8 {
     unreachable!("without the window feature the binary always runs headless")
 }

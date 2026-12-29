@@ -2519,6 +2519,7 @@ extern "C" {
     ) -> ovrig_status_t;
     pub fn ovrig_scene_close(scene: *mut ovrig_scene_t);
     pub fn ovrig_scene_last_error() -> ovrig_str_t;
+    pub fn ovrig_scene_end_process(code: i32);
     pub fn ovrig_scene_path_id(
         scene: *mut ovrig_scene_t,
         path: ovrig_str_t,

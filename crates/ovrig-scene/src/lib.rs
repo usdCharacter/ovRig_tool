@@ -37,7 +37,7 @@ mod recall;
 mod sampled;
 mod sculpt;
 #[cfg(feature = "native")]
-pub use native::NativeScene;
+pub use native::{end_process, NativeScene};
 pub use nothing::Nothing;
 pub use recall::{Away, Left, Memo, Recording};
 pub use sculpt::{InHand, Sculpt};
