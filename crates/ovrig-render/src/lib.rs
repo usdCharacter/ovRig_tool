@@ -27,13 +27,29 @@ pub use native::NativeRenderer;
 /// The system clipboard's text, for a tool's text editor. Tools reach the
 /// window system through this crate.
 pub mod clipboard {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    static AWAY: AtomicBool = AtomicBool::new(false);
+
+    /// From here on nothing of this program reads the clipboard or writes to
+    /// it: a script leaves what the user has copied alone.
+    pub fn keep_away() {
+        AWAY.store(true, Ordering::Relaxed);
+    }
+
     /// The text on the clipboard, when it holds some.
     pub fn read() -> Option<String> {
+        if AWAY.load(Ordering::Relaxed) {
+            return None;
+        }
         ovrig_sys::clipboard::read()
     }
 
     /// Puts text on the clipboard. Returns whether it is there.
     pub fn write(text: &str) -> bool {
+        if AWAY.load(Ordering::Relaxed) {
+            return false;
+        }
         ovrig_sys::clipboard::write(text)
     }
 }

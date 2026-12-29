@@ -2936,6 +2936,9 @@ pub fn run(app: App, options: &Options, began: Instant) -> Result<(), String> {
     };
     let mut app = app;
     app.system_clipboard = script.is_none();
+    if script.is_some() {
+        ovrig_render::clipboard::keep_away();
+    }
     let mut builder = EventLoop::builder();
     // The menu winit makes has a Quit that ends the program there and then,
     // whatever is unsaved. Without it Cmd+Q is a key like any other.
