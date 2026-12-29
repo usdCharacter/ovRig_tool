@@ -655,12 +655,17 @@ impl App {
     /// Whether to have the rigs prepared for the workers that warm frames.
     /// The scene is away for that as long as for an edit, so it is left until
     /// the hand has been still a while and has no brush, whose every stroke
-    /// makes it due again; playback needs the frames now.
+    /// makes it due again; playback needs the frames now. Where rigs are worked
+    /// on, only playback does: each edit there is of the rig's program, which
+    /// takes a second or more to copy for the workers, and the next press would
+    /// wait for that.
     fn warms(&self) -> bool {
         self.scene.warm_due()
             && !self.recognizer.pressed()
             && (self.session.playing
-                || self.is_still() && self.host.brushes(&self.session).is_none())
+                || self.is_still()
+                    && !self.session.workspace.starts_with("rig.")
+                    && self.host.brushes(&self.session).is_none())
     }
 
     /// Whether the pointer and the keys have been still for a while.
