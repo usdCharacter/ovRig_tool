@@ -538,12 +538,14 @@ fn frames_without_a_window_end_with_edits_unsaved() {
 /// neither Save nor Cancel may lose it, however long the answer takes.
 mod held_behind_the_question {
     use super::*;
+    use ovrig_tools::avar;
     use ovrig_types::{math, Vec2};
 
     #[derive(Clone, Copy, Debug, PartialEq)]
     enum Work {
         Stroke,
         Gizmo,
+        Avar,
     }
 
     /// Save, Discard and Cancel, late and at once.
@@ -602,7 +604,7 @@ mod held_behind_the_question {
         mouse(app, PointerPhase::Up, (from.x + 24.0, from.y), false);
     }
 
-    /// The value the drag of the gizmo changes.
+    /// The value the drags of a gizmo and of an avar's row change.
     fn tx(app: &mut App) -> f64 {
         let tx = app.scene.path_id("/Rig/Arm_L/hand_ctl.avars:tx").unwrap();
         app.scene.attribute_value(tx).map_or(0.0, |v| v[0])
@@ -615,7 +617,26 @@ mod held_behind_the_question {
         let hand = app.scene.path_id("/Rig/Arm_L/hand_ctl").unwrap();
         let world = app.scene.control_frame(hand).unwrap().world;
         let centre = app.viewport.view().project(math::translation(&world));
-        let at = centre.unwrap();
+        let mut at = centre.unwrap();
+        if work == Work::Avar {
+            // The bar of tx, the first row of the panel by the control.
+            let rows = app.scene.channels(hand).len();
+            let own = avar::panel_rect(app.viewport.rect, None, rows);
+            let panels = app.viewport.claims.iter();
+            let panels = panels.filter(|panel| (panel.height() - own.height()).abs() < 1.0);
+            let bars = panels.flat_map(|panel| {
+                let x = panel.min.x + 0.8 * panel.width();
+                let downs = (0..panel.height() as u32).map(move |y| (x, panel.min.y + y as f32));
+                downs.filter_map(|(x, y)| {
+                    let at = Vec2::new(x, y + 6.0);
+                    (avar::hit(*panel, rows, at) == Some(avar::Hit::Row(0))).then_some(at)
+                })
+            });
+            at = bars
+                .into_iter()
+                .next()
+                .unwrap_or_else(|| panic!("nowhere {own:?} {:?}", app.viewport.claims));
+        }
         let before = tx(&mut app);
         drag(&mut app, at);
         frame(&mut app);
@@ -640,7 +661,7 @@ mod held_behind_the_question {
                 1
             }
             Some(at) => {
-                app.lag = SLOW;
+                app.lag = 5 * SLOW;
                 // Of another control, for the hand's gizmo to stay.
                 let other = app.scene.path_id("/Rig/Root_ctl.avars:tx").unwrap();
                 leave(&mut app, other, 0.5);
@@ -710,6 +731,13 @@ mod held_behind_the_question {
     fn a_gizmo_drag_held_while_the_app_is_busy_outlives_the_question() {
         for (answer, late) in CASES {
             kept(Work::Gizmo, answer, late);
+        }
+    }
+
+    #[test]
+    fn an_avar_edit_held_while_the_app_is_busy_outlives_the_question() {
+        for (answer, late) in CASES {
+            kept(Work::Avar, answer, late);
         }
     }
 
