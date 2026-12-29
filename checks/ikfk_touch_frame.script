@@ -1,0 +1,39 @@
+# Touching the other half of a limb holds no frame up: the switch lands
+# away from the thread that draws, and a drag begun at once loses nothing.
+#
+#   ovrig --layer extern/usdRig/examples/biped/Biped_stack.usda --size 1600x900 \
+#         --no-vsync --script checks/ikfk_touch_frame.script
+#
+# The right leg opens in IK. A touch on its lower leg, an FK control, gives
+# 23 avars their first value, and the rig takes some 300 ms over the pose
+# that follows. `live on` plays on while that is away, as a hand does: no
+# frame of the touch and of the drag straight after it may take longer than
+# a tenth of a second (it was over 400 ms). The drag is held until the limb
+# is back and then made; an undo takes back the drag, the next the switch.
+
+wait 30
+workspace animate
+wait 30
+expect value R_Leg avars:ikfk 1
+keep R_Foot
+live on
+lap
+click 0.49 0.62
+drag 0.49 0.62 0.52 0.66 20
+lap touch_then_drag
+expect worst 100
+until scene settled
+live off
+wait 10
+expect value R_Leg avars:ikfk 0
+expect moved R_Foot 10
+tap view undo
+until scene settled
+wait 10
+expect value R_Leg avars:ikfk 0
+expect same R_Foot 0.01
+tap view undo
+until scene settled
+wait 10
+expect value R_Leg avars:ikfk 1
+keep R_Foot

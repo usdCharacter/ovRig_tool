@@ -688,6 +688,7 @@ mod tests {
             .on_gesture(&mut ctx(&mut r), &tap(hand_at, Modifiers::default()))
             .unwrap());
         assert_eq!(r.session.selection.items(), [r.hand]);
+        ovrig_scene::land_here(&mut r.scene, &mut r.session).unwrap();
         assert!(crate::ikfk::is_ik(&r.scene, &limb));
         assert_eq!(r.session.history.undo(), Some("Switch ik to IK"));
         // Taking a control out of the selection switches nothing.
