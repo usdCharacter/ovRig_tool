@@ -463,6 +463,23 @@ struct Change {
     std::vector<double> elementsBefore;
     std::vector<double> elementsAfter;
 
+    // Has it be of another layer, which holds the same.
+    void MoveTo(const SdfLayerHandle &to)
+    {
+        if (layer) {
+            layer = to;
+        }
+        if (field.layer) {
+            field.layer = to;
+        }
+        for (Field &f : fields) {
+            f.at.layer = to;
+        }
+        for (Change &spec : specs) {
+            spec.MoveTo(to);
+        }
+    }
+
     // Whether the operation got as far as naming what it changes.
     bool Began() const
     {
@@ -1144,6 +1161,8 @@ struct ovrig_scene : public TfWeakBase {
         SdfPath rig;
         SdfPathVector samples;
         rigExec::RigExecSculptPose pose;
+        // What a mesh in hand in this pose has of it.
+        std::weak_ptr<const ovrig::SculptPose> inHand;
     };
     // Of the rig last sculpted: one is as large as the rig itself.
     std::shared_ptr<ovrig::RigSession> rigSession;
@@ -1154,6 +1173,8 @@ struct ovrig_scene : public TfWeakBase {
     VtVec3fArray shapeBase;
     uint64_t shapeBaseId = 0, shapeBaseEdits = 0;
     std::map<uint64_t, StrokePose> strokePoses;
+    // The stroke the last run was refused for.
+    int64_t runRefused = -1;
     uint64_t strokePoseCount = 0;
     // How often the stage has changed, for the private stages over it.
     std::shared_ptr<std::atomic<uint64_t>> stageEdits =
@@ -3008,6 +3029,9 @@ struct ovrig_edit {
     ovrig_scene *scene = nullptr;
     std::string label;
     std::vector<PendingOp> ops;
+    // The labels of a run of strokes, of which the last so many are undone.
+    std::vector<std::string> run;
+    size_t undone = 0;
 };
 
 namespace {
@@ -4336,12 +4360,10 @@ EditOffsets(ovrig_scene &scene, const SdfLayerHandle &layer,
     return status;
 }
 
-// Lands a stroke on blend shapes: what the samples need for the points to
-// move by what the stroke moved them, in the pose it was made in, or what it
-// did to the offsets of each.
+// Puts samples in the pose a stroke on them was made in.
 ovrig_status_t
-ApplyShapeStroke(ovrig_scene &scene, const PendingOp &op,
-                 const SdfLayerHandle &layer, Change *out)
+StandForStroke(ovrig_scene &scene, const PendingOp &op,
+               std::shared_ptr<ovrig::PosedSample> *out)
 {
     const auto known = scene.strokePoses.find(op.pose);
     if (known == scene.strokePoses.end() ||
@@ -4364,6 +4386,53 @@ ApplyShapeStroke(ovrig_scene &scene, const PendingOp &op,
         return Fail(OVRIG_INVALID_ARGUMENT,
                     "edit: " + op.path.GetString() +
                         " has other points than the stroke was made on");
+    }
+    *out = std::move(sample);
+    return OVRIG_OK;
+}
+
+// How far a stroke moved each point; `*skipped` counts what is no number.
+rigExec::RigExecPointOffsets
+MovesOf(const PendingOp &op, uint32_t *skipped)
+{
+    return ovrig::StrokeMoves(op.points.data(), op.strokeBefore.data(),
+                              op.values.data(), op.points.size(), skipped);
+}
+
+// The offsets that move the points of the pose so, or why there are none.
+ovrig_status_t
+FindOffsets(ovrig::PosedSample &sample,
+            const rigExec::RigExecPointOffsets &moves,
+            rigExec::RigExecPosedResidual *found)
+{
+    try {
+        *found = sample.Refine(moves);
+    } catch (const std::exception &error) {
+        *found = {};
+        found->reason = error.what();
+    }
+    if (!found->ok) {
+        return Fail(OVRIG_UNAVAILABLE,
+                    "edit: the shape cannot take the stroke: " +
+                        found->reason);
+    }
+    if (found->offsets.indices.empty()) {
+        return Fail(OVRIG_INVALID_ARGUMENT,
+                    "edit: no offset of the shape moves these points");
+    }
+    return OVRIG_OK;
+}
+
+// Lands a stroke on blend shapes: what the samples need for the points to
+// move by what the stroke moved them, in the pose it was made in, or what it
+// did to the offsets of each.
+ovrig_status_t
+ApplyShapeStroke(ovrig_scene &scene, const PendingOp &op,
+                 const SdfLayerHandle &layer, Change *out)
+{
+    std::shared_ptr<ovrig::PosedSample> sample;
+    if (const ovrig_status_t s = StandForStroke(scene, op, &sample)) {
+        return s;
     }
     ovrig_sculpt_result_t &result = scene.sculptResult;
     const SdfPathVector taken = sample->Taken();
@@ -4407,34 +4476,10 @@ ApplyShapeStroke(ovrig_scene &scene, const PendingOp &op,
         result.touched = uint32_t(touched.size());
         return add(to, by);
     }
-    rigExec::RigExecPointOffsets moves;
-    for (size_t i = 0; i < op.points.size(); ++i) {
-        GfVec3f by;
-        for (int k = 0; k < 3; ++k) {
-            by[k] = float(op.values[3 * i + size_t(k)] -
-                          double(op.strokeBefore[3 * i + size_t(k)]));
-        }
-        if (!std::isfinite(by[0]) || !std::isfinite(by[1]) ||
-            !std::isfinite(by[2])) {
-            ++result.skipped;
-            continue;
-        }
-        moves.indices.push_back(int(op.points[i]));
-        moves.offsets.push_back(by);
-    }
     rigExec::RigExecPosedResidual found;
-    try {
-        found = sample->Refine(moves);
-    } catch (const std::exception &error) {
-        found.reason = error.what();
-    }
-    if (!found.ok) {
-        return Fail(OVRIG_UNAVAILABLE,
-                    "edit: the shape cannot take the stroke: " + found.reason);
-    }
-    if (found.offsets.indices.empty()) {
-        return Fail(OVRIG_INVALID_ARGUMENT,
-                    "edit: no offset of the shape moves these points");
+    if (const ovrig_status_t s = FindOffsets(
+            *sample, MovesOf(op, &result.skipped), &found)) {
+        return s;
     }
     result.touched = uint32_t(found.offsets.indices.size());
     result.max_error = found.maxError;
@@ -4444,6 +4489,125 @@ ApplyShapeStroke(ovrig_scene &scene, const PendingOp &op,
     return add(taken, std::vector<rigExec::RigExecShapeDeltas>(
                           taken.size(), {std::move(found.offsets.indices),
                                          std::move(found.offsets.offsets)}));
+}
+
+// The strokes of a run, each as the change it makes to the one before, with
+// none of them written yet. They are worked out over a private stage, or
+// where there can be none on the stage itself; `write` then writes those that
+// are not undone.
+ovrig_status_t
+ApplyRun(ovrig_scene &scene, const std::vector<PendingOp> &ops, size_t undone,
+         std::vector<Change> *out)
+{
+    const SdfLayerHandle layer = scene.stage->GetEditTarget().GetLayer();
+    if (!layer) {
+        return Fail(OVRIG_ERROR, "edit: no edit target layer");
+    }
+    std::shared_ptr<ovrig::PosedSample> sample;
+    if (const ovrig_status_t s = StandForStroke(scene, ops.front(), &sample)) {
+        return s;
+    }
+    const SdfPathVector taken = sample->Taken();
+    ovrig_sculpt_result_t &result = scene.sculptResult;
+    for (size_t n = 0; n < ops.size(); ++n) {
+        bool known = false;
+        std::string why;
+        if (!sample->Carry(n, MovesOf(ops[n], &result.skipped), &known,
+                           &why)) {
+            scene.runRefused = int64_t(n);
+            return Fail(OVRIG_UNAVAILABLE, "edit: " + why);
+        }
+        if (n + undone + 1 == ops.size()) {
+            // This is what the stage comes to have.
+            const ovrig::PosedSample::RunStroke &last = sample->Carried(n);
+            result.max_error = last.found.maxError;
+            result.spill = last.found.spill;
+            scene.sculptUnreached.assign(last.found.unreached.begin(),
+                                         last.found.unreached.end());
+        }
+        result.touched =
+            uint32_t(std::max(size_t(result.touched), ops[n].points.size()));
+    }
+    // Every state is authored where nobody looks, the way each stroke would
+    // be, and the stage is given the one it is to have.
+    std::vector<Change> changes(ops.size());
+    std::string refused;
+    size_t at = 0;
+    rigExec::RigExecOneEdit once(scene.stage);
+    const UsdStagePtr stage = once.GetStage();
+    const bool beside = stage != UsdStagePtr(scene.stage);
+    const SdfLayerHandle on = stage->GetEditTarget().GetLayer();
+    SdfPathVector owners;
+    for (const SdfPath &one : taken) {
+        const SdfPath owner = ovrig::ShapeOwner(scene.stage, one);
+        const SdfPath spec = scene.stage->GetEditTarget().MapToSpecPath(owner);
+        if (!owner.IsEmpty() &&
+            std::find(owners.begin(), owners.end(), spec) == owners.end()) {
+            owners.push_back(spec);
+        }
+    }
+    const auto unwind = [&](size_t down) {
+        while (at > down) {
+            changes[--at].Undo();
+        }
+    };
+    for (size_t n = 0; n < ops.size(); ++n) {
+        const rigExec::RigExecPointOffsets &by = sample->Carried(n).adds;
+        const ovrig_status_t status =
+            AuthorValues(on, owners, &changes[n], [&]() {
+                for (const rigExec::RigExecShapeEdit &one :
+                     rigExec::RigExecAddShapeDeltas(
+                         stage, taken,
+                         std::vector<rigExec::RigExecShapeDeltas>(
+                             taken.size(), {by.indices, by.offsets}))) {
+                    if (!one.IsDone() && refused.empty()) {
+                        refused = one.reason;
+                    }
+                }
+            });
+        if (status != OVRIG_OK || !refused.empty()) {
+            const std::string message =
+                refused.empty() ? tLastError : "edit: " + refused;
+            if (status == OVRIG_OK) {
+                ++at;
+            }
+            if (!beside) {
+                unwind(0);
+            }
+            scene.runRefused = int64_t(n);
+            return Fail(status != OVRIG_OK ? status : OVRIG_INVALID_ARGUMENT,
+                        message);
+        }
+        ++at;
+    }
+    if (!beside) {
+        unwind(ops.size() - undone);
+    } else {
+        for (Change &change : changes) {
+            change.MoveTo(layer);
+        }
+        // The pose without the shapes in hand is as it was.
+        bool based = scene.sculptPose &&
+                     scene.shapeBaseEdits == *scene.stageEdits;
+        if (based) {
+            const SdfPathVector &hand = scene.sculptPose->sample->Samples();
+            for (const SdfPath &one : taken) {
+                based = based &&
+                        std::find(hand.begin(), hand.end(), one) != hand.end();
+            }
+        }
+        {
+            const SdfChangeBlock block;
+            for (size_t n = 0; n + undone < ops.size(); ++n) {
+                changes[n].Redo();
+            }
+        }
+        if (based) {
+            scene.shapeBaseEdits = *scene.stageEdits;
+        }
+    }
+    *out = std::move(changes);
+    return OVRIG_OK;
 }
 
 // Offsets given to samples, scaled, or the smallest dropped.
@@ -10129,13 +10293,17 @@ PoseOf(ovrig_scene &scene, const Rig &rig, const SdfPathVector &samples)
     if (!scene.sculptPose || scene.sculptPose->sample != scene.posedSample ||
         !SameValues(scene, scene.sculptPose->pose, pose)) {
         const uint64_t id = ++scene.strokePoseCount;
-        scene.strokePoses[id] = {rig.path, samples, pose};
-        // More than are ever on their way at once.
-        if (scene.strokePoses.size() > 64) {
-            scene.strokePoses.erase(scene.strokePoses.begin());
-        }
         scene.sculptPose = std::make_shared<const ovrig::SculptPose>(
             ovrig::SculptPose{scene.posedSample, pose, id});
+        scene.strokePoses[id] = {rig.path, samples, pose, scene.sculptPose};
+        // More than are ever on their way at once. A mesh in hand may have
+        // strokes in its pose for as long as it is held.
+        size_t spare = scene.strokePoses.size();
+        for (auto it = scene.strokePoses.begin();
+             spare > 64 && it != scene.strokePoses.end(); --spare) {
+            it = it->second.inHand.expired() ? scene.strokePoses.erase(it)
+                                             : std::next(it);
+        }
     }
     return scene.sculptPose;
 }
@@ -11215,6 +11383,47 @@ try {
         return Fail(OVRIG_INVALID_ARGUMENT, std::string(call) + ": no offsets");
     }
     edit->ops.push_back(std::move(op));
+    return OVRIG_OK;
+}
+OVRIG_GUARD
+
+ovrig_status_t
+ovrig_edit_run(ovrig_edit_t *edit, const ovrig_str_t *labels, uint32_t count,
+               uint32_t undone)
+try {
+    if (!edit || !labels || !count || undone > count ||
+        edit->ops.size() != count) {
+        return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_edit_run: no such run");
+    }
+    const PendingOp &first = edit->ops.front();
+    for (const PendingOp &op : edit->ops) {
+        if (op.kind != PendingOp::Sculpt || op.sculpt != OVRIG_SCULPT_SHAPE ||
+            op.path != first.path || op.targets != first.targets ||
+            op.pose != first.pose || op.pointCount != first.pointCount ||
+            !op.many.empty()) {
+            return Fail(OVRIG_INVALID_ARGUMENT,
+                        "ovrig_edit_run: not strokes on one shape in one pose");
+        }
+    }
+    for (uint32_t i = 0; i < count; ++i) {
+        edit->run.push_back(Text(labels[i]));
+    }
+    edit->undone = undone;
+    return OVRIG_OK;
+}
+OVRIG_GUARD
+
+ovrig_status_t
+ovrig_scene_run_refused(ovrig_scene_t *scene, uint32_t *out_stroke)
+try {
+    if (!scene || !out_stroke) {
+        return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_scene_run_refused: null");
+    }
+    if (scene->runRefused < 0) {
+        return Fail(OVRIG_NOT_FOUND,
+                    "ovrig_scene_run_refused: no stroke was refused");
+    }
+    *out_stroke = uint32_t(scene->runRefused);
     return OVRIG_OK;
 }
 OVRIG_GUARD
@@ -12634,6 +12843,51 @@ try {
 }
 OVRIG_GUARD
 
+namespace {
+
+// Commits the strokes of a run: one change of the stage, a step for each.
+ovrig_status_t
+CommitRun(ovrig_scene &scene, const ovrig_edit &edit)
+{
+    scene.sculpted = true;
+    scene.sculptResult = ovrig_sculpt_result_t{};
+    scene.sculptReason.clear();
+    scene.sculptUnreached.clear();
+    std::vector<Change> changes;
+    ovrig_status_t status = OVRIG_OK;
+    TfErrorMark mark;
+    try {
+        status = ApplyRun(scene, edit.ops, edit.undone, &changes);
+    } catch (const std::exception &refusal) {
+        status = RefusedByLive(edit.ops.front().path, Said(&mark, refusal));
+    }
+    if (status != OVRIG_OK) {
+        const std::string message = tLastError;
+        scene.sculptResult = ovrig_sculpt_result_t{};
+        scene.sculptUnreached.clear();
+        scene.sculptReason = message;
+        return Fail(status, message);
+    }
+    scene.redo.clear();
+    const size_t done = changes.size() - edit.undone;
+    const auto step = [&](size_t n) {
+        Step one;
+        one.label = edit.run[n];
+        one.changes.push_back(std::move(changes[n]));
+        return one;
+    };
+    for (size_t n = 0; n < done; ++n) {
+        scene.undo.push_back(step(n));
+    }
+    // The first of them is the next to put back.
+    for (size_t n = changes.size(); n > done; --n) {
+        scene.redo.push_back(step(n - 1));
+    }
+    return OVRIG_OK;
+}
+
+} // namespace
+
 ovrig_status_t
 ovrig_edit_commit(ovrig_edit_t *edit)
 try {
@@ -12647,6 +12901,10 @@ try {
     const ovrig::LayerLock lock;
     ovrig::CloseShapes();
     ovrig::ClaimLive(scene.live);
+    scene.runRefused = -1;
+    if (!owned->run.empty()) {
+        return CommitRun(scene, *owned);
+    }
     Step step;
     step.label = owned->label;
     for (const PendingOp &op : owned->ops) {

@@ -2705,6 +2705,35 @@ OVRIG_API ovrig_status_t ovrig_sculpt_scaled(ovrig_sculpt_t *sculpt,
 OVRIG_API ovrig_status_t ovrig_edit_sculpt(ovrig_edit_t *edit,
                                            const ovrig_stroke_t *stroke);
 
+/* The edit is a run of strokes on one shape, made one after the other in one
+ * pose with nothing written in between: as many ovrig_edit_sculpt ops, and
+ * nothing else, as there are labels. The stage gets what they come to
+ * together, in one change, and an undo step for each with its label. The last
+ * `undone` of them were taken back before any of it was written: the stage is
+ * as without them, and they are what ovrig_scene_redo puts back next. The
+ * commit takes all of them or none (ovrig_scene_run_refused). */
+OVRIG_API ovrig_status_t ovrig_edit_run(ovrig_edit_t *edit,
+                                        const ovrig_str_t *labels,
+                                        uint32_t count, uint32_t undone);
+/* Whether the stage will take a stroke that a mesh in hand has ended, for the
+ * hand to know at once: the stroke `n` of its run, counted from 0. It costs an
+ * evaluation or a few of the rig, so ovrig_trial_find is for another thread,
+ * with the mesh in use here. What it finds, the run's commit need not. An edit
+ * waits for it. OVRIG_UNAVAILABLE for a stroke on no shape and for one that
+ * says what it did to the offsets of several. */
+typedef struct ovrig_trial ovrig_trial_t;
+OVRIG_API ovrig_status_t ovrig_sculpt_trial(const ovrig_sculpt_t *sculpt,
+                                            const ovrig_stroke_t *stroke,
+                                            uint32_t n,
+                                            ovrig_trial_t **out_trial);
+/* OVRIG_OK when it will. ovrig_scene_last_error of this thread is why not. */
+OVRIG_API ovrig_status_t ovrig_trial_find(ovrig_trial_t *trial);
+OVRIG_API void ovrig_trial_close(ovrig_trial_t *trial);
+/* Which stroke of the run the last commit refused it for, counted from 0.
+ * OVRIG_NOT_FOUND when that was no run, or refused for none of them alone. */
+OVRIG_API ovrig_status_t ovrig_scene_run_refused(ovrig_scene_t *scene,
+                                                 uint32_t *out_stroke);
+
 /* How the last stroke of the last commit landed. */
 typedef struct ovrig_sculpt_result_t {
     uint32_t touched; /* points written */
