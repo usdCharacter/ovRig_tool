@@ -242,8 +242,8 @@ key ctrl+z
 key ctrl+z
 key ctrl+shift+z
 key ctrl+shift+z
-together 2
-expect tool studio ahead=skin
+# A key pressed while a step lands is taken once the scene is back.
+until tool studio refused="Redo:_Drop_tiny_weights_of_3_joints"
 expect heat same
 until tool studio undo=9 landing=no ahead=no
 wait 6

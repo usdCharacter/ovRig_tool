@@ -1,6 +1,6 @@
-# What is drawn while a shape is being made waits for it: a new shape gets
-# the stroke, and a copy, which is off, turns it down. The shape that was in
-# hand is left as it was.
+# What is drawn while a shape is being made waits for it: a copy, which is
+# held on in place of its original, and a new shape each get their stroke.
+# Undone, the shape that was in hand is there again as it was.
 #
 #   ovrig --layer extern/usdRig/examples/biped/Biped_stack.usda --size 1600x900 \
 #         --script checks/studio_making.script
@@ -53,21 +53,19 @@ save $D/making.ppm
 expect tool studio state=making stroke=no undo=1
 live off
 lag 0
-until tool studio undo=2 state=refused
+until tool studio undo=3 state=ready landing=no
 wait 60
-expect tool studio undo=2 shape=shoulder_l_up_0_copy
-expect points same 0.0001
+expect tool studio undo=3 shape=shoulder_l_up_0_copy held=yes hidden=1 short=0
+expect points moved 0.1
 save $D/copy.ppm
 
 key ctrl+z
+key ctrl+z
+until tool studio undo=1 shape=shoulder_l_up_0 landing=no
 wait 60
-menu 0.55 0.24
-wait 4
-tap menu wedge:studio.sculpt
-wait 4
-tap menu wedge:studio.sculpt.grab
 until tool studio state=ready pose=known
-expect tool studio shape=shoulder_l_up_0
+expect tool studio undo=1 shape=shoulder_l_up_0 held=no hidden=0
+expect points same 0.0001
 command studio.size 60
 lag 1500
 live on
