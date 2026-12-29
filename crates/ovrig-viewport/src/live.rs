@@ -24,7 +24,7 @@ use ovrig_core::{Heat, Live, LivePoints, LiveValue, Session};
 use ovrig_render::{Renderer, Solid, ValueWrite};
 use ovrig_scene::Scene;
 use ovrig_types::math::{self, Vec3};
-use ovrig_types::{Change, ChangeKind, Matrix4, PathId, Result, IDENTITY};
+use ovrig_types::{Change, ChangeKind, Matrix4, PathId, PosePacket, Result, IDENTITY};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Arc;
 
@@ -531,8 +531,46 @@ impl LiveScene {
         {
             return Ok(());
         }
-        self.heat = hot;
-        self.points = points;
+        self.hand_over(session, renderer)
+    }
+
+    /// Moves the kept meshes to a pose the scene made while it is still
+    /// away, for a renderer that is handed them.
+    pub(crate) fn posed(
+        &mut self,
+        pose: &PosePacket,
+        session: &Session,
+        renderer: &mut dyn Renderer,
+    ) -> Result<()> {
+        if !renderer.takes_solids() {
+            return Ok(());
+        }
+        let mut other = false;
+        for kept in &mut self.kept {
+            let world = pose.xforms.iter().find(|(id, _)| *id == kept.mesh);
+            let world = world.map_or(kept.world, |(_, world)| *world);
+            let Some((_, points)) = pose.points.iter().find(|(id, _)| *id == kept.mesh) else {
+                continue;
+            };
+            let points = moved(points, &world);
+            // Points of another number come with faces only the scene has.
+            if points.len() == kept.solid.points.len() && *kept.solid.points != points {
+                kept.solid.points = Arc::new(points);
+                kept.world = world;
+                other = true;
+            }
+        }
+        match other {
+            true => self.hand_over(session, renderer),
+            false => Ok(()),
+        }
+    }
+
+    /// Hands the kept meshes over with what is held ahead of them.
+    fn hand_over(&mut self, session: &Session, renderer: &mut dyn Renderer) -> Result<()> {
+        let (live, heat) = (&session.live, field(session));
+        self.heat = heat.map(|h| (h.mesh, h.stamp));
+        self.points = live.points.as_ref().map(|p| (p.mesh, p.stamp));
         self.worlds.clone_from(&live.worlds);
         let shown: Vec<Solid> = self
             .kept
@@ -1022,6 +1060,36 @@ mod tests {
         live.update(&mut scene, &session, &mut takes.0, &mut bound, &none, false);
         assert_eq!(live.worlds, session.live.worlds);
         assert_eq!(*live.kept[0].solid.points, TRIANGLE.to_vec());
+    }
+
+    #[test]
+    fn a_pose_made_while_the_scene_is_away_moves_the_meshes_handed_over() {
+        let (mut scene, mesh, _, _) = scene();
+        let session = Session::new(scene.time_range());
+        let mut live = LiveScene::default();
+        let mut bound = HashSet::new();
+        let mut null = NullRenderer::new(8, 8);
+        let none = Posed::new();
+        live.update(&mut scene, &session, &mut null, &mut bound, &none, true);
+        let drawn = |null: &NullRenderer| null.solids.meshes().next().unwrap().points.to_vec();
+        let mut pose = PosePacket {
+            points: vec![(mesh, vec![2.0; 9])],
+            ..PosePacket::default()
+        };
+        live.posed(&pose, &session, &mut null).unwrap();
+        assert_eq!(drawn(&null), vec![2.0; 9]);
+        // The same again is nothing to draw.
+        let changes = null.solids.changes();
+        live.posed(&pose, &session, &mut null).unwrap();
+        assert_eq!(null.solids.changes(), changes);
+        // Where the pose has the mesh, not where it stood.
+        pose.xforms = vec![(mesh, math::translate([0.0, 0.0, 7.0]))];
+        live.posed(&pose, &session, &mut null).unwrap();
+        assert_eq!(drawn(&null)[..3], [2.0, 2.0, 9.0]);
+        // Points its faces are not of wait for the scene.
+        pose.points[0].1 = vec![4.0; 12];
+        live.posed(&pose, &session, &mut null).unwrap();
+        assert_eq!(drawn(&null).len(), 9);
     }
 
     #[test]

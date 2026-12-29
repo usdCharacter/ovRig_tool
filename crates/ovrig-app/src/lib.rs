@@ -1414,7 +1414,7 @@ impl App {
     fn show_early(&mut self) -> Result<()> {
         let left = self.flight.as_ref().map(|f| f.left.clone());
         let pose = left.and_then(|left| left.lock().ok()?.pose.take());
-        pose.map_or(Ok(()), |pose| self.viewport.posed(pose))
+        pose.map_or(Ok(()), |pose| self.viewport.posed(pose, &self.session))
     }
 
     /// Does on the scene what was asked of its stand-in, and has what was
@@ -1424,7 +1424,7 @@ impl App {
             return;
         };
         if let Some(pose) = left.pose.take() {
-            let shown = self.viewport.posed(pose);
+            let shown = self.viewport.posed(pose, &self.session);
             self.declined(shown);
         }
         if let Some((values, key_time)) = left.overrides.take() {

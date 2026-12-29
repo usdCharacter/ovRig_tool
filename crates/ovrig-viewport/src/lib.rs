@@ -1245,12 +1245,13 @@ impl Viewport {
 
     /// Shows a pose the scene made while it is still away. One with something
     /// new in it, which only the scene can name, waits until it is back.
-    pub fn posed(&mut self, pose: PosePacket) -> Result<()> {
+    pub fn posed(&mut self, pose: PosePacket, session: &Session) -> Result<()> {
         let mut ids =
             (pose.xforms.iter().map(|(id, _)| id)).chain(pose.points.iter().map(|(id, _)| id));
         let shown = ids.all(|id| self.bound.contains(id));
         if shown {
             self.renderer.publish_pose(&pose)?;
+            self.live.posed(&pose, session, self.renderer.as_mut())?;
             self.view.world.extend(pose.xforms.iter().copied());
         }
         self.early = Some((pose, shown));
