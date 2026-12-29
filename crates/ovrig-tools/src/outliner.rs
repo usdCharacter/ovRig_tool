@@ -23,6 +23,11 @@
 //! window's grip carried back onto the place, or closing the window, puts
 //! it back.
 //!
+//! The field across the top filters the tree by the rules every list has
+//! ([`Filter`]): what matches stays with all it is under, and Enter selects
+//! the first match and opens the tree to it. The stage's prims are read once,
+//! over a few frames as the field is opened; a key reads nothing.
+//!
 //! Replaces: usdview's prim browser and property browser, as the rig
 //! workspaces used them.
 
@@ -30,15 +35,16 @@ use crate::{munge, Tool, ToolContext, ToolInfo};
 use ovrig_core::{Command, Panel, SelectMode, Session, Transaction};
 use ovrig_input::{Gesture, TextInput};
 use ovrig_overlay::text::{TextField, TextOutcome};
-use ovrig_overlay::{grip, layers, theme, Closer};
+use ovrig_overlay::{grip, layers, theme, Closer, FieldLook, Filter};
 use ovrig_scene::Scene;
 use ovrig_types::draw::DrawList;
 use ovrig_types::{
     font, PathId, PointerDevice, PrimInfo, PropertyInfo, Rect, Result, Rgba, ValueSource, Vec2,
 };
 use ovrig_viewport::Viewport;
-use std::collections::{BTreeMap, HashSet};
-use std::time::Instant;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 /// The tool's catalogue entry.
 pub const INFO: ToolInfo = ToolInfo {
@@ -67,12 +73,15 @@ const SCRUB_RATE: f64 = 0.005;
 const INDENT: f32 = 12.0;
 const INDENT_ROOM: f32 = 96.0;
 const TOP: f32 = 48.0;
+/// The bar the filter is typed in, over the header.
+const FIND: f32 = 34.0;
 const SIZE: f32 = 13.0;
 const LAYER: u32 = layers::EDITOR;
 /// Rows a wheel notch scrolls.
 const WHEEL: f32 = 3.0;
 
 const FILL: Rgba = Rgba::new(0.16, 0.16, 0.17, 0.96);
+const WELL: Rgba = Rgba::new(1.0, 1.0, 1.0, 0.08);
 const HEADER: Rgba = Rgba::new(0.24, 0.24, 0.25, 1.0);
 const STRIPE: Rgba = Rgba::new(1.0, 1.0, 1.0, 0.03);
 const SELECTED: Rgba = Rgba::new(0.80, 0.72, 0.46, 1.0);
@@ -114,9 +123,9 @@ pub fn beside(pane: Rect) -> Rect {
     )
 }
 
-/// How many rows a panel has room for, under its header.
+/// How many rows a panel has room for, under its filter and its header.
 pub fn room(panel: Rect) -> usize {
-    (((panel.height() - ROW - 8.0) / ROW).floor().max(1.0)) as usize
+    (((panel.height() - FIND - ROW - 8.0) / ROW).floor().max(1.0)) as usize
 }
 
 /// One row of the tree.
@@ -194,10 +203,114 @@ pub fn rows(
     out
 }
 
+/// How much of a frame reading the stage's prims for a filter may take: a
+/// character has thousands, and the tree fills in over a few frames.
+const READING: Duration = Duration::from_millis(3);
+
+/// Every prim of the stage in the tree's order, read once for a filter to
+/// go through as it is typed.
+#[derive(Debug, Default)]
+struct Index {
+    /// The structure it is of.
+    epoch: u64,
+    prims: Vec<Indexed>,
+    /// What is still to be read: the prims left under each parent, the
+    /// deepest last. Empty once all are.
+    left: Vec<(Option<usize>, std::vec::IntoIter<PrimInfo>)>,
+    /// What the filter keeps of them.
+    kept: Option<(Filter, Kept)>,
+}
+
+#[derive(Debug)]
+struct Indexed {
+    prim: PrimInfo,
+    path: String,
+    depth: u32,
+    parent: Option<usize>,
+}
+
+/// The prims a filter keeps and those they are under, by index, with how
+/// many children of each show, and the first that is one looked for.
+#[derive(Clone, Debug, Default)]
+struct Kept {
+    shown: Rc<[(usize, u32)]>,
+    first: Option<PathId>,
+}
+
+impl Index {
+    fn new(scene: &mut dyn Scene, epoch: u64) -> Index {
+        Index {
+            epoch,
+            left: vec![(None, scene.prim_children(None).into_iter())],
+            ..Index::default()
+        }
+    }
+
+    /// Reads on for as long as it may. Returns whether that was all.
+    fn read(&mut self, scene: &mut dyn Scene, long: Duration) -> bool {
+        let began = Instant::now();
+        while let Some((parent, prims)) = self.left.last_mut() {
+            let parent = *parent;
+            let Some(prim) = prims.next() else {
+                self.left.pop();
+                continue;
+            };
+            let above = parent.map(|at| &self.prims[at]);
+            let path = [above.map_or("", |it| &it.path), "/", &prim.name].concat();
+            let depth = above.map_or(0, |it| it.depth + 1);
+            if prim.children > 0 {
+                let under = scene.prim_children(Some(prim.path)).into_iter();
+                self.left.push((Some(self.prims.len()), under));
+            }
+            self.prims.push(Indexed {
+                prim,
+                path,
+                depth,
+                parent,
+            });
+            if began.elapsed() >= long {
+                break;
+            }
+        }
+        self.kept = None;
+        self.left.is_empty()
+    }
+
+    fn keep(&mut self, filter: &Filter) -> Kept {
+        match &self.kept {
+            Some((by, kept)) if by == filter => kept.clone(),
+            _ => {
+                let kept = self.sift(filter);
+                self.kept = Some((filter.clone(), kept.clone()));
+                kept
+            }
+        }
+    }
+
+    fn sift(&self, filter: &Filter) -> Kept {
+        let of = |it: &Indexed| filter.keeps(&it.prim.name, &it.path);
+        let mut shows: Vec<bool> = self.prims.iter().map(of).collect();
+        let first = shows.iter().position(|it| *it);
+        let mut children = vec![0; shows.len()];
+        // A child is after its parent, so from the end up each is known.
+        for at in (0..shows.len()).rev().filter(|_| first.is_some()) {
+            if let (true, Some(parent)) = (shows[at], self.prims[at].parent) {
+                shows[parent] = true;
+                children[parent] += 1;
+            }
+        }
+        let shown = (0..shows.len()).filter(|at| shows[*at]);
+        Kept {
+            shown: shown.map(|at| (at, children[at])).collect(),
+            first: first.map(|at| self.prims[at].prim.path),
+        }
+    }
+}
+
 fn row_rect(panel: Rect, line: usize) -> Rect {
     Rect::from_xywh(
         panel.min.x,
-        panel.min.y + ROW + 4.0 + ROW * line as f32,
+        panel.min.y + FIND + ROW + 4.0 + ROW * line as f32,
         panel.width(),
         ROW,
     )
@@ -236,7 +349,7 @@ pub enum Hit {
     SetType(usize),
     /// Anywhere else on a row.
     Row(usize),
-    /// The header, or the space under the last row.
+    /// The filter, the header, or the space under the last row.
     Panel,
 }
 
@@ -789,6 +902,20 @@ struct Outliner {
     revealed: Option<PathId>,
     drag: Option<(f32, usize)>,
     typing: Option<Typing>,
+    /// The filter, and whether it has the keyboard.
+    find: TextField,
+    finding: bool,
+    /// All the prims, once there is something to look for, and those being
+    /// read: the first time what is read shows, and after an edit what there
+    /// was stays until all is.
+    index: Option<Index>,
+    coming: Option<Index>,
+    /// What the rows were filtered by.
+    by: Filter,
+    /// Prims whose children were put away while the tree is filtered.
+    folded: HashSet<PathId>,
+    /// The properties on show, as read for the stamp: a filter reads none.
+    properties: HashMap<PathId, Vec<PropertyInfo>>,
     scrub: Option<Scrub>,
     /// A scrubbed value on its way to the picture.
     ahead: crate::ahead::Ahead,
@@ -895,6 +1022,10 @@ impl Outliner {
 
     fn refresh(&mut self, scene: &mut dyn Scene, session: &Session, pane: Rect) {
         self.keyed.clone_from(&session.edit_keys);
+        if !self.find.filters() {
+            self.find = TextField::for_filter("Find a prim");
+        }
+        let more = self.read_on(scene, session.structure_epoch);
         let lead = session.selection.lead();
         if lead != self.revealed {
             self.revealed = lead;
@@ -912,6 +1043,8 @@ impl Outliner {
         let stamp = self.stamp_for(scene, session);
         if self.stamp != Some(stamp) || scene.overriding() {
             self.read(scene, session);
+        } else if self.by != *self.find.filter() || (more && !self.by.is_empty()) {
+            self.make_rows(scene, session);
         }
         let last = self.rows.len().saturating_sub(room(self.panel(pane)));
         self.top = self.top.min(last);
@@ -927,9 +1060,127 @@ impl Outliner {
     }
 
     fn read(&mut self, scene: &mut dyn Scene, session: &Session) {
-        let attributes = self.attributes(session);
-        self.rows = rows(scene, &self.expanded, &attributes);
+        self.properties.clear();
+        self.make_rows(scene, session);
         self.stamp = Some(self.stamp_for(scene, session));
+    }
+
+    /// Reads the stage's prims, for as much of this frame as that may take,
+    /// while there is something to look for. Returns whether there are more
+    /// to show than there were.
+    fn read_on(&mut self, scene: &mut dyn Scene, epoch: u64) -> bool {
+        if !self.finding && self.find.filter().is_empty() {
+            (self.index, self.coming) = (None, None);
+            return false;
+        }
+        let known = self.index.as_ref().is_some_and(|it| it.epoch == epoch);
+        if self.coming.is_none() && known {
+            return false;
+        }
+        let coming = (self.coming).get_or_insert_with(|| Index::new(scene, epoch));
+        if coming.read(scene, READING) {
+            self.index = self.coming.take();
+            return true;
+        }
+        self.index.is_none()
+    }
+
+    /// Makes the rows: the tree as it is open, or what the filter keeps.
+    fn make_rows(&mut self, scene: &mut dyn Scene, session: &Session) {
+        let attributes = self.attributes(session);
+        self.by.clone_from(self.find.filter());
+        let index = self.index.as_mut().or(self.coming.as_mut());
+        let Some(index) = index.filter(|_| !self.by.is_empty()) else {
+            self.rows = rows(scene, &self.expanded, &attributes);
+            return;
+        };
+        let kept = index.keep(&self.by);
+        self.rows.clear();
+        let mut under = None;
+        for &(at, children) in kept.shown.iter() {
+            let it = &index.prims[at];
+            if under.is_some_and(|depth| it.depth > depth) {
+                continue;
+            }
+            let path = it.prim.path;
+            let folded = children > 0 && self.folded.contains(&path);
+            under = folded.then_some(it.depth);
+            let shown = attributes.contains(&path);
+            self.rows.push(Row::Prim {
+                depth: it.depth,
+                prim: PrimInfo {
+                    children,
+                    ..it.prim.clone()
+                },
+                open: children > 0 && !folded,
+                attributes: shown,
+            });
+            if shown {
+                let properties = self.properties.entry(path);
+                let properties = properties.or_insert_with(|| scene.properties(path));
+                self.rows
+                    .extend(properties.iter().map(|property| Row::Property {
+                        depth: it.depth + 1,
+                        property: property.clone(),
+                    }));
+            }
+        }
+    }
+
+    /// The bar with the filter and the header under it: a tap on either is
+    /// one on the filter, which gives a finger room.
+    fn finds(&self, pane: Rect, at: Vec2) -> bool {
+        let panel = self.panel(pane);
+        panel.contains(at) && at.y < panel.min.y + FIND + ROW + 2.0
+    }
+
+    fn open_find(&mut self) {
+        self.typing = None;
+        self.finding = true;
+    }
+
+    /// Whether the panel's fields are in this window.
+    fn fields_in(&self, window: Option<Panel>) -> bool {
+        match window {
+            None => !self.undocked && !self.closed && self.stamp.is_some(),
+            Some(panel) => panel == Panel::Outliner && self.undocked,
+        }
+    }
+
+    /// What the keyboard typed into the filter. The tree follows by the next
+    /// frame.
+    fn sought(&mut self, ctx: &mut ToolContext<'_>, input: &TextInput) {
+        let outcome = self.find.apply(input);
+        self.finding = outcome == TextOutcome::Editing;
+        if outcome == TextOutcome::Cancelled {
+            self.find.set_text("");
+        }
+        if self.by != *self.find.filter() {
+            self.folded.clear();
+            self.top = 0;
+        }
+        if !matches!(outcome, TextOutcome::Submitted(_)) || self.find.filter().is_empty() {
+            return;
+        }
+        // Enter goes to the first there is.
+        let epoch = ctx.session.structure_epoch;
+        let index = match &mut self.index {
+            Some(index) => index,
+            None => (self.coming).get_or_insert_with(|| Index::new(ctx.scene, epoch)),
+        };
+        let filter = self.find.filter();
+        let mut first = index.keep(filter).first;
+        while first.is_none() && !index.left.is_empty() {
+            index.read(ctx.scene, READING);
+            first = index.keep(filter).first;
+        }
+        if let Some(first) = first {
+            let selection = &mut ctx.session.selection;
+            selection.apply(SelectMode::Replace, &[first]);
+            self.folded.clear();
+            // Gone to even if it was selected.
+            self.revealed = None;
+        }
     }
 
     fn row_of(&self, prim: PathId) -> Option<usize> {
@@ -1044,8 +1295,14 @@ impl Outliner {
     }
 
     fn toggle_open(&mut self, prim: PathId) {
-        if !self.expanded.remove(&prim) {
-            self.expanded.insert(prim);
+        // A filtered tree is open but for what is put away in it.
+        let which = if self.by.is_empty() {
+            &mut self.expanded
+        } else {
+            &mut self.folded
+        };
+        if !which.remove(&prim) {
+            which.insert(prim);
         }
         self.opened += 1;
     }
@@ -1197,7 +1454,27 @@ impl Outliner {
             };
             grip::draw(list, grip::split(place).0, 6.0, &look, LAYER + 1);
         }
-        let header = Rect::from_xywh(panel.min.x, panel.min.y, panel.width(), ROW + 2.0);
+        let find = Rect::from_xywh(
+            panel.min.x + 6.0,
+            panel.min.y + 4.0,
+            panel.width() - 12.0,
+            FIND - 8.0,
+        );
+        let edge = if self.finding {
+            theme::ACTIVE
+        } else {
+            theme::LINE
+        };
+        list.rect(find, 4.0, WELL, edge, LAYER + 1);
+        let look = FieldLook {
+            size: SIZE,
+            typed: self.finding,
+            alpha: 1.0,
+            layer: LAYER + 1,
+        };
+        self.find.draw_in(list, find, look);
+        let head = panel.min.y + FIND;
+        let header = Rect::from_xywh(panel.min.x, head, panel.width(), ROW + 2.0);
         list.rect(header, 0.0, HEADER, theme::NONE, LAYER + 1);
         for (x, title) in [
             (panel.min.x + CHECK + 6.0, "Name"),
@@ -1206,7 +1483,7 @@ impl Outliner {
             (kind + 6.0, "Type"),
         ] {
             list.text(
-                Vec2::new(x, panel.min.y + 5.0),
+                Vec2::new(x, head + 5.0),
                 SIZE,
                 theme::TEXT,
                 title,
@@ -1389,7 +1666,7 @@ impl Outliner {
         let bottom = panel.max.y - 2.0;
         for x in [panel.min.x + CHECK, value, set, kind] {
             list.polyline(
-                &[Vec2::new(x, panel.min.y + 2.0), Vec2::new(x, bottom)],
+                &[Vec2::new(x, head + 2.0), Vec2::new(x, bottom)],
                 1.0,
                 GRID,
                 LAYER + 2,
@@ -1424,11 +1701,11 @@ impl Outliner {
             }
         }
         if self.rows.len() > room {
-            let track = panel.height() - ROW - 12.0;
+            let track = panel.height() - FIND - ROW - 12.0;
             let size = (track * room as f32 / self.rows.len() as f32).max(18.0);
             let at = (track - size) * self.top as f32 / (self.rows.len() - room) as f32;
             list.rect(
-                Rect::from_xywh(panel.max.x - 5.0, panel.min.y + ROW + 6.0 + at, 3.0, size),
+                Rect::from_xywh(panel.max.x - 5.0, head + ROW + 6.0 + at, 3.0, size),
                 1.5,
                 theme::LINE,
                 theme::NONE,
@@ -1449,6 +1726,7 @@ impl Tool for Outliner {
         }
         self.closed = !self.closed;
         self.typing = None;
+        self.finding = false;
         self.drag = None;
         self.reorder = None;
         Ok(true)
@@ -1481,6 +1759,7 @@ impl Tool for Outliner {
             self.stamp = None;
             self.rows.clear();
             self.typing = None;
+            self.finding = false;
             self.drag = None;
             self.reorder = None;
             self.revealed = None;
@@ -1514,17 +1793,22 @@ impl Tool for Outliner {
     }
 
     fn text_fields(&self, window: Option<Panel>) -> Vec<(&TextField, bool)> {
-        let own = if self.undocked {
-            Some(Panel::Outliner)
-        } else {
-            None
-        };
-        let typing = self.typing.iter().filter(|_| window == own);
-        typing.map(|typing| (&typing.field, true)).collect()
+        if !self.fields_in(window) {
+            return Vec::new();
+        }
+        let typing = self.typing.iter().map(|typing| (&typing.field, true));
+        let find = (&self.find, self.finding);
+        std::iter::once(find).chain(typing).collect()
+    }
+
+    fn focus_field(&mut self, _window: Option<Panel>, field: usize) {
+        if field == 0 {
+            self.open_find();
+        }
     }
 
     fn wants_text(&self) -> bool {
-        self.typing.is_some() && !self.undocked
+        (self.typing.is_some() || self.finding) && !self.undocked
     }
 
     fn on_text(&mut self, ctx: &mut ToolContext<'_>, input: &TextInput) -> Result<bool> {
@@ -1580,7 +1864,7 @@ impl Tool for Outliner {
     }
 
     fn window_wants_text(&self, panel: Panel) -> bool {
-        panel == Panel::Outliner && self.undocked && self.typing.is_some()
+        panel == Panel::Outliner && self.undocked && (self.typing.is_some() || self.finding)
     }
 
     fn window_text(
@@ -1608,8 +1892,12 @@ impl Tool for Outliner {
 }
 
 impl Outliner {
-    /// What the keyboard typed into the open value field.
+    /// What the keyboard typed into the open value field, or the filter.
     fn typed(&mut self, ctx: &mut ToolContext<'_>, input: &TextInput) -> Result<bool> {
+        if self.finding {
+            self.sought(ctx, input);
+            return Ok(true);
+        }
         let Some(typing) = self.typing.as_mut() else {
             return Ok(false);
         };
@@ -1622,12 +1910,15 @@ impl Outliner {
     }
 
     /// Where something on the panel laid out in `pane` is: `grip`, the
-    /// docked panel's grip, `row:NAME` for a prim's row on show or
+    /// docked panel's grip, `find`, `row:NAME` for a prim's row on show or
     /// `value:NAME` for a property's value.
     fn find(&mut self, pane: Rect, what: &str) -> Option<Vec2> {
         let panel = self.panel(pane);
         if what == "grip" {
             return (!self.undocked).then(|| grip::pill(panel_rect(pane)));
+        }
+        if what == "find" {
+            return Some(Vec2::new(panel.min.x + 60.0, panel.min.y + FIND * 0.5));
         }
         if let Some(name) = what.strip_prefix("value:") {
             let index = self.rows.iter().position(
@@ -1776,6 +2067,10 @@ impl Outliner {
                         return Ok(true);
                     }
                     self.typing = None;
+                }
+                self.finding = self.finds(pane, *position);
+                if self.finding {
+                    return Ok(true);
                 }
                 let Some(found) = hit(panel, &self.rows, self.top, *position) else {
                     return Ok(false);
@@ -2051,6 +2346,94 @@ mod tests {
         let mut session = Session::new(scene.time_range());
         session.workspace = INFO.workspaces[0];
         (scene, session)
+    }
+
+    #[test]
+    fn the_prims_are_read_a_little_at_a_time_in_the_trees_order() {
+        let (mut scene, _) = setup();
+        let mut whole = Index::new(&mut scene, 1);
+        assert!(whole.read(&mut scene, Duration::MAX));
+        let mut slow = Index::new(&mut scene, 1);
+        let mut frames = 1;
+        while !slow.read(&mut scene, Duration::ZERO) {
+            assert_eq!(slow.prims.len(), frames);
+            frames += 1;
+        }
+        let paths = |index: &Index| -> Vec<String> {
+            let path = |it: &Indexed| {
+                let parent = it.parent.map_or("", |at| &index.prims[at].path);
+                assert_eq!(it.path, format!("{parent}/{}", it.prim.name));
+                it.path.clone()
+            };
+            index.prims.iter().map(path).collect()
+        };
+        assert_eq!(paths(&slow), paths(&whole));
+        let at = |path: &str| paths(&whole).iter().position(|p| p == path);
+        assert!(at("/Rig/Arm_L") < at("/Rig/Arm_L/hand_ctl"));
+        assert!(at("/Rig/Arm_L/hand_ctl").is_some());
+    }
+
+    #[test]
+    fn a_filter_keeps_what_a_match_is_under_and_enter_goes_to_the_first() {
+        let (mut scene, mut session) = setup();
+        let tx = scene.path_id("/Rig/Arm_L/hand_ctl.avars:tx").unwrap();
+        let set = Command::SetValues {
+            attribute: tx,
+            time: f64::NAN,
+            values: vec![1.0],
+        };
+        let label = "Set".into();
+        let commands = vec![set];
+        scene.apply(&Transaction { label, commands }).unwrap();
+        let view = view();
+        let mut tool = Outliner::default();
+        let mut viewport = Viewport::new(Box::new(NullRenderer::new(1600, 900)), 1600, 900);
+        let mut ctx = ToolContext {
+            session: &mut session,
+            scene: &mut scene,
+            view: &view,
+        };
+        tool.draw(&mut ctx, &mut viewport).unwrap();
+        let whole = names(&tool.rows);
+        let at = tool.target(pane(), "find").unwrap();
+        assert!(tool.on_gesture(&mut ctx, &tap(at)).unwrap());
+        assert!(tool.wants_text());
+        let mut typed = |tool: &mut Outliner, ctx: &mut ToolContext<'_>, input: TextInput| {
+            tool.on_text(ctx, &input).unwrap();
+            tool.draw(ctx, &mut viewport).unwrap();
+        };
+        typed(&mut tool, &mut ctx, TextInput::Insert("HAND*ctl".into()));
+        assert_eq!(names(&tool.rows), ["0:Rig", "1:Arm_L", "2:hand_ctl"]);
+        // A parent is put away and comes back with another filter.
+        let Row::Prim { prim, .. } = tool.rows[1].clone() else {
+            panic!();
+        };
+        tool.toggle_open(prim.path);
+        typed(&mut tool, &mut ctx, TextInput::End);
+        assert_eq!(names(&tool.rows), ["0:Rig", "1:Arm_L"]);
+        typed(&mut tool, &mut ctx, TextInput::Insert(",".into()));
+        assert_eq!(
+            names(&tool.rows),
+            ["0:Rig", "1:Arm_L"],
+            "it is the same filter"
+        );
+        typed(&mut tool, &mut ctx, TextInput::Insert("pole".into()));
+        assert_eq!(
+            names(&tool.rows),
+            ["0:Rig", "1:Arm_L", "2:hand_ctl", "2:pole_ctl"]
+        );
+        typed(&mut tool, &mut ctx, TextInput::Submit);
+        assert!(!tool.wants_text());
+        let hand = ctx.scene.path_id("/Rig/Arm_L/hand_ctl").unwrap();
+        assert_eq!(ctx.session.selection.items(), [hand]);
+        let property = |row: &Row| matches!(row, Row::Property { .. });
+        assert!(tool.rows.iter().any(property), "its values are there");
+        // Cleared, the tree is as it was, and open to what was gone to.
+        tool.focus_field(None, 0);
+        typed(&mut tool, &mut ctx, TextInput::Cancel);
+        assert!(!tool.wants_text() && tool.find.text().is_empty());
+        assert!(names(&tool.rows).contains(&"2:hand_ctl".to_string()));
+        assert!(whole.iter().all(|name| names(&tool.rows).contains(name)));
     }
 
     fn tap(at: Vec2) -> Gesture {

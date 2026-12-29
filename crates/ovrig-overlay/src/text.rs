@@ -15,7 +15,7 @@
 //! itself draws what is in it with [`TextField::draw_in`].
 
 use crate::ink::{self, faded, Ink};
-use crate::{theme, Icon};
+use crate::{theme, Filter, Icon};
 use ovrig_input::{CaretMove, TextInput};
 use ovrig_types::draw::DrawList;
 use ovrig_types::{font, PointerDevice, Rect, Rgba, Vec2};
@@ -32,6 +32,12 @@ const PAD: f32 = 8.0;
 const CLEAR_IN: f32 = 14.0;
 /// The room the X takes from the text.
 const CLEAR_ROOM: f32 = 28.0;
+/// How far in the middle of a filter's match-case toggle is, and the room
+/// it takes. A finger's half of it ends where the X's begins.
+const CASE_IN: f32 = 54.0;
+const CASE_ROOM: f32 = 70.0;
+/// What a filter says while it is empty, which is how it is used.
+const EXAMPLE: &str = "Filter: arm*ctrl, leg";
 /// Half of what a finger or a pen has to hit, and a mouse.
 const HALF_TOUCH: f32 = 22.0;
 const HALF_MOUSE: f32 = 13.0;
@@ -77,6 +83,8 @@ pub enum FieldHit {
 pub enum FieldPart {
     /// The X that empties it.
     Clear,
+    /// A filter's toggle for minding case.
+    Case,
     /// The text, before this character.
     Text(usize),
 }
@@ -104,6 +112,7 @@ struct Drawn {
     right: f32,
     size: f32,
     clear: bool,
+    case: bool,
 }
 
 /// The text with its caret and selection, to go back to.
@@ -141,6 +150,11 @@ pub struct TextField {
     pub shown: usize,
     /// It is shown as a mark for each character, and is never copied.
     pub secret: bool,
+    /// It filters a list: it has a search icon, an example of what may be
+    /// typed and a toggle for minding case.
+    filters: bool,
+    cased: bool,
+    filter: Filter,
     undo: Vec<Was>,
     redo: Vec<Was>,
     run: Run,
@@ -160,6 +174,29 @@ impl TextField {
             shown: 6,
             ..TextField::default()
         }
+    }
+
+    /// An empty field that filters a list ([`TextField::filter`]).
+    pub fn for_filter(label: &str) -> TextField {
+        TextField {
+            filters: true,
+            ..TextField::new(label, "")
+        }
+    }
+
+    /// Whether it is a filter's.
+    pub fn filters(&self) -> bool {
+        self.filters
+    }
+
+    /// What it keeps of its list. A field that is no filter keeps everything.
+    pub fn filter(&self) -> &Filter {
+        &self.filter
+    }
+
+    /// Whether it minds case.
+    pub fn cased(&self) -> bool {
+        self.cased
     }
 
     /// The field with everything in it selected: what is typed first takes
@@ -231,7 +268,11 @@ impl TextField {
         self.offered.clone()
     }
 
+    /// The text is another: what it suggests and what it keeps.
     fn offer(&mut self) {
+        if self.filters {
+            self.filter = Filter::new(&self.text, self.cased);
+        }
         let needle = self.text.to_lowercase();
         let lowered = &self.lowered;
         let fits = |c: &String| *c != needle;
@@ -430,6 +471,10 @@ impl TextField {
                 (self.anchor, self.cursor) = (before, after);
                 self.run = Run::Over;
             }
+            TextInput::MatchCase if self.filters => {
+                self.cased = !self.cased;
+                self.offer();
+            }
             TextInput::Undo => {
                 if let Some(was) = self.undo.pop() {
                     self.redo.push(self.was());
@@ -532,8 +577,16 @@ impl TextField {
         let show = |c| if self.secret { '*' } else { c };
         let chars: Vec<char> = self.text.chars().map(show).collect();
         let clear = !chars.is_empty();
-        let left = frame.min.x + PAD;
-        let right = frame.max.x - if clear { CLEAR_ROOM } else { PAD };
+        // The toggle stays where it is as the X comes and goes.
+        let case = self.filters && (look.typed || self.cased);
+        let lead = if self.filters { size * 1.1 + 6.0 } else { 0.0 };
+        let left = frame.min.x + PAD + lead;
+        let right = frame.max.x
+            - match () {
+                _ if case => CASE_ROOM,
+                _ if clear => CLEAR_ROOM,
+                _ => PAD,
+            };
         let room = (right - left).max(size);
         let first = self.scrolled(&chars, room, size);
         self.drawn.set(Some(Drawn {
@@ -542,6 +595,7 @@ impl TextField {
             right,
             size,
             clear,
+            case,
         }));
         let rest: String = chars[first..].iter().collect();
         let fits = font::fitting(&rest, room + 0.5, size);
@@ -568,6 +622,25 @@ impl TextField {
         let mut over = ink.over(1, 1.0);
         let at = Vec2::new(left, y - size * 0.5 - 0.5);
         over.text(at, size, theme::TEXT, &shown);
+        if self.filters {
+            let glass = Vec2::new(frame.min.x + PAD + size * 0.55, y);
+            over.icon(Icon::Search, glass, size + 1.0, ink::SOFT);
+            if chars.is_empty() {
+                let example = font::fit(EXAMPLE, room, size);
+                over.text(at, size, LABEL, &example);
+            }
+        }
+        if case {
+            let at = Vec2::new(frame.max.x - CASE_IN, y);
+            let colour = if self.cased {
+                let lit = Rect::from_xywh(at.x - 12.0, y - 9.0, 24.0, 18.0);
+                over.rect(lit, 4.0, faded(theme::ACTIVE, 0.25), theme::NONE);
+                theme::ACTIVE
+            } else {
+                ink::SOFT
+            };
+            over.text_about(at, 12.0, colour, "Aa");
+        }
         if look.typed {
             let caret = Rect::from_xywh(x(self.cursor), y - tall * 0.5, 1.5, tall);
             over.rect(caret, 0.0, theme::ACTIVE, theme::NONE);
@@ -587,6 +660,10 @@ impl TextField {
             FieldPart::Clear => {
                 let at = Vec2::new(drawn.frame.max.x - CLEAR_IN, y);
                 drawn.clear.then_some(at)
+            }
+            FieldPart::Case => {
+                let at = Vec2::new(drawn.frame.max.x - CASE_IN, y);
+                drawn.case.then_some(at)
             }
             FieldPart::Text(at) => {
                 let first = self.first.get();
@@ -610,6 +687,16 @@ impl TextField {
             };
             if (at.x - x.x).abs() <= half && (at.y - x.y).abs() <= half {
                 return Some(FieldPart::Clear);
+            }
+        }
+        if drawn.case && (at.y - ink::middle(drawn.frame).y).abs() <= HALF_TOUCH {
+            let from_end = drawn.frame.max.x - at.x;
+            let on = match device {
+                PointerDevice::Mouse => (from_end - CASE_IN).abs() <= HALF_MOUSE,
+                _ => (CLEAR_IN + HALF_TOUCH..CLEAR_IN + 3.0 * HALF_TOUCH).contains(&from_end),
+            };
+            if on {
+                return Some(FieldPart::Case);
             }
         }
         let on = drawn.frame.contains(at);
@@ -949,5 +1036,46 @@ mod tests {
         typed(&mut f, "ab");
         draw(&f);
         assert_eq!(f.first.get(), 0);
+    }
+
+    #[test]
+    fn a_filters_field_keeps_by_its_text_and_has_a_toggle_for_case() {
+        let mut field = TextField::for_filter("Find");
+        assert!(field.filter().is_empty());
+        typed(&mut field, "Arm, leg");
+        assert!(field.filter().keeps("arm_l", "") && field.filter().keeps("legs", ""));
+        field.apply(&TextInput::MatchCase);
+        assert!(!field.filter().keeps("arm_l", "") && field.filter().keeps("Arm_l", ""));
+        field.apply(&TextInput::Undo);
+        assert!(field.filter().is_empty() && field.cased());
+        field.apply(&TextInput::Redo);
+
+        let frame = Rect::from_xywh(10.0, 10.0, 200.0, 22.0);
+        let look = FieldLook {
+            size: 12.0,
+            typed: true,
+            alpha: 1.0,
+            layer: 0,
+        };
+        field.draw_in(&mut DrawList::default(), frame, look);
+        let (case, x) = (
+            field.place_of(FieldPart::Case).unwrap(),
+            field.place_of(FieldPart::Clear).unwrap(),
+        );
+        for device in [PointerDevice::Mouse, PointerDevice::Touch] {
+            assert_eq!(field.part_at(case, device), Some(FieldPart::Case));
+            assert_eq!(field.part_at(x, device), Some(FieldPart::Clear));
+        }
+        // A finger has 44 of it, up to the X's.
+        let half = |by| Vec2::new(frame.max.x - by, case.y + 21.0);
+        let finger = PointerDevice::Touch;
+        assert_eq!(field.part_at(half(37.0), finger), Some(FieldPart::Case));
+        assert_eq!(field.part_at(half(79.0), finger), Some(FieldPart::Case));
+        assert_eq!(field.part_at(half(35.0), finger), Some(FieldPart::Clear));
+        // The text ends before it.
+        field.set_text(&"m".repeat(80));
+        field.draw_in(&mut DrawList::default(), frame, look);
+        let end = field.place_of(FieldPart::Text(80)).unwrap();
+        assert!(end.x <= frame.max.x - CASE_ROOM + 0.5);
     }
 }

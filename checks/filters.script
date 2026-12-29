@@ -1,0 +1,80 @@
+# The filters of the lists: one set of rules, a field that shows them, and
+# lists that follow each key.
+#
+#   ovrig --layer extern/usdRig/examples/biped/Biped_stack.usda --size 1600x900 \
+#         --script checks/filters.script
+#
+# What is typed is found anywhere in a name whatever its case, `*` is
+# anything, `,` and `|` part terms, and a term with a `/` is of the whole
+# path. A `.` or a `[` is itself. Nothing is written but pictures under the
+# temporary directory.
+
+D = $TMP/ovrig_filters
+scratch $D
+wait 10
+workspace rig.rig
+wait 10
+
+# The exec stack.
+command exec_stack.find
+wait 2
+save $D/empty.ppm
+write arm*match, leg*match
+wait 2
+expect tool exec_stack lines=4
+save $D/exec_stack.ppm
+tap field x
+write ARM*match
+wait 2
+expect tool exec_stack lines=2
+tap field case
+wait 2
+expect tool field case=true
+expect tool exec_stack lines=0
+tap field case
+wait 2
+expect tool exec_stack lines=2
+write (
+wait 2
+expect tool exec_stack lines=0
+key ctrl+z
+wait 2
+expect tool exec_stack lines=2
+key enter
+wait 2
+expect tool field none
+expect tool exec_stack lines=2
+
+# The shape editor: the pose readers and their poses.
+command shape_editor.find
+wait 2
+write brow*driver|clavicle
+wait 2
+expect tool shape_editor lines=36
+save $D/shape_editor.ppm
+key escape
+
+# The outliner: a match stays with what it is under, Enter goes to the
+# first, and the tree is itself again when the filter goes.
+workspace rig.prim_layer
+wait 4
+tap outliner find
+wait 4
+write l_armik, r_armik
+wait 2
+until tool outliner prims=17 top=0
+save $D/outliner.ppm
+key enter
+wait 4
+expect selected L_ArmIK
+until tool outliner prims=17
+tap outliner find
+key ctrl+a
+write controls/l_arm
+wait 2
+save $D/path.ppm
+expect tool outliner !prims=17
+key escape
+wait 4
+expect tool outliner !prims=17 attributes:L_ArmIK
+expect selected L_ArmIK

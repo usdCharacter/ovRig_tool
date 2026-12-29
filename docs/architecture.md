@@ -1078,6 +1078,9 @@ The scene side is `prim_children`, `prim_info`, `properties`,
 `property_links` and `prim_types` on the `Scene` trait, backed by
 `ovrig_scene_prim_children` and its siblings in `ovrig/scene.h`.
 
+The field across its top filters the tree (Text entry): a match shows under its
+parents, and Enter selects the first and opens the tree to it.
+
 ## Property editor
 
 `ovrig-tools::munge` edits any property by moving its value with a finger or
@@ -1472,7 +1475,7 @@ with a bar for its live weight (the value the rig published this
 evaluation), the corrective it drives and a switch. A tap on a name opens or
 closes an interpolator and selects its driver joint; a tap on a switch turns
 the interpolator or pose on or off as one undo step. Find filters as you type
-by every word in any order, and Firing keeps only the poses carrying weight.
+by the filter every list has (Text entry, below), and Firing keeps only the poses carrying weight.
 The list reads the interpolators again only when the stage's structure or
 the undo history moves, and the weights every frame. It routes gestures
 before the gizmo, so a drag on it scrolls.
@@ -1991,7 +1994,7 @@ the operations the compile set aside, marked `off` with its reason. When the
 workspace is indexed off a rigExec space, the list keeps the entries authored
 in that space, the space itself and those writing under it. The type groups
 of the old panel come back as a filter chip, find keeps rows whose type, name
-or targets hold every word, and a tap on a row selects its prim so the other
+or targets match the filter every list has, and a tap on a row selects its prim so the other
 tools follow. A drag over the rows scrolls them; a drag from the summary
 line, or from the bar between the find box and the chip, moves the panel,
 which stays whole inside the pane. The list reads the stack again when the stage's structure, the
@@ -2163,6 +2166,19 @@ list that narrows as text is typed answers them the same. A tool that draws the
 box itself draws what is in it with `TextField::draw_in`. The clipboard is the
 app's to read and write; a script leaves the system's alone. A field marked
 `secret` shows a mark for each character and is never copied.
+
+A field that filters a list is made by `TextField::for_filter`. It has a search
+icon, an example of what may be typed while it is empty, and an Aa toggle that
+minds case. What it keeps is an `ovrig_overlay::Filter`, one set of rules for
+every list, those of nxt's node search: a term is found anywhere in a name, `*`
+is anything, `,` or `|` parts terms any of which may match, a term with a `/` is
+of the whole path, and every other character is itself, so no half-typed
+pattern empties a list. A filter of nothing but `*` and separators keeps
+everything. A tree keeps what a match is under. Enter goes to the first match
+and leaves the filter; Escape takes it away. A list sifts its rows only when the
+filter or the rows are others, and a key reads nothing from the stage. The
+outliner's reads all the prims once, 3 ms of a frame at a time, when its field
+is opened.
 
 The hotkeys are the usdview plugin's where it had one. Undo is Ctrl+Z and
 redo Ctrl+Shift+Z, Shift+Z or Ctrl+Y. A binding can be a hold

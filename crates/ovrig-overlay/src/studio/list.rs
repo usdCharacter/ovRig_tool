@@ -759,15 +759,9 @@ impl List {
             };
             pen.rect(field, 16.0, WELL, faded(theme::ACTIVE, 0.7));
             let y = middle(field).y;
-            let glass = Vec2::new(field.min.x + 18.0, y);
-            pen.icon(Icon::Search, glass, 16.0, theme::TEXT);
             let empty = find.text().is_empty();
-            if empty && !typed {
-                let at = Vec2::new(field.min.x + 38.0, y);
-                pen.text_at(at, 14.0, DIM, "Find by name");
-            }
             let frame = Rect {
-                min: Vec2::new(field.min.x + 26.0, field.min.y),
+                min: Vec2::new(field.min.x + 2.0, field.min.y),
                 max: field.max,
             };
             let look = FieldLook {
@@ -1180,7 +1174,9 @@ mod tests {
             let strip = strip(&stage);
             let mut list = opened(FINGER);
             list.scroll.put(17.0);
-            let (blank, long) = (TextField::new("", ""), TextField::new("", LONG));
+            let blank = TextField::for_filter("");
+            let mut long = blank.clone();
+            long.set_text(LONG);
             for find in [None, Some((&blank, false)), Some((&long, true))] {
                 state.find = find;
                 list.step(0.1, 0.0, &stage, strip, &state);

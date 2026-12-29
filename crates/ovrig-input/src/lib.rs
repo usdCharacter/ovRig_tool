@@ -794,6 +794,8 @@ pub enum TextInput {
     Redo,
     /// Remove everything, and go on typing.
     Clear,
+    /// Mind the case of what is typed or do not, in a filter.
+    MatchCase,
     /// Accept the text (Enter).
     Submit,
     /// Leave the field without accepting (Escape).

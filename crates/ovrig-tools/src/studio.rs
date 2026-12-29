@@ -2562,6 +2562,7 @@ impl Tool for Studio {
                 return Ok(false);
             };
             let outcome = field.apply(input);
+            let sought = !field.filter().is_empty();
             if outcome != TextOutcome::Editing {
                 self.listing.typing = false;
             }
@@ -2569,6 +2570,9 @@ impl Tool for Studio {
                 self.listing.find = None;
             }
             self.card.to_top();
+            if matches!(outcome, TextOutcome::Submitted(_)) && sought {
+                self.take_first(ctx);
+            }
             return Ok(true);
         }
         let Some(field) = &mut self.naming else {

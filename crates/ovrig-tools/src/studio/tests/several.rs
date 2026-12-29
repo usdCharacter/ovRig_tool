@@ -155,6 +155,28 @@ fn a_name_is_looked_for_among_all_and_the_keyboard_goes_with_a_tap_elsewhere() {
 }
 
 #[test]
+fn a_shape_that_is_looked_for_keeps_the_head_it_is_under() {
+    let mut r = shaped();
+    r.settle();
+    r.tap("list");
+    r.command("studio.list.filter all");
+    r.frame();
+    r.tap("list:find");
+    let typed = |r: &mut Rig, input: TextInput| {
+        let (mut ctx, tool) = r.ctx();
+        tool.on_text(&mut ctx, &input).unwrap();
+        r.frame();
+    };
+    typed(&mut r, TextInput::Insert("nothing[".into()));
+    assert_eq!(listed(&r), "");
+    typed(&mut r, TextInput::Insert(", bulge*l".into()));
+    assert_eq!(listed(&r), "+ElbowSwing_L *ElbowBulge_L");
+    typed(&mut r, TextInput::Submit);
+    assert!(!r.tool.wants_text());
+    assert!(r.says("lead=ElbowBulge_L"), "{}", r.said());
+}
+
+#[test]
 fn a_shape_is_hidden_to_look_and_nothing_is_written() {
     let mut r = shaped();
     r.settle();

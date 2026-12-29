@@ -53,8 +53,8 @@
 //! tap view undo           # ... or the viewport's own: the `undo` and
 //!                         # `redo` pucks beside the camera's
 //! tap field x             # ... or the text field that has the keyboard: its
-//!                         # `x`, the text's `start` or `end`, or `at:3`,
-//!                         # before that character
+//!                         # `x`, a filter's `case`, the text's `start` or
+//!                         # `end`, or `at:3`, before that character
 //! ask field end           # the right button on such a thing, let go there
 //! tap chrome maximize     # ... or a button of the strip across the main
 //!                         # window's top: `minimize`, `maximize` (which

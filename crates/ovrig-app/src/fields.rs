@@ -30,8 +30,9 @@ const STILL: f32 = 12.0;
 /// The hands on the text fields of all windows.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct FieldHands {
-    /// The contact on a field's X, and the window.
-    clearing: Option<(Option<Panel>, (PointerDevice, u32))>,
+    /// The contact on a field's X or its toggle, which of them, and the
+    /// window.
+    pressing: Option<(Option<Panel>, (PointerDevice, u32), FieldPart)>,
     /// The device that selects by a drag, unless the drag began on a word
     /// the press took, which stays.
     selecting: Option<(Option<Panel>, PointerDevice, bool)>,
@@ -97,7 +98,7 @@ impl App {
     }
 
     /// A pointer sample, before anything else is made of it: a press on a
-    /// field's X is the X's until it is let go, and a mouse button down in
+    /// field's X or its toggle is that one's until it is let go, and a mouse button down in
     /// the text puts the caret there at once. Returns whether the sample goes
     /// nowhere else.
     pub(crate) fn field_pointer(
@@ -106,17 +107,22 @@ impl App {
         sample: &PointerSample,
     ) -> Result<bool> {
         let (at, contact) = (sample.position, (sample.device, sample.contact));
-        if self.fields.clearing == Some((window, contact)) {
+        let pressing = self.fields.pressing;
+        if let Some((_, _, part)) = pressing.filter(|(w, c, _)| (*w, *c) == (window, contact)) {
             match sample.phase {
                 PointerPhase::Up => {
-                    self.fields.clearing = None;
+                    self.fields.pressing = None;
                     let on = self.field_under(window, at, sample.device);
-                    if let Some(on) = on.filter(|on| on.part == FieldPart::Clear) {
+                    if let Some(on) = on.filter(|on| on.part == part) {
                         self.open_field(window, &on);
-                        self.edit_field(window, TextInput::Clear)?;
+                        let does = match part {
+                            FieldPart::Case => TextInput::MatchCase,
+                            _ => TextInput::Clear,
+                        };
+                        self.edit_field(window, does)?;
                     }
                 }
-                PointerPhase::Cancel => self.fields.clearing = None,
+                PointerPhase::Cancel => self.fields.pressing = None,
                 _ => {}
             }
             return Ok(true);
@@ -127,10 +133,10 @@ impl App {
         }
         match self.field_under(window, at, sample.device) {
             Some(On {
-                part: FieldPart::Clear,
+                part: part @ (FieldPart::Clear | FieldPart::Case),
                 ..
             }) => {
-                self.fields.clearing = Some((window, contact));
+                self.fields.pressing = Some((window, contact, part));
                 Ok(true)
             }
             Some(On {
@@ -393,11 +399,12 @@ impl App {
     }
 
     /// Where something of the field that has the keyboard is, for a script:
-    /// `x`, `start`, `end`, or `at:N`, before that character.
+    /// `x`, `case`, `start`, `end`, or `at:N`, before that character.
     pub(crate) fn field_target(&self, window: Option<Panel>, what: &str) -> Option<Vec2> {
         let field = self.typed_field(window)?;
         field.place_of(match what {
             "x" => FieldPart::Clear,
+            "case" => FieldPart::Case,
             "start" => FieldPart::Text(0),
             "end" => FieldPart::Text(field.text().chars().count()),
             _ => FieldPart::Text(what.strip_prefix("at:")?.parse().ok()?),
@@ -417,8 +424,9 @@ impl App {
             word(field.text())
         };
         format!(
-            "text={text} caret={} selected={from}..{to} clip={}",
+            "text={text} caret={} selected={from}..{to} case={} clip={}",
             field.cursor(),
+            field.cased(),
             word(&self.fields.clip)
         )
     }
