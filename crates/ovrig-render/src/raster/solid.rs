@@ -173,13 +173,16 @@ struct Reader<'a> {
     level: &'a Level,
     how: &'a MapSource,
     srgb: bool,
+    /// Only the texel nearest is read.
+    quick: bool,
     place: [f32; 6],
 }
 
 impl Map {
     /// For a triangle that covers `area` of the picture, in shares of the
-    /// whole, and `samples` of the screen.
-    fn reader(&self, area: f32, samples: f32) -> Reader<'_> {
+    /// whole, and `samples` of the screen. A `quick` one is for a picture
+    /// that is on its way to being another: a texel and no blend of four.
+    fn reader(&self, area: f32, samples: f32, quick: bool) -> Reader<'_> {
         let levels = &self.picture.levels;
         let [a, b, c, d, e, f] = self.how.place;
         let texels = area.abs() * (levels[0].width * levels[0].height) as f32;
@@ -196,6 +199,7 @@ impl Map {
             level,
             how: &self.how,
             srgb: self.picture.srgb,
+            quick,
             // The first row is the top one, and t goes up.
             place: [
                 a * w,
@@ -222,6 +226,40 @@ impl Map {
 }
 
 impl Reader<'_> {
+    /// The place of a texel in the level, by its column or row.
+    fn place(at: i64, size: usize, wrap: Wrap) -> Option<usize> {
+        // Nearly all are inside, where nothing is to be done.
+        if (0..size as i64).contains(&at) {
+            return Some(at as usize);
+        }
+        let size = size as i64;
+        let at = match wrap {
+            Wrap::Nothing => return None,
+            Wrap::Edge => at.clamp(0, size - 1),
+            Wrap::Again => at.rem_euclid(size),
+            Wrap::Mirrored => {
+                let at = at.rem_euclid(size * 2);
+                at.min(size * 2 - 1 - at)
+            }
+        };
+        Some(at as usize)
+    }
+
+    /// The texel at some coordinates, with the whole share.
+    fn nearest(&self, [s, t]: [f32; 2]) -> [([u8; 4], f32); 1] {
+        let [a, b, c, d, e, f] = self.place;
+        let (x, y) = (s * a + t * b + c + 0.5, s * d + t * e + f + 0.5);
+        if !(x.abs() < 1e9 && y.abs() < 1e9) {
+            return [([0; 4], 0.0)];
+        }
+        let x = Self::place(x.floor() as i64, self.level.width, self.how.wrap[0]);
+        let y = Self::place(y.floor() as i64, self.level.height, self.how.wrap[1]);
+        match (x, y) {
+            (Some(x), Some(y)) => [(self.level.texels[y * self.level.width + x], 1.0)],
+            _ => [([0; 4], 0.0)],
+        }
+    }
+
     /// The four texels about some coordinates, each with its share.
     fn around(&self, [s, t]: [f32; 2]) -> [([u8; 4], f32); 4] {
         let [a, b, c, d, e, f] = self.place;
@@ -229,27 +267,11 @@ impl Reader<'_> {
         if !(x.abs() < 1e9 && y.abs() < 1e9) {
             return [([0; 4], 0.0); 4];
         }
-        let place = |at: i64, size: usize, wrap: Wrap| -> Option<usize> {
-            // Nearly all are inside, where nothing is to be done.
-            if (0..size as i64).contains(&at) {
-                return Some(at as usize);
-            }
-            let size = size as i64;
-            let at = match wrap {
-                Wrap::Nothing => return None,
-                Wrap::Edge => at.clamp(0, size - 1),
-                Wrap::Again => at.rem_euclid(size),
-                Wrap::Mirrored => {
-                    let at = at.rem_euclid(size * 2);
-                    at.min(size * 2 - 1 - at)
-                }
-            };
-            Some(at as usize)
-        };
         let (left, top) = (x.floor(), y.floor());
         let (across, down) = (x - left, y - top);
-        let columns = [0, 1].map(|i| place(left as i64 + i, self.level.width, self.how.wrap[0]));
-        let rows = [0, 1].map(|i| place(top as i64 + i, self.level.height, self.how.wrap[1]));
+        let columns =
+            [0, 1].map(|i| Self::place(left as i64 + i, self.level.width, self.how.wrap[0]));
+        let rows = [0, 1].map(|i| Self::place(top as i64 + i, self.level.height, self.how.wrap[1]));
         let texel = |i: usize, j: usize, share: f32| match (columns[i], rows[j]) {
             (Some(x), Some(y)) => (self.level.texels[y * self.level.width + x], share),
             _ => ([0; 4], 0.0),
@@ -263,7 +285,7 @@ impl Reader<'_> {
     }
 
     /// One part of what is there, colours linear.
-    fn part(&self, around: &[([u8; 4], f32); 4], k: usize) -> f32 {
+    fn part(&self, around: &[([u8; 4], f32)], k: usize) -> f32 {
         let sum: f32 = match self.srgb && k < 3 {
             true => {
                 let light = linear();
@@ -285,15 +307,21 @@ impl Reader<'_> {
     /// An opacity of it.
     fn opacity(&self, st: [f32; 2]) -> f32 {
         let part = usize::from(self.how.channel.unwrap_or(3).min(3));
-        self.part(&self.around(st), part)
+        match self.quick {
+            true => self.part(&self.nearest(st), part),
+            false => self.part(&self.around(st), part),
+        }
     }
 
     /// A colour of it.
     fn colour(&self, st: [f32; 2]) -> V3 {
-        let around = self.around(st);
-        match self.how.channel {
-            Some(channel) => [self.part(&around, usize::from(channel.min(3))); 3],
-            None => [0, 1, 2].map(|k| self.part(&around, k)),
+        let of = |around: &[([u8; 4], f32)]| match self.how.channel {
+            Some(channel) => [self.part(around, usize::from(channel.min(3))); 3],
+            None => [0, 1, 2].map(|k| self.part(around, k)),
+        };
+        match self.quick {
+            true => of(&self.nearest(st)),
+            false => of(&self.around(st)),
         }
     }
 }
@@ -346,6 +374,8 @@ pub struct Solids {
     once: Once,
     changes: u64,
     changed: Changed,
+    /// What a sharper picture than the last can be drawn from.
+    sight: Option<Sight>,
 }
 
 /// What is not as the meshes were last drawn.
@@ -721,9 +751,10 @@ impl Solids {
     /// that has not is said to be `anew`.
     pub fn renew(&mut self, image: &mut Image, ground: &Image, camera: &Camera, anew: bool) {
         let changed = std::mem::take(&mut self.changed);
+        self.sight = None;
         if anew || changed.whole || (image.width, image.height) != (ground.width, ground.height) {
             image.clone_from(ground);
-            self.draw(image, camera);
+            self.sight = self.draw_in(image, camera, None, self.pictured());
             return;
         }
         let Some((columns, rows)) = span(&changed.corners, camera, image) else {
@@ -734,26 +765,48 @@ impl Solids {
             let row = y * across + columns.start..y * across + columns.end;
             image.pixels[row.clone()].copy_from_slice(&ground.pixels[row]);
         }
-        self.draw_in(image, camera, Some((columns, rows)));
+        let only = Some((columns, rows));
+        self.sight = self.draw_in(image, camera, only, self.pictured());
+    }
+
+    /// Whether a picture is on any of the meshes. Then [`Solids::renew`]
+    /// reads them quickly, a texel at a sample, and leaves what
+    /// [`Solids::take_sight`] gives.
+    pub fn pictured(&self) -> bool {
+        self.kept.iter().any(|(solid, _)| {
+            let paints = solid.skin.iter().flat_map(|skin| &skin.materials);
+            let mut maps = paints.map(|paint| (&paint.colour_map, &paint.opacity_map));
+            maps.any(|(colour, opacity)| colour.is_some() || opacity.is_some())
+        })
+    }
+
+    /// The meshes as [`Solids::renew`] last drew them, to be drawn again with
+    /// their pictures read well. None when there is nothing to better.
+    pub(crate) fn take_sight(&mut self) -> Option<Sight> {
+        self.sight.take()
     }
 
     /// Draws the meshes over what the image holds.
     pub fn draw(&self, image: &mut Image, camera: &Camera) {
-        self.draw_in(image, camera, None);
+        self.draw_in(image, camera, None, false);
     }
 
-    /// Draws the meshes, or what of them is in some columns and rows.
+    /// Draws the meshes, or what of them is in some columns and rows. When it
+    /// was `quick` it returns what the whole can be drawn well from.
     fn draw_in(
         &self,
         image: &mut Image,
         camera: &Camera,
         only: Option<(Range<usize>, Range<usize>)>,
-    ) {
+        quick: bool,
+    ) -> Option<Sight> {
         let count: usize = self.kept.iter().map(|(s, _)| s.triangles.len()).sum();
         if count == 0 || image.width == 0 || image.height == 0 {
-            return;
+            return None;
         }
-        let fine = if count <= FINE { 2 } else { 1 };
+        // A quick picture is of pixels: a quarter of the samples to look up.
+        let best = if count <= FINE { 2 } else { 1 };
+        let fine = if quick { 1 } else { best };
         let (width, height) = (image.width as usize * fine, image.height as usize * fine);
         let projector = Projector::new(camera, width as u32, height as u32);
         let seen: Vec<Seen> = self
@@ -761,9 +814,8 @@ impl Solids {
             .iter()
             .map(|(solid, normals)| Seen::new(solid, normals, &projector))
             .collect();
-        let Some((mut columns, mut rows)) = covered(&seen, width, height, fine) else {
-            return;
-        };
+        let (mut columns, mut rows) = covered(&seen, width, height, fine)?;
+        let whole = (columns.clone(), rows.clone());
         // For a part of the picture, the triangles that can be in it are
         // found once and not by every band.
         let mut some: Vec<Option<Vec<u32>>> = vec![None; seen.len()];
@@ -771,7 +823,8 @@ impl Solids {
             columns = columns.start.max(x.start)..columns.end.min(x.end);
             rows = rows.start.max(y.start)..rows.end.min(y.end);
             if columns.is_empty() || rows.is_empty() {
-                return;
+                let across = image.width as usize;
+                return quick.then(|| Sight::new(seen, whole, across, best));
             }
             let scaled = |r: &Range<usize>| [(r.start * fine) as f32, (r.end * fine) as f32];
             let part = [scaled(&columns), scaled(&rows)];
@@ -789,28 +842,120 @@ impl Solids {
             .step_by(band)
             .map(|first| first * across..(first + band).min(rows.end) * across)
             .collect();
+        let order = Arc::new(match quick {
+            true => nearest_first(&seen),
+            false => (0..seen.len()).collect(),
+        });
+        let seen = Arc::new(seen);
+        let shared = seen.clone();
         crew::bands(&mut image.pixels, bands, move |at, pixels| {
+            let seen = shared.as_slice();
             thread_local! {
                 static SAMPLES: std::cell::RefCell<Samples> = std::cell::RefCell::default();
             }
             SAMPLES.with_borrow_mut(|samples| {
                 samples.start(&columns, at / across, pixels.len() / across, fine);
-                for (n, (mesh, some)) in seen.iter().zip(&some).enumerate() {
-                    match some {
+                for n in order.iter().copied() {
+                    let mesh = &seen[n];
+                    match &some[n] {
                         Some(some) => {
                             let triangles = some.iter().copied();
-                            mesh.cover(n as u32, triangles, samples);
+                            mesh.cover(n as u32, triangles, samples, quick);
                         }
                         None => {
                             let all = 0..mesh.solid.triangles.len() as u32;
-                            mesh.cover(n as u32, all, samples);
+                            mesh.cover(n as u32, all, samples, quick);
                         }
                     }
                 }
-                samples.resolve(pixels, across, fine, &seen, &light);
+                samples.resolve(pixels, across, fine, seen, &light, quick);
             });
         });
+        let seen = quick.then(|| Arc::try_unwrap(seen).ok())??;
+        Some(Sight::new(seen, whole, across, best))
     }
+}
+
+/// Meshes as a camera has them, for drawing their picture well while nothing
+/// waits for it.
+#[derive(Clone, Debug)]
+pub(crate) struct Sight {
+    seen: Vec<Seen>,
+    columns: Range<usize>,
+    rows: Range<usize>,
+    across: usize,
+    fine: usize,
+}
+
+impl Sight {
+    fn new(
+        mut seen: Vec<Seen>,
+        (columns, rows): (Range<usize>, Range<usize>),
+        across: usize,
+        fine: usize,
+    ) -> Sight {
+        // A stroke writes a mesh's points in place, which it cannot while
+        // they are held here. Only an eye's are drawn from again.
+        for mesh in &mut seen {
+            if mesh.solid.eye.is_none() {
+                mesh.solid.points = Arc::default();
+            }
+        }
+        Sight {
+            seen,
+            columns,
+            rows,
+            across,
+            fine,
+        }
+    }
+
+    /// Makes ready to draw. The meshes were seen a sample to a pixel, and it
+    /// is as much work as they have points: not for a thread that is waited
+    /// for.
+    pub(crate) fn sharpen(&mut self) {
+        let fine = self.fine as f32;
+        for at in self.seen.iter_mut().flat_map(|mesh| &mut mesh.at) {
+            *at = [at[0] * fine, at[1] * fine, at[2]];
+        }
+    }
+
+    /// The picture in bands of `tall` rows, each by its first pixel and its
+    /// pixels' end.
+    pub(crate) fn bands(&self, tall: usize) -> Vec<Range<usize>> {
+        let end = |first: usize| (first + tall).min(self.rows.end) * self.across;
+        let rows = (self.rows.clone()).step_by(tall.max(1));
+        rows.map(|first| first * self.across..end(first)).collect()
+    }
+
+    /// Draws a band over what is in it. `on` is asked between two meshes, and
+    /// the rest is left when it says no.
+    pub(crate) fn draw(&self, at: usize, pixels: &mut [u32], on: &dyn Fn() -> bool) -> bool {
+        let mut samples = Samples::default();
+        let tall = pixels.len() / self.across;
+        samples.start(&self.columns, at / self.across, tall, self.fine);
+        for n in nearest_first(&self.seen) {
+            let mesh = &self.seen[n];
+            if !on() {
+                return false;
+            }
+            let all = 0..mesh.solid.triangles.len() as u32;
+            mesh.cover(n as u32, all, &mut samples, false);
+        }
+        let (across, fine) = (self.across, self.fine);
+        samples.resolve(pixels, across, fine, &self.seen, &Light::new(), false);
+        on()
+    }
+}
+
+/// The meshes by how near they come: what is behind those already drawn costs
+/// no look at its picture.
+fn nearest_first(seen: &[Seen]) -> Vec<usize> {
+    let near = |mesh: &Seen| mesh.at.iter().fold(0.0f32, |near, at| near.max(at[2]));
+    let near: Vec<f32> = seen.iter().map(near).collect();
+    let mut order: Vec<usize> = (0..seen.len()).collect();
+    order.sort_by(|a, b| near[*b].total_cmp(&near[*a]));
+    order
 }
 
 /// The columns and rows of the image that some places are in, with one to
@@ -899,6 +1044,7 @@ impl Samples {
         fine: usize,
         seen: &[Seen],
         light: &Light,
+        quick: bool,
     ) {
         let left = self.left / fine;
         let columns = self.width / fine;
@@ -928,7 +1074,7 @@ impl Samples {
                             _ => {
                                 let px = (self.left + x * fine + sx) as f32 + 0.5;
                                 let py = (self.first + y * fine + sy) as f32 + 0.5;
-                                seen[face[0] as usize].paint(face[1], px, py, light)
+                                seen[face[0] as usize].paint(face[1], [px, py], light, quick)
                             }
                         };
                         painted = Some((face, colour));
@@ -950,6 +1096,7 @@ impl Samples {
 
 /// A mesh as the camera has it. It shares the mesh's parts, so the standing
 /// threads can draw from it.
+#[derive(Clone, Debug)]
 struct Seen {
     solid: Solid,
     /// Each point on screen, and one over its depth; 0 for a point behind
@@ -1008,7 +1155,13 @@ impl Seen {
     /// Puts some of the mesh's triangles, as those of mesh `mesh`, in the
     /// samples they are nearest in. What a sample gets does not depend on
     /// which part of the picture is drawn.
-    fn cover(&self, mesh: u32, triangles: impl Iterator<Item = u32>, out: &mut Samples) {
+    fn cover(
+        &self,
+        mesh: u32,
+        triangles: impl Iterator<Item = u32>,
+        out: &mut Samples,
+        quick: bool,
+    ) {
         let (top, bottom) = (out.first as f32, (out.first + out.tall) as f32);
         let (from, to) = (out.left as f32, (out.left + out.width) as f32);
         let clear = (self.solid.skin.as_ref()).filter(|skin| {
@@ -1035,7 +1188,7 @@ impl Seen {
             let cut = paint.zip(clear).and_then(|(paint, skin)| {
                 let map = paint.opacity_map.as_ref().filter(|map| !map.is_whole())?;
                 let st = skin.on(n)?;
-                Some((st, map.reader(extent(st), area), paint.threshold))
+                Some((st, map.reader(extent(st), area, quick), paint.threshold))
             });
             // From the first sample whose centre is not before the edge to
             // the one after the last.
@@ -1083,7 +1236,7 @@ impl Seen {
     }
 
     /// The colour of a triangle at a sample.
-    fn paint(&self, triangle: u32, px: f32, py: f32, light: &Light) -> [u8; 3] {
+    fn paint(&self, triangle: u32, [px, py]: [f32; 2], light: &Light, quick: bool) -> [u8; 3] {
         let t = self.solid.triangles[triangle as usize];
         let [a, b, c] = t.map(|i| self.at[i as usize]);
         let area = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
@@ -1111,7 +1264,8 @@ impl Seen {
                 eye.map_or(grey, |eye| eye.colour([0, 1, 2].map(place)))
             }
             _ if map.is_some() && on.is_some() => map.zip(on).map_or(grey, |(map, st)| {
-                map.reader(extent(st), area).colour(across(st, shares()))
+                map.reader(extent(st), area, quick)
+                    .colour(across(st, shares()))
             }),
             Some(colour) => colour,
             None if colours.is_empty() => grey,
@@ -1344,7 +1498,7 @@ mod tests {
         let camera = camera();
         let whole = |solids: &Solids| {
             let mut image = ground.clone();
-            solids.draw(&mut image, &camera);
+            solids.draw_in(&mut image, &camera, None, solids.pictured());
             image
         };
         let mut image = Image::default();
@@ -1420,11 +1574,108 @@ mod tests {
         }
     }
 
+    /// Cards one behind the other, each cut out of a picture of its own, as a
+    /// character on cards is.
+    fn cards(count: usize) -> Vec<Solid> {
+        let side = 1024;
+        let card = |n: usize| {
+            let texel = |i: usize| {
+                let (x, y) = (i % side / 32, i / side / 32);
+                let clear = (x * 7 + y * 13 + n * 5).is_multiple_of(3);
+                [
+                    (x * 8) as u8,
+                    (y * 8) as u8,
+                    (n * 9) as u8,
+                    if clear { 0 } else { 255 },
+                ]
+            };
+            let texels = (0..side * side).map(texel).collect();
+            let picture = Picture::new(side, side, texels, true, side).unwrap();
+            let map = |channel| {
+                Some(Map {
+                    picture: Arc::new(picture.clone()),
+                    how: MapSource {
+                        channel,
+                        wrap: [Wrap::Edge; 2],
+                        ..MapSource::default()
+                    },
+                })
+            };
+            let mut card = sheet(n as f32 * 0.01, [1.0; 3]);
+            card.skin = Some(Arc::new(Skin {
+                materials: vec![Paint {
+                    colour_map: map(None),
+                    opacity_map: map(Some(3)),
+                    threshold: 0.5,
+                    ..Paint::default()
+                }],
+                of: Arc::default(),
+                st: Arc::new(vec![
+                    [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0]],
+                    [[0.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
+                ]),
+            }));
+            card
+        };
+        (0..count).map(card).collect()
+    }
+
+    /// What pictures cost a frame; run by hand, in release.
+    #[test]
+    #[ignore = "a timing"]
+    fn what_pictures_cost() {
+        let mut solids = Solids::default();
+        let time = |solids: &mut Solids, quick: bool| {
+            let mut image = Image::new(1600, 900);
+            let mut all: Vec<f64> = (0..200)
+                .map(|_| {
+                    let since = std::time::Instant::now();
+                    solids.draw_in(&mut image, &camera(), None, quick);
+                    since.elapsed().as_secs_f64() * 1e3
+                })
+                .collect();
+            all.sort_by(f64::total_cmp);
+            (all[100], all[190])
+        };
+        let mut cards = cards(26);
+        solids.set(&cards);
+        let (well, quick) = (time(&mut solids, false), time(&mut solids, true));
+        cards.iter_mut().for_each(|card| card.skin = None);
+        solids.set(&cards);
+        let none = time(&mut solids, false);
+        println!("p50, p95 ms: well {well:.1?}, quick {quick:.1?}, none {none:.1?}");
+    }
+
+    #[test]
+    fn a_picture_read_quickly_is_drawn_well_at_rest() {
+        use crate::{NullRenderer, Renderer};
+        let mut renderer = NullRenderer::new(320, 200);
+        renderer.set_camera(&camera()).unwrap();
+        let mut image = Image::default();
+        renderer.read_color(&mut image).unwrap();
+        let mut well = image.clone();
+        let cards = cards(3);
+        renderer.set_solids(&cards).unwrap();
+        renderer.read_color(&mut image).unwrap();
+        renderer.solids.draw(&mut well, &camera());
+        assert_ne!(image, well);
+        // It is dropped by the next move, and begun again after that.
+        renderer.set_solids(&cards[..2]).unwrap();
+        renderer.read_color(&mut image).unwrap();
+        renderer.set_solids(&cards).unwrap();
+        let since = std::time::Instant::now();
+        while image != well && since.elapsed().as_secs() < 20 {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            renderer.read_color(&mut image).unwrap();
+        }
+        assert!(image == well);
+    }
+
     #[test]
     fn a_picture_is_read_where_the_corners_say() {
         let mut map = checks(Wrap::Nothing);
         let read = |map: &Map, st| {
-            let reader = map.reader(0.0, 1.0);
+            let reader = map.reader(0.0, 1.0, false);
             let around = reader.around(st);
             [0, 1, 2, 3].map(|k| (reader.part(&around, k) * 100.0).round() as i32)
         };
@@ -1441,9 +1692,9 @@ mod tests {
         map.how.scale = [0.5; 4];
         map.how.bias = [0.0, 0.0, 0.25, 0.0];
         assert_eq!(read(&map, [0.25, 0.75]), [50, 0, 25, 50]);
-        assert_eq!(map.reader(1.0, 4.0).level.width, 2);
+        assert_eq!(map.reader(1.0, 4.0, false).level.width, 2);
         assert_eq!(
-            map.reader(1.0, 0.5).level.width,
+            map.reader(1.0, 0.5, false).level.width,
             1,
             "smaller than its texels"
         );

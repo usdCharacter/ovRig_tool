@@ -11,6 +11,7 @@ use crate::font_data;
 use ovrig_types::draw::{DrawList, Prim, PrimKind};
 
 pub mod glass;
+pub(crate) mod rest;
 pub mod solid;
 use crate::crew;
 use glass::{Backdrop, Pane, Under};

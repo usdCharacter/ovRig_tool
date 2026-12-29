@@ -21,8 +21,8 @@ command view.materials
 wait 6
 expect colour disc 0.5344 0.4633 differs 25
 expect colour jacket 0.4469 0.59 differs 25
-# They are kept, and are there with the next frame.
+# They are kept, and are back as they were.
 command view.materials
-wait 1
+wait 60
 expect colour disc 0.5344 0.4633 same
 expect colour jacket 0.4469 0.59 same

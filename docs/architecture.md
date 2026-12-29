@@ -1364,8 +1364,13 @@ has one set, and a map that reads another is not drawn. The files are read once
 each through OpenUSD's `HioImage`, on up to four threads
 (`ovrig-viewport::pictures`), to at most 1024 texels a side and halved down to
 one. Until one is there the material is drawn by its numbers, and no frame waits
-for it. The CPU renderer reads the size that fits how small a triangle is on
-screen, and cuts out what is under `opacityThreshold` at each sample. It is
+for it. The CPU renderer reads the size that fits how
+small a triangle is on screen, and cuts out what is under `opacityThreshold`.
+While the view or a mesh moves it reads one texel for a pixel, nearest meshes
+first and without smooth edges, so that pictures cost a frame nothing. A tenth
+of a second after the last move the same picture is drawn well, by threads that
+no frame waits for (`raster::rest`), and put in band by band; the next move
+drops the rest. It is
 given roughness and metallic too, as numbers and pictures, but draws one gloss
 for everything: they are for a renderer on a GPU.
 

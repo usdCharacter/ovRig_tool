@@ -433,7 +433,9 @@ pub struct NullRenderer {
     stood_for: Option<(Camera, u64)>,
     /// The backdrop and the grid alone, for that camera: what a part of the
     /// picture is drawn over again when a mesh changes there.
-    ground: Image,
+    ground: std::sync::Arc<Image>,
+    /// That picture being drawn well, when it was drawn quickly.
+    rest: raster::rest::Rest,
     shown: Shown,
 }
 
@@ -668,6 +670,7 @@ impl NullRenderer {
         if self.stood.width != width || self.stood.height != height {
             self.stood.resize(width, height);
             self.stood_for = None;
+            self.rest.drop_all();
         }
         // The meshes are most of the work, and most frames move only what is
         // laid over them.
@@ -678,15 +681,24 @@ impl NullRenderer {
                 .stood_for
                 .is_none_or(|(camera, _)| camera != self.camera);
             if anew {
-                self.ground.resize(width, height);
-                raster::backdrop(&mut self.ground);
-                raster::grid(&mut self.ground, &self.camera, 1.0, 20.0);
+                // One that is still being drawn from is let go of.
+                if std::sync::Arc::get_mut(&mut self.ground).is_none() {
+                    self.ground = Default::default();
+                }
+                let ground = std::sync::Arc::make_mut(&mut self.ground);
+                ground.resize(width, height);
+                raster::backdrop(ground);
+                raster::grid(ground, &self.camera, 1.0, 20.0);
             }
+            self.rest.drop_all();
             self.solids
                 .renew(&mut self.stood, &self.ground, &self.camera, anew);
+            self.rest.wait(self.solids.take_sight());
             self.stood_for = shows;
             self.shown.changes += 1;
             self.shown.waited += since.elapsed();
+        } else {
+            self.rest.step(&mut self.stood, &self.ground);
         }
     }
 }
