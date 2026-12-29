@@ -141,6 +141,9 @@
 //! expect notice locked                 # the note about a declined input has
 //!                                      # each of these words
 //! expect notice                        # ... no note is up
+//! expect file $TMP/x/a.usda has avars:tx = 2 # a file under the temporary
+//!                                      # directory has this text in it, as
+//!                                      # it is on disk (or `lacks` it)
 //! sample bare 0.17 0.07                # remember the window's colour there
 //! expect colour bare 0.17 0.07 same    # the colour there now is that one,
 //!                                      # within 8 of 255 a channel
@@ -308,6 +311,9 @@ pub enum Check {
     /// The note about a declined input has every one of these words; with
     /// none, no note is up.
     Notice(Vec<String>),
+    /// A file under the temporary directory has this text in it, or has
+    /// not.
+    File(String, bool, String),
     /// An undocked panel's window is on show, made but hidden, or not
     /// there.
     Window(ovrig_core::Panel, WindowState),
@@ -642,6 +648,16 @@ impl Ledger {
                     None if !words.is_empty() || line.is_empty() => Ok(format!("notice: {line}")),
                     None => Err(format!("a notice is up: {line}")),
                     Some(word) => Err(format!("the notice has no {word}: {line}")),
+                }
+            }
+            Check::File(path, has, words) => {
+                let text = std::fs::read(under_temp(path)?).map_err(|e| format!("{path}: {e}"))?;
+                let found = String::from_utf8_lossy(&text).contains(words.as_str());
+                let line = format!("{path} {} {words}", if found { "has" } else { "lacks" });
+                if found == *has {
+                    Ok(line)
+                } else {
+                    Err(line)
                 }
             }
             Check::Tool(id, words) => {
@@ -1444,6 +1460,9 @@ fn expectation(words: &[&str]) -> Result<Check, String> {
         ["took", below] => Ok(Check::Took(number(below)?)),
         ["warmed", least] => Ok(Check::Warmed(number(least)? as u64)),
         ["notice", words @ ..] => Ok(Check::Notice(words.iter().map(|w| w.to_string()).collect())),
+        ["file", path, how @ ("has" | "lacks"), words @ ..] if !words.is_empty() => Ok(
+            Check::File(path.to_string(), *how == "has", words.join(" ")),
+        ),
         ["tool", id, words @ ..] if !words.is_empty() => Ok(Check::Tool(
             id.to_string(),
             words.iter().map(|w| w.to_string()).collect(),

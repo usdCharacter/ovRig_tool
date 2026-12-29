@@ -3442,8 +3442,9 @@ impl Scene for NullScene {
                     format!("{path} is not a layer of the stage"),
                 ));
             };
-            if std::mem::take(&mut self.unsaved[i]) {
+            if self.unsaved[i] {
                 self.write_layer(path)?;
+                self.unsaved[i] = false;
             }
         }
         Ok(())

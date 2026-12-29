@@ -3541,7 +3541,16 @@ CheckFiles(const char *scratchArg)
     write(scratch / "root.usda",
           "#usda 1.0\n(\n    defaultPrim = \"Shot\"\n    subLayers = [\n"
           "        @./sub/anim.usda@\n    ]\n)\n\ndef Xform \"Shot\"\n{\n"
-          "    double weight = 2\n    asset tex = @./asset.usda@\n\n"
+          "    double weight = 2\n    asset tex = @./asset.usda@\n"
+          "    double[] odd = [nan, inf, -inf, 0.1]\n"
+          "    float third = 0.33333334\n"
+          "    string said = \"\"\"two\nlines \\\\ \"\"\"\n"
+          "    float3 at.timeSamples = {\n        1: (0.1, 0.2, 0.3),\n"
+          "        2.5: None,\n    }\n"
+          "    double keyed.spline = {\n        1: 0.1; post curve (1, 0),\n"
+          "        4.7: 2; pre (1, 0); post held,\n    }\n"
+          "    rel to = </Shot/Hand>\n    double weight2.connect = "
+          "</Shot.weight>\n\n"
           "    def Xform \"Hand\" (\n"
           "        prepend references = @./asset.usda@\n    )\n    {\n    }\n"
           "}\n");
@@ -3630,6 +3639,10 @@ CheckFiles(const char *scratchArg)
     Check(save(opened[0].path) == OVRIG_OK && dirty().empty() &&
               holds(scratch / "root.usda", "weight = 5"),
           "saving writes the layer and clears the flag");
+    Check(holds(scratch / "root.usda", "nan") &&
+              holds(scratch / "root.usda", "keyed.spline") &&
+              holds(scratch / "root.usda", "2.5: None"),
+          "values that equal nothing, keys and samples read back as saved");
     // Saving is not an undo step: the edit before it still undoes, and
     // the layer is unsaved again.
     Check(ovrig_scene_undo(scene) == OVRIG_OK && value("/Shot.weight") == 2.0 &&

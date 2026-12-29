@@ -36,7 +36,7 @@ pub mod text_editor;
 
 use crate::{Tool, ToolContext, ToolInfo};
 use browser::{Act, Browser, Focus, Kind, Listing, Purpose, Question, Row, Typed};
-use ovrig_core::{Panel, Session, StageRequest};
+use ovrig_core::{Panel, Session, StageAsk, StageRequest};
 use ovrig_input::{Gesture, KeyChord, TextInput};
 use ovrig_overlay::{grip, layers, Closer, MenuItem};
 use ovrig_storage::{address, Detail, Dirs, Poll, Reply, Storage, Ticket};
@@ -99,6 +99,14 @@ struct Doc {
     stats: Vec<(Ticket, String)>,
 }
 
+/// What to do once no edit is on its way to the stage.
+enum Next {
+    /// Open the stage at this address.
+    Open(String),
+    /// Save, and then open what is at the address, if any.
+    Save(Option<String>),
+}
+
 enum Job {
     None,
     SaveCheck {
@@ -107,20 +115,27 @@ enum Job {
         changed: Vec<String>,
         then: Option<String>,
     },
+    /// Edits are still on their way to the stage: what is unsaved is known
+    /// once they are there.
+    Settling(Next),
     Saving {
+        ask: StageAsk,
         count: usize,
         then: Option<String>,
     },
     Fetching {
         ticket: Ticket,
         address: String,
+        agreed: u64,
     },
     Opening {
+        ask: StageAsk,
         ticket: Ticket,
         address: String,
         named: Option<PathBuf>,
     },
     Exporting {
+        ask: StageAsk,
         address: String,
         temp: String,
     },
@@ -130,6 +145,7 @@ enum Job {
         temp: String,
     },
     Adopting {
+        ask: StageAsk,
         address: String,
         temp: String,
     },
@@ -140,6 +156,7 @@ impl Job {
         match self {
             Job::None => "none",
             Job::SaveCheck { .. } => "save_check",
+            Job::Settling(_) => "settling",
             Job::Saving { .. } => "saving",
             Job::Fetching { .. } => "fetching",
             Job::Opening { .. } => "opening",
@@ -551,6 +568,10 @@ impl File {
 
     /// Open: asks first when the stage has unsaved edits.
     fn begin_open(&mut self, ctx: &mut ToolContext<'_>, address: String) {
+        if ctx.session.unsettled() {
+            self.job = Job::Settling(Next::Open(address));
+            return self.working(ctx.session, "Loading\u{2026}");
+        }
         let dirty: Vec<String> = ctx
             .scene
             .file_layers()
@@ -559,7 +580,7 @@ impl File {
             .map(|l| l.name)
             .collect();
         if dirty.is_empty() {
-            return self.fetch(ctx.session, address);
+            return self.fetch(ctx, address);
         }
         let question = Question {
             kind: "unsaved",
@@ -574,14 +595,22 @@ impl File {
         self.ask(Ask::Unsaved { address }, question);
     }
 
-    fn fetch(&mut self, session: &mut Session, address: String) {
+    /// Brings the file to open. What is unsaved now, if anything, the user
+    /// has let go of.
+    fn fetch(&mut self, ctx: &mut ToolContext<'_>, address: String) {
+        let agreed = ctx.scene.authored();
+        let session = &mut *ctx.session;
         let asked = match self.store() {
             Some(store) => store.fetch(&address).map_err(|e| e.message),
             None => Err("The storage is still starting".to_string()),
         };
         match asked {
             Ok(ticket) => {
-                self.job = Job::Fetching { ticket, address };
+                self.job = Job::Fetching {
+                    ticket,
+                    address,
+                    agreed,
+                };
                 self.working(session, "Loading\u{2026}");
             }
             Err(why) => self.fail(session, &why),
@@ -592,11 +621,15 @@ impl File {
     /// whether each file is still the one that was opened. `then` is the
     /// stage to open once they are saved.
     fn start_save(&mut self, ctx: &mut ToolContext<'_>, then: Option<String>) {
+        if ctx.session.unsettled() {
+            self.job = Job::Settling(Next::Save(then));
+            return self.working(ctx.session, "Saving\u{2026}");
+        }
         let layers = ctx.scene.file_layers();
         let dirty: Vec<&FileLayer> = layers.iter().filter(|l| l.dirty).collect();
         if dirty.is_empty() {
             match then {
-                Some(address) => self.fetch(ctx.session, address),
+                Some(address) => self.fetch(ctx, address),
                 None if self.live.joined().is_some() => {
                     ctx.session.said = Some(
                         "Nothing to save: edits made in the session stay in the session".into(),
@@ -645,11 +678,9 @@ impl File {
     }
 
     fn send_save(&mut self, session: &mut Session, layers: Vec<String>, then: Option<String>) {
-        self.job = Job::Saving {
-            count: layers.len(),
-            then,
-        };
-        session.stage_request = Some(StageRequest::Save { layers });
+        let count = layers.len();
+        let ask = session.stage.ask(StageRequest::Save { layers });
+        self.job = Job::Saving { ask, count, then };
         self.working(session, "Saving\u{2026}");
     }
 
@@ -711,11 +742,12 @@ impl File {
             ))
             .to_string_lossy()
             .replace('\\', "/");
-        ctx.session.stage_request = Some(StageRequest::Export {
+        let ask = ctx.session.stage.ask(StageRequest::Export {
             to: temp.clone(),
             anchor: address::local_path(&target).unwrap_or_default(),
         });
         self.job = Job::Exporting {
+            ask,
             address: target,
             temp,
         };
@@ -755,7 +787,7 @@ impl File {
         }
         match (ask, index) {
             (Ask::Unsaved { address }, 0) => self.start_save(ctx, Some(address)),
-            (Ask::Unsaved { address }, 1) => self.fetch(ctx.session, address),
+            (Ask::Unsaved { address }, 1) => self.fetch(ctx, address),
             (Ask::Overwrite { address, temp }, 0) => self.put(ctx.session, address, temp, false),
             (Ask::Overwrite { temp, .. }, _) => {
                 let _ = std::fs::remove_file(temp);
@@ -817,27 +849,59 @@ impl File {
                     self.ask(Ask::Changed { layers, then }, question);
                 }
             }
-            Job::Saving { count: saved, then } => match ctx.session.stage_reply.take() {
-                None => self.job = Job::Saving { count: saved, then },
+            Job::Settling(next) => {
+                if ctx.session.unsettled() {
+                    self.job = Job::Settling(next);
+                    return;
+                }
+                if let Some(panel) = self.panel() {
+                    panel.busy = None;
+                }
+                match next {
+                    Next::Open(address) => self.begin_open(ctx, address),
+                    Next::Save(then) => self.start_save(ctx, then),
+                }
+            }
+            Job::Saving {
+                ask,
+                count: saved,
+                then,
+            } => match ctx.session.stage.reply(ask) {
+                None => {
+                    self.job = Job::Saving {
+                        ask,
+                        count: saved,
+                        then,
+                    }
+                }
                 Some(Ok(())) => {
                     self.doc.known = false;
                     self.looked = 0;
                     ctx.session.saves += 1;
                     ctx.session.said = Some(format!("Saved {}", count(saved, "layer")));
+                    // Asks again where a layer could not be saved.
                     if let Some(address) = then {
-                        self.fetch(ctx.session, address);
+                        self.begin_open(ctx, address);
                     }
                 }
                 Some(Err(why)) => self.fail(ctx.session, &why),
             },
-            Job::Fetching { ticket, address } => {
+            Job::Fetching {
+                ticket,
+                address,
+                agreed,
+            } => {
                 let poll = match self.store() {
                     Some(store) => store.poll(ticket),
                     None => return,
                 };
                 let fetched = match poll {
                     Poll::Pending => {
-                        self.job = Job::Fetching { ticket, address };
+                        self.job = Job::Fetching {
+                            ticket,
+                            address,
+                            agreed,
+                        };
                         return;
                     }
                     Poll::Done(Reply::Fetched { path, .. }) if address::is_local(&address) => {
@@ -851,8 +915,9 @@ impl File {
                 };
                 match fetched {
                     Ok((layer, named)) => {
-                        ctx.session.stage_request = Some(StageRequest::Open { layer });
+                        let ask = (ctx.session.stage).ask(StageRequest::Open { layer, agreed });
                         self.job = Job::Opening {
+                            ask,
                             ticket,
                             address,
                             named,
@@ -868,12 +933,14 @@ impl File {
                 }
             }
             Job::Opening {
+                ask,
                 ticket,
                 address,
                 named,
-            } => match ctx.session.stage_reply.take() {
+            } => match ctx.session.stage.reply(ask) {
                 None => {
                     self.job = Job::Opening {
+                        ask,
                         ticket,
                         address,
                         named,
@@ -931,8 +998,8 @@ impl File {
                     }
                 }
             },
-            Job::Exporting { address, temp } => match ctx.session.stage_reply.take() {
-                None => self.job = Job::Exporting { address, temp },
+            Job::Exporting { ask, address, temp } => match ctx.session.stage.reply(ask) {
+                None => self.job = Job::Exporting { ask, address, temp },
                 Some(Ok(())) => self.put(ctx.session, address, temp, true),
                 Some(Err(why)) => {
                     let _ = std::fs::remove_file(temp);
@@ -973,8 +1040,8 @@ impl File {
                     }
                     _ => match address::local_path(&address) {
                         Some(path) => {
-                            ctx.session.stage_request = Some(StageRequest::Adopt { path });
-                            self.job = Job::Adopting { address, temp };
+                            let ask = ctx.session.stage.ask(StageRequest::Adopt { path });
+                            self.job = Job::Adopting { ask, address, temp };
                         }
                         None => {
                             let _ = std::fs::remove_file(temp);
@@ -988,8 +1055,8 @@ impl File {
                     },
                 }
             }
-            Job::Adopting { address, temp } => match ctx.session.stage_reply.take() {
-                None => self.job = Job::Adopting { address, temp },
+            Job::Adopting { ask, address, temp } => match ctx.session.stage.reply(ask) {
+                None => self.job = Job::Adopting { ask, address, temp },
                 Some(reply) => {
                     let _ = std::fs::remove_file(temp);
                     match reply {
@@ -1669,9 +1736,9 @@ mod tests {
                 view: &view,
             };
             self.tool.draw(&mut ctx, &mut self.viewport).unwrap();
-            if let Some(request) = self.session.stage_request.take() {
+            if let Some((ask, request)) = self.session.stage.take() {
                 let reply = match &request {
-                    StageRequest::Open { layer } => std::fs::metadata(layer)
+                    StageRequest::Open { layer, .. } => std::fs::metadata(layer)
                         .map(|_| ())
                         .map_err(|e| e.to_string()),
                     StageRequest::Save { layers } => {
@@ -1698,7 +1765,7 @@ mod tests {
                     StageRequest::LeaveLive => self.scene.leave_live().map_err(|e| e.message),
                 };
                 self.requests.push(request);
-                self.session.stage_reply = Some(reply);
+                self.session.stage.answer(ask, reply);
             }
         }
 
@@ -2214,7 +2281,13 @@ mod tests {
             .join("shot/rig.usda")
             .to_string_lossy()
             .replace('\\', "/");
-        assert_eq!(bench.requests, [StageRequest::Open { layer: rig.clone() }]);
+        assert_eq!(
+            bench.requests,
+            [StageRequest::Open {
+                layer: rig.clone(),
+                agreed: 0
+            }]
+        );
         assert!(
             bench.has("doc=rig.usda panel=closed job=none"),
             "{}",
@@ -2236,7 +2309,7 @@ mod tests {
         bench.tap("row:model.usda");
         bench.tap("answer:1");
         assert!(
-            matches!(&bench.requests[1], StageRequest::Open { layer } if layer.ends_with("model.usda"))
+            matches!(&bench.requests[1], StageRequest::Open { layer, .. } if layer.ends_with("model.usda"))
         );
         assert_eq!(
             bench.dirty(),
@@ -2250,7 +2323,7 @@ mod tests {
         bench.frames(4);
         assert!(matches!(&bench.requests[2], StageRequest::Save { layers } if layers.len() == 1));
         assert!(
-            matches!(&bench.requests[3], StageRequest::Open { layer } if layer.ends_with("anim.usda"))
+            matches!(&bench.requests[3], StageRequest::Open { layer, .. } if layer.ends_with("anim.usda"))
         );
         assert!(bench.dirty().is_empty());
         assert!(bench.has("doc=anim.usda panel=closed"));

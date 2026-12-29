@@ -1,0 +1,78 @@
+# The first thing File is asked for after the app starts is a save: it is
+# said to be done when the file is written, and a stage opened at once after
+# it takes nothing away from it, nor does a rig that still compiles.
+#
+#   mkdir -p $TMP/ovrig_first_save
+#   cp checks/first_save.usda $TMP/ovrig_first_save/shot.usda
+#   cp -r extern/usdRig/examples/biped $TMP/ovrig_first_save/biped
+#   ovrig --layer $TMP/ovrig_first_save/shot.usda --size 1600x900 \
+#         --script checks/first_save.script
+#
+# The app has to start on the copy, for the script to save before it has
+# opened anything, so the copy is made before. It is new for every run.
+
+D = $TMP/ovrig_first_save
+copy extern/usdRig/examples/simple_rig_anim.usd $D/other.usd
+wait 30
+expect file $D/shot.usda lacks avars:rz
+
+# An edit, as in ikfk_match.script.
+workspace animate
+wait 10
+select L_LoArm
+wait 4
+click 0.726 0.3901
+wait 2
+type -55
+wait 4
+until scene settled
+expect value L_LoArm avars:rz -55
+workspace rig.rig
+require tool file doc=shot.usda dirty=1
+
+# An operator is added, which the rig compiles for, and the first save is
+# asked for at once. The file is read back in the frame that says "Saved",
+# and the other stage is asked for right after.
+menu 0.5 0.40
+wait 4
+tap menu wedge:operators.add
+wait 3
+tap menu wedge:operators.family.relax
+wait 3
+tap menu wedge:operators.add.RigExecSmoothMover
+command file.save
+until notice Saved 1 layer
+expect file $D/shot.usda has 1: -55;
+expect file $D/shot.usda has RigExecSmoothMover
+command file.open
+until tool file panel=open listing=ready row=other.usd:usd
+tap file row:other.usd
+require tool file doc=other.usd job=none panel=closed
+expect file $D/shot.usda has RigExecSmoothMover
+expect file $D/shot.usda has 1: -55;
+
+# The first again: both edits are in it, and it is as it was saved.
+command file.open
+until tool file panel=open listing=ready row=shot.usda:usd
+tap file row:shot.usda
+require tool file doc=shot.usda job=none panel=closed dirty=0
+until scene settled
+expect value L_LoArm avars:rz -55
+expect value body_geo_smooth inputs:enabled 1
+
+# With an edit of its own the rig still compiles for, Open asks and saves
+# first, and the stage that is opened waits for that.
+menu 0.5 0.40
+wait 4
+tap menu wedge:operators.add
+wait 3
+tap menu wedge:operators.family.relax
+wait 3
+tap menu wedge:operators.add.RigExecSmoothMover
+command file.open
+until tool file panel=open listing=ready row=other.usd:usd
+tap file row:other.usd
+until tool file question=unsaved
+tap file answer:0
+require tool file doc=other.usd job=none panel=closed
+expect file $D/shot.usda has body_geo_smooth2
