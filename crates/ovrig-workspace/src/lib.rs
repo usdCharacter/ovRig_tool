@@ -968,9 +968,7 @@ impl Host {
     }
 
     /// Whether a hand that comes down here is on a handle of an active tool
-    /// ([`Tool::grabs`]) and on nothing to tap: a mouse or a pen pulls it
-    /// from the press. Over what only a tap picks ([`Tool::taps`]) the press
-    /// waits to be told from one.
+    /// ([`Tool::grabs`]): a mouse or a pen pulls it from the press.
     pub fn grabs_at(
         &mut self,
         at: Vec2,
@@ -987,10 +985,9 @@ impl Host {
             scene,
             view,
         };
-        let mut tools: Vec<_> = (self.tools.iter_mut())
+        (self.tools.iter_mut())
             .filter(|t| active.tools.contains(&t.info().id))
-            .collect();
-        tools.iter_mut().any(|t| t.grabs(&mut ctx, at)) && !tools.iter().any(|t| t.taps(at))
+            .any(|t| t.grabs(&mut ctx, at))
     }
 
     /// What an active tool has a mesh in hand for ([`Tool::brushes`]).

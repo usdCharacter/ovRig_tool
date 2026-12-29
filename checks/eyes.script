@@ -20,7 +20,7 @@ wait 20
 sample iris 0.5325 0.539
 select M_LookRot
 wait 20
-sample pupil 0.5263 0.529
+sample pupil 0.5263 0.536
 expect colour pupil 0.5356 0.545 differs 40
 expect colour pupil 0.556 0.533 differs 120
 
@@ -30,13 +30,13 @@ press 0.7425 0.373
 move 0.747 0.373
 move 0.752 0.373
 wait 6
-expect colour pupil 0.5263 0.529 differs 60
+expect colour pupil 0.5263 0.536 differs 60
 release 0.752 0.373
 wait 20
-expect colour pupil 0.5263 0.529 differs 60
+expect colour pupil 0.5263 0.536 differs 60
 key ctrl+z
 wait 20
-expect colour pupil 0.5263 0.529 same
+expect colour pupil 0.5263 0.536 same
 expect value M_LookRot avars:ry 0
 
 # The pupil's own dial, with no point moved: what was iris is pupil. It is

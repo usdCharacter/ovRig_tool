@@ -166,7 +166,8 @@ pub enum Gesture {
         point: StrokePoint,
     },
     /// The platform took back the contact that was making a stroke while
-    /// another goes on with one or has the menu. The app sends whoever has
+    /// another goes on with one or has the menu, or a press on a handle was
+    /// a tap on what lies beneath ([`GestureRecognizer::grip`]). The app sends whoever has
     /// the drag a [`Gesture::Cancel`], and nobody this.
     DragLost {
         /// Device.
@@ -265,6 +266,9 @@ struct Contact {
     menu: bool,
     /// A tool has it: it is no finger of a pinch and holds no menu open.
     claimed: bool,
+    /// Has a handle since it came down ([`GestureRecognizer::grip`]) and has
+    /// not left where that was.
+    gripped: bool,
     /// Draws since it came down ([`GestureRecognizer::draw`]) and has not
     /// gone far yet: where it last rested.
     resting: Option<Vec2>,
@@ -361,6 +365,7 @@ impl GestureRecognizer {
                 drawn: Dwell::default(),
                 menu: false,
                 claimed: true,
+                gripped: false,
                 resting: None,
                 down_for: Dwell::new(sample.time),
                 rests: Dwell::new(sample.time),
@@ -397,6 +402,19 @@ impl GestureRecognizer {
             modifiers: contact.modifiers,
             buttons: contact.buttons,
         });
+        out
+    }
+
+    /// Feeds the sample a contact comes down with on a handle: the handle is
+    /// its from the press, as with [`GestureRecognizer::draw`]. Let go within
+    /// a tap's time, and never further off than a hand wobbles, it was a tap
+    /// on what lies beneath: a [`Gesture::DragLost`] gives the handle back and
+    /// a [`Gesture::Tap`] comes with it. Held longer, the least pull counts.
+    pub fn grip(&mut self, sample: &PointerSample) -> Vec<Gesture> {
+        let out = self.draw(sample);
+        if let Some(contact) = self.contacts.get_mut(&key(sample)) {
+            contact.gripped = contact.dragging;
+        }
         out
     }
 
@@ -473,6 +491,7 @@ impl GestureRecognizer {
                         drawn: Dwell::default(),
                         menu,
                         claimed: false,
+                        gripped: false,
                         resting: None,
                         down_for: Dwell::new(sample.time),
                         rests: Dwell::new(sample.time),
@@ -572,13 +591,15 @@ impl GestureRecognizer {
             return out;
         };
         contact.last = point;
+        let gone = point.position.distance(contact.down.position);
+        contact.gripped &= gone <= self.config.rest_slop;
         if contact.menu {
             out.push(Gesture::MenuTrack {
                 position: point.position,
             });
             return out;
         }
-        let far = point.position.distance(contact.down.position) > slop;
+        let far = gone > slop;
         if let Some(at) = contact.resting {
             if far {
                 contact.resting = None;
@@ -648,6 +669,19 @@ impl GestureRecognizer {
         if contact.menu {
             out.push(Gesture::MenuRelease {
                 position: point.position,
+            });
+        } else if contact.gripped
+            && point.position.distance(contact.down.position) <= self.config.rest_slop
+            && contact.down_for.at(point.time) <= self.config.tap_time
+        {
+            out.push(Gesture::DragLost {
+                device: contact.device,
+                point,
+            });
+            out.push(Gesture::Tap {
+                device: contact.device,
+                position: contact.down.position,
+                modifiers: contact.modifiers,
             });
         } else if contact.dragging {
             out.push(Gesture::DragEnd {
@@ -1741,6 +1775,37 @@ mod tests {
                 assert!(matches!(out[..], [Gesture::MenuRelease { .. }]), "{out:?}");
             } else {
                 assert!(out.is_empty() && rec.dragging());
+            }
+        }
+    }
+
+    #[test]
+    fn a_quick_press_on_a_handle_is_a_tap_beneath_it() {
+        for device in [PointerDevice::Mouse, PointerDevice::Pen] {
+            // Where it goes, when it is let go and whether that is a tap.
+            for (xs, up, taps) in [
+                (&[10.0][..], 0.1, true),
+                (&[12.5, 11.0], 0.1, true),
+                // Off and back is a drag, as is the least pull that took time.
+                (&[14.0, 10.0], 0.1, false),
+                (&[11.0], 0.5, false),
+            ] {
+                let mut rec = GestureRecognizer::default();
+                let to = |phase, time, x| PointerSample::new(device, phase, 1, time, x, 0.0);
+                let out = rec.grip(&to(PointerPhase::Down, 0.0, 10.0));
+                assert!(matches!(out[..], [Gesture::DragBegin { .. }]), "{out:?}");
+                for x in xs {
+                    let out = rec.feed(&to(PointerPhase::Move, 0.05, *x));
+                    assert!(matches!(out[..], [Gesture::Drag { .. }]), "{out:?}");
+                }
+                frames(&mut rec, 0.05, up);
+                let out = rec.feed(&to(PointerPhase::Up, up, xs[xs.len() - 1]));
+                let tap = matches!(
+                    out[..],
+                    [Gesture::DragLost { .. }, Gesture::Tap { position, .. }] if position.x == 10.0
+                );
+                assert_eq!(tap, taps, "{device:?} {xs:?} {up}: {out:?}");
+                assert!(taps || matches!(out[..], [Gesture::DragEnd { .. }]));
             }
         }
     }

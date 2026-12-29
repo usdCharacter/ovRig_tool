@@ -470,6 +470,8 @@ pub struct App {
     pub timeline: Timeline,
     // What the key lane shows of the selection.
     key_lane: ovrig_tools::key_shift::LaneKeys,
+    /// A handle was just given back for a tap on what lies beneath it.
+    through: bool,
     /// The contact that is on one of the timeline's buttons.
     transport: Option<(ovrig_types::PointerDevice, u32)>,
     /// How far the keys a drag on the timeline has in hand are shown gone.
@@ -655,6 +657,7 @@ impl App {
         let mut host = Host::new(scene.as_ref())?;
         host.switch(&mut session, &options.workspace)?;
         session.materials_offered = renderer.takes_solids();
+        session.ghosts_offered = renderer.draws_ghosts();
         let timeline = Timeline::new(timeline_rect(width, height));
         let mut viewport = Viewport::new(renderer, width, view_height);
         viewport.frame_first_pose = !layer.is_empty();
@@ -668,6 +671,7 @@ impl App {
             scrubs: None,
             claimed: Vec::new(),
             transport: None,
+            through: false,
             authored: 0,
             authored_away: 0,
             authored_before: 0,
@@ -1418,6 +1422,7 @@ impl App {
         host.switch(&mut session, self.session.workspace)?;
         session.materials = self.session.materials;
         session.materials_offered = self.session.materials_offered;
+        session.ghosts_offered = self.session.ghosts_offered;
         // The File panel is one of the old host's until the tool moves.
         let modal = self.host.modal(&self.session);
         host.keep_tool(&mut self.host, "file");
@@ -2507,8 +2512,10 @@ impl App {
         }
         let gestures = if claims {
             self.recognizer.claim(sample)
-        } else if !typed && (self.draws(sample) || self.grips(sample)) {
+        } else if !typed && self.draws(sample) {
             self.recognizer.draw(sample)
+        } else if !typed && self.grips(sample) {
+            self.recognizer.grip(sample)
         } else {
             self.recognizer.feed(sample)
         };
@@ -2591,7 +2598,7 @@ impl App {
     /// first move, not the one that has gone far enough to tell a drag from
     /// a tap. A finger keeps that way to go: it lands less surely, and a tap
     /// that misses the control beside a handle must not nudge the pose.
-    /// Let go where it was pressed, the handle has changed nothing.
+    /// Let go at once where it was pressed, it was a tap on what lies beneath.
     fn grips(&mut self, sample: &PointerSample) -> bool {
         let begins = Gesture::DragBegin {
             device: sample.device,
@@ -2940,7 +2947,12 @@ impl App {
                 self.route_away(gesture)?;
                 continue;
             }
+            // A handle let go at once comes with a tap on what lies beneath:
+            // with nothing there, what is selected stays in hand.
+            let through = std::mem::take(&mut self.through);
+            self.session.through_handle = through && matches!(gesture, Gesture::Tap { .. });
             if let Gesture::DragLost { device, .. } = gesture {
+                self.through = true;
                 if self.take_back(device)? {
                     continue;
                 }
@@ -3041,7 +3053,7 @@ impl App {
                 self.viewport.view(),
             )?;
             for gesture in &declined {
-                self.viewport.decline(gesture)?;
+                self.viewport.decline(gesture, &self.session)?;
             }
             if self.viewport.menu_stale() {
                 let content = if self.viewport.menu_of_tool() {
@@ -4239,6 +4251,61 @@ mod tests {
             point(&mut app, PointerPhase::Move, 2.25, 20.0);
             let gizmo = app.host.describe("gizmo").unwrap();
             assert!(!gizmo.contains("drag=none"), "{device:?}: {gizmo}");
+        }
+    }
+
+    /// The CPU's renderer draws no ghosts: turned on, the onion skin says so,
+    /// and no pose is worked out for them.
+    #[test]
+    fn onion_skin_says_that_a_renderer_draws_no_ghosts() {
+        let mut app = null_app("animate");
+        app.command("onion_skin.toggle").unwrap();
+        for i in 0..30 {
+            app.frame(f64::from(i) / 60.0, 1.0 / 60.0).unwrap();
+        }
+        let notice = app.notice().unwrap_or_default();
+        assert_eq!(notice, "Onion skin isn't drawn on this renderer yet");
+        let line = app.host.describe("onion_skin").unwrap();
+        assert!(line.contains("onion=on") && line.contains("offered=no"));
+        assert!(line.contains("ghosts=0 drawn=0"), "{line}");
+    }
+
+    /// A click on a handle picks the control beneath it, and one over nothing
+    /// leaves the selection as it was. Neither writes anything.
+    #[test]
+    fn a_click_on_a_handle_picks_the_control_beneath_it() {
+        use ovrig_core::SelectMode;
+        use ovrig_types::math;
+        for beneath in [None, Some("/Rig/Arm_R/hand_ctl")] {
+            let mut app = null_app("rig.rig");
+            let mut renderer = ovrig_render::NullRenderer::new(1, 1);
+            let hit = |path: &str| ovrig_render::PickHit {
+                prim_path: path.into(),
+                world_position: [0.0; 3],
+            };
+            renderer.scripted_hits = beneath.map(hit).into_iter().collect();
+            let (width, height) = app.view_size();
+            app.viewport = Viewport::new(Box::new(renderer), width, height);
+            let hand = app.scene.path_id("/Rig/Arm_L/hand_ctl").unwrap();
+            app.session.selection.apply(SelectMode::Replace, &[hand]);
+            app.key(&KeyChord::plain("f")).unwrap();
+            app.frame(0.0, 0.0).unwrap();
+            let world = app.scene.control_frame(hand).unwrap().world;
+            let centre = app.viewport.view().project(math::translation(&world));
+            let centre = centre.unwrap();
+            for (phase, t) in [(PointerPhase::Down, 1.0), (PointerPhase::Up, 1.05)] {
+                let sample =
+                    PointerSample::new(PointerDevice::Mouse, phase, 0, t, centre.x, centre.y);
+                app.pointer(&sample).unwrap();
+            }
+            for i in 0..3 {
+                app.frame(1.1 + f64::from(i) / 60.0, 1.0 / 60.0).unwrap();
+            }
+            let selected = beneath.map_or(hand, |path| app.scene.path_id(path).unwrap());
+            assert_eq!(app.session.selection.items(), [selected], "{beneath:?}");
+            assert!(!app.scene.overriding());
+            assert_eq!(app.commit_log().landed, 0);
+            assert_eq!(app.session.history.undo_depth(), 0);
         }
     }
 

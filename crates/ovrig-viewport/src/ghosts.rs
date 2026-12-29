@@ -125,7 +125,9 @@ impl Ghosts {
     ) -> Result<()> {
         let stamp = stamp(scene, session);
         session.poses.validate(stamp);
-        let shown = session.onion.shown(session.playing);
+        // Poses for ghosts that nothing draws would cost time for nothing.
+        let asked = session.onion.shown(session.playing);
+        let shown = asked && renderer.draws_ghosts();
         let trail = session.poses.take_wanted();
         if !shown && trail.is_empty() {
             session.poses.ghosts = (0, 0);

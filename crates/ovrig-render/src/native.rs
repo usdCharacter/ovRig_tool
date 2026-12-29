@@ -283,6 +283,10 @@ impl Renderer for NativeRenderer {
         )
     }
 
+    fn draws_ghosts(&self) -> bool {
+        matches!(self.backend, Backend::Ovrtx | Backend::Metal)
+    }
+
     fn set_ghosts(&mut self, layer: Option<&str>) -> Result<()> {
         self.shown.changes += 1;
         let text = layer.unwrap_or("");

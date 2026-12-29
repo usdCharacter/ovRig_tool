@@ -222,9 +222,14 @@ pub trait Renderer {
     fn publish_pose(&mut self, packet: &PosePacket) -> Result<()>;
     /// The newest published generation.
     fn published_generation(&self) -> Option<Generation>;
+    /// Whether [`Renderer::set_ghosts`] draws them.
+    fn draws_ghosts(&self) -> bool {
+        false
+    }
     /// Replaces the onion skin's ghosts with a layer the scene wrote
     /// (`Scene::ghost_layer`), added at [`GHOSTS_ROOT`]; `None` removes
-    /// them. A renderer that cannot draw ghosts accepts and ignores it.
+    /// them. A renderer that cannot draw ghosts accepts and ignores it, and
+    /// [says so](Renderer::draws_ghosts).
     fn set_ghosts(&mut self, _layer: Option<&str>) -> Result<()> {
         Ok(())
     }

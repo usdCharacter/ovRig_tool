@@ -21,6 +21,8 @@ sample chest 0.494 0.348
 sample beside 0.44 0.6
 command onion_skin.toggle
 wait 60
+# A renderer with no ghosts says so, and there is no more to see.
+stop tool onion_skin offered=no ghosts=0 drawn=0
 expect tool onion_skin onion=on before=2 after=2 step=4 ghosts=4 drawn=4
 expect colour chest 0.494 0.348 differs 10
 expect colour beside 0.44 0.6 differs 10

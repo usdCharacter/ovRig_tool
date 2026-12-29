@@ -141,7 +141,8 @@ impl TouchPose {
                 }
             }
             None => {
-                if mode == SelectMode::Replace {
+                // Through a handle there is nothing here to let go of.
+                if mode == SelectMode::Replace && !ctx.session.through_handle {
                     ctx.session.selection.apply(SelectMode::Replace, &[]);
                 }
             }
@@ -562,9 +563,15 @@ mod tests {
             .on_gesture(&mut ctx(&mut r), &tap(skin, shift()))
             .unwrap());
         assert_eq!(r.session.selection.items().len(), 2);
-        assert!(tool
-            .on_gesture(&mut ctx(&mut r), &tap(skin, Modifiers::default()))
-            .unwrap());
+        // So does a tap that came through a handle, and no other.
+        for (through, left) in [(true, 2), (false, 0)] {
+            r.session.through_handle = through;
+            r.session.over_handle = true;
+            assert!(tool
+                .on_gesture(&mut ctx(&mut r), &tap(skin, Modifiers::default()))
+                .unwrap());
+            assert_eq!(r.session.selection.items().len(), left);
+        }
         assert!(r.session.selection.is_empty());
         let corner = Vec2::new(2.0, 2.0);
         assert!(!tool

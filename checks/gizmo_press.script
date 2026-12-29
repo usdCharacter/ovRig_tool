@@ -1,5 +1,5 @@
 # A mouse pulls a gizmo handle from the press, and a press let go where it
-# was changes nothing.
+# was moves nothing: it is a tap on what lies beneath.
 #
 #   ovrig --layer extern/usdRig/examples/biped/Biped_stack.usda --size 1600x900 \
 #         --script checks/gizmo_press.script
@@ -9,7 +9,8 @@
 # tell a drag from a tap anywhere else: the handle is in hand and the control
 # has gone with it. Then a press and a release on the arrow with no move at
 # all: the control stays where the drag left it, and one undo takes the drag
-# back, so the press made no step of its own.
+# back, so the press made no step of its own. It was a tap on what lies
+# beneath the arrow, the look control, which is picked.
 
 wait 30
 workspace animate
@@ -46,6 +47,7 @@ wait 2
 until scene settled
 wait 10
 expect moved R_ArmBend2 1
+expect selected M_Look
 tap view undo
 until scene settled
 wait 10
