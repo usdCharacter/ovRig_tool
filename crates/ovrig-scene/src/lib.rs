@@ -1610,6 +1610,8 @@ pub struct NullScene {
     pub compiles: Option<Arc<AtomicBool>>,
     /// See [`NullScene::compiles`].
     pub breaks: Option<String>,
+    /// By how much a new pose changes the weight of another one, at most.
+    pub throws_off: f32,
     compiling: bool,
     /// [`Scene::evaluate_later`] was called with this many writes made.
     evaluates_later: Option<u64>,
@@ -2077,6 +2079,7 @@ impl NullScene {
             warm_cost: 0.0,
             compiles: None,
             breaks: None,
+            throws_off: 0.0,
             compiling: false,
             evaluates_later: None,
             cache: HashMap::new(),
@@ -6045,6 +6048,8 @@ impl NullScene {
                 let posed = matches!(edit, ShapeEdit::CreateAtPose { .. });
                 if posed {
                     demo.driver = Some(self.intern(&format!("/Rig/Poses/{name}")));
+                    result.most_changed = Some(self.intern("/Rig/Poses/Arm_up"));
+                    result.largest_change = self.throws_off;
                 }
                 if let ShapeEdit::Create {
                     shapes, minimum, ..
