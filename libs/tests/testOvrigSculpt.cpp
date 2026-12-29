@@ -1722,10 +1722,33 @@ CheckShapeEdits(const std::string &file)
     EditShape(scene, ShapeEdit(OVRIG_SHAPE_GO_TO_POSE, bent));
     Check(!known(), "a control that moves has it found anew");
     ovrig_scene_undo(scene);
+    ovrig_scene_pose_weights(scene, bent, weights, 17);
+    ovrig_scene_undo(scene);
+    Check(Shapes(scene).size() == 3 && known(), "and it stays known then too");
+    ovrig_scene_redo(scene);
     result = EditShape(scene, ShapeEdit(OVRIG_SHAPE_RENAME, bump, "Lump"));
     Check(result.prim == Id(scene, "/Asset/Rig/Shapes/Lump") &&
               Shapes(scene)[2].combined[1] == result.prim,
           "and renamed, where others name it too");
+    ovrig_scene_close(scene);
+}
+
+// Where a control reads a shape, the way to a pose is found anew after an
+// edit of shapes as after any other.
+void
+CheckShapeRead(const std::string &file)
+{
+    ovrig_scene_t *scene = Open(file);
+    const ovrig_path_id_t bent = Id(scene, "/Asset/Rig/Poses/Bent");
+    const ovrig_path_id_t bump = Id(scene, "/Asset/Rig/Shapes/Bump");
+    float weights[17] = {};
+    bool known = false;
+    Check(ovrig_scene_pose_weights(scene, bent, weights, 17) == OVRIG_OK &&
+              ovrig_scene_pose_known(scene, bent, &known) == OVRIG_OK && known,
+          "a way beside a control that reads a shape");
+    EditShape(scene, ShapeEdit(OVRIG_SHAPE_DUPLICATE, bump, "Copy"));
+    Check(ovrig_scene_pose_known(scene, bent, &known) == OVRIG_OK && !known,
+          "does not outlast an edit of shapes");
     ovrig_scene_close(scene);
 }
 
@@ -2681,6 +2704,13 @@ main(int argc, char **argv)
            "@./strip.usda@]\n    upAxis = \"Y\"\n)\n";
     CheckShapeUnderMute(under, "half.usda");
     CheckShapeEdits(strip);
+    const std::string read = (folder / "read.usda").u8string();
+    std::ofstream(read, std::ios::binary)
+        << "#usda 1.0\n(\n    subLayers = [@./strip.usda@]\n    upAxis = "
+           "\"Y\"\n)\nover \"Asset\"\n{\nover \"Rig\"\n{\nover \"Upper\"\n{\n"
+           "    custom float reads.connect = "
+           "</Asset/Rig/Shapes/Bump.inputs:weight>\n}\n}\n}\n";
+    CheckShapeRead(read);
     CheckMany(strip);
     CheckLater(strip);
     CheckBeside(strip);

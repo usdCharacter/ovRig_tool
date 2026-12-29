@@ -47,6 +47,9 @@ public:
     // Whether a path is below a mover of blend shapes, where its shapes and
     // their samples are. False while nothing was listed yet.
     bool BelowShapes(const SdfPath &path) const;
+    // Whether it is there, or is or is below what moves only that: the weight
+    // of a combination, which reads shapes for another.
+    bool OfShapes(const SdfPath &path) const;
 
 private:
     static bool Read(const UsdPrim &prim, Row *row);

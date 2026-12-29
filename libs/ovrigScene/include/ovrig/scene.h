@@ -2854,8 +2854,9 @@ typedef struct ovrig_pose_goal_t {
  * recorded are corrected until the rig is nearest to it. The first call for a
  * pose evaluates the rig for that, up to some dozens of times, and the ones
  * after it nothing until the stage or what else is held changes; edits of
- * shapes below their mover and holds on them are no such change. Borrowed
- * until the next call. OVRIG_UNAVAILABLE for a pose that does not say how it
+ * shapes below their mover and holds on them are no such change, unless
+ * something other than shapes reads what is there. Borrowed until the next
+ * call. OVRIG_UNAVAILABLE for a pose that does not say how it
  * is reached. */
 OVRIG_API ovrig_status_t ovrig_scene_pose_goal(ovrig_scene_t *scene,
                                                ovrig_path_id_t pose,

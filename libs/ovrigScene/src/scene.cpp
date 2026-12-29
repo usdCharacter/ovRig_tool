@@ -1184,9 +1184,12 @@ struct ovrig_scene : public TfWeakBase {
         float weight = 0.0f, givenWeight = 0.0f;
         std::vector<float> weights; // at even steps of it, once asked for
     };
-    // Those asked about since anything but shapes was edited last.
+    // Those asked about since the last edit that can change them.
     std::map<SdfPath, PoseWay> poseWays;
     bool poseWaysStale = false;
+    // Whether no pose goes by what is below a mover of shapes, and that it is
+    // to be looked at again: something else was wired since.
+    bool shapesApart = false, shapesApartStale = true;
     // ovrig_scene_pose_goal's answer: what it points into.
     std::vector<ovrig_control_value_t> goalValues;
     std::vector<ovrig_refused_control_t> goalRefused;
@@ -1572,15 +1575,19 @@ struct ovrig_scene : public TfWeakBase {
         const auto poses = [&](const SdfPath &path) {
             return IsAvarValue(path, notice.GetChangedFields(path));
         };
-        // What a rig has below a mover of shapes goes by the poses, and not
-        // the poses by it. Asked of the index before that changes.
+        // An edit of shapes leaves the ways to poses as they are, where no
+        // pose goes by them. Asked of the index before that changes.
         const auto ways = [&](const SdfPath &path) {
-            return !empty(path) && !TurnsShapes(path) &&
-                   !index.BelowShapes(path);
+            if (empty(path)) {
+                return;
+            }
+            const bool shape = TurnsShapes(path) || index.BelowShapes(path);
+            poseWaysStale = poseWaysStale || !shape || !shapesApart;
+            shapesApartStale =
+                shapesApartStale || (!shape && !numbers(path) && !poses(path));
         };
-        poseWaysStale = poseWaysStale ||
-                        std::any_of(resynced.begin(), resynced.end(), ways) ||
-                        std::any_of(changed.begin(), changed.end(), ways);
+        std::for_each(resynced.begin(), resynced.end(), ways);
+        std::for_each(changed.begin(), changed.end(), ways);
         bool laid = false, wires = false;
         for (const SdfPath &path : resynced) {
             laid = laid || !numbers(path);
@@ -3476,12 +3483,54 @@ FrameWith(const ovrig_scene &scene, const Rig &rig,
     return frame;
 }
 
+// Whether nothing but shapes, their movers and what combines them reads what is
+// below such a mover: a control or a constraint may read a shape's weight, and
+// a pose can lie there.
+bool
+ShapesApart(ovrig_scene &scene)
+{
+    const auto &rows = scene.index.Rows(scene.stage);
+    const auto theirs = [&](const SdfPath &path) {
+        return scene.index.OfShapes(path);
+    };
+    const SdfPathVector &poses = scene.poses.Interpolators(scene.stage);
+    if (std::any_of(poses.begin(), poses.end(), theirs)) {
+        return false;
+    }
+    SdfPathVector read;
+    UsdPrimRange range = scene.stage->Traverse();
+    for (auto it = range.begin(); it != range.end(); ++it) {
+        const auto row = rows.find(it->GetPath());
+        if ((row != rows.end() &&
+             (row->second.part & ovrig::StageIndex::BlendShapes)) ||
+            theirs(it->GetPath())) {
+            it.PruneChildren();
+            continue;
+        }
+        for (const UsdProperty &property : it->GetAuthoredProperties()) {
+            read.clear();
+            if (const UsdRelationship rel = property.As<UsdRelationship>()) {
+                rel.GetTargets(&read);
+            } else if (const UsdAttribute attr = property.As<UsdAttribute>()) {
+                attr.GetConnections(&read);
+            }
+            if (std::any_of(read.begin(), read.end(), theirs)) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
 // Whether a pose found with what `a` holds is found with what `b` does: with
-// other shapes held, which no pose goes by, too.
+// other shapes held, where no pose goes by them, too.
 bool
 SameWay(const ovrig_scene &scene, const rigExec::RigExecSculptPose &a,
         const rigExec::RigExecSculptPose &b)
 {
+    if (!scene.shapesApart) {
+        return ovrig::SamePose(a, b);
+    }
     const auto rest = [&](const rigExec::RigExecSculptPose &pose) {
         auto held = pose.overrides;
         held.erase(std::remove_if(held.begin(), held.end(),
@@ -3571,6 +3620,10 @@ FindPoseWay(ovrig_scene &scene, const SdfPath &pose,
             way.givenWeight = reach.givenWeight;
             way.at = std::move(at);
             scene.poseWays[pose] = std::move(way);
+            if (scene.shapesApartStale) {
+                scene.shapesApart = ShapesApart(scene);
+                scene.shapesApartStale = false;
+            }
         }
     } catch (const std::exception &error) {
         scene.poseWays.erase(pose);

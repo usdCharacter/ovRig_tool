@@ -103,6 +103,27 @@ StageIndex::BelowShapes(const SdfPath &path) const
     return false;
 }
 
+bool
+StageIndex::OfShapes(const SdfPath &path) const
+{
+    for (SdfPath at = path.GetPrimPath(); at.IsPrimPath();
+         at = at.GetParentPath()) {
+        const auto it = _rows.find(at);
+        if (it == _rows.end()) {
+            continue;
+        }
+        const SdfPathVector &moves = it->second.moves;
+        if (it->second.part & BlendShapes) {
+            return at != path.GetPrimPath();
+        }
+        return !moves.empty() &&
+               std::all_of(
+                   moves.begin(), moves.end(),
+                   [&](const SdfPath &target) { return BelowShapes(target); });
+    }
+    return false;
+}
+
 uint32_t
 StageIndex::Changed(const UsdStageRefPtr &stage, const SdfPath &path,
                     bool *wired)
