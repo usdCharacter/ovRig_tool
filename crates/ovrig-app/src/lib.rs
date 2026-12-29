@@ -15,10 +15,10 @@ use ovrig_overlay::DrawList;
 use ovrig_render::{raster, Backend, Image, NativeWindow, PresentApi, PresentOptions};
 use ovrig_scene::{Away, Landed, Left, Memo, NullScene, Recording, Scene, TakenBack};
 use ovrig_timeline::Timeline;
-use ovrig_tools::Brushed;
+use ovrig_tools::{remembered::Remembered, Brushed};
 use ovrig_types::{Change, Error, PointerPhase, PointerSample, PosePacket, Rect, Result, Status};
 use ovrig_viewport::Viewport;
-use ovrig_workspace::Host;
+use ovrig_workspace::{Host, MATERIALS};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -477,6 +477,8 @@ pub struct App {
     commits: CommitLog,
     /// Session state.
     pub session: Session,
+    /// How the view is set, kept for the next run.
+    remembered: Option<Remembered>,
     /// The viewport pane.
     pub viewport: Viewport,
     /// The timeline pane.
@@ -641,6 +643,12 @@ impl App {
         Ok(app)
     }
 
+    /// Has the view as the user last had it, and keeps what they change.
+    pub fn remember(&mut self, remembered: Remembered) {
+        remembered.restore(&mut self.session);
+        self.remembered = Some(remembered);
+    }
+
     /// Whether a stage is on its way and not in the window yet.
     pub fn opens(&self) -> bool {
         self.opening.is_some()
@@ -659,6 +667,7 @@ impl App {
         let mut session = Session::new(scene.time_range().working());
         let mut host = Host::new(scene.as_ref())?;
         host.switch(&mut session, &options.workspace)?;
+        session.materials_offered = renderer.takes_solids();
         let timeline = Timeline::new(timeline_rect(width, height));
         let mut viewport = Viewport::new(renderer, width, view_height);
         viewport.frame_first_pose = !layer.is_empty();
@@ -684,6 +693,7 @@ impl App {
             warmed: 0,
             commits: CommitLog::default(),
             session,
+            remembered: None,
             viewport,
             timeline,
             key_lane: Default::default(),
@@ -1376,6 +1386,8 @@ impl App {
         let mut session = Session::new(self.scene.time_range().working());
         let mut host = Host::new(self.scene.as_ref())?;
         host.switch(&mut session, self.session.workspace)?;
+        session.materials = self.session.materials;
+        session.materials_offered = self.session.materials_offered;
         // The File panel is one of the old host's until the tool moves.
         let modal = self.host.modal(&self.session);
         host.keep_tool(&mut self.host, "file");
@@ -2172,6 +2184,11 @@ impl App {
                 true => self.answer_close(id),
                 false => Ok(()),
             };
+        }
+        if id == MATERIALS {
+            // It asks nothing of the scene.
+            self.session.materials = !self.session.materials;
+            return Ok(());
         }
         if self.queues() {
             self.wait_with(Held::Command(id.to_string()));
@@ -3050,6 +3067,9 @@ impl App {
     pub fn frame(&mut self, now: f64, dt: f64) -> Result<()> {
         let began = std::time::Instant::now();
         self.clock = now;
+        if let Some(remembered) = &mut self.remembered {
+            remembered.follow(&self.session);
+        }
         self.land()?;
         self.reopen()?;
         self.starting &= self.opening.is_some() || !self.settled();
@@ -3421,6 +3441,39 @@ mod tests {
         assert_eq!(left(&[Undo, Undo], 1, &[]), [Undo]);
         assert_eq!(left(&[Undo], 1, &[(Edit, true)]), [Undo]);
         assert_eq!(left(&[Undo, Redo], 0, &[]), [Undo, Redo]);
+    }
+
+    #[test]
+    fn materials_are_switched_while_the_scene_is_away_and_stay_so() {
+        let mut app = app_painting();
+        assert!(app.session.materials && app.session.materials_offered);
+        let steps = app.session.history.undo_depth();
+        app.lag = std::time::Duration::from_millis(200);
+        stroke(&mut app, true);
+        app.frame(app.clock + 0.016, 0.016).unwrap();
+        assert!(app.busy());
+        app.command(MATERIALS).unwrap();
+        assert!(app.held.is_empty() && !app.session.materials);
+        app.wait_for_commits().unwrap();
+        assert_eq!(app.session.history.undo_depth(), steps + 1, "it is no edit");
+
+        // Another stage, and the next run, are shown the same way.
+        let (mut app, dir) = file_app("materials");
+        app.remember(Remembered::under(&dir.join("state")));
+        app.command(MATERIALS).unwrap();
+        std::fs::write(dir.join("next.usda"), "#usda 1.0\n").unwrap();
+        until_file(&mut app, "storage=files doc=shot.usda");
+        app.command("file.open").unwrap();
+        until_file(&mut app, "panel=open listing=ready row=next.usda:usd");
+        let row = app.target("file", "row:next.usda").unwrap();
+        tap(&mut app, row).unwrap();
+        until_file(&mut app, "doc=next.usda panel=closed job=none");
+        assert!(!app.session.materials && app.session.materials_offered);
+        drop(app);
+        let mut app = null_app("animate");
+        app.remember(Remembered::under(&dir.join("state")));
+        assert!(!app.session.materials);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -5112,7 +5165,7 @@ mod tests {
         assert!(
             menu.contains(
                 " row=Properties row=New_shape_at_this_pose row=Sculpt_the_mesh_itself \
-                 row=Subsets:none \
+                 row=Subsets:none row=Materials:on \
                  header=Operators_on_Body row=skin:Matrix:on:shut row=bulge:BlendShape:off:shut"
             ),
             "{menu}"
@@ -5120,16 +5173,16 @@ mod tests {
 
         // The wheel over the open menu moves its list, not the camera.
         let eye = app.viewport.camera;
-        assert!(menu.contains(" rows=8 lines=8 top=0 shown=8 "), "{menu}");
+        assert!(menu.contains(" rows=9 lines=9 top=0 shown=9 "), "{menu}");
         app.scroll(-1.0).unwrap();
         assert_eq!(app.viewport.camera, eye);
 
-        // The skin's row is the sixth line, under the mesh's own rows and
+        // The skin's row is the seventh line, under the mesh's own rows and
         // the operators' title: its label selects the
         // operator and opens it on its tools, its dot turns it off, and
         // the menu stays up for both.
         let skin = app.scene.path_id("/Rig/Deform/skin").unwrap();
-        let row = list_line(&app, 5, 0.5);
+        let row = list_line(&app, 6, 0.5);
         tap(&mut app, row).unwrap();
         assert_eq!(app.session.selection.items(), &[skin]);
         assert!(app.viewport.menu_open());
@@ -5138,7 +5191,7 @@ mod tests {
             menu.contains(" row=skin:Matrix:on:open sub=Weights row=bulge"),
             "{menu}"
         );
-        let dot = list_line(&app, 5, 0.06);
+        let dot = list_line(&app, 6, 0.06);
         tap(&mut app, dot).unwrap();
         let menu = app.viewport.describe_menu();
         assert!(menu.contains(" row=skin:Matrix:off:open "), "{menu}");
@@ -5186,7 +5239,7 @@ mod tests {
         assert!(menu.starts_with("open title=skin_on_Body "), "{menu}");
         // The menu is the mesh's all the same.
         assert!(
-            menu.contains(" row=Subsets:none header=Operators_on_Body "),
+            menu.contains(" row=Subsets:none row=Materials:on header=Operators_on_Body "),
             "{menu}"
         );
         // Anything else selected gives way to the mesh, as before.
@@ -5291,7 +5344,10 @@ mod tests {
         assert_eq!(app.session.selection.items(), &[hand]);
         let menu = app.viewport.describe_menu();
         assert!(menu.starts_with("open title=Scene "), "{menu}");
-        assert!(menu.contains(" rows=0 "), "{menu}");
+        assert!(
+            menu.contains(" rows=1 ") && menu.ends_with(" row=Materials:on"),
+            "{menu}"
+        );
         // The scene's ring in Animate: File saves there too, and no
         // rigging tool's wedge is on it.
         assert!(menu.contains(",file,"), "{menu}");

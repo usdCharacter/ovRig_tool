@@ -41,6 +41,7 @@ pub mod outliner;
 pub mod picker;
 pub mod playblast;
 pub mod profiler;
+pub mod remembered;
 pub mod shape_editor;
 pub mod space_switch;
 pub mod studio;

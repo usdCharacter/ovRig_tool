@@ -1,0 +1,57 @@
+# The biped in the colours of its materials, and the switch in the menu that
+# has it in its own.
+#
+#   ovrig --layer extern/usdRig/examples/biped/Biped_stack.usda --size 1600x900 \
+#         --script checks/materials.script
+#
+# The thigh and the shorts are one mesh: its face subsets are bound to
+# materials of their own. Nothing is written.
+
+wait 60
+command control_wires.hide_all
+wait 5
+sample thigh 0.4906 0.597
+sample shorts 0.4906 0.5286
+expect colour thigh 0.4906 0.5286 differs 25
+
+# The row under the wheel: a tap turns it off, and the menu stays.
+menu 0.15 0.5
+wait 6
+lap
+tap menu row:Materials
+wait 6
+lap switch
+expect ours 16 33
+tap menu row:Materials
+wait 6
+key escape
+wait 6
+expect colour thigh 0.4906 0.597 same
+expect colour shorts 0.4906 0.5286 same
+command view.materials
+wait 6
+expect colour thigh 0.4906 0.597 differs 25
+command view.materials
+wait 6
+expect colour thigh 0.4906 0.597 same
+
+# An opacity scrubbed in the outliner: the skin goes while the hand is still
+# on it, and one step takes that back.
+workspace rig.prim_layer
+wait 6
+sample shin 0.4969 0.721
+select /Biped/Materials/skin_shdr/Surface
+wait 10
+expect tool outliner inputs:opacity=1
+press 0.775 0.7313
+move 0.72 0.7313
+move 0.65 0.7313
+wait 3
+expect colour shin 0.4969 0.721 differs 25
+release 0.65 0.7313
+wait 20
+expect colour shin 0.4969 0.721 differs 25
+key ctrl+z
+wait 20
+expect tool outliner inputs:opacity=1
+expect colour shin 0.4969 0.721 same

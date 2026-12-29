@@ -10,7 +10,7 @@
 
 use ovrig_types::draw::DrawList;
 use ovrig_types::{Camera, Error, Generation, Matrix4, PathId, PosePacket, Result, Status, Vec2};
-pub use raster::solid::Solid;
+pub use raster::solid::{Eye, Paint, Skin, Solid};
 pub use raster::Image;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
@@ -756,6 +756,8 @@ mod tests {
             points: std::sync::Arc::new(vec![x, -1.0, 0.0, x + 1.0, -1.0, 0.0, x, 1.0, 0.0]),
             triangles: std::sync::Arc::new(vec![[0, 1, 2]]),
             colours: Default::default(),
+            skin: None,
+            eye: None,
         };
         renderer.set_camera(&camera).unwrap();
         let bare = shown(&mut renderer);

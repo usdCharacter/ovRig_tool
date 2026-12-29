@@ -17,12 +17,12 @@ use ovrig_types::math;
 use ovrig_types::{
     AnimLayer, Change, Channel, CompositionArc, ControlFrame, CurveEdit, CurveInfo, Deformer,
     Error, ExecOp, FileLayer, FiringShape, FrameState, GuideLine, Key, LayerInfo, LayerText, Limb,
-    Matrix4, MeshHit, MeshTopology, MoverInfo, OperatorType, Opinion, PathId, Picker, Pose,
-    PoseGoal, PoseInterpolator, PosePacket, PoseReader, PrimInfo, ProfileReport, PropertyInfo,
-    Result, Rgba, RootAssets, SculptNews, SculptResult, SculptTarget, Shape, ShapeDeltas,
-    ShapeResult, SkinClip, SkinLayout, SkinResult, SpaceSwitch, StackOpinion, Status, Subset,
-    SubsetElement, SurfaceReach, TextError, TextLayer, TimeRange, TouchFace, TouchHit, TouchMesh,
-    TouchRegion, ValueInfo, WeightNode,
+    Matrix4, MeshHit, MeshMaterials, MeshTopology, MoverInfo, OperatorType, Opinion, PathId,
+    Picker, Pose, PoseGoal, PoseInterpolator, PosePacket, PoseReader, PrimInfo, ProfileReport,
+    PropertyInfo, Result, Rgba, RootAssets, SculptNews, SculptResult, SculptTarget, Shape,
+    ShapeDeltas, ShapeResult, SkinClip, SkinLayout, SkinResult, SpaceSwitch, StackOpinion, Status,
+    Subset, SubsetElement, SurfaceReach, TextError, TextLayer, TimeRange, TouchFace, TouchHit,
+    TouchMesh, TouchRegion, ValueInfo, WeightNode,
 };
 use std::any::Any;
 use std::cell::{Cell, RefCell};
@@ -132,7 +132,16 @@ macro_rules! answer_by_default {
         }
     )*};
 }
-answer_by_default!(bool, u64, usize, f64, String, RootAssets, SurfaceReach);
+answer_by_default!(
+    bool,
+    u64,
+    usize,
+    f64,
+    String,
+    RootAssets,
+    SurfaceReach,
+    MeshMaterials
+);
 
 impl<T: Clone + Send + 'static> Answer for Vec<T> {
     fn none() -> Self {
@@ -441,6 +450,7 @@ questions! {
         fn points_from(self, mesh: PathId, sources: &[u32], radius: f64, along_surface: bool) -> Vec<(u32, f32)>;
         fn mesh_points(self, mesh: PathId) -> Vec<[f32; 3]>;
         fn mesh_topology(self, mesh: PathId) -> Option<MeshTopology>;
+        fn mesh_materials(self, mesh: PathId) -> MeshMaterials;
         fn mesh_ring(self, mesh: PathId, element: SubsetElement, indices: &[i32], shrink: bool) -> Vec<i32>;
         fn mesh_mirror(self, mesh: PathId, element: SubsetElement, axis: u32, indices: &[i32]) -> (Vec<i32>, usize);
         fn heat_layer(self, mesh: PathId, per_face: bool) -> Option<(String, u32, u32)>;

@@ -739,6 +739,54 @@ pub struct MeshTopology {
     pub indices: Vec<u32>,
 }
 
+/// What a material bound to a mesh says of its look (`ovrig_material_t`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Material {
+    /// The material.
+    pub prim: PathId,
+    /// Its base colour, linear; `None` when it names none, and the mesh's
+    /// `displayColor` is its colour.
+    pub colour: Option<[f32; 3]>,
+    /// The attribute whose value the colour is as it stands, which a value
+    /// held over the stage takes the place of; invalid for a colour that is
+    /// worked out.
+    pub colour_from: PathId,
+    /// 1 for a surface nothing is seen through.
+    pub opacity: f32,
+    /// The attribute that is the value of, in the same way.
+    pub opacity_from: PathId,
+    /// It may be another at another time.
+    pub varies: bool,
+    /// The eye it paints, for a material that is one.
+    pub eye: Option<EyeShape>,
+}
+
+/// An iris and a pupil as an eye's material has them, before its rig says
+/// otherwise: half of their widths and heights on an eyeball of radius 1 that
+/// looks along +Z.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct EyeShape {
+    /// The iris's.
+    pub iris: [f32; 2],
+    /// The pupil's.
+    pub pupil: [f32; 2],
+}
+
+/// The materials of a mesh's faces (`ovrig_scene_mesh_materials`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct MeshMaterials {
+    /// The materials bound to any of it.
+    pub materials: Vec<Material>,
+    /// Which of them each face has, or [`MeshMaterials::NONE`]; empty when
+    /// every face has the first, or there is none.
+    pub faces: Vec<u32>,
+}
+
+impl MeshMaterials {
+    /// The material of a face that none is bound to.
+    pub const NONE: u32 = u32::MAX;
+}
+
 /// What a `UsdGeomSubset`'s indices count (`ovrig_subset_element_t`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum SubsetElement {
