@@ -97,7 +97,7 @@ wait 20
 expect tool studio undo=2 short=0
 expect commit away
 expect points moved 0.5
-write strokes
+put strokes
 until tool studio strokes=0 landing=no
 wait 10
 expect tool studio short=0
@@ -188,7 +188,7 @@ release 0.55 0.21
 wait 30
 expect tool studio undo=7 !sample=1.00
 expect points moved 0.1
-write strokes
+put strokes
 until tool studio strokes=0 landing=no
 wait 10
 expect tool studio short=0

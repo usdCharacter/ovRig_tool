@@ -41,7 +41,7 @@ until tool studio undo=2 landing=no
 wait 10
 expect tool studio short=0
 expect points moved 0.1
-write strokes
+put strokes
 until tool studio strokes=0 landing=no
 wait 10
 expect tool studio short=0

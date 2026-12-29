@@ -4306,7 +4306,13 @@ mod tests {
         assert_ne!(at(&app), goal, "on the way");
         stroke(&mut app, false);
         let said = |app: &App| app.host.describe("studio").unwrap();
-        for _ in 0..60 {
+        // The pose is found on a thread, for as long as that takes.
+        let mut drawn = 0;
+        for _ in frames_for(SETTLE) {
+            drawn += usize::from(said(&app).contains("stroke=yes"));
+            if drawn > 60 {
+                break;
+            }
             if !app.busy() && said(&app).contains("stroke=yes") {
                 assert_eq!(at(&app), goal, "{}", said(&app));
                 assert!(said(&app).contains("way=1.00"), "{}", said(&app));
@@ -5731,7 +5737,7 @@ mod tests {
     fn a_save_right_after_strokes_has_all_of_them() {
         let (mut app, dir) =
             app_with_strokes("run_save", 3, |layer| Ok(Box::new(over_the_body(layer)?)));
-        app.lag = std::time::Duration::from_millis(100);
+        app.lag = std::time::Duration::from_secs(1);
         app.command("file.save").unwrap();
         let mut longest = std::time::Duration::ZERO;
         for _ in frames_for(SETTLE) {

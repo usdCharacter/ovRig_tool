@@ -1309,7 +1309,7 @@ fn parse_line(line: &str, steps: &mut Vec<Step>) -> Result<(), String> {
         "select" => steps.push(Step::Select(
             words.iter().skip(1).map(|w| w.to_string()).collect(),
         )),
-        "write" if words[1..] == ["strokes"] => steps.push(Step::WriteStrokes),
+        "put" if words[1..] == ["strokes"] => steps.push(Step::WriteStrokes),
         "keep" if words.get(1) == Some(&"points") => steps.push(Step::KeepPoints),
         "keep" if words.get(1) == Some(&"drawn") => steps.push(Step::KeepDrawn),
         "keep" if words.get(1) == Some(&"camera") => steps.push(Step::KeepCamera),

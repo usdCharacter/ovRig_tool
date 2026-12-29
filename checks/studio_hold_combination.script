@@ -61,7 +61,7 @@ until scene settled
 wait 20
 expect tool studio short=0 weight=1.000 held=yes
 expect points moved 0.5
-write strokes
+put strokes
 until tool studio strokes=0 landing=no
 wait 10
 expect tool studio short=0

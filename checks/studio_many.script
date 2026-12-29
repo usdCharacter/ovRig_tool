@@ -95,7 +95,7 @@ until tool studio landing=no undo=2 state=ready
 wait 10
 expect tool studio short=0
 expect points moved 0.05
-write strokes
+put strokes
 until tool studio strokes=0 landing=no
 wait 10
 expect tool studio short=0
@@ -113,7 +113,7 @@ until tool studio landing=no undo=2 state=ready
 wait 10
 expect tool studio short=0
 expect points moved 0.05
-write strokes
+put strokes
 until tool studio strokes=0 landing=no
 wait 10
 expect tool studio short=0

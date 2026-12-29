@@ -131,7 +131,7 @@ struct Walk<'a> {
 type Stage = BTreeMap<(String, u32), [f32; 3]>;
 
 impl<'a> Walk<'a> {
-    fn new(ground: &'a Ground, seed: u64, at_once: bool) -> Walk<'a> {
+    fn new(ground: &'a Ground, seed: &str, at_once: bool) -> Walk<'a> {
         let name = format!("walk_{}_{seed}_{at_once}", ground.name);
         let (app, dir) = started_app_by(&name, ground.opener);
         let mine = dir.file_name().unwrap().to_string_lossy().into_owned();
@@ -205,7 +205,9 @@ impl<'a> Walk<'a> {
         }
     }
 
-    /// The mesh's point so far along, as it is shown, and the pixel it is at.
+    /// The mesh's point so far along, as it is shown, and a pixel on it. That
+    /// is within a triangle: whether one of a point of the outline is on the
+    /// mesh is for the last digit to say.
     fn spot(&mut self, along: f64) -> Spot {
         let body = self.app.scene.path_id(self.ground.body).unwrap();
         let shown = self.app.shown_points();
@@ -215,7 +217,13 @@ impl<'a> Walk<'a> {
             None => self.app.scene.mesh_points(body),
         };
         let point = ((points.len() - 1) as f64 * along) as usize;
-        let at = points[point].map(f64::from);
+        let mut at = points[point].map(f64::from);
+        if let Some(faces) = self.app.scene.mesh_topology(body) {
+            let quads = faces.indices.as_chunks::<4>().0;
+            let quad = quads[((quads.len() - 1) as f64 * along) as usize];
+            let corner = |n: usize, k: usize| f64::from(points[quad[n] as usize][k]);
+            at = [0, 1, 2].map(|k| (0..3).map(|n| corner(n, k)).sum::<f64>() / 3.0);
+        }
         let pixel = self.app.viewport.view().project(at);
         // The body of a scene with reins is under every pointer.
         let anywhere = self.reins.as_ref().map(|_| Vec2::new(900.0, 200.0));
@@ -398,13 +406,12 @@ fn apart(a: &Stage, b: &Stage) -> f32 {
     gap(a, b).max(gap(b, a))
 }
 
-/// Walks one seed both ways. Returns how many strokes were drawn.
-fn walk(ground: &Ground, seed: u64) -> usize {
-    let acts = acts(ground, seed);
+/// Does these acts both ways. Returns how many strokes were drawn.
+fn walk(ground: &Ground, seed: &str, acts: &[Act]) -> usize {
     let mut kept = Walk::new(ground, seed, false);
     let mut each = Walk::new(ground, seed, true);
     let within = ground.within;
-    for act in &acts {
+    for act in acts {
         // Both draw at the same pixels, whatever a point is off by.
         let spot = kept.spot(match act {
             Act::Stroke(_, _, along, _) => *along,
@@ -449,18 +456,23 @@ fn walk(ground: &Ground, seed: u64) -> usize {
 }
 
 /// Walks many seeds, or the one in `OVRIG_WALK`.
-fn walk_all(ground: &Ground, seeds: u64) {
+/// `failed` are walks that went wrong once. They are written out, so that they
+/// stay what they were when the dice or the brushes change.
+fn walk_all(ground: &Ground, failed: &[(&str, Vec<Act>)], seeds: u64) {
     let one = std::env::var("OVRIG_WALK").ok();
-    if let Some(seed) = one.and_then(|n| n.parse().ok()) {
-        walk(ground, seed);
+    if let Some(seed) = one.and_then(|n| n.parse::<u64>().ok()) {
+        walk(ground, &seed.to_string(), &acts(ground, seed));
         return;
+    }
+    for (name, acts) in failed {
+        walk(ground, name, acts);
     }
     // Most of a walk is waiting for the workers of its two apps.
     let next = std::sync::atomic::AtomicU64::new(0);
     let some = || {
         let seed = || Some(next.fetch_add(1, Ordering::Relaxed)).filter(|n| *n < seeds);
         std::iter::from_fn(seed)
-            .map(|n| walk(ground, n))
+            .map(|n| walk(ground, &n.to_string(), &acts(ground, n)))
             .sum::<usize>()
     };
     let drawn: usize = std::thread::scope(|scope| {
@@ -468,6 +480,112 @@ fn walk_all(ground: &Ground, seeds: u64) {
         hands.into_iter().map(|hand| hand.join().unwrap()).sum()
     });
     assert!(drawn as u64 > 2 * seeds, "{drawn} strokes");
+}
+
+/// A brush on each shape's own offsets while strokes were in the hand: its
+/// stroke was lost.
+fn eraser_on_several() -> Vec<Act> {
+    vec![
+        Act::Stroke("inflate", 90, 0.216, [8.2, -21.9]),
+        Act::Undo,
+        Act::Stroke("smooth", 60, 0.712, [-1.2, -9.8]),
+        Act::Undo,
+        Act::Away,
+        Act::Undo,
+        Act::Save,
+        Act::Stroke("inflate", 40, 0.936, [10.2, -18.5]),
+        Act::Stroke("inflate", 60, 0.121, [8.5, 22.3]),
+        Act::Refused([13.5, -18.7]),
+        Act::Stroke("erase_delta", 40, 0.473, [10.2, -7.3]),
+        Act::Stroke("erase_delta", 20, 0.707, [21.4, -11.0]),
+        Act::Down,
+        Act::Shapes(vec![1, 0, 2]),
+        Act::Stroke("erase_delta", 30, 0.54, [-5.1, -4.3]),
+    ]
+}
+
+/// The same with a stroke taken back before it.
+fn eraser_after_undo() -> Vec<Act> {
+    vec![
+        Act::Undo,
+        Act::Shapes(vec![1, 0, 2]),
+        Act::Save,
+        Act::Undo,
+        Act::Stroke("grab", 70, 0.155, [1.7, 5.0]),
+        Act::Undo,
+        Act::Down,
+        Act::Stroke("grab", 30, 0.825, [-0.3, 28.9]),
+        Act::Redo,
+        Act::Shapes(vec![2, 1]),
+        Act::Stroke("grab", 60, 0.493, [-15.2, -10.7]),
+        Act::Undo,
+        Act::Stroke("erase_delta", 40, 0.267, [-20.0, 5.2]),
+        Act::Stroke("grab", 80, 0.16, [25.9, 21.7]),
+    ]
+}
+
+/// The only stroke in the hand was refused and stayed on the mesh.
+fn only_one_refused() -> Vec<Act> {
+    vec![
+        Act::Refused([-26.0, 0.2]),
+        Act::Stroke("erase_delta", 40, 0.081, [-11.1, -6.9]),
+        Act::Stroke("inflate", 50, 0.391, [-25.5, 14.3]),
+        Act::Go(true),
+        Act::Shapes(vec![2, 0, 1]),
+        Act::Stroke("smooth", 40, 0.711, [9.7, 22.4]),
+        Act::Down,
+        Act::Refused([7.9, 14.8]),
+        Act::Stroke("smooth", 20, 0.441, [26.6, 4.7]),
+        Act::Down,
+        Act::Refused([7.9, -6.0]),
+    ]
+}
+
+/// Long strokes on two shapes: the two walks once began them at other points.
+#[cfg(feature = "native-scene")]
+fn one_place_for_both() -> Vec<Act> {
+    vec![
+        Act::Save,
+        Act::Save,
+        Act::Undo,
+        Act::Undo,
+        Act::Stroke("clay", 80, 0.61, [27.9, 5.3]),
+        Act::Stroke("inflate", 80, 0.686, [-7.1, -13.1]),
+        Act::Shapes(vec![2, 0]),
+        Act::Stroke("relax", 90, 0.314, [9.7, -20.6]),
+        Act::Stroke("relax", 30, 0.021, [-29.6, 27.7]),
+        Act::Stroke("inflate", 30, 0.691, [28.1, 13.4]),
+        Act::Stroke("crease", 30, 0.172, [6.0, -5.6]),
+        Act::Stroke("grab", 50, 0.324, [-9.9, -27.7]),
+        Act::Stroke("inflate", 80, 0.248, [2.1, -14.1]),
+        Act::Stroke("flatten", 50, 0.86, [-0.4, -11.7]),
+        Act::Save,
+    ]
+}
+
+/// The next stroke began at a pixel of the outline of what a blob folded over.
+#[cfg(feature = "native-scene")]
+fn begun_on_the_outline() -> Vec<Act> {
+    vec![
+        Act::Stroke("draw", 80, 0.852, [-21.9, -4.3]),
+        Act::Shapes(vec![2]),
+        Act::Shapes(vec![0, 1, 2]),
+        Act::Undo,
+        Act::Stroke("blob", 90, 0.55, [-5.3, -21.5]),
+        Act::Stroke("sharpen", 50, 0.509, [-16.7, -20.0]),
+        Act::Shapes(vec![2, 0]),
+        Act::Stroke("elastic_grab", 90, 0.538, [-5.8, 15.0]),
+        Act::Stroke("smooth_delta", 80, 0.793, [-21.6, -4.8]),
+        Act::Shapes(vec![1, 2]),
+        Act::Stroke("crease", 90, 0.26, [9.2, -21.7]),
+        Act::Stroke("grab", 20, 0.575, [-22.0, -14.7]),
+        Act::Down,
+        Act::Stroke("sharpen", 50, 0.788, [-16.0, -12.9]),
+        Act::Stroke("flatten", 50, 0.856, [-20.7, -11.2]),
+        Act::Down,
+        Act::Undo,
+        Act::Stroke("elastic_grab", 80, 0.179, [19.5, 10.4]),
+    ]
 }
 
 fn null(layer: &str) -> Result<Box<dyn Scene + Send>> {
@@ -492,7 +610,12 @@ fn strokes_kept_in_the_hand_end_as_if_each_was_written_at_pen_up() {
         refuses: true,
         within: 1e-3,
     };
-    walk_all(&ground, 300);
+    let failed = [
+        ("eraser_on_several", eraser_on_several()),
+        ("eraser_after_undo", eraser_after_undo()),
+        ("only_one_refused", only_one_refused()),
+    ];
+    walk_all(&ground, &failed, 300);
 }
 
 /// The same on a rig, with the engine and every brush it has.
@@ -516,5 +639,9 @@ fn strokes_kept_in_the_hand_end_on_a_rig_as_if_each_was_written_at_pen_up() {
         refuses: false,
         within: 5e-3,
     };
-    walk_all(&ground, 300);
+    let failed = [
+        ("one_place_for_both", one_place_for_both()),
+        ("begun_on_the_outline", begun_on_the_outline()),
+    ];
+    walk_all(&ground, &failed, 300);
 }
