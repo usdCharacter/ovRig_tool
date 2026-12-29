@@ -109,8 +109,8 @@ impl Session {
             .on_their_way()
             .all(|(step, _)| matches!(step, Step::Run { .. }));
         // Of several shapes, one that works on their offsets goes by what
-        // the stage has.
-        if !alone || !stroke.own.is_empty() {
+        // the stage has. The others in a live session see only what is there.
+        if !alone || !stroke.own.is_empty() || self.live_session.is_some() {
             let transaction = Transaction {
                 label,
                 commands: vec![crate::Command::Sculpt(Arc::new(stroke))],
@@ -197,10 +197,11 @@ impl Session {
     }
 
     /// Has them written if the panel or the workspace they were made in is
-    /// not there any more.
+    /// not there any more, or a live session is open.
     pub fn leave_run(&mut self) {
         let here = (self.mesh_panel, self.workspace);
-        if self.run.as_ref().is_some_and(|run| run.at != here) {
+        let live = self.live_session.is_some();
+        if (self.run.as_ref()).is_some_and(|run| live || run.at != here) {
             self.write_run();
         }
     }
@@ -463,6 +464,27 @@ mod tests {
         assert!(session.run().is_none(), "and no run is left of it");
         assert_eq!((session.kept.len(), session.unwritten()), (1, 1));
         assert!(!session.write_run() && session.outbox.is_empty());
+    }
+
+    #[test]
+    fn in_a_live_session_each_stroke_is_written_at_pen_up() {
+        let mut session = session();
+        draw(&mut session, &["one"]);
+        session.live_session = Some("Review".into());
+        session.leave_run();
+        assert!(session.run().is_none(), "one from before it does not wait");
+        assert_eq!(sent(&session), [(owned(&["one"]), 0)]);
+        session.outbox.clear();
+        draw(&mut session, &["two", "three"]);
+        assert!(session.run().is_none());
+        let steps = session.outbox.iter();
+        let steps = steps.map(|c| (c.step.clone(), c.transaction.label.as_str()));
+        let edits = [(Step::Edit, "two"), (Step::Edit, "three")];
+        assert!(steps.eq(edits));
+        session.outbox.clear();
+        session.live_session = None;
+        draw(&mut session, &["four"]);
+        assert!(session.run().is_some() && session.outbox.is_empty());
     }
 
     #[test]
