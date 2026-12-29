@@ -648,6 +648,8 @@ struct Rig {
         std::vector<ovrig_path_id_t> targets;
     };
     std::vector<ExecEntry> exec;
+    // The layout it was read of (ovrig_scene_layout_stamp).
+    uint64_t execOf = 0;
     // The last ovrig_scene_profile of this rig, with the storage its rows'
     // views point into.
     struct ProfileScope {
@@ -1303,6 +1305,7 @@ struct ovrig_scene : public TfWeakBase {
     TfNotice::Key noticeKey;
     // What the lists below are made of, and so which a change is for.
     ovrig::StageIndex index;
+    ovrig::PoseIndex poses;
     std::vector<Picker> pickers;
     bool pickersStale = true;
     std::set<SdfPath> driven;
@@ -1576,6 +1579,7 @@ struct ovrig_scene : public TfWeakBase {
             TfToken(rigExec::SchemaAttrText::rigExecWeightObject),
             TfToken("inputs:enabled")};
         using Index = ovrig::StageIndex;
+        poses.Changed(stage, path);
         bool wired = false;
         const uint32_t parts = index.Changed(stage, path, &wired);
         const bool other = parts & Index::Other;
@@ -8733,10 +8737,8 @@ try {
     }
     static const TfToken rootType("RigExecRoot");
     std::vector<UsdPrim> found;
-    for (const UsdPrim &prim : scene->stage->Traverse()) {
-        if (prim.GetTypeName() == InterpolatorType()) {
-            found.push_back(prim);
-        }
+    for (const SdfPath &path : scene->poses.Interpolators(scene->stage)) {
+        found.push_back(scene->stage->GetPrimAtPath(path));
     }
     std::stable_sort(
         found.begin(), found.end(), [](const UsdPrim &a, const UsdPrim &b) {
@@ -8803,21 +8805,8 @@ try {
     // The corrective a pose drives: the arrow runs pose.outputs:weight ->
     // blendInput.inputs:weight, so it is found by asking the blend
     // channels who they point at.
-    static const TfToken blendType("RigExecBlendInput");
-    static const TfToken weightName("inputs:weight");
-    std::map<SdfPath, SdfPath> driven;
-    for (const UsdPrim &channel : scene->stage->Traverse()) {
-        if (channel.GetTypeName() != blendType) {
-            continue;
-        }
-        SdfPathVector sources;
-        if (UsdAttribute attr = channel.GetAttribute(weightName)) {
-            attr.GetConnections(&sources);
-        }
-        for (const SdfPath &source : sources) {
-            driven.emplace(source.GetPrimPath(), channel.GetPath());
-        }
-    }
+    const std::map<SdfPath, SdfPath> &driven =
+        scene->poses.Driven(scene->stage);
     uint32_t n = 0;
     for (const UsdPrim &pose : PosesOf(prim)) {
         if (n < capacity) {
@@ -9095,9 +9084,13 @@ try {
         }
         return OVRIG_OK;
     };
-    if (scene->compile) {
+    // Asked for its length first, then for the rows.
+    uint64_t of = 0;
+    ovrig_scene_layout_stamp(scene, &of);
+    if (scene->compile || (!exec.empty() && rig->execOf == of)) {
         return answer();
     }
+    rig->execOf = of;
     exec.clear();
     const UsdStageRefPtr &stage = scene->stage;
     auto add = [&](const SdfPath &path, std::string type, uint32_t kind,
