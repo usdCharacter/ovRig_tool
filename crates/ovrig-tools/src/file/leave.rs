@@ -5,6 +5,10 @@
 //! is unsaved, asks, has everything written when the answer is Save, and
 //! says when the app may go ([`Leave::Agreed`]). Whatever the File tool had
 //! open stays as it was under the question, for Cancel to go back to.
+//!
+//! Strokes that the stage would not take are asked about apart, once all else
+//! is saved or when they keep it from being: leave them out and stay, or try
+//! a run refused as a whole again, close without them, or Cancel.
 
 use super::*;
 use ovrig_core::Leave;
@@ -18,6 +22,9 @@ const CANCEL: usize = 2;
 pub(super) struct WayOut {
     /// The question, while it is on show.
     pub(super) question: Option<Browser>,
+    /// It is about strokes the stage would not take. This is settled as it
+    /// comes up: no button turns into another under a finger.
+    refused: bool,
     /// The scene was away the last time the question was looked at.
     away: bool,
     ticks: u32,
@@ -113,8 +120,19 @@ impl File {
                 run.name
             ));
         }
-        left.extend(ctx.session.kept.iter().map(strokes_on));
         let underway = ctx.session.on_their_way().next().is_some();
+        if first {
+            let known = looks || self.seen == ctx.session.history.changes();
+            let moves = underway || ctx.session.closing.held || self.writes();
+            let alone = left.is_empty() && known && !moves && !self.text.applying();
+            self.way_out.refused |= alone;
+        }
+        self.way_out.refused &= !ctx.session.kept.is_empty();
+        if self.way_out.refused {
+            let question = refused_strokes(&ctx.session.kept, "Discard and close");
+            return self.show_leave(ctx.session, question);
+        }
+        left.extend(ctx.session.kept.iter().map(strokes_on));
         if underway || ctx.session.closing.held || self.text.applying() {
             left.push("edits still on their way".into());
         } else if left.is_empty() && self.writes() {
@@ -145,17 +163,35 @@ impl File {
             ),
             answers: vec!["Save", "Discard", "Cancel"],
         };
+        self.show_leave(ctx.session, question);
+    }
+
+    fn show_leave(&mut self, session: &mut Session, question: Question) {
         let panel = self.way_out.question.take();
         let mut panel = panel.unwrap_or_else(|| Browser::new(Purpose::Ask));
         panel.question = Some(question);
         self.way_out.question = Some(panel);
-        ctx.session.closing.leave = Leave::Asking;
+        session.closing.leave = Leave::Asking;
     }
 
     /// The answer to the question.
     pub(super) fn answer_leave(&mut self, session: &mut Session, index: usize) {
-        self.way_out = WayOut::default();
+        let refused = std::mem::take(&mut self.way_out).refused;
         session.closing.leave = match index {
+            // As with the same button at the brush, the app stays.
+            0 if refused && session.kept.iter().all(|kept| kept.alone) => {
+                session.kept.clear();
+                Leave::Not
+            }
+            0 if refused => {
+                session.try_kept();
+                Leave::Saving
+            }
+            // Save was the answer before: what is left to save still is.
+            DISCARD if refused => {
+                session.kept.clear();
+                Leave::Saving
+            }
             0 => {
                 // The File panels are in the way of the questions a save asks.
                 self.close();
@@ -180,6 +216,15 @@ impl File {
         }
     }
 
+    /// Asks what becomes of the strokes the stage would not take.
+    fn ask_of_refused(&mut self, session: &mut Session) {
+        self.way_out = WayOut {
+            refused: true,
+            ..WayOut::default()
+        };
+        session.closing.leave = Leave::Asked;
+    }
+
     /// Save was the answer: once all that was done has reached the stage it
     /// is saved as File > Save does, or as Save as does for a stage without
     /// a file, and the app may go when nothing is unsaved after it.
@@ -201,16 +246,17 @@ impl File {
             self.way_out.applied = true;
             return self.text.apply(ctx.session, false, false);
         }
+        if ctx.session.kept.iter().any(|kept| !kept.alone) {
+            // No file is written without a whole run.
+            return self.ask_of_refused(ctx.session);
+        }
         let sent = self.way_out.sent.take();
         if sent.as_ref().is_some_and(|s| s.saves == ctx.session.saves) {
             return self.stay(ctx.session, None);
         }
         let clean = self.unsaved(ctx).is_empty();
-        if clean && ctx.session.holds_work() {
-            // The stage would not have some of it.
-            let kept = ctx.session.kept.first();
-            let why = kept.map(|k| format!("Not saved: {}: {}", strokes_on(k), k.why));
-            return self.stay(ctx.session, why);
+        if clean && !ctx.session.kept.is_empty() {
+            return self.ask_of_refused(ctx.session);
         }
         if clean {
             ctx.session.closing.leave = Leave::Agreed;

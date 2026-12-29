@@ -570,8 +570,8 @@ fn discard_writes_no_stroke_that_is_in_the_hand() {
     over(&dir);
 }
 
-/// The stage will not take them: Save does not close the app without them,
-/// and says so.
+/// The stage will not take it: Save does not close the app without it, and
+/// asks what is to become of it. Closing again asks that at once.
 #[test]
 fn a_refused_stroke_keeps_the_app_open_until_the_user_lets_go_of_it() {
     static REFUSES: std::sync::OnceLock<Arc<AtomicBool>> = std::sync::OnceLock::new();
@@ -584,19 +584,75 @@ fn a_refused_stroke_keeps_the_app_open_until_the_user_lets_go_of_it() {
     asked(&mut app);
     tap_file(&mut app, "answer:0");
     go_until(&mut app, "refused", |app| {
-        !app.closing() && !app.session.kept.is_empty()
+        line(app).contains("question=refused")
     });
+    assert!(!app.may_close() && app.session.unwritten() == 1);
+    // Cancel, and it is still there.
+    tap_file(&mut app, "answer:2");
+    frame(&mut app);
+    assert!(!app.closing());
     stays(&mut app);
     assert_eq!(app.session.unwritten(), 1);
-    asked(&mut app);
-    assert!(words(&mut app).contains("1 stroke on"));
-    tap_file(&mut app, "answer:0");
-    go_until(&mut app, "refused again", |app| !app.closing());
-    assert!(app.notice().is_some_and(|n| n.contains("Not saved")));
-    asked(&mut app);
+    assert!(!app.close());
+    frame(&mut app);
+    assert!(line(&app).contains("question=refused"), "{}", line(&app));
     tap_file(&mut app, "answer:1");
     closes(&mut app);
     over(&dir);
+}
+
+/// Left out, the stroke is gone and the app stays, with nothing more to ask.
+#[test]
+fn a_refused_stroke_left_out_on_closing_leaves_the_app_open() {
+    static REFUSES: std::sync::OnceLock<Arc<AtomicBool>> = std::sync::OnceLock::new();
+    let (mut app, dir) = app_with_strokes("close_left_out", 1, |layer| {
+        let mut scene = over_the_body(layer)?;
+        scene.refuses = Some(REFUSES.get_or_init(Default::default).clone());
+        Ok(Box::new(scene))
+    });
+    REFUSES.get().unwrap().store(true, Ordering::Relaxed);
+    asked(&mut app);
+    tap_file(&mut app, "answer:0");
+    go_until(&mut app, "refused", |app| {
+        line(app).contains("question=refused")
+    });
+    tap_file(&mut app, "answer:0");
+    frame(&mut app);
+    assert!(!app.closing());
+    stays(&mut app);
+    assert_eq!(app.session.unwritten(), 0);
+    app.close();
+    closes(&mut app);
+    over(&dir);
+}
+
+/// A run refused as a whole keeps the file from being saved: Try again saves
+/// it with all of them and closes, once the stage takes them.
+#[test]
+fn a_run_refused_whole_can_be_tried_again_on_closing() {
+    for (n, again) in [true, false].into_iter().enumerate() {
+        let body =
+            |layer: &str| -> ovrig_types::Result<_> { Ok(Box::new(over_the_body(layer)?) as _) };
+        let (mut app, dir) = app_with_strokes(&format!("close_whole_{n}"), 2, body);
+        let before = all_text(&dir);
+        // On its way to the stage, which will have none of it.
+        app.session.write_run();
+        let run = app.session.outbox.pop().unwrap();
+        let why = "the layer is locked";
+        app.session.run_refused(&run.step, run.transaction, why);
+        assert_eq!(app.session.unwritten(), 2);
+        frame(&mut app);
+        assert!(!app.close());
+        go_until(&mut app, "asked", |app| {
+            line(app).contains("question=refused")
+        });
+        assert!(words(&mut app).contains("the layer is locked"));
+        tap_file(&mut app, if again { "answer:0" } else { "answer:1" });
+        closes(&mut app);
+        assert_eq!(app.session.unwritten(), 0);
+        assert_eq!(all_text(&dir) != before, again);
+        over(&dir);
+    }
 }
 
 /// One of three is refused: Save has the other two in the file, and the app
@@ -620,8 +676,9 @@ fn save_on_closing_writes_the_good_strokes_and_stays_for_the_refused_one() {
     refuses.store(false, Ordering::Relaxed);
     asked(&mut app);
     tap_file(&mut app, "answer:0");
-    go_until(&mut app, "stays", |app| !app.closing());
-    stays(&mut app);
+    go_until(&mut app, "refused", |app| {
+        line(app).contains("question=refused")
+    });
     assert_eq!(app.session.unwritten(), 1, "only the refused one is left");
     assert!(!unsaved(&mut app) && reach(&mut app) > 0.0);
     assert_ne!(all_text(&dir), before, "the two are not in the file");
