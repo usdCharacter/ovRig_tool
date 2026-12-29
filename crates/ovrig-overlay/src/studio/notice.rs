@@ -37,6 +37,8 @@ const POSE: &[Fix] = &[Fix::HoldOn, Fix::GoToPose];
 #[derive(Clone, Debug, Default)]
 pub struct Notice {
     why: String,
+    /// What was told, and how many times in a row.
+    told: (String, u32),
     fixes: &'static [Fix],
     /// It is news, and not a reason why something was not done.
     news: bool,
@@ -50,6 +52,7 @@ impl Notice {
     pub fn say(&mut self, why: &str, fixes: bool) {
         self.why.clear();
         self.why.push_str(why);
+        self.told.1 = 0;
         self.fixes = if fixes { POSE } else { &[] };
         self.news = false;
         self.left = STANDS;
@@ -60,6 +63,20 @@ impl Notice {
     pub fn tell(&mut self, what: &str) {
         self.say(what, false);
         self.news = true;
+    }
+
+    /// Says what was done once more. The same as what stands there is
+    /// counted: said alike it would look like nothing had been heard.
+    pub fn tell_again(&mut self, what: &str) {
+        let times = match self.why() {
+            Some(_) if self.told.1 > 0 && self.told.0 == what => self.told.1 + 1,
+            _ => 1,
+        };
+        match times {
+            1 => self.tell(what),
+            many => self.tell(&format!("{what} ({many} times)")),
+        }
+        self.told = (what.to_string(), times);
     }
 
     /// Says what was done, with a button that takes it back.
@@ -312,6 +329,26 @@ mod tests {
             let at = touch(FINGER, middle(plain.place(Fix::HoldOn, &stage)), 0.0);
             assert_eq!(plain.press(at, &stage), Answer::Missed);
         }
+    }
+
+    #[test]
+    fn the_same_told_again_is_counted_while_it_stands() {
+        let mut notice = Notice::default();
+        notice.tell_again("Undo: Duplicate");
+        assert_eq!(notice.why(), Some("Undo: Duplicate"));
+        notice.tell_again("Undo: Duplicate");
+        notice.tell_again("Undo: Duplicate");
+        assert_eq!(notice.why(), Some("Undo: Duplicate (3 times)"));
+        notice.tell_again("Undo: Rename");
+        assert_eq!(notice.why(), Some("Undo: Rename"));
+        notice.say(WHY, false);
+        notice.tell_again("Undo: Rename");
+        assert_eq!(notice.why(), Some("Undo: Rename"));
+        for _ in 0..5 {
+            notice.step(1.0);
+        }
+        notice.tell_again("Undo: Rename");
+        assert_eq!(notice.why(), Some("Undo: Rename"));
     }
 
     #[test]

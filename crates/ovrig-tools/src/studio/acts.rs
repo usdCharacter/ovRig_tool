@@ -491,7 +491,7 @@ impl Studio {
                 making.taken_back = true;
             }
             let named = label.map_or(what.to_string(), |label| format!("{what}: {label}"));
-            self.notice.tell(&named);
+            self.notice.tell_again(&named);
         }
     }
 
