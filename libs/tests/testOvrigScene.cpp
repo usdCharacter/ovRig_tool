@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <csignal>
@@ -21,6 +22,15 @@
 #include <string>
 #include <thread>
 #include <vector>
+
+#ifdef _WIN32
+#define NOMINMAX
+#include <windows.h>
+#include <tlhelp32.h>
+// Words that windows.h takes.
+#undef near
+#undef far
+#endif
 
 // The Rust mirror in ovrig-sys asserts the same sizes.
 static_assert(sizeof(void *) != 8 || sizeof(ovrig_stack_opinion_t) == 168,
@@ -6401,6 +6411,116 @@ CheckTouchOfACache(const char *directory)
     }
 }
 
+#ifdef _WIN32
+// This process's threads that yield to the others, as the ones that warm
+// frames do.
+std::vector<DWORD>
+YieldingThreads()
+{
+    std::vector<DWORD> found;
+    const HANDLE all = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+    THREADENTRY32 entry{};
+    entry.dwSize = sizeof(entry);
+    for (BOOL more = Thread32First(all, &entry); more;
+         more = Thread32Next(all, &entry)) {
+        if (entry.th32OwnerProcessID != GetCurrentProcessId()) {
+            continue;
+        }
+        if (const HANDLE thread = OpenThread(THREAD_QUERY_INFORMATION, FALSE,
+                                             entry.th32ThreadID)) {
+            if (GetThreadPriority(thread) == THREAD_PRIORITY_BELOW_NORMAL) {
+                found.push_back(entry.th32ThreadID);
+            }
+            CloseHandle(thread);
+        }
+    }
+    CloseHandle(all);
+    return found;
+}
+
+// Closing a scene waits for the threads that warmed its frames. On a busy
+// machine they get no turn for seconds: here they are held still. An edit and
+// an undo of another scene are not to wait for that.
+void
+CheckCloseLeavesOthersAlone(const char *path)
+{
+    ovrig_scene_desc_t desc;
+    std::memset(&desc, 0, sizeof(desc));
+    desc.abi_version = OVRIG_ABI_VERSION;
+    desc.load_payloads = true;
+    desc.root_layer = Str(path);
+    ovrig_scene_t *stays = nullptr, *goes = nullptr;
+    if (ovrig_scene_open(&desc, &stays) != OVRIG_OK || !stays) {
+        Check(false, "a scene opens to stay");
+        return;
+    }
+    // Their threads say how they yield once they run.
+    const auto settled = [](size_t atLeast) {
+        std::vector<DWORD> now;
+        for (int i = 0; i < 500; ++i) {
+            const size_t before = now.size();
+            now = YieldingThreads();
+            if (now.size() >= atLeast && now.size() == before) {
+                break;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        return now;
+    };
+    const std::vector<DWORD> had = settled(1);
+    if (ovrig_scene_open(&desc, &goes) != OVRIG_OK || !goes) {
+        Check(false, "and one to go");
+        ovrig_scene_close(stays);
+        return;
+    }
+    std::vector<HANDLE> still;
+    for (const DWORD id : settled(2 * had.size())) {
+        if (std::find(had.begin(), had.end(), id) != had.end()) {
+            continue;
+        }
+        // Nothing is asked of them, so they nap and hold nothing.
+        const HANDLE thread = OpenThread(THREAD_SUSPEND_RESUME, FALSE, id);
+        if (thread && SuspendThread(thread) != DWORD(-1)) {
+            still.push_back(thread);
+        }
+    }
+    Check(!still.empty(), "the threads that warm its frames are held still");
+
+    std::atomic<bool> closed{false}, landed{false}, undone{false};
+    std::thread closing([&] {
+        ovrig_scene_close(goes);
+        closed = true;
+    });
+    std::this_thread::sleep_for(std::chrono::milliseconds(500));
+    std::thread editing([&] {
+        const ovrig_path_id_t ty =
+            Id(stays, "/Shot/HeroArm/Rig/Controls/HandIK.avars:ty");
+        ovrig_edit_t *edit = nullptr;
+        const double raised = 2.5;
+        landed = ovrig_scene_begin_edit(stays, Str("Raise"), &edit) ==
+                     OVRIG_OK &&
+                 ovrig_edit_set_doubles(edit, ty, 3.0, &raised, 1) ==
+                     OVRIG_OK &&
+                 ovrig_edit_commit(edit) == OVRIG_OK;
+        undone = ovrig_scene_undo(stays) == OVRIG_OK;
+    });
+    for (int i = 0; i < 1000 && !undone; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    const bool waits = !closed, there = landed && undone;
+    for (const HANDLE thread : still) {
+        ResumeThread(thread);
+        CloseHandle(thread);
+    }
+    editing.join();
+    closing.join();
+    Check(waits, "a scene that closes waits for them");
+    Check(there, "an edit and an undo of another scene do not");
+    Check(landed && undone && closed, "and all of it is done in the end");
+    ovrig_scene_close(stays);
+}
+#endif
+
 int
 main(int argc, char **argv)
 {
@@ -6805,6 +6925,9 @@ main(int argc, char **argv)
     }
     if (argc >= 10) {
         CheckWarming(argv[9]);
+#ifdef _WIN32
+        CheckCloseLeavesOthersAlone(argv[9]);
+#endif
     }
     if (argc >= 11) {
         CheckFiles(argv[10]);

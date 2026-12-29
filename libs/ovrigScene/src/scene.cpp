@@ -6503,6 +6503,9 @@ ovrig_scene_close(ovrig_scene_t *scene)
 try {
     std::unique_ptr<ovrig_scene> owned(scene);
     if (owned) {
+        // Both are waited for here and not under the lock, which other scenes
+        // and the shape in hand wait for.
+        owned->warmer.Stop();
         owned->compile.reset();
         TfNotice::Revoke(owned->noticeKey);
         TfNotice::Revoke(owned->layersKey);

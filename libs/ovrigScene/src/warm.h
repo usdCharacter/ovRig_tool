@@ -32,6 +32,11 @@ public:
     Warmer(const Warmer &) = delete;
     Warmer &operator=(const Warmer &) = delete;
 
+    // Ends the workers, dropping what they are at, and waits for them. Nothing
+    // warms from then on. They yield to every other thread, so on a busy
+    // machine this takes long: not for whoever holds a lock. They take none.
+    void Stop();
+
     // Whether there are workers to warm on.
     bool Enabled() const;
 

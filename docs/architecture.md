@@ -1268,7 +1268,10 @@ is prepared, and what a live session sent waits for a later frame. An edit of
 the shapes themselves has both rigs compiled again. The thread that compiles the
 scene's holds the lock and has the second take the edit in beside it
 (`ovrig::WarmingBeside`); the next commit waits for both, so nothing is written,
-an undo least of all, before either is through ([Compiles](#compiles)).
+an undo least of all, before either is through ([Compiles](#compiles)). A scene
+that closes waits for its compile and for the threads that warmed its frames
+before it takes the lock: those yield to every other thread, and on a busy
+machine whoever waited for the lock would wait for them.
 
 `Scene::shapes` lists a mesh's shapes with their weights in the pose, and
 `Scene::firing` those that are on, for some points or all of them.
