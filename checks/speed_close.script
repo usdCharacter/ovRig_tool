@@ -1,0 +1,54 @@
+# The speed of the question on closing, on a whole character: on show in the
+# next frame after a key asks for it, with the scene home and away.
+#
+#   ovrig --layer extern/usdRig/examples/biped/Biped_stack.usda --size 1600x900 \
+#         --no-vsync --script checks/speed_close.script
+#
+# Nothing is saved: it ends with Discard.
+
+wait 60
+workspace rig.rig
+wait 60
+select L_UpArm
+wait 30
+command gizmo.rotate
+wait 30
+stroke gizmo ring:0 20 0.02 -0.1 -0.02 0.05 held
+lift gizmo ring:0 -0.02 0.05
+wait 60
+
+# The edit has landed. Asked and called off by the keys.
+lap
+repeat 5
+key ctrl+q
+wait 10
+key escape
+wait 10
+end
+lap close_home
+expect ours 16 33
+expect answer 33
+
+# An undo, a second away longer than it has to be.
+lag 1000
+live on
+key ctrl+z
+wait 5
+lap
+key ctrl+q
+wait 2
+expect tool file question=close
+wait 10
+key escape
+wait 2
+expect tool file panel=closed
+key ctrl+q
+wait 5
+lap close_away
+expect ours 16 33
+expect answer 33
+key right
+wait 1
+expect tool file lit=discard
+key enter
+closed

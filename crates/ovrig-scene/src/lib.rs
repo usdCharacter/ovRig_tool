@@ -3011,10 +3011,10 @@ impl NullScene {
     }
 
     /// Writes a stand-in for a layer's text; each write differs, so the
-    /// file's etag moves. Without [`NullScene::keep_files`] nothing is
-    /// written.
+    /// file's etag moves. Without [`NullScene::keep_files`] the demo's own
+    /// layers have no files, and nothing is written for them.
     fn write_layer(&mut self, path: &str) -> Result<()> {
-        if self.files.is_none() {
+        if self.files.is_none() && path.starts_with("/demo/") {
             return Ok(());
         }
         self.saves += 1;

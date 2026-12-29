@@ -28,15 +28,19 @@
 //! session its edits go to the session and no file changes, so Open asks
 //! to leave first and Save says there is nothing of the session's to save.
 //!
+//! Closing the app with unsaved edits asks first, on the same panel
+//! ([`leave`]).
+//!
 //! Replaces: usdview's File menu.
 
 pub mod browser;
+mod leave;
 pub mod live;
 pub mod text_editor;
 
 use crate::{Tool, ToolContext, ToolInfo};
 use browser::{Act, Browser, Focus, Kind, Listing, Purpose, Question, Row, Typed};
-use ovrig_core::{Panel, Session, StageAsk, StageRequest};
+use ovrig_core::{Leave, Panel, Session, StageAsk, StageRequest};
 use ovrig_input::{Gesture, KeyChord, TextInput};
 use ovrig_overlay::{grip, layers, Closer, MenuItem};
 use ovrig_storage::{address, Detail, Dirs, Poll, Reply, Storage, Ticket};
@@ -203,6 +207,10 @@ pub struct File {
     serial: u32,
     text: text_editor::TextPanel,
     live: live::LivePanel,
+    /// [`ovrig_core::History::changes`] when `layers` was read.
+    seen: u64,
+    /// The question asked when the app is to close, and what follows it.
+    way_out: leave::WayOut,
 }
 
 fn names(layers: &[String]) -> String {
@@ -244,6 +252,8 @@ impl File {
             looked: 0,
             serial: 0,
             text: text_editor::TextPanel::new(),
+            seen: 0,
+            way_out: leave::WayOut::default(),
         }
     }
 
@@ -319,6 +329,7 @@ impl File {
             .get_or_insert_with(|| Browser::new(Purpose::Ask));
         panel.busy = None;
         panel.focus = Focus::None;
+        panel.lit = 0;
         panel.question = Some(question);
         self.ask = Some(ask);
     }
@@ -572,13 +583,7 @@ impl File {
             self.job = Job::Settling(Next::Open(address));
             return self.working(ctx.session, "Loading\u{2026}");
         }
-        let dirty: Vec<String> = ctx
-            .scene
-            .file_layers()
-            .into_iter()
-            .filter(|l| l.dirty)
-            .map(|l| l.name)
-            .collect();
+        let dirty = self.unsaved(ctx);
         if dirty.is_empty() {
             return self.fetch(ctx, address);
         }
@@ -587,7 +592,7 @@ impl File {
             text: format!("Save the edits to {} first?", self.doc.name),
             detail: format!(
                 "Unsaved: {}. Discard opens {} without them.",
-                dirty.join(", "),
+                leave::listed(&dirty),
                 address::name(&address)
             ),
             answers: vec!["Save", "Discard", "Cancel"],
@@ -697,9 +702,6 @@ impl File {
             return;
         };
         let refuse = |panel: &mut Browser, why: &str| panel.error = Some(why.to_string());
-        let Some(root) = root else {
-            return refuse(panel, "No stage with a file is open");
-        };
         if panel.location.is_empty() {
             return refuse(panel, "Choose a folder first");
         }
@@ -711,7 +713,8 @@ impl File {
         if name.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|']) {
             return refuse(panel, "A file name cannot hold / \\ : * ? \" < > |");
         }
-        let kind = address::extension(&root.name).unwrap_or_else(|| "usda".into());
+        let kind = root.and_then(|root| address::extension(&root.name));
+        let kind = kind.unwrap_or_else(|| "usda".into());
         if kind == "usdz" {
             return refuse(panel, "A usdz package cannot be saved");
         }
@@ -978,6 +981,8 @@ impl File {
                             self.doc.remote = remote;
                             self.doc.known = false;
                             self.looked = 0;
+                            // The layers seen are the last stage's.
+                            self.seen = u64::MAX;
                             let lost = ctx.scene.root_assets().unresolved;
                             ctx.session.said = Some(if lost > 0 && remote {
                                 format!(
@@ -1085,6 +1090,15 @@ impl File {
         }
     }
 
+    /// Reads which layers have unsaved edits.
+    fn look(&mut self, scene: &mut dyn ovrig_scene::Scene, session: &Session) {
+        let layers = scene.file_layers();
+        if !layers.is_empty() {
+            self.layers = layers;
+            self.seen = session.history.changes();
+        }
+    }
+
     /// One frame's look at the storage and at what the app answered.
     fn tick(&mut self, ctx: &mut ToolContext<'_>) {
         let stage = self.live_stage();
@@ -1103,10 +1117,7 @@ impl File {
         self.advance(ctx);
         if !landing {
             if self.looked == 0 && !self.busy() {
-                let layers = ctx.scene.file_layers();
-                if !layers.is_empty() {
-                    self.layers = layers;
-                }
+                self.look(ctx.scene, ctx.session);
             }
             self.looked = (self.looked + 1) % LOOK_EVERY;
         }
@@ -1258,10 +1269,7 @@ impl Tool for File {
 
     fn menu_opening(&mut self, ctx: &mut ToolContext<'_>) {
         if INFO.workspaces.contains(&ctx.session.workspace) && !self.busy() {
-            let layers = ctx.scene.file_layers();
-            if !layers.is_empty() {
-                self.layers = layers;
-            }
+            self.look(ctx.scene, ctx.session);
         }
     }
 
@@ -1293,6 +1301,18 @@ impl Tool for File {
                 self.text.dismiss(false);
                 Ok(true)
             }
+            ovrig_input::QUIT => {
+                if ctx.session.closing.leave == Leave::Not {
+                    ctx.session.closing.leave = Leave::Asked;
+                }
+                self.tick_leave(ctx);
+                Ok(true)
+            }
+            "file.stay" | "dismiss" if self.way_out.question.is_some() => {
+                self.cancel_leave(ctx.session);
+                Ok(true)
+            }
+            "answer.next" | "answer.previous" | "answer.enter" => Ok(self.key_answer(ctx, command)),
             "dismiss" if self.browser.is_some() => {
                 self.close();
                 Ok(true)
@@ -1307,6 +1327,17 @@ impl Tool for File {
 
     fn on_gesture(&mut self, ctx: &mut ToolContext<'_>, gesture: &Gesture) -> Result<bool> {
         let pane = ctx.view.rect;
+        if ctx.session.closing.asks() {
+            if let (Some(panel), Gesture::Tap { position, .. }) = (&self.way_out.question, gesture)
+            {
+                match panel.hit(pane, *position) {
+                    None => self.cancel_leave(ctx.session),
+                    Some(Act::Answer(index)) => self.answer_leave(ctx.session, index),
+                    Some(_) => {}
+                }
+            }
+            return Ok(true);
+        }
         if self.browser.is_none() && self.live.is_open() {
             let busy = self.busy();
             self.live.gesture(ctx, gesture, busy);
@@ -1340,6 +1371,8 @@ impl Tool for File {
         if self.text.tick(ctx) == text_editor::Outcome::Save {
             self.run(ctx, "file.save")?;
         }
+        self.tick_leave(ctx);
+        ctx.session.closing.unsaved = self.may_be_unsaved(ctx.session);
         let mut list = std::mem::take(&mut viewport.editor_overlay);
         self.text.draw(
             &mut list,
@@ -1348,14 +1381,20 @@ impl Tool for File {
             &mut ctx.session.undocked,
         );
         viewport.editor_overlay = list;
-        let behind = self.browser.is_some() || self.live.is_open();
+        let behind = self.modal();
         if let Some(place) = self.text.place(viewport.rect).filter(|_| !behind) {
             let x = Closer::new(place, grip::HEIGHT, "file.text.close", layers::EDITOR + 8);
             viewport.closers.push(x.called("text:close"));
         }
-        if let Some(panel) = &self.browser {
+        let asks = self.way_out.question.as_ref();
+        if let Some(panel) = asks.or(self.browser.as_ref()) {
             let place = panel.layout(viewport.rect).panel;
-            let x = Closer::new(place, browser::TITLE, "dismiss", browser::LAYER + 4);
+            let closes = if asks.is_some() {
+                "file.stay"
+            } else {
+                "dismiss"
+            };
+            let x = Closer::new(place, browser::TITLE, closes, browser::LAYER + 4);
             viewport.closers.push(x);
             let mut list = std::mem::take(&mut viewport.editor_overlay);
             panel.draw(&mut list, viewport.rect);
@@ -1378,17 +1417,17 @@ impl Tool for File {
     }
 
     fn wants_text(&self) -> bool {
-        self.browser
-            .as_ref()
-            .is_some_and(|b| b.focus != Focus::None)
-            || (self.browser.is_none() && self.live.wants_text())
+        if self.way_out.question.is_some() {
+            return false;
+        }
+        match &self.browser {
+            Some(panel) => panel.focus != Focus::None,
+            None => self.live.wants_text(),
+        }
     }
 
     fn wants_keys(&self) -> bool {
-        self.browser.is_none()
-            && !self.live.is_open()
-            && self.text.has_keys()
-            && !self.text.undocked()
+        !self.modal() && self.text.has_keys() && !self.text.undocked()
     }
 
     fn on_key(&mut self, ctx: &mut ToolContext<'_>, chord: &KeyChord) -> Result<()> {
@@ -1426,10 +1465,13 @@ impl Tool for File {
     }
 
     fn modal(&self) -> bool {
-        self.browser.is_some() || self.live.is_open()
+        self.way_out.question.is_some() || self.browser.is_some() || self.live.is_open()
     }
 
     fn target(&mut self, pane: Rect, what: &str) -> Option<Vec2> {
+        if let Some(panel) = &mut self.way_out.question {
+            return panel.target(pane, what);
+        }
         if what.starts_with("text:") {
             // In its own window the panel is reached there.
             if self.text.undocked() {
@@ -1529,7 +1571,7 @@ impl Tool for File {
             self.job.word(),
             self.layers.iter().filter(|l| l.dirty).count(),
         );
-        match &self.browser {
+        match self.way_out.question.as_ref().or(self.browser.as_ref()) {
             Some(panel) => out.push_str(&format!(" {}", panel.describe())),
             None => out.push_str(" panel=closed"),
         }

@@ -9,8 +9,8 @@
 //! none. [`App::run_headless`]
 //! drives frames without a window, which is what CI and the tests use.
 
-use ovrig_core::{Session, StageAsk, StageRequest, Step, TextReply, TextRequest};
-use ovrig_input::{Action, Gesture, GestureRecognizer, InputMap, KeyChord, TextInput};
+use ovrig_core::{Leave, Session, StageAsk, StageRequest, Step, TextReply, TextRequest};
+use ovrig_input::{Action, Gesture, GestureRecognizer, InputMap, KeyChord, TextInput, QUIT};
 use ovrig_overlay::DrawList;
 use ovrig_render::{raster, Backend, Image, NativeWindow, PresentApi, PresentOptions};
 use ovrig_scene::{Away, Landed, Left, Memo, NullScene, Recording, Scene, TakenBack};
@@ -254,6 +254,8 @@ struct Flying {
     left: Arc<Mutex<Left>>,
     /// Whether the stand-in has answers, so frames go on being drawn.
     recalls: bool,
+    /// It writes files, which are not to be left half written.
+    writes: bool,
     /// Another stage comes back in place of the one sent.
     replaces: bool,
 }
@@ -440,6 +442,9 @@ pub struct App {
     /// The commit thread, while the scene is with it.
     flight: Option<Flying>,
     held: Vec<Held>,
+    /// The user has asked to close twice, and a hand still down is not waited
+    /// for.
+    insisted: bool,
     /// The tool with a stroke it began without the scene, and what draws it.
     going: Option<(&'static str, ovrig_types::PointerDevice)>,
     /// What drags on the timeline.
@@ -550,6 +555,21 @@ fn close_beside(scene: Box<dyn Scene + Send>) {
         .spawn(move || drop(scene));
 }
 
+/// What a key does on a panel that everything waits behind, as a command
+/// for the panel's tool.
+fn on_a_question(chord: &KeyChord) -> Option<&'static str> {
+    if chord.ctrl || chord.alt {
+        return None;
+    }
+    match (chord.key.as_str(), chord.shift) {
+        ("escape", _) => Some("dismiss"),
+        ("enter", _) => Some("answer.enter"),
+        ("right", _) | ("tab", false) => Some("answer.next"),
+        ("left", _) | ("tab", true) => Some("answer.previous"),
+        _ => None,
+    }
+}
+
 /// What of the input made while a stage loaded is for that stage: all but
 /// what was for the panels of the one before, over which it was pressed or
 /// typed. A contact that was down before then is no press on the new one.
@@ -647,6 +667,7 @@ impl App {
             scene,
             flight: None,
             held: Vec::new(),
+            insisted: false,
             going: None,
             scrubs: None,
             claimed: Vec::new(),
@@ -887,6 +908,7 @@ impl App {
             wanted,
             left,
             recalls,
+            writes: false,
             replaces: false,
         });
         Ok(())
@@ -1018,7 +1040,7 @@ impl App {
     fn replay(&mut self) {
         // A stage's first frame has the File panel put away and says where
         // things are: what was pressed meanwhile is for the one after it.
-        if self.waits() || std::mem::take(&mut self.swapped) {
+        if self.waits() || self.asks_to_close() || std::mem::take(&mut self.swapped) {
             return;
         }
         for held in std::mem::take(&mut self.held) {
@@ -1079,7 +1101,85 @@ impl App {
                 left_live: request == StageRequest::LeaveLive,
                 ..Errand::default()
             }
-        })
+        })?;
+        if let Some(flying) = &mut self.flight {
+            flying.writes = true;
+        }
+        Ok(())
+    }
+
+    /// Asks to close the app, as the window's X, Alt+F4, the taskbar and
+    /// Quit do. With nothing unsaved it may go at once; otherwise the user is
+    /// asked, and [`App::may_close`] says when it may. Asked again while the
+    /// question is on show, nothing happens.
+    pub fn close(&mut self) -> bool {
+        if self.session.closing.leave == Leave::Asked {
+            // The hand it waits for may never come up again.
+            self.insisted = true;
+        }
+        self.viewport.close_menu();
+        self.see_closing();
+        let asked = self.host.command(
+            QUIT,
+            &mut self.session,
+            self.scene.as_mut(),
+            self.viewport.view(),
+        );
+        if matches!(asked, Ok(false)) {
+            // No tool here asks.
+            self.session.closing.leave = Leave::Agreed;
+        }
+        self.declined(asked);
+        self.hurry();
+        self.may_close()
+    }
+
+    /// Whether the app may go now.
+    pub fn may_close(&self) -> bool {
+        self.session.closing.leave == Leave::Agreed
+            && !self.flight.as_ref().is_some_and(|f| f.writes)
+    }
+
+    /// Whether the app is on its way out: the user is being asked, or what
+    /// they saved is being written.
+    pub fn closing(&self) -> bool {
+        self.session.closing.leave != Leave::Not
+    }
+
+    /// Whether something may be unsaved, without asking the scene: for the
+    /// system, which wants to know at once.
+    pub fn may_be_unsaved(&self) -> bool {
+        self.session.closing.unsaved
+            || self.session.holds_work()
+            || self.held.iter().any(Held::first)
+            || self.closing()
+    }
+
+    /// Tells the question what only the app knows.
+    fn see_closing(&mut self) {
+        let hand = self.recognizer.pressed() && !self.viewport.steering() || self.in_hand();
+        let closing = &mut self.session.closing;
+        self.insisted &= closing.leave != Leave::Not;
+        closing.held = self.held.iter().any(Held::first);
+        // Once the question is on show, a hand down is answering it.
+        let before = matches!(closing.leave, Leave::Not | Leave::Asked | Leave::Saving);
+        closing.hand = hand && before && !self.insisted;
+    }
+
+    /// Whether what a hand does now is for the question of closing alone.
+    fn asks_to_close(&self) -> bool {
+        self.session.closing.asks()
+    }
+
+    /// Runs a command on the question of closing, with the scene or without.
+    fn answer_close(&mut self, command: &str) -> Result<()> {
+        self.host.command_modal(
+            command,
+            &mut self.session,
+            self.scene.as_mut(),
+            self.viewport.view(),
+        )?;
+        Ok(())
     }
 
     /// Whether the stage on show has unsaved edits that were made after the
@@ -1284,6 +1384,7 @@ impl App {
         host.keep_tool(&mut self.host, ovrig_tools::studio::INFO.id);
         // What was asked of the files goes on, and this one is answered.
         session.stage = std::mem::take(&mut self.session.stage);
+        session.closing = self.session.closing;
         if let Some(ask) = asked {
             session.stage.answer(ask, Ok(()));
         }
@@ -1737,6 +1838,16 @@ impl App {
     /// Feeds one key press from the shell. Returns whether it was bound.
     pub fn key(&mut self, chord: &KeyChord) -> Result<bool> {
         self.touched_at = self.clock;
+        if self.input_map.action_for_key(chord) == Some(&Action::Tool(QUIT.into())) {
+            self.close();
+            return Ok(true);
+        }
+        if self.asks_to_close() {
+            if let Some(command) = on_a_question(chord) {
+                self.answer_close(command)?;
+            }
+            return Ok(true);
+        }
         // A focused editor takes every key. One that types a character
         // is left for the shell to send as text.
         if self.host.wants_keys(&self.session) {
@@ -1778,9 +1889,8 @@ impl App {
         // A panel everything waits behind takes the keys: Escape puts it
         // away and the others do nothing under it.
         if self.host.modal(&self.session) {
-            if *chord == KeyChord::plain("escape") {
-                self.host
-                    .dismiss(&mut self.session, self.scene.as_mut(), self.viewport.view())?;
+            if let Some(command) = on_a_question(chord) {
+                self.answer_close(command)?;
             }
             return Ok(true);
         }
@@ -1828,19 +1938,23 @@ impl App {
     /// keyboard and the input method to [`App::text`] instead of
     /// [`App::key`].
     pub fn wants_text(&self) -> bool {
-        self.timeline.editing_range() || self.host.wants_text(&self.session)
+        !self.asks_to_close()
+            && (self.timeline.editing_range() || self.host.wants_text(&self.session))
     }
 
     /// Whether a tool's editor is focused and takes every key. The shell
     /// then sends each key press to [`App::key`], repeats too, and to
     /// [`App::text`] what that leaves.
     pub fn wants_keys(&self) -> bool {
-        self.host.wants_keys(&self.session)
+        !self.asks_to_close() && self.host.wants_keys(&self.session)
     }
 
     /// Feeds one text edit from the shell. Returns whether a field took it.
     pub fn text(&mut self, input: &TextInput) -> Result<bool> {
         self.touched_at = self.clock;
+        if self.asks_to_close() {
+            return Ok(true);
+        }
         if self.queues() {
             self.wait_with(Held::Text(input.clone()));
             return Ok(true);
@@ -1862,6 +1976,9 @@ impl App {
     /// holds the view still and scrolls its list.
     pub fn scroll(&mut self, lines: f32) -> Result<()> {
         self.touched_at = self.clock;
+        if self.asks_to_close() {
+            return Ok(());
+        }
         if self.busy() && self.held.is_empty() && self.over_scene(self.pointer_at) {
             // The camera needs no scene.
             self.viewport.camera.dolly(1.1f32.powf(lines));
@@ -2047,6 +2164,17 @@ impl App {
     /// would (`gizmo.rotate`, `workspace.rig.rig`, `playback.play`).
     pub fn command(&mut self, id: &str) -> Result<()> {
         self.touched_at = self.clock;
+        if id == QUIT {
+            self.close();
+            return Ok(());
+        }
+        if self.asks_to_close() {
+            // Only what answers it.
+            return match id == "dismiss" || id.starts_with("answer.") {
+                true => self.answer_close(id),
+                false => Ok(()),
+            };
+        }
         if self.queues() {
             self.wait_with(Held::Command(id.to_string()));
             return Ok(());
@@ -2232,7 +2360,8 @@ impl App {
     /// camera and the panels' grips still go by it; what a tool is to have
     /// of it waits.
     pub fn pointer(&mut self, sample: &PointerSample) -> Result<()> {
-        if self.leaving() {
+        let asks = self.asks_to_close();
+        if self.leaving() && !asks {
             self.held.push(Held::Pointer(*sample));
             return Ok(());
         }
@@ -2242,8 +2371,12 @@ impl App {
         self.touches.feed(sample);
         // The X on a panel takes the pointer before anything else, then a
         // docked panel's grip.
-        if self.closer_pointer(sample)? || self.grip_pointer(sample) {
+        if self.closer_pointer(sample)? || !asks && self.grip_pointer(sample) {
             return Ok(());
+        }
+        if asks {
+            let gestures = self.recognizer.feed(sample);
+            return self.route(gestures);
         }
         if sample.phase == PointerPhase::Down && self.busy() {
             let begins = Gesture::DragBegin {
@@ -2611,6 +2744,12 @@ impl App {
             if self.press(&gesture)? {
                 continue;
             }
+            if self.asks_to_close() {
+                let view = self.viewport.view();
+                let (session, scene) = (&mut self.session, self.scene.as_mut());
+                self.host.give("file", &gesture, session, scene, view)?;
+                continue;
+            }
             if self.away() {
                 self.route_away(gesture)?;
                 continue;
@@ -2916,11 +3055,13 @@ impl App {
         self.land()?;
         self.reopen()?;
         self.starting &= self.opening.is_some() || !self.settled();
+        self.see_closing();
         if self.busy() {
             return self.still(now);
         }
         self.viewport.clock = now;
         self.replay();
+        self.see_closing();
         self.pump_live();
         // The text editor, an undo or a live participant can move the
         // stage's startTimeCode or endTimeCode; the timeline follows.
@@ -2934,7 +3075,9 @@ impl App {
         // The scene leaves at the end of a frame that was drawn with what
         // it is to do, and never from under a hand: what it says to this
         // frame is what the next ones go by until it is back.
-        let leaves = self.errands() && !self.in_hand();
+        // Nothing is begun, a save least of all, once the edits are let go of.
+        let let_go = self.session.closing.leave > Leave::Saving;
+        let leaves = self.errands() && !self.in_hand() && !let_go;
         // The docked panels say where they are, and their grips, as they
         // draw.
         self.session.undocked.docked.clear();
@@ -3056,6 +3199,8 @@ impl App {
 mod tests {
     use super::*;
     use ovrig_types::{PointerDevice, PointerPhase};
+
+    mod closing;
 
     #[test]
     fn the_strip_and_the_timeline_look_as_if_drawn_every_frame() {

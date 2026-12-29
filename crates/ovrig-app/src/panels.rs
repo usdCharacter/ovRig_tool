@@ -297,6 +297,10 @@ impl App {
                 return Ok(false);
             }
         }
+        if self.asks_to_close() {
+            // The question in the main window comes first.
+            return Ok(true);
+        }
         if self.waits() {
             self.wait_with(Held::Panel(panel, input));
             return Ok(true);

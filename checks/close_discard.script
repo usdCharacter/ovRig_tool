@@ -1,0 +1,43 @@
+# Closing with unsaved edits: Discard.
+#
+#   ovrig --layer extern/usdRig/examples/11_VolumeWeights.usda --size 1600x900 \
+#         --script checks/close_discard.script
+#
+# As checks/close_save.script begins, with the answer Discard while an edit
+# is still on its way: the app closes and the file is as it was.
+
+D = $TMP/ovrig_close_discard
+scratch $D
+copy extern/usdRig/examples/11_VolumeWeights.usda $D/shot.usda
+
+wait 10
+workspace rig.rig
+until tool file storage=ovstorage doc=11_VolumeWeights.usda dirty=0
+command file.open
+until tool file panel=open listing=ready
+tap file address
+wait 2
+type $D
+until tool file at=ovrig_close_discard listing=ready rows=1
+tap file row:shot.usda
+require tool file doc=shot.usda job=none panel=closed
+wait 20
+
+menu 0.5 0.5
+wait 4
+tap menu row:MidMatrix
+wait 3
+tap menu row:Weights
+wait 8
+lag 400
+live on
+tap weights add:painted
+wait 3
+tap chrome close
+wait 1
+expect tool file question=close
+hand finger
+tap file answer:1
+closed
+expect file $D/shot.usda has MidMatrix
+expect file $D/shot.usda lacks MidMatrix_painted

@@ -772,6 +772,9 @@ impl TextInput {
     }
 }
 
+/// The command that closes the app, as the window's X does.
+pub const QUIT: &str = "file.quit";
+
 /// Named actions a hotkey or gesture can run. Tools register more by name.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Action {
@@ -879,6 +882,8 @@ impl Default for InputMap {
             Action::Redo,
         );
         keys.insert(KeyChord::ctrl("y"), Action::Redo);
+        // Asks first when something is unsaved.
+        keys.insert(KeyChord::ctrl("q"), Action::Tool(QUIT.into()));
         keys.insert(KeyChord::plain("space"), Action::TogglePlay);
         keys.insert(KeyChord::plain("s"), Action::SetKey);
         // Frame stepping and key jumps, as in Maya and usdview.

@@ -645,6 +645,48 @@ impl StageDesk {
     }
 }
 
+/// How far closing the app has come. The app asks for it, the File tool
+/// finds what is unsaved and asks the user, and the app goes once that is
+/// agreed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Leave {
+    /// Nobody wants to close it.
+    #[default]
+    Not,
+    /// It is to close, and what is unsaved is being found out.
+    Asked,
+    /// The question is on show: Save, Discard or Cancel.
+    Asking,
+    /// Save was the answer: it closes once everything is written.
+    Saving,
+    /// Discard was the answer: nothing more is written.
+    Discarding,
+    /// It may close now.
+    Agreed,
+}
+
+/// [`Leave`], and what the app knows of it that no tool does.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Closing {
+    /// How far it has come.
+    pub leave: Leave,
+    /// Input still waits for the scene: work nobody has seen to yet.
+    pub held: bool,
+    /// A hand is at work, and the question waits for it to be done.
+    pub hand: bool,
+    /// Something may be unsaved, as the File tool last saw it: what the
+    /// system goes by when it asks whether it may shut down.
+    pub unsaved: bool,
+}
+
+impl Closing {
+    /// Whether what a hand does now is an answer: the question is about to
+    /// be asked or on show, or it is answered with Discard.
+    pub fn asks(&self) -> bool {
+        !matches!(self.leave, Leave::Not | Leave::Saving) && !self.hand
+    }
+}
+
 /// What the text editor asks of the app, which owns the scene: a layer's
 /// text can be megabytes and an edit to it recomposes the stage, so the
 /// app carries both out away from the thread that draws, as it does a
@@ -1005,6 +1047,8 @@ pub struct Session {
     /// What the File menu wants done with the stage's files, and how it
     /// went.
     pub stage: StageDesk,
+    /// How far closing the app has come.
+    pub closing: Closing,
     /// What the text editor is asking of the app.
     pub text_request: Option<TextRequest>,
     /// How the last [`TextRequest`] went.
@@ -1116,6 +1160,7 @@ impl Session {
             refused: None,
             notice: None,
             saves: 0,
+            closing: Closing::default(),
             graph_frame: false,
             heat: None,
             mesh_panel: "",
@@ -1207,6 +1252,20 @@ impl Session {
     /// ahead of the stage, and what the scene says is from before it.
     pub fn unsettled(&self) -> bool {
         self.landing || !self.outbox.is_empty()
+    }
+
+    /// Whether anything done here has yet to reach the stage: an edit, an
+    /// undo or a redo that waits, or is away with the scene.
+    pub fn holds_work(&self) -> bool {
+        !self.outbox.is_empty() || !self.underway.is_empty()
+    }
+
+    /// Sends what is done here and not yet written on its way to the stage,
+    /// for a save to have it. Returns whether any of it is still on its way:
+    /// ask again until none is. What the stage would not have stays, and
+    /// [`Session::holds_work`] goes on saying so.
+    pub fn write_work(&mut self) -> bool {
+        self.unsettled()
     }
 
     /// Whether an undo or a redo is on its way: what the stage has is then

@@ -1,0 +1,12 @@
+# Closing with nothing unsaved: the window goes at once, and nothing is
+# asked.
+#
+#   ovrig --layer extern/usdRig/examples/simple_rig_anim.usd --size 1600x900 \
+#         --script checks/close_clean.script
+
+wait 40
+select L_LoArm
+wait 10
+shutdown goes_on
+tap chrome close
+closed
