@@ -52,6 +52,9 @@ pub struct MeshInHand {
     asking: bool,
     /// The stage has been written to since the mesh was read from it.
     behind: bool,
+    /// The rig has been put in another pose since, which a stroke is to
+    /// begin on and not on the one before.
+    posed: bool,
     stroking: bool,
     /// What the stroke has yet to lay down.
     samples: Vec<BrushSample>,
@@ -137,6 +140,13 @@ impl MeshInHand {
         self.behind = true;
     }
 
+    /// The rig is held in another pose: no stroke begins before the mesh has
+    /// been read in it ([`MeshInHand::not_yet`]).
+    pub fn pose_moved(&mut self) {
+        self.behind = true;
+        self.posed = self.hand.is_some();
+    }
+
     /// The mesh as the stage has it, while it is known to be: nothing has
     /// written there since it was read, and no stroke is on it.
     pub fn as_staged(&self) -> Option<&[f32]> {
@@ -153,6 +163,7 @@ impl MeshInHand {
         // What was refused may be otherwise now, a shape that was off for one.
         if self.hand.as_ref()?.refused().is_some() || self.unposed().is_some() {
             self.hand = None;
+            self.posed = false;
             return None;
         }
         let sculpt = self.hand.as_mut()?.ready()?;
@@ -161,6 +172,7 @@ impl MeshInHand {
             return None;
         }
         self.behind = false;
+        self.posed = false;
         if news.is_err() {
             // Gone, or another mesh or pose by now: it is opened anew.
             self.hand = None;
@@ -243,9 +255,10 @@ impl MeshInHand {
     }
 
     /// Whether a pane position is on `mesh`, which is to be in hand and a
-    /// worker still has: what a hand begins there is to be held.
+    /// worker still has, or which is still in hand as it was in another
+    /// pose: what a hand begins there is to be held.
     pub fn not_yet(&mut self, ctx: &mut ToolContext<'_>, mesh: PathId, at: Vec2) -> bool {
-        if self.state() != HandState::Preparing {
+        if self.state() != HandState::Preparing && !self.posed {
             return false;
         }
         let (origin, direction) = ctx.view.ray(at);

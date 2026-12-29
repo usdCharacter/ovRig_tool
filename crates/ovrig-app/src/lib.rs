@@ -3968,6 +3968,72 @@ mod tests {
         assert!(said(&app).contains("stroke=yes"), "{}", said(&app));
     }
 
+    /// What is drawn under the pen is the mesh at the pose too: the points a
+    /// stroke shows are those of one begun once the rig had come there.
+    #[test]
+    fn a_stroke_on_the_way_to_a_pose_shows_the_points_of_the_pose() {
+        let shown = |wait: bool| {
+            let mut scene = ovrig_scene::NullScene::new();
+            scene.set_shapes_follow(true);
+            let (mut app, _) = app_with_the_body("rig.rig", scene);
+            open_menu(&mut app, ovrig_types::Vec2::new(900.0, 200.0));
+            app.command("studio.shape.select ElbowBulge_L").unwrap();
+            app.viewport.close_menu();
+            until_ready(&mut app);
+            let settle = |app: &mut App| {
+                for _ in 0..20 {
+                    app.frame(app.clock + 0.016, 0.016).unwrap();
+                    app.wait_for_commits().unwrap();
+                }
+            };
+            settle(&mut app);
+            // The shape does something to the mesh, by how far it is on.
+            app.command("studio.shape.go").unwrap();
+            settle(&mut app);
+            stroke(&mut app, true);
+            settle(&mut app);
+            let deltas = offsets(&mut app, "ElbowBulge_L").unwrap();
+            assert!(!deltas.offsets.is_empty());
+            // Part of the way there, where the mesh is in hand as it is.
+            let body = app.scene.path_id("/Model/Body").unwrap();
+            let mover = app.scene.shape_mover(body).unwrap();
+            let shapes = app.scene.shapes(mover);
+            let shape = shapes.iter().find(|s| s.name == "ElbowBulge_L").unwrap();
+            let goal = app.scene.pose_goal(shape.driver.unwrap(), 0.6).unwrap();
+            let set = |(attribute, value): (_, f64)| ovrig_core::Command::SetValues {
+                attribute,
+                time: f64::NAN,
+                values: vec![value],
+            };
+            let commands = goal.values.into_iter().map(set).collect();
+            let label = "part of the way".into();
+            app.session
+                .commit(ovrig_core::Transaction { label, commands }, false);
+            settle(&mut app);
+            app.command("studio.shape.go").unwrap();
+            while !app.scene.overriding() {
+                app.frame(app.clock + 0.001, 0.001).unwrap();
+            }
+            if wait {
+                settle(&mut app);
+            }
+            // The write of the pose is on its way for a while.
+            app.lag = std::time::Duration::from_millis(100);
+            stroke(&mut app, false);
+            for _ in 0..60 {
+                app.frame(app.clock + 0.016, 0.016).unwrap();
+            }
+            let said = app.host.describe("studio").unwrap();
+            assert!(said.contains("stroke=yes"), "{said}");
+            let live = app.session.live.points.as_ref();
+            live.expect("points under the pen").points.clone()
+        };
+        let (there, on_the_way) = (shown(true), shown(false));
+        assert_eq!(there.len(), on_the_way.len());
+        let off = there.iter().zip(&on_the_way).map(|(a, b)| (a - b).abs());
+        assert!(off.fold(0.0, f32::max) < 1e-4, "{there:?} {on_the_way:?}");
+    }
+
     /// The offsets of a shape of the stand-in's body, by its name.
     fn offsets(app: &mut App, name: &str) -> Option<ovrig_types::ShapeDeltas> {
         app.wait_for_commits().unwrap();

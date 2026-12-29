@@ -215,6 +215,11 @@ impl Road {
         values
     }
 
+    /// Whether the rig has just come to where it was going.
+    pub fn ends(&self) -> bool {
+        self.ends_at.is_some()
+    }
+
     /// Writes where the rig has come to. The scene has to hold that before:
     /// nothing is held anew while an edit is on its way, and a stroke can
     /// keep this one waiting for as long as the pen is down.
