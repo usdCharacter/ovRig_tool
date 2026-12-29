@@ -1,0 +1,317 @@
+# An act that adds or removes a shape held on or off shows the mesh as it was
+# and then as it is to be, never any other way: made, duplicated, combined,
+# pasted, deleted, each undone and redone, and several undone in a row. What
+# is held goes with the step, not a frame after it.
+#
+#   ovrig --layer extern/usdRig/examples/biped/Biped_stack.usda --size 1600x900 \
+#         --script checks/studio_held_shapes.script
+#
+# Nothing is saved.
+
+wait 60
+workspace rig.rig
+wait 30
+select L_UpArm
+wait 10
+command gizmo.rotate
+wait 4
+press 0.5997 0.3855
+move 0.6036 0.3302
+move 0.5988 0.2892
+move 0.5880 0.2532
+release 0.5880 0.2532
+wait 30
+scroll 0.535 0.27 9
+wait 60
+menu 0.55 0.24
+wait 10
+tap menu wedge:studio.sculpt
+wait 10
+tap menu wedge:studio.sculpt.grab
+until tool studio task=sculpt state=ready
+until tool studio pose=known
+wait 120
+
+command studio.shape.select shoulder_l_up_0
+wait 60
+lap
+command studio.shape.new
+wait 1
+until scene settled
+wait 60
+drawn new
+expect drawn right
+lap
+key ctrl+z
+wait 1
+until scene settled
+wait 60
+drawn new.undo
+expect drawn right
+lap
+key ctrl+shift+z
+wait 1
+until scene settled
+wait 60
+drawn new.redo
+expect drawn right
+lap
+key ctrl+z
+wait 1
+until scene settled
+wait 60
+drawn new.undo_2
+expect drawn right
+command studio.resume
+until tool studio task=sculpt !state=opening
+wait 60
+
+command studio.shape.select shoulder_l_up_0
+wait 60
+lap
+command studio.shape.duplicate
+wait 1
+until scene settled
+wait 60
+drawn duplicate
+expect drawn right
+lap
+key ctrl+z
+wait 1
+until scene settled
+wait 60
+drawn duplicate.undo
+expect drawn right
+lap
+key ctrl+shift+z
+wait 1
+until scene settled
+wait 60
+drawn duplicate.redo
+expect drawn right
+lap
+key ctrl+z
+wait 1
+until scene settled
+wait 60
+drawn duplicate.undo_2
+expect drawn right
+command studio.resume
+until tool studio task=sculpt !state=opening
+wait 60
+
+command studio.shape.select shoulder_l_up_0 shoulder_l_back_135
+wait 60
+lap
+command studio.shape.duplicate
+wait 1
+until scene settled
+wait 60
+drawn duplicate_2
+expect drawn right
+lap
+key ctrl+z
+wait 1
+until scene settled
+wait 60
+drawn duplicate_2.undo
+expect drawn right
+lap
+key ctrl+shift+z
+wait 1
+until scene settled
+wait 60
+drawn duplicate_2.redo
+expect drawn right
+lap
+key ctrl+z
+wait 1
+until scene settled
+wait 60
+drawn duplicate_2.undo_2
+expect drawn right
+command studio.resume
+until tool studio task=sculpt !state=opening
+wait 60
+
+command studio.shape.select shoulder_l_up_0 shoulder_l_back_135
+wait 60
+lap
+command studio.shape.combine
+wait 1
+until scene settled
+wait 60
+drawn combine
+expect drawn right
+lap
+key ctrl+z
+wait 1
+until scene settled
+wait 60
+drawn combine.undo
+expect drawn right
+lap
+key ctrl+shift+z
+wait 1
+until scene settled
+wait 60
+drawn combine.redo
+expect drawn right
+lap
+key ctrl+z
+wait 1
+until scene settled
+wait 60
+drawn combine.undo_2
+expect drawn right
+command studio.resume
+until tool studio task=sculpt !state=opening
+wait 60
+
+command studio.shape.select shoulder_l_up_0
+wait 60
+lap
+command studio.shape.delete
+wait 1
+until scene settled
+wait 60
+drawn delete
+expect drawn right
+lap
+key ctrl+z
+wait 1
+until scene settled
+wait 60
+drawn delete.undo
+expect drawn right
+lap
+key ctrl+shift+z
+wait 1
+until scene settled
+wait 60
+drawn delete.redo
+expect drawn right
+lap
+key ctrl+z
+wait 1
+until scene settled
+wait 60
+drawn delete.undo_2
+expect drawn right
+command studio.resume
+until tool studio task=sculpt !state=opening
+wait 60
+
+command studio.shape.select shoulder_l_up_0 shoulder_l_back_135
+wait 60
+lap
+command studio.shape.delete
+wait 1
+until scene settled
+wait 60
+drawn delete_2
+expect drawn right
+lap
+key ctrl+z
+wait 1
+until scene settled
+wait 60
+drawn delete_2.undo
+expect drawn right
+lap
+key ctrl+shift+z
+wait 1
+until scene settled
+wait 60
+drawn delete_2.redo
+expect drawn right
+lap
+key ctrl+z
+wait 1
+until scene settled
+wait 60
+drawn delete_2.undo_2
+expect drawn right
+command studio.resume
+until tool studio task=sculpt !state=opening
+wait 60
+
+command studio.shape.select shoulder_l_up_0
+wait 30
+command studio.shape.copy
+wait 10
+
+command studio.shape.select shoulder_l_back_135
+wait 60
+lap
+command studio.shape.paste_add
+wait 1
+until scene settled
+wait 60
+drawn paste
+expect drawn right
+lap
+key ctrl+z
+wait 1
+until scene settled
+wait 60
+drawn paste.undo
+expect drawn right
+lap
+key ctrl+shift+z
+wait 1
+until scene settled
+wait 60
+drawn paste.redo
+expect drawn right
+lap
+key ctrl+z
+wait 1
+until scene settled
+wait 60
+drawn paste.undo_2
+expect drawn right
+command studio.resume
+until tool studio task=sculpt !state=opening
+wait 60
+
+# Several in a row, each pressed as soon as the last: what stood after each
+# act is right on the way back.
+command studio.shape.select shoulder_l_up_0
+wait 60
+lap
+command studio.shape.duplicate
+wait 1
+until scene settled
+wait 60
+keep drawn
+command studio.shape.duplicate
+wait 1
+until scene settled
+wait 60
+keep drawn
+command studio.shape.new
+wait 1
+until scene settled
+wait 60
+keep drawn
+key ctrl+z
+wait 2
+key ctrl+z
+wait 2
+key ctrl+z
+wait 1
+until scene settled
+wait 60
+drawn undo_3
+expect drawn right
+key ctrl+shift+z
+wait 2
+key ctrl+shift+z
+wait 2
+key ctrl+shift+z
+wait 1
+until scene settled
+wait 60
+drawn redo_3
+expect drawn right

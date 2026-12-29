@@ -334,6 +334,14 @@ impl Solids {
         self.changes
     }
 
+    /// The world points of each mesh.
+    pub fn points(&self) -> Vec<Arc<Vec<f32>>> {
+        self.kept
+            .iter()
+            .map(|(solid, _)| solid.points.clone())
+            .collect()
+    }
+
     /// Whether there is nothing to draw.
     pub fn is_empty(&self) -> bool {
         self.kept.is_empty()

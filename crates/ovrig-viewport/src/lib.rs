@@ -766,6 +766,16 @@ impl Viewport {
         &self.view.points
     }
 
+    /// The same with a pose shown before the scene was back.
+    pub fn drawn_points(&self) -> Posed {
+        let mut points = self.view.points.clone();
+        if let Some((pose, true)) = &self.early {
+            let early = pose.points.iter();
+            points.extend(early.map(|(id, points)| (*id, Arc::new(points.clone()))));
+        }
+        points
+    }
+
     /// The renderer, for the status HUD.
     pub fn renderer(&self) -> &dyn Renderer {
         self.renderer.as_ref()

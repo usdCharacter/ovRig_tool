@@ -468,6 +468,8 @@ struct Shell {
     lap: Lap,
     // The same frames one by one, and what the hand waited for.
     pace: Pace,
+    /// The script compares the meshes each frame draws.
+    compares: bool,
     // What handing the window its pixels has taken, without a GPU.
     copied: std::time::Duration,
     lapped: bool,
@@ -687,10 +689,16 @@ impl Shell {
             changed: shown.changes != before.changes,
             end: self.clock.elapsed().as_secs_f64(),
         });
+        if self.compares {
+            let end = self.clock.elapsed().as_secs_f64();
+            let changed = shown.changes != before.changes;
+            (self.ledger.drawn).frame(end, changed, self.app.drawn_meshes());
+        }
         // A lap starts after the frame its step was played in.
         if std::mem::take(&mut self.lapped) {
             self.lap = Lap::default();
             self.pace.lap();
+            self.ledger.drawn.lap();
         }
         if let Err(error) = self.film_frame() {
             return self.fail(event_loop, error);
@@ -804,6 +812,9 @@ impl Shell {
             }
             Some(Act::Lift) => self.pace.lift(at),
             None => {}
+        }
+        if step.act().is_some() {
+            self.ledger.drawn.act(at);
         }
         if let Some(panel) = self.target {
             if let Some(shot) = self.play_in_panel(now, panel, &step)? {
@@ -946,6 +957,8 @@ impl Shell {
                 }
             }
             Step::KeepCamera => self.ledger.keep_camera(&self.app),
+            Step::KeepDrawn => self.ledger.drawn.keep(),
+            Step::Drawn(name) => println!("ovrig: drawn {name}: {}", self.ledger.drawn.line()),
             Step::KeepPoints => match self.ledger.keep_points(&self.app) {
                 0 => {
                     println!("ovrig: FAILED: no mesh points are drawn to keep");
@@ -2844,6 +2857,7 @@ pub fn run(app: App, options: &Options, began: Instant) -> Result<(), String> {
         held: ModifiersState::empty(),
         ime: false,
         error: None,
+        compares: (script.iter()).any(|(steps, _)| steps.iter().any(script::Step::compares)),
         script,
         ledger: script::Ledger::default(),
         lap: Lap::default(),

@@ -27,6 +27,7 @@ pub use panels::{PanelInput, PanelWindow, Pulled};
 
 #[cfg(feature = "window")]
 mod chrome;
+pub mod drawn;
 pub mod hand;
 pub mod icon;
 #[cfg(feature = "window")]
@@ -1986,6 +1987,18 @@ impl App {
         let mut shown = self.viewport.renderer().shown();
         shown.changes += self.chrome_changes;
         shown
+    }
+
+    /// The world points of every mesh the renderer draws, for a script to
+    /// compare frame by frame. A renderer that reads the stage itself has
+    /// what it was last given of a rig's pose.
+    pub fn drawn_meshes(&self) -> drawn::Meshes {
+        if self.viewport.renderer().takes_solids() {
+            return self.viewport.renderer().solid_points();
+        }
+        let mut meshes: Vec<_> = self.viewport.drawn_points().into_iter().collect();
+        meshes.sort_by_key(|(id, _)| id.0);
+        meshes.into_iter().map(|(_, points)| points).collect()
     }
 
     /// What the last [`App::present_window`] with `read_back` showed.

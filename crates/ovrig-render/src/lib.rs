@@ -13,6 +13,7 @@ use ovrig_types::{Camera, Error, Generation, Matrix4, PathId, PosePacket, Result
 pub use raster::solid::Solid;
 pub use raster::Image;
 use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
 
 mod crew;
 mod font_data;
@@ -264,6 +265,12 @@ pub trait Renderer {
     /// [takes them](Renderer::takes_solids).
     fn set_solids(&mut self, _solids: &[Solid]) -> Result<()> {
         Ok(())
+    }
+
+    /// The world points of each mesh it was handed that way and draws, for
+    /// a script to compare. Whoever keeps them has the next bend copy.
+    fn solid_points(&self) -> Vec<Arc<Vec<f32>>> {
+        Vec::new()
     }
     /// Moves some points of the `index`th mesh of [`Renderer::set_solids`]'
     /// last: `to` holds each one's place in the world. False when it has to
@@ -565,6 +572,10 @@ impl Renderer for NullRenderer {
     fn set_solids(&mut self, solids: &[Solid]) -> Result<()> {
         self.solids.set(solids);
         Ok(())
+    }
+
+    fn solid_points(&self) -> Vec<Arc<Vec<f32>>> {
+        self.solids.points()
     }
 
     fn bend_solid(&mut self, index: usize, points: &[u32], to: &[[f32; 3]]) -> Result<bool> {

@@ -197,6 +197,16 @@
 //! expect took 100                      # what the last `until` waited for
 //!                                      # was on screen 100 ms at most after
 //!                                      # the last press or release
+//! drawn lock_20                        # print, under a name, when the last
+//!                                      # frame came that moved a mesh, and
+//!                                      # the last that changed anything
+//! expect drawn 100                     # the last frame that moved a mesh came
+//!                                      # 100 ms at most after the last press
+//!                                      # or release: put it after a wait
+//! expect drawn right                   # every frame since the last `lap` drew
+//!                                      # the meshes as they were then or as
+//!                                      # they are now
+//! keep drawn                           # ... or as they are here
 //! ```
 //!
 //! A line `NAME = text` names some text, and `$NAME` on a later line stands
@@ -332,6 +342,12 @@ pub enum Check {
     /// What the last `until` waited for was shown at most this many
     /// milliseconds after the last press or release.
     Took(f64),
+    /// The last frame that moved a drawn mesh came this soon after the last
+    /// press or release, in milliseconds.
+    DrawnIn(f64),
+    /// Every frame since the last `lap` drew the meshes as they were then,
+    /// as they are now, or as at a `keep drawn` since.
+    DrawnRight,
     /// The window's colour at a viewport fraction, against a `sample`.
     Colour {
         /// The sample's name.
@@ -376,6 +392,8 @@ pub struct Ledger {
     /// From the last press or release to what the last `until` waited for,
     /// in milliseconds.
     pub took_ms: Option<f64>,
+    /// The meshes drawn since the last `lap`, when the script asks.
+    pub drawn: crate::drawn::Drawn,
     /// The commit log and this thread's stage writes, as of the last
     /// `expect commit away`.
     commits: (crate::CommitLog, u64),
@@ -830,6 +848,8 @@ impl Ledger {
                 Some(took) => Err(format!("that took {took:.2} ms, over {below}")),
                 None => Err("no `until` has followed a press".into()),
             },
+            Check::DrawnIn(below) => self.drawn.check_rest(*below),
+            Check::DrawnRight => self.drawn.check_right(),
             Check::Window(..) | Check::Latency(_) => {
                 Err("that check needs the window shell".into())
             }
@@ -899,6 +919,10 @@ pub enum Step {
     Keep(String),
     /// Remember every mesh point the renderer was last given.
     KeepPoints,
+    /// What the meshes are drawn as now is right, for `expect drawn right`.
+    KeepDrawn,
+    /// Print when the drawn meshes last moved, under a name.
+    Drawn(String),
     /// Remember where the camera is.
     KeepCamera,
     /// Remember the colours of the weight field drawn on the mesh.
@@ -964,6 +988,16 @@ pub enum Act {
 
 impl Step {
     /// Whether the step asks the app for an answer.
+    /// Whether the script compares the meshes drawn, which takes keeping
+    /// them.
+    pub fn compares(&self) -> bool {
+        matches!(
+            self,
+            Step::KeepDrawn | Step::Drawn(_) | Step::Expect(Check::DrawnIn(_) | Check::DrawnRight)
+        )
+    }
+
+    /// What it does to a press, if anything.
     pub fn act(&self) -> Option<Act> {
         let phase = match self {
             Step::Pointer { phase, .. }
@@ -1266,6 +1300,7 @@ fn parse_line(line: &str, steps: &mut Vec<Step>) -> Result<(), String> {
             words.iter().skip(1).map(|w| w.to_string()).collect(),
         )),
         "keep" if words.get(1) == Some(&"points") => steps.push(Step::KeepPoints),
+        "keep" if words.get(1) == Some(&"drawn") => steps.push(Step::KeepDrawn),
         "keep" if words.get(1) == Some(&"camera") => steps.push(Step::KeepCamera),
         "keep" if words.get(1) == Some(&"heat") => steps.push(Step::KeepHeat),
         "keep" => steps.push(Step::Keep(
@@ -1273,6 +1308,9 @@ fn parse_line(line: &str, steps: &mut Vec<Step>) -> Result<(), String> {
         )),
         "expect" => steps.push(Step::Expect(expectation(&words[1..])?)),
         "lap" => steps.push(Step::Lap(words.get(1).map(|w| w.to_string()))),
+        "drawn" => steps.push(Step::Drawn(
+            words.get(1).ok_or("drawn needs a name")?.to_string(),
+        )),
         "took" => steps.push(Step::Took(
             words.get(1).ok_or("took needs a name")?.to_string(),
         )),
@@ -1457,6 +1495,8 @@ fn expectation(words: &[&str]) -> Result<Check, String> {
         ["input", p95] => Ok(Check::Input(number(p95)?)),
         ["answer", below] => Ok(Check::Answer(number(below)?, false)),
         ["answer", below, "lift"] => Ok(Check::Answer(number(below)?, true)),
+        ["drawn", "right"] => Ok(Check::DrawnRight),
+        ["drawn", below] => Ok(Check::DrawnIn(number(below)?)),
         ["took", below] => Ok(Check::Took(number(below)?)),
         ["warmed", least] => Ok(Check::Warmed(number(least)? as u64)),
         ["notice", words @ ..] => Ok(Check::Notice(words.iter().map(|w| w.to_string()).collect())),
