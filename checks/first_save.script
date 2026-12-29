@@ -13,6 +13,7 @@
 
 D = $TMP/ovrig_first_save
 copy extern/usdRig/examples/simple_rig_anim.usd $D/other.usd
+copy checks/first_save_over.usda $D/over.usda
 wait 30
 expect file $D/shot.usda lacks avars:rz
 
@@ -76,3 +77,55 @@ until tool file question=unsaved
 tap file answer:0
 require tool file doc=other.usd job=none panel=closed
 expect file $D/shot.usda has body_geo_smooth2
+
+# Discard drops an edit, on the file that is open. The channels are beside the
+# arm, which the edit before has moved.
+command file.open
+until tool file panel=open listing=ready row=shot.usda:usd
+tap file row:shot.usda
+require tool file doc=shot.usda job=none panel=closed dirty=0
+workspace animate
+wait 10
+select L_LoArm
+wait 4
+click 0.7487 0.3856
+wait 2
+type -20
+wait 4
+until scene settled
+expect value L_LoArm avars:rz -20
+workspace rig.rig
+until tool file dirty=1
+command file.open
+until tool file panel=open listing=ready row=shot.usda:usd
+tap file row:shot.usda
+until tool file question=unsaved
+tap file answer:1
+require tool file doc=shot.usda job=none panel=closed
+wait 4
+expect tool file dirty=0
+expect value L_LoArm avars:rz -55
+
+# And from another stage that has this one for a sublayer.
+workspace animate
+wait 10
+select L_LoArm
+wait 4
+click 0.7487 0.3856
+wait 2
+type -20
+wait 4
+until scene settled
+expect value L_LoArm avars:rz -20
+workspace rig.rig
+until tool file dirty=1
+command file.open
+until tool file panel=open listing=ready row=over.usda:usd
+tap file row:over.usda
+until tool file question=unsaved
+tap file answer:1
+require tool file doc=over.usda job=none panel=closed
+wait 4
+expect tool file dirty=0
+expect value L_LoArm avars:rz -55
+expect file $D/shot.usda has 1: -55;

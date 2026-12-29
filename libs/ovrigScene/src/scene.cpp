@@ -10257,6 +10257,25 @@ try {
 OVRIG_GUARD
 
 ovrig_status_t
+ovrig_scene_revert_layers(ovrig_scene_t *scene, bool check)
+try {
+    if (!scene) {
+        return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_scene_revert_layers: null");
+    }
+    if (const ovrig_status_t held = RefuseLiveInFiles(*scene)) {
+        return held;
+    }
+    FinishCompile(*scene);
+    const ovrig::LayerLock lock;
+    std::string error;
+    if (!ovrig::RevertLayers(scene->stage, check, &error)) {
+        return Fail(OVRIG_ERROR, "ovrig_scene_revert_layers: " + error);
+    }
+    return OVRIG_OK;
+}
+OVRIG_GUARD
+
+ovrig_status_t
 ovrig_scene_root_assets(ovrig_scene_t *scene, ovrig_root_assets_t *out_assets)
 try {
     if (!scene || !out_assets) {

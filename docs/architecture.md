@@ -875,7 +875,11 @@ so "Saving..." is on screen first.
   has compiled. The request names the edits the answer was about; should
   another be made before the new stage is there, the stage on show stays
   and the panel says so. So it does, under its own name, when a stage
-  cannot be opened. "Opened" is said when the new stage is on show. What is
+  cannot be opened. USD shares a layer between the stages that use it, so
+  a stage opened after Discard can have the discarded edits: when it does,
+  the files are read to see that they can be, the stage on show is closed,
+  the layers are put back to their files (`revert_layers`) and the stage is
+  opened again, with the last picture held meanwhile. "Opened" is said when the new stage is on show. What is
   pressed, scrolled or commanded beside the panel while a stage loads is
   held and done on the new one; what was for the old panel goes with it.
   A stage from a URL is one downloaded file in the storage's cache,

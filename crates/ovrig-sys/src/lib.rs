@@ -3315,6 +3315,7 @@ extern "C" {
         paths: *const ovrig_str_t,
         count: u32,
     ) -> ovrig_status_t;
+    pub fn ovrig_scene_revert_layers(scene: *mut ovrig_scene_t, check: bool) -> ovrig_status_t;
     pub fn ovrig_scene_root_assets(
         scene: *mut ovrig_scene_t,
         out_assets: *mut ovrig_root_assets_t,
