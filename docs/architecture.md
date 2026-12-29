@@ -1078,6 +1078,9 @@ The scene side is `prim_children`, `prim_info`, `properties`,
 `property_links` and `prim_types` on the `Scene` trait, backed by
 `ovrig_scene_prim_children` and its siblings in `ovrig/scene.h`.
 
+The field across its top filters the tree (Text entry): a match shows under its
+parents, and Enter selects the first and opens the tree to it.
+
 ## Property editor
 
 `ovrig-tools::munge` edits any property by moving its value with a finger or
@@ -1504,7 +1507,7 @@ with a bar for its live weight (the value the rig published this
 evaluation), the corrective it drives and a switch. A tap on a name opens or
 closes an interpolator and selects its driver joint; a tap on a switch turns
 the interpolator or pose on or off as one undo step. Find filters as you type
-by every word in any order, and Firing keeps only the poses carrying weight.
+by the filter every list has (Text entry, below), and Firing keeps only the poses carrying weight.
 The list reads the interpolators again only when the stage's structure or
 the undo history moves, and the weights every frame. It routes gestures
 before the gizmo, so a drag on it scrolls.
@@ -1886,7 +1889,8 @@ A `UsdGeomSubset` names some of a mesh's faces, points or edges.
 `ovrig-tools::subsets` lists and edits them. The rigging menu on a mesh
 has a Subsets row saying how many it has, in Rig: Rig and Rig: Prim and
 Layer; it opens a panel that floats, opens clear of the mesh and moves by
-its header as the weights panel does. One of the two has the mesh at a
+its header as the weights panel does. A filter over the list (Text entry)
+narrows it, and Enter takes the first subset it keeps. One of the two has the mesh at a
 time (`Session::mesh_panel`): opening either closes the other.
 
 | | |
@@ -2024,7 +2028,7 @@ the operations the compile set aside, marked `off` with its reason. When the
 workspace is indexed off a rigExec space, the list keeps the entries authored
 in that space, the space itself and those writing under it. The type groups
 of the old panel come back as a filter chip, find keeps rows whose type, name
-or targets hold every word, and a tap on a row selects its prim so the other
+or targets match the filter every list has, and a tap on a row selects its prim so the other
 tools follow. A drag over the rows scrolls them; a drag from the summary
 line, or from the bar between the find box and the chip, moves the panel,
 which stays whole inside the pane. The list reads the stack again when the stage's structure, the
@@ -2171,14 +2175,46 @@ is up.
 
 Some tools need a typed value, such as an asset path, a prim path or a variant
 name. They show an `ovrig-overlay` `TextField` in their viewport panel: a
-single line with a caret and up to six completions under it, which a tap, a
-click or Tab picks. While an active tool's `wants_text` is true, the shell
-routes keys as `TextInput` (insert, backspace, delete, caret moves, Enter to
-submit, Escape to cancel, Tab to complete) to `Tool::on_text` instead of the
-hotkey map, lets keys repeat, and turns on the platform IME so a pen or touch
-device shows its on-screen keyboard and committed IME text arrives as an
-insert. Ctrl and Alt chords, and keys that type nothing, stay hotkeys, so undo
-still works mid-edit. When no field is open, every key is a hotkey as before.
+single line with a caret, a selection and up to six completions under it, which
+a tap, a click or Tab picks. While an active tool's `wants_text` is true, the
+shell routes keys as `TextInput` to `Tool::on_text` instead of the hotkey map,
+lets keys repeat, and turns on the platform IME so a pen or touch device shows
+its on-screen keyboard and committed IME text arrives as an insert. When no
+field is open, every key is a hotkey as before.
+
+The keys are those of any line edit (`TextInput::from_chord`): Shift with the
+arrows, Home and End selects, Ctrl with the arrows goes by word, Ctrl+A selects
+everything, Ctrl+C, X and V are the clipboard's, and Ctrl+Z and Ctrl+Y are the
+field's own undo. None of these reaches the scene while a field has the
+keyboard; other Ctrl and Alt chords, and keys that type nothing, stay hotkeys.
+Enter submits and Escape cancels, which in a find field also empties it.
+
+Pointers are the app's (`ovrig-app/src/fields.rs`), for every field alike. A
+field keeps where it was last drawn, and a tool lists its fields
+(`Tool::text_fields`), those on show without the keyboard too. A press puts the
+caret, a drag selects, a second tap takes the word and a third everything. The
+X at the right end, there while the field holds text, clears it and leaves the
+keyboard in it. The right button or a long press opens a small wheel with
+Select all, Copy, Paste, Cut and Clear. Each is a `TextInput` to the tool, so a
+list that narrows as text is typed answers them the same. A tool that draws the
+box itself draws what is in it with `TextField::draw_in`. The clipboard is the
+app's to read and write; a script leaves the system's alone
+(`ovrig_render::clipboard::keep_away`). Where another tool's panel is over a
+field, a press is that panel's (`Host::covered`). A field marked
+`secret` shows a mark for each character and is never copied.
+
+A field that filters a list is made by `TextField::for_filter`. It has a search
+icon, an example of what may be typed while it is empty, and an Aa toggle that
+minds case. What it keeps is an `ovrig_overlay::Filter`, one set of rules for
+every list, those of nxt's node search: a term is found anywhere in a name, `*`
+is anything, `,` or `|` parts terms any of which may match, a term with a `/` is
+of the whole path, and every other character is itself, so no half-typed
+pattern empties a list. A filter of nothing but `*` and separators keeps
+everything. A tree keeps what a match is under. Enter goes to the first match
+and leaves the filter; Escape takes it away. A list sifts its rows only when the
+filter or the rows are others, and a key reads nothing from the stage. The
+outliner's reads all the prims once, 3 ms of a frame at a time, when its field
+is opened.
 
 The hotkeys are the usdview plugin's where it had one. Undo is Ctrl+Z and
 redo Ctrl+Shift+Z, Shift+Z or Ctrl+Y. A binding can be a hold

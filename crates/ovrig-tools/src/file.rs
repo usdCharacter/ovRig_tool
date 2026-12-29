@@ -42,7 +42,7 @@ use crate::{Tool, ToolContext, ToolInfo};
 use browser::{Act, Browser, Focus, Kind, Listing, Purpose, Question, Row, Typed};
 use ovrig_core::{Leave, Panel, Session, StageAsk, StageRequest};
 use ovrig_input::{Gesture, KeyChord, TextInput};
-use ovrig_overlay::{grip, layers, Closer, MenuItem};
+use ovrig_overlay::{grip, layers, Closer, MenuItem, TextField};
 use ovrig_storage::{address, Detail, Dirs, Poll, Reply, Storage, Ticket};
 use ovrig_types::{FileLayer, Rect, Result, Vec2};
 use ovrig_viewport::Viewport;
@@ -1414,6 +1414,34 @@ impl Tool for File {
             viewport.claims.push(viewport.rect);
         }
         Ok(())
+    }
+
+    fn text_fields(&self, window: Option<Panel>) -> Vec<(&TextField, bool)> {
+        let own = self.text.undocked().then_some(Panel::Text);
+        if window.is_some() {
+            return match window == own {
+                true => self.text.text_fields(),
+                false => Vec::new(),
+            };
+        }
+        if self.way_out.question.is_some() {
+            return Vec::new();
+        }
+        match &self.browser {
+            Some(panel) => panel.text_fields(),
+            None if self.live.is_open() => self.live.text_fields(),
+            None if own.is_none() => self.text.text_fields(),
+            None => Vec::new(),
+        }
+    }
+
+    fn focus_field(&mut self, window: Option<Panel>, field: usize) {
+        match &mut self.browser {
+            _ if window.is_some() => self.text.focus_find(),
+            Some(panel) => panel.focus_field(field),
+            None if self.live.is_open() => self.live.focus_field(field),
+            None => self.text.focus_find(),
+        }
     }
 
     fn wants_text(&self) -> bool {

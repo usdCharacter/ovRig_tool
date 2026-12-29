@@ -25,7 +25,7 @@
 //! Replaces: profilerModel, profilerUI.
 
 use crate::{picker, Tool, ToolContext, ToolInfo};
-use ovrig_core::Session;
+use ovrig_core::{Panel, Session};
 use ovrig_input::{Gesture, TextInput};
 use ovrig_overlay::{close, layers, theme, Closer, FieldHit, MenuItem, TextField, TextOutcome};
 use ovrig_scene::Scene;
@@ -648,6 +648,10 @@ impl Tool for Profiler {
         let x = Closer::new(panel, ROW, "profiler.toggle", LAYER + 4);
         viewport.closers.push(x.shown_by("profiler"));
         Ok(())
+    }
+
+    fn text_fields(&self, _window: Option<Panel>) -> Vec<(&TextField, bool)> {
+        self.field.iter().map(|field| (field, true)).collect()
     }
 
     fn wants_text(&self) -> bool {

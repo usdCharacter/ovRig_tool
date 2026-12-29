@@ -64,6 +64,9 @@ wait 30
 save $D/found.ppm
 tap studio list:circle:elbow_l_forward_90
 wait 30
+# The cross clears what is typed, then ends the search.
+tap studio list:find
+wait 30
 tap studio list:find
 wait 30
 tap studio list:circle:shoulder_l_back_135

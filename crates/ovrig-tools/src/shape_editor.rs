@@ -16,10 +16,10 @@
 //! an interpolator opens or closes it and selects its driver joint; a tap
 //! on a pose selects the driver too. A tap on a row's switch turns the
 //! interpolator or pose on or off (`inputs:enabled`) as one undo step.
-//! Find filters the list as you type: every word has to appear, in any
-//! order and any case, in an interpolator's name, a pose's name or its
-//! corrective, and an interpolator whose own name matches keeps all its
-//! poses. Firing keeps only the poses carrying weight; the neutral is never
+//! Find filters the list as you type ([`Filter`]) by an interpolator's
+//! name, a pose's name or its corrective, and an interpolator whose own name
+//! matches keeps all its poses. Enter opens the first match and selects its
+//! driver. Firing keeps only the poses carrying weight; the neutral is never
 //! counted, because at rest every interpolator's neutral weighs 1. A drag
 //! on the list scrolls it. The marking menu's Shapes ring holds the same
 //! and hides the list.
@@ -44,16 +44,20 @@ pub mod pose_readers;
 pub use pose_readers::Readers;
 
 use crate::{picker, Tool, ToolContext, ToolInfo};
-use ovrig_core::{Command, Session, Transaction};
+use ovrig_core::{Command, Panel, SelectMode, Session, Transaction};
 use ovrig_input::{Gesture, TextInput};
-use ovrig_overlay::{close, layers, theme, Closer, FieldHit, MenuItem, TextField, TextOutcome};
+use ovrig_overlay::{
+    close, layers, theme, Closer, FieldHit, FieldLook, Filter, MenuItem, TextField, TextOutcome,
+};
 use ovrig_scene::Scene;
 use ovrig_types::draw::DrawList;
 use ovrig_types::{
     font, Error, PathId, Pose, PoseInterpolator, PoseReader, Rect, Result, Rgba, Status, Vec2,
 };
 use ovrig_viewport::{ViewState, Viewport};
+use std::cell::RefCell;
 use std::collections::HashSet;
+use std::rc::Rc;
 
 /// The tool's catalogue entry.
 pub const INFO: ToolInfo = ToolInfo {
@@ -99,16 +103,6 @@ const BAR: Rgba = Rgba::new(1.0, 1.0, 1.0, 0.12);
 const ON: Rgba = Rgba::new(0.35, 0.8, 0.55, 0.85);
 const WEIGHT: Rgba = Rgba::new(0.95, 0.62, 0.18, 0.9);
 
-/// True when `text` survives a find box holding `query`: every word of the
-/// query appears in it, in any order and any case. An empty query keeps
-/// everything.
-pub fn matches(text: &str, query: &str) -> bool {
-    let hay = text.to_lowercase();
-    query
-        .split_whitespace()
-        .all(|word| hay.contains(&word.to_lowercase()))
-}
-
 /// The last part of a prim's path.
 fn name_of(scene: &dyn Scene, prim: PathId) -> String {
     if prim == PathId::INVALID {
@@ -145,6 +139,8 @@ pub struct Entry {
     pub interpolator: PoseInterpolator,
     /// Its prim's name.
     pub name: String,
+    /// Its path.
+    pub path: String,
     /// Its driver's name, or empty.
     pub driver: String,
     /// Its poses, the neutral first.
@@ -222,6 +218,9 @@ struct Scroll {
     start: usize,
 }
 
+/// Whether each interpolator is found, and whether each of its poses is.
+type Found = Rc<[(bool, Vec<bool>)]>;
+
 /// The shape editor's state.
 #[derive(Default)]
 pub struct ShapeEditor {
@@ -229,9 +228,14 @@ pub struct ShapeEditor {
     /// What the entries were read at: the structure epoch and the undo and
     /// redo depths, so an edit or an undo reads them again.
     read_at: Option<(u64, usize, usize)>,
+    /// Counts the reads.
+    reads: u64,
+    /// What is found, of which read and by which filter.
+    found: RefCell<(Option<(u64, Filter)>, Found)>,
     expanded: HashSet<PathId>,
-    query: String,
-    field: Option<TextField>,
+    /// What is looked for, and whether it is being typed.
+    find: TextField,
+    typing: bool,
     firing_only: bool,
     hidden: bool,
     /// The operator the list is about, with its name and the blend
@@ -254,7 +258,7 @@ impl ShapeEditor {
 
     /// What the find box holds.
     pub fn query(&self) -> &str {
-        &self.query
+        self.find.text()
     }
 
     /// The first list line on show.
@@ -335,6 +339,10 @@ impl ShapeEditor {
         );
         if self.read_at != Some(key) {
             self.read_at = Some(key);
+            self.reads += 1;
+            if !self.find.filters() {
+                self.find = TextField::for_filter("Find a pose or interpolator");
+            }
             self.entries = scene
                 .pose_interpolators()
                 .into_iter()
@@ -352,6 +360,7 @@ impl ShapeEditor {
                     let readers = scene.pose_readers(interpolator.interpolator);
                     Entry {
                         name: name_of(scene, interpolator.interpolator),
+                        path: (scene.path_text(interpolator.interpolator)).unwrap_or_default(),
                         driver: name_of(scene, interpolator.driver),
                         interpolator,
                         poses,
@@ -414,7 +423,7 @@ impl ShapeEditor {
         self.operator = Some((mover, name_of(scene, mover), channels));
         self.hidden = false;
         self.firing_only = firing;
-        self.field = None;
+        self.typing = false;
         self.scroll = None;
         self.top = 0;
         Ok(true)
@@ -456,22 +465,62 @@ impl ShapeEditor {
     }
 
     fn filtering(&self) -> bool {
-        self.firing_only || self.operator.is_some() || !self.query.trim().is_empty()
+        self.firing_only || self.operator.is_some() || !self.find.filter().is_empty()
+    }
+
+    /// Which interpolators, and which poses of each, the filter keeps by
+    /// their names, or by the name of the corrective a pose drives.
+    fn found(&self) -> Found {
+        let mut found = self.found.borrow_mut();
+        let filter = self.find.filter();
+        if !(found.0.as_ref()).is_some_and(|(at, by)| *at == self.reads && by == filter) {
+            let of = |entry: &Entry| {
+                let whole = filter.keeps(&entry.name, &entry.path);
+                let pose = |p: &PoseRow| {
+                    let path = [entry.path.as_str(), "/", &p.name].concat();
+                    filter.keeps_any([p.name.as_str(), &p.target], [path.as_str()])
+                };
+                (whole, entry.poses.iter().map(pose).collect())
+            };
+            let all = self.entries.iter().map(of).collect();
+            *found = (Some((self.reads, filter.clone())), all);
+        }
+        found.1.clone()
+    }
+
+    /// Goes to the first line that is one the filter looks for, not only the
+    /// interpolator of one: opens it, and selects its driver.
+    fn take_first(&mut self, session: &mut Session) {
+        let found = self.found();
+        let lines = self.lines();
+        let first = lines.iter().position(|line| match *line {
+            Line::Interpolator(i) => found[i].0,
+            Line::Pose(i, k) => found[i].1[k],
+        });
+        let Some(at) = first else {
+            return;
+        };
+        let reader = &self.entries[lines[at].entry()].interpolator;
+        self.expanded.insert(reader.interpolator);
+        if reader.driver != PathId::INVALID {
+            let selection = &mut session.selection;
+            selection.apply(SelectMode::Replace, &[reader.driver]);
+        }
+        self.top = 0;
     }
 
     /// The lines the list shows, in order, before scrolling.
     pub fn lines(&self) -> Vec<Line> {
         let mut lines = Vec::new();
+        let found = self.found();
         for (i, entry) in self.entries.iter().enumerate() {
-            let whole = matches(&entry.name, &self.query);
+            let (whole, ref poses) = found[i];
             let kept: Vec<usize> = entry
                 .poses
                 .iter()
                 .enumerate()
-                .filter(|(_, p)| {
-                    (whole || matches(&format!("{} {}", p.name, p.target), &self.query))
-                        && (!self.firing_only || p.firing())
-                        && self.about(p)
+                .filter(|(k, p)| {
+                    (whole || poses[*k]) && (!self.firing_only || p.firing()) && self.about(p)
                 })
                 .map(|(k, _)| k)
                 .collect();
@@ -493,9 +542,11 @@ impl ShapeEditor {
     /// Height of what sits between the summary and the list: the find box
     /// and Firing, or the open find field.
     fn bar_height(&self) -> f32 {
-        match &self.field {
-            Some(field) => field.layout(Vec2::default(), WIDTH - 16.0).panel.height(),
-            None => ROW,
+        if self.typing {
+            let layout = self.find.layout(Vec2::default(), WIDTH - 16.0);
+            layout.panel.height()
+        } else {
+            ROW
         }
     }
 
@@ -558,8 +609,8 @@ impl ShapeEditor {
         if !panel.contains(p) {
             return None;
         }
-        if let Some(field) = &self.field {
-            let layout = field.layout(self.field_origin(pane), WIDTH - 16.0);
+        if self.typing {
+            let layout = self.find.layout(self.field_origin(pane), WIDTH - 16.0);
             if let Some(hit) = TextField::hit(&layout, p) {
                 return Some(Part::Field(hit));
             }
@@ -585,20 +636,21 @@ impl ShapeEditor {
     }
 
     fn draw_bar(&self, list: &mut DrawList, pane: Rect) {
-        if let Some(field) = &self.field {
-            let layout = field.layout(self.field_origin(pane), WIDTH - 16.0);
-            field.draw(list, &layout, LAYER + 2);
+        if self.typing {
+            let layout = self.find.layout(self.field_origin(pane), WIDTH - 16.0);
+            self.find.draw(list, &layout, LAYER + 2);
             return;
         }
         let find = self.find_box(pane);
         list.rect(find, 3.0, BAR, theme::LINE, LAYER + 1);
-        let (text, color) = if self.query.is_empty() {
-            ("Find a pose or interpolator", DIM)
-        } else {
-            (self.query.as_str(), theme::TEXT)
+        let look = FieldLook {
+            size: 12.0,
+            typed: false,
+            alpha: 1.0,
+            layer: LAYER + 1,
+            spare: 0.0,
         };
-        let at = Vec2::new(find.min.x + 6.0, find.min.y + 3.0);
-        list.text(at, 12.0, color, text, LAYER + 2);
+        self.find.draw_in(list, find, look);
         let firing = self.firing_box(pane);
         let fill = if self.firing_only { WEIGHT } else { BAR };
         list.rect(firing, 3.0, fill, theme::NONE, LAYER + 1);
@@ -732,9 +784,9 @@ impl ShapeEditor {
     }
 
     fn open_find(&mut self) {
-        let mut field = TextField::new("Find a pose or interpolator", &self.query);
-        field.set_completions(self.entries.iter().map(|e| e.name.clone()).collect());
-        self.field = Some(field);
+        let names = self.entries.iter().map(|e| e.name.clone());
+        self.find.set_completions(names.collect());
+        self.typing = true;
     }
 
     fn clamp_top(&mut self) {
@@ -754,11 +806,8 @@ impl ShapeEditor {
                 self.clamp_top();
             }
             Part::Field(FieldHit::Suggestion(index)) => {
-                if let Some(field) = self.field.as_mut() {
-                    field.pick(index);
-                    self.query = field.text().to_string();
-                    self.top = 0;
-                }
+                self.find.pick(index);
+                self.top = 0;
             }
             Part::Field(_) | Part::Panel => {}
             Part::Switch(line) => {
@@ -814,7 +863,7 @@ impl Tool for ShapeEditor {
         ));
         if !self.hidden {
             items.push(MenuItem::new("shape_editor.find", "Find…"));
-            if !self.query.is_empty() {
+            if !self.query().is_empty() {
                 items.push(MenuItem::new("shape_editor.clear", "Clear find"));
             }
             let firing = if self.firing_only {
@@ -843,7 +892,7 @@ impl Tool for ShapeEditor {
         // Closing it needs nothing of the scene.
         if rest == "toggle" && !self.hidden {
             self.hidden = true;
-            self.field = None;
+            self.typing = false;
             self.scroll = None;
             return Ok(true);
         }
@@ -873,7 +922,7 @@ impl Tool for ShapeEditor {
                 self.hidden = false;
                 self.open_find();
             }
-            "clear" => self.query.clear(),
+            "clear" => self.find.set_text(""),
             "firing" => {
                 // Asked for while the editor is away, it comes back
                 // showing only what fires.
@@ -910,7 +959,7 @@ impl Tool for ShapeEditor {
                 // A tap off the panel closes the find field, keeping what
                 // it holds, and goes on to the viewport.
                 None => {
-                    self.field = None;
+                    self.typing = false;
                     Ok(false)
                 }
             },
@@ -941,7 +990,7 @@ impl Tool for ShapeEditor {
 
     fn draw(&mut self, ctx: &mut ToolContext<'_>, viewport: &mut Viewport) -> Result<()> {
         if !Self::on(ctx.session) {
-            self.field = None;
+            self.typing = false;
             self.scroll = None;
             return Ok(());
         }
@@ -953,7 +1002,7 @@ impl Tool for ShapeEditor {
         self.weigh(ctx.scene, drawn.as_deref());
         self.draw_readers(&mut viewport.editor_overlay, ctx.session, ctx.view);
         if self.hidden {
-            self.field = None;
+            self.typing = false;
             self.scroll = None;
             return Ok(());
         }
@@ -970,8 +1019,20 @@ impl Tool for ShapeEditor {
         Ok(())
     }
 
+    fn text_fields(&self, _window: Option<Panel>) -> Vec<(&TextField, bool)> {
+        if !self.hidden {
+            vec![(&self.find, self.typing)]
+        } else {
+            Vec::new()
+        }
+    }
+
+    fn focus_field(&mut self, _window: Option<Panel>, _field: usize) {
+        self.open_find();
+    }
+
     fn wants_text(&self) -> bool {
-        self.field.is_some()
+        self.typing
     }
 
     fn describe(&self) -> Option<String> {
@@ -985,24 +1046,21 @@ impl Tool for ShapeEditor {
         ))
     }
 
-    fn on_text(&mut self, _ctx: &mut ToolContext<'_>, input: &TextInput) -> Result<bool> {
-        let Some(field) = self.field.as_mut() else {
+    fn on_text(&mut self, ctx: &mut ToolContext<'_>, input: &TextInput) -> Result<bool> {
+        if !self.typing {
             return Ok(false);
-        };
-        let before = self.query.clone();
-        match field.apply(input) {
-            TextOutcome::Editing => self.query = field.text().to_string(),
-            TextOutcome::Submitted(text) => {
-                self.query = text;
-                self.field = None;
-            }
-            TextOutcome::Cancelled => {
-                self.query.clear();
-                self.field = None;
-            }
         }
-        if self.query != before {
+        let before = self.find.filter().clone();
+        let outcome = self.find.apply(input);
+        self.typing = outcome == TextOutcome::Editing;
+        if outcome == TextOutcome::Cancelled {
+            self.find.set_text("");
+        }
+        if *self.find.filter() != before {
             self.top = 0;
+        }
+        if matches!(outcome, TextOutcome::Submitted(_)) && !self.find.filter().is_empty() {
+            self.take_first(ctx.session);
         }
         Ok(true)
     }
@@ -1107,13 +1165,6 @@ mod tests {
                 }],
             })
             .unwrap();
-    }
-
-    #[test]
-    fn find_needs_every_word_in_any_order() {
-        assert!(matches("L_brow_up", "brow l"));
-        assert!(matches("anything", "  "));
-        assert!(!matches("R_brow_up", "brow left"));
     }
 
     #[test]
@@ -1249,7 +1300,7 @@ mod tests {
         // An interpolator's own name keeps all its poses.
         tool.on_command(&mut ctx(&mut r), "shape_editor.find")
             .unwrap();
-        tool.on_text(&mut ctx(&mut r), &TextInput::Insert("twist spine".into()))
+        tool.on_text(&mut ctx(&mut r), &TextInput::Insert("spine*twist".into()))
             .unwrap();
         assert_eq!(names(&tool), ["SpineTwist", "  neutral", "  twist"]);
     }

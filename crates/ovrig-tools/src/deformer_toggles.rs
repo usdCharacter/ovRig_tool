@@ -30,14 +30,14 @@
 use crate::operators::{caps_of, tool_rows};
 use crate::studio::many::{taken, Take};
 use crate::{Tool, ToolContext, ToolInfo};
-use ovrig_core::{SelectMode, Session, Switch};
+use ovrig_core::{Panel, SelectMode, Session, Switch};
 use ovrig_input::{Gesture, TextInput};
 use ovrig_overlay::studio::{
     Answer, Held, List, ListEvent, ListRow, ListState, Stage, Switch as RowSwitch, Touch,
 };
 use ovrig_overlay::{
-    layers, theme, Anchor, Hud, Icon, MarkingMenu, MenuContent, MenuItem, MenuRow, TextField,
-    TextOutcome,
+    layers, theme, Anchor, Filter, Hud, Icon, MarkingMenu, MenuContent, MenuItem, MenuRow,
+    TextField, TextOutcome,
 };
 use ovrig_scene::Scene;
 use ovrig_types::{Deformer, Error, PathId, PointerDevice, Rect, Result, Status, Vec2};
@@ -230,7 +230,7 @@ struct Made {
     mesh: Option<PathId>,
     hand: Vec<PathId>,
     filter: usize,
-    find: String,
+    find: Filter,
 }
 
 /// The tool. The stage's deformers are read every frame either workspace
@@ -239,7 +239,8 @@ struct Made {
 struct DeformerToggles {
     deformers: Vec<Deformer>,
     names: Vec<String>,
-    /// The movers the names are of.
+    paths: Vec<String>,
+    /// The movers the names and the paths are of.
     named: Vec<PathId>,
     mesh: Option<PathId>,
     workspace: String,
@@ -277,6 +278,7 @@ impl Default for DeformerToggles {
         DeformerToggles {
             deformers: Vec::new(),
             names: Vec::new(),
+            paths: Vec::new(),
             named: Vec::new(),
             mesh: None,
             workspace: String::new(),
@@ -349,11 +351,9 @@ impl DeformerToggles {
         let movers = || self.deformers.iter().map(|d| d.mover);
         if !movers().eq(self.named.iter().copied()) {
             self.named = movers().collect();
-            let name = |mover: &PathId| {
-                let text = scene.path_text(*mover);
-                text.map(|t| leaf(&t).to_string()).unwrap_or_default()
-            };
-            self.names = self.named.iter().map(name).collect();
+            let path = |mover: &PathId| scene.path_text(*mover).unwrap_or_default();
+            self.paths = self.named.iter().map(path).collect();
+            self.names = self.paths.iter().map(|p| leaf(p).to_string()).collect();
             self.made = None;
         }
         let mesh = if session.workspace == PANEL_WORKSPACE {
@@ -380,13 +380,14 @@ impl DeformerToggles {
 
     /// Makes the card's rows again when something they show is another.
     fn make_rows(&mut self) {
-        let find = self.find.as_ref().map_or("", TextField::text);
+        let every = Filter::default();
+        let find = self.find.as_ref().map_or(&every, TextField::filter);
         let same = self.made.as_ref().is_some_and(|made| {
             made.of == self.deformers
                 && made.mesh == self.mesh
                 && made.hand == self.hand
                 && made.filter == self.filter
-                && made.find == find
+                && made.find == *find
         });
         // Under a slide the rows stay where they are.
         let still = self.card.sweeps() && self.made.is_some();
@@ -398,10 +399,9 @@ impl DeformerToggles {
             mesh: self.mesh,
             hand: self.hand.clone(),
             filter: self.filter,
-            find: find.to_string(),
+            find: find.clone(),
         };
-        let sought = find.to_lowercase();
-        let filter = if sought.is_empty() { self.filter } else { 0 };
+        let filter = if find.is_empty() { self.filter } else { 0 };
         let order = self.mesh.map(|mesh| in_order(&self.deformers, mesh));
         let kept: Vec<u64> = if still {
             self.rows.iter().map(|row| row.key).collect()
@@ -416,7 +416,7 @@ impl DeformerToggles {
                 1 => !d.enabled,
                 2 => held,
                 3 => d.toggled,
-                _ => self.names[i].to_lowercase().contains(&sought),
+                _ => find.keeps(&self.names[i], &self.paths[i]),
             };
             shows.then(|| ListRow {
                 key: d.mover.0,
@@ -443,10 +443,7 @@ impl DeformerToggles {
             count: (self.hand.len(), all.count()),
             filters: &FILTERS,
             filter: self.filter,
-            find: self.find.as_ref().map(|find| {
-                let at = self.typing.then(|| find.cursor());
-                (find.text(), at)
-            }),
+            find: self.find.as_ref().map(|find| (find, self.typing)),
             rows: &self.rows,
             empty: match self.filter {
                 _ if self.find.is_some() => "Nothing has that in its name",
@@ -577,7 +574,7 @@ impl DeformerToggles {
                 if !on {
                     self.find = None;
                 } else if self.find.is_none() {
-                    self.find = Some(TextField::new("Find by name", ""));
+                    self.find = Some(TextField::for_filter("Find by name"));
                     self.card.to_top();
                 }
             }
@@ -930,6 +927,15 @@ impl Tool for DeformerToggles {
         Ok(false)
     }
 
+    fn text_fields(&self, _window: Option<Panel>) -> Vec<(&TextField, bool)> {
+        let find = self.find.iter().filter(|_| self.card.is_open());
+        find.map(|find| (find, self.typing)).collect()
+    }
+
+    fn focus_field(&mut self, _window: Option<Panel>, _field: usize) {
+        self.typing = self.find.is_some();
+    }
+
     fn wants_text(&self) -> bool {
         self.typing
     }
@@ -939,12 +945,24 @@ impl Tool for DeformerToggles {
             return Ok(false);
         };
         let outcome = field.apply(input);
+        let goes = matches!(outcome, TextOutcome::Submitted(_)) && !field.filter().is_empty();
         self.typing = outcome == TextOutcome::Editing;
         if outcome == TextOutcome::Cancelled {
             self.find = None;
         }
         self.card.to_top();
         self.make_rows();
+        // Enter takes the first there is.
+        if let Some(first) = self
+            .rows
+            .first()
+            .filter(|_| goes)
+            .map(|row| PathId(row.key))
+        {
+            self.take(&[first], Take::Only);
+            self.anchor = Some(first);
+            self.make_rows();
+        }
         Ok(true)
     }
 
@@ -1291,6 +1309,15 @@ mod tests {
             .unwrap();
         r.draw();
         assert!(r.says("rows=1"));
+        let (mut ctx, tool) = r.ctx();
+        tool.on_text(&mut ctx, &TextInput::Submit).unwrap();
+        assert!(!r.tool.wants_text());
+        r.draw();
+        assert!(
+            r.says("rows=1") && r.says("hand=smooth"),
+            "{:?}",
+            r.tool.describe()
+        );
         r.command(PANEL_COMMAND);
         assert!(r.draw().claims.is_empty() && r.says("panel=hidden"));
         assert!(!r.tool.wants_text());

@@ -197,6 +197,8 @@ pub enum Icon {
     Undo,
     /// An open lock.
     Unlock,
+    /// Scissors: cut.
+    Cut,
 }
 
 impl Icon {
@@ -1407,6 +1409,12 @@ impl Icon {
                 line(list, &[p(0.458, -0.833), p(0.458, -0.25)]);
                 line(list, &[p(0.167, -0.542), p(0.75, -0.542)]);
             }
+            Icon::Cut => {
+                for x in [-0.45, 0.45] {
+                    line(list, &ring(p(x, 0.55), s * 0.26, 0.0, TAU));
+                    line(list, &[p(x * 0.62, 0.34), p(-x * 0.9, -0.8)]);
+                }
+            }
             Icon::Copy => {
                 line(
                     list,
@@ -1648,6 +1656,7 @@ mod tests {
             Icon::Rename,
             Icon::Undo,
             Icon::Unlock,
+            Icon::Cut,
         ];
         for icon in all {
             let mut list = DrawList::default();

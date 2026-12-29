@@ -24,7 +24,7 @@
 //! Replaces: avarEditorModel, avarEditorUI, avarDock, avarWidgets.
 
 use crate::{munge, Tool, ToolContext, ToolInfo};
-use ovrig_core::{Command, Session, Transaction};
+use ovrig_core::{Command, Panel, Session, Transaction};
 use ovrig_input::{Gesture, TextInput};
 use ovrig_overlay::{close, layers, theme, Closer, MenuItem, TextField, TextOutcome};
 use ovrig_scene::Scene;
@@ -872,6 +872,11 @@ impl Tool for AvarHud {
             self.pinned
                 .map_or("off".to_string(), |at| format!("{:.0},{:.0}", at.x, at.y)),
         ))
+    }
+
+    fn text_fields(&self, _window: Option<Panel>) -> Vec<(&TextField, bool)> {
+        let typing = self.typing.iter();
+        typing.map(|typing| (&typing.field, true)).collect()
     }
 
     fn wants_text(&self) -> bool {

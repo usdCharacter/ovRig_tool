@@ -42,7 +42,7 @@
 //! Replaces: graphEditorModel, graphEditorUI, graphModel, graphCanvas, graphScreen, pathCurveModel.
 
 use crate::{picker, Tool, ToolContext, ToolInfo};
-use ovrig_core::{Command, SelectMode, Session, Transaction};
+use ovrig_core::{Command, Panel, SelectMode, Session, Transaction};
 use ovrig_input::{Gesture, TextInput};
 use ovrig_overlay::{close, layers, theme, Closer, MenuItem, TextField, TextOutcome};
 use ovrig_scene::Scene;
@@ -2667,6 +2667,11 @@ impl Tool for GraphEditor {
         }
         viewport.closers.push(x);
         Ok(())
+    }
+
+    fn text_fields(&self, _window: Option<Panel>) -> Vec<(&TextField, bool)> {
+        let typing = self.typing.iter();
+        typing.map(|typing| (&typing.text, true)).collect()
     }
 
     fn wants_text(&self) -> bool {

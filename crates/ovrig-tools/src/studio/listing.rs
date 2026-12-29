@@ -10,7 +10,7 @@ use super::many::Take;
 use super::*;
 use crate::control_wires::pose_stamp;
 use ovrig_overlay::studio::{Held, ListEvent, ListRow, ListState, Switch};
-use ovrig_overlay::theme;
+use ovrig_overlay::{theme, Filter};
 use ovrig_types::FiringShape;
 use ovrig_viewport::ViewState;
 
@@ -37,7 +37,7 @@ struct For {
     joints: bool,
     of: PathId,
     filter: usize,
-    find: String,
+    find: Filter,
     /// The structure, the place the hand last was, the weights there and
     /// what is folded or hidden.
     stamps: [u64; 4],
@@ -59,6 +59,8 @@ pub(super) struct Listing {
     settled: bool,
     /// The shapes there are, and the group each is in.
     shapes: Vec<(PathId, u64)>,
+    /// The shapes as the scene last gave them.
+    kept: Option<Vec<Shape>>,
     /// Which shapes are on where the hand last was, and what that was read
     /// at.
     fired: Option<([u64; 5], Vec<FiringShape>)>,
@@ -88,10 +90,7 @@ impl Listing {
             count: self.count,
             filters: if joints { &JOINTS } else { &SHAPES },
             filter: self.filter,
-            find: self.find.as_ref().map(|find| {
-                let at = self.typing.then(|| find.cursor());
-                (find.text(), at)
-            }),
+            find: self.find.as_ref().map(|find| (find, self.typing)),
             rows: &self.rows,
             empty: match (self.filter, joints) {
                 _ if self.made.is_none() => "A moment",
@@ -145,17 +144,24 @@ impl Listing {
         };
     }
 
-    /// Whether a name is one that is looked for.
-    fn finds(&self, name: &str) -> bool {
-        let find = self.find.as_ref().map(TextField::text);
-        find.is_none_or(|find| name.to_lowercase().contains(&find.to_lowercase()))
+    /// Whether a name is one that is looked for, or its path is.
+    fn finds(&self, name: &str, path: &str) -> bool {
+        let find = self.find.as_ref().map(TextField::filter);
+        find.is_none_or(|find| find.keeps(name, path))
+    }
+
+    /// Whether something is looked for.
+    fn seeks(&self) -> bool {
+        let find = self.find.as_ref().map(TextField::filter);
+        find.is_some_and(|find| !find.is_empty())
     }
 
     /// What is looked for is looked for in all there are.
     fn shown(&self) -> usize {
-        match &self.find {
-            Some(find) if !find.text().is_empty() => ALL,
-            _ => self.filter,
+        if self.seeks() {
+            ALL
+        } else {
+            self.filter
         }
     }
 
@@ -183,7 +189,7 @@ impl Listing {
         };
         order.retain(|j| match filter {
             HERE => shares[*j].1,
-            ALL | CHOSEN => self.finds(paint.joints[*j].name()),
+            ALL | CHOSEN => self.finds(paint.joints[*j].name(), &paint.joints[*j].path),
             _ => paint.joints[*j].locked,
         });
         if filter == HERE {
@@ -218,7 +224,12 @@ impl Listing {
         }
     }
 
-    fn shape_rows(&mut self, ctx: &mut ToolContext<'_>, sculpt: &Sculpt, still: bool) {
+    fn shape_rows(
+        &mut self,
+        ctx: &mut ToolContext<'_>,
+        sculpt: &Sculpt,
+        (still, again): (bool, bool),
+    ) {
         self.count.0 = sculpt.names.len();
         let lead = sculpt.of.as_ref().map(|of| of.shape.prim);
         if still {
@@ -236,7 +247,11 @@ impl Listing {
             }
             return;
         }
-        let shapes = shapes_of(ctx, sculpt.mesh);
+        // Typing what to find reads nothing: the shapes are as they were.
+        let shapes = match self.kept.take_if(|_| again) {
+            Some(shapes) => shapes,
+            None => shapes_of(ctx, sculpt.mesh),
+        };
         self.count.1 = shapes.len();
         self.shapes = shapes.iter().map(|s| (s.prim, group_of(s))).collect();
         let filter = self.shown();
@@ -266,12 +281,12 @@ impl Listing {
                 Some(all.filter_map(named).collect())
             }
             CHOSEN => Some(sculpt.prims().into_iter().filter_map(named).collect()),
-            ALL if self.find.is_none() => None,
-            ALL => Some(shapes.iter().filter(|s| self.finds(&s.name)).collect()),
+            ALL => None,
             _ => Some(shapes.iter().filter(|s| self.hides(s.prim)).collect()),
         };
         if let Some(flat) = flat {
             self.rows = flat.into_iter().map(|shape| row(shape, false)).collect();
+            self.kept = Some(shapes);
             return;
         }
         let mut groups: Vec<(u64, Vec<&Shape>)> = Vec::new();
@@ -287,22 +302,34 @@ impl Listing {
             LOOSE => 2,
             _ => 0,
         });
+        let seeks = self.seeks();
         let mut rows = Vec::with_capacity(self.rows.len());
         let mut folds = Vec::new();
-        for (key, all) in groups {
+        for (key, mut all) in groups {
+            let (name, path) = match key {
+                COMBOS => ("Combos".to_string(), String::new()),
+                LOOSE => ("No pose".to_string(), String::new()),
+                _ => {
+                    let path = ctx.scene.path_text(PathId(key - GROUP)).unwrap_or_default();
+                    (leaf(&path).to_string(), path)
+                }
+            };
+            if seeks {
+                // A group stays for what is found in it, all of it when it
+                // is the group that is found.
+                if !self.finds(&name, &path) {
+                    all.retain(|s| self.finds(&s.name, &format!("{path}/{}", s.name)));
+                }
+                if all.is_empty() {
+                    continue;
+                }
+            }
             let on = all.iter().filter(|s| sculpt.holds(s.prim)).count();
             // As a group first is it stays, until a hand folds it.
             let known = self.folds.iter().find(|(k, _)| *k == key);
             let folded = known.map_or(on == 0 && shapes.len() > FEW, |(_, folded)| *folded);
+            let folded = folded && !seeks;
             folds.push((key, folded));
-            let name = match key {
-                COMBOS => "Combos".to_string(),
-                LOOSE => "No pose".to_string(),
-                _ => {
-                    let path = ctx.scene.path_text(PathId(key - GROUP));
-                    leaf(&path.unwrap_or_default()).to_string()
-                }
-            };
             let mut head = plain(key, &name, theme::ACTIVE, 0.0);
             head.held = held(on, all.len());
             head.group = Some((folded, all.len()));
@@ -311,7 +338,11 @@ impl Listing {
                 rows.extend(all.iter().map(|shape| row(shape, true)));
             }
         }
-        (self.rows, self.folds) = (rows, folds);
+        self.rows = rows;
+        if !seeks {
+            self.folds = folds;
+        }
+        self.kept = Some(shapes);
     }
 }
 
@@ -430,7 +461,7 @@ impl Studio {
             joints,
             of,
             filter: listing.filter,
-            find: (listing.find.as_ref()).map_or(String::new(), |f| f.text().to_string()),
+            find: (listing.find.as_ref()).map_or(Filter::default(), |f| f.filter().clone()),
             stamps: [
                 ctx.session.structure_epoch,
                 listing.near_stamp,
@@ -455,10 +486,20 @@ impl Studio {
             return;
         }
         let still = away || (sweeps && same);
+        // Nothing but what is looked for is another.
+        let posed = Some((ctx.scene.authored(), pose_stamp(ctx.view)));
+        let again = listing.weighed == posed
+            && listing.made.as_ref().is_some_and(|made| {
+                let find = now.find.clone();
+                For {
+                    find,
+                    ..made.clone()
+                } == now
+            });
         let began = std::time::Instant::now();
         match work {
             Work::Weights(paint) => listing.joint_rows(paint, still),
-            Work::Sculpt(sculpt) => listing.shape_rows(ctx, sculpt, still),
+            Work::Sculpt(sculpt) => listing.shape_rows(ctx, sculpt, (still, again)),
         }
         listing.made = Some(now);
         listing.settled = !still;
@@ -490,6 +531,7 @@ impl Studio {
                 row.share = shape.weight;
             }
         }
+        self.listing.kept = Some(shapes);
     }
 
     /// The shapes a row stands for: its own, or those of a group.
@@ -577,6 +619,17 @@ impl Studio {
         self.listing.marks += 1;
     }
 
+    /// Takes the first row that is looked for, as Enter does.
+    pub(super) fn take_first(&mut self, ctx: &mut ToolContext<'_>) {
+        self.refresh_list(ctx);
+        let first = self.listing.rows.iter().find(|row| row.group.is_none());
+        if let Some(key) = first.map(|row| row.key) {
+            self.take_rows(ctx, &[key], Take::Only);
+            self.listing.anchor = Some(key);
+        }
+        self.refresh_list(ctx);
+    }
+
     /// Does what a hand asked of the list.
     pub(super) fn list_did(&mut self, ctx: &mut ToolContext<'_>, event: ListEvent) {
         match event {
@@ -590,7 +643,7 @@ impl Studio {
                 if !on {
                     self.listing.find = None;
                 } else if self.listing.find.is_none() {
-                    self.listing.find = Some(TextField::new("Find by name", ""));
+                    self.listing.find = Some(TextField::for_filter("Find by name"));
                     self.card.to_top();
                 }
             }

@@ -25,7 +25,7 @@
 
 use ovrig_core::{Command, Session, Transaction};
 use ovrig_input::{Gesture, TextInput};
-use ovrig_overlay::{theme, DrawList};
+use ovrig_overlay::{theme, DrawList, FieldLook, TextField, TextOutcome};
 use ovrig_types::{FrameState, Rect, Rgba, Vec2};
 
 /// A lane under the ruler.
@@ -98,9 +98,7 @@ pub enum RangeEnd {
 #[derive(Clone, Debug, PartialEq)]
 struct RangeEdit {
     end: RangeEnd,
-    text: String,
-    /// Nothing typed yet: the first character replaces the shown frame.
-    fresh: bool,
+    field: TextField,
 }
 
 /// Measures the frame rate playback actually reaches.
@@ -132,6 +130,8 @@ pub const RULER: f32 = 22.0;
 pub const LANE: f32 = 16.0;
 /// Height of the range bar, pixels.
 pub const RANGE_BAR: f32 = 16.0;
+/// The size of an end of the range while it is typed.
+const TYPING: Vec2 = Vec2::new(116.0, 26.0);
 /// How near a range handle a drag must start, pixels.
 const HANDLE_REACH: f32 = 10.0;
 /// Least spacing of ruler labels, pixels.
@@ -239,17 +239,25 @@ impl Timeline {
     /// a tap opens to type into.
     pub fn range_label(&self, session: &Session, end: RangeEnd) -> Rect {
         let bar = self.range_bar();
-        let text = match (&self.edit, end) {
-            (Some(edit), _) if edit.end == end => edit.text.clone(),
-            (_, RangeEnd::Start) => frame_text(session.range.start),
-            (_, RangeEnd::End) => frame_text(session.range.end),
+        let text = match end {
+            RangeEnd::Start => frame_text(session.range.start),
+            RangeEnd::End => frame_text(session.range.end),
         };
-        let width = 6.0 * text.chars().count().max(3) as f32 + 6.0;
+        let (width, height) = match &self.edit {
+            // Room to type in, and for the field's X.
+            Some(edit) if edit.end == end => (TYPING.x, TYPING.y),
+            _ => (6.0 * text.chars().count().max(3) as f32 + 6.0, bar.height()),
+        };
         let x = match end {
             RangeEnd::Start => bar.min.x,
             RangeEnd::End => bar.max.x - width,
         };
-        Rect::from_xywh(x, bar.min.y, width, bar.height())
+        Rect::from_xywh(x, bar.max.y - height, width, height)
+    }
+
+    /// The end of the range being typed.
+    pub fn text_field(&self) -> Option<&TextField> {
+        self.edit.as_ref().map(|edit| &edit.field)
     }
 
     /// Whether an end of the scene's range is being typed: the timeline
@@ -266,8 +274,7 @@ impl Timeline {
         };
         self.edit = Some(RangeEdit {
             end,
-            text: frame_text(frame),
-            fresh: true,
+            field: TextField::new("", &frame_text(frame)).selected(),
         });
     }
 
@@ -278,25 +285,21 @@ impl Timeline {
         let Some(edit) = self.edit.as_mut() else {
             return false;
         };
-        match input {
+        let outcome = match input {
             TextInput::Insert(typed) => {
-                if edit.fresh {
-                    edit.text.clear();
-                    edit.fresh = false;
+                let of_a_frame = |c: &char| c.is_ascii_digit() || *c == '.' || *c == '-';
+                let typed: String = typed.chars().filter(of_a_frame).collect();
+                if typed.is_empty() {
+                    return true;
                 }
-                edit.text.extend(
-                    typed
-                        .chars()
-                        .filter(|c| c.is_ascii_digit() || *c == '.' || *c == '-'),
-                );
+                edit.field.apply(&TextInput::Insert(typed))
             }
-            TextInput::Backspace => {
-                edit.fresh = false;
-                edit.text.pop();
-            }
-            TextInput::Submit => self.submit_range(session),
-            TextInput::Cancel => self.edit = None,
-            _ => {}
+            input => edit.field.apply(input),
+        };
+        match outcome {
+            TextOutcome::Editing => {}
+            TextOutcome::Submitted(_) => self.submit_range(session),
+            TextOutcome::Cancelled => self.edit = None,
         }
         true
     }
@@ -308,7 +311,7 @@ impl Timeline {
         let Some(edit) = self.edit.take() else {
             return;
         };
-        let Ok(frame) = edit.text.trim().parse::<f64>() else {
+        let Ok(frame) = edit.field.text().trim().parse::<f64>() else {
             return;
         };
         if !frame.is_finite() {
@@ -796,33 +799,27 @@ impl Timeline {
         // type into.
         for end in [RangeEnd::Start, RangeEnd::End] {
             let plate = self.range_label(session, end);
-            let typing = self.edit.as_ref().filter(|e| e.end == end);
-            let text = match (typing, end) {
-                (Some(edit), _) => edit.text.clone(),
-                (None, RangeEnd::Start) => frame_text(range.start),
-                (None, RangeEnd::End) => frame_text(range.end),
+            if let Some(edit) = self.edit.as_ref().filter(|e| e.end == end) {
+                list.rect(plate, 4.0, theme::PANEL, theme::ACTIVE, 4);
+                let look = FieldLook {
+                    size: 13.0,
+                    typed: true,
+                    alpha: 1.0,
+                    layer: 5,
+                    spare: 0.0,
+                };
+                edit.field.draw_in(list, plate, look);
+                continue;
+            }
+            let text = match end {
+                RangeEnd::Start => frame_text(range.start),
+                RangeEnd::End => frame_text(range.end),
             };
-            let (fill, edge) = match typing {
-                Some(_) => (theme::PANEL, theme::ACTIVE),
-                // Opaque, over a playback handle at the scene's end.
-                None => (PLATE, theme::NONE),
-            };
-            list.rect(plate, 2.0, fill, edge, 4);
+            // Opaque, over a playback handle at the scene's end.
+            list.rect(plate, 2.0, PLATE, theme::NONE, 4);
             let width = 6.0 * text.chars().count() as f32;
             let x = plate.min.x + (plate.width() - width) * 0.5;
             list.text(Vec2::new(x, label_y), 9.0, theme::TEXT, &text, 5);
-            if typing.is_some_and(|e| !e.fresh) {
-                let caret = x + width + 1.0;
-                list.polyline(
-                    &[
-                        Vec2::new(caret, plate.min.y + 3.0),
-                        Vec2::new(caret, plate.max.y - 3.0),
-                    ],
-                    1.0,
-                    theme::ACTIVE,
-                    5,
-                );
-            }
         }
         if (play_start, play_end) != (range.start, range.end) {
             let text = format!("{play_start} - {play_end}");

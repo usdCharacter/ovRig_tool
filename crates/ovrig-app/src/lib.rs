@@ -28,6 +28,7 @@ pub use panels::{PanelInput, PanelWindow, Pulled};
 #[cfg(feature = "window")]
 mod chrome;
 pub mod drawn;
+mod fields;
 pub mod hand;
 pub mod icon;
 #[cfg(feature = "window")]
@@ -447,6 +448,11 @@ pub struct App {
     insisted: bool,
     /// The tool with a stroke it began without the scene, and what draws it.
     going: Option<(&'static str, ovrig_types::PointerDevice)>,
+    /// What a hand does on a text field.
+    fields: fields::FieldHands,
+    /// Text is copied to the system's clipboard and pasted from it. Off, it
+    /// stays in the app: a script leaves what the user has copied alone.
+    pub system_clipboard: bool,
     /// What drags on the timeline.
     scrubs: Option<ovrig_types::PointerDevice>,
     /// The contacts that are down and a tool's own, and whose.
@@ -723,6 +729,8 @@ impl App {
             touches: hand::Touches::default(),
             panels: Default::default(),
             dock_hint: None,
+            fields: fields::FieldHands::default(),
+            system_clipboard: false,
             grip: None,
         })
     }
@@ -1879,6 +1887,19 @@ impl App {
             )?;
             return Ok(true);
         }
+        // A field that is typed in has the keys that edit, and none of those
+        // reaches the scene.
+        if self.wants_text() {
+            if let Some(input) = TextInput::from_chord(chord) {
+                self.text(&input)?;
+                return Ok(true);
+            }
+        }
+        self.hotkey(chord)
+    }
+
+    /// Runs what a key is bound to.
+    fn hotkey(&mut self, chord: &KeyChord) -> Result<bool> {
         // A held key is in force at once, whatever else is going on.
         if let Some(ovrig_input::Action::Hold(hold)) = self.input_map.action_for_key(chord) {
             let hold = *hold;
@@ -1965,6 +1986,17 @@ impl App {
         if self.asks_to_close() {
             return Ok(true);
         }
+        // Escape puts the field's menu away before it leaves the field.
+        if *input == TextInput::Cancel && self.viewport.close_menu() {
+            return Ok(true);
+        }
+        if self.queues() && *input != TextInput::Paste {
+            self.wait_with(Held::Text(input.clone()));
+            return Ok(true);
+        }
+        let Some(input) = &self.with_clipboard(None, input) else {
+            return Ok(true);
+        };
         if self.queues() {
             self.wait_with(Held::Text(input.clone()));
             return Ok(true);
@@ -2100,6 +2132,9 @@ impl App {
     /// Where something on a tool's panel is, for a script to tap there
     /// ([`ovrig_tools::Tool::target`]).
     pub fn target(&mut self, tool: &str, what: &str) -> Option<ovrig_types::Vec2> {
+        if tool == "field" {
+            return self.field_target(None, what);
+        }
         if tool == "menu" {
             return self.viewport.menu_target(what);
         }
@@ -2385,8 +2420,11 @@ impl App {
         self.touched_at = self.clock;
         self.touches.feed(sample);
         // The X on a panel takes the pointer before anything else, then a
-        // docked panel's grip.
+        // docked panel's grip, then a text field.
         if self.closer_pointer(sample)? || !asks && self.grip_pointer(sample) {
+            return Ok(());
+        }
+        if !asks && self.field_pointer(None, sample)? {
             return Ok(());
         }
         if asks {
@@ -2405,14 +2443,15 @@ impl App {
                 self.hurry();
             }
         }
-        let claims = sample.phase == PointerPhase::Down && self.claim(sample);
+        let typed = sample.phase == PointerPhase::Down && self.field_takes(sample);
+        let claims = sample.phase == PointerPhase::Down && !typed && self.claim(sample);
         if sample.phase == PointerPhase::Down {
             let takes_back = self.host.takes_back(&self.session);
             self.recognizer.takes_back(takes_back);
         }
         let gestures = if claims {
             self.recognizer.claim(sample)
-        } else if self.draws(sample) {
+        } else if !typed && self.draws(sample) {
             self.recognizer.draw(sample)
         } else {
             self.recognizer.feed(sample)
@@ -2765,6 +2804,9 @@ impl App {
                 self.host.give("file", &gesture, session, scene, view)?;
                 continue;
             }
+            if self.field_gesture(None, &gesture)? {
+                continue;
+            }
             if self.away() {
                 self.route_away(gesture)?;
                 continue;
@@ -2806,7 +2848,11 @@ impl App {
             }
             // A tap or a drag off a tool's focused editor takes the
             // keyboard from it, whoever the gesture then goes to.
+            let on_a_field = self.fields.menu && self.viewport.menu_open();
+            self.fields.menu = on_a_field;
             match &gesture {
+                // What is chosen from a field's menu is for that field.
+                _ if on_a_field => {}
                 Gesture::Tap { position, .. } => self.host.blur(&self.session, pane, *position),
                 Gesture::DragBegin { point, .. } => {
                     self.host.blur(&self.session, pane, point.position)
@@ -2839,6 +2885,17 @@ impl App {
             let mut events = self.viewport.handle(&gesture, &self.session, &menu)?;
             // From the brush's own wheel to the one it stood in for, at the
             // same place.
+            let mut edits = Vec::new();
+            events.retain(|e| match e {
+                ovrig_viewport::ViewportEvent::MenuChosen(id) if on_a_field => {
+                    edits.push(id.clone());
+                    false
+                }
+                _ => true,
+            });
+            for id in edits {
+                self.chosen_for_field(None, &id)?;
+            }
             let asks = |e: &ovrig_viewport::ViewportEvent| {
                 matches!(e, ovrig_viewport::ViewportEvent::MenuChosen(id)
                     if id == ovrig_tools::studio::RIG_MENU)
@@ -3084,10 +3141,9 @@ impl App {
         // The text editor, an undo or a live participant can move the
         // stage's startTimeCode or endTimeCode; the timeline follows.
         self.session.set_range(self.scene.time_range().working());
-        let viewport = &self.viewport;
-        let held = self.recognizer.tick(now, |at| !viewport.claimed_at(at));
+        let held = self.held_still(now);
         self.route(held)?;
-        self.see_panels(now);
+        self.see_panels(now)?;
         self.session.advance(dt);
         self.timeline.observe(now, &self.session);
         // The scene leaves at the end of a frame that was drawn with what
@@ -3155,14 +3211,25 @@ impl App {
         }
     }
 
+    /// What contacts that are held still come to: a menu over the scene, or
+    /// that of a text field.
+    fn held_still(&mut self, now: f64) -> Vec<Gesture> {
+        let (host, timeline, session) = (&self.host, &self.timeline, &self.session);
+        let viewport = &self.viewport;
+        self.recognizer.tick(now, |at| {
+            let on = (at, ovrig_types::PointerDevice::Touch);
+            !viewport.claimed_at(at) && !timeline.rect.contains(at)
+                || fields::field_at(host, timeline, session, None, on).is_some()
+        })
+    }
+
     /// Draws a frame while the scene is away: the picture as it was, from
     /// where the camera now is, under the panels and handles drawn from what
     /// the scene last said.
     fn still(&mut self, now: f64) -> Result<()> {
         self.commits.held_frames += 1;
         self.show_early()?;
-        let viewport = &self.viewport;
-        let gestures = self.recognizer.tick(now, |at| !viewport.claimed_at(at));
+        let gestures = self.held_still(now);
         self.route(gestures)?;
         if !self.flight.as_ref().is_some_and(|f| f.recalls) {
             return self.viewport.hold();
@@ -3219,6 +3286,7 @@ mod tests {
     use ovrig_types::{PointerDevice, PointerPhase};
 
     mod closing;
+    mod fields;
 
     #[test]
     fn the_strip_and_the_timeline_look_as_if_drawn_every_frame() {

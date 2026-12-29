@@ -1,0 +1,110 @@
+# A text field as any line edit is: by mouse, by finger, by its menu and by
+# keys that no longer reach the scene.
+#
+#   ovrig --layer extern/usdRig/examples/biped/Biped_stack.usda --size 1600x900 \
+#         --script checks/text_fields.script
+#
+# The exec stack's find is the field in the viewport, the first frame of the
+# timeline's range the one there, and the outliner's typed value the one in a
+# window of its own. Nothing is copied to the system's clipboard. Nothing is
+# written but pictures under the temporary directory.
+
+D = $TMP/ovrig_text_fields
+scratch $D
+wait 10
+select L_ArmIK
+workspace rig.rig
+wait 10
+command exec_stack.find
+wait 2
+write arm_l hand
+wait 2
+expect tool field text=arm_l_hand caret=10 selected=10..10
+
+# The mouse: the caret, a word, everything, and a drag.
+tap field at:2
+expect tool field caret=2 selected=2..2
+tap field at:2
+expect tool field selected=0..5
+tap field at:2
+expect tool field selected=0..10
+wait 40
+pull field start 0.2 0
+expect tool field selected=0..10
+save $D/selected.ppm
+
+# Its keys are its own: what is selected on the stage and what was done there
+# stay as they are.
+key ctrl+c
+key end
+key shift+left
+expect tool field selected=9..10
+key ctrl+v
+expect tool field text=arm_l_hanarm_l_hand clip=arm_l_hand
+key ctrl+z
+expect tool field text=arm_l_hand
+key ctrl+y
+expect tool field text=arm_l_hanarm_l_hand
+key ctrl+z
+expect tool field text=arm_l_hand
+key ctrl+a
+key ctrl+x
+expect tool field text=
+expect selected L_ArmIK
+key ctrl+v
+expect tool field text=arm_l_hand
+key ctrl+left
+expect tool field caret=6
+
+# The right button opens its menu, by the wheel's look.
+ask field at:7
+wait 10
+expect tool menu wedges=field.select_all,field.copy,field.paste,field.cut,field.clear
+save $D/menu.ppm
+tap menu wedge:field.select_all
+wait 2
+expect tool menu closed
+expect tool field selected=0..10
+
+# A finger held on it does too, and the X empties it and leaves it open.
+hand finger
+pull field at:3 0 0 60
+wait 4
+expect tool menu wedges=field.select_all,field.copy,field.paste,field.cut,field.clear
+key escape
+wait 2
+expect tool menu closed
+expect tool field text=arm_l_hand
+tap field x
+wait 2
+expect tool field text= caret=0
+save $D/empty.ppm
+hand mouse
+key escape
+wait 2
+expect tool field none
+
+# In a window of its own.
+workspace rig.prim_layer
+select L_Arm
+wait 6
+pull outliner grip -0.4 0.1
+wait 20
+window outliner
+tap outliner value:avars:ikfk
+wait 4
+write 12.75
+wait 4
+tap outliner field:start
+tap outliner field:start
+key ctrl+a
+wait 2
+ask outliner field:end
+wait 10
+save $D/window.ppm
+key escape
+key escape
+wait 4
+window main
+expect tool outliner !avars:ikfk=12.75
+wait 4

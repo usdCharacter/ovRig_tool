@@ -142,20 +142,18 @@ pub fn chord(key: &Key, state: ModifiersState) -> Option<KeyChord> {
 }
 
 /// The edit a key press makes in an open text field, or `None` for a key
-/// the field ignores. A chord with Ctrl or Alt is never text, so shortcuts
-/// do nothing while a field is open rather than reach the scene.
+/// the field ignores. The chords that edit text do so in the field and do
+/// not reach the scene; another chord with Ctrl or Alt is never text.
 pub fn text_input(key: &Key, text: Option<&str>, state: ModifiersState) -> Option<TextInput> {
+    if let Some(input) = chord(key, state).and_then(|c| TextInput::from_chord(&c)) {
+        return Some(input);
+    }
     let held = modifiers(state);
     if held.ctrl || held.alt {
         return None;
     }
-    if let Key::Named(named) = key {
-        if *named == NamedKey::Space {
-            return Some(TextInput::Insert(" ".into()));
-        }
-        if let Some(input) = key_name(key).and_then(|name| TextInput::from_key(&name)) {
-            return Some(input);
-        }
+    if *key == Key::Named(NamedKey::Space) {
+        return Some(TextInput::Insert(" ".into()));
     }
     let text = text?;
     if text.is_empty() || text.chars().all(char::is_control) {
@@ -1067,6 +1065,18 @@ impl Shell {
                 Some(_) => {}
                 None => {
                     println!("ovrig: FAILED: the window's strip has no {what} button");
+                    self.ledger.failed += 1;
+                }
+            },
+            Step::AskOn(tool, what, phase) => match self.app.target(&tool, &what) {
+                Some(at) => {
+                    let mut sample = self.hand.sample(phase, now, at.x, at.y);
+                    sample.buttons.primary = false;
+                    sample.buttons.secondary = phase != PointerPhase::Up;
+                    self.pointer(sample);
+                }
+                None => {
+                    println!("ovrig: FAILED: {tool} has no {what} to ask about");
                     self.ledger.failed += 1;
                 }
             },
@@ -2192,6 +2202,21 @@ impl Shell {
             Step::Text(input) => {
                 self.panel_input(index, PanelInput::Text(input.clone()));
             }
+            Step::AskOn(tool, what, phase) => match self.app.panel_target(panel, what) {
+                Some(at) => {
+                    let mut sample = mouse(*phase, at);
+                    sample.buttons.primary = false;
+                    sample.buttons.secondary = *phase != PointerPhase::Up;
+                    self.panel_input(index, PanelInput::Pointer(sample));
+                }
+                None => {
+                    println!(
+                        "ovrig: FAILED: {tool} has no {what} to ask about in the {} window",
+                        panel.name()
+                    );
+                    self.ledger.failed += 1;
+                }
+            },
             Step::TapOn(tool, what, phase) => match self.app.panel_target(panel, what) {
                 Some(at) => {
                     self.panel_input(index, PanelInput::Pointer(mouse(*phase, at)));
@@ -2747,8 +2772,8 @@ impl ApplicationHandler for Shell {
                     }
                     return;
                 }
-                // While a field is open, keys that type go to it and repeat;
-                // Ctrl and Alt chords and keys that type nothing stay hotkeys.
+                // While a field is open, keys that type and chords that edit
+                // go to it and repeat; the others stay hotkeys.
                 let typed = if self.app.wants_text() {
                     text_input(&event.logical_key, event.text.as_deref(), self.held)
                 } else {
@@ -2800,6 +2825,7 @@ impl ApplicationHandler for Shell {
                 let icon = match (self.app.over_grip(), self.mouse.any()) {
                     (true, true) => CursorIcon::Grabbing,
                     (true, false) => CursorIcon::Grab,
+                    _ if self.app.over_text() => CursorIcon::Text,
                     _ => CursorIcon::Default,
                 };
                 if icon != self.cursor {
@@ -2918,6 +2944,11 @@ pub fn run(app: App, options: &Options, began: Instant) -> Result<(), String> {
         }
         None => None,
     };
+    let mut app = app;
+    app.system_clipboard = script.is_none();
+    if script.is_some() {
+        ovrig_render::clipboard::keep_away();
+    }
     let mut builder = EventLoop::builder();
     // The menu winit makes has a Quit that ends the program there and then,
     // whatever is unsaved. Without it Cmd+Q is a key like any other.
@@ -3045,7 +3076,17 @@ mod tests {
         } else {
             ModifiersState::CONTROL
         };
-        assert_eq!(text_input(&a, Some("a"), ctrl), None);
+        assert_eq!(text_input(&a, Some("a"), ctrl), Some(TextInput::SelectAll));
+        let s = Key::Character(SmolStr::new("s"));
+        assert_eq!(text_input(&s, Some("s"), ctrl), None, "save stays a hotkey");
+        assert_eq!(
+            text_input(
+                &Key::Named(NamedKey::ArrowLeft),
+                None,
+                ModifiersState::SHIFT
+            ),
+            Some(TextInput::Extend(ovrig_input::CaretMove::Left))
+        );
         assert_eq!(text_input(&a, Some("a"), ModifiersState::ALT), None);
         assert_eq!(text_input(&Key::Named(NamedKey::F1), None, none), None);
     }

@@ -11,7 +11,7 @@
 
 use super::{go, middle, moved, pen, Answer, Contact, Hand, Hold, Presence, Stage, Touch, BODY};
 use crate::ink::{faded, Ink, DIM, GOING, SOFT, WELL};
-use crate::{theme, Closer, Icon, Spring};
+use crate::{theme, Closer, FieldLook, Icon, Spring, TextField};
 use ovrig_types::draw::DrawList;
 use ovrig_types::{font, PointerDevice, Rect, Rgba, Vec2};
 
@@ -114,9 +114,8 @@ pub struct ListState<'a> {
     pub filters: &'a [&'a str],
     /// The one that is on.
     pub filter: usize,
-    /// What is looked for, while it is, and where it is being typed: a
-    /// place in it, by its bytes.
-    pub find: Option<(&'a str, Option<usize>)>,
+    /// What is looked for, while it is, and whether it is being typed.
+    pub find: Option<(&'a TextField, bool)>,
     /// The rows.
     pub rows: &'a [ListRow],
     /// What it says with no rows.
@@ -573,8 +572,10 @@ impl List {
         match doing.hold.part {
             Part::Filter(n) => Answer::Did(ListEvent::Filter(n)),
             Part::Find => {
-                // The cross ends it; anywhere else goes on typing.
-                let cross = state.find.is_some() && doing.hold.from.x > doing.cross;
+                // With nothing typed the cross ends it; anywhere else goes on
+                // typing. With something, the field's own X takes the press.
+                let empty = state.find.is_some_and(|(find, _)| find.text().is_empty());
+                let cross = empty && doing.hold.from.x > doing.cross;
                 Answer::Did(ListEvent::Find(!cross))
             }
             Part::Row(n) => match row(n) {
@@ -750,30 +751,32 @@ impl List {
     }
 
     fn draw_bar(&self, pen: &mut Ink<'_>, card: Rect, state: &ListState<'_>) {
-        let (pills, find) = List::bar(card, state);
-        if let Some((text, typed)) = state.find {
+        let (pills, bar) = List::bar(card, state);
+        if let Some((find, typed)) = state.find {
             let field = Rect {
-                min: Vec2::new(card.min.x + 10.0, find.min.y + 5.0),
-                max: Vec2::new(card.max.x - 10.0, find.max.y - 7.0),
+                min: Vec2::new(card.min.x + 10.0, bar.min.y + 5.0),
+                max: Vec2::new(card.max.x - 10.0, bar.max.y - 7.0),
             };
             pen.rect(field, 16.0, WELL, faded(theme::ACTIVE, 0.7));
             let y = middle(field).y;
-            let glass = Vec2::new(field.min.x + 18.0, y);
-            pen.icon(Icon::Search, glass, 16.0, theme::TEXT);
-            let from = field.min.x + 34.0;
-            let shown = font::fit(text, field.max.x - from - 40.0, 14.0);
-            if text.is_empty() && typed.is_none() {
-                pen.text_at(Vec2::new(from + 4.0, y), 14.0, DIM, "Find by name");
+            let empty = find.text().is_empty();
+            let frame = Rect {
+                min: Vec2::new(field.min.x + 2.0, field.min.y),
+                max: field.max,
+            };
+            let look = FieldLook {
+                size: 14.0,
+                typed,
+                alpha: pen.alpha,
+                layer: pen.layer,
+                // The cross that ends it, while there is nothing to clear.
+                spare: 36.0,
+            };
+            find.draw_in(pen.list, frame, look);
+            if empty {
+                let cross = Vec2::new(field.max.x - 14.0, y);
+                pen.icon(Icon::Cross, cross, 10.0, SOFT);
             }
-            pen.text_at(Vec2::new(from, y), 14.0, theme::TEXT, &shown);
-            if let Some(cursor) = typed {
-                let before = shown.get(..cursor).unwrap_or(&shown);
-                let x = from + font::width(before, 14.0) + 1.5;
-                let caret = [Vec2::new(x, y - 8.0), Vec2::new(x, y + 8.0)];
-                pen.line(&caret, 1.5, theme::ACTIVE);
-            }
-            let cross = Vec2::new(field.max.x - 17.0, y);
-            pen.icon(Icon::Cross, cross, 10.0, SOFT);
             return;
         }
         for (n, (place, word)) in pills.iter().zip(state.filters).enumerate() {
@@ -796,7 +799,7 @@ impl List {
             let colour = if on { theme::ACTIVE } else { SOFT };
             pen.text_about(middle(at), 13.0, colour, word);
         }
-        let c = moved(middle(find), 0.0, -1.0);
+        let c = moved(middle(bar), 0.0, -1.0);
         pen.icon(Icon::Search, c, 18.0, theme::TEXT);
     }
 
@@ -1173,7 +1176,10 @@ mod tests {
             let strip = strip(&stage);
             let mut list = opened(FINGER);
             list.scroll.put(17.0);
-            for find in [None, Some(("", None)), Some((LONG, Some(LONG.len())))] {
+            let blank = TextField::for_filter("");
+            let mut long = blank.clone();
+            long.set_text(LONG);
+            for find in [None, Some((&blank, false)), Some((&long, true))] {
                 state.find = find;
                 list.step(0.1, 0.0, &stage, strip, &state);
                 let mut out = DrawList::default();

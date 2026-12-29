@@ -72,6 +72,9 @@ type blinkLower_l
 wait 2
 expect tool deformer_toggles rows=2
 save $D/find.ppm
+# Its X empties the field, and then puts it away.
+tap deformer_toggles find
+wait 2
 tap deformer_toggles find
 wait 2
 tap deformer_toggles filter:Changed
