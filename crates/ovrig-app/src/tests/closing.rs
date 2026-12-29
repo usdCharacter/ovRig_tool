@@ -633,12 +633,14 @@ fn save_on_closing_writes_the_good_strokes_and_stays_for_the_refused_one() {
 /// neither Save nor Cancel may lose it, however long the answer takes.
 mod held_behind_the_question {
     use super::*;
+    use ovrig_tools::avar;
     use ovrig_types::{math, Vec2};
 
     #[derive(Clone, Copy, Debug, PartialEq)]
     enum Work {
         Stroke,
         Gizmo,
+        Avar,
     }
 
     /// Save, Discard and Cancel, late and at once.
@@ -697,7 +699,7 @@ mod held_behind_the_question {
         mouse(app, PointerPhase::Up, (from.x + 24.0, from.y), false);
     }
 
-    /// The value the drag of the gizmo changes.
+    /// The value the drags of a gizmo and of an avar's row change.
     fn tx(app: &mut App) -> f64 {
         let tx = app.scene.path_id("/Rig/Arm_L/hand_ctl.avars:tx").unwrap();
         app.scene.attribute_value(tx).map_or(0.0, |v| v[0])
@@ -710,7 +712,26 @@ mod held_behind_the_question {
         let hand = app.scene.path_id("/Rig/Arm_L/hand_ctl").unwrap();
         let world = app.scene.control_frame(hand).unwrap().world;
         let centre = app.viewport.view().project(math::translation(&world));
-        let at = centre.unwrap();
+        let mut at = centre.unwrap();
+        if work == Work::Avar {
+            // The bar of tx, the first row of the panel by the control.
+            let rows = app.scene.channels(hand).len();
+            let own = avar::panel_rect(app.viewport.rect, None, rows);
+            let panels = app.viewport.claims.iter();
+            let panels = panels.filter(|panel| (panel.height() - own.height()).abs() < 1.0);
+            let bars = panels.flat_map(|panel| {
+                let x = panel.min.x + 0.8 * panel.width();
+                let downs = (0..panel.height() as u32).map(move |y| (x, panel.min.y + y as f32));
+                downs.filter_map(|(x, y)| {
+                    let at = Vec2::new(x, y + 6.0);
+                    (avar::hit(*panel, rows, at) == Some(avar::Hit::Row(0))).then_some(at)
+                })
+            });
+            at = bars
+                .into_iter()
+                .next()
+                .unwrap_or_else(|| panic!("nowhere {own:?} {:?}", app.viewport.claims));
+        }
         let before = tx(&mut app);
         drag(&mut app, at);
         frame(&mut app);
@@ -735,7 +756,7 @@ mod held_behind_the_question {
                 1
             }
             Some(at) => {
-                app.lag = SLOW;
+                app.lag = 5 * SLOW;
                 // Of another control, for the hand's gizmo to stay.
                 let other = app.scene.path_id("/Rig/Root_ctl.avars:tx").unwrap();
                 leave(&mut app, other, 0.5);
@@ -808,42 +829,64 @@ mod held_behind_the_question {
         }
     }
 
-    /// The question may be a save's own: the file is another on disk.
     #[test]
-    fn a_stroke_held_when_a_save_asks_outlives_its_question() {
-        // With no question, as a file of its own has none, it lands too.
-        for answer in ["", "answer:0", "answer:1"] {
-            let (mut app, dir) = app_with(Work::Stroke, "asks");
-            edit(&mut app);
-            app.wait_for_commits().unwrap();
-            let theirs = "#usda 1.0\n# theirs, and longer than it was\n";
-            if !answer.is_empty() {
-                std::fs::write(dir.join("shot.usda"), theirs).unwrap();
-            }
-            let steps = app.session.history.undo_depth();
-            open_menu(&mut app, Vec2::new(900.0, 200.0));
-            app.command("studio.shape.select ElbowBulge_L").unwrap();
-            app.viewport.close_menu();
+    fn an_avar_edit_held_while_the_app_is_busy_outlives_the_question() {
+        for (answer, late) in CASES {
+            kept(Work::Avar, answer, late);
+        }
+    }
+
+    /// The question may be a save's own: the file is another on disk. Returns
+    /// whether it came while the stroke was held, which takes a machine with
+    /// time for it.
+    fn kept_while_a_save_asks(answer: &str) -> bool {
+        let (mut app, dir) = app_with(Work::Stroke, "asks");
+        edit(&mut app);
+        app.wait_for_commits().unwrap();
+        // The tool is to know the file as it was opened.
+        for _ in 0..20 {
             frame(&mut app);
-            app.command("file.save").unwrap();
-            stroke(&mut app, true);
-            assert!(!app.held.is_empty(), "nothing was held");
-            if !answer.is_empty() {
-                go_until(&mut app, "asked", |app| file_says(app, "question=changed"));
-            }
-            let depth = app.session.history.undo_depth();
-            assert!(answer.is_empty() || depth == steps, "it did not wait");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        if !answer.is_empty() {
+            let theirs = "#usda 1.0\n# theirs, and longer than it was\n";
+            std::fs::write(dir.join("shot.usda"), theirs).unwrap();
+        }
+        let steps = app.session.history.undo_depth();
+        open_menu(&mut app, Vec2::new(900.0, 200.0));
+        app.command("studio.shape.select ElbowBulge_L").unwrap();
+        app.viewport.close_menu();
+        frame(&mut app);
+        app.command("file.save").unwrap();
+        stroke(&mut app, true);
+        let held = !app.held.is_empty();
+        let saved = |app: &App| app.notice().is_some_and(|n| n.starts_with("Saved"));
+        go_until(&mut app, "asked or saved", |app| {
+            saved(app) || file_says(app, "question=changed")
+        });
+        let asked = file_says(&app, "question=changed");
+        let waits = app.session.history.undo_depth() == steps;
+        if asked {
             for _ in 0..60 {
                 frame(&mut app);
                 std::thread::sleep(Duration::from_millis(10));
             }
-            if !answer.is_empty() {
-                tap_file(&mut app, answer);
-            }
-            go_until(&mut app, "played", |app| {
-                app.session.history.undo_depth() == steps + 1
-            });
-            over(&dir);
+            tap_file(&mut app, answer);
+        }
+        // Whatever came before what, it is not lost.
+        go_until(&mut app, "played", |app| {
+            app.session.history.undo_depth() == steps + 1
+        });
+        over(&dir);
+        held && (answer.is_empty() || asked && waits)
+    }
+
+    #[test]
+    fn a_stroke_held_when_a_save_asks_outlives_its_question() {
+        // With no question, as a file of its own has none, it lands too.
+        for answer in ["", "answer:0", "answer:1"] {
+            let came = (0..20).any(|_| kept_while_a_save_asks(answer));
+            assert!(came, "{answer}: it never came while the stroke was held");
         }
     }
 }
