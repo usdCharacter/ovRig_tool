@@ -19,6 +19,8 @@ enum Act {
     Redo,
     /// These shapes of the list.
     Shapes(Vec<usize>),
+    /// The mesh itself.
+    Itself,
     /// To the shape's pose or to rest.
     Go(bool),
     Save,
@@ -35,6 +37,8 @@ struct Ground {
     body: &'static str,
     shapes: &'static [&'static str],
     brushes: &'static [&'static str],
+    /// The mesh's own points are worked on too.
+    itself: bool,
     /// It can be had to take no stroke.
     refuses: bool,
     /// How far two numbers that say the same are apart.
@@ -80,6 +84,7 @@ fn acts(ground: &Ground, seed: u64) -> Vec<Act> {
             }
             10..=12 => Act::Undo,
             13 => Act::Redo,
+            14 | 15 if ground.itself && dice.below(2) == 0 => Act::Itself,
             14 | 15 => {
                 let first = dice.below(ground.shapes.len());
                 let mut taken = vec![first];
@@ -127,7 +132,8 @@ struct Walk<'a> {
     log: Vec<String>,
 }
 
-/// The offsets a shape has on the stage, by sample and point.
+/// The offsets a shape has on the stage, by sample and point, and the mesh's
+/// own points.
 type Stage = BTreeMap<(String, u32), [f32; 3]>;
 
 impl<'a> Walk<'a> {
@@ -319,6 +325,10 @@ impl<'a> Walk<'a> {
                 self.do_(&format!("studio.shape.select {}", names.join(" ")));
                 String::new()
             }
+            Act::Itself => {
+                self.do_("studio.sculpt.itself");
+                String::new()
+            }
             Act::Go(there) => {
                 self.do_(["studio.shape.neutral", "studio.shape.go"][usize::from(*there)]);
                 String::new()
@@ -359,6 +369,12 @@ impl<'a> Walk<'a> {
         let body = self.app.scene.path_id(self.ground.body).unwrap();
         let mover = self.app.scene.shape_movers(body)[0];
         let mut stage = Stage::new();
+        let own = format!("{}.points", self.ground.body);
+        let own = self.app.scene.path_id(&own).unwrap();
+        let own = self.app.scene.attribute_value(own).unwrap_or_default();
+        for (n, at) in own.as_chunks::<3>().0.iter().enumerate() {
+            stage.insert(("itself".into(), n as u32), at.map(|v| v as f32));
+        }
         for shape in self.app.scene.shapes(mover) {
             for (n, sample) in shape.samples.iter().enumerate() {
                 let of = self.app.scene.shape_deltas(sample.prim).unwrap_or_default();
@@ -627,17 +643,22 @@ fn null(layer: &str) -> Result<Box<dyn Scene + Send>> {
     Ok(Box::new(scene))
 }
 
-#[test]
-fn strokes_kept_in_the_hand_end_as_if_each_was_written_at_pen_up() {
-    let ground = Ground {
+fn plain() -> Ground {
+    Ground {
         name: "null",
         opener: null,
         body: "/Model/Body",
         shapes: &["ElbowBulge_L", "Other", "Third"],
         brushes: &["grab", "inflate", "smooth", "erase_delta"],
+        itself: false,
         refuses: true,
         within: 1e-3,
-    };
+    }
+}
+
+#[test]
+fn strokes_kept_in_the_hand_end_as_if_each_was_written_at_pen_up() {
+    let ground = plain();
     let failed = [
         ("eraser_on_several", eraser_on_several()),
         ("eraser_after_undo", eraser_after_undo()),
@@ -650,13 +671,12 @@ fn strokes_kept_in_the_hand_end_as_if_each_was_written_at_pen_up() {
 
 /// The same on a rig, with the engine and every brush it has.
 #[cfg(feature = "native-scene")]
-#[test]
-fn strokes_kept_in_the_hand_end_on_a_rig_as_if_each_was_written_at_pen_up() {
+fn rig() -> Ground {
     fn strip(layer: &str) -> Result<Box<dyn Scene + Send>> {
         std::fs::write(layer, include_str!("strip.usda")).unwrap();
         Ok(Box::new(ovrig_scene::NativeScene::open(layer)?))
     }
-    let ground = Ground {
+    Ground {
         name: "rig",
         opener: strip,
         body: "/Asset/Strip",
@@ -666,12 +686,41 @@ fn strokes_kept_in_the_hand_end_on_a_rig_as_if_each_was_written_at_pen_up() {
             "grab", "elastic_grab", "draw", "inflate", "layer", "blob", "crease", "pinch", "clay",
             "flatten", "relax", "smooth", "sharpen", "erase_delta", "smooth_delta", "amplify_delta",
         ],
+        itself: false,
         refuses: false,
         within: 5e-3,
-    };
+    }
+}
+
+#[cfg(feature = "native-scene")]
+#[test]
+fn strokes_kept_in_the_hand_end_on_a_rig_as_if_each_was_written_at_pen_up() {
+    let ground = rig();
     let failed = [
         ("one_place_for_both", one_place_for_both()),
         ("begun_on_the_outline", begun_on_the_outline()),
     ];
     walk_all(&ground, &failed, 300);
+}
+
+/// The same with strokes on the mesh's own points between them.
+#[test]
+fn strokes_on_the_mesh_itself_end_as_if_each_was_written_at_pen_up() {
+    let ground = Ground {
+        name: "null_itself",
+        itself: true,
+        ..plain()
+    };
+    walk_all(&ground, &[], 100);
+}
+
+#[cfg(feature = "native-scene")]
+#[test]
+fn strokes_on_the_mesh_itself_end_on_a_rig_as_if_each_was_written_at_pen_up() {
+    let ground = Ground {
+        name: "rig_itself",
+        itself: true,
+        ..rig()
+    };
+    walk_all(&ground, &[], 300);
 }
