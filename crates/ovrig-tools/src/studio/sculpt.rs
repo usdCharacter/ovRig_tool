@@ -20,9 +20,10 @@ use super::points::Points;
 use super::seen_now;
 use crate::mesh_in_hand::{HandState, Trials};
 use crate::ToolContext;
-use ovrig_core::{LivePoints, Session};
+use ovrig_core::{Command, LivePoints, Session, Transaction};
 use ovrig_overlay::studio::strip::weight_said;
 use ovrig_types::math::{self, Vec3};
+use ovrig_types::SculptStroke;
 use ovrig_types::{
     Brush, Matrix4, PathId, Result, SculptResult, SculptTarget, Shape, ShapeSample, Vec2, IDENTITY,
 };
@@ -580,8 +581,22 @@ impl Sculpt {
             return Ok(Ended::Same);
         }
         let label = format!("{did} {}", self.called());
-        session.stroke(label, &self.called(), stroke);
+        if self.rig_has_the_say(&stroke) {
+            let commands = vec![Command::Sculpt(Arc::new(stroke))];
+            session.commit(Transaction { label, commands }, false);
+        } else {
+            session.stroke(label, &self.called(), stroke);
+        }
         Ok(Ended::Sent)
+    }
+
+    /// Whether it is only the rig that can tell what a stroke comes to. One
+    /// on the own points of a mesh that the rig deforms goes back to where
+    /// they are at rest about right, and the next is to begin on what the rig
+    /// makes of that, not on what was drawn.
+    fn rig_has_the_say(&self, stroke: &SculptStroke) -> bool {
+        matches!(stroke.target, SculptTarget::Points { .. })
+            && self.pen.hand.get().is_some_and(|mesh| mesh.info().deformed)
     }
 
     /// Drops the stroke: every point goes back. Returns whether there was

@@ -467,8 +467,11 @@ has a mesh in hand (`Tool::brushes`).
 
 ### Strokes that stay in the hand
 
-A stroke in Shape Studio on a shape or on a mesh's own points is no commit. It stays with the mesh in
-hand, in the session's run (`Session::stroke`, `ovrig-core/src/run.rs`), and
+A stroke in Shape Studio on a shape, or on the own points of a mesh that the
+rig leaves as it is, is no commit. (Where the rig deforms the mesh, its own
+points go to the stage at pen up: only the rig can tell what they come to, and
+the next stroke begins on that.) It stays with the mesh in hand, in the
+session's run (`Session::stroke`, `ovrig-core/src/run.rs`), and
 its undo and redo move the points in the hand and nothing else. The history
 has its label at once.
 

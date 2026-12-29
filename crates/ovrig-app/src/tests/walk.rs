@@ -193,6 +193,7 @@ impl<'a> Walk<'a> {
                 "state=making",
                 "way=moving",
                 "state=preparing",
+                "state=opening",
                 "pose=finding",
             ];
             let still = !self.app.busy()
@@ -719,6 +720,39 @@ fn strokes_on_the_mesh_itself_end_as_if_each_was_written_at_pen_up() {
 fn strokes_on_the_mesh_itself_end_on_a_rig_as_if_each_was_written_at_pen_up() {
     let ground = Ground {
         name: "rig_itself",
+        itself: true,
+        ..rig()
+    };
+    let failed = [("begun_on_what_was_drawn", begun_on_what_was_drawn())];
+    walk_all(&ground, &failed, 300);
+}
+
+/// Of a strip that the rig bends, its own points: the second stroke once began
+/// where the first was drawn, and not where the rig put it.
+#[cfg(feature = "native-scene")]
+fn begun_on_what_was_drawn() -> Vec<Act> {
+    vec![
+        Act::Itself,
+        Act::Stroke("crease", 80, 0.585, [-29.8, -26.5]),
+        Act::Stroke("smooth", 60, 0.554, [-3.7, -22.4]),
+    ]
+}
+
+/// And of one that the rig leaves as it is, until a shape has offsets. Its own
+/// strokes stay in the hand.
+#[cfg(feature = "native-scene")]
+#[test]
+fn strokes_on_a_mesh_at_rest_end_on_a_rig_as_if_each_was_written_at_pen_up() {
+    fn straight(layer: &str) -> Result<Box<dyn Scene + Send>> {
+        let strip = include_str!("strip.usda");
+        let bent = "double avars:rz = 90";
+        assert!(strip.contains(bent));
+        std::fs::write(layer, strip.replace(bent, "double avars:rz = 0")).unwrap();
+        Ok(Box::new(ovrig_scene::NativeScene::open(layer)?))
+    }
+    let ground = Ground {
+        name: "rig_at_rest",
+        opener: straight,
         itself: true,
         ..rig()
     };
