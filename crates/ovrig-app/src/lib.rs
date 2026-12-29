@@ -4034,6 +4034,57 @@ mod tests {
         assert!(off.fold(0.0, f32::max) < 1e-4, "{there:?} {on_the_way:?}");
     }
 
+    /// In another pose the mesh is made ready anew. A pen that comes down
+    /// meanwhile and hardly moves draws all the same, and has no menu open
+    /// under it, however long after "go" it was.
+    #[test]
+    fn a_pen_that_comes_down_on_the_way_to_a_pose_draws() {
+        for (rest, after) in [(1, 0), (1, 2), (1, 9), (4, 1), (30, 0), (30, 2), (30, 9)] {
+            let mut scene = ovrig_scene::NullScene::new();
+            scene.set_slow_sculpt(std::time::Duration::from_millis(60));
+            let (mut app, _) = app_with_the_body("rig.rig", scene);
+            open_menu(&mut app, ovrig_types::Vec2::new(900.0, 200.0));
+            app.command("studio.shape.select ElbowBulge_L").unwrap();
+            app.viewport.close_menu();
+            app.lag = std::time::Duration::from_millis(20);
+            let frames = |app: &mut App, many: usize| {
+                for _ in 0..many {
+                    app.frame(app.clock + 0.016, 0.016).unwrap();
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+            };
+            let said = |app: &App| app.host.describe("studio").unwrap();
+            while !said(&app).contains("state=ready") {
+                frames(&mut app, 1);
+            }
+            for (go, there) in [("go", "way=1.00"), ("neutral", "way=0.00")] {
+                app.command(&format!("studio.shape.{go}")).unwrap();
+                let began = std::time::Instant::now();
+                frames(&mut app, 1);
+                while !said(&app).contains(there) {
+                    assert!(began.elapsed().as_secs() < 5, "{}", said(&app));
+                    frames(&mut app, 1);
+                }
+            }
+            frames(&mut app, rest);
+            app.command("studio.shape.go").unwrap();
+            frames(&mut app, after);
+            for (phase, y) in [(PointerPhase::Down, 200.0), (PointerPhase::Move, 198.0)] {
+                let mut sample =
+                    PointerSample::new(PointerDevice::Pen, phase, 0, app.clock, 900.0, y);
+                sample.buttons.primary = true;
+                app.pointer(&sample).unwrap();
+            }
+            let began = std::time::Instant::now();
+            while !said(&app).contains("stroke=yes") {
+                let said = said(&app);
+                assert!(!app.viewport.menu_open(), "{rest} {after}: a menu, {said}");
+                assert!(began.elapsed().as_secs() < 5, "{rest} {after}: {said}");
+                frames(&mut app, 1);
+            }
+        }
+    }
+
     /// The offsets of a shape of the stand-in's body, by its name.
     fn offsets(app: &mut App, name: &str) -> Option<ovrig_types::ShapeDeltas> {
         app.wait_for_commits().unwrap();

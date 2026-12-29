@@ -322,6 +322,8 @@ impl Sculpt {
     /// to stand.
     fn keep(&mut self, ctx: &mut ToolContext<'_>, at_once: bool) -> Result<bool> {
         self.compiling = ctx.scene.compiling();
+        // Whatever is on its way to the stage, the worker may be done.
+        self.pen.hand.ready();
         if !ctx.session.landing {
             let now = (
                 [

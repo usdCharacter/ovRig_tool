@@ -2280,15 +2280,21 @@ impl Tool for Studio {
             return false;
         };
         let (device, at) = (*device, point.position);
-        ctx.session.workspace == WORKSPACE
+        let asked = ctx.session.workspace == WORKSPACE
             && ctx.session.mesh_panel == INFO.id
             && self.drag.is_none()
             && !self.picking()
             && !self.pointing()
             && !self.before()
             && self.draws(device)
-            && self.free(ctx, at)
-            && (self.work.as_ref()).is_some_and(|w| w.pen().under(ctx, at).is_some())
+            && self.free(ctx, at);
+        // On a mesh still being made ready too: the stroke is held for it.
+        let rests = !self.road.moving() && !ctx.session.unsettled();
+        asked
+            && self
+                .work
+                .as_mut()
+                .is_some_and(|w| w.pen().under(ctx, at).is_some() || rests && w.not_yet(ctx, at))
     }
 
     fn takes_back(&self) -> bool {

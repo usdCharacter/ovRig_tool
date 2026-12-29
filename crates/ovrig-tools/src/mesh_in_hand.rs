@@ -46,6 +46,10 @@ pub enum HandState<'a> {
 #[derive(Debug, Default)]
 pub struct MeshInHand {
     hand: Option<InHand>,
+    /// The mesh as it was in the pose before, while a worker makes it ready
+    /// in this one. It says what is under a pointer, so that a press there is
+    /// a stroke from the first; nothing is drawn on it.
+    last: Option<InHand>,
     /// What the scene would not open, and why.
     refused: Option<(SculptTarget, Error)>,
     /// The rig is being made anew, and the scene is asked again after.
@@ -93,7 +97,11 @@ impl MeshInHand {
         if self.refused.as_ref().is_some_and(refused) || session.landing {
             return;
         }
-        *self = MeshInHand::default();
+        let last = self.last.take().filter(|last| same(last.target(), &target));
+        *self = MeshInHand {
+            last,
+            ..MeshInHand::default()
+        };
         match scene.sculpt_open(&target) {
             Ok(sculpt) => self.hand = Some(InHand::new(sculpt)),
             Err(error) if error.status == Status::Pending => self.asking = true,
@@ -175,14 +183,16 @@ impl MeshInHand {
         self.posed = false;
         if news.is_err() {
             // Gone, or another mesh or pose by now: it is opened anew.
-            self.hand = None;
+            self.last = self.hand.take();
         }
         news.ok()
     }
 
     /// The mesh, once it is ready.
     pub fn ready(&mut self) -> Option<&mut dyn Sculpt> {
-        self.hand.as_mut()?.ready()
+        let ready = self.hand.as_mut()?.ready()?;
+        self.last = None;
+        Some(ready)
     }
 
     /// How far it is.
@@ -223,6 +233,11 @@ impl MeshInHand {
     /// The mesh, if [`MeshInHand::ready`] has found it so.
     pub fn get(&self) -> Option<&dyn Sculpt> {
         self.hand.as_ref()?.get()
+    }
+
+    /// The mesh, or while that is made ready what it was.
+    fn seen(&self) -> Option<&dyn Sculpt> {
+        self.get().or_else(|| self.last.as_ref()?.get())
     }
 
     /// The mesh, or why it is not there. Never waits for the worker that has
@@ -270,7 +285,7 @@ impl MeshInHand {
     /// front of it.
     pub fn cast(&self, view: &ViewState, at: Vec2) -> Option<SculptHit> {
         let (origin, direction) = view.ray(at);
-        self.get()?.cast(origin, direction)
+        self.seen()?.cast(origin, direction)
     }
 
     /// What of the mesh is under a pixel, as it now is. `None` too where
@@ -282,7 +297,7 @@ impl MeshInHand {
         if ctx.session.landing || self.stroking && self.behind {
             return Some(hit);
         }
-        let mesh = self.get()?.info().mesh;
+        let mesh = self.seen()?.info().mesh;
         let (origin, direction) = ctx.view.ray(at);
         ctx.scene
             .mesh_cast(origin, direction)
