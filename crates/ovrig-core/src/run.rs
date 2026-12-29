@@ -210,7 +210,12 @@ impl Kept {
         ];
         let known = KNOWN.iter().find(|(part, _)| self.why.contains(part));
         if let Some((_, words)) = known {
-            return (*words).into();
+            let has = match self.strokes.first().map(|(_, stroke)| &stroke.target) {
+                Some(SculptTarget::Points { .. }) => "points",
+                Some(SculptTarget::Weights { .. } | SculptTarget::Influence { .. }) => "weights",
+                _ => "offsets",
+            };
+            return words.replace("offsets", has);
         }
         // The calls it came through and the paths are nothing to go by.
         let told = |part: &&str| {

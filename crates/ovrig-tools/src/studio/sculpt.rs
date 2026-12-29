@@ -18,7 +18,7 @@ use super::paint::{Began, Ended};
 use super::pen::Pen;
 use super::points::Points;
 use super::seen_now;
-use crate::mesh_in_hand::HandState;
+use crate::mesh_in_hand::{HandState, Trials};
 use crate::ToolContext;
 use ovrig_core::{LivePoints, Session};
 use ovrig_overlay::studio::strip::weight_said;
@@ -102,7 +102,7 @@ pub struct Sculpt {
     measuring: Option<JoinHandle<()>>,
     /// What asks whether the stage will take a stroke, off this thread, and
     /// the stroke's number.
-    trying: Option<(u64, JoinHandle<Result<()>>)>,
+    trying: Trials,
     /// A rig is being compiled: the pose is from before what has landed.
     compiling: bool,
     stamp: u64,
@@ -154,7 +154,7 @@ impl Sculpt {
             stretched: 1.0,
             stretched_on: Arc::default(),
             measuring: None,
-            trying: None,
+            trying: Trials::default(),
             compiling: false,
             seen: None,
             looked: None,
@@ -341,7 +341,7 @@ impl Sculpt {
         self.compiling = ctx.scene.compiling();
         // Whatever is on its way to the stage, the worker may be done.
         self.pen.hand.ready();
-        self.try_strokes(ctx.session);
+        self.trying.go_on(&mut self.pen.hand, ctx.session);
         self.turn_strokes(ctx.session);
         if self.pen.hand.posed() {
             // They were made in the pose before.
@@ -541,33 +541,6 @@ impl Sculpt {
             put(session, &mut self.stamp, change.points, change.values);
         }
         Ok(())
-    }
-
-    /// Asks of each stroke in the hand whether the stage will take it, one
-    /// after the other. One it will not take is told of and off the mesh in
-    /// the frame after the answer.
-    fn try_strokes(&mut self, session: &mut Session) {
-        if self.pen.stroking() {
-            return; // what it began on stays under it
-        }
-        if let Some((number, asked)) = self.trying.take_if(|(_, asked)| asked.is_finished()) {
-            // Without an answer it is the write that says.
-            let answer = asked.join().unwrap_or(Ok(()));
-            session.tried(number, answer.map_err(|error| error.message));
-        }
-        if self.trying.is_some() || session.landing {
-            return;
-        }
-        let Some(next) = session.untried() else {
-            return;
-        };
-        let mesh = self.pen.hand.ready();
-        let Some(work) = mesh.and_then(|mesh| mesh.trial(&next.stroke, next.n)) else {
-            return;
-        };
-        let thread = std::thread::Builder::new().name("ovrig-try".into());
-        // With no thread to be had it is tried again.
-        self.trying = thread.spawn(work).ok().map(|asked| (next.number, asked));
     }
 
     /// Takes back or puts back in the hand the strokes that an undo or a

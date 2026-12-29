@@ -17,6 +17,7 @@ use ovrig_types::{
     SculptStroke, SculptTarget, Status, Vec2,
 };
 use ovrig_viewport::ViewState;
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 /// How long a frame lays samples for. A dab of 5,000 points along a surface
@@ -455,6 +456,44 @@ impl MeshInHand {
             return None;
         }
         self.now().ok()?.cancel().ok()
+    }
+}
+
+/// Asks of each stroke in the hand whether the stage will take it, one after
+/// the other and away from the thread that draws.
+#[derive(Debug, Default)]
+pub struct Trials(Option<(u64, JoinHandle<Result<()>>)>);
+
+impl Trials {
+    /// Notes the answer that has come and asks about the next, in every frame
+    /// without a stroke under way: what that began on stays under it. One the
+    /// stage will not take is told of and off the mesh in the frame after.
+    pub fn go_on(&mut self, hand: &mut MeshInHand, session: &mut Session) {
+        if hand.stroking {
+            return;
+        }
+        if let Some((number, asked)) = self.0.take_if(|(_, asked)| asked.is_finished()) {
+            // Without an answer it is the write that says.
+            let answer = asked.join().unwrap_or(Ok(()));
+            session.tried(number, answer.map_err(|error| error.message));
+        }
+        if self.0.is_some() || session.landing {
+            return;
+        }
+        let (Some(next), Some(mesh)) = (session.untried(), hand.ready()) else {
+            return;
+        };
+        let Some(work) = mesh.trial(&next.stroke, next.n) else {
+            // A shape may yet be asked about, once its pose is found. Of the
+            // others it is the write that says.
+            if !matches!(next.stroke.target, SculptTarget::Shape { .. }) {
+                session.tried(next.number, Ok(()));
+            }
+            return;
+        };
+        let thread = std::thread::Builder::new().name("ovrig-try".into());
+        // With no thread to be had it is tried again.
+        self.0 = thread.spawn(work).ok().map(|asked| (next.number, asked));
     }
 }
 
