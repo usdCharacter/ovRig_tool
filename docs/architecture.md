@@ -487,6 +487,9 @@ the write as if it had not been there. It is called
   joining and leaving a live session. These wait for it as they do for any
   commit, and frames go on.
 
+In a live session nothing stays in the hand: each stroke is written at pen up,
+as the others see only what is in the session's layer.
+
 Right after each stroke a thread asks the rig whether the shape can take it
 (`Sculpt::trial`, `ovrig_sculpt_trial`). What it works out the write need not.
 A stroke that is refused goes off the mesh at once, and into `Session::kept`;
