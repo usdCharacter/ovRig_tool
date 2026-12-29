@@ -317,6 +317,19 @@ expect tool subsets open=StripDq subsets=3 active=cap element=face count=5 famil
 expect tool subsets subset=cap:face:5:shown subset=crease:edge:2:shown subset=pins:point:1:shown
 expect heat on
 save $D_shots/subsets_reopened.ppm
+
+# The filter over the list, and Enter takes the first it keeps.
+tap subsets find
+wait 2
+type pin*s|crea
+wait 2
+expect tool subsets rows=2 active=crease
+save $D_shots/subsets_found.ppm
+tap subsets find
+wait 2
+key escape
+wait 2
+expect tool subsets rows=3 active=crease
 tap subsets close
 wait 4
 expect heat off

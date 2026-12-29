@@ -1857,7 +1857,8 @@ A `UsdGeomSubset` names some of a mesh's faces, points or edges.
 `ovrig-tools::subsets` lists and edits them. The rigging menu on a mesh
 has a Subsets row saying how many it has, in Rig: Rig and Rig: Prim and
 Layer; it opens a panel that floats, opens clear of the mesh and moves by
-its header as the weights panel does. One of the two has the mesh at a
+its header as the weights panel does. A filter over the list (Text entry)
+narrows it, and Enter takes the first subset it keeps. One of the two has the mesh at a
 time (`Session::mesh_panel`): opening either closes the other.
 
 | | |
@@ -2164,7 +2165,9 @@ keyboard in it. The right button or a long press opens a small wheel with
 Select all, Copy, Paste, Cut and Clear. Each is a `TextInput` to the tool, so a
 list that narrows as text is typed answers them the same. A tool that draws the
 box itself draws what is in it with `TextField::draw_in`. The clipboard is the
-app's to read and write; a script leaves the system's alone. A field marked
+app's to read and write; a script leaves the system's alone
+(`ovrig_render::clipboard::keep_away`). Where another tool's panel is over a
+field, a press is that panel's (`Host::covered`). A field marked
 `secret` shows a mark for each character and is never copied.
 
 A field that filters a list is made by `TextField::for_filter`. It has a search
