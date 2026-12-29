@@ -535,6 +535,10 @@ questions! {
     fn evaluate_later(&mut self) {
         self.scene.evaluate_later();
     }
+    fn hold_next(&mut self, values: &[(PathId, f64)]) -> Result<()> {
+        self.memo.spoil();
+        self.scene.hold_next(values)
+    }
     fn compile(&mut self) {
         self.memo.spoil();
         self.scene.compile();

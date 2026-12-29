@@ -2129,6 +2129,70 @@ CheckLater(const std::string &file)
           "nothing");
     ovrig_scene_set_overrides(scene, nullptr, 0);
 
+    // What is held changes with the edit it is for: the first pose there is
+    // has both.
+    turn(bump, true);
+    packet(&seen);
+    Check(Apart(seen, lit) < 1e-5, "it is on again");
+    const auto hold = [&](bool next, double first, double second) {
+        const double values[2] = {first, second};
+        ovrig_value_override_t held[2];
+        std::memset(held, 0, sizeof(held));
+        held[0].attribute = Id(scene, mover + "Bump.inputs:weight");
+        held[1].attribute = Id(scene, mover + "Twin.inputs:weight");
+        for (int i = 0; i < 2; ++i) {
+            held[i].values = &values[i];
+            held[i].value_count = 1;
+        }
+        const uint32_t count = second < 0.0 ? (first < 0.0 ? 0 : 1) : 2;
+        return next ? ovrig_scene_hold_next(scene, held, count)
+                    : ovrig_scene_set_overrides(scene, held, count);
+    };
+    const auto land = [&]() {
+        std::vector<float> points;
+        ovrig_scene_compile(scene, &started);
+        Check(taken() == 0 && packet(&points) == OVRIG_OK, "it is posed");
+        return points;
+    };
+    const std::string twin = "Twin";
+    const ovrig_str_t called = Str(twin);
+    const auto copy = [&]() {
+        ovrig_shape_edit_t edit = ShapeEdit(OVRIG_SHAPE_DUPLICATE, 0);
+        edit.shapes = &bump;
+        edit.names = &called;
+        edit.shape_count = 1;
+        EditShape(scene, edit);
+    };
+    ovrig_scene_evaluate_later(scene);
+    copy();
+    Check(hold(true, 0.0, 1.0) == OVRIG_OK, "its weight is there to hold");
+    std::vector<float> copied = land();
+    ovrig_scene_set_overrides(scene, nullptr, 0);
+    packet(&seen);
+    Check(hold(false, 0.0, 1.0) == OVRIG_OK && packet(&seen) == OVRIG_OK &&
+              Apart(copied, seen) < 1e-6 && Apart(copied, muted) > 0.1,
+          "a copy is there in place of the shape at once");
+    ovrig_scene_evaluate_later(scene);
+    ovrig_scene_undo(scene);
+    Check(Apart(land(), muted) < 1e-5,
+          "what is not told stays held, the shape hidden for its copy too");
+    ovrig_scene_set_overrides(scene, nullptr, 0);
+    ovrig_scene_evaluate_later(scene);
+    ovrig_scene_redo(scene);
+    hold(true, 0.0, 1.0);
+    Check(Apart(land(), copied) < 1e-6, "a redo has the copy held");
+    ovrig_scene_evaluate_later(scene);
+    ovrig_scene_undo(scene);
+    hold(true, -1.0, -1.0);
+    Check(Apart(land(), lit) < 1e-5, "and an undo the shape on");
+    ovrig_scene_evaluate_later(scene);
+    hold(true, 0.0, 1.0);
+    Check(Apart(land(), muted) < 1e-5,
+          "with no edit it is held too, but for what is not there");
+    ovrig_scene_set_overrides(scene, nullptr, 0);
+    turn(bump, false);
+    packet(&seen);
+
     // Several, undone in part, are compiled once.
     uint64_t before = 0, after = 0;
     ovrig_scene_layout_stamp(scene, &before);

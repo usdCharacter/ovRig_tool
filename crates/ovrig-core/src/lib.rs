@@ -345,6 +345,22 @@ pub struct Commit {
     /// Drop the preview overrides first: the stage then holds what they
     /// showed.
     pub release: bool,
+    /// What is held once this is done, in place of what is now; none of it
+    /// changes where a tool does not say. It goes with the step, so that
+    /// there is no pose with the one and without the other.
+    pub holds: Option<Vec<(Held, f64)>>,
+}
+
+/// Something a preview holds at a value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Held {
+    /// An attribute.
+    Value(PathId),
+    /// The weight of a shape.
+    Shape(PathId),
+    /// The weights of the shapes the last edit of them makes: they have no
+    /// names before it is done.
+    Made,
 }
 
 /// What a [`Commit`] does to the stage.
@@ -380,6 +396,13 @@ pub struct Asked {
     pub edits: u64,
 }
 
+impl Asked {
+    /// All of them.
+    pub fn all(self) -> u64 {
+        self.undos + self.redos + self.edits
+    }
+}
+
 /// Something the session turns on or off over the stage: an opinion in the
 /// session layer or a muted layer. Nothing on disk changes, so it is no undo
 /// step, but the stage may have to be composed or its rigs posed again.
@@ -403,15 +426,18 @@ pub enum Switch {
 /// scene keeps the actual inverse edits.
 #[derive(Clone, Debug, Default)]
 pub struct UndoHistory {
-    done: Vec<String>,
-    undone: Vec<String>,
+    done: Vec<(u64, String)>,
+    undone: Vec<(u64, String)>,
+    /// How many were ever recorded: the last one's number.
+    recorded: u64,
     changes: u64,
 }
 
 impl UndoHistory {
     /// Records a committed transaction and drops the redo branch.
     pub fn record(&mut self, label: impl Into<String>) {
-        self.done.push(label.into());
+        self.recorded += 1;
+        self.done.push((self.recorded, label.into()));
         self.undone.clear();
         self.changes += 1;
     }
@@ -421,7 +447,7 @@ impl UndoHistory {
         let label = self.done.pop()?;
         self.undone.push(label);
         self.changes += 1;
-        self.undone.last().map(String::as_str)
+        self.undone.last().map(|(_, label)| label.as_str())
     }
 
     /// Moves one step forward; returns the label to show.
@@ -429,7 +455,23 @@ impl UndoHistory {
         let label = self.undone.pop()?;
         self.done.push(label);
         self.changes += 1;
-        self.done.last().map(String::as_str)
+        self.done.last().map(|(_, label)| label.as_str())
+    }
+
+    /// How many steps were ever recorded, which is the last one's number.
+    pub fn recorded(&self) -> u64 {
+        self.recorded
+    }
+
+    /// The steps that can be undone, oldest first, each with a number no
+    /// other step has.
+    pub fn done(&self) -> impl DoubleEndedIterator<Item = (u64, &str)> {
+        self.done.iter().map(|(n, label)| (*n, label.as_str()))
+    }
+
+    /// The steps that can be redone, the next one last.
+    pub fn undone(&self) -> impl DoubleEndedIterator<Item = (u64, &str)> {
+        self.undone.iter().map(|(n, label)| (*n, label.as_str()))
     }
 
     /// Steps that can be undone.
@@ -452,7 +494,7 @@ impl UndoHistory {
     /// The scene took its last step back for good; returns its label.
     pub fn forget(&mut self) -> Option<String> {
         self.changes += 1;
-        self.done.pop()
+        self.done.pop().map(|(_, label)| label)
     }
 
     /// The scene changed by no step of this history: another participant
@@ -1100,6 +1142,7 @@ impl Session {
             step: Step::Edit,
             transaction,
             release,
+            holds: None,
         });
     }
 
@@ -1155,6 +1198,7 @@ impl Session {
                 commands: Vec::new(),
             },
             release: false,
+            holds: None,
         });
     }
 
@@ -1173,7 +1217,7 @@ impl Session {
     }
 
     /// The steps the history does not have yet, oldest first.
-    fn on_their_way(&self) -> impl Iterator<Item = (&Step, &str)> {
+    pub fn on_their_way(&self) -> impl Iterator<Item = (&Step, &str)> {
         let waits = self.outbox.iter();
         let waits = waits.map(|c| (&c.step, c.transaction.label.as_str()));
         let away = self.underway.iter().map(|(step, l)| (step, l.as_str()));
@@ -1183,8 +1227,8 @@ impl Session {
     /// The undo or redo asked for last, while it is on its way, and the label
     /// of what it takes back or puts back where the history knows it.
     pub fn turning(&self) -> Option<(&Step, Option<&str>)> {
-        let mut done: Vec<&str> = self.history.done.iter().map(String::as_str).collect();
-        let mut undone: Vec<&str> = self.history.undone.iter().map(String::as_str).collect();
+        let mut done: Vec<&str> = self.history.done().map(|(_, label)| label).collect();
+        let mut undone: Vec<&str> = self.history.undone().map(|(_, label)| label).collect();
         let mut last = None;
         for (step, name) in self.on_their_way() {
             let label = match step {

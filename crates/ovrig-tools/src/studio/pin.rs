@@ -14,6 +14,10 @@ pub type OffShape = (PathId, PathId);
 #[derive(Clone, Debug, Default)]
 pub struct Pin {
     shown: Vec<(PathId, f64)>,
+    /// A step on its way has the scene hold something else.
+    told: bool,
+    /// It was to hold something else in the last frame, and could not.
+    late: bool,
 }
 
 impl Pin {
@@ -23,12 +27,25 @@ impl Pin {
     /// hold over for as long as it is down.
     pub fn show(&mut self, ctx: &mut ToolContext<'_>, to: Vec<(PathId, f64)>) -> Result<bool> {
         let lost = !self.shown.is_empty() && !ctx.scene.overriding();
-        if ctx.session.unsettled() || (self.shown == to && !lost) {
+        self.late = ctx.session.unsettled() && self.shown != to;
+        if ctx.session.unsettled() || (self.shown == to && !lost && !self.told) {
             return Ok(false);
         }
+        self.told = false;
         self.shown = to;
         hold(ctx, &self.shown, Vec::new())?;
         Ok(true)
+    }
+
+    /// A step was told what is held once it is done, which is to be seen to
+    /// when it is.
+    pub fn told(&mut self) {
+        self.told = true;
+    }
+
+    /// Whether something else than the last frame wanted is held.
+    pub fn late(&self) -> bool {
+        self.late
     }
 
     /// What it holds, for another to tell one pose from another by.
