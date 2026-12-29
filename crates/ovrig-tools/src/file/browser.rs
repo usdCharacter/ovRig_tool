@@ -724,6 +724,7 @@ impl Browser {
             typed: false,
             alpha: 1.0,
             layer: LAYER + 2,
+            spare: 0.0,
         };
         field.draw_in(list, layout.field, look);
     }

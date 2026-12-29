@@ -100,6 +100,9 @@ pub struct FieldLook {
     pub alpha: f32,
     /// The layer of the selection; the text is on the one above.
     pub layer: u32,
+    /// How much of its right end is not the field's to press while it is
+    /// empty: the box has something of its own there.
+    pub spare: f32,
 }
 
 /// Where a field was last drawn.
@@ -113,6 +116,7 @@ struct Drawn {
     size: f32,
     clear: bool,
     case: bool,
+    spare: f32,
 }
 
 /// The text with its caret and selection, to go back to.
@@ -596,6 +600,7 @@ impl TextField {
             size,
             clear,
             case,
+            spare: if clear { 0.0 } else { look.spare },
         }));
         let rest: String = chars[first..].iter().collect();
         let fits = font::fitting(&rest, room + 0.5, size);
@@ -699,7 +704,7 @@ impl TextField {
                 return Some(FieldPart::Case);
             }
         }
-        let on = drawn.frame.contains(at);
+        let on = drawn.frame.contains(at) && at.x <= drawn.frame.max.x - drawn.spare;
         on.then(|| FieldPart::Text(self.character_at(at.x)))
     }
 
@@ -746,6 +751,7 @@ impl TextField {
             typed: true,
             alpha: 1.0,
             layer: layer + 1,
+            spare: 0.0,
         };
         self.draw_in(list, layout.field, look);
         for (i, row) in &layout.suggestions {
@@ -1056,6 +1062,7 @@ mod tests {
             typed: true,
             alpha: 1.0,
             layer: 0,
+            spare: 0.0,
         };
         field.draw_in(&mut DrawList::default(), frame, look);
         let (case, x) = (
@@ -1077,5 +1084,26 @@ mod tests {
         field.draw_in(&mut DrawList::default(), frame, look);
         let end = field.place_of(FieldPart::Text(80)).unwrap();
         assert!(end.x <= frame.max.x - CASE_ROOM + 0.5);
+    }
+
+    #[test]
+    fn the_end_of_an_empty_field_can_be_the_boxs_own() {
+        let mut field = TextField::for_filter("Find");
+        let frame = Rect::from_xywh(0.0, 0.0, 300.0, 32.0);
+        let look = FieldLook {
+            size: 14.0,
+            typed: true,
+            alpha: 1.0,
+            layer: 0,
+            spare: 36.0,
+        };
+        let finger = PointerDevice::Touch;
+        let (end, case) = (Vec2::new(286.0, 16.0), Vec2::new(246.0, 16.0));
+        field.draw_in(&mut DrawList::default(), frame, look);
+        assert_eq!(field.part_at(end, finger), None);
+        assert_eq!(field.part_at(case, finger), Some(FieldPart::Case));
+        typed(&mut field, "arm");
+        field.draw_in(&mut DrawList::default(), frame, look);
+        assert_eq!(field.part_at(end, finger), Some(FieldPart::Clear));
     }
 }

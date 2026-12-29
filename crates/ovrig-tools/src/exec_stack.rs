@@ -584,6 +584,7 @@ impl ExecStack {
             typed: false,
             alpha: 1.0,
             layer: LAYER + 1,
+            spare: 0.0,
         };
         self.find.draw_in(list, find, look);
         let chip = self.group_box(pane);

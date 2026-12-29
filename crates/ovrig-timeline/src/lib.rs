@@ -806,6 +806,7 @@ impl Timeline {
                     typed: true,
                     alpha: 1.0,
                     layer: 5,
+                    spare: 0.0,
                 };
                 edit.field.draw_in(list, plate, look);
                 continue;

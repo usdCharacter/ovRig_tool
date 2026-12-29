@@ -1304,6 +1304,7 @@ impl TextPanel {
                 typed: focused,
                 alpha: 1.0,
                 layer: LAYER + 6,
+                spare: 0.0,
             };
             query.draw_in(list, field, look);
             let empty = query.text().is_empty();

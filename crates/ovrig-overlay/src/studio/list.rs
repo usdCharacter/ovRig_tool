@@ -769,6 +769,8 @@ impl List {
                 typed,
                 alpha: pen.alpha,
                 layer: pen.layer,
+                // The cross that ends it, while there is nothing to clear.
+                spare: 36.0,
             };
             find.draw_in(pen.list, frame, look);
             if empty {
