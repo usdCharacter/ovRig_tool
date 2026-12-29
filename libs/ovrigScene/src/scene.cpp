@@ -1127,6 +1127,8 @@ struct ovrig_scene : public TfWeakBase {
     // with them, whether one of them has to be compiled for that, and how
     // often one was.
     bool evaluatesLater = false, compileDue = false;
+    // What is to be held from then on, if that changes with the edits.
+    std::optional<std::map<SdfPath, std::vector<double>>> holdsNext;
     uint64_t compiles = 0;
     // The steps the rigs would not evaluate with, and why.
     uint32_t takenBack = 0;
@@ -6195,6 +6197,30 @@ KeyedOverrides(ovrig_scene &scene, double keyTime, double time)
     return keyed;
 }
 
+// The values to hold, by the attributes the rigs read them from.
+ovrig_status_t
+OverrideSet(ovrig_scene &scene, const ovrig_value_override_t *overrides,
+            uint32_t count, std::map<SdfPath, std::vector<double>> *out)
+{
+    for (uint32_t i = 0; i < count; ++i) {
+        SdfPath path;
+        if (!scene.Path(overrides[i].attribute, &path) ||
+            !path.IsPropertyPath()) {
+            return Fail(OVRIG_NOT_FOUND,
+                        "ovrig_scene_set_overrides: not an attribute id");
+        }
+        if (overrides[i].value_count && !overrides[i].values) {
+            return Fail(OVRIG_INVALID_ARGUMENT,
+                        "ovrig_scene_set_overrides: count without values");
+        }
+        // A proxy avar is previewed at its source, which the rig reads.
+        path = scene.Authoritative(path);
+        (*out)[path].assign(overrides[i].values,
+                            overrides[i].values + overrides[i].value_count);
+    }
+    return OVRIG_OK;
+}
+
 // Gives the rigs the overrides as the scene time shows them.
 ovrig_status_t
 ApplySceneOverrides(ovrig_scene &scene)
@@ -7181,21 +7207,8 @@ try {
         return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_scene_set_overrides: null");
     }
     std::map<SdfPath, std::vector<double>> next;
-    for (uint32_t i = 0; i < count; ++i) {
-        SdfPath path;
-        if (!scene->Path(overrides[i].attribute, &path) ||
-            !path.IsPropertyPath()) {
-            return Fail(OVRIG_NOT_FOUND,
-                        "ovrig_scene_set_overrides: not an attribute id");
-        }
-        if (overrides[i].value_count && !overrides[i].values) {
-            return Fail(OVRIG_INVALID_ARGUMENT,
-                        "ovrig_scene_set_overrides: count without values");
-        }
-        // A proxy avar is previewed at its source, which the rig reads.
-        path = scene->Authoritative(path);
-        next[path].assign(overrides[i].values,
-                          overrides[i].values + overrides[i].value_count);
+    if (const ovrig_status_t s = OverrideSet(*scene, overrides, count, &next)) {
+        return s;
     }
     const double key =
         next.empty() ? std::numeric_limits<double>::quiet_NaN() : key_time;
@@ -7359,6 +7372,22 @@ try {
 OVRIG_GUARD
 
 ovrig_status_t
+ovrig_scene_hold_next(ovrig_scene_t *scene,
+                      const ovrig_value_override_t *overrides, uint32_t count)
+try {
+    if (!scene || (count && !overrides)) {
+        return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_scene_hold_next: null");
+    }
+    std::map<SdfPath, std::vector<double>> next;
+    if (const ovrig_status_t s = OverrideSet(*scene, overrides, count, &next)) {
+        return s;
+    }
+    scene->holdsNext = std::move(next);
+    return OVRIG_OK;
+}
+OVRIG_GUARD
+
+ovrig_status_t
 ovrig_scene_compile(ovrig_scene_t *scene, bool *out_started)
 try {
     if (!scene || !out_started) {
@@ -7366,10 +7395,19 @@ try {
     }
     *out_started = false;
     scene->evaluatesLater = false;
+    const bool holds = scene->holdsNext.has_value();
+    if (holds) {
+        scene->overrides = std::move(*scene->holdsNext);
+        scene->overrideKey = std::numeric_limits<double>::quiet_NaN();
+        scene->holdsNext.reset();
+    }
     // A stage just opened has all its rigs to compile.
     const bool first = scene->generation == 0 && !scene->rigs.empty();
     if (scene->compile || !(scene->compileDue || first)) {
         *out_started = bool(scene->compile);
+        if (holds) {
+            HoldWhatIsThere(*scene);
+        }
         if (!scene->compile) {
             Prove(*scene);
         }

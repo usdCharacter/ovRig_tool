@@ -43,9 +43,15 @@ pub(super) struct Making {
     /// What was in hand when it was asked for.
     before: Option<Last>,
     /// The shapes it copies.
-    copied: Vec<PathId>,
+    pub(super) copied: Vec<PathId>,
     /// The shapes, or the skin mover, that it changes.
     pub(super) alters: Vec<PathId>,
+    /// Those it removes.
+    pub(super) removes: Vec<PathId>,
+    /// The last step there was when it was asked for.
+    pub(super) since: u64,
+    /// Which of all the steps asked for it is.
+    pub(super) step: u64,
     /// It is of a skin.
     skin: bool,
     /// It was undone before it was there.
@@ -280,7 +286,14 @@ impl Studio {
             return;
         };
         let held = self.show_off(ctx);
+        let removes = match &off.edit {
+            ShapeEdit::Remove { prims } => prims.clone(),
+            _ => Vec::new(),
+        };
         self.make(ctx, off.label, vec![off.edit], None);
+        if let Some(making) = &mut self.making {
+            making.removes = removes;
+        }
         if let Some(commit) = ctx.session.outbox.last_mut().filter(|_| held) {
             commit.release = true;
         }
@@ -333,6 +346,8 @@ impl Studio {
         };
         self.making = Some(Making {
             panel: ctx.session.mesh_panel,
+            since: ctx.session.history.recorded(),
+            step: ctx.session.asked().all() + 1,
             ..making
         });
         ctx.session.commit(transaction, false);
@@ -387,13 +402,14 @@ impl Studio {
         }
         self.renamed
             .extend(making.renames.zip(shapes.prim).map(|(a, b)| [a, b]));
+        let several = match making.take {
+            Some(_) => ovrig_scene::made_shapes(ctx.scene),
+            None => Vec::new(),
+        };
+        self.note_shifts(ctx, making, several.clone());
         if let Some(mesh) = making.take.filter(|_| !left) {
             // Some may have been taken back already.
             let there = shapes_of(ctx, mesh);
-            let several: Vec<PathId> = match shapes.items.len() {
-                0 | 1 => shapes.prim.into_iter().collect(),
-                _ => shapes.items.iter().filter_map(|item| item.prim).collect(),
-            };
             let mut new = several.clone();
             new.retain(|prim| there.iter().any(|s| s.prim == *prim));
             let undone = new.is_empty() && making.taken_back;
@@ -408,8 +424,12 @@ impl Studio {
                 });
             }
             if !new.is_empty() {
-                self.hold_shapes(ctx, mesh, &new);
-                self.hold_copies(ctx, &making.copied);
+                if making.renames.is_some() {
+                    self.hold_named(ctx, mesh, &new);
+                } else {
+                    self.hold_shapes(ctx, mesh, &new);
+                    self.hold_copies(ctx, &making.copied);
+                }
                 if self.hold.kind.task() != Task::Sculpt {
                     self.hold.take(Kind::Grab);
                 }

@@ -209,6 +209,13 @@ typedef enum ovrig_compile_state {
     OVRIG_COMPILE_DONE = 2 /* ovrig_scene_compiled will not wait */
 } ovrig_compile_state_t;
 OVRIG_API ovrig_status_t ovrig_scene_evaluate_later(ovrig_scene_t *scene);
+/* What ovrig_scene_set_overrides is to hold once the rigs evaluate with what
+ * was written since ovrig_scene_evaluate_later: ovrig_scene_compile takes it
+ * up with that, so no pose has the one without the other. An attribute that
+ * is not there by then is left out. */
+OVRIG_API ovrig_status_t ovrig_scene_hold_next(
+    ovrig_scene_t *scene, const ovrig_value_override_t *overrides,
+    uint32_t count);
 OVRIG_API ovrig_status_t ovrig_scene_compile(ovrig_scene_t *scene,
                                              bool *out_started);
 OVRIG_API ovrig_status_t

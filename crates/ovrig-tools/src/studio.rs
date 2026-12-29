@@ -24,6 +24,7 @@
 
 mod acts;
 mod brush;
+mod coming;
 mod contours;
 mod handed;
 mod listing;
@@ -44,6 +45,7 @@ use crate::mesh_in_hand::takes_over;
 use crate::{Tool, ToolContext, ToolInfo};
 use acts::{Copied, Making, TurnsOff};
 use brush::{pressed, Hold, Kind, Meaning, Task};
+use coming::{Coming, Shifts};
 use contours::Contours;
 use handed::Handed;
 use listing::Listing;
@@ -73,6 +75,7 @@ use recall::{Recall, SkinRecall};
 use road::{Road, To};
 use ruler::Ruler;
 use sculpt::{OfShape, Sculpt};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use wiggle::Wiggle;
 
@@ -408,8 +411,17 @@ struct Studio {
     renamed: Vec<[PathId; 2]>,
     /// What acts that made shapes put in hand, and what they took from it.
     handed: Vec<Handed>,
-    /// The steps there were when they were last looked through for a redo.
-    looked: usize,
+    /// How often the steps had changed when they were last looked through for
+    /// what has come back or gone.
+    looked: u64,
+    /// What the shapes steps made and removed, by the steps' numbers.
+    shifts: BTreeMap<u64, Shifts>,
+    /// What the steps on their way come to.
+    coming: Option<Coming>,
+    /// The controls held on their way to a pose.
+    on_road: Vec<(PathId, f64)>,
+    /// The shapes a mesh had when the stage's prims last changed.
+    listed: Option<(PathId, u64, Vec<PathId>)>,
     /// The new name of the shape in hand, while it is typed.
     naming: Option<TextField>,
     /// Whose drags were left to another tool, until they end.
@@ -2019,6 +2031,278 @@ impl Studio {
     }
 }
 
+impl Studio {
+    /// All of a frame but what goes with the steps it asks for.
+    fn draw_all(&mut self, ctx: &mut ToolContext<'_>, viewport: &mut Viewport) -> Result<()> {
+        let now = viewport.clock;
+        let dt = self.clock.map_or(0.0, |last| (now - last).clamp(0.0, 0.1)) as f32;
+        self.clock = Some(now);
+        self.menu = viewport.menu_open();
+        self.undo = ctx.session.history.undo_depth();
+        self.say_turning(ctx);
+        self.step_off(ctx);
+        if self.landing && !ctx.session.unsettled() {
+            self.landing = false;
+            self.landed(ctx);
+            self.road.still_good(ctx);
+        }
+        if let Some(making) = self.making.take_if(|_| !ctx.session.unsettled()) {
+            self.made(ctx, &making);
+        }
+        if self.notice.undoes() && self.undo_from.is_some_and(|steps| steps != self.undo) {
+            // Something else was done since, or this has been undone.
+            self.notice.clear();
+        }
+        if self.back && !ctx.session.unsettled() {
+            self.back = false;
+            self.come_back(ctx);
+        }
+        let steps = ctx.session.history.changes();
+        if self.looked != steps && !ctx.session.unsettled() {
+            self.looked = steps;
+            self.redone(ctx);
+            self.see_gone(ctx);
+        }
+        self.hold.keys = if self.open() {
+            ctx.session.modifiers
+        } else {
+            Modifiers::default()
+        };
+        self.hold.pick = self.open() && ctx.session.holds.pick;
+        if self.open() && (ctx.session.mesh_panel != INFO.id || ctx.session.workspace != WORKSPACE)
+        {
+            self.close(ctx);
+        }
+        // A stroke stays on the pose it began on.
+        if !self.work.as_ref().is_some_and(|w| w.pen().stroking()) {
+            let on = self.sculpt().is_some_and(|s| s.held);
+            let to = match (self.before(), on) {
+                (true, _) => Some(0.0),
+                (false, true) => Some(1.0),
+                _ => None,
+            };
+            let hand: Vec<PathId> = match (self.sculpt(), to) {
+                (Some(sculpt), Some(_)) => sculpt.shapes().map(|of| of.shape.weight_attr).collect(),
+                _ => Vec::new(),
+            };
+            let pose = self.shape().and_then(|of| of.shape.driver);
+            let free = !ctx.session.unsettled() && !ctx.session.playing;
+            let step = if self.calm { 1.0 } else { dt };
+            let mut held = self.road.frame(ctx, step, pose, free);
+            self.on_road.clone_from(&held);
+            held.extend(hand.iter().map(|weight| (*weight, to.unwrap_or(0.0))));
+            let hidden = self.listing.hidden.iter().map(|(_, weight)| *weight);
+            held.extend(hidden.filter(|w| !hand.contains(w)).map(|w| (w, 0.0)));
+            self.listing.unpinned &= ctx.session.unsettled();
+            if self.pin.show(ctx, held)? {
+                self.listing.repinned();
+                if let Some(sculpt) = self.sculpt_mut() {
+                    sculpt.stage_moved();
+                }
+            }
+            if self.road.ends() {
+                if let Some(sculpt) = self.sculpt_mut() {
+                    sculpt.read_posed(ctx)?;
+                }
+                self.road.end(ctx);
+            }
+        }
+        // While the shape is off the mesh in hand stays as it was.
+        let before = self.before();
+        let there = match &mut self.work {
+            Some(work) if !before => work.keep_up(ctx)?,
+            Some(Work::Sculpt(sculpt)) => sculpt.there(ctx),
+            _ => true,
+        };
+        self.foresee(ctx);
+        self.same_points(ctx);
+        if there && !before && !ctx.session.unsettled() {
+            self.weigh(ctx);
+        }
+        self.paired();
+        if !there {
+            self.lose(ctx);
+        }
+        self.let_go(ctx);
+        if self.hold.on(Slot::Look) && self.sculpt().is_some_and(|s| s.of.is_none()) {
+            // The weight it would hold at nought is a shape's.
+            self.notice.say(NO_SHAPE, false);
+            self.hold.kept[Slot::Look as usize] = false;
+        }
+        self.road.no_between = self.scaling.is_some() || self.several();
+        self.stretch(ctx);
+        let view = self.shown_as();
+        self.place_dots(ctx);
+        let picking = self.picking();
+        if !picking && !matches!(self.drag, Some(Drag::Pick(_) | Drag::Lasso(_))) {
+            // The next touch with Pick on chooses anew.
+            self.gather.under_way = false;
+        }
+        let glow = self.gather.under_way;
+        if let Some(paint) = self.paint_mut() {
+            paint.show_as(view);
+            paint.light_all(glow);
+            if view != View::All || !picking {
+                paint.light(None);
+            }
+        }
+        let stage = self.stage(viewport.rect);
+        self.step_list(ctx, dt, now, &stage);
+        // A stroke stays on the pose it began on: the ball waits for it.
+        if stage.stroke.is_none() {
+            let joint = self.paint().and_then(|p| p.joint()).map(|j| j.prim);
+            self.wiggle.show(ctx, joint)?;
+        }
+        let making = match &self.work {
+            Some(_) => self.waits(),
+            None => self.making.as_ref().is_some_and(|m| !m.left),
+        };
+        self.draw_points(ctx, &mut viewport.editor_overlay);
+        let Some(work) = &self.work else {
+            // The first shape made with no brush out yet is said too.
+            if making || self.notice.why().is_some() {
+                self.notice.step(dt);
+                self.notice.draw(&mut viewport.editor_overlay, &stage);
+                let covers = self.notice.covers(&stage);
+                ctx.session.notice = covers.zip(self.notice.why().map(String::from));
+                viewport.claims.extend(self.notice.places(&stage));
+            }
+            return Ok(());
+        };
+        let wait = if making {
+            Wait::Opening
+        } else {
+            work.wait(self.landing)
+        };
+        let bead = self.hold.bead(wait, work.refused().is_some());
+        let mut state = work.strip(self.looking(), self.mirror, self.view, &self.road);
+        state.waits = making;
+        state.list = self.card.is_open();
+        state.hidden = self.listing.hidden.len();
+        self.bead.pass(now);
+        self.bead.step(dt, &stage, &bead);
+        if let Some(StripEvent::Wiggle(at)) = self.strip.step(dt, &stage, &state) {
+            self.wiggle.set(at, false);
+        }
+        self.ring.step(dt, &stage);
+        self.notice.step(dt);
+        self.swell = if self.calm {
+            0.0
+        } else {
+            self.swell * (-9.0 * dt).exp()
+        };
+
+        let mut list = std::mem::take(&mut viewport.editor_overlay);
+        if self.pointing() {
+            self.gather.lasso.draw(&mut list, lasso::Lasso::LAYER);
+        }
+        let lines = view == View::Lines && stage.stroke.is_none() && !ctx.session.landing;
+        let paint = match work {
+            Work::Weights(paint) => Some(paint),
+            Work::Sculpt(_) => None,
+        };
+        if let Some(paint) = paint.filter(|paint| lines && paint.ready()) {
+            let (values, stamp) = (paint.values(), paint.stamp);
+            self.contours.refresh(ctx, paint.mesh, values, stamp);
+            self.contours.draw(ctx, &mut list);
+        }
+        if let Some(paint) = paint.filter(|_| picking) {
+            look::draw_dots(&mut list, &self.dots, paint, self.swell);
+            self.gather.lasso.draw(&mut list, lasso::Lasso::LAYER);
+        }
+        self.draw_brush(ctx, &stage, &mut list);
+        let lit = paint.and_then(|paint| paint.joints.get(paint.lit?));
+        if let (true, Some(at), Some(joint)) = (picking && !self.menu, self.pointer, lit) {
+            let count = self.names().len();
+            let many = (self.gather.under_way && count > 1).then_some(count);
+            look::draw_name(&mut list, stage.pane, at, (joint.name(), many), joint.hue);
+        }
+        self.strip.draw(&mut list, &stage, &state);
+        let x = self
+            .strip
+            .closer(&stage, &state, "studio.close", layers::EDITOR + 8);
+        viewport.closers.push(x);
+        if self.card.is_open() {
+            let place = strip::places(&stage, &state.subject).strip;
+            let rows = self.listing.state(paint.is_some());
+            self.card.draw(&mut list, &stage, place, &rows);
+            let off = "studio.list off";
+            let x = self
+                .card
+                .closer(&stage, place, &rows, off, layers::EDITOR + 8);
+            viewport.closers.push(x);
+        }
+        let ruler = self.ruler_place(&stage).filter(|_| stage.stroke.is_none());
+        if let (Some(place), Some((value, most)), false) = (ruler, self.ruled(), self.menu) {
+            self.ruler.draw(&mut list, place, value, most);
+            if self.scaling.is_some() {
+                let off = "studio.shape.scale off";
+                let x = Closer::bead(place, off, layers::EDITOR + 8);
+                viewport.closers.push(x.called("scale:close"));
+            }
+        }
+        self.bead.draw(&mut list, &stage, &bead);
+        self.notice.draw(&mut list, &stage);
+        if let (Some(field), Some(place)) = (&self.naming, self.naming_place(&stage)) {
+            field.draw(&mut list, &place, layers::EDITOR + 4);
+        }
+        let covers = self.notice.covers(&stage);
+        ctx.session.notice = covers.zip(self.notice.why().map(String::from));
+        viewport.editor_overlay = list;
+
+        viewport.claims.extend(self.rects(&stage));
+        // A tap on the skin is a dab; one off it still picks.
+        viewport.tap_claims.push(viewport.rect);
+        let of_shape = self.shape_wheel.take();
+        if let Some(at) = of_shape.or(self.wheel.take()) {
+            self.on_shape = of_shape.is_some();
+            self.on_skin = false;
+            // Pinned: the hand that tapped the bead has let go.
+            let mut menu = self.own_wheel(at, PointerDevice::Touch, viewport.rect);
+            menu.handle(&Gesture::MenuRelease { position: at });
+            self.aimed = Aimed::default();
+            viewport.open_menu(menu);
+        }
+        Ok(())
+    }
+
+    /// Before anything is held again: what steps that landed have removed is
+    /// neither in hand nor hidden.
+    fn see_gone(&mut self, ctx: &mut ToolContext<'_>) {
+        let Some(mesh) = self.sculpt().map(|s| s.mesh) else {
+            return;
+        };
+        if !self.listing.hidden.is_empty() {
+            let shapes = shapes_of(ctx, mesh);
+            let there = |prim: PathId| shapes.iter().any(|s| s.prim == prim);
+            self.listing.hidden.retain(|(prim, _)| there(*prim));
+        }
+        if self.sculpt_mut().is_some_and(|s| !s.look(ctx)) {
+            self.lose(ctx);
+        }
+    }
+
+    /// What was in hand is gone: what was before it is, or nothing.
+    fn lose(&mut self, ctx: &mut ToolContext<'_>) {
+        if self.follow(ctx) {
+            return;
+        }
+        let what = match (self.paint(), self.shape()) {
+            (Some(_), _) => "skin",
+            (_, Some(_)) => "shape",
+            _ => "mesh",
+        };
+        // What the user took away says so itself, and can be undone.
+        let did = std::mem::take(&mut self.notice);
+        self.close(ctx);
+        if did.undoes() {
+            self.notice = did;
+        } else {
+            ctx.session.said = Some(format!("The {what} was removed: the brush is away"));
+        }
+    }
+}
+
 impl Tool for Studio {
     fn info(&self) -> &ToolInfo {
         &INFO
@@ -2397,247 +2681,10 @@ impl Tool for Studio {
     }
 
     fn draw(&mut self, ctx: &mut ToolContext<'_>, viewport: &mut Viewport) -> Result<()> {
-        let now = viewport.clock;
-        let dt = self.clock.map_or(0.0, |last| (now - last).clamp(0.0, 0.1)) as f32;
-        self.clock = Some(now);
-        self.menu = viewport.menu_open();
-        self.undo = ctx.session.history.undo_depth();
-        self.say_turning(ctx);
-        self.step_off(ctx);
-        if self.landing && !ctx.session.unsettled() {
-            self.landing = false;
-            self.landed(ctx);
-            self.road.still_good(ctx);
-        }
-        if let Some(making) = self.making.take_if(|_| !ctx.session.unsettled()) {
-            self.made(ctx, &making);
-        }
-        if self.notice.undoes() && self.undo_from.is_some_and(|steps| steps != self.undo) {
-            // Something else was done since, or this has been undone.
-            self.notice.clear();
-        }
-        if self.back && !ctx.session.unsettled() {
-            self.back = false;
-            self.come_back(ctx);
-        }
-        if self.looked != self.undo && !ctx.session.unsettled() {
-            self.looked = self.undo;
-            self.redone(ctx);
-        }
-        self.hold.keys = if self.open() {
-            ctx.session.modifiers
-        } else {
-            Modifiers::default()
-        };
-        self.hold.pick = self.open() && ctx.session.holds.pick;
-        if self.open() && (ctx.session.mesh_panel != INFO.id || ctx.session.workspace != WORKSPACE)
-        {
-            self.close(ctx);
-        }
-        // A stroke stays on the pose it began on.
-        if !self.work.as_ref().is_some_and(|w| w.pen().stroking()) {
-            let on = self.sculpt().is_some_and(|s| s.held);
-            let to = match (self.before(), on) {
-                (true, _) => Some(0.0),
-                (false, true) => Some(1.0),
-                _ => None,
-            };
-            let hand: Vec<PathId> = match (self.sculpt(), to) {
-                (Some(sculpt), Some(_)) => sculpt.shapes().map(|of| of.shape.weight_attr).collect(),
-                _ => Vec::new(),
-            };
-            let pose = self.shape().and_then(|of| of.shape.driver);
-            let free = !ctx.session.unsettled() && !ctx.session.playing;
-            let step = if self.calm { 1.0 } else { dt };
-            let mut held = self.road.frame(ctx, step, pose, free);
-            held.extend(hand.iter().map(|weight| (*weight, to.unwrap_or(0.0))));
-            let hidden = self.listing.hidden.iter().map(|(_, weight)| *weight);
-            held.extend(hidden.filter(|w| !hand.contains(w)).map(|w| (w, 0.0)));
-            self.listing.unpinned &= ctx.session.unsettled();
-            if self.pin.show(ctx, held)? {
-                self.listing.repinned();
-                if let Some(sculpt) = self.sculpt_mut() {
-                    sculpt.stage_moved();
-                }
-            }
-            if self.road.ends() {
-                if let Some(sculpt) = self.sculpt_mut() {
-                    sculpt.read_posed(ctx)?;
-                }
-                self.road.end(ctx);
-            }
-        }
-        // While the shape is off the mesh in hand stays as it was.
-        let before = self.before();
-        let there = match &mut self.work {
-            Some(work) if !before => work.keep_up(ctx)?,
-            Some(Work::Sculpt(sculpt)) => sculpt.there(ctx),
-            _ => true,
-        };
-        self.foresee(ctx);
-        self.same_points(ctx);
-        if there && !before && !ctx.session.unsettled() {
-            self.weigh(ctx);
-        }
-        self.paired();
-        if !there && !self.follow(ctx) {
-            let what = match (self.paint(), self.shape()) {
-                (Some(_), _) => "skin",
-                (_, Some(_)) => "shape",
-                _ => "mesh",
-            };
-            // What the user took away says so itself, and can be undone.
-            let did = std::mem::take(&mut self.notice);
-            self.close(ctx);
-            if did.undoes() {
-                self.notice = did;
-            } else {
-                ctx.session.said = Some(format!("The {what} was removed: the brush is away"));
-            }
-        }
-        self.let_go(ctx);
-        if self.hold.on(Slot::Look) && self.sculpt().is_some_and(|s| s.of.is_none()) {
-            // The weight it would hold at nought is a shape's.
-            self.notice.say(NO_SHAPE, false);
-            self.hold.kept[Slot::Look as usize] = false;
-        }
-        self.road.no_between = self.scaling.is_some() || self.several();
-        self.stretch(ctx);
-        let view = self.shown_as();
-        self.place_dots(ctx);
-        let picking = self.picking();
-        if !picking && !matches!(self.drag, Some(Drag::Pick(_) | Drag::Lasso(_))) {
-            // The next touch with Pick on chooses anew.
-            self.gather.under_way = false;
-        }
-        let glow = self.gather.under_way;
-        if let Some(paint) = self.paint_mut() {
-            paint.show_as(view);
-            paint.light_all(glow);
-            if view != View::All || !picking {
-                paint.light(None);
-            }
-        }
-        let stage = self.stage(viewport.rect);
-        self.step_list(ctx, dt, now, &stage);
-        // A stroke stays on the pose it began on: the ball waits for it.
-        if stage.stroke.is_none() {
-            let joint = self.paint().and_then(|p| p.joint()).map(|j| j.prim);
-            self.wiggle.show(ctx, joint)?;
-        }
-        let making = match &self.work {
-            Some(_) => self.waits(),
-            None => self.making.as_ref().is_some_and(|m| !m.left),
-        };
-        self.draw_points(ctx, &mut viewport.editor_overlay);
-        let Some(work) = &self.work else {
-            // The first shape made with no brush out yet is said too.
-            if making || self.notice.why().is_some() {
-                self.notice.step(dt);
-                self.notice.draw(&mut viewport.editor_overlay, &stage);
-                let covers = self.notice.covers(&stage);
-                ctx.session.notice = covers.zip(self.notice.why().map(String::from));
-                viewport.claims.extend(self.notice.places(&stage));
-            }
-            return Ok(());
-        };
-        let wait = if making {
-            Wait::Opening
-        } else {
-            work.wait(self.landing)
-        };
-        let bead = self.hold.bead(wait, work.refused().is_some());
-        let mut state = work.strip(self.looking(), self.mirror, self.view, &self.road);
-        state.waits = making;
-        state.list = self.card.is_open();
-        state.hidden = self.listing.hidden.len();
-        self.bead.pass(now);
-        self.bead.step(dt, &stage, &bead);
-        if let Some(StripEvent::Wiggle(at)) = self.strip.step(dt, &stage, &state) {
-            self.wiggle.set(at, false);
-        }
-        self.ring.step(dt, &stage);
-        self.notice.step(dt);
-        self.swell = if self.calm {
-            0.0
-        } else {
-            self.swell * (-9.0 * dt).exp()
-        };
-
-        let mut list = std::mem::take(&mut viewport.editor_overlay);
-        if self.pointing() {
-            self.gather.lasso.draw(&mut list, lasso::Lasso::LAYER);
-        }
-        let lines = view == View::Lines && stage.stroke.is_none() && !ctx.session.landing;
-        let paint = match work {
-            Work::Weights(paint) => Some(paint),
-            Work::Sculpt(_) => None,
-        };
-        if let Some(paint) = paint.filter(|paint| lines && paint.ready()) {
-            let (values, stamp) = (paint.values(), paint.stamp);
-            self.contours.refresh(ctx, paint.mesh, values, stamp);
-            self.contours.draw(ctx, &mut list);
-        }
-        if let Some(paint) = paint.filter(|_| picking) {
-            look::draw_dots(&mut list, &self.dots, paint, self.swell);
-            self.gather.lasso.draw(&mut list, lasso::Lasso::LAYER);
-        }
-        self.draw_brush(ctx, &stage, &mut list);
-        let lit = paint.and_then(|paint| paint.joints.get(paint.lit?));
-        if let (true, Some(at), Some(joint)) = (picking && !self.menu, self.pointer, lit) {
-            let count = self.names().len();
-            let many = (self.gather.under_way && count > 1).then_some(count);
-            look::draw_name(&mut list, stage.pane, at, (joint.name(), many), joint.hue);
-        }
-        self.strip.draw(&mut list, &stage, &state);
-        let x = self
-            .strip
-            .closer(&stage, &state, "studio.close", layers::EDITOR + 8);
-        viewport.closers.push(x);
-        if self.card.is_open() {
-            let place = strip::places(&stage, &state.subject).strip;
-            let rows = self.listing.state(paint.is_some());
-            self.card.draw(&mut list, &stage, place, &rows);
-            let off = "studio.list off";
-            let x = self
-                .card
-                .closer(&stage, place, &rows, off, layers::EDITOR + 8);
-            viewport.closers.push(x);
-        }
-        let ruler = self.ruler_place(&stage).filter(|_| stage.stroke.is_none());
-        if let (Some(place), Some((value, most)), false) = (ruler, self.ruled(), self.menu) {
-            self.ruler.draw(&mut list, place, value, most);
-            if self.scaling.is_some() {
-                let off = "studio.shape.scale off";
-                let x = Closer::bead(place, off, layers::EDITOR + 8);
-                viewport.closers.push(x.called("scale:close"));
-            }
-        }
-        self.bead.draw(&mut list, &stage, &bead);
-        self.notice.draw(&mut list, &stage);
-        if let (Some(field), Some(place)) = (&self.naming, self.naming_place(&stage)) {
-            field.draw(&mut list, &place, layers::EDITOR + 4);
-        }
-        let covers = self.notice.covers(&stage);
-        ctx.session.notice = covers.zip(self.notice.why().map(String::from));
-        viewport.editor_overlay = list;
-
-        viewport.claims.extend(self.rects(&stage));
-        // A tap on the skin is a dab; one off it still picks.
-        viewport.tap_claims.push(viewport.rect);
-        let of_shape = self.shape_wheel.take();
-        if let Some(at) = of_shape.or(self.wheel.take()) {
-            self.on_shape = of_shape.is_some();
-            self.on_skin = false;
-            // Pinned: the hand that tapped the bead has let go.
-            let mut menu = self.own_wheel(at, PointerDevice::Touch, viewport.rect);
-            menu.handle(&Gesture::MenuRelease { position: at });
-            self.aimed = Aimed::default();
-            viewport.open_menu(menu);
-        }
-        Ok(())
+        let drawn = self.draw_all(ctx, viewport);
+        self.tell_steps(ctx);
+        drawn
     }
-
     fn target(&mut self, pane: Rect, what: &str) -> Option<Vec2> {
         let stage = self.stage(pane);
         let work = self.work.as_ref()?;

@@ -498,6 +498,16 @@ undoing a removal, is in the lists at once and on the mesh after the compile. A
 weight held for a shape that is off is not handed to the rig, which refuses to
 evaluate with a value it does not read.
 
+What is held changes with the step it is for. A copy is held on and what it is a
+copy of off, so the pose of a step with what was held before it is a wrong one,
+and the first there is is drawn. A tool therefore says with a commit what is
+held once it is done (`Commit::holds`), also for shapes that have no names yet
+(`Held::Made`); `ovrig_scene::land` hands what the last one says to
+`Scene::hold_next`, and the compile takes both up. Shape Studio works out what
+is in hand after each undo, redo and act on its way from what the steps before
+made and removed (`studio/coming.rs`). Once all have landed it holds what is
+really in hand, so a wrong guess lasts until the next frame.
+
 Anything else that writes to the stage has to wait for the compile, which the
 thread that draws must not. So input is held during one as it is while the scene
 is away, but in the workspace where shapes and weights are worked on: the tools

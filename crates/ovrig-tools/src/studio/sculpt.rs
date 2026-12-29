@@ -287,7 +287,7 @@ impl Sculpt {
 
     /// Reads the shapes in hand again and lets go of those that are gone.
     /// Returns whether any is left, or there was none to begin with.
-    fn look(&mut self, ctx: &mut ToolContext<'_>) -> bool {
+    pub fn look(&mut self, ctx: &mut ToolContext<'_>) -> bool {
         if self.of.is_none() {
             return true;
         }

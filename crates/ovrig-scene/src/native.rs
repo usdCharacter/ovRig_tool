@@ -2574,6 +2574,25 @@ impl Scene for NativeScene {
         unsafe { sys::ovrig_scene_evaluate_later(self.raw) };
     }
 
+    fn hold_next(&mut self, values: &[(PathId, f64)]) -> Result<()> {
+        let raw: Vec<_> = (values.iter())
+            .map(|(id, value)| sys::ovrig_value_override_t {
+                attribute: id.0,
+                values: value,
+                value_count: 1,
+            })
+            .collect();
+        let n = count(raw.len(), "hold_next")?;
+        // SAFETY: raw and the values it points into outlive the call; the
+        // library copies them.
+        check(
+            unsafe { sys::ovrig_scene_hold_next(self.raw, raw.as_ptr(), n) },
+            "hold_next",
+        )?;
+        self.overriding = !values.is_empty();
+        Ok(())
+    }
+
     fn compiling(&self) -> bool {
         self.compile_state() != sys::OVRIG_COMPILE_NONE
     }

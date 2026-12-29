@@ -32,6 +32,78 @@ pub(super) struct Copies {
     pub held: bool,
 }
 
+impl Copies {
+    /// The shapes they are of, and whether what was in hand before was held.
+    pub(super) fn of(&self) -> (Vec<PathId>, bool) {
+        (self.of.iter().map(|(prim, _)| *prim).collect(), self.held)
+    }
+}
+
+/// What was in hand before the shapes `gone` from a mesh were: what they were
+/// called then, which is said, or what they were made from. `there` says
+/// which shapes the mesh has.
+pub(super) fn seek(
+    handed: &mut [Handed],
+    renamed: &[[PathId; 2]],
+    mesh: PathId,
+    gone: Vec<PathId>,
+    there: &dyn Fn(PathId) -> bool,
+) -> Option<(Last, bool)> {
+    let mut seek = vec![gone];
+    let mut n = 0;
+    while let Some(gone) = seek.get(n).cloned() {
+        n += 1;
+        let mut next = Vec::new();
+        for [a, b] in renamed.iter().rev() {
+            match gone.as_slice() {
+                [one] if one == a => next.push((vec![*b], true)),
+                [one] if one == b => next.push((vec![*a], true)),
+                _ => {}
+            }
+        }
+        let made = |h: &&mut Handed| h.mesh == mesh && gone.iter().any(|p| h.new.contains(p));
+        if let Some(handed) = handed.iter_mut().rev().find(made) {
+            handed.undone = true;
+            match &handed.before {
+                Some(Last::Mesh(of, shapes)) if *of == mesh && !shapes.is_empty() => {
+                    next.push((shapes.clone(), false));
+                }
+                Some(last) => return Some((last.clone(), false)),
+                None => {}
+            }
+        }
+        for (mut shapes, named) in next {
+            let known = seek.contains(&shapes);
+            if !known {
+                seek.push(shapes.clone());
+            }
+            shapes.retain(|prim| there(*prim));
+            if !known && !shapes.is_empty() {
+                // Only the first is just another name.
+                return Some((Last::Mesh(mesh, shapes), named && n == 1));
+            }
+        }
+    }
+    None
+}
+
+/// The first act whose shapes a redo has made again, or an undo has brought
+/// back, with those that are there. `there` says which a mesh has.
+pub(super) fn give_back(
+    handed: &mut [Handed],
+    there: &dyn Fn(PathId, PathId) -> bool,
+) -> Option<Handed> {
+    for handed in handed.iter_mut().filter(|h| h.undone) {
+        let mut again = handed.clone();
+        again.new.retain(|prim| there(again.mesh, *prim));
+        if !again.new.is_empty() {
+            handed.undone = false;
+            return Some(again);
+        }
+    }
+    None
+}
+
 impl Studio {
     /// What is in hand, to be taken up again.
     pub(super) fn in_hand(&self) -> Option<Last> {
@@ -65,75 +137,49 @@ impl Studio {
         if gone.is_empty() {
             return false;
         }
-        let there = shapes_of(ctx, mesh);
-        let mut seek = vec![gone];
-        let mut n = 0;
-        while let Some(gone) = seek.get(n).cloned() {
-            n += 1;
-            let mut next = Vec::new();
-            for [a, b] in self.renamed.iter().rev() {
-                match gone.as_slice() {
-                    [one] if one == a => next.push(vec![*b]),
-                    [one] if one == b => next.push(vec![*a]),
-                    _ => {}
-                }
-            }
-            let made = |h: &&mut Handed| h.mesh == mesh && gone.iter().any(|p| h.new.contains(p));
-            if let Some(handed) = self.handed.iter_mut().rev().find(made) {
-                handed.undone = true;
-                match &handed.before {
-                    Some(Last::Mesh(of, shapes)) if *of == mesh && !shapes.is_empty() => {
-                        next.push(shapes.clone());
-                    }
-                    Some(last) => {
-                        let last = last.clone();
-                        self.take_up(ctx, last);
-                        return true;
-                    }
-                    None => {}
-                }
-            }
-            for mut shapes in next {
-                let known = seek.contains(&shapes);
-                if !known {
-                    seek.push(shapes.clone());
-                }
-                shapes.retain(|prim| there.iter().any(|s| s.prim == *prim));
-                if !known && !shapes.is_empty() {
-                    self.hold_shapes(ctx, mesh, &shapes);
-                    return true;
-                }
-            }
+        let shapes = shapes_of(ctx, mesh);
+        let there = |prim: PathId| shapes.iter().any(|s| s.prim == prim);
+        match seek(&mut self.handed, &self.renamed, mesh, gone, &there) {
+            Some((Last::Mesh(mesh, shapes), true)) => self.hold_named(ctx, mesh, &shapes),
+            Some((last, _)) => self.take_up(ctx, last),
+            None => return false,
         }
-        false
+        true
     }
 
     /// Takes in hand again what a redo has made again, unless the user has
     /// taken something else since the undo.
     pub(super) fn redone(&mut self, ctx: &mut ToolContext<'_>) {
-        let mut of = PathId::INVALID;
-        let mut there = Vec::new();
-        for n in 0..self.handed.len() {
-            let handed = &self.handed[n];
-            if !handed.undone {
-                continue;
+        let mut lists: Vec<(PathId, Vec<PathId>)> = Vec::new();
+        for handed in self.handed.iter().filter(|h| h.undone) {
+            if !lists.iter().any(|(mesh, _)| *mesh == handed.mesh) {
+                let shapes = shapes_of(ctx, handed.mesh);
+                lists.push((handed.mesh, shapes.iter().map(|s| s.prim).collect()));
             }
-            if handed.mesh != of {
-                of = handed.mesh;
-                there = shapes_of(ctx, of);
+        }
+        let there = |mesh: PathId, prim: PathId| {
+            let list = lists.iter().find(|(of, _)| *of == mesh);
+            list.is_some_and(|(_, prims)| prims.contains(&prim))
+        };
+        while let Some(again) = give_back(&mut self.handed, &there) {
+            if self.in_hand() == again.before {
+                self.hold_shapes(ctx, again.mesh, &again.new);
+                self.hold_copies(ctx, &again.copied);
             }
-            let mut again = handed.new.clone();
-            again.retain(|prim| there.iter().any(|s| s.prim == *prim));
-            if again.is_empty() {
-                continue;
-            }
-            let (mesh, copied) = (handed.mesh, handed.copied.clone());
-            let same = self.in_hand() == handed.before;
-            self.handed[n].undone = false;
-            if same {
-                self.hold_shapes(ctx, mesh, &again);
-                self.hold_copies(ctx, &copied);
-            }
+        }
+    }
+
+    /// Takes in hand what is there by another name now: a copy stays one.
+    pub(super) fn hold_named(
+        &mut self,
+        ctx: &mut ToolContext<'_>,
+        mesh: PathId,
+        shapes: &[PathId],
+    ) {
+        let copies = self.sculpt_mut().and_then(|s| s.copies.take());
+        self.hold_shapes(ctx, mesh, shapes);
+        if let Some(sculpt) = self.sculpt_mut() {
+            sculpt.copies = copies;
         }
     }
 

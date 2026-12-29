@@ -7,7 +7,9 @@
 //! a small rig, so every crate above can be tested without USD or a GPU.
 
 use null_sculpt::NullSculpt;
-use ovrig_core::{Command, Commit, Session, Step, Switch, TextReply, TextRequest, Transaction};
+use ovrig_core::{
+    Command, Commit, Held, Session, Step, Switch, TextReply, TextRequest, Transaction,
+};
 use ovrig_types::math::{self, Avars, RotationOrder};
 use ovrig_types::{
     other_side, AnimBlend, AnimLayer, AnimLayerEdit, ArcArm, ArcKind, Change, ChangeKind, Channel,
@@ -206,6 +208,14 @@ pub trait Scene {
     /// [`Scene::settle`] only write to the stage: that evaluates the rigs
     /// with all of them at once.
     fn evaluate_later(&mut self) {}
+    /// Holds these from when the rigs evaluate with what was written since
+    /// [`Scene::evaluate_later`], in place of what is held now: no pose has
+    /// the one without the other. An attribute that is not there by then is
+    /// left out.
+    fn hold_next(&mut self, values: &[(PathId, f64)]) -> Result<()> {
+        let each = values.iter().map(|(id, value)| (*id, vec![*value]));
+        self.set_overrides(&each.collect::<Vec<_>>())
+    }
     /// Begins the compile the edits since [`Scene::evaluate_later`] need, if
     /// they do. [`Scene::settle`] does so itself: this is for who wants the
     /// pose before what that reads.
@@ -1264,6 +1274,8 @@ pub fn land(
     shown: Option<&dyn Fn(PosePacket)>,
 ) -> Vec<Landed> {
     scene.evaluate_later();
+    // What the last step that says so is to hold, and what the last edit made.
+    let (mut holds, mut made) = (None, Vec::new());
     let mut landed: Vec<Landed> = commits
         .into_iter()
         .map(|commit| {
@@ -1295,6 +1307,12 @@ pub fn land(
                     }
                 },
             });
+            if let (Ok(()), Some(now)) = (&result, commit.holds) {
+                if commit.step == Step::Edit {
+                    made = made_shapes(scene);
+                }
+                holds = Some(now);
+            }
             Landed {
                 step: commit.step,
                 label: commit.transaction.label,
@@ -1302,6 +1320,15 @@ pub fn land(
             }
         })
         .collect();
+    if let Some(holds) = holds {
+        if made.is_empty() {
+            // It was made before these.
+            made = made_shapes(scene);
+        }
+        let values = held_values(scene, &holds, &made);
+        // Without it the tool holds them once it draws again.
+        let _ = scene.hold_next(&values);
+    }
     let show = |scene: &mut dyn Scene| {
         if let Some(shown) = shown {
             scene.take_pose().into_iter().for_each(shown);
@@ -1327,6 +1354,36 @@ pub fn land(
         scene.settle(stop);
     }
     landed
+}
+
+/// The shapes the last edit of shapes made.
+pub fn made_shapes(scene: &mut dyn Scene) -> Vec<PathId> {
+    let result = scene.shape_result().unwrap_or_default();
+    match result.items.len() {
+        0 | 1 => result.prim.into_iter().collect(),
+        _ => result.items.iter().filter_map(|item| item.prim).collect(),
+    }
+}
+
+/// The attributes to hold, and what at.
+fn held_values(
+    scene: &mut dyn Scene,
+    holds: &[(Held, f64)],
+    made: &[PathId],
+) -> Vec<(PathId, f64)> {
+    let mut weight = |shape: &PathId| {
+        let path = scene.path_text(*shape).ok()?;
+        scene.path_id(&format!("{path}.inputs:weight")).ok()
+    };
+    let mut values = Vec::new();
+    for (held, value) in holds {
+        match held {
+            Held::Value(attribute) => values.push((*attribute, *value)),
+            Held::Shape(shape) => values.extend(weight(shape).map(|id| (id, *value))),
+            Held::Made => values.extend(made.iter().filter_map(&mut weight).map(|id| (id, *value))),
+        }
+    }
+    values
 }
 
 /// Has the last edits that landed be the ones that were taken back.
@@ -7557,6 +7614,7 @@ mod tests {
                     }],
                 },
                 release: false,
+                holds: None,
             }]
         };
         scene.take_pose();

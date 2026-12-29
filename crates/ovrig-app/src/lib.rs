@@ -3204,6 +3204,7 @@ mod tests {
                 commands: Vec::new(),
             },
             release: false,
+            holds: None,
         };
         let left = |waits: &[Step], gone: u32, landed: &[(Step, bool)]| {
             let mut waits: Vec<ovrig_core::Commit> = waits.iter().map(commit).collect();

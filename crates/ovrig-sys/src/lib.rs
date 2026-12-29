@@ -2598,6 +2598,11 @@ extern "C" {
     pub fn ovrig_scene_prepare_warm(scene: *mut ovrig_scene_t) -> ovrig_status_t;
     pub fn ovrig_scene_warm_cost(scene: *mut ovrig_scene_t, out_ms: *mut f64) -> ovrig_status_t;
     pub fn ovrig_scene_evaluate_later(scene: *mut ovrig_scene_t) -> ovrig_status_t;
+    pub fn ovrig_scene_hold_next(
+        scene: *mut ovrig_scene_t,
+        overrides: *const ovrig_value_override_t,
+        count: u32,
+    ) -> ovrig_status_t;
     pub fn ovrig_scene_compile(scene: *mut ovrig_scene_t, out_started: *mut bool)
         -> ovrig_status_t;
     pub fn ovrig_scene_compile_state(
