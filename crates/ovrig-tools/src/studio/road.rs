@@ -68,6 +68,8 @@ pub struct Road {
     then: Option<To>,
     /// A stroke waits for it to be there.
     hurried: bool,
+    /// What to write once the scene holds it, and what the step is called.
+    ends_at: Option<(Vec<(PathId, f64)>, &'static str)>,
     /// Where it is, or as near as it gets, once that is written.
     arriving: Option<To>,
     /// What the controls were last written to, to see that they hold it.
@@ -187,15 +189,18 @@ impl Road {
                         (end.attribute, from + (to - from) * eased)
                     })
                     .collect();
-                if going.run >= 1.0 {
+                if going.run >= 1.0 && !ctx.session.unsettled() {
                     let label = match going.to {
                         To::Pose => "Go to pose",
                         To::Rest => "Go to neutral",
                     };
+                    self.at = match going.to {
+                        To::Pose => 1.0,
+                        To::Rest => 0.0,
+                    };
                     self.arriving = Some(going.to);
                     self.going = None;
-                    write(ctx, &values, label);
-                    self.wrote.clone_from(&values);
+                    self.ends_at = Some((values.clone(), label));
                 }
                 values
             }
@@ -203,10 +208,21 @@ impl Road {
         };
         if let Some(at) = self.hand {
             self.at = at;
-        } else if free && self.going.is_none() && !ctx.session.unsettled() {
+        } else if free && self.going.is_none() && self.ends_at.is_none() && !ctx.session.unsettled()
+        {
             self.at = self.along(ctx);
         }
         values
+    }
+
+    /// Writes where the rig has come to. The scene has to hold that before:
+    /// nothing is held anew while an edit is on its way, and a stroke can
+    /// keep this one waiting for as long as the pen is down.
+    pub fn end(&mut self, ctx: &mut ToolContext<'_>) {
+        if let Some((values, label)) = self.ends_at.take() {
+            write(ctx, &values, label);
+            self.wrote = values;
+        }
     }
 
     /// Asks for the way, takes the answer, and sets off.

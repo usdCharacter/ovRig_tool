@@ -3927,6 +3927,47 @@ mod tests {
         assert!(said(&app).contains("way=1.00"), "{}", said(&app));
     }
 
+    /// The write of the pose waits for as long as the pen is down. The rig
+    /// is seen and drawn on at the pose all that time, not part of the way.
+    #[test]
+    fn a_stroke_on_the_way_to_a_pose_is_drawn_at_the_pose_while_the_pen_is_down() {
+        let (mut app, _) = app_over_the_body("rig.rig");
+        open_menu(&mut app, ovrig_types::Vec2::new(900.0, 200.0));
+        app.command("studio.shape.select ElbowBulge_L").unwrap();
+        app.viewport.close_menu();
+        until_ready(&mut app);
+        for _ in 0..8 {
+            app.frame(app.clock + 0.016, 0.016).unwrap();
+            app.wait_for_commits().unwrap();
+        }
+        let body = app.scene.path_id("/Model/Body").unwrap();
+        let mover = app.scene.shape_mover(body).unwrap();
+        let shapes = app.scene.shapes(mover);
+        let shape = shapes.iter().find(|s| s.name == "ElbowBulge_L").unwrap();
+        let goal = app.scene.pose_goal(shape.driver.unwrap(), 1.0).unwrap();
+        let goal = goal.values;
+        let at = |app: &App| -> Vec<_> {
+            let now = |id| app.scene.attribute_value(id).map_or(0.0, |v| v[0]);
+            goal.iter().map(|(id, _)| (*id, now(*id))).collect()
+        };
+        assert_ne!(at(&app), goal);
+        app.command("studio.shape.go").unwrap();
+        while !app.scene.overriding() {
+            app.frame(app.clock + 0.001, 0.001).unwrap();
+        }
+        assert_ne!(at(&app), goal, "on the way");
+        stroke(&mut app, false);
+        let said = |app: &App| app.host.describe("studio").unwrap();
+        for _ in 0..60 {
+            if !app.busy() && said(&app).contains("stroke=yes") {
+                assert_eq!(at(&app), goal, "{}", said(&app));
+                assert!(said(&app).contains("way=1.00"), "{}", said(&app));
+            }
+            app.frame(app.clock + 0.016, 0.016).unwrap();
+        }
+        assert!(said(&app).contains("stroke=yes"), "{}", said(&app));
+    }
+
     /// The offsets of a shape of the stand-in's body, by its name.
     fn offsets(app: &mut App, name: &str) -> Option<ovrig_types::ShapeDeltas> {
         app.wait_for_commits().unwrap();
