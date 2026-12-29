@@ -361,6 +361,14 @@ impl App {
         Ok(taken)
     }
 
+    /// A frame at `now` sees what is down in the panels' windows. Not one
+    /// drawn without the scene, for which their input waits.
+    pub(crate) fn see_panels(&mut self, now: f64) {
+        for view in self.panels.values_mut() {
+            view.recognizer.tick(now, |_| false);
+        }
+    }
+
     /// Whether a drag is under way in a panel's own window.
     pub(crate) fn panels_in_hand(&self) -> bool {
         self.panels.values().any(|view| view.recognizer.dragging())

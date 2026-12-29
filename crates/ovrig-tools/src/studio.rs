@@ -2554,6 +2554,7 @@ impl Tool for Studio {
         state.waits = making;
         state.list = self.card.is_open();
         state.hidden = self.listing.hidden.len();
+        self.bead.pass(now);
         self.bead.step(dt, &stage, &bead);
         if let Some(StripEvent::Wiggle(at)) = self.strip.step(dt, &stage, &state) {
             self.wiggle.set(at, false);

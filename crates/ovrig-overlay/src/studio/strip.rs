@@ -685,7 +685,7 @@ impl Strip {
                 let touch = Touch {
                     contact: hold.contact,
                     at: hold.at,
-                    time: hold.began,
+                    time: 0.0,
                 };
                 self.release(touch, true, stage, state).event()
             })

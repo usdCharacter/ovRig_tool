@@ -651,8 +651,10 @@ impl List {
                     self.sweep(card, y, state, &mut out);
                 }
             }
-            Some(doing) => {
-                let rested = now - doing.hold.began > REST && doing.hold.moved <= SLOP;
+            Some(mut doing) => {
+                doing.hold.dwell.pass(now);
+                self.doing = Some(doing);
+                let rested = doing.hold.dwell.seconds() > REST && doing.hold.moved <= SLOP;
                 if let (Part::Row(n), true, false) = (doing.hold.part, rested, doing.spent) {
                     if let Some(row) = state.rows.get(n) {
                         out.push(ListEvent::Act(row.key));
@@ -1069,12 +1071,49 @@ mod tests {
             assert!(at.is_some(), "it is shown when it is asked for");
             list.to_top();
             list.press(touch(FINGER, row, 3.0), &stage, strip, &state);
-            assert!(list.step(0.016, 3.2, &stage, strip, &state).is_empty());
-            let held = list.step(0.016, 3.5, &stage, strip, &state);
-            assert_eq!(held, [ListEvent::Act(4)]);
+            let mut until = |from: f64, to: f64| -> Vec<ListEvent> {
+                let count = ((to - from) * 60.0).round() as u32;
+                let times = (1..=count).map(|n| from + f64::from(n) / 60.0);
+                times
+                    .flat_map(|now| list.step(0.016, now, &stage, strip, &state))
+                    .collect()
+            };
+            assert!(until(3.0, 3.4).is_empty());
+            assert_eq!(until(3.4, 3.5), [ListEvent::Act(4)]);
             let end = list.release(touch(FINGER, row, 3.6), false, &state);
             assert_eq!(end, Answer::Missed, "the hold was all of it");
         }
+    }
+
+    #[test]
+    fn a_frame_that_hangs_makes_no_hold_of_a_tap_or_a_slide() {
+        let stage = stages().next().unwrap();
+        let rows = rows(12);
+        let (state, strip) = (state(&rows), strip(&stage));
+        let pressed = |what: &str| {
+            let mut list = opened(FINGER);
+            let at = list.target(what, &stage, strip, &state).unwrap();
+            list.press(touch(FINGER, at, 0.0), &stage, strip, &state);
+            for now in [0.02, 1.02] {
+                assert!(list.step(0.016, now, &stage, strip, &state).is_empty());
+            }
+            (list, at)
+        };
+        let (mut list, at) = pressed("row:joint_4");
+        let up = list.release(touch(FINGER, at, 1.03), false, &state);
+        assert_eq!(up, Answer::Did(ListEvent::Only(4)));
+        let (mut list, at) = pressed("circle:joint_1");
+        let mut out = Vec::new();
+        let on = touch(FINGER, moved(at, 0.0, 88.0), 1.03);
+        list.moved(on, &stage, strip, &state, &mut out);
+        assert!(out.contains(&ListEvent::Take(2, true)), "{out:?}");
+        // One that is held goes on being one.
+        let (mut list, _) = pressed("row:joint_4");
+        let held = (1..=30).flat_map(|n| {
+            let now = 1.02 + f64::from(n) / 60.0;
+            list.step(0.016, now, &stage, strip, &state)
+        });
+        assert_eq!(held.collect::<Vec<_>>(), [ListEvent::Act(4)]);
     }
 
     #[test]

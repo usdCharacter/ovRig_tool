@@ -2012,6 +2012,10 @@ several fingers or a long press, so one hand can hold a button while the other
 draws. Two fingers going to pinch seldom land together. A second one ends what
 the first draws, and a tool can ask that a stroke of its own is taken back
 instead when that comes within a quarter second of it (`Tool::takes_back`).
+Whatever is told by how long a contact is down (a long press, a tap, a held
+row or button, a finger's first quarter second) is told by a
+`ovrig_input::Dwell`: a frame counts for a fifteenth of a second at most, so
+one that hangs makes no hold of a tap or of a slide that had begun.
 A tool that draws keeps the samples it is given until the frame and lays them
 down together, so none of a fast pen's is lost and they cost one pass.
 

@@ -2524,6 +2524,7 @@ impl App {
         let viewport = &self.viewport;
         let held = self.recognizer.tick(now, |at| !viewport.claimed_at(at));
         self.route(held)?;
+        self.see_panels(now);
         self.session.advance(dt);
         self.timeline.observe(now, &self.session);
         // The scene leaves at the end of a frame that was drawn with what

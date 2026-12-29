@@ -419,7 +419,7 @@ impl Bead {
                 && !*used
                 && stage.stroke.is_none()
                 && hold.moved < WANDER
-                && touch.time - hold.began < TAP;
+                && hold.dwell.at(touch.time) < TAP;
             *held = None;
             // A tap turns it over; anything else leaves it as it was.
             let kept = state.buttons[slot as usize].kept != tapped;
@@ -444,11 +444,18 @@ impl Bead {
                 let touch = Touch {
                     contact: hold.contact,
                     at: hold.at,
-                    time: hold.began,
+                    time: 0.0,
                 };
                 self.release(touch, true, stage, state).event()
             })
             .collect()
+    }
+
+    /// A frame at `now` sees the buttons that are down still down.
+    pub fn pass(&mut self, now: f64) {
+        for (hold, _) in self.buttons.iter_mut().flatten() {
+            hold.dwell.pass(now);
+        }
     }
 
     /// Moves what moves by itself on by `dt` seconds.
@@ -831,6 +838,8 @@ mod tests {
             if stroke {
                 bead.stroke_began();
             }
+            let frames = (time * 60.0) as u32;
+            (0..frames).for_each(|n| bead.pass(f64::from(n) / 60.0));
             bead.release(touch(FINGER, at, time), false, &stage, &state)
         };
         let let_go = |kept| {
@@ -844,6 +853,12 @@ mod tests {
         assert_eq!(go(0.5, false, false), let_go(false), "held");
         assert_eq!(go(0.5, true, false), let_go(true), "held while kept");
         assert_eq!(go(0.1, false, true), let_go(false), "a quick stroke");
+        // A frame that hung before the finger was seen to go up.
+        bead.press(touch(FINGER, at, 0.0), &stage);
+        [0.01, 1.01].iter().for_each(|now| bead.pass(*now));
+        state.buttons[1].kept = false;
+        let up = bead.release(touch(FINGER, at, 1.02), false, &stage, &state);
+        assert_eq!(up, let_go(true), "tapped all the same");
     }
 
     #[test]
