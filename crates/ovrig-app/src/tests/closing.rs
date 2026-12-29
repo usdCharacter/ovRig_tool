@@ -627,3 +627,223 @@ fn save_on_closing_writes_the_good_strokes_and_stays_for_the_refused_one() {
     assert_ne!(all_text(&dir), before, "the two are not in the file");
     over(&dir);
 }
+
+/// What is done while the scene is away, or before a shape is there to be
+/// drawn on, is held. The question of closing comes before it is played, and
+/// neither Save nor Cancel may lose it, however long the answer takes.
+mod held_behind_the_question {
+    use super::*;
+    use ovrig_types::{math, Vec2};
+
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Work {
+        Stroke,
+        Gizmo,
+    }
+
+    /// Save, Discard and Cancel, late and at once.
+    /// With no question at all it lands too.
+    const CASES: [(&str, bool); 7] = [
+        ("", true),
+        ("answer:0", true),
+        ("answer:0", false),
+        ("answer:1", true),
+        ("answer:1", false),
+        ("answer:2", true),
+        ("answer:2", false),
+    ];
+
+    const SLOW: Duration = Duration::from_millis(300);
+
+    fn app_with(work: Work, name: &str) -> (App, std::path::PathBuf) {
+        let opener: Opener = |layer| {
+            let mut scene = NullScene::new();
+            scene.keep_files(Path::new(layer).parent().unwrap())?;
+            let body = scene.path_id("/Model/Body")?;
+            scene.set_mesh_under(Some(ovrig_types::MeshHit {
+                mesh: body,
+                face: 0,
+                point: 0,
+                edge: [0, 1],
+                position: [0.0; 3],
+                distance: 1.0,
+            }));
+            scene.set_slow_sculpt(SLOW);
+            Ok(Box::new(scene))
+        };
+        let (mut app, dir) = started_app_by(&format!("held_{work:?}_{name}"), opener);
+        if work != Work::Stroke {
+            let hand = app.scene.path_id("/Rig/Arm_L/hand_ctl").unwrap();
+            app.session
+                .selection
+                .apply(ovrig_core::SelectMode::Replace, &[hand]);
+            app.command("workspace.animate").unwrap();
+            app.key(&KeyChord::plain("f")).unwrap();
+            app.command("gizmo.translate").unwrap();
+            for _ in 0..4 {
+                frame(&mut app);
+            }
+        }
+        (app, dir)
+    }
+
+    fn drag(app: &mut App, from: Vec2) {
+        mouse(app, PointerPhase::Down, (from.x, from.y), false);
+        for n in 1..=4 {
+            let x = from.x + 6.0 * n as f32;
+            mouse(app, PointerPhase::Move, (x, from.y), false);
+            frame(app);
+        }
+        mouse(app, PointerPhase::Up, (from.x + 24.0, from.y), false);
+    }
+
+    /// The value the drag of the gizmo changes.
+    fn tx(app: &mut App) -> f64 {
+        let tx = app.scene.path_id("/Rig/Arm_L/hand_ctl.avars:tx").unwrap();
+        app.scene.attribute_value(tx).map_or(0.0, |v| v[0])
+    }
+
+    /// Where a drag does this work, as found on an app with nothing to wait
+    /// for.
+    fn place(work: Work) -> Vec2 {
+        let (mut app, dir) = app_with(work, "place");
+        let hand = app.scene.path_id("/Rig/Arm_L/hand_ctl").unwrap();
+        let world = app.scene.control_frame(hand).unwrap().world;
+        let centre = app.viewport.view().project(math::translation(&world));
+        let at = centre.unwrap();
+        let before = tx(&mut app);
+        drag(&mut app, at);
+        frame(&mut app);
+        app.wait_for_commits().unwrap();
+        assert_ne!(tx(&mut app), before, "{work:?}: the drag does nothing");
+        over(&dir);
+        at
+    }
+
+    fn kept(work: Work, answer: &str, late: bool) {
+        let case = format!("{work:?}, {answer}, late: {late}");
+        let at = (work != Work::Stroke).then(|| place(work));
+        let (mut app, dir) = app_with(work, "kept");
+        let before = all_text(&dir);
+        let steps = match at {
+            None => {
+                open_menu(&mut app, Vec2::new(900.0, 200.0));
+                app.command("studio.shape.select ElbowBulge_L").unwrap();
+                app.viewport.close_menu();
+                frame(&mut app);
+                stroke(&mut app, true);
+                1
+            }
+            Some(at) => {
+                app.lag = SLOW;
+                // Of another control, for the hand's gizmo to stay.
+                let other = app.scene.path_id("/Rig/Root_ctl.avars:tx").unwrap();
+                leave(&mut app, other, 0.5);
+                frame(&mut app);
+                assert!(app.busy(), "{case}");
+                drag(&mut app, at);
+                2
+            }
+        };
+        assert!(!app.held.is_empty(), "{case}: nothing was held");
+        assert!(app.session.history.undo_depth() < steps, "{case}");
+        if !answer.is_empty() {
+            asked(&mut app);
+        }
+        if late {
+            // As a person answers: long after there is anything to wait for.
+            let mut still = 0;
+            for _ in frames_for(SETTLE) {
+                frame(&mut app);
+                std::thread::yield_now();
+                still = if app.busy() { 0 } else { still + 1 };
+                if still > 60 {
+                    break;
+                }
+            }
+            assert!(still > 60, "{case}: the scene never came back");
+            std::thread::sleep(2 * SLOW);
+        }
+        if !answer.is_empty() {
+            tap_file(&mut app, answer);
+        }
+        if answer == "answer:1" {
+            closes(&mut app);
+            assert_eq!(all_text(&dir), before, "{case}: it was let go of");
+            return over(&dir);
+        }
+        if answer == "answer:0" {
+            closes(&mut app);
+            assert!(!unsaved(&mut app), "{case}: something is not saved");
+        } else {
+            for _ in frames_for(SETTLE) {
+                frame(&mut app);
+                std::thread::yield_now();
+                if app.session.history.undo_depth() == steps {
+                    break;
+                }
+            }
+            assert!(!app.closing(), "{case}");
+        }
+        let depth = app.session.history.undo_depth();
+        assert_eq!(depth, steps, "{case}: it is lost");
+        if work != Work::Stroke {
+            app.wait_for_commits().unwrap();
+            assert_ne!(tx(&mut app), 0.0, "{case}: it is lost");
+        }
+        over(&dir);
+    }
+
+    #[test]
+    fn a_stroke_held_while_its_shape_opens_outlives_the_question() {
+        for (answer, late) in CASES {
+            kept(Work::Stroke, answer, late);
+        }
+    }
+
+    #[test]
+    fn a_gizmo_drag_held_while_the_app_is_busy_outlives_the_question() {
+        for (answer, late) in CASES {
+            kept(Work::Gizmo, answer, late);
+        }
+    }
+
+    /// The question may be a save's own: the file is another on disk.
+    #[test]
+    fn a_stroke_held_when_a_save_asks_outlives_its_question() {
+        // With no question, as a file of its own has none, it lands too.
+        for answer in ["", "answer:0", "answer:1"] {
+            let (mut app, dir) = app_with(Work::Stroke, "asks");
+            edit(&mut app);
+            app.wait_for_commits().unwrap();
+            let theirs = "#usda 1.0\n# theirs, and longer than it was\n";
+            if !answer.is_empty() {
+                std::fs::write(dir.join("shot.usda"), theirs).unwrap();
+            }
+            let steps = app.session.history.undo_depth();
+            open_menu(&mut app, Vec2::new(900.0, 200.0));
+            app.command("studio.shape.select ElbowBulge_L").unwrap();
+            app.viewport.close_menu();
+            frame(&mut app);
+            app.command("file.save").unwrap();
+            stroke(&mut app, true);
+            assert!(!app.held.is_empty(), "nothing was held");
+            if !answer.is_empty() {
+                go_until(&mut app, "asked", |app| file_says(app, "question=changed"));
+            }
+            let depth = app.session.history.undo_depth();
+            assert!(answer.is_empty() || depth == steps, "it did not wait");
+            for _ in 0..60 {
+                frame(&mut app);
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            if !answer.is_empty() {
+                tap_file(&mut app, answer);
+            }
+            go_until(&mut app, "played", |app| {
+                app.session.history.undo_depth() == steps + 1
+            });
+            over(&dir);
+        }
+    }
+}
