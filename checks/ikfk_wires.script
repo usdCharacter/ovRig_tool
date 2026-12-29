@@ -1,0 +1,43 @@
+# The wires follow an IK/FK switch each time, and a switch changes no rig.
+#
+#   ovrig --layer extern/usdRig/examples/biped/Biped_stack.usda --size 1600x900 \
+#         --script checks/ikfk_wires.script
+#
+# The biped's controls are faint while their half of a limb is not the one
+# driving (guide:displayOpacity follows the limb's avars:ikfk). The right
+# leg opens in IK. Each switch is the first value this layer gives the
+# limb's avars or a later one; the wires of both halves have to change
+# with every one of them, and go back with every undo.
+
+wait 10
+workspace animate
+wait 20
+select R_LoLeg
+wait 12
+expect value R_Leg avars:ikfk 1
+expect tool control_wires faint=10
+command ikfk.switch
+until scene settled
+wait 12
+expect value R_Leg avars:ikfk 0
+expect tool control_wires faint=14
+command ikfk.switch
+until scene settled
+wait 12
+expect value R_Leg avars:ikfk 1
+expect tool control_wires faint=10
+command ikfk.switch
+until scene settled
+wait 12
+expect value R_Leg avars:ikfk 0
+expect tool control_wires faint=14
+tap view undo
+until scene settled
+wait 12
+expect value R_Leg avars:ikfk 1
+expect tool control_wires faint=10
+tap view redo
+until scene settled
+wait 12
+expect value R_Leg avars:ikfk 0
+expect tool control_wires faint=14

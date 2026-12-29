@@ -71,7 +71,7 @@ struct Drawn {
 #[derive(Default)]
 pub struct ControlWires {
     lines: Vec<GuideLine>,
-    stamp: Option<(u64, u64)>,
+    stamp: Option<(u64, u64, u64)>,
     drawn: Vec<Drawn>,
     picked: Option<PathId>,
     occlusion: Occlusion,
@@ -166,7 +166,13 @@ fn distance(p: Vec2, a: Vec2, b: Vec2) -> f32 {
 impl ControlWires {
     /// Reads the guides again when the rig or the time has changed.
     fn refresh(&mut self, scene: &mut dyn Scene, session: &Session) {
-        let stamp = (session.structure_epoch, session.time().to_bits());
+        // A wire's colour and how faint it is can follow a value, an IK/FK
+        // switch's say, so an edit that changes no structure is one too.
+        let stamp = (
+            session.structure_epoch,
+            session.time().to_bits(),
+            session.history.changes(),
+        );
         if self.stamp != Some(stamp) {
             self.lines = scene.guide_lines();
             self.stamp = Some(stamp);
@@ -405,7 +411,8 @@ impl Tool for ControlWires {
 
     fn describe(&self) -> Option<String> {
         let covered = self.occlusion.hidden.iter().filter(|h| **h).count();
-        let mut text = format!("wires={} covered={covered}", self.drawn.len());
+        let faint = self.drawn.iter().filter(|w| w.colour.a < 1.0).count();
+        let mut text = format!("wires={} covered={covered} faint={faint}", self.drawn.len());
         if let Some(picked) = self.picked {
             text.push_str(&format!(" picked={}", picked.0));
         }
