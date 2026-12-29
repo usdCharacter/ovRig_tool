@@ -9,7 +9,7 @@
 # knot on 1037: the layer holds ty alone. The knot's handles lie along the
 # 0.17 a frame of tx all the same.
 wait 20
-click 0.5 1.012
+click 0.5304 1.012
 wait 5
 select Move
 wait 5

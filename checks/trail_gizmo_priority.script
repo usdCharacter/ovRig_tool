@@ -9,7 +9,7 @@
 # control along x at the playhead and leaves the knot at 1029 unkeyed.
 
 wait 20
-click 0.5 1.012
+click 0.5304 1.012
 wait 5
 select Move
 wait 5

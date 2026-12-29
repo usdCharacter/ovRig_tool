@@ -7,7 +7,7 @@
 # right arrow at the knot on 1037 then keys tx there and not ty. The
 # knot's handles lie along tx's 0.17 a frame.
 wait 20
-click 0.5 1.012
+click 0.5304 1.012
 wait 5
 select Move
 wait 5

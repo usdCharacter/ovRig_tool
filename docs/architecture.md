@@ -2108,6 +2108,7 @@ pressure, tilt, twist, hover and contact id, then into gestures:
 | Undo, redo | the Undo and Redo pucks (bottom right, beside the navigation pucks) | the pucks, or a two-finger and a three-finger tap | Ctrl+Z; Shift+Z or Ctrl+Y; the pucks |
 | Go to a view | tap a face, edge or corner of the view cube (top right), or its house for home; drag on the cube to tumble | the same | the same; Shift+V hides the cube |
 | Frame selection | F | F | F; with the subsets panel open, what the active subset holds |
+| Play or stop, go to the first or last frame | the buttons at the timeline's left end | the same | the same; Space |
 | Scrub time | drag on timeline | one finger on timeline | drag on timeline |
 | Select frames | not yet | not yet | Shift with a click or drag on the timeline |
 | Move or copy keys | not yet | not yet | middle drag in the selected frames or on a key; Shift copies |
@@ -2270,6 +2271,14 @@ handles on the range bar along the timeline's bottom (Maya's range slider):
 | Every frame | Plays each frame once, however long it takes, and drops the backlog |
 | Loop or once | Loops by default; once stops on the last frame, and Play starts it again from the first |
 | Measured rate | While playing, the ruler shows the rate playback reaches beside the scene's rate |
+
+At the timeline's left end are the buttons to play or stop, with the frame shown
+written on it, and to go to the first and the last frame of the playback range.
+Each is 44 points high and wide or more and runs the command of the marking
+menu's Playback wedge. They have that end to themselves: the frame axis, the
+docked graph editor's too, starts to the right of them (`transport_width`). A
+timeline under 360 points wide has no buttons. A press lights a button at once,
+and one let go off it does nothing.
 
 The timeline's lanes come from the active workspace. The key lane shows the
 selection's keys from `Scene::key_times`, on the active animation layer

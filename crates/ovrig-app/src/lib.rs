@@ -491,6 +491,8 @@ pub struct App {
     pub timeline: Timeline,
     // What the key lane shows of the selection.
     key_lane: ovrig_tools::key_shift::LaneKeys,
+    /// The contact that is on one of the timeline's buttons.
+    transport: Option<(ovrig_types::PointerDevice, u32)>,
     /// How far the keys a drag on the timeline has in hand are shown gone.
     key_preview: Option<f64>,
     /// What was selected, and the scene's count of writes, when its shapes
@@ -686,6 +688,7 @@ impl App {
             going: None,
             scrubs: None,
             claimed: Vec::new(),
+            transport: None,
             authored: 0,
             authored_away: 0,
             authored_before: 0,
@@ -2141,6 +2144,16 @@ impl App {
         if tool == "view" {
             return self.viewport.target(what);
         }
+        if tool == "timeline" {
+            let named = |b: &ovrig_timeline::Transport| b.name() == what;
+            let button = ovrig_timeline::Transport::ALL.into_iter().find(named)?;
+            let rect = self.timeline.transport(button)?;
+            let middle = |a: f32, b: f32| (a + b) * 0.5;
+            return Some(ovrig_types::Vec2::new(
+                middle(rect.min.x, rect.max.x),
+                middle(rect.min.y, rect.max.y),
+            ));
+        }
         let pane = self.viewport.view().rect;
         self.host.target(tool, pane, what)
     }
@@ -2421,7 +2434,10 @@ impl App {
         self.touches.feed(sample);
         // The X on a panel takes the pointer before anything else, then a
         // docked panel's grip, then a text field.
-        if self.closer_pointer(sample)? || !asks && self.grip_pointer(sample) {
+        if self.closer_pointer(sample)?
+            || !asks && self.grip_pointer(sample)
+            || !asks && self.transport_pointer(sample)?
+        {
             return Ok(());
         }
         if !asks && self.field_pointer(None, sample)? {
@@ -2491,6 +2507,43 @@ impl App {
             && !self.viewport.menu_open()
             && !self.viewport.steering();
         Ok(begins && self.host.press_closer(&self.session, at, contact))
+    }
+
+    /// A pointer sample for a button of the timeline's: a press lights it,
+    /// also while the scene is away, and let go on it its command runs, as a
+    /// key for it would. Returns whether a button took the sample.
+    fn transport_pointer(&mut self, sample: &PointerSample) -> Result<bool> {
+        let contact = (sample.device, sample.contact);
+        if self.transport == Some(contact) {
+            match sample.phase {
+                PointerPhase::Up | PointerPhase::Cancel => {
+                    self.transport = None;
+                    self.timeline.carry_transport(sample.position);
+                    let button = self.timeline.release_transport();
+                    if let (Some(button), PointerPhase::Up) = (button, sample.phase) {
+                        self.command(button.command())?;
+                    }
+                }
+                _ => self.timeline.carry_transport(sample.position),
+            }
+            return Ok(true);
+        }
+        let begins = sample.phase == PointerPhase::Down
+            && self.transport.is_none()
+            && !sample.buttons.secondary
+            && !sample.buttons.tertiary
+            && !self.viewport.menu_open()
+            && !self.viewport.steering()
+            && !self.host.modal(&self.session);
+        let at = sample.position;
+        if !begins || !self.timeline.press_transport(at, &mut self.session) {
+            return Ok(false);
+        }
+        // An editor with the keyboard lets go of it, as for any press off it.
+        let pane = self.viewport.view().rect;
+        self.host.blur(&self.session, pane, at);
+        self.transport = Some(contact);
+        Ok(true)
     }
 
     /// Whether a mouse or a pen comes down on a tool's handle: its drag
@@ -4018,7 +4071,7 @@ mod tests {
         let y = app.timeline.rect.min.y + 20.0;
         let x = app.timeline.rect.max.x;
         for (phase, t, px) in [
-            (PointerPhase::Down, 0.0, 10.0),
+            (PointerPhase::Down, 0.0, 120.0),
             (PointerPhase::Move, 0.05, x),
             (PointerPhase::Up, 0.1, x),
         ] {
@@ -4026,6 +4079,45 @@ mod tests {
                 .unwrap();
         }
         assert_eq!(app.session.time(), app.session.range.end);
+    }
+
+    #[test]
+    fn the_timelines_buttons_play_stop_and_go_to_the_ends() {
+        let mut app = null_app("animate");
+        let at = |app: &mut App, what| app.target("timeline", what).unwrap();
+        let range = app.session.play_range();
+        let last = at(&mut app, "last");
+        tap(&mut app, last).unwrap();
+        assert_eq!(app.session.time(), range.1);
+        let first = at(&mut app, "first");
+        tap(&mut app, first).unwrap();
+        assert_eq!(app.session.time(), range.0);
+        let play = at(&mut app, "play");
+        tap(&mut app, play).unwrap();
+        assert!(app.session.playing);
+        tap(&mut app, play).unwrap();
+        assert!(!app.session.playing);
+        // Let go beside the button, a finger has changed its mind, and it
+        // has scrubbed nothing on the way.
+        let time = app.session.time();
+        let away = ovrig_types::Vec2::new(play.x + 400.0, play.y);
+        for (phase, p) in [
+            (PointerPhase::Down, play),
+            (PointerPhase::Move, away),
+            (PointerPhase::Up, away),
+        ] {
+            app.pointer(&PointerSample::new(
+                PointerDevice::Touch,
+                phase,
+                1,
+                0.0,
+                p.x,
+                p.y,
+            ))
+            .unwrap();
+        }
+        assert!(!app.session.playing && app.transport.is_none());
+        assert_eq!(app.session.time(), time);
     }
 
     #[test]

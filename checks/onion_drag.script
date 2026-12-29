@@ -10,7 +10,7 @@
 # is after it. The picked knot has the gizmo on it, so the drag is the
 # gizmo's centre handle, editing at the knot's frame.
 wait 20
-click 0.5 1.012
+click 0.5304 1.012
 wait 10
 key f
 wait 10

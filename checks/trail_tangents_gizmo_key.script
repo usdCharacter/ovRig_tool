@@ -8,7 +8,7 @@
 # 1025 keys 5.36 there: the straight segment becomes a curve through the
 # key, eased at 0.17 a frame on both sides, which is what the handles show.
 wait 20
-click 0.5 1.012
+click 0.5304 1.012
 wait 5
 select Move
 wait 5

@@ -215,7 +215,7 @@ wait 8
 
 # 6. Joint weights. A tap on the timeline goes to frame 1007, where the
 # ribbon is bent and a weight shows as a moved point.
-click 0.545 1.012
+click 0.5725 1.012
 wait 8
 expect value Elbow avars:rz 25
 menu 0.40 0.495
@@ -432,7 +432,7 @@ expect heat off
 
 # 9. Edit as text: find the elbow's key, type over it, Apply. The stage
 # follows, and the pucks undo and redo it as one step.
-click 0.545 1.012
+click 0.5725 1.012
 wait 8
 expect value Elbow avars:rz 25
 menu 0.80 0.80
@@ -757,13 +757,13 @@ tap subsets close
 wait 4
 
 # the text edit,
-click 0.545 1.012
+click 0.5725 1.012
 wait 8
 expect value Elbow avars:rz 50
 
 # and the painted and nudged weights: more points hold some of Mid than
 # the 30 the file came with.
-click 0.012 1.012
+click 0.0723 1.012
 wait 8
 menu 0.4375 0.52
 wait 4

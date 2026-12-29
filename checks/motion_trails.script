@@ -6,7 +6,7 @@
 # The left foot's trail at frame 49, twelve frames each way: a dot a frame.
 # The places are the dots of frames 40 and 44, where the foot swings.
 wait 20
-click 0.5 1.012
+click 0.5304 1.012
 wait 10
 key f
 wait 10

@@ -728,7 +728,12 @@ impl Ledger {
             Check::File(path, has, words) => file_check(path, *has, words),
             Check::Tool(id, words) => {
                 let line = if id == "timeline" {
-                    format!("{} time={}", app.timeline.describe(), app.session.time())
+                    format!(
+                        "{} time={} playing={}",
+                        app.timeline.describe(),
+                        app.session.time(),
+                        if app.session.playing { "yes" } else { "no" }
+                    )
                 } else if id == "view_cube" {
                     app.viewport.describe_cube()
                 } else if id == "field" {

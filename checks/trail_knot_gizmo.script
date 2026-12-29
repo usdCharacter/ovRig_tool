@@ -13,7 +13,7 @@
 
 KNOT = 0.5244 0.5473
 wait 20
-click 0.5 1.012
+click 0.5304 1.012
 wait 5
 select Move
 wait 5
@@ -63,7 +63,7 @@ expect tool onion_skin edit=none
 expect tool gizmo centre=800,434
 
 # At 1033 the control is where the knot was put.
-click 0.6686 1.012
+click 0.6885 1.012
 wait 10
 expect tool timeline time=1033
 expect value Move avars:ty 1.75 0.3
