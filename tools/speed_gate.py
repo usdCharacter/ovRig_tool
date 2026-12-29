@@ -32,6 +32,7 @@ TOOK = re.compile(r"took (\S+): (?:right in ([\d.]+) ms|never right), (?:answere
 
 # From the start of the app; the window must be drawing within START ms.
 WINDOW = re.compile(r"a window with a picture (\d+) ms after the start")
+STANDS = re.compile(r"the stage at rest in it (\d+) ms after the start")
 POSED = re.compile(r"the stage posed in it (\d+) ms after the start")
 START = 300
 
@@ -170,14 +171,16 @@ def read(logs):
 def starts(logs):
     """Prints how the runs started and says whether each was in time."""
     said = [open(log, encoding="utf8", errors="replace").read() for log in logs]
-    windows, posed = ([float(m[1]) for m in map(p.search, said) if m] for p in (WINDOW, POSED))
+    of = lambda p: [float(m[1]) for m in map(p.search, said) if m]
+    windows, stands, posed = of(WINDOW), of(STANDS), of(POSED)
     if not windows:
         return True
     late = sum(ms > START for ms in windows)
     print("\n| Start | times | ms |\n|---|---|---|")
     print(f"| a window that draws, {START} or less | {len(windows)}, {late} late | {spread(windows)} |")
-    if posed:
-        print(f"| the stage posed in it | {len(posed)} | {spread(posed)} |")
+    for what, times in (("at rest", stands), ("posed", posed)):
+        if times:
+            print(f"| the stage {what} in it | {len(times)} | {spread(times)} |")
     return not late
 
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Hold ovRig's library boundaries to layers.json.
 
-Four rules, each stated in docs/architecture.md:
+Five rules, each stated in docs/architecture.md:
 
 * A Rust crate depends only on the crates layers.json lists for it, and every
   crate under crates/ is listed (normal, dev and build dependencies all
@@ -12,6 +12,10 @@ Four rules, each stated in docs/architecture.md:
   CUDA or Metal type leaks across the ABI.
 * An ovRig C++ library links only the ovRig and RigExec targets layers.json
   lists for it. Backend SDKs are private details and are not checked here.
+* Every function a public header exports is defined as a `try` block that
+  ends in OVRIG_GUARD (libs/ovrigAbi/guard/ovrig/guard.h), and every thread
+  is begun with ovrig::Thread: a C++ exception that reaches a C caller, or
+  the end of a thread, ends the application.
 
 Stdlib only (Python 3.11 for tomllib), no build tree needed.
 
@@ -35,6 +39,8 @@ OVRIG = Path(__file__).resolve().parents[1]
 INCLUDE_RE = re.compile(r'^\s*#\s*include\s*[<"]([^>"]+)[>"]', re.M)
 UNSAFE_RE = re.compile(r"\bunsafe\b")
 LINK_RE = re.compile(r"target_link_libraries\(\s*(\w+)([^)]*)\)", re.S)
+EXPORT_RE = re.compile(r"^OVRIG_API\s+([\w\s*]+?[\s*])(ovrig_\w+)\s*\(", re.M)
+THREAD_RE = re.compile(r"\bstd::thread\s*(?:\w+\s*)?[({]\s*[^\s)}]")
 COMMENT_RE = re.compile(r"//[^\n]*")
 
 
@@ -79,6 +85,26 @@ def check_headers(root: Path, layers: dict) -> list[str]:
     return errors
 
 
+def check_guards(root: Path) -> list[str]:
+    errors = []
+    for lib in sorted(p for p in (root / "libs").glob("*") if p.name != "tests"):
+        exports = {}
+        for header in sorted(lib.glob("include/**/*.h")):
+            for kind, name in EXPORT_RE.findall(header.read_text(encoding="utf-8")):
+                exports[name] = "OVRIG_GUARD_VOID" if kind.strip() == "void" else "OVRIG_GUARD"
+        guarded = set()
+        for source in sorted(p for p in lib.rglob("*") if p.suffix in (".cpp", ".mm", ".h")):
+            text = source.read_text(encoding="utf-8")
+            for name, guard in exports.items():
+                if re.search(rf"^{name}\([^;{{]*?\)\s*try \{{\n(?:(?!\}}).*\n)*\}}\n{guard}$", text, re.M):
+                    guarded.add(name)
+            if source.name != "guard.h" and THREAD_RE.search(COMMENT_RE.sub("", text)):
+                errors.append(f"{source.relative_to(root)}: begins a std::thread; use ovrig::Thread")
+        for name in sorted(set(exports) - guarded):
+            errors.append(f"{lib.name}: {name} is not a try block that ends in {exports[name]}")
+    return errors
+
+
 def check_links(root: Path, layers: dict) -> list[str]:
     errors = []
     libraries = layers["libraries"]
@@ -97,7 +123,8 @@ def check_links(root: Path, layers: dict) -> list[str]:
 def audit(root: Path) -> list[str]:
     layers = json.loads((root / "layers.json").read_text())
     return (check_crates(root, layers) + check_unsafe(root, layers)
-            + check_headers(root, layers) + check_links(root, layers))
+            + check_headers(root, layers) + check_links(root, layers)
+            + check_guards(root))
 
 
 def self_test() -> int:
@@ -114,13 +141,19 @@ def self_test() -> int:
         "unsafe": ({"crates/b/src/lib.rs": "fn f() { unsafe {} }\n"}, 1),
         "unsafe in comment": ({"crates/b/src/lib.rs": "// no unsafe here\n"}, 0),
         "header": ({"libs/x/include/ovrig/x.h": "#include <pxr/usd/stage.h>\n"}, 1),
+        "unguarded": ({"libs/x/src/x.cpp": "int\novrig_x_do(int a)\n{\n    return a;\n}\n"}, 1),
+        "no definition": ({"libs/x/src/x.cpp": ""}, 1),
+        "bare thread": ({"libs/x/src/y.cpp": "void f() { std::thread(Run).detach(); }\n"}, 1),
+        "named thread": ({"libs/x/src/y.cpp": "std::thread worker(Run);\n"}, 1),
+        "held thread": ({"libs/x/src/y.cpp": "struct T { std::thread thread; };\n"}, 0),
         "link": ({"CMakeLists.txt": "target_link_libraries(libA PRIVATE ovrigRender)\n"}, 1),
     }
     base = {
         "crates/a/Cargo.toml": '[package]\nname = "ovrig-a"\n',
         "crates/b/Cargo.toml": '[package]\nname = "ovrig-b"\n[dependencies]\novrig-a = {path="../a"}\n',
         "crates/b/src/native.rs": "unsafe fn ok() {}\n",
-        "libs/x/include/ovrig/x.h": "#include \"ovrig/abi.h\"\n#include <stdint.h>\n",
+        "libs/x/include/ovrig/x.h": "#include \"ovrig/abi.h\"\n#include <stdint.h>\nOVRIG_API int ovrig_x_do(int a);\n",
+        "libs/x/src/x.cpp": "int\novrig_x_do(int a)\ntry {\n    return a;\n}\nOVRIG_GUARD\n",
         "CMakeLists.txt": "target_link_libraries(libA PUBLIC ovrigAbi \"${SDK}\" CUDA::cuda_driver)\n",
     }
     failures = 0

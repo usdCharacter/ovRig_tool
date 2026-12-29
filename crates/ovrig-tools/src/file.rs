@@ -1026,12 +1026,15 @@ impl File {
         if !matches!(self.desk, Desk::Open(_)) {
             return;
         }
-        self.sync_doc(ctx);
+        // A scene away with an edit has nothing new to say.
+        let landing = ctx.session.landing;
+        if !landing {
+            self.sync_doc(ctx);
+        }
         self.poll_stats();
         self.poll_listing();
         self.advance(ctx);
-        // A scene away with an edit has nothing new to say.
-        if !ctx.session.landing {
+        if !landing {
             if self.looked == 0 && !self.busy() {
                 let layers = ctx.scene.file_layers();
                 if !layers.is_empty() {

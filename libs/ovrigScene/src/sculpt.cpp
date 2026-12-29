@@ -1,4 +1,5 @@
 #include "sculpt.h"
+#include "ovrig/guard.h"
 
 #include "rigExecMath/pointStroke.h"
 #include "rigExecMath/sculptMirrorMap.h"
@@ -20,6 +21,8 @@
 #include <numeric>
 #include <type_traits>
 #include <utility>
+
+#define OVRIG_TELL(message) SceneFail(OVRIG_ERROR, message)
 
 using rigExec::RrVec3f;
 
@@ -785,13 +788,14 @@ extern "C" {
 
 void
 ovrig_sculpt_close(ovrig_sculpt_t *sculpt)
-{
+try {
     std::unique_ptr<ovrig_sculpt> owned(sculpt);
 }
+OVRIG_GUARD_VOID
 
 ovrig_status_t
 ovrig_sculpt_prepare(ovrig_sculpt_t *sculpt)
-{
+try {
     if (!sculpt) {
         return SceneFail(OVRIG_INVALID_ARGUMENT, "ovrig_sculpt_prepare: null");
     }
@@ -828,11 +832,12 @@ ovrig_sculpt_prepare(ovrig_sculpt_t *sculpt)
     sculpt->state.store(OVRIG_SCULPT_READY, std::memory_order_release);
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_sculpt_state(const ovrig_sculpt_t *sculpt,
                    ovrig_sculpt_state_t *out_state, ovrig_str_t *out_reason)
-{
+try {
     if (!sculpt || !out_state || !out_reason) {
         return SceneFail(OVRIG_INVALID_ARGUMENT, "ovrig_sculpt_state: null");
     }
@@ -844,10 +849,11 @@ ovrig_sculpt_state(const ovrig_sculpt_t *sculpt,
                       : ovrig_str_t{};
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_sculpt_info(const ovrig_sculpt_t *sculpt, ovrig_sculpt_info_t *out_info)
-{
+try {
     if (const ovrig_status_t s =
             NeedReady(sculpt, out_info, "ovrig_sculpt_info")) {
         return s;
@@ -883,11 +889,12 @@ ovrig_sculpt_info(const ovrig_sculpt_t *sculpt, ovrig_sculpt_info_t *out_info)
     }
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_sculpt_standing(const ovrig_sculpt_t *sculpt,
                       ovrig_standing_t **out_standing)
-{
+try {
     if (!sculpt || !out_standing) {
         return SceneFail(OVRIG_INVALID_ARGUMENT,
                          "ovrig_sculpt_standing: null");
@@ -899,10 +906,11 @@ ovrig_sculpt_standing(const ovrig_sculpt_t *sculpt,
     *out_standing = new ovrig_standing{sculpt->standing, nullptr};
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_sculpt_stands(const ovrig_sculpt_t *sculpt, bool *out_stands)
-{
+try {
     const char *const call = "ovrig_sculpt_stands";
     ovrig_sculpt_pose_t pose;
     if (!out_stands) {
@@ -917,19 +925,21 @@ ovrig_sculpt_stands(const ovrig_sculpt_t *sculpt, bool *out_stands)
                          std::string(call) + ": the layers are in use");
     }
     const ovrig::SculptPose &in = *sculpt->standing->pose;
-    *out_stands = in.sample->IsAt(in.pose);
+    *out_stands = in.sample->IsAt(in.pose) && in.sample->Prepared();
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 void
 ovrig_standing_close(ovrig_standing_t *standing)
-{
+try {
     delete standing;
 }
+OVRIG_GUARD_VOID
 
 ovrig_status_t
 ovrig_standing_find(ovrig_standing_t *standing)
-{
+try {
     if (!standing) {
         return SceneFail(OVRIG_INVALID_ARGUMENT, "ovrig_standing_find: null");
     }
@@ -964,6 +974,7 @@ ovrig_standing_find(ovrig_standing_t *standing)
     if (state == OVRIG_SCULPT_READY) {
         // Whether it stands still, ovrig_sculpt_scaled says.
         sample.Stand(found.pose->pose, &why);
+        sample.Prepare();
         return OVRIG_OK;
     }
     if (!sample.Stand(found.pose->pose, &why)) {
@@ -998,10 +1009,11 @@ ovrig_standing_find(ovrig_standing_t *standing)
     found.state.store(OVRIG_SCULPT_READY, std::memory_order_release);
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_sculpt_pose(const ovrig_sculpt_t *sculpt, ovrig_sculpt_pose_t *out_pose)
-{
+try {
     const char *const call = "ovrig_sculpt_pose";
     if (!sculpt || !out_pose) {
         return SceneFail(OVRIG_INVALID_ARGUMENT, std::string(call) + ": null");
@@ -1034,11 +1046,12 @@ ovrig_sculpt_pose(const ovrig_sculpt_t *sculpt, ovrig_sculpt_pose_t *out_pose)
     out_pose->seconds = measured.seconds;
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_sculpt_values(ovrig_sculpt_t *sculpt, const float **out_values,
                     uint32_t *out_count)
-{
+try {
     if (const ovrig_status_t s = NeedReady(sculpt, out_values && out_count,
                                            "ovrig_sculpt_values")) {
         return s;
@@ -1053,10 +1066,11 @@ ovrig_sculpt_values(ovrig_sculpt_t *sculpt, const float **out_values,
     }
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_sculpt_skin(const ovrig_sculpt_t *sculpt, ovrig_skin_rows_t *out_rows)
-{
+try {
     if (const ovrig_status_t s =
             NeedSkin(sculpt, out_rows, "ovrig_sculpt_skin")) {
         return s;
@@ -1066,11 +1080,12 @@ ovrig_sculpt_skin(const ovrig_sculpt_t *sculpt, ovrig_skin_rows_t *out_rows)
                  table.indices.data(), table.weights.data()};
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_sculpt_aim(ovrig_sculpt_t *sculpt, const uint32_t *influences,
                  uint32_t count)
-{
+try {
     const char *const call = "ovrig_sculpt_aim";
     if (const ovrig_status_t s = NeedSkin(sculpt, influences && count, call)) {
         return s;
@@ -1091,12 +1106,13 @@ ovrig_sculpt_aim(ovrig_sculpt_t *sculpt, const uint32_t *influences,
     }
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_sculpt_shares(ovrig_sculpt_t *sculpt, const uint32_t *points,
                     uint32_t count, const ovrig_skin_share_t **out_shares,
                     uint32_t *out_count)
-{
+try {
     if (const ovrig_status_t s =
             NeedSkin(sculpt, out_shares && out_count && (!count || points),
                      "ovrig_sculpt_shares")) {
@@ -1115,13 +1131,14 @@ ovrig_sculpt_shares(ovrig_sculpt_t *sculpt, const uint32_t *points,
                out_shares, out_count);
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_sculpt_neighbours(ovrig_sculpt_t *sculpt, const uint32_t *influences,
                         uint32_t count, float least,
                         const ovrig_skin_share_t **out_shares,
                         uint32_t *out_count)
-{
+try {
     const char *const call = "ovrig_sculpt_neighbours";
     if (const ovrig_status_t s = NeedSkin(
             sculpt, out_shares && out_count && influences && count, call)) {
@@ -1137,11 +1154,12 @@ ovrig_sculpt_neighbours(ovrig_sculpt_t *sculpt, const uint32_t *influences,
                out_shares, out_count);
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_sculpt_cast(const ovrig_sculpt_t *sculpt, const double origin[3],
                   const double direction[3], ovrig_sculpt_hit_t *out_hit)
-{
+try {
     if (const ovrig_status_t s =
             NeedReady(sculpt, origin && direction && out_hit,
                       "ovrig_sculpt_cast")) {
@@ -1170,13 +1188,14 @@ ovrig_sculpt_cast(const ovrig_sculpt_t *sculpt, const double origin[3],
     }
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_sculpt_reach(ovrig_sculpt_t *sculpt, const double position[3],
                    uint32_t face, double radius,
                    ovrig_brush_distance_t distance,
                    ovrig_sculpt_reach_t *out_reach)
-{
+try {
     if (const ovrig_status_t s = NeedReady(sculpt, position && out_reach,
                                            "ovrig_sculpt_reach")) {
         return s;
@@ -1271,11 +1290,12 @@ ovrig_sculpt_reach(ovrig_sculpt_t *sculpt, const double position[3],
                   uint32_t(sculpt->rim.size() / 6)};
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_sculpt_mirror(ovrig_sculpt_t *sculpt, uint32_t mirror,
                     ovrig_sculpt_mirror_t *out_mirror)
-{
+try {
     const char *const call = "ovrig_sculpt_mirror";
     if (const ovrig_status_t s = NeedReady(sculpt, out_mirror, call)) {
         return s;
@@ -1307,10 +1327,11 @@ ovrig_sculpt_mirror(ovrig_sculpt_t *sculpt, uint32_t mirror,
     }
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_sculpt_begin(ovrig_sculpt_t *sculpt, const ovrig_brush_t *brush)
-{
+try {
     const char *const call = "ovrig_sculpt_begin";
     if (const ovrig_status_t s = NeedReady(sculpt, brush, call)) {
         return s;
@@ -1471,11 +1492,12 @@ ovrig_sculpt_begin(ovrig_sculpt_t *sculpt, const ovrig_brush_t *brush)
     sculpt->normalise = overTable;
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_sculpt_dab(ovrig_sculpt_t *sculpt, const ovrig_brush_sample_t *samples,
                  uint32_t count, ovrig_sculpt_change_t *out_change)
-{
+try {
     if (const ovrig_status_t s = NeedStroke(
             sculpt, out_change && (!count || samples), "ovrig_sculpt_dab")) {
         return s;
@@ -1503,11 +1525,12 @@ ovrig_sculpt_dab(ovrig_sculpt_t *sculpt, const ovrig_brush_sample_t *samples,
             : sculpt->Tell(sculpt->weights.Dab(sculpt->samples.data(), count));
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_sculpt_end(ovrig_sculpt_t *sculpt, ovrig_stroke_t *out_stroke,
                  ovrig_sculpt_change_t *out_change)
-{
+try {
     if (const ovrig_status_t s =
             NeedStroke(sculpt, out_stroke, "ovrig_sculpt_end")) {
         return s;
@@ -1610,10 +1633,11 @@ ovrig_sculpt_end(ovrig_sculpt_t *sculpt, ovrig_stroke_t *out_stroke,
     }
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_sculpt_cancel(ovrig_sculpt_t *sculpt, ovrig_sculpt_change_t *out_change)
-{
+try {
     if (const ovrig_status_t s =
             NeedStroke(sculpt, out_change, "ovrig_sculpt_cancel")) {
         return s;
@@ -1622,12 +1646,13 @@ ovrig_sculpt_cancel(ovrig_sculpt_t *sculpt, ovrig_sculpt_change_t *out_change)
                                      : sculpt->Tell(sculpt->weights.Cancel());
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_sculpt_hold(ovrig_sculpt_t *sculpt, const uint32_t *points,
                   const double *values, uint32_t count,
                   ovrig_sculpt_change_t *out_change)
-{
+try {
     const char *const call = "ovrig_sculpt_hold";
     if (const ovrig_status_t s = NeedReady(
             sculpt, out_change && (!count || (points && values)), call)) {
@@ -1684,10 +1709,11 @@ ovrig_sculpt_hold(ovrig_sculpt_t *sculpt, const uint32_t *points,
     *out_change = sculpt->Answer();
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_sculpt_keep(ovrig_sculpt_t *sculpt)
-{
+try {
     if (const ovrig_status_t s =
             NeedReady(sculpt, true, "ovrig_sculpt_keep")) {
         return s;
@@ -1705,12 +1731,13 @@ ovrig_sculpt_keep(ovrig_sculpt_t *sculpt)
     sculpt->heldTo.clear();
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_sculpt_scaled(ovrig_sculpt_t *sculpt, float factor,
                     const uint32_t *points, uint32_t point_count,
                     ovrig_sculpt_change_t *out_change)
-{
+try {
     const char *const call = "ovrig_sculpt_scaled";
     if (const ovrig_status_t s = NeedReady(
             sculpt, out_change && (points || !point_count), call)) {
@@ -1782,5 +1809,6 @@ ovrig_sculpt_scaled(ovrig_sculpt_t *sculpt, float factor,
     *out_change = sculpt->Answer();
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 } // extern "C"

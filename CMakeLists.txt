@@ -99,7 +99,8 @@ function(ovrig_library name)
     add_library(${name} SHARED ${ARGN})
     target_include_directories(${name}
         PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/libs/${name}/include>
-        PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/libs/${name}/src)
+        PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/libs/${name}/src
+                ${CMAKE_CURRENT_SOURCE_DIR}/libs/ovrigAbi/guard)
     target_link_libraries(${name} PUBLIC ovrigAbi)
     target_compile_definitions(${name} PRIVATE OVRIG_BUILDING_LIBRARY)
     set_target_properties(${name} PROPERTIES
@@ -441,6 +442,12 @@ if (OVRIG_BUILD_TESTS)
     target_include_directories(testOvrigValueBytes PRIVATE libs/ovrigRender/include)
     target_link_libraries(testOvrigValueBytes PRIVATE ovrigAbi)
     add_test(NAME testOvrigValueBytes COMMAND testOvrigValueBytes)
+
+    # What keeps an exception inside an export or a thread.
+    add_executable(testOvrigGuard libs/tests/testOvrigGuard.cpp)
+    target_include_directories(testOvrigGuard PRIVATE libs/ovrigAbi/guard)
+    target_link_libraries(testOvrigGuard PRIVATE ovrigAbi)
+    add_test(NAME testOvrigGuard COMMAND testOvrigGuard)
 
     # Windows finds a DLL beside the executable, so the tests sit with the
     # libraries.

@@ -521,12 +521,12 @@ fn prim_name(path: &str) -> &str {
 pub enum Submitted {
     /// The form stays open, on the same field or the next.
     Open,
-    /// The arc was added, with the undo label.
+    /// The arc is on its way to the scene, with its undo label.
     Added(String),
 }
 
-/// Accepts the field being typed: on to the next, or the arc is added to
-/// the edit target as one undo step.
+/// Accepts the field being typed: on to the next, or the arc is left for the
+/// scene to add to the edit target as one undo step.
 pub fn submit(form: &mut Form, scene: &mut dyn Scene, session: &mut Session) -> Submitted {
     if let Some(why) = form.problem() {
         form.note = Some(why);
@@ -579,23 +579,19 @@ pub fn submit(form: &mut Form, scene: &mut dyn Scene, session: &mut Session) -> 
         }
     };
     let label = format!("Add {} to {}", arc.kind.noun(), prim_name(&form.path));
-    let applied = scene.apply(&Transaction {
-        label: label.clone(),
-        commands: vec![Command::AddArc {
-            prim: form.prim,
-            arc,
-        }],
-    });
-    match applied {
-        Ok(()) => {
-            session.history.record(label.clone());
-            Submitted::Added(label)
-        }
-        Err(error) => {
-            form.note = Some(error.message);
-            Submitted::Open
-        }
-    }
+    let commands = vec![Command::AddArc {
+        prim: form.prim,
+        arc,
+    }];
+    session.refused = None;
+    session.commit(
+        Transaction {
+            label: label.clone(),
+            commands,
+        },
+        false,
+    );
+    Submitted::Added(label)
 }
 
 /// The tool. The lead selection's arcs are read every frame the panel
@@ -607,9 +603,26 @@ struct CompositionArcs {
     form: Option<Form>,
     /// The panel was closed.
     hidden: bool,
+    /// The form of an arc on its way, with its undo label: it opens again if
+    /// the scene will not add the arc.
+    sent: Option<(Form, String)>,
 }
 
 impl CompositionArcs {
+    /// What became of the arc on its way.
+    fn hear(&mut self, session: &mut Session) {
+        if session.unsettled() {
+            return;
+        }
+        let Some((mut form, label)) = self.sent.take() else {
+            return;
+        };
+        if let Some((_, why)) = session.refused.take_if(|(refused, _)| *refused == label) {
+            form.note = Some(why);
+            self.form.get_or_insert(form);
+        }
+    }
+
     fn refresh(&mut self, scene: &mut dyn Scene, session: &Session) {
         self.prim = session.selection.lead();
         self.arcs = match self.prim {
@@ -663,8 +676,8 @@ impl CompositionArcs {
         let Some(form) = self.form.as_mut() else {
             return;
         };
-        if let Submitted::Added(_) = submit(form, ctx.scene, ctx.session) {
-            self.form = None;
+        if let Submitted::Added(label) = submit(form, ctx.scene, ctx.session) {
+            self.sent = self.form.take().map(|form| (form, label));
             self.refresh(ctx.scene, ctx.session);
         }
     }
@@ -849,6 +862,7 @@ impl Tool for CompositionArcs {
             self.form = None;
             return Ok(());
         }
+        self.hear(ctx.session);
         self.refresh(ctx.scene, ctx.session);
         let pane = viewport.rect;
         let mut list = std::mem::take(&mut viewport.editor_overlay);
@@ -936,9 +950,14 @@ mod tests {
         )
     }
 
+    /// Types a line, and lands what it left for the scene.
     fn typed(tool: &mut Box<dyn Tool>, ctx: &mut ToolContext<'_>, text: &str) {
         tool.on_text(ctx, &TextInput::Insert(text.into())).unwrap();
         tool.on_text(ctx, &TextInput::Submit).unwrap();
+        let _ = ovrig_scene::land_here(ctx.scene, ctx.session);
+        let renderer = Box::new(ovrig_render::NullRenderer::new(800, 600));
+        tool.draw(ctx, &mut Viewport::new(renderer, 800, 600))
+            .unwrap();
     }
 
     fn arc(layer: usize, name: &str, kind: ArcKind, target: &str) -> CompositionArc {
@@ -1057,6 +1076,39 @@ mod tests {
     }
 
     #[test]
+    fn a_form_whose_arc_the_scene_refuses_opens_again_as_it_was() {
+        let (mut scene, mut session, _) = hand();
+        let mut tool = tool();
+        let view = view();
+        let mut ctx = ToolContext {
+            session: &mut session,
+            scene: &mut scene,
+            view: &view,
+        };
+        let show = |tool: &mut Box<dyn Tool>, ctx: &mut ToolContext<'_>| {
+            let renderer = Box::new(ovrig_render::NullRenderer::new(800, 600));
+            tool.draw(ctx, &mut Viewport::new(renderer, 800, 600))
+                .unwrap();
+        };
+        tool.on_command(&mut ctx, "composition_arcs.add.2").unwrap();
+        let class = TextInput::Insert("/Rig/_class_Arm".into());
+        tool.on_text(&mut ctx, &class).unwrap();
+        tool.on_text(&mut ctx, &TextInput::Submit).unwrap();
+        assert_eq!(ctx.session.outbox.len(), 1, "nothing is written here");
+        show(&mut tool, &mut ctx);
+        assert!(!tool.wants_text(), "closed while it is on its way");
+        let sent = ctx.session.outbox.remove(0);
+        let label = &sent.transaction.label;
+        ctx.session
+            .turned_down(&sent.step, label, "the layer is locked");
+        show(&mut tool, &mut ctx);
+        assert!(tool.wants_text() && ctx.session.refused.is_none());
+        // Its text is there still, to be sent again.
+        tool.on_text(&mut ctx, &TextInput::Submit).unwrap();
+        assert_eq!(ctx.session.outbox[0].transaction, sent.transaction);
+    }
+
+    #[test]
     fn the_form_steps_through_a_reference_and_warns_once_about_a_missing_asset() {
         let (mut scene, mut session, _) = hand();
         let body = scene.path_id("/Model/Body").unwrap();
@@ -1086,6 +1138,7 @@ mod tests {
             submit(&mut form, &mut scene, &mut session),
             Submitted::Added("Add reference to Body".into())
         );
+        ovrig_scene::land_here(&mut scene, &mut session).unwrap();
         let added = scene
             .arcs(body)
             .into_iter()
@@ -1122,6 +1175,7 @@ mod tests {
             .on_gesture(&mut ctx, &tap(centre(layout.next)))
             .unwrap());
         assert!(!tool.wants_text());
+        ovrig_scene::land_here(ctx.scene, ctx.session).unwrap();
         let set = ctx
             .scene
             .arcs(hand)

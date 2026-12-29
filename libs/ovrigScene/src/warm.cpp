@@ -1,4 +1,5 @@
 #include "warm.h"
+#include "ovrig/guard.h"
 
 #include "rigExec/api/bakedProgram.h"
 #include "rigExec/api/cancellation.h"
@@ -124,23 +125,26 @@ Run(Worker *worker, const std::atomic<bool> *stop)
         }
         idle = 0;
         if (!job->cancel.IsCanceled()) {
-            if (lanes.size() <= job->rig) {
-                lanes.resize(job->rig + 1);
-            }
-            Lane &lane = lanes[job->rig];
-            if (!lane.workspace || lane.snapshot != job->frozen ||
-                lane.programDigest != job->context.programDigest) {
-                lane.workspace.reset();
-                lane.snapshot = job->frozen;
-                lane.programDigest = job->context.programDigest;
-                lane.workspace =
-                    rigExec::RigExecCreateFrozenWorkspace(job->frozen);
-            }
-            rigExec::RigExecFrozenEvalContext context = job->context;
-            context.workspace = lane.workspace.get();
-            job->result =
-                rigExec::RigExecShareFrame(rigExec::RigExecEvaluateFrozen(
-                    context, *job->inputs, runner, job->cancel));
+            // Without a result the frame is evaluated when it is asked for.
+            Contained("warming a frame", [&] {
+                if (lanes.size() <= job->rig) {
+                    lanes.resize(job->rig + 1);
+                }
+                Lane &lane = lanes[job->rig];
+                if (!lane.workspace || lane.snapshot != job->frozen ||
+                    lane.programDigest != job->context.programDigest) {
+                    lane.workspace.reset();
+                    lane.snapshot = job->frozen;
+                    lane.programDigest = job->context.programDigest;
+                    lane.workspace =
+                        rigExec::RigExecCreateFrozenWorkspace(job->frozen);
+                }
+                rigExec::RigExecFrozenEvalContext context = job->context;
+                context.workspace = lane.workspace.get();
+                job->result =
+                    rigExec::RigExecShareFrame(rigExec::RigExecEvaluateFrozen(
+                        context, *job->inputs, runner, job->cancel));
+            });
         }
         // The owner collects before it hands this worker more than the
         // ring holds, so there is room.
@@ -433,7 +437,8 @@ Warmer::Warmer() : _impl(std::make_unique<Impl>())
     _impl->cacheBytes = CacheBytes();
     for (size_t w = 0; w < _impl->workerCount; ++w) {
         _impl->workers[w].thread =
-            std::thread(Run, &_impl->workers[w], &_impl->stop);
+            Thread("warming", [worker = &_impl->workers[w],
+                               stop = &_impl->stop] { Run(worker, stop); });
     }
 }
 

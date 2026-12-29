@@ -3,6 +3,7 @@
 
 #include "pxr/base/tf/stringUtils.h"
 #include "pxr/base/tf/token.h"
+#include "pxr/usd/usd/attribute.h"
 #include "pxr/usd/usd/primRange.h"
 #include "pxr/usd/usd/relationship.h"
 
@@ -132,6 +133,84 @@ StageIndex::Changed(const UsdStageRefPtr &stage, const SdfPath &path,
     Walk(stage, path);
     below(tell);
     return parts;
+}
+
+namespace {
+
+const TfToken kInterpolator("RigExecPoseInterpolator");
+const TfToken kBlendInput("RigExecBlendInput");
+const TfToken kWeight("inputs:weight");
+
+} // namespace
+
+void
+PoseIndex::Read(const UsdStageRefPtr &stage)
+{
+    if (_read) {
+        return;
+    }
+    _interpolators.clear();
+    _driven.clear();
+    _known.clear();
+    for (const UsdPrim &prim : stage->Traverse()) {
+        const TfToken &type = prim.GetTypeName();
+        if (type == kInterpolator) {
+            _interpolators.push_back(prim.GetPath());
+        } else if (type == kBlendInput) {
+            SdfPathVector sources;
+            if (const UsdAttribute weight = prim.GetAttribute(kWeight)) {
+                weight.GetConnections(&sources);
+            }
+            for (const SdfPath &source : sources) {
+                _driven.emplace(source.GetPrimPath(), prim.GetPath());
+            }
+        } else {
+            continue;
+        }
+        _known.insert(prim.GetPath());
+    }
+    _read = true;
+}
+
+const SdfPathVector &
+PoseIndex::Interpolators(const UsdStageRefPtr &stage)
+{
+    Read(stage);
+    return _interpolators;
+}
+
+const std::map<SdfPath, SdfPath> &
+PoseIndex::Driven(const UsdStageRefPtr &stage)
+{
+    Read(stage);
+    return _driven;
+}
+
+void
+PoseIndex::Changed(const UsdStageRefPtr &stage, const SdfPath &path)
+{
+    if (!_read) {
+        return;
+    }
+    if (path.IsPropertyPath()) {
+        _read = path.GetNameToken() != kWeight ||
+                !_known.count(path.GetPrimPath());
+        return;
+    }
+    const auto was = _known.lower_bound(path);
+    if (was != _known.end() && was->HasPrefix(path)) {
+        _read = false;
+        return;
+    }
+    if (const UsdPrim root = stage->GetPrimAtPath(path)) {
+        for (const UsdPrim &prim : UsdPrimRange(root)) {
+            const TfToken &type = prim.GetTypeName();
+            if (type == kInterpolator || type == kBlendInput) {
+                _read = false;
+                return;
+            }
+        }
+    }
 }
 
 } // namespace ovrig

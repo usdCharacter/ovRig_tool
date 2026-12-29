@@ -42,6 +42,14 @@ together through the shared plain types in `ovrig/abi.h`.
 the Rust crate graph below and where `unsafe` may appear, all from
 `layers.json`.
 
+An exception that leaves an export or a thread ends the application, with the
+work that was not saved. So every export is a `try` block that ends in
+`OVRIG_GUARD` (`libs/ovrigAbi/guard/ovrig/guard.h`, private to the C++ side):
+the call returns `OVRIG_ERROR` and the library's `last_error` says what was
+thrown. Threads begin with `ovrig::Thread`, and callbacks from an SDK run in
+`ovrig::Contained`. `check_layers.py` lists every export without a guard and
+every bare `std::thread`; SDK callbacks it cannot tell apart.
+
 ### C++ libraries (`libs/`)
 
 | Library | Public header | Owns | Links |
@@ -456,9 +464,13 @@ brush has a mesh in hand (`Tool::brushes`) for playback only.
 
 ### Compiles
 
-A rig is compiled again when a shape is made, copied, removed, turned on or off
-or combined, when a weight's nodes change, when that is undone, and the first
-time a deformer is turned off. That takes seconds on a character, so the scene does not stay away for it.
+A shape made, copied, removed, turned on or off, any of that undone, and a
+deformer switched do not compile a rig: the engine patches the program it has
+(`TakeUpEdits`), and the commit comes back with its pose. A rig is compiled
+again when shapes are combined, when a pose is made with its drive, when a
+weight's nodes change, when such an edit is undone, and for any edit on a mesh
+of under some 2,000 points, where a compile is as quick. That takes seconds on
+a character, so the scene does not stay away for it.
 `ovrig_scene::land` only writes (`Scene::evaluate_later`), and `Scene::settle`
 then begins one compile of all it wrote on a thread of the scene's own. The
 scene is back when the lists are read, and usable while the rig compiles
@@ -490,9 +502,8 @@ rig that is being compiled, say so by `Tool::not_yet`.
 
 Still made on the thread that draws, because what follows needs the result at
 once: picking a control of the half of a limb that is not in charge (the drag
-that begins there has to find the limb switched, `ikfk::present`), naming a new
-node in the graph, the form that adds a composition arc, and the graph
-editor's menu commands and typed values. Its drags are not.
+that begins there has to find the limb switched, `ikfk::present`), and choosing
+the edit target, which writes nothing.
 
 On the biped, on two cores of a cloud machine and leaving out the time to put
 the picture on screen, a frame of a gizmo drag takes 21 ms, some 12 of them

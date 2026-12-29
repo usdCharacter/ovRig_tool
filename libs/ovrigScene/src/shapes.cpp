@@ -1,5 +1,6 @@
 // Sculpting blend shapes in a pose -- see shapes.h.
 #include "shapes.h"
+#include "ovrig/guard.h"
 
 #include "pxr/base/gf/range3d.h"
 #include "pxr/base/tf/token.h"
@@ -143,7 +144,8 @@ WarmingBeside::WarmingBeside(std::shared_ptr<RigSession> rig)
         return;
     }
     try {
-        _thread = std::thread([rig = std::move(rig)] { rig->WarmHeld(); });
+        _thread = Thread("the shape in hand",
+                         [rig = std::move(rig)] { rig->WarmHeld(); });
     } catch (const std::system_error &) {
         // Without a thread it is done when a shape asks.
     }
@@ -236,6 +238,26 @@ PosedSample::Refine(const rigExec::RigExecPointOffsets &moves)
     rigExec::RigExecPosedRefineOptions options;
     options.tolerance = float(1e-5 * box.GetSize().GetLength());
     return _shape->Refine(moves, options);
+}
+
+bool
+PosedSample::Prepared() const
+{
+    return !_measured.ok || _shape->IsScaledPrepared();
+}
+
+void
+PosedSample::Prepare()
+{
+    const LayerLock lock;
+    const Private here;
+    try {
+        if (_measured.ok) {
+            _shape->PrepareScaled();
+        }
+    } catch (const std::exception &) {
+        // Scaled says why.
+    }
 }
 
 bool

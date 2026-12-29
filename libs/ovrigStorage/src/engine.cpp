@@ -4,6 +4,7 @@
 // lock-free intake stack, SDK callbacks on the runtime's worker threads
 // fill in results, and one atomic store publishes them to the owner.
 #include "engine.h"
+#include "ovrig/guard.h"
 
 #include "address.h"
 
@@ -624,18 +625,34 @@ ReadWhole(const std::string &path, std::vector<uint8_t> *out)
 
 // ---- SDK callbacks (runtime worker threads) ----------------------------
 
+// The work of a callback, which fails the request if it throws, and its end.
+template <class Fn>
+void
+Answer(Request *request, Fn &&work)
+{
+    const char *const where = "a storage answer";
+    if (!ovrig::Contained(where, work)) {
+        ovrig::Contained(where, [&] {
+            Fail(request, OVRIG_ERROR, OVRIG_STORAGE_LOCAL_IO,
+                 "the answer could not be read");
+        });
+    }
+    EndCallback(request);
+}
+
 void
 OnRootInfo(OvStorage_Status status, OvStorage_RootInfo *root,
            const OvStorage_Error *, void *user)
 {
     Request *request = static_cast<Request *>(user);
-    // The operation itself succeeded; without an answer here the object is
-    // reported read-only.
-    request->info.writable = status == OvStorage_Status_Ok && root &&
-                             root->capabilities.supports_write;
-    ovstorage_root_info_destroy(root);
-    Publish(request);
-    EndCallback(request);
+    Answer(request, [&] {
+        // The operation itself succeeded; without an answer here the object is
+        // reported read-only.
+        request->info.writable = status == OvStorage_Status_Ok && root &&
+                                 root->capabilities.supports_write;
+        ovstorage_root_info_destroy(root);
+        Publish(request);
+    });
 }
 
 void
@@ -654,17 +671,19 @@ OnStat(OvStorage_Status status, OvStorage_Info *info,
        const OvStorage_Error *error, void *user)
 {
     Request *request = static_cast<Request *>(user);
-    if (status == OvStorage_Status_Ok) {
-        NoteAnswered(request);
-        FinishInfo(request, FillInfo(&request->info, info, request->address));
-    } else if (status == OvStorage_Status_NotFound) {
-        request->info.address = request->address;
-        FinishInfo(request, false);
-    } else {
-        FailWith(request, status, error);
-    }
-    ovstorage_info_destroy(info);
-    EndCallback(request);
+    Answer(request, [&] {
+        if (status == OvStorage_Status_Ok) {
+            NoteAnswered(request);
+            FinishInfo(request,
+                       FillInfo(&request->info, info, request->address));
+        } else if (status == OvStorage_Status_NotFound) {
+            request->info.address = request->address;
+            FinishInfo(request, false);
+        } else {
+            FailWith(request, status, error);
+        }
+        ovstorage_info_destroy(info);
+    });
 }
 
 void
@@ -672,54 +691,57 @@ OnList(OvStorage_Status status, OvStorage_List *list,
        const OvStorage_Error *error, void *user)
 {
     Request *request = static_cast<Request *>(user);
-    bool more = false;
-    if (status == OvStorage_Status_Ok && list) {
-        NoteAnswered(request);
-        for (size_t i = 0; i < list->len; ++i) {
-            const OvStorage_Info &item = list->items[i];
-            EntryResult entry;
-            entry.address = item.address ? item.address : "";
-            entry.name = NameOf(entry.address);
-            entry.isDirectory = item.kind != OvStorage_ObjectKind_File;
-            if (SchemeOf(entry.address) == "hf") {
-                // The Hub names a directory without the slash and spells a
-                // pinned child's revision its own way.
-                const size_t end =
-                    std::min(entry.address.find('?'), entry.address.size());
-                if (entry.isDirectory && end && entry.address[end - 1] != '/') {
-                    entry.address.insert(end, 1, '/');
+    Answer(request, [&] {
+        bool more = false;
+        if (status == OvStorage_Status_Ok && list) {
+            NoteAnswered(request);
+            for (size_t i = 0; i < list->len; ++i) {
+                const OvStorage_Info &item = list->items[i];
+                EntryResult entry;
+                entry.address = item.address ? item.address : "";
+                entry.name = NameOf(entry.address);
+                entry.isDirectory = item.kind != OvStorage_ObjectKind_File;
+                if (SchemeOf(entry.address) == "hf") {
+                    // The Hub names a directory without the slash and spells a
+                    // pinned child's revision its own way.
+                    const size_t end =
+                        std::min(entry.address.find('?'), entry.address.size());
+                    if (entry.isDirectory && end &&
+                        entry.address[end - 1] != '/') {
+                        entry.address.insert(end, 1, '/');
+                    }
+                    std::string normalized;
+                    if (NormalizeAddress(entry.address, std::string_view(),
+                                         HostPathStyle(), &normalized,
+                                         nullptr) == OVRIG_OK) {
+                        entry.address = std::move(normalized);
+                    }
                 }
-                std::string normalized;
-                if (NormalizeAddress(entry.address, std::string_view(),
-                                     HostPathStyle(), &normalized,
-                                     nullptr) == OVRIG_OK) {
-                    entry.address = std::move(normalized);
-                }
+                entry.hasSize = item.has_size && !entry.isDirectory;
+                entry.size = entry.hasSize ? item.size : 0;
+                entry.hasModified = item.has_mtime_unix_nanos;
+                entry.modified = item.mtime_unix_nanos;
+                request->entries.push_back(std::move(entry));
             }
-            entry.hasSize = item.has_size && !entry.isDirectory;
-            entry.size = entry.hasSize ? item.size : 0;
-            entry.hasModified = item.has_mtime_unix_nanos;
-            entry.modified = item.mtime_unix_nanos;
-            request->entries.push_back(std::move(entry));
+            if (list->next_page_token && *list->next_page_token) {
+                request->pageToken = list->next_page_token;
+                more = true;
+            }
         }
-        if (list->next_page_token && *list->next_page_token) {
-            request->pageToken = list->next_page_token;
-            more = true;
+        ovstorage_list_destroy(list);
+        if (more) {
+            ContinueWith(request, Next::ListPage);
+        } else if (status == OvStorage_Status_Ok ||
+                   (status == OvStorage_Status_PermissionDenied &&
+                    SchemeOf(request->address) == "file" &&
+                    ListNatively(request))) {
+            std::sort(request->entries.begin(), request->entries.end(),
+                      EntryLess);
+            Publish(request);
+        } else {
+            FailWith(request, status, error);
         }
-    }
-    ovstorage_list_destroy(list);
-    if (more) {
-        ContinueWith(request, Next::ListPage);
-    } else if (status == OvStorage_Status_Ok ||
-               (status == OvStorage_Status_PermissionDenied &&
-                SchemeOf(request->address) == "file" &&
-                ListNatively(request))) {
-        std::sort(request->entries.begin(), request->entries.end(), EntryLess);
-        Publish(request);
-    } else {
-        FailWith(request, status, error);
-    }
-    EndCallback(request);
+    });
 }
 
 void
@@ -727,28 +749,29 @@ OnLocal(OvStorage_Status status, OvStorage_LocalDelegate *delegate,
         const OvStorage_Error *error, void *user)
 {
     Request *request = static_cast<Request *>(user);
-    if (status != OvStorage_Status_Ok || !delegate) {
-        ovstorage_local_delegate_destroy(delegate);
-        FailWith(request, status, error);
-        EndCallback(request);
-        return;
-    }
-    NoteAnswered(request);
-    const char *path = ovstorage_local_delegate_path(delegate);
-    request->localPath = path ? path : "";
+    Answer(request, [&] {
+        if (status != OvStorage_Status_Ok || !delegate) {
+            ovstorage_local_delegate_destroy(delegate);
+            FailWith(request, status, error);
+            return;
+        }
+        NoteAnswered(request);
+        const char *path = ovstorage_local_delegate_path(delegate);
+        request->localPath = path ? path : "";
 #if defined(_WIN32)
-    std::replace(request->localPath.begin(), request->localPath.end(), '/',
-                 '\\');
+        std::replace(request->localPath.begin(), request->localPath.end(), '/',
+                     '\\');
 #endif
-    const bool writableKnown =
-        FillInfo(&request->info, ovstorage_local_delegate_info(delegate),
-                 request->address);
-    request->delegate.store(delegate);
-    if (request->detached.load()) {
-        ovstorage_local_delegate_destroy(request->delegate.exchange(nullptr));
-    }
-    FinishInfo(request, writableKnown);
-    EndCallback(request);
+        const bool writableKnown =
+            FillInfo(&request->info, ovstorage_local_delegate_info(delegate),
+                     request->address);
+        request->delegate.store(delegate);
+        if (request->detached.load()) {
+            ovstorage_local_delegate_destroy(
+                request->delegate.exchange(nullptr));
+        }
+        FinishInfo(request, writableKnown);
+    });
 }
 
 void
@@ -756,16 +779,17 @@ OnWrite(OvStorage_Status status, OvStorage_Info *info,
         const OvStorage_Error *error, void *user)
 {
     Request *request = static_cast<Request *>(user);
-    if (status == OvStorage_Status_Ok) {
-        FillInfo(&request->info, info, request->address);
-        request->info.writable = true;
-        request->hasInfo = true;
-        Publish(request);
-    } else {
-        FailWith(request, status, error);
-    }
-    ovstorage_info_destroy(info);
-    EndCallback(request);
+    Answer(request, [&] {
+        if (status == OvStorage_Status_Ok) {
+            FillInfo(&request->info, info, request->address);
+            request->info.writable = true;
+            request->hasInfo = true;
+            Publish(request);
+        } else {
+            FailWith(request, status, error);
+        }
+        ovstorage_info_destroy(info);
+    });
 }
 
 void
@@ -773,41 +797,42 @@ OnRoots(OvStorage_Status status, OvStorage_RootInfoList *list,
         const OvStorage_Error *error, void *user)
 {
     Request *request = static_cast<Request *>(user);
-    if (status == OvStorage_Status_Ok && list) {
-        for (size_t i = 0; i < list->len; ++i) {
-            const OvStorage_RootInfo &item = list->items[i];
-            RootResult root;
-            root.address = item.root ? item.root : "";
-            root.backend = item.layer_kind ? item.layer_kind : "";
-            root.local = root.backend == "file";
-            root.writable = item.capabilities.supports_write;
-            root.listable = item.capabilities.supports_list;
-            root.hidden =
-                !item.visible ||
-                item.visibility != OvStorage_AddressVisibility_Visible;
-            root.name = item.display_name && *item.display_name
-                            ? item.display_name
-                            : RootName(root.address);
-            if (std::find(request->unanswered.begin(),
-                          request->unanswered.end(),
-                          root.address) != request->unanswered.end()) {
-                root.hidden = true;
+    Answer(request, [&] {
+        if (status == OvStorage_Status_Ok && list) {
+            for (size_t i = 0; i < list->len; ++i) {
+                const OvStorage_RootInfo &item = list->items[i];
+                RootResult root;
+                root.address = item.root ? item.root : "";
+                root.backend = item.layer_kind ? item.layer_kind : "";
+                root.local = root.backend == "file";
+                root.writable = item.capabilities.supports_write;
+                root.listable = item.capabilities.supports_list;
+                root.hidden =
+                    !item.visible ||
+                    item.visibility != OvStorage_AddressVisibility_Visible;
+                root.name = item.display_name && *item.display_name
+                                ? item.display_name
+                                : RootName(root.address);
+                if (std::find(request->unanswered.begin(),
+                              request->unanswered.end(),
+                              root.address) != request->unanswered.end()) {
+                    root.hidden = true;
+                }
+                request->roots.push_back(std::move(root));
             }
-            request->roots.push_back(std::move(root));
+            std::sort(request->roots.begin(), request->roots.end(),
+                      [](const RootResult &a, const RootResult &b) {
+                          if (a.local != b.local) {
+                              return a.local;
+                          }
+                          return a.address < b.address;
+                      });
+            Publish(request);
+        } else {
+            FailWith(request, status, error);
         }
-        std::sort(request->roots.begin(), request->roots.end(),
-                  [](const RootResult &a, const RootResult &b) {
-                      if (a.local != b.local) {
-                          return a.local;
-                      }
-                      return a.address < b.address;
-                  });
-        Publish(request);
-    } else {
-        FailWith(request, status, error);
-    }
-    ovstorage_root_info_list_destroy(list);
-    EndCallback(request);
+        ovstorage_root_info_list_destroy(list);
+    });
 }
 
 void
@@ -816,25 +841,27 @@ OnRootAdded(OvStorage_Status status, OvStorage_Connection *connection,
 {
     RootState *root = static_cast<RootState *>(user);
     Core *core = root->core;
-    const char *name = error ? ovstorage_error_code_name(error) : nullptr;
-    // Another connection already serving the root is what was wanted.
-    root->ok = status == OvStorage_Status_Ok ||
-               (name && std::strcmp(name, "RouteConflict") == 0);
-    root->addedId.clear();
-    root->awaitingAuth = false;
-    if (!root->ok) {
-        const Failure failure = FailureOf(status, error);
-        root->status = failure.status;
-        root->detail = failure.detail;
-        root->message = MessageOf(status, error);
-    } else if (status == OvStorage_Status_Ok && connection) {
-        root->addedId = connection->id ? connection->id : "";
-        root->awaitingAuth =
-            connection->auth_state_kind ==
-                OvStorage_ConnectionAuthStateKind_AwaitingAuth ||
-            connection->auth_state_kind ==
-                OvStorage_ConnectionAuthStateKind_AuthFailed;
-    }
+    ovrig::Contained("a storage answer", [&] {
+        const char *name = error ? ovstorage_error_code_name(error) : nullptr;
+        // Another connection already serving the root is what was wanted.
+        root->ok = status == OvStorage_Status_Ok ||
+                   (name && std::strcmp(name, "RouteConflict") == 0);
+        root->addedId.clear();
+        root->awaitingAuth = false;
+        if (!root->ok) {
+            const Failure failure = FailureOf(status, error);
+            root->status = failure.status;
+            root->detail = failure.detail;
+            root->message = MessageOf(status, error);
+        } else if (status == OvStorage_Status_Ok && connection) {
+            root->addedId = connection->id ? connection->id : "";
+            root->awaitingAuth =
+                connection->auth_state_kind ==
+                    OvStorage_ConnectionAuthStateKind_AwaitingAuth ||
+                connection->auth_state_kind ==
+                    OvStorage_ConnectionAuthStateKind_AuthFailed;
+        }
+    });
     ovstorage_connection_destroy(connection);
     // After a shutdown the dispatcher has already failed the waiters.
     if (core->intake.Push(root)) {
@@ -861,16 +888,17 @@ OnRootRemoved(OvStorage_Status, const OvStorage_Error *, void *user)
 void
 ReadForPut(Request *request)
 {
-    if (request->cancelRequested.load()) {
-        Fail(request, OVRIG_ERROR, OVRIG_STORAGE_CANCELLED,
-             "cancelled before the write");
-    } else if (!ReadWhole(request->putPath, &request->putBytes)) {
-        Fail(request, OVRIG_ERROR, OVRIG_STORAGE_LOCAL_IO,
-             "cannot read " + request->putPath);
-    } else {
-        ContinueWith(request, Next::PutWrite);
-    }
-    EndCallback(request);
+    Answer(request, [&] {
+        if (request->cancelRequested.load()) {
+            Fail(request, OVRIG_ERROR, OVRIG_STORAGE_CANCELLED,
+                 "cancelled before the write");
+        } else if (!ReadWhole(request->putPath, &request->putBytes)) {
+            Fail(request, OVRIG_ERROR, OVRIG_STORAGE_LOCAL_IO,
+                 "cannot read " + request->putPath);
+        } else {
+            ContinueWith(request, Next::PutWrite);
+        }
+    });
 }
 
 // ---- The dispatcher ----------------------------------------------------
@@ -885,7 +913,13 @@ Issue(Core *core, Request *request)
     if (request->op == Op::Put && request->next == Next::None) {
         // A save can be large: its file is read off the dispatcher, so
         // the requests behind it are not held up.
-        std::thread(ReadForPut, request).detach();
+        try {
+            ovrig::Thread("a save", [request] {
+                ReadForPut(request);
+            }).detach();
+        } catch (const std::system_error &) {
+            ReadForPut(request); // without a thread for it, here
+        }
         return;
     }
     const char *address = request->address.c_str();
@@ -1288,7 +1322,8 @@ Run(Core *core)
     for (;;) {
         core->wake.Wait();
         const bool stop = core->shutdown.load();
-        Process(core, core->intake.Take(stop), stop);
+        ovrig::Contained("the storage thread",
+                         [&] { Process(core, core->intake.Take(stop), stop); });
         if (stop) {
             break;
         }
@@ -1578,7 +1613,7 @@ CreateCore(const Options &options, Core **out, std::string *error)
                                                         : OVRIG_ERROR;
     }
     Core *raw = core.release();
-    raw->thread = std::thread(Run, raw);
+    raw->thread = ovrig::Thread("the storage thread", [raw] { Run(raw); });
     *out = raw;
     return OVRIG_OK;
 }

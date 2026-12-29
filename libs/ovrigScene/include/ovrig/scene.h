@@ -176,8 +176,9 @@ OVRIG_API ovrig_status_t ovrig_scene_prepare_warm(ovrig_scene_t *scene);
 /* Edits of what a rig is compiled from, without anybody waiting for the
  * compile, which takes seconds on a character. From ovrig_scene_evaluate_later
  * on, commits, undos and redos only write to the stage. ovrig_scene_compile
- * then has the rigs evaluated with all of them at once: right there, or on a
- * thread of its own (out_started) if one has to be compiled.
+ * then has the rigs evaluated with all of them at once: right there, where each
+ * takes them up by a patch of its program, or on a thread of its own
+ * (out_started) if one has to be compiled.
  *
  * While that thread runs the scene may be used, by one thread as ever, and no
  * call but these waits for it: a commit, undo, redo or anything else that
@@ -2329,8 +2330,8 @@ typedef struct ovrig_standing ovrig_standing_t;
 OVRIG_API ovrig_status_t ovrig_sculpt_standing(const ovrig_sculpt_t *sculpt,
                                                ovrig_standing_t **out_standing);
 OVRIG_API ovrig_status_t ovrig_standing_find(ovrig_standing_t *standing);
-/* Whether what was found is of the stage as it is, for ovrig_sculpt_scaled.
- * Where it is not, ovrig_standing_find measures it anew, for that alone.
+/* Whether what was found is of the stage as it is and all is ready for
+ * ovrig_sculpt_scaled. Where it is not, ovrig_standing_find sees to it.
  * OVRIG_PENDING until it is found, and while the layers are in use. */
 OVRIG_API ovrig_status_t ovrig_sculpt_stands(const ovrig_sculpt_t *sculpt,
                                              bool *out_stands);
@@ -2647,8 +2648,9 @@ OVRIG_API ovrig_status_t ovrig_sculpt_hold(ovrig_sculpt_t *sculpt,
 OVRIG_API ovrig_status_t ovrig_sculpt_keep(ovrig_sculpt_t *sculpt);
 
 /* OVRIG_SCULPT_SHAPE, between strokes: shows the mesh with the samples'
- * offsets `factor` times as long, to look at before OVRIG_SHAPE_SCALE. Evaluates
- * the rig once; nothing is authored. 1 puts the points back, and so does
+ * offsets `factor` times as long, to look at before OVRIG_SHAPE_SCALE. Nothing
+ * is authored. Evaluates the rig once, unless ovrig_sculpt_stands, the factor
+ * is at most 2 and the points move in a line with it. 1 puts the points back, and so does
  * the next stroke or sync. Only `points` are shown so, or all with none.
  * OVRIG_PENDING until ovrig_sculpt_pose has an answer, after an edit until
  * ovrig_sculpt_stands, and while an edit or a mesh being made ready has the
@@ -2925,7 +2927,8 @@ typedef struct ovrig_shape_result_t {
      * with how much; negative where that is not known. */
     ovrig_path_id_t most_changed;
     float largest_change;
-    float weight; /* OVRIG_SHAPE_GO_TO_POSE: what the pose has there */
+    float weight; /* OVRIG_SHAPE_GO_TO_POSE: what the pose has all the way
+                     there; 0 for neutral, which is not asked of the rig */
     /* One for each of an edit's `shapes`, but for those that make or combine
      * a shape. */
     uint32_t item_count;

@@ -1299,21 +1299,6 @@ impl Noodles {
         self.stamp = None;
     }
 
-    /// Makes an edit here and now, for one whose outcome is needed at once.
-    fn apply_now(&mut self, ctx: &mut ToolContext<'_>, label: String, commands: Vec<Command>) {
-        match ctx.scene.apply(&Transaction {
-            label: label.clone(),
-            commands,
-        }) {
-            Ok(_) => {
-                ctx.session.history.record(label);
-                self.note = None;
-            }
-            Err(error) => self.note = Some(error.to_string()),
-        }
-        self.stamp = None;
-    }
-
     fn place_commands(
         scene: &mut dyn Scene,
         prim: PathId,
@@ -1556,11 +1541,9 @@ impl Noodles {
             type_name,
         }];
         commands.extend(Self::place_commands(ctx.scene, prim, &path, false, place)?);
-        self.apply_now(ctx, format!("Create {name}"), commands);
-        if self.note.is_none() {
-            ctx.session.selection.apply(SelectMode::Replace, &[prim]);
-            self.followed = Some(prim);
-        }
+        self.apply(ctx, format!("Create {name}"), commands);
+        ctx.session.selection.apply(SelectMode::Replace, &[prim]);
+        self.followed = Some(prim);
         Ok(())
     }
 

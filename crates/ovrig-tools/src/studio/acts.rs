@@ -776,7 +776,13 @@ impl Studio {
             return;
         };
         let points = sculpt.points.taken.clone();
-        if !ctx.session.unsettled() && !sculpt.shows(factor, &points) {
+        if ctx.session.unsettled() {
+            return;
+        }
+        if sculpt.shows(factor, &points) {
+            // For when a hand comes to the ruler.
+            sculpt.measure();
+        } else {
             sculpt.stretch(ctx.session, factor, &points);
         }
     }

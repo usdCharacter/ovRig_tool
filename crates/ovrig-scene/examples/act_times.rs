@@ -158,12 +158,14 @@ fn main() -> std::result::Result<(), Failure> {
             (
                 "clear",
                 ShapeEdit::Clear {
+                    points: Default::default(),
                     samples: samples.clone(),
                 },
             ),
             (
                 "scale",
                 ShapeEdit::Scale {
+                    points: Default::default(),
                     samples: samples.clone(),
                     factor: 1.1,
                 },
@@ -204,6 +206,7 @@ fn main() -> std::result::Result<(), Failure> {
         acts.push((
             "paste",
             ShapeEdit::Paste {
+                points: Default::default(),
                 samples: paste,
                 add: n == 1,
             },

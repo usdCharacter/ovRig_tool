@@ -453,7 +453,7 @@ struct Shell {
     /// When the process began, and whether it was said when the window had a
     /// picture and when the stage was in it.
     began: Instant,
-    told: (bool, bool),
+    told: (bool, bool, bool),
     image: Image,
     clock: Instant,
     last: f64,
@@ -736,13 +736,16 @@ impl Shell {
         }
     }
 
-    /// Says how long the start took: until the window had a picture, and
-    /// until the stage was in it.
+    /// Says how long the start took: until the window had a picture, until
+    /// the stage was in it at rest, and until its rigs posed it.
     fn tell_start(&mut self) {
-        let (window, posed) = &mut self.told;
+        let (window, stage, posed) = &mut self.told;
         let ms = self.began.elapsed().as_secs_f64() * 1e3;
         if !std::mem::replace(window, true) {
             eprintln!("ovrig: a window with a picture {ms:.0} ms after the start");
+        }
+        if !self.app.opens() && !std::mem::replace(stage, true) {
+            eprintln!("ovrig: the stage at rest in it {ms:.0} ms after the start");
         }
         if !self.app.starting() && !std::mem::replace(posed, true) {
             eprintln!("ovrig: the stage posed in it {ms:.0} ms after the start");
@@ -2825,7 +2828,7 @@ pub fn run(app: App, options: &Options, began: Instant) -> Result<(), String> {
         gpu: false,
         timings: Timings::default(),
         began,
-        told: (false, false),
+        told: (false, false, false),
         image: Image::default(),
         clock: Instant::now(),
         last: 0.0,

@@ -2,6 +2,7 @@
 // arguments, normalise addresses, push requests at the dispatcher
 // (engine.cpp) and read results the dispatcher's side has published.
 #include "ovrig/storage.h"
+#include "ovrig/guard.h"
 
 #include "address.h"
 #include "engine.h"
@@ -11,6 +12,8 @@
 #include <memory>
 #include <string>
 #include <utility>
+
+#define OVRIG_TELL(message) Fail(OVRIG_ERROR, message)
 
 using namespace ovrigStorage;
 
@@ -112,20 +115,22 @@ extern "C" {
 
 bool
 ovrig_storage_available(void)
-{
+try {
     return Available();
 }
+OVRIG_GUARD
 
 ovrig_str_t
 ovrig_storage_last_error(void)
-{
+try {
     return View(tLastError);
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_storage_normalize(ovrig_str_t address, ovrig_str_t base_dir, char *out,
                         size_t capacity, size_t *out_size)
-{
+try {
     if (!out_size || (!out && capacity)) {
         return Fail(OVRIG_INVALID_ARGUMENT,
                     "ovrig_storage_normalize: null argument");
@@ -144,11 +149,12 @@ ovrig_storage_normalize(ovrig_str_t address, ovrig_str_t base_dir, char *out,
     std::memcpy(out, normalized.data(), normalized.size());
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_storage_create(const ovrig_storage_desc_t *desc,
                      ovrig_storage_t **out_storage)
-{
+try {
     if (!desc || !out_storage) {
         return Fail(OVRIG_INVALID_ARGUMENT,
                     "ovrig_storage_create: null argument");
@@ -184,27 +190,30 @@ ovrig_storage_create(const ovrig_storage_desc_t *desc,
     *out_storage = storage.release();
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 void
 ovrig_storage_destroy(ovrig_storage_t *storage)
-{
+try {
     if (!storage) {
         return;
     }
     DestroyCore(storage->core);
     delete storage;
 }
+OVRIG_GUARD_VOID
 
 uint32_t
 ovrig_storage_backend_count(const ovrig_storage_t *storage)
-{
+try {
     return storage ? static_cast<uint32_t>(Backends(storage->core).size()) : 0;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_storage_backend(const ovrig_storage_t *storage, uint32_t index,
                       ovrig_storage_backend_t *out)
-{
+try {
     if (!storage || !out) {
         return Fail(OVRIG_INVALID_ARGUMENT,
                     "ovrig_storage_backend: null argument");
@@ -218,33 +227,37 @@ ovrig_storage_backend(const ovrig_storage_t *storage, uint32_t index,
     out->available = backends[index].available;
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_storage_stat(ovrig_storage_t *storage, ovrig_str_t address,
                    ovrig_storage_request_t **out)
-{
+try {
     return Simple(storage, Op::Stat, &address, out, "ovrig_storage_stat");
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_storage_list(ovrig_storage_t *storage, ovrig_str_t address,
                    ovrig_storage_request_t **out)
-{
+try {
     return Simple(storage, Op::List, &address, out, "ovrig_storage_list");
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_storage_fetch(ovrig_storage_t *storage, ovrig_str_t address,
                     ovrig_storage_request_t **out)
-{
+try {
     return Simple(storage, Op::Fetch, &address, out, "ovrig_storage_fetch");
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_storage_put(ovrig_storage_t *storage, ovrig_str_t address,
                   ovrig_str_t local_path, ovrig_str_t if_match_etag,
                   bool no_overwrite, ovrig_storage_request_t **out)
-{
+try {
     std::unique_ptr<ovrig_storage_request> request;
     const ovrig_status_t status =
         Begin(storage, Op::Put, &address, out, "ovrig_storage_put", &request);
@@ -267,45 +280,51 @@ ovrig_storage_put(ovrig_storage_t *storage, ovrig_str_t address,
     }
     return Queue(storage, std::move(request), out);
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_storage_roots(ovrig_storage_t *storage, ovrig_storage_request_t **out)
-{
+try {
     return Simple(storage, Op::Roots, nullptr, out, "ovrig_storage_roots");
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_storage_request_status(const ovrig_storage_request_t *request)
-{
+try {
     if (!request) {
         return OVRIG_INVALID_ARGUMENT;
     }
     return Published(request) ? request->status : OVRIG_PENDING;
 }
+OVRIG_GUARD
 
 ovrig_storage_detail_t
 ovrig_storage_request_detail(const ovrig_storage_request_t *request)
-{
+try {
     return Published(request) ? request->detail : OVRIG_STORAGE_DETAIL_NONE;
 }
+OVRIG_GUARD
 
 ovrig_str_t
 ovrig_storage_request_message(const ovrig_storage_request_t *request)
-{
+try {
     return Published(request) ? View(request->message)
                               : ovrig_str_t{nullptr, 0};
 }
+OVRIG_GUARD
 
 ovrig_str_t
 ovrig_storage_request_address(const ovrig_storage_request_t *request)
-{
+try {
     return request ? View(request->address) : ovrig_str_t{nullptr, 0};
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_storage_request_info(const ovrig_storage_request_t *request,
                            ovrig_storage_info_t *out_info)
-{
+try {
     if (!request || !out_info) {
         return Fail(OVRIG_INVALID_ARGUMENT,
                     "ovrig_storage_request_info: null argument");
@@ -329,27 +348,30 @@ ovrig_storage_request_info(const ovrig_storage_request_t *request,
     out_info->writable = info.writable;
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 ovrig_str_t
 ovrig_storage_request_local_path(const ovrig_storage_request_t *request)
-{
+try {
     return Published(request) && request->status == OVRIG_OK
                ? View(request->localPath)
                : ovrig_str_t{nullptr, 0};
 }
+OVRIG_GUARD
 
 uint32_t
 ovrig_storage_request_entry_count(const ovrig_storage_request_t *request)
-{
+try {
     return Published(request) && request->status == OVRIG_OK
                ? static_cast<uint32_t>(request->entries.size())
                : 0;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_storage_request_entry(const ovrig_storage_request_t *request,
                             uint32_t index, ovrig_storage_entry_t *out_entry)
-{
+try {
     if (!request || !out_entry) {
         return Fail(OVRIG_INVALID_ARGUMENT,
                     "ovrig_storage_request_entry: null argument");
@@ -371,19 +393,21 @@ ovrig_storage_request_entry(const ovrig_storage_request_t *request,
     out_entry->modified_unix_nanos = entry.modified;
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 uint32_t
 ovrig_storage_request_root_count(const ovrig_storage_request_t *request)
-{
+try {
     return Published(request) && request->status == OVRIG_OK
                ? static_cast<uint32_t>(request->roots.size())
                : 0;
 }
+OVRIG_GUARD
 
 ovrig_status_t
 ovrig_storage_request_root(const ovrig_storage_request_t *request,
                            uint32_t index, ovrig_storage_root_t *out_root)
-{
+try {
     if (!request || !out_root) {
         return Fail(OVRIG_INVALID_ARGUMENT,
                     "ovrig_storage_request_root: null argument");
@@ -405,21 +429,24 @@ ovrig_storage_request_root(const ovrig_storage_request_t *request,
     out_root->hidden = root.hidden;
     return OVRIG_OK;
 }
+OVRIG_GUARD
 
 void
 ovrig_storage_request_cancel(ovrig_storage_request_t *request)
-{
+try {
     if (request) {
         Cancel(request);
     }
 }
+OVRIG_GUARD_VOID
 
 void
 ovrig_storage_request_release(ovrig_storage_request_t *request)
-{
+try {
     if (request) {
         Release(request);
     }
 }
+OVRIG_GUARD_VOID
 
 } // extern "C"

@@ -75,8 +75,8 @@ command studio.shape.scale
 wait 6
 save $D/ruler.ppm
 stroke studio value 8 0.05 0 held
-wait 2
-expect tool studio !scaling=1.00 !stretched=1.00
+# The mesh follows once it is measured how the offsets reach it.
+until tool studio !scaling=1.00 !stretched=1.00
 save $D/scaling.ppm
 lift studio value 0.05 0
 until tool studio landing=no undo=2

@@ -484,6 +484,11 @@ impl App {
         Ok(app)
     }
 
+    /// Whether a stage is on its way and not in the window yet.
+    pub fn opens(&self) -> bool {
+        self.opening.is_some()
+    }
+
     /// Whether the stage the app was started with is not yet posed.
     pub fn starting(&self) -> bool {
         self.starting
@@ -655,12 +660,17 @@ impl App {
     /// Whether to have the rigs prepared for the workers that warm frames.
     /// The scene is away for that as long as for an edit, so it is left until
     /// the hand has been still a while and has no brush, whose every stroke
-    /// makes it due again; playback needs the frames now.
+    /// makes it due again; playback needs the frames now. Where rigs are worked
+    /// on, only playback does: each edit there is of the rig's program, which
+    /// takes a second or more to copy for the workers, and the next press would
+    /// wait for that.
     fn warms(&self) -> bool {
         self.scene.warm_due()
             && !self.recognizer.pressed()
             && (self.session.playing
-                || self.is_still() && self.host.brushes(&self.session).is_none())
+                || self.is_still()
+                    && !self.session.workspace.starts_with("rig.")
+                    && self.host.brushes(&self.session).is_none())
     }
 
     /// Whether the pointer and the keys have been still for a while.
@@ -914,6 +924,8 @@ impl App {
                 let mut scene = opener(&path)?;
                 scene.settle(&|| false);
                 let bounds = scene.bounds();
+                // The meshes stand at rest until the rig is compiled.
+                scene.drawn_meshes();
                 Ok((scene, bounds))
             })
             .map_err(|e| Error::new(Status::Error, format!("no thread for the stage: {e}")))?;
@@ -2961,6 +2973,8 @@ mod tests {
         };
         for id in ids {
             let (mut app, tx) = slow_app(id);
+            // It is not to come back, however long the frames take here.
+            app.lag = std::time::Duration::from_secs(600);
             let value = app.scene.attribute_value(tx).map_or(0.0, |v| v[0]);
             // Time enough for whatever still moves by itself to rest.
             for n in 0..120 {
@@ -3409,7 +3423,8 @@ mod tests {
         }
         while app.too_soon(&begins) {
             assert!(began.elapsed().as_secs() < 10, "it is never ready");
-            app.frame(app.clock + 0.016, 0.016).unwrap();
+            // The app's clock stands: the hand has not been still for long.
+            app.frame(app.clock, 0.0).unwrap();
         }
     }
 
@@ -3435,8 +3450,11 @@ mod tests {
 
         let mut app = unprepared();
         app.command("workspace.animate").unwrap();
-        still(&mut app);
-        app.wait_for_commits().unwrap();
+        // What the brush had a thread do may still be on its way.
+        for _ in 0..2 {
+            still(&mut app);
+            app.wait_for_commits().unwrap();
+        }
         assert!(
             !app.scene.warm_due(),
             "nothing is waiting for the scene now"

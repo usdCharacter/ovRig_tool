@@ -11,6 +11,7 @@
 
 #include <cstdint>
 #include <map>
+#include <set>
 
 PXR_NAMESPACE_USING_DIRECTIVE
 
@@ -50,6 +51,28 @@ private:
     bool Wired(const Row &row) const;
 
     std::map<SdfPath, Row> _rows;
+    bool _read = false;
+};
+
+// The pose interpolators of the stage, and which shape each pose drives. Read
+// by one walk of the stage, and again only after a change to one of those: each
+// interpolator asks, and a walk takes milliseconds.
+class PoseIndex {
+public:
+    // In the order stage->Traverse() comes to them.
+    const SdfPathVector &Interpolators(const UsdStageRefPtr &stage);
+    // From a pose to the first blend input its weight goes to.
+    const std::map<SdfPath, SdfPath> &Driven(const UsdStageRefPtr &stage);
+
+    void Changed(const UsdStageRefPtr &stage, const SdfPath &path);
+
+private:
+    void Read(const UsdStageRefPtr &stage);
+
+    SdfPathVector _interpolators;
+    std::map<SdfPath, SdfPath> _driven;
+    // Every interpolator and blend input that was walked over.
+    std::set<SdfPath> _known;
     bool _read = false;
 };
 
