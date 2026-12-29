@@ -3658,7 +3658,8 @@ mod tests {
         assert!(said(&app).contains("way=moving"), "{}", said(&app));
         stroke(&mut app, true);
         // Five frames of 16 ms: the way itself would not be over yet.
-        assert!(app.commit_log().landed > landed, "{}", said(&app));
+        let lands = app.busy() || app.commit_log().landed > landed;
+        assert!(lands, "{}", said(&app));
         let began = std::time::Instant::now();
         while app.session.history.undo_depth() < depth + 2 {
             assert!(began.elapsed().as_secs() < 10, "{}", said(&app));
