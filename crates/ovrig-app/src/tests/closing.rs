@@ -943,4 +943,56 @@ mod held_behind_the_question {
             assert!(held, "late: {late}: nothing was held");
         }
     }
+
+    /// Open comes after the stroke before it: the panel is not there until that
+    /// has landed, and the file to open is asked about.
+    fn asked_when_opening(holds: bool) -> bool {
+        let opener: Opener = |layer| {
+            let mut scene = over_the_body(layer)?;
+            scene.set_slow_sculpt(10 * SLOW); // longer than it takes to pick a file
+            Ok(Box::new(scene))
+        };
+        let (mut app, dir) = started_app_by("held_opens", opener);
+        std::fs::write(dir.join("next.usda"), "#usda 1.0\n").unwrap();
+        let before = all_text(&dir);
+        open_menu(&mut app, Vec2::new(900.0, 200.0));
+        app.command("studio.shape.select ElbowBulge_L").unwrap();
+        app.viewport.close_menu();
+        frame(&mut app);
+        stroke(&mut app, true);
+        if holds && app.held.is_empty() {
+            over(&dir);
+            return false;
+        }
+        if !holds {
+            go_until(&mut app, "landed", |app| {
+                app.session.history.undo_depth() == 1
+            });
+        }
+        app.command("file.open").unwrap();
+        go_until(&mut app, "listed", |app| {
+            file_says(app, "listing=ready") && file_says(app, "row=next.usda:usd")
+        });
+        assert_eq!(app.session.history.undo_depth(), 1, "holds: {holds}");
+        tap_file(&mut app, "row:next.usda");
+        go_until(&mut app, "asked", |app| {
+            let gone = file_says(app, "doc=next.usda");
+            assert!(!gone, "holds: {holds}: it is lost");
+            file_says(app, "question=unsaved")
+        });
+        tap_file(&mut app, "answer:0");
+        go_until(&mut app, "opened", |app| file_says(app, "doc=next.usda"));
+        let after = all_text(&dir);
+        assert_ne!(after, before, "holds: {holds}: not saved");
+        over(&dir);
+        true
+    }
+
+    #[test]
+    fn a_stroke_held_when_another_file_is_opened_is_asked_about() {
+        for holds in [false, true] {
+            let held = (0..20).any(|_| asked_when_opening(holds));
+            assert!(held, "holds: {holds}: nothing was held");
+        }
+    }
 }
