@@ -1525,6 +1525,54 @@ Elbow(ovrig_scene_t *scene)
     return value;
 }
 
+// A combination held on where a shape it is of is off, drawn on, and let go.
+void
+CheckHeldCombination(ovrig_scene_t *scene, ovrig_path_id_t mesh)
+{
+    const double off = 0, on = 1;
+    ovrig_value_override_t held[2];
+    std::memset(held, 0, sizeof(held));
+    held[0].attribute = Id(scene, "/Asset/Rig/Shapes/Bump.inputs:weight");
+    held[0].values = &off;
+    held[1].attribute = Id(scene, "/Asset/Rig/Shapes/Smile.inputs:weight");
+    held[1].values = &on;
+    held[0].value_count = held[1].value_count = 1;
+    ovrig_scene_set_overrides(scene, held, 1);
+    Check(Near(Shapes(scene)[2].weight, 0), "it is off where one is");
+    ovrig_scene_set_overrides(scene, held, 2);
+    Check(Near(Shapes(scene)[2].weight, 1), "and held on there");
+    ovrig_sculpt_t *hand =
+        Ready(scene, Target(OVRIG_SCULPT_SHAPE, mesh,
+                            Shapes(scene)[2].samples[0].prim));
+    Check(hand != nullptr, "to be drawn on");
+    if (hand) {
+        const std::vector<float> flat = Values(hand);
+        const size_t middle = flat.size() / 6;
+        const ovrig_stroke_t stroke = Stroke(
+            hand, Brush(OVRIG_BRUSH_INFLATE, 1.5f),
+            {At(flat[3 * middle], flat[3 * middle + 1], flat[3 * middle + 2])});
+        const std::vector<float> pulled = Values(hand);
+        Check(stroke.count > 0 && Apart(pulled, flat) > 1e-3 &&
+                  Land(scene, stroke) == OVRIG_OK,
+              "a stroke lands on it");
+        ovrig_pose_packet_t pose;
+        std::vector<float> seen;
+        ovrig_scene_acquire_pose(scene, &pose);
+        for (uint32_t i = 0; i < pose.points_count; ++i) {
+            const ovrig_points_span_t &span = pose.points[i];
+            if (span.prim == mesh) {
+                seen.assign(span.points, span.points + 3 * span.point_count);
+            }
+        }
+        ovrig_scene_release_pose(scene, &pose);
+        Check(Apart(seen, pulled) < 1e-3, "where it was drawn");
+        ovrig_scene_undo(scene);
+        ovrig_sculpt_close(hand);
+    }
+    ovrig_scene_set_overrides(scene, nullptr, 0);
+    Check(Near(Shapes(scene)[2].weight, 0.5, 1e-3), "let go it follows again");
+}
+
 void
 CheckShapeEdits(const std::string &file)
 {
@@ -1673,6 +1721,8 @@ CheckShapeEdits(const std::string &file)
     Check(shapes[2].combined_count == 2 && shapes[2].combined[0] == bend &&
               Near(shapes[2].weight, 0.5, 1e-3),
           "a combination is on as far as both are");
+
+    CheckHeldCombination(scene, mesh);
     edit.op = OVRIG_SHAPE_CREATE;
     edit.prim = mesh;
     edit.name = ovrig_str_t{"Both", 4};

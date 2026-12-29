@@ -1319,6 +1319,8 @@ struct ovrig_scene : public TfWeakBase {
     std::set<SdfPath> driven;
     std::string displayName;   // ovrig_scene_display_name's last answer
     std::set<SdfPath> layered; // avars an animation layer's mover moves
+    // The movers that work out a shape's weight from those of others.
+    std::map<SdfPath, SdfPathVector> combining;
     bool drivenStale = true;
     std::vector<ovrig_limb_t> limbs;
     bool limbsStale = true;
@@ -2240,6 +2242,30 @@ struct ovrig_scene : public TfWeakBase {
                 }
             }
         }
+        // A combination is held on where the shapes it is of are off: what
+        // works its weight out from theirs would start from the override.
+        static const TfToken kOn("inputs:enabled");
+        Driven();
+        for (const auto &entry : set) {
+            const auto of = combining.find(entry.first);
+            if (of == combining.end()) {
+                continue;
+            }
+            for (const SdfPath &mover : of->second) {
+                if (set.count(mover.AppendProperty(kOn))) {
+                    continue;
+                }
+                for (size_t r = 0; r < rigs.size(); ++r) {
+                    if (mover.HasPrefix(rigs[r].path)) {
+                        rigExec::RigExecValueOverride item;
+                        item.prim = mover;
+                        item.attribute = kOn;
+                        item.value = VtValue(false);
+                        lists[r].push_back(std::move(item));
+                    }
+                }
+            }
+        }
         // A previewed curve stands in for its attribute's own animation,
         // so the layers over it stay as they are.
         for (const auto &entry : curvePreviews) {
@@ -2303,10 +2329,14 @@ struct ovrig_scene : public TfWeakBase {
         if (drivenStale) {
             driven.clear();
             layered.clear();
+            combining.clear();
             for (const auto &[path, row] : index.Rows(stage)) {
                 for (const SdfPath &target : row.moves) {
                     if (target.IsPropertyPath()) {
                         (row.layer ? layered : driven).insert(target);
+                        if (!row.layer && index.BelowShapes(target)) {
+                            combining[target].push_back(path);
+                        }
                     }
                 }
             }
@@ -3535,7 +3565,7 @@ SameWay(const ovrig_scene &scene, const rigExec::RigExecSculptPose &a,
         auto held = pose.overrides;
         held.erase(std::remove_if(held.begin(), held.end(),
                                   [&](const auto &one) {
-                                      return scene.index.BelowShapes(one.first);
+                                      return scene.index.OfShapes(one.first);
                                   }),
                    held.end());
         return held;
