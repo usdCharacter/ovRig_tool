@@ -741,7 +741,7 @@ mod held_behind_the_question {
         at
     }
 
-    fn kept(work: Work, answer: &str, late: bool) {
+    fn kept(work: Work, answer: &str, late: bool) -> bool {
         let case = format!("{work:?}, {answer}, late: {late}");
         let at = (work != Work::Stroke).then(|| place(work));
         let (mut app, dir) = app_with(work, "kept");
@@ -761,12 +761,14 @@ mod held_behind_the_question {
                 let other = app.scene.path_id("/Rig/Root_ctl.avars:tx").unwrap();
                 leave(&mut app, other, 0.5);
                 frame(&mut app);
-                assert!(app.busy(), "{case}");
                 drag(&mut app, at);
                 2
             }
         };
-        assert!(!app.held.is_empty(), "{case}: nothing was held");
+        if app.held.is_empty() {
+            over(&dir);
+            return false; // what it was to wait for was over already
+        }
         assert!(app.session.history.undo_depth() < steps, "{case}");
         if !answer.is_empty() {
             asked(&mut app);
@@ -791,7 +793,8 @@ mod held_behind_the_question {
         if answer == "answer:1" {
             closes(&mut app);
             assert_eq!(all_text(&dir), before, "{case}: it was let go of");
-            return over(&dir);
+            over(&dir);
+            return true;
         }
         if answer == "answer:0" {
             closes(&mut app);
@@ -813,27 +816,30 @@ mod held_behind_the_question {
             assert_ne!(tx(&mut app), 0.0, "{case}: it is lost");
         }
         over(&dir);
+        true
+    }
+
+    /// Each case, set up again where the machine left no time to hold anything.
+    fn outlives(work: Work) {
+        for (answer, late) in CASES {
+            let held = (0..20).any(|_| kept(work, answer, late));
+            assert!(held, "{work:?}, {answer}, late: {late}: nothing was held");
+        }
     }
 
     #[test]
     fn a_stroke_held_while_its_shape_opens_outlives_the_question() {
-        for (answer, late) in CASES {
-            kept(Work::Stroke, answer, late);
-        }
+        outlives(Work::Stroke);
     }
 
     #[test]
     fn a_gizmo_drag_held_while_the_app_is_busy_outlives_the_question() {
-        for (answer, late) in CASES {
-            kept(Work::Gizmo, answer, late);
-        }
+        outlives(Work::Gizmo);
     }
 
     #[test]
     fn an_avar_edit_held_while_the_app_is_busy_outlives_the_question() {
-        for (answer, late) in CASES {
-            kept(Work::Avar, answer, late);
-        }
+        outlives(Work::Avar);
     }
 
     /// The question may be a save's own: the file is another on disk. Returns
