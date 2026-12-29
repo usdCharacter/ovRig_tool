@@ -635,6 +635,7 @@ mod held_behind_the_question {
     use super::*;
     use ovrig_tools::avar;
     use ovrig_types::{math, Vec2};
+    use std::sync::atomic::AtomicU32;
 
     #[derive(Clone, Copy, Debug, PartialEq)]
     enum Work {
@@ -843,14 +844,21 @@ mod held_behind_the_question {
     }
 
     /// The question may be a save's own: the file is another on disk. Returns
-    /// whether it came while the stroke was held, which takes a machine with
-    /// time for it.
-    fn kept_while_a_save_asks(answer: &str) -> bool {
-        let (mut app, dir) = app_with(Work::Stroke, "asks");
+    /// whether it came while the stroke was held; the shape takes longer to
+    /// open with each `go`, for a machine with little time.
+    fn kept_while_a_save_asks(answer: &str, go: u32) -> bool {
+        static GO: AtomicU32 = AtomicU32::new(1);
+        GO.store(go, Ordering::Relaxed);
+        let opener: Opener = |layer| {
+            let mut scene = over_the_body(layer)?;
+            scene.set_slow_sculpt(GO.load(Ordering::Relaxed) * SLOW);
+            Ok(Box::new(scene))
+        };
+        let (mut app, dir) = started_app_by("held_asks", opener);
         edit(&mut app);
         app.wait_for_commits().unwrap();
         // The tool is to know the file as it was opened.
-        for _ in 0..20 {
+        for _ in 0..20 * go {
             frame(&mut app);
             std::thread::sleep(Duration::from_millis(5));
         }
@@ -865,7 +873,8 @@ mod held_behind_the_question {
         frame(&mut app);
         app.command("file.save").unwrap();
         stroke(&mut app, true);
-        let held = !app.held.is_empty();
+        // The question may be there before the pen is up.
+        let held = !app.held.is_empty() || !app.aside.is_empty();
         let saved = |app: &App| app.notice().is_some_and(|n| n.starts_with("Saved"));
         go_until(&mut app, "asked or saved", |app| {
             saved(app) || file_says(app, "question=changed")
@@ -891,7 +900,7 @@ mod held_behind_the_question {
     fn a_stroke_held_when_a_save_asks_outlives_its_question() {
         // With no question, as a file of its own has none, it lands too.
         for answer in ["", "answer:0", "answer:1"] {
-            let came = (0..20).any(|_| kept_while_a_save_asks(answer));
+            let came = (1..=20).any(|go| kept_while_a_save_asks(answer, go));
             assert!(came, "{answer}: it never came while the stroke was held");
         }
     }
