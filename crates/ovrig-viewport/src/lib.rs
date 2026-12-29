@@ -341,7 +341,8 @@ pub struct Viewport {
     /// Whether the app flattens the stage when asked
     /// ([`Viewport::wants_stage`]) and this thread never does.
     pub stage_comes: bool,
-    picks: Vec<(PickTicket, SelectMode)>,
+    /// Picks on their way, and whether each came through a handle.
+    picks: Vec<(PickTicket, SelectMode, bool)>,
     navigating: Option<(NavMode, Vec2)>,
     view: ViewState,
     /// Shows the navigation pucks for pen and touch.
@@ -1044,7 +1045,7 @@ impl Viewport {
     /// A gesture the tools turned down. A tap the viewport offered them
     /// through a tap claim picks as if it had never been offered; anything
     /// else is dropped.
-    pub fn decline(&mut self, gesture: &Gesture) -> Result<()> {
+    pub fn decline(&mut self, gesture: &Gesture, session: &Session) -> Result<()> {
         if let Gesture::Navigate {
             pan, scale, rotate, ..
         } = gesture
@@ -1062,7 +1063,7 @@ impl Viewport {
             modifiers,
         } = gesture
         {
-            self.pick(*device, *position, *modifiers)?;
+            self.pick(*device, *position, *modifiers, session.through_handle)?;
         }
         Ok(())
     }
@@ -1077,13 +1078,20 @@ impl Viewport {
     }
 
     /// Queues a pick under a pixel; it resolves on a later frame.
-    fn pick(&mut self, device: PointerDevice, position: Vec2, modifiers: Modifiers) -> Result<()> {
+    fn pick(
+        &mut self,
+        device: PointerDevice,
+        position: Vec2,
+        modifiers: Modifiers,
+        through: bool,
+    ) -> Result<()> {
         let half = Vec2::new(2.0, 2.0);
         let ticket = self.renderer.enqueue_pick(
             position - half,
             Vec2::new(position.x + 2.0, position.y + 2.0),
         )?;
-        self.picks.push((ticket, select_mode(device, modifiers)));
+        let mode = select_mode(device, modifiers);
+        self.picks.push((ticket, mode, through));
         Ok(())
     }
 
@@ -1196,7 +1204,7 @@ impl Viewport {
                 device,
                 position,
                 modifiers,
-            } => self.pick(*device, *position, *modifiers)?,
+            } => self.pick(*device, *position, *modifiers, session.through_handle)?,
             other => events.push(ViewportEvent::Gesture(other.clone())),
         }
         Ok(events)
@@ -1451,17 +1459,22 @@ impl Viewport {
 
         let mut events = Vec::new();
         let mut waiting = Vec::new();
-        for (ticket, mode) in std::mem::take(&mut self.picks) {
+        for (ticket, mode, through) in std::mem::take(&mut self.picks) {
             match self.renderer.fetch_pick(ticket) {
                 Ok(hits) => {
                     let mut prims = Vec::new();
                     for hit in hits {
                         prims.push(scene.path_id(&hit.prim_path)?);
                     }
+                    if through && prims.is_empty() {
+                        continue;
+                    }
                     session.selection.apply(mode, &prims);
                     events.push(ViewportEvent::Picked { prims, mode });
                 }
-                Err(error) if error.status == Status::Pending => waiting.push((ticket, mode)),
+                Err(error) if error.status == Status::Pending => {
+                    waiting.push((ticket, mode, through));
+                }
                 Err(error) => return Err(error),
             }
         }
@@ -1562,7 +1575,7 @@ mod tests {
             )
             .unwrap();
         // No tool took the tap, so it picks.
-        viewport.decline(&tap).unwrap();
+        viewport.decline(&tap, &session).unwrap();
         viewport.frame(&mut scene, &mut session).unwrap();
         let hand = scene.path_id("/Rig/Arm_L/hand_ctl").unwrap();
         assert_eq!(session.selection.lead(), Some(hand));
@@ -1572,7 +1585,7 @@ mod tests {
         viewport
             .claims
             .push(Rect::from_xywh(90.0, 90.0, 20.0, 20.0));
-        viewport.decline(&tap).unwrap();
+        viewport.decline(&tap, &session).unwrap();
         viewport.frame(&mut scene, &mut session).unwrap();
         assert!(session.selection.is_empty());
     }

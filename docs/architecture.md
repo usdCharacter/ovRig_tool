@@ -2104,6 +2104,7 @@ pressure, tilt, twist, hover and contact id, then into gestures:
 | Select, drag | tip | one finger | left button |
 | Marking menu | barrel button, or press and hold off a brush's mesh | long press | right button, or held hotkey |
 | Brush in hand, on its mesh | draws from the press | draws from the press; resting for a long press, or a second finger, takes that back | draws from the press |
+| Gizmo handle | pulls from the press; let go at once, a tap on what lies beneath | pulls once it has gone too far for a tap | pulls from the press; a click is one on what lies beneath |
 | Orbit, pan, zoom | drag from a navigation puck (bottom right) | two-finger rotate, pan, pinch, or the pucks | Alt with left, middle or right button; middle alone pans; wheel |
 | Undo, redo | the Undo and Redo pucks (bottom right, beside the navigation pucks) | the pucks, or a two-finger and a three-finger tap | Ctrl+Z; Shift+Z or Ctrl+Y; the pucks |
 | Go to a view | tap a face, edge or corner of the view cube (top right), or its house for home; drag on the cube to tumble | the same | the same; Shift+V hides the cube |

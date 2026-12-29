@@ -1247,11 +1247,6 @@ impl Tool for OnionSkinTool {
         Some(dot.at)
     }
 
-    /// With a knot picked the gizmo stands on the trail, over its other dots.
-    fn taps(&self, position: Vec2) -> bool {
-        self.nearest(position).is_some()
-    }
-
     fn on_gesture(&mut self, ctx: &mut ToolContext<'_>, gesture: &Gesture) -> Result<bool> {
         match gesture {
             Gesture::Tap { position, .. } => {

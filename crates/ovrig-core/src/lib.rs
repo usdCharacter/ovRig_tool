@@ -1036,6 +1036,9 @@ pub struct Session {
     /// The drag now beginning started on a manipulator's handle
     /// (`Tool::grabs`), which comes before whatever is drawn under it.
     pub over_handle: bool,
+    /// The tap being handled came through a gizmo's handle: over nothing it
+    /// leaves the selection as it is.
+    pub through_handle: bool,
     /// The control whose wire the pointer is within reach of, as of the last
     /// hover: a press there takes it before whatever is under the wire, so
     /// that is what lights up there, and not the skin beneath.
@@ -1155,6 +1158,7 @@ impl Session {
             modifiers: ovrig_types::Modifiers::default(),
             menu_at: None,
             over_handle: false,
+            through_handle: false,
             over_wire: None,
             poses: PoseCache::default(),
             outbox: Vec::new(),
