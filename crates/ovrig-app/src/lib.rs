@@ -3358,6 +3358,9 @@ impl App {
             self.session.leave_run();
         }
         let leaves = self.errands() && !self.in_hand() && !let_go;
+        // The pose first, so the wires and handles are drawn where it has them.
+        self.viewport
+            .follow(self.scene.as_mut(), &mut self.session)?;
         // The docked panels say where they are, and their grips, as they
         // draw.
         self.session.undocked.docked.clear();
@@ -3556,6 +3559,39 @@ mod tests {
             ..Options::default()
         };
         App::new(&options).unwrap()
+    }
+
+    #[test]
+    fn the_wires_go_where_the_body_goes_in_the_same_frame() {
+        let mut app = null_app("animate");
+        let shot = |app: &mut App, at: f64| {
+            app.frame(at, 0.0).unwrap();
+            let mut view = Image::default();
+            app.viewport.read_color(&mut view).unwrap();
+            view
+        };
+        for i in 0..5 {
+            shot(&mut app, f64::from(i));
+        }
+        let before = shot(&mut app, 5.0);
+        app.run_action(&Action::LastFrame).unwrap();
+        let first = shot(&mut app, 5.1);
+        let mut rested = shot(&mut app, 5.2);
+        for i in 0..30 {
+            rested = shot(&mut app, 6.0 + f64::from(i));
+        }
+        // Which pieces of the wires the body hides may be a few frames old
+        // while the time runs; where they are may not.
+        let off = |view: &Image| {
+            let both = view.pixels.iter().zip(&rested.pixels);
+            both.filter(|(a, b)| a != b).count()
+        };
+        let (moved, late) = (off(&before), off(&first));
+        assert!(moved > 2000, "the jump moves the rig: {moved} pixels");
+        assert!(
+            late * 8 < moved,
+            "{late} of {moved} pixels came a frame late"
+        );
     }
 
     #[test]
