@@ -1122,8 +1122,8 @@ samples with longer or shorter offsets by one evaluation of the private rig.
 
 `Brush::mirror` paints the other side of the mesh too. usdRig pairs the points
 by the mesh at rest as it was opened, and the influences by where they rest and
-what they are called; ovRig gives it the rests, composed by usdRig's
-`RigExecAuthoredGuideRestSpace` and carried into the mesh's space, and decides
+what they are called; ovRig gives it the rests, composed together by usdRig's
+`RigExecAuthoredGuideRestSpaces` and carried into the mesh's space, and decides
 no pair. `Sculpt::mirrored` says before a stroke whether the mesh and the
 influence have another side, and how many points have none.
 
