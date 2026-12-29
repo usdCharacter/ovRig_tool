@@ -1803,6 +1803,57 @@ CheckWarming(const char *layer)
               againMid.xforms == warmMid.xforms &&
               againLast.points == warmLast.points,
           "undone, the warmed frames are what they were");
+
+    // An operator taken away and put back has the rig's program built anew
+    // twice, the second time maybe where the first one stood, and all that
+    // tells it from that one is what was painted in between. The frames must
+    // be warmed from the new one.
+    const auto commit = [&](const auto &fill) {
+        ovrig_edit_t *made = nullptr;
+        return ovrig_scene_begin_edit(scene, Str("Edit"), &made) == OVRIG_OK &&
+               fill(made) == OVRIG_OK && ovrig_edit_commit(made) == OVRIG_OK;
+    };
+    const ovrig_path_id_t flex =
+        Id(scene, "/Shot/HeroArm/Rig/Movers/Geometry/VolumeCorrect/RibbonWrap/"
+                  "ShoulderMatrix/ElbowMatrix/WristMatrix/BicepFlex");
+    const ovrig_path_id_t paint =
+        Id(scene, "/Shot/HeroArm/Rig/Weights/ElbowPaint.rigExec:values");
+    bool landed = true, whole = true, same = true, painted = true;
+    std::vector<float> before = againMid.points;
+    for (int round = 0; round < 8; ++round) {
+        const double value = 0.05 + 0.1 * round;
+        const double values[] = {value, value, value, value};
+        for (int step = 0; step < 3; ++step) {
+            landed = commit([&](ovrig_edit_t *made) {
+                         return step == 1
+                                    ? ovrig_edit_set_doubles(
+                                          made, paint, std::nan(""), values, 4)
+                                    : ovrig_edit_set_active(made, flex,
+                                                            step == 2);
+                     }) &&
+                     landed;
+            Shown(scene, first);
+        }
+        warm();
+        whole = whole && ready() == count;
+        const ShownFrame ofWorkers = Shown(scene, mid);
+        // An edit and its undo void the kept frames: this one is live.
+        landed = commit([&](ovrig_edit_t *made) {
+                     return ovrig_edit_set_doubles(made, ty, mid + 1.0,
+                                                   &raised, 1);
+                 }) &&
+                 ovrig_scene_undo(scene) == OVRIG_OK && landed;
+        same = same && ready() == 0;
+        const ShownFrame live = Shown(scene, mid);
+        same = same && !live.points.empty() &&
+               ofWorkers.points == live.points &&
+               ofWorkers.xforms == live.xforms;
+        painted = painted && live.points != before;
+        before = live.points;
+    }
+    Check(landed && whole, "weights painted between two rebuilds land");
+    Check(painted, "and move the points");
+    Check(same, "and the warmed frames have them");
     ovrig_scene_close(scene);
 
     // Playing forward, every frame asked for is ahead of the playhead.

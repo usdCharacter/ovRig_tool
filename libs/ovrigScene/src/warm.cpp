@@ -187,7 +187,9 @@ CacheBytes()
 // What a rig's jobs run: its program as it stood when it was frozen, the
 // avar values that have moved since, and what sampling a frame of it reuses.
 struct Frozen {
-    const rigExec::RigExecBakedProgram *program = nullptr;
+    // The program's instance, or 0: one built after it was freed can have its
+    // address.
+    uint64_t program = 0;
     uint64_t compiledRig = 0;
     uint64_t serial = 0;
     bool tried = false;
@@ -281,11 +283,18 @@ struct Warmer::Impl {
         return best;
     }
 
+    static uint64_t Instance(const rigExec::RigExecRigEvaluator &evaluator)
+    {
+        const rigExec::RigExecBakedProgram *program =
+            evaluator.GetBakedProgram();
+        return program ? program->GetInstance() : 0;
+    }
+
     // Whether the rig's snapshot is of the stage as it now stands.
     static bool Stands(const Frozen &entry,
                        const rigExec::RigExecRigEvaluator &evaluator)
     {
-        return entry.tried && entry.program == evaluator.GetBakedProgram() &&
+        return entry.tried && entry.program == Instance(evaluator) &&
                entry.compiledRig == evaluator.GetCompiledRigSignature() &&
                entry.serial == evaluator.GetStageEditSerial();
     }
@@ -295,7 +304,7 @@ struct Warmer::Impl {
                         const rigExec::RigExecRigEvaluator &evaluator)
     {
         return entry.tried && entry.snapshot &&
-               entry.program == evaluator.GetBakedProgram() &&
+               entry.program == Instance(evaluator) &&
                entry.compiledRig == evaluator.GetCompiledRigSignature();
     }
 
@@ -317,7 +326,8 @@ struct Warmer::Impl {
             evaluator.GetBakedProgram();
         const uint64_t compiledRig = evaluator.GetCompiledRigSignature();
         const uint64_t serial = evaluator.GetStageEditSerial();
-        const bool standing = entry.tried && entry.program == program &&
+        const uint64_t instance = Instance(evaluator);
+        const bool standing = entry.tried && entry.program == instance &&
                               entry.compiledRig == compiledRig;
         if (standing && entry.serial == serial) {
             return entry;
@@ -343,7 +353,7 @@ struct Warmer::Impl {
         }
         if (!kept) {
             entry = Frozen{};
-            entry.program = program;
+            entry.program = instance;
             entry.compiledRig = compiledRig;
             if (program) {
                 entry.avarDigest =
@@ -380,8 +390,10 @@ struct Warmer::Impl {
         // Only through the prepared burst: the plain sampler binds and
         // verifies afresh for every frame, which is too long for the
         // thread that draws.
+        const rigExec::RigExecBakedProgram *program =
+            evaluator.GetBakedProgram();
         rigExec::RigExecFrameInputs inputs;
-        if (!entry.burst.usable ||
+        if (!program || !entry.burst.usable ||
             !rigExec::RigExecSampleFrameInputsWithBurstCache(
                 evaluator, UsdTimeCode(double(frame)), kNone, &entry.burst,
                 &inputs) ||
@@ -397,11 +409,11 @@ struct Warmer::Impl {
         rigExec::RigExecFrozenEvalContext &context = job->context;
         context.compiledRigSignature = entry.compiledRig;
         context.generation = epoch;
-        context.slotCount = entry.program->GetProviderCount();
+        context.slotCount = program->GetProviderCount();
         context.programDigest =
             context.compiledRigSignature ^
-            (uint64_t(entry.program->GetBoundInputCount()) * 1099511628211ull) ^
-            (uint64_t(entry.program->GetVaryingInputCount()) * 16777619ull);
+            (uint64_t(program->GetBoundInputCount()) * 1099511628211ull) ^
+            (uint64_t(program->GetVaryingInputCount()) * 16777619ull);
         context.varyingInputCount = inputs.values.size();
         if (evaluator.GetPublishWeightFields()) {
             context.flags |= rigExec::kRigExecFrozenPublishWeightFields;
