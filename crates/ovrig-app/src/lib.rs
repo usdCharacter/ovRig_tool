@@ -819,17 +819,15 @@ impl App {
     /// Whether to have the rigs prepared for the workers that warm frames.
     /// The scene is away for that as long as for an edit, so it is left until
     /// the hand has been still a while and has no brush, whose every stroke
-    /// makes it due again. Copying a character's program takes seconds, so
-    /// one that long is not copied while it plays, which would stand still
-    /// for that and evaluates its frames here instead; nor where rigs are
-    /// worked on, where each edit makes another program and the next press
-    /// would wait.
+    /// makes it due again. Copying a character's program takes a third of a
+    /// second after each edit and more the first time, and the next press
+    /// would wait for it: one that would be felt is not copied, and its
+    /// frames are evaluated here as they are shown.
     fn warms(&self) -> bool {
         self.scene.warm_due()
             && !self.recognizer.pressed()
             && self.is_still()
-            && (!self.session.playing && !self.session.workspace.starts_with("rig.")
-                || self.scene.warm_cost() < WARM_UNFELT_MS)
+            && self.scene.warm_cost() < WARM_UNFELT_MS
             && self.host.brushes(&self.session).is_none()
     }
 
@@ -3622,7 +3620,7 @@ mod tests {
             app.scene = Box::new(scene);
             app
         };
-        let mut app = unprepared(2000.0);
+        let mut app = unprepared(WARM_UNFELT_MS / 2.0);
         // A press that has yet to become a drag, then a hand just gone.
         mouse(&mut app, PointerPhase::Down, (600.0, 200.0), false);
         app.frame(1.0, 1.0 / 60.0).unwrap();
@@ -3637,9 +3635,9 @@ mod tests {
         assert!(!app.scene.warm_due());
         app.frame(4.0, 1.0 / 60.0).unwrap();
         assert!(!app.busy(), "and once is enough");
-        // Playback would stand still for it, and rigs are edited: only one
-        // that takes no time is prepared there.
-        for (workspace, playing) in [("animate", true), ("rig.rig", false)] {
+        // A press or playback would wait for it: only one that takes no time
+        // is prepared, however long the hand is still.
+        for (workspace, playing) in [("animate", false), ("animate", true), ("rig.rig", false)] {
             for (cost, waits) in [(WARM_UNFELT_MS, true), (WARM_UNFELT_MS / 2.0, false)] {
                 let mut app = unprepared(cost);
                 app.session.workspace = workspace;

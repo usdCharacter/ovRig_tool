@@ -1143,6 +1143,16 @@ impl Shell {
                 }
                 count => println!("ovrig: kept the weight field's {count} colours"),
             },
+            Step::Rest(seconds) => {
+                if now - *self.until.get_or_insert(now) < seconds {
+                    // The step is played again next frame.
+                    if let Some((_, at)) = self.script.as_mut() {
+                        *at -= 1;
+                    }
+                } else {
+                    self.until = None;
+                }
+            }
             Step::Until(check, seconds, required) => {
                 let since = *self.until.get_or_insert(now);
                 match self.ledger.holds(&mut self.app, &check) {

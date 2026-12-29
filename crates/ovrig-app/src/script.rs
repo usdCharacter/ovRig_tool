@@ -11,6 +11,7 @@
 //!
 //! ```text
 //! wait 30                 # let 30 frames go by
+//! rest 0.6                # let frames go by for 0.6 seconds
 //! click 0.5 0.4           # press and release the left button
 //! click 0.5 0.4 shift     # ... with Shift held (shift, ctrl, alt), or the
 //!                         # middle button (middle)
@@ -902,6 +903,8 @@ impl Ledger {
 pub enum Step {
     /// Nothing; a frame goes by.
     Wait,
+    /// Nothing for this many seconds, however many frames that is.
+    Rest(f64),
     /// The next steps of this count are played in one frame, as a hand
     /// sends several samples between two frames.
     Together(u32),
@@ -1199,6 +1202,11 @@ fn parse_line(line: &str, steps: &mut Vec<Step>) -> Result<(), String> {
                 .parse()
                 .map_err(|_| "bad frame count")?;
             steps.extend((0..frames).map(|_| Step::Wait));
+        }
+        "rest" => {
+            let seconds = words.get(1).and_then(|w| w.parse::<f64>().ok());
+            let seconds = seconds.filter(|s| (0.0..=60.0).contains(s));
+            steps.push(Step::Rest(seconds.ok_or("rest needs seconds, up to 60")?));
         }
         "together" => {
             let count: u32 = words
@@ -1644,6 +1652,8 @@ mod tests {
             "end",
             "repeat x\nend",
             "repeat 2\nrepeat 2\nend",
+            "rest",
+            "rest -1",
         ] {
             assert!(parse(wrong).is_err(), "{wrong}");
         }
