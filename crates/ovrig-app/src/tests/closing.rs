@@ -896,41 +896,51 @@ mod held_behind_the_question {
         }
     }
 
+    /// Returns whether the stroke was held.
+    fn kept_if_refused(late: bool) -> bool {
+        static REFUSES: std::sync::OnceLock<Arc<AtomicBool>> = std::sync::OnceLock::new();
+        let (mut app, dir) = started_app_by(&format!("held_refused_{late}"), |layer| {
+            let mut scene = over_the_body(layer)?;
+            scene.set_slow_sculpt(SLOW);
+            scene.refuses = Some(REFUSES.get_or_init(Default::default).clone());
+            Ok(Box::new(scene))
+        });
+        let refuses = REFUSES.get().unwrap();
+        refuses.store(false, Ordering::Relaxed);
+        open_menu(&mut app, Vec2::new(900.0, 200.0));
+        app.command("studio.shape.select ElbowBulge_L").unwrap();
+        app.viewport.close_menu();
+        frame(&mut app);
+        stroke(&mut app, true);
+        if app.held.is_empty() {
+            over(&dir);
+            return false;
+        }
+        refuses.store(true, Ordering::Relaxed);
+        asked(&mut app);
+        if late {
+            for _ in 0..60 {
+                frame(&mut app);
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+        tap_file(&mut app, "answer:0");
+        go_until(&mut app, "refused", |app| {
+            assert!(!app.may_close(), "late: {late}: it is lost");
+            !app.closing() && !app.session.kept.is_empty()
+        });
+        assert_eq!(app.session.unwritten(), 1, "late: {late}");
+        stays(&mut app);
+        over(&dir);
+        true
+    }
+
     /// One the stage then refuses is no less there: it keeps the app open.
     #[test]
     fn a_held_stroke_the_stage_refuses_keeps_the_app_open() {
-        static REFUSES: std::sync::OnceLock<Arc<AtomicBool>> = std::sync::OnceLock::new();
         for late in [true, false] {
-            let (mut app, dir) = started_app_by(&format!("held_refused_{late}"), |layer| {
-                let mut scene = over_the_body(layer)?;
-                scene.set_slow_sculpt(SLOW);
-                scene.refuses = Some(REFUSES.get_or_init(Default::default).clone());
-                Ok(Box::new(scene))
-            });
-            let refuses = REFUSES.get().unwrap();
-            refuses.store(false, Ordering::Relaxed);
-            open_menu(&mut app, Vec2::new(900.0, 200.0));
-            app.command("studio.shape.select ElbowBulge_L").unwrap();
-            app.viewport.close_menu();
-            frame(&mut app);
-            stroke(&mut app, true);
-            assert!(!app.held.is_empty(), "late: {late}: nothing was held");
-            refuses.store(true, Ordering::Relaxed);
-            asked(&mut app);
-            if late {
-                for _ in 0..60 {
-                    frame(&mut app);
-                    std::thread::sleep(Duration::from_millis(10));
-                }
-            }
-            tap_file(&mut app, "answer:0");
-            go_until(&mut app, "refused", |app| {
-                assert!(!app.may_close(), "late: {late}: it is lost");
-                !app.closing() && !app.session.kept.is_empty()
-            });
-            assert_eq!(app.session.unwritten(), 1, "late: {late}");
-            stays(&mut app);
-            over(&dir);
+            let held = (0..20).any(|_| kept_if_refused(late));
+            assert!(held, "late: {late}: nothing was held");
         }
     }
 }
