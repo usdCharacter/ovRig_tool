@@ -4159,6 +4159,43 @@ mod tests {
         assert!(math::length(math::sub(undone, before)) < 1e-9);
     }
 
+    /// With a knot of a trail picked the gizmo stands over the dots beside
+    /// it: a tap there picks a dot, and a drag still has the handle.
+    #[test]
+    fn a_trails_dot_under_a_handle_is_tapped_and_the_handle_dragged() {
+        use ovrig_core::SelectMode;
+        use ovrig_types::math;
+        for device in [PointerDevice::Mouse, PointerDevice::Pen] {
+            let mut app = null_app("animate");
+            let hand = app.scene.path_id("/Rig/Arm_L/hand_ctl").unwrap();
+            app.session.selection.apply(SelectMode::Replace, &[hand]);
+            app.key(&KeyChord::plain("f")).unwrap();
+            app.session.onion.trails = true;
+            for i in 0..80 {
+                app.frame(f64::from(i) / 60.0, 1.0 / 60.0).unwrap();
+            }
+            let world = app.scene.control_frame(hand).unwrap().world;
+            let centre = app.viewport.view().project(math::translation(&world));
+            let centre = centre.unwrap();
+            let point = |app: &mut App, phase, t: f64, dx: f32| {
+                let mut sample = PointerSample::new(device, phase, 1, t, centre.x + dx, centre.y);
+                sample.pressure = if phase == PointerPhase::Up { 0.0 } else { 0.6 };
+                app.pointer(&sample).unwrap();
+            };
+            assert_eq!(app.session.edit_frame, None);
+            point(&mut app, PointerPhase::Down, 2.0, 0.0);
+            point(&mut app, PointerPhase::Up, 2.05, 0.0);
+            assert!(app.session.edit_frame.is_some(), "{device:?}: no dot");
+            app.session.edit_frame = None;
+            app.frame(2.1, 0.0).unwrap();
+            point(&mut app, PointerPhase::Hover, 2.15, 0.0);
+            point(&mut app, PointerPhase::Down, 2.2, 0.0);
+            point(&mut app, PointerPhase::Move, 2.25, 20.0);
+            let gizmo = app.host.describe("gizmo").unwrap();
+            assert!(!gizmo.contains("drag=none"), "{device:?}: {gizmo}");
+        }
+    }
+
     #[test]
     fn a_mouse_or_a_pen_pulls_a_handle_from_the_press_and_a_finger_does_not() {
         use ovrig_core::SelectMode;
