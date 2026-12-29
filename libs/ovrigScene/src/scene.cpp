@@ -1529,23 +1529,59 @@ struct ovrig_scene : public TfWeakBase {
     }
 
     // Whether a change is of the value of one of a prim's own avars and no
-    // more: not of its connections, and the avar is there without it.
+    // more: not of its connections, and the avar is there without it. The
+    // schema has some avars; a rig declares others of its own (an IK/FK
+    // switch, a stretch), and those are there where a layer said so before:
+    // the first value a layer gives one comes with its type, which has to be
+    // the one it had.
     bool IsAvarValue(const SdfPath &path, const TfTokenVector &fields) const
     {
-        static const std::set<TfToken> kOfValue{
-            SdfFieldKeys->Default, SdfFieldKeys->TimeSamples,
-            SdfFieldKeys->Spline,  SdfFieldKeys->TypeName,
-            SdfFieldKeys->Custom,  SdfFieldKeys->Variability};
+        static const std::set<TfToken> kOfValue{SdfFieldKeys->Default,
+                                                SdfFieldKeys->TimeSamples,
+                                                SdfFieldKeys->Spline};
+        static const std::set<TfToken> kOfSpec{SdfFieldKeys->TypeName,
+                                               SdfFieldKeys->Custom,
+                                               SdfFieldKeys->Variability};
         if (!path.IsPrimPropertyPath() || fields.empty() ||
-            !TfStringStartsWith(path.GetName(), "avars:") ||
-            !std::all_of(fields.begin(), fields.end(), [&](const auto &field) {
-                return kOfValue.count(field) != 0;
-            })) {
+            !TfStringStartsWith(path.GetName(), "avars:")) {
             return false;
         }
+        bool declares = false;
+        for (const TfToken &field : fields) {
+            if (kOfSpec.count(field)) {
+                declares = true;
+            } else if (!kOfValue.count(field)) {
+                return false;
+            }
+        }
         const UsdPrim prim = stage->GetPrimAtPath(path.GetPrimPath());
-        return prim && prim.GetPrimDefinition().GetPropertyDefinition(
-                           path.GetNameToken());
+        if (!prim) {
+            return false;
+        }
+        if (prim.GetPrimDefinition().GetPropertyDefinition(
+                path.GetNameToken())) {
+            return true;
+        }
+        const UsdAttribute avar = prim.GetAttribute(path.GetNameToken());
+        if (!avar) {
+            return false;
+        }
+        const SdfPropertySpecHandleVector said =
+            avar.GetPropertyStack(UsdTimeCode::Default());
+        if (!declares) {
+            return !said.empty();
+        }
+        // Declared again: by another layer than the one that had it, and
+        // as the same.
+        return said.size() > 1 &&
+               std::all_of(said.begin() + 1, said.end(),
+                           [&](const SdfPropertySpecHandle &spec) {
+                               return spec->GetTypeName() ==
+                                          said[0]->GetTypeName() &&
+                                      spec->GetVariability() ==
+                                          said[0]->GetVariability() &&
+                                      spec->IsCustom() == said[0]->IsCustom();
+                           });
     }
 
     // Whether a change is of which of its shapes a mover has on.
@@ -1692,6 +1728,12 @@ struct ovrig_scene : public TfWeakBase {
                    TfStringStartsWith(path.GetName(), "inputs:");
         };
         for (const SdfPath &path : notice.GetResyncedPaths()) {
+            if (poses(path)) {
+                // The first value a layer gives an avar: a pose as the next
+                // will be, and no change to the rig.
+                Push(OVRIG_CHANGE_VALUE, path);
+                continue;
+            }
             shapeEdits += shapes(path) ? 1 : 0;
             shapeTurns += TurnsShapes(path) ? 1 : 0;
             restEdits += rests(path) ? 1 : 0;

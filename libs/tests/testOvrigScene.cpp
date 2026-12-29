@@ -1037,7 +1037,26 @@ CheckLimbs(const char *layer)
     }
     const double target = toIk ? arm->ik_value : 1.0 - arm->ik_value;
     ovrig_edit_set_doubles(edit, arm->switch_attribute, time, &target, 1);
+    // The first value the edit layer gives these avars, the rig's own
+    // (the switch, the stretch) among them, is a pose: the rig is the one
+    // it was, and nothing that lists it is made again for it.
+    std::vector<ovrig_change_t> changes(1024);
+    uint32_t changed = 0;
+    ovrig_scene_poll_changes(scene, changes.data(), 1024, &changed);
+    const auto posesOnly = [&] {
+        changed = 0;
+        ovrig_scene_poll_changes(scene, changes.data(), 1024, &changed);
+        return changed > 0 && changed <= 1024 &&
+               std::all_of(changes.begin(), changes.begin() + changed,
+                           [](const ovrig_change_t &change) {
+                               return change.kind == OVRIG_CHANGE_VALUE;
+                           });
+    };
     Check(ovrig_edit_commit(edit) == OVRIG_OK, "the switch commits");
+    Check(posesOnly(), "a switch changes values and no rig");
+    Check(ovrig_scene_limbs(scene, nullptr, 0, &count) == OVRIG_OK &&
+              count == 4,
+          "the limbs are the four they were");
     double after[16];
     Check(ovrig_scene_acquire_pose(scene, &packet) == OVRIG_OK &&
               PacketMatrix(packet, arm->joints[2], after),
@@ -1051,6 +1070,24 @@ CheckLimbs(const char *layer)
                                           &n) == OVRIG_OK &&
               std::abs(now - (1.0 - target)) < std::abs(now - target),
           "undo hands the limb back");
+    Check(posesOnly(), "its undo changes values and no rig");
+    Check(ovrig_scene_redo(scene) == OVRIG_OK && posesOnly(),
+          "nor does its redo");
+    // Taking the layer's say on them away again leaves the avars the rig
+    // came with.
+    Check(ovrig_scene_begin_edit(scene, Str("Clear L_Arm"), &edit) == OVRIG_OK,
+          "a clearing edit begins");
+    for (const ovrig_path_id_t avar :
+         {arm->switch_attribute, arm->fk_channels[5], arm->ik_channels[9]}) {
+        Check(ovrig_edit_clear(edit, avar) == OVRIG_OK, "an avar clears");
+    }
+    Check(ovrig_edit_commit(edit) == OVRIG_OK && posesOnly(),
+          "clearing the avars changes values and no rig");
+    Check(ovrig_scene_undo(scene) == OVRIG_OK && posesOnly(),
+          "nor does putting them back");
+    Check(ovrig_scene_limbs(scene, nullptr, 0, &count) == OVRIG_OK &&
+              count == 4,
+          "and the limbs are still the four");
     ovrig_scene_close(scene);
 }
 
