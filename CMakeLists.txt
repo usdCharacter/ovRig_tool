@@ -370,6 +370,7 @@ if (OVRIG_WITH_USD)
         libs/ovrigScene/src/stageIndex.cpp
         libs/ovrigScene/src/layerText.cpp
         libs/ovrigScene/src/live.cpp
+        libs/ovrigScene/src/materials.cpp
         libs/ovrigScene/src/opinionStack.cpp
         libs/ovrigScene/src/process.cpp
         libs/ovrigScene/src/sculpt.cpp
@@ -387,7 +388,7 @@ if (OVRIG_WITH_USD)
     # rigExecMathKernels is the brushes: surfaces and strokes with no USD.
     # rigExecAuthoring edits blend shapes.
     target_link_libraries(ovrigScene PRIVATE rigExec::rigExec rigExec::rigExecScene
-        rigExec::rigExecAuthoring rigExec::rigExecMathKernels work)
+        rigExec::rigExecAuthoring rigExec::rigExecMathKernels work usdShade)
     # VtValue tells held types apart by their type_info. With hidden
     # visibility, macOS gives this library its own type_info for OpenUSD's
     # templates and enums (SdfListOp<SdfReference>, SdfSpecifier), so the
@@ -511,6 +512,14 @@ if (OVRIG_BUILD_TESTS)
             RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/ovrig/lib)
         add_test(NAME testOvrigSubsets COMMAND testOvrigSubsets
             "${CMAKE_CURRENT_BINARY_DIR}/testOvrigSubsetsFiles")
+        # The materials a mesh and its subsets are bound to, through the C
+        # header only.
+        add_executable(testOvrigMaterials libs/tests/testOvrigMaterials.cpp)
+        target_link_libraries(testOvrigMaterials PRIVATE ovrigScene)
+        set_target_properties(testOvrigMaterials PROPERTIES
+            RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/ovrig/lib)
+        add_test(NAME testOvrigMaterials COMMAND testOvrigMaterials
+            "${CMAKE_CURRENT_BINARY_DIR}/testOvrigMaterialsFiles")
         # Strokes on points, painted weights and a skin influence, through
         # the C header only; run by hand with a sheet's side after the folder
         # it says what each part of one costs.

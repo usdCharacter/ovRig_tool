@@ -29,6 +29,7 @@
 #include "select.h"
 #include "stageIndex.h"
 #include "shapes.h"
+#include "materials.h"
 #include "subsets.h"
 #include "surface.h"
 #include "values.h"
@@ -7157,6 +7158,54 @@ try {
         raw.index_count = uint32_t(info.indices.size());
         out_subsets[i] = raw;
     }
+    return OVRIG_OK;
+}
+OVRIG_GUARD
+
+ovrig_status_t
+ovrig_scene_mesh_materials(ovrig_scene_t *scene, ovrig_path_id_t mesh,
+                           ovrig_material_t *out_materials, uint32_t capacity,
+                           uint32_t *out_count, uint32_t *out_face_materials,
+                           uint32_t face_capacity, uint32_t *out_faces)
+try {
+    const char *const call = "ovrig_scene_mesh_materials";
+    SdfPath path;
+    if (!scene || !out_count || !out_faces || (capacity && !out_materials) ||
+        (face_capacity && !out_face_materials)) {
+        return Fail(OVRIG_INVALID_ARGUMENT, std::string(call) + ": null");
+    }
+    if (const ovrig_status_t s = NeedPath(scene, mesh, &path, call)) {
+        return s;
+    }
+    const UsdPrim prim = scene->stage->GetPrimAtPath(path);
+    if (!prim) {
+        return Fail(OVRIG_NOT_FOUND,
+                    std::string(call) + ": no prim at " + path.GetString());
+    }
+    const ovrig::MeshMaterials read =
+        ovrig::ReadMaterials(prim, UsdTimeCode(scene->time));
+    *out_count = uint32_t(read.materials.size());
+    *out_faces = uint32_t(read.faces.size());
+    for (size_t i = 0; i < std::min<size_t>(read.materials.size(), capacity);
+         ++i) {
+        const ovrig::MaterialLook &look = read.materials[i];
+        ovrig_material_t raw{};
+        raw.prim = scene->InternPath(look.material);
+        raw.colour_from = look.colourFrom.IsEmpty()
+                              ? OVRIG_INVALID_PATH_ID
+                              : scene->InternPath(look.colourFrom);
+        raw.opacity_from = look.opacityFrom.IsEmpty()
+                               ? OVRIG_INVALID_PATH_ID
+                               : scene->InternPath(look.opacityFrom);
+        std::copy_n(look.colour.data(), 3, raw.colour);
+        raw.opacity = look.opacity;
+        raw.has_colour = look.hasColour;
+        raw.varies = look.varies;
+        out_materials[i] = raw;
+    }
+    std::copy_n(read.faces.data(),
+                std::min<size_t>(read.faces.size(), face_capacity),
+                out_face_materials);
     return OVRIG_OK;
 }
 OVRIG_GUARD

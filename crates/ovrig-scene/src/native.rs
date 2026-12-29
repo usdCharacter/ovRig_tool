@@ -11,17 +11,17 @@ use ovrig_types::{
     AnimBlend, AnimLayer, AnimLayerEdit, ArcArm, ArcKind, Brush, BrushDistance, BrushSample,
     Change, ChangeKind, Channel, ChannelKind, ChannelType, CompositionArc, ControlFrame, CurveEdit,
     CurveInfo, CurveSource, Deformer, Error, ExecKind, ExecOp, Extrapolation, FileLayer,
-    FiringShape, FrameState, GuideLine, Interp, Key, KeySide, LayerInfo, LayerText, Limb, Matrix4,
-    MeshHit, MeshTopology, MoverInfo, OperatorCaps, OperatorType, Opinion, OpinionKind, PathId,
-    Picker, PickerButton, PickerButtonKind, PickerPanel, Pose, PoseGoal, PoseInterpolator,
-    PoseReader, PoseType, PrimInfo, Primvar, ProfileOp, ProfileReport, ProfileScope, PropertyInfo,
-    Result, Rgba, RigRole, RootAssets, SculptChange, SculptHit, SculptInfo, SculptMirror,
-    SculptNews, SculptPose, SculptResult, SculptStroke, SculptTarget, Shape, ShapeDeltas,
-    ShapeEdit, ShapeItem, ShapeResult, ShapeSample, SkinClip, SkinEdit, SkinItem, SkinLayout,
-    SkinResult, SkinRows, SkinShare, SpaceSwitch, StackArc, StackOpinion, Status, StrokeRows,
-    Subset, SubsetEdit, SubsetElement, SurfaceReach, Tangent, TextError, TextLayer, TimeRange,
-    TouchFace, TouchHit, TouchMesh, TouchRegion, ValueInfo, ValueSource, Vec2, WeightEdit,
-    WeightKind, WeightNode, ABI_VERSION,
+    FiringShape, FrameState, GuideLine, Interp, Key, KeySide, LayerInfo, LayerText, Limb, Material,
+    Matrix4, MeshHit, MeshMaterials, MeshTopology, MoverInfo, OperatorCaps, OperatorType, Opinion,
+    OpinionKind, PathId, Picker, PickerButton, PickerButtonKind, PickerPanel, Pose, PoseGoal,
+    PoseInterpolator, PoseReader, PoseType, PrimInfo, Primvar, ProfileOp, ProfileReport,
+    ProfileScope, PropertyInfo, Result, Rgba, RigRole, RootAssets, SculptChange, SculptHit,
+    SculptInfo, SculptMirror, SculptNews, SculptPose, SculptResult, SculptStroke, SculptTarget,
+    Shape, ShapeDeltas, ShapeEdit, ShapeItem, ShapeResult, ShapeSample, SkinClip, SkinEdit,
+    SkinItem, SkinLayout, SkinResult, SkinRows, SkinShare, SpaceSwitch, StackArc, StackOpinion,
+    Status, StrokeRows, Subset, SubsetEdit, SubsetElement, SurfaceReach, Tangent, TextError,
+    TextLayer, TimeRange, TouchFace, TouchHit, TouchMesh, TouchRegion, ValueInfo, ValueSource,
+    Vec2, WeightEdit, WeightKind, WeightNode, ABI_VERSION,
 };
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
@@ -4269,6 +4269,60 @@ impl Scene for NativeScene {
             }
             counts.resize(faces.max(face_capacity) as usize, 0);
             indices.resize(total.max(index_capacity) as usize, 0);
+        }
+    }
+
+    fn mesh_materials(&mut self, mesh: PathId) -> MeshMaterials {
+        let empty = sys::ovrig_material_t {
+            prim: 0,
+            colour_from: 0,
+            opacity_from: 0,
+            colour: [0.0; 3],
+            opacity: 1.0,
+            has_colour: false,
+            varies: false,
+        };
+        let mut materials = vec![empty; 16];
+        let mut faces = vec![0u32; 4096];
+        loop {
+            let capacity = u32::try_from(materials.len()).unwrap_or(u32::MAX);
+            let face_capacity = u32::try_from(faces.len()).unwrap_or(u32::MAX);
+            let (mut count, mut total) = (0, 0);
+            // SAFETY: materials holds capacity entries, faces holds
+            // face_capacity, and both totals outlive the call.
+            let status = unsafe {
+                sys::ovrig_scene_mesh_materials(
+                    self.raw,
+                    mesh.0,
+                    materials.as_mut_ptr(),
+                    capacity,
+                    &mut count,
+                    faces.as_mut_ptr(),
+                    face_capacity,
+                    &mut total,
+                )
+            };
+            if status != 0 {
+                return MeshMaterials::default();
+            }
+            if count <= capacity && total <= face_capacity {
+                materials.truncate(count as usize);
+                faces.truncate(total as usize);
+                let material = |raw: &sys::ovrig_material_t| Material {
+                    prim: PathId(raw.prim),
+                    colour: raw.has_colour.then_some(raw.colour),
+                    colour_from: PathId(raw.colour_from),
+                    opacity: raw.opacity,
+                    opacity_from: PathId(raw.opacity_from),
+                    varies: raw.varies,
+                };
+                return MeshMaterials {
+                    materials: materials.iter().map(material).collect(),
+                    faces,
+                };
+            }
+            materials.resize(count.max(capacity) as usize, empty);
+            faces.resize(total.max(face_capacity) as usize, 0);
         }
     }
 

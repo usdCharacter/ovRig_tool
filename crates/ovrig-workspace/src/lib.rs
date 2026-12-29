@@ -352,12 +352,22 @@ impl Host {
             .iter()
             .filter(|(workspace, ..)| *workspace == active.id)
             .map(|(_, _, back)| MenuRow::new(&back.command, &format!("Show {}", back.name)));
-        self.tools
+        let mut rows: Vec<MenuRow> = self
+            .tools
             .iter()
             .filter(|t| active.tools.contains(&t.info().id))
             .flat_map(|t| t.menu_rows(session))
             .chain(closed)
-            .collect()
+            .collect();
+        if session.materials_offered {
+            // Over the operators of a mesh, which can be a great many.
+            let at = rows.iter().position(|row| row.header);
+            let row = MenuRow::new(MATERIALS, "Materials")
+                .state(session.materials)
+                .staying();
+            rows.insert(at.unwrap_or(rows.len()), row);
+        }
+        rows
     }
 
     /// The wheel and the list together, as the viewport's menu takes them.
@@ -452,6 +462,10 @@ pub fn set_key(session: &mut Session, scene: &mut dyn Scene) -> Result<()> {
     session.commit(Transaction { label, commands }, false);
     Ok(())
 }
+
+/// The command that draws meshes in the colours of their materials, or in
+/// their own.
+pub const MATERIALS: &str = "view.materials";
 
 /// Playback items on the marking menu: play, loop, real time or every
 /// frame, and jumps to the playback range's ends.
@@ -720,7 +734,8 @@ impl Host {
             if matches!(event, ViewportEvent::Gesture(Gesture::Cancel)) {
                 self.drags.clear();
             }
-            if matches!(event, ViewportEvent::MenuChosen(_)) {
+            // How the picture looks is nothing a stroke has to end for.
+            if matches!(&event, ViewportEvent::MenuChosen(id) if id != MATERIALS) {
                 self.settle(session, scene, view)?;
             }
             match event {
@@ -729,6 +744,9 @@ impl Host {
                 }
                 ViewportEvent::MenuChosen(id) if id.starts_with("playback.") => {
                     playback_command(session, scene, &id)?;
+                }
+                ViewportEvent::MenuChosen(id) if id == MATERIALS => {
+                    session.materials = !session.materials;
                 }
                 // The viewport's history pucks: a step when there is one.
                 ViewportEvent::MenuChosen(id) if id == ovrig_viewport::UNDO => {
@@ -1795,6 +1813,31 @@ mod tests {
         host.menu_opening(&mut session, &mut scene, &view);
         let deformers = inspected(&host, &session, "deformer_toggles");
         assert_eq!(deformers.children[0].label, "Show panel");
+    }
+
+    #[test]
+    fn the_materials_row_is_there_where_the_renderer_can_do_without_them() {
+        let mut scene = NullScene::new();
+        let mut session = Session::new(scene.time_range());
+        let mut host = Host::new(&scene).unwrap();
+        let view = ViewState::default();
+        let row = |host: &Host, session: &Session| {
+            let rows = host.menu_rows(session);
+            rows.into_iter().find(|row| row.id == MATERIALS)
+        };
+        for id in ["animate", "rig.rig", "rig.prim_layer"] {
+            host.switch(&mut session, id).unwrap();
+            session.materials_offered = false;
+            assert_eq!(row(&host, &session), None);
+            session.materials_offered = true;
+            for on in [true, false] {
+                let row = row(&host, &session).unwrap();
+                assert_eq!((row.state, row.stays), (Some(on), true), "{id}");
+                let chosen = vec![ViewportEvent::MenuChosen(MATERIALS.into())];
+                host.dispatch(chosen, &mut session, &mut scene, &view)
+                    .unwrap();
+            }
+        }
     }
 
     #[test]

@@ -1017,6 +1017,11 @@ pub struct Session {
     pub structure_epoch: u64,
     /// Onion skin and motion trail settings.
     pub onion: OnionSkin,
+    /// Whether meshes are drawn with the colours of their materials.
+    pub materials: bool,
+    /// Whether the renderer can draw them without: the menu offers the
+    /// switch then.
+    pub materials_offered: bool,
     /// The frame of the motion trail knot picked for editing. While it is
     /// not the playhead's, the gizmo sits on the control where it is at
     /// that frame and keys there; the playhead stays where it is.
@@ -1139,6 +1144,8 @@ impl Session {
             changes: ChangeBus::default(),
             structure_epoch: 0,
             onion: OnionSkin::default(),
+            materials: true,
+            materials_offered: false,
             edit_frame: None,
             holds: Holds::default(),
             modifiers: ovrig_types::Modifiers::default(),

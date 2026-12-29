@@ -503,6 +503,7 @@ impl Viewport {
     /// back to rest.
     fn notify_renderer(&mut self, scene: &mut dyn Scene, changes: &[ovrig_types::Change]) {
         if self.renderer.takes_solids() {
+            self.live.rebind(scene, changes);
             return;
         }
         // A property's first opinion in a layer makes no prim.

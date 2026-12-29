@@ -1343,6 +1343,19 @@ pub struct ovrig_subset_t {
     pub reserved: u32,
 }
 
+/// What a material bound to a mesh says of its look (`ovrig_material_t`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct ovrig_material_t {
+    pub prim: ovrig_path_id_t,
+    pub colour_from: ovrig_path_id_t,
+    pub opacity_from: ovrig_path_id_t,
+    pub colour: [f32; 3],
+    pub opacity: f32,
+    pub has_colour: bool,
+    pub varies: bool,
+}
+
 /// `ovrig_subset_op_t`.
 pub type ovrig_subset_op_t = u32;
 /// A new subset.
@@ -3046,6 +3059,16 @@ extern "C" {
         out_subsets: *mut ovrig_subset_t,
         capacity: u32,
         out_count: *mut u32,
+    ) -> ovrig_status_t;
+    pub fn ovrig_scene_mesh_materials(
+        scene: *mut ovrig_scene_t,
+        mesh: ovrig_path_id_t,
+        out_materials: *mut ovrig_material_t,
+        capacity: u32,
+        out_count: *mut u32,
+        out_face_materials: *mut u32,
+        face_capacity: u32,
+        out_faces: *mut u32,
     ) -> ovrig_status_t;
     pub fn ovrig_scene_subset_indices(
         scene: *mut ovrig_scene_t,

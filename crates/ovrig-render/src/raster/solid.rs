@@ -3,8 +3,9 @@
 //! A build with no GPU backend still has to show what a hand is moving, so
 //! the null renderer is given the stage's meshes ([`Solid`]) and draws them
 //! here with a depth buffer, smooth normals and three lights fixed to the
-//! camera. It is a stand-in to work by, with no materials or shadows, and
-//! nothing uses it where a GPU backend draws the stage itself.
+//! camera. It is a stand-in to work by: of a material it has the base colour
+//! and the opacity ([`Skin`]), there are no shadows, and nothing
+//! uses it where a GPU backend draws the stage itself.
 
 use super::{Image, Projector};
 use crate::crew;
@@ -25,6 +26,47 @@ pub struct Solid {
     pub triangles: Arc<Vec<[u32; 3]>>,
     /// A linear colour, or one a point.
     pub colours: Arc<Vec<[f32; 3]>>,
+    /// The materials it is drawn with, over `colours`.
+    pub skin: Option<Arc<Skin>>,
+}
+
+/// What a renderer draws of a material.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Paint {
+    /// Its base colour, linear; `None` for the mesh's own colours.
+    pub colour: Option<[f32; 3]>,
+    /// 1 for a surface nothing is seen through.
+    pub opacity: f32,
+}
+
+/// The materials of a mesh's triangles. It is made when a material or what
+/// it is bound to changes, not for a frame or a stroke.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Skin {
+    /// The materials.
+    pub materials: Vec<Paint>,
+    /// Which of them each triangle has, past the last for none of them;
+    /// empty when all have the first.
+    pub of: Arc<Vec<u32>>,
+}
+
+impl Skin {
+    /// The material of a triangle.
+    pub fn paint(&self, triangle: u32) -> Option<&Paint> {
+        let at = match self.of.is_empty() {
+            true => 0,
+            false => *self.of.get(triangle as usize)?,
+        };
+        self.materials.get(at as usize)
+    }
+}
+
+/// Whether a surface of this opacity is in a sample. Four samples in a
+/// square take a quarter each, so a surface is seen through as much as it is
+/// clear, whatever is drawn first; a clear one leaves none.
+fn holds(opacity: f32, x: usize, y: usize) -> bool {
+    const RANKS: [[f32; 2]; 2] = [[0.125, 0.625], [0.875, 0.375]];
+    opacity >= RANKS[y % 2][x % 2]
 }
 
 /// The meshes a frame draws, with the normals of each kept until its
@@ -251,6 +293,10 @@ impl Solids {
                 Arc::ptr_eq(&old.points, &new.points)
                     && Arc::ptr_eq(&old.triangles, &new.triangles)
                     && Arc::ptr_eq(&old.colours, &new.colours)
+                    && match (&old.skin, &new.skin) {
+                        (Some(old), Some(new)) => Arc::ptr_eq(old, new),
+                        (old, new) => old.is_none() && new.is_none(),
+                    }
             });
         if still {
             return;
@@ -278,14 +324,17 @@ impl Solids {
                     let count = (solid.points.len() / 3) as u32;
                     let mut solid = solid.clone();
                     if solid.triangles.iter().flatten().any(|i| *i >= count) {
-                        solid.triangles = Arc::new(
-                            solid
-                                .triangles
-                                .iter()
-                                .copied()
-                                .filter(|t| t.iter().all(|i| *i < count))
-                                .collect(),
-                        );
+                        let whole = |t: &[u32; 3]| t.iter().all(|i| *i < count);
+                        let all = solid.triangles.clone();
+                        if let Some(skin) = solid.skin.as_mut().filter(|s| !s.of.is_empty()) {
+                            let kept = all.iter().zip(skin.of.iter());
+                            let of = kept.filter(|(t, _)| whole(t)).map(|(_, of)| *of);
+                            let of = Arc::new(of.collect());
+                            let materials = skin.materials.clone();
+                            *skin = Arc::new(Skin { materials, of });
+                        }
+                        solid.triangles =
+                            Arc::new(all.iter().copied().filter(|t| whole(t)).collect());
                     }
                     let normals = normals(&solid);
                     (solid, normals)
@@ -683,6 +732,8 @@ impl Seen {
     fn cover(&self, mesh: u32, triangles: impl Iterator<Item = u32>, out: &mut Samples) {
         let (top, bottom) = (out.first as f32, (out.first + out.tall) as f32);
         let (from, to) = (out.left as f32, (out.left + out.width) as f32);
+        let clear = (self.solid.skin.as_ref())
+            .filter(|skin| skin.materials.iter().any(|paint| paint.opacity < 1.0));
         for n in triangles {
             let [a, b, c] = self.solid.triangles[n as usize].map(|i| self.at[i as usize]);
             if a[2] <= 0.0 || b[2] <= 0.0 || c[2] <= 0.0 {
@@ -697,6 +748,9 @@ impl Seen {
             if area.abs() < 1e-6 {
                 continue;
             }
+            let opacity = clear
+                .and_then(|skin| skin.paint(n))
+                .map_or(1.0, |paint| paint.opacity);
             // From the first sample whose centre is not before the edge to
             // the one after the last.
             let start = |low: f32, least: f32| (low - 0.5).max(least).ceil() as usize;
@@ -723,7 +777,7 @@ impl Seen {
                     let w = 1.0 - u - v;
                     if u >= 0.0 && v >= 0.0 && w >= 0.0 {
                         let here = u * a[2] + v * b[2] + w * c[2];
-                        if here > *near {
+                        if here > *near && (opacity >= 1.0 || holds(opacity, own + k, y)) {
                             *near = here;
                             *face = [mesh, n];
                         }
@@ -743,10 +797,12 @@ impl Seen {
         let blend = |p: &[V3; 3]| [0, 1, 2].map(|k| u * p[0][k] + v * p[1][k] + w * p[2][k]);
         let colours = &self.solid.colours;
         let grey = [0.45f32; 3];
-        let paint = match colours.len() {
-            0 => grey,
-            1 => colours[0],
-            _ => blend(&t.map(|i| colours.get(i as usize).copied().unwrap_or(grey))),
+        let skin = self.solid.skin.as_ref();
+        let paint = match skin.and_then(|skin| skin.paint(triangle)?.colour) {
+            Some(colour) => colour,
+            None if colours.is_empty() => grey,
+            None if colours.len() == 1 => colours[0],
+            None => blend(&t.map(|i| colours.get(i as usize).copied().unwrap_or(grey))),
         };
         let normal = unit(blend(&t.map(|i| self.facing[i as usize])));
         light.shade(normal, paint)
@@ -912,7 +968,18 @@ mod tests {
             }
         }
         let count = points.len() / 3;
+        // Stripes of a colour, of the points' own and of glass.
+        let paint = |colour, opacity| Paint { colour, opacity };
+        let skin = Skin {
+            materials: vec![
+                paint(Some([0.8, 0.3, 0.1]), 1.0),
+                paint(None, 1.0),
+                paint(Some([0.1, 0.3, 0.8]), 0.4),
+            ],
+            of: Arc::new((0..triangles.len() as u32).map(|i| i / 2 % 3).collect()),
+        };
         Solid {
+            skin: Some(Arc::new(skin)),
             points: Arc::new(points),
             triangles: Arc::new(triangles),
             colours: Arc::new(
@@ -972,6 +1039,7 @@ mod tests {
             points: Arc::new(vec![-1.0, -1.0, z, 1.0, -1.0, z, 1.0, 1.0, z, -1.0, 1.0, z]),
             triangles: Arc::new(vec![[0, 1, 2], [0, 2, 3]]),
             colours: Arc::new(vec![colour]),
+            skin: None,
         }
     }
 
@@ -995,6 +1063,74 @@ mod tests {
             assert!(r > 150 && b < 90, "{r} {b}");
             assert_eq!(image.at(1, 1), 0, "nothing is drawn off the sheets");
         }
+    }
+
+    /// A sheet with a material for each of its two triangles.
+    fn skinned(z: f32, paints: [(Option<V3>, f32); 2]) -> Solid {
+        let materials = paints.map(|(colour, opacity)| Paint { colour, opacity });
+        let skin = Skin {
+            materials: materials.to_vec(),
+            of: Arc::new(vec![0, 1]),
+        };
+        Solid {
+            skin: Some(Arc::new(skin)),
+            ..sheet(z, [0.0, 1.0, 0.0])
+        }
+    }
+
+    #[test]
+    fn a_triangle_has_its_materials_colour_and_the_meshs_own_where_there_is_none() {
+        let red = Some([1.0, 0.0, 0.0]);
+        let mut solids = Solids::default();
+        let mut image = Image::new(64, 64);
+        // Under the diagonal the first triangle, over it the second.
+        let (low, high) = ((38, 40), (26, 24));
+        let mut look = |solid: Solid, changes: u64| {
+            solids.set(std::slice::from_ref(&solid));
+            solids.set(&[solid]);
+            assert_eq!(solids.changes(), changes, "once for a skin");
+            image.pixels.fill(0);
+            solids.draw(&mut image, &camera());
+            [low, high].map(|(x, y)| image.rgb(x, y))
+        };
+        let [a, b] = look(skinned(0.0, [(red, 1.0), (None, 1.0)]), 1);
+        assert!(a[0] > 150 && a[1] < 110, "{a:?}");
+        assert!(b[1] > 150 && b[0] < 110, "{b:?}");
+        // Off, both are the mesh's own; a triangle past the materials too.
+        let [a, _] = look(sheet(0.0, [0.0, 1.0, 0.0]), 2);
+        assert!(a[1] > 150 && a[0] < 110, "{a:?}");
+        let mut none = skinned(0.0, [(red, 1.0), (red, 1.0)]);
+        let skin = Skin {
+            of: Arc::new(vec![u32::MAX, 1]),
+            ..(**none.skin.as_ref().unwrap()).clone()
+        };
+        none.skin = Some(Arc::new(skin));
+        let [a, b] = look(none.clone(), 3);
+        assert!(a[1] > 150 && b[0] > 150, "{a:?} {b:?}");
+        // A triangle that is left out takes its material with it.
+        none.triangles = Arc::new(vec![[0, 1, 9], [0, 2, 3]]);
+        solids.set(&[none]);
+        let kept = solids.meshes().next().unwrap();
+        assert_eq!(*kept.skin.as_ref().unwrap().of, vec![1]);
+    }
+
+    #[test]
+    fn what_is_clear_hides_nothing_and_half_of_it_half() {
+        let behind = sheet(-1.0, [0.0, 0.0, 1.0]);
+        let mut seen = [0.0, 0.5, 1.0].map(|opacity| {
+            let glass = (Some([1.0, 0.0, 0.0]), opacity);
+            let mut solids = Solids::default();
+            solids.set(&[skinned(1.0, [glass, glass]), behind.clone()]);
+            let mut image = Image::new(64, 64);
+            solids.draw(&mut image, &camera());
+            image.rgb(32, 40)
+        });
+        let [clear, half, solid] = seen;
+        assert!(clear[2] > 150 && clear[0] < 90, "{clear:?}");
+        assert!(solid[0] > 150 && solid[2] < 90, "{solid:?}");
+        assert!(half[0] > 100 && half[2] > 100, "{half:?}");
+        seen.sort_by_key(|rgb| rgb[0]);
+        assert_eq!(seen, [clear, half, solid]);
     }
 
     #[test]
@@ -1035,6 +1171,7 @@ mod tests {
             points: Arc::new(vec![0.0, 0.0, 9.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0]),
             triangles: Arc::new(vec![[0, 1, 2]]),
             colours: Arc::default(),
+            skin: None,
         }]);
         solids.draw(&mut Image::new(16, 16), &camera());
     }

@@ -1341,8 +1341,30 @@ The null renderer has no stage. It is handed the drawn meshes
 (`Renderer::takes_solids`, `raster::solid`) and draws them on the CPU with
 smooth normals and three lights, so a build with no GPU backend shows what is
 being edited. It keeps that picture until the view or a mesh moves, since most
-frames change only what is laid over it. It has no materials, and is not meant
-for a heavy scene.
+frames change only what is laid over it. It is not meant for a heavy scene.
+
+Of a material it draws the base colour and the opacity. `ovrigScene` reads
+them (`ovrig_scene_mesh_materials`): the material `UsdShade` computes for the
+mesh and for each of its `materialBind` face subsets, with its own rules for
+strength, collections, inheritance and the `preview` purpose. A
+`UsdPreviewSurface` gives its `diffuseColor`, any other shader the first colour
+input named as a base colour, made linear when it is authored in another colour
+space. A colour read from a texture is the texture's `fallback` for now. Where
+a material names no colour the mesh is in its `displayColor`, and without one in
+grey: the biped's eyes are, as `sbe_eye` works its colours out itself. An opacity
+is drawn to the nearest quarter by leaving samples out, so nothing has to be
+sorted and a clear cornea hides nothing.
+
+The colours reach the renderer as a `Skin`: a few paints, and which of them each
+triangle has. It is read when a mesh is first drawn and again when an edit
+touches a material, a binding, a collection or a subset (`live::rebinds`), or
+at another time for one that is animated; a pose, a stroke and an edit of a rig
+leave it be. A colour or an opacity in hand is drawn before it is written. A
+weight field takes the mesh over whole. "Materials", in the list under every
+marking menu, switches them off (`view.materials`), which the app remembers in
+`view.txt` beside the storage's state (`ovrig_tools::remembered`); a run with a
+script neither reads nor writes that. The row is there only with a renderer that
+is handed its meshes.
 
 ## Layer opinions
 
@@ -1861,6 +1883,7 @@ time (`Session::mesh_panel`): opening either closes the other.
 | --- | --- |
 | `ovrig_scene_subsets` | the mesh's active `UsdGeomSubset` children in order: name, element type, family, the family's type on the mesh, the index count, and what is wrong with it in plain words: indices that name nothing of the mesh, elements two subsets of an exclusive family share, elements a partition leaves out, each counted, and otherwise whatever `UsdGeomSubset::ValidateFamily` says |
 | `ovrig_scene_subset_indices` | a subset's indices at the scene time |
+| `ovrig_scene_mesh_materials` | the materials bound to a mesh and its face subsets, their base colours and opacities, and which each face has |
 | `ovrig_scene_mesh_topology`, `ovrig_scene_mesh_points` | the faces as the mesh's own points, and where the newest pose put them |
 | `ovrig_scene_mesh_cast` | also answers the edge of the hit face nearest the hit, as two points |
 | `ovrig_scene_mesh_ring`, `ovrig_scene_mesh_mirror` | a set of points, faces or edges grown or shrunk by a ring, and its images across a plane with how many have none (see Weights) |

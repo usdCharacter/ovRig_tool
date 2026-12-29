@@ -6,6 +6,7 @@
 
 use ovrig_app::{write_ppm, App, Options};
 use ovrig_render::Image;
+use ovrig_tools::remembered::Remembered;
 use std::process::ExitCode;
 
 const USAGE: &str = "usage: ovrig [--layer FILE] [--backend null|ovrtx|metal] [--size WxH] [--workspace ID] [--present gpu|d3d12|vulkan|cpu] [--no-vsync] [--window-frames N] [--check-present] [--script FILE] [--ui-scale N] [--headless] [--frames N] [--save FILE.ppm]";
@@ -71,7 +72,7 @@ fn run() -> u8 {
     } else {
         App::start(&options)
     };
-    let app = match app {
+    let mut app = match app {
         Ok(app) => app,
         Err(error) => {
             eprintln!("ovrig: {error}");
@@ -80,6 +81,10 @@ fn run() -> u8 {
     };
     if let Some(note) = &app.renderer_note {
         eprintln!("ovrig: {note}");
+    }
+    // A script begins the same whoever runs it.
+    if !headless && options.script.is_none() {
+        app.remember(Remembered::user());
     }
     if headless {
         run_headless(app, frames, save.as_deref())

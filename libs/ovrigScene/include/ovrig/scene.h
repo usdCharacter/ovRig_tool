@@ -1852,6 +1852,34 @@ OVRIG_API ovrig_status_t ovrig_scene_subset_indices(ovrig_scene_t *scene,
                                                     uint32_t capacity,
                                                     uint32_t *out_count);
 
+/* What a material bound to a mesh says of its look. */
+typedef struct ovrig_material_t {
+    ovrig_path_id_t prim;
+    /* The attribute whose value the colour is, as it stands; invalid when it
+     * is worked out from one or nothing names it. */
+    ovrig_path_id_t colour_from;
+    /* The same of the opacity. */
+    ovrig_path_id_t opacity_from;
+    float colour[3]; /* the base colour, linear Rec.709; see has_colour */
+    float opacity;   /* 1 for a surface nothing is seen through */
+    /* False when the material names no colour: the mesh's displayColor is
+     * its colour then. */
+    bool has_colour;
+    bool varies; /* may be another at another time */
+} ovrig_material_t;
+
+/* A face of a mesh that no material is bound to. */
+#define OVRIG_NO_MATERIAL 0xffffffffu
+
+/* The materials UsdShade computes for a mesh and its materialBind face
+ * subsets at the scene's time (for previews, then for any purpose), and
+ * which of them each face has. *out_faces is 0 when every face has the
+ * first, or there is none. The totals may exceed the capacities. */
+OVRIG_API ovrig_status_t ovrig_scene_mesh_materials(
+    ovrig_scene_t *scene, ovrig_path_id_t mesh, ovrig_material_t *out_materials,
+    uint32_t capacity, uint32_t *out_count, uint32_t *out_face_materials,
+    uint32_t face_capacity, uint32_t *out_faces);
+
 typedef enum ovrig_subset_op_t {
     /* A new subset named `name`; text: its element type (face, point,
      * edge); indices: what it starts with. */

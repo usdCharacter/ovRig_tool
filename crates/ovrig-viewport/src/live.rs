@@ -21,10 +21,10 @@
 
 use crate::Posed;
 use ovrig_core::{Heat, Live, LivePoints, LiveValue, Session};
-use ovrig_render::{Renderer, Solid, ValueWrite};
+use ovrig_render::{Paint, Renderer, Skin, Solid, ValueWrite};
 use ovrig_scene::Scene;
 use ovrig_types::math::{self, Vec3};
-use ovrig_types::{Change, ChangeKind, Matrix4, PathId, PosePacket, Result, IDENTITY};
+use ovrig_types::{Change, ChangeKind, Material, Matrix4, PathId, PosePacket, Result, IDENTITY};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Arc;
 
@@ -32,9 +32,11 @@ use std::sync::Arc;
 #[derive(Clone, Debug)]
 struct Kept {
     mesh: PathId,
-    /// Where the stage has it, points in the world.
+    /// Where the stage has it, points in the world, in the colours of its
+    /// materials.
     solid: Solid,
     world: Matrix4,
+    materials: Vec<Material>,
 }
 
 /// What was last handed over.
@@ -49,6 +51,12 @@ pub(crate) struct LiveScene {
     heat: Option<(PathId, u64)>,
     /// The writes and the time the kept meshes were read for.
     read: Option<(u64, u64)>,
+    /// A material or what one is bound to has changed since.
+    rebound: bool,
+    /// The time the kept meshes' materials were read for.
+    looked: f64,
+    /// Whether they were last handed over in their materials' colours.
+    materials: bool,
 }
 
 /// What an edit of a property does to what is drawn.
@@ -99,6 +107,41 @@ pub fn reshapes(scene: &dyn Scene, change: &Change) -> bool {
         ChangeKind::Structure => scene
             .path_text(change.prim)
             .map_or(true, |path| edited(&path).is_none()),
+        _ => false,
+    }
+}
+
+/// Whether a change may give a mesh other materials, or a material another
+/// look. A rig's prims and a blend shape's have none.
+fn rebinds(scene: &mut dyn Scene, change: &Change) -> bool {
+    let of = |scene: &mut dyn Scene, prim: &str| {
+        let id = scene.path_id(prim).ok()?;
+        let info = scene.prim_info(id);
+        info.map(|info| info.type_name)
+    };
+    match change.kind {
+        ChangeKind::Layers => return true,
+        ChangeKind::Rig => return false,
+        ChangeKind::Values | ChangeKind::Structure => {}
+    }
+    let Ok(path) = scene.path_text(change.prim) else {
+        return change.kind == ChangeKind::Structure;
+    };
+    let Some((prim, name)) = path.split_once('.') else {
+        return change.kind == ChangeKind::Structure
+            && !of(scene, &path).is_some_and(|ty| ty.starts_with("RigExec") || ty == "BlendShape");
+    };
+    let starts = |spaces: &[&str]| spaces.iter().any(|space| name.starts_with(space));
+    if starts(&["material:binding", "collection:"]) {
+        return true;
+    }
+    match name {
+        "indices" | "elementType" | "familyName" => {
+            of(scene, prim).is_none_or(|ty| ty == "GeomSubset")
+        }
+        // A rig's operators have inputs too.
+        _ if starts(&["inputs:", "outputs:", "info:", "colorSpace:"]) => of(scene, prim)
+            .is_none_or(|ty| ["Material", "Shader", "NodeGraph"].contains(&ty.as_str())),
         _ => false,
     }
 }
@@ -351,6 +394,10 @@ impl LiveScene {
     /// else waits for the scene to be back.
     pub(crate) fn still(&mut self, session: &Session, renderer: &mut dyn Renderer) -> Result<()> {
         let live = &session.live;
+        let handed = renderer.takes_solids() && self.read.is_some();
+        if handed && session.materials != self.materials {
+            return self.hand_over(session, renderer);
+        }
         if renderer.takes_solids() {
             self.tint(field(session), renderer)?;
         }
@@ -516,15 +563,16 @@ impl LiveScene {
     ) -> Result<()> {
         let (live, heat) = (&session.live, field(session));
         let now = (scene.authored(), 0);
-        let read = fresh || self.read != Some(now);
+        let read = fresh || self.rebound || self.read != Some(now);
         if read {
             self.read = Some(now);
-            self.read_meshes(scene);
+            self.read_meshes(scene, session.time());
         }
         let points = live.points.as_ref().map(|p| (p.mesh, p.stamp));
         let hot = heat.map(|h| (h.mesh, h.stamp));
         if !read
             && !valued
+            && session.materials == self.materials
             && live.worlds == self.worlds
             && (points == self.points || self.bend(live, renderer)?)
             && (hot == self.heat || self.tint(heat, renderer)?)
@@ -572,6 +620,7 @@ impl LiveScene {
         self.heat = heat.map(|h| (h.mesh, h.stamp));
         self.points = live.points.as_ref().map(|p| (p.mesh, p.stamp));
         self.worlds.clone_from(&live.worlds);
+        self.materials = session.materials;
         let shown: Vec<Solid> = self
             .kept
             .iter()
@@ -596,6 +645,13 @@ impl LiveScene {
                     heat.filter(|h| h.mesh == kept.mesh && h.colors.len() == solid.points.len())
                 {
                     solid.colours = Arc::new(heat.colors.as_chunks::<3>().0.to_vec());
+                    solid.skin = None;
+                }
+                if !session.materials {
+                    solid.skin = None;
+                }
+                if let Some(skin) = &mut solid.skin {
+                    hold(skin, &kept.materials, &live.values);
                 }
                 solid
             })
@@ -603,8 +659,17 @@ impl LiveScene {
         renderer.set_solids(&shown)
     }
 
-    fn read_meshes(&mut self, scene: &mut dyn Scene) {
+    /// Notes edits that the meshes' materials are to be read again for.
+    pub(crate) fn rebind(&mut self, scene: &mut dyn Scene, changes: &[Change]) {
+        self.rebound |= changes.iter().any(|change| rebinds(scene, change));
+    }
+
+    /// Reads the drawn meshes. Their materials are read once, and again when
+    /// one has changed or the time has and theirs may go by it.
+    fn read_meshes(&mut self, scene: &mut dyn Scene, time: f64) {
         let before = std::mem::take(&mut self.kept);
+        let rebound = std::mem::take(&mut self.rebound);
+        let later = std::mem::replace(&mut self.looked, time) != time;
         for mesh in scene.drawn_meshes() {
             let Ok(path) = scene.path_text(mesh) else {
                 continue;
@@ -629,6 +694,15 @@ impl LiveScene {
                 .and_then(|id| scene.value_triples(id))
                 .map(|c| colours(&c, &points))
                 .unwrap_or_default();
+            let same = old.filter(|k| {
+                !rebound
+                    && Arc::ptr_eq(&k.solid.triangles, &triangles)
+                    && !(later && k.materials.iter().any(|m| m.varies))
+            });
+            let (materials, skin) = match same {
+                Some(kept) => (kept.materials.clone(), kept.solid.skin.clone()),
+                None => skin(scene, mesh, triangles.len(), old),
+            };
             // The same points stay the same allocation, so the renderer
             // keeps their normals.
             let points = match old.filter(|k| *k.solid.points == points) {
@@ -641,9 +715,68 @@ impl LiveScene {
                     points,
                     triangles,
                     colours: Arc::new(colours),
+                    skin,
                 },
                 world: scene.prim_world(mesh, &[]).unwrap_or(IDENTITY),
+                materials,
             });
+        }
+    }
+}
+
+/// A mesh's materials, and what is drawn of them on its triangles. What has
+/// not changed since `old` stays the same allocation, for the renderer to
+/// see that it has it.
+fn skin(
+    scene: &mut dyn Scene,
+    mesh: PathId,
+    triangles: usize,
+    old: Option<&Kept>,
+) -> (Vec<Material>, Option<Arc<Skin>>) {
+    let bound = scene.mesh_materials(mesh);
+    if bound.materials.is_empty() {
+        return (Vec::new(), None);
+    }
+    let mut of: Vec<u32> = Vec::new();
+    if !bound.faces.is_empty() {
+        let counts = scene.mesh_topology(mesh).map_or(Vec::new(), |t| t.counts);
+        of.reserve(triangles);
+        for (count, material) in counts.iter().zip(&bound.faces) {
+            let fan = (*count as usize).saturating_sub(2);
+            of.extend(std::iter::repeat_n(*material, fan));
+        }
+    }
+    let paints = bound.materials.iter().map(|material| Paint {
+        colour: material.colour,
+        opacity: material.opacity,
+    });
+    let materials: Vec<Paint> = paints.collect();
+    let old = old.and_then(|kept| kept.solid.skin.as_ref());
+    let skin = match old.filter(|old| *old.of == of) {
+        Some(old) if old.materials == materials => old.clone(),
+        same => Arc::new(Skin {
+            materials,
+            of: same.map_or_else(|| Arc::new(of), |old| old.of.clone()),
+        }),
+    };
+    (bound.materials, Some(skin))
+}
+
+/// Puts the colours and opacities held over the stage in place of the
+/// materials' own.
+fn hold(skin: &mut Arc<Skin>, materials: &[Material], held: &[LiveValue]) {
+    for value in held.iter().filter(|value| value.attribute.is_valid()) {
+        for (i, material) in materials.iter().enumerate() {
+            match value.numbers[..] {
+                [r, g, b, ..] if material.colour_from == value.attribute => {
+                    let colour = [r, g, b].map(|v| v as f32);
+                    Arc::make_mut(skin).materials[i].colour = Some(colour);
+                }
+                [opacity] if material.opacity_from == value.attribute => {
+                    Arc::make_mut(skin).materials[i].opacity = opacity as f32;
+                }
+                _ => {}
+            }
         }
     }
 }
@@ -707,7 +840,7 @@ mod tests {
     use ovrig_core::{Command, Transaction};
     use ovrig_render::NullRenderer;
     use ovrig_scene::NullScene;
-    use ovrig_types::MeshTopology;
+    use ovrig_types::{MeshMaterials, MeshTopology};
 
     /// The null renderer with a stage of its own, as ovrtx has.
     #[derive(Default)]
@@ -1136,6 +1269,168 @@ mod tests {
             live.update(&mut scene, &session, &mut null, &mut bound, &none, false);
             assert_eq!(shown(&null), own);
         }
+    }
+
+    #[test]
+    fn a_mesh_has_its_materials_colours_and_they_are_read_when_one_changes() {
+        let mut scene = NullScene::new();
+        let mesh = scene.add_solid(
+            "/Set/Pair",
+            &[0.0; 18],
+            MeshTopology {
+                counts: vec![4, 3],
+                indices: vec![0, 1, 2, 3, 3, 4, 5],
+            },
+        );
+        let colour = "/Looks/Red/Surface.inputs:diffuseColor";
+        let red = scene.declare_numbers(colour, "color3f", vec![1.0, 0.0, 0.0]);
+        let material = |colour, colour_from, opacity| Material {
+            prim: PathId::INVALID,
+            colour,
+            colour_from,
+            opacity,
+            opacity_from: PathId::INVALID,
+            varies: false,
+        };
+        scene.bind_materials(
+            mesh,
+            MeshMaterials {
+                materials: vec![
+                    material(None, red, 1.0),
+                    material(None, PathId::INVALID, 0.5),
+                ],
+                faces: vec![1, 0],
+            },
+        );
+        let mut session = Session::new(scene.time_range());
+        let mut live = LiveScene::default();
+        let mut bound = HashSet::new();
+        let mut null = NullRenderer::new(8, 8);
+        let none = Posed::new();
+        let shown = |null: &NullRenderer| null.solids.meshes().next().unwrap().skin.clone();
+        live.update(&mut scene, &session, &mut null, &mut bound, &none, true);
+        let first = shown(&null).unwrap();
+        assert_eq!(*first.of, [1, 1, 0], "a quad is two triangles");
+        let colours = |skin: &Skin| skin.materials.iter().map(|p| p.colour).collect::<Vec<_>>();
+        assert_eq!(colours(&first), [Some([1.0, 0.0, 0.0]), None]);
+        assert_eq!(first.materials[1].opacity, 0.5);
+
+        // Neither a pose nor another edit reads them again.
+        scene.bind_materials(mesh, MeshMaterials::default());
+        live.update(&mut scene, &session, &mut null, &mut bound, &none, true);
+        assert!(Arc::ptr_eq(&first, &shown(&null).unwrap()));
+
+        // A colour in hand shows before it is written, and is let go of.
+        session.live.values = vec![held(&mut scene, colour, "color3f", &[0.0, 1.0, 0.0], 1)];
+        live.update(&mut scene, &session, &mut null, &mut bound, &none, false);
+        let green = shown(&null).unwrap();
+        assert_eq!(colours(&green)[0], Some([0.0, 1.0, 0.0]));
+        assert!(Arc::ptr_eq(&green.of, &first.of), "the faces are the same");
+        session.live.values.clear();
+        live.update(&mut scene, &session, &mut null, &mut bound, &none, false);
+        assert!(Arc::ptr_eq(&first, &shown(&null).unwrap()));
+
+        // The switch, with the scene or without.
+        session.materials = false;
+        live.update(&mut scene, &session, &mut null, &mut bound, &none, false);
+        assert_eq!(shown(&null), None);
+        session.materials = true;
+        live.still(&session, &mut null).unwrap();
+        assert!(Arc::ptr_eq(&first, &shown(&null).unwrap()));
+
+        // A field over the mesh is in its own colours.
+        session.heat = Some(Heat {
+            mesh,
+            colors: vec![0.25; 18],
+            per_face: false,
+            stamp: 1,
+            touched: Default::default(),
+            workspace: session.workspace,
+        });
+        live.update(&mut scene, &session, &mut null, &mut bound, &none, false);
+        assert_eq!(shown(&null), None);
+        session.heat = None;
+
+        // An edit of the binding does.
+        let change = Change {
+            kind: ChangeKind::Structure,
+            prim: scene.path_id("/Set/Pair.material:binding").unwrap(),
+        };
+        live.rebind(&mut scene, &[change]);
+        live.update(&mut scene, &session, &mut null, &mut bound, &none, false);
+        assert_eq!(shown(&null), None, "nothing is bound any more");
+    }
+
+    #[test]
+    fn a_material_that_varies_is_read_again_at_another_time() {
+        let (mut scene, mesh, _, _) = scene();
+        let colour = "/Looks/Red/Surface.inputs:diffuseColor";
+        let from = scene.declare_numbers(colour, "color3f", vec![1.0, 0.0, 0.0]);
+        let mut session = Session::new(scene.time_range());
+        let mut null = NullRenderer::new(8, 8);
+        let none = Posed::new();
+        for varies in [false, true] {
+            let material = Material {
+                prim: PathId::INVALID,
+                colour: Some([0.5; 3]),
+                colour_from: PathId::INVALID,
+                opacity: 1.0,
+                opacity_from: PathId::INVALID,
+                varies,
+            };
+            let bind = |scene: &mut NullScene, material| {
+                let materials = MeshMaterials {
+                    materials: vec![material],
+                    faces: Vec::new(),
+                };
+                scene.bind_materials(mesh, materials);
+            };
+            bind(&mut scene, material.clone());
+            let mut live = LiveScene::default();
+            let mut bound = HashSet::new();
+            live.update(&mut scene, &session, &mut null, &mut bound, &none, true);
+            let later = Material {
+                colour_from: from,
+                ..material
+            };
+            bind(&mut scene, later);
+            let time = session.time();
+            session.set_time(time + 1.0);
+            live.update(&mut scene, &session, &mut null, &mut bound, &none, true);
+            let red = live.kept.iter().find(|k| k.mesh == mesh).unwrap();
+            let red = red.solid.skin.as_ref().unwrap().materials[0].colour;
+            assert_eq!(red == Some([1.0, 0.0, 0.0]), varies);
+        }
+    }
+
+    #[test]
+    fn what_has_no_say_in_a_material_does_not_have_them_read() {
+        let (mut scene, _, _, _) = scene();
+        let mut asks = |path: &str, kind| {
+            let prim = scene.path_id(path).unwrap();
+            rebinds(&mut scene, &Change { kind, prim })
+        };
+        let (value, structure) = (ChangeKind::Values, ChangeKind::Structure);
+        for path in [
+            "/Set/Leaf.material:binding",
+            "/Set/Leaf.material:binding:preview",
+            "/Set/Leaf.collection:some:includes",
+            "/Looks/Red/Surface.inputs:diffuseColor",
+        ] {
+            assert!(asks(path, value) && asks(path, structure), "{path}");
+        }
+        assert!(asks("/Set/Leaf", structure) && asks("/Set/Leaf", ChangeKind::Layers));
+        for path in [
+            "/Set/Leaf.points",
+            "/Set/Leaf.xformOp:translate",
+            "/Set/Leaf",
+        ] {
+            assert!(!asks(path, value), "{path}");
+        }
+        // A rig's operator has inputs of its own.
+        assert!(!asks("/Rig/Arm_L/hand_ctl.inputs:enabled", value));
+        assert!(!asks("/Rig/Arm_L/hand_ctl", structure));
+        assert!(!asks("/Set/Leaf", ChangeKind::Rig));
     }
 
     #[test]

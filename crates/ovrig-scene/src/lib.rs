@@ -15,11 +15,11 @@ use ovrig_types::{
     other_side, AnimBlend, AnimLayer, AnimLayerEdit, ArcArm, ArcKind, Change, ChangeKind, Channel,
     ChannelKind, ChannelType, CompositionArc, ControlFrame, CurveEdit, CurveInfo, CurveSource,
     Deformer, Error, ExecKind, ExecOp, FileLayer, FiringShape, FrameState, Generation, GuideLine,
-    Interp, Key, LayerInfo, LayerText, Limb, Matrix4, MeshHit, MeshTopology, MoverInfo, NewArc,
-    OperatorCaps, OperatorType, Opinion, OpinionKind, PathId, Picker, PickerButton,
-    PickerButtonKind, PickerPanel, Pose, PoseGoal, PoseInterpolator, PoseReader, PoseType,
-    PrimInfo, ProfileOp, ProfileReport, ProfileScope, PropertyInfo, Result, Rgba, RigRole,
-    RootAssets, SculptNews, SculptResult, SculptStroke, SculptTarget, Shape, ShapeDeltas,
+    Interp, Key, LayerInfo, LayerText, Limb, Matrix4, MeshHit, MeshMaterials, MeshTopology,
+    MoverInfo, NewArc, OperatorCaps, OperatorType, Opinion, OpinionKind, PathId, Picker,
+    PickerButton, PickerButtonKind, PickerPanel, Pose, PoseGoal, PoseInterpolator, PoseReader,
+    PoseType, PrimInfo, ProfileOp, ProfileReport, ProfileScope, PropertyInfo, Result, Rgba,
+    RigRole, RootAssets, SculptNews, SculptResult, SculptStroke, SculptTarget, Shape, ShapeDeltas,
     ShapeEdit, ShapeItem, ShapeResult, ShapeSample, SkinClip, SkinEdit, SkinItem, SkinLayout,
     SkinResult, SpaceSwitch, StackArc, StackOpinion, Status, Subset, SubsetEdit, SubsetElement,
     SurfaceReach, TextError, TextLayer, TimeRange, TouchFace, TouchHit, TouchMesh, TouchRegion,
@@ -1046,6 +1046,13 @@ pub trait Scene {
         None
     }
 
+    /// The materials bound to a mesh and its `materialBind` subsets at the
+    /// scene's time, and which of them each face has.
+    fn mesh_materials(&mut self, mesh: PathId) -> MeshMaterials {
+        let _ = mesh;
+        MeshMaterials::default()
+    }
+
     /// A selection of a mesh's faces, points or edges one ring larger,
     /// or with `shrink` one smaller, in rising order. `indices` are faces
     /// or points, or for edges pairs of points, the lower first. A
@@ -1658,6 +1665,8 @@ pub struct NullScene {
     /// Meshes a test added, each with its topology; its points are its
     /// `points` attribute's.
     solids: Vec<(PathId, MeshTopology)>,
+    /// The materials a test bound to them.
+    materials: HashMap<PathId, MeshMaterials>,
     inactive: Vec<PathId>,
     orders: HashMap<String, Vec<String>>,
     edit_target: u32,
@@ -2143,6 +2152,7 @@ impl NullScene {
             choices: HashMap::new(),
             limits: HashMap::new(),
             solids: Vec::new(),
+            materials: HashMap::new(),
             inactive: Vec::new(),
             orders: HashMap::new(),
             edit_target: 0,
@@ -3177,6 +3187,12 @@ impl NullScene {
         );
         self.solids.push((mesh, topology));
         mesh
+    }
+
+    /// Binds materials to a mesh. A colour comes from the attribute that is
+    /// said to hold it, so an edit of that changes it.
+    pub fn bind_materials(&mut self, mesh: PathId, materials: MeshMaterials) {
+        self.materials.insert(mesh, materials);
     }
 
     fn solid(&self, mesh: PathId) -> Option<&MeshTopology> {
@@ -5287,6 +5303,16 @@ impl Scene for NullScene {
             return Vec::new();
         }
         (0..DEMO_POINTS).map(|i| [i as f32, 0.0, 0.0]).collect()
+    }
+
+    fn mesh_materials(&mut self, mesh: PathId) -> MeshMaterials {
+        let mut bound = self.materials.get(&mesh).cloned().unwrap_or_default();
+        for material in &mut bound.materials {
+            if let Some([r, g, b]) = self.numbers(material.colour_from).map(Vec::as_slice) {
+                material.colour = Some([*r, *g, *b].map(|v| v as f32));
+            }
+        }
+        bound
     }
 
     fn mesh_topology(&mut self, mesh: PathId) -> Option<MeshTopology> {
