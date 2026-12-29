@@ -1059,8 +1059,9 @@ impl App {
         if let Some(kept) = run.filter(|_| whole) {
             // What is to have everything would be without them.
             let why = format!(
-                "strokes on {} could not be written: {}",
-                kept.name, kept.why
+                "Strokes on {} could not be written: {}",
+                kept.name,
+                kept.reason()
             );
             self.session.stage.answer(ask, Err(why));
             return Ok(());

@@ -2929,8 +2929,11 @@ impl Studio {
         };
         let (name, count) = (&kept.name, kept.strokes.len());
         let mut why = match count {
-            1 => format!("A stroke on {name} cannot be written: {}", kept.why),
-            _ => format!("{count} strokes on {name} cannot be written: {}", kept.why),
+            1 => format!("A stroke on {name} cannot be written: {}", kept.reason()),
+            _ => format!(
+                "{count} strokes on {name} cannot be written: {}",
+                kept.reason()
+            ),
         };
         if session.kept.len() > 1 {
             why += &format!(" ({} more after this)", session.kept.len() - 1);

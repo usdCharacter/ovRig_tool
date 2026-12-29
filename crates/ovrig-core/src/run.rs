@@ -167,8 +167,65 @@ pub struct Kept {
     /// It is one that was refused for itself: the others are written without
     /// it. All of a run are here where that was refused for something else.
     pub alone: bool,
-    /// Why.
+    /// Why, as the scene says it.
     pub why: String,
+}
+
+impl Kept {
+    /// Why, and what can be done about it, in words for whoever drew them.
+    /// It goes behind the name of what they are on.
+    pub fn reason(&self) -> String {
+        // What the scene says, by a part of it, and what that means here.
+        const KNOWN: [(&str, &str); 7] = [
+            (
+                "is animated",
+                "its offsets are animated. Delete their keys, then try again",
+            ),
+            (
+                "is connected",
+                "something else drives its offsets. Disconnect it, then try again",
+            ),
+            (
+                "read-only",
+                "the layer you edit is read-only. Edit another layer, then try again",
+            ),
+            (
+                "a stronger layer",
+                "a stronger layer has its offsets. Edit that layer, then try again",
+            ),
+            (
+                "moves these points",
+                "it cannot move these points in this pose. Leave the stroke out, \
+                 and sculpt in another pose",
+            ),
+            (
+                "cannot take the stroke",
+                "it cannot take this in this pose. Leave the stroke out, \
+                 and sculpt in another pose",
+            ),
+            (
+                "cannot be sculpted in this pose",
+                "it cannot be sculpted in this pose. Go to its own pose, then try again",
+            ),
+        ];
+        let known = KNOWN.iter().find(|(part, _)| self.why.contains(part));
+        if let Some((_, words)) = known {
+            return (*words).into();
+        }
+        // The calls it came through and the paths are nothing to go by.
+        let told = |part: &&str| {
+            !part.starts_with('/') && !["commit", "edit"].contains(part) && !part.is_empty()
+        };
+        let mut said: Vec<&str> = self.why.split(": ").filter(told).collect();
+        if said.is_empty() {
+            said.push("the stage did not take it");
+        }
+        let next = match self.alone {
+            true => "Try again, or leave it out",
+            false => "Try again",
+        };
+        format!("{}. {next}", said.join(": ").trim_end_matches('.'))
+    }
 }
 
 impl Session {
@@ -526,6 +583,43 @@ mod tests {
         session.tried(number, Err("no".into()));
         assert!(undone(&session).is_empty());
         assert_eq!(session.history.undo_depth(), 1);
+    }
+
+    #[test]
+    fn why_a_stroke_is_refused_is_said_without_paths_and_with_what_to_do() {
+        let says = |why: &str| {
+            let kept = Kept {
+                name: "Smile".into(),
+                strokes: Vec::new(),
+                alone: true,
+                why: why.into(),
+            };
+            kept.reason()
+        };
+        assert_eq!(
+            says("commit: edit: /Biped/Rig/Shapes/body_geo/Smile.offsets: is animated"),
+            "its offsets are animated. Delete their keys, then try again"
+        );
+        assert!(says("edit: no offset of the shape moves these points").contains("another pose"));
+        // What is not known is said as it is, but for the calls and paths.
+        assert_eq!(
+            says("commit: edit: /Biped/Rig: the rig does not evaluate."),
+            "the rig does not evaluate. Try again, or leave it out"
+        );
+        assert_eq!(
+            says(""),
+            "the stage did not take it. Try again, or leave it out"
+        );
+        for why in [
+            "edit: /A/B.offsets: is connected, so it has no offsets",
+            "/A: gone",
+        ] {
+            assert!(
+                !says(why).contains('/') && !says(why).contains("edit:"),
+                "{}",
+                says(why)
+            );
+        }
     }
 
     /// A stroke that moves one point by as much along x.
