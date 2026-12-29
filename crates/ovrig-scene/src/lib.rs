@@ -8,7 +8,8 @@
 
 use null_sculpt::NullSculpt;
 use ovrig_core::{
-    Command, Commit, Held, LeftOut, Session, Step, Switch, TextReply, TextRequest, Transaction,
+    Command, Commit, Held, LeftOut, Session, Stamps, Step, Switch, TextReply, TextRequest,
+    Transaction,
 };
 use ovrig_types::math::{self, Avars, RotationOrder};
 use ovrig_types::{
@@ -1573,6 +1574,23 @@ pub fn answer_text(scene: &mut dyn Scene, request: &TextRequest) -> TextReply {
             scene.settle(&|| false);
             TextReply::Applied(applied)
         }
+    }
+}
+
+/// Notes which files the stage has once a save of `layers` is over, also one
+/// that got no further than some of them.
+pub fn stamp_saved(scene: &mut dyn Scene, stamps: &mut Stamps, layers: &[String]) {
+    for file in scene.file_layers() {
+        if !file.dirty && layers.contains(&file.path) {
+            stamps.written(&file.path);
+        }
+    }
+}
+
+/// Notes which file the root layer has gone to.
+pub fn stamp_adopted(scene: &mut dyn Scene, stamps: &mut Stamps) {
+    if let Some(root) = scene.file_layers().iter().find(|l| l.root) {
+        stamps.written(&root.path);
     }
 }
 
@@ -3146,14 +3164,19 @@ impl NullScene {
         id
     }
 
-    /// Keeps the demo layers as files in `directory`, written now, so a
-    /// storage can stat, list and fetch them and a save changes them.
+    /// Keeps the demo layers as files in `directory`, so a storage can stat,
+    /// list and fetch them and a save changes them. Those not there yet are
+    /// written now.
     pub fn keep_files(&mut self, directory: &std::path::Path) -> Result<()> {
         self.files = Some(directory.to_path_buf());
         self.root_file = None;
         for i in 0..DEMO_LAYERS.len() {
             let path = self.layer_file(i);
-            self.write_layer(&path)?;
+            if std::path::Path::new(&path).exists() {
+                self.saves += 1; // the next text is another all the same
+            } else {
+                self.write_layer(&path)?;
+            }
         }
         Ok(())
     }
