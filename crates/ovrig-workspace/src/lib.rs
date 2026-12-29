@@ -934,6 +934,30 @@ impl Host {
             && !tools.iter_mut().any(|t| t.grabs(&mut ctx, at))
     }
 
+    /// Whether a hand that comes down here is on a handle of an active tool
+    /// ([`Tool::grabs`]): there is nothing under a handle to tap, so a mouse
+    /// or a pen pulls it from the press.
+    pub fn grabs_at(
+        &mut self,
+        at: Vec2,
+        session: &mut Session,
+        scene: &mut dyn Scene,
+        view: &ViewState,
+    ) -> bool {
+        if self.modal(session) {
+            return false;
+        }
+        let active = self.active(session).clone();
+        let mut ctx = ToolContext {
+            session,
+            scene,
+            view,
+        };
+        (self.tools.iter_mut())
+            .filter(|t| active.tools.contains(&t.info().id))
+            .any(|t| t.grabs(&mut ctx, at))
+    }
+
     /// What an active tool has a mesh in hand for ([`Tool::brushes`]).
     pub fn brushes(&self, session: &Session) -> Option<Brushed> {
         let active = self.active(session);

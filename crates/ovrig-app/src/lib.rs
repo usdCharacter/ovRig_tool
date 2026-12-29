@@ -2264,7 +2264,7 @@ impl App {
         }
         let gestures = if claims {
             self.recognizer.claim(sample)
-        } else if self.draws(sample) {
+        } else if self.draws(sample) || self.grips(sample) {
             self.recognizer.draw(sample)
         } else {
             self.recognizer.feed(sample)
@@ -2304,6 +2304,37 @@ impl App {
             && !self.viewport.menu_open()
             && !self.viewport.steering();
         Ok(begins && self.host.press_closer(&self.session, at, contact))
+    }
+
+    /// Whether a mouse or a pen comes down on a tool's handle: its drag
+    /// begins with the press, as a brush's does, and the handle follows the
+    /// first move, not the one that has gone far enough to tell a drag from
+    /// a tap. A finger keeps that way to go: it lands less surely, and a tap
+    /// that misses the control beside a handle must not nudge the pose.
+    /// Let go where it was pressed, the handle has changed nothing.
+    fn grips(&mut self, sample: &PointerSample) -> bool {
+        let begins = Gesture::DragBegin {
+            device: sample.device,
+            point: ovrig_input::StrokePoint::from_sample(sample),
+            modifiers: sample.modifiers,
+            buttons: sample.buttons,
+        };
+        sample.phase == PointerPhase::Down
+            && matches!(
+                sample.device,
+                ovrig_types::PointerDevice::Mouse | ovrig_types::PointerDevice::Pen
+            )
+            && !sample.buttons.secondary
+            && !sample.buttons.tertiary
+            && !sample.modifiers.alt
+            && !self.session.holds.pick
+            && self.viewport.leaves(&begins)
+            && self.host.grabs_at(
+                sample.position,
+                &mut self.session,
+                self.scene.as_mut(),
+                self.viewport.view(),
+            )
     }
 
     /// Whether a contact comes down with a brush in hand where that draws.
@@ -3770,6 +3801,48 @@ mod tests {
         assert_eq!(app.authored_here(), 0, "nor does an undo write here");
         let undone = math::translation(&app.scene.control_frame(hand).unwrap().world);
         assert!(math::length(math::sub(undone, before)) < 1e-9);
+    }
+
+    #[test]
+    fn a_mouse_or_a_pen_pulls_a_handle_from_the_press_and_a_finger_does_not() {
+        use ovrig_core::SelectMode;
+        use ovrig_types::math;
+        use PointerDevice::{Mouse, Pen, Touch};
+        for (device, from_the_press) in [(Mouse, true), (Pen, true), (Touch, false)] {
+            let mut app = null_app("animate");
+            let hand = app.scene.path_id("/Rig/Arm_L/hand_ctl").unwrap();
+            app.session.selection.apply(SelectMode::Replace, &[hand]);
+            app.key(&KeyChord::plain("f")).unwrap();
+            app.frame(0.0, 0.0).unwrap();
+            let before = math::translation(&app.scene.control_frame(hand).unwrap().world);
+            let centre = app.viewport.view().project(before).unwrap();
+            let point = |app: &mut App, phase, t: f64, dx: f32| {
+                let mut sample = PointerSample::new(device, phase, 1, t, centre.x + dx, centre.y);
+                sample.pressure = if phase == PointerPhase::Up { 0.0 } else { 0.6 };
+                app.pointer(&sample).unwrap();
+            };
+            // Pressed and let go where it was: nothing is authored and
+            // there is no step to undo, whatever pressed.
+            point(&mut app, PointerPhase::Down, 0.0, 0.0);
+            point(&mut app, PointerPhase::Up, 0.05, 0.0);
+            app.frame(0.1, 0.0).unwrap();
+            app.wait_for_commits().unwrap();
+            assert_eq!(app.commit_log().landed, 0, "{device:?}");
+            assert_eq!(app.authored_here(), 0);
+            assert_eq!(app.session.history.undo_depth(), 0, "{device:?}");
+            assert!(!app.scene.overriding(), "{device:?}");
+            // A move too short to tell a drag from a tap: the handle goes
+            // with it for a mouse and a pen, and waits for more of a finger.
+            point(&mut app, PointerPhase::Down, 1.0, 0.0);
+            point(&mut app, PointerPhase::Move, 1.02, 2.0);
+            assert_eq!(app.scene.overriding(), from_the_press, "{device:?}");
+            point(&mut app, PointerPhase::Move, 1.05, 40.0);
+            assert!(app.scene.overriding(), "{device:?}");
+            point(&mut app, PointerPhase::Up, 1.1, 40.0);
+            app.frame(1.2, 0.0).unwrap();
+            app.wait_for_commits().unwrap();
+            assert_eq!(app.session.history.undo_depth(), 1, "{device:?}");
+        }
     }
 
     #[test]
