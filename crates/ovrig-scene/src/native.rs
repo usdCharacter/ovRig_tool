@@ -3502,6 +3502,22 @@ impl Scene for NativeScene {
         raws.iter().map(channel).collect()
     }
 
+    fn control_drawn(&mut self, control: PathId) -> bool {
+        self.controls_drawn(&[control])[0]
+    }
+
+    fn controls_drawn(&mut self, controls: &[PathId]) -> Vec<bool> {
+        let ids: Vec<_> = controls.iter().map(|id| id.0).collect();
+        let mut drawn = vec![0_u8; ids.len()];
+        let count = u32::try_from(ids.len()).unwrap_or(0);
+        // SAFETY: ids and drawn hold at least count entries and outlive the
+        // call.
+        let status = unsafe {
+            sys::ovrig_scene_controls_drawn(self.raw, ids.as_ptr(), count, drawn.as_mut_ptr())
+        };
+        drawn.iter().map(|d| status == 0 && *d != 0).collect()
+    }
+
     fn controls_visible(&mut self, scope: PathId) -> bool {
         let mut visible = false;
         // SAFETY: visible is a valid out pointer.

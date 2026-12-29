@@ -1202,15 +1202,15 @@ impl Gizmo {
                         Err(_) => continue,
                     },
                 };
-                // And of those only the ones with a shape: a rig's helper
-                // controls have none and are not for posing.
-                if ctx.view.project(origin).is_some_and(|p| rect.contains(p))
-                    && ctx.scene.control_drawn(mover.prim)
-                {
+                if ctx.view.project(origin).is_some_and(|p| rect.contains(p)) {
                     hits.push(mover.prim);
                 }
             }
         }
+        // And of those only the ones with a shape: a rig's helper controls
+        // have none and are not for posing.
+        let mut drawn = ctx.scene.controls_drawn(&hits).into_iter();
+        hits.retain(|_| drawn.next().unwrap_or(false));
         for control in crate::touch_pose::controls_in_rect(ctx.scene, ctx.session, ctx.view, rect) {
             if !hits.contains(&control) {
                 hits.push(control);

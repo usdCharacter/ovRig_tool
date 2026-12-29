@@ -402,6 +402,7 @@ questions! {
         fn pickers(self) -> Vec<Picker>;
         fn controls(self, scope: PathId) -> Vec<PathId>;
         fn control_drawn(self, control: PathId) -> bool;
+        fn controls_drawn(self, controls: &[PathId]) -> Vec<bool>;
         fn pose_channels(self, prim: PathId, authored_only: bool) -> Vec<PathId>;
         fn channels(self, prim: PathId) -> Vec<Channel>;
         fn controls_visible(self, scope: PathId) -> bool;

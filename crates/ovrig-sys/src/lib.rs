@@ -2654,6 +2654,12 @@ extern "C" {
         capacity: u32,
         out_count: *mut u32,
     ) -> ovrig_status_t;
+    pub fn ovrig_scene_controls_drawn(
+        scene: *mut ovrig_scene_t,
+        controls: *const ovrig_path_id_t,
+        count: u32,
+        out_drawn: *mut u8,
+    ) -> ovrig_status_t;
     pub fn ovrig_scene_controls_visible(
         scene: *mut ovrig_scene_t,
         scope: ovrig_path_id_t,

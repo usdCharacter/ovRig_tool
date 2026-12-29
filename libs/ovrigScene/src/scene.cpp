@@ -8109,6 +8109,48 @@ try {
 OVRIG_GUARD
 
 ovrig_status_t
+ovrig_scene_controls_drawn(ovrig_scene_t *scene,
+                           const ovrig_path_id_t *controls, uint32_t count,
+                           uint8_t *out_drawn)
+try {
+    if (!scene || (count && (!controls || !out_drawn))) {
+        return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_scene_controls_drawn: null");
+    }
+    std::vector<UsdPrim> prims(count);
+    for (uint32_t i = 0; i < count; ++i) {
+        SdfPath path;
+        if (scene->Path(controls[i], &path)) {
+            prims[i] = scene->stage->GetPrimAtPath(path);
+        }
+    }
+    static const TfToken kScales[] = {TfToken("guide:scaleX"),
+                                      TfToken("guide:scaleY"),
+                                      TfToken("guide:scaleZ")};
+    const UsdTimeCode time(scene->time);
+    const auto collapsed = [&](const UsdPrim &prim) {
+        return std::all_of(
+            std::begin(kScales), std::end(kScales), [&](const TfToken &name) {
+                const UsdAttribute scale = prim.GetAttribute(name);
+                VtValue value;
+                double number = 1.0;
+                return scale && scale.Get(&value, time) &&
+                       OneNumber(value, &number) && number == 0.0;
+            });
+    };
+    // A box around a character asks this of hundreds of controls at once.
+    WorkParallelForN(
+        count,
+        [&](size_t first, size_t end) {
+            for (size_t i = first; i < end; ++i) {
+                out_drawn[i] = prims[i] && !collapsed(prims[i]);
+            }
+        },
+        16);
+    return OVRIG_OK;
+}
+OVRIG_GUARD
+
+ovrig_status_t
 ovrig_scene_controls_visible(ovrig_scene_t *scene, ovrig_path_id_t scope,
                              bool *out_visible)
 try {

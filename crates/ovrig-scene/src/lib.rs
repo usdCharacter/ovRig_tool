@@ -392,6 +392,12 @@ pub trait Scene {
         !guide_collapsed(scales)
     }
 
+    /// [`Scene::control_drawn`] of each of these, which is much less than
+    /// asking one by one.
+    fn controls_drawn(&mut self, controls: &[PathId]) -> Vec<bool> {
+        controls.iter().map(|c| self.control_drawn(*c)).collect()
+    }
+
     /// A control's or joint's pose channels: its rig-namespace attributes
     /// an animator poses, less config channels and anything a mover writes.
     /// With `authored_only`, just those with a value authored, which is what
