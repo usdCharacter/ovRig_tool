@@ -23,20 +23,21 @@ wait 20
 expect keys 1001 1025 1049
 expect tool onion_skin handles=2 in=0.17,0.00,0.00 out=0.17,0.00,0.00 broken=off
 
-# The in handle's end is in_at=801,434. A drag of eight pixels along the
+# The in handle's end is in_at=801,426. A drag of eight pixels along the
 # path barely turns it: the drag starts from the slope the handle shows.
 drag 0.5006 0.5398 0.4956 0.5388 4
 wait 10
-expect tool onion_skin tangent_drag=off handles=2 in=0.19,-0.00,-0.01 out=0.19,-0.00,-0.01
+expect tool onion_skin tangent_drag=off handles=2 in=0.17,-0.00,-0.01 out=0.17,-0.00,-0.01
 key ctrl+z
 wait 10
 expect tool onion_skin in=0.17,0.00,0.00 out=0.17,0.00,0.00
 
-# Pulled further back it steepens both sides of the unified key, and one
+# Pulled further back it grows longer and turns both sides of the unified
+# key, no steeper: the length is the time it reaches over (Ctrl keeps it). One
 # undo puts the eased tangents back.
 drag 0.5006 0.5398 0.4881 0.5373 10
 wait 10
-expect tool onion_skin handles=2 in=0.23,-0.01,-0.04 out=0.23,-0.01,-0.04
+expect tool onion_skin handles=2 in=0.16,-0.01,-0.03 out=0.16,-0.01,-0.03
 key ctrl+z
 wait 10
 expect tool onion_skin in=0.17,0.00,0.00 out=0.17,0.00,0.00
