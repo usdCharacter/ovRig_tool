@@ -1793,7 +1793,8 @@ CheckShapeEdits(const std::string &file)
 // a pose is found anew after an edit of shapes as after any other: from the
 // edit on that wires it so, and until one that takes it back.
 void
-CheckShapeRead(const std::string &file, const std::string &below)
+CheckShapeRead(const std::string &file, const std::string &below,
+               const std::string &offsets)
 {
     ovrig_scene_t *scene = Open(file);
     // Whether the way outlasts an edit of shapes.
@@ -1828,6 +1829,29 @@ CheckShapeRead(const std::string &file, const std::string &below)
     ovrig_scene_close(scene);
     scene = Open(below);
     Check(!lasts(scene), "nor where a pose is below their mover");
+    ovrig_scene_close(scene);
+
+    // The offsets of a sample can lie away from the mover.
+    scene = Open(offsets);
+    const ovrig_path_id_t bent = Id(scene, "/Asset/Rig/Poses/Bent");
+    const auto scaled = [&] {
+        float weights[17] = {};
+        ovrig_scene_pose_weights(scene, bent, weights, 17);
+        ovrig_shape_edit_t edit = ShapeEdit(
+            OVRIG_SHAPE_SCALE, Id(scene, "/Asset/Rig/Shapes/Bump/Full"));
+        edit.amount = 2.0f;
+        EditShape(scene, edit);
+        bool known = false;
+        ovrig_scene_pose_known(scene, bent, &known);
+        return known;
+    };
+    Check(scaled(), "the way outlasts an edit of those");
+    ovrig_scene_undo(scene);
+    bool known = false;
+    Check(ovrig_scene_pose_known(scene, bent, &known) == OVRIG_OK && known,
+          "and that taken back");
+    read({Id(scene, "/Asset/Apart.offsets")});
+    Check(!scaled(), "but not where a control reads them");
     ovrig_scene_close(scene);
 }
 
@@ -2796,7 +2820,16 @@ main(int argc, char **argv)
            "def RigExecPoseInterpolator \"Low\"\n{\n    rel rigExec:driver = "
            "</Asset/Rig/Arm/Fore>\n    def RigExecPose \"Neutral\"\n    {\n"
            "        float outputs:weight = 0\n    }\n}\n}\n}\n}\n";
-    CheckShapeRead(read, below);
+    const std::string offsets = (folder / "offsets.usda").u8string();
+    std::ofstream(offsets, std::ios::binary)
+        << "#usda 1.0\n(\n    subLayers = [@./strip.usda@]\n    upAxis = "
+           "\"Y\"\n)\nover \"Asset\"\n{\ndef BlendShape \"Apart\"\n{\n"
+           "    uniform vector3f[] offsets = [(0, 0.5, 0)]\n"
+           "    uniform int[] pointIndices = [0]\n}\n"
+           "over \"Rig\"\n{\nover \"Upper\"\n{\n    custom float reads\n}\n"
+           "over \"Shapes\"\n{\nover \"Bump\"\n{\nover \"Full\"\n{\n"
+           "    rel rigExec:blendShape = </Asset/Apart>\n}\n}\n}\n}\n}\n";
+    CheckShapeRead(read, below, offsets);
     CheckMany(strip);
     CheckLater(strip);
     CheckBeside(strip);

@@ -1560,6 +1560,18 @@ struct ovrig_scene : public TfWeakBase {
                            rigExec::SchemaType::RigExecBlendShapeMover;
     }
 
+    // Whether something is of a shape: also the offsets of one of its samples,
+    // which can lie anywhere.
+    bool OfShape(const SdfPath &path) const
+    {
+        if (index.OfShapes(path)) {
+            return true;
+        }
+        static const TfToken kOffsets("BlendShape");
+        const UsdPrim prim = stage->GetPrimAtPath(path.GetPrimPath());
+        return prim && prim.GetTypeName() == kOffsets;
+    }
+
     // Whether a change is of shapes and what combines them alone, as the index
     // has it from before and as the stage has it now.
     bool EditsShapes(const SdfPath &path) const
@@ -1569,7 +1581,7 @@ struct ovrig_scene : public TfWeakBase {
             return true;
         }
         if (path.IsPropertyPath()) {
-            return path.GetNameToken() != kMoves && index.OfShapes(path);
+            return path.GetNameToken() != kMoves && OfShape(path);
         }
         bool any = false;
         if (!index.OnlyOfShapes(path, &any) || poses.AnyBelow(path)) {
@@ -3573,7 +3585,7 @@ ShapesApart(ovrig_scene &scene)
     }
     const auto &rows = scene.index.Rows(scene.stage);
     const auto theirs = [&](const SdfPath &path) {
-        return scene.index.OfShapes(path);
+        return scene.OfShape(path);
     };
     const auto moves = [&](const SdfPath &path) {
         const auto row = rows.find(path);
