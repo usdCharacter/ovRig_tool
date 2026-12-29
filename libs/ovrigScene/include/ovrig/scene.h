@@ -2940,8 +2940,9 @@ typedef struct ovrig_shape_result_t {
     ovrig_path_id_t prim; /* what it made or changed, by its name now, or the
                              first of it */
     ovrig_path_id_t pose; /* OVRIG_SHAPE_CREATE_AT_POSE: the new pose */
-    /* And the pose it takes most weight from somewhere on the way to it,
-     * with how much; negative where that is not known. */
+    /* And the pose whose weight it changes most, somewhere on the ways
+     * between any two of the poses and the rest that is not its own, with by
+     * how much, up or down; negative where that is not known. */
     ovrig_path_id_t most_changed;
     float largest_change;
     float weight; /* OVRIG_SHAPE_GO_TO_POSE: what the pose has all the way

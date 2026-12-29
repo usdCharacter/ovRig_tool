@@ -20,6 +20,15 @@ pub(super) const LONGEST: f32 = 2.0;
 /// The longest a combo of many is named by their names.
 const COMBO: usize = 48;
 
+/// What is said of a shape that a new one beside it has on far more or less
+/// than it was, where the rig is in other poses.
+fn thrown_off(name: &str) -> String {
+    format!(
+        "The new shape throws {name} off in some other poses. \
+         Undo it, and pose further from {name} first"
+    )
+}
+
 /// An edit of shapes or of a skin on its way to the stage.
 #[derive(Clone, Debug, Default)]
 pub(super) struct Making {
@@ -408,12 +417,14 @@ impl Studio {
         }
         if let Some(pose) = shapes
             .most_changed
-            .filter(|_| !making.skin && shapes.largest_change > CHANGED)
+            .filter(|_| !making.skin && !making.taken_back && shapes.largest_change > CHANGED)
         {
             let path = ctx.scene.path_text(pose).unwrap_or_default();
-            let (name, by) = (leaf(&path), shapes.largest_change);
-            let say = format!("The new pose takes up to {by:.2} of {name} on the way to it");
-            return self.notice.say(&say, false);
+            let name = leaf(&path);
+            self.notice.did(&thrown_off(name));
+            self.undo_from = Some(ctx.session.history.undo_depth());
+            self.relock = None;
+            return;
         }
         let said = making.said.as_ref().filter(|_| !left && !making.taken_back);
         let Some(said) = said else {

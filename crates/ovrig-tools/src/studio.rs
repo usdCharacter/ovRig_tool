@@ -124,8 +124,10 @@ const NO_SHAPE: &str = "This works on a shape, and in hand is the mesh itself";
 const NONE_ON: &str =
     "No shape is on here: pose the rig first, or take the mesh itself in the list";
 
-/// A new pose that takes this much of another's weight says so.
-const CHANGED: f32 = 0.1;
+/// A new pose that has the shape of another on by so much more or less
+/// somewhere says so: half of it is plain to see. Less is what any pose
+/// beside others does.
+const CHANGED: f32 = 0.5;
 
 /// Offsets shorter than this, in the mesh's units, are tiny.
 const TINY: f32 = 1e-4;

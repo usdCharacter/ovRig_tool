@@ -563,10 +563,11 @@ pub struct ShapeResult {
     pub items: Vec<ShapeItem>,
     /// [`ShapeEdit::CreateAtPose`]: the new pose.
     pub pose: Option<PathId>,
-    /// And the pose it takes most weight from somewhere on the way to it,
-    /// with how much. Negative where that is not known.
+    /// And the pose whose weight it changes most, somewhere on the ways
+    /// between any two of the poses and the rest that is not its own.
     pub most_changed: Option<PathId>,
-    /// How much of its weight.
+    /// By how much, up or down. Over one, the weight runs past where it
+    /// should be. Negative where it is not known.
     pub largest_change: f32,
     /// [`ShapeEdit::GoToPose`]: the weight the pose has at its end.
     pub weight: f32,
