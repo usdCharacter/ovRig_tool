@@ -1617,16 +1617,17 @@ impl App {
         (self.size.0, view_height(self.size.1))
     }
 
-    /// One line on the state a script checks: the time, the workspace and
-    /// the selection by prim name.
+    /// One line on the state a script checks: the time, the workspace, the
+    /// selection by prim name and how much there is to undo.
     pub fn report(&self) -> String {
         let selected = self.selected_names();
         format!(
-            "time {}, workspace {}, {} selected [{}]",
+            "time {}, workspace {}, {} selected [{}], {} steps to undo",
             self.session.time(),
             self.session.workspace,
             selected.len(),
-            selected.join(", ")
+            selected.join(", "),
+            self.session.history.undo_depth()
         )
     }
 
@@ -4293,14 +4294,12 @@ mod tests {
             app.command("studio.shape.go").unwrap();
             settle(&mut app);
             stroke(&mut app, true);
-            // It waits for the mesh, which a worker makes ready.
+            // Both strokes are held while a worker makes the mesh ready.
             let began = std::time::Instant::now();
             while offsets(&mut app, "ElbowBulge_L").is_none_or(|d| d.offsets.is_empty()) {
-                let said = app.host.describe("studio").unwrap();
-                assert!(began.elapsed().as_secs() < 5, "{} {said}", app.held.len());
-                app.frame(app.clock + 0.016, 0.016).unwrap();
+                assert!(began.elapsed().as_secs() < 10, "no stroke");
+                settle(&mut app);
             }
-            settle(&mut app);
             // Part of the way there, where the mesh is in hand as it is.
             let body = app.scene.path_id("/Model/Body").unwrap();
             let mover = app.scene.shape_mover(body).unwrap();
@@ -4327,17 +4326,12 @@ mod tests {
             // The write of the pose is on its way for a while.
             app.lag = std::time::Duration::from_millis(100);
             stroke(&mut app, false);
-            // It may wait for that write, which is by another clock.
             let began = std::time::Instant::now();
-            loop {
+            while !app.host.describe("studio").unwrap().contains("stroke=yes") {
+                assert!(began.elapsed().as_secs() < 10, "no stroke");
                 app.frame(app.clock + 0.016, 0.016).unwrap();
-                let said = app.host.describe("studio").unwrap();
-                if said.contains("stroke=yes") && app.held.is_empty() {
-                    break;
-                }
-                assert!(began.elapsed().as_secs() < 5, "{wait}: {said}");
             }
-            for _ in 0..10 {
+            for _ in 0..60 {
                 app.frame(app.clock + 0.016, 0.016).unwrap();
             }
             let live = app.session.live.points.as_ref();

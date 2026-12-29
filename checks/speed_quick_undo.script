@@ -1,0 +1,362 @@
+# Undos pressed one on the other: none waits for the shape in hand to be made
+# ready with the one before, and the last is right as soon as it is alone.
+#
+#   ovrig --layer extern/usdRig/examples/biped/Biped_stack.usda --size 1600x900 \
+#         --no-vsync --script checks/speed_quick_undo.script
+#
+# `report` says that every step there was is gone.
+#
+# Timed alone, on a machine that does nothing else: tools/speed_gate.py runs
+# the speed_* scripts one after another and prints their table. Nothing is
+# saved.
+
+wait 60
+workspace rig.rig
+wait 30
+select L_UpArm
+wait 10
+command gizmo.rotate
+wait 4
+press 0.5997 0.3855
+move 0.6036 0.3302
+move 0.5988 0.2892
+move 0.5880 0.2532
+release 0.5880 0.2532
+wait 30
+scroll 0.535 0.27 9
+wait 60
+menu 0.55 0.24
+wait 10
+tap menu wedge:studio.sculpt
+wait 10
+tap menu wedge:studio.sculpt.grab
+until tool studio task=sculpt state=ready
+until tool studio pose=known
+wait 120
+
+command studio.shape.select shoulder_l_up_0
+wait 60
+command studio.shape.duplicate
+wait 1
+until scene settled
+wait 60
+report
+lap
+key ctrl+z
+wait 1
+until scene settled
+took undo_1
+wait 90
+drawn undo_1
+expect drawn 100
+expect drawn right
+lap undo_1
+report
+expect answer 33
+command studio.resume
+until tool studio task=sculpt !state=opening
+wait 60
+
+command studio.shape.select shoulder_l_up_0
+wait 60
+command studio.shape.duplicate
+wait 1
+until scene settled
+wait 60
+report
+lap
+key ctrl+z
+wait 1
+until scene settled
+took undo_1
+wait 90
+drawn undo_1
+expect drawn 100
+expect drawn right
+lap undo_1
+report
+expect answer 33
+command studio.resume
+until tool studio task=sculpt !state=opening
+wait 60
+
+command studio.shape.select shoulder_l_up_0
+wait 60
+command studio.shape.duplicate
+wait 1
+until scene settled
+wait 60
+report
+lap
+key ctrl+z
+wait 1
+until scene settled
+took undo_1
+wait 90
+drawn undo_1
+expect drawn 100
+expect drawn right
+lap undo_1
+report
+expect answer 33
+command studio.resume
+until tool studio task=sculpt !state=opening
+wait 60
+
+command studio.shape.select shoulder_l_up_0
+wait 60
+command studio.shape.duplicate
+wait 1
+until scene settled
+wait 60
+command studio.shape.select shoulder_l_up_0
+wait 60
+command studio.shape.duplicate
+wait 1
+until scene settled
+wait 60
+report
+lap
+key ctrl+z
+wait 12
+key ctrl+z
+wait 1
+until scene settled
+took undo_2
+wait 90
+drawn undo_2
+expect drawn 100
+expect drawn right
+lap undo_2
+report
+expect answer 33
+command studio.resume
+until tool studio task=sculpt !state=opening
+wait 60
+
+command studio.shape.select shoulder_l_up_0
+wait 60
+command studio.shape.duplicate
+wait 1
+until scene settled
+wait 60
+command studio.shape.select shoulder_l_up_0
+wait 60
+command studio.shape.duplicate
+wait 1
+until scene settled
+wait 60
+report
+lap
+key ctrl+z
+wait 12
+key ctrl+z
+wait 1
+until scene settled
+took undo_2
+wait 90
+drawn undo_2
+expect drawn 100
+expect drawn right
+lap undo_2
+report
+expect answer 33
+command studio.resume
+until tool studio task=sculpt !state=opening
+wait 60
+
+command studio.shape.select shoulder_l_up_0
+wait 60
+command studio.shape.duplicate
+wait 1
+until scene settled
+wait 60
+command studio.shape.select shoulder_l_up_0
+wait 60
+command studio.shape.duplicate
+wait 1
+until scene settled
+wait 60
+report
+lap
+key ctrl+z
+wait 12
+key ctrl+z
+wait 1
+until scene settled
+took undo_2
+wait 90
+drawn undo_2
+expect drawn 100
+expect drawn right
+lap undo_2
+report
+expect answer 33
+command studio.resume
+until tool studio task=sculpt !state=opening
+wait 60
+
+command studio.shape.select shoulder_l_up_0
+wait 60
+command studio.shape.duplicate
+wait 1
+until scene settled
+wait 60
+command studio.shape.select shoulder_l_up_0
+wait 60
+command studio.shape.duplicate
+wait 1
+until scene settled
+wait 60
+command studio.shape.select shoulder_l_up_0
+wait 60
+command studio.shape.duplicate
+wait 1
+until scene settled
+wait 60
+command studio.shape.select shoulder_l_up_0
+wait 60
+command studio.shape.duplicate
+wait 1
+until scene settled
+wait 60
+command studio.shape.select shoulder_l_up_0
+wait 60
+command studio.shape.duplicate
+wait 1
+until scene settled
+wait 60
+report
+lap
+key ctrl+z
+wait 12
+key ctrl+z
+wait 12
+key ctrl+z
+wait 12
+key ctrl+z
+wait 12
+key ctrl+z
+wait 1
+until scene settled
+took undo_5
+wait 90
+drawn undo_5
+expect drawn 100
+expect drawn right
+lap undo_5
+report
+expect answer 33
+command studio.resume
+until tool studio task=sculpt !state=opening
+wait 60
+
+command studio.shape.select shoulder_l_up_0
+wait 60
+command studio.shape.duplicate
+wait 1
+until scene settled
+wait 60
+command studio.shape.select shoulder_l_up_0
+wait 60
+command studio.shape.duplicate
+wait 1
+until scene settled
+wait 60
+command studio.shape.select shoulder_l_up_0
+wait 60
+command studio.shape.duplicate
+wait 1
+until scene settled
+wait 60
+command studio.shape.select shoulder_l_up_0
+wait 60
+command studio.shape.duplicate
+wait 1
+until scene settled
+wait 60
+command studio.shape.select shoulder_l_up_0
+wait 60
+command studio.shape.duplicate
+wait 1
+until scene settled
+wait 60
+report
+lap
+key ctrl+z
+wait 12
+key ctrl+z
+wait 12
+key ctrl+z
+wait 12
+key ctrl+z
+wait 12
+key ctrl+z
+wait 1
+until scene settled
+took undo_5
+wait 90
+drawn undo_5
+expect drawn 100
+expect drawn right
+lap undo_5
+report
+expect answer 33
+command studio.resume
+until tool studio task=sculpt !state=opening
+wait 60
+
+command studio.shape.select shoulder_l_up_0
+wait 60
+command studio.shape.duplicate
+wait 1
+until scene settled
+wait 60
+command studio.shape.select shoulder_l_up_0
+wait 60
+command studio.shape.duplicate
+wait 1
+until scene settled
+wait 60
+command studio.shape.select shoulder_l_up_0
+wait 60
+command studio.shape.duplicate
+wait 1
+until scene settled
+wait 60
+command studio.shape.select shoulder_l_up_0
+wait 60
+command studio.shape.duplicate
+wait 1
+until scene settled
+wait 60
+command studio.shape.select shoulder_l_up_0
+wait 60
+command studio.shape.duplicate
+wait 1
+until scene settled
+wait 60
+report
+lap
+key ctrl+z
+wait 12
+key ctrl+z
+wait 12
+key ctrl+z
+wait 12
+key ctrl+z
+wait 12
+key ctrl+z
+wait 1
+until scene settled
+took undo_5
+wait 90
+drawn undo_5
+expect drawn 100
+expect drawn right
+lap undo_5
+report
+expect answer 33
+command studio.resume
+until tool studio task=sculpt !state=opening
+wait 60
