@@ -61,16 +61,8 @@ expect points moved 0.1
 save $D/combined.ppm
 key ctrl+z
 key ctrl+z
-wait 60
-
-menu 0.55 0.24
-wait 4
-tap menu wedge:studio.sculpt
-wait 4
-tap menu wedge:studio.sculpt.grab
-until tool studio task=sculpt state=ready
-command studio.shape.select shoulder_l_up_0
-until tool studio shape=shoulder_l_up_0 state=ready pose=known
+# What was in hand before the combined shape is in hand again.
+until tool studio shape=shoulder_l_up_0 undo=1 state=ready pose=known
 expect tool studio undo=1
 command studio.size 60
 
