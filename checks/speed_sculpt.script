@@ -99,13 +99,14 @@ expect took 100
 wait 60
 end
 
-# To its pose, and back to neutral.
+# To its pose, and back to neutral: seen to move at once, and there after the
+# 0.10 s the rig is shown on the way.
 repeat 2
 lap
 command studio.shape.go
 until tool studio way=1.00 landing=no
 took go
-expect took 100
+expect took 150
 wait 30
 lap go
 expect answer 33
@@ -113,8 +114,30 @@ expect ours 16 33
 command studio.shape.neutral
 until tool studio way=0.00 landing=no
 took neutral
-expect took 100
+expect took 150
 wait 30
+key ctrl+z
+key ctrl+z
+until tool studio undo=2 landing=no
+wait 60
+end
+
+# A stroke with the rig still on its way there: it does not wait for the way,
+# the rig is at the pose at once and the stroke is drawn on it.
+repeat 3
+command studio.shape.neutral
+until tool studio way=0.00 landing=no
+wait 30
+command studio.shape.go
+wait 2
+press 0.55 0.24
+move 0.55 0.235
+until tool studio stroke=yes way=1.00
+took go_stroke
+expect took 150
+release 0.55 0.21
+until tool studio stroke=no landing=no
+key ctrl+z
 key ctrl+z
 key ctrl+z
 until tool studio undo=2 landing=no

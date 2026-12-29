@@ -427,6 +427,14 @@ OVRIG_API ovrig_status_t ovrig_scene_channels(ovrig_scene_t *scene,
                                               uint32_t capacity,
                                               uint32_t *out_count);
 
+/* For each of count controls, whether it has a shape to draw and pick:
+ * out_drawn[i] is 0 for one whose guide:scaleX, Y and Z are all zero, as a
+ * rig's helper controls author, and for a prim that is not there, and 1 for
+ * any other. One without a guide scale is drawn. */
+OVRIG_API ovrig_status_t ovrig_scene_controls_drawn(
+    ovrig_scene_t *scene, const ovrig_path_id_t *controls, uint32_t count,
+    uint8_t *out_drawn);
+
 /* Whether every control under scope (as for ovrig_scene_controls) that the
  * rig does not itself author invisible is visible at the scene time. False
  * when there is no such control. */

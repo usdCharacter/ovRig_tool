@@ -70,6 +70,17 @@ ScaledTo(const GfVec3f &color, float value)
     return out;
 }
 
+// An attribute's default, or its first sample where it has only samples, as
+// a cache of moving points is written.
+template <class T>
+void
+GetFirst(const UsdAttribute &attribute, T *value)
+{
+    if (!attribute.Get(value)) {
+        attribute.Get(value, UsdTimeCode::EarliestTime());
+    }
+}
+
 } // namespace
 
 void
@@ -85,9 +96,9 @@ TouchIndex::Build(const UsdStageRefPtr &stage)
         const UsdGeomMesh geom(stage->GetPrimAtPath(meshPath));
         VtVec3fArray rest;
         if (geom) {
-            geom.GetFaceVertexCountsAttr().Get(&entry->counts);
-            geom.GetFaceVertexIndicesAttr().Get(&entry->indices);
-            geom.GetPointsAttr().Get(&rest);
+            GetFirst(geom.GetFaceVertexCountsAttr(), &entry->counts);
+            GetFirst(geom.GetFaceVertexIndicesAttr(), &entry->indices);
+            GetFirst(geom.GetPointsAttr(), &rest);
             entry->pointCount = rest.size();
             entry->varying = geom.GetPointsAttr().ValueMightBeTimeVarying();
             entry->valid = entry->geometry.SetTopology(

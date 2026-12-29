@@ -6168,6 +6168,76 @@ CheckAtRest(const std::string &layer)
     ovrig_scene_close(scene);
 }
 
+// A control whose guide has no size is not there to pick.
+void
+CheckControlDrawn(const char *directory)
+{
+    namespace fs = std::filesystem;
+    const fs::path scratch = fs::u8path(directory);
+    const std::string file = (scratch / "drawn.usda").generic_u8string();
+    std::ofstream(scratch / "drawn.usda", std::ios::binary)
+        << "#usda 1.0\n"
+           "def \"none\"\n{\n}\n"
+           "def \"put_away\"\n{\n    double guide:scaleX = 0\n"
+           "    double guide:scaleY = 0\n    double guide:scaleZ = 0\n}\n"
+           "def \"flat\"\n{\n    double guide:scaleX = 0\n"
+           "    double guide:scaleY = 0\n    double guide:scaleZ = 1\n}\n"
+           "def \"partly\"\n{\n    double guide:scaleX = 0\n"
+           "    double guide:scaleY = 0\n}\n";
+    WeightScene stage(file);
+    const auto drawn = [&](const char *path) {
+        uint8_t out = 0;
+        const ovrig_path_id_t id = Id(stage.scene, path);
+        return stage.scene &&
+               ovrig_scene_controls_drawn(stage.scene, &id, 1, &out) ==
+                   OVRIG_OK &&
+               out == 1;
+    };
+    Check(drawn("/none") && drawn("/flat") && drawn("/partly"),
+          "a control is drawn unless its guide has no size at all");
+    Check(!drawn("/put_away") && !drawn("/not_there"),
+          "one without a size, or that is not there, is not drawn");
+}
+
+// A mesh whose points and faces are only at times, as a cache is written,
+// hides what is under it and is touched like any other.
+void
+CheckTouchOfACache(const char *directory)
+{
+    namespace fs = std::filesystem;
+    const fs::path scratch = fs::u8path(directory);
+    const std::string file = (scratch / "cache.usda").generic_u8string();
+    std::ofstream(scratch / "cache.usda", std::ios::binary)
+        << "#usda 1.0\n(\n    startTimeCode = 1\n    endTimeCode = 10\n)\n"
+           "def Mesh \"sheet\"\n{\n"
+           "    int[] faceVertexCounts.timeSamples = {1: [4]}\n"
+           "    int[] faceVertexIndices.timeSamples = {1: [0, 1, 2, 3]}\n"
+           "    point3f[] points.timeSamples = {\n"
+           "        1: [(0,0,0), (4,0,0), (4,4,0), (0,4,0)],\n"
+           "        10: [(0,0,9), (4,0,9), (4,4,9), (0,4,9)],\n    }\n}\n";
+    WeightScene cache(file);
+    Check(cache.scene, "a stage with a cached mesh opens");
+    if (!cache.scene) {
+        return;
+    }
+    const double eye[3] = {1, 2, 20}, down[3] = {0, 0, -1};
+    const double probes[6] = {1, 2, 5, 1, 2, -5};
+    for (const double time : {1.0, 10.0}) {
+        uint8_t hidden[2] = {9, 9};
+        ovrig_mesh_hit_t hit;
+        std::memset(&hit, 0, sizeof(hit));
+        Check(ovrig_scene_set_time(cache.scene, time) == OVRIG_OK &&
+                  ovrig_scene_touch_occluded(cache.scene, eye, probes, 2,
+                                             hidden) == OVRIG_OK &&
+                  hidden[0] == (time > 1.0) && hidden[1] == 1,
+              "a cached mesh hides what is under it where it then is");
+        Check(ovrig_scene_mesh_cast(cache.scene, eye, down, &hit) ==
+                      OVRIG_OK &&
+                  hit.mesh == Id(cache.scene, "/sheet"),
+              "a cached mesh is met by a ray");
+    }
+}
+
 int
 main(int argc, char **argv)
 {
@@ -6596,6 +6666,8 @@ main(int argc, char **argv)
         CheckSelection(examples, argc >= 11 ? argv[10] : nullptr);
         CheckRingsAndMirror(argc >= 11 ? argv[10] : nullptr);
         if (argc >= 11) {
+            CheckControlDrawn(argv[10]);
+            CheckTouchOfACache(argv[10]);
             CheckSubsets(argv[10]);
         }
     }
