@@ -127,22 +127,28 @@ ReadInfluenceRests(const UsdPrim &mover, const UsdPrim &mesh,
             &reads, why)) {
         return;
     }
-    for (const SdfPath &path : Targets(mover, Influences())) {
-        const UsdPrim joint = mover.GetStage()->GetPrimAtPath(path);
-        bool rigid = false;
-        const GfMatrix4d rest =
-            joint ? rigExec::RigExecAuthoredGuideRestSpace(
-                        joint, UsdTimeCode::Default(), &rigid)
-                  : GfMatrix4d(1.0);
-        if (!rigid) {
-            *why = path.GetString() + " has no rest to pair it by";
+    // Together: the joints of a character share most of their way up, and
+    // the hand that takes the skin waits for this.
+    const SdfPathVector influences = Targets(mover, Influences());
+    std::vector<UsdPrim> joints;
+    joints.reserve(influences.size());
+    for (const SdfPath &path : influences) {
+        joints.push_back(mover.GetStage()->GetPrimAtPath(path));
+    }
+    std::vector<bool> rigid;
+    const std::vector<GfMatrix4d> spaces =
+        rigExec::RigExecAuthoredGuideRestSpaces(joints, UsdTimeCode::Default(),
+                                                &rigid);
+    for (size_t i = 0; i < influences.size(); ++i) {
+        if (!rigid[i]) {
+            *why = influences[i].GetString() + " has no rest to pair it by";
             rests->clear();
             names->clear();
             return;
         }
         rests->push_back(
-            GfVec3f(toMesh.Transform(rest.ExtractTranslation())));
-        names->push_back(path.GetString());
+            GfVec3f(toMesh.Transform(spaces[i].ExtractTranslation())));
+        names->push_back(influences[i].GetString());
     }
 }
 

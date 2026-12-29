@@ -917,6 +917,33 @@ CheckMirror(ovrig_scene_t *scene)
     Check(same, "each side has its own joint, point for point");
     ovrig_scene_undo(scene);
     Check(Influence(scene, skin, 4)[there] == 0.0f, "in one step");
+
+    // Who is across from whom goes by where the joints rest now, which an
+    // edit of one, or of what both hang from, can change under the hand.
+    const auto paired = [&] {
+        uint32_t changed = 0;
+        return ovrig_scene_sculpt_sync(scene, sculpt, &changed) == OVRIG_OK &&
+               ovrig_sculpt_mirror(sculpt, 1, &mirror) == OVRIG_OK;
+    };
+    Check(paired(), "the side joint still has the other");
+    for (const char *const joint :
+         {"/Asset/Rig/Root/Side_l", "/Asset/Rig/Root"}) {
+        ovrig_edit_t *edit = nullptr;
+        const double along = 3.0;
+        ovrig_scene_begin_edit(scene, Str("Rest"), &edit);
+        ovrig_edit_set_doubles(edit, Id(scene, std::string(joint) + ".rest:tx"),
+                               kNan, &along, 1);
+        Check(ovrig_edit_commit(edit) == OVRIG_OK && !paired(),
+              "a joint that rests elsewhere is not across from it");
+        ovrig_sculpt_t *anew =
+            Ready(scene, Target(OVRIG_SCULPT_INFLUENCE, skin,
+                                OVRIG_INVALID_PATH_ID, 3));
+        Check(ovrig_sculpt_mirror(anew, 1, &mirror) == OVRIG_UNAVAILABLE,
+              "nor for a skin taken after the edit");
+        ovrig_sculpt_close(anew);
+        ovrig_scene_undo(scene);
+        Check(paired(), "until it is put back");
+    }
     ovrig_sculpt_close(sculpt);
 }
 
