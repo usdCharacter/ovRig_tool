@@ -28,6 +28,10 @@ pub enum Fix {
     HoldOn,
     /// Take back what was just done.
     Undo,
+    /// Give up what would not go.
+    LeaveOut,
+    /// Try once more.
+    Again,
 }
 
 /// The ways to a shape that is not on.
@@ -91,6 +95,22 @@ impl Notice {
         self.left > 0.0 && self.fixes == [Fix::Undo]
     }
 
+    /// Says why strokes that are kept could not be written, until the user
+    /// says what becomes of them.
+    pub fn keep(&mut self, why: &str) {
+        if self.keeps() && self.why == why {
+            return;
+        }
+        self.say(why, false);
+        self.fixes = &[Fix::LeaveOut, Fix::Again];
+        self.left = f32::INFINITY;
+    }
+
+    /// Whether it asks what becomes of strokes.
+    pub fn keeps(&self) -> bool {
+        self.left > 0.0 && self.fixes.contains(&Fix::LeaveOut)
+    }
+
     /// Says what is being done, until it is and the notice is taken down.
     pub fn wait(&mut self, what: &str) {
         self.say(what, false);
@@ -137,8 +157,8 @@ impl Notice {
         let pane = stage.pane;
         let x = (pane.min.x + pane.max.x) * 0.5;
         let x = match fix {
-            Fix::HoldOn => x - 4.0 - BUTTON.0,
-            Fix::GoToPose => x + 4.0,
+            Fix::HoldOn | Fix::LeaveOut => x - 4.0 - BUTTON.0,
+            Fix::GoToPose | Fix::Again => x + 4.0,
             Fix::Undo => x - BUTTON.0 * 0.5,
         };
         let more = if self.lines(stage).1.is_some() {
@@ -248,7 +268,7 @@ impl Notice {
         let plate = self.plate(stage);
         let x = plate.min.x;
         pen.dark_glass(plate, 18.0);
-        let dot = if self.left.is_finite() && !self.news {
+        let dot = if (self.left.is_finite() || self.keeps()) && !self.news {
             GOING
         } else {
             theme::ACTIVE
@@ -266,8 +286,10 @@ impl Notice {
                 Fix::HoldOn => (Icon::HoldOn, "Hold it on"),
                 Fix::GoToPose => (Icon::GoToPose, "Go to pose"),
                 Fix::Undo => (Icon::Undo, "Undo"),
+                Fix::LeaveOut => (Icon::Cross, "Leave out"),
+                Fix::Again => (Icon::Loop, "Try again"),
             };
-            if fix != Fix::HoldOn {
+            if !matches!(fix, Fix::HoldOn | Fix::LeaveOut) {
                 pen.lit_glass(at, 20.0);
             } else {
                 pen.dark_glass(at, 20.0);

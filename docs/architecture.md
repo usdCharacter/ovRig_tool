@@ -465,6 +465,37 @@ goes when the hand lets go. The scene is also sent away to ready the rigs for
 until the pointer and the keys have been still for half a second and no brush
 has a mesh in hand (`Tool::brushes`).
 
+### Strokes that stay in the hand
+
+A stroke on a shape in Shape Studio is no commit. It stays with the mesh in
+hand, in the session's run (`Session::stroke`, `ovrig-core/src/run.rs`), and
+its undo and redo move the points in the hand and nothing else. The history
+has its label at once.
+
+`Session::write_run` sends the run to the stage as one commit (`Step::Run`):
+one change of the layer, made on the commit thread, with an undo step for each
+stroke. A stroke taken back in the hand is a step to redo. So undo goes on past
+the write as if it had not been there. It is called
+
+- when the work ends: the panel closes, another workspace, shape or mesh is
+  taken, or the rig is put in another pose;
+- by `Session::commit`, `undo` past the first stroke, and `switch`, so that
+  whatever changes the stage finds the strokes there;
+- by whatever reads the whole stage: Save, Save As, Open, the text editor,
+  joining and leaving a live session. These wait for it as they do for any
+  commit, and frames go on.
+
+Right after each stroke a thread asks the rig whether the shape can take it
+(`Sculpt::trial`, `ovrig_sculpt_trial`). What it works out the write need not.
+A stroke that is refused goes off the mesh at once, and into `Session::kept`;
+the notice names the reason and has Leave out and Try again. The others are
+written without it, and so they are when a refusal only shows at the write.
+A Save then says what it is without. When a run is refused for something that
+is no stroke's fault, such as a locked layer, all of it is kept and Save stops.
+
+Painted weights, a mesh's own points, and the brushes that work on the offsets
+of several shapes at once still commit at the end of each stroke.
+
 ### Compiles
 
 A shape made with its pose and drive, copied, removed, turned on or off, any of

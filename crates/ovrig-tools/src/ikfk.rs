@@ -273,6 +273,11 @@ pub fn present(
     let Some((done, transaction)) = switched(scene, session, &wanted)? else {
         return Ok(Vec::new());
     };
+    if session.run().is_some() {
+        // Strokes in a hand go first, and this behind them.
+        session.commit(transaction, false);
+        return Ok(done);
+    }
     scene.apply(&transaction)?;
     session.history.record(transaction.label);
     Ok(done)

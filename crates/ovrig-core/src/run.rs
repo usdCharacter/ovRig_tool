@@ -1,0 +1,607 @@
+//! Strokes that a tool keeps in its hand.
+//!
+//! While a brush works on a shape nothing is written: its strokes gather in
+//! a [`Run`], and an undo or a redo moves the mesh in the hand. What ends the
+//! tool's work, and whatever needs the stage to have the strokes, writes them
+//! first ([`Session::write_run`]): one change of the stage, made away from
+//! the thread that draws, with an undo step for each stroke. So they are taken
+//! back one by one after it as they were before.
+//!
+//! Whether the stage will take a stroke is asked right after it
+//! ([`Session::untried`]). One it will not take is kept by itself
+//! ([`Session::kept`]) and in no history, until the user tries it again or
+//! leaves it out, and never holds the others. The history has a stroke's label
+//! from when it was made.
+
+use crate::{Commit, Session, Step, Transaction, WorkspaceId};
+use ovrig_types::{SculptStroke, SculptTarget};
+use std::sync::Arc;
+
+/// A stroke in the hand.
+#[derive(Clone, Debug)]
+pub struct RunStroke {
+    /// Its undo step's label.
+    pub label: String,
+    /// What it did.
+    pub stroke: Arc<SculptStroke>,
+    /// The number of its step in the history.
+    number: u64,
+    /// The stage is known to take it.
+    tried: bool,
+}
+
+/// A stroke to ask the stage about, away from the thread that draws.
+#[derive(Clone, Debug)]
+pub struct Untried {
+    /// For [`Session::tried`].
+    pub number: u64,
+    /// How many strokes of its run come before it.
+    pub n: usize,
+    /// What it did.
+    pub stroke: Arc<SculptStroke>,
+}
+
+/// A stroke of a run that the stage would not take.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LeftOut {
+    /// Which of the run, from 0.
+    pub n: usize,
+    /// What it did.
+    pub stroke: SculptStroke,
+    /// Why.
+    pub why: String,
+}
+
+/// The strokes made one after the other on one thing in one pose.
+#[derive(Clone, Debug)]
+pub struct Run {
+    /// What they are on, in words.
+    pub name: String,
+    /// Where they were made: the panel that has the mesh, and the workspace.
+    at: (&'static str, WorkspaceId),
+    done: Vec<RunStroke>,
+    /// Those taken back, the next to put back last.
+    undone: Vec<RunStroke>,
+    /// What the hand has yet to do to the mesh: strokes, each taken back or
+    /// put back.
+    owed: Vec<(Arc<SculptStroke>, bool)>,
+}
+
+impl Run {
+    /// What it is on.
+    pub fn target(&self) -> Option<&SculptTarget> {
+        let first = self.done.first().or(self.undone.first());
+        first.map(|one| &one.stroke.target)
+    }
+
+    /// The strokes the mesh in the hand has, oldest first.
+    pub fn done(&self) -> &[RunStroke] {
+        &self.done
+    }
+
+    fn takes(&self, stroke: &SculptStroke) -> bool {
+        let first = self.done.first().or(self.undone.first());
+        first.is_none_or(|one| one.stroke.target == stroke.target && one.stroke.pose == stroke.pose)
+    }
+}
+
+/// Strokes the stage would not take.
+#[derive(Clone, Debug)]
+pub struct Kept {
+    /// What they are on, in words.
+    pub name: String,
+    /// They, oldest first.
+    pub strokes: Vec<(String, Arc<SculptStroke>)>,
+    /// It is one that was refused for itself: the others are written without
+    /// it. All of a run are here where that was refused for something else.
+    pub alone: bool,
+    /// Why.
+    pub why: String,
+}
+
+impl Session {
+    /// Takes a finished stroke, for the stage to have when the tool is done.
+    /// `name` is what it is on, in words. It goes there by itself while
+    /// something else is on its way, which its step has to come after.
+    pub fn stroke(&mut self, label: String, name: &str, stroke: SculptStroke) {
+        let alone = self
+            .on_their_way()
+            .all(|(step, _)| matches!(step, Step::Run { .. }));
+        // Of several shapes, one that works on their offsets goes by what
+        // the stage has.
+        if !alone || !stroke.own.is_empty() {
+            let transaction = Transaction {
+                label,
+                commands: vec![crate::Command::Sculpt(stroke)],
+            };
+            return self.commit(transaction, false);
+        }
+        if self.run.as_ref().is_some_and(|run| !run.takes(&stroke)) {
+            self.write_run();
+        }
+        let at = (self.mesh_panel, self.workspace);
+        let run = self.run.get_or_insert_with(|| Run {
+            name: name.into(),
+            at,
+            done: Vec::new(),
+            undone: Vec::new(),
+            owed: Vec::new(),
+        });
+        run.undone.clear();
+        run.done.push(RunStroke {
+            number: self.history.note(label.clone()),
+            tried: false,
+            label,
+            stroke: Arc::new(stroke),
+        });
+    }
+
+    /// The strokes in the hand, if there are any.
+    pub fn run(&self) -> Option<&Run> {
+        self.run.as_ref()
+    }
+
+    /// How many strokes the stage does not have and is not being given.
+    pub fn unwritten(&self) -> usize {
+        self.run.as_ref().map_or(0, |run| run.done.len())
+            + self.kept.iter().map(|k| k.strokes.len()).sum::<usize>()
+    }
+
+    /// Has the strokes in the hand written, behind what is on its way there.
+    /// Returns whether there were any.
+    pub fn write_run(&mut self) -> bool {
+        let Some(run) = self.run.take() else {
+            return false;
+        };
+        let undone = run.undone.len();
+        let all: Vec<RunStroke> = run
+            .done
+            .into_iter()
+            .chain(run.undone.into_iter().rev())
+            .collect();
+        let labels = all.iter().map(|one| one.label.clone()).collect();
+        let numbers = all.iter().map(|one| one.number).collect();
+        let strokes = all.into_iter().map(|one| one.stroke);
+        self.send_run(run.name, labels, numbers, undone, strokes.collect());
+        true
+    }
+
+    fn send_run(
+        &mut self,
+        name: String,
+        labels: Vec<String>,
+        numbers: Vec<u64>,
+        undone: usize,
+        strokes: Vec<Arc<SculptStroke>>,
+    ) {
+        self.asked.edits += 1;
+        let own =
+            |one: Arc<SculptStroke>| Arc::try_unwrap(one).unwrap_or_else(|one| (*one).clone());
+        self.outbox.push(Commit {
+            step: Step::Run {
+                labels,
+                numbers,
+                undone,
+            },
+            transaction: Transaction {
+                label: name,
+                commands: (strokes.into_iter())
+                    .map(|one| crate::Command::Sculpt(own(one)))
+                    .collect(),
+            },
+            release: false,
+            holds: None,
+        });
+    }
+
+    /// Has them written if the panel or the workspace they were made in is
+    /// not there any more.
+    pub fn leave_run(&mut self) {
+        let here = (self.mesh_panel, self.workspace);
+        if self.run.as_ref().is_some_and(|run| run.at != here) {
+            self.write_run();
+        }
+    }
+
+    /// Takes back the newest stroke in the hand. Returns whether there was
+    /// one.
+    pub(crate) fn undo_stroke(&mut self) -> bool {
+        let Some(run) = &mut self.run else {
+            return false;
+        };
+        let Some(one) = run.done.pop() else {
+            return false;
+        };
+        run.owed.push((one.stroke.clone(), true));
+        run.undone.push(one);
+        self.history.back();
+        true
+    }
+
+    /// Puts back the stroke in the hand last taken back.
+    pub(crate) fn redo_stroke(&mut self) {
+        let Some(run) = &mut self.run else {
+            return;
+        };
+        if let Some(one) = run.undone.pop() {
+            run.owed.push((one.stroke.clone(), false));
+            run.done.push(one);
+            self.history.forth();
+        }
+    }
+
+    /// What the hand that has `target` is to do to the mesh, oldest first:
+    /// strokes, and whether each is taken back or put back.
+    pub fn owed(&mut self, target: &SculptTarget) -> Vec<(Arc<SculptStroke>, bool)> {
+        match &mut self.run {
+            Some(run) if run.target() == Some(target) => std::mem::take(&mut run.owed),
+            _ => Vec::new(),
+        }
+    }
+
+    /// The oldest stroke in the hand that it is not known of whether the stage
+    /// will take it.
+    pub fn untried(&self) -> Option<Untried> {
+        let done = &self.run.as_ref()?.done;
+        let n = done.iter().position(|one| !one.tried)?;
+        Some(Untried {
+            number: done[n].number,
+            n,
+            stroke: done[n].stroke.clone(),
+        })
+    }
+
+    /// Whether the stage will take that stroke, or why not: then it is kept,
+    /// and the hand is to take it off the mesh. One that has left the hand
+    /// meanwhile is the stage's to say.
+    pub fn tried(&mut self, number: u64, result: Result<(), String>) {
+        let Some(run) = &mut self.run else {
+            return;
+        };
+        let is = |one: &RunStroke| one.number == number;
+        let Err(why) = result else {
+            let mut all = run.done.iter_mut().chain(&mut run.undone);
+            if let Some(one) = all.find(|one| is(one)) {
+                one.tried = true;
+            }
+            return;
+        };
+        if let Some(at) = run.done.iter().position(is) {
+            let one = run.done.remove(at);
+            run.owed.push((one.stroke.clone(), true));
+            self.kept.push(Kept {
+                name: run.name.clone(),
+                strokes: vec![(one.label, one.stroke)],
+                alone: true,
+                why,
+            });
+        } else {
+            run.undone.retain(|one| !is(one));
+        }
+        self.history.withdraw(&[number]);
+    }
+
+    /// Keeps the strokes of a run on `name` that the stage would not take.
+    /// Returns the step of those it took.
+    pub fn left_out(&mut self, step: Step, name: &str, left: Vec<LeftOut>) -> Step {
+        let Step::Run {
+            mut labels,
+            mut numbers,
+            mut undone,
+        } = step
+        else {
+            return step;
+        };
+        let done = labels.len() - undone;
+        // From the last, so that the places of the others stay.
+        let mut kept = Vec::new();
+        for one in left.into_iter().rev() {
+            let label = labels.remove(one.n);
+            if one.n < numbers.len() {
+                self.history.withdraw(&[numbers.remove(one.n)]);
+            }
+            if one.n >= done {
+                undone -= 1;
+                continue; // it was taken back
+            }
+            kept.push(Kept {
+                name: name.into(),
+                strokes: vec![(label, Arc::new(one.stroke))],
+                alone: true,
+                why: one.why,
+            });
+        }
+        self.kept.extend(kept.into_iter().rev());
+        Step::Run {
+            labels,
+            numbers,
+            undone,
+        }
+    }
+
+    /// The stage would not take a run at all, for no stroke of it.
+    pub fn run_refused(&mut self, step: &Step, transaction: Transaction, why: &str) {
+        let Step::Run {
+            labels,
+            numbers,
+            undone,
+        } = step
+        else {
+            return;
+        };
+        self.history.withdraw(numbers);
+        let strokes = transaction
+            .commands
+            .into_iter()
+            .filter_map(|command| match command {
+                crate::Command::Sculpt(stroke) => Some(Arc::new(stroke)),
+                _ => None,
+            });
+        let done = labels.len() - undone;
+        let strokes: Vec<_> = labels.iter().cloned().zip(strokes).take(done).collect();
+        if !strokes.is_empty() {
+            self.kept.push(Kept {
+                name: transaction.label,
+                strokes,
+                alone: false,
+                why: why.into(),
+            });
+        }
+    }
+
+    /// The scene took its last step back for good; returns its label. The
+    /// strokes it does not have yet are no steps of its.
+    pub fn forget_step(&mut self) -> Option<String> {
+        let mut own: Vec<u64> = Vec::new();
+        for (step, _) in self.on_their_way() {
+            if let Step::Run { numbers, .. } = step {
+                own.extend(numbers);
+            }
+        }
+        if let Some(run) = &self.run {
+            own.extend(run.done.iter().map(|one| one.number));
+        }
+        self.history.forget(&own)
+    }
+
+    /// Tries all kept strokes again.
+    pub fn try_kept(&mut self) {
+        self.write_run();
+        for kept in std::mem::take(&mut self.kept) {
+            let (labels, strokes): (Vec<String>, Vec<_>) = kept.strokes.into_iter().unzip();
+            // Their steps come behind what is on its way there.
+            self.send_run(kept.name, labels, Vec::new(), 0, strokes);
+        }
+    }
+
+    /// Gives up the kept strokes that the user is told of, the first ones.
+    pub fn leave_out(&mut self) {
+        if !self.kept.is_empty() {
+            self.kept.remove(0);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Command;
+    use ovrig_types::{PathId, TimeRange};
+
+    fn session() -> Session {
+        Session::new(TimeRange::default())
+    }
+
+    /// A stroke that moves one point by as much along x.
+    fn stroke(on: u32, by: f32) -> SculptStroke {
+        SculptStroke {
+            target: SculptTarget::Shape {
+                mesh: PathId(1),
+                samples: vec![PathId(on.into())],
+            },
+            point_count: 4,
+            points: vec![0],
+            before: vec![0.0; 3],
+            after: vec![by, 0.0, 0.0],
+            normalise: false,
+            rows: None,
+            dabs: 1,
+            seconds: 0.0,
+            pose: 1,
+            own: Vec::new(),
+        }
+    }
+
+    fn draw(session: &mut Session, names: &[&str]) {
+        for name in names {
+            session.stroke(name.to_string(), "Smile", stroke(2, 1.0));
+        }
+    }
+
+    fn done(session: &Session) -> Vec<&str> {
+        session.history.done().map(|(_, label)| label).collect()
+    }
+
+    fn undone(session: &Session) -> Vec<&str> {
+        session.history.undone().map(|(_, label)| label).collect()
+    }
+
+    /// The labels of the runs that wait, and how many are undone.
+    fn sent(session: &Session) -> Vec<(Vec<String>, usize)> {
+        let of = |commit: &Commit| match &commit.step {
+            Step::Run { labels, undone, .. } => Some((labels.clone(), *undone)),
+            _ => None,
+        };
+        session.outbox.iter().filter_map(of).collect()
+    }
+
+    fn owned(names: &[&str]) -> Vec<String> {
+        names.iter().map(|name| name.to_string()).collect()
+    }
+
+    #[test]
+    fn strokes_their_undo_and_redo_stay_in_the_hand() {
+        let mut session = session();
+        let changes = session.history.changes();
+        draw(&mut session, &["a", "b", "c"]);
+        session.undo();
+        session.undo();
+        session.redo();
+        assert!(session.outbox.is_empty() && !session.unsettled());
+        assert_eq!(
+            (done(&session), undone(&session)),
+            (vec!["a", "b"], vec!["c"])
+        );
+        assert_eq!(session.history.changes(), changes, "the stage is as it was");
+        assert_eq!(session.unwritten(), 2);
+        let target = stroke(2, 1.0).target;
+        let owed: Vec<bool> = session
+            .owed(&target)
+            .iter()
+            .map(|(_, back)| *back)
+            .collect();
+        assert_eq!(owed, [true, true, false]);
+        assert!(session.owed(&target).is_empty(), "each once");
+    }
+
+    #[test]
+    fn an_undo_past_the_first_stroke_takes_the_undone_ones_along() {
+        let mut session = session();
+        session.history.record("before");
+        draw(&mut session, &["a", "b"]);
+        for _ in 0..3 {
+            session.undo();
+        }
+        assert_eq!(sent(&session), [(owned(&["a", "b"]), 2)]);
+        assert_eq!(session.outbox.last().unwrap().step, Step::Undo);
+        for commit in std::mem::take(&mut session.outbox) {
+            session.stepped(commit.step, commit.transaction.label);
+        }
+        assert!(done(&session).is_empty());
+        assert_eq!(undone(&session), ["b", "a", "before"], "the next one last");
+    }
+
+    #[test]
+    fn whatever_else_goes_to_the_stage_goes_behind_the_strokes() {
+        let mut session = session();
+        draw(&mut session, &["a", "b"]);
+        session.undo();
+        session.commit(
+            Transaction {
+                label: "New shape".into(),
+                commands: Vec::new(),
+            },
+            false,
+        );
+        assert_eq!(sent(&session), [(owned(&["a", "b"]), 1)]);
+        assert_eq!(session.outbox[1].transaction.label, "New shape");
+        // A stroke now has its step after that one, and goes by itself.
+        draw(&mut session, &["c"]);
+        assert!(session.run().is_none());
+        for commit in std::mem::take(&mut session.outbox) {
+            session.stepped(commit.step, commit.transaction.label);
+        }
+        assert_eq!(done(&session), ["a", "New shape", "c"]);
+        assert!(undone(&session).is_empty());
+    }
+
+    #[test]
+    fn strokes_on_another_shape_are_another_run() {
+        let mut session = session();
+        draw(&mut session, &["a"]);
+        session.stroke("b".into(), "Frown", stroke(3, 1.0));
+        assert_eq!(sent(&session), [(owned(&["a"]), 0)]);
+        assert_eq!(session.run().unwrap().done().len(), 1);
+        session.mesh_panel = "other";
+        session.leave_run();
+        assert_eq!(sent(&session).len(), 2);
+    }
+
+    /// Has the scene take the run that waits but for these strokes.
+    fn land_without(session: &mut Session, left: &[usize]) {
+        let commit = session.outbox.remove(0);
+        let left = left.iter().map(|n| LeftOut {
+            n: *n,
+            stroke: match &commit.transaction.commands[*n] {
+                Command::Sculpt(stroke) => stroke.clone(),
+                other => panic!("{other:?}"),
+            },
+            why: "no".into(),
+        });
+        let name = commit.transaction.label.clone();
+        let step = session.left_out(commit.step, &name, left.collect());
+        session.stepped(step, name);
+    }
+
+    #[test]
+    fn one_bad_stroke_is_left_out_of_a_run_and_never_holds_the_others() {
+        let mut session = session();
+        session.history.record("before");
+        draw(&mut session, &["a", "b", "c", "d", "e"]);
+        session.undo();
+        session.undo();
+        session.write_run();
+        // The fourth had been taken back: nobody misses it.
+        land_without(&mut session, &[1, 3]);
+        assert_eq!(done(&session), ["before", "a", "c"]);
+        assert_eq!(undone(&session), ["e"]);
+        assert_eq!(session.unwritten(), 1);
+        assert_eq!(session.kept[0].strokes[0].0, "b");
+        session.try_kept();
+        assert_eq!(sent(&session), [(owned(&["b"]), 0)]);
+        land_without(&mut session, &[0]);
+        assert_eq!(done(&session), ["before", "a", "c"], "not this time either");
+        assert_eq!(session.unwritten(), 1);
+        session.leave_out();
+        assert_eq!(session.unwritten(), 0);
+    }
+
+    #[test]
+    fn a_stroke_known_to_be_bad_leaves_the_hand_at_once_from_where_it_stands() {
+        let mut session = session();
+        draw(&mut session, &["a", "b", "c"]);
+        let first = session.untried().unwrap();
+        assert_eq!(first.n, 0);
+        session.tried(first.number, Ok(()));
+        let second = session.untried().unwrap();
+        assert_eq!(second.n, 1);
+        session.tried(second.number, Err("no".into()));
+        assert_eq!(done(&session), ["a", "c"]);
+        assert_eq!(session.kept[0].strokes[0].0, "b");
+        let owed = session.owed(&second.stroke.target);
+        assert!(owed.len() == 1 && owed[0].1, "the mesh is to lose it");
+        assert_eq!(session.untried().unwrap().n, 1, "the third is now second");
+        session.write_run();
+        assert_eq!(sent(&session), [(owned(&["a", "c"]), 0)]);
+        // An answer that comes late is the stage's to give.
+        session.tried(first.number, Err("no".into()));
+        assert_eq!(session.kept.len(), 1);
+    }
+
+    #[test]
+    fn a_run_refused_for_no_stroke_of_it_is_kept_whole() {
+        let mut session = session();
+        session.history.record("before");
+        draw(&mut session, &["a", "b", "c"]);
+        session.undo();
+        session.write_run();
+        let commit = session.outbox.remove(0);
+        session.run_refused(&commit.step, commit.transaction, "locked");
+        assert_eq!(done(&session), ["before"]);
+        assert!(undone(&session).is_empty());
+        assert_eq!(session.unwritten(), 2);
+        session.try_kept();
+        assert_eq!(sent(&session), [(owned(&["a", "b"]), 0)]);
+    }
+
+    #[test]
+    fn a_step_taken_back_for_good_is_not_a_stroke_in_the_hand() {
+        let mut session = session();
+        session.history.record("New shape");
+        draw(&mut session, &["a"]);
+        assert_eq!(session.forget_step().as_deref(), Some("New shape"));
+        session.write_run();
+        assert_eq!(session.forget_step(), None);
+        assert_eq!(done(&session), ["a"]);
+    }
+}

@@ -3,7 +3,7 @@
 //! the tools to be tested without the kernels. The brushes themselves are
 //! usdRig's.
 
-use crate::sculpt::Sculpt;
+use crate::sculpt::{Sculpt, Trial};
 use ovrig_types::math::{self, Vec3};
 use ovrig_types::{
     Brush, BrushDistance, BrushKind, BrushSample, Error, MeshHit, MeshTopology, PathId, Result,
@@ -12,6 +12,7 @@ use ovrig_types::{
 };
 use std::any::Any;
 use std::collections::HashMap;
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
 /// Shapes that are on less than this together cannot be sculpted.
@@ -168,6 +169,8 @@ pub(crate) struct NullSculpt {
     pub(crate) ready: bool,
     /// How long preparing it takes.
     pub(crate) slow: std::time::Duration,
+    /// The scene takes no stroke while this is set.
+    pub(crate) refuses: Option<Arc<AtomicBool>>,
     stroke: Option<Stroke>,
     held: Vec<(u32, [f32; 3])>,
     /// The points, while shapes are shown scaled.
@@ -202,6 +205,7 @@ impl NullSculpt {
             pose: Default::default(),
             ready: false,
             slow: Default::default(),
+            refuses: None,
             stroke: None,
             held: Vec::new(),
             unscaled: None,
@@ -859,6 +863,16 @@ impl Sculpt for NullSculpt {
     fn keep(&mut self) -> Result<()> {
         self.held.clear();
         Ok(())
+    }
+
+    fn trial(&self, _stroke: &SculptStroke, _n: usize) -> Option<Trial> {
+        let refuses = self.refuses.clone()?;
+        Some(Box::new(move || {
+            match refuses.load(std::sync::atomic::Ordering::Relaxed) {
+                true => Err(Error::new(Status::Unavailable, "the layer is locked")),
+                false => Ok(()),
+            }
+        }))
     }
 
     fn as_any(&mut self) -> &mut dyn Any {

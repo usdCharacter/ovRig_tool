@@ -100,6 +100,9 @@ pub struct Sculpt {
     stretched_on: Arc<[u32]>,
     /// What measures how the offsets reach the mesh, off this thread.
     measuring: Option<JoinHandle<()>>,
+    /// What asks whether the stage will take a stroke, off this thread, and
+    /// the stroke's number.
+    trying: Option<(u64, JoinHandle<Result<()>>)>,
     /// A rig is being compiled: the pose is from before what has landed.
     compiling: bool,
     stamp: u64,
@@ -151,6 +154,7 @@ impl Sculpt {
             stretched: 1.0,
             stretched_on: Arc::default(),
             measuring: None,
+            trying: None,
             compiling: false,
             seen: None,
             looked: None,
@@ -277,6 +281,7 @@ impl Sculpt {
     /// Whether what is in hand is still there, for while it is shown without
     /// the shape and does not keep up. Looks when prims came or went.
     pub fn there(&mut self, ctx: &mut ToolContext<'_>) -> bool {
+        self.let_go(ctx.session);
         let epoch = Some(ctx.session.structure_epoch);
         if ctx.session.landing || self.looked == epoch {
             return true;
@@ -336,6 +341,12 @@ impl Sculpt {
         self.compiling = ctx.scene.compiling();
         // Whatever is on its way to the stage, the worker may be done.
         self.pen.hand.ready();
+        self.try_strokes(ctx.session);
+        self.turn_strokes(ctx.session);
+        if self.pen.hand.posed() {
+            // They were made in the pose before.
+            ctx.session.write_run();
+        }
         if !ctx.session.landing {
             let now = seen_now(ctx);
             let seen = self.seen.replace(now);
@@ -352,6 +363,9 @@ impl Sculpt {
                 self.world = ctx.scene.prim_world(self.mesh, &[]).unwrap_or(IDENTITY);
             }
             if seen.is_some_and(|seen| seen != now) {
+                // The mesh is to be read again, for which it has to be the
+                // stage's.
+                ctx.session.write_run();
                 self.stretched = 1.0;
                 self.pen.hand.stage_moved();
                 self.stood = 0;
@@ -370,6 +384,10 @@ impl Sculpt {
             self.refused = Some(format!("{} on: too little to sculpt", weight_said(weight)));
         } else if self.of.is_none() || stands || at_once {
             let target = self.target(ctx.session);
+            let run = ctx.session.run().and_then(|run| run.target());
+            if run.is_some_and(|run| Some(run) != target.as_ref()) {
+                ctx.session.write_run();
+            }
             self.pen.hand.sync(ctx.scene, ctx.session);
             self.pen.hand.aim(ctx.scene, ctx.session, target);
             self.refused = match self.pen.hand.state() {
@@ -483,6 +501,7 @@ impl Sculpt {
         brush: impl FnOnce(f64) -> (Brush, bool),
     ) -> Result<Began> {
         self.drop_stroke(ctx.session);
+        self.turn_strokes(ctx.session);
         if !ctx.session.landing {
             self.keep(ctx, true)?;
         }
@@ -523,8 +542,54 @@ impl Sculpt {
         Ok(())
     }
 
-    /// Ends the stroke and sends it to the stage as one step. The session
-    /// goes on showing it until the stage does.
+    /// Asks of each stroke in the hand whether the stage will take it, one
+    /// after the other. One it will not take is told of and off the mesh in
+    /// the frame after the answer.
+    fn try_strokes(&mut self, session: &mut Session) {
+        if self.pen.stroking() {
+            return; // what it began on stays under it
+        }
+        if let Some((number, asked)) = self.trying.take_if(|(_, asked)| asked.is_finished()) {
+            // Without an answer it is the write that says.
+            let answer = asked.join().unwrap_or(Ok(()));
+            session.tried(number, answer.map_err(|error| error.message));
+        }
+        if self.trying.is_some() || session.landing {
+            return;
+        }
+        let Some(next) = session.untried() else {
+            return;
+        };
+        let mesh = self.pen.hand.ready();
+        let Some(work) = mesh.and_then(|mesh| mesh.trial(&next.stroke, next.n)) else {
+            return;
+        };
+        let thread = std::thread::Builder::new().name("ovrig-try".into());
+        // With no thread to be had it is tried again.
+        self.trying = thread.spawn(work).ok().map(|asked| (next.number, asked));
+    }
+
+    /// Takes back or puts back in the hand the strokes that an undo or a
+    /// redo was asked of.
+    fn turn_strokes(&mut self, session: &mut Session) {
+        let Some(target) = self.pen.hand.target().cloned() else {
+            return;
+        };
+        for (stroke, back) in session.owed(&target) {
+            self.show(session);
+            match self.pen.hand.turn_back(&stroke, back) {
+                Ok((points, values)) => put(session, &mut self.stamp, &points, &values),
+                // It is not known where the points are: the stage has it said.
+                Err(_) => {
+                    session.write_run();
+                }
+            }
+        }
+    }
+
+    /// Ends the stroke, which is one step. One on a shape stays in the hand
+    /// ([`Session::stroke`]), any other goes to the stage. The session goes on
+    /// showing it until the stage does.
     pub fn end(&mut self, session: &mut Session, did: &str) -> Result<Ended> {
         self.lay(session)?;
         if !self.pen.lift() {
@@ -540,13 +605,13 @@ impl Sculpt {
             self.let_go(session);
             return Ok(Ended::Same);
         }
-        session.commit(
-            Transaction {
-                label: format!("{did} {}", self.called()),
-                commands: vec![Command::Sculpt(stroke)],
-            },
-            false,
-        );
+        let label = format!("{did} {}", self.called());
+        if self.of.is_some() {
+            session.stroke(label, &self.called(), stroke);
+        } else {
+            let commands = vec![Command::Sculpt(stroke)];
+            session.commit(Transaction { label, commands }, false);
+        }
         Ok(Ended::Sent)
     }
 
@@ -566,6 +631,10 @@ impl Sculpt {
     /// while how they reach the mesh is not known, which this has measured:
     /// ask again in the next frame.
     pub fn stretch(&mut self, session: &mut Session, factor: f32, points: &Arc<[u32]>) {
+        // What is longer or shorter is what the stage has.
+        if factor != 1.0 && (session.write_run() || session.unsettled()) {
+            return;
+        }
         self.measure();
         if self.measuring.is_some() {
             return;
@@ -640,7 +709,7 @@ impl Sculpt {
     /// Has the stage's own points shown again, once every stroke is there and
     /// in the pose, which stays as it was while a rig is compiled.
     fn let_go(&mut self, session: &mut Session) {
-        let there = !session.unsettled() && !self.compiling;
+        let there = !session.unsettled() && session.run().is_none() && !self.compiling;
         if !self.pen.stroking() && there && self.stretched == 1.0 {
             release(session, self.mesh);
         }

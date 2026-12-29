@@ -446,6 +446,10 @@ struct Studio {
     undo: usize,
     /// A stroke of the tool's is on its way to the stage.
     landing: bool,
+    /// Strokes were drawn whose landing has not been looked at.
+    drawn: bool,
+    /// How many of them the stage does not have.
+    strokes: usize,
 }
 
 /// The skin whose weights a brush on `mesh` paints: the last in the order
@@ -648,7 +652,7 @@ impl Studio {
         Stage {
             pane,
             dock: self.dock,
-            open: self.open() || self.notice.undoes(),
+            open: self.open() || self.notice.undoes() || self.notice.keeps(),
             menu: self.menu,
             stroke: self.work.as_ref().and_then(|w| w.pen().stroke_at()),
             calm: self.calm,
@@ -793,6 +797,7 @@ impl Studio {
                     }
                     None => Box::new(Paint::open(ctx, mover, mesh, want, view, &self.locks)),
                 };
+                ctx.session.write_run();
                 self.turn_to(Some(Work::Weights(paint)));
                 self.mirror = false;
             }
@@ -835,6 +840,7 @@ impl Studio {
                 }
                 None => Box::new(Sculpt::open(ctx, mesh, shapes)),
             };
+            ctx.session.write_run();
             self.turn_to(Some(Work::Sculpt(sculpt)));
             self.mirror = false;
         }
@@ -947,6 +953,7 @@ impl Studio {
         self.dots.clear();
         self.contours = Contours::default();
         self.unstretch(ctx);
+        ctx.session.write_run();
         self.card.close();
         self.notice.clear();
         self.last = self.in_hand().or_else(|| self.last.take());
@@ -1180,6 +1187,8 @@ impl Studio {
             Answer::Did(Fix::HoldOn) => return self.hold_on(true),
             Answer::Did(Fix::GoToPose) => return self.go(To::Pose),
             Answer::Did(Fix::Undo) => return self.undo_act(ctx),
+            Answer::Did(Fix::LeaveOut) => return ctx.session.leave_out(),
+            Answer::Did(Fix::Again) => return ctx.session.try_kept(),
             Answer::Took => return,
         }
         if self.touch_list(ctx, touch, phase, &stage) {
@@ -1428,7 +1437,8 @@ impl Studio {
         };
         match ended {
             Ended::Sent => {
-                self.landing = true;
+                self.drawn = true;
+                self.landing = ctx.session.unsettled();
                 self.ring.landed();
             }
             Ended::Same if meant => self.notice.say(
@@ -1863,7 +1873,7 @@ enum Phase {
 impl Studio {
     /// What the brush, its widgets and the camera's turn make of a gesture.
     fn gesture(&mut self, ctx: &mut ToolContext<'_>, gesture: &Gesture) -> Result<bool> {
-        if !self.open() && !self.notice.undoes() {
+        if !self.open() && !self.notice.undoes() && !self.notice.keeps() {
             return Ok(false);
         }
         // The widgets', whatever else goes on.
@@ -2069,11 +2079,14 @@ impl Studio {
         self.undo = ctx.session.history.undo_depth();
         self.say_turning(ctx);
         self.step_off(ctx);
-        if self.landing && !ctx.session.unsettled() {
-            self.landing = false;
+        self.strokes = ctx.session.unwritten();
+        self.landing = self.drawn && ctx.session.unsettled();
+        if self.drawn && ctx.session.run().is_none() && !ctx.session.unsettled() {
+            self.drawn = false;
             self.landed(ctx);
             self.road.still_good(ctx);
         }
+        self.say_kept(ctx.session);
         if let Some(making) = self.making.take_if(|_| !ctx.session.unsettled()) {
             self.made(ctx, &making);
         }
@@ -2123,6 +2136,8 @@ impl Studio {
             held.extend(hidden.filter(|w| !hand.contains(w)).map(|w| (w, 0.0)));
             self.listing.unpinned &= ctx.session.unsettled();
             if self.pin.show(ctx, held)? {
+                // The strokes were made in the pose before.
+                ctx.session.write_run();
                 self.listing.repinned();
                 if let Some(sculpt) = self.sculpt_mut() {
                     sculpt.stage_moved();
@@ -2753,6 +2768,8 @@ impl Tool for Studio {
             "points" => middle(parts.points?),
             "unpick" => middle(parts.unpick?),
             "fix:undo" => middle(*self.notice.places(&stage).first()?),
+            "fix:leave" => middle(*self.notice.places(&stage).first()?),
+            "fix:again" => middle(*self.notice.places(&stage).get(1)?),
             "value" => middle(self.ruler_place(&stage)?),
             _ => {
                 let name = what.strip_prefix("joint:")?;
@@ -2802,13 +2819,14 @@ impl Tool for Studio {
         let kind = self.hold.kind;
         let head = format!(
             "brush={} mode={mode} state={state} mirror={} size={:.0} strength={:.2} stroke={} \
-             undo={} hand={} landing={} pen={} many={} points={} lead={}",
+             undo={} strokes={} hand={} landing={} pen={} many={} points={} lead={}",
             kind.word(),
             on(self.mirror),
             self.hold.size,
             self.hold.strength(kind),
             yes(work.pen().stroking()),
             self.undo,
+            self.strokes,
             match self.dock.hand {
                 Hand::Left => "left",
                 Hand::Right => "right",
@@ -2891,6 +2909,26 @@ impl Studio {
     }
 
     /// The last stroke is on the stage: says what it could not do.
+    /// Says which strokes the stage would not take, for as long as there are
+    /// any.
+    fn say_kept(&mut self, session: &Session) {
+        let Some(kept) = session.kept.first() else {
+            if self.notice.keeps() {
+                self.notice.clear();
+            }
+            return;
+        };
+        let (name, count) = (&kept.name, kept.strokes.len());
+        let mut why = match count {
+            1 => format!("A stroke on {name} cannot be written: {}", kept.why),
+            _ => format!("{count} strokes on {name} cannot be written: {}", kept.why),
+        };
+        if session.kept.len() > 1 {
+            why += &format!(" ({} more after this)", session.kept.len() - 1);
+        }
+        self.notice.keep(&why);
+    }
+
     fn landed(&mut self, ctx: &mut ToolContext<'_>) {
         let Some(sculpt) = self.sculpt_mut() else {
             return;

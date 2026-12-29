@@ -210,6 +210,11 @@ fn names(layers: &[String]) -> String {
     names.join(", ")
 }
 
+/// Strokes that could not be written, in words.
+fn strokes_on(kept: &ovrig_core::Kept) -> String {
+    format!("{} on {}", count(kept.strokes.len(), "stroke"), kept.name)
+}
+
 fn file_name(path: &str) -> String {
     let path = path.replace('\\', "/");
     path.rsplit('/').next().unwrap_or("").to_string()
@@ -568,17 +573,19 @@ impl File {
 
     /// Open: asks first when the stage has unsaved edits.
     fn begin_open(&mut self, ctx: &mut ToolContext<'_>, address: String) {
+        ctx.session.write_run();
         if ctx.session.unsettled() {
             self.job = Job::Settling(Next::Open(address));
             return self.working(ctx.session, "Loading\u{2026}");
         }
-        let dirty: Vec<String> = ctx
+        let mut dirty: Vec<String> = ctx
             .scene
             .file_layers()
             .into_iter()
             .filter(|l| l.dirty)
             .map(|l| l.name)
             .collect();
+        dirty.extend(ctx.session.kept.iter().map(strokes_on));
         if dirty.is_empty() {
             return self.fetch(ctx, address);
         }
@@ -621,9 +628,19 @@ impl File {
     /// whether each file is still the one that was opened. `then` is the
     /// stage to open once they are saved.
     fn start_save(&mut self, ctx: &mut ToolContext<'_>, then: Option<String>) {
+        ctx.session.write_run();
         if ctx.session.unsettled() {
             self.job = Job::Settling(Next::Save(then));
             return self.working(ctx.session, "Saving\u{2026}");
+        }
+        if let Some(kept) = ctx.session.kept.iter().find(|kept| !kept.alone) {
+            // A file without them would pass for one that has them.
+            let why = format!(
+                "Not saved: {} could not be written: {}",
+                strokes_on(kept),
+                kept.why
+            );
+            return self.fail(ctx.session, &why);
         }
         let layers = ctx.scene.file_layers();
         let dirty: Vec<&FileLayer> = layers.iter().filter(|l| l.dirty).collect();
@@ -878,7 +895,13 @@ impl File {
                     self.doc.known = false;
                     self.looked = 0;
                     ctx.session.saves += 1;
-                    ctx.session.said = Some(format!("Saved {}", count(saved, "layer")));
+                    let without = match ctx.session.kept.as_slice() {
+                        [] => String::new(),
+                        [one] => format!(", without {}: {}", strokes_on(one), one.why),
+                        some => format!(", without {} strokes that were refused", some.len()),
+                    };
+                    let what = count(saved, "layer");
+                    ctx.session.said = Some(format!("Saved {what}{without}"));
                     // Asks again where a layer could not be saved.
                     if let Some(address) = then {
                         self.begin_open(ctx, address);
@@ -1242,13 +1265,20 @@ impl Tool for File {
         let dirty: Vec<&FileLayer> = self.layers.iter().filter(|l| l.dirty).collect();
         // The opinion debugger is a rigging tool: Animate has no Opinions.
         let animate = session.workspace == "animate";
+        let strokes = match session.unwritten() {
+            0 => String::new(),
+            n => format!(", with {}", count(n, "stroke")),
+        };
         let items = ITEMS
             .iter()
             .filter(|(id, _)| !(animate && *id == "file.opinions"))
             .map(|(id, label)| match (*id, dirty.as_slice()) {
-                ("file.save", [one]) => MenuItem::new(id, &format!("Save {}", one.name)),
+                ("file.save", [one]) => MenuItem::new(id, &format!("Save {}{strokes}", one.name)),
                 ("file.save", [_, _, ..]) => {
-                    MenuItem::new(id, &format!("Save {} layers", dirty.len()))
+                    MenuItem::new(id, &format!("Save {} layers{strokes}", dirty.len()))
+                }
+                ("file.save", []) if !strokes.is_empty() => {
+                    MenuItem::new(id, &format!("{label}{strokes}"))
                 }
                 _ => MenuItem::new(id, label),
             })
