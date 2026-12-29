@@ -415,6 +415,42 @@ SaveLayers(const UsdStageRefPtr &stage, const std::vector<std::string> &paths,
     return true;
 }
 
+bool
+RevertLayers(const UsdStageRefPtr &stage, bool check, std::string *error)
+{
+    const SdfLayerHandle session = stage->GetSessionLayer();
+    SdfLayerHandleVector edited;
+    for (const SdfLayerHandle &layer : stage->GetUsedLayers(false)) {
+        if (!layer || layer == session || layer->IsAnonymous() ||
+            IsLiveAddress(layer->GetIdentifier()) ||
+            layer->GetRealPath().empty() || !layer->IsDirty()) {
+            continue;
+        }
+        const std::string path = TfNormPath(layer->GetRealPath());
+        TfErrorMark mark;
+        if (!SdfLayer::OpenAsAnonymous(path) || !mark.IsClean()) {
+            *error = Errors(mark, TfGetBaseName(path) +
+                                      " cannot be read from its file again");
+            mark.Clear();
+            return false;
+        }
+        edited.push_back(layer);
+    }
+    if (check) {
+        return true;
+    }
+    for (const SdfLayerHandle &layer : edited) {
+        TfErrorMark mark;
+        if (!layer->Reload(true) || !mark.IsClean()) {
+            *error = Errors(mark, layer->GetDisplayName() +
+                                      " was not read from its file again");
+            mark.Clear();
+            return false;
+        }
+    }
+    return true;
+}
+
 RootAssets
 ReadRootAssets(const SdfLayerHandle &root)
 {

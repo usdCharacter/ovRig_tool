@@ -2999,6 +2999,14 @@ impl Scene for NativeScene {
         )
     }
 
+    fn revert_layers(&mut self, check_only: bool) -> Result<()> {
+        // SAFETY: the scene is live.
+        check(
+            unsafe { sys::ovrig_scene_revert_layers(self.raw, check_only) },
+            "revert_layers",
+        )
+    }
+
     fn root_assets(&mut self) -> RootAssets {
         let mut raw = sys::ovrig_root_assets_t::default();
         // SAFETY: raw outlives the call.

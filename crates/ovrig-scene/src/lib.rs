@@ -494,6 +494,14 @@ pub trait Scene {
         RootAssets::default()
     }
 
+    /// Puts every layer with unsaved edits back to what is in its file, in
+    /// every stage that shares it. Fails with nothing changed when a file
+    /// cannot be read; with `check_only` finding that out is all it does.
+    fn revert_layers(&mut self, check_only: bool) -> Result<()> {
+        let _ = check_only;
+        Ok(())
+    }
+
     /// Writes a copy of the root layer, unsaved edits included, to the
     /// file `to`, with its relative asset paths written for a layer kept
     /// at `anchor`. With no anchor the copy is for a place no local path
@@ -1583,6 +1591,9 @@ pub struct NullScene {
     muted: Vec<bool>,
     /// The demo layers with unsaved edits.
     unsaved: Vec<bool>,
+    /// Whether the root layer has unsaved edits that every scene given this
+    /// has as well, as stages on one file do.
+    pub shared: Option<Arc<AtomicBool>>,
     /// The live layer joined, by its address.
     live: Option<String>,
     /// Whether the session joined takes keys and curve edits.
@@ -2061,6 +2072,7 @@ impl NullScene {
             edit_target: 0,
             muted: vec![false; DEMO_LAYERS.len()],
             unsaved: vec![false; DEMO_LAYERS.len()],
+            shared: None,
             live: None,
             live_curves: true,
             files: None,
@@ -2936,6 +2948,9 @@ impl NullScene {
     fn touch_layer(&mut self) {
         if self.live.is_none() {
             self.unsaved[self.edit_target as usize] = true;
+            if let Some(shared) = &self.shared {
+                shared.store(true, Ordering::Relaxed);
+            }
         }
     }
 
@@ -3427,7 +3442,8 @@ impl Scene for NullScene {
                     .next()
                     .unwrap_or("")
                     .to_string(),
-                dirty: self.unsaved[i],
+                dirty: self.unsaved[i]
+                    || i == 0 && (self.shared.as_ref()).is_some_and(|s| s.load(Ordering::Relaxed)),
                 root: i == 0,
                 writable: true,
             })
@@ -3445,6 +3461,20 @@ impl Scene for NullScene {
             if self.unsaved[i] {
                 self.write_layer(path)?;
                 self.unsaved[i] = false;
+            }
+        }
+        Ok(())
+    }
+
+    fn revert_layers(&mut self, check_only: bool) -> Result<()> {
+        if self.files.is_some() && !std::path::Path::new(&self.layer_file(0)).exists() {
+            let why = format!("{} cannot be read", self.layer_file(0));
+            return Err(Error::new(Status::Error, why));
+        }
+        if !check_only {
+            self.unsaved.fill(false);
+            if let Some(shared) = &self.shared {
+                shared.store(false, Ordering::Relaxed);
             }
         }
         Ok(())

@@ -622,6 +622,10 @@ questions! {
         self.memo.spoil();
         self.scene.save_layers(paths)
     }
+    fn revert_layers(&mut self, check_only: bool) -> Result<()> {
+        self.memo.spoil();
+        self.scene.revert_layers(check_only)
+    }
     fn export_root(&mut self, to: &str, anchor: &str) -> Result<()> {
         self.memo.spoil();
         self.scene.export_root(to, anchor)

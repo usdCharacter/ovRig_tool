@@ -189,6 +189,17 @@ struct Errand {
     /// The compile of the edits before is over, and what came of it.
     compiled: bool,
     taken_back: Option<TakenBack>,
+    /// The scene that is back is another stage, which has taken the place
+    /// of the one sent, and why that still has the edits let go of.
+    opened: Option<(Arrival, Option<String>)>,
+}
+
+/// A stage to put on show: what [`App::show`] needs beside the scene.
+struct Arrival {
+    bounds: Option<([f64; 3], [f64; 3])>,
+    layer: String,
+    since: std::time::Instant,
+    asked: Option<StageAsk>,
 }
 
 /// The scene while it is away.
@@ -202,6 +213,8 @@ struct Flying {
     left: Arc<Mutex<Left>>,
     /// Whether the stand-in has answers, so frames go on being drawn.
     recalls: bool,
+    /// Another stage comes back in place of the one sent.
+    replaces: bool,
 }
 
 /// What a scene that is away has of where it came from.
@@ -228,7 +241,30 @@ impl Home {
 type Opener = fn(&str) -> Result<Box<dyn Scene + Send>>;
 
 /// A stage that is open, and the box around what it draws.
-type Opened = (Box<dyn Scene + Send>, Option<([f64; 3], [f64; 3])>);
+struct Opened {
+    scene: Box<dyn Scene + Send>,
+    bounds: Option<([f64; 3], [f64; 3])>,
+    /// It shares layers with the stage on show, and has the unsaved edits
+    /// in them which the user let go of. It is not made ready then.
+    edited: bool,
+}
+
+impl Opened {
+    /// Begins the rigs' compile and reads the lists, on the thread the
+    /// stage was opened on: the first question about them would do it on
+    /// the one that draws.
+    fn ready(mut scene: Box<dyn Scene + Send>) -> Opened {
+        scene.settle(&|| false);
+        let bounds = scene.bounds();
+        // The meshes stand at rest until the rig is compiled.
+        scene.drawn_meshes();
+        Opened {
+            scene,
+            bounds,
+            edited: false,
+        }
+    }
+}
 
 /// A stage being opened on a thread of its own.
 struct Opening {
@@ -748,6 +784,21 @@ impl App {
         memo: Option<Memo>,
         work: impl FnOnce(&mut dyn Scene, &Home) -> Errand + Send + 'static,
     ) -> Result<()> {
+        self.send_whole(name, memo, move |mut scene, home| {
+            let errand = work(scene.as_mut(), home);
+            (scene, errand)
+        })
+    }
+
+    /// As [`App::send`], for work that may bring another scene back.
+    fn send_whole(
+        &mut self,
+        name: &str,
+        memo: Option<Memo>,
+        work: impl FnOnce(Box<dyn Scene + Send>, &Home) -> (Box<dyn Scene + Send>, Errand)
+            + Send
+            + 'static,
+    ) -> Result<()> {
         self.authored = self.authored_here();
         let recalls = memo.is_some();
         let away = Away::recalling(self.scene.time_range(), memo.unwrap_or_default());
@@ -768,8 +819,11 @@ impl App {
                 scene.pump_live();
                 std::thread::sleep(lag);
                 let before = scene.authored();
-                let errand = work(scene.as_mut(), &home);
-                let authored = scene.authored() - before;
+                let (mut scene, errand) = work(scene, &home);
+                let authored = match errand.opened {
+                    Some(_) => 0,
+                    None => scene.authored() - before,
+                };
                 let changes = scene.poll_changes();
                 let usda = restages
                     .filter(|due| stage_due || changes.iter().any(|c| due(scene.as_ref(), c)))
@@ -790,6 +844,7 @@ impl App {
             wanted,
             left,
             recalls,
+            replaces: false,
         });
         Ok(())
     }
@@ -989,7 +1044,7 @@ impl App {
     /// on it: another loads, or will once the scene is free for it. What a
     /// hand has begun it finishes first.
     fn leaving(&self) -> bool {
-        self.opening.is_some()
+        self.replacing()
             || matches!(self.session.stage.next(), Some(StageRequest::Open { .. }))
                 && !self.recognizer.pressed()
                 && !self.in_hand()
@@ -999,18 +1054,21 @@ impl App {
     /// [`App::reopen`].
     fn open_beside(&mut self, layer: String, asked: Option<(StageAsk, u64)>) -> Result<()> {
         let (opener, path) = (self.opener, layer.clone());
+        let beside = asked.is_some();
         let handle = std::thread::Builder::new()
             .name("ovrig-open".into())
             .spawn(move || {
-                // Begins the rigs' compile and reads the lists here. The
-                // first question about them would do it on the thread that
-                // draws.
                 let mut scene = opener(&path)?;
-                scene.settle(&|| false);
-                let bounds = scene.bounds();
-                // The meshes stand at rest until the rig is compiled.
-                scene.drawn_meshes();
-                Ok((scene, bounds))
+                if !beside || !scene.file_layers().iter().any(|l| l.dirty) {
+                    return Ok(Opened::ready(scene));
+                }
+                // While the stage on show can still stay.
+                scene.revert_layers(true)?;
+                Ok(Opened {
+                    scene,
+                    bounds: None,
+                    edited: true,
+                })
             })
             .map_err(|e| Error::new(Status::Error, format!("no thread for the stage: {e}")))?;
         self.opening = Some(Opening {
@@ -1046,7 +1104,7 @@ impl App {
         let opened = handle
             .join()
             .unwrap_or_else(|_| Err(Error::new(Status::Error, "the stage's thread died")));
-        let (scene, bounds) = match (opened, asked) {
+        let opened = match (opened, asked) {
             (Err(error), None) => return Err(error),
             // The stage on show stays, and what was done to it meanwhile
             // is done now.
@@ -1057,12 +1115,85 @@ impl App {
             }
             (Ok(opened), Some((ask, agreed))) if self.forsakes(agreed) => {
                 self.session.stage.answer(ask, Err(EDITED.into()));
-                close_beside(opened.0);
+                close_beside(opened.scene);
                 self.replay();
                 return Ok(());
             }
             (Ok(opened), _) => opened,
         };
+        let asked = asked.map(|(ask, _)| ask);
+        if opened.edited {
+            return self.reopen_as_saved(opened.scene, layer, since, asked);
+        }
+        self.authored = self.authored_here();
+        let arrival = Arrival {
+            bounds: opened.bounds,
+            layer,
+            since,
+            asked,
+        };
+        self.show(opened.scene, arrival)
+    }
+
+    /// Opens `layer` once more as its files are, without the unsaved edits
+    /// that `edited`, open on it, shares with the stage on show. That one
+    /// is closed first, or it would be composed again for each layer put
+    /// back; the last picture of it stays.
+    fn reopen_as_saved(
+        &mut self,
+        mut edited: Box<dyn Scene + Send>,
+        layer: String,
+        since: std::time::Instant,
+        asked: Option<StageAsk>,
+    ) -> Result<()> {
+        let opener = self.opener;
+        self.send_whole("ovrig-reopen", None, move |old, _| {
+            drop(old);
+            let mut why = edited.revert_layers(false).err().map(|e| e.message);
+            // Should the file have gone since, the stage already open on it
+            // is the one there is.
+            let opened = match opener(&layer) {
+                Ok(scene) => {
+                    drop(edited);
+                    Opened::ready(scene)
+                }
+                Err(error) => {
+                    why.get_or_insert(error.message);
+                    Opened::ready(edited)
+                }
+            };
+            let arrival = Arrival {
+                bounds: opened.bounds,
+                layer,
+                since,
+                asked,
+            };
+            let errand = Errand {
+                opened: Some((arrival, why)),
+                ..Errand::default()
+            };
+            (opened.scene, errand)
+        })?;
+        if let Some(flying) = &mut self.flight {
+            flying.replaces = true;
+        }
+        Ok(())
+    }
+
+    /// Whether the stage on show is being replaced: another loads beside
+    /// it, or is read again with it gone.
+    fn replacing(&self) -> bool {
+        self.opening.is_some() || self.flight.as_ref().is_some_and(|f| f.replaces)
+    }
+
+    /// Puts `scene` on show in place of the one there.
+    fn show(&mut self, scene: Box<dyn Scene + Send>, arrival: Arrival) -> Result<()> {
+        let Arrival {
+            bounds,
+            layer,
+            since,
+            asked,
+        } = arrival;
         let loaded = since.elapsed().as_secs_f64();
         let swap = std::time::Instant::now();
         let pane = self.viewport.rect;
@@ -1092,21 +1223,22 @@ impl App {
                 eprintln!("ovrig: scaling the window: {error}");
             }
         }
-        self.authored_before = self.authored_here();
+        self.authored_before = self.authored;
         let old = std::mem::replace(&mut self.scene, scene);
         self.authored_away = self.scene.authored();
         close_beside(old);
         let mut session = Session::new(self.scene.time_range().working());
         let mut host = Host::new(self.scene.as_ref())?;
         host.switch(&mut session, self.session.workspace)?;
+        // The File panel is one of the old host's until the tool moves.
+        let modal = self.host.modal(&self.session);
         host.keep_tool(&mut self.host, "file");
         host.keep_tool(&mut self.host, ovrig_tools::studio::INFO.id);
         // What was asked of the files goes on, and this one is answered.
         session.stage = std::mem::take(&mut self.session.stage);
-        if let Some((ask, _)) = asked {
+        if let Some(ask) = asked {
             session.stage.answer(ask, Ok(()));
         }
-        let modal = self.host.modal(&self.session);
         let held = std::mem::take(&mut self.held);
         // One that everything waits behind claims the view whole: the panel
         // itself is where its X is.
@@ -1151,6 +1283,13 @@ impl App {
             .map_err(|_| Error::new(Status::Error, "the commit thread died with the scene"))?;
         self.session.landing = false;
         self.session.turning_back = false;
+        if let Some((arrival, why)) = flight.errand.opened {
+            self.show(flight.scene, arrival)?;
+            if let Some(why) = why {
+                self.note(&why);
+            }
+            return Ok(());
+        }
         self.scene = flight.scene;
         self.authored_away += flight.authored;
         self.viewport.scene_back();
@@ -2154,7 +2293,7 @@ impl App {
     /// The tool that takes a tap or a drag begun now without the scene, if
     /// nothing done before it still waits.
     fn going_on(&mut self, gesture: &Gesture) -> Option<&'static str> {
-        if self.opening.is_some()
+        if self.replacing()
             || self.held.iter().any(Held::first)
             || self.session.reverting()
             || !self.viewport.leaves(gesture)
@@ -5016,6 +5155,73 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// An edit is let go of and `opens` is opened, whose stage shares the
+    /// edited layer when that is so of the files.
+    fn discarded(name: &str, opens: &str) {
+        type Shared = std::sync::Mutex<std::collections::HashMap<String, Arc<AtomicBool>>>;
+        static SHARED: std::sync::OnceLock<Shared> = std::sync::OnceLock::new();
+        let opener: Opener = |layer| {
+            let dir = std::path::Path::new(layer).parent().unwrap();
+            let key = dir.to_string_lossy().to_string();
+            let mut scene = NullScene::new();
+            scene.keep_files(dir)?;
+            let shared = SHARED.get_or_init(Default::default);
+            scene.shared = Some(shared.lock().unwrap().entry(key).or_default().clone());
+            Ok(Box::new(scene))
+        };
+        let (mut app, dir) = started_app_by(name, opener);
+        app.opener = opener;
+        edit(&mut app);
+        app.wait_for_commits().unwrap();
+        assert!(unsaved(&mut app));
+        browse(&mut app);
+        tap_file(&mut app, &format!("row:{opens}"));
+        // Its file cannot be read: the stage and the edit stay.
+        let shot = dir.join("shot.usda");
+        app.opener = |layer| {
+            let opener = SHARED.get().unwrap().lock().unwrap();
+            let dir = std::path::Path::new(layer).parent().unwrap();
+            let mut scene = NullScene::new();
+            scene.keep_files(dir)?;
+            std::fs::remove_file(dir.join("shot.usda")).unwrap();
+            scene.shared = Some(opener[&dir.to_string_lossy().to_string()].clone());
+            Ok(Box::new(scene))
+        };
+        tap_file(&mut app, "answer:1");
+        go_until(&mut app, "refused", |app| {
+            app.opening.is_none() && file_says(app, "job=none error=true")
+        });
+        assert!(file_says(&app, "doc=shot.usda"));
+        assert!(unsaved(&mut app));
+        assert!(!shot.exists());
+        std::fs::write(&shot, "#usda 1.0\n").unwrap();
+        // It can: the edit is gone, and what is pressed meanwhile is not.
+        app.opener = opener;
+        tap_file(&mut app, &format!("row:{opens}"));
+        tap_file(&mut app, "answer:1");
+        app.lag = std::time::Duration::from_millis(100);
+        go_until(&mut app, "read again", |app| {
+            app.flight.as_ref().is_some_and(|f| f.replaces)
+        });
+        app.command("playback.play").unwrap();
+        go_until(&mut app, "opened", |app| {
+            !app.busy() && file_says(app, &format!("doc={opens} job=none panel=closed"))
+        });
+        assert!(!unsaved(&mut app), "the edit is still there");
+        go_until(&mut app, "played", |app| app.session.playing);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn discard_on_the_file_already_open_drops_the_edits() {
+        discarded("discard_same", "shot.usda");
+    }
+
+    #[test]
+    fn discard_drops_the_edits_from_another_stage_that_shares_the_layer() {
+        discarded("discard_other", "next.usda");
+    }
+
     #[test]
     fn the_first_stage_that_does_not_open_leaves_the_name_of_the_one_on_show() {
         let (mut app, dir) = started_app("failed_open");
@@ -5404,7 +5610,7 @@ mod tests {
         }
         // The stage on show is about to go: an edit to it would be lost.
         assert!(app.key(&KeyChord::plain("space")).unwrap());
-        app.command("playback.toggle").unwrap();
+        app.command("playback.play").unwrap();
         assert!(!app.session.playing, "held, not played");
         assert_eq!(app.held.len(), 2);
         until_file(&mut app, "doc=next.usda panel=closed job=none");
@@ -5412,7 +5618,7 @@ mod tests {
         assert!(app.held.is_empty());
         // The key was for the panel that was up; the command is the stage's.
         assert!(app.session.playing, "and then done, once");
-        app.command("playback.toggle").unwrap();
+        app.command("playback.play").unwrap();
 
         // A stage that fails to load leaves the one on show, and what was
         // done to it meanwhile is done then.

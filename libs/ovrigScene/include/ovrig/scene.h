@@ -1122,6 +1122,13 @@ OVRIG_API ovrig_status_t ovrig_scene_file_layers(ovrig_scene_t *scene,
 OVRIG_API ovrig_status_t ovrig_scene_save_layers(ovrig_scene_t *scene,
                                                  const ovrig_str_t *paths,
                                                  uint32_t count);
+/* Puts every layer with unsaved edits back to what is in its file, in every
+ * stage that uses it: layers are shared, so a stage opened while another
+ * has edits in one of them has the edits too. Reads all the files first;
+ * OVRIG_ERROR when one cannot be, with nothing changed. With `check` it
+ * only reads them. Not an edit and not an undo step. */
+OVRIG_API ovrig_status_t ovrig_scene_revert_layers(ovrig_scene_t *scene,
+                                                   bool check);
 
 /* The asset paths the root layer authors: sublayers, references, payloads
  * and asset values, on every spec. */

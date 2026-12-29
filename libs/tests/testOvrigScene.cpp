@@ -3702,6 +3702,43 @@ CheckFiles(const char *scratchArg)
     Check(save(opened[0].path) == OVRIG_OK &&
               holds(scratch / "root.usda", "weight = 2"),
           "the undone value saves");
+
+    // Another stage over the same file has the unsaved edit too, until its
+    // layers are put back to their files.
+    {
+        write(scratch / "over.usda",
+              "#usda 1.0\n(\n    subLayers = [\n        @./root.usda@\n"
+              "    ]\n)\n");
+        const std::string over = text(scratch / "over.usda");
+        ovrig_scene_desc_t also = desc;
+        also.root_layer = view(over);
+        ovrig_scene_t *second = nullptr;
+        Check(set("/Shot.weight", 6.0) == OVRIG_OK &&
+                  ovrig_scene_open(&also, &second) == OVRIG_OK && second,
+              "a second stage over an edited layer");
+        auto weight = [&] {
+            double v = 0.0;
+            uint32_t n = 0;
+            ovrig_scene_attribute_value(second, Id(second, "/Shot.weight"), &v,
+                                        1, &n);
+            return n == 1 ? v : -1.0;
+        };
+        Check(weight() == 6.0, "it has the unsaved edit");
+        fs::rename(scratch / "root.usda", scratch / "gone.usda");
+        Check(ovrig_scene_revert_layers(second, true) == OVRIG_ERROR &&
+                  ovrig_scene_revert_layers(second, false) == OVRIG_ERROR &&
+                  weight() == 6.0 && dirty() == "root.usda ",
+              "a file that cannot be read leaves the edit");
+        fs::rename(scratch / "gone.usda", scratch / "root.usda");
+        Check(ovrig_scene_revert_layers(second, true) == OVRIG_OK &&
+                  weight() == 6.0,
+              "asking whether it can be changes nothing");
+        Check(ovrig_scene_revert_layers(second, false) == OVRIG_OK &&
+                  weight() == 2.0 && dirty().empty() &&
+                  holds(scratch / "root.usda", "weight = 2"),
+              "put back, the layer is as its file is");
+        ovrig_scene_close(second);
+    }
     Check(ovrig_scene_set_edit_target(scene, 1) == OVRIG_OK &&
               set("/Shot.gain", 7.0) == OVRIG_OK && dirty() == "anim.usda ",
           "an edit to a sublayer leaves that sublayer unsaved");
