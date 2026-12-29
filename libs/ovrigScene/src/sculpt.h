@@ -10,12 +10,16 @@
 #include "shapes.h"
 
 #include "rigExecAuthoring/shapeAuthoring.h"
+#include "rigExecMath/sculptTopology.h"
 
 #include "pxr/base/gf/matrix4d.h"
 #include "pxr/base/vt/array.h"
 
+#include <atomic>
 #include <cstdint>
+#include <functional>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -27,11 +31,41 @@ namespace ovrig {
 // Defined beside it.
 ovrig_status_t SceneFail(ovrig_status_t status, std::string message);
 
+// How the faces of the meshes worked on last hang together, which is found
+// once for each: it changes with neither a pose nor a stroke.
+class Topologies {
+public:
+    using Ptr = rigExec::RigExecSculptTopology::Ptr;
+
+    // Makes it if need be. Two that ask for the same one make it once.
+    Ptr Of(const VtIntArray &counts, const VtIntArray &indices, size_t points,
+           bool leftHanded, std::string *why);
+    // Whether it is there, or one is just being made. Does not wait.
+    bool Has(const VtIntArray &counts, const VtIntArray &indices, size_t points,
+             bool leftHanded);
+
+private:
+    struct One {
+        VtIntArray counts, indices;
+        Ptr made;
+        bool Is(const VtIntArray &c, const VtIntArray &i, size_t points,
+                bool leftHanded) const
+        {
+            return made->PointCount() == points &&
+                   made->IsLeftHanded() == leftHanded && counts == c &&
+                   indices == i;
+        }
+    };
+    std::mutex _held;
+    std::vector<One> _made; // the one asked for last at the back
+};
+
 // What a target is on the stage.
 struct SculptSource {
     ovrig_path_id_t mesh = OVRIG_INVALID_PATH_ID;
     VtIntArray counts, indices;
     bool leftHanded = false;
+    std::shared_ptr<Topologies> topologies;
     // As the newest pose has them, in the mesh's own space.
     VtVec3fArray shown;
     GfMatrix4d toWorld{1.0};
@@ -68,6 +102,8 @@ ovrig_sculpt_t *OpenSculpt(const ovrig_sculpt_desc_t &desc,
 // What has a rig ready for its shapes when it is found, or for none closes
 // what was let go of.
 ovrig_standing_t *StandingAhead(std::shared_ptr<RigSession> rig);
+// Any other work for a thread of its own.
+ovrig_standing_t *WorkAhead(std::function<void()> work);
 const ovrig_sculpt_desc_t &SculptTarget(const ovrig_sculpt_t &sculpt);
 // Takes the target as it now is; `*out_changed` is OVRIG_SCULPT_MOVED and
 // OVRIG_SCULPT_VALUES bits.

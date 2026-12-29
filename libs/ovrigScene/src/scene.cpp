@@ -1443,6 +1443,21 @@ struct ovrig_scene : public TfWeakBase {
     };
     std::vector<ShapeMover> shapeMovers;
     bool shapeMoversStale = true;
+    // Shapes a worker listed ahead, by mover, and the stageEdits it did at. It
+    // has the LayerLock before `held`, so that whoever waits for `held` waits
+    // for no more than the lists.
+    struct ShapesAhead {
+        struct List {
+            std::vector<rigExec::RigExecShapeInfo> infos;
+            SdfPathVector partners;
+        };
+        std::mutex held;
+        std::map<SdfPath, List> lists;
+        uint64_t edits = 0;
+    };
+    std::shared_ptr<ShapesAhead> shapesAhead = std::make_shared<ShapesAhead>();
+    std::shared_ptr<ovrig::Topologies> topologies =
+        std::make_shared<ovrig::Topologies>();
     uint64_t shapeMoversEdits = 0;
     uint64_t shapeEdits = 1;
     // Of shapeEdits, those that turned shapes on or off and no more, and how
@@ -3693,6 +3708,22 @@ MoverOfSample(ovrig_scene &scene, const SdfPath &sample, SdfPath *shape)
     return nullptr;
 }
 
+// A mover's shapes, and the one across from each. Throws what usdRig does.
+void
+ListShapes(const UsdStageRefPtr &stage, const SdfPath &mover,
+           std::vector<rigExec::RigExecShapeInfo> *infos,
+           SdfPathVector *partners)
+{
+    *infos = rigExec::RigExecListShapes(stage, mover);
+    partners->clear();
+    for (const rigExec::RigExecShapeInfo &shape : *infos) {
+        const SdfPath other = rigExec::RigExecFindOtherSide(stage, shape.path);
+        partners->push_back(other.GetParentPath() == shape.path.GetParentPath()
+                                ? other
+                                : SdfPath());
+    }
+}
+
 // A mover with its shapes listed. Throws what usdRig does.
 const ovrig_scene::ShapeMover &
 ShapesOf(ovrig_scene &scene, const SdfPath &mover)
@@ -3700,15 +3731,18 @@ ShapesOf(ovrig_scene &scene, const SdfPath &mover)
     for (ovrig_scene::ShapeMover &one : ShapeMovers(scene)) {
         if (one.mover == mover) {
             if (!one.listed) {
-                one.infos = rigExec::RigExecListShapes(scene.stage, mover);
-                one.partners.clear();
-                for (const rigExec::RigExecShapeInfo &shape : one.infos) {
-                    const SdfPath other =
-                        rigExec::RigExecFindOtherSide(scene.stage, shape.path);
-                    one.partners.push_back(
-                        other.GetParentPath() == shape.path.GetParentPath()
-                            ? other
-                            : SdfPath());
+                ovrig_scene::ShapesAhead &ahead = *scene.shapesAhead;
+                const std::lock_guard<std::mutex> lock(ahead.held);
+                const auto there = ahead.lists.find(mover);
+                if (there != ahead.lists.end() &&
+                    ahead.edits == *scene.stageEdits) {
+                    one.infos = std::move(there->second.infos);
+                    one.partners = std::move(there->second.partners);
+                } else {
+                    ListShapes(scene.stage, mover, &one.infos, &one.partners);
+                }
+                if (there != ahead.lists.end()) {
+                    ahead.lists.erase(there);
                 }
                 one.listed = true;
             }
@@ -10045,6 +10079,7 @@ ReadSculpt(ovrig_scene_t *scene, const ovrig_sculpt_desc_t &desc,
     out->mesh = scene->InternPath(meshPath);
     out->counts = posed->counts;
     out->indices = posed->indices;
+    out->topologies = scene->topologies;
     out->shown = posed->geometry.GetPoints();
     out->toWorld = posed->geometry.GetTransform();
     const UsdGeomMesh mesh(scene->stage->GetPrimAtPath(meshPath));
@@ -11409,6 +11444,80 @@ try {
             }
             break;
         }
+    }
+    return OVRIG_OK;
+}
+OVRIG_GUARD
+
+ovrig_status_t
+ovrig_scene_sculpt_ahead(ovrig_scene_t *scene, ovrig_path_id_t mesh,
+                         ovrig_standing_t **out_standing)
+try {
+    static const TfToken kLeftHanded("leftHanded");
+    const char *const call = "ovrig_scene_sculpt_ahead";
+    SdfPath path;
+    if (const ovrig_status_t s = NeedPath(scene, mesh, &path, call)) {
+        return s;
+    }
+    if (!out_standing) {
+        return Fail(OVRIG_INVALID_ARGUMENT, std::string(call) + ": null");
+    }
+    *out_standing = nullptr;
+    const ovrig::TouchMesh *const posed = scene->Touch().Mesh(path);
+    if (!posed) {
+        return OVRIG_OK;
+    }
+    const size_t points = posed->geometry.GetPoints().size();
+    TfToken orientation;
+    const UsdGeomMesh prim(scene->stage->GetPrimAtPath(path));
+    const bool left = prim &&
+                      prim.GetOrientationAttr().Get(&orientation) &&
+                      orientation == kLeftHanded;
+    std::function<void()> connect;
+    if (!scene->topologies->Has(posed->counts, posed->indices, points, left)) {
+        connect = [all = scene->topologies, counts = posed->counts,
+                   indices = posed->indices, points, left] {
+            std::string why; // the mesh says so once it is opened
+            all->Of(counts, indices, points, left, &why);
+        };
+    }
+    SdfPathVector movers;
+    for (const ovrig_scene::ShapeMover &one : ShapeMovers(*scene)) {
+        if (one.mesh == path && !one.listed) {
+            movers.push_back(one.mover);
+        }
+    }
+    std::function<void()> list;
+    if (!movers.empty()) {
+        list = [ahead = scene->shapesAhead, stage = scene->stage,
+                edits = scene->stageEdits, movers]() mutable {
+            const ovrig::LayerLock layers;
+            // The last to have the stage, maybe: it goes under the lock.
+            const UsdStageRefPtr here = std::move(stage);
+            const std::lock_guard<std::mutex> lock(ahead->held);
+            ahead->lists.clear();
+            ahead->edits = *edits;
+            for (const SdfPath &mover : movers) {
+                try {
+                    ovrig_scene::ShapesAhead::List made;
+                    ListShapes(here, mover, &made.infos, &made.partners);
+                    ahead->lists[mover] = std::move(made);
+                } catch (const std::exception &) {
+                    // Who asks for them is told.
+                }
+            }
+        };
+    }
+    if (connect || list) {
+        *out_standing = ovrig::WorkAhead([connect = std::move(connect),
+                                          list = std::move(list)] {
+            if (connect) {
+                connect();
+            }
+            if (list) {
+                list();
+            }
+        });
     }
     return OVRIG_OK;
 }

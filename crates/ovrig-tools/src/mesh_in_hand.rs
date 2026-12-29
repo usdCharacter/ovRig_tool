@@ -59,6 +59,8 @@ pub struct MeshInHand {
     /// The rig has been put in another pose since, which a stroke is to
     /// begin on and not on the one before.
     posed: bool,
+    /// No hand is to be on it yet, and maybe none ever.
+    early: bool,
     stroking: bool,
     /// What the stroke has yet to lay down.
     samples: Vec<BrushSample>,
@@ -80,6 +82,20 @@ fn same(a: &SculptTarget, b: &SculptTarget) -> bool {
 }
 
 impl MeshInHand {
+    /// What it takes in hand from here on may never be used, until
+    /// [`MeshInHand::taken`].
+    pub fn early(&mut self) {
+        self.early = true;
+    }
+
+    /// A hand is to be on it.
+    pub fn taken(&mut self) {
+        self.early = false;
+        if let Some(hand) = &mut self.hand {
+            hand.stand();
+        }
+    }
+
     /// Takes `target` in hand, or lets go. A stroke under way keeps what it
     /// is on, and a mesh is opened when the scene is there to ask.
     pub fn aim(&mut self, scene: &mut dyn Scene, session: &Session, target: Option<SculptTarget>) {
@@ -100,9 +116,11 @@ impl MeshInHand {
         let last = self.last.take().filter(|last| same(last.target(), &target));
         *self = MeshInHand {
             last,
+            early: self.early,
             ..MeshInHand::default()
         };
         match scene.sculpt_open(&target) {
+            Ok(sculpt) if self.early => self.hand = Some(InHand::early(sculpt)),
             Ok(sculpt) => self.hand = Some(InHand::new(sculpt)),
             Err(error) if error.status == Status::Pending => self.asking = true,
             Err(error) => self.refused = Some((target, error)),

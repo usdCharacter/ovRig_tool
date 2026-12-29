@@ -2764,6 +2764,13 @@ OVRIG_API ovrig_status_t ovrig_scene_shape_movers(ovrig_scene_t *scene,
 OVRIG_API ovrig_status_t
 ovrig_scene_shapes_ahead(ovrig_scene_t *scene, ovrig_path_id_t mesh,
                          ovrig_standing_t **out_standing);
+/* What of opening a mesh for sculpting or painting can be done before one
+ * does, for as soon as somebody may: it takes milliseconds. *out_standing is
+ * to be found on another thread and closed; null when there is nothing to
+ * do. A mesh opened meanwhile takes what there is and makes the rest. */
+OVRIG_API ovrig_status_t
+ovrig_scene_sculpt_ahead(ovrig_scene_t *scene, ovrig_path_id_t mesh,
+                         ovrig_standing_t **out_standing);
 /* Lets go of the rig that is kept for them, which takes as much memory as the
  * scene's own; it is freed where *out_standing is found. Null when none is
  * kept or a mesh open for sculpting still needs it. The next shape has it

@@ -26,6 +26,7 @@ mod acts;
 mod brush;
 mod coming;
 mod contours;
+mod early;
 mod handed;
 mod listing;
 mod look;
@@ -47,6 +48,7 @@ use acts::{Copied, Making, TurnsOff};
 use brush::{pressed, Hold, Kind, Meaning, Task};
 use coming::{Coming, Shifts};
 use contours::Contours;
+use early::Early;
 use handed::Handed;
 use listing::Listing;
 use look::Dot;
@@ -150,6 +152,17 @@ struct On {
     shape: PathId,
     path: String,
     weight: f32,
+}
+
+/// What tells one state of the stage from another for a mesh in hand: edits,
+/// structure and time, and the pose.
+fn seen_now(ctx: &ToolContext<'_>) -> ([u64; 3], u64) {
+    let at = [
+        ctx.scene.authored(),
+        ctx.session.structure_epoch,
+        ctx.session.time().to_bits(),
+    ];
+    (at, crate::control_wires::pose_stamp(ctx.view))
 }
 
 /// What the wheel on a mesh was opened on.
@@ -365,6 +378,7 @@ struct Studio {
     /// A marking menu is open.
     menu: bool,
     aimed: Aimed,
+    early: Early,
     /// The joints to choose from, where they are on screen.
     dots: Vec<Dot>,
     /// The dot just reached, swelling.
@@ -771,8 +785,15 @@ impl Studio {
                 }
             }
             _ => {
-                let paint = Paint::open(ctx, mover, mesh, want, view, &self.locks);
-                self.turn_to(Some(Work::Weights(Box::new(paint))));
+                let early = self.early.skin.take();
+                let paint = match early.filter(|p| p.mover == mover && p.mesh == mesh) {
+                    Some(mut paint) => {
+                        paint.take_early(want);
+                        paint
+                    }
+                    None => Box::new(Paint::open(ctx, mover, mesh, want, view, &self.locks)),
+                };
+                self.turn_to(Some(Work::Weights(paint)));
                 self.mirror = false;
             }
         }
@@ -807,8 +828,14 @@ impl Studio {
             sculpt.gather(ctx, shapes);
             self.naming = None;
         } else {
-            let sculpt = Sculpt::open(ctx, mesh, shapes);
-            self.turn_to(Some(Work::Sculpt(Box::new(sculpt))));
+            let sculpt = match self.early.shape.take().filter(|s| same(s)) {
+                Some(mut sculpt) => {
+                    sculpt.take_early();
+                    sculpt
+                }
+                None => Box::new(Sculpt::open(ctx, mesh, shapes)),
+            };
+            self.turn_to(Some(Work::Sculpt(sculpt)));
             self.mirror = false;
         }
         // The skin is seen as it is.
@@ -2038,6 +2065,7 @@ impl Studio {
         let dt = self.clock.map_or(0.0, |last| (now - last).clamp(0.0, 0.1)) as f32;
         self.clock = Some(now);
         self.menu = viewport.menu_open();
+        self.open_early(ctx);
         self.undo = ctx.session.history.undo_depth();
         self.say_turning(ctx);
         self.step_off(ctx);
@@ -2346,6 +2374,8 @@ impl Tool for Studio {
             at,
             point,
         };
+        // A brush for it may be a flick away.
+        self.early.begin(ctx, mesh);
     }
 
     fn menu_items(&self, session: &Session) -> Vec<MenuItem> {

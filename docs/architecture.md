@@ -1172,6 +1172,13 @@ add them (`rigExecAuthoring/shapeAuthoring.h`). `SculptResult` says which points
 stay short of it. The undo step is the fields the edit changed, which moves
 values and rebuilds nothing.
 
+Opening a mesh for a brush first finds how its faces hang together and lists
+its shapes, a few frames' worth. The scene keeps both, and a worker finds them
+when the wheel opens on the mesh (`Scene::sculpt_ahead`). The wheel then opens
+the skin and the shape under it itself, a frame apart, and the brush that is
+chosen takes the one it needs (`studio/early.rs`); how a shape stands in the
+pose is left until then, as edits wait for it (`InHand::early`).
+
 Compiling that rig takes seconds, on the first shape and after an edit that
 adds, removes or renames one. So the app has it done ahead of time
 (`Scene::shapes_ahead`), away from the drawing thread, when a mesh with shapes

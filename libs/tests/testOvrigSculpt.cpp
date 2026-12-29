@@ -333,6 +333,22 @@ ReadyAhead(ovrig_scene_t *scene, ovrig_path_id_t mesh)
     return true;
 }
 
+// The same for what opening the mesh takes.
+bool
+OpenAhead(ovrig_scene_t *scene, ovrig_path_id_t mesh)
+{
+    ovrig_standing_t *standing = nullptr;
+    if (ovrig_scene_sculpt_ahead(scene, mesh, &standing) != OVRIG_OK ||
+        !standing) {
+        return false;
+    }
+    std::thread([standing] {
+        ovrig_standing_find(standing);
+        ovrig_standing_close(standing);
+    }).join();
+    return true;
+}
+
 // Lets go of what that made. False with nothing to let go of.
 bool
 DoneWithShapes(ovrig_scene_t *scene)
@@ -1175,6 +1191,25 @@ CheckShapes(const std::string &file)
           "the mesh's shapes are found");
     ovrig_shape_t shapes[4];
     uint32_t n = 0;
+    // Listed ahead they are what they are now, whatever was edited since.
+    if (ovrig_scene_t *const edited = Open(file)) {
+        ovrig_edit_t *edit = nullptr;
+        Check(OpenAhead(edited, Id(edited, "/Asset/Strip")),
+              "a mesh is made ready to be opened");
+        ovrig_scene_begin_edit(edited, Str("Delete"), &edit);
+        ovrig_edit_remove_prim(edit, Id(edited, "/Asset/Rig/Shapes/Bump"));
+        Check(ovrig_edit_commit(edit) == OVRIG_OK &&
+                  ovrig_scene_shapes(edited, Id(edited, "/Asset/Rig/Shapes"),
+                                     shapes, 4, &n) == OVRIG_OK &&
+                  n == 1,
+              "a list from before an edit is not taken");
+        Check(!OpenAhead(edited, Id(edited, "/Asset/Strip")),
+              "with all of it there is nothing to do");
+        ovrig_scene_undo(edited); // the layer is the other scene's too
+        ovrig_scene_close(edited);
+    }
+    Check(OpenAhead(scene, mesh) && !OpenAhead(scene, bend),
+          "of a mesh, and nothing else");
     Check(ovrig_scene_shapes(scene, mover, shapes, 4, &n) == OVRIG_OK &&
               n == 2 && shapes[0].prim == bend && shapes[1].prim == bump &&
               Near(shapes[0].weight, 1.0) && Near(shapes[1].weight, 0.5) &&

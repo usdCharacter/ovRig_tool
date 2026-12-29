@@ -928,7 +928,15 @@ pub trait Scene {
         None
     }
 
-    /// Lets go of what that keeps, and gives the freeing of it, for a thread
+    /// What there is to do for a mesh to be opened for a brush at once,
+    /// milliseconds of it, on a thread of its own
+    /// (`ovrig_scene_sculpt_ahead`). `None` for nothing.
+    fn sculpt_ahead(&mut self, mesh: PathId) -> Option<Box<dyn FnOnce() + Send>> {
+        let _ = mesh;
+        None
+    }
+
+    /// Lets go of what [`Scene::shapes_ahead`] keeps, and gives the freeing of it, for a thread
     /// of its own (`ovrig_scene_shapes_done`). `None` while a mesh in hand
     /// needs it and when there is nothing.
     fn shapes_done(&mut self) -> Option<Box<dyn FnOnce() + Send>> {

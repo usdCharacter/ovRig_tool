@@ -9,7 +9,7 @@
 
 use super::pen::Pen;
 use super::recall::FREE;
-use crate::control_wires::pose_stamp;
+use super::seen_now;
 use crate::weights::{colour as heat_colour, Display};
 use crate::ToolContext;
 use ovrig_core::{Command, Heat, LivePoints, Session, Transaction};
@@ -528,18 +528,26 @@ impl Paint {
         (0..self.joints.len()).map(on).collect()
     }
 
+    /// Has the skin made ready before a hand is to be on it
+    /// ([`Paint::take_early`]), with nothing shown of it.
+    pub fn open_early(&mut self, ctx: &mut ToolContext<'_>) {
+        self.seen = Some(seen_now(ctx));
+        self.pen.hand.early();
+        let target = self.target();
+        self.pen.hand.aim(ctx.scene, ctx.session, Some(target));
+    }
+
+    /// It is to be painted, `want` first.
+    pub fn take_early(&mut self, want: Want) {
+        self.want = Some(want);
+        self.pen.hand.taken();
+    }
+
     /// Keeps up with the stage, before anything is drawn. Returns whether
     /// the skin is still there.
     pub fn keep_up(&mut self, ctx: &mut ToolContext<'_>) -> Result<bool> {
         if !ctx.session.landing {
-            let now = (
-                [
-                    ctx.scene.authored(),
-                    ctx.session.structure_epoch,
-                    ctx.session.time().to_bits(),
-                ],
-                pose_stamp(ctx.view),
-            );
+            let now = seen_now(ctx);
             let seen = self.seen.replace(now);
             if seen.is_some_and(|seen| seen.0[1] != now.0[1]) {
                 self.read_joints(ctx);

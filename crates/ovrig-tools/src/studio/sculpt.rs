@@ -17,7 +17,7 @@ use super::handed::Copies;
 use super::paint::{Began, Ended};
 use super::pen::Pen;
 use super::points::Points;
-use crate::control_wires::pose_stamp;
+use super::seen_now;
 use crate::mesh_in_hand::HandState;
 use crate::ToolContext;
 use ovrig_core::{Command, LivePoints, Session, Transaction};
@@ -312,6 +312,18 @@ impl Sculpt {
         self.keep(ctx, false)
     }
 
+    /// Has the mesh made ready before a hand is to be on it
+    /// ([`Sculpt::take_early`]).
+    pub fn open_early(&mut self, ctx: &mut ToolContext<'_>) -> Result<()> {
+        self.pen.hand.early();
+        self.keep(ctx, true).map(|_| ())
+    }
+
+    /// It is to be sculpted.
+    pub fn take_early(&mut self) {
+        self.pen.hand.taken();
+    }
+
     /// Reads the mesh in the pose the rig has just been put in, for a stroke
     /// to begin on before that is written.
     pub fn read_posed(&mut self, ctx: &mut ToolContext<'_>) -> Result<()> {
@@ -325,14 +337,7 @@ impl Sculpt {
         // Whatever is on its way to the stage, the worker may be done.
         self.pen.hand.ready();
         if !ctx.session.landing {
-            let now = (
-                [
-                    ctx.scene.authored(),
-                    ctx.session.structure_epoch,
-                    ctx.session.time().to_bits(),
-                ],
-                pose_stamp(ctx.view),
-            );
+            let now = seen_now(ctx);
             let seen = self.seen.replace(now);
             if seen.is_some_and(|seen| seen.0[1] != now.0[1]) {
                 if self.of.is_none() && ctx.scene.prim_info(self.mesh).is_none() {

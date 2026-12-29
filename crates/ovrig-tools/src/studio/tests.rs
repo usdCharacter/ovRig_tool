@@ -94,6 +94,21 @@ impl Rig {
         tool.menu_opening(&mut ctx);
     }
 
+    /// Has the wheel stand open until what is under it is ready.
+    fn look_at_the_wheel(&mut self) {
+        self.open_menu();
+        self.tool.menu = true;
+        for _ in 0..2000 {
+            let (mut ctx, tool) = self.ctx();
+            tool.open_early(&mut ctx);
+            if self.tool.early.is_ready() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        panic!("the wheel never had them ready");
+    }
+
     fn command(&mut self, id: &str) -> bool {
         let (mut ctx, tool) = self.ctx();
         tool.on_command(&mut ctx, id).unwrap()
@@ -759,6 +774,63 @@ fn sculpting(x: f64, kind: &str) -> Rig {
     assert!(r.command(&format!("studio.sculpt.{kind}")));
     r.settle();
     r
+}
+
+#[test]
+fn a_brush_from_a_wheel_that_was_looked_at_is_ready_in_the_next_frame() {
+    for (command, says) in [
+        ("studio.weight.add", "task=weights"),
+        ("studio.sculpt.grab", "task=sculpt"),
+    ] {
+        let mut r = shaped();
+        // The wheel is on a shape that moves the skin under it.
+        assert!(r.begin(PEN));
+        r.drag(PEN, Vec2::new(740.0, 400.0));
+        r.end(PEN);
+        r.settle();
+        r.command("studio.close");
+        r.frame();
+        r.look_at_the_wheel();
+        assert!(r.session.heat.is_none(), "nothing is shown of them");
+        assert!(r.command(command));
+        r.frame();
+        assert!(r.says("state=ready") && r.says(says), "{}", r.said());
+        assert!(r.tool.early.skin.is_none() && r.tool.early.shape.is_none());
+    }
+}
+
+#[test]
+fn what_a_wheel_had_ready_is_let_go_of_with_it() {
+    let mut r = Rig::new();
+    r.aim(7.0);
+    r.look_at_the_wheel();
+    r.frame();
+    assert!(r.tool.early.skin.is_none() && r.tool.early.shape.is_none());
+    assert!(r.says("task=none"));
+}
+
+#[test]
+fn what_a_wheel_had_ready_follows_an_edit_made_since() {
+    let mut r = Rig::at(0.0);
+    r.aim(6.0);
+    let before = r.weights(1);
+    assert!(r.begin(PEN));
+    r.drag(PEN, Vec2::new(720.0, 400.0));
+    r.frame();
+    r.end(PEN);
+    r.settle();
+    assert_ne!(r.weights(1), before);
+    r.command("studio.close");
+    r.frame();
+    r.look_at_the_wheel();
+    r.undo();
+    assert_eq!(r.weights(1), before);
+    assert!(r.command("studio.weight.add"));
+    r.frame();
+    r.settle();
+    let joint = r.tool.paint().unwrap().joint;
+    let there = r.weights(joint as u32);
+    assert_eq!(r.tool.paint().unwrap().values(), there);
 }
 
 #[test]

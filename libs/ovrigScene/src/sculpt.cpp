@@ -116,12 +116,56 @@ struct ovrig_standing {
     // Or a rig to be made ready ahead of its shapes. Neither: what was let go
     // of is closed.
     std::shared_ptr<ovrig::RigSession> rig;
+    // Or this.
+    std::function<void()> work;
 };
 
 ovrig_standing_t *
 ovrig::StandingAhead(std::shared_ptr<RigSession> rig)
 {
-    return new ovrig_standing{nullptr, std::move(rig)};
+    return new ovrig_standing{nullptr, std::move(rig), {}};
+}
+
+ovrig_standing_t *
+ovrig::WorkAhead(std::function<void()> work)
+{
+    return new ovrig_standing{nullptr, nullptr, std::move(work)};
+}
+
+ovrig::Topologies::Ptr
+ovrig::Topologies::Of(const VtIntArray &counts, const VtIntArray &indices,
+                      size_t points, bool leftHanded, std::string *why)
+{
+    const std::lock_guard<std::mutex> lock(_held);
+    const auto at = std::find_if(_made.begin(), _made.end(), [&](const One &o) {
+        return o.Is(counts, indices, points, leftHanded);
+    });
+    if (at != _made.end()) {
+        std::rotate(at, at + 1, _made.end());
+        return _made.back().made;
+    }
+    const rigExec::RigExecRangeRunner ranges = RunRanges;
+    Ptr made = rigExec::RigExecSculptTopology::Create(
+        points, counts.cdata(), counts.size(), indices.cdata(), indices.size(),
+        why, leftHanded, &ranges);
+    if (made) {
+        if (_made.size() == 4) { // a body with what it wears
+            _made.erase(_made.begin());
+        }
+        _made.push_back({counts, indices, made});
+    }
+    return made;
+}
+
+bool
+ovrig::Topologies::Has(const VtIntArray &counts, const VtIntArray &indices,
+                       size_t points, bool leftHanded)
+{
+    const std::unique_lock<std::mutex> lock(_held, std::try_to_lock);
+    return !lock ||
+           std::any_of(_made.begin(), _made.end(), [&](const One &one) {
+               return one.Is(counts, indices, points, leftHanded);
+           });
 }
 
 struct ovrig_sculpt {
@@ -810,10 +854,9 @@ try {
     const ovrig::SculptSource &source = sculpt->source;
     const rigExec::RigExecRangeRunner ranges = RunRanges;
     std::string why;
-    const auto topology = rigExec::RigExecSculptTopology::Create(
-        source.shown.size(), source.counts.cdata(), source.counts.size(),
-        source.indices.cdata(), source.indices.size(), &why, source.leftHanded,
-        &ranges);
+    const auto topology =
+        source.topologies->Of(source.counts, source.indices,
+                              source.shown.size(), source.leftHanded, &why);
     if (!topology) {
         return refuse("the mesh cannot be worked on: " + why);
     }
@@ -903,7 +946,7 @@ try {
         return SceneFail(OVRIG_UNAVAILABLE,
                          "ovrig_sculpt_standing: it is of no shape");
     }
-    *out_standing = new ovrig_standing{sculpt->standing, nullptr};
+    *out_standing = new ovrig_standing{sculpt->standing, nullptr, {}};
     return OVRIG_OK;
 }
 OVRIG_GUARD
@@ -942,6 +985,10 @@ ovrig_standing_find(ovrig_standing_t *standing)
 try {
     if (!standing) {
         return SceneFail(OVRIG_INVALID_ARGUMENT, "ovrig_standing_find: null");
+    }
+    if (standing->work) {
+        standing->work();
+        return OVRIG_OK;
     }
     if (standing->rig) {
         const ovrig::LayerLock lock;

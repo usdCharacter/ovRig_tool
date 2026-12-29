@@ -1879,7 +1879,8 @@ impl Drop for NativeSculpt {
     }
 }
 
-/// What a shape's standing is found through, or its rig is made ready.
+/// What a shape's standing is found through, its rig is made ready, or a mesh
+/// is before it is opened.
 struct NativeStanding(*mut sys::ovrig_standing_t);
 
 // SAFETY: it may be found on any thread, and shares with the mesh only what
@@ -3845,6 +3846,13 @@ impl Scene for NativeScene {
         let mut raw = std::ptr::null_mut();
         // SAFETY: a live scene; raw outlives the call.
         let given = unsafe { sys::ovrig_scene_shapes_ahead(self.raw, mesh.0, &mut raw) };
+        (given == 0 && !raw.is_null()).then(|| NativeStanding(raw).finds())
+    }
+
+    fn sculpt_ahead(&mut self, mesh: PathId) -> Option<Box<dyn FnOnce() + Send>> {
+        let mut raw = std::ptr::null_mut();
+        // SAFETY: a live scene; raw outlives the call.
+        let given = unsafe { sys::ovrig_scene_sculpt_ahead(self.raw, mesh.0, &mut raw) };
         (given == 0 && !raw.is_null()).then(|| NativeStanding(raw).finds())
     }
 

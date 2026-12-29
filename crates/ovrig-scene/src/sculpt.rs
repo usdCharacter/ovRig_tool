@@ -133,6 +133,8 @@ pub trait Sculpt: Send {
 pub struct InHand {
     target: SculptTarget,
     state: State,
+    /// What finds how a shape stands, while no hand is to be on it yet.
+    stands: Option<Box<dyn FnOnce() + Send>>,
 }
 
 enum State {
@@ -154,12 +156,32 @@ impl std::fmt::Debug for InHand {
 
 impl InHand {
     /// Has it prepared on a thread of its own.
-    pub fn new(mut sculpt: Box<dyn Sculpt>) -> InHand {
+    pub fn new(sculpt: Box<dyn Sculpt>) -> InHand {
+        InHand::with(sculpt, true)
+    }
+
+    /// The same for one that may never be used. How a shape stands is only
+    /// found once it is ([`InHand::stand`]): edits wait for that.
+    pub fn early(sculpt: Box<dyn Sculpt>) -> InHand {
+        InHand::with(sculpt, false)
+    }
+
+    /// A hand is to be on it after all.
+    pub fn stand(&mut self) {
+        if let Some(find) = self.stands.take() {
+            // Without a thread its landing finds it.
+            let thread = std::thread::Builder::new().name("ovrig-standing".into());
+            let _ = thread.spawn(find);
+        }
+    }
+
+    fn with(mut sculpt: Box<dyn Sculpt>, used: bool) -> InHand {
         let target = sculpt.target().clone();
+        let stands = if used { None } else { sculpt.standing() };
         let worker = std::thread::Builder::new()
             .name("ovrig-sculpt".into())
             .spawn(move || {
-                if let Some(find) = sculpt.standing() {
+                if let Some(find) = used.then(|| sculpt.standing()).flatten() {
                     // Without a thread its landing finds it.
                     let _ = std::thread::Builder::new()
                         .name("ovrig-standing".into())
@@ -169,6 +191,7 @@ impl InHand {
             });
         InHand {
             target,
+            stands,
             state: match worker {
                 Ok(worker) => State::Preparing(worker),
                 Err(e) => State::Refused(Error::new(
