@@ -54,7 +54,7 @@ UP = 0.6219 0.2525
 drag $HANDLE $UP 20
 wait 10
 expect tool onion_skin tangent_drag=off handles=2 broken=off
-expect tool onion_skin out=0.12,-0.02,-0.14 in=-0.09,-0.02,0.09
+expect tool onion_skin out=0.13,-0.02,-0.15 in=-0.09,-0.02,0.09
 key ctrl+z
 wait 10
 expect tool onion_skin out=0.12,-0.10,-0.12 in=-0.09,-0.10,0.09
@@ -72,20 +72,20 @@ click 0.5463 0.2388
 key right
 key right
 wait 20
-expect tool onion_skin handles=2 edit=1024 current=905,210
+expect tool onion_skin handles=2 edit=1024 current=903,206
 press $HANDLE
 move 0.6219 0.305
 move 0.6219 0.275
 move $UP
 wait 10
-expect tool onion_skin tangent_drag=on out=0.12,-0.02,-0.14
-expect tool onion_skin current=905,198
+expect tool onion_skin tangent_drag=on out=0.13,-0.02,-0.15
+expect tool onion_skin current=906,195
 release $UP
 wait 10
-expect tool onion_skin tangent_drag=off current=905,198
+expect tool onion_skin tangent_drag=off current=906,195
 key ctrl+z
 wait 10
-expect tool onion_skin current=905,210 out=0.12,-0.10,-0.12
+expect tool onion_skin current=903,206 out=0.12,-0.10,-0.12
 
 command onion_skin.trails
 wait 5

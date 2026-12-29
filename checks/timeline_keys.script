@@ -11,35 +11,35 @@
 ROW = 1.0373
 wait 10
 expect keys
-sample bare_first 0.0075 $ROW
-sample bare_mid 0.4895 $ROW
+sample bare_first 0.0681 $ROW
+sample bare_mid 0.5205 $ROW
 sample bare_last 0.9925 $ROW
-sample bare_new 0.3009 $ROW
+sample bare_new 0.3435 $ROW
 
 select HandIK
 wait 3
 expect keys 1001 1024 1048
-expect colour bare_mid 0.4895 $ROW differs 60
+expect colour bare_mid 0.5205 $ROW differs 60
 expect colour bare_last 0.9925 $ROW differs 60
 # The playhead is on 1001, and the key shows over it.
-sample key 0.4895 $ROW
-expect colour key 0.0075 $ROW same 30
+sample key 0.5205 $ROW
+expect colour key 0.0681 $ROW same 30
 expect colour key 0.9925 $ROW same 30
-expect colour bare_new 0.3009 $ROW same
+expect colour bare_new 0.3435 $ROW same
 
 # Scrub to 1015 and set a key: it shows at once, under the playhead.
-click 0.3 1.012
+click 0.3426 1.012
 wait 2
 key s
 wait 3
 expect keys 1001 1015 1024 1048
-expect colour key 0.3009 $ROW same 30
+expect colour key 0.3435 $ROW same 30
 
 # Another control has its own keys; nothing selected shows none.
 select ElbowPole
 wait 3
 expect keys 1001 1048
-expect colour bare_mid 0.4895 $ROW same
+expect colour bare_mid 0.5205 $ROW same
 select
 wait 3
 expect keys

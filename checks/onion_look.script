@@ -9,7 +9,7 @@
 # chest (0.494 0.348); beside the character (0.44 0.6) is the backdrop.
 
 wait 20
-click 0.5 1.012
+click 0.5304 1.012
 wait 10
 key f
 wait 10

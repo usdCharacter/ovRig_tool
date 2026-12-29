@@ -8,7 +8,7 @@
 # 1001, so at 1033 it is at 5.33: off the world grid.
 
 wait 20
-click 0.6686 1.012
+click 0.6885 1.012
 wait 5
 select Move
 wait 5

@@ -1240,6 +1240,18 @@ impl Tool for OnionSkinTool {
         Ok(true)
     }
 
+    /// `dot:44` is the trail's dot at frame 44.
+    fn target(&mut self, _pane: ovrig_types::Rect, what: &str) -> Option<Vec2> {
+        let frame: f64 = what.strip_prefix("dot:")?.parse().ok()?;
+        let dot = self.dots.iter().find(|d| (d.frame - frame).abs() < 1e-6)?;
+        Some(dot.at)
+    }
+
+    /// With a knot picked the gizmo stands on the trail, over its other dots.
+    fn taps(&self, position: Vec2) -> bool {
+        self.nearest(position).is_some()
+    }
+
     fn on_gesture(&mut self, ctx: &mut ToolContext<'_>, gesture: &Gesture) -> Result<bool> {
         match gesture {
             Gesture::Tap { position, .. } => {
