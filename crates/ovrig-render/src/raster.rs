@@ -15,6 +15,7 @@ pub mod solid;
 use crate::crew;
 use glass::{Backdrop, Pane, Under};
 use ovrig_types::{font, Camera, Projection, Rgba};
+use std::sync::Arc;
 
 /// An image the renderer reads its frame into.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -898,14 +899,7 @@ pub fn scene_under_at(window: &mut Image, top: u32, scene: &mut Image, overlay: 
     if !fits || overlay.dim_scene > 0.0 || glass_floor(overlay).is_some() {
         return false;
     }
-    draw_from(
-        window,
-        Some(scene),
-        top,
-        overlay,
-        Under::Nothing,
-        ALL_LAYERS,
-    );
+    draw_from(window, Some(scene), top, overlay, None, ALL_LAYERS);
     true
 }
 
@@ -999,19 +993,19 @@ fn glass_floor(list: &DrawList) -> Option<u64> {
 fn draw_glass(
     image: &mut Image,
     list: &DrawList,
-    backdrop: impl for<'m> Fn(&Image, &'m glass::GlassMap, [u32; 4]) -> Backdrop<'m>,
+    backdrop: impl Fn(&Image, &Arc<glass::GlassMap>, [u32; 4]) -> Backdrop,
 ) {
     let Some(floor) = glass_floor(list) else {
-        return draw_under(image, list, Under::Nothing, ALL_LAYERS);
+        return draw_under(image, list, None, ALL_LAYERS);
     };
     let (width, height) = (image.width, image.height);
     glass::with_maps(list, width, height, |maps| {
         let Some(all) = glass::round_all(maps) else {
-            return draw_under(image, list, Under::Nothing, ALL_LAYERS);
+            return draw_under(image, list, None, ALL_LAYERS);
         };
-        draw_under(image, list, Under::Nothing, 0..floor);
-        let behind: Vec<Backdrop<'_>> = maps.iter().map(|m| backdrop(image, m, all)).collect();
-        draw_under(image, list, Under::Lensed(&behind), floor..u64::MAX);
+        draw_under(image, list, None, 0..floor);
+        let behind: Vec<Backdrop> = maps.iter().map(|m| backdrop(image, m, all)).collect();
+        draw_under(image, list, Some(Arc::new(behind)), floor..u64::MAX);
     });
 }
 
@@ -1023,22 +1017,28 @@ const THREAD_PIXELS: f32 = 24_000.0;
 const PARTS: usize = 3;
 
 /// Draws the prims of `list` on `layers`, with what its panes of glass show
-/// of what lies under them. Only the rows they are on are gone through, by
-/// as many threads as the pixels in them are worth.
-fn draw_under(image: &mut Image, list: &DrawList, under: Under<'_>, layers: std::ops::Range<u64>) {
-    draw_from(image, None, 0, list, under, layers);
+/// of what lies under them (`behind`, one backdrop for each group of panes).
+/// Only the rows they are on are gone through, by as many threads as the
+/// pixels in them are worth.
+fn draw_under(
+    image: &mut Image,
+    list: &DrawList,
+    behind: Option<Arc<Vec<Backdrop>>>,
+    layers: std::ops::Range<u64>,
+) {
+    draw_from(image, None, 0, list, behind, layers);
 }
 
 /// [`draw_under`], over the picture in `scene` when there is one: the rows
 /// of the image from `top` down, which is as wide as the scene and has
 /// them, become the scene with the prims drawn over it, as on an image of
-/// their own. `scene` is left as it was. Nothing is lensed over a scene.
+/// their own. `scene` is left as it was.
 fn draw_from(
     image: &mut Image,
     mut scene: Option<&mut Image>,
     top: u32,
     list: &DrawList,
-    under: Under<'_>,
+    behind: Option<Arc<Vec<Backdrop>>>,
     layers: std::ops::Range<u64>,
 ) {
     let (width, height) = match &scene {
@@ -1046,13 +1046,6 @@ fn draw_from(
         None => (image.width, image.height),
     };
     let place = top as usize * width as usize..(top + height) as usize * width as usize;
-    // Bands drawn on the standing threads take the scene's pixels as they
-    // are copied for them; any other way they are copied first.
-    let mut copy = |image: &mut Image| {
-        if let Some(scene) = scene.take() {
-            image.pixels[place.clone()].copy_from_slice(&scene.pixels);
-        }
-    };
     let mut order: Vec<(usize, (u32, u32))> = (list.prims.iter().enumerate())
         .filter(|(_, prim)| layers.contains(&u64::from(prim.layer)))
         .filter_map(|(i, prim)| Some((i, rows_of(list, prim, height)?)))
@@ -1069,7 +1062,11 @@ fn draw_from(
             .min(1 + (work / THREAD_PIXELS) as usize)
     };
     if threads <= 1 {
-        copy(image);
+        // Not worth a band: the scene is copied, then drawn over here.
+        if let Some(scene) = scene.take() {
+            image.pixels[place.clone()].copy_from_slice(&scene.pixels);
+        }
+        let under = behind.as_ref().map_or(Under::Nothing, |b| Under::Lensed(b));
         let mut canvas = Canvas {
             width,
             height,
@@ -1090,68 +1087,31 @@ fn draw_from(
             .step_by(part)
             .map(move |at| at * across..(at + part).min(end as usize) * across)
     });
-    let Under::Lensed(_) = under else {
-        // The standing threads draw copies of the list's and the image's:
-        // they outlive this call and can borrow neither.
-        let list = std::sync::Arc::new(list.clone());
-        let draw = move |at: usize, pixels: &mut [u32]| {
-            let mut canvas = Canvas {
-                width,
-                height,
-                first: (at / across) as u32,
-                pixels,
-            };
-            let (first, end) = (canvas.first, canvas.end() as u32);
-            for &(i, rows) in &order {
-                if rows.0 < end && rows.1 > first {
-                    draw_prim(&mut canvas, &list, &list.prims[i], Under::Nothing);
-                }
-            }
-        };
-        return match scene {
-            Some(scene) => {
-                let onto = &mut image.pixels[place];
-                crew::bands_over(onto, &mut scene.pixels, parts.collect(), draw);
-            }
-            None => crew::bands(&mut image.pixels, parts.collect(), draw),
-        };
-    };
-    copy(image);
-    // Glass reads the backdrops made for this call, which only threads that
-    // end with it can be lent.
-    let mut bands = Vec::new();
-    let (mut left, mut at) = (image.pixels.as_mut_slice(), 0);
-    for part in parts {
-        let (_, below) = left.split_at_mut(part.start - at);
-        let (band, rest) = below.split_at_mut(part.len());
-        bands.push(((part.start / across) as u32, band));
-        (left, at) = (rest, part.end);
-    }
-    let bands = std::sync::Mutex::new(bands.into_iter());
-    let draw = || loop {
-        let next = bands.lock().ok().and_then(|mut left| left.next());
-        let Some((first, pixels)) = next else {
-            return;
-        };
+    // The standing threads draw copies of the list's and the image's, and
+    // share the backdrops: they outlive this call and can borrow nothing.
+    let list = Arc::new(list.clone());
+    let draw = move |at: usize, pixels: &mut [u32]| {
+        let under = behind.as_ref().map_or(Under::Nothing, |b| Under::Lensed(b));
         let mut canvas = Canvas {
             width,
             height,
-            first,
+            first: (at / across) as u32,
             pixels,
         };
-        let end = canvas.end() as u32;
+        let (first, end) = (canvas.first, canvas.end() as u32);
         for &(i, rows) in &order {
             if rows.0 < end && rows.1 > first {
-                draw_prim(&mut canvas, list, &list.prims[i], under);
+                draw_prim(&mut canvas, &list, &list.prims[i], under);
             }
         }
     };
-    std::thread::scope(|scope| {
-        for _ in 1..threads {
-            scope.spawn(draw);
+    match scene {
+        Some(scene) => {
+            let onto = &mut image.pixels[place];
+            crew::bands_over(onto, &mut scene.pixels, parts.collect(), draw);
         }
-        draw();
-    });
+        None => crew::bands(&mut image.pixels, parts.collect(), draw),
+    }
 }
 
 /// About how many pixels are worked out to draw a prim on these rows.

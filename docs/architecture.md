@@ -134,8 +134,9 @@ made by the job and written back once. The overlay's bands take theirs from
 the kept picture of the meshes, and `App::present` has the null renderer
 draw into the window's own rows (`Renderer::read_color_at`), so of the
 frame's pixels there is one copy from the meshes' picture to the window and
-one to the surface. Glass reads the picture round it and is still drawn by
-threads of the call. The bands are cut the same way whatever draws them and
+one to the surface. Glass reads the picture round it, so its bands share
+the backdrops made from that picture (`Arc`) and the frame under it goes by
+an image between. The bands are cut the same way whatever draws them and
 the picture does not depend on it.
 
 ### Storage (`ovrigStorage`)

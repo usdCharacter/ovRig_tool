@@ -20,8 +20,10 @@
 //! samples its own disc of that width.
 
 use super::{Canvas, Image};
+use crate::crew;
 use ovrig_types::draw::{DrawList, Glass, Prim, PrimKind};
 use ovrig_types::Rgba;
+use std::sync::Arc;
 
 /// The farthest the map moves a read, in pixels: a shift is stored as
 /// `128 + 4 * shift` in a byte.
@@ -315,10 +317,13 @@ fn footprint(panes: &[(u32, Pane)], width: u32, height: u32) -> Option<[u32; 4]>
 pub fn map(list: &DrawList, width: u32, height: u32) -> Option<GlassMap> {
     let panes = panes(list);
     let rect = footprint(&panes, width, height)?;
-    let mut rgba = vec![0u8; rect[2] as usize * rect[3] as usize * 4];
-    in_bands(&mut rgba, rect[2] as usize * 4, |first, rows| {
-        map_rows(&panes, rect, rect[1] + first as u32, rows);
-    });
+    let rgba = in_bands(
+        rect[3] as usize,
+        rect[2] as usize * 4,
+        move |first, rows| {
+            map_rows(&panes, rect, rect[1] + first as u32, rows);
+        },
+    );
     Some(GlassMap { rect, rgba })
 }
 
@@ -376,26 +381,37 @@ fn map_rows(panes: &[(u32, Pane)], rect: [u32; 4], y0: u32, out: &mut [u8]) {
 const BAND_ROWS: usize = 48;
 const MAX_THREADS: usize = 8;
 
-/// Runs `work(first row, rows)` over bands of whole rows of `data`, `row`
-/// items a row, each band on a thread of its own when there are enough.
-fn in_bands<T: Send>(data: &mut [T], row: usize, work: impl Fn(usize, &mut [T]) + Sync) {
-    let rows = data.len() / row.max(1);
-    let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
-    let bands = (rows / BAND_ROWS).clamp(1, threads.min(MAX_THREADS));
-    if bands <= 1 {
-        return work(0, data);
+/// `rows` rows of `row` bytes each, filled by `work(first row, rows)` in
+/// bands of whole rows, each band a job of its own when there are enough
+/// ([`crew`]).
+fn in_bands(
+    rows: usize,
+    row: usize,
+    work: impl Fn(usize, &mut [u8]) + Send + Sync + 'static,
+) -> Vec<u8> {
+    let bands = (rows / BAND_ROWS).clamp(1, crew::hands().min(MAX_THREADS));
+    let per = rows.div_ceil(bands).max(1);
+    let work = Arc::new(work);
+    let jobs = (0..rows)
+        .step_by(per)
+        .map(|first| {
+            let work = work.clone();
+            Box::new(move || {
+                let mut band = vec![0u8; per.min(rows - first) * row];
+                work(first, &mut band);
+                band
+            }) as crew::Job<Vec<u8>>
+        })
+        .collect();
+    let mut filled = crew::run(jobs);
+    match filled.len() {
+        1 => filled.remove(0),
+        _ => filled.concat(),
     }
-    let per = rows.div_ceil(bands);
-    let work = &work;
-    std::thread::scope(|scope| {
-        for (band, chunk) in data.chunks_mut(per * row).enumerate() {
-            scope.spawn(move || work(band * per, chunk));
-        }
-    });
 }
 
 /// The box round some maps.
-pub fn round_all(maps: &[&GlassMap]) -> Option<[u32; 4]> {
+pub fn round_all(maps: &[&Arc<GlassMap>]) -> Option<[u32; 4]> {
     maps.iter().map(|m| m.rect).reduce(|a, b| join(&a, &b))
 }
 
@@ -463,9 +479,9 @@ pub fn with_maps<R>(
     list: &DrawList,
     width: u32,
     height: u32,
-    f: impl FnOnce(&[&GlassMap]) -> R,
+    f: impl FnOnce(&[&Arc<GlassMap>]) -> R,
 ) -> R {
-    type Kept = (Vec<Prim>, [u32; 2], Option<GlassMap>);
+    type Kept = (Vec<Prim>, [u32; 2], Option<Arc<GlassMap>>);
     thread_local! {
         static MAPS: std::cell::RefCell<Vec<Kept>> = const { std::cell::RefCell::new(Vec::new()) };
     }
@@ -484,12 +500,12 @@ pub fn with_maps<R>(
                         prims: panes,
                         ..DrawList::default()
                     };
-                    let map = map(&alone, width, height);
+                    let map = map(&alone, width, height).map(Arc::new);
                     (alone.prims, size, map)
                 }
             });
         }
-        let maps: Vec<&GlassMap> = now.iter().filter_map(|k| k.2.as_ref()).collect();
+        let maps: Vec<&Arc<GlassMap>> = now.iter().filter_map(|k| k.2.as_ref()).collect();
         let out = f(&maps);
         now.extend(before);
         now.truncate(KEPT);
@@ -503,8 +519,8 @@ pub fn with_maps<R>(
 /// A pixel is read through the lens as it is drawn ([`Backdrop::at`]), on
 /// whichever band of rows draws it.
 #[derive(Debug)]
-pub struct Backdrop<'a> {
-    map: &'a GlassMap,
+pub struct Backdrop {
+    map: Arc<GlassMap>,
     /// The frost, `scale` image pixels a cell, its first cell's corner at
     /// `origin`, as an image of cells.
     small: Image,
@@ -607,26 +623,26 @@ fn bilinear(image: &Image, x: f32, y: f32) -> u32 {
     lerp_px(top, bottom, ty)
 }
 
-impl<'a> Backdrop<'a> {
+impl Backdrop {
     /// The scene in `image` behind `map`'s glass, frosted with [`FROST`].
-    pub fn from_image(image: &Image, map: &'a GlassMap) -> Backdrop<'a> {
+    pub fn from_image(image: &Image, map: &Arc<GlassMap>) -> Backdrop {
         Backdrop::frosted(image, map, FROST, map.rect)
     }
 
     /// [`Backdrop::from_image`] for one map of several, whose cells of frost
     /// lie as they would for a single map of the box round them all: glass
     /// that comes near other glass does not shimmer.
-    pub fn among(image: &Image, map: &'a GlassMap, all: [u32; 4]) -> Backdrop<'a> {
+    pub fn among(image: &Image, map: &Arc<GlassMap>, all: [u32; 4]) -> Backdrop {
         Backdrop::frosted(image, map, FROST, all)
     }
 
     /// The image behind `map`'s glass, read through the lens with no frost:
     /// what a presenter's layer holds under its panes, which the presenter
     /// then lays over the scene it lenses and frosts itself.
-    pub fn sharp(image: &Image, map: &'a GlassMap) -> Backdrop<'a> {
+    pub fn sharp(image: &Image, map: &Arc<GlassMap>) -> Backdrop {
         let (sharp, corner) = Backdrop::copy_reach(image, map);
         Backdrop {
-            map,
+            map: map.clone(),
             small: Image::new(1, 1),
             scale: 1.0,
             origin: [0.0; 2],
@@ -662,7 +678,7 @@ impl<'a> Backdrop<'a> {
 
     /// [`Backdrop::from_image`] with another frost, its cells counted from
     /// the box `all` that the map is in.
-    pub fn frosted(image: &Image, map: &'a GlassMap, frost: Frost, all: [u32; 4]) -> Backdrop<'a> {
+    pub fn frosted(image: &Image, map: &Arc<GlassMap>, frost: Frost, all: [u32; 4]) -> Backdrop {
         let [mx, my, mw, mh] = map.rect.map(i64::from);
         let [ax, ay, aw, ah] = all.map(i64::from);
         let (iw, ih) = (i64::from(image.width), i64::from(image.height));
@@ -739,7 +755,7 @@ impl<'a> Backdrop<'a> {
                 .collect(),
         };
         Backdrop {
-            map,
+            map: map.clone(),
             small,
             scale: scale as f32,
             origin: [sx0 as f32, sy0 as f32],
@@ -817,7 +833,7 @@ pub(crate) enum Under<'a> {
     /// prims below the glass over the black or white the layer is drawn
     /// over, sharp, which the presenter lays over the scene it lenses.
     /// One backdrop for each group of panes, whose boxes are apart.
-    Lensed(&'a [Backdrop<'a>]),
+    Lensed(&'a [Backdrop]),
 }
 
 /// Draws a pane: its shadow below it, then over it the lensed scene, its
@@ -1020,7 +1036,7 @@ mod tests {
         let mut image = stripes(320, 160);
         let mut one = image.clone();
         raster::draw(&mut image, &list);
-        let map = map(&list, 320, 160).unwrap();
+        let map = Arc::new(map(&list, 320, 160).unwrap());
         let behind = [Backdrop::from_image(&one, &map)];
         let mut canvas = one.canvas();
         for (_, pane) in panes(&list) {
