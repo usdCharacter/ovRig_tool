@@ -270,8 +270,8 @@ pub enum Command {
     },
     /// Lands a finished stroke (`ovrig_edit_sculpt`). Where something else
     /// has changed a point since the stroke began, what the stroke added
-    /// goes on what is there.
-    Sculpt(SculptStroke),
+    /// goes on what is there. A mesh in a hand may still have it.
+    Sculpt(Arc<SculptStroke>),
     /// Edits a mesh's blend shapes and the poses that drive them
     /// (`ovrig_edit_shape`).
     Shape(ShapeEdit),

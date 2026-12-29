@@ -609,7 +609,7 @@ impl Sculpt {
         if self.of.is_some() {
             session.stroke(label, &self.called(), stroke);
         } else {
-            let commands = vec![Command::Sculpt(stroke)];
+            let commands = vec![Command::Sculpt(stroke.into())];
             session.commit(Transaction { label, commands }, false);
         }
         Ok(Ended::Sent)

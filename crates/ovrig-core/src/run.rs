@@ -47,7 +47,7 @@ pub struct LeftOut {
     /// Which of the run, from 0.
     pub n: usize,
     /// What it did.
-    pub stroke: SculptStroke,
+    pub stroke: Arc<SculptStroke>,
     /// Why.
     pub why: String,
 }
@@ -113,7 +113,7 @@ impl Session {
         if !alone || !stroke.own.is_empty() {
             let transaction = Transaction {
                 label,
-                commands: vec![crate::Command::Sculpt(stroke)],
+                commands: vec![crate::Command::Sculpt(Arc::new(stroke))],
             };
             return self.commit(transaction, false);
         }
@@ -181,8 +181,6 @@ impl Session {
         strokes: Vec<Arc<SculptStroke>>,
     ) {
         self.asked.edits += 1;
-        let own =
-            |one: Arc<SculptStroke>| Arc::try_unwrap(one).unwrap_or_else(|one| (*one).clone());
         self.outbox.push(Commit {
             step: Step::Run {
                 labels,
@@ -191,9 +189,7 @@ impl Session {
             },
             transaction: Transaction {
                 label: name,
-                commands: (strokes.into_iter())
-                    .map(|one| crate::Command::Sculpt(own(one)))
-                    .collect(),
+                commands: strokes.into_iter().map(crate::Command::Sculpt).collect(),
             },
             release: false,
             holds: None,
@@ -322,7 +318,7 @@ impl Session {
             }
             kept.push(Kept {
                 name: name.into(),
-                strokes: vec![(label, Arc::new(one.stroke))],
+                strokes: vec![(label, one.stroke)],
                 alone: true,
                 why: one.why,
             });
@@ -350,7 +346,7 @@ impl Session {
             .commands
             .into_iter()
             .filter_map(|command| match command {
-                crate::Command::Sculpt(stroke) => Some(Arc::new(stroke)),
+                crate::Command::Sculpt(stroke) => Some(stroke),
                 _ => None,
             });
         let done = labels.len() - undone;

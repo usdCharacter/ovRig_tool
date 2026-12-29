@@ -890,7 +890,7 @@ impl Paint {
         ctx.session.commit(
             Transaction {
                 label: format!("{did} {name}"),
-                commands: vec![Command::Sculpt(stroke)],
+                commands: vec![Command::Sculpt(stroke.into())],
             },
             false,
         );

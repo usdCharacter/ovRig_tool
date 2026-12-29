@@ -975,7 +975,7 @@ impl Munge {
                     ctx.session.commit(
                         Transaction {
                             label: format!("{} {points} {noun}", moved.brush.label()),
-                            commands: vec![Command::Sculpt(moved.stroke)],
+                            commands: vec![Command::Sculpt(moved.stroke.into())],
                         },
                         false,
                     );

@@ -8308,7 +8308,7 @@ mod tests {
     fn land_one(scene: &mut NullScene, stroke: SculptStroke) -> Result<()> {
         scene.apply(&Transaction {
             label: "Stroke".into(),
-            commands: vec![Command::Sculpt(stroke)],
+            commands: vec![Command::Sculpt(stroke.into())],
         })
     }
 
