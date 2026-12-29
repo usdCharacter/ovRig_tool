@@ -2781,6 +2781,14 @@ impl ApplicationHandler for Shell {
         }
     }
 
+    /// The windows go at once: a character's rig takes a while to free.
+    fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
+        let panels = self.panels.iter().map(|panel| &panel.window);
+        for window in self.window.iter().chain(panels) {
+            window.set_visible(false);
+        }
+    }
+
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         // The strip's close button, as the OS's close button would.
         if self.closing {
