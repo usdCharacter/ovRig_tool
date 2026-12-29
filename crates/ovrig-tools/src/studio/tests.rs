@@ -1442,6 +1442,31 @@ fn a_keyed_control_goes_to_the_pose_by_a_key() {
 }
 
 #[test]
+fn a_way_that_an_edit_overtook_is_found_again_and_not_in_a_frame() {
+    let mut r = on_its_way();
+    key_the_control(&mut r);
+    frames(&mut r, 30);
+    let still = r.scene.authored();
+    assert_eq!(r.tool.road.finding(), (false, Some(still)));
+    r.session.undo();
+    for _ in 0..30 {
+        r.frame();
+        if r.tool.road.finding().0 {
+            break;
+        }
+    }
+    assert!(r.tool.road.finding().0, "it is found once the stage stands");
+    // It lands behind the answer, and before the tool has looked.
+    r.session.redo();
+    r.frame();
+    assert_ne!(r.scene.authored(), still);
+    assert_eq!(r.tool.road.finding(), (false, Some(still)), "not taken");
+    frames(&mut r, 30);
+    let now = r.scene.authored();
+    assert_eq!(r.tool.road.finding(), (false, Some(now)));
+}
+
+#[test]
 fn a_control_that_does_not_hold_the_pose_is_named() {
     let mut r = on_its_way();
     let control = key_the_control(&mut r);

@@ -60,8 +60,8 @@ pub struct Road {
     seen: Option<(u64, u64)>,
     /// The edits the stage has stood at, and for how long.
     stood: (u64, f32),
-    /// It is being found.
-    asked: bool,
+    /// It is being found, for the time and the edits there were then.
+    asked: Option<(u64, u64)>,
     ends: Vec<End>,
     /// Why the pose cannot be gone to.
     pub no: Option<String>,
@@ -242,14 +242,23 @@ impl Road {
         }
     }
 
+    /// Whether the way is being found, and the edits it was found at.
+    #[cfg(test)]
+    pub fn finding(&self) -> (bool, Option<u64>) {
+        (self.asked.is_some(), self.seen.map(|seen| seen.1))
+    }
+
     /// Asks for the way, takes the answer, and sets off.
     fn look(&mut self, ctx: &mut ToolContext<'_>, pose: PathId) {
         let now = (ctx.session.time().to_bits(), ctx.scene.authored());
         let edited = self.seen.is_some_and(|s| s.0 == now.0 && s.1 != now.1);
-        if edited && !self.asked && !self.ends.is_empty() && ctx.scene.pose_known(pose) {
+        if edited && self.asked.is_none() && !self.ends.is_empty() && ctx.scene.pose_known(pose) {
             self.seen = Some(now);
         }
-        if std::mem::take(&mut self.asked) {
+        // One found before an edit that changed it is no answer: finding it
+        // here would have the frame wait.
+        let answer = self.asked.take();
+        if answer.is_some_and(|at| at == now || ctx.scene.pose_known(pose)) {
             self.seen = Some(now);
             self.found(ctx, pose);
         } else if self.seen.is_none_or(|seen| {
@@ -260,7 +269,7 @@ impl Road {
         }) && self.hand.is_none()
             && self.going.is_none()
         {
-            self.asked = true;
+            self.asked = Some(now);
             ctx.session.switch("Find pose", Switch::FindPose(pose));
             return;
         }
