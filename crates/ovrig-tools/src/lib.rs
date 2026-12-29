@@ -9,7 +9,7 @@
 
 use ovrig_core::{Panel, Session};
 use ovrig_input::{Gesture, KeyChord, TextInput};
-use ovrig_overlay::{MarkingMenu, MenuContent, MenuItem, MenuRow};
+use ovrig_overlay::{MarkingMenu, MenuContent, MenuItem, MenuRow, TextField};
 use ovrig_scene::Scene;
 use ovrig_types::{Rect, Result, Vec2};
 use ovrig_viewport::{ViewState, Viewport};
@@ -240,6 +240,19 @@ pub trait Tool {
     fn on_text(&mut self, _ctx: &mut ToolContext<'_>, _input: &TextInput) -> Result<bool> {
         Ok(false)
     }
+
+    /// The text fields the tool drew last, in the viewport or in the window
+    /// `window` of a panel of its own, each with whether it has the keyboard.
+    /// The app edits them by pointer: a press places the caret, a drag
+    /// selects, the X clears. One that is on show without the keyboard is
+    /// listed for its X, and is opened by [`Tool::focus_field`].
+    fn text_fields(&self, _window: Option<Panel>) -> Vec<(&TextField, bool)> {
+        Vec::new()
+    }
+
+    /// Gives the keyboard to a field that is on show without it, by its
+    /// place among [`Tool::text_fields`].
+    fn focus_field(&mut self, _window: Option<Panel>, _field: usize) {}
 
     /// Whether the tool has an editor focused that takes every key: the
     /// arrows, Ctrl chords and the rest go to [`Tool::on_key`] and no

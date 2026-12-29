@@ -88,10 +88,7 @@ impl Listing {
             count: self.count,
             filters: if joints { &JOINTS } else { &SHAPES },
             filter: self.filter,
-            find: self.find.as_ref().map(|find| {
-                let at = self.typing.then(|| find.cursor());
-                (find.text(), at)
-            }),
+            find: self.find.as_ref().map(|find| (find, self.typing)),
             rows: &self.rows,
             empty: match (self.filter, joints) {
                 _ if self.made.is_none() => "A moment",

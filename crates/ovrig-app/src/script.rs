@@ -52,6 +52,10 @@
 //!                         # `dot:Label` for that row's dot
 //! tap view undo           # ... or the viewport's own: the `undo` and
 //!                         # `redo` pucks beside the camera's
+//! tap field x             # ... or the text field that has the keyboard: its
+//!                         # `x`, the text's `start` or `end`, or `at:3`,
+//!                         # before that character
+//! ask field end           # the right button on such a thing, let go there
 //! tap chrome maximize     # ... or a button of the strip across the main
 //!                         # window's top: `minimize`, `maximize` (which
 //!                         # puts a maximized window back) or `close`
@@ -142,6 +146,9 @@
 //! expect tool graph_editor open keys=3 # a tool's line on its own state has
 //!                                      # each of these words
 //! expect tool studio !sample=1.00      # ... has not this word
+//! expect tool field text=arm selected=0..3 # ... as has the text field that has
+//!                                      # the keyboard: its text, the caret,
+//!                                      # what is selected and what was copied
 //! expect tool menu title=body_geo      # ... as has the open marking menu's:
 //!                                      # its title, wedges and list rows
 //! expect notice locked                 # the note about a declined input has
@@ -723,6 +730,8 @@ impl Ledger {
                     format!("{} time={}", app.timeline.describe(), app.session.time())
                 } else if id == "view_cube" {
                     app.viewport.describe_cube()
+                } else if id == "field" {
+                    app.describe_field()
                 } else if id == "menu" {
                     app.viewport.describe_menu()
                 } else {
@@ -983,6 +992,8 @@ pub enum Step {
     /// A mouse sample on something a tool's panel names: the tool's id,
     /// the tool's name for it, and down or up.
     TapOn(String, String, PointerPhase),
+    /// The same with the mouse's right button.
+    AskOn(String, String, PointerPhase),
     /// A mouse sample of a drag that began on something a tool's panel
     /// names: this far from where it began, as fractions of the viewport.
     PullOn {
@@ -1048,6 +1059,7 @@ impl Step {
         let phase = match self {
             Step::Pointer { phase, .. }
             | Step::TapOn(_, _, phase)
+            | Step::AskOn(_, _, phase)
             | Step::PullOn { phase, .. }
             | Step::Pinch(Pinch { phase, .. }) => *phase,
             Step::Key(_) | Step::KeyDown(_) | Step::Text(_) => return Some(Act::Press),
@@ -1377,6 +1389,15 @@ fn parse_line(line: &str, steps: &mut Vec<Step>) -> Result<(), String> {
                 steps.push(Step::Wait);
             }
             _ => return Err("tap needs a tool and what to tap on it".into()),
+        },
+        "ask" => match words[1..] {
+            [tool, what] => {
+                for phase in [PointerPhase::Down, PointerPhase::Up] {
+                    steps.push(Step::AskOn(tool.into(), what.into(), phase));
+                    steps.push(Step::Wait);
+                }
+            }
+            _ => return Err("ask needs a tool and what to ask about on it".into()),
         },
         "pull" => {
             let (Some(tool), Some(what)) = (words.get(1), words.get(2)) else {

@@ -7,17 +7,36 @@
 //! The field holds no focus of its own: the tool that draws it says it
 //! wants text, and the host sends it every [`TextInput`] until the field is
 //! submitted or cancelled.
+//!
+//! It is edited as any line edit is: a selection, by word, its own undo, and
+//! an X at its right end that empties it. A field keeps where it was last
+//! drawn, so the app can turn a pointer on it into [`TextInput`]s
+//! ([`TextField::part_at`]) for every tool alike; a tool that draws the box
+//! itself draws what is in it with [`TextField::draw_in`].
 
-use crate::theme;
-use ovrig_input::TextInput;
+use crate::ink::{self, faded, Ink};
+use crate::{theme, Icon};
+use ovrig_input::{CaretMove, TextInput};
 use ovrig_types::draw::DrawList;
-use ovrig_types::{font, Rect, Rgba, Vec2};
+use ovrig_types::{font, PointerDevice, Rect, Rgba, Vec2};
+use std::cell::Cell;
 
 /// Height of the field and of each suggestion row.
 pub const ROW: f32 = 26.0;
 const SIZE: f32 = 13.0;
 const LABEL: Rgba = Rgba::new(0.55, 0.56, 0.6, 1.0);
 const BOX: Rgba = Rgba::new(1.0, 1.0, 1.0, 0.08);
+/// The room between the box's sides and its text.
+const PAD: f32 = 8.0;
+/// How far in from the box's right end the middle of the X is.
+const CLEAR_IN: f32 = 14.0;
+/// The room the X takes from the text.
+const CLEAR_ROOM: f32 = 28.0;
+/// Half of what a finger or a pen has to hit, and a mouse.
+const HALF_TOUCH: f32 = 22.0;
+const HALF_MOUSE: f32 = 13.0;
+/// How many edits can be taken back.
+const KEPT: usize = 100;
 
 /// What an edit did to the field.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -53,6 +72,57 @@ pub enum FieldHit {
     Panel,
 }
 
+/// What a pointer is on, of a field as it was last drawn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FieldPart {
+    /// The X that empties it.
+    Clear,
+    /// The text, before this character.
+    Text(usize),
+}
+
+/// How [`TextField::draw_in`] draws.
+#[derive(Clone, Copy, Debug)]
+pub struct FieldLook {
+    /// The size of the text.
+    pub size: f32,
+    /// It has the keyboard: the caret and the selection show.
+    pub typed: bool,
+    /// How much of it shows, 0 to 1.
+    pub alpha: f32,
+    /// The layer of the selection; the text is on the one above.
+    pub layer: u32,
+}
+
+/// Where a field was last drawn.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Drawn {
+    frame: Rect,
+    /// Where the first character on show begins.
+    left: f32,
+    /// Where the text has to end.
+    right: f32,
+    size: f32,
+    clear: bool,
+}
+
+/// The text with its caret and selection, to go back to.
+#[derive(Clone, Debug, PartialEq)]
+struct Was {
+    text: String,
+    cursor: usize,
+    anchor: usize,
+}
+
+/// What the last edit was, for a run of the same to be one step to undo.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum Run {
+    #[default]
+    Over,
+    Typing,
+    Erasing,
+}
+
 /// A one-line text field with suggestions.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct TextField {
@@ -61,9 +131,22 @@ pub struct TextField {
     text: String,
     /// The caret, in characters from the start.
     cursor: usize,
+    /// The other end of the selection; where the caret is when there is none.
+    anchor: usize,
     completions: Vec<String>,
+    /// The completions in lower case, and which of them are suggested.
+    lowered: Vec<String>,
+    offered: Vec<usize>,
     /// How many suggestions to show at most.
     pub shown: usize,
+    /// It is shown as a mark for each character, and is never copied.
+    pub secret: bool,
+    undo: Vec<Was>,
+    redo: Vec<Was>,
+    run: Run,
+    /// The first character on show.
+    first: Cell<usize>,
+    drawn: Cell<Option<Drawn>>,
 }
 
 impl TextField {
@@ -73,9 +156,23 @@ impl TextField {
             label: label.to_string(),
             text: text.to_string(),
             cursor: text.chars().count(),
-            completions: Vec::new(),
+            anchor: text.chars().count(),
             shown: 6,
+            ..TextField::default()
         }
+    }
+
+    /// The field with everything in it selected: what is typed first takes
+    /// its place.
+    pub fn selected(mut self) -> TextField {
+        self.apply(&TextInput::SelectAll);
+        self
+    }
+
+    /// The field with its text not to be read ([`TextField::secret`]).
+    pub fn kept_secret(mut self) -> TextField {
+        self.secret = true;
+        self
     }
 
     /// The text typed so far.
@@ -88,15 +185,37 @@ impl TextField {
         self.cursor
     }
 
-    /// Replaces the text, with the caret at its end.
+    /// What is selected, from and to, in characters. Both are the caret
+    /// when nothing is.
+    pub fn selection(&self) -> (usize, usize) {
+        (self.cursor.min(self.anchor), self.cursor.max(self.anchor))
+    }
+
+    /// The text that is selected, to copy. `None` when nothing is, or when
+    /// it is not to be read.
+    pub fn copied(&self) -> Option<&str> {
+        let (from, to) = self.selection();
+        (from < to && !self.secret).then(|| &self.text[self.byte(from)..self.byte(to)])
+    }
+
+    /// Replaces the text, with the caret at its end. It is another text, not
+    /// an edit: there is nothing to undo.
     pub fn set_text(&mut self, text: &str) {
         self.text = text.to_string();
         self.cursor = text.chars().count();
+        self.anchor = self.cursor;
+        (self.undo, self.redo) = (Vec::new(), Vec::new());
+        self.run = Run::Over;
+        self.offer();
     }
 
     /// The candidates suggestions are drawn from, in the caller's order.
     pub fn set_completions(&mut self, completions: Vec<String>) {
-        self.completions = completions;
+        if self.completions != completions {
+            self.lowered = completions.iter().map(|c| c.to_lowercase()).collect();
+            self.completions = completions;
+        }
+        self.offer();
     }
 
     /// The candidates.
@@ -109,26 +228,38 @@ impl TextField {
     /// ignoring case, each in the caller's order, at most [`Self::shown`].
     /// A candidate equal to the text is not suggested.
     pub fn suggestions(&self) -> Vec<usize> {
+        self.offered.clone()
+    }
+
+    fn offer(&mut self) {
         let needle = self.text.to_lowercase();
-        let lowered: Vec<String> = self.completions.iter().map(|c| c.to_lowercase()).collect();
+        let lowered = &self.lowered;
         let fits = |c: &String| *c != needle;
         let mut out: Vec<usize> = (0..lowered.len())
             .filter(|&i| fits(&lowered[i]) && lowered[i].starts_with(&needle))
+            .take(self.shown)
             .collect();
+        let room = self.shown - out.len();
         out.extend(
             (0..lowered.len())
                 .filter(|&i| fits(&lowered[i]))
-                .filter(|&i| !lowered[i].starts_with(&needle) && lowered[i].contains(&needle)),
+                .filter(|&i| !lowered[i].starts_with(&needle) && lowered[i].contains(&needle))
+                .take(room),
         );
-        out.truncate(self.shown);
-        out
+        self.offered = out;
     }
 
     /// Takes a suggestion's text, with the caret at its end.
     pub fn pick(&mut self, index: usize) {
         if let Some(text) = self.completions.get(index).cloned() {
-            self.set_text(&text);
+            self.anchor = 0;
+            self.cursor = self.count();
+            self.write(&text, Run::Over);
         }
+    }
+
+    fn count(&self) -> usize {
+        self.text.chars().count()
     }
 
     fn byte(&self, chars: usize) -> usize {
@@ -139,36 +270,178 @@ impl TextField {
             .unwrap_or(self.text.len())
     }
 
-    /// Applies one edit.
+    /// Puts `text` in place of what is selected. Edits of one `run` are one
+    /// step to undo.
+    fn write(&mut self, text: &str, run: Run) {
+        let (from, to) = self.selection();
+        if from == to && text.is_empty() {
+            return;
+        }
+        if run == Run::Over || run != self.run {
+            self.undo.push(self.was());
+            if self.undo.len() > KEPT {
+                self.undo.remove(0);
+            }
+        }
+        self.redo.clear();
+        self.run = run;
+        let bytes = self.byte(from)..self.byte(to);
+        self.text.replace_range(bytes, text);
+        self.cursor = from + text.chars().count();
+        self.anchor = self.cursor;
+        self.offer();
+    }
+
+    fn was(&self) -> Was {
+        Was {
+            text: self.text.clone(),
+            cursor: self.cursor,
+            anchor: self.anchor,
+        }
+    }
+
+    fn go_back_to(&mut self, was: Was) {
+        self.text = was.text;
+        (self.cursor, self.anchor) = (was.cursor, was.anchor);
+        self.run = Run::Over;
+        self.offer();
+    }
+
+    fn moved(&self, to: CaretMove) -> usize {
+        let chars = || -> Vec<char> {
+            // Where the words of a secret end is not shown either.
+            let show = |c| if self.secret { '*' } else { c };
+            self.text.chars().map(show).collect()
+        };
+        match to {
+            CaretMove::Left => self.cursor.saturating_sub(1),
+            CaretMove::Right => (self.cursor + 1).min(self.count()),
+            CaretMove::Home => 0,
+            CaretMove::End => self.count(),
+            CaretMove::WordLeft => {
+                let chars = chars();
+                let mut at = self.cursor;
+                while at > 0 && chars[at - 1].is_whitespace() {
+                    at -= 1;
+                }
+                let kind = at.checked_sub(1).map(|at| kind(chars[at]));
+                while at > 0 && Some(self::kind(chars[at - 1])) == kind {
+                    at -= 1;
+                }
+                at
+            }
+            CaretMove::WordRight => {
+                let chars = chars();
+                let mut at = self.cursor;
+                let kind = chars.get(at).map(|c| kind(*c));
+                while at < chars.len() && Some(self::kind(chars[at])) == kind {
+                    at += 1;
+                }
+                while at < chars.len() && chars[at].is_whitespace() {
+                    at += 1;
+                }
+                at
+            }
+        }
+    }
+
+    /// Takes away what is selected, or what is between the caret and where
+    /// `to` takes it.
+    fn erase(&mut self, to: CaretMove) {
+        let run = if self.cursor == self.anchor {
+            self.anchor = self.moved(to);
+            Run::Erasing
+        } else {
+            Run::Over
+        };
+        self.write("", run);
+    }
+
+    /// Applies one edit. [`TextInput::Copy`] and [`TextInput::Paste`] are
+    /// the app's to do, with [`TextField::copied`].
     pub fn apply(&mut self, input: &TextInput) -> TextOutcome {
-        let count = self.text.chars().count();
+        let count = self.count();
+        // An arrow leaves a selection at the end it points to.
+        let (from, to) = self.selection();
+        let put = match input {
+            TextInput::Left if from < to => Some(from),
+            TextInput::Right if from < to => Some(to),
+            TextInput::Left => Some(self.moved(CaretMove::Left)),
+            TextInput::Right => Some(self.moved(CaretMove::Right)),
+            TextInput::Home => Some(0),
+            TextInput::End => Some(count),
+            TextInput::Jump(to) => Some(self.moved(*to)),
+            TextInput::PutCaret(at) => Some(*at),
+            _ => None,
+        };
+        if let Some(at) = put {
+            self.cursor = at.min(count);
+            self.anchor = self.cursor;
+            self.run = Run::Over;
+            return TextOutcome::Editing;
+        }
         match input {
             TextInput::Insert(text) => {
                 // A field is one line: an input method's newline is not text.
                 let clean: String = text.chars().filter(|c| !c.is_control()).collect();
-                let at = self.byte(self.cursor);
-                self.text.insert_str(at, &clean);
-                self.cursor += clean.chars().count();
+                let one = clean.chars().count() == 1;
+                let space = clean.starts_with(char::is_whitespace);
+                let run = if one && from == to && !space {
+                    Run::Typing
+                } else {
+                    Run::Over
+                };
+                self.write(&clean, run);
             }
-            TextInput::Backspace => {
-                if self.cursor > 0 {
-                    let from = self.byte(self.cursor - 1);
-                    let to = self.byte(self.cursor);
-                    self.text.replace_range(from..to, "");
-                    self.cursor -= 1;
+            TextInput::Backspace => self.erase(CaretMove::Left),
+            TextInput::Delete => self.erase(CaretMove::Right),
+            TextInput::BackspaceWord => self.erase(CaretMove::WordLeft),
+            TextInput::DeleteWord => self.erase(CaretMove::WordRight),
+            TextInput::Cut => {
+                if self.copied().is_some() {
+                    self.write("", Run::Over);
                 }
             }
-            TextInput::Delete => {
-                if self.cursor < count {
-                    let from = self.byte(self.cursor);
-                    let to = self.byte(self.cursor + 1);
-                    self.text.replace_range(from..to, "");
+            TextInput::Clear => {
+                (self.anchor, self.cursor) = (0, count);
+                self.write("", Run::Over);
+            }
+            TextInput::Extend(to) => {
+                self.cursor = self.moved(*to);
+                self.run = Run::Over;
+            }
+            TextInput::SelectTo(at) => {
+                self.cursor = (*at).min(count);
+                self.run = Run::Over;
+            }
+            TextInput::SelectAll => {
+                (self.anchor, self.cursor) = (0, count);
+                self.run = Run::Over;
+            }
+            TextInput::SelectWord(at) => {
+                let chars: Vec<char> = self.text.chars().collect();
+                let at = (*at).min(count.saturating_sub(1));
+                let Some(it) = chars.get(at).map(|c| kind(*c)) else {
+                    return TextOutcome::Editing;
+                };
+                let other = |c: &char| !self.secret && kind(*c) != it;
+                let before = chars[..at].iter().rposition(other).map_or(0, |n| n + 1);
+                let after = chars[at..].iter().position(other).map_or(count, |n| at + n);
+                (self.anchor, self.cursor) = (before, after);
+                self.run = Run::Over;
+            }
+            TextInput::Undo => {
+                if let Some(was) = self.undo.pop() {
+                    self.redo.push(self.was());
+                    self.go_back_to(was);
                 }
             }
-            TextInput::Left => self.cursor = self.cursor.saturating_sub(1),
-            TextInput::Right => self.cursor = (self.cursor + 1).min(count),
-            TextInput::Home => self.cursor = 0,
-            TextInput::End => self.cursor = count,
+            TextInput::Redo => {
+                if let Some(was) = self.redo.pop() {
+                    self.undo.push(self.was());
+                    self.go_back_to(was);
+                }
+            }
             TextInput::Complete => {
                 if let Some(&first) = self.suggestions().first() {
                     self.pick(first);
@@ -176,6 +449,8 @@ impl TextField {
             }
             TextInput::Submit => return TextOutcome::Submitted(self.text.clone()),
             TextInput::Cancel => return TextOutcome::Cancelled,
+            // Copy and Paste need a clipboard; the rest moved the caret.
+            _ => {}
         }
         TextOutcome::Editing
     }
@@ -223,27 +498,149 @@ impl TextField {
             .or(Some(FieldHit::Panel))
     }
 
-    /// The text that fits in the box, ending at the caret when the text is
-    /// longer than the box, and the caret's offset into it.
-    fn visible(&self, width: f32) -> (String, usize) {
-        let room = (width - 16.0).max(4.0 * SIZE);
-        let chars: Vec<char> = self.text.chars().collect();
+    /// The first character to show in `room`: the one there was, moved only
+    /// as far as the caret needs, and no room left empty after the text's
+    /// end that text before could take.
+    fn scrolled(&self, chars: &[char], room: f32, size: f32) -> usize {
+        let wide = |c: &char| font::advance(*c) * size;
         let cursor = self.cursor.min(chars.len());
-        // Walk back from the caret while the text before it still fits, then
-        // forward from there for as much as the box holds.
-        let mut start = cursor;
-        let mut used = 0.0;
-        while start > 0 {
-            let w = font::advance(chars[start - 1]) * SIZE;
-            if used + w > room {
+        let mut first = self.first.get().min(cursor);
+        let mut used: f32 = chars[first..cursor].iter().map(wide).sum();
+        while used > room && first < cursor {
+            used -= wide(&chars[first]);
+            first += 1;
+        }
+        let mut rest: f32 = chars[first..].iter().map(wide).sum();
+        while first > 0 && rest + wide(&chars[first - 1]) <= room {
+            first -= 1;
+            rest += wide(&chars[first]);
+        }
+        self.first.set(first);
+        first
+    }
+
+    /// Draws what is in the box, which `frame` is: the text as far as it
+    /// fits, the caret and what is selected while it is typed in, and the X
+    /// while there is something to clear. The text never goes under the X.
+    pub fn draw_in(&self, list: &mut DrawList, frame: Rect, look: FieldLook) {
+        let size = look.size;
+        let mut ink = Ink {
+            list,
+            alpha: look.alpha,
+            layer: look.layer,
+        };
+        let show = |c| if self.secret { '*' } else { c };
+        let chars: Vec<char> = self.text.chars().map(show).collect();
+        let clear = !chars.is_empty();
+        let left = frame.min.x + PAD;
+        let right = frame.max.x - if clear { CLEAR_ROOM } else { PAD };
+        let room = (right - left).max(size);
+        let first = self.scrolled(&chars, room, size);
+        self.drawn.set(Some(Drawn {
+            frame,
+            left,
+            right,
+            size,
+            clear,
+        }));
+        let rest: String = chars[first..].iter().collect();
+        let fits = font::fitting(&rest, room + 0.5, size);
+        let mut shown: String = rest.chars().take(fits).collect();
+        if first > 0 && !look.typed {
+            // A long path at rest keeps its end, and says that it goes on.
+            shown = shown.chars().skip(1).collect();
+            shown.insert(0, '\u{2026}');
+        }
+        let y = ink::middle(frame).y;
+        let tall = (size + 4.0).min(frame.height() - 4.0);
+        let x = |at: usize| {
+            let before = chars[first..at.clamp(first, first + fits)].iter();
+            left + before.map(|c| font::advance(*c) * size).sum::<f32>()
+        };
+        let (from, to) = self.selection();
+        if look.typed && from < to {
+            let lit = Rect {
+                min: Vec2::new(x(from), y - tall * 0.5),
+                max: Vec2::new(x(to), y + tall * 0.5),
+            };
+            ink.rect(lit, 2.0, faded(theme::ACTIVE, 0.38), theme::NONE);
+        }
+        let mut over = ink.over(1, 1.0);
+        let at = Vec2::new(left, y - size * 0.5 - 0.5);
+        over.text(at, size, theme::TEXT, &shown);
+        if look.typed {
+            let caret = Rect::from_xywh(x(self.cursor), y - tall * 0.5, 1.5, tall);
+            over.rect(caret, 0.0, theme::ACTIVE, theme::NONE);
+        }
+        if clear {
+            let at = Vec2::new(frame.max.x - CLEAR_IN, y);
+            over.icon(Icon::Cross, at, 10.0, ink::SOFT);
+        }
+    }
+
+    /// Where on screen a part of the field was last drawn: the middle of the
+    /// X, or the place before a character.
+    pub fn place_of(&self, part: FieldPart) -> Option<Vec2> {
+        let drawn = self.drawn.get()?;
+        let y = ink::middle(drawn.frame).y;
+        match part {
+            FieldPart::Clear => {
+                let at = Vec2::new(drawn.frame.max.x - CLEAR_IN, y);
+                drawn.clear.then_some(at)
+            }
+            FieldPart::Text(at) => {
+                let first = self.first.get();
+                let show = |c| if self.secret { '*' } else { c };
+                let before = self.text.chars().map(show).take(at).skip(first);
+                let wide: f32 = before.map(|c| font::advance(c) * drawn.size).sum();
+                let x = (drawn.left + wide).min(drawn.right);
+                Some(Vec2::new(x, y))
+            }
+        }
+    }
+
+    /// What a pointer at `at` is on, of the field as last drawn. The X has a
+    /// fingertip's room for a finger or a pen.
+    pub fn part_at(&self, at: Vec2, device: PointerDevice) -> Option<FieldPart> {
+        let drawn = self.drawn.get()?;
+        if let Some(x) = self.place_of(FieldPart::Clear) {
+            let half = match device {
+                PointerDevice::Mouse => HALF_MOUSE,
+                _ => HALF_TOUCH,
+            };
+            if (at.x - x.x).abs() <= half && (at.y - x.y).abs() <= half {
+                return Some(FieldPart::Clear);
+            }
+        }
+        let on = drawn.frame.contains(at);
+        on.then(|| FieldPart::Text(self.character_at(at.x)))
+    }
+
+    /// The character a caret goes before for a pointer at `x`: past an end
+    /// of the box, the next one that way, so a drag held there scrolls.
+    pub fn character_at(&self, x: f32) -> usize {
+        let Some(drawn) = self.drawn.get() else {
+            return self.cursor;
+        };
+        let first = self.first.get();
+        if x < drawn.left - PAD {
+            return first.saturating_sub(1);
+        }
+        let mut edge = drawn.left;
+        let mut at = first;
+        for c in self.text.chars().skip(first) {
+            let wide = font::advance(if self.secret { '*' } else { c }) * drawn.size;
+            if x < edge + wide * 0.5 {
                 break;
             }
-            used += w;
-            start -= 1;
+            if edge + wide > drawn.right + 0.5 {
+                // The first that does not show.
+                return at + usize::from(x > drawn.frame.max.x);
+            }
+            edge += wide;
+            at += 1;
         }
-        let rest: String = chars[start..].iter().collect();
-        let end = start + font::fitting(&rest, room, SIZE);
-        (chars[start..end].iter().collect(), cursor - start)
+        at
     }
 
     /// Draws the field as laid out, on `layer` and the two above it.
@@ -257,19 +654,13 @@ impl TextField {
             layer + 1,
         );
         list.rect(layout.field, 4.0, BOX, theme::ACTIVE, layer + 1);
-        let width = layout.field.max.x - layout.field.min.x;
-        let (shown, caret) = self.visible(width);
-        let origin = Vec2::new(layout.field.min.x + 8.0, layout.field.min.y + 6.0);
-        list.text(origin, SIZE, theme::TEXT, &shown, layer + 2);
-        let before: String = shown.chars().take(caret).collect();
-        let x = origin.x + font::width(&before, SIZE);
-        list.rect(
-            Rect::from_xywh(x, layout.field.min.y + 5.0, 1.5, ROW - 10.0),
-            0.0,
-            theme::ACTIVE,
-            theme::NONE,
-            layer + 2,
-        );
+        let look = FieldLook {
+            size: SIZE,
+            typed: true,
+            alpha: 1.0,
+            layer: layer + 1,
+        };
+        self.draw_in(list, layout.field, look);
         for (i, row) in &layout.suggestions {
             list.text(
                 Vec2::new(row.min.x + 8.0, row.min.y + 6.0),
@@ -286,6 +677,15 @@ impl TextField {
                 layer + 1,
             );
         }
+    }
+}
+
+/// What kind of character it is: a word is a run of one kind.
+fn kind(c: char) -> u8 {
+    match c {
+        _ if c.is_whitespace() => 0,
+        _ if c.is_alphanumeric() || c == '_' => 1,
+        _ => 2,
     }
 }
 
@@ -372,5 +772,182 @@ mod tests {
         let mut list = DrawList::default();
         field.draw(&mut list, &field.layout(Vec2::new(0.0, 0.0), 300.0), 10);
         assert!(!list.prims.is_empty());
+    }
+
+    fn field(text: &str) -> TextField {
+        TextField::new("Name", text)
+    }
+
+    #[test]
+    fn what_is_selected_is_replaced_removed_and_copied() {
+        let mut f = field("left arm");
+        f.apply(&TextInput::SelectAll);
+        assert_eq!(f.copied(), Some("left arm"));
+        typed(&mut f, "r");
+        assert_eq!((f.text(), f.cursor()), ("r", 1));
+        f.set_text("left arm");
+        f.apply(&TextInput::Extend(CaretMove::Left));
+        f.apply(&TextInput::Extend(CaretMove::Left));
+        assert_eq!(f.copied(), Some("rm"));
+        f.apply(&TextInput::Backspace);
+        assert_eq!(f.text(), "left a");
+        f.apply(&TextInput::Extend(CaretMove::Home));
+        f.apply(&TextInput::Cut);
+        assert_eq!(f.text(), "");
+        assert_eq!(f.copied(), None);
+        // An arrow puts the caret at the end of the selection it points to.
+        f.set_text("abcd");
+        f.apply(&TextInput::PutCaret(1));
+        f.apply(&TextInput::SelectTo(3));
+        f.apply(&TextInput::Left);
+        assert_eq!((f.cursor(), f.selection()), (1, (1, 1)));
+        f.apply(&TextInput::SelectTo(3));
+        f.apply(&TextInput::Right);
+        assert_eq!(f.cursor(), 3);
+        assert_eq!(field("abc").selected().selection(), (0, 3));
+    }
+
+    #[test]
+    fn words_are_gone_over_selected_and_removed() {
+        let mut f = field("/Rig/Arm_L  hand");
+        f.apply(&TextInput::Jump(CaretMove::WordLeft));
+        assert_eq!(f.cursor(), 12);
+        f.apply(&TextInput::Jump(CaretMove::WordLeft));
+        assert_eq!(f.cursor(), 5);
+        f.apply(&TextInput::Jump(CaretMove::WordRight));
+        assert_eq!(f.cursor(), 12, "on to the next word");
+        f.apply(&TextInput::Extend(CaretMove::WordLeft));
+        assert_eq!(f.copied(), Some("Arm_L  "));
+        f.apply(&TextInput::SelectWord(7));
+        assert_eq!(f.copied(), Some("Arm_L"));
+        f.apply(&TextInput::SelectWord(99));
+        assert_eq!(f.copied(), Some("hand"));
+        f.apply(&TextInput::End);
+        f.apply(&TextInput::BackspaceWord);
+        assert_eq!(f.text(), "/Rig/Arm_L  ");
+        f.apply(&TextInput::Home);
+        f.apply(&TextInput::DeleteWord);
+        assert_eq!(f.text(), "Rig/Arm_L  ");
+        let mut empty = field("");
+        empty.apply(&TextInput::SelectWord(0));
+        empty.apply(&TextInput::Jump(CaretMove::WordRight));
+        empty.apply(&TextInput::BackspaceWord);
+        assert_eq!((empty.text(), empty.selection()), ("", (0, 0)));
+    }
+
+    #[test]
+    fn undo_takes_back_a_run_of_typing_and_redo_brings_it_on() {
+        let mut f = field("arm");
+        for c in ["_", "i", "k", " ", "o", "n"] {
+            typed(&mut f, c);
+        }
+        f.apply(&TextInput::Clear);
+        assert_eq!(f.text(), "");
+        let mut back = Vec::new();
+        for _ in 0..5 {
+            f.apply(&TextInput::Undo);
+            back.push(f.text().to_string());
+        }
+        assert_eq!(back, ["arm_ik on", "arm_ik ", "arm_ik", "arm", "arm"]);
+        f.apply(&TextInput::Redo);
+        assert_eq!((f.text(), f.cursor()), ("arm_ik", 6));
+        typed(&mut f, "s");
+        f.apply(&TextInput::Redo);
+        assert_eq!(f.text(), "arm_iks", "an edit ends what could be redone");
+        for _ in 0..3 {
+            f.apply(&TextInput::Backspace);
+        }
+        f.apply(&TextInput::Undo);
+        assert_eq!(f.text(), "arm_iks", "a run of erasing is one step");
+        f.set_completions(vec!["arm_iks_L".into()]);
+        f.apply(&TextInput::Complete);
+        f.apply(&TextInput::Undo);
+        assert_eq!(f.text(), "arm_iks");
+        f.set_text("leg");
+        f.apply(&TextInput::Undo);
+        assert_eq!(f.text(), "leg", "another text is no edit");
+    }
+
+    #[test]
+    fn a_secret_is_neither_shown_nor_copied() {
+        let mut f = field("to ken");
+        f.secret = true;
+        f.apply(&TextInput::SelectWord(1));
+        assert_eq!(f.selection(), (0, 6), "nor where its words end");
+        assert_eq!(f.copied(), None);
+        f.apply(&TextInput::Cut);
+        assert_eq!(f.text(), "to ken");
+        f.apply(&TextInput::Jump(CaretMove::WordLeft));
+        assert_eq!(f.cursor(), 0);
+        let mut list = DrawList::default();
+        f.draw(&mut list, &f.layout(Vec2::default(), 300.0), 10);
+        assert!(!format!("{list:?}").contains("ken"));
+    }
+
+    #[test]
+    fn the_x_clears_and_text_never_goes_under_it() {
+        let mut f = field("");
+        let draw = |f: &TextField| {
+            let layout = f.layout(Vec2::new(100.0, 100.0), 200.0);
+            f.draw(&mut DrawList::default(), &layout, 10);
+            layout.field
+        };
+        let frame = draw(&f);
+        assert_eq!(f.place_of(FieldPart::Clear), None, "nothing to clear");
+        assert_eq!(
+            f.part_at(ink::middle(frame), PointerDevice::Mouse),
+            Some(FieldPart::Text(0))
+        );
+        typed(&mut f, &"wide name ".repeat(12));
+        draw(&f);
+        let x = f.place_of(FieldPart::Clear).unwrap();
+        let caret = f.place_of(FieldPart::Text(f.cursor())).unwrap();
+        assert!(caret.x <= x.x - 13.0, "{caret:?} {x:?}");
+        for (dx, dy, device, on) in [
+            (21.0, 21.0, PointerDevice::Touch, true),
+            (-21.0, -21.0, PointerDevice::Pen, true),
+            (12.0, 12.0, PointerDevice::Mouse, true),
+            (-15.0, 0.0, PointerDevice::Mouse, false),
+        ] {
+            let at = Vec2::new(x.x + dx, x.y + dy);
+            assert_eq!(f.part_at(at, device) == Some(FieldPart::Clear), on);
+        }
+        f.apply(&TextInput::Clear);
+        assert_eq!(f.text(), "");
+    }
+
+    #[test]
+    fn long_text_scrolls_with_the_caret_and_stays_under_a_pointer() {
+        let mut f = field("abcdefghijklmnopqrstuvwxyz0123456789");
+        let draw = |f: &TextField| {
+            let layout = f.layout(Vec2::default(), 160.0);
+            f.draw(&mut DrawList::default(), &layout, 10);
+            layout.field
+        };
+        let frame = draw(&f);
+        let first = f.first.get();
+        assert!(first > 0, "its end shows");
+        // A caret put in what shows moves nothing.
+        let at = f.place_of(FieldPart::Text(first + 4)).unwrap();
+        let part = f.part_at(at, PointerDevice::Mouse);
+        assert_eq!(part, Some(FieldPart::Text(first + 4)));
+        f.apply(&TextInput::PutCaret(first + 4));
+        draw(&f);
+        assert_eq!(f.first.get(), first);
+        // A drag held past an end goes on that way.
+        assert_eq!(f.character_at(frame.min.x - 5.0), first - 1);
+        f.apply(&TextInput::Home);
+        draw(&f);
+        assert_eq!(f.first.get(), 0);
+        let past = f.character_at(frame.max.x + 5.0);
+        f.apply(&TextInput::SelectTo(past));
+        draw(&f);
+        assert!(f.first.get() > 0, "it scrolled on");
+        f.apply(&TextInput::End);
+        draw(&f);
+        f.apply(&TextInput::Clear);
+        typed(&mut f, "ab");
+        draw(&f);
+        assert_eq!(f.first.get(), 0);
     }
 }

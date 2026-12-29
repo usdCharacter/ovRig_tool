@@ -10,13 +10,26 @@
 
 use ovrig_core::{Command, Panel, PlaybackRate, SelectMode, Session, Transaction, WorkspaceId};
 use ovrig_input::{Gesture, TextInput};
-use ovrig_overlay::{close::Back, Closer, MarkingMenu, MenuContent, MenuItem, MenuRow};
+use ovrig_overlay::{close::Back, Closer, MarkingMenu, MenuContent, MenuItem, MenuRow, TextField};
 use ovrig_scene::{AvarIds, Scene};
 use ovrig_timeline::{Lane, Timeline};
 use ovrig_tools::{catalogue, Brushed, Tool, ToolContext};
 use ovrig_types::{Error, PathId, PointerDevice, Rect, Result, Status, Vec2};
 use ovrig_viewport::{ViewState, Viewport, ViewportEvent};
 use std::collections::BTreeMap;
+
+/// A text field on show ([`Host::text_fields`]).
+#[derive(Clone, Copy, Debug)]
+pub struct Field<'a> {
+    /// The tool that drew it.
+    pub tool: &'static str,
+    /// Its place among the tool's fields.
+    pub at: usize,
+    /// The field.
+    pub field: &'a TextField,
+    /// It has the keyboard.
+    pub typed: bool,
+}
 
 /// What a workspace is for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1098,6 +1111,41 @@ impl Host {
         self.tools
             .iter()
             .any(|t| active.tools.contains(&t.info().id) && (t.wants_text() || t.wants_keys()))
+    }
+
+    /// The text fields on show, with their tool, their place among its fields
+    /// and whether each has the keyboard. Behind a modal panel there is only
+    /// what is on that, and a panel in front comes before the others.
+    pub fn text_fields(&self, session: &Session, window: Option<Panel>) -> Vec<Field<'_>> {
+        let active = self.active(session);
+        let modal = self.modal(session);
+        let mut fields = Vec::new();
+        for front in [true, false] {
+            for tool in &self.tools {
+                let id = tool.info().id;
+                if tool.front() != front
+                    || !active.tools.contains(&id)
+                    || (modal && window.is_none() && !tool.modal())
+                {
+                    continue;
+                }
+                let its = tool.text_fields(window).into_iter().enumerate();
+                fields.extend(its.map(|(at, (field, typed))| Field {
+                    tool: id,
+                    at,
+                    field,
+                    typed,
+                }));
+            }
+        }
+        fields
+    }
+
+    /// Gives the keyboard to one of [`Host::text_fields`].
+    pub fn focus_field(&mut self, window: Option<Panel>, tool: &str, at: usize) {
+        if let Some(tool) = self.tools.iter_mut().find(|t| t.info().id == tool) {
+            tool.focus_field(window, at);
+        }
     }
 
     /// A tap or a drag began at `position`: an active tool whose focused

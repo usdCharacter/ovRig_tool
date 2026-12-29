@@ -1513,6 +1513,16 @@ impl Tool for Outliner {
         Ok(())
     }
 
+    fn text_fields(&self, window: Option<Panel>) -> Vec<(&TextField, bool)> {
+        let own = if self.undocked {
+            Some(Panel::Outliner)
+        } else {
+            None
+        };
+        let typing = self.typing.iter().filter(|_| window == own);
+        typing.map(|typing| (&typing.field, true)).collect()
+    }
+
     fn wants_text(&self) -> bool {
         self.typing.is_some() && !self.undocked
     }

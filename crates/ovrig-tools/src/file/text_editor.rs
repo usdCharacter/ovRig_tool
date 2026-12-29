@@ -34,7 +34,7 @@ use crate::ToolContext;
 use ovrig_core::{Panel, Session, TextOpen, TextReply, TextRequest, Undocked};
 use ovrig_input::{Gesture, KeyChord, TextInput};
 use ovrig_overlay::code::{CodeEditor, CodeLayout, Pos};
-use ovrig_overlay::{grip, layers, theme};
+use ovrig_overlay::{grip, layers, theme, FieldLook, TextField};
 use ovrig_types::draw::DrawList;
 use ovrig_types::{font, PathId, Rect, Rgba, TextError, TextLayer, Vec2};
 
@@ -167,7 +167,7 @@ pub struct TextPanel {
     /// A request to send when the session's slot is free.
     queued: Option<(TextRequest, Pending)>,
     picker: bool,
-    find: Option<String>,
+    find: Option<TextField>,
     error: Option<TextError>,
     ask: Option<Ask>,
     live: bool,
@@ -644,10 +644,10 @@ impl TextPanel {
             .editor
             .copy()
             .filter(|s| !s.contains('\n'))
-            .or_else(|| self.find.clone())
+            .or_else(|| self.find.as_ref().map(|find| find.text().to_string()))
             .unwrap_or_default();
         self.editor.set_query(&seed);
-        self.find = Some(seed);
+        self.find = Some(TextField::new("Find", &seed).selected());
         self.keys = Keys::Find;
     }
 
@@ -822,9 +822,6 @@ impl TextPanel {
             _ => {}
         }
         if self.keys == Keys::Find {
-            let Some(query) = self.find.as_mut() else {
-                return;
-            };
             match chord.key.as_str() {
                 "enter" if plain => {
                     self.editor.find_step(!chord.shift);
@@ -835,16 +832,11 @@ impl TextPanel {
                 "down" => {
                     self.editor.find_step(true);
                 }
-                "backspace" => {
-                    query.pop();
-                    let query = query.clone();
-                    self.editor.set_query(&query);
+                _ => {
+                    if let Some(input) = TextInput::from_chord(chord) {
+                        self.type_query(&input);
+                    }
                 }
-                "v" if chord.ctrl => {
-                    let pasted = self.clipboard();
-                    self.type_text(pasted.lines().next().unwrap_or(""));
-                }
-                _ => {}
             }
             return;
         }
@@ -867,32 +859,57 @@ impl TextPanel {
         }
     }
 
-    fn type_text(&mut self, text: &str) {
-        match (self.keys, self.find.as_mut()) {
-            (Keys::Find, Some(query)) => {
-                query.push_str(text);
-                let query = query.clone();
-                self.editor.set_query(&query);
+    /// The fields on show: what find looks for, and whether it is typed.
+    pub fn text_fields(&self) -> Vec<(&TextField, bool)> {
+        let find = self.find.iter().filter(|_| self.open);
+        find.map(|find| (find, self.keys == Keys::Find)).collect()
+    }
+
+    /// Gives the keyboard to what find looks for.
+    pub fn focus_find(&mut self) {
+        if self.find.is_some() {
+            self.keys = Keys::Find;
+        }
+    }
+
+    /// An edit to what find looks for. The copies are the panel's to make.
+    fn type_query(&mut self, input: &TextInput) {
+        let copied = self.find.as_ref().and_then(|find| find.copied());
+        let copied = copied.map(str::to_string);
+        let mut paste = None;
+        match input {
+            TextInput::Copy | TextInput::Cut => self.copy_out(copied),
+            TextInput::Paste => {
+                let text = self.clipboard();
+                let line = text.lines().next().unwrap_or_default();
+                paste = Some(TextInput::Insert(line.to_string()));
             }
-            (Keys::Editor, _) => self.editor.insert(text),
             _ => {}
+        }
+        if let Some(find) = &mut self.find {
+            find.apply(paste.as_ref().unwrap_or(input));
+            self.editor.set_query(find.text());
         }
     }
 
     /// What the keyboard typed, with the keyboard here.
     pub fn text(&mut self, ctx: &mut ToolContext<'_>, input: &TextInput) {
         let named = |key: &str| KeyChord::plain(key);
-        match input {
-            TextInput::Insert(text) => self.type_text(text),
-            TextInput::Submit => self.key(ctx, &named("enter")),
-            TextInput::Cancel => self.key(ctx, &named("escape")),
-            TextInput::Backspace => self.key(ctx, &named("backspace")),
-            TextInput::Delete => self.key(ctx, &named("delete")),
-            TextInput::Left => self.key(ctx, &named("left")),
-            TextInput::Right => self.key(ctx, &named("right")),
-            TextInput::Home => self.key(ctx, &named("home")),
-            TextInput::End => self.key(ctx, &named("end")),
-            TextInput::Complete => self.key(ctx, &named("tab")),
+        match (input, self.keys) {
+            (TextInput::Submit, _) => self.key(ctx, &named("enter")),
+            (TextInput::Cancel, _) => self.key(ctx, &named("escape")),
+            (_, Keys::Find) => self.type_query(input),
+            (TextInput::Insert(text), Keys::Editor) => self.editor.insert(text),
+            (TextInput::Insert(_), Keys::None) => {}
+            (TextInput::Backspace, _) => self.key(ctx, &named("backspace")),
+            (TextInput::Delete, _) => self.key(ctx, &named("delete")),
+            (TextInput::Left, _) => self.key(ctx, &named("left")),
+            (TextInput::Right, _) => self.key(ctx, &named("right")),
+            (TextInput::Home, _) => self.key(ctx, &named("home")),
+            (TextInput::End, _) => self.key(ctx, &named("end")),
+            (TextInput::Complete, _) => self.key(ctx, &named("tab")),
+            // The rest is a field's; the editor has them by their keys.
+            _ => {}
         }
     }
 
@@ -1269,7 +1286,7 @@ impl TextPanel {
             list.text(at, 12.0, DIM, &note, LAYER + 6);
         }
 
-        if let (Some(bar), Some(query)) = (layout.find_bar, self.find.clone()) {
+        if let (Some(bar), Some(query)) = (layout.find_bar, &self.find) {
             list.rect(bar, 0.0, BACK, theme::LINE, LAYER + 5);
             let (field, previous, next) = Self::find_parts(bar);
             let focused = self.keys == Keys::Find;
@@ -1279,23 +1296,20 @@ impl TextPanel {
                 field.min.x + 10.0,
                 field.min.y + (BUTTON - 13.0) / 2.0 - 1.0,
             );
-            if query.is_empty() {
+            if query.text().is_empty() {
                 list.text(text_at, 13.0, FAINT, "Find", LAYER + 7);
             }
-            let shown = font::fit(&query, field.width() - 24.0, 13.0);
-            list.text(text_at, 13.0, theme::TEXT, &shown, LAYER + 7);
-            if focused {
-                let caret = Rect::from_xywh(
-                    text_at.x + font::width(&shown, 13.0) + 1.0,
-                    field.min.y + 10.0,
-                    2.0,
-                    BUTTON - 20.0,
-                );
-                list.rect(caret, 0.0, theme::ACTIVE, theme::NONE, LAYER + 7);
-            }
+            let look = FieldLook {
+                size: 13.0,
+                typed: focused,
+                alpha: 1.0,
+                layer: LAYER + 6,
+            };
+            query.draw_in(list, field, look);
+            let empty = query.text().is_empty();
             let (current, total) = self.editor.find_count();
             self.found = (current, total);
-            let count = match (query.is_empty(), total) {
+            let count = match (empty, total) {
                 (true, _) => String::new(),
                 (false, 0) => "No match".to_string(),
                 (false, _) => format!("{current} of {total}"),

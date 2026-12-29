@@ -42,7 +42,7 @@
 //! Replaces: animLayerModel, animLayerMath, animLayerScrub, animLayersUI, mungLadder.
 
 use crate::{Tool, ToolContext, ToolInfo};
-use ovrig_core::{Command, Session, Transaction};
+use ovrig_core::{Command, Panel, Session, Transaction};
 use ovrig_input::{Gesture, TextInput};
 use ovrig_overlay::{close, layers, theme, Closer, MenuItem, TextField, TextOutcome};
 use ovrig_scene::Scene;
@@ -855,6 +855,11 @@ impl Tool for AnimLayers {
         let x = Closer::new(panel, ROW, "anim_layers.toggle", LAYER + 4);
         viewport.closers.push(x.shown_by("anim layers"));
         Ok(())
+    }
+
+    fn text_fields(&self, _window: Option<Panel>) -> Vec<(&TextField, bool)> {
+        let naming = self.naming.iter();
+        naming.map(|(_, field)| (field, true)).collect()
     }
 
     fn wants_text(&self) -> bool {

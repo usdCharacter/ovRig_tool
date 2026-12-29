@@ -149,7 +149,6 @@ pub struct LivePanel {
     token: TextField,
     name: TextField,
     focus: Focus,
-    replace: bool,
     wait: Wait,
     error: Option<String>,
     top: usize,
@@ -180,10 +179,9 @@ impl LivePanel {
             desk: Desk::Off,
             state_dir: state_dir.to_path_buf(),
             endpoint: TextField::new("Service  (host:port)", &remembered(state_dir)),
-            token: TextField::new("Access token  (if the service asks for one)", ""),
+            token: TextField::new("Access token  (if the service asks for one)", "").kept_secret(),
             name: TextField::new("New session's name", ""),
             focus: Focus::None,
-            replace: false,
             wait: Wait::None,
             error: None,
             top: 0,
@@ -399,8 +397,39 @@ impl LivePanel {
     }
 
     fn open_field(&mut self, focus: Focus) {
-        self.replace = focus != Focus::None && focus != self.focus;
-        self.focus = focus;
+        if focus != self.focus {
+            self.focus = focus;
+            if let Some(field) = self.typed() {
+                field.apply(&TextInput::SelectAll);
+            }
+        }
+    }
+
+    /// The field that has the keyboard.
+    fn typed(&mut self) -> Option<&mut TextField> {
+        match self.focus {
+            Focus::None => None,
+            Focus::Endpoint => Some(&mut self.endpoint),
+            Focus::Token => Some(&mut self.token),
+            Focus::Name => Some(&mut self.name),
+        }
+    }
+
+    /// The fields on show, and which has the keyboard.
+    pub fn text_fields(&self) -> Vec<(&TextField, bool)> {
+        let mut fields = vec![
+            (&self.endpoint, self.focus == Focus::Endpoint),
+            (&self.token, self.focus == Focus::Token),
+        ];
+        if self.joined.is_none() {
+            fields.push((&self.name, self.focus == Focus::Name));
+        }
+        fields
+    }
+
+    /// Opens one of them.
+    pub fn focus_field(&mut self, field: usize) {
+        self.open_field([Focus::Endpoint, Focus::Token, Focus::Name][field.min(2)]);
     }
 
     /// The client's part of a leave, once the stage has let the layer go.
@@ -523,9 +552,6 @@ impl LivePanel {
             Focus::Token => &mut self.token,
             Focus::Name => &mut self.name,
         };
-        if std::mem::take(&mut self.replace) && matches!(input, TextInput::Insert(_)) {
-            field.set_text("");
-        }
         match field.apply(input) {
             TextOutcome::Editing => {}
             TextOutcome::Cancelled => self.focus = Focus::None,
@@ -770,16 +796,6 @@ impl LivePanel {
         out
     }
 
-    /// A token as it is shown: a mark for each character.
-    fn masked(&self) -> TextField {
-        let count = self.token.text().chars().count();
-        let mut field = TextField::new(&self.token.label, &"*".repeat(count));
-        for _ in self.token.cursor()..count {
-            field.apply(&TextInput::Left);
-        }
-        field
-    }
-
     fn lines(&self) -> Vec<(String, bool)> {
         let mut lines: Vec<(String, bool)> = Vec::new();
         let mut say = |text: &str, bright: bool| lines.push((text.to_string(), bright));
@@ -844,12 +860,7 @@ impl LivePanel {
             &layout.endpoint,
             self.focus == Focus::Endpoint,
         );
-        Browser::draw_field(
-            list,
-            &self.masked(),
-            &layout.token,
-            self.focus == Focus::Token,
-        );
+        Browser::draw_field(list, &self.token, &layout.token, self.focus == Focus::Token);
         let label = if connected { "Disconnect" } else { "Connect" };
         Browser::draw_button(
             list,

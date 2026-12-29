@@ -16,7 +16,7 @@
 //! [`panel_rect`] takes the room it may use.
 
 use ovrig_input::TextInput;
-use ovrig_overlay::text::{TextField, TextFieldLayout, TextOutcome};
+use ovrig_overlay::text::{FieldLook, TextField, TextFieldLayout, TextOutcome};
 use ovrig_overlay::{layers, theme};
 use ovrig_storage::address;
 use ovrig_types::draw::DrawList;
@@ -281,9 +281,6 @@ pub struct Browser {
     pub name: TextField,
     /// Which field is typed into.
     pub focus: Focus,
-    /// The field was just opened: what is typed first takes the place of
-    /// what it holds, as if that were selected.
-    replace: bool,
     /// What is going on that the panel waits for; only Close acts meanwhile.
     pub busy: Option<String>,
     /// What went wrong last.
@@ -309,7 +306,6 @@ impl Browser {
             address: TextField::new("Address  (tap to type a path or a URL)", ""),
             name: TextField::new("File name", ""),
             focus: Focus::None,
-            replace: false,
             busy: None,
             error: None,
             note: String::new(),
@@ -339,11 +335,35 @@ impl Browser {
         }
     }
 
-    /// Opens a field for typing. What is typed or pasted first replaces
-    /// what the field holds; an arrow or a backspace edits it instead.
+    /// Opens a field for typing, with what it holds selected: what is typed
+    /// or pasted first takes its place, and an arrow keeps it.
     pub fn open_field(&mut self, focus: Focus) {
-        self.replace = focus != Focus::None && focus != self.focus;
+        if focus != self.focus {
+            match focus {
+                Focus::None => {}
+                Focus::Address => drop(self.address.apply(&TextInput::SelectAll)),
+                Focus::Name => drop(self.name.apply(&TextInput::SelectAll)),
+            }
+        }
         self.focus = focus;
+    }
+
+    /// The fields on show, and which has the keyboard. None while something
+    /// is waited for or asked.
+    pub fn text_fields(&self) -> Vec<(&TextField, bool)> {
+        if self.purpose == Purpose::Ask || self.busy.is_some() || self.question.is_some() {
+            return Vec::new();
+        }
+        let mut fields = vec![(&self.address, self.focus == Focus::Address)];
+        if self.purpose == Purpose::SaveAs {
+            fields.push((&self.name, self.focus == Focus::Name));
+        }
+        fields
+    }
+
+    /// Opens one of them.
+    pub fn focus_field(&mut self, field: usize) {
+        self.open_field([Focus::Address, Focus::Name][field.min(1)]);
     }
 
     /// The rows listed.
@@ -587,9 +607,6 @@ impl Browser {
             Focus::Address => &mut self.address,
             Focus::Name => &mut self.name,
         };
-        if std::mem::take(&mut self.replace) && matches!(input, TextInput::Insert(_)) {
-            field.set_text("");
-        }
         match field.apply(input) {
             TextOutcome::Editing => Typed::Editing,
             TextOutcome::Cancelled => {
@@ -702,28 +719,13 @@ impl Browser {
             LAYER + 2,
         );
         list.rect(layout.field, 4.0, BOX, theme::LINE, LAYER + 2);
-        let text = field.text();
-        let room = layout.field.width() - 16.0;
-        // A long path keeps its end, which is the part that tells.
-        let shown = if font::width(text, 13.0) <= room {
-            text.to_string()
-        } else {
-            let chars: Vec<char> = text.chars().collect();
-            let mut start = chars.len();
-            let mut used = font::advance('\u{2026}') * 13.0;
-            while start > 0 && used + font::advance(chars[start - 1]) * 13.0 <= room {
-                used += font::advance(chars[start - 1]) * 13.0;
-                start -= 1;
-            }
-            format!("\u{2026}{}", chars[start..].iter().collect::<String>())
+        let look = FieldLook {
+            size: 13.0,
+            typed: false,
+            alpha: 1.0,
+            layer: LAYER + 2,
         };
-        list.text(
-            Vec2::new(layout.field.min.x + 8.0, layout.field.min.y + 6.0),
-            13.0,
-            theme::TEXT,
-            &shown,
-            LAYER + 3,
-        );
+        field.draw_in(list, layout.field, look);
     }
 
     fn draw_row(list: &mut DrawList, rect: Rect, row: &Row) {
@@ -1062,6 +1064,7 @@ mod tests {
         assert_eq!(browser.name.text(), "take3.usda");
         browser.focus = Focus::None;
         browser.open_field(Focus::Name);
+        browser.text(&TextInput::End);
         browser.text(&TextInput::Backspace);
         browser.text(&TextInput::Insert("c".into()));
         assert_eq!(browser.name.text(), "take3.usdc");

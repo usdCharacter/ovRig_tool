@@ -27,9 +27,11 @@
 
 use crate::profiler::ms_text;
 use crate::{picker, Tool, ToolContext, ToolInfo};
-use ovrig_core::Session;
+use ovrig_core::{Panel, Session};
 use ovrig_input::{Gesture, TextInput};
-use ovrig_overlay::{close, layers, theme, Closer, FieldHit, MenuItem, TextField, TextOutcome};
+use ovrig_overlay::{
+    close, layers, theme, Closer, FieldHit, FieldLook, MenuItem, TextField, TextOutcome,
+};
 use ovrig_scene::Scene;
 use ovrig_types::draw::DrawList;
 use ovrig_types::{font, ExecKind, ExecOp, PathId, Rect, Result, Rgba, Vec2};
@@ -298,8 +300,9 @@ pub struct ExecStack {
     read_at: Option<ReadAt>,
     space: Option<(PathId, String)>,
     group: Group,
-    query: String,
-    field: Option<TextField>,
+    /// What is looked for, and whether it is being typed.
+    find: TextField,
+    typing: bool,
     shown: bool,
     top: usize,
     drag: Option<PanelDrag>,
@@ -329,7 +332,7 @@ impl ExecStack {
 
     /// What the find box holds.
     pub fn query(&self) -> &str {
-        &self.query
+        self.find.text()
     }
 
     /// The rig on show, if there is one.
@@ -406,7 +409,7 @@ impl ExecStack {
                     Some((space, path)) => row.in_space(*space, path),
                     None => true,
                 };
-                in_space && self.group.keeps(&row.op.type_name) && row.matches(&self.query)
+                in_space && self.group.keeps(&row.op.type_name) && row.matches(self.query())
             })
             .map(|(i, _)| i)
             .collect()
@@ -441,9 +444,11 @@ impl ExecStack {
     }
 
     fn bar_height(&self) -> f32 {
-        match &self.field {
-            Some(field) => field.layout(Vec2::default(), WIDTH - 16.0).panel.height(),
-            None => ROW,
+        if self.typing {
+            let layout = self.find.layout(Vec2::default(), WIDTH - 16.0);
+            layout.panel.height()
+        } else {
+            ROW
         }
     }
 
@@ -510,8 +515,8 @@ impl ExecStack {
         if !panel.contains(p) {
             return None;
         }
-        if let Some(field) = &self.field {
-            let layout = field.layout(self.field_origin(pane), WIDTH - 16.0);
+        if self.typing {
+            let layout = self.find.layout(self.field_origin(pane), WIDTH - 16.0);
             if let Some(hit) = TextField::hit(&layout, p) {
                 return Some(Part::Field(hit));
             }
@@ -542,20 +547,24 @@ impl ExecStack {
     }
 
     fn draw_bar(&self, list: &mut DrawList, pane: Rect) {
-        if let Some(field) = &self.field {
-            let layout = field.layout(self.field_origin(pane), WIDTH - 16.0);
-            field.draw(list, &layout, LAYER + 1);
+        if self.typing {
+            let layout = self.find.layout(self.field_origin(pane), WIDTH - 16.0);
+            self.find.draw(list, &layout, LAYER + 1);
             return;
         }
         let find = self.find_box(pane);
         list.rect(find, 3.0, BAR, theme::LINE, LAYER + 1);
-        let (text, colour) = if self.query.is_empty() {
-            ("Find…", DIM)
-        } else {
-            (self.query.as_str(), theme::TEXT)
+        if self.query().is_empty() {
+            let at = Vec2::new(find.min.x + 8.0, find.min.y + 3.0);
+            list.text(at, 12.0, DIM, "Find…", LAYER + 2);
+        }
+        let look = FieldLook {
+            size: 12.0,
+            typed: false,
+            alpha: 1.0,
+            layer: LAYER + 1,
         };
-        let at = Vec2::new(find.min.x + 6.0, find.min.y + 2.0);
-        list.text(at, 12.0, colour, text, LAYER + 2);
+        self.find.draw_in(list, find, look);
         let chip = self.group_box(pane);
         let fill = if self.group == Group::All {
             BAR
@@ -605,9 +614,12 @@ impl ExecStack {
     }
 
     fn open_find(&mut self) {
-        let mut field = TextField::new("Find a type, name or target", &self.query);
-        field.set_completions(self.rows.iter().map(|r| r.name.clone()).collect());
-        self.field = Some(field);
+        if self.find.label.is_empty() {
+            self.find = TextField::new("Find a type, name or target", "");
+        }
+        let names = self.rows.iter().map(|r| r.name.clone());
+        self.find.set_completions(names.collect());
+        self.typing = true;
     }
 
     fn clamp_top(&mut self) {
@@ -629,11 +641,8 @@ impl ExecStack {
             Part::Find => self.open_find(),
             Part::Group => self.next_group(),
             Part::Field(FieldHit::Suggestion(index)) => {
-                if let Some(field) = self.field.as_mut() {
-                    field.pick(index);
-                    self.query = field.text().to_string();
-                    self.top = 0;
-                }
+                self.find.pick(index);
+                self.top = 0;
             }
             Part::Field(_) | Part::Panel => {}
             Part::Row(index) => {
@@ -665,7 +674,7 @@ impl Tool for ExecStack {
         let mut items = vec![MenuItem::new("exec_stack.toggle", toggle)];
         if self.shown {
             items.push(MenuItem::new("exec_stack.find", "Find…"));
-            if !self.query.is_empty() {
+            if !self.query().is_empty() {
                 items.push(MenuItem::new("exec_stack.clear", "Clear find"));
             }
             let groups = Group::EVERY
@@ -702,7 +711,7 @@ impl Tool for ExecStack {
         // Closing it needs nothing of the scene.
         if rest == "toggle" && self.shown {
             self.shown = false;
-            self.field = None;
+            self.typing = false;
             self.drag = None;
             return Ok(true);
         }
@@ -721,7 +730,7 @@ impl Tool for ExecStack {
                 self.shown = true;
                 self.open_find();
             }
-            "clear" => self.query.clear(),
+            "clear" => self.find.set_text(""),
             "next_rig" => {
                 if !self.rigs.is_empty() {
                     self.rig = (self.rig + 1) % self.rigs.len();
@@ -757,7 +766,7 @@ impl Tool for ExecStack {
                 // A tap off the panel closes the find field, keeping what
                 // it holds, and goes on to the viewport.
                 None => {
-                    self.field = None;
+                    self.typing = false;
                     Ok(false)
                 }
             },
@@ -810,13 +819,13 @@ impl Tool for ExecStack {
 
     fn draw(&mut self, ctx: &mut ToolContext<'_>, viewport: &mut Viewport) -> Result<()> {
         if !Self::on(ctx.session) {
-            self.field = None;
+            self.typing = false;
             self.drag = None;
             return Ok(());
         }
         self.refresh(ctx.scene, ctx.session);
         if !self.shown || self.rigs.is_empty() {
-            self.field = None;
+            self.typing = false;
             self.drag = None;
             return Ok(());
         }
@@ -830,27 +839,33 @@ impl Tool for ExecStack {
         Ok(())
     }
 
+    fn text_fields(&self, _window: Option<Panel>) -> Vec<(&TextField, bool)> {
+        if self.shown {
+            vec![(&self.find, self.typing)]
+        } else {
+            Vec::new()
+        }
+    }
+
+    fn focus_field(&mut self, _window: Option<Panel>, _field: usize) {
+        self.open_find();
+    }
+
     fn wants_text(&self) -> bool {
-        self.field.is_some()
+        self.typing
     }
 
     fn on_text(&mut self, _ctx: &mut ToolContext<'_>, input: &TextInput) -> Result<bool> {
-        let Some(field) = self.field.as_mut() else {
+        if !self.typing {
             return Ok(false);
-        };
-        let before = self.query.clone();
-        match field.apply(input) {
-            TextOutcome::Editing => self.query = field.text().to_string(),
-            TextOutcome::Submitted(text) => {
-                self.query = text;
-                self.field = None;
-            }
-            TextOutcome::Cancelled => {
-                self.query.clear();
-                self.field = None;
-            }
         }
-        if self.query != before {
+        let before = self.query().to_string();
+        let outcome = self.find.apply(input);
+        self.typing = outcome == TextOutcome::Editing;
+        if outcome == TextOutcome::Cancelled {
+            self.find.set_text("");
+        }
+        if self.query() != before {
             self.top = 0;
         }
         Ok(true)
@@ -981,9 +996,9 @@ mod tests {
         assert!(tool
             .on_command(&mut ctx(&mut r), "exec_stack.show.all")
             .unwrap());
-        tool.query = "body POINTS".into();
+        tool.find.set_text("body POINTS");
         assert_eq!(names(&tool), ["BodySkin", "ElbowBulge"]);
-        tool.query = "wrist".into();
+        tool.find.set_text("wrist");
         assert_eq!(names(&tool), ["WristAim", "ik"]);
         assert!(!tool
             .on_command(&mut ctx(&mut r), "exec_stack.show.nope")

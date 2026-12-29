@@ -136,6 +136,13 @@ fn a_name_is_looked_for_among_all_and_the_keyboard_goes_with_a_tap_elsewhere() {
     r.tool.blur(PANE, SKIN);
     assert!(!r.tool.wants_text());
     assert_eq!(listed(&r), "Chest Head", "what was found stays");
+    // Its X empties it first, which the app does; the cross then ends it.
+    r.tool.focus_field(None, 0);
+    {
+        let (mut ctx, tool) = r.ctx();
+        tool.on_text(&mut ctx, &TextInput::Clear).unwrap();
+    }
+    r.frame();
     let cross = r.tool.target(PANE, "list:find").unwrap();
     r.gesture(Gesture::Press {
         contact: 9,

@@ -17,7 +17,7 @@
 
 use crate::outliner;
 use crate::{Tool, ToolContext, ToolInfo};
-use ovrig_core::{Command, SelectMode, Session, Transaction};
+use ovrig_core::{Command, Panel, SelectMode, Session, Transaction};
 use ovrig_graph::{Link, NodeGraph, NodeSpec};
 use ovrig_input::{Gesture, TextInput};
 use ovrig_overlay::text::{FieldHit, TextField, TextOutcome};
@@ -2559,6 +2559,11 @@ impl Tool for Noodles {
         }
         viewport.closers.push(x.shown_by("node graph"));
         Ok(())
+    }
+
+    fn text_fields(&self, _window: Option<Panel>) -> Vec<(&TextField, bool)> {
+        let creating = self.creating.iter();
+        creating.map(|creating| (&creating.field, true)).collect()
     }
 
     fn wants_text(&self) -> bool {

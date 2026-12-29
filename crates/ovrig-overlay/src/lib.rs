@@ -26,7 +26,7 @@ pub mod usda;
 pub use close::Closer;
 pub use icons::Icon;
 pub use spring::Spring;
-pub use text::{FieldHit, TextField, TextFieldLayout, TextOutcome};
+pub use text::{FieldHit, FieldLook, FieldPart, TextField, TextFieldLayout, TextOutcome};
 
 /// Theme colours. One theme, tuned for an animation viewport: low chrome,
 /// high contrast on the active item.

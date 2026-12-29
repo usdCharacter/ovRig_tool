@@ -69,7 +69,7 @@ use crate::lasso::{self, Lasso};
 use crate::mesh_loops::Links;
 use crate::mesh_marks::{self, MeshMarks};
 use crate::{Tool, ToolContext, ToolInfo};
-use ovrig_core::{Command, Heat, Session, Transaction, WorkspaceId};
+use ovrig_core::{Command, Heat, Panel, Session, Transaction, WorkspaceId};
 use ovrig_input::{Gesture, TextInput};
 use ovrig_overlay::{close, layers, theme, Closer, Icon, MenuRow, TextField, TextOutcome};
 use ovrig_types::draw::DrawList;
@@ -2220,6 +2220,11 @@ impl Tool for Subsets {
             "gizmo.cancel" => Ok(self.lasso.cancel() | self.boxed.take().is_some()),
             _ => Ok(false),
         }
+    }
+
+    fn text_fields(&self, _window: Option<Panel>) -> Vec<(&TextField, bool)> {
+        let naming = self.naming.iter();
+        naming.map(|(_, field)| (field, true)).collect()
     }
 
     fn wants_text(&self) -> bool {

@@ -726,18 +726,40 @@ fn midpoint(a: Vec2, b: Vec2) -> Vec2 {
     Vec2::new((a.x + b.x) * 0.5, (a.y + b.y) * 0.5)
 }
 
+/// Where a caret goes by one key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CaretMove {
+    /// One character back.
+    Left,
+    /// One character on.
+    Right,
+    /// To the start of the word before.
+    WordLeft,
+    /// To the start of the next word.
+    WordRight,
+    /// To the start of the text.
+    Home,
+    /// To the end of the text.
+    End,
+}
+
 /// An edit to the text field a tool has focused. While a field is focused
 /// the shell sends the keyboard here instead of to the hotkeys, and an
 /// input method's committed text (an on-screen keyboard, a pen's
-/// handwriting panel) arrives as [`TextInput::Insert`].
+/// handwriting panel) arrives as [`TextInput::Insert`]. What a pointer does
+/// on the field, and what is chosen from its menu, are edits too.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TextInput {
-    /// Text typed or committed at the cursor.
+    /// Text typed or committed at the cursor, in place of what is selected.
     Insert(String),
-    /// Remove the character before the cursor.
+    /// Remove what is selected, or the character before the cursor.
     Backspace,
-    /// Remove the character after the cursor.
+    /// Remove what is selected, or the character after the cursor.
     Delete,
+    /// Remove what is selected, or back to the start of the word.
+    BackspaceWord,
+    /// Remove what is selected, or on to the next word.
+    DeleteWord,
     /// Move the cursor one character back.
     Left,
     /// Move the cursor one character on.
@@ -746,6 +768,32 @@ pub enum TextInput {
     Home,
     /// Move the cursor to the end.
     End,
+    /// Move the cursor by a word.
+    Jump(CaretMove),
+    /// Move the cursor, and select what it goes over.
+    Extend(CaretMove),
+    /// Select everything.
+    SelectAll,
+    /// Put the cursor before this character.
+    PutCaret(usize),
+    /// Select from where the cursor was put to this character.
+    SelectTo(usize),
+    /// Select the word this character is in.
+    SelectWord(usize),
+    /// Put what is selected on the clipboard. The app does it: a field has
+    /// no clipboard.
+    Copy,
+    /// [`TextInput::Copy`], and remove it.
+    Cut,
+    /// Insert what is on the clipboard. The app makes a
+    /// [`TextInput::Insert`] of it.
+    Paste,
+    /// Take back the last edit to the field, and only to the field.
+    Undo,
+    /// Bring back what was taken back.
+    Redo,
+    /// Remove everything, and go on typing.
+    Clear,
     /// Accept the text (Enter).
     Submit,
     /// Leave the field without accepting (Escape).
@@ -767,6 +815,58 @@ impl TextInput {
             "enter" => TextInput::Submit,
             "escape" => TextInput::Cancel,
             "tab" => TextInput::Complete,
+            _ => return None,
+        })
+    }
+
+    /// The edit a chord makes. `None` for one a field has no use for, and
+    /// for a key that types a character. Ctrl is Command on macOS, where a
+    /// word is Option's and Command goes to the ends.
+    pub fn from_chord(chord: &KeyChord) -> Option<TextInput> {
+        let mac = cfg!(target_os = "macos");
+        if chord.alt && !(mac && !chord.ctrl) {
+            return None;
+        }
+        let word = if mac { chord.alt } else { chord.ctrl };
+        let to = match (chord.key.as_str(), word) {
+            ("left", true) => Some(CaretMove::WordLeft),
+            ("right", true) => Some(CaretMove::WordRight),
+            ("left", false) if chord.ctrl => Some(CaretMove::Home),
+            ("right", false) if chord.ctrl => Some(CaretMove::End),
+            ("left", false) => Some(CaretMove::Left),
+            ("right", false) => Some(CaretMove::Right),
+            ("home", _) => Some(CaretMove::Home),
+            ("end", _) => Some(CaretMove::End),
+            _ => None,
+        };
+        if let Some(to) = to {
+            return Some(match to {
+                _ if chord.shift => TextInput::Extend(to),
+                CaretMove::Left => TextInput::Left,
+                CaretMove::Right => TextInput::Right,
+                CaretMove::Home => TextInput::Home,
+                CaretMove::End => TextInput::End,
+                _ => TextInput::Jump(to),
+            });
+        }
+        match (chord.key.as_str(), word) {
+            ("backspace", true) => return Some(TextInput::BackspaceWord),
+            ("delete", true) => return Some(TextInput::DeleteWord),
+            _ => {}
+        }
+        if chord.alt {
+            return None;
+        }
+        if !chord.ctrl {
+            return TextInput::from_key(&chord.key);
+        }
+        Some(match (chord.key.as_str(), chord.shift) {
+            ("a", false) => TextInput::SelectAll,
+            ("c", false) => TextInput::Copy,
+            ("x", false) => TextInput::Cut,
+            ("v", _) => TextInput::Paste,
+            ("z", false) => TextInput::Undo,
+            ("z", true) | ("y", _) => TextInput::Redo,
             _ => return None,
         })
     }
@@ -1789,5 +1889,53 @@ mod tests {
         rec.claim(&touch(PointerPhase::Down, 6, 4.0, 10.0));
         let up = rec.feed(&touch(PointerPhase::Up, 6, 4.1, 10.0));
         assert_eq!(up, [release(6, false)]);
+    }
+
+    #[test]
+    fn a_chord_edits_the_field_that_has_the_keyboard() {
+        let edit = TextInput::from_chord;
+        let held = |key: &str, shift, ctrl| KeyChord {
+            shift,
+            ctrl,
+            ..KeyChord::plain(key)
+        };
+        assert_eq!(edit(&KeyChord::ctrl("a")), Some(TextInput::SelectAll));
+        assert_eq!(edit(&KeyChord::ctrl("c")), Some(TextInput::Copy));
+        assert_eq!(edit(&KeyChord::ctrl("x")), Some(TextInput::Cut));
+        assert_eq!(edit(&KeyChord::ctrl("v")), Some(TextInput::Paste));
+        assert_eq!(edit(&KeyChord::ctrl("z")), Some(TextInput::Undo));
+        assert_eq!(edit(&KeyChord::ctrl("y")), Some(TextInput::Redo));
+        assert_eq!(edit(&held("z", true, true)), Some(TextInput::Redo));
+        assert_eq!(edit(&KeyChord::plain("left")), Some(TextInput::Left));
+        assert_eq!(
+            edit(&held("left", true, false)),
+            Some(TextInput::Extend(CaretMove::Left))
+        );
+        assert_eq!(
+            edit(&held("home", true, false)),
+            Some(TextInput::Extend(CaretMove::Home))
+        );
+        let word = |key: &str, shift| KeyChord {
+            shift,
+            ctrl: !cfg!(target_os = "macos"),
+            alt: cfg!(target_os = "macos"),
+            ..KeyChord::plain(key)
+        };
+        assert_eq!(
+            edit(&word("right", false)),
+            Some(TextInput::Jump(CaretMove::WordRight))
+        );
+        assert_eq!(
+            edit(&word("left", true)),
+            Some(TextInput::Extend(CaretMove::WordLeft))
+        );
+        assert_eq!(
+            edit(&word("backspace", false)),
+            Some(TextInput::BackspaceWord)
+        );
+        // What a field has no use for stays a hotkey, or is text.
+        assert_eq!(edit(&KeyChord::ctrl("s")), None);
+        assert_eq!(edit(&KeyChord::plain("a")), None);
+        assert_eq!(edit(&KeyChord::plain("up")), None);
     }
 }

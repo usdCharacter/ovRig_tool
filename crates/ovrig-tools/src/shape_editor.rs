@@ -44,9 +44,11 @@ pub mod pose_readers;
 pub use pose_readers::Readers;
 
 use crate::{picker, Tool, ToolContext, ToolInfo};
-use ovrig_core::{Command, Session, Transaction};
+use ovrig_core::{Command, Panel, Session, Transaction};
 use ovrig_input::{Gesture, TextInput};
-use ovrig_overlay::{close, layers, theme, Closer, FieldHit, MenuItem, TextField, TextOutcome};
+use ovrig_overlay::{
+    close, layers, theme, Closer, FieldHit, FieldLook, MenuItem, TextField, TextOutcome,
+};
 use ovrig_scene::Scene;
 use ovrig_types::draw::DrawList;
 use ovrig_types::{
@@ -230,8 +232,9 @@ pub struct ShapeEditor {
     /// redo depths, so an edit or an undo reads them again.
     read_at: Option<(u64, usize, usize)>,
     expanded: HashSet<PathId>,
-    query: String,
-    field: Option<TextField>,
+    /// What is looked for, and whether it is being typed.
+    find: TextField,
+    typing: bool,
     firing_only: bool,
     hidden: bool,
     /// The operator the list is about, with its name and the blend
@@ -254,7 +257,7 @@ impl ShapeEditor {
 
     /// What the find box holds.
     pub fn query(&self) -> &str {
-        &self.query
+        self.find.text()
     }
 
     /// The first list line on show.
@@ -414,7 +417,7 @@ impl ShapeEditor {
         self.operator = Some((mover, name_of(scene, mover), channels));
         self.hidden = false;
         self.firing_only = firing;
-        self.field = None;
+        self.typing = false;
         self.scroll = None;
         self.top = 0;
         Ok(true)
@@ -456,20 +459,20 @@ impl ShapeEditor {
     }
 
     fn filtering(&self) -> bool {
-        self.firing_only || self.operator.is_some() || !self.query.trim().is_empty()
+        self.firing_only || self.operator.is_some() || !self.query().trim().is_empty()
     }
 
     /// The lines the list shows, in order, before scrolling.
     pub fn lines(&self) -> Vec<Line> {
         let mut lines = Vec::new();
         for (i, entry) in self.entries.iter().enumerate() {
-            let whole = matches(&entry.name, &self.query);
+            let whole = matches(&entry.name, self.query());
             let kept: Vec<usize> = entry
                 .poses
                 .iter()
                 .enumerate()
                 .filter(|(_, p)| {
-                    (whole || matches(&format!("{} {}", p.name, p.target), &self.query))
+                    (whole || matches(&format!("{} {}", p.name, p.target), self.query()))
                         && (!self.firing_only || p.firing())
                         && self.about(p)
                 })
@@ -493,9 +496,11 @@ impl ShapeEditor {
     /// Height of what sits between the summary and the list: the find box
     /// and Firing, or the open find field.
     fn bar_height(&self) -> f32 {
-        match &self.field {
-            Some(field) => field.layout(Vec2::default(), WIDTH - 16.0).panel.height(),
-            None => ROW,
+        if self.typing {
+            let layout = self.find.layout(Vec2::default(), WIDTH - 16.0);
+            layout.panel.height()
+        } else {
+            ROW
         }
     }
 
@@ -558,8 +563,8 @@ impl ShapeEditor {
         if !panel.contains(p) {
             return None;
         }
-        if let Some(field) = &self.field {
-            let layout = field.layout(self.field_origin(pane), WIDTH - 16.0);
+        if self.typing {
+            let layout = self.find.layout(self.field_origin(pane), WIDTH - 16.0);
             if let Some(hit) = TextField::hit(&layout, p) {
                 return Some(Part::Field(hit));
             }
@@ -585,20 +590,24 @@ impl ShapeEditor {
     }
 
     fn draw_bar(&self, list: &mut DrawList, pane: Rect) {
-        if let Some(field) = &self.field {
-            let layout = field.layout(self.field_origin(pane), WIDTH - 16.0);
-            field.draw(list, &layout, LAYER + 2);
+        if self.typing {
+            let layout = self.find.layout(self.field_origin(pane), WIDTH - 16.0);
+            self.find.draw(list, &layout, LAYER + 2);
             return;
         }
         let find = self.find_box(pane);
         list.rect(find, 3.0, BAR, theme::LINE, LAYER + 1);
-        let (text, color) = if self.query.is_empty() {
-            ("Find a pose or interpolator", DIM)
-        } else {
-            (self.query.as_str(), theme::TEXT)
+        if self.query().is_empty() {
+            let at = Vec2::new(find.min.x + 8.0, find.min.y + 3.0);
+            list.text(at, 12.0, DIM, "Find a pose or interpolator", LAYER + 2);
+        }
+        let look = FieldLook {
+            size: 12.0,
+            typed: false,
+            alpha: 1.0,
+            layer: LAYER + 1,
         };
-        let at = Vec2::new(find.min.x + 6.0, find.min.y + 3.0);
-        list.text(at, 12.0, color, text, LAYER + 2);
+        self.find.draw_in(list, find, look);
         let firing = self.firing_box(pane);
         let fill = if self.firing_only { WEIGHT } else { BAR };
         list.rect(firing, 3.0, fill, theme::NONE, LAYER + 1);
@@ -732,9 +741,12 @@ impl ShapeEditor {
     }
 
     fn open_find(&mut self) {
-        let mut field = TextField::new("Find a pose or interpolator", &self.query);
-        field.set_completions(self.entries.iter().map(|e| e.name.clone()).collect());
-        self.field = Some(field);
+        if self.find.label.is_empty() {
+            self.find = TextField::new("Find a pose or interpolator", "");
+        }
+        let names = self.entries.iter().map(|e| e.name.clone());
+        self.find.set_completions(names.collect());
+        self.typing = true;
     }
 
     fn clamp_top(&mut self) {
@@ -754,11 +766,8 @@ impl ShapeEditor {
                 self.clamp_top();
             }
             Part::Field(FieldHit::Suggestion(index)) => {
-                if let Some(field) = self.field.as_mut() {
-                    field.pick(index);
-                    self.query = field.text().to_string();
-                    self.top = 0;
-                }
+                self.find.pick(index);
+                self.top = 0;
             }
             Part::Field(_) | Part::Panel => {}
             Part::Switch(line) => {
@@ -814,7 +823,7 @@ impl Tool for ShapeEditor {
         ));
         if !self.hidden {
             items.push(MenuItem::new("shape_editor.find", "Find…"));
-            if !self.query.is_empty() {
+            if !self.query().is_empty() {
                 items.push(MenuItem::new("shape_editor.clear", "Clear find"));
             }
             let firing = if self.firing_only {
@@ -843,7 +852,7 @@ impl Tool for ShapeEditor {
         // Closing it needs nothing of the scene.
         if rest == "toggle" && !self.hidden {
             self.hidden = true;
-            self.field = None;
+            self.typing = false;
             self.scroll = None;
             return Ok(true);
         }
@@ -873,7 +882,7 @@ impl Tool for ShapeEditor {
                 self.hidden = false;
                 self.open_find();
             }
-            "clear" => self.query.clear(),
+            "clear" => self.find.set_text(""),
             "firing" => {
                 // Asked for while the editor is away, it comes back
                 // showing only what fires.
@@ -910,7 +919,7 @@ impl Tool for ShapeEditor {
                 // A tap off the panel closes the find field, keeping what
                 // it holds, and goes on to the viewport.
                 None => {
-                    self.field = None;
+                    self.typing = false;
                     Ok(false)
                 }
             },
@@ -941,7 +950,7 @@ impl Tool for ShapeEditor {
 
     fn draw(&mut self, ctx: &mut ToolContext<'_>, viewport: &mut Viewport) -> Result<()> {
         if !Self::on(ctx.session) {
-            self.field = None;
+            self.typing = false;
             self.scroll = None;
             return Ok(());
         }
@@ -953,7 +962,7 @@ impl Tool for ShapeEditor {
         self.weigh(ctx.scene, drawn.as_deref());
         self.draw_readers(&mut viewport.editor_overlay, ctx.session, ctx.view);
         if self.hidden {
-            self.field = None;
+            self.typing = false;
             self.scroll = None;
             return Ok(());
         }
@@ -970,8 +979,20 @@ impl Tool for ShapeEditor {
         Ok(())
     }
 
+    fn text_fields(&self, _window: Option<Panel>) -> Vec<(&TextField, bool)> {
+        if !self.hidden {
+            vec![(&self.find, self.typing)]
+        } else {
+            Vec::new()
+        }
+    }
+
+    fn focus_field(&mut self, _window: Option<Panel>, _field: usize) {
+        self.open_find();
+    }
+
     fn wants_text(&self) -> bool {
-        self.field.is_some()
+        self.typing
     }
 
     fn describe(&self) -> Option<String> {
@@ -986,22 +1007,16 @@ impl Tool for ShapeEditor {
     }
 
     fn on_text(&mut self, _ctx: &mut ToolContext<'_>, input: &TextInput) -> Result<bool> {
-        let Some(field) = self.field.as_mut() else {
+        if !self.typing {
             return Ok(false);
-        };
-        let before = self.query.clone();
-        match field.apply(input) {
-            TextOutcome::Editing => self.query = field.text().to_string(),
-            TextOutcome::Submitted(text) => {
-                self.query = text;
-                self.field = None;
-            }
-            TextOutcome::Cancelled => {
-                self.query.clear();
-                self.field = None;
-            }
         }
-        if self.query != before {
+        let before = self.query().to_string();
+        let outcome = self.find.apply(input);
+        self.typing = outcome == TextOutcome::Editing;
+        if outcome == TextOutcome::Cancelled {
+            self.find.set_text("");
+        }
+        if self.query() != before {
             self.top = 0;
         }
         Ok(true)

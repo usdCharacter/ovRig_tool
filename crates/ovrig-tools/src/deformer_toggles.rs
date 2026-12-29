@@ -30,7 +30,7 @@
 use crate::operators::{caps_of, tool_rows};
 use crate::studio::many::{taken, Take};
 use crate::{Tool, ToolContext, ToolInfo};
-use ovrig_core::{SelectMode, Session, Switch};
+use ovrig_core::{Panel, SelectMode, Session, Switch};
 use ovrig_input::{Gesture, TextInput};
 use ovrig_overlay::studio::{
     Answer, Held, List, ListEvent, ListRow, ListState, Stage, Switch as RowSwitch, Touch,
@@ -443,10 +443,7 @@ impl DeformerToggles {
             count: (self.hand.len(), all.count()),
             filters: &FILTERS,
             filter: self.filter,
-            find: self.find.as_ref().map(|find| {
-                let at = self.typing.then(|| find.cursor());
-                (find.text(), at)
-            }),
+            find: self.find.as_ref().map(|find| (find, self.typing)),
             rows: &self.rows,
             empty: match self.filter {
                 _ if self.find.is_some() => "Nothing has that in its name",
@@ -928,6 +925,15 @@ impl Tool for DeformerToggles {
             _ => {}
         }
         Ok(false)
+    }
+
+    fn text_fields(&self, _window: Option<Panel>) -> Vec<(&TextField, bool)> {
+        let find = self.find.iter().filter(|_| self.card.is_open());
+        find.map(|find| (find, self.typing)).collect()
+    }
+
+    fn focus_field(&mut self, _window: Option<Panel>, _field: usize) {
+        self.typing = self.find.is_some();
     }
 
     fn wants_text(&self) -> bool {

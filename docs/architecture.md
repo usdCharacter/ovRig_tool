@@ -2138,14 +2138,31 @@ is up.
 
 Some tools need a typed value, such as an asset path, a prim path or a variant
 name. They show an `ovrig-overlay` `TextField` in their viewport panel: a
-single line with a caret and up to six completions under it, which a tap, a
-click or Tab picks. While an active tool's `wants_text` is true, the shell
-routes keys as `TextInput` (insert, backspace, delete, caret moves, Enter to
-submit, Escape to cancel, Tab to complete) to `Tool::on_text` instead of the
-hotkey map, lets keys repeat, and turns on the platform IME so a pen or touch
-device shows its on-screen keyboard and committed IME text arrives as an
-insert. Ctrl and Alt chords, and keys that type nothing, stay hotkeys, so undo
-still works mid-edit. When no field is open, every key is a hotkey as before.
+single line with a caret, a selection and up to six completions under it, which
+a tap, a click or Tab picks. While an active tool's `wants_text` is true, the
+shell routes keys as `TextInput` to `Tool::on_text` instead of the hotkey map,
+lets keys repeat, and turns on the platform IME so a pen or touch device shows
+its on-screen keyboard and committed IME text arrives as an insert. When no
+field is open, every key is a hotkey as before.
+
+The keys are those of any line edit (`TextInput::from_chord`): Shift with the
+arrows, Home and End selects, Ctrl with the arrows goes by word, Ctrl+A selects
+everything, Ctrl+C, X and V are the clipboard's, and Ctrl+Z and Ctrl+Y are the
+field's own undo. None of these reaches the scene while a field has the
+keyboard; other Ctrl and Alt chords, and keys that type nothing, stay hotkeys.
+Enter submits and Escape cancels, which in a find field also empties it.
+
+Pointers are the app's (`ovrig-app/src/fields.rs`), for every field alike. A
+field keeps where it was last drawn, and a tool lists its fields
+(`Tool::text_fields`), those on show without the keyboard too. A press puts the
+caret, a drag selects, a second tap takes the word and a third everything. The
+X at the right end, there while the field holds text, clears it and leaves the
+keyboard in it. The right button or a long press opens a small wheel with
+Select all, Copy, Paste, Cut and Clear. Each is a `TextInput` to the tool, so a
+list that narrows as text is typed answers them the same. A tool that draws the
+box itself draws what is in it with `TextField::draw_in`. The clipboard is the
+app's to read and write; a script leaves the system's alone. A field marked
+`secret` shows a mark for each character and is never copied.
 
 The hotkeys are the usdview plugin's where it had one. Undo is Ctrl+Z and
 redo Ctrl+Shift+Z, Shift+Z or Ctrl+Y. A binding can be a hold

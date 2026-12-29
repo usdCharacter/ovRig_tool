@@ -21,7 +21,7 @@
 //! Editing an arc in place, sublayers and relocates are still to come.
 
 use crate::{Tool, ToolContext, ToolInfo};
-use ovrig_core::{Command, Session, Transaction};
+use ovrig_core::{Command, Panel, Session, Transaction};
 use ovrig_input::{Gesture, TextInput};
 use ovrig_overlay::{
     layers, theme, Closer, FieldHit, MenuItem, TextField, TextFieldLayout, TextOutcome,
@@ -883,6 +883,11 @@ impl Tool for CompositionArcs {
         }
         viewport.editor_overlay = list;
         Ok(())
+    }
+
+    fn text_fields(&self, _window: Option<Panel>) -> Vec<(&TextField, bool)> {
+        let form = self.form.iter();
+        form.map(|form| (&form.field, true)).collect()
     }
 
     fn wants_text(&self) -> bool {

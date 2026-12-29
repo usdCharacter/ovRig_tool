@@ -53,7 +53,7 @@ use handed::Handed;
 use listing::Listing;
 use look::Dot;
 use many::Gather;
-use ovrig_core::{Command, SelectMode, Session, Transaction};
+use ovrig_core::{Command, Panel, SelectMode, Session, Transaction};
 use ovrig_input::{Gesture, StrokePoint, TextInput};
 use ovrig_overlay::icons::Icon;
 use ovrig_overlay::studio::{
@@ -2538,6 +2538,18 @@ impl Tool for Studio {
             calm: self.calm,
             ..Studio::default()
         };
+    }
+
+    fn text_fields(&self, _window: Option<Panel>) -> Vec<(&TextField, bool)> {
+        if let Some(field) = &self.naming {
+            return vec![(field, true)];
+        }
+        let find = self.listing.find.iter().filter(|_| self.card.is_open());
+        find.map(|find| (find, self.listing.typing)).collect()
+    }
+
+    fn focus_field(&mut self, _window: Option<Panel>, _field: usize) {
+        self.listing.typing = self.listing.find.is_some();
     }
 
     fn wants_text(&self) -> bool {
