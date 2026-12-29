@@ -13,6 +13,7 @@
 //! [`Command::Sculpt`] written away from the thread that draws. A mesh a rig
 //! moves is sculpted where it is seen and written where it is authored.
 
+use super::handed::Copies;
 use super::paint::{Began, Ended};
 use super::pen::Pen;
 use super::points::Points;
@@ -70,6 +71,8 @@ pub struct Sculpt {
     pub names: Vec<String>,
     /// The shape is held on, whatever the rig does.
     pub held: bool,
+    /// What is in hand are copies held on in place of others.
+    pub(super) copies: Option<Copies>,
     /// How the last stroke landed.
     pub landed: SculptResult,
     /// The mesh in the hand and the pen on it.
@@ -132,6 +135,7 @@ impl Sculpt {
             others,
             names: Vec::new(),
             held: false,
+            copies: None,
             landed: SculptResult::default(),
             pen: Pen::default(),
             refused: None,
@@ -347,7 +351,9 @@ impl Sculpt {
         // What is hardly on is not worth preparing.
         let weight = self.on();
         let little = self.of.is_some() && weight < LEAST && self.weighed();
-        if little && !ctx.session.landing {
+        if little && !stands && !at_once {
+            // How much is on in a pose that is not there yet is not said.
+        } else if little && !ctx.session.landing {
             self.refused = Some(format!("{} on: too little to sculpt", weight_said(weight)));
         } else if self.of.is_none() || stands || at_once {
             let target = self.target(ctx.session);

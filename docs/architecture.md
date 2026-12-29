@@ -1735,6 +1735,10 @@ scene for anything.
   at most; what is not kept is shown when the stage has it. While a rig
   compiles, strokes that have landed stay in front of the pose from before them, and a shape just
   made or turned on is getting ready rather than too little on to sculpt.
+- What an act that makes shapes takes from the hand is kept with what it puts
+  there (`handed.rs`), so its undo has the one in hand again and a redo the
+  other. A copy is driven by nothing: it is held on, and its original hidden,
+  until it is let go of or something else is taken.
 - A stroke on several shapes gives each the same change, shared so that the
   mesh ends as it was drawn, one that is off here included; those that a
   stroke cannot go into are named. Erase, Smooth shape and Amplify work on

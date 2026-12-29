@@ -31,6 +31,10 @@ pub(super) struct Making {
     pub(super) said: Option<Said>,
     /// The shape it gives another name, which is another prim.
     pub(super) renames: Option<PathId>,
+    /// What was in hand when it was asked for.
+    before: Option<Last>,
+    /// The shapes it copies.
+    copied: Vec<PathId>,
     /// The shapes, or the skin mover, that it changes.
     pub(super) alters: Vec<PathId>,
     /// It is of a skin.
@@ -220,6 +224,7 @@ impl Studio {
             },
             take,
             label,
+            before: self.in_hand(),
             ..Making::default()
         };
         self.send(ctx, making, edits.into_iter().map(Command::Shape), &wait);
@@ -380,10 +385,22 @@ impl Studio {
                 0 | 1 => shapes.prim.into_iter().collect(),
                 _ => shapes.items.iter().filter_map(|item| item.prim).collect(),
             };
-            let mut new = several;
+            let mut new = several.clone();
             new.retain(|prim| there.iter().any(|s| s.prim == *prim));
+            let undone = new.is_empty() && making.taken_back;
+            // A new name is told of above, and is the same shape.
+            if making.renames.is_none() && (undone || !new.is_empty()) {
+                self.note_handed(Handed {
+                    mesh,
+                    new: several,
+                    before: making.before.clone(),
+                    copied: making.copied.clone(),
+                    undone,
+                });
+            }
             if !new.is_empty() {
                 self.hold_shapes(ctx, mesh, &new);
+                self.hold_copies(ctx, &making.copied);
                 if self.hold.kind.task() != Task::Sculpt {
                     self.hold.take(Kind::Grab);
                 }
@@ -698,6 +715,9 @@ impl Studio {
                     vec![ShapeEdit::Duplicate { shapes }],
                     Some(mesh),
                 );
+                if let Some(making) = &mut self.making {
+                    making.copied = hand.iter().map(|of| of.shape.prim).collect();
+                }
             }
             "copy" => {
                 let deltas = |(sample, name): &(PathId, String)| {

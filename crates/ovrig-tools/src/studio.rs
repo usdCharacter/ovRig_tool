@@ -25,6 +25,7 @@
 mod acts;
 mod brush;
 mod contours;
+mod handed;
 mod listing;
 mod look;
 pub(crate) mod many;
@@ -44,6 +45,7 @@ use crate::{Tool, ToolContext, ToolInfo};
 use acts::{Copied, Making, TurnsOff};
 use brush::{pressed, Hold, Kind, Meaning, Task};
 use contours::Contours;
+use handed::Handed;
 use listing::Listing;
 use look::Dot;
 use many::Gather;
@@ -402,6 +404,10 @@ struct Studio {
     /// Shapes that were given another name and what they were then, for an
     /// undo or a redo that goes from one to the other.
     renamed: Vec<[PathId; 2]>,
+    /// What acts that made shapes put in hand, and what they took from it.
+    handed: Vec<Handed>,
+    /// The steps there were when they were last looked through for a redo.
+    looked: usize,
     /// The new name of the shape in hand, while it is typed.
     naming: Option<TextField>,
     /// Whose drags were left to another tool, until they end.
@@ -778,6 +784,7 @@ impl Studio {
     /// the strip. The first of several leads.
     fn hold_shapes(&mut self, ctx: &mut ToolContext<'_>, mesh: PathId, shapes: &[PathId]) {
         self.settle_down(ctx);
+        self.leave_copies(shapes);
         let same = |s: &Sculpt| s.mesh == mesh && s.prims() == shapes;
         let more = |s: &&mut Sculpt| s.mesh == mesh && s.of.is_some() && !shapes.is_empty();
         if self.sculpt().is_some_and(same) {
@@ -901,13 +908,8 @@ impl Studio {
         self.unstretch(ctx);
         self.card.close();
         self.notice.clear();
-        self.last = match self.turn_to(None) {
-            Some(Work::Weights(paint)) => {
-                Some(Last::Skin(paint.mover, paint.mesh, paint.hand().collect()))
-            }
-            Some(Work::Sculpt(sculpt)) => Some(Last::Mesh(sculpt.mesh, sculpt.prims())),
-            None => self.last.take(),
-        };
+        self.last = self.in_hand().or_else(|| self.last.take());
+        self.turn_to(None);
         // Another tool that has taken the mesh keeps its colours on it.
         if ctx.session.mesh_panel == INFO.id {
             ctx.session.mesh_panel = "";
@@ -979,7 +981,11 @@ impl Studio {
         self.road.scrub(None);
         if let Some(sculpt) = self.sculpt_mut().filter(|s| s.of.is_some()) {
             sculpt.held = on;
+            if let Some(copies) = &mut sculpt.copies {
+                copies.held = on;
+            }
         }
+        self.hide_copied(on);
         self.notice.clear();
         self.refused = false;
     }
@@ -1005,29 +1011,6 @@ impl Studio {
             making.left = true;
         }
         self.unmade = 0.0;
-    }
-
-    /// Takes in hand what the shape that is gone is called now, after an
-    /// undo or a redo of a new name. Returns whether there is one.
-    fn follow(&mut self, ctx: &mut ToolContext<'_>) -> bool {
-        let Some((mesh, gone)) = self
-            .sculpt()
-            .and_then(|s| Some((s.mesh, s.of.as_ref()?.shape.prim)))
-        else {
-            return false;
-        };
-        let shapes = shapes_of(ctx, mesh);
-        let other = |[a, b]: &[PathId; 2]| match gone {
-            gone if gone == *a => Some(*b),
-            gone if gone == *b => Some(*a),
-            _ => None,
-        };
-        let there = |shape: &PathId| shapes.iter().any(|s| s.prim == *shape);
-        let Some(now) = self.renamed.iter().rev().filter_map(other).find(there) else {
-            return false;
-        };
-        self.hold_shapes(ctx, mesh, &[now]);
-        true
     }
 
     /// A shape that a new pose where the rig is drives.
@@ -1733,12 +1716,8 @@ impl Studio {
                 return Ok(true);
             }
             "resume" => {
-                match self.last.clone().filter(|_| !self.open()) {
-                    Some(Last::Skin(mover, mesh, joints)) => {
-                        self.hold_again(ctx, mover, mesh, &joints);
-                    }
-                    Some(Last::Mesh(mesh, shapes)) => self.hold_shapes(ctx, mesh, &shapes),
-                    None => {}
+                if let Some(last) = self.last.clone().filter(|_| !self.open()) {
+                    self.take_up(ctx, last);
                 }
                 return Ok(true);
             }
@@ -1812,9 +1791,7 @@ impl Studio {
                     return Err(Error::new(Status::Unavailable, "no way to a pose is known"));
                 }
                 let at = number(word)?.clamp(0.0, 1.0);
-                if let Some(sculpt) = self.sculpt_mut() {
-                    sculpt.held = false;
-                }
+                self.hold_on(false);
                 self.scrub(ctx, Change::Done(at));
             }
             "close" => self.close(ctx),
@@ -2435,6 +2412,10 @@ impl Tool for Studio {
             self.back = false;
             self.come_back(ctx);
         }
+        if self.looked != self.undo && !ctx.session.unsettled() {
+            self.looked = self.undo;
+            self.redone(ctx);
+        }
         self.hold.keys = if self.open() {
             ctx.session.modifiers
         } else {
@@ -2464,7 +2445,9 @@ impl Tool for Studio {
             held.extend(hand.iter().map(|weight| (*weight, to.unwrap_or(0.0))));
             let hidden = self.listing.hidden.iter().map(|(_, weight)| *weight);
             held.extend(hidden.filter(|w| !hand.contains(w)).map(|w| (w, 0.0)));
+            self.listing.unpinned &= ctx.session.unsettled();
             if self.pin.show(ctx, held)? {
+                self.listing.repinned();
                 if let Some(sculpt) = self.sculpt_mut() {
                     sculpt.stage_moved();
                 }

@@ -755,3 +755,115 @@ fn weights_undone_and_put_back_show_their_colours_and_the_skin_in_the_next_frame
         );
     }
 }
+
+#[test]
+fn an_undo_of_what_was_made_has_what_was_before_in_hand_and_a_redo_the_new() {
+    for (edit, new) in [
+        ("new Other", "shape=Other"),
+        ("duplicate", "shape=ElbowBulge_L_copy"),
+        ("inbetween", "shape=ElbowBulge_L"),
+    ] {
+        let mut r = on_its_way();
+        if edit == "inbetween" {
+            weigh(&mut r, 0.5);
+            frames(&mut r, 10);
+        }
+        r.tap("list");
+        r.command(&format!("studio.shape.{edit}"));
+        frames(&mut r, 10);
+        for _ in 0..2 {
+            assert!(r.says(new), "{edit}: {}", r.said());
+            r.session.undo();
+            frames(&mut r, 6);
+            assert!(r.says("shape=ElbowBulge_L"), "{edit}: {}", r.said());
+            assert!(r.says("held=no") && r.says("hidden=0"), "{}", r.said());
+            assert!(!r.says("list=closed"), "{edit}: {}", r.said());
+            assert_eq!(r.session.said, None, "{edit}");
+            r.session.redo();
+            frames(&mut r, 6);
+        }
+        assert!(r.says(new), "{edit}: {}", r.said());
+    }
+}
+
+#[test]
+fn an_undo_of_what_several_became_has_the_several_in_hand() {
+    for (edit, new) in [("combine", "many=1"), ("duplicate", "many=3")] {
+        let mut r = three();
+        r.command(&format!("studio.shape.{edit}"));
+        frames(&mut r, 10);
+        assert!(r.says(new), "{edit}: {}", r.said());
+        assert!(!r.says("lead=ElbowBulge_L"), "{edit}: {}", r.said());
+        r.session.undo();
+        frames(&mut r, 6);
+        assert!(
+            r.says("many=3") && r.says("lead=ElbowBulge_L"),
+            "{edit}: {}",
+            r.said()
+        );
+        r.session.redo();
+        frames(&mut r, 6);
+        assert!(!r.says("lead=ElbowBulge_L"), "{edit}: {}", r.said());
+        // Two at once, a name given between them.
+        r.command("studio.shape.new Other");
+        frames(&mut r, 10);
+        r.command("studio.shape.rename Another");
+        frames(&mut r, 10);
+        assert!(r.says("shape=Another"), "{edit}: {}", r.said());
+        (0..3).for_each(|_| r.session.undo());
+        frames(&mut r, 6);
+        assert!(r.says("many=3"), "{edit}: {}", r.said());
+    }
+}
+
+#[test]
+fn only_a_shape_made_with_nothing_in_hand_takes_the_brush_away_with_it() {
+    let mut r = Rig::new();
+    r.aim(3.0);
+    r.open_menu();
+    r.command("studio.shape.new Other");
+    frames(&mut r, 10);
+    assert!(r.says("shape=Other"), "{}", r.said());
+    r.session.undo();
+    frames(&mut r, 6);
+    assert!(!r.tool.open(), "{}", r.said());
+    r.session.redo();
+    frames(&mut r, 6);
+    assert!(r.says("shape=Other"), "{}", r.said());
+    // What the user has taken since stays in hand over a redo.
+    r.command("studio.shape.duplicate");
+    frames(&mut r, 10);
+    r.session.undo();
+    frames(&mut r, 6);
+    r.command("studio.shape.select ElbowBulge_L");
+    r.session.redo();
+    frames(&mut r, 6);
+    assert!(r.says("shape=ElbowBulge_L"), "{}", r.said());
+}
+
+#[test]
+fn a_copy_is_sculpted_at_once_in_place_of_what_it_is_a_copy_of() {
+    let mut r = on_its_way();
+    r.command("studio.shape.duplicate");
+    frames(&mut r, 10);
+    assert!(r.says("held=yes") && r.says("hidden=1"), "{}", r.said());
+    assert!(!r.said().contains("too_little"), "{}", r.said());
+    r.settle();
+    assert!(r.begin(PEN), "{}", r.said());
+    r.drag(PEN, Vec2::new(740.0, 400.0));
+    r.end(PEN);
+    frames(&mut r, 6);
+    assert!(moves(&mut r)
+        .iter()
+        .any(|(name, n)| name == "ElbowBulge_L_copy" && *n > 0));
+    // Let go of, both are as the rig has them.
+    r.command("studio.shape.hold off");
+    frames(&mut r, 4);
+    assert!(r.says("held=no") && r.says("hidden=0"), "{}", r.said());
+    r.command("studio.shape.hold on");
+    frames(&mut r, 4);
+    assert!(r.says("hidden=1"), "{}", r.said());
+    r.command("studio.shape.select ElbowBulge_L");
+    frames(&mut r, 4);
+    assert!(r.says("hidden=0"), "{}", r.said());
+}
