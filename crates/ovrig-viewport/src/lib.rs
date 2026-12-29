@@ -452,6 +452,16 @@ impl Viewport {
             .map(|(_, centre)| centre)
     }
 
+    /// Which of the corner's Undo and Redo a tap is on.
+    pub fn history_puck(&self, gesture: &Gesture) -> Option<&'static str> {
+        match gesture {
+            Gesture::Tap { position, .. } if self.menu.is_none() && !self.claimed(gesture) => {
+                self.history_puck_at(*position)
+            }
+            _ => None,
+        }
+    }
+
     fn history_puck_at(&self, p: Vec2) -> Option<&'static str> {
         if !self.show_pucks {
             return None;
