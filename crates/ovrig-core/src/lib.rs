@@ -16,6 +16,7 @@ use std::sync::Arc;
 pub mod onion;
 mod run;
 pub use onion::{OnionSkin, PoseCache};
+use run::Shelves;
 pub use run::{Kept, LeftOut, Run, RunStroke, Untried};
 
 /// What is selected, in pick order. The first entry is the lead.
@@ -444,6 +445,11 @@ pub struct UndoHistory {
     /// How many were ever recorded: the last one's number.
     recorded: u64,
     changes: u64,
+    /// What the strokes noted took the place of. The stage has it still until
+    /// one of them is there.
+    shelves: Shelves<(u64, String)>,
+    /// The next stroke noted is the first of another run.
+    parted: bool,
 }
 
 impl UndoHistory {
@@ -452,6 +458,7 @@ impl UndoHistory {
         self.recorded += 1;
         self.done.push((self.recorded, label.into()));
         self.undone.clear();
+        self.shelves = Shelves::default();
         self.changes += 1;
     }
 
@@ -460,8 +467,23 @@ impl UndoHistory {
     pub(crate) fn note(&mut self, label: String) -> u64 {
         self.recorded += 1;
         self.done.push((self.recorded, label));
-        self.undone.clear();
+        let undone = std::mem::take(&mut self.undone);
+        let first = std::mem::take(&mut self.parted);
+        self.shelves.put(self.recorded, undone, first);
         self.recorded
+    }
+
+    /// The strokes noted are on their way to the stage, those taken back for
+    /// it to put back. It never hears of these.
+    pub(crate) fn part(&mut self, dropped: &[u64]) {
+        self.shelves.drop_these(dropped);
+        self.parted = true;
+    }
+
+    /// The stage has these, and nothing to put back from before them.
+    pub(crate) fn landed(&mut self, numbers: &[u64]) {
+        self.shelves.landed(numbers);
+        self.changes += 1;
     }
 
     /// Moves one step back, of a stroke in a hand.
@@ -479,6 +501,8 @@ impl UndoHistory {
         let stays = |(n, _): &(u64, String)| !numbers.contains(n);
         self.done.retain(stays);
         self.undone.retain(stays);
+        self.shelves.drop_these(numbers);
+        self.shelves.take_back(&self.done, &mut self.undone);
         self.changes += 1;
     }
 
@@ -550,6 +574,7 @@ impl UndoHistory {
     pub fn clear(&mut self) {
         self.done.clear();
         self.undone.clear();
+        self.shelves = Shelves::default();
         self.changes += 1;
     }
 }
@@ -1430,7 +1455,7 @@ impl Session {
                     self.history.record(label);
                 }
             }
-            Step::Run { .. } => self.history.touch(),
+            Step::Run { numbers, .. } => self.history.landed(&numbers),
             Step::Undo => {
                 self.history.undo();
             }

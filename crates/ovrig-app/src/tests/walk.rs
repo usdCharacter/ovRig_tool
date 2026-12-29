@@ -380,11 +380,17 @@ impl<'a> Walk<'a> {
             self.app.wait_for_commits().unwrap();
         }
         let none = self.stage();
+        let more = self.app.scene.undo();
+        assert!(more.is_err(), "the stage has a step more: {:#?}", self.log);
         for _ in 0..steps {
             self.app.session.redo();
             self.app.wait_for_commits().unwrap();
         }
-        (none, self.stage())
+        let all = self.stage();
+        let known = self.app.session.history.redo_depth();
+        let more = (0..).take_while(|_| self.app.scene.redo().is_ok()).count();
+        assert_eq!(more, known, "steps to put back: {:#?}", self.log);
+        (none, all)
     }
 }
 
@@ -541,6 +547,28 @@ fn only_one_refused() -> Vec<Act> {
     ]
 }
 
+/// A redo after a refused stroke put back on the stage what the history no
+/// longer had.
+fn redo_after_refused() -> Vec<Act> {
+    vec![
+        Act::Stroke("grab", 60, 0.89, [-17.1, -22.7]),
+        Act::Save,
+        Act::Undo,
+        Act::Refused([-18.7, 23.9]),
+        Act::Redo,
+    ]
+}
+
+/// In the hand it was gone for good.
+fn redo_in_hand_after_refused() -> Vec<Act> {
+    vec![
+        Act::Stroke("grab", 60, 0.89, [-17.1, -22.7]),
+        Act::Undo,
+        Act::Refused([-18.7, 23.9]),
+        Act::Redo,
+    ]
+}
+
 /// Long strokes on two shapes: the two walks once began them at other points.
 #[cfg(feature = "native-scene")]
 fn one_place_for_both() -> Vec<Act> {
@@ -614,6 +642,8 @@ fn strokes_kept_in_the_hand_end_as_if_each_was_written_at_pen_up() {
         ("eraser_on_several", eraser_on_several()),
         ("eraser_after_undo", eraser_after_undo()),
         ("only_one_refused", only_one_refused()),
+        ("redo_after_refused", redo_after_refused()),
+        ("redo_in_hand_after_refused", redo_in_hand_after_refused()),
     ];
     walk_all(&ground, &failed, 300);
 }

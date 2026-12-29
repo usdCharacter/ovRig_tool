@@ -17,6 +17,75 @@ use crate::{Commit, Session, Step, Transaction, WorkspaceId};
 use ovrig_types::{SculptStroke, SculptTarget};
 use std::sync::Arc;
 
+/// A step with a number, later ones with greater.
+pub(crate) trait Numbered {
+    fn number(&self) -> u64;
+}
+
+impl Numbered for (u64, String) {
+    fn number(&self) -> u64 {
+        self.0
+    }
+}
+
+impl Numbered for RunStroke {
+    fn number(&self) -> u64 {
+        self.number
+    }
+}
+
+/// What there was to put back when a stroke was drawn, by the stroke's number.
+/// It is gone with that, unless that and all since it turn out to be refused:
+/// then it is to be put back again.
+#[derive(Clone, Debug)]
+pub(crate) struct Shelves<T>(Vec<(u64, Vec<T>)>);
+
+impl<T> Default for Shelves<T> {
+    fn default() -> Shelves<T> {
+        Shelves(Vec::new())
+    }
+}
+
+impl<T: Numbered> Shelves<T> {
+    /// Stroke `number` takes the place of these. It is the `first` of a run,
+    /// or of all.
+    pub(crate) fn put(&mut self, number: u64, undone: Vec<T>, first: bool) {
+        if first || self.0.is_empty() || !undone.is_empty() {
+            self.0.push((number, undone));
+        }
+    }
+
+    /// Those can not be put back.
+    pub(crate) fn drop_these(&mut self, numbers: &[u64]) {
+        for (_, shelf) in &mut self.0 {
+            shelf.retain(|step| !numbers.contains(&step.number()));
+        }
+    }
+
+    /// The stage has these strokes, and nothing to put back from before them.
+    pub(crate) fn landed(&mut self, numbers: &[u64]) {
+        let last = numbers.iter().max().copied().unwrap_or(0);
+        self.0.retain(|(first, _)| *first > last);
+    }
+
+    /// Has `undone` be what the strokes took the place of that there are no
+    /// more, with none since them.
+    pub(crate) fn take_back(&mut self, done: &[T], undone: &mut Vec<T>) {
+        while let Some((first, _)) = self.0.last() {
+            let since = |steps: &[T]| steps.iter().any(|step| step.number() >= *first);
+            if since(done) || since(undone) {
+                return;
+            }
+            undone.extend(self.0.pop().map(|(_, shelf)| shelf).into_iter().flatten());
+        }
+    }
+
+    fn numbers(&self) -> Vec<u64> {
+        let all = self.0.iter().flat_map(|(_, shelf)| shelf);
+        all.map(T::number).collect()
+    }
+}
+
 /// A stroke in the hand.
 #[derive(Clone, Debug)]
 pub struct RunStroke {
@@ -65,6 +134,8 @@ pub struct Run {
     done: Vec<RunStroke>,
     /// Those taken back, the next to put back last.
     undone: Vec<RunStroke>,
+    /// What its strokes took the place of.
+    shelves: Shelves<RunStroke>,
     /// What the hand has yet to do to the mesh: strokes, each taken back or
     /// put back.
     owed: Vec<(Arc<SculptStroke>, bool)>,
@@ -128,11 +199,14 @@ impl Session {
             at,
             done: Vec::new(),
             undone: Vec::new(),
+            shelves: Shelves::default(),
             owed: Vec::new(),
         });
-        run.undone.clear();
+        let number = self.history.note(label.clone());
+        let undone = std::mem::take(&mut run.undone);
+        run.shelves.put(number, undone, false);
         run.done.push(RunStroke {
-            number: self.history.note(label.clone()),
+            number,
             tried: false,
             label,
             stroke: Arc::new(stroke),
@@ -156,6 +230,7 @@ impl Session {
         let Some(run) = self.run.take() else {
             return false;
         };
+        self.history.part(&run.shelves.numbers());
         if run.done.is_empty() && run.undone.is_empty() {
             return false;
         }
@@ -289,8 +364,10 @@ impl Session {
             });
         } else {
             run.undone.retain(|one| !is(one));
-            self.drop_empty_run();
         }
+        run.shelves.drop_these(&[number]);
+        run.shelves.take_back(&run.done, &mut run.undone);
+        self.drop_empty_run();
         self.history.withdraw(&[number]);
     }
 
@@ -403,6 +480,52 @@ mod tests {
 
     fn session() -> Session {
         Session::new(TimeRange::default())
+    }
+
+    /// What the stage had to put back is there again once every stroke since
+    /// was refused, and gone once one of them landed.
+    #[test]
+    fn a_refused_stroke_takes_no_redo_with_it() {
+        let undone = |session: &Session| -> Vec<String> {
+            let undone = session.history.undone();
+            undone.map(|(_, label)| label.to_string()).collect()
+        };
+        let mut session = session();
+        session.history.record("a");
+        session.history.undo();
+        session.stroke("b".into(), "Smile", stroke(1, 0.1));
+        session.stroke("c".into(), "Smile", stroke(1, 0.1));
+        assert!(undone(&session).is_empty());
+        for left in [1, 0] {
+            let number = session.untried().unwrap().number;
+            session.tried(number, Err("no".into()));
+            assert_eq!(undone(&session).len(), usize::from(left == 0));
+        }
+        assert_eq!(undone(&session), ["a"]);
+        // The same of one that the write says it of, with another in the hand
+        // by then.
+        session.stroke("d".into(), "Smile", stroke(1, 0.1));
+        session.write_run();
+        let commit = session.outbox.pop().unwrap();
+        session.stroke("e".into(), "Smile", stroke(1, 0.1));
+        session.run_refused(&commit.step, commit.transaction, "no");
+        assert!(undone(&session).is_empty(), "e is there");
+        assert!(session.undo_stroke());
+        assert_eq!(undone(&session), ["e"]);
+        session.redo_stroke();
+        let number = session.untried().unwrap().number;
+        session.tried(number, Err("no".into()));
+        assert_eq!(undone(&session), ["a"]);
+        // One that lands is the last of it.
+        session.stroke("f".into(), "Smile", stroke(1, 0.1));
+        session.write_run();
+        let commit = session.outbox.pop().unwrap();
+        session.stroke("g".into(), "Smile", stroke(1, 0.1));
+        session.stepped(commit.step, String::new());
+        let number = session.untried().unwrap().number;
+        session.tried(number, Err("no".into()));
+        assert!(undone(&session).is_empty());
+        assert_eq!(session.history.undo_depth(), 1);
     }
 
     /// A stroke that moves one point by as much along x.
