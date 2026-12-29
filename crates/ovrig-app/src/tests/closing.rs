@@ -993,9 +993,11 @@ mod held_behind_the_question {
         tap_file(&mut app, "answer:0");
         go_until(&mut app, "refused", |app| {
             assert!(!app.may_close(), "late: {late}: it is lost");
-            !app.closing() && !app.session.kept.is_empty()
+            line(app).contains("question=refused")
         });
         assert_eq!(app.session.unwritten(), 1, "late: {late}");
+        tap_file(&mut app, "answer:2");
+        frame(&mut app);
         stays(&mut app);
         over(&dir);
         true

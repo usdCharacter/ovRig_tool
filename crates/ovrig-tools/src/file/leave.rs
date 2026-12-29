@@ -129,7 +129,7 @@ impl File {
         }
         self.way_out.refused &= !ctx.session.kept.is_empty();
         if self.way_out.refused {
-            let question = refused_strokes(&ctx.session.kept, "Discard and close");
+            let question = refused_strokes(&ctx.session.kept, "Close without them");
             return self.show_leave(ctx.session, question);
         }
         left.extend(ctx.session.kept.iter().map(strokes_on));
