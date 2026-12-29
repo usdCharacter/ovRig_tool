@@ -4573,7 +4573,11 @@ mod tests {
         for _ in 0..2 {
             app.frame(app.clock + 0.016, 0.016).unwrap();
         }
-        while app.too_soon(&begins) {
+        let opening = |app: &App| {
+            let studio = app.host.describe("studio");
+            studio.is_some_and(|s| s.contains("state=opening"))
+        };
+        while app.away() || opening(app) || app.too_soon(&begins) {
             assert!(began.elapsed().as_secs() < 10, "it is never ready");
             // The app's clock stands: the hand has not been still for long.
             app.frame(app.clock, 0.0).unwrap();
@@ -4803,6 +4807,8 @@ mod tests {
             assert!(began.elapsed().as_secs() < 10, "{}", said(&app));
             app.frame(app.clock + 0.0001, 0.0001).unwrap();
         }
+        // Made once the pose is written, it is still in the hand.
+        app.session.write_run();
         app.wait_for_commits().unwrap();
         assert_ne!(offsets(&mut app, "ElbowBulge_L"), before);
         app.frame(app.clock + 0.016, 0.016).unwrap();
@@ -6354,13 +6360,20 @@ mod tests {
         });
         let steps = app.session.history.undo_depth();
         let refuses = REFUSES.get().unwrap();
-        let known = |app: &App| app.session.untried().is_none();
         stroke(&mut app, true);
-        go_until(&mut app, "known to be good", known);
+        go_until(&mut app, "known to be good", |app| {
+            let there = app.session.history.undo_depth() == steps + 1;
+            assert!(!there || app.session.live.points.is_some());
+            there && app.session.untried().is_none()
+        });
         let one = drawn(&app);
         refuses.store(true, Ordering::Relaxed);
         stroke(&mut app, true);
-        go_until(&mut app, "told", |app| !app.session.kept.is_empty());
+        go_until(&mut app, "told", |app| {
+            // A stroke in the hand is on the mesh in every frame.
+            assert!(app.session.live.points.is_some());
+            !app.session.kept.is_empty()
+        });
         app.frame(app.clock + 0.016, 0.016).unwrap();
         assert_eq!(drawn(&app), one, "the mesh is without it");
         assert_eq!(app.session.history.undo_depth(), steps + 1);
