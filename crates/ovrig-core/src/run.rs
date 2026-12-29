@@ -153,7 +153,7 @@ impl Run {
     }
 
     fn takes(&self, stroke: &SculptStroke) -> bool {
-        self.target == stroke.target && self.pose == stroke.pose
+        self.target.same(&stroke.target) && self.pose == stroke.pose
     }
 }
 
@@ -311,7 +311,7 @@ impl Session {
     /// What the hand that has `target` is to do to the mesh, oldest first:
     /// strokes, and whether each is taken back or put back.
     pub fn owed(&mut self, target: &SculptTarget) -> Vec<(Arc<SculptStroke>, bool)> {
-        let Some(run) = self.run.as_mut().filter(|run| run.target == *target) else {
+        let Some(run) = self.run.as_mut().filter(|run| run.target.same(target)) else {
             return Vec::new();
         };
         let owed = std::mem::take(&mut run.owed);
@@ -674,6 +674,30 @@ mod tests {
         }
         assert_eq!(done(&session), ["a", "New shape", "c"]);
         assert!(undone(&session).is_empty());
+    }
+
+    /// The default time is no number, and is the same as itself all the same.
+    #[test]
+    fn strokes_on_a_meshs_own_points_are_one_run() {
+        let mut session = session();
+        for _ in 0..2 {
+            let target = SculptTarget::Points {
+                mesh: PathId(1),
+                time: f64::NAN,
+            };
+            let pose = 0;
+            let own = SculptStroke {
+                target,
+                pose,
+                ..stroke(2, 1.0)
+            };
+            session.stroke("a".into(), "Body", own);
+        }
+        session.undo();
+        let target = session.run().unwrap().target().clone();
+        assert_eq!(session.owed(&target).len(), 1);
+        session.write_run();
+        assert_eq!(sent(&session), [(owned(&["a", "a"]), 1)]);
     }
 
     #[test]

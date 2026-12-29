@@ -10,7 +10,7 @@
 //! The brushes are the engine's ([`ovrig_scene::Sculpt`]). What a stroke
 //! moves is held ahead of the stage in [`ovrig_core::LivePoints`], of which
 //! the viewport sends on what moved, and a finished stroke is one
-//! [`Command::Sculpt`] written away from the thread that draws. A mesh a rig
+//! `Command::Sculpt` written away from the thread that draws. A mesh a rig
 //! moves is sculpted where it is seen and written where it is authored.
 
 use super::handed::Copies;
@@ -20,7 +20,7 @@ use super::points::Points;
 use super::seen_now;
 use crate::mesh_in_hand::HandState;
 use crate::ToolContext;
-use ovrig_core::{Command, LivePoints, Session, Transaction};
+use ovrig_core::{LivePoints, Session};
 use ovrig_overlay::studio::strip::weight_said;
 use ovrig_types::math::{self, Vec3};
 use ovrig_types::{
@@ -385,7 +385,8 @@ impl Sculpt {
         } else if self.of.is_none() || stands || at_once {
             let target = self.target(ctx.session);
             let run = ctx.session.run().map(|run| run.target());
-            if run.is_some_and(|run| Some(run) != target.as_ref()) {
+            let same = |run: &SculptTarget| target.as_ref().is_some_and(|its| its.same(run));
+            if run.is_some_and(|run| !same(run)) {
                 ctx.session.write_run();
             }
             self.pen.hand.sync(ctx.scene, ctx.session);
@@ -587,9 +588,9 @@ impl Sculpt {
         }
     }
 
-    /// Ends the stroke, which is one step. One on a shape stays in the hand
-    /// ([`Session::stroke`]), any other goes to the stage. The session goes on
-    /// showing it until the stage does.
+    /// Ends the stroke, which is one step and stays in the hand
+    /// ([`Session::stroke`]). The session goes on showing it until the stage
+    /// does.
     pub fn end(&mut self, session: &mut Session, did: &str) -> Result<Ended> {
         self.lay(session)?;
         if !self.pen.lift() {
@@ -606,12 +607,7 @@ impl Sculpt {
             return Ok(Ended::Same);
         }
         let label = format!("{did} {}", self.called());
-        if self.of.is_some() {
-            session.stroke(label, &self.called(), stroke);
-        } else {
-            let commands = vec![Command::Sculpt(stroke.into())];
-            session.commit(Transaction { label, commands }, false);
-        }
+        session.stroke(label, &self.called(), stroke);
         Ok(Ended::Sent)
     }
 

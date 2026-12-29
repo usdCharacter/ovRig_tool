@@ -70,15 +70,8 @@ pub struct MeshInHand {
     clock: f64,
 }
 
-/// Whether two targets are one. The default time is no number, which is not
-/// equal to itself.
 fn same(a: &SculptTarget, b: &SculptTarget) -> bool {
-    match (a, b) {
-        (SculptTarget::Points { mesh: m, time: t }, SculptTarget::Points { mesh, time }) => {
-            m == mesh && t.to_bits() == time.to_bits()
-        }
-        _ => a == b,
-    }
+    a.same(b)
 }
 
 impl MeshInHand {
@@ -431,6 +424,9 @@ impl MeshInHand {
             true => (&stroke.after, &stroke.before),
             false => (&stroke.before, &stroke.after),
         };
+        // A mesh's own points go by where they are at rest, and what is shown
+        // may be the rig's. They are turned back in order, so they are there.
+        let shown = matches!(stroke.target, SculptTarget::Shape { .. });
         let mesh = self.now()?;
         let now = mesh.values();
         let mut places = Vec::with_capacity(to.len());
@@ -439,7 +435,9 @@ impl MeshInHand {
             for k in 0..3 {
                 let (from, to) = (from[3 * n + k], to[3 * n + k]);
                 places.push(match is.map(|is| is[k]) {
-                    Some(is) if is != from => f64::from(is) + f64::from(to) - f64::from(from),
+                    Some(is) if shown && is != from => {
+                        f64::from(is) + f64::from(to) - f64::from(from)
+                    }
                     _ => f64::from(to),
                 });
             }

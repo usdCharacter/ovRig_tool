@@ -4491,6 +4491,63 @@ ApplyShapeStroke(ovrig_scene &scene, const PendingOp &op,
                                          std::move(found.offsets.offsets)}));
 }
 
+ovrig_status_t
+ApplySculpt(ovrig_scene &scene, const PendingOp &op,
+            const SdfLayerHandle &layer, const SdfPath &spec, Change *out);
+
+// Those on a mesh's own points: each is written over the one before, and the
+// stage is told once.
+ovrig_status_t
+ApplyRunOfPoints(ovrig_scene &scene, const SdfLayerHandle &layer,
+                 const std::vector<PendingOp> &ops, size_t undone,
+                 std::vector<Change> *out)
+{
+    const SdfPath spec =
+        scene.stage->GetEditTarget().MapToSpecPath(ops.front().path);
+    std::vector<Change> changes(ops.size());
+    ovrig_sculpt_result_t whole{};
+    size_t at = 0;
+    const auto unwind = [&](size_t down) {
+        const SdfChangeBlock block;
+        while (at > down) {
+            changes[--at].Undo();
+        }
+    };
+    const auto write = [&](size_t to) {
+        for (; at < to; ++at) {
+            scene.sculptResult = ovrig_sculpt_result_t{};
+            const ovrig_status_t s =
+                ApplySculpt(scene, ops[at], layer, spec, &changes[at]);
+            if (s != OVRIG_OK) {
+                return s;
+            }
+            const ovrig_sculpt_result_t &one = scene.sculptResult;
+            whole.touched = std::max(whole.touched, one.touched);
+            whole.skipped += one.skipped;
+            whole.rebased += one.rebased;
+            whole.max_error = std::max(whole.max_error, one.max_error);
+        }
+        return OVRIG_OK;
+    };
+    // The first by itself: where it makes the attribute's spec, the others
+    // find it only once the stage has been told.
+    ovrig_status_t status = write(1);
+    if (status == OVRIG_OK) {
+        const SdfChangeBlock block;
+        status = write(ops.size());
+    }
+    if (status != OVRIG_OK) {
+        const std::string message = tLastError;
+        scene.runRefused = int64_t(at);
+        unwind(0);
+        return Fail(status, message);
+    }
+    unwind(ops.size() - undone);
+    scene.sculptResult = whole;
+    *out = std::move(changes);
+    return OVRIG_OK;
+}
+
 // The strokes of a run, each as the change it makes to the one before, with
 // none of them written yet. They are worked out over a private stage, or
 // where there can be none on the stage itself; `write` then writes those that
@@ -4502,6 +4559,9 @@ ApplyRun(ovrig_scene &scene, const std::vector<PendingOp> &ops, size_t undone,
     const SdfLayerHandle layer = scene.stage->GetEditTarget().GetLayer();
     if (!layer) {
         return Fail(OVRIG_ERROR, "edit: no edit target layer");
+    }
+    if (ops.front().sculpt != OVRIG_SCULPT_SHAPE) {
+        return ApplyRunOfPoints(scene, layer, ops, undone, out);
     }
     std::shared_ptr<ovrig::PosedSample> sample;
     if (const ovrig_status_t s = StandForStroke(scene, ops.front(), &sample)) {
@@ -11397,12 +11457,17 @@ try {
     }
     const PendingOp &first = edit->ops.front();
     for (const PendingOp &op : edit->ops) {
-        if (op.kind != PendingOp::Sculpt || op.sculpt != OVRIG_SCULPT_SHAPE ||
-            op.path != first.path || op.targets != first.targets ||
+        const bool sameTime =
+            op.time == first.time ||
+            (std::isnan(op.time) && std::isnan(first.time));
+        if (op.kind != PendingOp::Sculpt || op.sculpt != first.sculpt ||
+            (op.sculpt != OVRIG_SCULPT_SHAPE &&
+             op.sculpt != OVRIG_SCULPT_POINTS) ||
+            !sameTime || op.path != first.path || op.targets != first.targets ||
             op.pose != first.pose || op.pointCount != first.pointCount ||
             !op.many.empty()) {
             return Fail(OVRIG_INVALID_ARGUMENT,
-                        "ovrig_edit_run: not strokes on one shape in one pose");
+                        "ovrig_edit_run: not strokes on one thing in one pose");
         }
     }
     for (uint32_t i = 0; i < count; ++i) {

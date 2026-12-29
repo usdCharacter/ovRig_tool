@@ -614,6 +614,7 @@ fn a_stroke_stays_in_front_of_a_pose_from_before_it() {
     assert!(r.begin(PEN));
     r.drag(PEN, Vec2::new(740.0, 400.0));
     r.end(PEN);
+    r.session.write_run();
     land_behind(&mut r);
     assert!(r.scene.compiling() && shown(&r).is_some());
     r.draw();

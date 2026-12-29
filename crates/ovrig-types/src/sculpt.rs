@@ -45,6 +45,19 @@ pub enum SculptTarget {
     },
 }
 
+impl SculptTarget {
+    /// Whether two are one. The default time is no number, which is not equal
+    /// to itself.
+    pub fn same(&self, other: &SculptTarget) -> bool {
+        match (self, other) {
+            (SculptTarget::Points { mesh: m, time: t }, SculptTarget::Points { mesh, time }) => {
+                m == mesh && t.to_bits() == time.to_bits()
+            }
+            _ => self == other,
+        }
+    }
+}
+
 /// What a mesh in hand is (`ovrig_sculpt_info_t`).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct SculptInfo {

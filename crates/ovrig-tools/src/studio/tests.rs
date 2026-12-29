@@ -874,8 +874,20 @@ fn a_mesh_is_sculpted_ahead_of_the_stage_and_lands_as_one_step() {
         assert_ne!(shown(&r).unwrap(), before, "it goes with the hand");
         assert!(r.says("stroke=yes"));
         assert_eq!(r.scene.authored(), authored, "nothing is written yet");
+        let drawn = shown(&r).unwrap();
         r.end(device);
-        assert_eq!(r.session.outbox.len(), 1);
+        r.frame();
+        r.frame();
+        assert!(r.session.outbox.is_empty() && r.scene.authored() == authored);
+        assert_eq!(shown(&r).unwrap(), drawn, "and stays in the hand");
+        // An undo and a redo move it there.
+        r.session.undo();
+        r.frame();
+        assert_eq!(shown(&r).unwrap(), before);
+        r.session.redo();
+        r.frame();
+        assert_eq!(shown(&r).unwrap(), drawn);
+        r.session.write_run();
         assert!(shown(&r).is_some(), "and stands until the stage has it");
         r.frame();
         r.frame();
@@ -1338,7 +1350,7 @@ fn a_finger_gives_way_to_the_pen_and_its_stroke_is_put_back() {
     assert_eq!(r.tool.strokes(), Some(PEN));
     r.drag(PEN, Vec2::new(740.0, 400.0));
     r.end(PEN);
-    assert_eq!(r.session.outbox.len(), 1);
+    assert_eq!(r.session.unwritten(), 1);
     assert_eq!(r.tool.strokes(), None);
 }
 

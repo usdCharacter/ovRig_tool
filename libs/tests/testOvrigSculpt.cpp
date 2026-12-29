@@ -1477,18 +1477,20 @@ LayerText(ovrig_scene_t *scene, std::string file)
 }
 
 // Strokes made one after the other with nothing written land as one change
-// and an undo step each.
+// and an undo step each: on a shape, or on the points the rig moves.
 void
-CheckRun(const std::string &file)
+CheckRun(const std::string &file, bool shape)
 {
     ovrig_scene_t *scene = Open(file);
     if (!scene) {
         Check(false, "the strip opens for a run");
         return;
     }
+    const ovrig_path_id_t strip = Id(scene, "/Asset/Strip");
     const ovrig_sculpt_desc_t desc =
-        Target(OVRIG_SCULPT_SHAPE, Id(scene, "/Asset/Strip"),
-               Id(scene, "/Asset/Rig/Shapes/Bend/Full"));
+        shape ? Target(OVRIG_SCULPT_SHAPE, strip,
+                       Id(scene, "/Asset/Rig/Shapes/Bend/Full"))
+              : Target(OVRIG_SCULPT_POINTS, strip);
     ovrig_sculpt_t *sculpt = Ready(scene, desc);
     const std::string untouched = LayerText(scene, file);
     const ovrig_brush_t inflate = Brush(OVRIG_BRUSH_INFLATE, 0.8f);
@@ -1504,7 +1506,8 @@ CheckRun(const std::string &file)
     uint32_t changed = 0, refused = 9;
     const auto shows = [&](size_t state) {
         ovrig_scene_sculpt_sync(scene, sculpt, &changed);
-        return Apart(Values(sculpt), states[state]) < 1e-3;
+        // The points are carried to rest and back, one stroke like many.
+        return Apart(Values(sculpt), states[state]) < (shape ? 1e-3 : 2e-3);
     };
     // One that is no stroke at all, in the middle, keeps all of them out.
     std::vector<KeptStroke> bad = strokes;
@@ -1527,10 +1530,12 @@ CheckRun(const std::string &file)
         ovrig_trial_close(trial);
         return found == OVRIG_OK;
     };
-    Check(tried(strokes[0], 0) && tried(strokes[2], 2) &&
+    Check(shape || !tried(strokes[0], 0), "points have nothing to be asked");
+    Check(!shape ||
+          (tried(strokes[0], 0) && tried(strokes[2], 2) &&
               tried(strokes[1], 1) && !tried(bad[1], 1) &&
               tried(strokes[1], 1) && tried(strokes[2], 2) &&
-              LayerText(scene, file) == untouched,
+              LayerText(scene, file) == untouched),
           "a stroke is known to go or not to before it is written");
 
     // Three of four; the last had been taken back in hand.
@@ -2948,7 +2953,8 @@ main(int argc, char **argv)
     const std::string strip = (folder / "strip.usda").u8string();
     std::ofstream(strip, std::ios::binary) << ShapeRig(41, 11);
     CheckShapes(strip);
-    CheckRun(strip);
+    CheckRun(strip, true);
+    CheckRun(strip, false);
     std::ofstream(folder / "half.usda", std::ios::binary)
         << "#usda 1.0\nover \"Asset\"\n{\nover \"Rig\"\n{\nover "
            "\"Shapes\"\n{\nover \"Bump\"\n{\n    float inputs:weight = "
