@@ -2683,6 +2683,15 @@ impl Scene for NativeScene {
         }
     }
 
+    fn warm_cost(&self) -> f64 {
+        let mut ms = 0.0;
+        // SAFETY: ms outlives the call. Refused, it leaves that at nothing.
+        unsafe {
+            sys::ovrig_scene_warm_cost(self.raw, &mut ms);
+        }
+        ms
+    }
+
     fn control_frame(&self, mover: PathId) -> Result<ControlFrame> {
         let mut frame = sys::ovrig_control_frame_t::default();
         // SAFETY: frame outlives the call.

@@ -560,6 +560,10 @@ questions! {
     fn prepare_warm(&mut self) {
         self.scene.prepare_warm();
     }
+
+    fn warm_cost(&self) -> f64 {
+        self.scene.warm_cost()
+    }
     fn layer_text(&mut self, layer: &str, locate: Option<&str>) -> Result<LayerText> {
         self.scene.layer_text(layer, locate)
     }

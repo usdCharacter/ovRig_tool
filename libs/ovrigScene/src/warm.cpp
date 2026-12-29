@@ -42,6 +42,9 @@ constexpr int kQuiet = 8;
 // jump) end it.
 constexpr long long kStride = 4;
 constexpr int kStill = 30;
+// Milliseconds to prepare a rig for one input its program reads, until it has
+// taken less.
+constexpr double kInputCost = 0.05;
 const std::vector<rigExec::RigExecValueOverride> kNone;
 
 // What a worker is handed and hands back. The side holding the pointer owns
@@ -208,6 +211,19 @@ struct Warmer::Impl {
     uint64_t epoch = 1;
     rigExec::RigExecCancellationSource cancel;
     std::vector<Frozen> frozen;
+    // Per rig, what preparing it takes: so far, and for each input its
+    // program reads, to freeze that and to follow an edit that leaves it.
+    struct Cost {
+        bool follows = false;
+        double spent = 0.0;
+        double frozen = kInputCost;
+        double followed = kInputCost;
+        double &Each()
+        {
+            return follows ? followed : frozen;
+        }
+    };
+    std::vector<Cost> costs;
     // Per whole time, a frame per rig; null where there is none yet.
     std::map<long long, std::vector<rigExec::RigExecSharedFrame>> kept;
     std::set<std::pair<long long, size_t>> pending;
@@ -272,6 +288,22 @@ struct Warmer::Impl {
         return entry.tried && entry.program == evaluator.GetBakedProgram() &&
                entry.compiledRig == evaluator.GetCompiledRigSignature() &&
                entry.serial == evaluator.GetStageEditSerial();
+    }
+
+    // Whether the rig's snapshot is of its program, if of another stage.
+    static bool Follows(const Frozen &entry,
+                        const rigExec::RigExecRigEvaluator &evaluator)
+    {
+        return entry.tried && entry.snapshot &&
+               entry.program == evaluator.GetBakedProgram() &&
+               entry.compiledRig == evaluator.GetCompiledRigSignature();
+    }
+
+    static size_t Inputs(const rigExec::RigExecRigEvaluator &evaluator)
+    {
+        const rigExec::RigExecBakedProgram *program =
+            evaluator.GetBakedProgram();
+        return program ? program->GetBoundInputCount() : 0;
     }
 
     // The rig's snapshot as the stage now stands. A stage change that
@@ -501,7 +533,12 @@ Warmer::Prepare(const std::vector<rigExec::RigExecRigEvaluator *> &rigs,
         if (stands && (entry.sampled || !entry.snapshot)) {
             continue;
         }
+        impl.costs.resize(rigs.size());
+        Impl::Cost &cost = impl.costs[rig];
+        const auto began = std::chrono::steady_clock::now();
         if (!stands) {
+            cost.spent = 0.0;
+            cost.follows = Impl::Follows(entry, *rigs[rig]);
             impl.Freeze(rig, *rigs[rig]);
         } else {
             // The first sample binds what the next ones reuse. The frame it
@@ -509,9 +546,40 @@ Warmer::Prepare(const std::vector<rigExec::RigExecRigEvaluator *> &rigs,
             impl.Sample(rig, std::llround(time), *rigs[rig], entry);
             entry.sampled = true;
         }
+        cost.spent += std::chrono::duration<double, std::milli>(
+                          std::chrono::steady_clock::now() - began)
+                          .count();
+        if (entry.sampled) {
+            // The best of them: one that a busy machine held up says nothing
+            // of the next.
+            const size_t inputs = std::max<size_t>(Impl::Inputs(*rigs[rig]), 1);
+            cost.Each() = std::min(cost.Each(), cost.spent / double(inputs));
+        }
         impl.due = true;
         return;
     }
+}
+
+double
+Warmer::PrepareCost(
+    const std::vector<rigExec::RigExecRigEvaluator *> &rigs) const
+{
+    double total = 0.0;
+    for (size_t rig = 0; rig < rigs.size(); ++rig) {
+        Impl::Cost cost;
+        if (rig < _impl->costs.size()) {
+            cost = _impl->costs[rig];
+        }
+        if (rig < _impl->frozen.size()) {
+            const Frozen &entry = _impl->frozen[rig];
+            if (Impl::Stands(entry, *rigs[rig])) {
+                continue;
+            }
+            cost.follows = Impl::Follows(entry, *rigs[rig]);
+        }
+        total += cost.Each() * double(Impl::Inputs(*rigs[rig]));
+    }
+    return total;
 }
 
 void

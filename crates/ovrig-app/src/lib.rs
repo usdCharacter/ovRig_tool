@@ -297,6 +297,10 @@ const WARM_BUDGET_MS: f64 = 2.0;
 /// work out, and one sample is several milliseconds that cannot be cut short.
 const WARM_ROOM_MS: f64 = 6.0;
 
+/// Preparing the rigs for those workers in less than this, in milliseconds,
+/// is not felt: a press that comes meanwhile is answered in the next frame.
+const WARM_UNFELT_MS: f64 = 16.0;
+
 /// How long the pointer and the keys have to be still before the scene is
 /// taken away for work nobody asked for, in seconds.
 const STILL_SECONDS: f64 = 0.5;
@@ -661,15 +665,16 @@ impl App {
     /// The scene is away for that as long as for an edit, so it is left until
     /// the hand has been still a while and has no brush, whose every stroke
     /// makes it due again. Copying a character's program takes seconds, so
-    /// nothing is copied while it plays, which would stand still for that and
-    /// evaluates its frames here instead; nor where rigs are worked on, where
-    /// each edit makes another program and the next press would wait.
+    /// one that long is not copied while it plays, which would stand still
+    /// for that and evaluates its frames here instead; nor where rigs are
+    /// worked on, where each edit makes another program and the next press
+    /// would wait.
     fn warms(&self) -> bool {
         self.scene.warm_due()
             && !self.recognizer.pressed()
-            && !self.session.playing
             && self.is_still()
-            && !self.session.workspace.starts_with("rig.")
+            && (!self.session.playing && !self.session.workspace.starts_with("rig.")
+                || self.scene.warm_cost() < WARM_UNFELT_MS)
             && self.host.brushes(&self.session).is_none()
     }
 
@@ -2904,14 +2909,15 @@ mod tests {
 
     #[test]
     fn the_rigs_are_prepared_for_warming_elsewhere_and_once_the_hand_is_still() {
-        let unprepared = || {
+        let unprepared = |cost| {
             let mut app = null_app("animate");
             let mut scene = NullScene::new();
             scene.unprepared = true;
+            scene.warm_cost = cost;
             app.scene = Box::new(scene);
             app
         };
-        let mut app = unprepared();
+        let mut app = unprepared(2000.0);
         // A press that has yet to become a drag, then a hand just gone.
         mouse(&mut app, PointerPhase::Down, (600.0, 200.0), false);
         app.frame(1.0, 1.0 / 60.0).unwrap();
@@ -2926,14 +2932,18 @@ mod tests {
         assert!(!app.scene.warm_due());
         app.frame(4.0, 1.0 / 60.0).unwrap();
         assert!(!app.busy(), "and once is enough");
-        // Playback would stand still for it, and rigs are edited.
+        // Playback would stand still for it, and rigs are edited: only one
+        // that takes no time is prepared there.
         for (workspace, playing) in [("animate", true), ("rig.rig", false)] {
-            let mut app = unprepared();
-            app.session.workspace = workspace;
-            app.session.playing = playing;
-            for t in [4.0, 6.0, 8.0] {
-                app.frame(t, 1.0 / 60.0).unwrap();
-                assert!(!app.busy() && app.scene.warm_due(), "{workspace}");
+            for (cost, waits) in [(WARM_UNFELT_MS, true), (WARM_UNFELT_MS / 2.0, false)] {
+                let mut app = unprepared(cost);
+                app.session.workspace = workspace;
+                app.session.playing = playing;
+                for t in [4.0, 6.0, 8.0] {
+                    app.frame(t, 1.0 / 60.0).unwrap();
+                    app.wait_for_commits().unwrap();
+                }
+                assert_eq!(app.scene.warm_due(), waits, "{workspace}: {cost} ms");
             }
         }
     }

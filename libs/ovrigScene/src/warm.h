@@ -61,6 +61,11 @@ public:
     void Prepare(const std::vector<rigExec::RigExecRigEvaluator *> &rigs,
                  double time);
 
+    // About how long the steps still to take will last together, in
+    // milliseconds: by the size of the rigs' programs and what it has taken.
+    double
+    PrepareCost(const std::vector<rigExec::RigExecRigEvaluator *> &rigs) const;
+
     // The frame kept for one rig at a whole time, or null.
     rigExec::RigExecSharedFrame Find(long long frame, size_t rig) const;
 

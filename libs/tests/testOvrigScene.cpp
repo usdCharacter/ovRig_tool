@@ -1757,7 +1757,15 @@ CheckWarming(const char *layer)
     }
     Check(due() && warmed == 0 && ready() == 1,
           "nothing warms until the rigs are prepared, and that is said");
+    const auto cost = [&] {
+        double ms = -1.0;
+        ovrig_scene_warm_cost(scene, &ms);
+        return ms;
+    };
+    const double guessed = cost();
+    Check(guessed > 0.0, "and about how long that takes");
     warm();
+    Check(cost() == 0.0, "prepared, they take no more");
     Check(ready() == count && warmed >= count - 1,
           "the workers warm every other frame");
     const uint64_t delivered = warmed;
@@ -1781,6 +1789,8 @@ CheckWarming(const char *layer)
               std::count(states.begin(), states.end(), OVRIG_FRAME_STALE) >= 1,
           "the edit leaves no frame ready");
     const ShownFrame editedMid = Shown(scene, mid);
+    Check(cost() > 0.0 && cost() <= guessed,
+          "an edit has them prepared again, for no more than was thought");
     warm();
     Check(ready() == count && warmed > delivered, "and they warm again");
     const ShownFrame editedNext = Shown(scene, mid + 1.0);

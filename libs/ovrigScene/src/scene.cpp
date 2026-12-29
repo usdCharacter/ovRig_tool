@@ -7317,6 +7317,17 @@ try {
 OVRIG_GUARD
 
 ovrig_status_t
+ovrig_scene_warm_cost(ovrig_scene_t *scene, double *out_ms)
+try {
+    if (!scene || !out_ms) {
+        return Fail(OVRIG_INVALID_ARGUMENT, "ovrig_scene_warm_cost: null");
+    }
+    *out_ms = scene->warmer.PrepareCost(Evaluators(scene));
+    return OVRIG_OK;
+}
+OVRIG_GUARD
+
+ovrig_status_t
 ovrig_scene_evaluate_later(ovrig_scene_t *scene)
 try {
     if (!scene) {

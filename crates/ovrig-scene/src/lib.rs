@@ -258,6 +258,11 @@ pub trait Scene {
     /// half a second, so it is not for the thread that draws.
     fn prepare_warm(&mut self) {}
 
+    /// About how long that will take in all, in milliseconds.
+    fn warm_cost(&self) -> f64 {
+        0.0
+    }
+
     /// A control's frame and channel values at the current time, for the
     /// gizmo. Previews set with [`Scene::set_overrides`] are included.
     fn control_frame(&self, mover: PathId) -> Result<ControlFrame> {
@@ -1592,6 +1597,8 @@ pub struct NullScene {
     /// Whether [`Scene::warm_due`]: a test says so, and
     /// [`Scene::prepare_warm`] is what ends it.
     pub unprepared: bool,
+    /// [`Scene::warm_cost`], as a test has it.
+    pub warm_cost: f64,
     /// Has edits compile until a test says it is done, and what then keeps
     /// the rig from evaluating with the last of them.
     pub compiles: Option<Arc<AtomicBool>>,
@@ -2061,6 +2068,7 @@ impl NullScene {
             overrides: HashMap::new(),
             curve_previews: Vec::new(),
             unprepared: false,
+            warm_cost: 0.0,
             compiles: None,
             breaks: None,
             compiling: false,
@@ -3578,6 +3586,10 @@ impl Scene for NullScene {
 
     fn prepare_warm(&mut self) {
         self.unprepared = false;
+    }
+
+    fn warm_cost(&self) -> f64 {
+        self.warm_cost
     }
 
     fn evaluate_later(&mut self) {

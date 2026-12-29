@@ -172,6 +172,10 @@ OVRIG_API ovrig_status_t ovrig_scene_warm_due(ovrig_scene_t *scene,
  * is new, so call it where nobody waits: the scene may be handed to another
  * thread for it. */
 OVRIG_API ovrig_status_t ovrig_scene_prepare_warm(ovrig_scene_t *scene);
+/* About how many milliseconds readying the rigs will take, by the size of
+ * their programs and what it has taken so far. */
+OVRIG_API ovrig_status_t ovrig_scene_warm_cost(ovrig_scene_t *scene,
+                                               double *out_ms);
 
 /* Edits of what a rig is compiled from, without anybody waiting for the
  * compile, which takes seconds on a character. From ovrig_scene_evaluate_later

@@ -2173,9 +2173,11 @@ it. Eight calls after the last change `ovrig_scene_warm_due` says it is due,
 and the app has `ovrig_scene_prepare_warm` do it on a thread of its own, a
 step at a time, for as long as no hand wants the scene
 ([Commits](#commits)). It does so once the hand has been still for a while,
-never while the scene plays, which would stand still for it, and never in a
-rigging workspace, where each edit makes another program. Until it is done a
-frame is evaluated when it is shown, and kept.
+not while the scene plays, which would stand still for it, and not in a
+rigging workspace, where each edit makes another program. A rig that takes
+under 16 ms by `ovrig_scene_warm_cost` (its program's size times what an input
+has cost so far) is prepared there too, as nobody feels that. Until it is done
+a frame is evaluated when it is shown, and kept.
 
 `OVRIG_WARM_WORKERS` (0 to 4; by default a quarter of the cores, at least
 one) and `OVRIG_WARM_CACHE_MB` (1024 by default; the frames farthest from
