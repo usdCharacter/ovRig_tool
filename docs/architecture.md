@@ -1219,7 +1219,9 @@ falls short with them, so usdRig turns the controls until the pose is
 reached (`RigExecReachPose`) and the answer has the weight it got to. That is
 worked out once for a pose, away from the thread that draws when
 `Switch::FindPose` asks for it, together with the weight along the way
-(`Scene::pose_weights`).
+(`Scene::pose_weights`). It outlasts edits of shapes and holds on them, as no
+pose goes by a shape, but where something else reads one's weight or a pose
+lies below their mover (`Scene::pose_known`).
 
 A stroke is laid once a frame. The weights tool lays for about 8 ms of it
 (`MeshInHand::lay_some`) and leaves the samples a wide brush on a dense mesh
@@ -1735,7 +1737,8 @@ A shape is sculpted in the pose shown, and a stroke goes into its sample at
 the weight it has or the next above. How it stands in the pose takes the
 engine seconds to find the first time; strokes are drawn meanwhile and land
 once it is found. A shape on by less than 0.05 refuses and offers to be held
-on or to go to its pose. `road.rs` is the way there: `Switch::FindPose` has
+on or to go to its pose. Holding a combination on turns off what works its
+weight out for as long, or the shapes it is of would hold it down. `road.rs` is the way there: `Switch::FindPose` has
 it found off the drawing thread, the scrubber and Go to pose preview it, and
 where it ends is one step: a key at the current time on a control that is
 keyed, as an edit by hand is, and its value at every time on any other. A
