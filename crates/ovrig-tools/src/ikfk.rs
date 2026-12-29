@@ -239,6 +239,12 @@ pub const PRESENTED: f64 = 1e-9;
 /// A limb at a blend, and one whose both halves were picked (the first
 /// decides), is left as it is. Returns each limb switched with whether it
 /// went to IK.
+///
+/// The switch goes the way of every edit: the scene takes it away from the
+/// thread that draws, which keeps the picture it has until the limb's new
+/// pose is back. The rig can take long over the first values a layer gives
+/// a limb's avars, and the hand that follows the pick is held for it as it
+/// is for any edit on its way.
 pub fn present(
     scene: &mut dyn Scene,
     session: &mut Session,
@@ -268,14 +274,7 @@ pub fn present(
             wanted.push(limb.clone());
         }
     }
-    // The hand that picked the control is about to move it, so the limb has
-    // to be its already: this one edit is made here and now.
-    let Some((done, transaction)) = switched(scene, session, &wanted)? else {
-        return Ok(Vec::new());
-    };
-    scene.apply(&transaction)?;
-    session.history.record(transaction.label);
-    Ok(done)
+    switch_limbs(scene, session, &wanted)
 }
 
 /// The tool. The marking menu sees only the session, so each draw reads
@@ -612,6 +611,9 @@ mod tests {
         // An FK control: the arm goes to FK, as one undo step of its own.
         let done = present(&mut scene, &mut session, &[fk]).unwrap();
         assert_eq!(done, vec![(limb.clone(), false)]);
+        // It is on its way as any edit is, not made on the spot.
+        assert!(is_ik(&scene, &limb) && session.unsettled());
+        ovrig_scene::land_here(&mut scene, &mut session).unwrap();
         assert!(!is_ik(&scene, &limb));
         assert_eq!(session.history.undo_depth(), 1);
         // Again: it is already there.
@@ -621,6 +623,7 @@ mod tests {
         // Both halves picked: the first decides, and the limb switches once.
         let done = present(&mut scene, &mut session, &[hand, fk]).unwrap();
         assert_eq!(done, vec![(limb.clone(), true)]);
+        ovrig_scene::land_here(&mut scene, &mut session).unwrap();
         assert!(is_ik(&scene, &limb));
         assert_eq!(session.history.undo(), Some("Switch ik to IK"));
         scene.undo().unwrap();
