@@ -1187,9 +1187,11 @@ struct ovrig_scene : public TfWeakBase {
     // Those asked about since the last edit that can change them.
     std::map<SdfPath, PoseWay> poseWays;
     bool poseWaysStale = false;
-    // Whether no pose goes by what is below a mover of shapes, and that it is
-    // to be looked at again: something else was wired since.
-    bool shapesApart = false, shapesApartStale = true;
+    // Whether no pose goes by what is below a mover of shapes, what outside
+    // of them reads there, and what is to be read again for it.
+    bool shapesApart = false;
+    std::set<SdfPath> shapeReaders;
+    SdfPathVector shapeReadsDue{SdfPath::AbsoluteRootPath()};
     // ovrig_scene_pose_goal's answer: what it points into.
     std::vector<ovrig_control_value_t> goalValues;
     std::vector<ovrig_refused_control_t> goalRefused;
@@ -1558,6 +1560,36 @@ struct ovrig_scene : public TfWeakBase {
                            rigExec::SchemaType::RigExecBlendShapeMover;
     }
 
+    // Whether a change is of shapes and what combines them alone, as the index
+    // has it from before and as the stage has it now.
+    bool EditsShapes(const SdfPath &path) const
+    {
+        static const TfToken kMoves("rigExec:moves");
+        if (TurnsShapes(path) || index.BelowShapes(path)) {
+            return true;
+        }
+        if (path.IsPropertyPath()) {
+            return path.GetNameToken() != kMoves && index.OfShapes(path);
+        }
+        const bool was = index.Has(path);
+        if (was && !index.OfShapes(path)) {
+            return false;
+        }
+        const UsdPrim prim = stage->GetPrimAtPath(path);
+        const UsdRelationship moves =
+            prim ? prim.GetRelationship(kMoves) : UsdRelationship();
+        SdfPathVector targets;
+        if (moves) {
+            moves.GetTargets(&targets);
+        }
+        return targets.empty()
+                   ? was && !prim
+                   : std::all_of(targets.begin(), targets.end(),
+                                 [&](const SdfPath &target) {
+                                     return index.BelowShapes(target);
+                                 });
+    }
+
     void OnObjectsChanged(const UsdNotice::ObjectsChanged &notice,
                           const UsdStageWeakPtr &)
     {
@@ -1583,10 +1615,11 @@ struct ovrig_scene : public TfWeakBase {
             if (empty(path)) {
                 return;
             }
-            const bool shape = TurnsShapes(path) || index.BelowShapes(path);
+            const bool shape = EditsShapes(path);
             poseWaysStale = poseWaysStale || !shape || !shapesApart;
-            shapesApartStale =
-                shapesApartStale || (!shape && !numbers(path) && !poses(path));
+            if (!shape && !numbers(path) && !poses(path)) {
+                shapeReadsDue.push_back(path);
+            }
         };
         std::for_each(resynced.begin(), resynced.end(), ways);
         std::for_each(changed.begin(), changed.end(), ways);
@@ -3515,29 +3548,27 @@ FrameWith(const ovrig_scene &scene, const Rig &rig,
 
 // Whether nothing but shapes, their movers and what combines them reads what is
 // below such a mover: a control or a constraint may read a shape's weight, and
-// a pose can lie there.
+// a pose can lie there. All of the stage is read for it once, and then what an
+// edit changed.
 bool
 ShapesApart(ovrig_scene &scene)
 {
+    if (scene.shapeReadsDue.empty()) {
+        return scene.shapesApart;
+    }
     const auto &rows = scene.index.Rows(scene.stage);
     const auto theirs = [&](const SdfPath &path) {
         return scene.index.OfShapes(path);
     };
-    const SdfPathVector &poses = scene.poses.Interpolators(scene.stage);
-    if (std::any_of(poses.begin(), poses.end(), theirs)) {
-        return false;
-    }
+    const auto moves = [&](const SdfPath &path) {
+        const auto row = rows.find(path);
+        return row != rows.end() &&
+               (row->second.part & ovrig::StageIndex::BlendShapes);
+    };
+    std::set<SdfPath> &readers = scene.shapeReaders;
     SdfPathVector read;
-    UsdPrimRange range = scene.stage->Traverse();
-    for (auto it = range.begin(); it != range.end(); ++it) {
-        const auto row = rows.find(it->GetPath());
-        if ((row != rows.end() &&
-             (row->second.part & ovrig::StageIndex::BlendShapes)) ||
-            theirs(it->GetPath())) {
-            it.PruneChildren();
-            continue;
-        }
-        for (const UsdProperty &property : it->GetAuthoredProperties()) {
+    const auto look = [&](const UsdPrim &prim) {
+        for (const UsdProperty &property : prim.GetAuthoredProperties()) {
             read.clear();
             if (const UsdRelationship rel = property.As<UsdRelationship>()) {
                 rel.GetTargets(&read);
@@ -3545,11 +3576,59 @@ ShapesApart(ovrig_scene &scene)
                 attr.GetConnections(&read);
             }
             if (std::any_of(read.begin(), read.end(), theirs)) {
-                return false;
+                readers.insert(prim.GetPath());
+                return;
             }
         }
+    };
+    const auto walk = [&](const SdfPath &from) {
+        auto known = readers.lower_bound(from);
+        while (known != readers.end() && known->HasPrefix(from)) {
+            known = readers.erase(known);
+        }
+        const UsdPrim root = scene.stage->GetPrimAtPath(from);
+        if (!root) {
+            return;
+        }
+        UsdPrimRange range(root);
+        for (auto it = range.begin(); it != range.end(); ++it) {
+            if (moves(it->GetPath()) || theirs(it->GetPath())) {
+                it.PruneChildren();
+            } else {
+                look(*it);
+            }
+        }
+    };
+    // Something can have named what a new mover of shapes brings.
+    SdfPathVector due = std::move(scene.shapeReadsDue);
+    scene.shapeReadsDue.clear();
+    if (std::any_of(due.begin(), due.end(), [&](const SdfPath &path) {
+            auto row = rows.lower_bound(path);
+            for (; row != rows.end() && row->first.HasPrefix(path); ++row) {
+                if (row->second.part & ovrig::StageIndex::BlendShapes) {
+                    return true;
+                }
+            }
+            return false;
+        })) {
+        due = {SdfPath::AbsoluteRootPath()};
     }
-    return true;
+    SdfPath::RemoveDescendentPaths(&due);
+    for (const SdfPath &path : due) {
+        // One of a mover can say whose its inputs are.
+        const SdfPath of = path.GetPrimPath();
+        const UsdPrim prim = scene.stage->GetPrimAtPath(of);
+        const auto row = rows.find(of);
+        if (!path.IsPropertyPath() ||
+            (row != rows.end() &&
+             (row->second.part & ovrig::StageIndex::Mover))) {
+            walk(of);
+        } else if (readers.erase(of), prim && !theirs(of)) {
+            look(prim);
+        }
+    }
+    const SdfPathVector &poses = scene.poses.Interpolators(scene.stage);
+    return readers.empty() && std::none_of(poses.begin(), poses.end(), theirs);
 }
 
 // Whether a pose found with what `a` holds is found with what `b` does: with
@@ -3650,10 +3729,7 @@ FindPoseWay(ovrig_scene &scene, const SdfPath &pose,
             way.givenWeight = reach.givenWeight;
             way.at = std::move(at);
             scene.poseWays[pose] = std::move(way);
-            if (scene.shapesApartStale) {
-                scene.shapesApart = ShapesApart(scene);
-                scene.shapesApartStale = false;
-            }
+            scene.shapesApart = ShapesApart(scene);
         }
     } catch (const std::exception &error) {
         scene.poseWays.erase(pose);

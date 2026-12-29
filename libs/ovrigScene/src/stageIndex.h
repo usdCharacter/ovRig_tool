@@ -47,6 +47,11 @@ public:
     // Whether a path is below a mover of blend shapes, where its shapes and
     // their samples are. False while nothing was listed yet.
     bool BelowShapes(const SdfPath &path) const;
+    // Whether it lists the prim, as it was read last.
+    bool Has(const SdfPath &prim) const
+    {
+        return _rows.count(prim) != 0;
+    }
     // Whether it is there, or is or is below what moves only that: the weight
     // of a combination, which reads shapes for another.
     bool OfShapes(const SdfPath &path) const;

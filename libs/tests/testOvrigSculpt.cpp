@@ -1753,6 +1753,12 @@ CheckShapeEdits(const std::string &file)
     Check(known(), "it is once both are");
     ovrig_scene_undo(scene);
     Check(Shapes(scene).size() == 3 && known(), "a copy taken back");
+    ovrig_scene_undo(scene);
+    Check(Shapes(scene)[2].combined_count == 0 && known(),
+          "a combination taken apart");
+    ovrig_scene_redo(scene);
+    Check(Shapes(scene)[2].combined_count == 2 && known(),
+          "and put together again");
     ovrig_scene_redo(scene);
     Check(Shapes(scene).size() == 4 && known(), "and made again");
     const ovrig_path_id_t copyWeight =
