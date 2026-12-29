@@ -411,7 +411,9 @@ list, and the answers that take long and that an open panel will ask for
 again). An edit of nothing but the numbers a mover has for each point of a mesh
 (joint weights, a painted weight, a shape's offsets) leaves the lists and those
 answers as they were read: `ovrig_scene_layout_stamp` says whether an edit was
-more than that, or a rig was compiled again. `App::frame` asks the thread whether it is finished and takes the scene
+more than that, or a rig was compiled again. An edit of nothing but avar values
+reads no list of prims again, and one that turns shapes on or off only puts the
+shape list it has in its new order. `App::frame` asks the thread whether it is finished and takes the scene
 back when it is, records the undo steps that landed and logs the ones refused.
 Nothing waits: there is no lock, no channel and no join on a thread that is
 still running. The scene has one owner at a time, and that owner is the only
@@ -2152,7 +2154,10 @@ half a second the first time, when the program is frozen), so no frame does
 it. Eight calls after the last change `ovrig_scene_warm_due` says it is due,
 and the app has `ovrig_scene_prepare_warm` do it on a thread of its own, a
 step at a time, for as long as no hand wants the scene
-([Commits](#commits)).
+([Commits](#commits)). It does so once the hand has been still for a while,
+never while the scene plays, which would stand still for it, and never in a
+rigging workspace, where each edit makes another program. Until it is done a
+frame is evaluated when it is shown, and kept.
 
 `OVRIG_WARM_WORKERS` (0 to 4; by default a quarter of the cores, at least
 one) and `OVRIG_WARM_CACHE_MB` (1024 by default; the frames farthest from

@@ -13,6 +13,7 @@
 #include "pxr/usd/usd/timeCode.h"
 
 #include <cstdint>
+#include <set>
 #include <vector>
 
 PXR_NAMESPACE_USING_DIRECTIVE
@@ -40,6 +41,12 @@ public:
     {
         return _varies;
     }
+    // Whether the lines last asked for take a colour or an opacity from an
+    // attribute.
+    bool Follows(const SdfPath &attribute) const
+    {
+        return _sources.count(attribute) != 0;
+    }
     const std::vector<GfVec3f> &Points() const
     {
         return _points;
@@ -54,6 +61,7 @@ private:
     std::vector<Control> _controls;
     std::vector<GuideLine> _lines;
     std::vector<GfVec3f> _points;
+    std::set<SdfPath> _sources;
     bool _varies = false;
 };
 

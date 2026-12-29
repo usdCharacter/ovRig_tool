@@ -262,6 +262,17 @@ GuideIndex::Lines(UsdTimeCode time, std::vector<GuideLine> *lines)
     const Tokens &t = T();
     lines->clear();
     _varies = false;
+    _sources.clear();
+    for (const Control &control : _controls) {
+        for (const TfToken &name : {t.color, t.opacity}) {
+            SdfPathVector sources;
+            const UsdAttribute attr =
+                control.prim ? control.prim.GetAttribute(name) : UsdAttribute();
+            if (attr && attr.GetConnections(&sources) && !sources.empty()) {
+                _sources.insert(sources.front());
+            }
+        }
+    }
     // Whether each prim's visibility, or that of one it is under, does.
     std::map<SdfPath, bool> hides;
     const std::function<bool(const UsdPrim &)> hiding =

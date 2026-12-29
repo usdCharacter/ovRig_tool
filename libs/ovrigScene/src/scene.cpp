@@ -648,8 +648,9 @@ struct Rig {
         std::vector<ovrig_path_id_t> targets;
     };
     std::vector<ExecEntry> exec;
-    // The layout it was read of (ovrig_scene_layout_stamp).
-    uint64_t execOf = 0;
+    // What it was read of: the edits, but for shapes turned on or off, and
+    // the operations the compile has and those it set aside.
+    size_t execOf = 0;
     // The last ovrig_scene_profile of this rig, with the storage its rows'
     // views point into.
     struct ProfileScope {
@@ -1440,6 +1441,10 @@ struct ovrig_scene : public TfWeakBase {
     bool shapeMoversStale = true;
     uint64_t shapeMoversEdits = 0;
     uint64_t shapeEdits = 1;
+    // Of shapeEdits, those that turned shapes on or off and no more, and how
+    // many of them the movers have.
+    uint64_t shapeTurns = 0;
+    uint64_t shapeMoversTurns = 0;
 
     // Where the influences of a skin in hand rest, and the count of edits
     // to such places it was read at.
@@ -1454,9 +1459,12 @@ struct ovrig_scene : public TfWeakBase {
 
     // Edits of anything but a mesh's numbers (IsMeshNumbers).
     uint64_t layoutEdits = 1;
-    // Of the mesh last asked about, and layoutEdits as of when it was read.
+    // Those of layoutEdits that did more than turn shapes on or off.
+    uint64_t wiringEdits = 1;
+    // Of the mesh last asked about, and the edits it has.
     rigExec::RigExecShapeWiring shapeWiring;
     uint64_t shapeWiringEdits = 0;
+    uint64_t shapeWiringTurns = 0;
 
     // Whether a change is of the numbers a mover has for each of a mesh's
     // points and no more: its joint weights, a painted weight, a shape's
@@ -1494,6 +1502,38 @@ struct ovrig_scene : public TfWeakBase {
                     : type == (painted ? "RigExecStaticWeight" : "BlendShape");
     }
 
+    // Whether a change is of the value of one of a prim's own avars and no
+    // more: not of its connections, and the avar is there without it.
+    bool IsAvarValue(const SdfPath &path, const TfTokenVector &fields) const
+    {
+        static const std::set<TfToken> kOfValue{
+            SdfFieldKeys->Default, SdfFieldKeys->TimeSamples,
+            SdfFieldKeys->Spline,  SdfFieldKeys->TypeName,
+            SdfFieldKeys->Custom,  SdfFieldKeys->Variability};
+        if (!path.IsPrimPropertyPath() || fields.empty() ||
+            !TfStringStartsWith(path.GetName(), "avars:") ||
+            !std::all_of(fields.begin(), fields.end(), [&](const auto &field) {
+                return kOfValue.count(field) != 0;
+            })) {
+            return false;
+        }
+        const UsdPrim prim = stage->GetPrimAtPath(path.GetPrimPath());
+        return prim && prim.GetPrimDefinition().GetPropertyDefinition(
+                           path.GetNameToken());
+    }
+
+    // Whether a change is of which of its shapes a mover has on.
+    bool TurnsShapes(const SdfPath &path) const
+    {
+        static const TfToken kInputs("rigExec:blendInputs");
+        if (!path.IsPropertyPath() || path.GetNameToken() != kInputs) {
+            return false;
+        }
+        const UsdPrim prim = stage->GetPrimAtPath(path.GetPrimPath());
+        return prim && prim.GetTypeName() ==
+                           rigExec::SchemaType::RigExecBlendShapeMover;
+    }
+
     void OnObjectsChanged(const UsdNotice::ObjectsChanged &notice,
                           const UsdStageWeakPtr &)
     {
@@ -1509,20 +1549,34 @@ struct ovrig_scene : public TfWeakBase {
         const auto empty = [&](const SdfPath &path) {
             return path.IsPrimPath() && !notice.HasChangedFields(path);
         };
-        if (!std::all_of(resynced.begin(), resynced.end(), numbers) ||
-            !std::all_of(changed.begin(), changed.end(),
-                         [&](const SdfPath &path) {
-                             return numbers(path) || empty(path);
-                         })) {
-            ++layoutEdits;
-        }
+        // A pose, which nothing but a wire's colour follows.
+        const auto poses = [&](const SdfPath &path) {
+            return IsAvarValue(path, notice.GetChangedFields(path));
+        };
+        bool laid = false, wires = false;
         for (const SdfPath &path : resynced) {
-            if (!numbers(path)) {
+            laid = laid || !numbers(path);
+            wires =
+                wires || (!numbers(path) && !TurnsShapes(path) && !poses(path));
+        }
+        for (const SdfPath &path : changed) {
+            const bool says = !numbers(path) && !empty(path);
+            laid = laid || says;
+            wires = wires || (says && !TurnsShapes(path) && !poses(path));
+        }
+        layoutEdits += laid ? 1 : 0;
+        wiringEdits += wires ? 1 : 0;
+        for (const SdfPath &path : resynced) {
+            if (poses(path)) {
+                wireEdits += guides.Follows(path) ? 1 : 0;
+            } else if (!numbers(path)) {
                 Changed(path);
             }
         }
         for (const SdfPath &path : changed) {
-            if (!empty(path) && !numbers(path)) {
+            if (poses(path)) {
+                wireEdits += guides.Follows(path) ? 1 : 0;
+            } else if (!empty(path) && !numbers(path)) {
                 Changed(path);
             }
         }
@@ -1542,6 +1596,7 @@ struct ovrig_scene : public TfWeakBase {
         };
         for (const SdfPath &path : notice.GetResyncedPaths()) {
             shapeEdits += shapes(path) ? 1 : 0;
+            shapeTurns += TurnsShapes(path) ? 1 : 0;
             restEdits += rests(path) ? 1 : 0;
             Rig *rig = RigOf(path);
             if (rig) {
@@ -1558,6 +1613,7 @@ struct ovrig_scene : public TfWeakBase {
         }
         for (const SdfPath &path : notice.GetChangedInfoOnlyPaths()) {
             shapeEdits += path.IsPropertyPath() && shapes(path) ? 1 : 0;
+            shapeTurns += TurnsShapes(path) ? 1 : 0;
             restEdits += path.IsPropertyPath() && rests(path) ? 1 : 0;
             if (path.IsPropertyPath() &&
                 (TfStringStartsWith(path.GetName(), "rigExec:touch:") ||
@@ -2518,9 +2574,11 @@ struct ovrig_scene : public TfWeakBase {
     const rigExec::RigExecShapeWiring &ShapeWiring(const SdfPath &rig,
                                                    const SdfPath &mesh)
     {
-        if (shapeWiringEdits != layoutEdits || shapeWiring.mesh != mesh) {
+        if (shapeWiringEdits != wiringEdits || shapeWiringTurns != shapeTurns ||
+            shapeWiring.mesh != mesh) {
             shapeWiring = rigExec::RigExecReadShapeWiring(stage, rig, mesh);
-            shapeWiringEdits = layoutEdits;
+            shapeWiringEdits = wiringEdits;
+            shapeWiringTurns = shapeTurns;
         }
         return shapeWiring;
     }
@@ -3484,6 +3542,45 @@ SessionOf(ovrig_scene &scene, const SdfPath &rig)
     return scene.rigSession;
 }
 
+// Puts a mover's listed shapes in the order they have with `on` turned on:
+// those, then the rest as the mover has them. False when a shape is not among
+// them.
+bool
+Turn(const UsdPrim &mover, const SdfPathVector &on,
+     ovrig_scene::ShapeMover *list)
+{
+    std::map<SdfPath, size_t> rows;
+    for (size_t i = 0; i < list->infos.size(); ++i) {
+        rows.emplace(list->infos[i].path, i);
+    }
+    std::vector<rigExec::RigExecShapeInfo> infos;
+    SdfPathVector partners;
+    const auto take = [&](const SdfPath &path, bool isOn) {
+        const auto row = rows.find(path);
+        if (row == rows.end()) {
+            return false;
+        }
+        infos.push_back(std::move(list->infos[row->second]));
+        infos.back().on = isOn;
+        partners.push_back(list->partners[row->second]);
+        rows.erase(row);
+        return true;
+    };
+    for (const SdfPath &path : on) {
+        if (!take(path, true)) {
+            return false;
+        }
+    }
+    if (!rows.empty()) {
+        for (const UsdPrim &child : mover.GetChildren()) {
+            take(child.GetPath(), false);
+        }
+    }
+    list->infos = std::move(infos);
+    list->partners = std::move(partners);
+    return rows.empty();
+}
+
 // Every blend shape mover, a mesh's in the order they run.
 std::vector<ovrig_scene::ShapeMover> &
 ShapeMovers(ovrig_scene &scene)
@@ -3493,15 +3590,36 @@ ShapeMovers(ovrig_scene &scene)
     }
     static const TfToken kMoves("rigExec:moves");
     static const TfToken kInputs("rigExec:blendInputs");
+    const uint64_t turns = scene.shapeTurns - scene.shapeMoversTurns;
+    const bool turned = scene.shapeEdits - scene.shapeMoversEdits == turns;
+    // What the wiring lacks is what the movers do.
+    bool wired = scene.shapeWiringTurns == scene.shapeMoversTurns;
     scene.shapeMoversEdits = scene.shapeEdits;
+    scene.shapeMoversTurns = scene.shapeTurns;
     if (!scene.shapeMoversStale) {
         // The same movers, of other shapes maybe.
         for (ovrig_scene::ShapeMover &one : scene.shapeMovers) {
-            one.shapes.clear();
-            one.listed = false;
-            scene.stage->GetPrimAtPath(one.mover)
-                .GetRelationship(kInputs)
-                .GetTargets(&one.shapes);
+            SdfPathVector on;
+            const UsdPrim prim = scene.stage->GetPrimAtPath(one.mover);
+            prim.GetRelationship(kInputs).GetTargets(&on);
+            if (on == one.shapes && turned) {
+                continue;
+            }
+            one.listed = one.listed && turned && Turn(prim, on, &one);
+            if (one.mesh == scene.shapeWiring.mesh) {
+                SdfPathVector &of = scene.shapeWiring.shapes;
+                const auto at = std::search(
+                    of.begin(), of.end(), one.shapes.begin(), one.shapes.end());
+                wired = wired && !one.shapes.empty() && at != of.end();
+                if (wired) {
+                    of.insert(of.erase(at, at + one.shapes.size()), on.begin(),
+                              on.end());
+                }
+            }
+            one.shapes = std::move(on);
+        }
+        if (wired) {
+            scene.shapeWiringTurns = scene.shapeTurns;
         }
         return scene.shapeMovers;
     }
@@ -9084,10 +9202,19 @@ try {
         }
         return OVRIG_OK;
     };
-    // Asked for its length first, then for the rows.
-    uint64_t of = 0;
-    ovrig_scene_layout_stamp(scene, &of);
-    if (scene->compile || (!exec.empty() && rig->execOf == of)) {
+    if (scene->compile) {
+        return answer();
+    }
+    size_t of = size_t(scene->wiringEdits);
+    for (const rigExec::RigExecMoverRecord &record :
+         rig->evaluator->GetMoverOrder()) {
+        of = TfHash::Combine(of, record.moverPath, record.schemaType,
+                             record.ordinal, record.targets);
+    }
+    for (const auto &[path, reason] : rig->evaluator->GetSkippedOperations()) {
+        of = TfHash::Combine(of, path, reason);
+    }
+    if (!exec.empty() && rig->execOf == of) {
         return answer();
     }
     rig->execOf = of;

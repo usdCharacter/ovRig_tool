@@ -5704,6 +5704,19 @@ LayoutText(ovrig_scene_t *scene)
                 path(shape.combined[i]);
             }
         }
+        if (shapes.empty()) {
+            continue;
+        }
+        n = 0;
+        ovrig_scene_firing(scene, one.mesh, nullptr, 0, nullptr, 0, &n);
+        std::vector<ovrig_firing_shape_t> firing(n);
+        ovrig_scene_firing(scene, one.mesh, nullptr, 0, firing.data(), n, &n);
+        for (const ovrig_firing_shape_t &shape : firing) {
+            out << "\nfires ";
+            path(shape.shape);
+            path(shape.pose);
+            out << shape.weight;
+        }
     }
     uint32_t pickers = 0;
     ovrig_scene_picker_count(scene, &pickers);
@@ -6039,6 +6052,45 @@ CheckReadAgain(const std::string &folder, const std::string &biped)
         ovrig_edit_set_doubles(edit, Id(scene, (control + ".avars:rz").c_str()),
                                std::nan(""), &turn, 1);
     });
+    // Controls show by it, whatever kind of value it is.
+    for (const double blend : {0.25, 1.0}) {
+        check("an arm between IK and FK", false, [&](auto *edit) {
+            ovrig_edit_set_doubles(edit, LimbsOf(scene).at(0).switch_attribute,
+                                   std::nan(""), &blend, 1);
+        });
+    }
+    // In a pose that shapes fire in: those, off and on again.
+    check("limbs turned", false, [&](auto *edit) {
+        const double turn = 60;
+        for (const ovrig_limb_t &limb : LimbsOf(scene)) {
+            for (const char *avar : {".avars:ry", ".avars:rz"}) {
+                const std::string of = Text(scene, limb.fk_controls[0]) + avar;
+                ovrig_edit_set_doubles(edit, Id(scene, of.c_str()),
+                                       std::nan(""), &turn, 1);
+            }
+        }
+    });
+    Check(held.find("fires ") != std::string::npos, "shapes fire");
+    std::vector<ovrig_path_id_t> fires(shapes.size());
+    {
+        std::vector<ovrig_firing_shape_t> firing(shapes.size());
+        ovrig_scene_firing(scene, mesh, nullptr, 0, firing.data(),
+                           uint32_t(firing.size()), &n);
+        fires.resize(std::min<size_t>(n, 3));
+        for (size_t i = 0; i < fires.size(); ++i) {
+            fires[i] = firing[i].shape;
+        }
+    }
+    for (const bool on : {false, true}) {
+        check(on ? "shapes on again" : "several shapes off", false,
+              [&](auto *edit) {
+                  ovrig_shape_edit_t turn = shaped(OVRIG_SHAPE_TURN, 0);
+                  turn.shapes = fires.data();
+                  turn.shape_count = uint32_t(fires.size());
+                  turn.flag = on;
+                  ovrig_edit_shape(edit, &turn);
+              });
+    }
     check("a key", false, [&](auto *edit) {
         ovrig_curve_op_t key;
         std::memset(&key, 0, sizeof(key));
