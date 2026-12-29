@@ -54,7 +54,8 @@ move 0.42 0.47
 move 0.42 0.45
 wait 2
 expect tool studio stroke=yes pen=yes
-expect points same 0
+expect points moved 0.05
+expect stage same 0
 save $D_shots/pull.ppm
 move 0.42 0.42
 release 0.42 0.42

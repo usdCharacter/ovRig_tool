@@ -272,6 +272,8 @@ pub enum Check {
     /// Every point the renderer was given is within this distance of
     /// where `keep points` saw it.
     PointsSame(f64),
+    /// The same of the points the stage has, without what a hand has of them.
+    StageSame(f64),
     /// Some colour of the weight field drawn on the mesh is at least this
     /// far, in a channel, from what `keep heat` saw.
     HeatChanged(f64),
@@ -750,8 +752,12 @@ impl Ledger {
                     )),
                 }
             }
-            Check::PointsSame(within) => {
-                let (far, count) = self.points_travelled(app.shown_points())?;
+            Check::PointsSame(within) | Check::StageSame(within) => {
+                let now = match check {
+                    Check::StageSame(_) => app.stage_points(),
+                    _ => app.shown_points(),
+                };
+                let (far, count) = self.points_travelled(now)?;
                 if far <= *within {
                     Ok(format!(
                         "{count} mesh points are where they were (moved {far:.5})"
@@ -1453,6 +1459,7 @@ fn expectation(words: &[&str]) -> Result<Check, String> {
         ["lap", below] => Ok(Check::Lap(number(below)?)),
         ["points", "moved", least] => Ok(Check::PointsMoved(number(least)?)),
         ["stage", "moved", least] => Ok(Check::StageMoved(number(least)?)),
+        ["stage", "same", within] => Ok(Check::StageSame(number(within)?)),
         ["points", "same", within] => Ok(Check::PointsSame(number(within)?)),
         ["heat", "changed", least] => Ok(Check::HeatChanged(number(least)?)),
         ["heat", "same"] => Ok(Check::HeatSame),
@@ -1804,6 +1811,15 @@ mod tests {
                 Step::KeepPoints,
                 Step::Expect(Check::PointsMoved(1.0)),
                 Step::Expect(Check::PointsSame(0.5)),
+            ]
+        );
+        assert_eq!(
+            parse("expect stage moved 1\nexpect stage same 0\nput strokes\nwrite strokes").unwrap(),
+            vec![
+                Step::Expect(Check::StageMoved(1.0)),
+                Step::Expect(Check::StageSame(0.0)),
+                Step::WriteStrokes,
+                Step::Text(TextInput::Insert("strokes".into())),
             ]
         );
         assert!(parse("live").is_err());
