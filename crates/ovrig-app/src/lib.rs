@@ -2952,6 +2952,8 @@ mod tests {
         };
         for id in ids {
             let (mut app, tx) = slow_app(id);
+            // It is not to come back, however long the frames take here.
+            app.lag = std::time::Duration::from_secs(600);
             let value = app.scene.attribute_value(tx).map_or(0.0, |v| v[0]);
             // Time enough for whatever still moves by itself to rest.
             for n in 0..120 {
@@ -3400,7 +3402,8 @@ mod tests {
         }
         while app.too_soon(&begins) {
             assert!(began.elapsed().as_secs() < 10, "it is never ready");
-            app.frame(app.clock + 0.016, 0.016).unwrap();
+            // The app's clock stands: the hand has not been still for long.
+            app.frame(app.clock, 0.0).unwrap();
         }
     }
 
@@ -3426,8 +3429,11 @@ mod tests {
 
         let mut app = unprepared();
         app.command("workspace.animate").unwrap();
-        still(&mut app);
-        app.wait_for_commits().unwrap();
+        // What the brush had a thread do may still be on its way.
+        for _ in 0..2 {
+            still(&mut app);
+            app.wait_for_commits().unwrap();
+        }
         assert!(
             !app.scene.warm_due(),
             "nothing is waiting for the scene now"
