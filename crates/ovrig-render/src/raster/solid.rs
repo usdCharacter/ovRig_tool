@@ -34,6 +34,7 @@ pub struct Solids {
     kept: Vec<(Solid, Vec<[f32; 3]>)>,
     /// The triangles about each point of the mesh last bent.
     about: Option<(Arc<Vec<[u32; 3]>>, About)>,
+    once: Once,
     changes: u64,
     changed: Changed,
 }
@@ -61,6 +62,46 @@ impl Changed {
         }
         self.corners
             .extend(points.iter().map(|i| point(places, *i)));
+    }
+}
+
+/// Numbers told each once and in rising order, at the cost of those told
+/// and not of how many there could be: a wide brush tells half a million,
+/// most of them several times over.
+#[derive(Clone, Debug, Default)]
+struct Once {
+    /// A bit a number, all clear between two tellings.
+    bits: Vec<u64>,
+    /// The words of `bits` that have one set.
+    words: Vec<u32>,
+}
+
+impl Once {
+    /// `some`, all below `count`, each once and in rising order.
+    fn tell(&mut self, count: usize, some: impl Iterator<Item = u32>) -> Vec<u32> {
+        if self.bits.len() < count.div_ceil(64) {
+            self.bits.resize(count.div_ceil(64), 0);
+        }
+        let mut told = 0;
+        for i in some {
+            let word = &mut self.bits[i as usize / 64];
+            if *word == 0 {
+                self.words.push(i / 64);
+            }
+            let bit = 1u64 << (i % 64);
+            told += usize::from(*word & bit == 0);
+            *word |= bit;
+        }
+        self.words.sort_unstable();
+        let mut out = Vec::with_capacity(told);
+        for at in self.words.drain(..) {
+            let mut word = std::mem::take(&mut self.bits[at as usize]);
+            while word != 0 {
+                out.push(at * 64 + word.trailing_zeros());
+                word &= word - 1;
+            }
+        }
+        out
     }
 }
 
@@ -101,11 +142,9 @@ impl About {
     }
 
     /// The triangles about some points, each once.
-    fn all(&self, points: &[u32]) -> Vec<u32> {
-        let mut due: Vec<u32> = points.iter().flat_map(|i| self.of(*i)).copied().collect();
-        due.sort_unstable();
-        due.dedup();
-        due
+    fn all(&self, points: &[u32], once: &mut Once) -> Vec<u32> {
+        let count = self.triangles.len() / 3;
+        once.tell(count, points.iter().flat_map(|i| self.of(*i)).copied())
     }
 
     /// [`About::all`] of a mesh, worked out when the mesh is another.
@@ -123,12 +162,9 @@ impl About {
     }
 }
 
-/// The corners of some triangles, each once.
-fn corners(triangles: &[[u32; 3]], some: &[u32]) -> Vec<u32> {
-    let mut out: Vec<u32> = some.iter().flat_map(|t| triangles[*t as usize]).collect();
-    out.sort_unstable();
-    out.dedup();
-    out
+/// The corners of some triangles, each once, of a mesh of `count` points.
+fn corners(triangles: &[[u32; 3]], some: &[u32], count: usize, once: &mut Once) -> Vec<u32> {
+    once.tell(count, some.iter().flat_map(|t| triangles[*t as usize]))
 }
 
 type V3 = [f32; 3];
@@ -270,13 +306,21 @@ impl Solids {
             return false;
         }
         let about = About::kept(&mut self.about, &solid.triangles, count);
-        let due = about.all(points);
-        // A moved point turns the normals of its neighbours, and so shades
-        // the triangles about those.
-        let turned = about.all(&corners(&solid.triangles, &due));
-        let looks = corners(&solid.triangles, &turned);
+        let once = &mut self.once;
+        let due = about.all(points, once);
         let places = Arc::make_mut(&mut solid.points);
         self.changed.note(places, points);
+        // A moved point turns the normals of its neighbours, and so shades
+        // the triangles about those. A frame that is drawn whole anyway
+        // does not ask which they are.
+        let looks = match self.changed.whole {
+            true => Vec::new(),
+            false => {
+                let near = corners(&solid.triangles, &due, count, once);
+                let turned = about.all(&near, once);
+                corners(&solid.triangles, &turned, count, once)
+            }
+        };
         let mut add = |places: &[f32], sign: f32| {
             for t in &due {
                 let t = solid.triangles[*t as usize];
@@ -317,7 +361,8 @@ impl Solids {
             colours[*i as usize] = *to;
         }
         let about = About::kept(&mut self.about, &solid.triangles, count);
-        let looks = corners(&solid.triangles, &about.all(points));
+        let once = &mut self.once;
+        let looks = corners(&solid.triangles, &about.all(points, once), count, once);
         self.changed.note(&solid.points, &looks);
         self.changes += 1;
         true
@@ -777,6 +822,26 @@ pub fn display(linear: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn numbers_are_told_once_and_in_order_whatever_was_told_before() {
+        let mut once = Once::default();
+        let mut seed = 7u32;
+        for round in 0..4 {
+            let some: Vec<u32> = (0..5000)
+                .map(|_| {
+                    seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                    (seed >> 8) % (900 + 300 * round)
+                })
+                .collect();
+            let mut sorted = some.clone();
+            sorted.sort_unstable();
+            sorted.dedup();
+            assert_eq!(once.tell(2000, some.iter().copied()), sorted);
+            assert!(once.bits.iter().all(|word| *word == 0) && once.words.is_empty());
+        }
+        assert!(once.tell(0, std::iter::empty()).is_empty());
+    }
 
     #[test]
     fn normals_follow_the_points_that_move() {
