@@ -1789,22 +1789,45 @@ CheckShapeEdits(const std::string &file)
     ovrig_scene_close(scene);
 }
 
-// Where a control reads a shape, the way to a pose is found anew after an
-// edit of shapes as after any other.
+// Where a control reads a shape, or a pose lies below their mover, the way to
+// a pose is found anew after an edit of shapes as after any other: from the
+// edit on that wires it so, and until one that takes it back.
 void
-CheckShapeRead(const std::string &file)
+CheckShapeRead(const std::string &file, const std::string &below)
 {
     ovrig_scene_t *scene = Open(file);
-    const ovrig_path_id_t bent = Id(scene, "/Asset/Rig/Poses/Bent");
-    const ovrig_path_id_t bump = Id(scene, "/Asset/Rig/Shapes/Bump");
-    float weights[17] = {};
-    bool known = false;
-    Check(ovrig_scene_pose_weights(scene, bent, weights, 17) == OVRIG_OK &&
-              ovrig_scene_pose_known(scene, bent, &known) == OVRIG_OK && known,
-          "a way beside a control that reads a shape");
-    EditShape(scene, ShapeEdit(OVRIG_SHAPE_DUPLICATE, bump, "Copy"));
-    Check(ovrig_scene_pose_known(scene, bent, &known) == OVRIG_OK && !known,
-          "does not outlast an edit of shapes");
+    // Whether the way outlasts an edit of shapes.
+    const auto lasts = [&](ovrig_scene_t *of) {
+        const ovrig_path_id_t bent = Id(of, "/Asset/Rig/Poses/Bent");
+        const ovrig_path_id_t bump = Id(of, "/Asset/Rig/Shapes/Bump");
+        float weights[17] = {};
+        bool known = false;
+        Check(ovrig_scene_pose_weights(of, bent, weights, 17) == OVRIG_OK &&
+                  ovrig_scene_pose_known(of, bent, &known) == OVRIG_OK &&
+                  known,
+              "a way is known once it is found");
+        EditShape(of, ShapeEdit(OVRIG_SHAPE_DUPLICATE, bump, "Copy"));
+        ovrig_scene_pose_known(of, bent, &known);
+        ovrig_scene_undo(of);
+        return known;
+    };
+    Check(!lasts(scene), "not where a control reads a shape");
+    const auto read = [&](std::vector<ovrig_path_id_t> from) {
+        ovrig_edit_t *edit = nullptr;
+        ovrig_scene_begin_edit(scene, Str("Read"), &edit);
+        ovrig_edit_set_targets(edit, Id(scene, "/Asset/Rig/Upper.reads"),
+                               from.data(), uint32_t(from.size()));
+        Check(ovrig_edit_commit(edit) == OVRIG_OK, "it is wired");
+    };
+    read({Id(scene, "/Asset/Rig/Elbow.avars:rz")});
+    Check(lasts(scene), "but where it reads something else");
+    read({Id(scene, "/Asset/Rig/Shapes/Bump.inputs:weight")});
+    Check(!lasts(scene), "and not once it reads one again");
+    ovrig_scene_undo(scene);
+    Check(lasts(scene), "until that is taken back");
+    ovrig_scene_close(scene);
+    scene = Open(below);
+    Check(!lasts(scene), "nor where a pose is below their mover");
     ovrig_scene_close(scene);
 }
 
@@ -2766,7 +2789,14 @@ main(int argc, char **argv)
            "\"Y\"\n)\nover \"Asset\"\n{\nover \"Rig\"\n{\nover \"Upper\"\n{\n"
            "    custom float reads.connect = "
            "</Asset/Rig/Shapes/Bump.inputs:weight>\n}\n}\n}\n";
-    CheckShapeRead(read);
+    const std::string below = (folder / "below.usda").u8string();
+    std::ofstream(below, std::ios::binary)
+        << "#usda 1.0\n(\n    subLayers = [@./strip.usda@]\n    upAxis = "
+           "\"Y\"\n)\nover \"Asset\"\n{\nover \"Rig\"\n{\nover \"Shapes\"\n{\n"
+           "def RigExecPoseInterpolator \"Low\"\n{\n    rel rigExec:driver = "
+           "</Asset/Rig/Arm/Fore>\n    def RigExecPose \"Neutral\"\n    {\n"
+           "        float outputs:weight = 0\n    }\n}\n}\n}\n}\n";
+    CheckShapeRead(read, below);
     CheckMany(strip);
     CheckLater(strip);
     CheckBeside(strip);

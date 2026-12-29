@@ -124,6 +124,19 @@ StageIndex::OfShapes(const SdfPath &path) const
     return false;
 }
 
+bool
+StageIndex::OnlyOfShapes(const SdfPath &prim, bool *any) const
+{
+    auto it = _rows.lower_bound(prim);
+    for (; it != _rows.end() && it->first.HasPrefix(prim); ++it) {
+        *any = true;
+        if (!OfShapes(it->first)) {
+            return false;
+        }
+    }
+    return true;
+}
+
 uint32_t
 StageIndex::Changed(const UsdStageRefPtr &stage, const SdfPath &path,
                     bool *wired)

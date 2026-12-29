@@ -9,6 +9,7 @@
 #include "pxr/usd/sdf/path.h"
 #include "pxr/usd/usd/stage.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <map>
 #include <set>
@@ -47,14 +48,12 @@ public:
     // Whether a path is below a mover of blend shapes, where its shapes and
     // their samples are. False while nothing was listed yet.
     bool BelowShapes(const SdfPath &path) const;
-    // Whether it lists the prim, as it was read last.
-    bool Has(const SdfPath &prim) const
-    {
-        return _rows.count(prim) != 0;
-    }
     // Whether it is there, or is or is below what moves only that: the weight
     // of a combination, which reads shapes for another.
     bool OfShapes(const SdfPath &path) const;
+    // Whether that is so of all it lists from a prim down, and if there is
+    // any.
+    bool OnlyOfShapes(const SdfPath &prim, bool *any) const;
 
 private:
     static bool Read(const UsdPrim &prim, Row *row);
@@ -74,6 +73,15 @@ public:
     const SdfPathVector &Interpolators(const UsdStageRefPtr &stage);
     // From a pose to the first blend input its weight goes to.
     const std::map<SdfPath, SdfPath> &Driven(const UsdStageRefPtr &stage);
+
+    // Whether an interpolator was at a prim or below it, as they were walked
+    // over last.
+    bool AnyBelow(const SdfPath &prim) const
+    {
+        return std::any_of(
+            _interpolators.begin(), _interpolators.end(),
+            [&](const SdfPath &one) { return one.HasPrefix(prim); });
+    }
 
     void Changed(const UsdStageRefPtr &stage, const SdfPath &path);
 

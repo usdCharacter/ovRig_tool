@@ -1571,23 +1571,38 @@ struct ovrig_scene : public TfWeakBase {
         if (path.IsPropertyPath()) {
             return path.GetNameToken() != kMoves && index.OfShapes(path);
         }
-        const bool was = index.Has(path);
-        if (was && !index.OfShapes(path)) {
+        bool any = false;
+        if (!index.OnlyOfShapes(path, &any) || poses.AnyBelow(path)) {
             return false;
         }
-        const UsdPrim prim = stage->GetPrimAtPath(path);
-        const UsdRelationship moves =
-            prim ? prim.GetRelationship(kMoves) : UsdRelationship();
-        SdfPathVector targets;
-        if (moves) {
-            moves.GetTargets(&targets);
+        const UsdPrim root = stage->GetPrimAtPath(path);
+        if (!root) {
+            return any;
         }
-        return targets.empty()
-                   ? was && !prim
-                   : std::all_of(targets.begin(), targets.end(),
-                                 [&](const SdfPath &target) {
-                                     return index.BelowShapes(target);
-                                 });
+        // The first combination brings a prim for all of them to be under.
+        static const TfToken kScope("Scope");
+        SdfPathVector targets;
+        UsdPrimRange range = UsdPrimRange::AllPrims(root);
+        for (auto it = range.begin(); it != range.end(); ++it) {
+            const UsdRelationship moves = it->GetRelationship(kMoves);
+            if (!moves) {
+                if (it->GetTypeName() != kScope) {
+                    return false;
+                }
+                continue;
+            }
+            targets.clear();
+            moves.GetTargets(&targets);
+            if (targets.empty() ||
+                !std::all_of(targets.begin(), targets.end(),
+                             [&](const SdfPath &target) {
+                                 return index.BelowShapes(target);
+                             })) {
+                return false;
+            }
+            it.PruneChildren(); // its inputs
+        }
+        return true;
     }
 
     void OnObjectsChanged(const UsdNotice::ObjectsChanged &notice,
@@ -3616,7 +3631,7 @@ ShapesApart(ovrig_scene &scene)
     SdfPath::RemoveDescendentPaths(&due);
     for (const SdfPath &path : due) {
         // One of a mover can say whose its inputs are.
-        const SdfPath of = path.GetPrimPath();
+        const SdfPath of = path.IsPropertyPath() ? path.GetPrimPath() : path;
         const UsdPrim prim = scene.stage->GetPrimAtPath(of);
         const auto row = rows.find(of);
         if (!path.IsPropertyPath() ||
