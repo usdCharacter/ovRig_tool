@@ -617,7 +617,7 @@ impl File {
             return self.fetch(ctx, address);
         }
         if dirty.is_empty() {
-            let question = refused_strokes(&ctx.session.kept, "Discard and open");
+            let question = refused_strokes(&ctx.session.kept, "Open without them");
             return self.ask(Ask::Refused { address }, question);
         }
         dirty.extend(ctx.session.kept.iter().map(strokes_on));
