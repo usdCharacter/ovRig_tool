@@ -349,6 +349,12 @@ impl Tool for ControlWires {
     }
 
     fn on_gesture(&mut self, ctx: &mut ToolContext<'_>, gesture: &Gesture) -> Result<bool> {
+        if let Gesture::Hover { position, .. } = gesture {
+            // By the wires as last drawn: what a press here would take.
+            let on = active(ctx.session) && !ctx.session.playing;
+            ctx.session.over_wire = on.then(|| self.control_at(*position)).flatten();
+            return Ok(false);
+        }
         if !active(ctx.session) || ctx.session.playing {
             return Ok(false);
         }
@@ -400,7 +406,9 @@ impl Tool for ControlWires {
                 min: Vec2::new(wire.bounds.min.x - pad.x, wire.bounds.min.y - pad.y),
                 max: Vec2::new(wire.bounds.max.x + pad.x, wire.bounds.max.y + pad.y),
             });
-            let chosen = selected.contains(&wire.control);
+            // The wire a press would take is lit as a chosen one is.
+            let chosen =
+                selected.contains(&wire.control) || ctx.session.over_wire == Some(wire.control);
             let (width, colour) = if chosen {
                 let c = wire.colour;
                 let lift = |v: f32| v + (1.0 - v) * 0.5;
@@ -572,6 +580,30 @@ mod tests {
         r.session.hidden.insert(all[0]);
         r.session.mesh_panel = "";
         assert_eq!(drawn(&mut r), all[1..]);
+    }
+
+    #[test]
+    fn a_pointer_within_reach_of_a_wire_says_whose_it_is() {
+        let mut r = rig();
+        let mut tool = ControlWires::default();
+        let mut viewport = Viewport::new(Box::new(NullRenderer::new(800, 600)), 800, 600);
+        tool.draw(&mut ctx(&mut r), &mut viewport).unwrap();
+        let control = tool.drawn[0].control;
+        let at = on_wire(&tool, control);
+        let hover = |position| Gesture::Hover {
+            device: PointerDevice::Mouse,
+            position,
+        };
+        assert!(!tool.on_gesture(&mut ctx(&mut r), &hover(at)).unwrap());
+        assert_eq!(r.session.over_wire, Some(control), "what a tap here takes");
+        let off = Vec2::new(-50.0, -50.0);
+        assert!(!tool.on_gesture(&mut ctx(&mut r), &hover(off)).unwrap());
+        assert_eq!(r.session.over_wire, None);
+        // Not while it plays: a tap takes no wire then.
+        tool.on_gesture(&mut ctx(&mut r), &hover(at)).unwrap();
+        r.session.playing = true;
+        tool.on_gesture(&mut ctx(&mut r), &hover(at)).unwrap();
+        assert_eq!(r.session.over_wire, None);
     }
 
     #[test]

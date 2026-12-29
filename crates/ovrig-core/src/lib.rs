@@ -989,6 +989,10 @@ pub struct Session {
     /// The drag now beginning started on a manipulator's handle
     /// (`Tool::grabs`), which comes before whatever is drawn under it.
     pub over_handle: bool,
+    /// The control whose wire the pointer is within reach of, as of the last
+    /// hover: a press there takes it before whatever is under the wire, so
+    /// that is what lights up there, and not the skin beneath.
+    pub over_wire: Option<PathId>,
     /// Poses at other frames, for the ghosts and the trails.
     pub poses: PoseCache,
     /// Commits waiting for the scene to take them.
@@ -1100,6 +1104,7 @@ impl Session {
             modifiers: ovrig_types::Modifiers::default(),
             menu_at: None,
             over_handle: false,
+            over_wire: None,
             poses: PoseCache::default(),
             outbox: Vec::new(),
             switches: Vec::new(),
