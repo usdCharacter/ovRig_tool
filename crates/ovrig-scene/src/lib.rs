@@ -4918,8 +4918,7 @@ impl Scene for NullScene {
             return Err(Error::new(Status::Pending, "a stroke is under way"));
         }
         let fresh = self.take_in_hand(&own.target)?;
-        // The engine's reads itself again in another pose.
-        if fresh.pose != own.pose && !self.shapes_follow {
+        if fresh.pose != own.pose {
             return Err(Error::new(Status::NotFound, "the rig is in another pose"));
         }
         if fresh.topology != own.topology || fresh.places.len() != own.places.len() {
