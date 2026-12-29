@@ -8,6 +8,7 @@
 #include "pxr/usd/usd/relationship.h"
 
 #include <exception>
+#include <map>
 #include <system_error>
 #include <utility>
 
@@ -215,6 +216,7 @@ PosedSample::Stand(const rigExec::RigExecSculptPose &pose, std::string *why)
         }
     }
     _measured = {};
+    _run.clear();
     const bool stands = _Measure(pose, why);
     _pose = pose;
     _why = stands ? std::string() : *why;
@@ -238,6 +240,85 @@ PosedSample::Refine(const rigExec::RigExecPointOffsets &moves)
     rigExec::RigExecPosedRefineOptions options;
     options.tolerance = float(1e-5 * box.GetSize().GetLength());
     return _shape->Refine(moves, options);
+}
+
+bool
+PosedSample::Carry(size_t n, const rigExec::RigExecPointOffsets &moves,
+                   bool *known, std::string *why)
+{
+    const LayerLock lock;
+    *known = false;
+    if (_runAt != _at) {
+        _run.clear();
+        _runAt = _at;
+    }
+    if (n < _run.size()) {
+        const rigExec::RigExecPointOffsets &had = _run[n].moves;
+        if (had.indices == moves.indices && had.offsets == moves.offsets) {
+            *known = true;
+            return true;
+        }
+        _run.resize(n);
+    }
+    // By itself: with others it would seem to be there where they are.
+    if (_shape->Solve(moves).indices.empty()) {
+        *why = "no offset of the shape moves these points";
+        return false;
+    }
+    if (n > _run.size()) {
+        return true;
+    }
+    // For where all of them together have the points: one may bend another
+    // way after the others than alone.
+    std::map<int, GfVec3f> to, had;
+    const auto sum = [](std::map<int, GfVec3f> *into,
+                        const rigExec::RigExecPointOffsets &one) {
+        for (size_t i = 0; i < one.indices.size(); ++i) {
+            const auto [at, first] =
+                into->emplace(one.indices[i], one.offsets[i]);
+            if (!first) {
+                at->second += one.offsets[i];
+            }
+        }
+    };
+    for (const RunStroke &one : _run) {
+        sum(&to, one.moves);
+        sum(&had, one.adds);
+    }
+    sum(&to, moves);
+    rigExec::RigExecPointOffsets all;
+    for (const auto &[point, move] : to) {
+        all.indices.push_back(point);
+        all.offsets.push_back(move);
+    }
+    RunStroke made;
+    try {
+        made.found = Refine(all);
+    } catch (const std::exception &error) {
+        made.found = {};
+        made.found.reason = error.what();
+    }
+    if (!made.found.ok) {
+        *why = "the shape cannot take the stroke: " + made.found.reason;
+        return false;
+    }
+    std::map<int, GfVec3f> now;
+    sum(&now, made.found.offsets);
+    // One that needs no offset any more gives back what it had.
+    for (const auto &[point, offset] : had) {
+        now[point] -= offset;
+    }
+    for (const auto &[point, more] : now) {
+        if (more != GfVec3f(0.0f)) {
+            made.adds.indices.push_back(point);
+            made.adds.offsets.push_back(more);
+        }
+    }
+    made.found.offsets = {};
+    made.moves = moves;
+    _run.push_back(std::move(made));
+    *known = true;
+    return true;
 }
 
 bool

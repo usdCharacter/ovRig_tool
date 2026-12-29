@@ -212,35 +212,14 @@ struct Arrival {
 /// their place. The last `gone` steps before the ones that `landed` were
 /// taken back, and of those the scene has the ones it did not refuse.
 fn forget_undos(waits: &mut Vec<ovrig_core::Commit>, gone: u32, landed: &[Landed]) {
-    // The newest steps there would be, each with whether it is there.
-    let mut steps = vec![false; gone as usize];
+    let mut stack = ovrig_scene::Stack::new(gone as usize);
     for one in landed {
-        match one.step {
-            Step::Edit | Step::Redo => steps.push(one.result.is_ok()),
-            Step::Undo => {
-                steps.pop();
-            }
-            Step::Switch(_) => {}
-        }
+        stack.step(&one.step, one.result.is_ok(), &one.left);
     }
-    let mut undone = Vec::new();
-    waits.retain(|commit| match commit.step {
-        Step::Edit => {
-            undone.clear();
-            steps.push(true);
-            true
-        }
-        Step::Undo => {
-            let there = steps.pop().unwrap_or(true);
-            undone.push(there);
-            there
-        }
-        Step::Redo => {
-            let there = undone.pop().unwrap_or(true);
-            steps.push(there);
-            there
-        }
-        Step::Switch(_) => true,
+    waits.retain(|commit| {
+        let there = stack.there(&commit.step);
+        stack.step(&commit.step, there, &[]);
+        there
     });
 }
 
@@ -938,6 +917,16 @@ impl App {
             return Ok(());
         }
         let mut commits = std::mem::take(&mut self.session.outbox);
+        // Strokes go behind an edit once its rig has compiled, or they would
+        // be taken back with it if that fails.
+        let edit = commits.iter().position(|c| c.step == Step::Edit);
+        let runs = commits
+            .iter()
+            .enumerate()
+            .skip(edit.unwrap_or(commits.len()));
+        if let Some((at, _)) = { runs }.find(|(_, c)| matches!(c.step, Step::Run { .. })) {
+            self.session.outbox = commits.split_off(at);
+        }
         let leaves = commits.iter();
         let leaves = leaves.map(|c| (c.step.clone(), c.transaction.label.clone()));
         self.session.underway = leaves.collect();
@@ -970,7 +959,11 @@ impl App {
     /// thread: the text can be megabytes and an edit recomposes the stage.
     /// The scene goes with the request as it does with a commit.
     fn launch_text(&mut self, memo: Option<Memo>) -> Result<()> {
-        if self.away() || !self.session.outbox.is_empty() {
+        if self.away() || self.session.text_request.is_none() {
+            return Ok(());
+        }
+        // It is to read and to edit what the hand has made too.
+        if self.session.write_run() || !self.session.outbox.is_empty() {
             return Ok(());
         }
         let Some(request) = self.session.text_request.take() else {
@@ -1013,6 +1006,8 @@ impl App {
     /// into the scene, and views that go by the history read again.
     fn pump_live(&mut self) {
         if self.scene.pump_live() > 0 {
+            // What a hand holds is from before what somebody else did.
+            self.session.write_run();
             self.session.history.touch();
         }
     }
@@ -1085,9 +1080,29 @@ impl App {
         if self.busy() || self.opening.is_some() {
             return Ok(());
         }
+        if self.session.stage.next().is_some()
+            && (self.session.write_run() || !self.session.outbox.is_empty())
+        {
+            // The strokes in a hand go to the stage first.
+            return Ok(());
+        }
         let Some((ask, request)) = self.session.stage.take() else {
             return Ok(());
         };
+        let whole = !matches!(
+            request,
+            StageRequest::Open { .. } | StageRequest::Adopt { .. }
+        );
+        let run = self.session.kept.iter().find(|kept| !kept.alone);
+        if let Some(kept) = run.filter(|_| whole) {
+            // What is to have everything would be without them.
+            let why = format!(
+                "strokes on {} could not be written: {}",
+                kept.name, kept.why
+            );
+            self.session.stage.answer(ask, Err(why));
+            return Ok(());
+        }
         if let StageRequest::Open { layer, agreed } = request {
             if self.forsakes(agreed) {
                 self.session.stage.answer(ask, Err(EDITED.into()));
@@ -1199,8 +1214,12 @@ impl App {
     }
 
     /// Whether the stage on show has unsaved edits that were made after the
-    /// user had let go of those there were.
+    /// user had let go of those there were. A stroke in a hand is one: those
+    /// from before are written by then.
     fn forsakes(&mut self, agreed: u64) -> bool {
+        if self.session.run().is_some() {
+            return true;
+        }
         self.scene.authored() != agreed && self.scene.file_layers().iter().any(|l| l.dirty)
     }
 
@@ -1491,7 +1510,7 @@ impl App {
         if let Some(back) = errand.taken_back {
             // In the order they were made, so the first is told of last.
             for _ in 0..back.steps {
-                let label = self.session.history.forget().unwrap_or_default();
+                let label = self.session.forget_step().unwrap_or_default();
                 self.turn_down(&Step::Edit, &label, &back.why);
             }
         }
@@ -1503,11 +1522,17 @@ impl App {
             step,
             label,
             result,
+            left,
+            back,
         } in errand.landed
         {
             self.session.over(&step);
             match result {
                 Ok(()) => {
+                    for one in &left {
+                        self.turn_down(&step, &label, &one.why);
+                    }
+                    let step = self.session.left_out(step, &label, left);
                     self.session.stepped(step, label);
                     self.commits.landed += 1;
                 }
@@ -1515,7 +1540,13 @@ impl App {
                 Err(error)
                     if matches!(step, Step::Undo | Step::Redo)
                         && error.status == Status::NotFound => {}
-                Err(error) => self.turn_down(&step, &label, &error.to_string()),
+                Err(error) => {
+                    if let Some(transaction) = back {
+                        let why = notice_text(&error.to_string());
+                        self.session.run_refused(&step, transaction, &why);
+                    }
+                    self.turn_down(&step, &label, &error.to_string());
+                }
             }
         }
         self.catch_up(&flying.left);
@@ -2260,15 +2291,24 @@ impl App {
         Some(ovrig_types::math::translation(&world))
     }
 
-    /// Every mesh's points as the renderer was last given them, for a
-    /// script to check that a rig still deforms what is drawn.
+    /// Every mesh's points as the renderer was last given them, with those a
+    /// hand has ahead of the stage, for a script to check that a rig still
+    /// deforms what is drawn.
     pub fn shown_points(&self) -> Vec<(ovrig_types::PathId, Vec<f32>)> {
-        let mut meshes: Vec<_> = self
-            .viewport
-            .shown_points()
-            .iter()
-            .map(|(id, points)| (*id, points.to_vec()))
-            .collect();
+        let mut meshes = self.stage_points();
+        if let Some(live) = &self.session.live.points {
+            let shown = meshes.iter_mut().find(|(id, _)| *id == live.mesh);
+            if let Some((_, points)) = shown {
+                points.clone_from(&live.points);
+            }
+        }
+        meshes
+    }
+
+    /// The same as the stage has them, without what a hand has.
+    pub fn stage_points(&self) -> Vec<(ovrig_types::PathId, Vec<f32>)> {
+        let posed = self.viewport.shown_points().iter();
+        let mut meshes: Vec<_> = posed.map(|(id, p)| (*id, p.to_vec())).collect();
         meshes.sort_by_key(|(id, _)| id.0);
         meshes
     }
@@ -3182,6 +3222,9 @@ impl App {
         // frame is what the next ones go by until it is back.
         // Nothing is begun, a save least of all, once the edits are let go of.
         let let_go = self.session.closing.leave > Leave::Saving;
+        if !let_go {
+            self.session.leave_run();
+        }
         let leaves = self.errands() && !self.in_hand() && !let_go;
         // The docked panels say where they are, and their grips, as they
         // draw.
@@ -3318,6 +3361,7 @@ mod tests {
 
     mod closing;
     mod fields;
+    mod walk;
 
     #[test]
     fn the_strip_and_the_timeline_look_as_if_drawn_every_frame() {
@@ -3515,6 +3559,8 @@ mod tests {
             let landed: Vec<Landed> = landed
                 .iter()
                 .map(|(step, taken)| Landed {
+                    left: Vec::new(),
+                    back: None,
                     step: step.clone(),
                     label: String::new(),
                     result: match taken {
@@ -4598,18 +4644,18 @@ mod tests {
         assert_ne!(at(&app), goal, "on the way");
         stroke(&mut app, false);
         let said = |app: &App| app.host.describe("studio").unwrap();
-        let mut frames = 0;
-        let began = std::time::Instant::now();
-        // What the stroke waits for is on another thread, for as long as it
-        // takes there.
-        while frames < 60 || !said(&app).contains("stroke=yes") {
-            assert!(began.elapsed().as_secs() < 10, "{}", said(&app));
+        // The pose is found on a thread, for as long as that takes.
+        let mut drawn = 0;
+        for _ in frames_for(SETTLE) {
+            drawn += usize::from(said(&app).contains("stroke=yes"));
+            if drawn > 60 {
+                break;
+            }
             if !app.busy() && said(&app).contains("stroke=yes") {
                 assert_eq!(at(&app), goal, "{}", said(&app));
                 assert!(said(&app).contains("way=1.00"), "{}", said(&app));
             }
             app.frame(app.clock + 0.016, 0.016).unwrap();
-            frames += 1;
         }
         assert!(said(&app).contains("stroke=yes"), "{}", said(&app));
     }
@@ -4641,6 +4687,7 @@ mod tests {
             let began = std::time::Instant::now();
             while offsets(&mut app, "ElbowBulge_L").is_none_or(|d| d.offsets.is_empty()) {
                 assert!(began.elapsed().as_secs() < 10, "no stroke");
+                app.session.write_run();
                 settle(&mut app);
             }
             // Part of the way there, where the mesh is in hand as it is.
@@ -4849,6 +4896,7 @@ mod tests {
                 assert!(began.elapsed().as_secs() < 10, "{edit}: lost, {said:?}");
                 app.frame(app.clock + 0.016, 0.016).unwrap();
             }
+            app.session.write_run();
             app.wait_for_commits().unwrap();
             if !takes.ends_with("_copy") {
                 assert_ne!(offsets(&mut app, takes), before, "{edit}: drawn there");
@@ -5931,6 +5979,262 @@ mod tests {
             .iter()
             .filter_map(|f| std::fs::read_to_string(f.path()).ok())
             .collect()
+    }
+
+    /// An app with a shape in hand in a stage that has a file, and strokes
+    /// drawn on it that nothing has written.
+    fn app_with_strokes(name: &str, strokes: usize, opener: Opener) -> (App, std::path::PathBuf) {
+        let (mut app, dir) = started_app_by(name, opener);
+        open_menu(&mut app, ovrig_types::Vec2::new(900.0, 200.0));
+        app.command("studio.shape.select ElbowBulge_L").unwrap();
+        app.viewport.close_menu();
+        until_ready(&mut app);
+        for _ in 0..8 {
+            app.frame(app.clock + 0.016, 0.016).unwrap();
+            app.wait_for_commits().unwrap();
+        }
+        for _ in 0..strokes {
+            stroke(&mut app, true);
+        }
+        (app, dir)
+    }
+
+    /// A scene with files, and its body under every pointer.
+    fn over_the_body(layer: &str) -> ovrig_types::Result<NullScene> {
+        let mut scene = NullScene::new();
+        scene.keep_files(std::path::Path::new(layer).parent().unwrap())?;
+        let body = scene.path_id("/Model/Body")?;
+        scene.set_mesh_under(Some(ovrig_types::MeshHit {
+            mesh: body,
+            face: 0,
+            point: 0,
+            edge: [0, 1],
+            position: [0.0; 3],
+            distance: 1.0,
+        }));
+        Ok(scene)
+    }
+
+    /// What the shape in hand has on the stage, as far as its strokes went.
+    fn reach(app: &mut App) -> f32 {
+        let of = offsets(app, "ElbowBulge_L").unwrap_or_default();
+        of.offsets.iter().flatten().map(|v| v.abs()).sum()
+    }
+
+    fn drawn(app: &App) -> Vec<f32> {
+        app.session.live.points.as_ref().unwrap().points.clone()
+    }
+
+    #[test]
+    fn strokes_on_a_shape_write_nothing_until_the_tool_is_done() {
+        let (mut app, dir) =
+            app_with_strokes("run", 0, |layer| Ok(Box::new(over_the_body(layer)?)));
+        let (authored, landed) = (app.authored_here(), app.commit_log().landed);
+        let steps = app.session.history.undo_depth();
+        let none = reach(&mut app);
+        let mut states = Vec::new();
+        for _ in 0..3 {
+            stroke(&mut app, true);
+            states.push(drawn(&app));
+        }
+        assert!(states[0] != states[1] && states[1] != states[2]);
+        assert_eq!(app.session.history.undo_depth(), steps + 3);
+        for back in [1, 0] {
+            assert!(app.key(&KeyChord::ctrl("z")).unwrap());
+            app.frame(app.clock + 0.016, 0.016).unwrap();
+            assert_eq!(drawn(&app), states[back], "shown in the same frame");
+        }
+        app.session.redo();
+        app.frame(app.clock + 0.016, 0.016).unwrap();
+        assert_eq!(drawn(&app), states[1]);
+        assert!(!app.busy() && !app.session.unsettled());
+        assert_eq!(
+            (app.authored_here(), app.commit_log().landed),
+            (authored, landed),
+            "nothing was written"
+        );
+        assert_eq!(reach(&mut app), none);
+        // Put down, it is one landing and a step each.
+        app.command("studio.close").unwrap();
+        app.frame(app.clock + 0.016, 0.016).unwrap();
+        app.wait_for_commits().unwrap();
+        assert_eq!(app.commit_log().landed, landed + 1);
+        let two = reach(&mut app);
+        assert!(two > none);
+        app.session.redo();
+        app.wait_for_commits().unwrap();
+        let three = reach(&mut app);
+        assert!(three > two, "the one taken back in the hand comes back");
+        for less in [two, (none + two) / 2.0, none] {
+            app.session.undo();
+            app.wait_for_commits().unwrap();
+            assert!((reach(&mut app) - less).abs() < 1e-3 * three);
+        }
+        assert_eq!(app.session.history.undo_depth(), steps);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_save_right_after_strokes_has_all_of_them() {
+        let (mut app, dir) =
+            app_with_strokes("run_save", 3, |layer| Ok(Box::new(over_the_body(layer)?)));
+        app.lag = std::time::Duration::from_secs(1);
+        app.command("file.save").unwrap();
+        let mut longest = std::time::Duration::ZERO;
+        for _ in frames_for(SETTLE) {
+            let began = std::time::Instant::now();
+            app.frame(app.clock + 1.0 / 60.0, 1.0 / 60.0).unwrap();
+            longest = longest.max(began.elapsed());
+            if app.notice() == Some("Saved 1 layer") {
+                break;
+            }
+            std::thread::yield_now();
+        }
+        assert_eq!(app.notice(), Some("Saved 1 layer"));
+        assert!(longest < app.lag, "no frame waited for it: {longest:?}");
+        assert_eq!(app.session.unwritten(), 0);
+        assert!(!unsaved(&mut app) && reach(&mut app) > 0.0);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_save_while_a_rig_compiles_waits_for_it_and_has_the_strokes() {
+        static COMPILED: std::sync::OnceLock<Arc<AtomicBool>> = std::sync::OnceLock::new();
+        let (mut app, dir) = app_with_strokes("run_compile", 0, |layer| {
+            let mut scene = over_the_body(layer)?;
+            scene.compiles = Some(COMPILED.get_or_init(Default::default).clone());
+            Ok(Box::new(scene))
+        });
+        let compiled = COMPILED.get().unwrap();
+        edit(&mut app);
+        go_until(&mut app, "compiling", |app| app.scene.compiling());
+        stroke(&mut app, true);
+        stroke(&mut app, true);
+        app.command("file.save").unwrap();
+        app.command("studio.close").unwrap();
+        for _ in 0..100 {
+            app.frame(app.clock + 1.0 / 60.0, 1.0 / 60.0).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        compiled.store(true, Ordering::Relaxed);
+        go_until(&mut app, "saved", |app| {
+            app.notice().is_some_and(|n| n.starts_with("Saved"))
+        });
+        assert!(!unsaved(&mut app) && reach(&mut app) > 0.0);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn an_undo_pressed_while_a_run_is_on_its_way_takes_back_its_last_stroke() {
+        let (mut app, dir) =
+            app_with_strokes("run_undo", 2, |layer| Ok(Box::new(over_the_body(layer)?)));
+        let steps = app.session.history.undo_depth();
+        app.lag = std::time::Duration::from_millis(100);
+        app.command("studio.close").unwrap();
+        app.frame(app.clock + 0.016, 0.016).unwrap();
+        app.frame(app.clock + 0.016, 0.016).unwrap();
+        assert!(app.busy(), "it is on its way");
+        assert!(app.key(&KeyChord::ctrl("z")).unwrap());
+        app.frame(app.clock + 0.016, 0.016).unwrap();
+        app.wait_for_commits().unwrap();
+        assert_eq!(app.session.history.undo_depth(), steps - 1);
+        let one = reach(&mut app);
+        app.session.redo();
+        app.wait_for_commits().unwrap();
+        assert!(one > 0.0 && reach(&mut app) > one);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// An artist hears of a stroke that cannot be written right after it,
+    /// and not at the end of the work: it goes from the mesh by itself, and
+    /// the others neither wait for it nor for the user's word.
+    #[test]
+    fn a_stroke_the_stage_will_not_take_is_told_at_once_and_holds_no_other() {
+        static REFUSES: std::sync::OnceLock<Arc<AtomicBool>> = std::sync::OnceLock::new();
+        let (mut app, dir) = app_with_strokes("run_trial", 0, |layer| {
+            let mut scene = over_the_body(layer)?;
+            scene.refuses = Some(REFUSES.get_or_init(Default::default).clone());
+            Ok(Box::new(scene))
+        });
+        let steps = app.session.history.undo_depth();
+        let refuses = REFUSES.get().unwrap();
+        let known = |app: &App| app.session.untried().is_none();
+        stroke(&mut app, true);
+        go_until(&mut app, "known to be good", known);
+        let one = drawn(&app);
+        refuses.store(true, Ordering::Relaxed);
+        stroke(&mut app, true);
+        go_until(&mut app, "told", |app| !app.session.kept.is_empty());
+        app.frame(app.clock + 0.016, 0.016).unwrap();
+        assert_eq!(drawn(&app), one, "the mesh is without it");
+        assert_eq!(app.session.history.undo_depth(), steps + 1);
+        assert_eq!(app.commit_log().refused, 0, "nothing was written for it");
+        let leave = app.target("studio", "fix:leave").expect("a button");
+        refuses.store(false, Ordering::Relaxed);
+        stroke(&mut app, true);
+        app.command("file.save").unwrap();
+        go_until(&mut app, "saved", |app| {
+            app.notice()
+                .is_some_and(|n| n.starts_with("Saved 1 layer, without 1 stroke on"))
+        });
+        assert_eq!(app.session.history.undo_depth(), steps + 2);
+        assert_eq!(app.session.unwritten(), 1, "it is still there to be tried");
+        tap(&mut app, leave).unwrap();
+        app.frame(app.clock + 0.016, 0.016).unwrap();
+        assert_eq!(app.session.unwritten(), 0);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_hundred_strokes_are_one_landing_and_a_hundred_steps() {
+        let (mut app, dir) =
+            app_with_strokes("run_long", 100, |layer| Ok(Box::new(over_the_body(layer)?)));
+        let (steps, landed) = (app.session.history.undo_depth(), app.commit_log().landed);
+        assert_eq!(app.session.unwritten(), 100);
+        let authored = app.scene.authored();
+        assert!(
+            app.forsakes(authored),
+            "another stage must not take its place"
+        );
+        app.command("studio.close").unwrap();
+        app.wait_for_commits().unwrap();
+        assert_eq!(app.commit_log().landed, landed + 1);
+        let all = reach(&mut app);
+        for _ in 0..100 {
+            app.session.undo();
+        }
+        app.wait_for_commits().unwrap();
+        assert_eq!(app.session.history.undo_depth(), steps - 100);
+        assert!(reach(&mut app) < 1e-3 * all);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn strokes_the_stage_will_not_take_are_kept_and_no_save_goes_without_them() {
+        static REFUSES: std::sync::OnceLock<Arc<AtomicBool>> = std::sync::OnceLock::new();
+        let (mut app, dir) = app_with_strokes("run_refused", 2, |layer| {
+            let mut scene = over_the_body(layer)?;
+            scene.refuses = Some(REFUSES.get_or_init(Default::default).clone());
+            Ok(Box::new(scene))
+        });
+        let steps = app.session.history.undo_depth();
+        let refuses = REFUSES.get().unwrap();
+        refuses.store(true, Ordering::Relaxed);
+        app.command("file.save").unwrap();
+        go_until(&mut app, "refused", |app| {
+            !app.busy() && file_says(app, "job=none")
+        });
+        assert_eq!(app.session.unwritten(), 2, "both are kept");
+        assert_eq!(app.session.history.undo_depth(), steps - 2);
+        assert!(!app.notice().is_some_and(|n| n.starts_with("Saved")));
+        // An undo now is of nothing of theirs, and they are not lost by it.
+        refuses.store(false, Ordering::Relaxed);
+        app.session.try_kept();
+        app.wait_for_commits().unwrap();
+        assert_eq!(app.session.unwritten(), 0);
+        assert_eq!(app.session.history.undo_depth(), steps);
+        assert!(reach(&mut app) > 0.0);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

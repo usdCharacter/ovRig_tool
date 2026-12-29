@@ -982,6 +982,9 @@ impl Shell {
             Step::KeepCamera => self.ledger.keep_camera(&self.app),
             Step::KeepDrawn => self.ledger.drawn.keep(),
             Step::Drawn(name) => println!("ovrig: drawn {name}: {}", self.ledger.drawn.line()),
+            Step::WriteStrokes => {
+                self.app.session.write_run();
+            }
             Step::KeepPoints => match self.ledger.keep_points(&self.app) {
                 0 => {
                     println!("ovrig: FAILED: no mesh points are drawn to keep");

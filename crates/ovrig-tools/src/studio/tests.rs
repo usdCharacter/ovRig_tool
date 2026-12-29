@@ -1010,13 +1010,17 @@ fn a_shape_is_sculpted_and_the_wheel_finds_it_by_the_skin_it_moves() {
     r.end(PEN);
     r.frame();
     r.frame();
-    assert!(r.says("undo=2") && shown(&r).is_none(), "{}", r.said());
+    assert!(r.says("undo=2") && r.says("strokes=1"), "{}", r.said());
+    assert!(shown(&r).is_some(), "it stays in the hand");
     assert_eq!(
         r.session.history.clone().undo(),
         Some("Grab on ElbowBulge_L")
     );
     // Now that it moves this skin, a flick on it takes it.
     r.command("studio.close");
+    r.frame();
+    r.frame();
+    assert!(r.session.unwritten() == 0 && shown(&r).is_none());
     r.open_menu();
     let rows = r.tool.menu_rows(&r.session);
     assert_eq!(rows[0].label, "Shapes here");

@@ -624,6 +624,15 @@ questions! {
         self.memo.spoil();
         self.scene.apply(transaction)
     }
+    fn apply_run(
+        &mut self,
+        transaction: &Transaction,
+        labels: &[String],
+        undone: usize,
+    ) -> std::result::Result<(), (Option<usize>, Error)> {
+        self.memo.spoil();
+        self.scene.apply_run(transaction, labels, undone)
+    }
     fn undo(&mut self) -> Result<()> {
         self.memo.spoil();
         self.scene.undo()
@@ -743,6 +752,14 @@ questions! {
     }
     fn apply(&mut self, _transaction: &Transaction) -> Result<()> {
         refused()
+    }
+    fn apply_run(
+        &mut self,
+        _transaction: &Transaction,
+        _labels: &[String],
+        _undone: usize,
+    ) -> std::result::Result<(), (Option<usize>, Error)> {
+        refused().map_err(|error| (None, error))
     }
     fn undo(&mut self) -> Result<()> {
         refused()

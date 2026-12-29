@@ -2298,7 +2298,7 @@ impl Weights {
         ctx.session.commit(
             Transaction {
                 label,
-                commands: vec![Command::Sculpt(done)],
+                commands: vec![Command::Sculpt(done.into())],
             },
             false,
         );

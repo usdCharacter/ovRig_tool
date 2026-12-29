@@ -281,9 +281,13 @@ pub enum Check {
     /// Some point of a mesh the renderer was given is at least this far
     /// from where `keep points` saw it.
     PointsMoved(f64),
+    /// The same of the points the stage has, without what a hand has of them.
+    StageMoved(f64),
     /// Every point the renderer was given is within this distance of
     /// where `keep points` saw it.
     PointsSame(f64),
+    /// The same of the points the stage has, without what a hand has of them.
+    StageSame(f64),
     /// Some colour of the weight field drawn on the mesh is at least this
     /// far, in a channel, from what `keep heat` saw.
     HeatChanged(f64),
@@ -390,11 +394,14 @@ pub enum WindowState {
     Lifted,
 }
 
+/// Every mesh's points, xyz after xyz.
+type Points = Vec<(ovrig_types::PathId, Vec<f32>)>;
+
 /// What a script has remembered and how its checks have gone.
 #[derive(Debug, Default)]
 pub struct Ledger {
     kept: HashMap<String, math::Vec3>,
-    points: Vec<(ovrig_types::PathId, Vec<f32>)>,
+    points: Points,
     heat: Vec<f32>,
     colours: HashMap<String, [u8; 3]>,
     /// The mean frame time of the last `lap`, in milliseconds.
@@ -578,11 +585,10 @@ impl Ledger {
 
     /// How far the mesh point that moved most is from where `keep_points`
     /// saw it, and how many points were compared.
-    fn points_travelled(&self, app: &App) -> Result<(f64, usize), String> {
+    fn points_travelled(&self, now: Points) -> Result<(f64, usize), String> {
         if self.points.is_empty() {
             return Err("no mesh points were kept".into());
         }
-        let now = app.shown_points();
         let (mut far, mut count) = (0.0f64, 0);
         for (id, kept) in &self.points {
             let shown = now
@@ -756,8 +762,12 @@ impl Ledger {
                     ))
                 }
             }
-            Check::PointsMoved(least) => {
-                let (far, count) = self.points_travelled(app)?;
+            Check::PointsMoved(least) | Check::StageMoved(least) => {
+                let now = match check {
+                    Check::StageMoved(_) => app.stage_points(),
+                    _ => app.shown_points(),
+                };
+                let (far, count) = self.points_travelled(now)?;
                 if far >= *least {
                     Ok(format!("of {count} mesh points one moved {far:.4}"))
                 } else {
@@ -792,8 +802,12 @@ impl Ledger {
                     )),
                 }
             }
-            Check::PointsSame(within) => {
-                let (far, count) = self.points_travelled(app)?;
+            Check::PointsSame(within) | Check::StageSame(within) => {
+                let now = match check {
+                    Check::StageSame(_) => app.stage_points(),
+                    _ => app.shown_points(),
+                };
+                let (far, count) = self.points_travelled(now)?;
                 if far <= *within {
                     Ok(format!(
                         "{count} mesh points are where they were (moved {far:.5})"
@@ -971,6 +985,8 @@ pub enum Step {
     Keep(String),
     /// Remember every mesh point the renderer was last given.
     KeepPoints,
+    /// Have the strokes in a hand written, as a save would.
+    WriteStrokes,
     /// What the meshes are drawn as now is right, for `expect drawn right`.
     KeepDrawn,
     /// Print when the drawn meshes last moved, under a name.
@@ -1365,6 +1381,7 @@ fn parse_line(line: &str, steps: &mut Vec<Step>) -> Result<(), String> {
         "select" => steps.push(Step::Select(
             words.iter().skip(1).map(|w| w.to_string()).collect(),
         )),
+        "put" if words[1..] == ["strokes"] => steps.push(Step::WriteStrokes),
         "keep" if words.get(1) == Some(&"points") => steps.push(Step::KeepPoints),
         "keep" if words.get(1) == Some(&"drawn") => steps.push(Step::KeepDrawn),
         "keep" if words.get(1) == Some(&"camera") => steps.push(Step::KeepCamera),
@@ -1522,6 +1539,8 @@ fn expectation(words: &[&str]) -> Result<Check, String> {
         ["framed"] => Ok(Check::Framed),
         ["lap", below] => Ok(Check::Lap(number(below)?)),
         ["points", "moved", least] => Ok(Check::PointsMoved(number(least)?)),
+        ["stage", "moved", least] => Ok(Check::StageMoved(number(least)?)),
+        ["stage", "same", within] => Ok(Check::StageSame(number(within)?)),
         ["points", "same", within] => Ok(Check::PointsSame(number(within)?)),
         ["heat", "changed", least] => Ok(Check::HeatChanged(number(least)?)),
         ["heat", "same"] => Ok(Check::HeatSame),
@@ -1875,6 +1894,15 @@ mod tests {
                 Step::KeepPoints,
                 Step::Expect(Check::PointsMoved(1.0)),
                 Step::Expect(Check::PointsSame(0.5)),
+            ]
+        );
+        assert_eq!(
+            parse("expect stage moved 1\nexpect stage same 0\nput strokes\nwrite strokes").unwrap(),
+            vec![
+                Step::Expect(Check::StageMoved(1.0)),
+                Step::Expect(Check::StageSame(0.0)),
+                Step::WriteStrokes,
+                Step::Text(TextInput::Insert("strokes".into())),
             ]
         );
         assert!(parse("live").is_err());

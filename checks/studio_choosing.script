@@ -58,6 +58,11 @@ until tool studio !shape=shoulder_l_up_0 undo=3 state=ready landing=no
 wait 20
 expect tool studio short=0
 expect points moved 0.1
+put strokes
+until tool studio strokes=0 landing=no
+wait 10
+expect tool studio short=0
+expect stage moved 0.1
 save $D/combined.ppm
 key ctrl+z
 key ctrl+z
@@ -143,4 +148,9 @@ until tool studio !sample=1.00 state=ready landing=no
 wait 60
 expect tool studio !sample=1.00 short=0
 expect points moved 0.1
+put strokes
+until tool studio strokes=0 landing=no
+wait 10
+expect tool studio short=0
+expect stage moved 0.1
 save $D/between.ppm

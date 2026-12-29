@@ -562,6 +562,42 @@ fn a_brush_on_each_ones_own_offsets_waits_for_the_stroke_before_it() {
 }
 
 #[test]
+fn a_brush_on_each_ones_own_offsets_has_the_strokes_in_the_hand_written_first() {
+    for undone in [false, true] {
+        let mut r = three();
+        r.settle();
+        assert!(r.begin(PEN), "{}", r.said());
+        r.drag(PEN, Vec2::new(700.0, 340.0));
+        r.end(PEN);
+        r.frame();
+        assert!(r.session.run().is_some(), "{}", r.said());
+        if undone {
+            r.undo();
+        }
+        let depth = r.session.history.undo_depth();
+        // Not even a frame lies between the brush and its stroke.
+        r.command("studio.sculpt.erase_delta");
+        let begin = Gesture::DragBegin {
+            device: PEN,
+            point: Studio::tapped(SKIN),
+            modifiers: Modifiers::default(),
+            buttons: Default::default(),
+        };
+        let (mut ctx, tool) = r.ctx();
+        assert!(tool.not_yet(&mut ctx, &begin) && !tool.goes_on(&mut ctx, &begin));
+        r.draw();
+        assert!(r.session.run().is_none(), "it is on its way to the stage");
+        frames(&mut r, 6);
+        assert_eq!(r.session.history.undo_depth(), depth);
+        assert!(r.begin(PEN) && r.says("state=drawing"), "{}", r.said());
+        r.drag(PEN, Vec2::new(720.0, 400.0));
+        r.end(PEN);
+        frames(&mut r, 6);
+        assert_eq!(r.session.history.undo_depth(), depth + 1);
+    }
+}
+
+#[test]
 fn several_joints_are_painted_as_one_and_a_locked_one_keeps_its_own() {
     for device in [PEN, FINGER, PointerDevice::Mouse] {
         let mut r = Rig::at(0.0);

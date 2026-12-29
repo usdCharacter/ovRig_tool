@@ -17,6 +17,7 @@
 #include "pxr/usd/usd/stage.h"
 
 #include <atomic>
+#include <cmath>
 #include <cstdint>
 #include <memory>
 #include <mutex>
@@ -157,6 +158,24 @@ public:
     // of the last Stand.
     rigExec::RigExecPosedResidual
     Refine(const rigExec::RigExecPointOffsets &moves);
+    // A stroke of a run: strokes made one after the other, in the pose of the
+    // last Stand and with nothing written in between.
+    struct RunStroke {
+        rigExec::RigExecPointOffsets moves;
+        // What it adds to the offsets the ones before it come to, and how
+        // near the points are with all of them; its own offsets are empty.
+        rigExec::RigExecPointOffsets adds;
+        rigExec::RigExecPosedResidual found;
+    };
+    // Finds what stroke `n` of a run needs, unless it is known. After others
+    // that are not known it is only said whether it can be had at all, which
+    // `known` tells apart. False with `why` when it cannot.
+    bool Carry(size_t n, const rigExec::RigExecPointOffsets &moves,
+               bool *known, std::string *why);
+    const RunStroke &Carried(size_t n) const
+    {
+        return _run[n];
+    }
     // Finds what Scaled takes, so that it need not evaluate the rig each time.
     void Prepare();
     // Whether Prepare has nothing to do.
@@ -191,6 +210,9 @@ private:
     rigExec::RigExecPosedMeasure _measured;
     std::string _why; // it does not stand
     uint64_t _at = 0; // the edits it has seen
+    // The run it was last asked about, and at which edits.
+    std::vector<RunStroke> _run;
+    uint64_t _runAt = 0;
 };
 
 // Closes what the drawing thread has let go of.
@@ -202,6 +224,32 @@ struct SculptPose {
     rigExec::RigExecSculptPose pose;
     uint64_t id = 0;
 };
+
+// How far a stroke moved each point, x y z a point before and after.
+// `skipped`, if given, counts those that are no number.
+template <class After>
+rigExec::RigExecPointOffsets
+StrokeMoves(const uint32_t *points, const float *before, const After *after,
+            size_t count, uint32_t *skipped)
+{
+    rigExec::RigExecPointOffsets moves;
+    for (size_t i = 0; i < count; ++i) {
+        GfVec3f by;
+        for (size_t k = 0; k < 3; ++k) {
+            by[k] = float(double(after[3 * i + k]) - double(before[3 * i + k]));
+        }
+        if (!std::isfinite(by[0]) || !std::isfinite(by[1]) ||
+            !std::isfinite(by[2])) {
+            if (skipped) {
+                ++*skipped;
+            }
+            continue;
+        }
+        moves.indices.push_back(int(points[i]));
+        moves.offsets.push_back(by);
+    }
+    return moves;
+}
 
 // The prim that holds a sample's offsets or target points, or empty.
 SdfPath ShapeOwner(const UsdStagePtr &stage, const SdfPath &sample);

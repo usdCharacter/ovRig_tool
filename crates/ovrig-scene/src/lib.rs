@@ -8,7 +8,7 @@
 
 use null_sculpt::NullSculpt;
 use ovrig_core::{
-    Command, Commit, Held, Session, Step, Switch, TextReply, TextRequest, Transaction,
+    Command, Commit, Held, LeftOut, Session, Step, Switch, TextReply, TextRequest, Transaction,
 };
 use ovrig_types::math::{self, Avars, RotationOrder};
 use ovrig_types::{
@@ -40,7 +40,7 @@ mod sculpt;
 pub use native::{end_process, NativeScene};
 pub use nothing::Nothing;
 pub use recall::{Away, Left, Memo, Recording};
-pub use sculpt::{InHand, Sculpt};
+pub use sculpt::{InHand, Sculpt, Trial};
 
 pub use ovrig_types::{PosePacket, SkinRows};
 
@@ -192,6 +192,33 @@ pub trait Scene {
     fn set_edit_target(&mut self, layer: u32) -> Result<()>;
     /// Applies a transaction as one undo step.
     fn apply(&mut self, transaction: &Transaction) -> Result<()>;
+    /// Applies strokes that were made one after the other on one shape
+    /// ([`Step::Run`]): all of them as one change with an undo step each, or
+    /// none, and then says which it was that would not go, if it was one. The
+    /// last `undone` are steps to put back, and not on the stage.
+    fn apply_run(
+        &mut self,
+        transaction: &Transaction,
+        labels: &[String],
+        undone: usize,
+    ) -> std::result::Result<(), (Option<usize>, Error)> {
+        for (n, command) in transaction.commands.iter().enumerate() {
+            let one = Transaction {
+                label: labels.get(n).cloned().unwrap_or_default(),
+                commands: vec![command.clone()],
+            };
+            if let Err(error) = self.apply(&one) {
+                for _ in 0..n {
+                    let _ = self.undo();
+                }
+                return Err((Some(n), error));
+            }
+        }
+        for _ in 0..undone {
+            self.undo().map_err(|error| (None, error))?;
+        }
+        Ok(())
+    }
     /// Undoes one step.
     fn undo(&mut self) -> Result<()>;
     /// Redoes one step.
@@ -1271,6 +1298,65 @@ pub struct Landed {
     pub label: String,
     /// Whether the stage took it.
     pub result: Result<()>,
+    /// The strokes of a run it would not take, with the others taken.
+    pub left: Vec<LeftOut>,
+    /// The run, where none of it was.
+    pub back: Option<Transaction>,
+}
+
+/// What the steps come to that there are for an undo to take back, where some
+/// were refused: an undo of one that never was takes nothing back, and not
+/// the step before in its place.
+#[derive(Debug, Default)]
+pub struct Stack {
+    done: Vec<bool>,
+    undone: Vec<bool>,
+}
+
+impl Stack {
+    /// `gone` steps were there last and are not any more.
+    pub fn new(gone: usize) -> Stack {
+        Stack {
+            done: vec![false; gone],
+            undone: Vec::new(),
+        }
+    }
+
+    /// Whether a step has anything to do.
+    pub fn there(&self, step: &Step) -> bool {
+        let last = match step {
+            Step::Undo => self.done.last(),
+            Step::Redo => self.undone.last(),
+            _ => None,
+        };
+        last.copied().unwrap_or(true)
+    }
+
+    /// A step was done, or refused. Of a run these strokes were left out.
+    pub fn step(&mut self, step: &Step, taken: bool, left: &[LeftOut]) {
+        match step {
+            Step::Edit => {
+                self.undone.clear();
+                self.done.push(taken);
+            }
+            Step::Run { labels, undone, .. } => {
+                let done = labels.len() - undone;
+                let there = |n: usize| taken && left.iter().all(|one| one.n != n);
+                self.done.extend((0..done).map(there));
+                // The next to put back is the last.
+                self.undone = (done..labels.len()).rev().map(there).collect();
+            }
+            Step::Undo => {
+                let there = self.done.pop().unwrap_or(true);
+                self.undone.push(there);
+            }
+            Step::Redo => {
+                let there = self.undone.pop().unwrap_or(true);
+                self.done.push(there);
+            }
+            Step::Switch(_) => {}
+        }
+    }
 }
 
 /// The last steps the scene took, taken back because the rigs did not
@@ -1281,6 +1367,45 @@ pub struct TakenBack {
     pub steps: u32,
     /// Why.
     pub why: String,
+}
+
+/// Applies a run without the strokes that the stage will not take for
+/// themselves, which go to `left`. An error is of all of it, which
+/// `transaction` then has, and `left` nothing.
+fn land_run(
+    scene: &mut dyn Scene,
+    transaction: &mut Transaction,
+    labels: &[String],
+    undone: usize,
+    left: &mut Vec<LeftOut>,
+) -> Result<()> {
+    // Each that is still with them, by its place in the run.
+    let mut with: Vec<usize> = (0..labels.len()).collect();
+    let done = labels.len() - undone;
+    while !with.is_empty() {
+        let names: Vec<String> = with.iter().map(|n| labels[*n].clone()).collect();
+        let back = with.iter().filter(|n| **n >= done).count();
+        let error = match scene.apply_run(transaction, &names, back) {
+            Ok(()) => break,
+            Err((Some(at), error)) if at < with.len() => {
+                let n = with.remove(at);
+                if let Command::Sculpt(stroke) = transaction.commands.remove(at) {
+                    let why = error.message;
+                    left.push(LeftOut { n, stroke, why });
+                }
+                continue;
+            }
+            Err((_, error)) => error,
+        };
+        left.sort_by_key(|one| one.n);
+        for one in left.drain(..) {
+            let stroke = Command::Sculpt(one.stroke);
+            transaction.commands.insert(one.n, stroke);
+        }
+        return Err(error);
+    }
+    left.sort_by_key(|one| one.n);
+    Ok(())
 }
 
 /// Applies commits in order and settles the scene after them, for as long as
@@ -1299,6 +1424,7 @@ pub fn land(
     scene.evaluate_later();
     // What the last step that says so is to hold, and what the last edit made.
     let (mut holds, mut made) = (None, Vec::new());
+    let mut stack = Stack::default();
     let mut landed: Vec<Landed> = commits
         .into_iter()
         .map(|commit| {
@@ -1314,8 +1440,15 @@ pub fn land(
             } else {
                 Ok(())
             };
+            let mut commit = commit;
+            let mut left = Vec::new();
+            let there = stack.there(&commit.step);
             let result = released.and_then(|()| match &commit.step {
+                _ if !there => Err(Error::new(Status::NotFound, "the step was refused")),
                 Step::Edit => scene.apply(&commit.transaction),
+                Step::Run { labels, undone, .. } => {
+                    land_run(scene, &mut commit.transaction, labels, *undone, &mut left)
+                }
                 Step::Undo => scene.undo(),
                 Step::Redo => scene.redo(),
                 Step::Switch(switch) => match switch {
@@ -1336,9 +1469,14 @@ pub fn land(
                 }
                 holds = Some(now);
             }
+            stack.step(&commit.step, result.is_ok(), &left);
+            let label = commit.transaction.label.clone();
+            let strokes = matches!(commit.step, Step::Run { .. }) && result.is_err();
             Landed {
+                left,
+                back: strokes.then_some(commit.transaction),
                 step: commit.step,
-                label: commit.transaction.label,
+                label,
                 result,
             }
         })
@@ -1472,8 +1610,14 @@ pub fn land_here(scene: &mut dyn Scene, session: &mut Session) -> Result<()> {
     }
     for landed in all {
         match landed.result {
-            Ok(()) => session.stepped(landed.step, landed.label),
+            Ok(()) => {
+                let step = session.left_out(landed.step, &landed.label, landed.left);
+                session.stepped(step, landed.label);
+            }
             Err(error) => {
+                if let Some(transaction) = landed.back {
+                    session.run_refused(&landed.step, transaction, &error.message);
+                }
                 session.turned_down(&landed.step, &landed.label, &error.message);
                 first = first.and(Err(error));
             }
@@ -1701,6 +1845,8 @@ pub struct NullScene {
     /// Has edits compile until a test says it is done, and what then keeps
     /// the rig from evaluating with the last of them.
     pub compiles: Option<Arc<AtomicBool>>,
+    /// Refuses every stroke while this is set, for tests.
+    pub refuses: Option<Arc<AtomicBool>>,
     /// See [`NullScene::compiles`].
     pub breaks: Option<String>,
     /// By how much a new pose changes the weight of another one, at most.
@@ -2174,6 +2320,7 @@ impl NullScene {
             unprepared: false,
             warm_cost: 0.0,
             compiles: None,
+            refuses: None,
             breaks: None,
             throws_off: 0.0,
             compiling: false,
@@ -2698,6 +2845,11 @@ impl NullScene {
     /// to draw on it meanwhile.
     pub fn set_slow_sculpt(&mut self, slow: std::time::Duration) {
         self.slow_sculpt = slow;
+    }
+
+    /// What [`Scene::mesh_cast`] answers, for a test to change it later.
+    pub fn mesh_under(&self) -> Arc<std::sync::Mutex<Option<MeshHit>>> {
+        self.mesh_under.clone()
     }
 
     /// Says what [`Scene::mesh_cast`] answers, for a test to put a mesh
@@ -6075,6 +6227,7 @@ impl NullScene {
             math::translation(&world),
         );
         sculpt.slow = self.slow_sculpt;
+        sculpt.refuses = self.refuses.clone();
         if !solid {
             sculpt.under = Some(self.mesh_under.clone());
         }
@@ -6639,6 +6792,10 @@ impl NullScene {
     /// Lands a stroke as the native scene does: over what it began from,
     /// or by what it added.
     fn land_stroke(&mut self, stroke: &SculptStroke) -> Result<SculptResult> {
+        let refuses = self.refuses.as_ref();
+        if refuses.is_some_and(|no| no.load(std::sync::atomic::Ordering::Relaxed)) {
+            return Err(Error::new(Status::Unavailable, "the layer is locked"));
+        }
         let now = self.take_in_hand(&stroke.target)?;
         let effect = now.effect();
         let parts = if now.field.is_empty() { 3 } else { 1 };
@@ -8177,7 +8334,7 @@ mod tests {
     fn land_one(scene: &mut NullScene, stroke: SculptStroke) -> Result<()> {
         scene.apply(&Transaction {
             label: "Stroke".into(),
-            commands: vec![Command::Sculpt(stroke)],
+            commands: vec![Command::Sculpt(stroke.into())],
         })
     }
 

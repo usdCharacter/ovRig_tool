@@ -532,3 +532,98 @@ fn frames_without_a_window_end_with_edits_unsaved() {
     assert!(!app.closing() && unsaved(&mut app));
     over(&dir);
 }
+
+/// Strokes that are in the hand alone are unsaved work: the question names
+/// them, Cancel leaves them in the hand, and Save has them in the file.
+#[test]
+fn strokes_in_the_hand_are_asked_about_and_saved() {
+    let body = |layer: &str| -> ovrig_types::Result<_> { Ok(Box::new(over_the_body(layer)?) as _) };
+    let (mut app, dir) = app_with_strokes("close_strokes", 2, body);
+    let before = all_text(&dir);
+    assert!(app.may_be_unsaved());
+    asked(&mut app);
+    assert!(words(&mut app).contains("2 strokes on"));
+    tap_file(&mut app, "answer:2");
+    frame(&mut app);
+    assert!(!app.closing());
+    assert_eq!(app.session.unwritten(), 2, "Cancel wrote or lost them");
+    asked(&mut app);
+    app.lag = Duration::from_millis(50);
+    tap_file(&mut app, "answer:0");
+    closes(&mut app);
+    assert_eq!(app.session.unwritten(), 0);
+    assert!(!unsaved(&mut app) && reach(&mut app) > 0.0);
+    assert_ne!(all_text(&dir), before);
+    over(&dir);
+}
+
+#[test]
+fn discard_writes_no_stroke_that_is_in_the_hand() {
+    let body = |layer: &str| -> ovrig_types::Result<_> { Ok(Box::new(over_the_body(layer)?) as _) };
+    let (mut app, dir) = app_with_strokes("close_strokes_drop", 2, body);
+    let (before, landed) = (all_text(&dir), app.commit_log().landed);
+    asked(&mut app);
+    tap_file(&mut app, "answer:1");
+    closes(&mut app);
+    assert_eq!(app.commit_log().landed, landed);
+    assert_eq!(all_text(&dir), before);
+    over(&dir);
+}
+
+/// The stage will not take them: Save does not close the app without them,
+/// and says so.
+#[test]
+fn a_refused_stroke_keeps_the_app_open_until_the_user_lets_go_of_it() {
+    static REFUSES: std::sync::OnceLock<Arc<AtomicBool>> = std::sync::OnceLock::new();
+    let (mut app, dir) = app_with_strokes("close_refused", 1, |layer| {
+        let mut scene = over_the_body(layer)?;
+        scene.refuses = Some(REFUSES.get_or_init(Default::default).clone());
+        Ok(Box::new(scene))
+    });
+    REFUSES.get().unwrap().store(true, Ordering::Relaxed);
+    asked(&mut app);
+    tap_file(&mut app, "answer:0");
+    go_until(&mut app, "refused", |app| {
+        !app.closing() && !app.session.kept.is_empty()
+    });
+    stays(&mut app);
+    assert_eq!(app.session.unwritten(), 1);
+    asked(&mut app);
+    assert!(words(&mut app).contains("1 stroke on"));
+    tap_file(&mut app, "answer:0");
+    go_until(&mut app, "refused again", |app| !app.closing());
+    assert!(app.notice().is_some_and(|n| n.contains("Not saved")));
+    asked(&mut app);
+    tap_file(&mut app, "answer:1");
+    closes(&mut app);
+    over(&dir);
+}
+
+/// One of three is refused: Save has the other two in the file, and the app
+/// stays open with the one.
+#[test]
+fn save_on_closing_writes_the_good_strokes_and_stays_for_the_refused_one() {
+    static REFUSES: std::sync::OnceLock<Arc<AtomicBool>> = std::sync::OnceLock::new();
+    let (mut app, dir) = app_with_strokes("close_mixed", 2, |layer| {
+        let mut scene = over_the_body(layer)?;
+        scene.refuses = Some(REFUSES.get_or_init(Default::default).clone());
+        Ok(Box::new(scene))
+    });
+    let refuses = REFUSES.get().unwrap();
+    go_until(&mut app, "known to be good", |app| {
+        app.session.untried().is_none()
+    });
+    let before = all_text(&dir);
+    refuses.store(true, Ordering::Relaxed);
+    stroke(&mut app, true);
+    go_until(&mut app, "told", |app| !app.session.kept.is_empty());
+    refuses.store(false, Ordering::Relaxed);
+    asked(&mut app);
+    tap_file(&mut app, "answer:0");
+    go_until(&mut app, "stays", |app| !app.closing());
+    stays(&mut app);
+    assert_eq!(app.session.unwritten(), 1, "only the refused one is left");
+    assert!(!unsaved(&mut app) && reach(&mut app) > 0.0);
+    assert_ne!(all_text(&dir), before, "the two are not in the file");
+    over(&dir);
+}
