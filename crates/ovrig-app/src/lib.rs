@@ -4293,9 +4293,14 @@ mod tests {
             app.command("studio.shape.go").unwrap();
             settle(&mut app);
             stroke(&mut app, true);
+            // It waits for the mesh, which a worker makes ready.
+            let began = std::time::Instant::now();
+            while offsets(&mut app, "ElbowBulge_L").is_none_or(|d| d.offsets.is_empty()) {
+                let said = app.host.describe("studio").unwrap();
+                assert!(began.elapsed().as_secs() < 5, "{} {said}", app.held.len());
+                app.frame(app.clock + 0.016, 0.016).unwrap();
+            }
             settle(&mut app);
-            let deltas = offsets(&mut app, "ElbowBulge_L").unwrap();
-            assert!(!deltas.offsets.is_empty());
             // Part of the way there, where the mesh is in hand as it is.
             let body = app.scene.path_id("/Model/Body").unwrap();
             let mover = app.scene.shape_mover(body).unwrap();
@@ -4322,11 +4327,19 @@ mod tests {
             // The write of the pose is on its way for a while.
             app.lag = std::time::Duration::from_millis(100);
             stroke(&mut app, false);
-            for _ in 0..60 {
+            // It may wait for that write, which is by another clock.
+            let began = std::time::Instant::now();
+            loop {
+                app.frame(app.clock + 0.016, 0.016).unwrap();
+                let said = app.host.describe("studio").unwrap();
+                if said.contains("stroke=yes") && app.held.is_empty() {
+                    break;
+                }
+                assert!(began.elapsed().as_secs() < 5, "{wait}: {said}");
+            }
+            for _ in 0..10 {
                 app.frame(app.clock + 0.016, 0.016).unwrap();
             }
-            let said = app.host.describe("studio").unwrap();
-            assert!(said.contains("stroke=yes"), "{said}");
             let live = app.session.live.points.as_ref();
             live.expect("points under the pen").points.clone()
         };
