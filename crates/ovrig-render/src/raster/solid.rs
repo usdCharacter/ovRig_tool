@@ -7,9 +7,10 @@
 //! nothing uses it where a GPU backend draws the stage itself.
 
 use super::{Image, Projector};
+use crate::crew;
 use ovrig_types::Camera;
 use std::ops::Range;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 /// Triangles past this many are drawn with one sample a pixel, not four.
 const FINE: usize = 400_000;
@@ -379,7 +380,7 @@ impl Solids {
         let fine = if count <= FINE { 2 } else { 1 };
         let (width, height) = (image.width as usize * fine, image.height as usize * fine);
         let projector = Projector::new(camera, width as u32, height as u32);
-        let seen: Vec<Seen<'_>> = self
+        let seen: Vec<Seen> = self
             .kept
             .iter()
             .map(|(solid, normals)| Seen::new(solid, normals, &projector))
@@ -401,44 +402,37 @@ impl Solids {
             some = seen.iter().map(|mesh| Some(mesh.within(part))).collect();
         }
         let light = Light::new();
-        let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
         // A small part is drawn before many threads have begun.
         let worth = 1 + columns.len() * rows.len() / 8192;
-        let threads = threads.min(worth).clamp(1, 16);
+        let threads = crew::hands().min(worth).clamp(1, 16);
         let across = image.width as usize;
         // More bands than threads: a figure fills some rows and not others,
         // and a thread that is through with its own takes the next.
         let band = rows.len().div_ceil(threads * 4).max(1);
-        let pixels = &mut image.pixels[rows.start * across..rows.end * across];
-        let bands = Mutex::new(pixels.chunks_mut(band * across).enumerate());
-        std::thread::scope(|scope| {
-            for _ in 0..threads {
-                scope.spawn(|| {
-                    let mut samples = Samples::default();
-                    loop {
-                        let next = bands.lock().ok().and_then(|mut left| left.next());
-                        let Some((n, pixels)) = next else {
-                            return;
-                        };
-                        let first = rows.start + n * band;
-                        let tall = pixels.len() / across;
-                        samples.start(&columns, first, tall, fine);
-                        for (n, (mesh, some)) in seen.iter().zip(&some).enumerate() {
-                            match some {
-                                Some(some) => {
-                                    let triangles = some.iter().copied();
-                                    mesh.cover(n as u32, triangles, &mut samples);
-                                }
-                                None => {
-                                    let all = 0..mesh.solid.triangles.len() as u32;
-                                    mesh.cover(n as u32, all, &mut samples);
-                                }
-                            }
-                        }
-                        samples.resolve(pixels, across, fine, &seen, &light);
-                    }
-                });
+        let bands = (rows.start..rows.end)
+            .step_by(band)
+            .map(|first| first * across..(first + band).min(rows.end) * across)
+            .collect();
+        crew::bands(&mut image.pixels, bands, move |at, pixels| {
+            thread_local! {
+                static SAMPLES: std::cell::RefCell<Samples> = std::cell::RefCell::default();
             }
+            SAMPLES.with_borrow_mut(|samples| {
+                samples.start(&columns, at / across, pixels.len() / across, fine);
+                for (n, (mesh, some)) in seen.iter().zip(&some).enumerate() {
+                    match some {
+                        Some(some) => {
+                            let triangles = some.iter().copied();
+                            mesh.cover(n as u32, triangles, samples);
+                        }
+                        None => {
+                            let all = 0..mesh.solid.triangles.len() as u32;
+                            mesh.cover(n as u32, all, samples);
+                        }
+                    }
+                }
+                samples.resolve(pixels, across, fine, &seen, &light);
+            });
         });
     }
 }
@@ -471,7 +465,7 @@ fn span(places: &[V3], camera: &Camera, image: &Image) -> Option<(Range<usize>, 
 /// The pixels the meshes can touch, columns and rows, or none. `width` and
 /// `height` are in samples, `fine` of them to a pixel.
 fn covered(
-    seen: &[Seen<'_>],
+    seen: &[Seen],
     width: usize,
     height: usize,
     fine: usize,
@@ -527,7 +521,7 @@ impl Samples {
         pixels: &mut [u32],
         across: usize,
         fine: usize,
-        seen: &[Seen<'_>],
+        seen: &[Seen],
         light: &Light,
     ) {
         let left = self.left / fine;
@@ -573,9 +567,10 @@ impl Samples {
     }
 }
 
-/// A mesh as the camera has it.
-struct Seen<'a> {
-    solid: &'a Solid,
+/// A mesh as the camera has it. It shares the mesh's parts, so the standing
+/// threads can draw from it.
+struct Seen {
+    solid: Solid,
     /// Each point on screen, and one over its depth; 0 for a point behind
     /// the near plane.
     at: Vec<V3>,
@@ -583,8 +578,8 @@ struct Seen<'a> {
     facing: Vec<V3>,
 }
 
-impl<'a> Seen<'a> {
-    fn new(solid: &'a Solid, normals: &[V3], projector: &Projector) -> Seen<'a> {
+impl Seen {
+    fn new(solid: &Solid, normals: &[V3], projector: &Projector) -> Seen {
         let at = solid
             .points
             .as_chunks::<3>()
@@ -606,7 +601,11 @@ impl<'a> Seen<'a> {
                 unit([0, 1, 2].map(|k| (c[k] - origin[k]) as f32))
             })
             .collect();
-        Seen { solid, at, facing }
+        Seen {
+            solid: solid.clone(),
+            at,
+            facing,
+        }
     }
 
     /// The triangles that can be in some columns and rows of samples.

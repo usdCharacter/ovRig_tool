@@ -766,6 +766,18 @@ impl Viewport {
         self.renderer.read_color(image)
     }
 
+    /// Reads the last frame's pixels into the rows of a window's image from
+    /// `top` down, and returns how many rows they are
+    /// ([`Renderer::read_color_at`]).
+    pub fn read_color_at(
+        &mut self,
+        window: &mut ovrig_render::Image,
+        top: u32,
+        scratch: &mut ovrig_render::Image,
+    ) -> Result<u32> {
+        self.renderer.read_color_at(window, top, scratch)
+    }
+
     /// True while a marking menu is open.
     pub fn menu_open(&self) -> bool {
         self.menu.is_some()
