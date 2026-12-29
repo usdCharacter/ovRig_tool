@@ -169,6 +169,10 @@ impl Job {
 
 /// What a question on show is about.
 enum Ask {
+    /// Strokes the stage would not take are all that is not saved.
+    Refused {
+        address: String,
+    },
     Unsaved {
         address: String,
     },
@@ -213,6 +217,25 @@ fn names(layers: &[String]) -> String {
 /// Strokes that could not be written, in words.
 fn strokes_on(kept: &ovrig_core::Kept) -> String {
     format!("{} on {}", count(kept.strokes.len(), "stroke"), kept.name)
+}
+
+/// Asks what becomes of strokes that a save has gone without, or that kept it
+/// from being made. `goes` is the button that goes on and drops them. A run
+/// that was refused whole can be tried again but not left out: there may be
+/// nothing wrong with any of it.
+fn refused_strokes(kept: &[ovrig_core::Kept], goes: &'static str) -> Question {
+    let strokes = kept.iter().map(|kept| kept.strokes.len()).sum();
+    let why = kept.iter().map(|k| format!("{}: {}", strokes_on(k), k.why));
+    let first = match kept.iter().all(|kept| kept.alone) {
+        true => "Leave out",
+        false => "Try again",
+    };
+    Question {
+        kind: "refused",
+        text: format!("{} could not be saved", count(strokes, "stroke")),
+        detail: why.collect::<Vec<_>>().join(". "),
+        answers: vec![first, goes, "Cancel"],
+    }
 }
 
 fn file_name(path: &str) -> String {
@@ -585,10 +608,14 @@ impl File {
             .filter(|l| l.dirty)
             .map(|l| l.name)
             .collect();
-        dirty.extend(ctx.session.kept.iter().map(strokes_on));
-        if dirty.is_empty() {
+        if dirty.is_empty() && ctx.session.kept.is_empty() {
             return self.fetch(ctx, address);
         }
+        if dirty.is_empty() {
+            let question = refused_strokes(&ctx.session.kept, "Discard and open");
+            return self.ask(Ask::Refused { address }, question);
+        }
+        dirty.extend(ctx.session.kept.iter().map(strokes_on));
         let question = Question {
             kind: "unsaved",
             text: format!("Save the edits to {} first?", self.doc.name),
@@ -805,6 +832,12 @@ impl File {
         match (ask, index) {
             (Ask::Unsaved { address }, 0) => self.start_save(ctx, Some(address)),
             (Ask::Unsaved { address }, 1) => self.fetch(ctx, address),
+            // It stays, as it does with the same button at the brush.
+            (Ask::Refused { .. }, 0) if ctx.session.kept.iter().all(|kept| kept.alone) => {
+                ctx.session.kept.clear();
+            }
+            (Ask::Refused { .. }, 0) => ctx.session.try_kept(),
+            (Ask::Refused { address }, 1) => self.fetch(ctx, address),
             (Ask::Overwrite { address, temp }, 0) => self.put(ctx.session, address, temp, false),
             (Ask::Overwrite { temp, .. }, _) => {
                 let _ = std::fs::remove_file(temp);
@@ -2357,6 +2390,72 @@ mod tests {
         );
         assert!(bench.dirty().is_empty());
         assert!(bench.has("doc=anim.usda panel=closed"));
+    }
+
+    fn keep_stroke(bench: &mut Bench, alone: bool) {
+        let stroke = ovrig_types::SculptStroke {
+            target: ovrig_types::SculptTarget::Shape {
+                mesh: ovrig_types::PathId(1),
+                samples: vec![ovrig_types::PathId(2)],
+            },
+            point_count: 1,
+            points: vec![0],
+            before: vec![0.0; 3],
+            after: vec![1.0; 3],
+            normalise: false,
+            rows: None,
+            dabs: 1,
+            seconds: 0.0,
+            pose: 1,
+            own: Vec::new(),
+        };
+        bench.session.kept.push(ovrig_core::Kept {
+            name: "Smile".into(),
+            strokes: vec![("Grab on Smile".into(), std::sync::Arc::new(stroke))],
+            alone,
+            why: "no offset moves these points".into(),
+        });
+    }
+
+    /// Save and then open goes no further than a stroke that could not be
+    /// saved, and only the user lets go of it.
+    #[test]
+    fn a_stage_with_a_refused_stroke_is_not_left_without_the_users_word() {
+        let mut bench = Bench::new("refused");
+        bench.edit();
+        keep_stroke(&mut bench, true);
+        let opens = |bench: &Bench| {
+            let is = |r: &&StageRequest| matches!(r, StageRequest::Open { .. });
+            bench.requests.iter().filter(is).count()
+        };
+        bench.command("file.open").unwrap();
+        bench.tap("row:rig.usda");
+        assert!(bench.has("question=unsaved"), "{}", bench.line());
+        bench.tap("answer:0");
+        bench.frames(4);
+        assert!(bench.dirty().is_empty(), "the rest is saved");
+        assert!(bench.has("question=refused"), "{}", bench.line());
+        assert_eq!(opens(&bench), 0);
+        // Cancel, and Esc: it is still there.
+        bench.tap("answer:2");
+        assert_eq!((opens(&bench), bench.session.kept.len()), (0, 1));
+        bench.command("file.open").unwrap();
+        bench.tap("row:rig.usda");
+        assert!(bench.has("question=refused"), "{}", bench.line());
+        bench.command("dismiss").unwrap();
+        assert_eq!((opens(&bench), bench.session.kept.len()), (0, 1));
+        // Left out, and the stage stays.
+        bench.command("file.open").unwrap();
+        bench.tap("row:rig.usda");
+        bench.tap("answer:0");
+        bench.frames(2);
+        assert_eq!((opens(&bench), bench.session.kept.len()), (0, 0));
+        // Discarded.
+        keep_stroke(&mut bench, false);
+        bench.command("file.open").unwrap();
+        bench.tap("row:rig.usda");
+        bench.tap("answer:1");
+        assert_eq!(opens(&bench), 1);
     }
 
     #[test]
