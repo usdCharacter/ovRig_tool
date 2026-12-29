@@ -1689,6 +1689,39 @@ CheckShapeEdits(const std::string &file)
     Check(result.prim == Id(scene, "/Asset/Rig/Shapes/Copy") &&
               Shapes(scene).size() == 4,
           "a shape is copied");
+
+    // The way to a pose stays known over edits of shapes and holds on them.
+    const auto known = [&] {
+        bool out = false;
+        return ovrig_scene_pose_known(scene, bent, &out) == OVRIG_OK && out;
+    };
+    Check(!known(), "a way nobody asked for is not known");
+    Check(ovrig_scene_pose_goal(scene, bent, 1, &goal) == OVRIG_OK && !known(),
+          "nor one without the weights along it");
+    const double there = goal.values[0].value;
+    ovrig_scene_pose_weights(scene, bent, weights, 17);
+    Check(known(), "it is once both are");
+    ovrig_scene_undo(scene);
+    Check(Shapes(scene).size() == 3 && known(), "a copy taken back");
+    ovrig_scene_redo(scene);
+    Check(Shapes(scene).size() == 4 && known(), "and made again");
+    const ovrig_path_id_t copyWeight =
+        Id(scene, "/Asset/Rig/Shapes/Copy.inputs:weight");
+    const double on = 1;
+    ovrig_value_override_t held;
+    std::memset(&held, 0, sizeof(held));
+    held.attribute = copyWeight;
+    held.values = &on;
+    held.value_count = 1;
+    Check(ovrig_scene_set_overrides(scene, &held, 1) == OVRIG_OK && known(),
+          "and held on");
+    ovrig_scene_set_overrides(scene, nullptr, 0);
+    Check(ovrig_scene_pose_goal(scene, bent, 1, &goal) == OVRIG_OK &&
+              goal.values[0].value == there,
+          "is the same way");
+    EditShape(scene, ShapeEdit(OVRIG_SHAPE_GO_TO_POSE, bent));
+    Check(!known(), "a control that moves has it found anew");
+    ovrig_scene_undo(scene);
     result = EditShape(scene, ShapeEdit(OVRIG_SHAPE_RENAME, bump, "Lump"));
     Check(result.prim == Id(scene, "/Asset/Rig/Shapes/Lump") &&
               Shapes(scene)[2].combined[1] == result.prim,

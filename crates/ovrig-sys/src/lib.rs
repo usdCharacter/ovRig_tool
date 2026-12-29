@@ -2847,6 +2847,11 @@ extern "C" {
         out_weights: *mut f32,
         count: u32,
     ) -> ovrig_status_t;
+    pub fn ovrig_scene_pose_known(
+        scene: *mut ovrig_scene_t,
+        pose: ovrig_path_id_t,
+        out_known: *mut bool,
+    ) -> ovrig_status_t;
     pub fn ovrig_scene_shape_deltas(
         scene: *mut ovrig_scene_t,
         sample: ovrig_path_id_t,

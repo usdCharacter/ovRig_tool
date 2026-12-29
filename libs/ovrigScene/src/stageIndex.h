@@ -44,6 +44,9 @@ public:
     // the index: a control's avar, a mesh's points.
     uint32_t Changed(const UsdStageRefPtr &stage, const SdfPath &path,
                      bool *wired);
+    // Whether a path is below a mover of blend shapes, where its shapes and
+    // their samples are. False while nothing was listed yet.
+    bool BelowShapes(const SdfPath &path) const;
 
 private:
     static bool Read(const UsdPrim &prim, Row *row);

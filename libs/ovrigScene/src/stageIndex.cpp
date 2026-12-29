@@ -90,6 +90,19 @@ StageIndex::Wired(const Row &row) const
                        });
 }
 
+bool
+StageIndex::BelowShapes(const SdfPath &path) const
+{
+    for (SdfPath at = path.GetPrimPath().GetParentPath();
+         at.IsPrimPath(); at = at.GetParentPath()) {
+        const auto it = _rows.find(at);
+        if (it != _rows.end()) {
+            return it->second.part & BlendShapes;
+        }
+    }
+    return false;
+}
+
 uint32_t
 StageIndex::Changed(const UsdStageRefPtr &stage, const SdfPath &path,
                     bool *wired)

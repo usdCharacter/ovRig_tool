@@ -971,6 +971,14 @@ pub trait Scene {
         Err(Error::new(Status::Unavailable, "this scene has no poses"))
     }
 
+    /// Whether [`Scene::pose_goal`] and [`Scene::pose_weights`] would answer
+    /// at once and as before (`ovrig_scene_pose_known`): an edit of shapes
+    /// does not change the way to a pose.
+    fn pose_known(&mut self, pose: PathId) -> bool {
+        let _ = pose;
+        false
+    }
+
     /// The controls `amount` of the way, 0 to 1, from their neutral values
     /// to a `RigExecPose`, for [`Scene::set_overrides`] to show
     /// (`ovrig_scene_pose_goal`). The first question about a pose evaluates

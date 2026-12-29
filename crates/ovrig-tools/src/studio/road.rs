@@ -245,6 +245,10 @@ impl Road {
     /// Asks for the way, takes the answer, and sets off.
     fn look(&mut self, ctx: &mut ToolContext<'_>, pose: PathId) {
         let now = (ctx.session.time().to_bits(), ctx.scene.authored());
+        let edited = self.seen.is_some_and(|s| s.0 == now.0 && s.1 != now.1);
+        if edited && !self.asked && !self.ends.is_empty() && ctx.scene.pose_known(pose) {
+            self.seen = Some(now);
+        }
         if std::mem::take(&mut self.asked) {
             self.seen = Some(now);
             self.found(ctx, pose);

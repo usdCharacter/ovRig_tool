@@ -1184,9 +1184,9 @@ struct ovrig_scene : public TfWeakBase {
         float weight = 0.0f, givenWeight = 0.0f;
         std::vector<float> weights; // at even steps of it, once asked for
     };
-    // Those asked about since the stage was edited last.
+    // Those asked about since anything but shapes was edited last.
     std::map<SdfPath, PoseWay> poseWays;
-    uint64_t poseWaysEdits = 0;
+    bool poseWaysStale = false;
     // ovrig_scene_pose_goal's answer: what it points into.
     std::vector<ovrig_control_value_t> goalValues;
     std::vector<ovrig_refused_control_t> goalRefused;
@@ -1572,6 +1572,15 @@ struct ovrig_scene : public TfWeakBase {
         const auto poses = [&](const SdfPath &path) {
             return IsAvarValue(path, notice.GetChangedFields(path));
         };
+        // What a rig has below a mover of shapes goes by the poses, and not
+        // the poses by it. Asked of the index before that changes.
+        const auto ways = [&](const SdfPath &path) {
+            return !empty(path) && !TurnsShapes(path) &&
+                   !index.BelowShapes(path);
+        };
+        poseWaysStale = poseWaysStale ||
+                        std::any_of(resynced.begin(), resynced.end(), ways) ||
+                        std::any_of(changed.begin(), changed.end(), ways);
         bool laid = false, wires = false;
         for (const SdfPath &path : resynced) {
             laid = laid || !numbers(path);
@@ -3467,6 +3476,59 @@ FrameWith(const ovrig_scene &scene, const Rig &rig,
     return frame;
 }
 
+// Whether a pose found with what `a` holds is found with what `b` does: with
+// other shapes held, which no pose goes by, too.
+bool
+SameWay(const ovrig_scene &scene, const rigExec::RigExecSculptPose &a,
+        const rigExec::RigExecSculptPose &b)
+{
+    const auto rest = [&](const rigExec::RigExecSculptPose &pose) {
+        auto held = pose.overrides;
+        held.erase(std::remove_if(held.begin(), held.end(),
+                                  [&](const auto &one) {
+                                      return scene.index.BelowShapes(one.first);
+                                  }),
+                   held.end());
+        return held;
+    };
+    return a.time == b.time && rest(a) == rest(b);
+}
+
+// What is held but for a pose's own controls, which `list` has.
+template <class List, class Property>
+rigExec::RigExecSculptPose
+Around(const ovrig_scene &scene, const Rig &rig, const List &list,
+       const Property &property)
+{
+    rigExec::RigExecSculptPose at{UsdTimeCode(scene.time), {}};
+    for (const auto &held : rig.standing) {
+        if (std::none_of(list.begin(), list.end(), [&](const auto &one) {
+                return property(one) == held.first;
+            })) {
+            at.overrides.push_back(held);
+        }
+    }
+    return at;
+}
+
+// The way to a pose, if it is still the one that was found.
+ovrig_scene::PoseWay *
+KnownWay(ovrig_scene &scene, const Rig &rig, const SdfPath &pose)
+{
+    if (scene.poseWaysStale) {
+        scene.poseWays.clear();
+        scene.poseWaysStale = false;
+    }
+    const auto known = scene.poseWays.find(pose);
+    const auto property = [](const auto &one) { return one.first; };
+    if (known == scene.poseWays.end() ||
+        !SameWay(scene, known->second.at,
+                 Around(scene, rig, known->second.to, property))) {
+        return nullptr;
+    }
+    return &known->second;
+}
+
 // The controls' way to a pose, which is found once for a pose of the rest.
 ovrig_status_t
 FindPoseWay(ovrig_scene &scene, const SdfPath &pose,
@@ -3479,38 +3541,17 @@ FindPoseWay(ovrig_scene &scene, const SdfPath &pose,
     if (scene.compile) {
         return Fail(OVRIG_PENDING, "the rig is being compiled");
     }
-    if (scene.poseWaysEdits != *scene.stageEdits) {
-        scene.poseWays.clear();
-        scene.poseWaysEdits = *scene.stageEdits;
-    }
-    const auto known = scene.poseWays.find(pose);
     try {
         if (scene.dirty) {
             scene.Evaluate();
         }
-        // What is held but for the pose's own controls, which `list` has.
-        const auto around = [&](const auto &list, const auto &property) {
-            rigExec::RigExecSculptPose at{UsdTimeCode(scene.time), {}};
-            for (const auto &held : rig->standing) {
-                if (std::none_of(list.begin(), list.end(),
-                                 [&](const auto &one) {
-                                     return property(one) == held.first;
-                                 })) {
-                    at.overrides.push_back(held);
-                }
-            }
-            return at;
-        };
-        if (known == scene.poseWays.end() ||
-            !ovrig::SamePose(known->second.at,
-                             around(known->second.to, [](const auto &one) {
-                                 return one.first;
-                             }))) {
+        if (!KnownWay(scene, *rig, pose)) {
             ovrig_scene::PoseWay way;
             const rigExec::RigExecPoseGoal goal =
                 rigExec::RigExecReadPoseGoal(scene.stage, pose);
-            rigExec::RigExecSculptPose at = around(
-                goal.values, [](const auto &one) { return one.property; });
+            rigExec::RigExecSculptPose at =
+                Around(scene, *rig, goal.values,
+                       [](const auto &one) { return one.property; });
             std::vector<std::pair<SdfPath, double>> given;
             std::vector<double> from;
             for (const rigExec::RigExecControlValue &one :
@@ -11312,6 +11353,26 @@ try {
         }
     }
     std::copy(way.weights.begin(), way.weights.end(), out_weights);
+    return OVRIG_OK;
+}
+OVRIG_GUARD
+
+ovrig_status_t
+ovrig_scene_pose_known(ovrig_scene_t *scene, ovrig_path_id_t pose,
+                       bool *out_known)
+try {
+    const char *const call = "ovrig_scene_pose_known";
+    SdfPath path;
+    if (const ovrig_status_t s = NeedPath(scene, pose, &path, call)) {
+        return s;
+    }
+    if (!out_known) {
+        return Fail(OVRIG_INVALID_ARGUMENT, std::string(call) + ": null");
+    }
+    const Rig *const rig = scene->RigOf(path);
+    const ovrig_scene::PoseWay *const way =
+        rig ? KnownWay(*scene, *rig, path) : nullptr;
+    *out_known = way && !way->weights.empty();
     return OVRIG_OK;
 }
 OVRIG_GUARD

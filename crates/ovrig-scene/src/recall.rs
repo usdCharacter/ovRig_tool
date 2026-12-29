@@ -452,6 +452,7 @@ questions! {
         fn shapes(self, mover: PathId) -> Vec<Shape>;
         fn pose_goal(self, pose: PathId, amount: f64) -> Result<PoseGoal>;
         fn pose_weights(self, pose: PathId) -> Result<Vec<f32>>;
+        fn pose_known(self, pose: PathId) -> bool;
         fn shape_deltas(self, sample: PathId) -> Option<ShapeDeltas>;
         fn firing(self, mesh: PathId, points: &[u32]) -> Vec<FiringShape>;
         fn skin_influences(self, mover: PathId) -> Vec<PathId>;

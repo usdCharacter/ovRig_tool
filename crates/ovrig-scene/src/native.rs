@@ -4030,6 +4030,13 @@ impl Scene for NativeScene {
         Ok(weights)
     }
 
+    fn pose_known(&mut self, pose: PathId) -> bool {
+        let mut known = false;
+        // SAFETY: known outlives the call.
+        let asked = unsafe { sys::ovrig_scene_pose_known(self.raw, pose.0, &mut known) };
+        check(asked, "pose").is_ok() && known
+    }
+
     fn shape_deltas(&mut self, sample: PathId) -> Option<ShapeDeltas> {
         let mut raw = sys::ovrig_shape_deltas_t {
             points: std::ptr::null(),
