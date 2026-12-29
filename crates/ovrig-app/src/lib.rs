@@ -9,7 +9,7 @@
 //! none. [`App::run_headless`]
 //! drives frames without a window, which is what CI and the tests use.
 
-use ovrig_core::{Session, StageRequest, Step, TextReply, TextRequest};
+use ovrig_core::{Session, StageAsk, StageRequest, Step, TextReply, TextRequest};
 use ovrig_input::{Action, Gesture, GestureRecognizer, InputMap, KeyChord, TextInput};
 use ovrig_overlay::DrawList;
 use ovrig_render::{raster, Backend, Image, NativeWindow, PresentApi, PresentOptions};
@@ -181,7 +181,7 @@ struct Flight {
 struct Errand {
     landed: Vec<Landed>,
     /// How the File menu's request went, when that was the errand.
-    stage: Option<std::result::Result<(), String>>,
+    stage: Option<(StageAsk, std::result::Result<(), String>)>,
     /// What the text editor asked and how it went, when that was.
     text: Option<(TextRequest, TextReply)>,
     /// The errand was leaving a live session.
@@ -270,13 +270,17 @@ type Opener = fn(&str) -> Result<Box<dyn Scene + Send>>;
 /// A stage that is open, and the box around what it draws.
 type Opened = (Box<dyn Scene + Send>, Option<([f64; 3], [f64; 3])>);
 
-/// A stage being opened on a thread of its own, the file it is in, and
-/// when that began.
-type Opening = (
-    std::thread::JoinHandle<Result<Opened>>,
-    String,
-    std::time::Instant,
-);
+/// A stage being opened on a thread of its own.
+struct Opening {
+    handle: std::thread::JoinHandle<Result<Opened>>,
+    /// The file it is in.
+    layer: String,
+    since: std::time::Instant,
+    /// The File menu's request and what it says of unsaved edits
+    /// ([`StageRequest::Open`]). None for the stage the app starts with,
+    /// which nobody waits to be answered about.
+    asked: Option<(StageAsk, u64)>,
+}
 
 /// Input that arrived while the scene was away, to play when it is back.
 enum Held {
@@ -348,6 +352,19 @@ const STILL_SECONDS: f64 = 0.5;
 /// How long a note about a declined input stays up, in seconds.
 pub const NOTICE_SECONDS: f64 = 5.0;
 
+/// How long a note stays on show.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Until {
+    /// Until it is taken down.
+    Gone,
+    /// It has been drawn this often. Its time begins with the second
+    /// frame: the first can be long, as a new stage's is, and nobody has
+    /// seen the note before it ends.
+    Shown(u32),
+    /// Until this time of the clock.
+    Clock(f64),
+}
+
 /// A declined input's message as the viewport shows it: the reason
 /// without the status and the calls it came through, cut to one line.
 fn notice_text(error: &str) -> String {
@@ -398,6 +415,8 @@ pub struct App {
     authored_before: u64,
     /// The stage the File menu asked for, while it loads.
     opening: Option<Opening>,
+    /// The stage on show has just come and is not drawn yet.
+    swapped: bool,
     /// Whether the stage the app was started with is still to come or its
     /// rigs to be compiled.
     starting: bool,
@@ -457,7 +476,7 @@ pub struct App {
     /// they are.
     timeline_rests: bool,
     /// The last input the app declined and when the note about it goes.
-    notice: Option<(String, f64)>,
+    notice: Option<(String, Until)>,
     /// The note is a tool's word on what it did, not a refusal.
     notice_calm: bool,
     clock: f64,
@@ -480,6 +499,41 @@ fn timeline_rect(width: u32, height: u32) -> Rect {
         width as f32,
         height.saturating_sub(view_height) as f32,
     )
+}
+
+/// Why a stage is not opened over edits nobody let go of.
+const EDITED: &str = "The stage has been edited since: open again to save or discard that";
+
+/// Closes a stage, which takes a while, away from this thread.
+fn close_beside(scene: Box<dyn Scene + Send>) {
+    let _ = std::thread::Builder::new()
+        .name("ovrig-close".into())
+        .spawn(move || drop(scene));
+}
+
+/// What of the input made while a stage loaded is for that stage: all but
+/// what was for the panels of the one before, over which it was pressed or
+/// typed. A contact that was down before then is no press on the new one.
+fn for_the_next(held: Vec<Held>, panels: &[ovrig_types::Rect], modal: bool) -> Vec<Held> {
+    let mut down = std::collections::HashSet::new();
+    let ours = |held: &Held| match held {
+        Held::Pointer(sample) => {
+            let contact = (sample.device, sample.contact);
+            match sample.phase {
+                PointerPhase::Hover => true,
+                PointerPhase::Down => {
+                    let theirs = panels.iter().any(|panel| panel.contains(sample.position));
+                    !theirs && down.insert(contact)
+                }
+                PointerPhase::Move => down.contains(&contact),
+                PointerPhase::Up | PointerPhase::Cancel => down.remove(&contact),
+            }
+        }
+        Held::Key(_) => !modal,
+        Held::Scroll(_) | Held::Command(_) => true,
+        Held::Gesture(_) | Held::Text(_) | Held::Panel(..) => false,
+    };
+    held.into_iter().filter(ours).collect()
 }
 
 fn view_height(height: u32) -> u32 {
@@ -520,11 +574,11 @@ impl App {
         let nothing = Box::new(ovrig_scene::Nothing);
         let mut app = App::with(options, nothing, "")?;
         let name = layer.rsplit(['/', '\\']).next().unwrap_or(&layer);
-        app.notice = Some((format!("Opening {name}\u{2026}"), f64::INFINITY));
+        app.notice = Some((format!("Opening {name}\u{2026}"), Until::Gone));
         app.notice_calm = true;
         app.starting = true;
         app.opener = opener;
-        app.open_beside(layer)?;
+        app.open_beside(layer, None)?;
         Ok(app)
     }
 
@@ -561,6 +615,7 @@ impl App {
             authored_away: 0,
             authored_before: 0,
             opening: None,
+            swapped: false,
             starting: false,
             opener: |layer| open_scene(Some(layer)),
             backend: options.backend,
@@ -696,7 +751,7 @@ impl App {
         }
         !self.session.outbox.is_empty()
             || self.session.text_request.is_some()
-            || self.session.stage_request.is_some()
+            || self.session.stage.next().is_some()
             || self.viewport.wants_stage()
             || self.warms()
     }
@@ -789,7 +844,7 @@ impl App {
         let mut commits = std::mem::take(&mut self.session.outbox);
         let leaves = commits.iter();
         let leaves = leaves.map(|c| (c.step.clone(), c.transaction.label.clone()));
-        self.session.leaving = leaves.collect();
+        self.session.underway = leaves.collect();
         self.send("ovrig-commit", memo, move |scene, home| {
             let taken_back = compiled.then(|| scene.compiled()).flatten();
             let mut told = 0;
@@ -881,7 +936,9 @@ impl App {
     /// but for where shapes and weights are worked on: no tool there writes
     /// to the stage from this thread, which would wait for the compile.
     fn waits(&self) -> bool {
-        self.away() || self.scene.compiling() && self.session.workspace != "rig.rig"
+        self.away()
+            || self.leaving()
+            || self.scene.compiling() && self.session.workspace != "rig.rig"
     }
 
     /// Whether a gesture begins work on the scene that an undo or a redo
@@ -901,7 +958,9 @@ impl App {
     /// Plays the input held while the scene was away. What has to wait again
     /// has all after it wait behind it.
     fn replay(&mut self) {
-        if self.waits() {
+        // A stage's first frame has the File panel put away and says where
+        // things are: what was pressed meanwhile is for the one after it.
+        if self.waits() || std::mem::take(&mut self.swapped) {
             return;
         }
         for held in std::mem::take(&mut self.held) {
@@ -930,11 +989,15 @@ impl App {
         if self.busy() || self.opening.is_some() {
             return Ok(());
         }
-        let Some(request) = self.session.stage_request.take() else {
+        let Some((ask, request)) = self.session.stage.take() else {
             return Ok(());
         };
-        if let StageRequest::Open { layer } = request {
-            return self.open_beside(layer);
+        if let StageRequest::Open { layer, agreed } = request {
+            if self.forsakes(agreed) {
+                self.session.stage.answer(ask, Err(EDITED.into()));
+                return Ok(());
+            }
+            return self.open_beside(layer, Some((ask, agreed)));
         }
         self.send("ovrig-save", memo, move |scene, _| {
             let done = match &request {
@@ -954,16 +1017,32 @@ impl App {
                 StageRequest::LeaveLive => scene.leave_live(),
             };
             Errand {
-                stage: Some(done.map_err(|e| e.message)),
+                stage: Some((ask, done.map_err(|e| e.message))),
                 left_live: request == StageRequest::LeaveLive,
                 ..Errand::default()
             }
         })
     }
 
+    /// Whether the stage on show has unsaved edits that were made after the
+    /// user had let go of those there were.
+    fn forsakes(&mut self, agreed: u64) -> bool {
+        self.scene.authored() != agreed && self.scene.file_layers().iter().any(|l| l.dirty)
+    }
+
+    /// Whether the stage on show is about to go, and nothing is to be begun
+    /// on it: another loads, or will once the scene is free for it. What a
+    /// hand has begun it finishes first.
+    fn leaving(&self) -> bool {
+        self.opening.is_some()
+            || matches!(self.session.stage.next(), Some(StageRequest::Open { .. }))
+                && !self.recognizer.pressed()
+                && !self.in_hand()
+    }
+
     /// Opens the stage in `layer` on a thread of its own, for
     /// [`App::reopen`].
-    fn open_beside(&mut self, layer: String) -> Result<()> {
+    fn open_beside(&mut self, layer: String, asked: Option<(StageAsk, u64)>) -> Result<()> {
         let (opener, path) = (self.opener, layer.clone());
         let handle = std::thread::Builder::new()
             .name("ovrig-open".into())
@@ -979,7 +1058,12 @@ impl App {
                 Ok((scene, bounds))
             })
             .map_err(|e| Error::new(Status::Error, format!("no thread for the stage: {e}")))?;
-        self.opening = Some((handle, layer, std::time::Instant::now()));
+        self.opening = Some(Opening {
+            handle,
+            layer,
+            since: std::time::Instant::now(),
+            asked,
+        });
         Ok(())
     }
 
@@ -988,30 +1072,45 @@ impl App {
     /// along, with its storage. Never waits for the load; making the
     /// renderer is the part that holds this thread.
     fn reopen(&mut self) -> Result<()> {
-        if self.busy() || !self.opening.as_ref().is_some_and(|o| o.0.is_finished()) {
+        let done = |o: &Opening| o.handle.is_finished();
+        if self.busy()
+            || !self.session.outbox.is_empty()
+            || !self.opening.as_ref().is_some_and(done)
+        {
             return Ok(());
         }
-        let Some((handle, layer, since)) = self.opening.take() else {
+        let Some(Opening {
+            handle,
+            layer,
+            since,
+            asked,
+        }) = self.opening.take()
+        else {
             return Ok(());
         };
-        let (scene, bounds) = match handle.join() {
-            Ok(Ok(opened)) => opened,
+        let opened = handle
+            .join()
+            .unwrap_or_else(|_| Err(Error::new(Status::Error, "the stage's thread died")));
+        let (scene, bounds) = match (opened, asked) {
+            (Err(error), None) => return Err(error),
             // The stage on show stays, and what was done to it meanwhile
             // is done now.
-            Ok(Err(error)) if self.starting => return Err(error),
-            Ok(Err(error)) => {
-                self.session.stage_reply = Some(Err(error.message));
+            (Err(error), Some((ask, _))) => {
+                self.session.stage.answer(ask, Err(error.message));
                 self.replay();
                 return Ok(());
             }
-            Err(_) => {
-                self.session.stage_reply = Some(Err("the stage's thread died".into()));
+            (Ok(opened), Some((ask, agreed))) if self.forsakes(agreed) => {
+                self.session.stage.answer(ask, Err(EDITED.into()));
+                close_beside(opened.0);
                 self.replay();
                 return Ok(());
             }
+            (Ok(opened), _) => opened,
         };
         let loaded = since.elapsed().as_secs_f64();
         let swap = std::time::Instant::now();
+        let pane = self.viewport.rect;
         let (width, height) = self.size;
         let view_height = view_height(height);
         // The old renderer goes before the next is made, so the GPU never
@@ -1041,16 +1140,26 @@ impl App {
         self.authored_before = self.authored_here();
         let old = std::mem::replace(&mut self.scene, scene);
         self.authored_away = self.scene.authored();
-        // Closing a stage takes a while too.
-        let _ = std::thread::Builder::new()
-            .name("ovrig-close".into())
-            .spawn(move || drop(old));
+        close_beside(old);
         let mut session = Session::new(self.scene.time_range().working());
         let mut host = Host::new(self.scene.as_ref())?;
         host.switch(&mut session, self.session.workspace)?;
         host.keep_tool(&mut self.host, "file");
         host.keep_tool(&mut self.host, ovrig_tools::studio::INFO.id);
-        session.stage_reply = Some(Ok(()));
+        // What was asked of the files goes on, and this one is answered.
+        session.stage = std::mem::take(&mut self.session.stage);
+        if let Some((ask, _)) = asked {
+            session.stage.answer(ask, Ok(()));
+        }
+        let modal = self.host.modal(&self.session);
+        let held = std::mem::take(&mut self.held);
+        // One that everything waits behind claims the view whole: the panel
+        // itself is where its X is.
+        let panels = self.host.closers().iter().map(|x| x.panel);
+        let docked = self.session.panels.iter().copied();
+        let panels: Vec<_> = panels.chain(docked.filter(|p| *p != pane)).collect();
+        self.held = for_the_next(held, &panels, modal);
+        self.swapped = true;
         self.session = session;
         self.host = host;
         self.timeline = Timeline::new(timeline_rect(width, height));
@@ -1058,16 +1167,12 @@ impl App {
         self.key_preview = None;
         self.ahead = None;
         self.recognizer = GestureRecognizer::default();
-        self.held.clear();
         self.going = None;
         self.claimed.clear();
         // The new session has every panel docked.
         self.panels.clear();
         self.warmed = 0;
         self.notice = None;
-        // The time the renderer took is no time a note about the new
-        // stage was on show.
-        self.clock += swap.elapsed().as_secs_f64();
         eprintln!(
             "ovrig: opened {layer}: the stage in {:.0} ms on a thread of its own, the swap in {:.0} ms on the window's",
             loaded * 1e3,
@@ -1090,7 +1195,7 @@ impl App {
             .join()
             .map_err(|_| Error::new(Status::Error, "the commit thread died with the scene"))?;
         self.session.landing = false;
-        self.session.leaving.clear();
+        self.session.underway.clear();
         self.scene = flight.scene;
         self.authored_away += flight.authored;
         self.viewport.scene_back();
@@ -1105,8 +1210,8 @@ impl App {
             // The scene dropped its steps with the session's layer.
             self.session.history.clear();
         }
-        if errand.stage.is_some() {
-            self.session.stage_reply = errand.stage;
+        if let Some((ask, reply)) = errand.stage {
+            self.session.stage.answer(ask, reply);
         }
         if let Some((request, reply)) = errand.text {
             ovrig_scene::text_answered(&mut self.session, &request, reply);
@@ -1214,14 +1319,14 @@ impl App {
 
     fn note(&mut self, text: &str) {
         eprintln!("ovrig: {text}");
-        self.notice = Some((notice_text(text), self.clock + NOTICE_SECONDS));
+        self.notice = Some((notice_text(text), Until::Shown(0)));
         self.notice_calm = false;
     }
 
     /// Shows what a tool has to say that is no refusal.
     fn say(&mut self, text: &str) {
         eprintln!("ovrig: {text}");
-        self.notice = Some((text.to_string(), self.clock + NOTICE_SECONDS));
+        self.notice = Some((text.to_string(), Until::Shown(0)));
         self.notice_calm = true;
     }
 
@@ -1231,12 +1336,18 @@ impl App {
     }
 
     fn draw_notice(&mut self) {
-        let Some((text, until)) = &self.notice else {
+        let Some((text, until)) = &mut self.notice else {
             return;
         };
-        if self.clock > *until {
-            self.notice = None;
-            return;
+        match *until {
+            Until::Gone => {}
+            Until::Shown(0) => *until = Until::Shown(1),
+            Until::Shown(_) => *until = Until::Clock(self.clock + NOTICE_SECONDS),
+            Until::Clock(end) if self.clock > end => {
+                self.notice = None;
+                return;
+            }
+            Until::Clock(_) => {}
         }
         // One a tool has up is about what the hand is on: this goes under
         // it, and not at all where it says the same.
@@ -1314,7 +1425,10 @@ impl App {
             .flight
             .as_ref()
             .is_some_and(|f| !f.handle.is_finished())
-            || self.opening.as_ref().is_some_and(|o| !o.0.is_finished())
+            || self
+                .opening
+                .as_ref()
+                .is_some_and(|o| !o.handle.is_finished())
         {
             std::thread::yield_now();
         }
@@ -1929,7 +2043,7 @@ impl App {
     /// camera and the panels' grips still go by it; what a tool is to have
     /// of it waits.
     pub fn pointer(&mut self, sample: &PointerSample) -> Result<()> {
-        if self.opening.is_some() {
+        if self.leaving() {
             self.held.push(Held::Pointer(*sample));
             return Ok(());
         }
@@ -2195,13 +2309,13 @@ impl App {
 
     /// Asks for an undo or a redo without the scene: it goes behind the
     /// steps on their way, and what it comes to can be shown at once. With a
-    /// hand at work or something before it that waits, it waits too. Returns
-    /// whether it was asked for.
+    /// hand at work, something before it that waits, or a stage about to go,
+    /// it waits too. Returns whether it was asked for.
     fn turn_now(&mut self, action: Option<Action>) -> Result<bool> {
         let Some(action) = action.filter(|a| matches!(a, Action::Undo | Action::Redo)) else {
             return Ok(false);
         };
-        if self.opening.is_some()
+        if self.leaving()
             || self.held.iter().any(Held::first)
             || self.in_hand()
             || self.viewport.menu_open()
@@ -2677,7 +2791,7 @@ impl App {
             self.launch(memo)
         } else if self.session.text_request.is_some() && !self.away() {
             self.launch_text(memo)
-        } else if self.session.stage_request.is_some() {
+        } else if self.session.stage.next().is_some() {
             self.launch_stage(memo)
         } else if self.viewport.wants_stage() {
             self.launch_restage(memo)
@@ -2792,8 +2906,11 @@ mod tests {
         assert_eq!(app.notice(), Some("no such thing"));
         app.frame(1.0, 1.0 / 60.0).unwrap();
         assert!(app.notice().is_some());
-        app.frame(1.0 + NOTICE_SECONDS, 1.0 / 60.0).unwrap();
-        app.frame(2.0 + NOTICE_SECONDS, 1.0 / 60.0).unwrap();
+        // The first frame with it took this long, and it was not yet seen.
+        app.frame(1.0 + NOTICE_SECONDS * 2.0, 1.0 / 60.0).unwrap();
+        assert!(app.notice().is_some());
+        app.frame(1.0 + NOTICE_SECONDS * 3.0, 1.0 / 60.0).unwrap();
+        app.frame(2.0 + NOTICE_SECONDS * 3.0, 1.0 / 60.0).unwrap();
         assert_eq!(app.notice(), None);
     }
 
@@ -2903,6 +3020,27 @@ mod tests {
         assert_eq!(app.session.history.undo_depth(), 0);
         assert_eq!(app.session.history.redo_depth(), 0);
         assert_eq!(app.notice(), Some("Set tx: a loop"));
+    }
+
+    #[test]
+    fn an_undo_waits_while_the_stage_is_about_to_go() {
+        let mut app = null_app("rig.rig");
+        let mut scene = NullScene::new();
+        let tx = scene.path_id("/Rig/Arm_L/hand_ctl.avars:tx").unwrap();
+        app.scene = Box::new(scene);
+        app.lag = std::time::Duration::from_millis(100);
+        leave(&mut app, tx, 1.0);
+        app.frame(1.0, 1.0 / 60.0).unwrap();
+        assert!(app.busy());
+        // It opens once the scene is back. An undo now would be an edit of
+        // the stage that goes, and nobody agreed to lose one.
+        let agreed = app.scene.authored();
+        let layer = "next.usda".to_string();
+        app.session.stage.ask(StageRequest::Open { layer, agreed });
+        assert!(app.leaving());
+        app.key(&KeyChord::ctrl("z")).unwrap();
+        assert!(app.session.outbox.is_empty());
+        assert_eq!(app.held.len(), 1);
     }
 
     #[test]
@@ -4281,8 +4419,9 @@ mod tests {
         let mut app = app_painting();
         app.opener = |_| Ok(Box::new(ovrig_scene::NullScene::new()));
         stroke(&mut app, false);
-        app.session.stage_request = Some(StageRequest::Open {
+        app.session.stage.ask(StageRequest::Open {
             layer: "other.usda".into(),
+            agreed: app.scene.authored(),
         });
         app.frame(app.clock + 0.016, 0.016).unwrap();
         assert!(app.opening.is_none() && says(&app, "stroke=on"));
@@ -4930,6 +5069,265 @@ mod tests {
         panic!("never {words}: {:?}", app.host.describe("file"));
     }
 
+    /// Whether the File tool's line has these words.
+    fn file_says(app: &App, words: &str) -> bool {
+        let line = app.host.describe("file").unwrap();
+        let line = line.replace("storage=fallback", "storage=files");
+        let has: Vec<&str> = line.split(' ').collect();
+        words.split(' ').all(|w| has.contains(&w))
+    }
+
+    /// Frames as the shell has them go by, which wait for nothing.
+    fn go_until(app: &mut App, what: &str, done: impl Fn(&App) -> bool) {
+        for _ in frames_for(SETTLE) {
+            app.frame(app.clock + 1.0 / 60.0, 1.0 / 60.0).unwrap();
+            if done(app) {
+                return;
+            }
+            std::thread::yield_now();
+        }
+        panic!(
+            "never {what}: {:?}, {:?}",
+            app.notice(),
+            app.host.describe("file")
+        );
+    }
+
+    /// An app started with its stage in a file, the way the user's is, with
+    /// `next.usda` beside it to open.
+    fn started_app(name: &str) -> (App, std::path::PathBuf) {
+        started_app_by(name, |layer| {
+            let mut scene = NullScene::new();
+            scene.keep_files(std::path::Path::new(layer).parent().unwrap())?;
+            Ok(Box::new(scene))
+        })
+    }
+
+    fn started_app_by(name: &str, opener: Opener) -> (App, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("ovrig_app_{name}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("next.usda"), "#usda 1.0\n").unwrap();
+        let options = Options {
+            layer: Some(dir.join("shot.usda").to_string_lossy().replace('\\', "/")),
+            backend: Backend::Null,
+            size: (1280, 720),
+            workspace: "rig.rig".into(),
+            ..Options::default()
+        };
+        let mut app = App::start_by(&options, opener).unwrap();
+        app.opener = |_| Ok(Box::new(NullScene::new()));
+        go_until(&mut app, "started", |app| {
+            !app.starting() && file_says(app, "storage=files doc=shot.usda")
+        });
+        (app, dir)
+    }
+
+    /// An edit such as any tool makes.
+    fn edit(app: &mut App) {
+        let tx = app.scene.path_id("/Rig/Arm_L/hand_ctl.avars:tx").unwrap();
+        let commands = vec![ovrig_core::Command::SetValues {
+            attribute: tx,
+            time: f64::NAN,
+            values: vec![2.0],
+        }];
+        let label = "Edit".into();
+        app.session
+            .commit(ovrig_core::Transaction { label, commands }, false);
+    }
+
+    fn unsaved(app: &mut App) -> bool {
+        app.scene.file_layers().iter().any(|l| l.dirty)
+    }
+
+    fn tap_file(app: &mut App, what: &str) {
+        let at = app.target("file", what).unwrap();
+        tap(app, at).unwrap();
+    }
+
+    /// The rows of the stage's own directory, on the open panel.
+    fn browse(app: &mut App) {
+        app.command("file.open").unwrap();
+        go_until(app, "listed", |app| {
+            file_says(app, "panel=open listing=ready row=next.usda:usd")
+        });
+    }
+
+    fn all_text(dir: &std::path::Path) -> String {
+        let mut files: Vec<_> = std::fs::read_dir(dir).unwrap().flatten().collect();
+        files.sort_by_key(|f| f.path());
+        files
+            .iter()
+            .filter_map(|f| std::fs::read_to_string(f.path()).ok())
+            .collect()
+    }
+
+    #[test]
+    fn the_first_save_is_done_when_it_says_so() {
+        let (mut app, dir) = started_app("first_save");
+        edit(&mut app);
+        app.wait_for_commits().unwrap();
+        let before = all_text(&dir);
+        app.lag = std::time::Duration::from_millis(200);
+        app.command("file.save").unwrap();
+        go_until(&mut app, "saved", |app| {
+            app.notice() == Some("Saved 1 layer")
+        });
+        assert!(!app.busy(), "the scene is still away with it");
+        assert_ne!(all_text(&dir), before, "the file is as it was");
+        assert!(!unsaved(&mut app));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_first_save_that_fails_says_so_and_the_edit_stays_unsaved() {
+        let (mut app, dir) = started_app("failed_save");
+        edit(&mut app);
+        app.wait_for_commits().unwrap();
+        let files: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().collect();
+        let locked = |on: bool| {
+            for file in &files {
+                let mut may = file.metadata().unwrap().permissions();
+                may.set_readonly(on);
+                std::fs::set_permissions(file.path(), may).unwrap();
+            }
+        };
+        locked(true);
+        app.command("file.save").unwrap();
+        go_until(&mut app, "answered", |app| {
+            app.notice()
+                .is_some_and(|n| n.starts_with("Saved") || n.contains("could not write"))
+        });
+        assert!(app.notice().unwrap().contains("could not write"));
+        assert!(unsaved(&mut app));
+        locked(false);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_save_is_not_replaced_by_the_stage_opened_after_it() {
+        static COMPILED: std::sync::OnceLock<Arc<AtomicBool>> = std::sync::OnceLock::new();
+        let (mut app, dir) = started_app_by("save_then_open", |layer| {
+            let mut scene = NullScene::new();
+            scene.keep_files(std::path::Path::new(layer).parent().unwrap())?;
+            scene.compiles = Some(COMPILED.get_or_init(Default::default).clone());
+            Ok(Box::new(scene))
+        });
+        let compiled = COMPILED.get().unwrap();
+        let before = all_text(&dir);
+        edit(&mut app);
+        go_until(&mut app, "compiling", |app| app.scene.compiling());
+        browse(&mut app);
+        tap_file(&mut app, "row:next.usda");
+        tap_file(&mut app, "answer:0");
+        // The rig still compiles, for longer than any of it takes.
+        for _ in 0..200 {
+            app.frame(app.clock + 1.0 / 60.0, 1.0 / 60.0).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert!(file_says(&app, "doc=shot.usda"), "nothing is opened yet");
+        compiled.store(true, Ordering::Relaxed);
+        go_until(&mut app, "opened", |app| {
+            app.opening.is_none() && file_says(app, "doc=next.usda job=none")
+        });
+        assert_ne!(all_text(&dir), before, "it was never saved");
+        assert_eq!(app.notice(), Some("Opened next.usda"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_stage_does_not_go_with_edits_nobody_let_go_of() {
+        let (mut app, dir) = started_app("late_edit");
+        app.opener = |_| {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            Ok(Box::new(NullScene::new()))
+        };
+        browse(&mut app);
+        tap_file(&mut app, "row:next.usda");
+        go_until(&mut app, "opening", |app| app.opening.is_some());
+        // No hand can make one now. Should anything else:
+        edit(&mut app);
+        go_until(&mut app, "answered", |app| {
+            app.opening.is_none() && file_says(app, "job=none")
+        });
+        assert!(file_says(&app, "doc=shot.usda panel=open error=true"));
+        assert!(unsaved(&mut app), "the edit is still there to save");
+        // Now it is asked about, and goes when it is let go of.
+        tap_file(&mut app, "row:next.usda");
+        assert!(file_says(&app, "doc=shot.usda job=none"));
+        tap_file(&mut app, "answer:1");
+        go_until(&mut app, "opened", |app| {
+            app.opening.is_none() && file_says(app, "doc=next.usda job=none panel=closed")
+        });
+        assert!(!unsaved(&mut app));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_first_stage_that_does_not_open_leaves_the_name_of_the_one_on_show() {
+        let (mut app, dir) = started_app("failed_open");
+        app.opener = |layer| Err(Error::new(Status::Error, format!("{layer} is broken")));
+        browse(&mut app);
+        tap_file(&mut app, "row:next.usda");
+        go_until(&mut app, "answered", |app| {
+            app.opening.is_none() && file_says(app, "job=none")
+        });
+        assert!(file_says(&app, "doc=shot.usda panel=open error=true"));
+        assert_ne!(app.notice(), Some("Opened next.usda"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_first_save_as_keeps_what_was_written() {
+        let (mut app, dir) = started_app("first_save_as");
+        app.lag = std::time::Duration::from_millis(100);
+        app.command("file.save_as").unwrap();
+        go_until(&mut app, "listed", |app| {
+            file_says(app, "panel=save_as listing=ready")
+        });
+        tap_file(&mut app, "name");
+        app.text(&TextInput::Insert("mine.usda".into())).unwrap();
+        tap_file(&mut app, "save");
+        go_until(&mut app, "answered", |app| {
+            file_says(app, "job=none") && !app.busy()
+        });
+        assert!(file_says(&app, "panel=closed"), "{:?}", app.notice());
+        assert!(!app.busy());
+        let kept = std::fs::read_dir(&dir).unwrap().flatten().any(|f| {
+            f.file_name().to_string_lossy().contains("mine")
+                && f.metadata().is_ok_and(|m| m.len() > 0)
+        });
+        assert!(kept);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn what_is_pressed_while_a_stage_loads_is_done_on_that_stage() {
+        let (mut app, dir) = started_app("pressed");
+        browse(&mut app);
+        app.opener = |_| {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            Ok(Box::new(NullScene::new()))
+        };
+        tap_file(&mut app, "row:next.usda");
+        go_until(&mut app, "opening", |app| app.opening.is_some());
+        // One press on the panel that is still there, and a menu beside it.
+        let free = (0..1280)
+            .map(|x| ovrig_types::Vec2::new(x as f32, 300.0))
+            .find(|at| !app.host.closers().iter().any(|x| x.panel.contains(*at)))
+            .unwrap();
+        open_menu(&mut app, free);
+        assert!(!app.viewport.menu_open());
+        assert_ne!(app.notice(), Some("Opened next.usda"));
+        go_until(&mut app, "opened", |app| app.opening.is_none());
+        assert_eq!(app.notice(), Some("Opened next.usda"));
+        for _ in 0..3 {
+            app.frame(app.clock + 1.0 / 60.0, 1.0 / 60.0).unwrap();
+        }
+        assert!(app.viewport.menu_open(), "the menu was lost");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[test]
     fn the_file_menu_saves_away_from_the_frame_and_not_as_an_undo_step() {
         let (mut app, dir) = file_app("save");
@@ -4966,19 +5364,20 @@ mod tests {
         until_file(&mut app, "storage=files doc=shot.usda");
         app.session.history.record("Before");
         let ask = |app: &mut App, request: StageRequest| {
-            app.session.stage_reply = None;
-            app.session.stage_request = Some(request);
+            let ask = app.session.stage.ask(request);
+            let mut reply = None;
             let mut away = false;
             for frame in frames_for(SETTLE) {
                 app.frame(frame as f64, 0.0).unwrap();
                 away = away || app.busy();
-                if app.session.stage_reply.is_some() {
+                reply = app.session.stage.reply(ask);
+                if reply.is_some() {
                     break;
                 }
                 std::thread::yield_now();
             }
             assert!(away, "the scene left the thread that draws");
-            app.session.stage_reply.take()
+            reply
         };
         let join = StageRequest::JoinLive {
             layer_uri: "live://fake/s1/root.live".into(),
@@ -5232,7 +5631,7 @@ mod tests {
     }
 
     #[test]
-    fn input_while_a_stage_loads_waits_and_is_dropped_when_the_stage_arrives() {
+    fn input_while_a_stage_loads_waits_for_the_stage() {
         let (mut app, dir) = file_app("held_open");
         std::fs::write(dir.join("next.usda"), "#usda 1.0\n").unwrap();
         until_file(&mut app, "storage=files doc=shot.usda");
@@ -5256,8 +5655,11 @@ mod tests {
         assert!(!app.session.playing, "held, not played");
         assert_eq!(app.held.len(), 2);
         until_file(&mut app, "doc=next.usda panel=closed job=none");
+        app.frame(app.clock + 1.0 / 60.0, 1.0 / 60.0).unwrap();
         assert!(app.held.is_empty());
-        assert!(!app.session.playing, "and dropped with the old stage");
+        // The key was for the panel that was up; the command is the stage's.
+        assert!(app.session.playing, "and then done, once");
+        app.command("playback.toggle").unwrap();
 
         // A stage that fails to load leaves the one on show, and what was
         // done to it meanwhile is done then.

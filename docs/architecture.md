@@ -450,7 +450,7 @@ Input is sorted by what needs the scene:
 
 | Input while the scene is away | What becomes of it |
 |---|---|
-| Undo and redo, by key, tap or the corner | Asked for at once and carried out after the steps on their way. With a drag under way, or other input before them that waits, they wait too. One of a step that is then refused goes with it (`forget_undos`), so the step before stays |
+| Undo and redo, by key, tap or the corner | Asked for at once and carried out after the steps on their way. With a drag under way, other input before them that waits, or a stage about to go, they wait too. One of a step that is then refused goes with it (`forget_undos`), so the step before stays |
 | Orbit, pan, dolly, pinch, the wheel over the scene, the view cube, a panel's grip | Happens at once |
 | A brush stroke on a mesh in hand, when nothing before it waits | Begins, draws and ends at once (`Tool::goes_on`); its commit follows the one that is away |
 | A press a tool claims, its moves and its release | Told to the tool at once (`Tool::claims_press`) |
@@ -833,7 +833,7 @@ curve stops the rig from evaluating, so it is not offered.
 ## File
 
 Open, Save and Save as are the File tool (`ovrig-tools/src/file.rs`), on
-the three rigging workspaces and not on Animate or the workspace ring. Save
+every workspace's menu and not on the workspace ring. Save
 labels itself with what is unsaved ("Save anim.usda", "Save 3 layers"),
 and the Edits badge has an `unsaved` row while anything is.
 
@@ -857,9 +857,11 @@ room it is given (`browser::panel_rect`), so another panel of the tool,
 such as a text editor, can sit beside it.
 
 The tool owns the storage and no scene. What only the scene can do it asks
-of the app with a `StageRequest` on the session, and reads the answer from
-`Session::stage_reply`; the app takes a request at the end of the frame
-that drew it, so "Saving..." is on screen first.
+of the app at the session's `StageDesk`: `ask` gives a `StageAsk` for a
+`StageRequest`, and `reply` has an answer for that one alone. Requests are
+carried out one after another in the order they were asked, none taking
+another's place, and the app takes one at the end of the frame that drew it,
+so "Saving..." is on screen first.
 
 * **Open.** The storage fetches the address to a local path and the app
   opens that stage on a thread of its own while the one on show keeps
@@ -870,7 +872,14 @@ that drew it, so "Saving..." is on screen first.
   the renderer is the one part on the window's thread: it loads the stage
   into ovrtx, three to five seconds for the examples, and the window does
   not draw meanwhile. With unsaved edits Open asks first: Save, Discard or
-  Cancel. A stage from a URL is one downloaded file in the storage's cache,
+  Cancel. It judges that once every edit on its way has landed and the rig
+  has compiled. The request names the edits the answer was about; should
+  another be made before the new stage is there, the stage on show stays
+  and the panel says so. So it does, under its own name, when a stage
+  cannot be opened. "Opened" is said when the new stage is on show. What is
+  pressed, scrolled or commanded beside the panel while a stage loads is
+  held and done on the new one; what was for the old panel goes with it.
+  A stage from a URL is one downloaded file in the storage's cache,
   kept there by holding its fetch for as long as the stage is open. The
   cache names an object by its hash, with no extension for USD to tell the
   format by, so the stage is opened from a hard link to it (a copy where
@@ -883,7 +892,10 @@ that drew it, so "Saving..." is on screen first.
   and the last frame held. First the storage is asked for each file's
   etag, which is compared with the one read when the stage was opened or
   last saved; when a file changed meanwhile Save asks before it overwrites.
-  A stage from a URL is read-only: Save offers Save as.
+  A stage from a URL is read-only: Save offers Save as. A file is read
+  again before it is said to be saved, and its prims, values and keys
+  compared with the layer's; when they differ Save says so and the layer
+  stays unsaved.
 * **Save as** checks the name (the root layer's own file type; an
   extension is added when none is typed), has the scene write a copy of
   the root layer to the storage's state directory with its relative asset

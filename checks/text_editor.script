@@ -15,20 +15,14 @@
 
 D = $TMP/ovrig_text_editor
 scratch $D
-scratch $D/examples
-scratch $D/ovrig
+scratch $D/extern/usdRig/examples
 scratch $D/checks
 scratch $D_shots
-copy extern/usdRig/examples/ArmRig.usda $D/examples/ArmRig.usda
+copy extern/usdRig/examples/ArmRig.usda $D/extern/usdRig/examples/ArmRig.usda
 copy checks/text_shot.usda $D/checks/text_shot.usda
 copy checks/text_anim.usda $D/checks/text_anim.usda
 
 wait 10
-
-# Animate has no text editor: the command does nothing there.
-command file.edit_text
-wait 3
-expect tool file editor=closed
 
 workspace rig.rig
 until tool file storage=ovstorage doc=simple_rig_anim.usd dirty=0

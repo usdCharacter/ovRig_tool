@@ -6,6 +6,8 @@
 #include "pxr/base/tf/errorMark.h"
 #include "pxr/base/tf/pathUtils.h"
 #include "pxr/base/tf/stringUtils.h"
+#include "pxr/base/ts/knot.h"
+#include "pxr/base/ts/spline.h"
 #include "pxr/base/vt/array.h"
 #include "pxr/base/vt/dictionary.h"
 #include "pxr/base/vt/value.h"
@@ -289,6 +291,85 @@ FileLayers(const UsdStageRefPtr &stage)
     return out;
 }
 
+// Whether two curves have the same keys, by their times and values.
+bool
+SameKeys(const VtValue &ours, const VtValue &theirs)
+{
+    if (!ours.IsHolding<TsSpline>()) {
+        return true;
+    }
+    if (!theirs.IsHolding<TsSpline>()) {
+        return false;
+    }
+    const TsKnotMap a = ours.UncheckedGet<TsSpline>().GetKnots();
+    const TsKnotMap b = theirs.UncheckedGet<TsSpline>().GetKnots();
+    return a.size() == b.size() &&
+           std::equal(a.begin(), a.end(), b.begin(),
+                      [](const TsKnot &x, const TsKnot &y) {
+                          double at = 0.0, there = 0.0;
+                          x.GetValue(&at);
+                          y.GetValue(&there);
+                          return x.GetTime() == y.GetTime() && at == there;
+                      });
+}
+
+// Whether the file at `path` reads back as the layer that was written to it:
+// all its prims and properties, and every value and key. The file is read on
+// its own, so the layer itself is as it was.
+bool
+ReadsBack(const SdfLayerHandle &layer, const std::string &path)
+{
+    const SdfLayerRefPtr read = SdfLayer::OpenAsAnonymous(path);
+    if (!read) {
+        return false;
+    }
+    bool same = true;
+    const auto compare = [&](const SdfPath &at) {
+        if (!same || !(at.IsAbsoluteRootPath() || at.IsPrimPath() ||
+                       at.IsPrimVariantSelectionPath() ||
+                       at.IsPropertyPath())) {
+            return;
+        }
+        if (layer->GetSpecType(at) != read->GetSpecType(at)) {
+            same = false;
+            return;
+        }
+        if (!at.IsPropertyPath()) {
+            return;
+        }
+        if (!SameKeys(layer->GetField(at, SdfFieldKeys->Spline),
+                      read->GetField(at, SdfFieldKeys->Spline))) {
+            same = false;
+            return;
+        }
+        for (const TfToken &field :
+             {SdfFieldKeys->Default, SdfFieldKeys->TimeSamples}) {
+            const VtValue ours = layer->GetField(at, field);
+            const VtValue theirs = read->GetField(at, field);
+            // A number that is none is not equal to itself.
+            if (ours != theirs && TfStringify(ours) != TfStringify(theirs)) {
+                same = false;
+            }
+        }
+    };
+    layer->Traverse(SdfPath::AbsoluteRootPath(), compare);
+    return same;
+}
+
+// Says so and has the layer count as unsaved again.
+bool
+NotThere(const SdfLayerHandle &layer, const std::string &path,
+         std::string *error)
+{
+    *error = TfGetBaseName(path) +
+             " was written, but does not read back as it is here: it is still "
+             "unsaved";
+    const std::string comment = layer->GetComment();
+    layer->SetComment(comment + " ");
+    layer->SetComment(comment);
+    return false;
+}
+
 bool
 SaveLayers(const UsdStageRefPtr &stage, const std::vector<std::string> &paths,
            std::string *error)
@@ -321,6 +402,10 @@ SaveLayers(const UsdStageRefPtr &stage, const std::vector<std::string> &paths,
             *error = Errors(mark, TfGetBaseName(path) + " was not saved");
             mark.Clear();
             return false;
+        }
+        if (!ReadsBack(layer, path)) {
+            mark.Clear();
+            return NotThere(layer, path, error);
         }
     }
     if (!wanted.empty()) {
@@ -368,6 +453,11 @@ ExportRoot(const SdfLayerHandle &root, const std::string &to,
         mark.Clear();
         return false;
     }
+    if (!ReadsBack(copy, to)) {
+        mark.Clear();
+        *error = to + " does not read back as it was written";
+        return false;
+    }
     return true;
 }
 
@@ -405,6 +495,10 @@ AdoptRoot(const SdfLayerHandle &root, const std::string &path,
         *error = Errors(mark, "could not save " + file);
         mark.Clear();
         return false;
+    }
+    if (!ReadsBack(root, file)) {
+        mark.Clear();
+        return NotThere(root, file, error);
     }
     return true;
 }

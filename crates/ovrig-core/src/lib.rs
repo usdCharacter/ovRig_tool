@@ -517,13 +517,17 @@ pub struct Holds {
 
 /// What the File menu asks of the app, which owns the scene and the
 /// renderer. The app shows one more frame, carries the request out away
-/// from the thread that draws, and answers in [`Session::stage_reply`].
+/// from the thread that draws, and answers in [`Session::stage`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum StageRequest {
     /// Replace the stage with the one in this local file.
     Open {
         /// The root layer's file.
         layer: String,
+        /// The scene's count of edits (`Scene::authored`) when the user let
+        /// go of what was unsaved, or nothing was. With unsaved edits made
+        /// since, the stage on show stays and this is refused.
+        agreed: u64,
     },
     /// Save these layers' unsaved edits, each to its own file.
     Save {
@@ -552,6 +556,51 @@ pub enum StageRequest {
     },
     /// Take the live session's layer out of the stage again.
     LeaveLive,
+}
+
+/// Which [`StageRequest`] an answer is to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StageAsk(u64);
+
+/// The requests for the stage's files, in the order they were made, and
+/// their answers. None takes another's place, and an answer is had only by
+/// whoever has the [`StageAsk`] it is to.
+#[derive(Debug, Default)]
+pub struct StageDesk {
+    asked: u64,
+    waiting: std::collections::VecDeque<(StageAsk, StageRequest)>,
+    replies: Vec<(StageAsk, std::result::Result<(), String>)>,
+}
+
+impl StageDesk {
+    /// Asks this of the app, after what was asked before.
+    pub fn ask(&mut self, request: StageRequest) -> StageAsk {
+        self.asked += 1;
+        let ask = StageAsk(self.asked);
+        self.waiting.push_back((ask, request));
+        ask
+    }
+
+    /// The request to carry out next.
+    pub fn next(&self) -> Option<&StageRequest> {
+        self.waiting.front().map(|(_, request)| request)
+    }
+
+    /// Takes that one, to carry it out and [`StageDesk::answer`] it.
+    pub fn take(&mut self) -> Option<(StageAsk, StageRequest)> {
+        self.waiting.pop_front()
+    }
+
+    /// How a request went: done, or why not.
+    pub fn answer(&mut self, ask: StageAsk, reply: std::result::Result<(), String>) {
+        self.replies.push((ask, reply));
+    }
+
+    /// The answer to this request, once there is one.
+    pub fn reply(&mut self, ask: StageAsk) -> Option<std::result::Result<(), String>> {
+        let at = self.replies.iter().position(|(to, _)| *to == ask)?;
+        Some(self.replies.swap_remove(at).1)
+    }
 }
 
 /// What the text editor asks of the app, which owns the scene: a layer's
@@ -910,11 +959,10 @@ pub struct Session {
     pub landing: bool,
     /// The steps that are away with the scene, each with its label, for
     /// [`Session::turning`].
-    pub leaving: Vec<(Step, String)>,
-    /// What the File menu wants done with the stage's files.
-    pub stage_request: Option<StageRequest>,
-    /// How the last [`StageRequest`] went: done, or why not.
-    pub stage_reply: Option<std::result::Result<(), String>>,
+    pub underway: Vec<(Step, String)>,
+    /// What the File menu wants done with the stage's files, and how it
+    /// went.
+    pub stage: StageDesk,
     /// What the text editor is asking of the app.
     pub text_request: Option<TextRequest>,
     /// How the last [`TextRequest`] went.
@@ -1014,10 +1062,9 @@ impl Session {
             outbox: Vec::new(),
             switches: Vec::new(),
             landing: false,
-            leaving: Vec::new(),
+            underway: Vec::new(),
             asked: Asked::default(),
-            stage_request: None,
-            stage_reply: None,
+            stage: StageDesk::default(),
             text_request: None,
             text_reply: None,
             text_open: None,
@@ -1129,7 +1176,7 @@ impl Session {
     fn on_their_way(&self) -> impl Iterator<Item = (&Step, &str)> {
         let waits = self.outbox.iter();
         let waits = waits.map(|c| (&c.step, c.transaction.label.as_str()));
-        let away = self.leaving.iter().map(|(step, l)| (step, l.as_str()));
+        let away = self.underway.iter().map(|(step, l)| (step, l.as_str()));
         away.chain(waits)
     }
 
@@ -1308,6 +1355,30 @@ impl Session {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_stage_request_waits_its_turn_and_has_an_answer_of_its_own() {
+        let mut desk = StageDesk::default();
+        let save = StageRequest::Save {
+            layers: vec!["shot.usda".into()],
+        };
+        let open = StageRequest::Open {
+            layer: "next.usda".into(),
+            agreed: 0,
+        };
+        let (first, second) = (desk.ask(save.clone()), desk.ask(open.clone()));
+        assert_ne!(first, second);
+        assert_eq!(desk.take(), Some((first, save)));
+        assert_eq!(desk.next(), Some(&open));
+        // The answers come the other way round, and nobody has another's.
+        assert_eq!(desk.reply(first), None);
+        desk.answer(second, Err("broken".into()));
+        assert_eq!(desk.reply(first), None);
+        desk.answer(first, Ok(()));
+        assert_eq!(desk.reply(second), Some(Err("broken".into())));
+        assert_eq!(desk.reply(first), Some(Ok(())));
+        assert_eq!(desk.reply(first), None, "it is read once");
+    }
+
     fn id(n: u64) -> PathId {
         PathId(n)
     }
@@ -1324,7 +1395,7 @@ mod tests {
         session.undo();
         assert_eq!(session.turning(), Some((&Step::Undo, Some("two"))));
         // The first is away, and the history has it once it is back.
-        session.leaving = vec![(Step::Undo, "Undo".into())];
+        session.underway = vec![(Step::Undo, "Undo".into())];
         session.outbox.clear();
         assert_eq!(session.turning(), Some((&Step::Undo, Some("two"))));
         assert!(session.reverting());
@@ -1333,7 +1404,7 @@ mod tests {
         session.redo();
         session.redo();
         assert_eq!(session.turning(), Some((&Step::Redo, Some("two"))));
-        session.leaving.clear();
+        session.underway.clear();
         session.outbox.clear();
         assert_eq!(session.turning(), None);
     }

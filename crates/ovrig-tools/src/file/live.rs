@@ -23,7 +23,7 @@ use super::browser::{
     WRONG,
 };
 use crate::ToolContext;
-use ovrig_core::StageRequest;
+use ovrig_core::{StageAsk, StageRequest};
 use ovrig_input::{Gesture, TextInput};
 use ovrig_live::{Connection, Endpoint, Live, Outcome, Phase, State, Ticket};
 use ovrig_overlay::text::{TextField, TextFieldLayout, TextOutcome};
@@ -66,8 +66,8 @@ enum Wait {
     List(Ticket),
     Create(Ticket),
     Join(Ticket, String),
-    SceneJoin(String),
-    SceneLeave(String),
+    SceneJoin(StageAsk, String),
+    SceneLeave(StageAsk, String),
     Leave(Ticket),
 }
 
@@ -80,8 +80,8 @@ impl Wait {
             Wait::List(_) => "list",
             Wait::Create(_) => "create",
             Wait::Join(..) => "join",
-            Wait::SceneJoin(_) => "scene_join",
-            Wait::SceneLeave(_) => "scene_leave",
+            Wait::SceneJoin(..) => "scene_join",
+            Wait::SceneLeave(..) => "scene_leave",
             Wait::Leave(_) => "leave",
         }
     }
@@ -93,8 +93,8 @@ impl Wait {
             Wait::Disconnect(_) => "Disconnecting\u{2026}",
             Wait::List(_) => "Reading the sessions\u{2026}",
             Wait::Create(_) => "Creating\u{2026}",
-            Wait::Join(..) | Wait::SceneJoin(_) => "Joining\u{2026}",
-            Wait::SceneLeave(_) | Wait::Leave(_) => "Leaving\u{2026}",
+            Wait::Join(..) | Wait::SceneJoin(..) => "Joining\u{2026}",
+            Wait::SceneLeave(..) | Wait::Leave(_) => "Leaving\u{2026}",
         })
     }
 }
@@ -216,13 +216,13 @@ impl LivePanel {
         self.joined.is_some()
             || matches!(
                 self.wait,
-                Wait::Join(..) | Wait::SceneJoin(_) | Wait::SceneLeave(_)
+                Wait::Join(..) | Wait::SceneJoin(..) | Wait::SceneLeave(..)
             )
     }
 
     /// Whether the app is asked for the stage right now.
     pub fn asking_stage(&self) -> bool {
-        matches!(self.wait, Wait::SceneJoin(_) | Wait::SceneLeave(_))
+        matches!(self.wait, Wait::SceneJoin(..) | Wait::SceneLeave(..))
     }
 
     /// The session joined, by name.
@@ -369,7 +369,7 @@ impl LivePanel {
                 }
             }
             Act::Join(index) => {
-                if file_busy || ctx.session.stage_request.is_some() {
+                if file_busy || ctx.session.stage.next().is_some() {
                     self.error = Some(BUSY.into());
                     return;
                 }
@@ -386,14 +386,13 @@ impl LivePanel {
                 }
             }
             Act::Leave => {
-                if file_busy || ctx.session.stage_request.is_some() {
+                if file_busy || ctx.session.stage.next().is_some() {
                     self.error = Some(BUSY.into());
                     return;
                 }
                 let name = self.joined.clone().unwrap_or_default();
-                ctx.session.stage_reply = None;
-                ctx.session.stage_request = Some(StageRequest::LeaveLive);
-                self.wait = Wait::SceneLeave(name);
+                let ask = ctx.session.stage.ask(StageRequest::LeaveLive);
+                self.wait = Wait::SceneLeave(ask, name);
                 self.error = None;
             }
         }
@@ -448,7 +447,7 @@ impl LivePanel {
             | Wait::List(ticket)
             | Wait::Create(ticket)
             | Wait::Leave(ticket) => self.client().map(|c| c.ticket(*ticket)),
-            Wait::None | Wait::SceneJoin(_) | Wait::SceneLeave(_) => None,
+            Wait::None | Wait::SceneJoin(..) | Wait::SceneLeave(..) => None,
         };
         if outcome == Some(Outcome::Pending) {
             self.wait = wait;
@@ -465,18 +464,17 @@ impl LivePanel {
                     .live_state()
                     .map(|s| (s.layer_uri.clone(), s.layer_exists))
                     .unwrap_or_default();
-                ctx.session.stage_reply = None;
-                ctx.session.stage_request = Some(StageRequest::JoinLive {
+                let ask = ctx.session.stage.ask(StageRequest::JoinLive {
                     layer_uri,
                     create: !exists,
                 });
-                self.wait = Wait::SceneJoin(name);
+                self.wait = Wait::SceneJoin(ask, name);
             }
             // A leave that fails leaves nothing to do about it.
             (Wait::Leave(_), _) => {}
             (_, Some(Outcome::Failed(failure))) => self.error = Some(failure.message),
-            (Wait::SceneJoin(name), _) => match ctx.session.stage_reply.take() {
-                None => self.wait = Wait::SceneJoin(name),
+            (Wait::SceneJoin(ask, name), _) => match ctx.session.stage.reply(ask) {
+                None => self.wait = Wait::SceneJoin(ask, name),
                 Some(Ok(())) => {
                     self.curves = ctx.scene.live_carries_curves();
                     ctx.session.said = Some(if self.curves {
@@ -493,8 +491,8 @@ impl LivePanel {
                     self.error = Some(why);
                 }
             },
-            (Wait::SceneLeave(name), _) => match ctx.session.stage_reply.take() {
-                None => self.wait = Wait::SceneLeave(name),
+            (Wait::SceneLeave(ask, name), _) => match ctx.session.stage.reply(ask) {
+                None => self.wait = Wait::SceneLeave(ask, name),
                 Some(reply) => {
                     self.leave_session();
                     ctx.session.live_session = None;
