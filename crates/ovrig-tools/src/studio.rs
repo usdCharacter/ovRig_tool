@@ -1020,8 +1020,14 @@ impl Studio {
     /// Whether a stroke waits for the one before it: a brush that works on
     /// the offsets each of several has goes by those on the stage.
     fn after_landing(&self, ctx: &ToolContext<'_>) -> bool {
+        let ahead = ctx.session.run().is_some() || ctx.session.unsettled();
+        ahead && self.by_offsets()
+    }
+
+    /// Whether the brush in hand works on the offsets each of several has.
+    fn by_offsets(&self) -> bool {
         let several = self.sculpt().is_some_and(|s| !s.others.is_empty());
-        several && ctx.session.unsettled() && self.hold.meaning().kind.of_shape()
+        several && self.hold.meaning().kind.of_shape()
     }
 
     /// Holds the shape on whatever the rig does, or lets it go.
@@ -2079,6 +2085,10 @@ impl Studio {
         self.undo = ctx.session.history.undo_depth();
         self.say_turning(ctx);
         self.step_off(ctx);
+        if self.by_offsets() {
+            // It goes by what the stage has, so the stage is to have it all.
+            ctx.session.write_run();
+        }
         self.strokes = ctx.session.unwritten();
         self.landing = self.drawn && ctx.session.unsettled();
         if self.drawn && ctx.session.run().is_none() && !ctx.session.unsettled() {
@@ -2908,7 +2918,6 @@ impl Studio {
         self.notice.say(&say, false);
     }
 
-    /// The last stroke is on the stage: says what it could not do.
     /// Says which strokes the stage would not take, for as long as there are
     /// any.
     fn say_kept(&mut self, session: &Session) {
@@ -2929,6 +2938,7 @@ impl Studio {
         self.notice.keep(&why);
     }
 
+    /// The last stroke is on the stage: says what it could not do.
     fn landed(&mut self, ctx: &mut ToolContext<'_>) {
         let Some(sculpt) = self.sculpt_mut() else {
             return;

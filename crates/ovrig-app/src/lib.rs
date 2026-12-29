@@ -2113,8 +2113,9 @@ impl App {
         Some(ovrig_types::math::translation(&world))
     }
 
-    /// Every mesh's points as the renderer was last given them, for a
-    /// script to check that a rig still deforms what is drawn.
+    /// Every mesh's points as the renderer was last given them, with those a
+    /// hand has ahead of the stage, for a script to check that a rig still
+    /// deforms what is drawn.
     pub fn shown_points(&self) -> Vec<(ovrig_types::PathId, Vec<f32>)> {
         let mut meshes: Vec<_> = self
             .viewport
@@ -2122,6 +2123,12 @@ impl App {
             .iter()
             .map(|(id, points)| (*id, points.to_vec()))
             .collect();
+        if let Some(live) = &self.session.live.points {
+            let shown = meshes.iter_mut().find(|(id, _)| *id == live.mesh);
+            if let Some((_, points)) = shown {
+                points.clone_from(&live.points);
+            }
+        }
         meshes.sort_by_key(|(id, _)| id.0);
         meshes
     }
