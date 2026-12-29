@@ -95,6 +95,12 @@
 //! drop                    # ... let go: on its place it flies in and
 //!                         # docks, elsewhere it springs back to its size
 //! window main             # back to the main window
+//! shutdown waits          # Windows asks whether it may shut down, and is
+//!                         # told to wait (`goes_on`: that it may)
+//! closed                  # the app closes now, by the answer to its
+//!                         # question or for want of one; the steps after
+//!                         # this are `expect file`, played once the window
+//!                         # and the event loop are gone
 //! ```
 //!
 //! A script can check what it did, which makes it a regression test on a
@@ -403,6 +409,49 @@ pub struct Ledger {
     pub failed: u32,
 }
 
+/// Whether a file under the temporary directory has these words.
+fn file_check(path: &str, has: bool, words: &str) -> Result<String, String> {
+    let text = std::fs::read(under_temp(path)?).map_err(|e| format!("{path}: {e}"))?;
+    let found = String::from_utf8_lossy(&text).contains(words);
+    let line = format!("{path} {} {words}", if found { "has" } else { "lacks" });
+    if found == has {
+        Ok(line)
+    } else {
+        Err(line)
+    }
+}
+
+/// Plays what is left of a script when the app has closed: what is after
+/// `closed`. Returns how many of its checks failed.
+pub fn after_closed(left: &[Step]) -> u32 {
+    let waits = left.iter().take_while(|s| matches!(s, Step::Wait)).count();
+    let left = &left[waits..];
+    let Some((Step::Closed, checks)) = left.split_first() else {
+        if left.is_empty() {
+            return 0;
+        }
+        println!("ovrig: FAILED: the app closed {} steps early", left.len());
+        return 1;
+    };
+    println!("ovrig: the app has closed");
+    let mut failed = 0;
+    for step in checks {
+        let found = match step {
+            Step::Expect(Check::File(path, has, words)) => file_check(path, *has, words),
+            _ => Err("only `expect file` can be played once the app has closed".into()),
+        };
+        match found {
+            Ok(line) => println!("ovrig: ok: {line}"),
+            Err(why) => {
+                println!("ovrig: FAILED: {why}");
+                failed += 1;
+            }
+        }
+    }
+    println!("ovrig: script done");
+    failed
+}
+
 impl Ledger {
     /// Remembers where the camera is.
     pub fn keep_camera(&mut self, app: &App) {
@@ -668,16 +717,7 @@ impl Ledger {
                     Some(word) => Err(format!("the notice has no {word}: {line}")),
                 }
             }
-            Check::File(path, has, words) => {
-                let text = std::fs::read(under_temp(path)?).map_err(|e| format!("{path}: {e}"))?;
-                let found = String::from_utf8_lossy(&text).contains(words.as_str());
-                let line = format!("{path} {} {words}", if found { "has" } else { "lacks" });
-                if found == *has {
-                    Ok(line)
-                } else {
-                    Err(line)
-                }
-            }
+            Check::File(path, has, words) => file_check(path, *has, words),
             Check::Tool(id, words) => {
                 let line = if id == "timeline" {
                     format!("{} time={}", app.timeline.describe(), app.session.time())
@@ -969,6 +1009,12 @@ pub enum Step {
     Window(Option<ovrig_core::Panel>),
     /// Close the window the steps go to, as its title bar's button does.
     Close,
+    /// The system asks whether it may shut down, and is told to wait, or
+    /// not.
+    Shutdown(bool),
+    /// The app closes by itself now. What is after it is checked once it
+    /// has: the files on disk.
+    Closed,
     /// Take the window the steps go to up by its grip.
     Grab,
     /// Carry it with the pointer at fractions of the main window.
@@ -1392,6 +1438,12 @@ fn parse_line(line: &str, steps: &mut Vec<Step>) -> Result<(), String> {
             steps.push(Step::Close);
             steps.push(Step::Wait);
         }
+        "shutdown" => match words.get(1) {
+            Some(&"waits") => steps.push(Step::Shutdown(true)),
+            Some(&"goes_on") => steps.push(Step::Shutdown(false)),
+            _ => return Err("shutdown needs waits or goes_on".into()),
+        },
+        "closed" => steps.push(Step::Closed),
         "grab" => steps.push(Step::Grab),
         "drop" => steps.push(Step::Drop),
         "carry" => {

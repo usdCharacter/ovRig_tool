@@ -1,0 +1,99 @@
+# Closing with unsaved edits: the question, Cancel, and Save.
+#
+#   ovrig --layer extern/usdRig/examples/11_VolumeWeights.usda --size 1600x900 \
+#         --script checks/close_save.script
+#
+# The stage it edits is a copy under the system's temporary directory. The X
+# of the strip is tapped with nothing unsaved in checks/close_clean.script and
+# with edits here and in checks/close_discard.script, since the app closes
+# once a run. The steps after `closed` read the file when the window is gone.
+
+D = $TMP/ovrig_close_save
+scratch $D
+scratch $D_shots
+copy extern/usdRig/examples/11_VolumeWeights.usda $D/shot.usda
+
+wait 10
+workspace rig.rig
+until tool file storage=ovstorage doc=11_VolumeWeights.usda dirty=0
+shutdown goes_on
+expect tool file panel=closed
+command file.open
+until tool file panel=open listing=ready
+tap file address
+wait 2
+type $D
+until tool file at=ovrig_close_save listing=ready rows=1
+tap file row:shot.usda
+require tool file doc=shot.usda job=none panel=closed
+wait 20
+
+# A painted layer, to have a brush in hand.
+menu 0.5 0.5
+wait 4
+tap menu row:MidMatrix
+wait 3
+tap menu row:Weights
+wait 8
+tap weights add:painted
+until tool weights nodes=4 selected=MidMatrix_painted kind=Painted paint=on
+tap weights show:layer
+wait 3
+tap weights brush:subtract
+pull weights field:radius 0.08 0
+wait 20
+
+# The X while the pen draws: the question comes when the pen is up.
+press 0.525 0.30
+move 0.526 0.34
+tap chrome close
+move 0.527 0.38
+wait 10
+expect tool file panel=closed
+expect tool weights stroke=on
+release 0.527 0.38
+until tool file question=close lit=save
+save $D_shots/question.ppm
+expect file $D/shot.usda lacks MidMatrix_painted
+
+# A second X is no answer. Cancel goes back, with the stroke kept.
+tap chrome close
+wait 5
+expect tool file question=close
+tap file answer:2
+wait 5
+expect tool file panel=closed doc=shot.usda
+expect tool weights stroke=off paint=on least=0.686
+
+# Windows asks whether it may shut down: it is told to wait, and the same
+# question is on show. Escape goes back.
+shutdown waits
+until tool file question=close
+key escape
+wait 5
+expect tool file panel=closed
+
+# What there is so far is saved: one end of the strip is still all ones, and
+# closing would ask nothing now.
+command file.save
+until notice Saved 1 layer
+expect file $D/shot.usda has MidMatrix_painted
+expect file $D/shot.usda has 1, 1, 1, 1
+shutdown goes_on
+
+# Ctrl+Q while the last stroke, at that end, is still on its way, and the
+# answer before it has landed. Save takes that stroke along.
+lag 400
+live on
+press 0.525 0.62
+move 0.526 0.58
+move 0.527 0.56
+release 0.527 0.56
+wait 3
+key ctrl+q
+wait 1
+expect tool file question=close
+key enter
+closed
+expect file $D/shot.usda has MidMatrix_painted
+expect file $D/shot.usda lacks 1, 1, 1, 1

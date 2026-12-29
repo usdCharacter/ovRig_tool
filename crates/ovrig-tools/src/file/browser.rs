@@ -292,6 +292,8 @@ pub struct Browser {
     pub note: String,
     /// A question over the list.
     pub question: Option<Question>,
+    /// The answer that Enter gives.
+    pub lit: usize,
 }
 
 impl Browser {
@@ -312,7 +314,14 @@ impl Browser {
             error: None,
             note: String::new(),
             question: None,
+            lit: 0,
         }
+    }
+
+    /// Lights the next of the question's answers, or the one before.
+    pub fn turn_answer(&mut self, by: i32) {
+        let count = self.question.as_ref().map_or(0, |q| q.answers.len());
+        self.lit = (self.lit as i32 + by).clamp(0, (count as i32 - 1).max(0)) as usize;
     }
 
     /// Shows another directory, not yet listed: `location` is its address,
@@ -639,7 +648,12 @@ impl Browser {
             out.push_str(&format!(" row={}:{}", word(&row.name), row.kind.word()));
         }
         if let Some(question) = &self.question {
-            out.push_str(&format!(" question={}", question.kind));
+            let lit = question.answers.get(self.lit).copied().unwrap_or_default();
+            out.push_str(&format!(
+                " question={} lit={}",
+                question.kind,
+                word(lit).to_lowercase()
+            ));
         }
         if self.busy.is_some() {
             out.push_str(" busy=true");
@@ -754,7 +768,13 @@ impl Browser {
         );
     }
 
-    fn draw_question(list: &mut DrawList, question: &Question, area: Rect, buttons: &[Rect]) {
+    fn draw_question(
+        list: &mut DrawList,
+        question: &Question,
+        lit: usize,
+        area: Rect,
+        buttons: &[Rect],
+    ) {
         let fill = Rgba::new(0.13, 0.14, 0.16, 1.0);
         list.rect(area, 8.0, fill, theme::ACTIVE, LAYER + 2);
         let width = area.width() - 32.0;
@@ -775,7 +795,7 @@ impl Browser {
             y += 19.0;
         }
         for (i, rect) in buttons.iter().enumerate() {
-            Self::draw_button(list, *rect, question.answers[i], i == 0, true);
+            Self::draw_button(list, *rect, question.answers[i], i == lit, true);
         }
     }
 
@@ -849,7 +869,7 @@ impl Browser {
         list.rect(layout.list, 6.0, well, theme::NONE, LAYER + 1);
         match (&layout.question, &self.question) {
             (Some((area, buttons)), Some(question)) => {
-                Self::draw_question(list, question, *area, buttons)
+                Self::draw_question(list, question, self.lit, *area, buttons)
             }
             _ => self.draw_list(list, &layout),
         }

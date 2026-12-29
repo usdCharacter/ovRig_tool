@@ -862,7 +862,8 @@ and a tap off the panel put it away. While it is open the tool is modal
 (`Tool::modal`): it is offered every gesture first, it claims the whole
 pane, and the hotkeys do nothing. A question (unsaved edits, overwrite, a
 file changed on disk, a read-only stage) covers the list with its answers
-as buttons, or stands alone when no browser is open. The panel takes the
+as buttons, or stands alone when no browser is open. Left, Right and Tab
+light another answer and Enter gives it. The panel takes the
 room it is given (`browser::panel_rect`), so another panel of the tool,
 such as a text editor, can sit beside it.
 
@@ -922,6 +923,32 @@ so "Saving..." is on screen first.
   unsaved edits stay unsaved. To an address no local path reaches, a layer
   with relative asset paths is refused; one without is uploaded as a copy
   and the stage stays on its file.
+* **Closing the app** (`file/leave.rs`). The window's X, Alt+F4, the
+  taskbar, Ctrl+Q (`file.quit`) and Windows shutting down or signing out
+  all end in `App::close`. With nothing unsaved the window goes at once.
+  Otherwise the same panel asks: Save, Discard or Cancel, and the way out is
+  in `Session::closing`, from `Asked` to `Agreed`. Unsaved is a layer file
+  with edits, an edit, undo or redo not landed yet (`Session::holds_work`),
+  input held for the scene, and text typed in Edit as text and not applied.
+  The question never waits for the scene: it is asked, answered and drawn
+  while an edit, a save or a compile has it, and follows what lands under
+  it. It waits for a hand at work, unless the user asks twice. Save has
+  everything written to the stage (`Session::write_work`), then saves as
+  above, its questions included, and the app closes once nothing is unsaved;
+  a stage whose file is not there gets Save as. A save that fails or is
+  called off leaves the app open. Discard begins nothing more, and waits only
+  for a file that is being written. What was open under the question is as it
+  was after Cancel. `--script`, `--window-frames` and `--headless` end without
+  it.
+
+  winit has no event for a shutdown, so `native.rs` answers Windows'
+  `WM_QUERYENDSESSION` itself: with something unsaved it gives a reason to
+  wait and closes the window as the X does. The user can still have Windows
+  go on ("Shut down anyway"), and a forced or critical shutdown does not
+  wait: the edits are lost then. On macOS winit ends the program for Quit in
+  the Dock's menu, for logging out and for shutting down, with nothing to ask
+  it to wait by. Its default menu, whose Quit does the same, is left out, so
+  that Cmd+Q asks.
 
 A script taps the panel by name (`tap file row:shot.usda`, `tap file
 save`, `tap file answer:0`), which presses and releases at the place

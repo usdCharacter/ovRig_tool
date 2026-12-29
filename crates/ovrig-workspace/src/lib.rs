@@ -1044,10 +1044,11 @@ impl Host {
         }
     }
 
-    /// Puts away the modal panel an active tool has open, as Escape does.
-    /// Returns whether there was one.
-    pub fn dismiss(
+    /// Runs a command on the modal panel an active tool has open: `dismiss`
+    /// puts it away, as Escape does. Returns whether one took it.
+    pub fn command_modal(
         &mut self,
+        command: &str,
         session: &mut Session,
         scene: &mut dyn Scene,
         view: &ViewState,
@@ -1063,7 +1064,7 @@ impl Host {
             .iter_mut()
             .filter(|t| active.tools.contains(&t.info().id) && t.modal())
         {
-            if tool.on_command(&mut ctx, "dismiss")? {
+            if tool.on_command(&mut ctx, command)? {
                 return Ok(true);
             }
         }

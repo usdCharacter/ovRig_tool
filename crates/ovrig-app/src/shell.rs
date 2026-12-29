@@ -506,6 +506,10 @@ struct Shell {
     strip_touches: Vec<u64>,
     // The strip's close button was pressed: the app ends.
     closing: bool,
+    /// It was asked to by a shutdown, which waits.
+    ended: bool,
+    /// When a script began to wait for the app to close.
+    closes: Option<Instant>,
     // How many of the window's pixels a point takes: the app lays out in
     // points, and every window is drawn and pointed at in pixels.
     scale: f32,
@@ -781,6 +785,15 @@ impl Shell {
             let Some(step) = steps.get(*at).cloned() else {
                 return Ok(None);
             };
+            if matches!(step, Step::Closed) {
+                let since = *self.closes.get_or_insert_with(Instant::now);
+                if since.elapsed().as_secs() >= CLOSES_WITHIN {
+                    println!("ovrig: FAILED: the app is still open");
+                    self.ledger.failed += 1;
+                    *at = steps.len();
+                }
+                return Ok(None);
+            }
             *at += 1;
             match step {
                 Step::Together(count) => left += count,
@@ -829,6 +842,18 @@ impl Shell {
                     self.target = Some(panel);
                 } else {
                     println!("ovrig: FAILED: the {} panel has no window", panel.name());
+                    self.ledger.failed += 1;
+                }
+            }
+            Step::Shutdown(waits) => {
+                let asked = self.hwnd().map(|hwnd| {
+                    os::unsaved(self.app.may_be_unsaved());
+                    !os::may_shut_down(hwnd)
+                });
+                if asked == Some(waits) {
+                    println!("ovrig: ok: a shutdown waits: {waits}");
+                } else {
+                    println!("ovrig: FAILED: a shutdown waits: {asked:?}, not {waits}");
                     self.ledger.failed += 1;
                 }
             }
@@ -1168,6 +1193,8 @@ impl Shell {
                     }
                 }
             }
+            // Waited for before it gets here.
+            Step::Closed => {}
             Step::Save(path) => return Ok(Some(Shot::Save(path))),
         }
         Ok(None)
@@ -2335,6 +2362,33 @@ impl Shell {
         )
     }
 
+    /// The main window's X, Alt+F4, the taskbar's Close or the system shutting
+    /// down. With nothing unsaved the window goes at once; else the question
+    /// is brought where the user sees it.
+    fn close(&mut self) {
+        if self.app.close() {
+            self.closing = true;
+            return;
+        }
+        if let Some(window) = &self.window {
+            if window.is_minimized() == Some(true) {
+                window.set_minimized(false);
+            }
+            // A script plays on a desktop someone is using.
+            if self.script.is_none() {
+                window.focus_window();
+            }
+        }
+    }
+
+    /// The main window, as Windows knows it.
+    fn hwnd(&self) -> Option<isize> {
+        match native_window(self.window.as_ref()?) {
+            Some(NativeWindow::Win32 { hwnd, .. }) => Some(hwnd),
+            _ => None,
+        }
+    }
+
     /// What a button of the strip does.
     fn title_button(&mut self, button: Button) {
         let Some(window) = self.window.clone() else {
@@ -2343,14 +2397,15 @@ impl Shell {
         match button {
             Button::Minimize => window.set_minimized(true),
             Button::Maximize => window.set_maximized(!window.is_maximized()),
-            Button::Close => self.closing = true,
+            Button::Close => self.close(),
         }
         if self.script.is_some() {
             println!(
                 "ovrig: chrome {}: the window is {}",
                 button.name(),
                 match (button, window.is_maximized()) {
-                    (Button::Close, _) => "closing",
+                    (Button::Close, _) if self.closing => "closing",
+                    (Button::Close, _) => "asked to close",
                     (Button::Minimize, _) => "minimized",
                     (_, true) => "maximized",
                     (_, false) => "restored",
@@ -2503,6 +2558,8 @@ fn resize_direction(zone: Zone) -> Option<ResizeDirection> {
 
 /// Frames that open and frame the stage before the check or the timings.
 const WARM_UP_FRAMES: u32 = 30;
+/// How many seconds a script waits for the app to close.
+const CLOSES_WITHIN: u64 = 30;
 /// Rounding: the CPU blends in 8-bit steps, the GPU in float.
 const CHECK_TOLERANCE: u32 = 2;
 
@@ -2562,6 +2619,7 @@ impl ApplicationHandler for Shell {
         if let Some(NativeWindow::Win32 { hwnd, .. }) = native_window(&window) {
             os::round_corners(hwnd);
             os::border(hwnd, true);
+            os::watch_shutdown(hwnd);
         }
         self.window = Some(window.clone());
         self.draw_title();
@@ -2609,7 +2667,10 @@ impl ApplicationHandler for Shell {
         let time = self.now();
         let held = modifiers(self.held);
         match event {
-            WindowEvent::CloseRequested => event_loop.exit(),
+            WindowEvent::CloseRequested => {
+                self.ended |= os::shutdown_waits();
+                self.close();
+            }
             WindowEvent::Resized(size) => {
                 if size.width > 0 && size.height > 0 {
                     let (width, height) = (self.points(size.width), self.points(size.height));
@@ -2803,9 +2864,17 @@ impl ApplicationHandler for Shell {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
-        // The strip's close button, as the OS's close button would.
-        if self.closing {
+        // Nothing is unsaved, or the user has said what is to become of it.
+        if self.closing || self.app.may_close() {
             return event_loop.exit();
+        }
+        os::unsaved(self.app.may_be_unsaved());
+        if self.ended && !self.app.closing() {
+            // The user stays, and the system may shut down or not.
+            self.ended = false;
+            if let Some(hwnd) = self.hwnd() {
+                os::stop_holding_shutdown(hwnd);
+            }
         }
         self.follow_carry();
         // The viewport animates (playback, held gestures, picks a frame
@@ -2839,7 +2908,12 @@ pub fn run(app: App, options: &Options, began: Instant) -> Result<(), String> {
         }
         None => None,
     };
-    let event_loop = EventLoop::new().map_err(|e| e.to_string())?;
+    let mut builder = EventLoop::builder();
+    // The menu winit makes has a Quit that ends the program there and then,
+    // whatever is unsaved. Without it Cmd+Q is a key like any other.
+    #[cfg(target_os = "macos")]
+    winit::platform::macos::EventLoopBuilderExtMacOS::with_default_menu(&mut builder, false);
+    let event_loop = builder.build().map_err(|e| e.to_string())?;
     event_loop.set_control_flow(ControlFlow::Poll);
     let mut shell = Shell {
         app,
@@ -2882,9 +2956,17 @@ pub fn run(app: App, options: &Options, began: Instant) -> Result<(), String> {
         window_pointer: Vec2::new(0.0, 0.0),
         strip_touches: Vec::new(),
         closing: false,
+        ended: false,
+        closes: None,
         scale: 1.0,
     };
     event_loop.run_app(&mut shell).map_err(|e| e.to_string())?;
+    if let (None, Some((steps, at))) = (&shell.error, &shell.script) {
+        shell.ledger.failed += script::after_closed(&steps[*at..]);
+        if shell.ledger.failed > 0 {
+            shell.error = Some(format!("{} script checks failed", shell.ledger.failed));
+        }
+    }
     match shell.error {
         Some(error) => Err(error),
         None => Ok(()),

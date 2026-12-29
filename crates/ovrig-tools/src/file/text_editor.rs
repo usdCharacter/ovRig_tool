@@ -288,6 +288,23 @@ impl TextPanel {
         self.layer.is_some() && self.editor.version() != self.clean
     }
 
+    /// Whether an edit to the text is on its way to the stage.
+    pub fn applying(&self) -> bool {
+        let queued = self.queued.as_ref().map(|(_, pending)| pending);
+        let mut all = self.pending.iter().chain(queued);
+        all.any(|pending| matches!(pending, Pending::Apply { .. }))
+    }
+
+    /// The layer's name.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// Why the text was not applied.
+    pub fn trouble(&self) -> Option<&str> {
+        self.error.as_ref().map(|error| error.message.as_str())
+    }
+
     fn now(&self) -> f64 {
         self.started.elapsed().as_secs_f64()
     }
@@ -576,7 +593,9 @@ impl TextPanel {
         self.note.clear();
     }
 
-    fn apply(&mut self, session: &mut Session, save: bool, live: bool) {
+    /// Sends the text to the stage as one edit; with `save` the layer is then
+    /// saved.
+    pub fn apply(&mut self, session: &mut Session, save: bool, live: bool) {
         let Some(layer) = self.layer.clone() else {
             return;
         };
