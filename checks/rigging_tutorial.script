@@ -694,7 +694,7 @@ wait 10
 expect selected VolumeCorrect
 expect tool layer_opinions panel=open prim=VolumeCorrect
 expect tool outliner inputs:defaultWeight=0.25
-drag 0.775 0.413 0.80 0.413
+drag 0.775 0.4577 0.80 0.4577
 wait 8
 expect value VolumeCorrect inputs:defaultWeight 0.45
 until tool file dirty=1

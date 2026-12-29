@@ -59,7 +59,7 @@ tap studio list
 wait 40
 tap studio list:find
 wait 20
-type elbow_l_f
+type elbow_l_f nosubmit
 wait 30
 save $D/found.ppm
 tap studio list:circle:elbow_l_forward_90

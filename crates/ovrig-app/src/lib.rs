@@ -4525,12 +4525,18 @@ mod tests {
         assert_ne!(at(&app), goal, "on the way");
         stroke(&mut app, false);
         let said = |app: &App| app.host.describe("studio").unwrap();
-        for _ in 0..60 {
+        let mut frames = 0;
+        let began = std::time::Instant::now();
+        // What the stroke waits for is on another thread, for as long as it
+        // takes there.
+        while frames < 60 || !said(&app).contains("stroke=yes") {
+            assert!(began.elapsed().as_secs() < 10, "{}", said(&app));
             if !app.busy() && said(&app).contains("stroke=yes") {
                 assert_eq!(at(&app), goal, "{}", said(&app));
                 assert!(said(&app).contains("way=1.00"), "{}", said(&app));
             }
             app.frame(app.clock + 0.016, 0.016).unwrap();
+            frames += 1;
         }
         assert!(said(&app).contains("stroke=yes"), "{}", said(&app));
     }
