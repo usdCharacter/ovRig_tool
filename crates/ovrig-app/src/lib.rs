@@ -787,7 +787,9 @@ impl App {
             return Ok(());
         }
         let mut commits = std::mem::take(&mut self.session.outbox);
-        self.session.turning_back = commits.iter().any(|commit| commit.step.turns_back());
+        let leaves = commits.iter();
+        let leaves = leaves.map(|c| (c.step.clone(), c.transaction.label.clone()));
+        self.session.leaving = leaves.collect();
         self.send("ovrig-commit", memo, move |scene, home| {
             let taken_back = compiled.then(|| scene.compiled()).flatten();
             let mut told = 0;
@@ -1088,7 +1090,7 @@ impl App {
             .join()
             .map_err(|_| Error::new(Status::Error, "the commit thread died with the scene"))?;
         self.session.landing = false;
-        self.session.turning_back = false;
+        self.session.leaving.clear();
         self.scene = flight.scene;
         self.authored_away += flight.authored;
         self.viewport.scene_back();

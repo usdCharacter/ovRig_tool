@@ -908,9 +908,9 @@ pub struct Session {
     /// Whether the scene is away taking what was on the outbox; the app
     /// says ([`Session::unsettled`]).
     pub landing: bool,
-    /// What is away takes a step back or puts one back
-    /// ([`Session::reverting`]).
-    pub turning_back: bool,
+    /// The steps that are away with the scene, each with its label, for
+    /// [`Session::turning`].
+    pub leaving: Vec<(Step, String)>,
     /// What the File menu wants done with the stage's files.
     pub stage_request: Option<StageRequest>,
     /// How the last [`StageRequest`] went: done, or why not.
@@ -1014,7 +1014,7 @@ impl Session {
             outbox: Vec::new(),
             switches: Vec::new(),
             landing: false,
-            turning_back: false,
+            leaving: Vec::new(),
             asked: Asked::default(),
             stage_request: None,
             stage_reply: None,
@@ -1122,35 +1122,45 @@ impl Session {
     /// neither what it had nor what a hand is about to work on, and work
     /// begun from it would be from the wrong values.
     pub fn reverting(&self) -> bool {
-        self.turning_back || self.outbox.iter().any(|commit| commit.step.turns_back())
+        self.on_their_way().any(|(step, _)| step.turns_back())
     }
 
-    /// The undo or redo asked for last, while it waits, and the label of what
-    /// it takes back or puts back where that is known: it is not while other
-    /// steps are with the thread that writes them.
+    /// The steps the history does not have yet, oldest first.
+    fn on_their_way(&self) -> impl Iterator<Item = (&Step, &str)> {
+        let waits = self.outbox.iter();
+        let waits = waits.map(|c| (&c.step, c.transaction.label.as_str()));
+        let away = self.leaving.iter().map(|(step, l)| (step, l.as_str()));
+        away.chain(waits)
+    }
+
+    /// The undo or redo asked for last, while it is on its way, and the label
+    /// of what it takes back or puts back where the history knows it.
     pub fn turning(&self) -> Option<(&Step, Option<&str>)> {
-        let last = self.outbox.iter().rposition(|c| c.step.turns_back())?;
         let mut done: Vec<&str> = self.history.done.iter().map(String::as_str).collect();
         let mut undone: Vec<&str> = self.history.undone.iter().map(String::as_str).collect();
-        let mut label = None;
-        for commit in &self.outbox[..=last] {
-            match commit.step {
+        let mut last = None;
+        for (step, name) in self.on_their_way() {
+            let label = match step {
                 Step::Undo => {
-                    label = done.pop();
+                    let label = done.pop();
                     undone.extend(label);
+                    label
                 }
                 Step::Redo => {
-                    label = undone.pop();
+                    let label = undone.pop();
                     done.extend(label);
+                    label
                 }
                 Step::Edit => {
-                    done.push(&commit.transaction.label);
+                    done.push(name);
                     undone.clear();
+                    continue;
                 }
-                Step::Switch(_) => {}
-            }
+                Step::Switch(_) => continue,
+            };
+            last = Some((step, label));
         }
-        Some((&self.outbox[last].step, label.filter(|_| !self.landing)))
+        last
     }
 
     /// The scene took a step or refused it: a switch is no longer on its way.
@@ -1300,6 +1310,32 @@ mod tests {
 
     fn id(n: u64) -> PathId {
         PathId(n)
+    }
+
+    #[test]
+    fn an_undo_is_named_also_with_others_away_before_it() {
+        let mut session = Session::new(TimeRange {
+            start: 1.0,
+            end: 2.0,
+            fps: 24.0,
+        });
+        session.history.record("one".to_string());
+        session.history.record("two".to_string());
+        session.undo();
+        assert_eq!(session.turning(), Some((&Step::Undo, Some("two"))));
+        // The first is away, and the history has it once it is back.
+        session.leaving = vec![(Step::Undo, "Undo".into())];
+        session.outbox.clear();
+        assert_eq!(session.turning(), Some((&Step::Undo, Some("two"))));
+        assert!(session.reverting());
+        session.undo();
+        assert_eq!(session.turning(), Some((&Step::Undo, Some("one"))));
+        session.redo();
+        session.redo();
+        assert_eq!(session.turning(), Some((&Step::Redo, Some("two"))));
+        session.leaving.clear();
+        session.outbox.clear();
+        assert_eq!(session.turning(), None);
     }
 
     #[test]

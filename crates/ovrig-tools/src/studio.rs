@@ -398,8 +398,8 @@ struct Studio {
     recall: Recall,
     /// The same of a skin in hand.
     skin_recall: SkinRecall,
-    /// How many undos and redos were waiting in the last frame.
-    turns: usize,
+    /// How many undos and redos had been asked for by the last frame.
+    turns: u64,
     /// When one was last refused: what was drawn meanwhile was for a shape
     /// there is not.
     unmade: f64,

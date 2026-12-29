@@ -458,8 +458,8 @@ impl Studio {
     /// Says that an undo or a redo was asked for in the frame that it is,
     /// however long it takes.
     pub(super) fn say_turning(&mut self, ctx: &ToolContext<'_>) {
-        let turns = ctx.session.outbox.iter();
-        let turns = turns.filter(|c| c.step.turns_back()).count();
+        let asked = ctx.session.asked();
+        let turns = asked.undos + asked.redos;
         let more = turns > std::mem::replace(&mut self.turns, turns);
         if !more || ctx.session.workspace != WORKSPACE {
             return;
