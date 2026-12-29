@@ -4253,9 +4253,12 @@ mod tests {
             app.command("studio.shape.go").unwrap();
             settle(&mut app);
             stroke(&mut app, true);
-            settle(&mut app);
-            let deltas = offsets(&mut app, "ElbowBulge_L").unwrap();
-            assert!(!deltas.offsets.is_empty());
+            // Both strokes are held while a worker makes the mesh ready.
+            let began = std::time::Instant::now();
+            while offsets(&mut app, "ElbowBulge_L").is_none_or(|d| d.offsets.is_empty()) {
+                assert!(began.elapsed().as_secs() < 10, "no stroke");
+                settle(&mut app);
+            }
             // Part of the way there, where the mesh is in hand as it is.
             let body = app.scene.path_id("/Model/Body").unwrap();
             let mover = app.scene.shape_mover(body).unwrap();
@@ -4282,6 +4285,11 @@ mod tests {
             // The write of the pose is on its way for a while.
             app.lag = std::time::Duration::from_millis(100);
             stroke(&mut app, false);
+            let began = std::time::Instant::now();
+            while !app.host.describe("studio").unwrap().contains("stroke=yes") {
+                assert!(began.elapsed().as_secs() < 10, "no stroke");
+                app.frame(app.clock + 0.016, 0.016).unwrap();
+            }
             for _ in 0..60 {
                 app.frame(app.clock + 0.016, 0.016).unwrap();
             }
