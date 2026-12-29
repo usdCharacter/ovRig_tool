@@ -216,7 +216,7 @@ impl Sculpt {
     pub fn stage_moved(&mut self) {
         self.seen = None;
         self.stood = 0;
-        self.pen.hand.stage_moved();
+        self.pen.hand.pose_moved();
     }
 
     /// Whether the mesh is there to be drawn on.
@@ -310,6 +310,12 @@ impl Sculpt {
     /// what is in hand is still there.
     pub fn keep_up(&mut self, ctx: &mut ToolContext<'_>) -> Result<bool> {
         self.keep(ctx, false)
+    }
+
+    /// Reads the mesh in the pose the rig has just been put in, for a stroke
+    /// to begin on before that is written.
+    pub fn read_posed(&mut self, ctx: &mut ToolContext<'_>) -> Result<()> {
+        self.keep(ctx, true).map(|_| ())
     }
 
     /// `now` has a shape prepared in the pose without waiting for the pose

@@ -1648,6 +1648,7 @@ pub struct NullScene {
     /// Shared with the meshes in hand, which see the same under a ray.
     mesh_under: null_sculpt::Under,
     slow_sculpt: std::time::Duration,
+    shapes_follow: bool,
     sculpted: Option<SculptResult>,
     /// What [`Scene::shapes_ahead`] gives has been done.
     shapes_ready: Arc<AtomicBool>,
@@ -2115,6 +2116,7 @@ impl NullScene {
             drawn: None,
             mesh_under: Default::default(),
             slow_sculpt: Default::default(),
+            shapes_follow: false,
             sculpted: None,
             shapes_ready: Arc::default(),
             shaped: None,
@@ -2601,6 +2603,12 @@ impl NullScene {
         ];
         deformers[1].weight = self.intern("/Rig/Weights/arm");
         deformers
+    }
+
+    /// Has a shape without a weight of its own be on by how far its pose is,
+    /// for a test that needs the mesh to be other in another pose.
+    pub fn set_shapes_follow(&mut self, follow: bool) {
+        self.shapes_follow = follow;
     }
 
     /// Has a mesh take this long to be made ready for a brush, for a test
@@ -4910,7 +4918,8 @@ impl Scene for NullScene {
             return Err(Error::new(Status::Pending, "a stroke is under way"));
         }
         let fresh = self.take_in_hand(&own.target)?;
-        if fresh.pose != own.pose {
+        // The engine's reads itself again in another pose.
+        if fresh.pose != own.pose && !self.shapes_follow {
             return Err(Error::new(Status::NotFound, "the rig is in another pose"));
         }
         if fresh.topology != own.topology || fresh.places.len() != own.places.len() {
@@ -6053,7 +6062,18 @@ impl NullScene {
             };
         }
         let value = self.numbers(attribute).and_then(|v| v.first().copied());
-        value.unwrap_or(1.0) as f32
+        if let Some(value) = value {
+            return value as f32;
+        }
+        if !self.shapes_follow {
+            return 1.0;
+        }
+        let poses = self.interpolators.iter().flat_map(|d| &d.poses);
+        let pose = demo
+            .driver
+            .and_then(|of| poses.into_iter().find(|p| p.pose == of));
+        let weight = pose.map(|p| p.weight);
+        weight.and_then(|w| self.demo_weight(w)).unwrap_or(1.0) as f32
     }
 
     /// Edits the demo's shapes, by the plainest means.

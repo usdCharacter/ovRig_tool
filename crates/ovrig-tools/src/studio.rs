@@ -2460,6 +2460,12 @@ impl Tool for Studio {
                     sculpt.stage_moved();
                 }
             }
+            if self.road.ends() {
+                if let Some(sculpt) = self.sculpt_mut() {
+                    sculpt.read_posed(ctx)?;
+                }
+                self.road.end(ctx);
+            }
         }
         // While the shape is off the mesh in hand stays as it was.
         let before = self.before();
