@@ -655,17 +655,17 @@ impl App {
     /// Whether to have the rigs prepared for the workers that warm frames.
     /// The scene is away for that as long as for an edit, so it is left until
     /// the hand has been still a while and has no brush, whose every stroke
-    /// makes it due again; playback needs the frames now. Where rigs are worked
-    /// on, only playback does: each edit there is of the rig's program, which
-    /// takes a second or more to copy for the workers, and the next press would
-    /// wait for that.
+    /// makes it due again. Copying a character's program takes seconds, so
+    /// nothing is copied while it plays, which would stand still for that and
+    /// evaluates its frames here instead; nor where rigs are worked on, where
+    /// each edit makes another program and the next press would wait.
     fn warms(&self) -> bool {
         self.scene.warm_due()
             && !self.recognizer.pressed()
-            && (self.session.playing
-                || self.is_still()
-                    && !self.session.workspace.starts_with("rig.")
-                    && self.host.brushes(&self.session).is_none())
+            && !self.session.playing
+            && self.is_still()
+            && !self.session.workspace.starts_with("rig.")
+            && self.host.brushes(&self.session).is_none()
     }
 
     /// Whether the pointer and the keys have been still for a while.
@@ -2910,13 +2910,16 @@ mod tests {
         assert!(!app.scene.warm_due());
         app.frame(4.0, 1.0 / 60.0).unwrap();
         assert!(!app.busy(), "and once is enough");
-        // Playback wants the frames at once.
-        let mut app = unprepared();
-        app.key(&KeyChord::plain("escape")).unwrap();
-        app.session.playing = true;
-        app.frame(4.1, 1.0 / 60.0).unwrap();
-        assert!(app.busy());
-        app.wait_for_commits().unwrap();
+        // Playback would stand still for it, and rigs are edited.
+        for (workspace, playing) in [("animate", true), ("rig.rig", false)] {
+            let mut app = unprepared();
+            app.session.workspace = workspace;
+            app.session.playing = playing;
+            for t in [4.0, 6.0, 8.0] {
+                app.frame(t, 1.0 / 60.0).unwrap();
+                assert!(!app.busy() && app.scene.warm_due(), "{workspace}");
+            }
+        }
     }
 
     #[test]
@@ -3413,7 +3416,7 @@ mod tests {
     }
 
     #[test]
-    fn a_brush_in_hand_keeps_the_scene_until_it_is_put_down_or_the_time_runs() {
+    fn a_brush_in_hand_keeps_the_scene_until_it_is_put_down() {
         let unprepared = || {
             let mut scene = ovrig_scene::NullScene::new();
             scene.unprepared = true;
@@ -3429,8 +3432,8 @@ mod tests {
         still(&mut app);
         assert!(!app.busy() && app.scene.warm_due(), "a stroke may be next");
         app.session.playing = true;
-        app.frame(app.clock + 0.02, 0.02).unwrap();
-        assert!(app.busy(), "playback needs the frames now");
+        still(&mut app);
+        assert!(!app.busy() && app.scene.warm_due(), "it would stand still");
 
         let mut app = unprepared();
         app.command("workspace.animate").unwrap();
